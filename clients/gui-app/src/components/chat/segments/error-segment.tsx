@@ -261,7 +261,7 @@ export function ErrorSegment({
           title: "Agent error",
           message: null,
           code: null,
-          source: "Chat",
+          source: "Agent",
         }),
         capturePersistedAgentError({
           message:

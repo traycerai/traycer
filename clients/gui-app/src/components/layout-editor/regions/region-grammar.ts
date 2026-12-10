@@ -45,7 +45,7 @@ export const SURFACE_GROUPS: ReadonlyArray<{
 }> = [
   { id: "topBar", label: "Task tabs" },
   { id: "sidebar", label: "Sidebar" },
-  { id: "chat", label: "Chat" },
+  { id: "chat", label: "Agent" },
   { id: "composer", label: "Composer" },
   { id: "statusBar", label: "Usage and resources" },
 ];

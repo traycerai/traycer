@@ -6,6 +6,10 @@ import { join } from "node:path";
 import type { BrowserViewNativeTabCapability } from "@traycer-clients/shared/platform/browser-view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import type { BrowserViewEnsureTab } from "../../browser-view/browser-view-port";
+import type { BrowserViewEntry } from "../../browser-view/manager/browser-view-entry";
+import type { BrowserSessionsTabPort } from "../../browser-sessions/browser-sessions-electron-tabs";
 
 interface FakeSession {
   readonly partition: string;
@@ -13,6 +17,7 @@ interface FakeSession {
   clearCacheCalls: number;
   clearStorageData(): Promise<void>;
   clearCache(): Promise<void>;
+  setProxy(config: unknown): Promise<void>;
   readonly cookies: {
     get(): Promise<never[]>;
     on(): void;
@@ -25,6 +30,22 @@ const state = vi.hoisted(() => ({
   sessions: new Map<string, FakeSession>(),
   deferClearPartition: null as string | null,
   releaseClear: null as (() => void) | null,
+  /** Partitions whose `clearStorageData` rejects, as Chromium's can. */
+  failingClears: new Set<string>(),
+  /** Main's directory rows, by host id. */
+  directoryRows: new Map<string, HostDirectoryEntry>(),
+  /** Opens main's relay session to a home; `null` builds none. */
+  openTunnel: null as (() => unknown) | null,
+  /** The manager double, which is the native tab port as in production. */
+  tabPort: null as BrowserSessionsTabPort | null,
+  /**
+   * Each guest birth provisioning started, with how many clears of the
+   * throwaway jar preceded it.
+   */
+  guestBirths: [] as Array<{
+    readonly partition: string;
+    readonly throwawayClearsBefore: number;
+  }>,
   siteClears: [] as Array<{
     readonly domain: string;
     readonly partition: string;
@@ -62,6 +83,9 @@ const state = vi.hoisted(() => ({
       profile: "primary" | "isolated",
     ) => void;
     readonly isCurrentPrimaryPartition: (partition: string) => boolean;
+    readonly resolvePartition: (
+      input: BrowserViewEnsureTab,
+    ) => string | Promise<string>;
   } | null,
   remoteSessions: new Set<object>(),
   visitedOriginNotes: [] as Array<{
@@ -104,6 +128,9 @@ function getOrCreateSession(partition: string): FakeSession {
     clearCacheCalls: 0,
     clearStorageData: async () => {
       created.clearStorageDataCalls += 1;
+      if (state.failingClears.has(partition)) {
+        throw new Error("clear failed");
+      }
       if (state.deferClearPartition === partition) {
         await new Promise<void>((resolve) => {
           state.releaseClear = resolve;
@@ -113,6 +140,7 @@ function getOrCreateSession(partition: string): FakeSession {
     clearCache: async () => {
       created.clearCacheCalls += 1;
     },
+    setProxy: async () => undefined,
     cookies: {
       get: async () => [],
       on: () => undefined,
@@ -182,83 +210,184 @@ vi.mock("../../app/cert-trust", () => ({
   trustBrowserCertificate: vi.fn(() => Promise.resolve()),
 }));
 
-vi.mock("../../browser-view/browser-view-manager", () => ({
-  BrowserViewManager: class {
-    constructor(options: NonNullable<typeof state.managerOptions>) {
-      state.managerOptions = options;
-    }
+vi.mock("../../browser-view/browser-view-manager", async () => {
+  const { BrowserViewProvisioning } =
+    await import("../../browser-view/manager/browser-view-provisioning");
+  const { BrowserViewEntryRegistry } =
+    await import("../../browser-view/manager/browser-view-entry-registry");
+  const { BrowserViewWindowAttachment } =
+    await import("../../browser-view/manager/browser-view-window-attachment");
+  const { BrowserViewAnnotationHost } =
+    await import("../../browser-view/manager/browser-view-annotation-host");
+  const { BrowserViewDrawHolds } =
+    await import("../../browser-view/manager/browser-view-draw-holds");
+  const { BrowserViewDebugSessions } =
+    await import("../../browser-view/manager/debug-session-for");
+  const notUsedHere = (): never => {
+    throw new Error("not used by these tests");
+  };
+  return {
+    BrowserViewManager: class {
+      /**
+       * The production birth path behind `ensureTab`, on the partition the
+       * registration resolves. A birth it starts is recorded and left waiting
+       * for its renderer, which never attaches here.
+       */
+      private readonly provisioning: InstanceType<
+        typeof BrowserViewProvisioning
+      >;
 
-    readClearSiteTarget(): null {
-      return null;
-    }
+      constructor(options: NonNullable<typeof state.managerOptions>) {
+        state.managerOptions = options;
+        const entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
+        const send = (): boolean => true;
+        const debugSessions = new BrowserViewDebugSessions({
+          onDetached: () => undefined,
+          isOnScreen: () => false,
+        });
+        let births = 0;
+        this.provisioning = new BrowserViewProvisioning({
+          entries,
+          windows: new BrowserViewWindowAttachment({
+            entries,
+            getWindow: () => null,
+            annotations: new BrowserViewAnnotationHost({
+              entries,
+              send,
+              debugSessions,
+              drawHolds: new BrowserViewDrawHolds(send),
+            }),
+            notifyHostWindowRendererReset: () => undefined,
+            emitStatus: () => undefined,
+            closeEntry: () => undefined,
+          }),
+          debugSessions,
+          resolvePartition: options.resolvePartition,
+          createEntryFromWebContents: notUsedHere,
+          attachRendererGuest: (_windowId, request) => {
+            state.guestBirths.push({
+              partition: request.partition,
+              throwawayClearsBefore: getOrCreateSession(
+                "traycer-browser-ephemeral",
+              ).clearStorageDataCalls,
+            });
+            births += 1;
+            return {
+              registrationId: `registration-${births}`,
+              ready: new Promise<void>(() => undefined),
+            };
+          },
+          releaseRendererGuest: () => undefined,
+          seedStorageState: async () => null,
+          seedIsStale: () => false,
+          subscribeSiteRemovals: () => () => undefined,
+          closeEntry: async () => undefined,
+          releaseIsolatedSessionStorage: () => undefined,
+          navigate: async () => undefined,
+          emitStatus: () => undefined,
+          notifyNativeTabTransferred: () => undefined,
+        });
+        const port: BrowserSessionsTabPort = {
+          ensureTab: (windowId, input) =>
+            this.provisioning.ensureTab(windowId, input),
+          acceptTab: notUsedHere,
+          releaseTab: notUsedHere,
+          releaseOrphanTab: notUsedHere,
+          dispatchElectronTabCdp: notUsedHere,
+          applyElectronTabViewport: notUsedHere,
+          onNativeTabStatusChange: () => () => undefined,
+          onNativeTabTransferred: () => () => undefined,
+        };
+        state.tabPort = port;
+      }
 
-    readRealTabClearSiteTarget(): {
-      readonly domain: string;
-      readonly guestSession: FakeSession;
-    } | null {
-      return state.realTabClearTarget;
-    }
+      readClearSiteTarget(): null {
+        return null;
+      }
 
-    async closeRealTabs(
-      windowId: string,
-      tabs: readonly BrowserViewNativeTabCapability[],
-    ): Promise<readonly BrowserViewNativeTabCapability[]> {
-      state.closeRealTabsCalls.push({ windowId, tabs });
-      return tabs;
-    }
+      readRealTabClearSiteTarget(): {
+        readonly domain: string;
+        readonly guestSession: FakeSession;
+      } | null {
+        return state.realTabClearTarget;
+      }
 
-    async closeGuestsInSession(
-      partitionSession: object,
-    ): Promise<readonly BrowserViewNativeTabCapability[]> {
-      return state.guestsBySession.get(partitionSession) ?? [];
-    }
+      async closeRealTabs(
+        windowId: string,
+        tabs: readonly BrowserViewNativeTabCapability[],
+      ): Promise<readonly BrowserViewNativeTabCapability[]> {
+        state.closeRealTabsCalls.push({ windowId, tabs });
+        return tabs;
+      }
 
-    canTrustCertificateError(): boolean {
-      return false;
-    }
+      async closeGuestsInSession(
+        partitionSession: object,
+      ): Promise<readonly BrowserViewNativeTabCapability[]> {
+        return state.guestsBySession.get(partitionSession) ?? [];
+      }
 
-    clearCertificateError(): void {}
+      canTrustCertificateError(): boolean {
+        return false;
+      }
 
-    async recreateNativeTabsOnCurrentPartition(): Promise<
-      readonly BrowserViewNativeTabCapability[]
-    > {
-      const hold = state.recreateHold;
-      state.recreateHold = null;
-      if (hold !== null) await hold;
-      return state.recreated.splice(0);
-    }
+      clearCertificateError(): void {}
 
-    dispose(): void {}
-  },
-}));
+      async recreateNativeTabsOnCurrentPartition(): Promise<
+        readonly BrowserViewNativeTabCapability[]
+      > {
+        const hold = state.recreateHold;
+        state.recreateHold = null;
+        if (hold !== null) await hold;
+        return state.recreated.splice(0);
+      }
 
-vi.mock("../../browser-view/browser-session", () => ({
-  BROWSER_VIEW_PARTITION: "persist:traycer-browser",
-  BROWSER_VIEW_EPHEMERAL_PARTITION: "traycer-browser-ephemeral",
-  createBrowserViewWebPreferences: vi.fn(() => ({})),
-  cancelBrowserViewDownload: vi.fn(),
-  setBrowserViewOnScreenProbe: vi.fn(),
-  discardHeldBrowserViewDownloads: vi.fn(),
-  clearBrowserViewPendingCertificateError: vi.fn(),
-  ensureBrowserViewSession: vi.fn(() =>
-    getOrCreateSession("persist:traycer-browser"),
-  ),
-  ensureBrowserViewSessionForPartition: vi.fn((partition: string) =>
-    getOrCreateSession(partition),
-  ),
-  isBrowserPrimaryProfileClearInProgress: vi.fn(() => false),
-  onBrowserPrimaryProfileDelta: vi.fn(() => () => undefined),
-  onBrowserViewCertificateError: vi.fn(),
-  onBrowserViewPasskeyRequest: vi.fn(),
-  onBrowserViewDownloadChange: vi.fn(),
-  partitionForProfile: vi.fn(() => "persist:traycer-browser"),
-  readBrowserViewPendingCertificateError: vi.fn(() => null),
-  registerBrowserViewWebContents: vi.fn(),
-  releaseBrowserViewSession: vi.fn(() => Promise.resolve()),
-  suppressAllBrowserPrimaryProfileDeltas: vi.fn(
-    (action: () => Promise<unknown>) => action(),
-  ),
-}));
+      dispose(): void {}
+    },
+  };
+});
+
+vi.mock("../../browser-view/browser-session", async () => {
+  const { isBrowserSavedLoginsEnabled } =
+    await import("../../browser-view/storage/browser-saved-logins");
+  return {
+    browserPrimaryRemovalGeneration: () => 0,
+    browserPrimaryUnsentRemovalSites: () => [],
+    browserPrimarySiteRemovedSince: () => false,
+    durablePrimaryPartition: () => "persist:traycer-browser",
+    setBrowserPrimaryAccount: vi.fn(() => true),
+    BROWSER_VIEW_EPHEMERAL_PARTITION: "traycer-browser-ephemeral",
+    createBrowserViewWebPreferences: vi.fn(() => ({})),
+    cancelBrowserViewDownload: vi.fn(),
+    setBrowserViewOnScreenProbe: vi.fn(),
+    discardHeldBrowserViewDownloads: vi.fn(),
+    clearBrowserViewPendingCertificateError: vi.fn(),
+    ensureBrowserViewSession: vi.fn(() =>
+      getOrCreateSession("persist:traycer-browser"),
+    ),
+    ensureBrowserViewSessionForPartition: vi.fn((partition: string) =>
+      getOrCreateSession(partition),
+    ),
+    isBrowserPrimaryProfileClearInProgress: vi.fn(() => false),
+    onBrowserPrimaryProfileDelta: vi.fn(() => () => undefined),
+    onBrowserViewCertificateError: vi.fn(),
+    onBrowserViewPasskeyRequest: vi.fn(),
+    onBrowserViewDownloadChange: vi.fn(),
+    // The real rule for a `primary` tab: the durable jar while saving is on,
+    // the throwaway one while it is off.
+    partitionForProfile: vi.fn(() =>
+      isBrowserSavedLoginsEnabled()
+        ? "persist:traycer-browser"
+        : "traycer-browser-ephemeral",
+    ),
+    pendingBrowserViewPartitionRelease: vi.fn(() => null),
+    readBrowserViewPendingCertificateError: vi.fn(() => null),
+    registerBrowserViewWebContents: vi.fn(),
+    releaseBrowserViewSession: vi.fn(() => Promise.resolve()),
+    suppressAllBrowserPrimaryProfileDeltas: vi.fn(
+      (action: () => Promise<unknown>) => action(),
+    ),
+  };
+});
 
 vi.mock("../../browser-sessions/browser-sessions-owner", () => ({
   BrowserSessionsRegistry: class {
@@ -281,6 +410,7 @@ vi.mock("../../browser-sessions/browser-sessions-owner", () => ({
     sendForgetRemotePartitionCookies(): boolean {
       return false;
     }
+    holdRemotePartitionForget(): void {}
     reportGuestsClosed(
       capabilities: readonly BrowserViewNativeTabCapability[],
       reason: string,
@@ -309,13 +439,13 @@ vi.mock("../../browser-sessions/browser-desktop-control", () => ({
 vi.mock("../../browser-sessions/browser-sessions-transport", () => ({
   createBrowserSessionsHostDirectory: () => ({
     subscribe: () => (): void => undefined,
-    peek: () => null,
-    resolve: async () => null,
+    peek: (hostId: string) => state.directoryRows.get(hostId) ?? null,
+    resolve: async (hostId: string) => state.directoryRows.get(hostId) ?? null,
     endpoint: () => null,
     confirmRows: async () => undefined,
   }),
   openBrowserSessionsTransport: vi.fn(() => null),
-  openRemoteTunnelSession: vi.fn(() => null),
+  openRemoteTunnelSession: vi.fn(() => state.openTunnel?.() ?? null),
 }));
 
 vi.mock("../../browser-view/storage/browser-storage-state", () => ({
@@ -350,6 +480,7 @@ vi.mock("../../browser-view/storage/browser-storage-state", () => ({
       state.siteClears.push({ domain, partition: browserSession.partition });
     },
   ),
+  browserJarCookies: vi.fn(() => Promise.resolve([])),
   browserStorageCookies: vi.fn(() => []),
   cookieKeyId: (key: {
     readonly domain: string;
@@ -452,6 +583,18 @@ import {
   remotePartitionsOfUser,
   removeRemotePartitions,
 } from "../../browser-view/remote-network/remote-partition-store";
+import {
+  browserPrimaryUnansweredRemovalsFilePath,
+  initBrowserPrimaryUnansweredRemovals,
+  recordUnansweredPrimaryRemoval,
+  unansweredPrimaryRemovals,
+} from "../../browser-view/storage/browser-primary-unanswered-removals";
+import type { HostListItem } from "@traycer/protocol/host/host-status";
+import type { BrowserSessionsClientFrame } from "@traycer/protocol/host/browser/contracts";
+import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { log } from "../../app/logger";
+import { createElectronTabs } from "../../browser-sessions/browser-sessions-electron-tabs";
+import { FakeTunnelSessionPort } from "../../browser-view/remote-network/__tests__/tunnel-test-helpers";
 import { registerBrowserViewIpc } from "../browser-view-ipc";
 import { registerDesktopStateIpc } from "../desktop-state-ipc";
 
@@ -555,6 +698,12 @@ describe("remote-network IPC wiring", () => {
     state.sessions.clear();
     state.deferClearPartition = null;
     state.releaseClear = null;
+    state.failingClears.clear();
+    state.directoryRows.clear();
+    state.openTunnel = null;
+    state.tabPort = null;
+    state.guestBirths.length = 0;
+    vi.mocked(log.info).mockClear();
     state.siteClears.length = 0;
     state.realTabClearTarget = null;
     state.closeRealTabsCalls.length = 0;
@@ -576,6 +725,9 @@ describe("remote-network IPC wiring", () => {
     state.reported.length = 0;
     await initBrowserSavedLogins(join(state.userDataDir, "logins.json"));
     await initRemotePartitionStore(browserRemotePartitionsFilePath());
+    await initBrowserPrimaryUnansweredRemovals(
+      browserPrimaryUnansweredRemovalsFilePath(),
+    );
   });
 
   afterEach(async () => {
@@ -1096,16 +1248,72 @@ describe("remote-network IPC wiring", () => {
     expect(isBrowserSavedLoginsEnabled()).toBe(false);
   });
 
-  it("empties the throwaway jar when another account is signed in or none is, but not on the same account's refresh", async () => {
-    const bridge = makeBridge({
-      userId: "user-a",
-      token: "tok-a",
-      verified: true,
+  type CreateFailedFrame = Extract<
+    BrowserSessionsClientFrame,
+    { readonly kind: "electronTabCreateFailed" }
+  >;
+
+  /**
+   * One stream's native tab lifecycle on `hostId`'s route, over the manager
+   * double's real provisioning: the creates its home sends, and the failures
+   * it answers.
+   */
+  function tabStream(hostId: string, remoteRoute: boolean) {
+    const port = state.tabPort;
+    if (port === null) throw new Error("the manager double was not built");
+    const sent: BrowserSessionsClientFrame[] = [];
+    const tabs = createElectronTabs({
+      hostId,
+      windowId: "window-1",
+      remoteRoute,
+      canAcceptCreate: () => true,
+      tabs: port,
+      connectionId: () => "connection-1",
+      forgetLedgerAcked: () => 0,
+      primaryJarGate: () => ({
+        userId: null,
+        unansweredRemovalSites: null,
+        unsentRemovalSites: [],
+        removalGeneration: 0,
+      }),
+      homePartitionGate: () => null,
+      sendFrame: (frame) => sent.push(frame),
+      onTabBound: () => undefined,
+      onTabReleased: () => undefined,
+      flushPrimaryRelease: async () => undefined,
+      onReleaseSettled: () => undefined,
+      onDemandChanged: () => undefined,
+      nativeCapture: null,
     });
-    registerBrowserViewIpc(bridge as never);
-    disposers.push(...bridge.disposeFns);
-    const throwaway = getOrCreateSession("traycer-browser-ephemeral");
-    const signedIn = (userId: string, token: string) => ({
+    tabs.connect();
+    disposers.push(() => tabs.dispose());
+    let requests = 0;
+    return {
+      /** Its home places `tabId`, as it does again for a dormant one opened. */
+      create: (tabId: string): void => {
+        requests += 1;
+        tabs.handleFrame({
+          kind: "createElectronTab",
+          hasBinaryPayload: false,
+          requestId: `request-${requests}`,
+          sessionId: `session-${tabId}`,
+          tabId,
+          requestedUrl: "https://site.test/",
+          reason: "agent-open",
+          profile: "primary",
+          seedStorageState: null,
+        });
+      },
+      createFailures: (): readonly CreateFailedFrame[] =>
+        sent.filter(
+          (frame): frame is CreateFailedFrame =>
+            frame.kind === "electronTabCreateFailed",
+        ),
+    };
+  }
+
+  function signedIn(userId: string, token: string) {
+    return {
       status: "signed-in" as const,
       token,
       profile: {
@@ -1115,8 +1323,244 @@ describe("remote-network IPC wiring", () => {
         avatarUrl: null,
       },
       verified: true,
+    };
+  }
+
+  function registerSignedIn() {
+    const bridge = makeBridge({
+      userId: "user-a",
+      token: "tok-a",
+      verified: true,
+    });
+    registerBrowserViewIpc(bridge as never);
+    disposers.push(...bridge.disposeFns);
+    const setSavedLogins = bridge.handlers.get(
+      RunnerHostInvoke.browserViewSaveLoginsSet,
+    );
+    if (setSavedLogins === undefined) throw new Error("missing toggle");
+    return { bridge, setSavedLogins };
+  }
+
+  const THROWAWAY = "traycer-browser-ephemeral";
+
+  it("fails a tab its home places on this computer's throwaway jar until a clear of it succeeds, when the one a saving-off period started with failed", async () => {
+    const { setSavedLogins } = registerSignedIn();
+    const throwaway = getOrCreateSession(THROWAWAY);
+    const stream = tabStream("local-host", false);
+    state.failingClears.add(THROWAWAY);
+    await setSavedLogins({}, false);
+    expect(isBrowserSavedLoginsEnabled()).toBe(false);
+    expect(throwaway.clearStorageDataCalls).toBe(1);
+
+    // Placing it tries the clear again, and the create fails when that fails
+    // too, with nothing but the clear's own error.
+    stream.create("tab-1");
+    await vi.waitFor(() => expect(stream.createFailures()).toHaveLength(1));
+    expect(stream.createFailures()[0]).toMatchObject({
+      tabId: "tab-1",
+      code: "native_create_failed",
+      message: "clear failed",
+    });
+    expect(throwaway.clearStorageDataCalls).toBe(2);
+    expect(state.guestBirths).toEqual([]);
+
+    // Placed again, as a dormant tab opened again is, once a clear succeeds:
+    // born on the jar that clear emptied.
+    state.failingClears.clear();
+    stream.create("tab-1");
+    await vi.waitFor(() => expect(state.guestBirths).toHaveLength(1));
+    expect(state.guestBirths[0]).toEqual({
+      partition: THROWAWAY,
+      throwawayClearsBefore: 3,
     });
 
+    // Emptied once: the next tab joins the jar with no clear to sign the
+    // first one out.
+    stream.create("tab-2");
+    await vi.waitFor(() => expect(state.guestBirths).toHaveLength(2));
+    expect(throwaway.clearStorageDataCalls).toBe(3);
+    expect(stream.createFailures()).toHaveLength(1);
+  });
+
+  it("fails a tab placed on the throwaway jar after an account change whose clear of it failed, until a clear succeeds", async () => {
+    const { bridge, setSavedLogins } = registerSignedIn();
+    const throwaway = getOrCreateSession(THROWAWAY);
+    const stream = tabStream("local-host", false);
+    await setSavedLogins({}, false);
+    expect(throwaway.clearStorageDataCalls).toBe(1);
+
+    state.failingClears.add(THROWAWAY);
+    bridge.setAuth(signedIn("user-b", "tok-b"));
+    await vi.waitFor(() => expect(throwaway.clearStorageDataCalls).toBe(2));
+
+    stream.create("tab-1");
+    await vi.waitFor(() => expect(stream.createFailures()).toHaveLength(1));
+    expect(throwaway.clearStorageDataCalls).toBe(3);
+    expect(state.guestBirths).toEqual([]);
+
+    state.failingClears.clear();
+    stream.create("tab-1");
+    await vi.waitFor(() => expect(state.guestBirths).toHaveLength(1));
+    expect(state.guestBirths[0]).toEqual({
+      partition: THROWAWAY,
+      throwawayClearsBefore: 4,
+    });
+  });
+
+  it("places a tab on the throwaway jar only once an account change's clear, queued behind a toggle still running, has emptied it", async () => {
+    const { bridge, setSavedLogins } = registerSignedIn();
+    const throwaway = getOrCreateSession(THROWAWAY);
+    const stream = tabStream("local-host", false);
+
+    // Off, held while it moves the tabs: its own clear has run and the pref
+    // has flipped. The account changes meanwhile, so that clear is queued
+    // behind the toggle, and a tab is placed on the throwaway jar.
+    const held = Promise.withResolvers<void>();
+    state.recreateHold = held.promise;
+    const turningOff = setSavedLogins({}, false);
+    await vi.waitFor(() => expect(isBrowserSavedLoginsEnabled()).toBe(false));
+    expect(throwaway.clearStorageDataCalls).toBe(1);
+    bridge.setAuth(signedIn("user-b", "tok-b"));
+    stream.create("tab-1");
+    held.resolve();
+    await turningOff;
+    // Queued after the account change's clear, so settled only once it ran.
+    await setSavedLogins({}, false);
+
+    // Born after that clear and never cleared under: no clear of its own,
+    // and none after it.
+    await vi.waitFor(() => expect(state.guestBirths).toHaveLength(1));
+    expect(state.guestBirths[0]).toEqual({
+      partition: THROWAWAY,
+      throwawayClearsBefore: 2,
+    });
+    expect(throwaway.clearStorageDataCalls).toBe(2);
+  });
+
+  it("places a tab on the throwaway jar only once the clear of an account change made during its retry has run", async () => {
+    const { bridge, setSavedLogins } = registerSignedIn();
+    const throwaway = getOrCreateSession(THROWAWAY);
+    const stream = tabStream("local-host", false);
+    await setSavedLogins({}, false);
+    state.failingClears.add(THROWAWAY);
+    bridge.setAuth(signedIn("user-b", "tok-b"));
+    await vi.waitFor(() => expect(throwaway.clearStorageDataCalls).toBe(2));
+    state.failingClears.clear();
+
+    // Placing the tab tries the clear again, held open here.
+    state.deferClearPartition = THROWAWAY;
+    stream.create("tab-1");
+    await vi.waitFor(() => expect(throwaway.clearStorageDataCalls).toBe(3));
+    const retry = state.releaseClear;
+    // Another account change meanwhile, its clear queued behind a toggle.
+    const toggle = Promise.withResolvers<void>();
+    state.recreateHold = toggle.promise;
+    const toggling = setSavedLogins({}, false);
+    bridge.setAuth(signedIn("user-c", "tok-c"));
+    retry?.();
+
+    // Not placed on the jar that clear has still to empty: tried again.
+    await vi.waitFor(() => expect(throwaway.clearStorageDataCalls).toBe(4));
+    expect(state.guestBirths).toEqual([]);
+
+    state.deferClearPartition = null;
+    state.releaseClear?.();
+    toggle.resolve();
+    await toggling;
+    await vi.waitFor(() => expect(state.guestBirths).toHaveLength(1));
+    expect(state.guestBirths[0]?.partition).toBe(THROWAWAY);
+  });
+
+  function homeRow(hostId: string, ownerId: string): HostDirectoryEntry {
+    const item: HostListItem = {
+      hostId,
+      displayName: "Home",
+      platform: "linux",
+      kind: "personal",
+      publicKey: "a2V5LWE=",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatePolicy: "auto",
+      status: {
+        connectivity: "connectable",
+        viewerReachability: "ok",
+        clientCloud: "ok",
+        updateState: "current",
+        appVersion: "2.0.0",
+        lastSeenAt: null,
+      },
+      owner: { kind: "user", id: ownerId },
+    };
+    return hostListItemToDirectoryEntry(item, "wss://relay.test/home");
+  }
+
+  /** The partition's network going up (`ready`) and live ones ending, in order. */
+  function networkLines(partition: string): readonly string[] {
+    return vi.mocked(log.info).mock.calls.flatMap(([message, fields]) => {
+      const named = fields as { readonly partition?: string; reason?: string };
+      if (named.partition !== partition) return [];
+      if (message === "[remote-network] partition network ready") {
+        return ["ready"];
+      }
+      if (message === "[remote-network] partition network ended") {
+        return [`ended:${named.reason}`];
+      }
+      return [];
+    });
+  }
+
+  it("fails a tab its home places on its in-memory jar until a clear of it succeeds, and that clear takes the jar's live network down first", async () => {
+    const { setSavedLogins } = registerSignedIn();
+    state.directoryRows.set("host-1", homeRow("host-1", "user-a"));
+    state.openTunnel = () => new FakeTunnelSessionPort(true, "supported");
+    const stream = tabStream("host-1", true);
+
+    // Off: the home places a tab on its in-memory jar, over a live network.
+    await setSavedLogins({}, false);
+    const inMemory = remotePartitionFor("user-a", "host-1");
+    stream.create("tab-1");
+    await vi.waitFor(() => expect(state.guestBirths).toHaveLength(1));
+    expect(state.guestBirths[0]?.partition).toBe(inMemory);
+
+    // On, and off again, and the new period's clear of that jar fails.
+    await setSavedLogins({}, true);
+    state.failingClears.add(inMemory);
+    await setSavedLogins({}, false);
+    expect(getOrCreateSession(inMemory).clearStorageDataCalls).toBe(1);
+    vi.mocked(log.info).mockClear();
+
+    // The next tab there: its network goes up, the clear tried again takes
+    // it down, fails, and so does the create.
+    stream.create("tab-2");
+    await vi.waitFor(() => expect(stream.createFailures()).toHaveLength(1));
+    expect(stream.createFailures()[0]).toMatchObject({
+      tabId: "tab-2",
+      code: "native_create_failed",
+      message: "clear failed",
+    });
+    expect(networkLines(inMemory)).toEqual(["ready", "ended:removed"]);
+    expect(state.guestBirths).toHaveLength(1);
+
+    // Placed again once the clear succeeds: the network is taken down for
+    // it, then built again for the tab, which is born on the emptied jar.
+    state.failingClears.clear();
+    vi.mocked(log.info).mockClear();
+    stream.create("tab-2");
+    await vi.waitFor(() => expect(state.guestBirths).toHaveLength(2));
+    expect(state.guestBirths[1]?.partition).toBe(inMemory);
+    expect(networkLines(inMemory)).toEqual(["ready", "ended:removed", "ready"]);
+    expect(getOrCreateSession(inMemory).clearStorageDataCalls).toBe(3);
+    expect(remotePartitionsOfUser("user-a")).toEqual([inMemory]);
+  });
+
+  it("empties the throwaway jar when another account is signed in or none is, but not on the same account's refresh", async () => {
+    const bridge = makeBridge({
+      userId: "user-a",
+      token: "tok-a",
+      verified: true,
+    });
+    registerBrowserViewIpc(bridge as never);
+    disposers.push(...bridge.disposeFns);
+    const throwaway = getOrCreateSession("traycer-browser-ephemeral");
     // The same account's refresh queues nothing, even through a moment that
     // names no account yet: a clear would have run on the next turns of the
     // event loop.
@@ -1202,7 +1646,7 @@ describe("remote-network IPC wiring", () => {
     expect(reportedGuests()).toEqual([]);
   });
 
-  it("removes all remote partitions and disk index entries after the accepted clear and before desktopStateClear resolves, without touching primary jar", async () => {
+  it("removes all remote partitions and disk index entries after the accepted clear and before desktopStateClear resolves, and keeps the primary jar and the sign-outs from it its homes have not answered", async () => {
     const pA = remotePartitionFor("user-a", "host-1");
     await writeFile(
       browserRemotePartitionsFilePath(),
@@ -1262,6 +1706,19 @@ describe("remote-network IPC wiring", () => {
     if (clearHandler === undefined)
       throw new Error("missing desktopStateClear");
 
+    await recordUnansweredPrimaryRemoval({
+      userId: "user-a",
+      hostId: "host-1",
+      removal: {
+        removalId: "primary-removal-1",
+        delta: {
+          domain: "example.com",
+          cookies: [],
+          removedKeys: [],
+          issuedAt: 1,
+        },
+      },
+    });
     state.deferClearPartition = pA;
     let resolved = false;
     const pending = clearHandler({}, { requestId: "req-1" }).then(() => {
@@ -1293,5 +1750,14 @@ describe("remote-network IPC wiring", () => {
       await readFile(browserRemotePartitionsFilePath(), "utf8"),
     ) as { readonly entries: readonly unknown[] };
     expect(onDisk.entries).toEqual([]);
+    // Still held, from disk: the home's older seed of that site stays out.
+    await initBrowserPrimaryUnansweredRemovals(
+      browserPrimaryUnansweredRemovalsFilePath(),
+    );
+    expect(
+      unansweredPrimaryRemovals("user-a", "host-1").map(
+        (removal) => removal.removalId,
+      ),
+    ).toEqual(["primary-removal-1"]);
   });
 });

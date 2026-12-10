@@ -58,7 +58,7 @@ export function teamCreateSignInLine(slug: string): string {
 
 /** The first-chat line under a team owner, verbatim. */
 export function teamFirstChatLine(slug: string): string {
-  return `Chats here are visible to everyone in ${slug}`;
+  return `Agents here are visible to everyone in ${slug}`;
 }
 
 /** The `epic.create@1.3` `owner` for a resolved owner: `null` is the person. */

@@ -4264,7 +4264,7 @@ describe("<HarnessModelPicker />", () => {
     expect(screen.getByText("Connect OpenRouter")).not.toBeNull();
     expect(
       screen.getByText(
-        "OpenRouter needs an API key to list models and start chats. Add yours in Provider settings to get started.",
+        "OpenRouter needs an API key to list models and start agents. Add yours in Provider settings to get started.",
       ),
     ).not.toBeNull();
 

@@ -687,7 +687,7 @@ function environmentOwnerMessage(input: {
 }): string {
   const fact = hostAnsweredForReason(input.reason)
     ? "This agent's history isn't available here."
-    : "This chat's host isn't available.";
+    : "This agent's host isn't available.";
   const copyClause = input.showsPublishedCopy
     ? " Showing the last published copy."
     : "";
@@ -707,8 +707,8 @@ function copyClauses(input: {
 }
 
 const ENVIRONMENT_OWNER_REPORT = {
-  reportTitle: "Chat host isn't available",
-  reportMessage: "The chat's host isn't available.",
+  reportTitle: "Agent host isn't available",
+  reportMessage: "The agent's host isn't available.",
 };
 
 const FOREIGN_OWNER_UNREACHABLE_REPORT = {

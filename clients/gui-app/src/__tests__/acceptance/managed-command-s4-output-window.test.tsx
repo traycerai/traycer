@@ -729,7 +729,7 @@ describe("S4 · output window", () => {
     });
 
     expect(
-      screen.getByText("You no longer have access to this epic's shells."),
+      screen.getByText("You no longer have access to this task's shells."),
     ).toBeTruthy();
     expect(screen.queryByText("last words")).toBeNull();
     expect(

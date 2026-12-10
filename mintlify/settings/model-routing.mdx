@@ -1,34 +1,34 @@
 ---
 title: "Model routing"
-description: "Choose what Traycer tries when a rate limit or another provider problem blocks a chat: another account, an equivalent model, waiting for the limit to reset, or notifying you."
+description: "Choose what Traycer tries when a rate limit or another provider problem blocks an agent: another account, an equivalent model, waiting for the limit to reset, or notifying you."
 keywords: ['model routing', 'fallback', 'failover', 'rate limit', 'usage limit', 'switch account', 'switch model', 'equivalent models', 'tiers', 'wait for reset', 'overrides']
 ---
 
-**Model routing** settings decide what Traycer does when a rate limit or another provider problem blocks a chat's turn. The page sits in the **Host** group of Settings.
+**Model routing** settings decide what Traycer does when a rate limit or another provider problem blocks an agent's turn. The page sits in the **Host** group of Settings.
 
-For what routing looks like in a chat, including the switch countdown and switching back, see [Usage Limits and Model Routing](/agents-and-models/usage-limits-and-routing).
+For what routing looks like in a conversation, including the switch countdown and switching back, see [Usage Limits and Model Routing](/agents-and-models/usage-limits-and-routing).
 
 ## Which Host and Agents It Covers
 
-Model routing settings belong to one host, and to your account on that host. Choose the host with the [host picker](/settings#host-picker) at the top of the Settings sidebar. The page description names the host it applies to: "Applies to your chat agents on _host name_."
+Model routing settings belong to one host, and to your account on that host. Choose the host with the [host picker](/settings#host-picker) at the top of the Settings sidebar. The page description names the host it applies to: "Applies to your agents using the message interface on _host name_."
 
-- Routing runs on the host, so it also covers chats you don't have open.
-- The gear on a chat's [routing card](/agents-and-models/usage-limits-and-routing#the-routing-card) opens this page for that chat's host.
+- Routing runs on the host, so it also covers agents you don't have open.
+- The gear on an agent's [routing card](/agents-and-models/usage-limits-and-routing#the-routing-card) opens this page for that agent's host.
 - Your changes save as you make them. A tier name saves when you leave the field or press Enter.
 
-To keep one chat on its current provider, account and model, right-click its tab and choose **On a usage limit or error → Wait it out here**. That chat can wait for a usage-limit reset even when **Route automatically** is off, within this host’s longest-wait limit. See [Per-chat routing](/agents-and-models/usage-limits-and-routing#keep-one-chat-on-its-account).
+To keep one agent on its current provider, account and model, right-click its tab and choose **On a usage limit or error → Wait it out here**. That agent can wait for a usage-limit reset even when **Route automatically** is off, within this host’s longest-wait limit. See [Per-agent routing](/agents-and-models/usage-limits-and-routing#keep-one-agent-on-its-account).
 
 ## Route Automatically
 
 **Route automatically** is the switch at the top of the page. It is **on** by default, and a host that already has saved routing settings keeps them. A switch to another account or model uses that account's plan or credits.
 
-For chats set to **Follow the device routing**, turning this on lets Traycer work through your [plan](#plan) when a turn is blocked, until a step works or it reaches **Notify me**. With it off, those chats stop with an error and you choose what to do. A chat set to **Wait it out here** can still wait for a usage-limit reset and retry on its current account while the switch is off.
+For agents set to **Follow the device routing**, turning this on lets Traycer work through your [plan](#plan) when a turn is blocked, until a step works or it reaches **Notify me**. With it off, those agents stop with an error and you choose what to do. An agent set to **Wait it out here** can still wait for a usage-limit reset and retry on its current account while the switch is off.
 
-Turning it off stops new switches and waits for chats that follow device routing. It does not stop a chat set to **Wait it out here** from starting a wait. Chats that are already switching or waiting carry on; stop those from the card in the chat. While any are in progress, the row shows how many, for example "2 in progress right now."
+Turning it off stops new switches and waits for agents that follow device routing. It does not stop an agent set to **Wait it out here** from starting a wait. Agents that are already switching or waiting carry on; stop those from the card in the conversation. While any are in progress, the row shows how many, for example "2 in progress right now."
 
 The switch covers only Traycer's routing. Your coding agent's own retries are separate and keep working either way.
 
-While the switch is off, you can still edit everything below it. Chats following device routing use your plan once you turn it on. **Wait it out here** still uses the host’s cancellation countdown and longest-wait limit while the switch is off.
+While the switch is off, you can still edit everything below it. Agents following device routing use your plan once you turn it on. **Wait it out here** still uses the host’s cancellation countdown and longest-wait limit while the switch is off.
 
 The rest of the page has three tabs: **Plan**, **Equivalent models** and **Overrides**.
 
@@ -51,7 +51,7 @@ By default all four steps are on, in this order.
 - Reorder steps with the up and down arrows, or drag a step by its handle. **Notify me** stays last.
 - Turning a step off leaves it where it is. When you reopen the page, steps that are still off appear just above **Notify me**.
 
-Switching accounts or models starts a new agent session using the chat's history, and retries the blocked message there. Messages waiting to run use the new account or model too.
+Switching accounts or models starts a new agent session using the agent's history, and retries the blocked message there. Messages waiting to run use the new account or model too.
 
 <Note>
   **Another account on the same provider** needs a second account. Claude Code,
@@ -61,25 +61,25 @@ Switching accounts or models starts a new agent session using the chat's history
   [Providers](/settings/providers).
 </Note>
 
-If your tiers give the model you last used nowhere to go, the equivalent-model step says so: "No other model is set up for _provider · model_ — the model you last started a chat with on this host." Add that model to a tier, or choose a tier for [models not in any tier](#models-not-in-any-tier).
+If your tiers give the model you last used nowhere to go, the equivalent-model step says so: "No other model is set up for _provider · model_ — the model you last started a conversation with on this host." Add that model to a tier, or choose a tier for [models not in any tier](#models-not-in-any-tier).
 
 ### Behavior
 
 | Setting | What it controls | Options | Default |
 | --- | --- | --- | --- |
-| **Time to cancel a switch** | How long Traycer waits before switching, so you can cancel from the chat. Opening the model picker from the card pauses the countdown. | 10 to 15 seconds | 15 seconds |
+| **Time to cancel a switch** | How long Traycer waits before switching, so you can cancel from the conversation. Opening the model picker from the card pauses the countdown. | 10 to 15 seconds | 15 seconds |
 | **Longest wait for a usage limit to reset** | If the limit resets later than this, Traycer skips waiting and moves on to the next step. | 1 hour, 3 hours, 6 hours, 12 hours, 1 day, 3 days, 7 days | 6 hours |
-| **When the original provider's limit resets** | What happens once the account or model the chat started on can be used again. | **Ask me**, **Switch back automatically**, **Stay where it switched to** | **Ask me** |
+| **When the original provider's limit resets** | What happens once the account or model the agent started on can be used again. | **Ask me**, **Switch back automatically**, **Stay where it switched to** | **Ask me** |
 
-Switching back also starts a new agent session using the chat's history. With **Switch back automatically**, messages waiting to run move back to the original account or model too.
+Switching back also starts a new agent session using the agent's history. With **Switch back automatically**, messages waiting to run move back to the original account or model too.
 
 ### Danger Zone
 
 **Reset model routing** puts every setting on this page back to its default. Click **Reset**, then confirm.
 
-A reset turns **Route automatically** off, restores the default steps, timings and equivalent models, and clears any per-problem overrides. It applies only to your chat agents on the selected host.
+A reset turns **Route automatically** off, restores the default steps, timings and equivalent models, and clears any per-problem overrides. It applies only to your agents using the message interface on the selected host.
 
-Chats that are already waiting or switching keep the steps and timings they started with. If they still need another model, they use the restored default tiers.
+Agents that are already waiting or switching keep the steps and timings they started with. If they still need another model, they use the restored default tiers.
 
 ## Equivalent Models
 

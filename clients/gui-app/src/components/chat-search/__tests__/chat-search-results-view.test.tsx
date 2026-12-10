@@ -138,7 +138,7 @@ describe("ChatSearchResultsView: sections", () => {
       }),
     });
 
-    const heading = screen.getByRole("heading", { name: "Chats" });
+    const heading = screen.getByRole("heading", { name: "Agents" });
     const separator = screen.getByRole("separator", {
       name: "Matches in messages",
     });
@@ -172,8 +172,8 @@ describe("ChatSearchResultsView: sections", () => {
   it("shows 'No chats match.' when both sections are empty", () => {
     renderView({ results: results({}) });
 
-    expect(screen.getByText("No chats match.")).not.toBeNull();
-    expect(screen.queryByRole("heading", { name: "Chats" })).toBeNull();
+    expect(screen.getByText("No agents match.")).not.toBeNull();
+    expect(screen.queryByRole("heading", { name: "Agents" })).toBeNull();
     expect(screen.queryByRole("separator")).toBeNull();
   });
 });
@@ -273,7 +273,7 @@ describe("ChatSearchResultsView: a message-hit row", () => {
     });
 
     const header = screen.getByRole("button", {
-      name: "Open chat title-c1 at its best match",
+      name: "Open agent title-c1 at its best match",
     });
     const disclosure = screen.getByRole("button", { name: "13 matches" });
     expect(header.contains(disclosure)).toBe(false);
@@ -316,7 +316,7 @@ describe("ChatSearchResultsView: a message-hit row", () => {
 
     await user.click(
       screen.getByRole("button", {
-        name: "Open chat title-c1 at its best match",
+        name: "Open agent title-c1 at its best match",
       }),
     );
     await user.click(
@@ -383,7 +383,7 @@ describe("ChatSearchResultsView: a message-hit row", () => {
       }),
     });
     const header = screen.getByRole("button", {
-      name: "Open chat title-c1 at its best match",
+      name: "Open agent title-c1 at its best match",
     });
     const disclosure = screen.getByRole("button", { name: "4 matches" });
     header.focus();
@@ -429,7 +429,7 @@ describe("ChatSearchResultsView: a message-hit row", () => {
       }),
     });
     screen
-      .getByRole("button", { name: "Open chat title-c1 at its best match" })
+      .getByRole("button", { name: "Open agent title-c1 at its best match" })
       .focus();
 
     await user.keyboard("{ArrowRight}");
@@ -500,7 +500,7 @@ describe("ChatSearchResultsView: show more", () => {
       }),
     });
 
-    await user.click(screen.getByRole("button", { name: "Show more chats" }));
+    await user.click(screen.getByRole("button", { name: "Show more agents" }));
     expect(onShowMoreChats).toHaveBeenCalledWith("cursor-chats");
   });
 
@@ -513,7 +513,7 @@ describe("ChatSearchResultsView: show more", () => {
     });
 
     expect(
-      screen.queryByRole("button", { name: "Show more chats" }),
+      screen.queryByRole("button", { name: "Show more agents" }),
     ).toBeNull();
   });
 
@@ -560,7 +560,7 @@ describe("ChatSearchResultsView: a show-more page that failed", () => {
     expect(screen.getByText("title-c1")).toBeTruthy();
     expect(screen.getByRole("alert").textContent).toBe("Host went away");
     expect(
-      screen.queryByRole("button", { name: "Show more chats" }),
+      screen.queryByRole("button", { name: "Show more agents" }),
     ).toBeNull();
     await user.click(screen.getByRole("button", { name: "Retry" }));
     expect(retry).toHaveBeenCalledTimes(1);
@@ -582,7 +582,7 @@ describe("ChatSearchResultsView: a show-more page that failed", () => {
     });
 
     expect(
-      screen.getByRole("button", { name: "Show more chats" }),
+      screen.getByRole("button", { name: "Show more agents" }),
     ).toBeTruthy();
     expect(
       screen.getByRole("separator", { name: "Matches in messages" }),
@@ -646,9 +646,9 @@ describe("ChatSearchResultsView: an empty page that still has a cursor", () => {
     });
 
     expect(screen.getByText("No matches on this page.")).toBeTruthy();
-    expect(screen.queryByText("No chats match.")).toBeNull();
+    expect(screen.queryByText("No agents match.")).toBeNull();
     await userEvent.click(
-      screen.getByRole("button", { name: "Show more chats" }),
+      screen.getByRole("button", { name: "Show more agents" }),
     );
 
     expect(onShowMoreChats.mock.calls).toEqual([["20"]]);
@@ -680,7 +680,7 @@ describe("ChatSearchResultsView: an empty page that still has a cursor", () => {
       }),
     });
 
-    expect(screen.getByText("No chats match.")).toBeTruthy();
+    expect(screen.getByText("No agents match.")).toBeTruthy();
     expect(screen.queryByText("No matches on this page.")).toBeNull();
     expect(screen.queryByRole("button", { name: /Show more/ })).toBeNull();
   });
@@ -690,7 +690,7 @@ describe("MessageMatchRow: group separation", () => {
   function groupOf(chatId: string): HTMLElement {
     const group = screen
       .getByRole("button", {
-        name: `Open chat title-${chatId} at its best match`,
+        name: `Open agent title-${chatId} at its best match`,
       })
       .closest("li");
     if (group === null) throw new Error(`no group for ${chatId}`);
@@ -740,7 +740,7 @@ describe("MessageMatchRow: group separation", () => {
     // The best-hit row's chip repeats the same title text, so scope to the
     // header button rather than a bare `getByText`.
     const header = screen.getByRole("button", {
-      name: "Open chat title-c1 at its best match",
+      name: "Open agent title-c1 at its best match",
     });
     const title = within(header).getByText("title-c1");
     expect(title.classList.contains("font-semibold")).toBe(true);
@@ -770,7 +770,7 @@ describe("MessageMatchRow: group separation", () => {
     // The best-hit row's chip repeats the same title text, so scope to the
     // header button rather than a bare `getByText`.
     const header = screen.getByRole("button", {
-      name: "Open chat title-c1 at its best match",
+      name: "Open agent title-c1 at its best match",
     });
     const title = within(header).getByText("title-c1");
     expect(title.classList.contains("font-medium")).toBe(true);
@@ -817,6 +817,6 @@ describe("ChatSearchMessageRow: chat-title chip", () => {
       />,
     );
 
-    expect(screen.getByText("Untitled chat")).toBeTruthy();
+    expect(screen.getByText("Untitled agent")).toBeTruthy();
   });
 });

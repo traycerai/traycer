@@ -118,7 +118,7 @@ export function FallbackLadderEditor(
       </div>
       <p className="text-ui-xs text-muted-foreground">
         Switching accounts or models starts a new agent session using this
-        chat&apos;s history, and retries the blocked message there. Messages
+        agent&apos;s history, and retries the blocked message there. Messages
         waiting to run use the new account or model too.
       </p>
       <DndContext

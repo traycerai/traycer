@@ -266,7 +266,7 @@ describe("rate-limit banner task-wide switch", () => {
     );
     expect(checkbox.parentElement?.className).toContain("sm:col-start-2");
     expect(
-      screen.getByText("Also switch 2 other chats in this task"),
+      screen.getByText("Also switch 2 other agents in this task"),
     ).toBeDefined();
     expect(screen.queryByText(/Queued prompts in those chats/)).toBeNull();
     fireEvent.click(checkbox);

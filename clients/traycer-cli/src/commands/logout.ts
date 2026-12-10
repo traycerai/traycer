@@ -120,8 +120,8 @@ export const logoutCommand: CommandFn = async (ctx): Promise<CommandResult> => {
         ? // "Cleared", not "removed N files": the clear succeeds against a
           // cache that was never written, and the sentence has to stay true in
           // that case too.
-          `${loggedOutLine} Cleared the local published-chat cache at ${cachePath}.`
-        : `${loggedOutLine} The cached published-chat content at ${cachePath} could not be removed (${cacheClearError.message}); delete that directory manually to finish clearing local data.`,
+          `${loggedOutLine} Cleared the local published agent cache at ${cachePath}.`
+        : `${loggedOutLine} The cached published agent content at ${cachePath} could not be removed (${cacheClearError.message}); delete that directory manually to finish clearing local data.`,
     exitCode: cacheClearError === null ? 0 : 1,
   };
 };

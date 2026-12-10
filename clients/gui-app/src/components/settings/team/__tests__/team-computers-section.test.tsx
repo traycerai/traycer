@@ -555,14 +555,16 @@ describe("TeamComputersSection", () => {
         ]),
       );
       expect(askedHostIds).toContain("host-computer-a");
-      expect(within(dialog).getByText("Running chats will stop.")).toBeTruthy();
+      expect(
+        within(dialog).getByText("Running agents will stop."),
+      ).toBeTruthy();
       expect(within(dialog).queryByText(/running and will stop/)).toBeNull();
     },
   );
 
   it.each([
-    [3, "3 chats are running and will stop."],
-    [1, "1 chat is running and will stop."],
+    [3, "3 agents are running and will stop."],
+    [1, "1 agent is running and will stop."],
   ] as const)(
     "says how many chats will stop when the computer counts %i",
     async (activeTurns, line) => {
@@ -574,7 +576,9 @@ describe("TeamComputersSection", () => {
       const dialog = await openClaimDialog(user);
 
       expect(await within(dialog).findByText(line)).toBeTruthy();
-      expect(within(dialog).queryByText("Running chats will stop.")).toBeNull();
+      expect(
+        within(dialog).queryByText("Running agents will stop."),
+      ).toBeNull();
     },
   );
 
@@ -591,7 +595,9 @@ describe("TeamComputersSection", () => {
     const dialog = await openClaimDialog(user);
 
     await waitFor(() =>
-      expect(within(dialog).queryByText("Running chats will stop.")).toBeNull(),
+      expect(
+        within(dialog).queryByText("Running agents will stop."),
+      ).toBeNull(),
     );
     expect(harness.paramsOf("environment.previewLocalFacts")).toHaveLength(1);
     expect(
@@ -615,7 +621,7 @@ describe("TeamComputersSection", () => {
     await waitFor(() =>
       expect(harness.paramsOf("environment.previewLocalFacts")).toHaveLength(1),
     );
-    expect(within(dialog).queryByText("Running chats will stop.")).toBeNull();
+    expect(within(dialog).queryByText("Running agents will stop.")).toBeNull();
 
     previewLocalFacts.answer = () => {
       throw new Error("The computer did not answer.");
@@ -624,7 +630,7 @@ describe("TeamComputersSection", () => {
 
     expect(harness.paramsOf("environment.previewLocalFacts")).toHaveLength(2);
     expect(
-      await within(dialog).findByText("Running chats will stop."),
+      await within(dialog).findByText("Running agents will stop."),
     ).toBeTruthy();
   });
 

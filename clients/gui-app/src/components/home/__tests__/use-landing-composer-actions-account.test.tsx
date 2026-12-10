@@ -718,7 +718,7 @@ describe("home Send across an account change", () => {
 
     expect(host.sent()).toEqual([]);
     expect(vi.mocked(toast.error)).toHaveBeenCalledWith(
-      "Couldn't create epic.",
+      "Couldn't create task.",
       expect.objectContaining({
         description: "Your message couldn't be saved. Try again.",
       }),
@@ -773,6 +773,92 @@ describe("home Send across an account change", () => {
     expect(host.sent()).toEqual([{ method: "epic.create", account: "user-a" }]);
     expect(draftContainingPrompt()).toBeUndefined();
     expect(draftsHoldingPrompt()).toBe(0);
+  });
+
+  it("reports an unreadable stamp while the original press is current", async () => {
+    const host = createAccountHost({
+      "epic.create": () => ({ roomInfo: null, task: null }),
+    });
+    host.signIn("user-a");
+    await installLandingSendsMain();
+    const ownerRead = holdOwnerRead(host.hostId);
+    const completion = observeSubmissionCompletion();
+    const { send } = mountLanding(host);
+    await ownerRead.started;
+
+    const draftId = useLandingDraftStore.getState().drafts.at(0)?.id;
+    if (draftId === undefined) throw new Error("draft was not created");
+    const editor = editorHandleForPrompt(PROMPT);
+    await editBoundDraftBeforeSubmit(draftId, editor.getJSON());
+    const stampAdmission = waitForMainLandingStamp(draftId);
+    send(editor);
+    const originalStamp = await stampAdmission;
+    expect(desktopSends?.stamps()[draftId]).toEqual(originalStamp);
+    expect(signIn?.auth.chosenSignIn().userId).toBe("user-a");
+    expect(host.sent()).toEqual([]);
+    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
+
+    vi.spyOn(landingSendsPort, "readLandingSendStamps").mockReturnValue(null);
+    await act(async () => {
+      ownerRead.resolve();
+      await completion;
+    });
+
+    expect(host.sent()).toEqual([]);
+    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
+    expect(desktopSends?.stamps()[draftId]).toBeUndefined();
+    expect(draftContainingPrompt()?.id).toBe(draftId);
+    expect(vi.mocked(toast.error)).toHaveBeenCalledWith(
+      "Couldn't create task.",
+      expect.objectContaining({
+        description: "Your message couldn't be saved. Try again.",
+      }),
+    );
+    expect(vi.mocked(toast.error)).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an absent exact stamp silent when the original press is current", async () => {
+    const host = createAccountHost({
+      "epic.create": () => ({ roomInfo: null, task: null }),
+    });
+    host.signIn("user-a");
+    await installLandingSendsMain();
+    const ownerRead = holdOwnerRead(host.hostId);
+    const completion = observeSubmissionCompletion();
+    const { send } = mountLanding(host);
+    await ownerRead.started;
+
+    const draftId = useLandingDraftStore.getState().drafts.at(0)?.id;
+    if (draftId === undefined) throw new Error("draft was not created");
+    const editor = editorHandleForPrompt(PROMPT);
+    await editBoundDraftBeforeSubmit(draftId, editor.getJSON());
+    const stampAdmission = waitForMainLandingStamp(draftId);
+    send(editor);
+    const originalStamp = await stampAdmission;
+    expect(desktopSends?.stamps()[draftId]).toEqual(originalStamp);
+    expect(signIn?.auth.chosenSignIn().userId).toBe("user-a");
+    expect(host.sent()).toEqual([]);
+    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
+
+    expect(
+      landingSendsPort.settleLandingSend({
+        draftId,
+        stamp: originalStamp,
+        outcome: "given-up",
+      }),
+    ).toBe("settled");
+    expect(desktopSends?.stamps()[draftId]).toBeUndefined();
+
+    await act(async () => {
+      ownerRead.resolve();
+      await completion;
+    });
+
+    expect(host.sent()).toEqual([]);
+    expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
+    expect(desktopSends?.stamps()[draftId]).toBeUndefined();
+    expect(draftContainingPrompt()?.id).toBe(draftId);
+    expect(vi.mocked(toast.error)).not.toHaveBeenCalled();
   });
 
   it("does not create after the same user re-enters while owner is unresolved", async () => {

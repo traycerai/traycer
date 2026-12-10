@@ -603,7 +603,7 @@ function reportUnattributedDeliverFailure(
     failures.length === 1 ? { description: failures[0].message } : undefined;
   if (failures.every((failure) => !failure.retryable)) {
     toast.error(
-      "Nothing was delivered — this host can't tell what it's holding for this chat.",
+      "Nothing was delivered — this host can't tell what it's holding for this agent.",
       detail,
     );
     return;

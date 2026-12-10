@@ -20,7 +20,7 @@ export function SubagentContinueAsChatButton(props: {
       onClick={action.run}
       data-testid={props.testId}
     >
-      Continue as chat
+      Continue as an agent
       {action.isPending ? (
         <AgentSpinningDots
           className="ml-1"

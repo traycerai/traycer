@@ -199,7 +199,7 @@ function currentContext(): RequestContext {
   return context;
 }
 
-const NOT_ALLOWED_COPY = "Only someone who can act in this chat can send it.";
+const NOT_ALLOWED_COPY = "Only someone who can act in this agent can send it.";
 
 beforeEach(() => {
   vi.useFakeTimers();

@@ -108,7 +108,7 @@ describe("useCloudChatPayload verdict at dispatch", () => {
     useAuthStore.getState().setUnverifiedSession(PROFILE, CONTEXT);
     const refused = await rendered.result.current.refetch();
     expect(refused.error?.message).toBe(
-      "This session no longer holds a cloud verdict, so the cloud chat read was not sent.",
+      "Your sign-in could not be confirmed, so the saved conversation could not be loaded.",
     );
     expect(refused.error?.method).toBe("epic.readCloudChatPayload");
     expect(fixture.requests.value).toBe(0);

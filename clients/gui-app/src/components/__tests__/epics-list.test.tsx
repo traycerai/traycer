@@ -774,7 +774,7 @@ describe("<EpicsList />", () => {
       code: "FORBIDDEN",
       doorReason: undefined,
       authStatus: "signed-in",
-      headline: "You don't have permission to view these epics.",
+      headline: "You don't have permission to view these tasks.",
     },
   ] as const)(
     "renders the $name headline",

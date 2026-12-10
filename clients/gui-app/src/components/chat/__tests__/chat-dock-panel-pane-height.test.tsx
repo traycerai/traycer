@@ -210,7 +210,9 @@ describe("the pill panel hugs its content, up to a share of the chat pane", () =
     expect(grip.getAttribute("aria-valuemin")).toBe("12");
     expect(grip.getAttribute("aria-valuemax")).toBe("50");
     expect(grip.getAttribute("aria-valuenow")).toBe("33");
-    expect(grip.getAttribute("aria-valuetext")).toBe("33% of the chat pane");
+    expect(grip.getAttribute("aria-valuetext")).toBe(
+      "33% of the conversation pane",
+    );
 
     // Keyboard resize and the double-click reset still land on the same scale.
     fireEvent.keyDown(grip, { key: "ArrowUp" });
@@ -225,7 +227,7 @@ describe("the pill panel hugs its content, up to a share of the chat pane", () =
     fireEvent.doubleClick(grip);
     expect(handle().getAttribute("aria-valuenow")).toBe("33");
     expect(handle().getAttribute("aria-valuetext")).toBe(
-      "33% of the chat pane",
+      "33% of the conversation pane",
     );
   });
 

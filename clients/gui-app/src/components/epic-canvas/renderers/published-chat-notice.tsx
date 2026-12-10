@@ -33,7 +33,7 @@ export function PublishedChatNotice(
       {notice.body.length > 0 && <p className="max-w-md">{notice.body}</p>}
       <ReportIssueAction
         context={createReportIssueContext({
-          title: "Published chat could not be opened",
+          title: "Published agent could not be opened",
           message: notice.title,
           code: null,
           source: "Agent",
@@ -51,7 +51,7 @@ function describe(props: PublishedChatNoticeProps): {
 } {
   if (props.state.kind === "unsupported") {
     return {
-      title: "This device's Traycer is too old to read published chats",
+      title: "This device's Traycer is too old to read published agents",
       body: `Update Traycer here to read the copy ${props.ownerLabel} published.`,
     };
   }

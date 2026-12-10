@@ -295,7 +295,7 @@
     "indexing": "all",
     "metatags": {
       "description": "Traycer docs for Tasks, agents, artifacts, coding agents, models, storage, sync, and IDE extension workflows.",
-      "keywords": "Traycer AI, Traycer, agents, coding agents, chats, Codex, Claude Code, OpenCode, Cursor, artifacts, specs, tickets, stories, reviews",
+      "keywords": "Traycer AI, Traycer, agents, coding agents, Codex, Claude Code, OpenCode, Cursor, artifacts, specs, tickets, stories, reviews",
       "author": "Traycer AI",
       "og:site_name": "Traycer AI Documentation",
       "og:url": "https://docs.traycer.ai",

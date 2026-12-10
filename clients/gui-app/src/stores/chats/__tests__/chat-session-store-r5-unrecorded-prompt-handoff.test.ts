@@ -420,7 +420,7 @@ describe("R5F2: lastCopyPrompts covers a notice created well before disposal", (
       "removed-by-person",
     );
     expect(harness.handle.store.getState().failedSendRestoration?.reason).toBe(
-      "Was removed\nIt was going to run with model gpt-5-codex; the chat uses different settings now, so a resend will not match unless you set them back.",
+      "Was removed\nIt was going to run with model gpt-5-codex; the agent uses different settings now, so a resend will not match unless you set them back.",
     );
 
     harness.handle.dispose();
@@ -434,7 +434,7 @@ describe("R5F2: lastCopyPrompts covers a notice created well before disposal", (
     expect(draft).toBeDefined();
     if (draft === undefined) throw new Error("expected the handed-off draft");
     expect(lastParagraphText(draft.content)).toBe(
-      "Unsent — Was removed\nIt was going to run with model gpt-5-codex; the chat uses different settings now, so a resend will not match unless you set them back.",
+      "Unsent — Was removed\nIt was going to run with model gpt-5-codex; the agent uses different settings now, so a resend will not match unless you set them back.",
     );
   });
 
@@ -456,7 +456,7 @@ describe("R5F2: lastCopyPrompts covers a notice created well before disposal", (
       "RPC_ERROR",
     );
     expect(harness.handle.store.getState().failedSendRestoration?.reason).toBe(
-      "That profile no longer exists. Choose a profile. It was going to run with model gpt-5-codex; the chat uses different settings now, so a resend will not match unless you set them back.",
+      "That profile no longer exists. Choose a profile. It was going to run with model gpt-5-codex; the agent uses different settings now, so a resend will not match unless you set them back.",
     );
 
     harness.handle.dispose();
@@ -470,7 +470,7 @@ describe("R5F2: lastCopyPrompts covers a notice created well before disposal", (
     expect(draft).toBeDefined();
     if (draft === undefined) throw new Error("expected the handed-off draft");
     expect(lastParagraphText(draft.content)).toBe(
-      "Unsent — That profile no longer exists. Choose a profile. It was going to run with model gpt-5-codex; the chat uses different settings now, so a resend will not match unless you set them back.",
+      "Unsent — That profile no longer exists. Choose a profile. It was going to run with model gpt-5-codex; the agent uses different settings now, so a resend will not match unless you set them back.",
     );
   });
 
@@ -490,10 +490,10 @@ describe("R5F2: lastCopyPrompts covers a notice created well before disposal", (
       .getState()
       .errorNotices.find((notice) => notice.clientActionId === clientActionId);
     expect(rejectedNotice?.message).toBe(
-      "Was removed It was going to run with model gpt-5-codex; the chat uses different settings now, so a resend will not match unless you set them back.",
+      "Was removed It was going to run with model gpt-5-codex; the agent uses different settings now, so a resend will not match unless you set them back.",
     );
     expect(harness.handle.store.getState().failedSendRestoration?.reason).toBe(
-      "Was removed It was going to run with model gpt-5-codex; the chat uses different settings now, so a resend will not match unless you set them back.",
+      "Was removed It was going to run with model gpt-5-codex; the agent uses different settings now, so a resend will not match unless you set them back.",
     );
 
     harness.handle.dispose();
@@ -507,7 +507,7 @@ describe("R5F2: lastCopyPrompts covers a notice created well before disposal", (
     expect(draft).toBeDefined();
     if (draft === undefined) throw new Error("expected the handed-off draft");
     expect(lastParagraphText(draft.content)).toBe(
-      "Unsent — Was removed It was going to run with model gpt-5-codex; the chat uses different settings now, so a resend will not match unless you set them back.",
+      "Unsent — Was removed It was going to run with model gpt-5-codex; the agent uses different settings now, so a resend will not match unless you set them back.",
     );
   });
 
@@ -561,7 +561,7 @@ describe("R5F2: lastCopyPrompts covers a notice created well before disposal", (
       "removed-by-person",
     );
     expect(harness.handle.store.getState().failedSendRestoration?.reason).toBe(
-      "Was removed\nIt was going to run with model gpt-5-codex; the chat uses different settings now, so a resend will not match unless you set them back.",
+      "Was removed\nIt was going to run with model gpt-5-codex; the agent uses different settings now, so a resend will not match unless you set them back.",
     );
 
     harness.handle.dispose();
@@ -575,7 +575,7 @@ describe("R5F2: lastCopyPrompts covers a notice created well before disposal", (
     expect(draft).toBeDefined();
     if (draft === undefined) throw new Error("expected the handed-off draft");
     expect(lastParagraphText(draft.content)).toBe(
-      "Unsent — Was removed\nIt was going to run with model gpt-5-codex; the chat uses different settings now, so a resend will not match unless you set them back. A browser annotation was not saved with it.",
+      "Unsent — Was removed\nIt was going to run with model gpt-5-codex; the agent uses different settings now, so a resend will not match unless you set them back. A browser annotation was not saved with it.",
     );
   });
 

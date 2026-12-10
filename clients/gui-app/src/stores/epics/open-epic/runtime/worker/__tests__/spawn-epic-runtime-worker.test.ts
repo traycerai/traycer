@@ -236,13 +236,13 @@ describe("spawnEpicRuntimeWorker", () => {
       ),
     );
 
-    fixture.faultWorker("the epic runtime worker module failed to load");
+    fixture.faultWorker("The task could not finish loading.");
 
     // Routed through the SAME path the bridge `fatal` takes: the relay is told
     // (which is what presents `failed` and its Retry), and the handshake
     // promise is rejected rather than left pending forever.
     expect(relay.fatal).toHaveBeenCalledWith(
-      "the epic runtime worker module failed to load",
+      "The task could not finish loading.",
       null,
     );
     await expect(handle.ready).rejects.toThrow("module failed to load");
@@ -271,7 +271,7 @@ describe("spawnEpicRuntimeWorker", () => {
       ...createFakeWorkerTarget(pair),
       terminate,
       onWorkerFault: (listener) => {
-        listener("the epic runtime worker module failed to load");
+        listener("The task could not finish loading.");
       },
     };
     const relay = { log: vi.fn(), fatal: vi.fn() };
@@ -287,7 +287,7 @@ describe("spawnEpicRuntimeWorker", () => {
     // The visible half still ran immediately, in the same order as a mid-life
     // fatal - the deferral moves the TEARDOWN, not the presentation.
     expect(relay.fatal).toHaveBeenCalledWith(
-      "the epic runtime worker module failed to load",
+      "The task could not finish loading.",
       null,
     );
     // And the deferred teardown was discharged rather than dropped: a fatal

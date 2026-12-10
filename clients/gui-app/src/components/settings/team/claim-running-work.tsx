@@ -3,12 +3,12 @@ import { useClaimRunningChats } from "./claim-running-chats";
 
 function claimRunningChatsLine(chats: number): string {
   return chats === 1
-    ? "1 chat is running and will stop."
-    : `${chats} chats are running and will stop.`;
+    ? "1 agent is running and will stop."
+    : `${chats} agents are running and will stop.`;
 }
 
 // Never the nothing-running form: an unread count is not 0.
-const claimRunningChatsNotKnownLine = "Running chats will stop.";
+const claimRunningChatsNotKnownLine = "Running agents will stop.";
 
 export function ClaimRunningWork(props: {
   readonly hostId: string | null;

@@ -177,7 +177,7 @@ export function formatHostNotificationPresentation(
                 },
                 undefined,
               )
-            : "You were invited to an epic",
+            : "You were invited to a task",
       };
     case "collab.role.changed":
       return {
@@ -193,7 +193,7 @@ export function formatHostNotificationPresentation(
                 },
                 undefined,
               )
-            : "Your role in an epic changed",
+            : "Your role in a task changed",
       };
     case "collab.revoked":
       return {
@@ -208,7 +208,7 @@ export function formatHostNotificationPresentation(
                 },
                 undefined,
               )
-            : "Your access to an epic was removed",
+            : "Your access to a task was removed",
       };
     case "collab.thread.created":
       return {
@@ -295,7 +295,7 @@ export function notificationHooksRemovedMessage(
 }
 
 const SANDBOX_FILES_LINE =
-  "Files on this sandbox cannot be recovered; published chats stay readable.";
+  "Files on this sandbox cannot be recovered; published conversations stay readable.";
 
 /** The confirmed event's clock time in the viewer's current time zone. */
 function sandboxEventTime(at: number): string {
