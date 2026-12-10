@@ -1264,9 +1264,13 @@ describe("AssistantMessageBody, a bot's message to the person in the Detailed vi
     );
 
     const message = screen.getByTestId("person-message-text");
-    expect(message.textContent).toBe(
-      "The migration is done; nothing else is needed.",
-    );
+    // What is seen, skipping the screen-reader-only label the card's words
+    // became: the message alone.
+    const seen = [...message.children]
+      .filter((child) => !child.classList.contains("sr-only"))
+      .map((child) => child.textContent);
+    expect(seen).toEqual(["The migration is done; nothing else is needed."]);
+    expect(message.querySelector(".sr-only")?.textContent).toBe("Sent message");
     expect(screen.getByText("Here is the answer.")).toBeTruthy();
     expect(screen.queryByText("Message to you")).toBeNull();
     expect(screen.queryByRole("button", { name: /Sent message/ })).toBeNull();
