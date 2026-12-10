@@ -1,4 +1,4 @@
-import { useMutation, type UseMutationResult } from "@tanstack/react-query";
+import { type UseMutationResult } from "@tanstack/react-query";
 import {
   HostRpcError,
   HostMethodVersionUnsatisfiedError,
@@ -21,6 +21,13 @@ import {
   withHostMutationLifecycleBoundary,
 } from "@/hooks/host/use-host-query";
 import { withHostQueryErrorBoundary } from "@/lib/query/host-query-error-boundary";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import {
+  sendOnPress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
 import {
   useProviderSignInRecording,
   type SignInRequestRecorder,
@@ -342,13 +349,22 @@ function updateAmbientRetention(
 // prove the Antigravity ambient await used the fixed completion contract.
 const guardedAmbientAnswers = new WeakSet<AwaitLoginAnswer>();
 
+/**
+ * Every ask and the recording go out only on the press's sign-in. Once it
+ * has ended, the recording and the ask after it end as a refused session's
+ * do (`session-ended`), and the answer already in hand stands.
+ */
 async function awaitWithRecording(
   client: HostClient<HostRpcRegistry>,
   variables: AwaitLoginVariables,
   recordSignInRequest: SignInRequestRecorder,
-  mode: { readonly targeted: boolean; readonly ambientReconnect: boolean },
+  call: {
+    readonly targeted: boolean;
+    readonly ambientReconnect: boolean;
+    readonly press: WritePress;
+  },
 ): Promise<AwaitLoginAnswer> {
-  const { targeted, ambientReconnect } = mode;
+  const { targeted, ambientReconnect, press } = call;
   let guardedAnswer = false;
   const ask = (request: AwaitLoginRequest): Promise<AwaitLoginResponse> =>
     askAcrossHostAway(client, variables.signal, async () => {
@@ -374,12 +390,14 @@ async function awaitWithRecording(
         return null;
       }
       const send = (requireCapability: boolean): Promise<AwaitLoginResponse> =>
-        client.requestWithOptions("providers.awaitLogin", request, {
-          responseTimeoutMs: PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS,
-          idempotencyKey: null,
-          requiredHostMethodVersion: requirement(requireCapability),
-          signal: variables.signal,
-        });
+        sendOnPress(press, "providers.awaitLogin", null, () =>
+          client.requestWithOptions("providers.awaitLogin", request, {
+            responseTimeoutMs: PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS,
+            idempotencyKey: null,
+            requiredHostMethodVersion: requirement(requireCapability),
+            signal: variables.signal,
+          }),
+        );
       try {
         const response = await send(guarded);
         guardedAnswer = guarded;
@@ -403,14 +421,27 @@ async function awaitWithRecording(
   const answer = await ask(variables.request);
   const signInRequest = signInRequestToRecord(answer);
   if (signInRequest === null) return answerWithProof(answer, null);
-  const recording = await recordSignInRequest(signInRequest, variables.signal);
+  const recording = await sendOnPress(
+    press,
+    "providers.recordSignInRequest",
+    null,
+    () => recordSignInRequest(signInRequest, variables.signal),
+  ).catch((error: unknown): SignInRecording => {
+    if (error instanceof SettingsSaveSignInEndedError)
+      return { kind: "ended", reason: "session-ended" };
+    throw error;
+  });
   if (recording.kind === "ended") {
     return answerWithProof(answer, recording.reason);
   }
   const next = await ask({
     ...variables.request,
     recordedOperationId: recording.recordedOperationId,
+  }).catch((error: unknown) => {
+    if (error instanceof SettingsSaveSignInEndedError) return null;
+    throw error;
   });
+  if (next === null) return answerWithProof(answer, "session-ended");
   // Asked again for the id just recorded: the computer ignored it, so the
   // step ends here rather than recording or asking once more.
   const askedAgain =
@@ -536,42 +567,14 @@ function useProvidersAwaitLoginCore(
   const queryClient = useQueryClient();
   const recordSignInRequest = useProviderSignInRecording();
   const client = args.client;
-  return useMutation<
+  const capturePress = useWritePress();
+  return usePressCapturedMutation<
     AwaitLoginAnswer,
     HostRpcError,
     AwaitLoginVariables,
+    WritePress,
     AwaitLoginContext
-  >({
-    // Long-poll: the host holds the response until the OAuth child
-    // terminates (bounded by its own 3-minute login timeout). The default
-    // ~30 s frame timeout would abandon a healthy sign-in as soon as the
-    // user takes longer than that in the browser.
-    mutationFn: (variables) =>
-      withHostQueryErrorBoundary("providers.awaitLogin", async () => {
-        if (client === null) {
-          return Promise.reject<AwaitLoginAnswer>(
-            hostClientUnavailableError("providers.awaitLogin"),
-          );
-        }
-        const retainable =
-          ambientReconnect &&
-          variables.request.providerId === "antigravity" &&
-          variables.request.profileId === null;
-        if (retainable) {
-          const hostId = client.getActiveHostId();
-          if (hostId !== null) {
-            const detached = detachedAmbientAwaits.get(hostId);
-            detachedAmbientAwaits.delete(hostId);
-            if (detached !== undefined) {
-              for (const controller of detached) controller.abort();
-            }
-          }
-        }
-        return awaitWithRecording(client, variables, recordSignInRequest, {
-          targeted,
-          ambientReconnect,
-        });
-      }),
+  >(capturePress, {
     ...withHostMutationLifecycleBoundary<
       AwaitLoginAnswer,
       AwaitLoginVariables,
@@ -703,5 +706,36 @@ function useProvidersAwaitLoginCore(
         toastFromHostError(error, "Couldn't confirm sign-in.");
       },
     }),
+    // Long-poll: the host holds the response until the OAuth child
+    // terminates (bounded by its own 3-minute login timeout). The default
+    // ~30 s frame timeout would abandon a healthy sign-in as soon as the
+    // user takes longer than that in the browser.
+    mutationFn: (variables, write) =>
+      withHostQueryErrorBoundary("providers.awaitLogin", async () => {
+        if (client === null) {
+          return Promise.reject<AwaitLoginAnswer>(
+            hostClientUnavailableError("providers.awaitLogin"),
+          );
+        }
+        const retainable =
+          ambientReconnect &&
+          variables.request.providerId === "antigravity" &&
+          variables.request.profileId === null;
+        if (retainable) {
+          const hostId = client.getActiveHostId();
+          if (hostId !== null) {
+            const detached = detachedAmbientAwaits.get(hostId);
+            detachedAmbientAwaits.delete(hostId);
+            if (detached !== undefined) {
+              for (const controller of detached) controller.abort();
+            }
+          }
+        }
+        return awaitWithRecording(client, variables, recordSignInRequest, {
+          targeted,
+          ambientReconnect,
+          press: write,
+        });
+      }),
   });
 }

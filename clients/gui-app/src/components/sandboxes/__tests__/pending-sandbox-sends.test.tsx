@@ -1123,7 +1123,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       ).toBe(false);
 
       act(() => {
-        useNewConversationModalStore.getState().clearDraft("epic-1");
+        useNewConversationModalStore.getState().clearDraft("epic-1", null);
         useNewConversationModalStore
           .getState()
           .setSelection("epic-1", { from: 1, to: 1 });
@@ -3888,7 +3888,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     mount();
     expect(
       await within(screen.getByTestId("sandbox-refusal-line")).findByText(
-        "Update the host to start a chat with this capture.",
+        "Update the host to start an agent with this capture.",
       ),
     ).toBeDefined();
     expect(createChatCalls()).toEqual([]);
@@ -4184,7 +4184,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     ).toEqual(claim?.input);
     expect(
       await screen.findByText(
-        "Update the host to start a chat with this capture.",
+        "Update the host to start an agent with this capture.",
       ),
     ).toBeDefined();
   });
@@ -4241,6 +4241,46 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     expect(attachmentsByHash).toBe(true);
     expect(imageNodes(content)[0].attrs?.b64content).toBeUndefined();
     expect(imageNodes(content)[0].attrs?.hash).toBe(hash);
+  });
+
+  it("resumes an owner image upload after A to B to A during the held image read", async () => {
+    const hash = await putAndEnd(
+      landingImageStore.startImageWrite(),
+      IMAGE_BYTES,
+    );
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<
+      Uint8Array<ArrayBuffer> | undefined
+    >();
+    const read = vi.spyOn(landingImageStore, "getImageBytes");
+    read.mockImplementationOnce(() => {
+      started.resolve();
+      return release.promise;
+    });
+    onTestFinished(() => {
+      release.resolve(undefined);
+      read.mockRestore();
+    });
+    seed({
+      ...SEEDED,
+      send: { content: withImage(hash) },
+      phase: "handoff",
+      created: true,
+    });
+    recordNegotiatedHostManifest(SANDBOX_HOST, {
+      "epic.createChat": { major: 1, minor: 2 },
+    });
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+    await started.promise;
+
+    mocks.requestContextUserId = "user-b";
+    mocks.requestContextUserId = "user-1";
+    release.resolve(IMAGE_BYTES);
+
+    await untilLanded(() => createChatCalls().length > 0);
+    expect(mocks.wire).toEqual([`drafts.putBlob:${hash}`, "epic.createChat"]);
+    expect(createChatCalls()).toHaveLength(1);
   });
 
   it("sends nothing and offers Retry when an image's bytes are nowhere on this device", async () => {

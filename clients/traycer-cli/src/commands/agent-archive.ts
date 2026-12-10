@@ -125,7 +125,7 @@ function remapArchiveError(err: unknown, agentId: string): unknown {
   if (err.message.startsWith(RECORD_NOT_FOUND_PREFIX)) {
     return cliError({
       code: CLI_ERROR_CODES.AGENT_RECORD_NOT_FOUND,
-      message: `traycer: no agent with id ${agentId} in this epic.`,
+      message: `traycer: no agent with id ${agentId} in this task.`,
       details: null,
       exitCode: 1,
     });

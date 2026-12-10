@@ -38,6 +38,7 @@ import {
   BROWSER_FORGET_LEDGER_MAX_DOMAINS,
   type BrowserCookieKey,
 } from "@traycer/protocol/host/browser/contracts";
+import { cookieDomainInScope } from "@traycer/protocol/host/browser/registrable-domain";
 import type { LoginImportScan } from "@traycer-clients/shared/platform/browser-view";
 import { matchesDomainFilter } from "../../__tests__/cookie-jar-fixture";
 import { MAX_LOGIN_IMPORT_FILE_BYTES } from "../bounded-file";
@@ -456,8 +457,7 @@ class FakeLoginImportSession implements LoginImportJarSession {
   }
 
   namesUnderDomain(domain: string): readonly string[] {
-    return this.jar
-      .filter((cookie) => matchesDomainFilter(cookie.domain ?? "", domain))
+    return this.cookiesUnderDomain(domain)
       .map((cookie) => cookie.name)
       .sort();
   }
@@ -466,7 +466,7 @@ class FakeLoginImportSession implements LoginImportJarSession {
    * than the name - e.g. which scope (host-only vs domain) survived. */
   cookiesUnderDomain(domain: string): readonly Cookie[] {
     return this.jar.filter((cookie) =>
-      matchesDomainFilter(cookie.domain ?? "", domain),
+      cookieDomainInScope(cookie.domain ?? "", domain),
     );
   }
 }
@@ -1025,6 +1025,33 @@ describe("import - per-domain replace", () => {
     expect(session.namesUnderDomain("domain-b.com")).toEqual(["legacy-b"]);
     // domain-a's old cookie is gone, replaced by the two imported ones.
     expect(session.namesUnderDomain("domain-a.com")).toEqual(["csrf", "sid"]);
+  });
+
+  it("removes the site's existing cookies on the hosts under it too", async () => {
+    const homeDir = await makeTempDir("login-import-replace-subdomain-");
+    await createDarwinChromeSource(
+      homeDir,
+      [domainCookieRow(".domain-a.com", "sid", { kind: "plain", value: "a1" })],
+      23,
+    );
+    const session = new FakeLoginImportSession([
+      cookieFixture("old-www", "www.domain-a.com"),
+    ]);
+    const { service } = buildHarness(
+      { platform: "darwin", homeDir, snapshotRoot: await makeTempDir("snap-") },
+      session,
+    );
+    const { sourceId, scan } = await scanChromeSource(service);
+
+    const result = await service.import({
+      sourceId,
+      scanId: scan.scanId,
+      domains: ["domain-a.com"],
+      includeDeviceBound: false,
+    });
+
+    expect(result).toMatchObject({ status: "imported", replacedSites: 1 });
+    expect(session.names()).toEqual(["sid"]);
   });
 });
 
@@ -3276,6 +3303,55 @@ describe("import - refuses to write when saving is turned off during the prompt"
     expect(session.setCalls).toEqual([]);
     expect(releaseHostOwnedKeys).not.toHaveBeenCalled();
     expect(clearedSites).toEqual([]);
+  });
+});
+
+describe("import - refuses to write once the account it was confirmed for has switched", () => {
+  // An account switch holds the jar barrier too. One that was waiting on
+  // other jar work when the person confirmed runs ahead of the import's
+  // write, which then finds `primary` on the next account's jar, ledger and
+  // remembered origins.
+  it("writes nothing into either account's jar, and clears and pushes nothing", async () => {
+    const homeDir = await makeTempDir("login-import-account-switch-");
+    await createDarwinChromeSource(
+      homeDir,
+      [domainCookieRow(".switched.com", "sid", { kind: "plain", value: "v" })],
+      23,
+    );
+    const confirmedJar = new FakeLoginImportSession([]);
+    const nextJar = new FakeLoginImportSession([]);
+    let durableJar = confirmedJar;
+    const pushJarToHosts = vi.fn(async (): Promise<number> => 0);
+    const { service, clearedSites } = buildHarness(
+      {
+        platform: "darwin",
+        homeDir,
+        snapshotRoot: await makeTempDir("snap-"),
+        getDurableSession: () => durableJar,
+        serializeJarWrite: async <T>(
+          action: (signal: AbortSignal) => Promise<T>,
+        ): Promise<T> => {
+          durableJar = nextJar;
+          return action(new AbortController().signal);
+        },
+        pushJarToHosts,
+      },
+      confirmedJar,
+    );
+    const { sourceId, scan } = await scanChromeSource(service);
+
+    const result = await service.import({
+      sourceId,
+      scanId: scan.scanId,
+      domains: ["switched.com"],
+      includeDeviceBound: false,
+    });
+
+    expect(result).toEqual({ status: "cancelled" });
+    expect(confirmedJar.setCalls).toEqual([]);
+    expect(nextJar.setCalls).toEqual([]);
+    expect(clearedSites).toEqual([]);
+    expect(pushJarToHosts).not.toHaveBeenCalled();
   });
 });
 

@@ -438,7 +438,7 @@ describe("epic-projector", () => {
     const id = createArtifactInDocForTests(handle.doc, "chat", null);
     const state = handle.store.getState();
     expect(state.chats.allIds).toContain(id);
-    expect(state.chats.byId[id].title).toBe("New chat");
+    expect(state.chats.byId[id].title).toBe("New agent");
     expect(state.tree.nodeById[id].type).toBe("chat");
     handle.dispose();
   });

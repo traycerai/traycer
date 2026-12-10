@@ -200,7 +200,7 @@ vi.mock(
                     props.onSelectNewChat?.();
                   }}
                 >
-                  New chat
+                  New agent
                 </button>
               )}
             </div>
@@ -373,21 +373,21 @@ describe("a selected range's action bar", () => {
   const chatOne = (): HTMLElement | null =>
     screen.queryByRole("menuitem", { name: "Chat one" });
 
-  it("offers Send to chat for a range of source text, with no formatting controls", async () => {
+  it("offers Send to agent for a range of source text, with no formatting controls", async () => {
     mountOverlay();
     select(LITERAL);
     expect(
-      await screen.findByRole("button", { name: "Send to chat" }),
+      await screen.findByRole("button", { name: "Send to agent" }),
     ).toBeDefined();
     expect(formatting()).toBeNull();
     expect(screen.queryByRole("button", { name: "Bold" })).toBeNull();
   });
 
-  it("offers Send to chat, and no formatting, for a range the page generated", async () => {
+  it("offers Send to agent, and no formatting, for a range the page generated", async () => {
     mountOverlay();
     select(GENERATED);
     expect(
-      await screen.findByRole("button", { name: "Send to chat" }),
+      await screen.findByRole("button", { name: "Send to agent" }),
     ).toBeDefined();
     expect(formatting()).toBeNull();
   });
@@ -395,14 +395,14 @@ describe("a selected range's action bar", () => {
   it("sits in the pane around the frame", async () => {
     mountOverlay();
     select(LITERAL);
-    const button = await screen.findByRole("button", { name: "Send to chat" });
+    const button = await screen.findByRole("button", { name: "Send to agent" });
     expect(stage?.contains(button)).toBe(true);
   });
 
-  it("lists the chats only in the popover that Send to chat opens", async () => {
+  it("lists the chats only in the popover that Send to agent opens", async () => {
     mountOverlay();
     select(LITERAL);
-    const button = await screen.findByRole("button", { name: "Send to chat" });
+    const button = await screen.findByRole("button", { name: "Send to agent" });
     expect(chatOne()).toBeNull();
 
     fireEvent.click(button);
@@ -415,7 +415,7 @@ describe("a selected range's action bar", () => {
   it("attaches nothing until a chat is chosen from the popover", async () => {
     mountOverlay();
     select(LITERAL);
-    const button = await screen.findByRole("button", { name: "Send to chat" });
+    const button = await screen.findByRole("button", { name: "Send to agent" });
     // An attach started by opening would run through the mutation's promise
     // chain, so the click is awaited inside act to flush that interaction's work.
     // The opened roster is the phase observed; this does not bound later
@@ -440,7 +440,7 @@ describe("a selected range's action bar", () => {
       document.querySelector("[data-canvas-selection-action]");
     mountOverlay();
     select(LITERAL);
-    await screen.findByRole("button", { name: "Send to chat" });
+    await screen.findByRole("button", { name: "Send to agent" });
     expect(bar()?.classList.contains("invisible")).toBe(false);
 
     act(() => {
@@ -467,13 +467,13 @@ describe("a selected range's action bar", () => {
       useAnchoredDraftStore.getState().clearDraft(SCOPE.epicId, "draft-1");
     });
     expect(bar()?.classList.contains("invisible")).toBe(false);
-    expect(screen.getByRole("button", { name: "Send to chat" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Send to agent" })).toBeDefined();
   });
 });
 
 describe("attaching a selected range to a chat", () => {
   function chooseChatOne(): void {
-    fireEvent.click(screen.getByRole("button", { name: "Send to chat" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send to agent" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Chat one" }));
   }
   // A successful attach ends in onSuccess, which reveals the chat and closes
@@ -493,7 +493,7 @@ describe("attaching a selected range to a chat", () => {
   it("attaches a record carrying the range, its quote and where it sits in the source", async () => {
     mountOverlay();
     select(LITERAL);
-    await screen.findByRole("button", { name: "Send to chat" });
+    await screen.findByRole("button", { name: "Send to agent" });
     await addToChat();
 
     expect(outside.attach.mock.calls[0][0]).toMatchObject({
@@ -524,7 +524,7 @@ describe("attaching a selected range to a chat", () => {
   it("reveals the chat it attached to and closes the popover", async () => {
     mountOverlay();
     select(LITERAL);
-    await screen.findByRole("button", { name: "Send to chat" });
+    await screen.findByRole("button", { name: "Send to agent" });
     await addToChat();
     expect(outside.reveal).toHaveBeenCalledWith("chat-1");
     expect(screen.queryByRole("menuitem", { name: "Chat one" })).toBeNull();
@@ -542,7 +542,7 @@ describe("attaching a selected range to a chat", () => {
     });
     mountOverlay();
     select(LITERAL);
-    await screen.findByRole("button", { name: "Send to chat" });
+    await screen.findByRole("button", { name: "Send to agent" });
     await addToChat();
     expect(outside.attach).toHaveBeenCalledOnce();
 
@@ -608,7 +608,7 @@ describe("attaching a selected range to a chat", () => {
     outside.menuExit.hold = true;
     mountOverlay();
     select(LITERAL);
-    await screen.findByRole("button", { name: "Send to chat" });
+    await screen.findByRole("button", { name: "Send to agent" });
     expect(
       document.querySelector("[data-canvas-selection-outline]"),
     ).not.toBeNull();
@@ -652,7 +652,7 @@ describe("attaching a selected range to a chat", () => {
     };
     mountOverlay();
     select(LITERAL);
-    await screen.findByRole("button", { name: "Send to chat" });
+    await screen.findByRole("button", { name: "Send to agent" });
     await addToChat();
 
     expect(outside.capture.current.captureRegion).toHaveBeenCalledOnce();
@@ -663,7 +663,7 @@ describe("attaching a selected range to a chat", () => {
     outside.source.current = null;
     mountOverlay();
     select(LITERAL);
-    await screen.findByRole("button", { name: "Send to chat" });
+    await screen.findByRole("button", { name: "Send to agent" });
     chooseChatOne();
 
     // The refusal never reveals or closes the popover; its completion is the alert.
@@ -677,7 +677,7 @@ describe("attaching a selected range to a chat", () => {
     outside.source.current = null;
     mountOverlay();
     select(GENERATED);
-    await screen.findByRole("button", { name: "Send to chat" });
+    await screen.findByRole("button", { name: "Send to agent" });
     await addToChat();
 
     const record = attachedRecord();
@@ -699,7 +699,7 @@ describe("attaching a selected range to a chat", () => {
         marker: 0,
       }),
     );
-    await screen.findByRole("button", { name: "Send to chat" });
+    await screen.findByRole("button", { name: "Send to agent" });
     await addToChat();
     expect(attachedRecord().elements[0]).toMatchObject({
       textRange: { quote: "BIG" },
@@ -721,10 +721,10 @@ describe("the selection bar and its keyboard", () => {
     marker: 3,
   });
 
-  it("offers Send to chat with no Element actions menu beside it", async () => {
+  it("offers Send to agent with no Element actions menu beside it", async () => {
     mountOverlay();
     select(LITERAL);
-    await screen.findByRole("button", { name: "Send to chat" });
+    await screen.findByRole("button", { name: "Send to agent" });
     expect(
       screen.queryByRole("button", { name: "Element actions" }),
     ).toBeNull();
@@ -736,7 +736,7 @@ describe("the selection bar and its keyboard", () => {
       .spyOn(bridge, "literalAncestor")
       .mockResolvedValue(SECTION);
     select(LITERAL);
-    await screen.findByRole("button", { name: "Send to chat" });
+    await screen.findByRole("button", { name: "Send to agent" });
 
     fireEvent.keyDown(shield(), { key: "Enter" });
     expect(literalAncestor).not.toHaveBeenCalled();
@@ -757,7 +757,7 @@ describe("the selection bar and its keyboard", () => {
       canvasElement({ tagName: "body", selector: "body", tid: null }),
     );
     select(LITERAL);
-    await screen.findByRole("button", { name: "Send to chat" });
+    await screen.findByRole("button", { name: "Send to agent" });
 
     fireEvent.keyDown(shield(), { key: "Enter", shiftKey: true });
     await waitFor(() => {
@@ -768,13 +768,13 @@ describe("the selection bar and its keyboard", () => {
 
 describe("sending a selected range to a new chat", () => {
   const newChat = (): HTMLElement | null =>
-    screen.queryByRole("menuitem", { name: "New chat" });
+    screen.queryByRole("menuitem", { name: "New agent" });
 
   async function openPicker(): Promise<void> {
     mountOverlay();
     select(LITERAL);
     fireEvent.click(
-      await screen.findByRole("button", { name: "Send to chat" }),
+      await screen.findByRole("button", { name: "Send to agent" }),
     );
   }
 
@@ -784,7 +784,7 @@ describe("sending a selected range to a new chat", () => {
     });
     await openPicker();
 
-    fireEvent.click(screen.getByRole("menuitem", { name: "New chat" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "New agent" }));
 
     await waitFor(() => {
       expect(useNewConversationModalOpenStore.getState().request).toEqual({
@@ -807,7 +807,7 @@ describe("sending a selected range to a new chat", () => {
   it.each([
     ["a host below the minor", { major: 1, minor: 4 }],
     ["a host that has not negotiated", null],
-  ])("offers no New chat for %s", async (_name, version) => {
+  ])("offers no New agent for %s", async (_name, version) => {
     if (version !== null)
       recordNegotiatedHostManifest(SCOPE.hostId, {
         "epic.createChat": version,

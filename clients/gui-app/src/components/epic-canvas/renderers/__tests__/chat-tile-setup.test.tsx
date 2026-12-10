@@ -981,7 +981,7 @@ describe("<ChatTileErrorNoticeToasts />", () => {
       title: "Agent action failed",
       message: null,
       code: null,
-      source: "Chat",
+      source: "Agent",
     });
     expect(
       JSON.stringify(useDesktopDialogStore.getState().reportIssueContext),
@@ -1384,7 +1384,7 @@ describe("<ChatTileErrorNoticeToasts />", () => {
     });
     expect(useDesktopDialogStore.getState().reportIssueContext).toMatchObject({
       title: "Agent action failed",
-      source: "Chat",
+      source: "Agent",
     });
     // ...and suppresses sonner's dismissal, so the only copy stays on screen.
     expect(preventDefault).toHaveBeenCalled();

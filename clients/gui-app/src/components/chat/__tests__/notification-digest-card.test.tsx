@@ -100,7 +100,7 @@ describe("<NotificationDigestCard />", () => {
     expect(entityChips).toEqual([
       "Task: Ship the release",
       "Bot",
-      "Chat: Planning",
+      "Agent: Planning",
     ]);
 
     expect(

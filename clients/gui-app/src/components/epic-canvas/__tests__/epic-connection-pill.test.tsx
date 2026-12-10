@@ -428,22 +428,22 @@ describe("<EpicConnectionPill />", () => {
   it("moves active chat backup into the top-right dot tooltip", async () => {
     mocks.chatBackupStatus = {
       severity: "activity",
-      tooltip: "Backing up chats",
-      ariaLabel: "Backing up chats",
+      tooltip: "Backing up agents",
+      ariaLabel: "Backing up agents",
     };
     renderPill("synced");
 
     const pill = screen.getByRole<HTMLButtonElement>("button");
     expect(pill.textContent).toBe("");
-    expect(pill.getAttribute("aria-label")).toBe("Backing up chats");
-    await expectTooltip("Backing up chats");
+    expect(pill.getAttribute("aria-label")).toBe("Backing up agents");
+    await expectTooltip("Backing up agents");
   });
 
   it("turns the dot amber when chat backup is failing", async () => {
     mocks.chatBackupStatus = {
       severity: "warning",
-      tooltip: "Chat backup failing · 1 chat not backed up",
-      ariaLabel: "Chat backup failing · 1 chat not backed up",
+      tooltip: "Agent backup failing · 1 agent not backed up",
+      ariaLabel: "Agent backup failing · 1 agent not backed up",
     };
     renderPill("syncing");
 
@@ -454,9 +454,9 @@ describe("<EpicConnectionPill />", () => {
       "bg-amber-500",
     );
     expect(screen.getByRole("status").textContent).toBe(
-      "Chat backup failing · 1 chat not backed up",
+      "Agent backup failing · 1 agent not backed up",
     );
-    await expectTooltip("Chat backup failing · 1 chat not backed up");
+    await expectTooltip("Agent backup failing · 1 agent not backed up");
   });
 
   it("turns amber for sustained remote-terminal catalog degradation without flashing during the local-first frame", () => {
@@ -532,8 +532,8 @@ describe("<EpicConnectionPill />", () => {
     // the one degraded plane, the hover stays a single sentence.
     mocks.chatBackupStatus = {
       severity: "activity",
-      tooltip: "Backing up chats",
-      ariaLabel: "Backing up chats",
+      tooltip: "Backing up agents",
+      ariaLabel: "Backing up agents",
     };
     mocks.commGraphFeedHealth = {
       severity: "warning",
@@ -571,8 +571,8 @@ describe("<EpicConnectionPill />", () => {
   it("shows the highest severity across artifact sync and chat backup", async () => {
     mocks.chatBackupStatus = {
       severity: "warning",
-      tooltip: "Chat backup failing · 1 chat not backed up",
-      ariaLabel: "Chat backup failing · 1 chat not backed up",
+      tooltip: "Agent backup failing · 1 agent not backed up",
+      ariaLabel: "Agent backup failing · 1 agent not backed up",
     };
     renderPill("offline");
 
@@ -585,15 +585,15 @@ describe("<EpicConnectionPill />", () => {
     // on hover.
     expect(await tooltipLines()).toEqual([
       OFFLINE_COPY,
-      "Chat backup failing · 1 chat not backed up",
+      "Agent backup failing · 1 agent not backed up",
     ]);
   });
 
   it("keeps artifact status when warning severities tie", async () => {
     mocks.chatBackupStatus = {
       severity: "warning",
-      tooltip: "Chat backup failing · 1 chat not backed up",
-      ariaLabel: "Chat backup failing · 1 chat not backed up",
+      tooltip: "Agent backup failing · 1 agent not backed up",
+      ariaLabel: "Agent backup failing · 1 agent not backed up",
     };
     mocks.hostTransportStatus = "connecting";
     renderPill("connecting");
@@ -603,7 +603,7 @@ describe("<EpicConnectionPill />", () => {
     expect(pill.textContent).toContain("Connecting…");
     expect(await tooltipLines()).toEqual([
       "Connecting to server",
-      "Chat backup failing · 1 chat not backed up",
+      "Agent backup failing · 1 agent not backed up",
     ]);
   });
 
@@ -636,8 +636,8 @@ describe("<EpicConnectionPill />", () => {
   it("keeps chat backup when it ties with the comm-graph feed - the earlier source wins", () => {
     mocks.chatBackupStatus = {
       severity: "warning",
-      tooltip: "Chat backup failing · 1 chat not backed up",
-      ariaLabel: "Chat backup failing · 1 chat not backed up",
+      tooltip: "Agent backup failing · 1 agent not backed up",
+      ariaLabel: "Agent backup failing · 1 agent not backed up",
     };
     mocks.commGraphFeedHealth = COMM_GRAPH_HEALTH;
     renderPill("syncing");
@@ -1009,8 +1009,8 @@ describe("<EpicConnectionPill />", () => {
       mocks.presenceDegraded = "stream-down";
       mocks.chatBackupStatus = {
         severity: "warning",
-        tooltip: "Chat backup failing · 1 chat not backed up",
-        ariaLabel: "Chat backup failing · 1 chat not backed up",
+        tooltip: "Agent backup failing · 1 agent not backed up",
+        ariaLabel: "Agent backup failing · 1 agent not backed up",
       };
       renderPill("synced");
 
@@ -1180,8 +1180,8 @@ describe("<EpicConnectionPill />", () => {
       };
       mocks.chatBackupStatus = {
         severity: "warning",
-        tooltip: "Chat backup failing · 1 chat not backed up",
-        ariaLabel: "Chat backup failing · 1 chat not backed up",
+        tooltip: "Agent backup failing · 1 agent not backed up",
+        ariaLabel: "Agent backup failing · 1 agent not backed up",
       };
       renderPill("synced");
 

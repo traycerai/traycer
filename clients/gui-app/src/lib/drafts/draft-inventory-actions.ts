@@ -1,4 +1,10 @@
 import {
+  blobClientOnPress,
+  sendOnPress,
+  writePressEnded,
+  type WritePress,
+} from "@/hooks/use-write-press";
+import {
   draftMirrorRequestLifetime,
   draftMirrorWriteIsCurrent,
   draftMirrorWriteSignal,
@@ -97,16 +103,19 @@ type DraftClient = VersionedHostRequester<HostRpcRegistry> | null;
  * Undo returns whether it restored the local buffer.
  */
 /** An undo offered before a clear in any window restores nothing after it. */
-function untilCleared(undo: () => boolean): () => boolean {
+function untilCleared(
+  undo: (press: WritePress) => boolean,
+): (press: WritePress) => boolean {
   const offeredAt = preferenceStorage.writeClearRevision();
-  return () => preferenceStorage.writeClearRevision() === offeredAt && undo();
+  return (press) =>
+    preferenceStorage.writeClearRevision() === offeredAt && undo(press);
 }
 
 export type DraftRowDeleteOutcome =
   | { readonly deleted: false }
   | {
       readonly deleted: true;
-      readonly undo: (() => boolean) | null;
+      readonly undo: ((press: WritePress) => boolean) | null;
       readonly expireUndo?: () => void;
     };
 
@@ -164,7 +173,7 @@ export function openChatDraftRow(
           id: row.chatId,
           instanceId: uuidv4(),
           type: "chat",
-          name: row.chatTitle ?? "Chat",
+          name: row.chatTitle ?? "Agent",
           hostId: row.ownerHostId,
         },
       },
@@ -387,9 +396,13 @@ export function deleteComposerDraftRow(
   const cleared = readComposerDraftSnapshot(address);
   const undo = row.foreign
     ? null
-    : untilCleared(() => {
+    : untilCleared((press) => {
         if (readComposerDraftSnapshot(address) !== cleared) return false;
-        restoreComposerDraft(address, before, row.ownerHostId, client);
+        restoreComposerDraft(address, before, {
+          hostId: row.ownerHostId,
+          client,
+          press,
+        });
         return true;
       });
   if (row.ownerHostId === null) return { deleted: true, undo };
@@ -463,9 +476,13 @@ export function deleteComposerDraftRow(
 function restoreComposerDraft(
   address: ChatDraftAddress,
   before: DraftState,
-  ownerHostId: string | null,
-  client: DraftClient,
+  owner: {
+    readonly hostId: string | null;
+    readonly client: DraftClient;
+    readonly press: WritePress;
+  },
 ): void {
+  const { hostId: ownerHostId, client, press } = owner;
   useComposerDraftStore
     .getState()
     .replaceDraft(address, before.content, before.selection);
@@ -476,7 +493,7 @@ function restoreComposerDraft(
   const after = readComposerDraftSnapshot(address);
   if (after.draftId === null) return;
   void publishRestoredDraft(
-    { hostId: ownerHostId, client },
+    { hostId: ownerHostId, client, press },
     composerDraftWrite({
       draftId: after.draftId,
       kind: "chat-composer",
@@ -509,24 +526,42 @@ async function publishRestoredDraft(
   owner: {
     readonly hostId: string;
     readonly client: VersionedHostRequester<HostRpcRegistry>;
+    readonly press: WritePress;
   },
   write: DraftWrite,
   apply: (document: DraftDocument) => void,
   stillUnmounted: () => boolean,
 ): Promise<void> {
-  const { hostId, client } = owner;
+  const { hostId, client, press } = owner;
   const signal = draftMirrorWriteSignal();
   try {
-    await putDraftBlobsForWrite(hostId, client, write, {
-      ownerUserId: currentDraftBlobOwnerId(),
-      lifetime: mirroredDraftWriteSignal(signal, write.draftId, write.kind),
-    });
+    await putDraftBlobsForWrite(
+      hostId,
+      blobClientOnPress(press, client),
+      write,
+      {
+        ownerUserId: currentDraftBlobOwnerId(),
+        lifetime: mirroredDraftWriteSignal(signal, write.draftId, write.kind),
+      },
+    );
     // Blob upload yielded: a mounted session may now own this write.
-    if (!draftMirrorWriteIsCurrent(signal) || !stillUnmounted()) return;
-    const response = await upsertMirroredDraft(owner, write, signal);
-    if (draftMirrorWriteIsCurrent(signal)) apply(response.draft);
+    if (
+      !draftMirrorWriteIsCurrent(signal) ||
+      !stillUnmounted() ||
+      writePressEnded(press)
+    )
+      return;
+    const response = await sendOnPress(press, "drafts.upsert", null, () =>
+      upsertMirroredDraft(owner, write, signal),
+    );
+    if (draftMirrorWriteIsCurrent(signal) && !writePressEnded(press))
+      apply(response.draft);
   } catch (error: unknown) {
-    if (!draftMirrorWriteIsCurrent(signal) || isDraftsCapabilityMissing(error))
+    if (
+      !draftMirrorWriteIsCurrent(signal) ||
+      writePressEnded(press) ||
+      isDraftsCapabilityMissing(error)
+    )
       return;
     appLogger.warn("[drafts] restoring a draft on its owner host failed", {
       error: describeLogError(error),
@@ -587,13 +622,14 @@ export function deleteNewChatDraftRow(
     readonly ownerHostId: string | null;
   },
   client: DraftClient,
+  press: WritePress,
 ): DraftRowDeleteOutcome {
   const boundHostId = newChatBoundHostId(row.epicId);
   const routed = boundHostId !== null && hasDraftMirrorSession(boundHostId);
   const before =
     useNewConversationModalStore.getState().draftPatchesByEpicId[row.epicId] ??
     null;
-  useNewConversationModalStore.getState().clearDraft(row.epicId);
+  useNewConversationModalStore.getState().clearDraft(row.epicId, press);
   const cleared =
     useNewConversationModalStore.getState().draftPatchesByEpicId[row.epicId];
   if (!routed && client !== null && row.ownerHostId !== null) {
@@ -617,7 +653,7 @@ export function deleteNewChatDraftRow(
   if (before === null || content === null) return { deleted: true, undo: null };
   return {
     deleted: true,
-    undo: untilCleared(() => {
+    undo: untilCleared((press) => {
       if (
         useNewConversationModalStore.getState().draftPatchesByEpicId[
           row.epicId
@@ -625,7 +661,7 @@ export function deleteNewChatDraftRow(
       ) {
         return false;
       }
-      restoreNewChatDraft(row, before, content, client);
+      restoreNewChatDraft(row, before, content, { client, press });
       return true;
     }),
   };
@@ -648,8 +684,9 @@ function restoreNewChatDraft(
   row: { readonly epicId: string; readonly ownerHostId: string | null },
   patch: NewConversationModalDraftPatch,
   content: JsonContent,
-  client: DraftClient,
+  delivery: { readonly client: DraftClient; readonly press: WritePress },
 ): void {
+  const { client, press } = delivery;
   const { epicId, ownerHostId } = row;
   const store = useNewConversationModalStore.getState();
   store.setContent(epicId, content);
@@ -667,7 +704,7 @@ function restoreNewChatDraft(
     return;
   }
   void publishRestoredDraft(
-    { hostId: ownerHostId, client },
+    { hostId: ownerHostId, client, press },
     composerDraftWrite({
       draftId: after.draftId,
       kind: "new-chat",

@@ -438,17 +438,17 @@ function fallbackPlanText(
   switch (countdown.kind) {
     case "nothing":
       return {
-        text: "There's nowhere to route this chat. It will stop and keep the error visible.",
+        text: "There's nowhere to route this agent. It will stop and keep the error visible.",
         spoken: [],
       };
     case "deciding":
-      return { text: "Working out where to route this chat…", spoken: [] };
+      return { text: "Working out where to route this agent…", spoken: [] };
     case "switch": {
       const destination = plan?.destination ?? null;
       return destination === null
         ? { text: "The host is checking the next destination.", spoken: [] }
         : {
-            text: `The chat will switch to ${destination}.`,
+            text: `The agent will switch to ${destination}.`,
             spoken: [destination],
           };
     }
@@ -456,7 +456,7 @@ function fallbackPlanText(
     // chat never left, so there is nothing to switch to.
     case "resume":
       return {
-        text: `The chat will resume on ${failedIdentity}.`,
+        text: `The agent will resume on ${failedIdentity}.`,
         spoken: [failedIdentity],
       };
     case "wait":
@@ -466,7 +466,7 @@ function fallbackPlanText(
             spoken: [failedIdentity],
           }
         : {
-            text: `The chat will wait for ${failedIdentity} and resume at ${formatWaitTime(countdown.resumesAt, now)}.`,
+            text: `The agent will wait for ${failedIdentity} and resume at ${formatWaitTime(countdown.resumesAt, now)}.`,
             spoken: [failedIdentity],
           };
   }
@@ -575,7 +575,7 @@ export function fallbackTraversalAnnouncement(input: {
       // model it was already on>" announced a move that never happened. The
       // card's plan decides it, as it decides the card's "Resuming now…".
       if (plan?.countdown.kind === "resume") {
-        text = `Resuming this chat on ${failedIdentity}.`;
+        text = `Resuming this agent on ${failedIdentity}.`;
         spokenIdentities = [failedIdentity];
         break;
       }
@@ -587,7 +587,7 @@ export function fallbackTraversalAnnouncement(input: {
       // announce yet - and "The host is preparing the provider switch." was
       // false every time the rung was skipped, as on the way to a wait.
       if (destination === null) return null;
-      text = `Switching this chat to ${destination}.`;
+      text = `Switching this agent to ${destination}.`;
       // The resolved `destination`, not `targetIdentity`: when the catalogue
       // has not landed this sentence names `plan.destination` instead, and
       // keying on the input rather than on what was SAID would move the key

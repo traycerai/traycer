@@ -575,7 +575,7 @@ function showImageNotAttachedToast(): void {
       title: "Could not attach image",
       message: null,
       code: null,
-      source: "Chat composer",
+      source: "Composer",
     },
   );
 }
@@ -590,7 +590,7 @@ function showPastedImageToast(corruptedCount: number): void {
       title: "Could not attach image",
       message: null,
       code: null,
-      source: "Chat composer",
+      source: "Composer",
     },
   );
 }

@@ -2,7 +2,10 @@ import {
   LegacyLandingPickMigration,
   type LandingPreferenceWindows,
 } from "../windows/legacy-landing-picks";
-import { removeRemotePartitions } from "../browser-view/remote-network/remote-partition-store";
+import {
+  removeRemotePartitions,
+  renewRemotePartitionWriterId,
+} from "../browser-view/remote-network/remote-partition-store";
 import { reconcileLandingPlacement } from "../windows/landing-staging-shown";
 import type { SelectionAuthoritySnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { accountPreferenceOperationSchema } from "@traycer-clients/shared/account-preference-operations";
@@ -482,10 +485,13 @@ export function registerDesktopStateIpc(
       // The clear is accepted and proven first, so a refused clear deletes
       // nothing. Real tabs' remote partitions go next, guests closed, data and
       // index rows proven on disk, before the reply, so a reply still means
-      // they are gone too. The primary jar is not touched here.
+      // they are gone too. Then this desktop names itself anew to every home.
+      // The primary jar is not touched here, so neither are the sign-outs from
+      // it a home has not answered: each stays held until its home answers.
       const done = await service.clear({ requestId: request.requestId });
       const reply = { ...done, admission: accounts.current() };
       await removeRemotePartitions(() => true);
+      await renewRemotePartitionWriterId();
       return reply;
     },
   );

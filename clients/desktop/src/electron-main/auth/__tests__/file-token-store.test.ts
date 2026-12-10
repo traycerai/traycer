@@ -13,6 +13,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   statSync,
   watch,
@@ -296,6 +297,19 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     typeof FileTokenStore
   > {
     return trackStore((directory) => watch(directory, () => undefined));
+  }
+
+  /**
+   * A store that does not deliver its own watch events, once its start-up
+   * recovery has finished: a later credential write no longer waits behind it
+   * for the lock.
+   */
+  async function recoveredStore(): Promise<
+    InstanceType<typeof FileTokenStore>
+  > {
+    const store = makeStoreWithoutWatchDelivery();
+    await store.get();
+    return store;
   }
 
   function trackStore(
@@ -704,7 +718,11 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   }
 
   beforeEach(async () => {
-    homeDir = mkdtempSync(join(tmpdir(), "traycer-file-token-store-"));
+    // Long form: a Windows temp directory can be an 8.3 short path, and libuv
+    // aborts the process on a watch event under one.
+    homeDir = realpathSync.native(
+      mkdtempSync(join(tmpdir(), "traycer-file-token-store-")),
+    );
     previousHome = process.env.HOME;
     sandboxHome(homeDir);
     diskWriteFault.metaTempPrefix = null;
@@ -1449,7 +1467,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   });
 
   it("removes the outgoing account's routed record quarantine before completing sign-out", async () => {
-    const auth = makeStore();
+    const auth = await recoveredStore();
     const opts = { sharedRecords: true } as const;
     await auth.signIn(
       { token: "prefs-owner", refreshToken: "refresh" },
@@ -1492,7 +1510,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   it.each(["temp", "quarantine"] as const)(
     "scrubs retired org layout fields in a window file %s",
     async (kind) => {
-      const auth = makeStore();
+      const auth = await recoveredStore();
       const opts = { seedPicks: false, sharedRecords: true } as const;
       await auth.signIn(
         { token: "layout-owner", refreshToken: "refresh" },
@@ -1500,8 +1518,11 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       );
       const app = await registerAccountRetirement(auth, "layout-owner", opts);
       const path = join(homeDir, "desktop-windows.json");
+      // The window file saves after its batch timer: run that timer on a fake
+      // clock so the save does not wait on the wall clock.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
-        await app.shared?.liveWindows.update("w1", {
+        const saved = app.shared?.liveWindows.update("w1", {
           tabStripLayout: {
             version: 2,
             items: [],
@@ -1517,7 +1538,10 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
             },
           },
         });
+        await vi.advanceTimersByTimeAsync(1_000);
+        await saved;
       } finally {
+        vi.useRealTimers();
         await app.dispose();
       }
       const saved = readFileSync(path, "utf8");
@@ -1527,7 +1551,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         "deleted",
       );
       const restarted = await registerAccountRetirement(
-        makeStore(),
+        await recoveredStore(),
         null,
         opts,
       );
@@ -2119,7 +2143,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   it.each(["sign-out", "restart"] as const)(
     "ends a real credential removal independently of the preference cutoff (%s)",
     async (check) => {
-      const store = makeStore();
+      const store = await recoveredStore();
       const token = "before-sign-out";
       await store.signIn({ token, refreshToken: "fixture-refresh" }, IDENTITY);
 
@@ -2167,7 +2191,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       // Even a quit flush fails. A later sign-in must preserve the owed receipt.
       await fixture.dispose();
       store.dispose();
-      const restartedStore = makeStore();
+      const restartedStore = await recoveredStore();
       await restartedStore.signIn(
         { token: "after-sign-out", refreshToken: "new-refresh" },
         IDENTITY,
@@ -3058,7 +3082,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   it.each(["cancel", "undo"] as const)(
     "does not restore a discarded attempt after a stale %s",
     async (discard) => {
-      const store = makeStore();
+      const store = await recoveredStore();
       const replacementUser = {
         id: "u2",
         email: "bob@traycer.ai",
@@ -3126,7 +3150,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   });
 
   it("does not return an unavailable replacement from a pending cancellation", async () => {
-    const store = makeStore();
+    const store = await recoveredStore();
     const replacementUser = { id: "u2", email: "bob@traycer.ai", name: "Bob" };
     await store.signIn(
       { token: "pending-b", refreshToken: "b-refresh" },
@@ -4773,8 +4797,10 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           watchImpl: (directory, listener) => {
             initialNotice.resolve(() => listener("change", basename(path)));
             return watch(directory, (event, filename) => {
-              if (captured || filename !== basename(path) || existsSync(path))
-                return;
+              // A host may report the change without naming the file.
+              const otherFile =
+                filename !== null && filename !== basename(path);
+              if (captured || otherFile || existsSync(path)) return;
               captured = true;
               notice.resolve(() => listener(event, filename));
             });

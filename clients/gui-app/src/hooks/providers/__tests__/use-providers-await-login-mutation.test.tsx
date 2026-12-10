@@ -77,6 +77,9 @@ const mocks = vi.hoisted(() => ({
   requestContext: { current: null as object | null },
 }));
 
+const pressBinding = vi.hoisted(
+  (): { current: RealSignInBinding["binding"] | null } => ({ current: null }),
+);
 let authServiceForTest: AuthService | null = null;
 let activeSignInFetch: SignInRequestFetchHarness | null = null;
 
@@ -112,7 +115,15 @@ vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
 }));
 vi.mock("@/lib/host/runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host/runtime")>();
-  return { ...actual, useAuthService: currentAuthService };
+  return {
+    ...actual,
+    useAuthService: currentAuthService,
+    // A press reads its sign-in from here; every other reader keeps the real one.
+    useHostBinding: () => {
+      const real = actual.useHostBinding();
+      return pressBinding.current ?? real;
+    },
+  };
 });
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
@@ -138,6 +149,10 @@ import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-
 import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-test-support";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { signInRequestAuthService } from "@/lib/auth/__tests__/provider-sign-in-request-test-support";
+import {
+  createRealSignInBinding,
+  type RealSignInBinding,
+} from "@/hooks/environment/__tests__/real-sign-in-binding";
 
 beforeEach(() => {
   activeSignInFetch = installSignInRequestFetchHarness();
@@ -145,6 +160,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  pressBinding.current = null;
   resetNegotiatedManifests();
   activeSignInFetch?.restore();
   activeSignInFetch = null;
@@ -1471,6 +1487,58 @@ describe("useProvidersAwaitLogin sign-in request recording", () => {
       expect(fetchHarness.fetchMock).toHaveBeenCalledTimes(1);
     },
   );
+
+  it("makes no recording and sends no second await once the sign-in ended while the first was held", async () => {
+    const fetchHarness = activeSignInFetch;
+    if (fetchHarness === null)
+      throw new Error("sign-in request fetch harness is missing");
+    const recordingFetch = globalThis.fetch;
+    const signIn = await createRealSignInBinding();
+    try {
+      pressBinding.current = signIn.binding;
+      // The real sign-in answers its own profile reads; every other request
+      // still reaches the sign-in request harness.
+      const profileFetch = globalThis.fetch;
+      vi.stubGlobal(
+        "fetch",
+        (input: string | URL | Request, init: RequestInit | undefined) =>
+          new Headers(init?.headers)
+            .get("Authorization")
+            ?.startsWith("Bearer token-")
+            ? profileFetch(input, init)
+            : recordingFetch(input, init),
+      );
+      const heldAnswer = Promise.withResolvers<AwaitLoginResponse>();
+      mocks.requestWithOptions.mockReturnValueOnce(heldAnswer.promise);
+      fetchHarness.enqueue(RECORDED_SIGN_IN_REQUEST_REPLY);
+      const { wrapper } = makeWrapper();
+      const { result } = renderHook(() => useProvidersAwaitLogin(), {
+        wrapper,
+      });
+
+      let answer: Promise<AwaitLoginAnswer> | undefined;
+      act(() => {
+        answer = result.current.mutateAsync({
+          request: { providerId: "copilot", profileId: null },
+          signal: new AbortController().signal,
+          readsProfileOutcome: false,
+        });
+      });
+      await waitFor(() => expect(mocks.requestWithOptions).toHaveBeenCalled());
+      await signIn.switchTo("user-b");
+      heldAnswer.resolve(unfinishedAwaitAnswer());
+
+      expect(await answer).toEqual({
+        ...unfinishedAwaitAnswer(),
+        signInRecordingEnded: "session-ended",
+      });
+      expect(mocks.requestWithOptions).toHaveBeenCalledTimes(1);
+      expect(fetchHarness.fetchMock).not.toHaveBeenCalled();
+    } finally {
+      signIn.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
 
   it("ends on a duplicate id without sending another await", async () => {
     mocks.requestWithOptions.mockResolvedValueOnce(unfinishedAwaitAnswer());

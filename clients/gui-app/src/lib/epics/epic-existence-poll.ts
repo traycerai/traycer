@@ -150,53 +150,31 @@ export interface EpicExistenceClient {
   readonly request: HostRequester<HostRpcRegistry>["request"];
 }
 
-/**
- * In-flight polls, keyed by host and epic.
- *
- * One dropped create produces TWO askers - the mutation's `onError`, which owns
- * the notice, and the landing submission's `.catch`, which owns the local
- * teardown - and they must reach the same verdict from the same evidence. A
- * second independent poll would double the request traffic and could answer
- * differently, leaving the epic placed and the handoff failed at once.
- */
-const pollsInFlight = new Map<string, Promise<EpicExistenceVerdict>>();
-
-export function resetEpicExistencePollForTests(): void {
-  pollsInFlight.clear();
-}
-
+/** One Send owns its poll and its original sign-in lifetime. */
 export function pollEpicExistence(input: {
   readonly client: EpicExistenceClient | null;
   readonly hostId: string | null;
   readonly epicId: string;
+  readonly isCurrent: () => boolean;
 }): Promise<EpicExistenceVerdict> {
-  const { client, hostId, epicId } = input;
-  // Nothing to ask, so nothing is known. Not `absent`: a create dispatched on a
-  // client this hook can no longer resolve may well have landed.
-  if (client === null || hostId === null) {
+  const { client, hostId, epicId, isCurrent } = input;
+  if (client === null || hostId === null || !isCurrent()) {
     return Promise.resolve<EpicExistenceVerdict>("unknown");
   }
-  // NUL-joined, the way every other composite key in this renderer is: no
-  // host or epic id can contain one, so two different pairs cannot collide on
-  // a shared separator.
-  const key = `${hostId}\0${epicId}`;
-  const existing = pollsInFlight.get(key);
-  if (existing !== undefined) return existing;
-  const started = runPoll(client, epicId).finally(() => {
-    pollsInFlight.delete(key);
-  });
-  pollsInFlight.set(key, started);
-  return started;
+  return runPoll(client, epicId, isCurrent);
 }
 
 async function runPoll(
   client: EpicExistenceClient,
   epicId: string,
+  isCurrent: () => boolean,
 ): Promise<EpicExistenceVerdict> {
   const deadline = Date.now() + EPIC_EXISTENCE_POLL_BUDGET_MS;
   let verdict: EpicExistenceVerdict = "unknown";
   for (let attempt = 0; ; attempt += 1) {
+    if (!isCurrent()) return "unknown";
     const reading = await probeWithinDeadline(client, epicId, deadline);
+    if (!isCurrent()) return "unknown";
     if (reading === "exists") return "exists";
     if (reading === "give-up") return "unknown";
     // The budget ran out with a probe still on the wire. Answer with the last

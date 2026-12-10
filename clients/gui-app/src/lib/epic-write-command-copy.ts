@@ -93,7 +93,7 @@ export function describeEpicWriteCommandIntent(
     case "update-artifact-status":
       return "Change status";
     case "update-epic-title":
-      return `Rename epic to “${intent.title}”`;
+      return `Rename task to “${intent.title}”`;
   }
 }
 
@@ -199,7 +199,7 @@ function presentRejected(
   if (resolution.code === READ_ONLY_CODE) {
     return {
       stage: "read-only",
-      statusLabel: "This epic is read-only",
+      statusLabel: "This task is read-only",
       detail: resolution.reason,
       // Never a retry: read-only is a property of the epic, not a transient
       // failure, so re-sending the same change can only be refused again.

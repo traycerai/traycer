@@ -34,7 +34,7 @@ describe("SubagentContinueAsChatButton", () => {
   it("runs the action on click when idle", () => {
     const run = vi.fn();
     renderWith({ run, isPending: false });
-    const button = screen.getByRole("button", { name: "Continue as chat" });
+    const button = screen.getByRole("button", { name: "Continue as an agent" });
     expect((button as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByTestId(`${TEST_ID}-pending`)).toBeNull();
     fireEvent.click(button);
@@ -44,9 +44,9 @@ describe("SubagentContinueAsChatButton", () => {
   it("is disabled with a spinner while pending and does not run", () => {
     const run = vi.fn();
     renderWith({ run, isPending: true });
-    const button = screen.getByRole("button", { name: "Continue as chat" });
+    const button = screen.getByRole("button", { name: "Continue as an agent" });
     expect((button as HTMLButtonElement).disabled).toBe(true);
-    expect(button.textContent).toContain("Continue as chat");
+    expect(button.textContent).toContain("Continue as an agent");
     expect(screen.getByTestId(`${TEST_ID}-pending`)).not.toBeNull();
     fireEvent.click(button);
     expect(run).not.toHaveBeenCalled();

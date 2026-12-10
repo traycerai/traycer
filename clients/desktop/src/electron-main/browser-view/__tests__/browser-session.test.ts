@@ -70,6 +70,14 @@ const electronState = vi.hoisted(() => {
       readonly partition: string;
       readonly options: { readonly cache: boolean };
     }>,
+    /**
+     * One session per partition, made by `makeSession`, for the suites about
+     * WHICH jar a guest gets. Null: every partition answers `browserSession`.
+     */
+    byPartition: null as Map<string, FakePolicySession> | null,
+    makeSession: (): FakePolicySession => {
+      throw new Error("makeSession fake missing");
+    },
   };
   return state;
 });
@@ -104,6 +112,12 @@ vi.mock("electron", () => ({
       options: { readonly cache: boolean },
     ): FakePolicySession => {
       electronState.fromPartitionCalls.push({ partition, options });
+      const byPartition = electronState.byPartition;
+      if (byPartition !== null) {
+        const made = byPartition.get(partition) ?? electronState.makeSession();
+        byPartition.set(partition, made);
+        return made;
+      }
       const browserSession = electronState.browserSession;
       if (browserSession === null) {
         throw new Error("browser session fake missing");
@@ -114,6 +128,7 @@ vi.mock("electron", () => ({
 }));
 
 vi.mock("../../app/logger", () => ({
+  isDebugEnabled: () => false,
   log: {
     info: vi.fn(),
     warn: vi.fn(),
@@ -245,6 +260,81 @@ class FakePolicySession {
     this.clearStorageDataCalls += 1;
     return this.clearStorageDataGate ?? Promise.resolve();
   }
+}
+
+/**
+ * A session whose jar holds cookies and reports each change the way
+ * Electron's `cookies` emitter does, for the suites about which account's
+ * sign-ins a jar holds and which jar's changes reach a home.
+ */
+class FakeJarSession extends FakePolicySession {
+  private jar: Cookie[] = [];
+  private readonly changeListeners = new Set<FakeCookieChangeListener>();
+  /** While set, a read of the jar answers only once it settles. */
+  readGate: Promise<void> | null = null;
+
+  override readonly cookies = {
+    /** The whole jar for `{}`, as the observer reads it. */
+    get: async (filter: { readonly domain?: string }): Promise<Cookie[]> => {
+      if (this.readGate !== null) await this.readGate;
+      const { domain } = filter;
+      if (domain === undefined) return [...this.jar];
+      return this.jar.filter(
+        (cookie) => cookie.domain === domain || cookie.domain === `.${domain}`,
+      );
+    },
+    on: (_event: "changed", listener: FakeCookieChangeListener): void => {
+      this.changeListeners.add(listener);
+    },
+    off: (_event: "changed", listener: FakeCookieChangeListener): void => {
+      this.changeListeners.delete(listener);
+    },
+  };
+
+  /** A sign-in on a page of this jar. */
+  signIn(cookie: Cookie): void {
+    this.jar.push(cookie);
+    this.emitChange(cookie, "explicit", false);
+  }
+
+  /** A cookie read from disk when the jar loads: Chromium reports nothing. */
+  seed(cookie: Cookie): void {
+    this.jar.push(cookie);
+  }
+
+  /** A site's sign-out: a `Set-Cookie` with a past date. */
+  signOut(cookie: Cookie): void {
+    this.jar = this.jar.filter((held) => held !== cookie);
+    this.emitChange(cookie, "expired-overwrite", true);
+  }
+
+  override clearStorageData(): Promise<void> {
+    const removed = this.jar;
+    this.jar = [];
+    for (const cookie of removed) this.emitChange(cookie, "explicit", true);
+    return super.clearStorageData();
+  }
+
+  private emitChange(cookie: Cookie, cause: string, removed: boolean): void {
+    for (const listener of this.changeListeners) {
+      listener({}, cookie, cause, removed);
+    }
+  }
+}
+
+function persistentCookie(name: string, domain: string): Cookie {
+  return {
+    name,
+    value: "value",
+    domain,
+    hostOnly: false,
+    path: "/",
+    secure: true,
+    httpOnly: true,
+    session: false,
+    expirationDate: Math.floor(Date.now() / 1_000) + 86_400,
+    sameSite: "lax",
+  };
 }
 
 interface Deferred {
@@ -407,6 +497,9 @@ function requestAllowed(
   return allowed;
 }
 
+/** The verified account whose durable jar `primary` names. */
+const ACCOUNT = "user-1";
+
 const PRIMARY: BrowserSessionProfileRequest = {
   profile: "primary",
   sessionId: "session-1",
@@ -443,20 +536,23 @@ describe("browser view session policy", () => {
     const savedLogins = await import("../storage/browser-saved-logins");
     vi.spyOn(savedLogins, "isBrowserSavedLoginsEnabled").mockReturnValue(true);
     const mod = await import("../browser-session");
+    mod.setBrowserPrimaryAccount(ACCOUNT);
 
     const browserSession = mod.ensureBrowserViewSession(PRIMARY);
     const preferences = mod.createBrowserViewWebPreferences(PRIMARY);
 
     expect(electronState.fromPartitionCalls).toEqual([
       {
-        partition: mod.BROWSER_VIEW_PARTITION,
+        partition: mod.browserViewPartitionForAccount(ACCOUNT),
         options: { cache: true },
       },
     ]);
     expect(browserSession).toBe(electronState.browserSession);
-    expect(mod.BROWSER_VIEW_PARTITION.startsWith("persist:")).toBe(true);
+    expect(
+      mod.browserViewPartitionForAccount(ACCOUNT).startsWith("persist:"),
+    ).toBe(true);
     expect(preferences).toMatchObject({
-      partition: mod.BROWSER_VIEW_PARTITION,
+      partition: mod.browserViewPartitionForAccount(ACCOUNT),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -497,6 +593,7 @@ describe("browser view session policy", () => {
       .spyOn(savedLogins, "isBrowserSavedLoginsEnabled")
       .mockReturnValue(false);
     const mod = await import("../browser-session");
+    mod.setBrowserPrimaryAccount(ACCOUNT);
 
     const first = mod.ensureBrowserViewSession(PRIMARY);
     const second = mod.ensureBrowserViewSession({
@@ -521,7 +618,7 @@ describe("browser view session policy", () => {
     expect(persistent).toBe(hardened);
     expect(electronState.fromPartitionCalls).toHaveLength(2);
     expect(electronState.fromPartitionCalls[1]?.partition).toBe(
-      mod.BROWSER_VIEW_PARTITION,
+      mod.browserViewPartitionForAccount(ACCOUNT),
     );
     expect(requestAllowed(readRequestHandler(hardened), "fullscreen")).toBe(
       true,
@@ -533,16 +630,19 @@ describe("browser view session policy", () => {
     const savedLogins = await import("../storage/browser-saved-logins");
     const readEnabled = vi.spyOn(savedLogins, "isBrowserSavedLoginsEnabled");
     const mod = await import("../browser-session");
+    mod.setBrowserPrimaryAccount(ACCOUNT);
 
     readEnabled.mockReturnValue(true);
     expect(mod.partitionForProfile("primary", "session-1")).toBe(
-      mod.BROWSER_VIEW_PARTITION,
+      mod.browserViewPartitionForAccount(ACCOUNT),
     );
     readEnabled.mockReturnValue(false);
     expect(mod.partitionForProfile("primary", "session-1")).toBe(
       mod.BROWSER_VIEW_EPHEMERAL_PARTITION,
     );
-    expect(mod.BROWSER_VIEW_PARTITION.startsWith("persist:")).toBe(true);
+    expect(
+      mod.browserViewPartitionForAccount(ACCOUNT).startsWith("persist:"),
+    ).toBe(true);
     expect(mod.BROWSER_VIEW_EPHEMERAL_PARTITION.startsWith("persist:")).toBe(
       false,
     );
@@ -695,10 +795,14 @@ describe("browser view session policy", () => {
     const mod = await import("../browser-session");
     const shared = new FakePolicySession();
     electronState.browserSession = shared;
-    mod.ensureBrowserViewSessionForPartition(mod.BROWSER_VIEW_PARTITION);
+    mod.ensureBrowserViewSessionForPartition(
+      mod.browserViewPartitionForAccount(ACCOUNT),
+    );
 
     await expect(
-      mod.releaseBrowserViewSession(mod.BROWSER_VIEW_PARTITION),
+      mod.releaseBrowserViewSession(
+        mod.browserViewPartitionForAccount(ACCOUNT),
+      ),
     ).rejects.toThrow(/Refusing to clear/);
     await expect(
       mod.releaseBrowserViewSession(mod.BROWSER_VIEW_EPHEMERAL_PARTITION),
@@ -1021,5 +1125,206 @@ describe("browser view session policy", () => {
 
       expect(callback.mock.calls).toEqual([[undefined]]);
     });
+  });
+});
+
+describe("each account's own durable jar", () => {
+  function jarOf(partition: string): FakeJarSession {
+    const made = electronState.byPartition?.get(partition);
+    if (!(made instanceof FakeJarSession)) {
+      throw new Error(`no jar was opened for ${partition}`);
+    }
+    return made;
+  }
+
+  beforeEach(async () => {
+    electronState.byPartition = new Map();
+    electronState.makeSession = () => new FakeJarSession();
+    electronState.defaultSession = new FakePolicySession();
+    electronState.fromPartitionCalls = [];
+    vi.clearAllMocks();
+    vi.resetModules();
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "Date", "performance"],
+    });
+    const savedLogins = await import("../storage/browser-saved-logins");
+    vi.spyOn(savedLogins, "isBrowserSavedLoginsEnabled").mockReturnValue(true);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    electronState.byPartition = null;
+  });
+
+  it("gives each verified account its own jar: another account never sees its sign-ins, and they come back when it signs in again", async () => {
+    const mod = await import("../browser-session");
+    mod.setBrowserPrimaryAccount("user-a");
+    const jarA = mod.ensureBrowserViewSession(PRIMARY);
+    jarOf(mod.browserViewPartitionForAccount("user-a")).signIn(
+      persistentCookie("user_session", "github.com"),
+    );
+
+    mod.setBrowserPrimaryAccount("user-b");
+    const jarB = mod.ensureBrowserViewSession(PRIMARY);
+    expect(jarB).not.toBe(jarA);
+    expect(await jarB.cookies.get({ domain: "github.com" })).toEqual([]);
+
+    // Nobody verified: the throwaway jar, never an account's.
+    mod.setBrowserPrimaryAccount(null);
+    expect(mod.partitionForProfile("primary", "session-1")).toBe(
+      mod.BROWSER_VIEW_EPHEMERAL_PARTITION,
+    );
+
+    mod.setBrowserPrimaryAccount("user-a");
+    const again = mod.ensureBrowserViewSession(PRIMARY);
+    expect(again).toBe(jarA);
+    expect(
+      (await again.cookies.get({ domain: "github.com" })).map(
+        (cookie) => cookie.name,
+      ),
+    ).toEqual(["user_session"]);
+  });
+
+  it("reports a sign-in only from the signed-in account's jar, naming that account", async () => {
+    const mod = await import("../browser-session");
+    const { BROWSER_COOKIE_DELTA_WINDOW_MS } =
+      await import("../storage/browser-cookie-change-observer");
+    const domains: string[] = [];
+    mod.onBrowserPrimaryProfileDelta((delta, userId) =>
+      domains.push(`${userId}:${delta.domain}`),
+    );
+    mod.setBrowserPrimaryAccount("user-a");
+    mod.ensureBrowserViewSession(PRIMARY);
+    mod.setBrowserPrimaryAccount("user-b");
+    mod.ensureBrowserViewSession(PRIMARY);
+
+    jarOf(mod.browserViewPartitionForAccount("user-a")).signIn(
+      persistentCookie("a_session", "a.test"),
+    );
+    jarOf(mod.browserViewPartitionForAccount("user-b")).signIn(
+      persistentCookie("b_session", "b.test"),
+    );
+    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+
+    expect(domains).toEqual(["user-b:b.test"]);
+  });
+
+  it.each([
+    { when: "its window is still open", readInFlight: false },
+    { when: "its read of the jar is in flight", readInFlight: true },
+  ])(
+    "reports a sign-out the leaving account made just before the switch, naming that account, when $when, and nothing its jar does after",
+    async ({ readInFlight }) => {
+      const mod = await import("../browser-session");
+      const { BROWSER_COOKIE_DELTA_WINDOW_MS } =
+        await import("../storage/browser-cookie-change-observer");
+      const reported: unknown[] = [];
+      mod.onBrowserPrimaryProfileDelta((delta, userId) =>
+        reported.push({
+          userId,
+          domain: delta.domain,
+          cookies: delta.cookies.map((cookie) => cookie.name),
+          removed: delta.removedKeys.map((key) => key.name),
+        }),
+      );
+      mod.setBrowserPrimaryAccount("user-a");
+      mod.ensureBrowserViewSession(PRIMARY);
+      const jarA = jarOf(mod.browserViewPartitionForAccount("user-a"));
+      const session = persistentCookie("user_session", "github.com");
+      jarA.seed(session);
+      jarA.seed(persistentCookie("prefs", "github.com"));
+      let releaseRead = (): void => undefined;
+      jarA.readGate = new Promise<void>((resolve) => {
+        releaseRead = () => resolve();
+      });
+
+      jarA.signOut(session);
+      if (readInFlight) {
+        await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+      }
+      mod.setBrowserPrimaryAccount("user-b");
+      jarA.signIn(persistentCookie("a_session", "a.test"));
+      releaseRead();
+      await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+
+      expect(reported).toEqual([
+        {
+          userId: "user-a",
+          domain: "github.com",
+          cookies: ["prefs"],
+          removed: ["user_session"],
+        },
+      ]);
+    },
+  );
+
+  it("marks a sign-out in the signed-in account's jar as it happens, before its delta goes, and tells its listeners", async () => {
+    const mod = await import("../browser-session");
+    mod.setBrowserPrimaryAccount("user-a");
+    mod.ensureBrowserViewSession(PRIMARY);
+    const jar = jarOf(mod.browserViewPartitionForAccount("user-a"));
+    const session = persistentCookie("user_session", "github.com");
+    jar.seed(session);
+    const arrived = mod.browserPrimaryRemovalGeneration();
+    const told = vi.fn();
+    const stop = mod.onBrowserPrimarySiteRemoved(told);
+
+    jar.signOut(session);
+    stop();
+
+    expect(told).toHaveBeenCalledTimes(1);
+
+    expect(mod.browserPrimarySiteRemovedSince("github.com", arrived)).toBe(
+      true,
+    );
+    expect(mod.browserPrimarySiteRemovedSince("gitlab.com", arrived)).toBe(
+      false,
+    );
+    expect(
+      mod.browserPrimarySiteRemovedSince(
+        "github.com",
+        mod.browserPrimaryRemovalGeneration(),
+      ),
+    ).toBe(false);
+  });
+
+  it("marks a site a muted write removed as it marks a sign-out the observer saw, and tells its listeners", async () => {
+    const mod = await import("../browser-session");
+    const arrived = mod.browserPrimaryRemovalGeneration();
+    const told = vi.fn();
+    const stop = mod.onBrowserPrimarySiteRemoved(told);
+
+    mod.markBrowserPrimarySiteRemoved("github.com");
+    stop();
+
+    expect(told).toHaveBeenCalledTimes(1);
+    expect(mod.browserPrimarySiteRemovedSince("github.com", arrived)).toBe(
+      true,
+    );
+    expect(mod.browserPrimarySiteRemovedSince("gitlab.com", arrived)).toBe(
+      false,
+    );
+  });
+
+  it("empties the jar every account shared without reporting its cookies as sign-outs", async () => {
+    const mod = await import("../browser-session");
+    const { BROWSER_COOKIE_DELTA_WINDOW_MS, BROWSER_COOKIE_REMOVAL_GRACE_MS } =
+      await import("../storage/browser-cookie-change-observer");
+    const deltas: unknown[] = [];
+    mod.onBrowserPrimaryProfileDelta((delta) => deltas.push(delta));
+    mod.ensureBrowserViewSessionForPartition(mod.LEGACY_BROWSER_VIEW_PARTITION);
+    const legacy = jarOf(mod.LEGACY_BROWSER_VIEW_PARTITION);
+    legacy.seed(persistentCookie("user_session", "github.com"));
+    // Long past the startup window an observer on that jar would have opened.
+    await vi.advanceTimersByTimeAsync(
+      BROWSER_COOKIE_REMOVAL_GRACE_MS + BROWSER_COOKIE_DELTA_WINDOW_MS,
+    );
+
+    await mod.clearLegacyBrowserViewJar();
+    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+
+    expect(legacy.clearStorageDataCalls).toBe(1);
+    expect(await legacy.cookies.get({ domain: "github.com" })).toEqual([]);
+    expect(deltas).toEqual([]);
   });
 });

@@ -2000,7 +2000,7 @@ describe("<UserMessageBody /> agent messages", () => {
           title: "Images were not copied",
           message: null,
           code: null,
-          source: "Chat message",
+          source: "Message",
         },
       );
     } finally {
@@ -2836,7 +2836,7 @@ describe("<UserMessageBody /> inline edit, a file dropped from the desktop", () 
         description:
           "Files can't be added while editing. Send them in a new message.",
       },
-      expect.objectContaining({ source: "Chat composer" }),
+      expect.objectContaining({ source: "Composer" }),
     );
     expect(editor.textContent).not.toContain(REPORT_PATH);
   });

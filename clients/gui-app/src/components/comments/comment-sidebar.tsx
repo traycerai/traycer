@@ -423,24 +423,24 @@ function commentRoomUnavailableCopy(
     case "checking":
       return {
         headline: "Comments are unavailable.",
-        detail: "This epic's comment room is still being checked.",
+        detail: "This task's comment room is still being checked.",
       };
     case "promoting":
       return {
         headline: "Comments are temporarily unavailable.",
-        detail: "This epic is still uploading to the cloud.",
+        detail: "This task is still uploading to the cloud.",
       };
     case "orphaned":
       return {
         headline: "Comments are unavailable.",
         detail:
-          "This epic's cloud room was deleted. Export or recover the preserved local edits manually.",
+          "This task's cloud room was deleted. Export or recover the preserved local edits manually.",
       };
     case "unauthorized":
       return {
         headline: "Comments need a verified sign-in.",
         detail:
-          "Traycer couldn't confirm your session with the account service. This epic's comments live in the cloud, so they stay hidden until you're signed in again.",
+          "Traycer couldn't confirm your session with the account service. This task's comments live in the cloud, so they stay hidden until you're signed in again.",
       };
   }
 }

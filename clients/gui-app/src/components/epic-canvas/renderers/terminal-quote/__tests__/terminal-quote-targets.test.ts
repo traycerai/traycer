@@ -121,7 +121,7 @@ describe("resolveTerminalQuoteChatTargets", () => {
     expect(targets.some((target) => target.isLastFocused)).toBe(false);
   });
 
-  it("excludes archived chats, which the sidebar already hides", () => {
+  it("excludes archived agents, which the sidebar already hides", () => {
     const withArchived = chatsSlice([
       chat({ id: "chat-live", title: "Kickoff", archivedAt: null }),
       chat({ id: "chat-gone", title: "Old", archivedAt: 5 }),
