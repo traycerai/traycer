@@ -3612,17 +3612,7 @@ function planLandingHostDocument(
   existing: LandingDraftTab | undefined,
   omitted: OmittedLandingDraft | undefined,
 ): LandingHostDocumentPlan {
-  if (!landingDraftMayRestore(document.draftId)) return { kind: "refused" };
-  // Image reads can finish out of order after subscribe-frame admission.
-  // Cloud heads use synthetic revision 0 (unknown), even for a newer head
-  // fetched while the owner is offline. Compare only actual host revisions;
-  if (
-    existing !== undefined &&
-    existing.ownerHostId === document.ownerHostId &&
-    document.revision > 0 &&
-    existing.hostRevision > document.revision
-  )
-    return { kind: "refused" };
+  if (landingHostDocumentIsStale(document, existing)) return { kind: "refused" };
   if (existing !== undefined && existing.generation > existing.syncedGeneration)
     return { kind: "merge", existing, importedEdit: false };
   const sameBody =
@@ -3644,6 +3634,20 @@ function planLandingHostDocument(
       sameBody,
     }),
   };
+}
+
+function landingHostDocumentIsStale(
+  document: LandingHostDocument,
+  existing: LandingDraftTab | undefined,
+): boolean {
+  if (!landingDraftMayRestore(document.draftId)) return true;
+  // Revision zero is an unknown cloud frontier, not an older host revision.
+  return (
+    existing !== undefined &&
+    existing.ownerHostId === document.ownerHostId &&
+    document.revision > 0 &&
+    existing.hostRevision > document.revision
+  );
 }
 
 function mergeLandingHostDocument(
@@ -3730,14 +3734,21 @@ export function applyLandingHostDocument(
   content: JsonContent,
 ): boolean {
   if (document.kind !== "landing") return false;
-  const state = useLandingDraftStore.getState();
-  const existing = state.drafts.find((draft) => draft.id === document.draftId);
-  const plan = planLandingHostDocument(
+  let state = useLandingDraftStore.getState();
+  let existing = state.drafts.find((draft) => draft.id === document.draftId);
+  if (landingHostDocumentIsStale(document, existing)) return false;
+  const mayInstall = draftRuntimeRegistry.prepareHostDocument(document.draftId);
+  state = useLandingDraftStore.getState();
+  existing = state.drafts.find((draft) => draft.id === document.draftId);
+  let plan = planLandingHostDocument(
     document,
     content,
     existing,
     state.omittedDrafts.get(document.draftId),
   );
+  if (plan.kind === "row" && !mayInstall && existing !== undefined) {
+    plan = { kind: "merge", existing, importedEdit: false };
+  }
   if (plan.kind === "refused") return false;
   if (plan.kind === "merge") {
     mergeLandingHostDocument(document, plan.existing, plan.importedEdit);
@@ -3745,6 +3756,17 @@ export function applyLandingHostDocument(
   }
   const row = { document, next: plan.next };
   useLandingDraftStore.setState((state) => withLandingHostRows(state, [row]));
+  if (draftRuntimeRegistry.hasRuntime(document.draftId)) {
+    const installed = useLandingDraftStore
+      .getState()
+      .drafts.find((draft) => draft.id === document.draftId);
+    if (installed !== undefined && !installed.closed)
+      draftRuntimeRegistry.applyHostDocument(
+        installed.id,
+        installed.content,
+        installed.selection,
+      );
+  }
   finishLandingHostRow(row);
   return true;
 }
@@ -3760,6 +3782,18 @@ export function applyLandingHostDocuments(
   documents: ReadonlyArray<LandingHostDocument>,
 ): ReadonlyArray<LandingHostInstallResult> {
   const results: LandingHostInstallResult[] = [];
+  const blocked = new Set<string>();
+  if (documents.some((document) => draftRuntimeRegistry.hasRuntime(document.draftId))) {
+    const currentById = firstLandingDraftById(useLandingDraftStore.getState().drafts);
+    for (const document of documents) {
+      if (
+        draftRuntimeRegistry.hasRuntime(document.draftId) &&
+        !landingHostDocumentIsStale(document, currentById.get(document.draftId)) &&
+        !draftRuntimeRegistry.prepareHostDocument(document.draftId)
+      )
+        blocked.add(document.draftId);
+    }
+  }
   let pending: (LandingHostRow & { readonly index: number })[] = [];
   const pendingById = new Map<string, LandingDraftTab>();
   let storedById: ReadonlyMap<string, LandingDraftTab> | null = null;
@@ -3777,6 +3811,19 @@ export function applyLandingHostDocuments(
       for (const { index } of rows) results[index] = { error };
       return;
     }
+    if (rows.some(({ document }) => draftRuntimeRegistry.hasRuntime(document.draftId))) {
+      const installedById = firstLandingDraftById(useLandingDraftStore.getState().drafts);
+      for (const { document } of rows) {
+        if (!draftRuntimeRegistry.hasRuntime(document.draftId)) continue;
+        const installed = installedById.get(document.draftId);
+        if (installed !== undefined && !installed.closed)
+          draftRuntimeRegistry.applyHostDocument(
+            installed.id,
+            installed.content,
+            installed.selection,
+          );
+      }
+    }
     for (const { document, next, index } of rows) {
       try {
         finishLandingHostRow({ document, next });
@@ -3793,12 +3840,15 @@ export function applyLandingHostDocuments(
     const existing =
       pendingById.get(document.draftId) ?? storedById.get(document.draftId);
     try {
-      const plan = planLandingHostDocument(
+      let plan = planLandingHostDocument(
         document,
         document.portable.content,
         existing,
         useLandingDraftStore.getState().omittedDrafts.get(document.draftId),
       );
+      if (plan.kind === "row" && blocked.has(document.draftId) && existing !== undefined) {
+        plan = { kind: "merge", existing, importedEdit: false };
+      }
       if (plan.kind === "refused") {
         results[index] = { taken: false };
       } else if (plan.kind === "merge") {
