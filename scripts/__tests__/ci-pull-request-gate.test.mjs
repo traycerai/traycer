@@ -108,43 +108,44 @@ describe("Windows credential change filter", () => {
       },
     });
 
-  it("runs for each relevant push path and skips unrelated push changes", () => {
-    const paths = [
-      "protocol/src/config/data-root.ts",
-      "clients/shared/auth/auth-validation.ts",
-      "clients/shared/platform/watch-path.ts",
-      "clients/shared/undelivered-sends-operations.ts",
-      "clients/shared/landing-send-operations.ts",
-      "clients/desktop/src/electron-main/ipc/auth-token-store-ipc.ts",
-      "clients/desktop/src/ipc-contracts/ipc-channels.ts",
-      "clients/gui-app/src/lib/persist/preference-migrations.ts",
-      "protocol/vitest.config.ts",
-      "scripts/test-worker-environment.ts",
-      "protocol/src/config/__tests__/credentials.test.ts",
-      "protocol/src/auth/registry.ts",
-      "protocol/utils/text/support-scrub.ts",
-      "protocol/utils/text/redaction.ts",
-      "protocol/utils/text/utf8.ts",
-      "protocol/utils/text/digest.ts",
-      "clients/desktop/src/electron-main/browser-view/guards.ts",
-      "clients/gui-app/src/stores/worktree/worktree-intent-staging-persisted.ts",
-      "clients/gui-app/src/components/home/host-workspace-selector/worktree-intent-merge.ts",
-    ];
-    for (const path of paths) {
-      withRepo(({ directory, git, base }) => {
-        const file = join(directory, path);
-        mkdirSync(join(file, ".."), { recursive: true });
-        writeFileSync(file, "change\n");
-        git("add", "--", path);
-        git("commit", "-qm", `change ${path}`);
-        const output = join(directory, "github-output");
-        writeFileSync(output, "");
-        const result = runFilter(directory, output, "push", base);
-        expect(result.status, `${path}: ${result.stderr}`).toBe(0);
-        expect(readFileSync(output, "utf8"), path).toContain("run=true");
-      });
-    }
+  const relevantPushPaths = [
+    "protocol/src/config/data-root.ts",
+    "clients/shared/auth/auth-validation.ts",
+    "clients/shared/platform/watch-path.ts",
+    "clients/shared/undelivered-sends-operations.ts",
+    "clients/shared/landing-send-operations.ts",
+    "clients/desktop/src/electron-main/ipc/auth-token-store-ipc.ts",
+    "clients/desktop/src/ipc-contracts/ipc-channels.ts",
+    "clients/gui-app/src/lib/persist/preference-migrations.ts",
+    "protocol/vitest.config.ts",
+    "scripts/test-worker-environment.ts",
+    "protocol/src/config/__tests__/credentials.test.ts",
+    "protocol/src/auth/registry.ts",
+    "protocol/utils/text/support-scrub.ts",
+    "protocol/utils/text/redaction.ts",
+    "protocol/utils/text/utf8.ts",
+    "protocol/utils/text/digest.ts",
+    "clients/desktop/src/electron-main/browser-view/guards.ts",
+    "clients/gui-app/src/stores/worktree/worktree-intent-staging-persisted.ts",
+    "clients/gui-app/src/components/home/host-workspace-selector/worktree-intent-merge.ts",
+  ];
 
+  it.each(relevantPushPaths)("runs push filter for %s", (path) => {
+    withRepo(({ directory, git, base }) => {
+      const file = join(directory, path);
+      mkdirSync(join(file, ".."), { recursive: true });
+      writeFileSync(file, "change\n");
+      git("add", "--", path);
+      git("commit", "-qm", `change ${path}`);
+      const output = join(directory, "github-output");
+      writeFileSync(output, "");
+      const result = runFilter(directory, output, "push", base);
+      expect(result.status, `${path}: ${result.stderr}`).toBe(0);
+      expect(readFileSync(output, "utf8"), path).toContain("run=true");
+    });
+  });
+
+  it("skips unrelated push changes", () => {
     withRepo(({ directory, git, base }) => {
       writeFileSync(join(directory, "unrelated.ts"), "change\n");
       git("add", "unrelated.ts");
@@ -155,7 +156,7 @@ describe("Windows credential change filter", () => {
       expect(result.status, result.stderr).toBe(0);
       expect(readFileSync(output, "utf8")).toContain("run=false");
     });
-  }, 15_000);
+  });
 
   it("uses the merge base for a diverged pull request", () => {
     withRepo(({ directory, git, base }) => {
