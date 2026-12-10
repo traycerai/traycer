@@ -6,6 +6,8 @@
  */
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { Editor } from "@tiptap/core";
+import { DOMParser as ProseMirrorDOMParser } from "@tiptap/pm/model";
 import type { IStreamSession } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -24,7 +26,11 @@ import type {
 
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
+import { sanitizeMarkdownHtml } from "@/lib/composer/markdown-paste";
+import { normalizeSliceSoftBreaks } from "@/lib/composer/normalize-soft-breaks";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { buildComposerExtensions } from "@/components/chat/composer/editor/editor-config";
+import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import {
   acquireDraftMirrorSession,
   applyIncomingDraftDocument,
@@ -142,6 +148,74 @@ function optionalAttributeHostText(): JsonContent {
             type: "text",
             text: "optional attribute",
             attrs: { visible: true },
+          },
+        ],
+      },
+    ],
+  };
+}
+
+function parseOrderedListHtml(html: string): JsonContent {
+  const element = document.createElement("div");
+  document.body.appendChild(element);
+  const editor = new Editor({
+    element,
+    extensions: buildComposerExtensions({
+      pickerStore: createComposerPickerStore(),
+      getPlaceholder: () => "test",
+      onSubmit: { current: () => undefined },
+      slashProviderId: "claude",
+      getHasPastedImageBytes: () => null,
+      getIngestPastedComposerImages: () => null,
+    }),
+    content: { type: "doc", content: [{ type: "paragraph" }] },
+  });
+  try {
+    const sanitized = sanitizeMarkdownHtml(html);
+    if (sanitized === null)
+      throw new Error("sanitizeMarkdownHtml returned null");
+    const parser = ProseMirrorDOMParser.fromSchema(editor.state.schema);
+    const slice = normalizeSliceSoftBreaks(
+      parser.parseSlice(sanitized, { preserveWhitespace: false }),
+      editor.state.schema,
+    );
+    editor.view.dispatch(editor.state.tr.replaceSelection(slice));
+    return editor.getJSON();
+  } finally {
+    editor.destroy();
+    element.remove();
+  }
+}
+
+function orderedListStart(content: JsonContent): unknown {
+  const list = content.content?.find((node) => node.type === "orderedList");
+  if (list === undefined) throw new Error("expected an ordered list");
+  return list.attrs?.start;
+}
+
+function jsonWireContent(content: JsonContent): JsonContent {
+  return JSON.parse(JSON.stringify(content)) as JsonContent;
+}
+
+function orderedListWithOptionalStart(
+  start: number | null,
+  includeStart: boolean,
+): JsonContent {
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "orderedList",
+        attrs: includeStart ? { start } : {},
+        content: [
+          {
+            type: "listItem",
+            content: [
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "ordered item" }],
+              },
+            ],
           },
         ],
       },
@@ -479,6 +553,23 @@ function markStoreContentSynced(store: MirroredStore): void {
   }
 }
 
+async function applyNewerHostCopy(store: MirroredStore, content: JsonContent) {
+  const document = draftDocumentSchema.parse({
+    ...store.document,
+    revision: store.document.revision + 1,
+    lastTouchedAt: 9,
+    portable: {
+      ...store.document.portable,
+      content,
+      selection: REMOTE_CARET,
+    },
+  });
+  const host = mirror(() => Promise.resolve(document));
+  await host.listingApplied;
+  await host.session.flush([DRAFT_ID]);
+  return { document, host };
+}
+
 describe("same-content setDraftContent selection changes", () => {
   beforeEach(() => {
     installFreshIndexedDb();
@@ -618,8 +709,10 @@ describe("restored landing drafts before their first host listing", () => {
 
     useLandingDraftStore.getState().setDraftSelection(DRAFT_ID, MOVED_CARET);
     const beforeListing = landingDraft();
-    expect(beforeListing).toMatchObject({ selection: MOVED_CARET });
-    expect(typeof beforeListing?.lastTouchedAt).toBe("number");
+    expect(beforeListing).toMatchObject({
+      selection: MOVED_CARET,
+      lastTouchedAt: 1,
+    });
     listing.resolve({ ...START_PAGE.document, lastTouchedAt: 10 });
     await host.listingApplied;
     await host.session.flush([DRAFT_ID]);
@@ -773,6 +866,77 @@ describe.each([START_PAGE, CHAT, NEW_AGENT])(
         generation: before.generation,
       });
       expect(host.upserts).toEqual([]);
+    });
+
+    it("keeps the caret when an empty ordered-list start is JSON-normalized", async () => {
+      store.mount();
+      await applyIncomingDraftDocument(store.document);
+      const localContent = parseOrderedListHtml(
+        '<ol start=""><li><p>ordered item</p></li></ol>',
+      );
+      expect(orderedListStart(localContent)).toBeNaN();
+      setStoreContent(store, localContent);
+      markStoreContentSynced(store);
+      store.moveCaret();
+
+      const hostContent = jsonWireContent(localContent);
+      expect(orderedListStart(hostContent)).toBeNull();
+      const { document, host } = await applyNewerHostCopy(store, hostContent);
+
+      expect(store.local()).toMatchObject({
+        selection: store.movedTo,
+        hostRevision: document.revision,
+      });
+      expect(JSON.stringify(store.local()?.content)).toBe(
+        JSON.stringify(hostContent),
+      );
+      expect(host.upserts).toEqual([]);
+    });
+
+    it("applies a genuinely changed ordered-list start from the host", async () => {
+      store.mount();
+      await applyIncomingDraftDocument(store.document);
+      const localContent = parseOrderedListHtml(
+        '<ol start=""><li><p>ordered item</p></li></ol>',
+      );
+      const hostContent = parseOrderedListHtml(
+        '<ol start="4"><li><p>ordered item</p></li></ol>',
+      );
+      expect(orderedListStart(localContent)).toBeNaN();
+      expect(orderedListStart(hostContent)).toBe(4);
+      setStoreContent(store, localContent);
+      markStoreContentSynced(store);
+      store.moveCaret();
+
+      const { document } = await applyNewerHostCopy(store, hostContent);
+
+      expect(store.local()).toMatchObject({
+        content: hostContent,
+        selection: REMOTE_CARET,
+        hostRevision: document.revision,
+      });
+    });
+
+    it("distinguishes explicit null from an omitted ordered-list start", async () => {
+      store.mount();
+      await applyIncomingDraftDocument(store.document);
+      const explicitNull = orderedListWithOptionalStart(null, true);
+      const omittedStart = orderedListWithOptionalStart(null, false);
+      const localList = explicitNull.content?.[0];
+      const hostList = omittedStart.content?.[0];
+      expect(localList?.attrs).toHaveProperty("start", null);
+      expect(Object.hasOwn(hostList?.attrs ?? {}, "start")).toBe(false);
+      setStoreContent(store, explicitNull);
+      markStoreContentSynced(store);
+      store.moveCaret();
+
+      const { document } = await applyNewerHostCopy(store, omittedStart);
+
+      expect(store.local()).toMatchObject({
+        content: omittedStart,
+        selection: REMOTE_CARET,
+        hostRevision: document.revision,
+      });
     });
 
     it("uses array order when deciding whether content changed", async () => {
