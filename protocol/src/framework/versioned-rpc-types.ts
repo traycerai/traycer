@@ -23,6 +23,10 @@ export const RPC_ERROR_CODES = [
   // Additive and degrade-safe: old peers narrow the unknown code to
   // RPC_ERROR while preserving the response status and message.
   "VERB_NOT_ALLOWED",
+  // The machine's managed command line may not call this method here. Its own
+  // code, so a command line never reads it as an older door's VERB_NOT_ALLOWED.
+  // Additive: an old peer narrows it to RPC_ERROR, keeping status and message.
+  "MANAGED_NOT_AVAILABLE",
   "E_HOST_UNSUPPORTED",
   // Client-only, never on the wire: the app's own routing refuses a method
   // only a computer of the person's own answers (a `target-host` or

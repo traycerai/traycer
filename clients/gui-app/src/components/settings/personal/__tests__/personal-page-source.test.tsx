@@ -99,7 +99,6 @@ const WINDOW_METHODS = [
   "environment.status",
   "environment.configuration.mcpServers.list",
   "environment.configuration.skills.list",
-  "environment.localOverrides",
   "config.shell.get",
   "config.shell.set",
   "config.shell.reset",
@@ -182,7 +181,7 @@ const PROVIDERS_LIST = {
   native: null,
 };
 
-const HOST_READS = ["config.shell.get", "environment.localOverrides"];
+const HOST_READS = ["config.shell.get"];
 
 interface Mounted {
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
@@ -215,7 +214,6 @@ function mountSection(options: {
 }): Mounted {
   const handlers: MockHandlerMap<HostRpcRegistry> = {
     "environment.status": options.status,
-    "environment.localOverrides": () => ({ overrides: [] }),
     "environment.list": () => environments,
     "environment.configuration.items": () => ({ items: [] }),
     "environment.configuration.mcpServers.list": () => ({ servers: [] }),

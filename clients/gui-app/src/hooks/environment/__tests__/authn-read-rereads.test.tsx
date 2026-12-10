@@ -111,7 +111,6 @@ function mountWindowHost(revision: { current: number }): TeamPageHarness {
         receivedRevision: revision.current,
         appliedRevision: revision.current,
       }),
-    "environment.localOverrides": () => ({ overrides: [] }),
     "environment.list": () => ({
       environments: [
         {
@@ -135,7 +134,6 @@ function mountWindowHost(revision: { current: number }): TeamPageHarness {
   });
   recordNegotiatedHostManifest(LOCAL_HOST_ID, {
     "environment.status": { major: 1, minor: 1 },
-    "environment.localOverrides": { major: 1, minor: 0 },
   });
   scopeOverrides.current = {
     host: hostScopeOptionFixture({ hostId: LOCAL_HOST_ID }),
