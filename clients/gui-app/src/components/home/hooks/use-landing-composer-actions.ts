@@ -150,6 +150,7 @@ import {
 } from "@/lib/epics/epic-existence-poll";
 import {
   beginLandingSend,
+  landingSendDeadlineCheck,
   type LandingSend,
 } from "@/lib/epics/held-landing-sends";
 import { desktopLandingSends } from "@/lib/persist/landing-sends-port";
@@ -520,6 +521,7 @@ export function useLandingComposerActions(
        */
       readonly captureSeedRecovery: (recover: () => void) => void;
     }): Promise<LandingEpicCreateResult> => {
+      const pastDeadline = landingSendDeadlineCheck(input.epicId);
       const resolvedOwner =
         input.ownerState === "settled"
           ? input.owner
@@ -527,6 +529,14 @@ export function useLandingComposerActions(
       const owner = epicCreateOwnerFor(
         resolvedOwner instanceof Promise ? await resolvedOwner : resolvedOwner,
       );
+      if (pastDeadline?.() === true) {
+        throw new HostRequestAbortedError({
+          message: "Host write lifetime ended",
+          requestId: "",
+          method: "epic.create",
+          mayHaveDispatched: false,
+        });
+      }
       const profile = useAuthStore.getState().profile;
       const hostId = input.hostId;
       const optimisticRows = buildOptimisticWorkspaceBindingRows(
@@ -1036,6 +1046,10 @@ export function useLandingComposerActions(
           // makes resubmitting work. `useEpicCreateForClient.onSuccess` owns
           // the user-facing message.
           if (response.refusal !== undefined) {
+            if (landingSend.stamp !== null && landingSend.pastDeadline()) {
+              draftRuntimeRegistry.complete(attempt);
+              return;
+            }
             settleUnlandedLandingEpic({
               epicId,
               chatId,
@@ -1071,6 +1085,10 @@ export function useLandingComposerActions(
           landOnceSettled(placeLandedEpic);
         })
         .catch((error: unknown) => {
+          if (landingSend.stamp !== null && landingSend.pastDeadline()) {
+            draftRuntimeRegistry.complete(attempt);
+            return;
+          }
           // A stamped send the host did not answer is not settled here: unless
           // the look below finds its epic first, the deadline settles it with
           // one look at the host (`held-landing-sends.ts`). An answer of any
@@ -1122,7 +1140,11 @@ export function useLandingComposerActions(
             (verdict) => {
               // Past its deadline a stamped send is the deadline's: a late
               // reading here decides nothing.
-              if (verdict !== "exists" || landingSend.pastDeadline()) {
+              if (landingSend.pastDeadline()) {
+                draftRuntimeRegistry.complete(attempt);
+                return;
+              }
+              if (verdict !== "exists") {
                 if (!leftToDeadline)
                   settleUnlandedLandingEpic({
                     epicId,
@@ -1167,6 +1189,10 @@ export function useLandingComposerActions(
               landOnceSettled(placeLandedEpic);
             },
             () => {
+              if (landingSend.pastDeadline()) {
+                draftRuntimeRegistry.complete(attempt);
+                return;
+              }
               if (!leftToDeadline)
                 settleUnlandedLandingEpic({
                   epicId,
