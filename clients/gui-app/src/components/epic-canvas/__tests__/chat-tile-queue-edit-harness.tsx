@@ -62,6 +62,10 @@ import {
  * there does a person's waiting message stay a row of the queue panel, with
  * Edit and Steer. A bot's or a thread's chat draws it as a sent message in
  * the transcript; the one row of its queue a person can edit is a parked one.
+ * A person rarely writes in a chat that is neither, so the cases run there
+ * mostly guard the paths both kinds share (the chat actions, their write
+ * refusal, a queued message's save); the cases in a bot's chat pin what a
+ * person can reach there.
  */
 const classicChat = vi.hoisted(() => ({ forced: false }));
 
