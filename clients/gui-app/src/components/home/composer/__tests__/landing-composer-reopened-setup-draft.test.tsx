@@ -6,6 +6,7 @@ import {
   TYPED,
   clickComposerSend,
   mountComposer,
+  mountComposerWithHostBinding,
   payloadAt,
   prepareComposerContent,
   setComposerPlacementUnavailable,
@@ -45,6 +46,9 @@ import {
   pickedRunSettings,
   returnPendingSandboxSendOnItsSandbox,
 } from "@/lib/sandboxes/pending-sandbox-send";
+import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
+import * as writePressModule from "@/hooks/use-write-press";
+import type { WritePress } from "@/hooks/use-write-press";
 
 const FIRST_SANDBOX_ID = "setup-first-sandbox";
 const SECOND_SANDBOX_ID = "setup-second-sandbox";
@@ -382,6 +386,7 @@ async function reopenSetupDraft(draftId: string, ownKey: string) {
 
 beforeEach(() => {
   useStagedSandboxStore.setState({ bySurface: {} });
+  usePendingSandboxSendStore.setState({ sends: {} });
   localStorage.removeItem(LANDING_DRAFT_PERSIST_KEY);
   host.recordedHostRequests.length = 0;
   disposeAttachments = [];
@@ -395,12 +400,193 @@ afterEach(() => {
   host.originClient = null;
   host.environments = [];
   useStagedSandboxStore.setState({ bySurface: {} });
+  usePendingSandboxSendStore.setState({ sends: {} });
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   localStorage.removeItem(LANDING_DRAFT_PERSIST_KEY);
   resetNegotiatedManifests();
+  vi.restoreAllMocks();
 });
 
 describe("a restored setup draft sent from the landing composer", () => {
+  it("does not hand off after same-user re-entry while staged readiness is held", async () => {
+    const attachment = await installAccount("user-a", "user-a");
+    const sandbox = installSandboxApi(attachment.auth, {
+      creates: [
+        {
+          id: SECOND_SANDBOX_ID,
+          acceptedState: "awake",
+          listedState: "awake",
+        },
+      ],
+      makePlacementAvailableOnCreate: 1,
+    });
+    const readinessStarted = Promise.withResolvers<void>();
+    const readiness = Promise.withResolvers<{
+      readonly data: null;
+      readonly isError: true;
+    }>();
+    host.authUserRefetch.mockImplementation(() => {
+      readinessStarted.resolve();
+      return readiness.promise;
+    });
+    setComposerPlacementUnavailable(true);
+    const ownKey = installSetupDraft({
+      id: DRAFT_ID,
+      origin: null,
+      stage: PERSONAL_NEW,
+      closed: false,
+    });
+    const composer = mountComposerWithHostBinding(
+      DRAFT_ID,
+      null,
+      attachment.binding,
+    );
+    act(() => commitProfileSelection(toolbar(), WORK_PROFILE));
+    await waitFor(() =>
+      expect(readStagedSandbox(ownKey)?.phase).toBe("staged"),
+    );
+    await prepareComposerContent();
+
+    const createStarted = Promise.withResolvers<void>();
+    createEpic.mockImplementation(() => {
+      createStarted.resolve();
+      return Promise.resolve({ roomInfo: null });
+    });
+    let allowPostReadPressCheck = false;
+    const postReadPressCheck = Promise.withResolvers<void>();
+    const capturedPress = Promise.withResolvers<WritePress>();
+    let pressForGuard: WritePress | null = null;
+    const originalWritePressEnded = writePressModule.writePressEnded;
+    vi.spyOn(writePressModule, "writePressEnded").mockImplementation(
+      (press: WritePress) => {
+        if (pressForGuard === null) {
+          pressForGuard = press;
+          capturedPress.resolve(press);
+        }
+        const ended = originalWritePressEnded(press);
+        if (
+          allowPostReadPressCheck &&
+          press === pressForGuard &&
+          ended
+        )
+          postReadPressCheck.resolve();
+        return ended;
+      },
+    );
+
+    await clickComposerSend();
+    await readinessStarted.promise;
+    const originalPress = await capturedPress.promise;
+    expect(originalPress.signIn).not.toBeNull();
+    expect(sandbox.createRequests).toEqual([]);
+    expect(Object.values(usePendingSandboxSendStore.getState().sends)).toEqual(
+      [],
+    );
+
+    await act(async () => {
+      await attachment.signInAs("user-a", "setup-draft-token-user-a-next");
+    });
+    expect(originalPress.signIn?.isCurrent()).toBe(false);
+    allowPostReadPressCheck = true;
+    await act(async () => {
+      readiness.resolve({ data: null, isError: true });
+      await readiness.promise;
+    });
+    const completion = await Promise.race([
+      postReadPressCheck.promise.then(() => "press-check" as const),
+      createStarted.promise.then(() => "create" as const),
+    ]);
+    expect(completion).toBe("press-check");
+
+    expect(sandbox.createRequests).toEqual([]);
+    expect(Object.values(usePendingSandboxSendStore.getState().sends)).toEqual(
+      [],
+    );
+    expect(readStagedSandbox(ownKey)).toMatchObject({
+      phase: "staged",
+      target: PERSONAL_NEW,
+      sendTaken: false,
+    });
+    expect(
+      useLandingDraftStore.getState().drafts.find(({ id }) => id === DRAFT_ID)
+        ?.content,
+    ).toEqual(TYPED);
+    composer.unmount();
+  });
+
+  it("hands off staged readiness when the original sign-in remains current", async () => {
+    const attachment = await installAccount("user-a", "user-a");
+    const sandbox = installSandboxApi(attachment.auth, {
+      creates: [
+        {
+          id: SECOND_SANDBOX_ID,
+          acceptedState: "awake",
+          listedState: "awake",
+        },
+      ],
+      makePlacementAvailableOnCreate: 1,
+    });
+    const readinessStarted = Promise.withResolvers<void>();
+    const readiness = Promise.withResolvers<{
+      readonly data: null;
+      readonly isError: true;
+    }>();
+    host.authUserRefetch.mockImplementation(() => {
+      readinessStarted.resolve();
+      return readiness.promise;
+    });
+    setComposerPlacementUnavailable(true);
+    const ownKey = installSetupDraft({
+      id: DRAFT_ID,
+      origin: null,
+      stage: PERSONAL_NEW,
+      closed: false,
+    });
+    const composer = mountComposerWithHostBinding(
+      DRAFT_ID,
+      null,
+      attachment.binding,
+    );
+    act(() => commitProfileSelection(toolbar(), WORK_PROFILE));
+    await waitFor(() =>
+      expect(readStagedSandbox(ownKey)?.phase).toBe("staged"),
+    );
+    await prepareComposerContent();
+
+    createEpic.mockResolvedValue({ roomInfo: null });
+    const capturedPress = Promise.withResolvers<WritePress>();
+    const originalWritePressEnded = writePressModule.writePressEnded;
+    vi.spyOn(writePressModule, "writePressEnded").mockImplementation(
+      (press: WritePress) => {
+        capturedPress.resolve(press);
+        return originalWritePressEnded(press);
+      },
+    );
+    await clickComposerSend();
+    await readinessStarted.promise;
+    const originalPress = await capturedPress.promise;
+    expect(originalPress.signIn).not.toBeNull();
+    expect(originalPress.signIn?.isCurrent()).toBe(true);
+    expect(createEpic).not.toHaveBeenCalled();
+    expect(sandbox.createRequests).toEqual([]);
+
+    await act(async () => {
+      readiness.resolve({ data: null, isError: true });
+      await readiness.promise;
+    });
+
+    await waitFor(() => expect(sandbox.createRequests).toHaveLength(1));
+    await waitFor(() => expect(createEpic).toHaveBeenCalledTimes(1));
+    const createRequest = createEpic.mock.calls[0]?.[0];
+    expect(payloadAt(createRequest, ["chat", "hostId"])).toBe(HOST_ID);
+    expect(
+      payloadAt(createRequest, ["chat", "initialMessage", "content"]),
+    ).toEqual(TYPED);
+    expect(host.createDispatchHostIds).toEqual([HOST_ID]);
+    await waitFor(() => expect(readStagedSandbox(ownKey)).toBeNull());
+    composer.unmount();
+  });
+
   it("creates a fresh sandbox after the offer draft is reopened", async () => {
     const {
       composer: firstComposer,

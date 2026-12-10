@@ -51,7 +51,7 @@ export function useWorktreeDeleteStreamTransportFactory(): WorktreeDeleteStreamO
   return useCallback(
     (press: WritePress) => (hostId: string) => {
       if (writePressEnded(press)) {
-        throw pressEndedError(press, WORKTREE_DELETE_STREAM_METHOD, null);
+        throw pressEndedError(press, WORKTREE_DELETE_STREAM_METHOD, null, null);
       }
       const target = liveRef.current.directory.findById(hostId);
       if (target === null) {
