@@ -1,4 +1,4 @@
-import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
+import { startHostAccountFence } from "@/lib/host/host-account-fence";
 import {
   draftMirrorRequestLifetime,
   draftMirrorWriteSignal,
@@ -74,21 +74,14 @@ vi.mock("@/lib/composer/landing-image-store", async (importOriginal) => {
     await importOriginal<typeof import("@/lib/composer/landing-image-store")>();
   localReadMocks.real = actual.getImageBytes;
   localReadMocks.getImageBytes.mockImplementation(actual.getImageBytes);
-  const realPut = (hash: string, bytes: ImageBytes): Promise<boolean> => {
-    const restore = actual.startImageRestore();
-    return restore.putAtHash(hash, bytes).finally(() => {
-      restore.end();
-    });
-  };
+  const realPut = (hash: string, bytes: ImageBytes): Promise<boolean> =>
+    actual.startImageRestore().putAtHash(hash, bytes);
   localReadMocks.realPut = realPut;
   localReadMocks.putAtHash.mockImplementation(realPut);
   return {
     ...actual,
     getImageBytes: localReadMocks.getImageBytes,
-    startImageRestore: () => ({
-      putAtHash: localReadMocks.putAtHash,
-      end: () => undefined,
-    }),
+    startImageRestore: () => ({ putAtHash: localReadMocks.putAtHash }),
   };
 });
 
@@ -123,6 +116,14 @@ const HOST = "host-blobs";
 // answers digest-mismatch), so naming an owner keeps them behaving exactly as
 // they did before the memo existed.
 const OWNER = "user-blobs";
+
+/** The same double with another account signed in on it. */
+function ownedBy(
+  client: DraftBlobClient,
+  userId: string | null,
+): DraftBlobClient {
+  return { ...client, getRequestContextUserId: () => userId };
+}
 
 const liveLandingImageRoots = new Set<string>();
 /** Set while the image roots cannot be read, as the bot drafts' are when storage fails. */
@@ -159,6 +160,7 @@ function countingClient(
   const client: DraftBlobClient = {
     request,
     requestWithOptions: (method, params) => request(method, params),
+    getRequestContextUserId: () => OWNER,
   };
   return { client, calls: () => calls };
 }
@@ -210,7 +212,11 @@ function deferredTrackingClient(): {
       new Error("deferredTrackingClient: unexpected request() call"),
     )) as HostRequester<HostRpcRegistry>["request"];
   return {
-    client: { request, requestWithOptions },
+    client: {
+      request,
+      requestWithOptions,
+      getRequestContextUserId: () => OWNER,
+    },
     releaseOpen: () => {
       const toRelease = pending;
       pending = [];
@@ -244,7 +250,11 @@ function firstCallUnsupportedClient(): {
       new Error("firstCallUnsupportedClient: unexpected request() call"),
     )) as HostRequester<HostRpcRegistry>["request"];
   return {
-    client: { request, requestWithOptions },
+    client: {
+      request,
+      requestWithOptions,
+      getRequestContextUserId: () => OWNER,
+    },
     totalCalls: () => calls,
   };
 }
@@ -288,7 +298,11 @@ function digestGatingClient(): {
       new Error("digestGatingClient: unexpected request() call"),
     )) as HostRequester<HostRpcRegistry>["request"];
   return {
-    client: { request, requestWithOptions },
+    client: {
+      request,
+      requestWithOptions,
+      getRequestContextUserId: () => OWNER,
+    },
     calls: () => calls,
     rejectDigest: (sha256, error) => {
       const reject = settlers.get(sha256);
@@ -349,7 +363,7 @@ afterEach(() => {
 
 describe("draft blob transport", () => {
   it("treats a withheld blob store as an old host, not a failure", async () => {
-    const hash = await putAndEnd(startImageWrite(), pngBytes());
+    const hash = await startImageWrite().put(pngBytes());
     let calls = 0;
     const request: HostRequester<HostRpcRegistry>["request"] = (
       _method,
@@ -366,29 +380,57 @@ describe("draft blob transport", () => {
         }),
       );
     };
-    const client: DraftBlobClient = { request, requestWithOptions: request };
-    const first = await putDraftBlobs(HOST, client, [hash], OWNER);
+    const client: DraftBlobClient = {
+      request,
+      requestWithOptions: request,
+      getRequestContextUserId: () => OWNER,
+    };
+    const first = await putDraftBlobs(
+      HOST,
+      client,
+      [hash],
+      startHostAccountFence(client),
+    );
     expect(first).toEqual([]);
     expect(calls).toBe(1);
-    const second = await putDraftBlobs(HOST, client, [hash], OWNER);
+    const second = await putDraftBlobs(
+      HOST,
+      client,
+      [hash],
+      startHostAccountFence(client),
+    );
     expect(second).toEqual([]);
     expect(calls).toBe(1);
 
     forgetBlobUnsupportedHost(HOST);
-    const third = await putDraftBlobs(HOST, client, [hash], OWNER);
+    const third = await putDraftBlobs(
+      HOST,
+      client,
+      [hash],
+      startHostAccountFence(client),
+    );
     expect(third).toEqual([]);
     expect(calls).toBe(2);
   });
 
   it("digest-mismatch skips the hash and does not confirm it", async () => {
-    const hash = await putAndEnd(startImageWrite(), pngBytes());
+    const hash = await startImageWrite().put(pngBytes());
     const request = ((_method, _params) =>
       Promise.resolve({
         ok: false as const,
         reason: "digest-mismatch" as const,
       })) as HostRequester<HostRpcRegistry>["request"];
-    const client: DraftBlobClient = { request, requestWithOptions: request };
-    const confirmed = await putDraftBlobs(HOST, client, [hash], OWNER);
+    const client: DraftBlobClient = {
+      request,
+      requestWithOptions: request,
+      getRequestContextUserId: () => OWNER,
+    };
+    const confirmed = await putDraftBlobs(
+      HOST,
+      client,
+      [hash],
+      startHostAccountFence(client),
+    );
     expect(confirmed).toEqual([]);
   });
 
@@ -402,12 +444,16 @@ describe("draft blob transport", () => {
       calls += 1;
       return Promise.resolve({ ok: true as const });
     }) as HostRequester<HostRpcRegistry>["request"];
-    const client: DraftBlobClient = { request, requestWithOptions: request };
+    const client: DraftBlobClient = {
+      request,
+      requestWithOptions: request,
+      getRequestContextUserId: () => OWNER,
+    };
     const confirmed = await putDraftBlobs(
       HOST,
-      client,
+      ownedBy(client, null),
       ["cd".repeat(32)],
-      null,
+      startHostAccountFence(ownedBy(client, null)),
     );
     expect(confirmed).toEqual([]);
     expect(calls).toBe(0);
@@ -419,7 +465,11 @@ describe("draft blob transport", () => {
         ok: false as const,
         reason: "missing" as const,
       })) as HostRequester<HostRpcRegistry>["request"];
-    const client: DraftBlobClient = { request, requestWithOptions: request };
+    const client: DraftBlobClient = {
+      request,
+      requestWithOptions: request,
+      getRequestContextUserId: () => OWNER,
+    };
     const images = await readDraftBlobsIntoLocalStore(HOST, client, [
       "ab".repeat(32),
     ]);
@@ -446,7 +496,11 @@ describe("draft blob transport", () => {
         bytesBase64: bytesToBase64(bytes),
       });
     }) as HostRequester<HostRpcRegistry>["request"];
-    const client: DraftBlobClient = { request, requestWithOptions: request };
+    const client: DraftBlobClient = {
+      request,
+      requestWithOptions: request,
+      getRequestContextUserId: () => OWNER,
+    };
 
     const images = await readDraftBlobsIntoLocalStore(HOST, client, [hash]);
 
@@ -469,7 +523,11 @@ describe("draft blob transport", () => {
         bytesBase64: bytesToBase64(bytes),
       });
     }) as HostRequester<HostRpcRegistry>["request"];
-    const client: DraftBlobClient = { request, requestWithOptions: request };
+    const client: DraftBlobClient = {
+      request,
+      requestWithOptions: request,
+      getRequestContextUserId: () => OWNER,
+    };
     unreadableRoots.on = true;
 
     const images = await readDraftBlobsIntoLocalStore(HOST, client, [hash]);
@@ -574,7 +632,11 @@ describe("draft blob transport", () => {
         ok: true as const,
         bytesBase64: bytesToBase64(bytes),
       })) as HostRequester<HostRpcRegistry>["request"];
-    const client: DraftBlobClient = { request, requestWithOptions: request };
+    const client: DraftBlobClient = {
+      request,
+      requestWithOptions: request,
+      getRequestContextUserId: () => OWNER,
+    };
 
     const images = await readDraftBlobsIntoLocalStore(HOST, client, [hash]);
 
@@ -612,7 +674,11 @@ describe("draft blob transport", () => {
         ok: true as const,
         bytesBase64: bytesToBase64(bytes),
       })) as HostRequester<HostRpcRegistry>["request"];
-    const client: DraftBlobClient = { request, requestWithOptions: request };
+    const client: DraftBlobClient = {
+      request,
+      requestWithOptions: request,
+      getRequestContextUserId: () => OWNER,
+    };
 
     const images = await readDraftBlobsIntoLocalStore(HOST, client, [hash]);
 
@@ -641,7 +707,11 @@ describe("draft blob transport", () => {
         bytesBase64: bytesToBase64(bytes),
       });
     }) as HostRequester<HostRpcRegistry>["request"];
-    const client: DraftBlobClient = { request, requestWithOptions: request };
+    const client: DraftBlobClient = {
+      request,
+      requestWithOptions: request,
+      getRequestContextUserId: () => OWNER,
+    };
 
     const images = await readDraftBlobsIntoLocalStore(HOST, client, [hash]);
 
@@ -658,14 +728,14 @@ describe("draft blob transport", () => {
     // first writes of the same image always issued two requests. Without
     // `joinOrStartBlobUpload`'s synchronous-with-the-decision registration,
     // this fails with `calls()` at 2.
-    const hash = await putAndEnd(startImageWrite(), pngBytes());
+    const hash = await startImageWrite().put(pngBytes());
     const { client, calls } = countingClient(() =>
       Promise.resolve({ ok: true }),
     );
 
     const [first, second] = await Promise.all([
-      putDraftBlobs(HOST, client, [hash], OWNER),
-      putDraftBlobs(HOST, client, [hash], OWNER),
+      putDraftBlobs(HOST, client, [hash], startHostAccountFence(client)),
+      putDraftBlobs(HOST, client, [hash], startHostAccountFence(client)),
     ]);
 
     expect(calls()).toBe(1);
@@ -674,20 +744,20 @@ describe("draft blob transport", () => {
   });
 
   it("two owners do not share one upload flight (DRIVE RED)", async () => {
-    // The host's blob store is owner-PARTITIONED, so an upload made under one
-    // account says nothing about another's partition. Keyed by digest alone,
-    // owner B joined A's flight and was handed `true` while the confirmation
-    // was recorded only for A - and that `true` is what
-    // `rememberLandingBlobsOnHost` turns into permission to evict B's local
-    // bytes, from a partition that may not hold them.
-    const hash = await putAndEnd(startImageWrite(), pngBytes());
+    // An upload under one account says nothing about another's partition.
+    const hash = await startImageWrite().put(pngBytes());
     const { client, calls } = countingClient(() =>
       Promise.resolve({ ok: true }),
     );
 
     const [forA, forB] = await Promise.all([
-      putDraftBlobs(HOST, client, [hash], OWNER),
-      putDraftBlobs(HOST, client, [hash], "owner-b"),
+      putDraftBlobs(HOST, client, [hash], startHostAccountFence(client)),
+      putDraftBlobs(
+        HOST,
+        ownedBy(client, "owner-b"),
+        [hash],
+        startHostAccountFence(ownedBy(client, "owner-b")),
+      ),
     ]);
 
     // One request per OWNER, not one per digest. This is the whole assertion:
@@ -715,7 +785,7 @@ describe("draft blob transport", () => {
     // test's second `putDraftBlobs` call issues NO request (the memo would
     // already claim the digest confirmed), which is the positive control
     // below.
-    const hash = await putAndEnd(startImageWrite(), pngBytes());
+    const hash = await startImageWrite().put(pngBytes());
     let releaseFirst: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => {
       releaseFirst = resolve;
@@ -725,24 +795,30 @@ describe("draft blob transport", () => {
       return { ok: true };
     });
 
-    const firstCall = putDraftBlobs(HOST, client, [hash], OWNER);
+    const firstCall = putDraftBlobs(
+      HOST,
+      client,
+      [hash],
+      startHostAccountFence(client),
+    );
     // The upload is now in flight, parked on `gate`. Simulate a genuinely new
     // bootstrap (a reconnect re-bootstrap) landing while it is outstanding.
     forgetConfirmedDraftBlobs(HOST);
     releaseFirst();
     const first = await firstCall;
 
-    // Unconfirmed for BOTH consumers. The memo is the send gate's, and the
-    // returned array is `rememberLandingBlobsOnHost`'s - which feeds
-    // `landingDraftPinsLocalImageBytes`, the check that stops a landing draft
-    // from pinning its local bytes. Counting a retired conversation's ack
-    // there let the LRU evict the draft holding the only copy.
+    // A retired conversation cannot confirm bytes for the send gate.
     expect(first).toEqual([]);
     expect(isDraftBlobConfirmed(HOST, hash, OWNER)).toBe(false);
 
     // Positive control: without the epoch guard the confirmation WOULD have
     // been recorded, and this second call would issue zero further requests.
-    const second = await putDraftBlobs(HOST, client, [hash], OWNER);
+    const second = await putDraftBlobs(
+      HOST,
+      client,
+      [hash],
+      startHostAccountFence(client),
+    );
     expect(second).toEqual([hash]);
     expect(calls()).toBe(2);
   });
@@ -753,7 +829,7 @@ describe("draft blob transport", () => {
     // is the signal that the build may have changed - so a refusal from the
     // previous connection, landing after that reset, would undo the re-probe
     // with the very answer the re-probe existed to discard.
-    const hash = await putAndEnd(startImageWrite(), pngBytes());
+    const hash = await startImageWrite().put(pngBytes());
     let releaseFirst: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => {
       releaseFirst = resolve;
@@ -765,9 +841,18 @@ describe("draft blob transport", () => {
       await gate;
       throw unsupportedError("drafts.putBlob");
     };
-    const client: DraftBlobClient = { request, requestWithOptions: request };
+    const client: DraftBlobClient = {
+      request,
+      requestWithOptions: request,
+      getRequestContextUserId: () => OWNER,
+    };
 
-    const firstCall = putDraftBlobs(HOST, client, [hash], OWNER);
+    const firstCall = putDraftBlobs(
+      HOST,
+      client,
+      [hash],
+      startHostAccountFence(client),
+    );
     // The reconnect re-bootstrap lands while the refusal is still on the wire.
     forgetConfirmedDraftBlobs(HOST);
     releaseFirst();
@@ -779,30 +864,38 @@ describe("draft blob transport", () => {
   });
 
   it("a refusal on the CURRENT epoch still marks the host - positive control", async () => {
-    const hash = await putAndEnd(startImageWrite(), pngBytes());
+    const hash = await startImageWrite().put(pngBytes());
     const request: HostRequester<HostRpcRegistry>["request"] = (
       _method,
       _params,
     ) => Promise.reject(unsupportedError("drafts.putBlob"));
-    const client: DraftBlobClient = { request, requestWithOptions: request };
+    const client: DraftBlobClient = {
+      request,
+      requestWithOptions: request,
+      getRequestContextUserId: () => OWNER,
+    };
 
-    expect(await putDraftBlobs(HOST, client, [hash], OWNER)).toEqual([]);
+    expect(
+      await putDraftBlobs(HOST, client, [hash], startHostAccountFence(client)),
+    ).toEqual([]);
     expect(hostWithholdsDraftBlobs(HOST)).toBe(true);
   });
 
   it("a null-owner upload is acknowledged but NOT reported confirmed (DRIVE RED)", async () => {
-    // `currentDraftBlobOwnerId()` can be null, and both coordinator paths pass
-    // it straight through. With no identity there is nothing to memoize
-    // against, so `isDraftBlobConfirmed` keeps answering false - and returning
-    // `true` here would still put the digest in `confirmedHostBlobHashes`,
-    // where it stops `landingDraftPinsLocalImageBytes` pinning the bytes. The
-    // two consumers have to agree, and the memo is the one that can be asked.
-    const hash = await putAndEnd(startImageWrite(), pngBytes());
+    // Without an identity there is no account against which to confirm bytes.
+    const hash = await startImageWrite().put(pngBytes());
     const { client, calls } = countingClient(() =>
       Promise.resolve({ ok: true }),
     );
 
-    expect(await putDraftBlobs(HOST, client, [hash], null)).toEqual([]);
+    expect(
+      await putDraftBlobs(
+        HOST,
+        ownedBy(client, null),
+        [hash],
+        startHostAccountFence(ownedBy(client, null)),
+      ),
+    ).toEqual([]);
     expect(calls()).toBe(1);
     expect(isDraftBlobConfirmed(HOST, hash, OWNER)).toBe(false);
   });
@@ -823,7 +916,11 @@ describe("draft blob transport", () => {
       await gate;
       throw unsupportedError("drafts.readBlob");
     };
-    const client: DraftBlobClient = { request, requestWithOptions: request };
+    const client: DraftBlobClient = {
+      request,
+      requestWithOptions: request,
+      getRequestContextUserId: () => OWNER,
+    };
 
     const reading = readDraftBlobsIntoLocalStore(HOST, client, [hash]);
     forgetConfirmedDraftBlobs(HOST);
@@ -838,7 +935,11 @@ describe("draft blob transport", () => {
       _method,
       _params,
     ) => Promise.reject(unsupportedError("drafts.readBlob"));
-    const client: DraftBlobClient = { request, requestWithOptions: request };
+    const client: DraftBlobClient = {
+      request,
+      requestWithOptions: request,
+      getRequestContextUserId: () => OWNER,
+    };
 
     expect(
       (await readDraftBlobsIntoLocalStore(HOST, client, ["cd".repeat(32)]))
@@ -848,16 +949,26 @@ describe("draft blob transport", () => {
   });
 
   it("a confirmed digest is not re-sent", async () => {
-    const hash = await putAndEnd(startImageWrite(), pngBytes());
+    const hash = await startImageWrite().put(pngBytes());
     const { client, calls } = countingClient(() =>
       Promise.resolve({ ok: true }),
     );
 
-    const first = await putDraftBlobs(HOST, client, [hash], OWNER);
+    const first = await putDraftBlobs(
+      HOST,
+      client,
+      [hash],
+      startHostAccountFence(client),
+    );
     expect(first).toEqual([hash]);
     expect(calls()).toBe(1);
 
-    const second = await putDraftBlobs(HOST, client, [hash], OWNER);
+    const second = await putDraftBlobs(
+      HOST,
+      client,
+      [hash],
+      startHostAccountFence(client),
+    );
     expect(second).toEqual([hash]);
     expect(calls()).toBe(1);
   });
@@ -871,17 +982,27 @@ describe("draft blob transport", () => {
     // Positive control below: a THIRD call, again under A, DOES skip -
     // proving A's own confirmation (not merely "no memo exists yet") is what
     // made the second call's upload necessary.
-    const hash = await putAndEnd(startImageWrite(), pngBytes());
+    const hash = await startImageWrite().put(pngBytes());
     const OWNER_B = "user-blobs-b";
     const { client, calls } = countingClient(() =>
       Promise.resolve({ ok: true }),
     );
 
-    const underA = await putDraftBlobs(HOST, client, [hash], OWNER);
+    const underA = await putDraftBlobs(
+      HOST,
+      client,
+      [hash],
+      startHostAccountFence(client),
+    );
     expect(underA).toEqual([hash]);
     expect(calls()).toBe(1);
 
-    const underB = await putDraftBlobs(HOST, client, [hash], OWNER_B);
+    const underB = await putDraftBlobs(
+      HOST,
+      ownedBy(client, OWNER_B),
+      [hash],
+      startHostAccountFence(ownedBy(client, OWNER_B)),
+    );
     expect(underB).toEqual([hash]);
     expect(calls()).toBe(2);
 
@@ -890,22 +1011,37 @@ describe("draft blob transport", () => {
     // under A here is the fail-safe direction (one extra upload), never a
     // lost image. Positive control that this call's own confirmation is what
     // is being read: a FOURTH call, again under A, skips it.
-    const underAAgain = await putDraftBlobs(HOST, client, [hash], OWNER);
+    const underAAgain = await putDraftBlobs(
+      HOST,
+      client,
+      [hash],
+      startHostAccountFence(client),
+    );
     expect(underAAgain).toEqual([hash]);
     expect(calls()).toBe(3);
 
-    const underAOnceMore = await putDraftBlobs(HOST, client, [hash], OWNER);
+    const underAOnceMore = await putDraftBlobs(
+      HOST,
+      client,
+      [hash],
+      startHostAccountFence(client),
+    );
     expect(underAOnceMore).toEqual([hash]);
     expect(calls()).toBe(3);
   });
 
   it("forgetBlobUnsupportedHost clears confirmations too, and the unbridgeable set survives forgetConfirmedDraftBlobs but not forgetBlobUnsupportedHost", async () => {
-    const hash = await putAndEnd(startImageWrite(), pngBytes());
+    const hash = await startImageWrite().put(pngBytes());
     const { client, calls } = countingClient(() =>
       Promise.resolve({ ok: true }),
     );
 
-    const first = await putDraftBlobs(HOST, client, [hash], OWNER);
+    const first = await putDraftBlobs(
+      HOST,
+      client,
+      [hash],
+      startHostAccountFence(client),
+    );
     expect(first).toEqual([hash]);
     markDraftBlobUnbridgeable(HOST, hash);
     expect(isDraftBlobUnbridgeable(HOST, hash)).toBe(true);
@@ -916,7 +1052,12 @@ describe("draft blob transport", () => {
     forgetConfirmedDraftBlobs(HOST);
     expect(isDraftBlobConfirmed(HOST, hash, OWNER)).toBe(false);
     expect(isDraftBlobUnbridgeable(HOST, hash)).toBe(true);
-    const second = await putDraftBlobs(HOST, client, [hash], OWNER);
+    const second = await putDraftBlobs(
+      HOST,
+      client,
+      [hash],
+      startHostAccountFence(client),
+    );
     expect(second).toEqual([hash]);
     expect(calls()).toBe(2);
 
@@ -937,12 +1078,17 @@ describe("draft blob transport", () => {
     // OPEN AT ONCE (never resolving until we say so) tells them apart.
     const hashes: string[] = [];
     for (let index = 0; index < 7; index += 1) {
-      hashes.push(await putAndEnd(startImageWrite(), pngBytesTagged(index)));
+      hashes.push(await startImageWrite().put(pngBytesTagged(index)));
     }
     const { client, releaseOpen, peakConcurrent, totalCalls } =
       deferredTrackingClient();
 
-    const resultPromise = putDraftBlobs(HOST, client, hashes, OWNER);
+    const resultPromise = putDraftBlobs(
+      HOST,
+      client,
+      hashes,
+      startHostAccountFence(client),
+    );
 
     // Let every worker reach its request before any of them is released.
     // `getImageBytes` and `bytesToBase64Async` (FileReader) each cross a
@@ -981,21 +1127,29 @@ describe("draft blob transport", () => {
     // callers are pulling from it.
     const firstBatch: string[] = [];
     for (let index = 0; index < 4; index += 1) {
-      firstBatch.push(
-        await putAndEnd(startImageWrite(), pngBytesTagged(150 + index)),
-      );
+      firstBatch.push(await startImageWrite().put(pngBytesTagged(150 + index)));
     }
     const secondBatch: string[] = [];
     for (let index = 0; index < 4; index += 1) {
       secondBatch.push(
-        await putAndEnd(startImageWrite(), pngBytesTagged(160 + index)),
+        await startImageWrite().put(pngBytesTagged(160 + index)),
       );
     }
     const { client, releaseOpen, peakConcurrent, totalCalls } =
       deferredTrackingClient();
 
-    const firstCall = putDraftBlobs(HOST, client, firstBatch, OWNER);
-    const secondCall = putDraftBlobs(HOST, client, secondBatch, OWNER);
+    const firstCall = putDraftBlobs(
+      HOST,
+      client,
+      firstBatch,
+      startHostAccountFence(client),
+    );
+    const secondCall = putDraftBlobs(
+      HOST,
+      client,
+      secondBatch,
+      startHostAccountFence(client),
+    );
 
     for (let index = 0; index < 20 && peakConcurrent() < 3; index += 1) {
       await tick();
@@ -1031,21 +1185,27 @@ describe("draft blob transport", () => {
     const HOST_2 = "host-blobs-2";
     const batchA: string[] = [];
     for (let index = 0; index < 4; index += 1) {
-      batchA.push(
-        await putAndEnd(startImageWrite(), pngBytesTagged(170 + index)),
-      );
+      batchA.push(await startImageWrite().put(pngBytesTagged(170 + index)));
     }
     const batchB: string[] = [];
     for (let index = 0; index < 4; index += 1) {
-      batchB.push(
-        await putAndEnd(startImageWrite(), pngBytesTagged(180 + index)),
-      );
+      batchB.push(await startImageWrite().put(pngBytesTagged(180 + index)));
     }
     const trackerA = deferredTrackingClient();
     const trackerB = deferredTrackingClient();
 
-    const callA = putDraftBlobs(HOST, trackerA.client, batchA, OWNER);
-    const callB = putDraftBlobs(HOST_2, trackerB.client, batchB, OWNER);
+    const callA = putDraftBlobs(
+      HOST,
+      trackerA.client,
+      batchA,
+      startHostAccountFence(trackerA.client),
+    );
+    const callB = putDraftBlobs(
+      HOST_2,
+      trackerB.client,
+      batchB,
+      startHostAccountFence(trackerB.client),
+    );
 
     for (
       let index = 0;
@@ -1087,9 +1247,7 @@ describe("draft blob transport", () => {
     // would hang rather than fail cleanly.
     const hashes: string[] = [];
     for (let index = 0; index < 4; index += 1) {
-      hashes.push(
-        await putAndEnd(startImageWrite(), pngBytesTagged(190 + index)),
-      );
+      hashes.push(await startImageWrite().put(pngBytesTagged(190 + index)));
     }
     let calls = 0;
     const requestWithOptions = ((_method, _params) => {
@@ -1105,9 +1263,18 @@ describe("draft blob transport", () => {
           "a slot released by a failing upload: unexpected request() call",
         ),
       )) as HostRequester<HostRpcRegistry>["request"];
-    const client: DraftBlobClient = { request, requestWithOptions };
+    const client: DraftBlobClient = {
+      request,
+      requestWithOptions,
+      getRequestContextUserId: () => OWNER,
+    };
 
-    const confirmed = await putDraftBlobs(HOST, client, hashes, OWNER);
+    const confirmed = await putDraftBlobs(
+      HOST,
+      client,
+      hashes,
+      startHostAccountFence(client),
+    );
 
     // Every digest was sent - the failing one, and the three the freed slot
     // let through afterward.
@@ -1119,27 +1286,29 @@ describe("draft blob transport", () => {
   it("reports progress once up front and once per settled digest, counting only what it sends", async () => {
     // One digest confirmed BEFORE this call, so it is a memo hit the call
     // never sends - and `total` must exclude it.
-    const confirmedHash = await putAndEnd(
-      startImageWrite(),
-      pngBytesTagged(100),
-    );
+    const confirmedHash = await startImageWrite().put(pngBytesTagged(100));
     const { client, calls } = countingClient(() =>
       Promise.resolve({ ok: true }),
     );
-    await putDraftBlobs(HOST, client, [confirmedHash], OWNER);
+    await putDraftBlobs(
+      HOST,
+      client,
+      [confirmedHash],
+      startHostAccountFence(client),
+    );
     expect(calls()).toBe(1);
     expect(isDraftBlobConfirmed(HOST, confirmedHash, OWNER)).toBe(true);
 
-    const a = await putAndEnd(startImageWrite(), pngBytesTagged(101));
-    const b = await putAndEnd(startImageWrite(), pngBytesTagged(102));
-    const c = await putAndEnd(startImageWrite(), pngBytesTagged(103));
+    const a = await startImageWrite().put(pngBytesTagged(101));
+    const b = await startImageWrite().put(pngBytesTagged(102));
+    const c = await startImageWrite().put(pngBytesTagged(103));
 
     const progress: DraftBlobUploadProgress[] = [];
     const confirmed = await putDraftBlobsWithProgress({
       hostId: HOST,
       client,
       hashes: [confirmedHash, a, b, c],
-      ownerUserId: OWNER,
+      fence: startHostAccountFence(client),
       onProgress: (update) => progress.push(update),
     });
 
@@ -1150,13 +1319,18 @@ describe("draft blob transport", () => {
   });
 
   it("a duplicated digest is uploaded once and returned once", async () => {
-    const a = await putAndEnd(startImageWrite(), pngBytesTagged(110));
-    const b = await putAndEnd(startImageWrite(), pngBytesTagged(111));
+    const a = await startImageWrite().put(pngBytesTagged(110));
+    const b = await startImageWrite().put(pngBytesTagged(111));
     const { client, calls } = countingClient(() =>
       Promise.resolve({ ok: true }),
     );
 
-    const confirmed = await putDraftBlobs(HOST, client, [a, a, b], OWNER);
+    const confirmed = await putDraftBlobs(
+      HOST,
+      client,
+      [a, a, b],
+      startHostAccountFence(client),
+    );
 
     expect(calls()).toBe(2);
     expect(confirmed).toHaveLength(2);
@@ -1171,13 +1345,16 @@ describe("draft blob transport", () => {
     // five.
     const hashes: string[] = [];
     for (let index = 0; index < 6; index += 1) {
-      hashes.push(
-        await putAndEnd(startImageWrite(), pngBytesTagged(120 + index)),
-      );
+      hashes.push(await startImageWrite().put(pngBytesTagged(120 + index)));
     }
     const { client, totalCalls } = firstCallUnsupportedClient();
 
-    const confirmed = await putDraftBlobs(HOST, client, hashes, OWNER);
+    const confirmed = await putDraftBlobs(
+      HOST,
+      client,
+      hashes,
+      startHostAccountFence(client),
+    );
 
     // Only the first wave (at most the concurrency cap) was ever sent.
     expect(totalCalls()).toBeLessThanOrEqual(DRAFT_BLOB_UPLOAD_CONCURRENCY);
@@ -1192,19 +1369,34 @@ describe("draft blob transport", () => {
     // now finds w already up. C must give that slot back before joining B's
     // flight: held through the join, one slow body would occupy two slots
     // while issuing one request.
-    const x = await putAndEnd(startImageWrite(), pngBytesTagged(240));
-    const y = await putAndEnd(startImageWrite(), pngBytesTagged(241));
-    const z = await putAndEnd(startImageWrite(), pngBytesTagged(242));
-    const w = await putAndEnd(startImageWrite(), pngBytesTagged(243));
+    const x = await startImageWrite().put(pngBytesTagged(240));
+    const y = await startImageWrite().put(pngBytesTagged(241));
+    const z = await startImageWrite().put(pngBytesTagged(242));
+    const w = await startImageWrite().put(pngBytesTagged(243));
     const { client, calls, resolveDigest, releaseAll } = digestGatingClient();
 
-    const first = putDraftBlobs(HOST, client, [x, y, z], OWNER);
+    const first = putDraftBlobs(
+      HOST,
+      client,
+      [x, y, z],
+      startHostAccountFence(client),
+    );
     for (let index = 0; index < 20 && calls() < 3; index += 1) {
       await tick();
     }
     expect(calls()).toBe(3);
-    const second = putDraftBlobs(HOST, client, [w], OWNER);
-    const third = putDraftBlobs(HOST, client, [w], OWNER);
+    const second = putDraftBlobs(
+      HOST,
+      client,
+      [w],
+      startHostAccountFence(client),
+    );
+    const third = putDraftBlobs(
+      HOST,
+      client,
+      [w],
+      startHostAccountFence(client),
+    );
     await tick();
     expect(calls()).toBe(3);
 
@@ -1240,19 +1432,29 @@ describe("draft blob transport", () => {
     // cleanup has already forgotten the in-flight entry, so the waiter would
     // then start a second multi-megabyte upload of a digest the memo now
     // holds. Under the fix B issues no request of its own, ever.
-    const x = await putAndEnd(startImageWrite(), pngBytesTagged(230));
-    const y = await putAndEnd(startImageWrite(), pngBytesTagged(231));
-    const z = await putAndEnd(startImageWrite(), pngBytesTagged(232));
+    const x = await startImageWrite().put(pngBytesTagged(230));
+    const y = await startImageWrite().put(pngBytesTagged(231));
+    const z = await startImageWrite().put(pngBytesTagged(232));
     const { client, releaseOpen, peakConcurrent, totalCalls } =
       deferredTrackingClient();
 
-    const first = putDraftBlobs(HOST, client, [x, y, z], OWNER);
+    const first = putDraftBlobs(
+      HOST,
+      client,
+      [x, y, z],
+      startHostAccountFence(client),
+    );
     for (let index = 0; index < 20 && peakConcurrent() < 3; index += 1) {
       await tick();
     }
     expect(draftBlobUploadsInFlight(HOST)).toBe(DRAFT_BLOB_UPLOAD_CONCURRENCY);
 
-    const second = putDraftBlobs(HOST, client, [x], OWNER);
+    const second = putDraftBlobs(
+      HOST,
+      client,
+      [x],
+      startHostAccountFence(client),
+    );
     await tick();
     // Joining charged nothing: the gate still holds exactly the three flights.
     expect(draftBlobUploadsInFlight(HOST)).toBe(DRAFT_BLOB_UPLOAD_CONCURRENCY);
@@ -1277,9 +1479,7 @@ describe("draft blob transport", () => {
     // may reach `confirmed` or the progress listener.
     const hashes: string[] = [];
     for (let index = 0; index < 3; index += 1) {
-      hashes.push(
-        await putAndEnd(startImageWrite(), pngBytesTagged(210 + index)),
-      );
+      hashes.push(await startImageWrite().put(pngBytesTagged(210 + index)));
     }
     let calls = 0;
     let release: () => void = () => undefined;
@@ -1311,7 +1511,11 @@ describe("draft blob transport", () => {
           "returns at the capability verdict: unexpected request() call",
         ),
       )) as HostRequester<HostRpcRegistry>["request"];
-    const client: DraftBlobClient = { request, requestWithOptions };
+    const client: DraftBlobClient = {
+      request,
+      requestWithOptions,
+      getRequestContextUserId: () => OWNER,
+    };
 
     const progress: DraftBlobUploadProgress[] = [];
     let resolved: ReadonlyArray<string> | null = null;
@@ -1319,7 +1523,7 @@ describe("draft blob transport", () => {
       hostId: HOST,
       client,
       hashes,
-      ownerUserId: OWNER,
+      fence: startHostAccountFence(client),
       onProgress: (update) => progress.push(update),
     }).then((value) => {
       resolved = value;
@@ -1362,9 +1566,9 @@ describe("draft blob transport", () => {
     // at all. The verdict is the HOST's: `putDraftBlobsWithProgress` must
     // still resolve A, because every call registered on that host's verdict
     // wakes, not only the call whose own request was the one refused.
-    const a1 = await putAndEnd(startImageWrite(), pngBytesTagged(240));
-    const a2 = await putAndEnd(startImageWrite(), pngBytesTagged(241));
-    const b1 = await putAndEnd(startImageWrite(), pngBytesTagged(242));
+    const a1 = await startImageWrite().put(pngBytesTagged(240));
+    const a2 = await startImageWrite().put(pngBytesTagged(241));
+    const b1 = await startImageWrite().put(pngBytesTagged(242));
     const gating = digestGatingClient();
 
     const progressA: DraftBlobUploadProgress[] = [];
@@ -1373,14 +1577,19 @@ describe("draft blob transport", () => {
       hostId: HOST,
       client: gating.client,
       hashes: [a1, a2],
-      ownerUserId: OWNER,
+      fence: startHostAccountFence(gating.client),
       onProgress: (update) => progressA.push(update),
     }).then((value) => {
       resolvedA = value;
     });
 
     let resolvedB: ReadonlyArray<string> | null = null;
-    void putDraftBlobs(HOST, gating.client, [b1], OWNER).then((value) => {
+    void putDraftBlobs(
+      HOST,
+      gating.client,
+      [b1],
+      startHostAccountFence(gating.client),
+    ).then((value) => {
       resolvedB = value;
     });
 
@@ -1437,7 +1646,7 @@ describe("draft blob transport", () => {
       expect(capture.seen).toHaveLength(1);
       capture.seen.length = 0;
 
-      const hash = await putAndEnd(startImageWrite(), pngBytes());
+      const hash = await startImageWrite().put(pngBytes());
       localReadMocks.getImageBytes.mockRejectedValue(
         new Error("IndexedDB unavailable"),
       );
@@ -1445,7 +1654,12 @@ describe("draft blob transport", () => {
         Promise.resolve({ ok: true }),
       );
 
-      const result = await putDraftBlobs(HOST, client, [hash], OWNER);
+      const result = await putDraftBlobs(
+        HOST,
+        client,
+        [hash],
+        startHostAccountFence(client),
+      );
       // The rejection is contained to `false`, per digest - never surfaces as
       // a thrown/rejected `putDraftBlobs`.
       expect(result).toEqual([]);
@@ -1496,7 +1710,14 @@ function recordingClient(
     calls.push({ member: "requestWithOptions", method, params, options });
     return respond(method, params);
   }) as HostRequester<HostRpcRegistry>["requestWithOptions"];
-  return { client: { request, requestWithOptions }, calls };
+  return {
+    client: {
+      request,
+      requestWithOptions,
+      getRequestContextUserId: () => OWNER,
+    },
+    calls,
+  };
 }
 
 function putBlobDispatchOptions(sha256: string): HostRequestDispatchOptions {
@@ -1513,12 +1734,17 @@ describe("draft blob transport: dispatch shape and positive controls", () => {
   // case asserts "not confirmed" with nothing in the suite proving confirmation
   // is reachable at all - a wiring fault that broke every put would read green.
   it("an ok putBlob confirms the hash, through the KEYED member", async () => {
-    const hash = await putAndEnd(startImageWrite(), pngBytes());
+    const hash = await startImageWrite().put(pngBytes());
     const { client, calls } = recordingClient(() =>
       Promise.resolve({ ok: true as const }),
     );
 
-    const confirmed = await putDraftBlobs(HOST, client, [hash], OWNER);
+    const confirmed = await putDraftBlobs(
+      HOST,
+      client,
+      [hash],
+      startHostAccountFence(client),
+    );
 
     expect(confirmed).toEqual([hash]);
     expect(calls).toEqual([
@@ -1535,12 +1761,12 @@ describe("draft blob transport: dispatch shape and positive controls", () => {
   // recognise. The memo and the in-flight join cover the CLIENT's repeats; they
   // say nothing about a TRANSPORT replay of one dispatch.
   it("putBlob never falls back to the unbudgeted request member", async () => {
-    const hash = await putAndEnd(startImageWrite(), pngBytes());
+    const hash = await startImageWrite().put(pngBytes());
     const { client, calls } = recordingClient(() =>
       Promise.resolve({ ok: true as const }),
     );
 
-    await putDraftBlobs(HOST, client, [hash], OWNER);
+    await putDraftBlobs(HOST, client, [hash], startHostAccountFence(client));
 
     expect(calls.length).toBeGreaterThan(0);
     expect(
@@ -1589,14 +1815,14 @@ describe("draft blob transport: dispatch shape and positive controls", () => {
   // upload flight`) and the digest join itself, but never the HOST dimension -
   // and host is the OUTER key of `inFlightBlobUploads`.
   it("negative control: the same hash on DIFFERENT hosts is two bodies", async () => {
-    const hash = await putAndEnd(startImageWrite(), pngBytes());
+    const hash = await startImageWrite().put(pngBytes());
     const { client, calls } = recordingClient(() =>
       Promise.resolve({ ok: true as const }),
     );
 
     await Promise.all([
-      putDraftBlobs("host-a", client, [hash], OWNER),
-      putDraftBlobs("host-b", client, [hash], OWNER),
+      putDraftBlobs("host-a", client, [hash], startHostAccountFence(client)),
+      putDraftBlobs("host-b", client, [hash], startHostAccountFence(client)),
     ]);
 
     const puts = calls.filter((call) => call.method === "drafts.putBlob");
@@ -1732,14 +1958,24 @@ it("does not upload a queued draft image whose local read completes after Clear"
       return reply.promise;
     });
     const counted = countingClient(() => Promise.resolve({ ok: true }));
-    const upload = putDraftBlobs("host-clear", counted.client, [hash], "owner");
+    const upload = putDraftBlobs(
+      "host-clear",
+      ownedBy(counted.client, "owner"),
+      [hash],
+      startHostAccountFence(ownedBy(counted.client, "owner")),
+    );
     await started.promise;
     await main.service.clear({ requestId: "sibling-clear" });
     expect(await upload).toEqual([]);
     expect(counted.calls()).toBe(0);
     localReadMocks.getImageBytes.mockResolvedValueOnce(bytes);
     expect(
-      await putDraftBlobs("host-clear", counted.client, [hash], "owner"),
+      await putDraftBlobs(
+        "host-clear",
+        ownedBy(counted.client, "owner"),
+        [hash],
+        startHostAccountFence(ownedBy(counted.client, "owner")),
+      ),
     ).toEqual([hash]);
     reply.resolve(bytes);
     expect(counted.calls()).toBe(1);
