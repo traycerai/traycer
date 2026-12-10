@@ -3523,9 +3523,10 @@ function landingRowFromHostDocument(
   // A copy whose content (text, images, folders, run settings) equals the
   // clean row's keeps the local caret: it reaches the host with the next
   // content edit.
+  const sameBody =
+    existing !== undefined && sameJsonContent(existing.content, content);
   const sameContent =
-    existing !== undefined &&
-    sameJsonContent(existing.content, content) &&
+    sameBody &&
     sameLandingDraftWorkspace(existing.workspace, workspace) &&
     sameNullableChatRunSettings(existing.settings, preferences.settings);
   return {
@@ -3539,11 +3540,11 @@ function landingRowFromHostDocument(
     workspace,
     adoption: { state: "adopted", hostId: document.adoption.hostId },
     localContentEditId:
-      existing !== undefined && sameJsonContent(existing.content, content)
+      sameBody
         ? existing.localContentEditId
         : undefined,
     retainedContentEditId: existing?.retainedContentEditId,
-    hostRevision: document.revision,
+    hostRevision: landingHostRevision(document, existing),
     generation: existing?.generation ?? 0,
     syncedGeneration: existing?.generation ?? 0,
     ownerHostId: document.ownerHostId,
@@ -3558,6 +3559,19 @@ function landingRowFromHostDocument(
     returnedSandbox: keptReturnedSandbox(existing),
     namedHostId: keptNamedHostId(existing),
   };
+}
+
+/** A cloud head has no revision and cannot erase an owner's known frontier. */
+function landingHostRevision(
+  document: Extract<DraftDocument, { readonly kind: "landing" }>,
+  existing: LandingDraftTab | undefined,
+): number {
+  return document.revision === 0 &&
+    existing !== undefined &&
+    existing.id === document.draftId &&
+    existing.ownerHostId === document.ownerHostId
+    ? existing.hostRevision
+    : document.revision;
 }
 
 function importedLandingEditWins(
