@@ -628,6 +628,20 @@ describe("TaskPanelBotsTab task search", () => {
     expect(screen.queryByTestId("task-panel-bots-search-empty")).toBeNull();
   });
 
+  it("says no messages match when both answers hold only hits on chats the panel drops", async () => {
+    const user = userEvent.setup();
+    setMessageMatchesByTiers(
+      [],
+      [messageMatch(BOT_ID, "assistant", "the matching passage")],
+    );
+    renderPanel();
+    await enterQuery(user, "passage");
+    await screen.findByText("…and no messages match.");
+    expect(screen.getByTestId("task-panel-bots-search-empty").textContent).toBe(
+      "No bots or chats match your search.…and no messages match.",
+    );
+  });
+
   it("reads each result with its kind before its title", async () => {
     const user = userEvent.setup();
     renderPanel();

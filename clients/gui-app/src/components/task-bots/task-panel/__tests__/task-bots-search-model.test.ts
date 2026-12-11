@@ -229,25 +229,41 @@ describe("taskSearchResults", () => {
     const search = setup(chats, ["artifact-1"], []);
     const result = search("unmatched-title", {
       ...titlesOnly(false),
-      allText: messages(
-        "assistant",
-        "artifact-chat",
-        "archived-bot",
-        "unknown",
-      ),
+      ownWords: messages("user", "archived-bot"),
+      allText: messages("assistant", "artifact-chat", "unknown"),
     });
 
     expect(result.inBots).toEqual([]);
     expect(result.other.map(({ key }) => key)).toEqual([
-      "artifact-chat",
       "archived-bot",
+      "artifact-chat",
       "unknown",
     ]);
     expect(
       result.other.map(({ subject }) =>
         subject.kind === "other" ? subject.title : "",
       ),
-    ).toEqual(["Artifact notes", "Old helper", "Host title unknown"]);
+    ).toEqual(["Old helper", "Artifact notes", "Host title unknown"]);
+  });
+
+  it("ignores all-text hits on an archived bot and an archived thread", () => {
+    const result = setup(
+      [
+        bot("archived-bot", { title: "Old helper", archivedAt: 10 }),
+        bot("bot", { title: "Builder" }),
+        thread("archived-thread", "bot", {
+          title: "Old review",
+          archivedAt: 5,
+        }),
+      ],
+      [],
+      [],
+    )("nomatch", {
+      ...titlesOnly(false),
+      allText: messages("assistant", "archived-bot", "archived-thread"),
+    });
+
+    expect(result).toEqual({ inBots: [], other: [] });
   });
 
   it("includes archived titles only when requested and omits an empty thread title", () => {
