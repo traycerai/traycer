@@ -1915,6 +1915,92 @@ describe("RemoteSession host-leg resume", () => {
       },
     );
 
+    it.each(["signal abort", "dispatch authority change"])(
+      "keeps a committed unary after %s, sends it, and replays it after a leg drop",
+      async (when) => {
+        const fixture = await readyFixture({ ...LIVE, issueResumeKey: true });
+        const { host, session } = fixture;
+        const requestAppended = Promise.withResolvers<number>();
+        const originalAppend = ResumeLedger.prototype.append;
+        vi.spyOn(ResumeLedger.prototype, "append").mockImplementation(
+          function (this: ResumeLedger, plaintext: Uint8Array) {
+            const index = originalAppend.call(this, plaintext);
+            const frame = decodeMuxFrame(plaintext);
+            if (
+              frame.type === MuxFrameType.REQUEST &&
+              frame.json?.method === STATUS_METHOD
+            ) {
+              if (index === null)
+                throw new Error("the request was not committed to the ledger");
+              requestAppended.resolve(index);
+            }
+            return index;
+          },
+        );
+
+        const connection = host.live();
+        const socket = connection.socket;
+        const sendsBeforeRequest = socket.binarySends;
+        connection.dropInbound = true;
+        const seal = holdNextSeal();
+        const controller = new AbortController();
+        let authorized = true;
+        guardHostDispatch(controller.signal, () => authorized);
+        const call = track(
+          session.sendUnary(
+            STATUS_METHOD,
+            {},
+            null,
+            controller.signal,
+            null,
+            undefined,
+            false,
+            null,
+          ),
+        );
+
+        try {
+          const ledgerIndex = await requestAppended.promise;
+          expect(ledgerIndex).toBeGreaterThanOrEqual(0);
+          await until(() => seal.reached());
+          expect(socket.binarySends).toBe(sendsBeforeRequest);
+          expect(host.requestMethods).toEqual([]);
+
+          if (when === "signal abort") controller.abort();
+          else authorized = false;
+
+          const firstTransmission = socket.waitForBinarySendAfter(
+            sendsBeforeRequest,
+          );
+          seal.release();
+          await firstTransmission;
+          expect(socket.binarySends).toBe(sendsBeforeRequest + 1);
+          expect(host.requestMethods).toEqual([]);
+
+          host.dropSocket(1006, "server-drop-after-committed-send");
+          await advanceUntil(() => host.connections.length === 2, 10_000);
+          await until(() => host.resumes.length === 1);
+          await until(() => call.settled);
+
+          expect(call.error).toBeNull();
+          expect(call.value).toEqual({ ready: true });
+          expect(host.handshakes).toBe(1);
+          expect(host.requestMethods).toEqual([STATUS_METHOD]);
+          expect(
+            host.clientFrames
+              .filter(
+                (frame) =>
+                  frame.type === MuxFrameType.REQUEST &&
+                  frame.method === STATUS_METHOD,
+              )
+              .map((frame) => frame.connection),
+          ).toEqual([1]);
+        } finally {
+          seal.release();
+        }
+      },
+    );
+
     it("keeps a sealed call's budget expiry ambiguous inside the hold, and its CLOSE reaches the host after the resume", async () => {
       const fixture = await readyFixture(LIVE);
       const { host, session } = fixture;
