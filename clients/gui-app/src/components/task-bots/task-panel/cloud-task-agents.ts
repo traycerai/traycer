@@ -80,7 +80,65 @@ export function cloudTaskAgents(input: {
       others.push({ ...entry, depth: 0 });
     }
   }
-  return { byLocalBot, byTeammateBot, others };
+  return {
+    byLocalBot: depthFirstByGroup(byLocalBot),
+    byTeammateBot: depthFirstByGroup(byTeammateBot),
+    // Every row of the last group is drawn flat, so its order stays as it came.
+    others,
+  };
+}
+
+function depthFirstByGroup(
+  groups: ReadonlyMap<string, ReadonlyArray<CloudAgentRow>>,
+): ReadonlyMap<string, ReadonlyArray<CloudAgentRow>> {
+  return new Map(
+    [...groups].map(([key, rows]) => [key, depthFirst(rows)] as const),
+  );
+}
+
+/**
+ * A group's rows in the order the tab draws a tree in, as a bot's own agents
+ * come: each agent, then its own agents under it, depth-first, siblings
+ * oldest first. Rows come in oldest first, so a child would otherwise follow
+ * a later sibling of its parent and be drawn under the wrong agent. Each
+ * row's depth is read off this tree: a row whose parent the group does not
+ * list (one under an archived agent) starts at 0, as the task's own agents
+ * leave an archived agent's subtree out.
+ */
+function depthFirst(
+  rows: ReadonlyArray<CloudAgentRow>,
+): ReadonlyArray<CloudAgentRow> {
+  const keys = new Set(rows.map((row) => row.key));
+  const parentKeyOf = (row: CloudAgentRow): string | null =>
+    row.chat.parentChatId === null
+      ? null
+      : cloudChatRowKey({
+          taskId: row.chat.identity.taskId,
+          ownerUserId: row.chat.identity.ownerUserId,
+          chatId: row.chat.parentChatId,
+        });
+  const children = new Map<string, CloudAgentRow[]>();
+  const roots: CloudAgentRow[] = [];
+  for (const row of rows) {
+    const parentKey = parentKeyOf(row);
+    if (parentKey === null || parentKey === row.key || !keys.has(parentKey)) {
+      roots.push(row);
+    } else {
+      push(children, parentKey, row);
+    }
+  }
+  const ordered: CloudAgentRow[] = [];
+  const seen = new Set<string>();
+  const visit = (row: CloudAgentRow, depth: number): void => {
+    if (seen.has(row.key)) return;
+    seen.add(row.key);
+    ordered.push({ ...row, depth });
+    for (const child of children.get(row.key) ?? []) visit(child, depth + 1);
+  };
+  for (const root of roots) visit(root, 0);
+  // A cycle of parents leaves rows no root reaches: keep them, in order.
+  for (const row of rows) visit(row, 0);
+  return ordered;
 }
 
 /**

@@ -15,10 +15,6 @@ import {
   prepareDraftTake,
   type DraftTakeSlot,
 } from "./draft-takes";
-import {
-  accountSendKeys,
-  normalizeLegacySendHeaders,
-} from "./undelivered-send-retirement";
 import { hasLegacySendPayload } from "@traycer-clients/shared/undelivered-sends-operations";
 import {
   type DesktopDraftDelivery,
@@ -470,11 +466,6 @@ export type LegacyStage =
   | { readonly kind: "unread" }
   | { readonly kind: "undecodable" };
 
-interface StagedLegacySends {
-  readonly entries: Readonly<Record<string, string>>;
-  readonly generation: number;
-}
-
 /** A family whose mark is committed and whose stage is not yet proven gone. */
 interface LegacyPending {
   readonly stage: LegacyStage;
@@ -511,7 +502,6 @@ export type AccountPreferenceFence =
 type AccountRetirementCleanup = (
   hash: string,
   fence: UndeliveredSendsClearFence,
-  stagedSends: Map<string, string>,
 ) => Promise<void> | void;
 
 interface ScopedDelete {
@@ -1840,16 +1830,9 @@ export class DesktopStateService {
       cutoff: cutoffs.clearCutoff,
     };
     try {
-      const pending = await this.readStagedLegacySendsForRetirement();
-      const stagedSends = new Map(Object.entries(pending?.entries ?? {}));
-      normalizeLegacySendHeaders(stagedSends);
-      for (const key of accountSendKeys(stagedSends, new Set([hash])))
-        stagedSends.delete(key);
       await this.removeAccountFileCopies(hash);
       for (const cleanup of this.accountRetirementCleanups)
-        await cleanup(hash, fence, stagedSends);
-      if (pending !== null)
-        await this.saveRetiredLegacySends(pending, stagedSends);
+        await cleanup(hash, fence);
       return true;
     } catch (error) {
       this.noteOutcome(this.ledger, IMPORT_FILE_NAME, {
@@ -1861,14 +1844,12 @@ export class DesktopStateService {
   }
 
   private async removeAccountFileCopies(hash: string): Promise<void> {
-    const sendPrefix = `${legacyStem("sends")}.`;
     const prefixes = [...this.routesByKey.values()]
       .filter(({ scope }) => scope === "account")
       .map(({ file }) => `${file}.${hash}.`);
     let removed = false;
     for (const name of await this.listDirectory()) {
       if (
-        (name.startsWith(sendPrefix) && name.endsWith(".tmp")) ||
         prefixes.some(
           (prefix) =>
             name.startsWith(prefix) &&
@@ -1949,15 +1930,6 @@ export class DesktopStateService {
 
   sharedAccountRecordsReady(): boolean {
     return this.accountCutoffsReadable() && this.accountFences.size === 0;
-  }
-
-  /** Legacy sends can have arrived before a known retirement. */
-  legacySendAccountsToRetire(): ReadonlySet<string> {
-    const { accountChoiceCutoffs, accountRetirements } = this.ledger.cutoffs;
-    return new Set([
-      ...accountChoiceCutoffs.keys(),
-      ...accountRetirements.keys(),
-    ]);
   }
 
   private accountCutoffsReadable(): boolean {
@@ -2818,72 +2790,6 @@ export class DesktopStateService {
       this.noteOutcome(this.legacyWork, "legacy", { kind: "committed" });
       cancelRetry(this.legacyWork);
     }
-  }
-
-  private async readStagedLegacySendsForRetirement(): Promise<StagedLegacySends | null> {
-    if (!this.legacyStagesRead || this.ledger.syncOwed !== null)
-      throw new Error("the sends import decision is unproven");
-    const stem = legacyStem("sends");
-    const held = this.legacyPending.get("sends");
-    if (held === undefined) {
-      if (
-        !this.ledger.cutoffs.legacyMarks.has("sends") &&
-        (await this.readEnvelope(this.pathOf(stem))).kind !== "missing"
-      )
-        await this.unlinkRevokedSendsStage(stem);
-      return null;
-    }
-    const pending = await this.readPendingStage("sends", held);
-    if (pending === "gone") {
-      this.settleLegacy("sends");
-      return null;
-    }
-    if (pending === null || pending.stage.kind === "unread")
-      throw new Error("the legacy sends stage is not read");
-    if (pending.stage.kind === "undecodable") {
-      // A missing stage under an import mark tells Chromium to delete its source.
-      if (!(await this.unmarkLegacy("sends")))
-        throw new Error("could not prove the legacy sends stage was unmarked");
-      await this.unlinkRevokedSendsStage(stem);
-      return null;
-    }
-    return {
-      entries: legacyBatchSchemas.sends.parse(pending.stage.batch).entries,
-      generation: pending.generation,
-    };
-  }
-
-  private async saveRetiredLegacySends(
-    pending: StagedLegacySends,
-    entries: ReadonlyMap<string, string>,
-  ): Promise<void> {
-    const previous = Object.entries(pending.entries);
-    if (
-      entries.size === previous.length &&
-      previous.every(([key, value]) => entries.get(key) === value)
-    )
-      return;
-    const batch = { entries: Object.fromEntries(entries) };
-    const outcome = await this.writeStemFile(
-      legacyStem("sends"),
-      envelopeText(stagedBatchBody(batch), false, null, pending.generation),
-    );
-    if (outcome.kind !== "committed")
-      throw new Error("could not retire staged legacy sends", {
-        cause: outcome.error,
-      });
-    this.legacyPending.set("sends", {
-      generation: pending.generation,
-      stage: { kind: "read", batch },
-    });
-  }
-
-  private async unlinkRevokedSendsStage(stem: string): Promise<void> {
-    const removed = await this.unlinkStemFile(this.pathOf(stem));
-    if (removed.kind !== "committed")
-      throw new Error("could not remove the legacy sends stage", {
-        cause: removed.error,
-      });
   }
 
   /**
@@ -4774,7 +4680,7 @@ export class DesktopStateService {
   }
 
   applyChatDraftTake(take: DraftTake): void {
-    if (take.clearGeneration !== this.ledger.cutoffs.clearGeneration) return;
+    if (take.clearGeneration < this.ledger.cutoffs.clearCutoff) return;
     this.takenDraftAddresses.set(take.draftId, take.address);
     const current = this.draftTakeSlot(take.address);
     if (current !== null && current.draftId !== take.draftId) return;
@@ -4789,8 +4695,7 @@ export class DesktopStateService {
   }
 
   canRestoreChatDraftTake(take: DraftTake, newAddress: boolean): boolean {
-    if (take.clearGeneration !== this.ledger.cutoffs.clearGeneration)
-      return false;
+    if (take.clearGeneration < this.ledger.cutoffs.clearCutoff) return false;
     const slot = this.draftTakeSlot(take.address);
     return slot === null
       ? newAddress
@@ -4928,7 +4833,7 @@ export class DesktopStateService {
       for (const { take } of drafts) {
         if (
           take === undefined ||
-          take.clearGeneration !== this.ledger.cutoffs.clearGeneration
+          take.clearGeneration < this.ledger.cutoffs.clearCutoff
         )
           continue;
         records.add(
@@ -4943,8 +4848,7 @@ export class DesktopStateService {
   }
 
   keptChatDraftIsSafe(take: DraftTake): boolean {
-    if (take.clearGeneration !== this.ledger.cutoffs.clearGeneration)
-      return true;
+    if (take.clearGeneration < this.ledger.cutoffs.clearCutoff) return true;
     if (this.pendingDraftSlots.has(draftTakeSlotKey(take.address)))
       return false;
     const unit = this.loadedRecord({

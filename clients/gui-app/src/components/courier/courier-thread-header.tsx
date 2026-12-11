@@ -82,6 +82,8 @@ export function CourierThreadHeader(props: {
   return (
     <div
       data-testid="courier-thread-header"
+      // On touch its buttons, 28px tall, get a finger-sized hit area.
+      data-mobile-shell-touch-scope=""
       className="flex min-w-0 shrink-0 items-center gap-1.5 border-b border-border px-4 py-2 text-ui-sm"
     >
       <Button
@@ -89,12 +91,16 @@ export function CourierThreadHeader(props: {
         variant="ghost"
         size="sm"
         aria-label={`Open ${facts.botName}`}
+        // `shrink` undoes the button's own `shrink-0` and the cap leaves the
+        // thread's title room, so a long bot name truncates rather than
+        // pushing Follow and the menu out of the row.
+        className="min-w-0 max-w-1/2 shrink"
         onClick={() => {
           openBotChat(taskId, facts.botChatId);
         }}
       >
         <TaskChatTabMascot chatId={facts.botChatId} />
-        {facts.botName}
+        <span className="truncate">{facts.botName}</span>
       </Button>
       <ChevronRight
         className="size-3.5 shrink-0 text-muted-foreground"

@@ -1,6 +1,10 @@
 import { useChatTitleOwner } from "@/lib/chats/chat-open-expectations";
 import type { ReactNode } from "react";
 import { TabIcon } from "@/components/epic-canvas/canvas/tab-strip";
+import { tileChatIdentity } from "@/components/epic-canvas/mobile/mobile-tile-selection";
+import { useIsCourierChat } from "@/components/courier/use-courier-chat";
+import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
+import { TaskChatTabIcon } from "@/components/task-bots/task-chat-tab-icon";
 import {
   terminalTabDisplayTitle,
   terminalTabUsesLegacyReads,
@@ -185,11 +189,16 @@ function TileLabelBody(props: {
     );
   return props.children({
     icon: (
-      <TabIcon
-        epicId={epicId}
-        tab={tile}
-        titleGenerationPending={titleGenerationPending}
-        browserPresentation={browserPresentation}
+      <MobileTileIcon
+        tile={tile}
+        icon={
+          <TabIcon
+            epicId={epicId}
+            tab={tile}
+            titleGenerationPending={titleGenerationPending}
+            browserPresentation={browserPresentation}
+          />
+        }
       />
     ),
     title,
@@ -210,4 +219,35 @@ function browserAddress(url: string): string | null {
   const parsed = parseHttpUrl(url);
   if (parsed === null) return null;
   return parsed.pathname === "/" ? parsed.host : parsed.host + parsed.pathname;
+}
+
+/**
+ * A tile's icon wherever the phone names it, the header and the tile bar's
+ * row alike: a task's bot wears its mascot and a thread the thread mark, as
+ * every tab surface draws them; any other tile its tab's own icon.
+ */
+function MobileTileIcon(props: {
+  readonly tile: EpicCanvasTileRef;
+  readonly icon: ReactNode;
+}): ReactNode {
+  const chat = tileChatIdentity(props.tile);
+  if (chat === null) return props.icon;
+  return (
+    <TaskChatTabIcon
+      tab={chat}
+      fallback={<CourierChatIcon chatId={chat.chatId} icon={props.icon} />}
+    />
+  );
+}
+
+/**
+ * A chat whose record states no kind and names no bot it is a thread of: a
+ * bot's chat wears the bot's mascot, any other chat its icon.
+ */
+function CourierChatIcon(props: {
+  readonly chatId: string;
+  readonly icon: ReactNode;
+}): ReactNode {
+  const botOrThread = useIsCourierChat(props.chatId);
+  return botOrThread ? <TaskChatTabMascot chatId={props.chatId} /> : props.icon;
 }

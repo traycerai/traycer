@@ -2592,19 +2592,27 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       isOldHistoryRow(oldHistoryCutNow, message),
     [oldHistoryCutNow, oldHistoryOpen],
   );
+  // What the list draws. Every part-key lookup (the reader anchor, block
+  // jumps, activity-group reveal) reads this same sequence so a bot view's
+  // split turns resolve to the parts the list actually built.
+  const renderedMessages = useMemo(
+    () =>
+      courierSkin
+        ? courierRenderedMessages({
+            messages,
+            judgingApprovalIds,
+            cut: oldHistoryCutNow,
+          })
+        : messages,
+    [courierSkin, judgingApprovalIds, messages, oldHistoryCutNow],
+  );
   // Every row of the chat. The list is given a slice of these (`listRows`
   // below); anything that reasons about the whole chat reads this.
   const chatRows = useMemo(
     () =>
       transcriptListRows({
         window: transcriptWindow,
-        rendered: courierSkin
-          ? courierRenderedMessages({
-              messages,
-              judgingApprovalIds,
-              cut: oldHistoryCutNow,
-            })
-          : messages,
+        rendered: renderedMessages,
         splitLongTurns,
         oldHistory:
           oldHistoryCutNow?.kind === "fold"
@@ -2612,13 +2620,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             : null,
       }),
     [
-      courierSkin,
-      judgingApprovalIds,
       oldHistoryCutNow,
       oldHistoryOpen,
+      renderedMessages,
       splitLongTurns,
       transcriptWindow,
-      messages,
     ],
   );
 
@@ -2944,6 +2950,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     return () => observer.disconnect();
   }, [rowHeightMemory, uiFontSize]);
   const messagesRef = useRef(messages);
+  const renderedMessagesRef = useRef(renderedMessages);
   // Whether a closed fold holds the row with this id, held or known only by
   // the skeleton.
   const foldHoldsRow = useCallback(
@@ -3331,10 +3338,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         : placeChatReaderAnchor(
             readerCapture,
             chatRows,
-            messages,
+            renderedMessages,
             splitLongTurns,
           ),
-    [chatRows, messages, readerCapture, splitLongTurns],
+    [chatRows, readerCapture, renderedMessages, splitLongTurns],
   );
   const inSlice = useMemo(() => {
     const keys = new Set(listRows.map((row) => row.key));
@@ -4144,11 +4151,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   }, [messages, transcriptWindow]);
 
   useInsertionEffect(() => {
+    renderedMessagesRef.current = renderedMessages;
     listRowsRef.current = listRows;
     chatRowsRef.current = chatRows;
     resolvedRowSliceRef.current = resolvedRowSlice;
     listStartRef.current = resolvedRowSlice.start;
-  }, [chatRows, listRows, resolvedRowSlice]);
+  }, [chatRows, listRows, renderedMessages, resolvedRowSlice]);
 
   useLayoutEffect(() => {
     rowIndexByKeyRef.current = buildRowKeyToIndex(listRows);
@@ -5075,7 +5083,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // grow a part between them.
       const rowKey = (): string =>
         chatTimelineRowKeyForBlock(
-          messagesRef.current,
+          renderedMessagesRef.current,
           messageId,
           blockId,
           splitLongTurns,
@@ -5893,7 +5901,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // The PART that draws the named card, which is the row the reveal below
       // needs mounted; part 0 - the message's own key - whenever none is named.
       const rowKey = chatTimelineRowKeyForBlock(
-        messagesRef.current,
+        renderedMessagesRef.current,
         messageId,
         blockId,
         splitLongTurns,
@@ -6461,7 +6469,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       blockId === null
         ? null
         : activityGroupIdForBlock(
-            messagesRef.current,
+            renderedMessagesRef.current,
             messageId,
             blockId,
             backgroundToolBlockIdsRef.current,

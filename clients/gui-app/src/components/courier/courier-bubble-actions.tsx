@@ -1,5 +1,10 @@
 import type { ReactNode } from "react";
-import { MessagesSquare, MoreHorizontal, Reply } from "lucide-react";
+import {
+  MessageSquarePlus,
+  MessagesSquare,
+  MoreHorizontal,
+  Reply,
+} from "lucide-react";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
 import type { CourierBubbleTime } from "@/components/courier/courier-thread-marks";
 import { Button } from "@/components/ui/button";
@@ -99,6 +104,8 @@ export function CourierBubbleLine(props: {
     return (
       <div
         data-testid="courier-bubble-line"
+        // On touch its 32px actions get a finger-sized hit area.
+        data-mobile-shell-touch-scope=""
         className={cn(
           LINE,
           person ? "flex-row-reverse self-end" : "self-start",
@@ -117,6 +124,8 @@ export function CourierBubbleLine(props: {
     <div className="relative h-0 w-full">
       <div
         data-testid="courier-bubble-line"
+        // On touch its 32px actions get a finger-sized hit area.
+        data-mobile-shell-touch-scope=""
         className={cn(
           LINE,
           // Its time takes the in-flow line's place; the band reaches a
@@ -229,7 +238,13 @@ export function CourierBubbleActions(props: {
             createBotThread(scope.taskId, scope.botChatId, anchor);
           }}
         >
-          <MessagesSquare className="size-3.5" aria-hidden />
+          {/* Touch shows no tooltip, so the icon alone tells opening the
+              thread (its own mark) from starting one. */}
+          {hasThread ? (
+            <MessagesSquare className="size-3.5" aria-hidden />
+          ) : (
+            <MessageSquarePlus className="size-3.5" aria-hidden />
+          )}
         </BubbleActionButton>
       ) : null}
       {props.more.kind === "none" ? null : (

@@ -63,6 +63,7 @@ import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { NavigatorResourceHotspotChip } from "@/components/resources/resource-usage-chip";
 import { cn } from "@/lib/utils";
+import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useIsActiveTile } from "@/stores/epics/canvas/store";
 import {
   SidebarContextMenuItems,
@@ -316,6 +317,9 @@ function TerminalRow(props: TerminalRowProps) {
     authority,
   });
   const navigatorResourceMetrics = useNavigatorResourceMetrics();
+  // On touch the row is finger-tall and so is its menu, the touch path to
+  // Rename; with a mouse both keep their size at any width.
+  const coarse = useCoarsePointer();
   const label = actions.label;
   const [isRenaming, setIsRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState("");
@@ -463,7 +467,7 @@ function TerminalRow(props: TerminalRowProps) {
                   data-terminal-host-id={hostId}
                   data-terminal-status={runtimeStatus}
                   className={cn(
-                    "flex h-7 w-full items-center gap-1.5 rounded-md pl-2 pr-8 text-left text-ui-sm transition-colors",
+                    "flex h-7 w-full items-center gap-1.5 rounded-md pl-2 pr-8 text-left text-ui-sm transition-colors pointer-coarse:h-11 pointer-coarse:pr-13",
                     "focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-2",
                     isDragging && "cursor-grabbing opacity-60",
                     isActive
@@ -493,13 +497,16 @@ function TerminalRow(props: TerminalRowProps) {
                     className={undefined}
                   />
                 </button>
-                <div className="absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover/term-row:opacity-100">
+                {/* Shown on touch, where there is no hover to reveal it; its
+                    menu is also the touch path to Rename, which a mouse
+                    reaches by double-clicking the row. */}
+                <div className="absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover/term-row:opacity-100 pointer-coarse:opacity-100">
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <Button
                         type="button"
                         variant="ghost"
-                        size="icon-xs"
+                        size={coarse ? "icon-sm-touch" : "icon-xs"}
                         aria-label={`Terminal actions for ${label}`}
                         data-testid={`epic-terminal-sidebar-more-${session.sessionId}`}
                         onClick={(event) => event.stopPropagation()}

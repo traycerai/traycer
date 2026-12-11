@@ -8,7 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ProviderId,
   ProviderProfile,
@@ -38,6 +38,7 @@ import type { HostScope } from "@/components/settings/host-scope/use-host-scope"
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
+import { dropLibraryStylesheets } from "@/__tests__/drop-library-stylesheets";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Popover, PopoverTrigger } from "@/components/ui/popover";
 import { RateLimitPopover } from "@/components/layout/header/rate-limit-popover";
@@ -430,6 +431,8 @@ async function createHarness(
 }
 
 const builtHarnesses: Harness[] = [];
+
+beforeEach(dropLibraryStylesheets);
 
 afterEach(() => {
   cleanup();
