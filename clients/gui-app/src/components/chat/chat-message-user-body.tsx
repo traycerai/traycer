@@ -335,7 +335,7 @@ function RequestAnswerBubble(props: { readonly requestId: string }): ReactNode {
               <button
                 type="button"
                 onClick={() => jump(recorded.blockId)}
-                className="mb-1.5 flex items-center gap-1.5 rounded-sm border-b border-foreground/15 pb-1.5 text-left text-ui-xs text-muted-foreground outline-none pointer-fine:hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/40"
+                className="mb-1.5 flex w-full items-center gap-1.5 rounded-sm border-b border-foreground/15 pb-1.5 text-left text-ui-xs text-muted-foreground outline-none pointer-fine:hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/40"
               >
                 <ArrowUp className="size-3 shrink-0" aria-hidden />
                 {`${ANSWER_KIND_LABEL[recorded.kind]} from ${requestDayWord(recorded.askedAt, now)}`}
