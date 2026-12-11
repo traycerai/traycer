@@ -686,3 +686,41 @@ describe("toolHeaderLine", () => {
     expect(toolHeaderLine("Bash", summary, null)).toBe(summary);
   });
 });
+
+describe("traycer_save_skill input summary", () => {
+  it.each([
+    "traycer_save_skill",
+    "traycer_a2a/traycer_save_skill",
+    "mcp__traycer_a2a__traycer_save_skill",
+  ])("summarizes a skill draft folder for %s", (toolName) => {
+    expect(
+      deriveToolInputSummary(toolName, {
+        folder: "/tmp/drafts/deploy",
+        reason: "Fix the procedure",
+      }),
+    ).toBe("deploy · Fix the procedure");
+  });
+
+  it("summarizes Windows paths and neutral new-skill folders with the reason only", () => {
+    expect(
+      deriveToolInputSummary("traycer_save_skill", {
+        folder: "C:\\Users\\Amitesh\\drafts\\deploy",
+        reason: "Fix the procedure",
+      }),
+    ).toBe("deploy · Fix the procedure");
+    expect(
+      deriveToolInputSummary("traycer_save_skill", {
+        folder: "/tmp/drafts/new-skill",
+        reason: "Add the deployment procedure",
+      }),
+    ).toBe("Add the deployment procedure");
+  });
+
+  it("uses the skill folder name when a reason is absent", () => {
+    expect(
+      deriveToolInputSummary("traycer_save_skill", {
+        folder: "/tmp/drafts/deploy",
+      }),
+    ).toBe("deploy");
+  });
+});
