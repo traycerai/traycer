@@ -10,10 +10,11 @@ import { isCanvasTextInput } from "./canvas-model";
  */
 export function useCanvasFullscreenSurface(
   surface: HTMLDivElement | null,
-  active: boolean,
+  fullscreenBoard: string | null,
   onClose: () => void,
   onStep: (direction: -1 | 1) => void,
 ): void {
+  const active = fullscreenBoard !== null;
   // The callbacks change with the board shown, and the effect must not follow
   // them: re-running it would move focus back to the exit button on every
   // step, out from under a reader stepping with the header buttons.
@@ -60,4 +61,15 @@ export function useCanvasFullscreenSurface(
         previous.focus({ preventScroll: true });
     };
   }, [active, surface]);
+  // Only the board shown can take the keyboard, so a frame that still holds
+  // it once another board is shown is the board just hidden. That board is
+  // back in edit, where its page forwards no arrows, and every key would go
+  // to it unheard. The surface takes the keyboard instead, so the next arrow
+  // steps again; a press into the new board hands the keyboard to it.
+  useLayoutEffect(() => {
+    if (surface === null || fullscreenBoard === null) return;
+    const focused = document.activeElement;
+    if (focused instanceof HTMLIFrameElement && surface.contains(focused))
+      surface.focus({ preventScroll: true });
+  }, [fullscreenBoard, surface]);
 }
