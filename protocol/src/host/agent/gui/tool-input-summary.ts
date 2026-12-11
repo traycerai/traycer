@@ -295,6 +295,15 @@ const TOOL_REGISTRY: Record<string, SummaryFn> = {
     const r = asRecord(input);
     return r === null ? null : summarizeQuery(r);
   },
+  traycer_save_skill: (input) => {
+    const r = asRecord(input);
+    if (r === null) return null;
+    const folder = asString(r["folder"]);
+    const name = folder?.split(/[\\/]/).filter(Boolean).at(-1) ?? null;
+    const reason = asString(r["reason"]);
+    if (name === null || name === "new-skill") return reason;
+    return reason === null ? name : `${name} · ${reason}`;
+  },
   traycer_list_comment_threads: (input) => {
     const r = asRecord(input);
     return r === null ? null : summarizeCommentThreadList(r);
@@ -388,7 +397,7 @@ const TOOL_REGISTRY: Record<string, SummaryFn> = {
 };
 
 // Claude uses these exact built-in names for tools whose existing registry
-// entries use different spellings. Never match a suffix of an MCP name.
+// entries use different spellings. MCP aliases are explicit, never suffix matches.
 const TOOL_ALIASES: Record<string, string> = {
   Read: "read_file",
   Write: "write_file",
@@ -398,6 +407,8 @@ const TOOL_ALIASES: Record<string, string> = {
   Bash: "bash",
   WebFetch: "web_fetch",
   WebSearch: "web_search",
+  "traycer_a2a/traycer_save_skill": "traycer_save_skill",
+  mcp__traycer_a2a__traycer_save_skill: "traycer_save_skill",
 };
 
 // Most to least telling, first hit wins. See `deriveToolInputSummary`.
