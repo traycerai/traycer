@@ -11,14 +11,20 @@ import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtu
 
 const data = vi.hoisted(() => ({
   sandboxes: [] as { id: string; displayName: string }[],
+  listSucceeded: true,
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
-  useSandboxList: () => ({ data }),
+  useSandboxList: () => ({
+    data: data.listSucceeded ? { sandboxes: data.sandboxes } : undefined,
+    isSuccess: data.listSucceeded,
+    isError: !data.listSucceeded,
+  }),
 }));
 
 afterEach(() => {
   cleanup();
   data.sandboxes = [];
+  data.listSucceeded = true;
 });
 
 function summary(
@@ -42,6 +48,14 @@ const row: HostSandboxUsageSummaryResponse["sandboxes"][number] = {
 };
 
 describe("SandboxUsageSummary", () => {
+  it("does not treat an unresolved account sandbox list as confirmed empty", () => {
+    data.listSucceeded = false;
+    render(<SandboxUsageSummary summary={null} model={null} onSelect={null} />);
+
+    expect(screen.getByText("Sandbox usage unavailable.")).toBeDefined();
+    expect(screen.queryByText("No sandbox usage in this period.")).toBeNull();
+  });
+
   it("combines complete sandbox charges with priced model usage and explains the estimate", () => {
     const model = response({
       servedBy: "cloud",
