@@ -50,6 +50,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { terminalFocusOwnsInstance } from "@/lib/terminals/terminal-focus-registry";
+import { clearSandboxFailedRowRetryStorage } from "@/stores/sandboxes/__tests__/sandbox-failed-row-retry-storage";
 import {
   created,
   deferredCreateHarness,
@@ -206,6 +207,7 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
 }));
 
 beforeEach(() => {
+  clearSandboxFailedRowRetryStorage();
   resetNegotiatedManifests();
   recordNegotiatedHostMethods("host-automations", ["terminal.plain.create"]);
   automation.openSandboxAutomation.mockReset();
@@ -295,6 +297,7 @@ afterEach(() => {
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   useSandboxDetailsStore.setState({ sandboxId: null });
   useSandboxFailedRowRetryStore.setState({ byAccountAndRow: {} });
+  clearSandboxFailedRowRetryStorage();
 });
 
 function TerminalPaneHarness() {
@@ -759,7 +762,7 @@ describe("<SandboxRowActions />", () => {
         useSandboxFailedRowRetryStore.getState().byAccountAndRow[
           `u1:${summary.id}`
         ],
-      ).toEqual({ key: first.key, inFlight: false }),
+      ).toEqual({ key: first.key, inFlight: false, attempt: 0 }),
     );
     const second = await press();
     expect(second.key).toBe(first.key);
