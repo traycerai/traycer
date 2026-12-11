@@ -141,6 +141,14 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
               workingContent,
               outcomes,
             );
+            if (outcomes.every((outcome) => outcome.kind === "rejected")) {
+              const remaining = composerContentSlice(
+                view.state.schema,
+                workingContent,
+              );
+              if (remaining !== null && !fragmentHasLeaf(remaining.content))
+                return true;
+            }
           }
         }
         if (deps.preserveSlashAsText) {
@@ -180,6 +188,11 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
               slice.openStart,
               slice.openEnd,
             );
+            if (
+              outcomes.every((outcome) => outcome.kind === "rejected") &&
+              !fragmentHasLeaf(workingSlice.content)
+            )
+              return true;
           }
         }
         if (deps.preserveSlashAsText) {
@@ -500,6 +513,16 @@ function pasteComposerContent(view: EditorView, content: JsonContent): boolean {
   );
   view.dispatch(tr.setMeta(COMPOSER_PASTE_META, true).scrollIntoView());
   return true;
+}
+
+/** Empty block wrappers must not replace the selection after images are refused. */
+function fragmentHasLeaf(fragment: Fragment): boolean {
+  let found = false;
+  fragment.descendants((node) => {
+    if (node.isLeaf) found = true;
+    return !found;
+  });
+  return found;
 }
 
 // Collect a landing paste's inline-base64 images in document order, as
