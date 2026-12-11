@@ -102,7 +102,7 @@ describe("worktree staging across windows on main's record", () => {
         const narrated: string[] = [];
         window.opened.staging.useWorktreeIntentStagingStore
           .getState()
-          .releaseRepointedLandingDraft(LANDING, "host-next", () =>
+          .releaseRepointedLandingDraft(LANDING, () =>
             narrated.push("released"),
           );
         await vi.waitFor(() => {

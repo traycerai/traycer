@@ -1,10 +1,10 @@
 /**
- * The one toolbar both document viewers (PDF, Word) render, so the two read
- * as the same surface: page navigation, zoom, fit-to-width and search in the
- * same places, folding the same way. What differs per viewer is declared,
- * not forked: an outline toggle and a rotate action exist only where the
- * renderer offers them (`outline`, `onRotate`), and search is withheld on an
- * engine that cannot paint it (`searchSupported`).
+ * The one toolbar document viewers (PDF, Word, PowerPoint) render, so they
+ * read as the same surface: page/slide navigation, zoom, fit-to-width and
+ * search in the same places, folding the same way. What differs per viewer is
+ * declared, not forked: an outline toggle and a rotate action exist only where
+ * the renderer offers them (`outline`, `onRotate`), and search is withheld on
+ * an engine that cannot paint it (`searchSupported`).
  *
  * Three tiers keyed on the TOOLBAR's own width (a container query - a narrow
  * split pane on a desktop has exactly the phone's problem, so the viewport
@@ -52,9 +52,38 @@ export interface DocumentOutlineToggle {
   readonly onToggle: () => void;
 }
 
+export type DocumentPageUnit = "page" | "slide";
+
+const UNIT_LABELS: Readonly<
+  Record<
+    DocumentPageUnit,
+    {
+      readonly previous: string;
+      readonly next: string;
+      readonly numberField: string;
+      readonly search: string;
+    }
+  >
+> = {
+  page: {
+    previous: "Previous page",
+    next: "Next page",
+    numberField: "Page number",
+    search: "Search document",
+  },
+  slide: {
+    previous: "Previous slide",
+    next: "Next slide",
+    numberField: "Slide number",
+    search: "Search slides",
+  },
+};
+
 export interface DocumentPreviewToolbarProps {
   /** The landmark's accessible name, e.g. "PDF preview controls". */
   readonly ariaLabel: string;
+  /** Noun used in navigation and search labels ("page" for PDF/Word, "slide" for decks). */
+  readonly pageUnit: DocumentPageUnit;
   readonly fileName: string;
   readonly compact: boolean;
   readonly toolbarActions: ReactNode;
@@ -64,7 +93,7 @@ export interface DocumentPreviewToolbarProps {
   /** `0` until the document is ready. */
   readonly pageCount: number;
   readonly onGoToPage: (page: number) => void;
-  /** The shared zoom cluster's data - `fitKind` is `"width"` on both document viewers. */
+  /** The shared zoom cluster's data - `fitKind` is `"width"` on all document viewers. */
   readonly zoom: ZoomControlsModel;
   /** `null` on a renderer that cannot rotate pages. */
   readonly onRotate: (() => void) | null;
@@ -79,6 +108,7 @@ export interface DocumentPreviewToolbarProps {
 export function DocumentPreviewToolbar(
   props: DocumentPreviewToolbarProps,
 ): ReactNode {
+  const labels = UNIT_LABELS[props.pageUnit];
   return (
     <div
       role="toolbar"
@@ -114,7 +144,7 @@ export function DocumentPreviewToolbar(
       </div>
       <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1">
         <TooltipWrapper
-          label="Previous page"
+          label={labels.previous}
           side="top"
           sideOffset={undefined}
           align={undefined}
@@ -125,7 +155,7 @@ export function DocumentPreviewToolbar(
             size="icon-sm"
             disabled={!props.documentReady || props.pageNumber <= 1}
             onClick={() => props.onGoToPage(props.pageNumber - 1)}
-            aria-label="Previous page"
+            aria-label={labels.previous}
           >
             <ChevronLeft className="size-4" />
           </Button>
@@ -134,10 +164,11 @@ export function DocumentPreviewToolbar(
           documentReady={props.documentReady}
           pageNumber={props.pageNumber}
           pageCount={props.pageCount}
+          ariaLabel={labels.numberField}
           onGoToPage={props.onGoToPage}
         />
         <TooltipWrapper
-          label="Next page"
+          label={labels.next}
           side="top"
           sideOffset={undefined}
           align={undefined}
@@ -150,7 +181,7 @@ export function DocumentPreviewToolbar(
               !props.documentReady || props.pageNumber >= props.pageCount
             }
             onClick={() => props.onGoToPage(props.pageNumber + 1)}
-            aria-label="Next page"
+            aria-label={labels.next}
           >
             <ChevronRight className="size-4" />
           </Button>
@@ -191,7 +222,7 @@ export function DocumentPreviewToolbar(
               aria-hidden="true"
             />
             <TooltipWrapper
-              label="Search document"
+              label={labels.search}
               side="top"
               sideOffset={undefined}
               align={undefined}
@@ -203,7 +234,7 @@ export function DocumentPreviewToolbar(
                 disabled={!props.documentReady}
                 aria-pressed={props.searchOpen}
                 onClick={props.onToggleSearch}
-                aria-label="Search document"
+                aria-label={labels.search}
                 className="@max-lg:hidden"
               >
                 <Search className="size-4" />
@@ -222,6 +253,7 @@ interface PageNumberFieldProps {
   readonly documentReady: boolean;
   readonly pageNumber: number;
   readonly pageCount: number;
+  readonly ariaLabel: string;
   readonly onGoToPage: (page: number) => void;
 }
 
@@ -259,7 +291,7 @@ function PageNumberField(props: PageNumberFieldProps): ReactNode {
           if (event.key === "Enter") commit();
         }}
         inputMode="numeric"
-        aria-label="Page number"
+        aria-label={props.ariaLabel}
         className="h-6 w-10 text-center"
         size="xs"
       />
@@ -288,6 +320,7 @@ function DocumentPreviewOverflowMenu(
   // focus back into the menu, leaving it on <body> once the menu unmounts.
   // Non-modal: no trap, and a toolbar menu needs no pointer lockdown.
   const keepFocusAwayRef = useRef(false);
+  const labels = UNIT_LABELS[props.pageUnit];
   return (
     <DropdownMenu modal={false}>
       <TooltipWrapper
@@ -382,7 +415,7 @@ function DocumentPreviewOverflowMenu(
             }}
           >
             <Search className="size-4" />
-            Search document
+            {labels.search}
           </DropdownMenuCheckboxItem>
         ) : null}
       </DropdownMenuContent>

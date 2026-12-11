@@ -308,6 +308,7 @@ function envRowsWithPending(
 type EnvOverrideEditorProps = {
   readonly overrides: readonly EnvOverrideValue[];
   readonly disabled: boolean;
+  readonly onFreshAddOpenChange: ((open: boolean) => void) | undefined;
   readonly namePlaceholder: string;
   readonly emptyLabel: string;
   /**
@@ -363,7 +364,10 @@ export function EnvOverrideEditor(props: EnvOverrideEditorProps) {
     try {
       await run();
       submittingRef.current = false;
-      if (write.oldKey === "" && write.action === "put") setAdding(false);
+      if (write.oldKey === "" && write.action === "put") {
+        setAdding(false);
+        props.onFreshAddOpenChange?.(false);
+      }
       setSavedRow({
         key:
           write.original === null ? write.oldKey : rowIdentity(write.original),
@@ -393,7 +397,10 @@ export function EnvOverrideEditor(props: EnvOverrideEditorProps) {
     if (props.service !== undefined) {
       if (!props.service.canEdit) return;
       props.service.onCommit(original, key, value);
-      if (original === null) setAdding(false);
+      if (original === null) {
+        if (adding) props.onFreshAddOpenChange?.(false);
+        setAdding(false);
+      }
       return;
     }
     void submit(
@@ -499,6 +506,7 @@ export function EnvOverrideEditor(props: EnvOverrideEditorProps) {
             }}
             onCancel={() => {
               setAdding(false);
+              if (adding) props.onFreshAddOpenChange?.(false);
               props.service?.onDiscardDraft(null);
               if (phone) clearSheetError();
             }}
@@ -513,6 +521,7 @@ export function EnvOverrideEditor(props: EnvOverrideEditorProps) {
               variant="outline"
               disabled={disabled}
               onClick={() => {
+                props.onFreshAddOpenChange?.(true);
                 setAdding(true);
                 if (phone) clearSheetError();
               }}

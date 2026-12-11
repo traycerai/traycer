@@ -41,7 +41,10 @@ import {
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { useTabsStore } from "@/stores/tabs/store";
 import { tabItemId } from "@/stores/tabs/layout";
-import { worktreeStagingKeyString } from "@/stores/worktree/worktree-intent-staging-store";
+import {
+  useWorktreeIntentStagingStore,
+  worktreeStagingKeyString,
+} from "@/stores/worktree/worktree-intent-staging-store";
 import { QueryClient } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
@@ -59,9 +62,25 @@ import {
   FaultyLandingSendsFs,
   LandingSendsTestMain,
 } from "@/lib/persist/__tests__/landing-sends-test-main";
+import { ManualSendsClock } from "@/lib/persist/__tests__/undelivered-sends-test-main";
+import {
+  DesktopStateTestAuthSession,
+  DesktopStateTestMain,
+} from "@/lib/persist/__tests__/desktop-state-test-bridge";
+import {
+  bindAccountPreferences,
+  installedAccountPreferences,
+  openDesktopPreferences,
+  subscribeAccountPreferences,
+} from "@/lib/persist/preference-storage";
+import { startAccountPreferenceEdge } from "@/providers/account-preference-edge";
 import { UndeliveredSendsTestMain } from "@/lib/persist/__tests__/undelivered-sends-test-main";
 import { z } from "zod";
-import { persistKey, STORE_KEYS } from "@/lib/persist";
+import {
+  persistKey,
+  STORE_KEYS,
+  worktreeIntentStagingKey,
+} from "@/lib/persist";
 import { recordMapStoragePrefix } from "@/lib/persist/keys";
 import {
   installDesktopUndeliveredSends,
@@ -82,6 +101,7 @@ describe("useLandingComposerActions", () => {
 
   describe("a Send stamped in main (desktop)", () => {
     let main: LandingSendsTestMain | null = null;
+    let desktopStateMain: DesktopStateTestMain | null = null;
     let stopWatchingDelivery: (() => void) | null = null;
     let observeLandingCall: ((kind: string) => void) | null = null;
 
@@ -107,12 +127,42 @@ describe("useLandingComposerActions", () => {
       return started;
     }
 
+    async function openSignedInDesktopWindow(
+      session: DesktopStateTestAuthSession,
+    ): Promise<{
+      readonly desktop: LandingSendsTestMain;
+      readonly preferenceMain: DesktopStateTestMain;
+    }> {
+      const preferenceMain =
+        await DesktopStateTestMain.createWithSession(session);
+      desktopStateMain = preferenceMain;
+      const desktop = await LandingSendsTestMain.attachWithDraftAccount(
+        preferenceMain.service,
+        preferenceMain.directory,
+        new ManualSendsClock(),
+        session,
+      );
+      main = desktop;
+      const preload = desktop.openWindow("w1");
+      installDesktopLandingSends(preload.landingSends);
+      setLandingDraftDesktopProjectionBridge(
+        createDesktopPerWindowProjectionBridge({
+          update: preload.updateWindowState,
+        }),
+      );
+      applyLandingDraftDesktopProjection(preload.firstSnapshot());
+      preload.onSnapshot(applyLandingDraftDesktopProjection);
+      return { desktop, preferenceMain };
+    }
+
     afterEach(async () => {
       stopWatchingDelivery?.();
       stopWatchingDelivery = null;
       observeLandingCall = null;
       vi.useRealTimers();
       setLandingDraftDesktopProjectionBridge(null);
+      await desktopStateMain?.quit();
+      desktopStateMain = null;
       await main?.remove();
       main = null;
     });
@@ -329,7 +379,7 @@ describe("useLandingComposerActions", () => {
     );
 
     it.each(["refused", "confirmed"])(
-      "keeps staging through a sandbox task's optimistic create until the %s answer",
+      "keeps an unconsumed pick after a sandbox task's optimistic create receives a %s answer",
       async (mode) => {
         const desktop = await openDesktopWindow();
         const draftId = "sandbox-task";
@@ -431,7 +481,7 @@ describe("useLandingComposerActions", () => {
               expect(desktop.store.retiredState(draftId)).toBe("retired"),
             );
             await desktop.service.flush();
-            expect(await readFile(path, "utf8")).not.toContain(slot);
+            expect(await readFile(path, "utf8")).toContain(slot);
           }
         } finally {
           queryClient.clear();
@@ -975,5 +1025,279 @@ describe("useLandingComposerActions", () => {
       expect(desktop.draftIds("w2")).toEqual([]);
       queryClient.clear();
     });
+
+    it.each([
+      { label: "consumes the captured pick", siblingChange: "none" },
+      {
+        label: "preserves a newer sibling pick delivered before success",
+        siblingChange: "delivered",
+      },
+      {
+        label: "preserves an unreceived newer sibling pick",
+        siblingChange: "held",
+      },
+    ] as const)(
+      "on successful desktop Send, $label",
+      async ({ siblingChange }) => {
+        const accountId = "user-landing";
+        const draftId = "draft-consumes-landing-pick";
+        const stagingKey = {
+          surface: "landing" as const,
+          hostId: TEST_HOST_ID,
+          draftId,
+        };
+        const slot = worktreeStagingKeyString(stagingKey);
+        const capturedIntent = {
+          entries: [
+            {
+              kind: "worktree" as const,
+              scripts: null,
+              workspacePath: "/repo/landing-worktree-pick",
+              repoIdentifier: { owner: "traycerai", repo: "traycer" },
+              isPrimary: true,
+              branch: {
+                type: "new" as const,
+                name: "landing-captured-pick",
+                source: "main",
+                carryUncommittedChanges: false,
+              },
+            },
+          ],
+        };
+        const newerIntent = {
+          entries: [
+            {
+              kind: "worktree" as const,
+              scripts: null,
+              workspacePath: "/repo/landing-worktree-pick",
+              repoIdentifier: { owner: "traycerai", repo: "traycer" },
+              isPrimary: true,
+              branch: {
+                type: "new" as const,
+                name: "landing-sibling-pick",
+                source: "main",
+                carryUncommittedChanges: false,
+              },
+            },
+          ],
+        };
+        const session = new DesktopStateTestAuthSession();
+        session.set({
+          status: "signed-in",
+          token: "test-token",
+          profile: {
+            userId: accountId,
+            userName: "U",
+            email: "u@example.com",
+          },
+          credentialVersion: 0,
+        });
+        const { desktop, preferenceMain } =
+          await openSignedInDesktopWindow(session);
+        const preferences = preferenceMain.bridge;
+        await openDesktopPreferences(preferences);
+        const accountInstalled = Promise.withResolvers<void>();
+        const stopAccountInstallWatch = subscribeAccountPreferences(() => {
+          if (installedAccountPreferences() === accountId)
+            accountInstalled.resolve();
+        });
+        const stopAccountPreferenceEdge = startAccountPreferenceEdge({
+          onLaterEdge: () => undefined,
+        });
+        const queryClient = new QueryClient({
+          defaultOptions: { queries: { retry: false, gcTime: 0 } },
+        });
+        let stopDraftWatch = (): void => undefined;
+        let stopRecordWatch = (): void => undefined;
+        const heldNotices: Array<() => void> = [];
+        let restoreReceive = (): void => undefined;
+        try {
+          if (installedAccountPreferences() === accountId)
+            accountInstalled.resolve();
+          await accountInstalled.promise;
+          expect(installedAccountPreferences()).toBe(accountId);
+          expect(useWorktreeIntentStagingStore.persist.getOptions().name).toBe(
+            worktreeIntentStagingKey(accountId),
+          );
+          openDraftTab(draftId);
+          const workspacePath = capturedIntent.entries[0].workspacePath;
+          useLandingDraftStore.setState((state) => ({
+            drafts: state.drafts.map((draft) =>
+              draft.id === draftId
+                ? {
+                    ...draft,
+                    workspace: {
+                      folders: [workspacePath],
+                      folderInfoByPath: {
+                        [workspacePath]: {
+                          path: workspacePath,
+                          name: "landing-captured-pick",
+                          repoIdentifier: {
+                            owner: "traycerai",
+                            repo: "traycer",
+                          },
+                          hostId: TEST_HOST_ID,
+                        },
+                      },
+                      primaryPath: workspacePath,
+                    },
+                  }
+                : draft,
+            ),
+          }));
+          await flushLandingDraftProjection();
+          act(() => {
+            useWorktreeIntentStagingStore
+              .getState()
+              .stageIntent(stagingKey, capturedIntent);
+          });
+          await desktop.service.flush();
+
+          const stagingPath = join(
+            desktop.directory,
+            `worktree-intent-staging.${credentialAccountHash(accountId)}.json`,
+          );
+          const savedIntentBySlot = async (): Promise<
+            Record<string, unknown>
+          > => {
+            await desktop.service.flush();
+            const saved: unknown = JSON.parse(
+              await readFile(stagingPath, "utf8"),
+            );
+            return z
+              .object({
+                body: z.object({
+                  state: z.object({
+                    intentByKey: z.record(z.string(), z.unknown()),
+                  }),
+                }),
+              })
+              .parse(saved).body.state.intentByKey;
+          };
+          expect((await savedIntentBySlot())[slot]).toEqual(capturedIntent);
+
+          const createReply = deferred<unknown>();
+          const createDispatched = Promise.withResolvers<void>();
+          landingMocks.request.mockImplementation((method) => {
+            if (method !== "epic.create") return Promise.resolve({});
+            createDispatched.resolve();
+            return createReply.promise;
+          });
+          const removedByDelivery = Promise.withResolvers<void>();
+          stopDraftWatch = useLandingDraftStore.subscribe((state) => {
+            if (!state.drafts.some((draft) => draft.id === draftId))
+              removedByDelivery.resolve();
+          });
+          const { result } = renderHook(
+            () => useLandingComposerActions(useTestPlacementTarget()),
+            { wrapper: queryClientWrapper(queryClient) },
+          );
+          submitDraft(result, draftId);
+          await createDispatched.promise;
+          const createCall = landingMocks.request.mock.calls.find(
+            ([method]) => method === "epic.create",
+          );
+          expect(createCall?.[1]).toMatchObject({
+            chat: { worktreeIntent: capturedIntent },
+          });
+
+          const newerRecordObserved = Promise.withResolvers<void>();
+          let sawNewerRecord = false;
+          if (siblingChange !== "none") {
+            if (siblingChange === "held") {
+              const receive = preferences.receive.bind(preferences);
+              preferences.receive = (change) => {
+                heldNotices.push(() => receive(change));
+              };
+              restoreReceive = () => {
+                preferences.receive = receive;
+              };
+            }
+            const sibling = preferenceMain.openWindow("w2");
+            const admission = await sibling.admission();
+            await sibling.loadAccount({
+              requestId: "sibling-load-landing-pick",
+              admissionId: admission.admissionId,
+              accountId,
+              appliedClearRevision: 0,
+              importReport: { kind: "complete", values: {} },
+              emailImport: null,
+            });
+            const recordSubscription = preferences.onChange((change) => {
+              if (
+                change.kind !== "record" ||
+                change.id.key !== "traycer-gui-app:worktree-intent-staging" ||
+                change.id.accountId !== accountId
+              ) {
+                return;
+              }
+              const parsed = z
+                .object({
+                  state: z.object({
+                    intentByKey: z.record(z.string(), z.unknown()),
+                  }),
+                })
+                .safeParse(change.record.value);
+              if (
+                parsed.success &&
+                JSON.stringify(parsed.data.state.intentByKey[slot]) ===
+                  JSON.stringify(newerIntent)
+              ) {
+                sawNewerRecord = true;
+                newerRecordObserved.resolve();
+              }
+            });
+            stopRecordWatch = () => recordSubscription.dispose();
+            const write = sibling.setItem({
+              requestId: "sibling-replaces-landing-pick",
+              id: {
+                key: "traycer-gui-app:worktree-intent-staging",
+                accountId,
+              },
+              admissionId: admission.admissionId,
+              clearRevision: desktop.service.publishedClearRevision(),
+              edit: {
+                version: 2,
+                fields: [],
+                operation: { kind: "staging-set", slot, intent: newerIntent },
+              },
+            });
+            await write;
+            await desktop.service.flush();
+            expect((await savedIntentBySlot())[slot]).toEqual(newerIntent);
+            if (siblingChange === "delivered") {
+              await newerRecordObserved.promise;
+              expect(sawNewerRecord).toBe(true);
+            } else {
+              expect(sawNewerRecord).toBe(false);
+            }
+          }
+
+          await act(async () => {
+            createReply.resolve({ roomInfo: null, initialTurnStarted: true });
+            await removedByDelivery.promise;
+          });
+          expect(desktop.draftIds("w1")).not.toContain(draftId);
+          expect((await savedIntentBySlot())[slot]).toEqual(
+            siblingChange === "none" ? undefined : newerIntent,
+          );
+          restoreReceive();
+          for (const deliver of heldNotices.splice(0)) deliver();
+          if (siblingChange === "held") {
+            await newerRecordObserved.promise;
+            expect(sawNewerRecord).toBe(true);
+          }
+        } finally {
+          restoreReceive();
+          for (const deliver of heldNotices.splice(0)) deliver();
+          stopDraftWatch();
+          stopRecordWatch();
+          bindAccountPreferences(null);
+          stopAccountPreferenceEdge();
+          stopAccountInstallWatch();
+          queryClient.clear();
+        }
+      },
+    );
   });
 });

@@ -1,11 +1,14 @@
 /**
- * `documentPointUnder` / `scrollOffsetPlacing` (docx-zoom-anchor.ts): the pure
+ * `documentPointUnder` / `scrollOffsetPlacing` (document-zoom-anchor.ts): the pure
  * pair that keeps a document point under the pinch focal across a CSS `zoom`
  * change. They are exact inverses along one axis, so the round trip is the
  * property worth pinning down, not just the worked example.
  */
 import { describe, expect, it } from "vitest";
-import { documentPointUnder, scrollOffsetPlacing } from "../docx-zoom-anchor";
+import {
+  documentPointUnder,
+  scrollOffsetPlacing,
+} from "../document-zoom-anchor";
 
 describe("documentPointUnder", () => {
   it("computes the worked example", () => {

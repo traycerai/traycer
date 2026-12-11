@@ -27,6 +27,7 @@ import {
   SANDBOX_REFUSAL_CODE_PROVIDER_UNAVAILABLE,
   SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED,
   type SandboxCreateRequest,
+  type SandboxListResponse,
   type SandboxSummary,
   type SandboxVerbGesture,
 } from "@traycer/protocol/host/sandbox-control";
@@ -41,6 +42,8 @@ import { sandboxCreateFailureMessage } from "@/hooks/sandboxes/sandbox-failure-c
 import { SandboxCreateError } from "@/hooks/sandboxes/use-sandbox-create-mutation";
 import {
   sandboxListQueryOptions,
+  sandboxListReadBoundary,
+  sandboxListReadSequence,
   sandboxListReadSentAt,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { teamEnvironmentQueryOptions } from "@/hooks/sandboxes/use-team-environment-query";
@@ -438,12 +441,18 @@ function sandboxAlreadyMade(
   ) {
     return null;
   }
-  return { sandboxId: stage.createdSandboxId, hostId: stage.createdHostId };
+  return {
+    sandboxId: stage.createdSandboxId,
+    hostId: stage.createdHostId,
+    missingRowAfter:
+      stage.target.kind === "new" ? sandboxListReadBoundary() : null,
+  };
 }
 
 interface StartedSandbox {
   readonly sandboxId: string;
   readonly hostId: string;
+  readonly missingRowAfter: number | null;
 }
 
 /** The original action survives a retry or reload with the stage. */
@@ -610,7 +619,11 @@ async function startTarget(
     ) {
       return null;
     }
-    return { sandboxId: target.sandboxId, hostId: target.hostId };
+    return {
+      sandboxId: target.sandboxId,
+      hostId: target.hostId,
+      missingRowAfter: null,
+    };
   }
   // Give an older persisted blank stage one name, retained across retries.
   const name = stagedSandboxName(target.name);
@@ -625,7 +638,7 @@ async function startTarget(
     clientRequestId,
   );
   if (holdPendingSandboxStageObservation(surfaceKey) === null) return null;
-  const result = await createSandbox(run, request, deps);
+  const { result, missingRowAfter } = await createSandbox(run, request, deps);
   if (!stillCurrent(surfaceKey, clientRequestId)) {
     if (result.kind === "ok") keepCancelledCreate(run, result.accepted);
     return null;
@@ -651,7 +664,7 @@ async function startTarget(
     step: "booting",
     stepAt: deps.now(),
   });
-  return { sandboxId, hostId };
+  return { sandboxId, hostId, missingRowAfter };
 }
 
 /**
@@ -690,30 +703,35 @@ function createSandbox(
   run: StagedRun,
   request: SandboxCreateRequest,
   deps: StagedSandboxRunDeps,
-): Promise<SandboxCreateFetchResult> {
+): Promise<{ result: SandboxCreateFetchResult; missingRowAfter: number }> {
   const { auth, directory, queryClient } = deps;
+  let missingRowAfter = 0;
   const observer = new QueryMutationObserver<SandboxCreateFetchResult>(
     queryClient,
     {
       mutationKey: sandboxMutationKeys.create(deps.userId),
-      mutationFn: () => {
+      mutationFn: async () => {
         if (
           !stillCurrent(run.surfaceKey, run.clientRequestId) ||
           !sandboxSessionCurrent(run.session, auth)
         ) {
-          return Promise.resolve({
+          return {
             kind: "network-error",
             detail: "stage superseded",
-          });
+          };
         }
+        let result: SandboxCreateFetchResult;
         if (
           !isComposerPickSurface(run.surfaceKey) ||
           readStagedSandbox(run.surfaceKey)?.keptCreateRequestId ===
             run.clientRequestId
         ) {
-          return auth.createSandbox(request);
+          result = await auth.createSandbox(request);
+        } else {
+          result = await retainCreateForCleanup(run, request, deps);
         }
-        return retainCreateForCleanup(run, request, deps);
+        if (result.kind === "ok") missingRowAfter = sandboxListReadBoundary();
+        return result;
       },
       onSettled: (result) => {
         if (!sandboxSessionCurrent(run.session, auth)) return;
@@ -742,6 +760,7 @@ function createSandbox(
       kind: "network-error",
       detail: error instanceof Error ? error.message : String(error),
     }))
+    .then((result) => ({ result, missingRowAfter }))
     .finally(unsubscribe);
 }
 
@@ -901,7 +920,7 @@ async function settle(
   const deadline = budgetFrom + budgetMs;
   while (deps.now() < deadline) {
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
-    const row = await readRow(deps, started.sandboxId, surfaceKey);
+    const row = await readRow(deps, started, surfaceKey);
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
     if ((await settleRow(input, row)) === "finished") return;
     await deps.sleep(POLL_INTERVAL_MS);
@@ -987,17 +1006,14 @@ async function settleSettings(
 }
 
 /**
- * One read of the sandbox's row: the row, `null` when the list answered
- * without it (it is gone), or `undefined` when the read failed, which says
- * nothing about the sandbox.
+ * Reads the sandbox's row, `null` when current evidence proves it absent,
+ * or `undefined` when the evidence does not establish its state.
  */
 async function readRow(
   deps: StagedSandboxRunDeps,
-  sandboxId: string,
+  started: StartedSandbox,
   surfaceKey: string,
 ): Promise<SandboxSummary | null | undefined> {
-  // The list query every surface reads, read fresh: the Sandboxes page and
-  // the pickers see the new row as the wait does.
   const response = await deps.queryClient
     .fetchQuery({
       ...sandboxListQueryOptions(deps.auth, deps.userId, true),
@@ -1005,7 +1021,10 @@ async function readRow(
     })
     .catch(() => undefined);
   if (response === undefined || response === null) return undefined;
+  if (!listIsCurrent(response, started)) return undefined;
+  const { sandboxId } = started;
   const row = response.sandboxes.find((item) => item.id === sandboxId) ?? null;
+  const sentAt = sandboxListReadSentAt(response);
   let host: "awake" | "ended" | "resting" | "waking" = "waking";
   if (
     row === null ||
@@ -1019,7 +1038,7 @@ async function readRow(
     host = "resting";
   const observation = {
     kind: "list",
-    sentAt: sandboxListReadSentAt(response),
+    sentAt,
     mountedAt: 0,
     missingSandboxId: row === null ? sandboxId : undefined,
   } as const;
@@ -1032,6 +1051,18 @@ async function readRow(
     "unknown"
     ? undefined
     : row;
+}
+
+function listIsCurrent(
+  response: SandboxListResponse,
+  started: StartedSandbox,
+): boolean {
+  if (started.missingRowAfter === null) return true;
+  const sequence = sandboxListReadSequence(response);
+  return (
+    (sequence !== null && sequence > started.missingRowAfter) ||
+    response.sandboxes.some((item) => item.id === started.sandboxId)
+  );
 }
 
 type SettleVerdict =
