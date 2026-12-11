@@ -38,7 +38,7 @@ import {
   ConfigurationSourceBoundary,
   type CloudConfigurationTarget,
 } from "@/components/settings/environment/configuration-source-boundary";
-import { TeamPermissions } from "@/components/settings/environment/team-permissions";
+import { EnvironmentPolicy } from "@/components/settings/environment/team-permissions";
 import {
   useCanEditConfiguration,
   useConfigurationSource,
@@ -1473,7 +1473,7 @@ describe("configuration access after the team-computer lift", () => {
           ],
         }),
       },
-      children: <TeamPermissions>{null}</TeamPermissions>,
+      children: <EnvironmentPolicy />,
     });
 
     // An editable CodeMirror draws no `aria-readonly`; it is drawn only once

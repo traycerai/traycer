@@ -61,6 +61,7 @@ interface ComposerSlotApprovalQueueProps {
    * "Allow from now on…" drafts. Either part is `null` when unknown.
    */
   readonly ruleDraftWorkspace: AutoModeRuleDraftWorkspace;
+  readonly canDraftRule?: boolean;
   /** Opens Settings; the card's two links land on Permissions tabs. */
   readonly onOpenSettings: (opts: TabHostSettingsOpts) => void;
 }
@@ -233,6 +234,7 @@ export function ComposerSlotApprovalQueue(
               showBulk ? leftOutIds.has(approval.approvalId) : false
             }
             ruleDraftWorkspace={props.ruleDraftWorkspace}
+            canDraftRule={props.canDraftRule === true}
             onOpenSettings={props.onOpenSettings}
           />
         ))}
@@ -252,6 +254,7 @@ interface ApprovalRowProps {
   /** "Approve all" is showing and skips this row (`cautious`). */
   readonly leftOutOfApproveAll: boolean;
   readonly ruleDraftWorkspace: AutoModeRuleDraftWorkspace;
+  readonly canDraftRule: boolean;
   readonly onOpenSettings: (opts: TabHostSettingsOpts) => void;
 }
 
@@ -344,6 +347,7 @@ function ApprovalRow(props: ApprovalRowProps) {
             toolName: approval.toolName,
           })}
           ruleDraftWorkspace={props.ruleDraftWorkspace}
+          canDraftRule={props.canDraftRule}
           onOpenSettings={props.onOpenSettings}
         />
       ) : null}
@@ -594,6 +598,7 @@ function JudgeReason(props: {
    */
   readonly ruleDraftAction: string | null;
   readonly ruleDraftWorkspace: AutoModeRuleDraftWorkspace;
+  readonly canDraftRule: boolean;
   readonly onOpenSettings: (opts: TabHostSettingsOpts) => void;
 }) {
   const { reason, onOpenSettings, ruleDraftAction } = props;
@@ -625,7 +630,7 @@ function JudgeReason(props: {
           data-testid="approval-judge-tier-line"
         >
           {tierLine}
-          {reason.tier === "soft" && ruleDraftAction !== null ? (
+          {reason.tier === "soft" && ruleDraftAction !== null && props.canDraftRule ? (
             <>
               {" "}
               <Button

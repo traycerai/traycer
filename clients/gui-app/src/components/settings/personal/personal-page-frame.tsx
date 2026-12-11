@@ -59,21 +59,19 @@ interface WindowHostEnvironment {
 /** Read through the window's own host, like every Personal page. */
 function useWindowHostEnvironmentState(
   kinds: ReadonlySet<string>,
+  enabled: boolean,
 ): WindowHostEnvironment {
   const scope = usePersonalHostScope();
-  return useHostEnvironmentState(scope, kinds);
+  return useHostEnvironmentState(scope, kinds, enabled);
 }
 
-function useHostEnvironmentState(
-  scope: HostScope,
-  kinds: ReadonlySet<string>,
-): WindowHostEnvironment {
-  const status = useEnvironmentStatusRead(scope.client, scope.hostId, true);
+function useHostEnvironmentState(scope: HostScope, kinds: ReadonlySet<string>, enabled: boolean): WindowHostEnvironment {
+  const status = useEnvironmentStatusRead(scope.client, scope.hostId, enabled);
   const state = personalHostStateOf(status);
   // Notices are the person's own settings' facts: none on a host without
   // them, or on a team's host.
   const personal =
-    state.kind === "ready" && state.status.principal?.kind === "personal";
+    enabled && state.kind === "ready" && state.status.principal?.kind === "personal";
   const notices = useEnvironmentNoticesRead(personal);
   return {
     state,
@@ -111,7 +109,8 @@ function teamNameOf(state: PersonalHostState): string | null {
  * a team reads the cloud; a Local row reads that computer's own pages;
  * Personal reads the cloud unless the window's host runs Personal
  * (`hostRunsPersonal`, the dropdown's own rule), when that host's pages stay;
- * MCP servers and Skills read the cloud on Personal always.
+ * MCP servers, Skills, Memories and Permissions keep the selected Personal
+ * environment as their authority.
  *
  * Mounted once per page by `SettingsPanelForSection`, which both settings
  * surfaces render through, so neither can show a Personal page without it.
@@ -142,7 +141,8 @@ export function PersonalPageFrame(props: {
   if (
     pick.kind === "personal" &&
     (CLOUD_ONLY_SECTIONS.has(props.section) ||
-      props.section === "agent-memories")
+      props.section === "agent-memories" ||
+      props.section === "permissions")
   ) {
     return (
       <CloudPageFrame
@@ -334,10 +334,28 @@ function PermissionsFrame(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const pick = useEnvironmentPick();
-  const environment = useWindowHostEnvironmentState(PERMISSIONS_ITEM_KINDS);
+  const environment = useWindowHostEnvironmentState(PERMISSIONS_ITEM_KINDS, true);
   return (
     <PersonalPageContext.Provider
       value={{ ...environment, section: props.section, pick }}
+    >
+      {props.children}
+    </PersonalPageContext.Provider>
+  );
+}
+
+/** Preserve the page while its proven Personal computer supplies notices. */
+export function PersonalPermissionsComputerStatus(props: {
+  readonly active: boolean;
+  readonly scope: HostScope;
+  readonly children: ReactNode;
+}): ReactNode {
+  const previous = useContext(PersonalPageContext);
+  const pick = useEnvironmentPick();
+  const environment = useHostEnvironmentState(props.scope, PERMISSIONS_ITEM_KINDS, props.active);
+  return (
+    <PersonalPageContext.Provider
+      value={props.active ? { ...environment, section: "permissions", pick } : previous}
     >
       {props.children}
     </PersonalPageContext.Provider>
@@ -399,7 +417,7 @@ function PersonalPageFrameForKinds(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const pick = useEnvironmentPick();
-  const environment = useWindowHostEnvironmentState(props.kinds);
+  const environment = useWindowHostEnvironmentState(props.kinds, true);
   const { state } = environment;
   // A save on this page that lost to a change made elsewhere re-reads it.
   useRereadOnStaleWrite(environment.hostId, null);
@@ -429,7 +447,7 @@ export function PersonalMemoriesComputerStatus(props: {
 }): ReactNode {
   const pick = useEnvironmentPick();
   const scope = useNamedHostScope(props.hostId);
-  const environment = useHostEnvironmentState(scope, MEMORY_ITEM_KINDS);
+  const environment = useHostEnvironmentState(scope, MEMORY_ITEM_KINDS, true);
   return (
     <PersonalPageContext.Provider
       value={{ ...environment, section: "agent-memories", pick }}

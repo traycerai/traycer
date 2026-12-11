@@ -4,7 +4,10 @@ import userEvent from "@testing-library/user-event";
 import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetRulesEditForTests } from "@/components/settings/panels/permissions/rules-edit-store";
-import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
+import type {
+  HostScope,
+  HostScopeSelection,
+} from "@/components/settings/host-scope/use-host-scope";
 import {
   hostScopeFixture,
   hostScopeOptionFixture,
@@ -34,13 +37,93 @@ import type { SettingsRuleDraft } from "@/stores/tabs/system-overlay-types";
 const scopeOverrides = vi.hoisted((): { current: Partial<HostScope> } => ({
   current: {},
 }));
+const placementFixtures = vi.hoisted((): {
+  readonly byHostId: Map<
+    string,
+    | { readonly kind: "own_settings" }
+    | { readonly kind: "pending" }
+    | { readonly kind: "failed"; readonly retry: () => void }
+    | {
+        readonly kind: "binding";
+        readonly query: {
+          readonly isError: boolean;
+          readonly data?: {
+            readonly environment: { readonly environmentId: string };
+          };
+        };
+      }
+  >;
+  readonly fallback: { current: { readonly kind: "pending" } };
+} => ({ byHostId: new Map(), fallback: { current: { kind: "pending" } } }));
+const requesterFixture = vi.hoisted((): { current: string | null } => ({
+  current: null,
+}));
+const physicalHostFixture = vi.hoisted((): { current: string | null } => ({
+  current: null,
+}));
 vi.mock("@/components/settings/host-scope/use-host-scope", () => {
   const useHostScope = () => hostScopeFixture(scopeOverrides.current);
+  const useHostScopeFor = (selection: HostScopeSelection) => {
+    const overrides = scopeOverrides.current;
+    const hostId = selection.scopedHostId ?? overrides.hostId ?? null;
+    const host =
+      hostId === null
+        ? overrides.host
+        : (overrides.hosts?.find((option) => option.hostId === hostId) ??
+          (overrides.host?.hostId === hostId ? overrides.host : null));
+    return hostScopeFixture({ ...overrides, host, hostId });
+  };
   return {
     useHostScope,
+    useHostScopeFor,
     usePersonalHostScope: useHostScope,
   };
 });
+vi.mock("@/hooks/bots/use-environment-host-read-query", () => ({
+  useEnvironmentHostReadQuery: (
+    _client: unknown,
+    hostId: string | null,
+  ) =>
+    hostId === null
+      ? placementFixtures.fallback.current
+      : (placementFixtures.byHostId.get(hostId) ??
+        placementFixtures.fallback.current),
+}));
+vi.mock("@/hooks/host/use-requester-host-id", () => ({
+  useRequesterHostId: () => requesterFixture.current,
+}));
+vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
+  useReactiveLocalHostId: () => physicalHostFixture.current,
+}));
+vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
+  useReactiveHostReadiness: () => ({ canExecute: true }),
+}));
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => ({}),
+}));
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostClient: () => null,
+}));
+vi.mock("@/components/settings/environment/environment-host-binding", () => ({
+  EnvironmentHostBinding: (props: { readonly children: ReactNode }): ReactNode =>
+    props.children,
+}));
+vi.mock("@/components/settings/environment/team-pick-label", () => ({
+  useConfigurationName: () => "Acme",
+}));
+vi.mock(
+  "@/components/settings/personal/personal-page-frame",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/settings/personal/personal-page-frame")
+    >()),
+    PersonalPageHeaderStatus: (): null => null,
+    PersonalPermissionsComputerStatus: (props: {
+      readonly children: ReactNode;
+    }): ReactNode => props.children,
+  }),
+);
 
 // The real carry, observed: the mock records the call and forwards it, so the
 // scope store is what proves "carried" and "not carried".
@@ -121,11 +204,9 @@ vi.mock("@/components/settings/panels/permissions/activity-tab", () => ({
   ),
 }));
 
-// The team's surface has its own suite; here it is a marker.
+// The selected policy has its own service-read suite; here it marks its page slot.
 vi.mock("@/components/settings/environment/team-permissions", () => ({
-  TeamPermissions: (props: { readonly children: ReactNode }): ReactNode => (
-    <div data-testid="team-permissions">{props.children}</div>
-  ),
+  EnvironmentPolicy: (): ReactNode => <div data-testid="environment-policy" />,
 }));
 
 // A team's switch reads and writes through the pool; both are markers here, as
@@ -152,6 +233,10 @@ beforeEach(() => {
   judgeRenderedUnder.current = [];
   rulesProps.current = [];
   useSettingsHostScopeStore.getState().reset();
+  placementFixtures.byHostId.clear();
+  placementFixtures.fallback.current = { kind: "pending" };
+  requesterFixture.current = null;
+  physicalHostFixture.current = null;
   useSettingsSearchStore.setState({ pendingReveal: null });
   resetSettingsOpenIntentForTests();
   resetRulesEditForTests();
@@ -230,7 +315,7 @@ describe("PermissionsSettingsPanel", () => {
     expect(screen.getAllByRole("tab")).toHaveLength(5);
   });
 
-  it("shows the Browser agent access switch on the Browser tab of a host pick, and nowhere else", async () => {
+  it("shows the Browser agent access switch on its tab and keeps the visited tab hidden", async () => {
     const user = userEvent.setup();
     render(<PermissionsSettingsPanel />);
 
@@ -247,7 +332,9 @@ describe("PermissionsSettingsPanel", () => {
     ).toBeTruthy();
 
     await user.click(screen.getByTestId("permissions-tab-judge"));
-    expect(screen.queryByTestId("settings-browser-agent-access")).toBeNull();
+    expect(
+      isConcealed(screen.getByTestId("settings-browser-agent-access")),
+    ).toBe(true);
   });
 
   it("starts on Modes", () => {
@@ -357,7 +444,10 @@ describe("PermissionsSettingsPanel", () => {
 
     it("does not remount Rules when the intent names the host Settings already follows", async () => {
       const user = userEvent.setup();
-      // Following the active host: the raw pin is null, the scope's host is host-a.
+      physicalHostFixture.current = "host-a";
+      useSettingsEnvironmentPickStore.setState({
+        pick: { kind: "local", hostId: "host-a", hostName: "MacBook Pro" },
+      });
       scopeOverrides.current = { hostId: "host-a" };
       render(<PermissionsSettingsPanel />);
       await user.click(screen.getByTestId("permissions-tab-rules"));
@@ -375,16 +465,7 @@ describe("PermissionsSettingsPanel", () => {
       expect(screen.getByTestId("rules-text").textContent).toBe("UNSAVED EDIT");
     });
 
-    it("carries a named host into the Settings scope and acknowledges the intent", () => {
-      armIntent({ tab: "judge", draft: null, hostId: "host-b" });
-      render(<PermissionsSettingsPanel />);
-
-      expect(carryMock).toHaveBeenCalledWith("host-b");
-      expect(useSettingsHostScopeStore.getState().pendingHostId).toBe("host-b");
-      expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
-    });
-
-    it("does not carry the named host once a pick was made after the open", () => {
+    it("keeps a later Local pick when a named host intent is pending", () => {
       armIntent({ tab: "judge", draft: null, hostId: "host-b" });
       useSettingsEnvironmentPickStore.getState().setPick(PERSONAL_PICK);
       render(<PermissionsSettingsPanel />);
@@ -392,6 +473,8 @@ describe("PermissionsSettingsPanel", () => {
       expect(carryMock).not.toHaveBeenCalledWith("host-b");
       expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
       expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(PERSONAL_PICK);
+      expect(judgeRenderedUnder.current).toEqual([]);
     });
 
     it("does not carry a host when the intent names none", () => {
@@ -402,7 +485,7 @@ describe("PermissionsSettingsPanel", () => {
       expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
     });
 
-    it("holds the gated body until the named host's environment resolves", () => {
+    it("waits for a named host's environment without carrying or mounting Judge", () => {
       scopeOverrides.current = {
         host: null,
         hostId: null,
@@ -412,8 +495,10 @@ describe("PermissionsSettingsPanel", () => {
       armIntent({ tab: "judge", draft: null, hostId: "host-b" });
       render(<PermissionsSettingsPanel />);
 
-      expect(useSettingsHostScopeStore.getState().pendingHostId).toBe("host-b");
+      expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
+      expect(shownConnectingNotices()).toHaveLength(1);
       expect(judgeRenderedUnder.current).toEqual([]);
+      expect(useSettingsOpenIntentStore.getState().intent).not.toBeNull();
     });
   });
 
@@ -428,11 +513,21 @@ describe("PermissionsSettingsPanel", () => {
       effectiveRole: "admin",
     };
 
+    function teamSource(environmentId: string): ConfigurationSource {
+      return {
+        ...POOL,
+        environmentId,
+        effectiveRole: environmentId === "env-b" ? "viewer" : "admin",
+      };
+    }
+
     /** `PersonalPageFrame`'s rule: the team's source while a team is picked. */
     function PickedSource(props: { readonly children: ReactNode }): ReactNode {
       const pick = useEnvironmentPick();
       return pick.kind === "team" ? (
-        <ConfigurationSourceContext.Provider value={POOL}>
+        <ConfigurationSourceContext.Provider
+          value={teamSource(pick.environmentId)}
+        >
           {props.children}
         </ConfigurationSourceContext.Provider>
       ) : (
@@ -440,8 +535,8 @@ describe("PermissionsSettingsPanel", () => {
       );
     }
 
-    function renderPicked(): void {
-      render(
+    function renderPicked() {
+      return render(
         <PickedSource>
           <PermissionsSettingsPanel />
         </PickedSource>,
@@ -468,6 +563,7 @@ describe("PermissionsSettingsPanel", () => {
         pick: TEAM_PICK,
         defaultPick: PERSONAL_PICK,
       });
+      requesterFixture.current = "host-a";
     });
 
     afterEach(() => {
@@ -477,49 +573,69 @@ describe("PermissionsSettingsPanel", () => {
       });
     });
 
-    it("shows the team's Permissions while nothing asked for a machine's", () => {
+    it("shows the unified Permissions tabs while the Team remains selected", () => {
       renderPicked();
 
-      expect(screen.getByTestId("team-permissions")).not.toBeNull();
+      expect(screen.getByTestId("permissions-tab-rules")).not.toBeNull();
+      expect(screen.getByTestId("permissions-tab-browser")).not.toBeNull();
       expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
         TEAM_PICK,
       );
     });
 
-    it("shows the Browser agent access switch as a region of the team's Permissions, which has no tabs", () => {
+    it("shows the selected policy in Rules and Browser in its tab", async () => {
       renderPicked();
 
-      const group = within(screen.getByTestId("team-permissions")).getByTestId(
-        "settings-browser-agent-access",
-      );
+      await userEvent.click(screen.getByTestId("permissions-tab-rules"));
+      expect(screen.getByTestId("environment-policy")).not.toBeNull();
+      await userEvent.click(screen.getByTestId("permissions-tab-browser"));
+      const group = screen.getByTestId("settings-browser-agent-access");
       expect(group.textContent).toContain("Browser agent access");
       expect(
         within(group)
           .getByRole("switch", { name: "Let agents use the in-app browser" })
           .getAttribute("aria-checked"),
       ).toBe("true");
-      // No tab bar here, so the Browser tab's search anchor lands on the
-      // region: a "browser agent access" result still scrolls to the switch.
-      const anchored = screen
-        .getByTestId("team-permissions")
-        .querySelector('[data-settings-anchor="permissions-tab-browser"]');
-      expect(anchored?.contains(group)).toBe(true);
+      expect(
+        screen
+          .getByTestId("permissions-tab-browser")
+          .getAttribute("data-settings-anchor"),
+      ).toBe("permissions-tab-browser");
     });
 
-    it("opens a composer's machine on its Judge tab, moving the pick to that machine's row, and spends the intent", () => {
-      armIntent({ tab: "judge", draft: null, hostId: "host-b" });
-      renderPicked();
+    it.each([
+      ["pending", { kind: "pending" as const }],
+      ["failed", { kind: "failed" as const, retry: () => undefined }],
+    ])(
+      "does not change the selected Team or mount Judge while the remote binding is %s",
+      (state, remotePlacement) => {
+        placementFixtures.byHostId.set("host-a", {
+          kind: "binding",
+          query: {
+            isError: false,
+            data: { environment: { environmentId: "env-a" } },
+          },
+        });
+        placementFixtures.byHostId.set("host-b", remotePlacement);
+        armIntent({ tab: "judge", draft: null, hostId: "host-b" });
+        renderPicked();
 
-      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
-        kind: "local",
-        hostId: "host-b",
-        hostName: "Studio",
-      });
-      expect(screen.queryByTestId("team-permissions")).toBeNull();
-      expect(activeTabTestId()).toBe("permissions-tab-judge");
-      expect(screen.getByTestId("judge-body")).not.toBeNull();
-      expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
-    });
+        expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+          TEAM_PICK,
+        );
+        if (state === "pending") {
+          expect(shownConnectingNotices()).toHaveLength(1);
+          expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+        } else {
+          expect(screen.getByRole("status").textContent).toContain(
+            "Couldn't read this computer's environment.",
+          );
+          expect(screen.getByRole("button", { name: "Retry" })).not.toBeNull();
+        }
+        expect(judgeRenderedUnder.current).toEqual([]);
+        expect(useSettingsOpenIntentStore.getState().intent).not.toBeNull();
+      },
+    );
 
     it("keeps a team picked after the open that named a machine", () => {
       const later = { kind: "team", environmentId: "env-c" } as const;
@@ -531,13 +647,55 @@ describe("PermissionsSettingsPanel", () => {
       expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
     });
 
-    it("opens this window's own machine on its default row", () => {
-      armIntent({ tab: "judge", draft: null, hostId: "host-a" });
+    it("consumes a same-host Team intent once without changing the selected source", async () => {
+      physicalHostFixture.current = "host-a";
+      placementFixtures.byHostId.set("host-a", {
+        kind: "binding",
+        query: { isError: false, data: { environment: { environmentId: "env-a" } } },
+      });
+      armIntent({ tab: "rules", draft: null, hostId: "host-a" });
       renderPicked();
 
-      expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
-      expect(activeTabTestId()).toBe("permissions-tab-judge");
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(TEAM_PICK);
+      expect(activeTabTestId()).toBe("permissions-tab-rules");
       expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
+      expect(screen.getByTestId("environment-policy")).not.toBeNull();
+      expect(screen.queryByTestId("rules-body")).toBeNull();
+      expect(carryMock).toHaveBeenCalledWith("host-a");
+    });
+
+    it.each([null, "physical-host-a"] as const)(
+      "does not show the window Judge while following a remote computer with a matching Team binding (physical host %s)",
+      (physicalHostId) => {
+        scopeOverrides.current = { hostId: "host-b" };
+        requesterFixture.current = "host-b";
+        physicalHostFixture.current = physicalHostId;
+        placementFixtures.byHostId.set("host-b", {
+          kind: "binding",
+          query: {
+            isError: false,
+            data: { environment: { environmentId: "env-a" } },
+          },
+        });
+        renderPicked();
+
+        expect(screen.queryByTestId("permissions-tab-judge")).toBeNull();
+        expect(screen.queryByTestId("judge-body")).toBeNull();
+      },
+    );
+
+    it("keeps the Local account Rules entry usable", async () => {
+      useSettingsEnvironmentPickStore.setState({
+        pick: { kind: "local", hostId: "host-a", hostName: "MacBook Pro" },
+        defaultPick: PERSONAL_PICK,
+      });
+      render(<PermissionsSettingsPanel />);
+      await userEvent.click(screen.getByTestId("permissions-tab-rules"));
+
+      expect(screen.getByTestId("rules-body")).not.toBeNull();
+      expect(screen.queryByTestId("environment-policy")).toBeNull();
+      await userEvent.click(screen.getByRole("button", { name: "stub edit" }));
+      expect(screen.getByTestId("rules-text").textContent).toBe("UNSAVED EDIT");
     });
   });
 
@@ -613,6 +771,36 @@ describe("PermissionsSettingsPanel", () => {
   });
 
   describe("on a phone", () => {
+    const PHONE_TEAM_SOURCE: ConfigurationSource = {
+      kind: "pool",
+      configuration: "team",
+      environmentId: "env-b",
+      roomId: "room-b",
+      providerHandle: "handle-b",
+      effectiveRole: "viewer",
+    };
+
+    function PhonePickedSource(props: { readonly children: ReactNode }): ReactNode {
+      const pick = useEnvironmentPick();
+      return pick.kind === "team" ? (
+        <ConfigurationSourceContext.Provider
+          value={{ ...PHONE_TEAM_SOURCE, environmentId: pick.environmentId }}
+        >
+          {props.children}
+        </ConfigurationSourceContext.Provider>
+      ) : (
+        props.children
+      );
+    }
+
+    function renderPhonePicked() {
+      return render(
+        <PhonePickedSource>
+          <PermissionsSettingsPanel />
+        </PhonePickedSource>,
+      );
+    }
+
     beforeEach(() => {
       window.innerWidth = 500;
     });
@@ -636,6 +824,134 @@ describe("PermissionsSettingsPanel", () => {
           .getByRole("combobox", { name: "Section" })
           .getAttribute("data-settings-anchor"),
       ).toBe("permissions-tab-judge");
+    });
+
+    it("waits on Local A for named B, then opens B's Viewer policy without mounting A's Judge", async () => {
+      const hostA = hostScopeOptionFixture({
+        hostId: "host-a",
+        name: "MacBook Pro",
+      });
+      const hostB = hostScopeOptionFixture({
+        hostId: "host-b",
+        name: "Studio",
+        isLocalMachine: false,
+      });
+      physicalHostFixture.current = "host-a";
+      requesterFixture.current = "host-a";
+      scopeOverrides.current = {
+        host: hostA,
+        hostId: "host-a",
+        hosts: [hostA, hostB],
+      };
+      useSettingsEnvironmentPickStore.setState({
+        pick: { kind: "local", hostId: "host-a", hostName: "MacBook Pro" },
+      });
+      placementFixtures.byHostId.set("host-b", { kind: "pending" });
+      armIntent({ tab: "judge", draft: null, hostId: "host-b" });
+      const view = renderPhonePicked();
+
+      expect(shownConnectingNotices()).toHaveLength(1);
+      expect(judgeRenderedUnder.current).toEqual([]);
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+        kind: "local",
+        hostId: "host-a",
+        hostName: "MacBook Pro",
+      });
+
+      await act(async () => {
+        placementFixtures.byHostId.set("host-b", {
+          kind: "binding",
+          query: {
+            isError: false,
+            data: {
+              environment: {
+                environmentId: "env-b",
+                ownerKind: "team",
+              },
+            },
+          },
+        });
+        view.rerender(
+          <PhonePickedSource>
+            <PermissionsSettingsPanel />
+          </PhonePickedSource>,
+        );
+      });
+
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+        kind: "team",
+        environmentId: "env-b",
+      });
+      expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
+      expect(judgeRenderedUnder.current).toEqual([]);
+      await userEvent.click(screen.getByRole("combobox", { name: "Section" }));
+      await userEvent.click(screen.getByRole("option", { name: "Rules" }));
+      expect(screen.getByTestId("environment-policy")).not.toBeNull();
+      await userEvent.click(screen.getByRole("combobox", { name: "Section" }));
+      await userEvent.click(screen.getByRole("option", { name: "Browser" }));
+      expect(screen.getByText("Off")).not.toBeNull();
+      expect(
+        screen.queryByRole("switch", {
+          name: "Let agents use the in-app browser",
+        }),
+      ).toBeNull();
+    });
+
+    it("keeps a later Team pick when named B placement resolves", async () => {
+      const hostA = hostScopeOptionFixture({
+        hostId: "host-a",
+        name: "MacBook Pro",
+      });
+      const hostB = hostScopeOptionFixture({
+        hostId: "host-b",
+        name: "Studio",
+        isLocalMachine: false,
+      });
+      physicalHostFixture.current = "host-a";
+      scopeOverrides.current = {
+        host: hostA,
+        hostId: "host-a",
+        hosts: [hostA, hostB],
+      };
+      useSettingsEnvironmentPickStore.setState({
+        pick: { kind: "local", hostId: "host-a", hostName: "MacBook Pro" },
+      });
+      placementFixtures.byHostId.set("host-b", { kind: "pending" });
+      armIntent({ tab: "judge", draft: null, hostId: "host-b" });
+      const view = renderPhonePicked();
+
+      act(() => {
+        useSettingsEnvironmentPickStore.getState().setPick({
+          kind: "team",
+          environmentId: "env-c",
+        });
+      });
+      await act(async () => {
+        placementFixtures.byHostId.set("host-b", {
+          kind: "binding",
+          query: {
+            isError: false,
+            data: {
+              environment: {
+                environmentId: "env-b",
+                ownerKind: "team",
+              },
+            },
+          },
+        });
+        view.rerender(
+          <PhonePickedSource>
+            <PermissionsSettingsPanel />
+          </PhonePickedSource>,
+        );
+      });
+
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+        kind: "team",
+        environmentId: "env-c",
+      });
+      expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
+      expect(judgeRenderedUnder.current).toEqual([]);
     });
   });
 });

@@ -3,7 +3,7 @@
  * Update that file whenever this settings surface changes.
  */
 import { useConfigurationKey } from "@/components/settings/environment/use-configuration-key";
-import { useLayoutEffect, useState, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import {
   HostScopeConnecting,
@@ -11,6 +11,7 @@ import {
 } from "@/components/settings/host-scope/host-scope-gate";
 import {
   usePersonalHostScope,
+  useHostScopeFor,
   type HostScope,
 } from "@/components/settings/host-scope/use-host-scope";
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
@@ -24,7 +25,6 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
-  PERMISSIONS,
   PERMISSIONS_TABS,
   PERMISSIONS_TAB_GROUPS,
   isPermissionsTab,
@@ -47,10 +47,18 @@ import {
   useSettingsOpenIntent,
 } from "@/stores/tabs/settings-open-intent-store";
 
-import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
+import { useConfigurationSource, type ConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { EnvironmentHostBinding } from "@/components/settings/environment/environment-host-binding";
-import { TeamPermissions } from "@/components/settings/environment/team-permissions";
+import { EnvironmentPolicy } from "@/components/settings/environment/team-permissions";
+import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
 import { BrowserAgentAccessGroup } from "@/components/settings/panels/browser-agent-access-group";
+import { useEnvironmentHostReadQuery, type EnvironmentHostRead } from "@/hooks/bots/use-environment-host-read-query";
+import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+import { PersonalPermissionsComputerStatus } from "@/components/settings/personal/personal-page-frame";
 import { UNNAMED_HOST_LABEL } from "@/hooks/agent/use-host-reachability";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 
@@ -59,20 +67,15 @@ import type { EnvironmentPick } from "@/lib/settings-environment-pages";
  * and whether agents get the in-app browser - one tab per question, in that
  * order.
  *
- * The page sits in the sidebar's Host group because three of its five tabs are
- * per machine: the judge is stored on the host, the rules are read through it,
- * and the log is the host's own. `HostScopeGate` therefore wraps those three
- * tab BODIES, never the page. Modes is the one app-scoped region - the default
- * mode is one preference for this app - so it renders with no host in scope.
- * Browser is the configuration's switch, read through the ambient host binding;
- * its group says for itself when the host cannot answer, so it is not gated
- * either. The tab bar above everything is never gated, which is what lets each
- * tab's trigger carry a settings-search anchor.
+ * Modes is app-scoped. A selected environment's Rules and Browser use its
+ * service values; Judge appears only on a reachable matching computer. Local
+ * retains the host's account Rules and Activity. A matching Personal computer
+ * retains those account-scoped paths as well. HostScopeGate wraps host bodies,
+ * never the page or its tab triggers.
  *
  * The open intent selects a tab, hands a prepared rule to Rules, and names the
- * machine the caller had in mind; that machine becomes the Settings scope
- * BEFORE the tab's body mounts, so a composer's "Permission settings…" always
- * lands on its own machine's judge.
+ * machine the caller had in mind. Its environment is resolved before a
+ * computer-specific body mounts; only the matching computer offers Judge.
  *
  * The Rules edit lives with this window's Settings, not with the page
  * (`rules-edit-store.ts`), keyed by the signed-in account alone. The policy is
@@ -90,26 +93,98 @@ export function PermissionsSettingsPanel(): ReactNode {
   // Keyed by configuration: a draft or a write's outcome stays with the
   // configuration it was made in.
   const configurationKey = useConfigurationKey();
+  const pick = useEnvironmentPick();
   return source.kind === "pool" ? (
     <TeamPermissionsUnlessMachineAsked key={configurationKey} />
   ) : (
-    <HostPermissionsSettingsPanel />
+    <LocalPermissionsUnlessMachineAsked key={pick.kind === "local" ? pick.hostId : configurationKey} />
   );
 }
 
+function LocalPermissionsUnlessMachineAsked(): ReactNode {
+  const intent = useSettingsOpenIntent("permissions");
+  const pick = useEnvironmentPick();
+  const scope = usePersonalHostScope();
+  const physicalHostId = useReactiveLocalHostId();
+  const hostId = intent === null ? null : settingsOpenIntentHostId(intent);
+  const current = hostId === null || (pick.kind === "local" && pick.hostId === hostId);
+  const client = useHostClientForHostId(hostId);
+  const placement = useEnvironmentHostReadQuery(client, hostId, !current && hostId !== null);
+  const name = hostId === null ? null : (scope.hosts.find((host) => host.hostId === hostId)?.name ?? UNNAMED_HOST_LABEL);
+  const environment = placement.kind === "binding" && !placement.query.isError
+    ? placement.query.data?.environment
+    : undefined;
+  useLayoutEffect(() => {
+    if (intent === null) return;
+    if (intent.hostId !== null && hostId === null) {
+      acknowledgeSettingsOpenIntent(intent.id);
+      return;
+    }
+    if (current || hostId === null || name === null) return;
+    if (placement.kind === "own_settings") {
+      useSettingsEnvironmentPickStore.getState().followPick(intent.act, { kind: "local", hostId, hostName: name });
+      return;
+    }
+    if (environment === undefined) return;
+    const target = environment.ownerKind === "user"
+      ? { kind: "personal" as const }
+      : { kind: "team" as const, environmentId: environment.environmentId };
+    useSettingsEnvironmentPickStore.getState().followPick(intent.act, target);
+    if (hostId !== physicalHostId || (intent.draft !== null && environment.ownerKind !== "user"))
+      acknowledgeSettingsOpenIntent(intent.id);
+  }, [current, environment, hostId, intent, name, physicalHostId, placement.kind]);
+  if (!current || (intent !== null && intent.hostId !== null && hostId === null))
+    return <PendingPermissionTarget hostName={name ?? UNNAMED_HOST_LABEL} placement={placement} />;
+  return <HostPermissionsSettingsPanel environmentComputer={null} accountRules description={null} physicalScope={null} />;
+}
+
 /**
- * A team's Permissions, unless the open intent names a machine: a composer's
- * "Permission settings…" asks for its run-target host's Judge, and a judge is
- * that machine's, not the team's. The pick then moves to the machine's row
- * before paint, as choosing it in the Environment dropdown would (its Local
- * row, or this window's default row for this window's own machine), and the
- * host page that mounts under that pick takes the intent.
+ * A selected environment keeps its policy and Browser settings available.
+ * Named entry points first resolve the target's actual environment.
  */
+function useMatchingEnvironmentComputer(source: ConfigurationSource, physicalHostId: string | null, scopeHostId: string | null): boolean {
+  const client = useHostClientForHostId(physicalHostId);
+  const requesterHostId = useRequesterHostId(client);
+  const readiness = useReactiveHostReadiness(client);
+  const placement = useEnvironmentHostReadQuery(
+    client,
+    requesterHostId,
+    source.kind === "pool" && physicalHostId !== null && requesterHostId !== null,
+  );
+  return (
+    source.kind === "pool" &&
+    requesterHostId !== null &&
+    requesterHostId === physicalHostId &&
+    requesterHostId === scopeHostId &&
+    readiness.canExecute &&
+    placement.kind === "binding" &&
+    !placement.query.isError &&
+    placement.query.data?.environment.environmentId === source.environmentId
+  );
+}
+
 function TeamPermissionsUnlessMachineAsked(): ReactNode {
+  const source = useConfigurationSource();
+  const name = useConfigurationName();
   const intent = useSettingsOpenIntent("permissions");
   const scope = usePersonalHostScope();
+  const physicalHostId = useReactiveLocalHostId();
+  const physicalSelection = useMemo(() => ({
+    scopedHostId: physicalHostId,
+    setScopedHostId: ignoreScopeChange,
+    defaultsToFirstHost: false,
+    offlineReadsAway: true,
+  }), [physicalHostId]);
+  const physicalScope = useHostScopeFor(physicalSelection);
+  const matchingComputer = useMatchingEnvironmentComputer(source, physicalHostId, physicalScope.hostId);
   // An open superseded by a later act names no machine: the team stays.
   const hostId = intent === null ? null : settingsOpenIntentHostId(intent);
+  const intentClient = useHostClientForHostId(hostId);
+  const intentPlacement = useEnvironmentHostReadQuery(
+    intentClient,
+    hostId,
+    hostId !== null,
+  );
   const act = intent?.act ?? 0;
   const hostName =
     hostId === null
@@ -117,37 +192,92 @@ function TeamPermissionsUnlessMachineAsked(): ReactNode {
       : (scope.hosts.find((host) => host.hostId === hostId)?.name ??
         UNNAMED_HOST_LABEL);
   // Under a team pick the scope is this window's own machine.
-  const windowHostId = scope.hostId;
+  const windowHostId = physicalHostId;
+  const intendedComputerIsCurrent =
+    hostId !== null && hostId === windowHostId && matchingComputer;
+  const undeliverableDraft =
+    intendedComputerIsCurrent &&
+    source.kind === "pool" &&
+    source.configuration === "team" &&
+    intent?.draft !== null &&
+    intent !== null;
+  const intendedComputerIsLocal = intentPlacement.kind === "own_settings";
+  const intendedEnvironment =
+    intentPlacement.kind === "binding" && !intentPlacement.query.isError
+      ? intentPlacement.query.data?.environment
+      : undefined;
   // As the open's act: a pick made since the open stays.
   useLayoutEffect(() => {
-    if (hostId === null || hostName === null) return;
-    useSettingsEnvironmentPickStore
-      .getState()
-      .followPick(
-        act,
-        hostId === windowHostId ? null : { kind: "local", hostId, hostName },
-      );
-  }, [hostId, hostName, windowHostId, act]);
-  return hostId === null ? (
-    <TeamPermissions>
-      {/* A team's page has no tab bar, so the Browser tab's search anchor
-          lands on the region itself; the host page never renders this
-          wrapper, so its trigger stays the anchor's one target there. */}
-      <div
-        data-settings-anchor={
-          PERMISSIONS.definitions.browserTab.anchor ?? undefined
-        }
-      >
-        <PermissionsBrowserAgentAccess />
-      </div>
-    </TeamPermissions>
-  ) : null;
+    if (intent === null) return;
+    if (undeliverableDraft) {
+      acknowledgeSettingsOpenIntent(intent.id);
+      return;
+    }
+    if (intent.hostId !== null && hostId === null) {
+      acknowledgeSettingsOpenIntent(intent.id);
+      return;
+    }
+    if (hostId === null || hostName === null || intendedComputerIsCurrent) return;
+    if (intendedComputerIsLocal) {
+      useSettingsEnvironmentPickStore.getState().followPick(act, { kind: "local", hostId, hostName });
+      return;
+    }
+    if (intendedEnvironment === undefined) return;
+    const target = intendedEnvironment.ownerKind === "user"
+      ? { kind: "personal" as const }
+      : { kind: "team" as const, environmentId: intendedEnvironment.environmentId };
+    if (hostId === windowHostId && source.kind === "pool" && source.environmentId === intendedEnvironment.environmentId) return;
+    useSettingsEnvironmentPickStore.getState().followPick(act, target);
+    if (hostId !== windowHostId || (intent.draft !== null && intendedEnvironment.ownerKind !== "user")) acknowledgeSettingsOpenIntent(intent.id);
+  }, [hostId, hostName, intendedComputerIsCurrent, intendedComputerIsLocal, intendedEnvironment, undeliverableDraft, windowHostId, source, act, intent]);
+  if (undeliverableDraft || (intent?.hostId !== null && hostId === null && intent !== null) || (hostId !== null && !intendedComputerIsCurrent)) {
+    return <PendingPermissionTarget hostName={hostName ?? UNNAMED_HOST_LABEL} placement={intentPlacement} />;
+  }
+  const page = (
+    <HostPermissionsSettingsPanel
+      environmentComputer={matchingComputer}
+      physicalScope={physicalScope}
+      description={
+        source.kind === "pool" && source.configuration === "team"
+          ? `What agents may do without asking, on every host running ${name}.`
+          : PERSONAL_PERMISSIONS_DESCRIPTION
+      }
+      accountRules={
+        source.kind === "pool" &&
+        source.configuration === "personal" &&
+        matchingComputer
+      }
+    />
+  );
+  return (
+    <PersonalPermissionsComputerStatus
+      active={source.kind === "pool" && source.configuration === "personal" && matchingComputer}
+      scope={physicalScope}
+    >
+      {page}
+    </PersonalPermissionsComputerStatus>
+  );
 }
 
+function PendingPermissionTarget(props: { readonly hostName: string; readonly placement: EnvironmentHostRead }): ReactNode {
+  const placement = props.placement;
+  const retry = placement.kind === "failed"
+    ? placement.retry
+    : placement.kind === "binding" && placement.query.isError
+      ? () => void placement.query.refetch()
+      : null;
+  return (
+    <SettingsPanelShell title="Permissions">
+      {retry === null ? <HostScopeConnecting hostName={props.hostName} /> : <TeamReadFailed message="Couldn't read this computer's environment." onRetry={retry} />}
+    </SettingsPanelShell>
+  );
+}
+
+function ignoreScopeChange(_hostId: string | null): void {}
+
 /**
- * The Browser agent access switch: the Browser tab's body on a host pick, and
- * a region below the policy on a team, whose page has no tabs. It reads the
- * ambient binding, so a Local row's pick re-provides it to that computer.
+ * The Browser tab reads the ambient binding. A Local row re-provides it to
+ * that computer.
  */
 function PermissionsBrowserAgentAccess(): ReactNode {
   return (
@@ -166,19 +296,50 @@ function permissionsDescription(pick: EnvironmentPick): string {
     : "How much an agent may do on its own, and who reviews the rest.";
 }
 
-/** A machine's Permissions: the five tabs, three of them host-gated. */
-function HostPermissionsSettingsPanel(): ReactNode {
-  const scope = usePersonalHostScope();
+function permissionTabs(environmentComputer: boolean | null, accountRules: boolean, tab: PermissionsTab): { readonly tabs: readonly PermissionsTab[]; readonly shownTab: PermissionsTab } {
+  const tabs = PERMISSIONS_TABS.filter(
+    (value) =>
+      environmentComputer === null ||
+      ((value !== "activity" || accountRules) &&
+        (value !== "judge" || environmentComputer)),
+  );
+  return { tabs, shownTab: tabs.includes(tab) ? tab : "modes" };
+}
+
+function PermissionsComputerContent(props: { readonly visible: boolean; readonly children: ReactNode }): ReactNode {
+  return props.visible ? props.children : null;
+}
+
+function PermissionsRulesContent(props: { readonly environmentSelected: boolean; readonly accountRules: boolean; readonly children: ReactNode }): ReactNode {
+  return (
+    <div className="flex flex-col gap-6">
+      {props.environmentSelected ? <EnvironmentPolicy /> : null}
+      {props.accountRules ? props.children : null}
+    </div>
+  );
+}
+
+/** The common Permissions tabs, with host bodies gated by placement. */
+function HostPermissionsSettingsPanel(props: {
+  readonly environmentComputer: boolean | null;
+  readonly accountRules: boolean;
+  readonly description: string | null;
+  readonly physicalScope: HostScope | null;
+}): ReactNode {
+  const personalScope = usePersonalHostScope();
+  const scope = props.physicalScope ?? personalScope;
   const pick = useEnvironmentPick();
   const isMobile = useIsMobileViewport();
   const intent = useSettingsOpenIntent("permissions");
   const pendingReveal = useSettingsSearchStore((state) => state.pendingReveal);
   const [tab, setTab] = useState<PermissionsTab>("modes");
   const [rulesVisited, setRulesVisited] = useState(false);
+  const [browserVisited, setBrowserVisited] = useState(false);
   const [appliedIntentId, setAppliedIntentId] = useState<number | null>(null);
   const [appliedRevealAt, setAppliedRevealAt] = useState<number | null>(null);
   const rules = useRulesEdit();
   const { enqueueDraft, enqueueIntentDraft } = rules;
+  const { tabs, shownTab } = permissionTabs(props.environmentComputer, props.accountRules, tab);
 
   // The intent, applied once per arm during render so the requested tab is the
   // first one drawn. A draft always means Rules, whatever else was asked; the
@@ -206,6 +367,7 @@ function HostPermissionsSettingsPanel(): ReactNode {
   // Rules starts its read when it mounts, so it mounts on its first visit -
   // a draft handed to it is one - and stays mounted from then on.
   if (tab === "rules" && !rulesVisited) setRulesVisited(true);
+  if (tab === "browser" && !browserVisited) setBrowserVisited(true);
   // The intent's machine becomes the Settings scope before paint, its draft is
   // queued, and the intent is spent. The draft goes to the Rules edit, a store
   // this page does not own, so it is queued here rather than during render (a
@@ -215,9 +377,10 @@ function HostPermissionsSettingsPanel(): ReactNode {
   useLayoutEffect(() => {
     if (intent === null) return;
     carryViewedHostIntoSettingsScope(settingsOpenIntentHostId(intent));
-    if (intent.draft !== null) enqueueIntentDraft(intent.id, intent.draft);
+    if (intent.draft !== null && props.accountRules)
+      enqueueIntentDraft(intent.id, intent.draft);
     acknowledgeSettingsOpenIntent(intent.id);
-  }, [intent, enqueueIntentDraft]);
+  }, [intent, enqueueIntentDraft, props.accountRules]);
   // Until then the gated bodies hold, so none of them mounts - and starts a
   // read - against the machine the page is about to leave. Compared with the
   // machine the scope RESOLVES to, not the pin: an intent naming the machine
@@ -241,24 +404,24 @@ function HostPermissionsSettingsPanel(): ReactNode {
   return (
     <SettingsPanelShell
       title="Permissions"
-      description={permissionsDescription(pick)}
+      description={props.description ?? permissionsDescription(pick)}
       bodyClassName="overflow-visible rounded-none border-none bg-transparent"
     >
       <Tabs
-        value={tab}
+        value={shownTab}
         onValueChange={(next) => {
           if (isPermissionsTab(next)) setTab(next);
         }}
         className="gap-0"
       >
         {isMobile ? (
-          <PermissionsTabSelect tab={tab} onSelect={setTab} />
+          <PermissionsTabSelect tab={shownTab} tabs={tabs} onSelect={setTab} />
         ) : (
           <TabsList
             variant="line"
             className="h-auto w-full max-w-full shrink-0 flex-wrap justify-start"
           >
-            {PERMISSIONS_TABS.map((value) => (
+            {tabs.map((value) => (
               <TabsTrigger
                 key={value}
                 value={value}
@@ -277,7 +440,9 @@ function HostPermissionsSettingsPanel(): ReactNode {
           <ModesTab />
         </TabsContent>
         <TabsContent value="judge" className="pt-5" {...contentLabel("judge")}>
-          {gated(<JudgeTab />)}
+          <PermissionsComputerContent visible={props.environmentComputer !== false}>
+            {gated(<JudgeTab />)}
+          </PermissionsComputerContent>
         </TabsContent>
         {/* Mounted while hidden once visited, so a save in flight - whose
             answer re-seeds the editor - survives a look at another tab; the
@@ -290,34 +455,39 @@ function HostPermissionsSettingsPanel(): ReactNode {
           className="pt-5 data-[state=inactive]:hidden"
           {...contentLabel("rules")}
         >
-          {gated(
-            <RulesTab
-              active={tab === "rules"}
-              drafts={rules.edit.drafts}
-              onDraftsConsumed={rules.onDraftsConsumed}
-              snapshot={rules.edit.snapshot}
-              onSnapshot={rules.onSnapshot}
-            />,
-          )}
+          <PermissionsRulesContent environmentSelected={props.environmentComputer !== null} accountRules={props.accountRules}>
+            {gated(
+              <RulesTab
+                active={tab === "rules"}
+                drafts={rules.edit.drafts}
+                onDraftsConsumed={rules.onDraftsConsumed}
+                snapshot={rules.edit.snapshot}
+                onSnapshot={rules.onSnapshot}
+              />,
+            )}
+          </PermissionsRulesContent>
         </TabsContent>
         <TabsContent
           value="activity"
           className="pt-5"
           {...contentLabel("activity")}
         >
-          {gated(
-            <ActivityTab
-              onAllowFromNowOn={(draft) => {
-                setTab("rules");
-                enqueueDraft(draft);
-              }}
-              onFixInJudge={() => setTab("judge")}
-            />,
-          )}
+          <PermissionsComputerContent visible={props.accountRules}>
+            {gated(
+              <ActivityTab
+                onAllowFromNowOn={(draft) => {
+                  setTab("rules");
+                  enqueueDraft(draft);
+                }}
+                onFixInJudge={() => setTab("judge")}
+              />,
+            )}
+          </PermissionsComputerContent>
         </TabsContent>
         <TabsContent
           value="browser"
-          className="pt-5"
+          forceMount={browserVisited ? true : undefined}
+          className="pt-5 data-[state=inactive]:hidden"
           {...contentLabel("browser")}
         >
           <PermissionsBrowserAgentAccess />
@@ -351,6 +521,7 @@ function PermissionsHostGate(props: {
  */
 function PermissionsTabSelect(props: {
   readonly tab: PermissionsTab;
+  readonly tabs: readonly PermissionsTab[];
   readonly onSelect: (tab: PermissionsTab) => void;
 }): ReactNode {
   return (
@@ -370,7 +541,7 @@ function PermissionsTabSelect(props: {
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
-        {PERMISSIONS_TABS.map((value) => (
+        {props.tabs.map((value) => (
           <SelectItem key={value} value={value}>
             {PERMISSIONS_TAB_GROUPS[value].label}
           </SelectItem>

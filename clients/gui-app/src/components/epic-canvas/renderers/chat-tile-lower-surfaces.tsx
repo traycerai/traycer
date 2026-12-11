@@ -65,6 +65,9 @@ import type { PinnedTodoSnapshot } from "@/components/chat/chat-pinned-todos";
 import { useAgentStopControls } from "@/hooks/agent/use-agent-stop-controls";
 import { useAgentStop } from "@/hooks/agent/use-stop-agent-mutation";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
+import { useEnvironmentHostReadQuery } from "@/hooks/bots/use-environment-host-read-query";
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
+import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { StopChildrenDialog } from "@/components/chat/chat-stop-children-dialog";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -1327,6 +1330,18 @@ function PendingApprovalQueues(props: {
   readonly ruleDraftWorkspace: AutoModeRuleDraftWorkspace;
   readonly onOpenSettings: (opts: TabHostSettingsOpts) => void;
 }) {
+  const hostId = useTabHostId();
+  const client = useTabHostClient();
+  const windowHostId = useReactiveLocalHostId();
+  const readiness = useReactiveHostReadiness(client);
+  const placement = useEnvironmentHostReadQuery(client, hostId, true);
+  const canDraftRule =
+    readiness.canExecute &&
+    (placement.kind === "own_settings" ||
+      (hostId === windowHostId &&
+        placement.kind === "binding" &&
+        !placement.query.isError &&
+        placement.query.data?.environment.ownerKind === "user"));
   return (
     <div className="flex flex-col gap-2">
       <ComposerSlotFileEditApprovalQueue
@@ -1343,6 +1358,7 @@ function PendingApprovalQueues(props: {
         highlightedApprovalId={props.highlightedApprovalId}
         highlightedGeneration={props.highlightedGeneration}
         ruleDraftWorkspace={props.ruleDraftWorkspace}
+        canDraftRule={canDraftRule}
         onOpenSettings={props.onOpenSettings}
       />
     </div>
