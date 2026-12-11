@@ -40,10 +40,7 @@ import {
   getOpenEpicRegistry,
   getEpicSessionHandleHostClient,
 } from "@/lib/registries/epic-session-registry";
-import {
-  holdArtifactBody,
-  type ArtifactBodyHold,
-} from "@/lib/epic-replica-reads";
+import { holdArtifactBody } from "@/lib/epic-replica-reads";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { useWritePress, writePressEnded } from "@/hooks/use-write-press";
@@ -521,7 +518,7 @@ export function useArtifactImagePaste(
           return new Error("The artifact was deleted.");
         return null;
       };
-      const retry = async <Item, T>(
+      const retry = <Item, T>(
         items: readonly Item[],
         signal: AbortSignal | null,
         attempt: (
@@ -549,7 +546,7 @@ export function useArtifactImagePaste(
         let delay = 2_000;
         const ended = () =>
           !signedIn(currentClient()) || accessRefusal() !== null;
-        try {
+        const run = async () => {
           while (pending.size) {
             signal?.throwIfAborted();
             const client = currentClient();
@@ -557,7 +554,7 @@ export function useArtifactImagePaste(
               throw new DOMException("Sign-in ended", "AbortError");
             const refusal = accessRefusal();
             if (refusal !== null)
-              return await Promise.all(
+              return Promise.all(
                 [...pending].map((item) => onRefusal(refusal, client, item)),
               );
             let mayRetry = () => ready() || ended();
@@ -618,9 +615,8 @@ export function useArtifactImagePaste(
             });
           }
           return answers;
-        } finally {
-          unsubscribe?.();
-        }
+        };
+        return run().finally(() => unsubscribe?.());
       };
 
       const prepareWhenInsertable = async (
@@ -688,20 +684,16 @@ export function useArtifactImagePaste(
                 : await holdArtifactBody(handle, artifactId, "linger").catch(
                     () => null,
                   );
-            try {
-              await runEpicWrite(() => {
-                if (stillHere())
-                  removeArtifactImage(
-                    mounted.current ? live.current.editor : null,
-                    image,
-                    body?.fragment ?? null,
-                    bytes,
-                  );
-                return Promise.resolve();
-              });
-            } finally {
-              body?.release();
-            }
+            await runEpicWrite(() => {
+              if (stillHere())
+                removeArtifactImage(
+                  mounted.current ? live.current.editor : null,
+                  image,
+                  body?.fragment ?? null,
+                  bytes,
+                );
+              return Promise.resolve();
+            }).finally(() => body?.release());
           }
           if (stillHere())
             reportArtifactImageFailure(
@@ -714,79 +706,69 @@ export function useArtifactImagePaste(
               ]),
             );
         };
-        try {
-          await retry(
-            images,
-            null,
-            async (client, image) => {
-              if (client !== image.client || !image.abortPending) {
-                const next = await prepareBytes(client, image.bytes);
-                image.client = client;
-                image.operationId = next.operationId;
-                image.abortPending = true;
-              }
-              const handle = registry.peek(epicId);
-              let body: ArtifactBodyHold | null = null;
-              try {
-                if (handle !== null)
-                  body = await holdArtifactBody(handle, artifactId, "linger");
+        await retry(
+          images,
+          null,
+          async (client, image) => {
+            if (client !== image.client || !image.abortPending) {
+              const next = await prepareBytes(client, image.bytes);
+              image.client = client;
+              image.operationId = next.operationId;
+              image.abortPending = true;
+            }
+            const handle = registry.peek(epicId);
+            const body =
+              handle && (await holdArtifactBody(handle, artifactId, "linger"));
+            try {
+              await runEpicWrite(() =>
+                commitArtifactImageWithRetry((attempt) => {
+                  if (
+                    !image.signedIn(client) ||
+                    client !== currentClient() ||
+                    handle !== registry.peek(epicId)
+                  )
+                    throw new DOMException("Paste interrupted", "AbortError");
+                  return operations.commit(
+                    client,
+                    artifactId,
+                    image.operationId,
+                    attempt,
+                  );
+                }),
+              ).finally(() => body?.release());
+              image.abortPending = false;
+            } catch (error) {
+              if (
+                error instanceof HostRpcError &&
+                hostWriteFailureOutcome(error, client.getActiveHostId()) ===
+                  "unknown"
+              ) {
+                // This Finish may have committed. Leave its operation alone.
+                image.abortPending = false;
                 if (
-                  client !== currentClient() ||
-                  handle !== registry.peek(epicId)
+                  client.getActiveHostId() === POOL_HOST_ID &&
+                  image.signedIn(client) &&
+                  client.getRequestContextUserId() !== null &&
+                  authorizesCloudCapability(useAuthStore.getState().status) &&
+                  (await presence(client, image)) === "present"
                 )
                   return;
-                await runEpicWrite(() =>
-                  commitArtifactImageWithRetry((attempt) => {
-                    if (
-                      !image.signedIn(client) ||
-                      client !== currentClient() ||
-                      handle !== registry.peek(epicId)
-                    )
-                      throw new DOMException("Paste interrupted", "AbortError");
-                    return operations.commit(
-                      client,
-                      artifactId,
-                      image.operationId,
-                      attempt,
-                    );
-                  }),
-                );
-                image.abortPending = false;
-              } catch (error) {
-                if (
-                  error instanceof HostRpcError &&
-                  hostWriteFailureOutcome(error, client.getActiveHostId()) ===
-                    "unknown"
-                ) {
-                  // This Finish may have committed. Leave its operation alone.
-                  image.abortPending = false;
-                  if (
-                    client.getActiveHostId() === POOL_HOST_ID &&
-                    image.signedIn(client) &&
-                    client.getRequestContextUserId() !== null &&
-                    authorizesCloudCapability(useAuthStore.getState().status) &&
-                    (await presence(client, image)) === "present"
-                  )
-                    return;
-                }
-                throw error;
-              } finally {
-                body?.release();
               }
+              throw error;
+            }
+          },
+          {
+            signedIn: images[0].signedIn,
+            beforeWait: (pending) => {
+              images.forEach(releaseImageSettlement);
+              pending.forEach(finishWait);
             },
-            {
-              signedIn: images[0].signedIn,
-              beforeWait: (pending) => {
-                images.forEach(releaseImageSettlement);
-                pending.forEach(finishWait);
-              },
-              onRefusal: refuse,
-            },
-          );
-        } finally {
+            onRefusal: refuse,
+          },
+        ).finally(() => {
           images.forEach(finishWait);
           releaseTask();
-        }
+        });
       };
       return {
         convert: async (
@@ -801,15 +783,19 @@ export function useArtifactImagePaste(
           const signedIn: PasteSignIn = (client) =>
             !writePressEnded(press) &&
             (client === null || client.getRequestContextUserId() === owner);
+          const pictures = files.filter((file) =>
+            file.type.startsWith("image/"),
+          );
+          const oversized = pictures.find(
+            (file) => file.size > MAX_ARTIFACT_IMAGE_BYTES,
+          );
+          if (oversized)
+            throw new Error(
+              `${oversized.name || "Image"} exceeds the 30 MB artifact image limit.`,
+            );
           const prepared: PreparedArtifactImage[] = [];
           try {
-            for (const file of files) {
-              if (!file.type.startsWith("image/")) continue;
-              if (file.size > MAX_ARTIFACT_IMAGE_BYTES) {
-                throw new Error(
-                  `${file.name || "Image"} exceeds the 30 MB artifact image limit.`,
-                );
-              }
+            for (const file of pictures) {
               signal.throwIfAborted();
               const bytes = new Uint8Array(await file.arrayBuffer());
               signal.throwIfAborted();
