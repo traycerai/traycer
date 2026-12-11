@@ -384,6 +384,17 @@ async function narrowThroughVoidIndex(page: Page): Promise<void> {
   await turnEnds(page);
 }
 
+/** A wheel of a few hundredths of a pixel: the browser carries the fraction
+ *  over to the next wheel and moves the view not at all. */
+async function wheelThatMovesNothing(page: Page): Promise<void> {
+  const scrollTop = (): Promise<number | null> =>
+    page.evaluate(() => window.__chatScrollProbe.geometry()?.scrollTop ?? null);
+  const before = await scrollTop();
+  await wheel(page, [0.04], 0);
+  await nextFrames(page, 2);
+  expect(await scrollTop(), "the wheel moved the view").toBe(before);
+}
+
 async function expectStillAway(
   page: Page,
   intent: AtIntent,
@@ -529,6 +540,25 @@ test.describe("R2: a reader parked while the pane changes under a running turn",
       });
     });
   }
+
+  // A wheel that moves nothing leaves the reader where they are, so it leaves
+  // their anchor in force for the narrow that follows.
+  test("a wheel that moves nothing, then the pane narrows while the index is void: the reading row is held (near the tail)", async ({
+    page,
+  }) => {
+    await parkedCase(page, {
+      position: "near the tail",
+      label:
+        "R2 near the tail a wheel that moves nothing, then the pane narrows while the index is void",
+      query: "",
+      assertsNoFollow: true,
+      events: async (p) => {
+        await wheelThatMovesNothing(p);
+        await narrowThroughVoidIndex(p);
+      },
+      check: expectAtRest,
+    });
+  });
 
   test("the pane narrows and widens back with no turn running (near the tail)", async ({
     page,
