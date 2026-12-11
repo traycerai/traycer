@@ -17,6 +17,7 @@ import {
   requestCooperativeShutdown,
   requestCooperativeShutdownReporting,
   requestShutdownClaimReporting,
+  requestShutdownClaimReportingWithCause,
   requestStrictCooperativeShutdown,
 } from "../desktop-agent-shutdown";
 import { requireCooperativeShutdown } from "../required-cooperative-stop";
@@ -2078,6 +2079,17 @@ describe("the host refuses the update's claim as unverified or unchecked", () =>
     MOCKS.getPublishedProcessIdentityVerdict.mockResolvedValue("current");
   });
 
+  const updateClaimInExitWorker = () =>
+    asWindowsHostStopWorker("exit", () =>
+      requestShutdownClaimReportingWithCause(
+        "production",
+        "restart",
+        "update",
+        null,
+        30_000,
+      ),
+    );
+
   it.each(refusals)(
     "the strict update lane reads $denied as a refusal after one claim carrying the update cause",
     async ({ denied }) => {
@@ -2099,6 +2111,49 @@ describe("the host refuses the update's claim as unverified or unchecked", () =>
         expect.objectContaining({ restartCause: "update" }),
         expect.objectContaining({ hostId: exactHost.hostId }),
       );
+    },
+  );
+
+  it.each(refusals)(
+    "the exit worker reports $denied from its first update-cause claim without re-asking",
+    async ({ denied, code, message }) => {
+      MOCKS.callHostRpcAtEndpoint.mockResolvedValueOnce({ denied });
+
+      await expect(updateClaimInExitWorker()).rejects.toMatchObject({
+        code,
+        message,
+      });
+
+      expect(
+        MOCKS.callHostRpcAtEndpoint.mock.calls.map((call) => call[0]),
+      ).toEqual(["lifecycle.claimShutdown"]);
+      expect(MOCKS.callHostRpcAtEndpoint.mock.calls[0]?.[1]).toMatchObject({
+        restartCause: "update",
+      });
+    },
+  );
+
+  it.each(refusals)(
+    "the exit worker reports $denied from its busy re-ask without another claim",
+    async ({ denied, code, message }) => {
+      MOCKS.callHostRpcAtEndpoint
+        .mockResolvedValueOnce({ denied: "busy" })
+        .mockResolvedValueOnce({ denied });
+
+      await expect(updateClaimInExitWorker()).rejects.toMatchObject({
+        code,
+        message,
+      });
+
+      expect(
+        MOCKS.callHostRpcAtEndpoint.mock.calls.map((call) => call[0]),
+      ).toEqual(["lifecycle.claimShutdown", "lifecycle.claimShutdown"]);
+      expect(
+        MOCKS.callHostRpcAtEndpoint.mock.calls.map((call) => call[1]),
+      ).toEqual([
+        expect.objectContaining({ restartCause: "update" }),
+        expect.objectContaining({ restartCause: "update" }),
+      ]);
     },
   );
 
