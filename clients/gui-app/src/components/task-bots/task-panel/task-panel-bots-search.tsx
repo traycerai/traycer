@@ -26,12 +26,13 @@ import {
   CHAT_POWERS_ROW_LINE,
   type ChatPowers,
 } from "@/lib/bots-in-tasks/chat-powers";
-import { useChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
+import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import {
   chatSearchRoleLabels,
   formatMatchCount,
 } from "@/lib/chat-search/chat-search-results";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { isUnlabelledCloudChat } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import { displayTitle } from "@/lib/display-title";
 import type { HostRpcRegistry } from "@/lib/host";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
@@ -49,7 +50,10 @@ import {
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 import { openAgentChat, openBotTab } from "./task-panel-open";
 import { PanelGroupHeading } from "./task-panel-parts";
-import { TeammateLine } from "./task-panel-teammate-rows";
+import {
+  TeammateLine,
+  TeammateNotUpdatedLine,
+} from "./task-panel-teammate-rows";
 import {
   useOpenCloudTaskChat,
   useTeammateChatLine,
@@ -396,7 +400,7 @@ function OwnResultRow(
   },
 ): ReactNode {
   const { subject } = props;
-  const powers = useChatPowers(subject.chat.id, subject.chat.hostId);
+  const powers = useChatRowPowers(subject.chat.id, subject.chat.hostId);
   const kindLine = ownKindLine(subject);
   return (
     <ResultRowView
@@ -474,7 +478,11 @@ function ownKindLabel(
   }
 }
 
-/** A teammate's bot or thread, read-only and marked as theirs. */
+/**
+ * A teammate's bot or thread, read-only and marked as theirs; a bot their
+ * computer has not labelled yet carries the list's "Not updated yet" mark,
+ * whose notice the list row shows in full in the phone's drawer.
+ */
 function TeammateResultRow(
   props: RowProps & {
     readonly subject: Extract<
@@ -503,7 +511,17 @@ function TeammateResultRow(
       kindLabel={
         subject.kind === "teammate-bot" ? "Teammate's bot" : "Teammate's thread"
       }
-      line={<TeammateLine line={line} />}
+      line={
+        isUnlabelledCloudChat(subject.chat) ? (
+          <TeammateNotUpdatedLine
+            epicId={props.epicId}
+            chat={subject.chat}
+            inDrawer={false}
+          />
+        ) : (
+          <TeammateLine line={line} />
+        )
+      }
       lineNamesKind={false}
       openable
     />
