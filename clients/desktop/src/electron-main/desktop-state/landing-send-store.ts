@@ -574,20 +574,17 @@ export class LandingSendStore {
       stamps.delete(id);
       clearedStampIds.delete(id);
     }
-    const claimedHandoffs = new Map(
-      [...state.claimedHandoffs].filter(
-        ([, claim]) => !this.isRetiredAccount(claim.accountId),
-      ),
-    );
     const deliveries = withoutConfirmedDeleteTargets(state);
-    // A queued sandbox send needs its reservation when its owner signs in again.
+    // Initial handoffs, including claim-only rows and deadline overrides, are
+    // recovery records. Sign-out removes their active stamps and leaves the
+    // handoffs available when their owner signs back in.
+    // A queued sandbox send also needs its reservation when its owner returns.
     const chatSends = state.chatSends.filter(
       ({ accountId, sandboxReservation }) =>
         sandboxReservation !== undefined || !this.isRetiredAccount(accountId),
     );
     if (
       stamps.size === state.stamps.size &&
-      claimedHandoffs.size === state.claimedHandoffs.size &&
       deliveries === state.deliveries &&
       chatSends.length === state.chatSends.length
     )
@@ -600,7 +597,6 @@ export class LandingSendStore {
           clearedStampIds,
           deliveries,
           chatSends,
-          claimedHandoffs,
         },
         "retire-account",
         fence.generation,

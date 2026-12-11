@@ -1,5 +1,5 @@
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -2020,6 +2020,213 @@ it("promotes a claimed handoff on its next ordinary write and then retires the c
     ).toMatchObject({ value: nextHandoffValue });
   } finally {
     landing.dispose();
+    undelivered.dispose();
+  }
+});
+
+it("keeps a claim-only initial handoff after sign-out and reload", async () => {
+  const clock = new FakeClock(1_000);
+  const logger = new LinesLogger();
+  const options = {
+    directory,
+    routes: DESKTOP_STATE_ROUTES,
+    fs: nodeDesktopStateFs,
+    clock,
+    logger,
+  };
+  service = new DesktopStateService(options);
+  await service.load();
+  const undelivered = new UndeliveredSendsStore({
+    directory,
+    fs: nodeUndeliveredSendsFs,
+    clock,
+    logger,
+    ledger: service,
+  });
+  undelivered.load();
+  let landing = loadClaimStore(service, clock, logger, nodeUndeliveredSendsFs);
+  undelivered.bindLandingClaims(() => landing.claimedHandoffsForRead());
+  landing.bindUndeliveredSends(undelivered);
+  const claim = makeClaim("draft-sign-out", "epic-sign-out");
+  const hash = credentialAccountHash(claim.stamp.accountId);
+  const get = () =>
+    undelivered.call(
+      { kind: "get", key: claim.handoff.key },
+      { windowId: "window-b" },
+    ).response;
+  let restartedUndelivered: UndeliveredSendsStore | null = null;
+  try {
+    expect(
+      landing.claim(
+        claim,
+        "window-a",
+        copiesForClaim(claim),
+        (key, value, revision) =>
+          undelivered.admitLandingClaim(key, value, revision),
+      ),
+    ).toMatchObject({ kind: "claimed" });
+    expect(get()).toMatchObject({ kind: "value", value: claim.handoff.value });
+    expect(await readdir(directory)).not.toContain("undelivered-sends.json");
+
+    const fence = service.clearFence();
+    if (fence === null) throw new Error("expected a readable Clear fence");
+    landing.retireAccount(hash, fence);
+    undelivered.retireAccount(hash, fence);
+    expect(landing.view()?.stamps[claim.draftId]).toBeUndefined();
+    expect(landing.claimedHandoffs().get(claim.handoff.key)?.value).toBe(
+      claim.handoff.value,
+    );
+
+    landing.dispose();
+    undelivered.dispose();
+    await service.flush();
+    service = new DesktopStateService(options);
+    await service.load();
+    restartedUndelivered = new UndeliveredSendsStore({
+      directory,
+      fs: nodeUndeliveredSendsFs,
+      clock,
+      logger,
+      ledger: service,
+    });
+    restartedUndelivered.load();
+    landing = loadClaimStore(service, clock, logger, nodeUndeliveredSendsFs);
+    restartedUndelivered.bindLandingClaims(() =>
+      landing.claimedHandoffsForRead(),
+    );
+    landing.bindUndeliveredSends(restartedUndelivered);
+    landing.resumeAccount(hash);
+    restartedUndelivered.resumeAccount(hash);
+    expect(landing.view()?.stamps[claim.draftId]).toBeUndefined();
+    expect(
+      restartedUndelivered.call(
+        { kind: "get", key: claim.handoff.key },
+        { windowId: "window-b" },
+      ).response,
+    ).toMatchObject({ kind: "value", value: claim.handoff.value });
+    landing.dispose();
+  } finally {
+    landing.dispose();
+    restartedUndelivered?.dispose();
+    undelivered.dispose();
+  }
+});
+
+it("preserves a deadline failure over its promoted row through sign-out and Clear", async () => {
+  const clock = new FakeClock(1_000);
+  const logger = new LinesLogger();
+  const options = {
+    directory,
+    routes: DESKTOP_STATE_ROUTES,
+    fs: nodeDesktopStateFs,
+    clock,
+    logger,
+  };
+  service = new DesktopStateService(options);
+  await service.load();
+  const undelivered = new UndeliveredSendsStore({
+    directory,
+    fs: nodeUndeliveredSendsFs,
+    clock,
+    logger,
+    ledger: service,
+  });
+  undelivered.load();
+  let landing = loadClaimStore(service, clock, logger, nodeUndeliveredSendsFs);
+  undelivered.bindLandingClaims(() => landing.claimedHandoffsForRead());
+  landing.bindUndeliveredSends(undelivered);
+  const claim = makeClaim("draft-deadline-sign-out", "epic-deadline-sign-out");
+  const hash = credentialAccountHash(claim.stamp.accountId);
+  const promoted = claimHandoffValue(claim.stamp, "sending", clock.now());
+  let restartedUndelivered: UndeliveredSendsStore | null = null;
+  try {
+    expect(
+      landing.claim(
+        claim,
+        "window-a",
+        copiesForClaim(claim),
+        (key, value, revision) =>
+          undelivered.admitLandingClaim(key, value, revision),
+      ),
+    ).toMatchObject({ kind: "claimed" });
+    expect(
+      undelivered.call(
+        {
+          kind: "write",
+          clearRevision: claim.clearRevision,
+          writes: [
+            {
+              kind: "put",
+              key: claim.handoff.key,
+              value: promoted,
+              expected: claim.handoff.value,
+            },
+          ],
+        },
+        { windowId: "window-b" },
+      ).response,
+    ).toMatchObject({ kind: "written", outcomes: ["written"] });
+    expect(
+      landing.call(
+        {
+          kind: "settle",
+          draftId: claim.draftId,
+          epicId: claim.stamp.epicId,
+          sentAt: claim.stamp.sentAt,
+          outcome: "deadline-given-up",
+        },
+        "window-a",
+        NO_COPIES,
+      ).response,
+    ).toMatchObject({ kind: "settled" });
+    const failed = landing.claimedHandoffs().get(claim.handoff.key)?.value;
+    expect(failed).toContain('"status":"failed"');
+    expect(failed).not.toBe(promoted);
+
+    const fence = service.clearFence();
+    if (fence === null) throw new Error("expected a readable Clear fence");
+    landing.retireAccount(hash, fence);
+    undelivered.retireAccount(hash, fence);
+    expect(landing.view()?.stamps[claim.draftId]).toBeUndefined();
+
+    landing.dispose();
+    undelivered.dispose();
+    await service.flush();
+    service = new DesktopStateService(options);
+    await service.load();
+    restartedUndelivered = new UndeliveredSendsStore({
+      directory,
+      fs: nodeUndeliveredSendsFs,
+      clock,
+      logger,
+      ledger: service,
+    });
+    restartedUndelivered.load();
+    landing = loadClaimStore(service, clock, logger, nodeUndeliveredSendsFs);
+    restartedUndelivered.bindLandingClaims(() =>
+      landing.claimedHandoffsForRead(),
+    );
+    landing.bindUndeliveredSends(restartedUndelivered);
+    landing.resumeAccount(hash);
+    restartedUndelivered.resumeAccount(hash);
+    expect(
+      restartedUndelivered.call(
+        { kind: "get", key: claim.handoff.key },
+        { windowId: "window-b" },
+      ).response,
+    ).toMatchObject({ kind: "value", value: failed });
+
+    await service.clear({ requestId: "clear-failed-landing-handoff" });
+    expect(
+      restartedUndelivered.call(
+        { kind: "get", key: claim.handoff.key },
+        { windowId: "window-b" },
+      ).response,
+    ).toMatchObject({ kind: "value", value: null });
+    landing.dispose();
+  } finally {
+    landing.dispose();
+    restartedUndelivered?.dispose();
     undelivered.dispose();
   }
 });
