@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 import {
+  courierLiftedSendCard,
   courierSegmentTime,
   projectCourierTranscript,
 } from "@/components/courier/courier-transcript-projection";
@@ -166,6 +167,49 @@ describe("projectCourierTranscript: what an exchange draws", () => {
         ]),
       ),
     ).toEqual(["person: what changed?", "send-done: Done."]);
+  });
+});
+
+describe("courierLiftedSendCard", () => {
+  it("names the subagent card a lifted send came from, the outermost one when they nest, and none for the bot's own send", () => {
+    const projectedSends = projectCourierTranscript({
+      messages: exchange([
+        sendToPerson({
+          id: "send-own",
+          message: "Own.",
+          status: "completed",
+          parentId: null,
+        }),
+        subagent("scout", null, [
+          sendToPerson({
+            id: "send-found",
+            message: "Found it.",
+            status: "completed",
+            parentId: "scout",
+          }),
+          subagent("tester", "scout", [
+            sendToPerson({
+              id: "send-pass",
+              message: "The tests pass.",
+              status: "completed",
+              parentId: "tester",
+            }),
+          ]),
+        ]),
+      ]),
+      judgingApprovalIds: new Set(),
+    }).flatMap((row) => (row.role === "assistant" ? row.segments : []));
+
+    expect(
+      projectedSends.map((segment) => [
+        segment.id,
+        courierLiftedSendCard(segment),
+      ]),
+    ).toEqual([
+      ["send-own", null],
+      ["send-found", "scout"],
+      ["send-pass", "scout"],
+    ]);
   });
 });
 

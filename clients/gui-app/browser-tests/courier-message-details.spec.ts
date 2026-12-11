@@ -2,10 +2,12 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
-// The "i" on a bot's bubble opens a card of the turn's details above the line
-// under the bubble. The card must sit wholly inside the screen, opening it
-// must not move the line it hangs from, its text must be selectable, and
-// Escape must close it. All four are layout or input, so a real browser.
+// The "i" on a bubble opens a card of the message's details above the line
+// under the bubble. The card must sit wholly inside the screen, on the bot's
+// bubble at the left edge and on the person's at the right; opening it must
+// not move the line it hangs from, its text must be selectable, and Escape
+// must close it and give focus back to the button. All of it is layout or
+// input, so a real browser.
 
 const SHOTS_DIR = process.env.MESSAGE_DETAILS_SHOTS_DIR;
 const LINE = '[data-testid="courier-bubble-line"]';
@@ -21,7 +23,20 @@ interface Profile {
 const PROFILES: ReadonlyArray<Profile> = [
   { name: "desktop", width: 1280, height: 800, touch: false },
   { name: "phone", width: 390, height: 844, touch: true },
+  { name: "phone", width: 360, height: 640, touch: true },
 ];
+
+type Bubble = "bot" | "person";
+
+const BUBBLE_TEXT: Readonly<Record<Bubble, string>> = {
+  bot: "The deploy is done and every check passed.",
+  person: "Please check the deploy and tell me when it is done.",
+};
+
+/** The shots kept for review: the bot's at 1280 and 360, the person's at 360. */
+function shotWanted(bubble: Bubble, width: number): boolean {
+  return bubble === "bot" ? width !== 390 : width === 360;
+}
 
 async function box(target: Locator) {
   const found = await target.boundingBox();
@@ -30,9 +45,13 @@ async function box(target: Locator) {
 }
 
 /** Reaches the button as a person does: hover on a desktop, a tap on a phone. */
-async function reachButton(page: Page, profile: Profile): Promise<Locator> {
-  await page.goto(fixture("courier-message-details"));
-  const text = page.getByText("The deploy is done and every check passed.");
+async function reachButton(
+  page: Page,
+  profile: Profile,
+  bubble: Bubble,
+): Promise<Locator> {
+  await page.goto(`${fixture("courier-message-details")}?bubble=${bubble}`);
+  const text = page.getByText(BUBBLE_TEXT[bubble]);
   await expect(text).toBeVisible();
   if (profile.touch) {
     await text.tap();
@@ -45,8 +64,12 @@ async function reachButton(page: Page, profile: Profile): Promise<Locator> {
   return button;
 }
 
-async function openCard(page: Page, profile: Profile): Promise<Locator> {
-  const button = await reachButton(page, profile);
+async function openCard(
+  page: Page,
+  profile: Profile,
+  bubble: Bubble,
+): Promise<Locator> {
+  const button = await reachButton(page, profile, bubble);
   if (profile.touch) {
     await button.tap();
   } else {
@@ -67,25 +90,29 @@ for (const profile of PROFILES) {
       deviceScaleFactor: 1,
     });
 
-    test("the open card is wholly inside the screen", async ({ page }) => {
-      const card = await openCard(page, profile);
-      if (SHOTS_DIR !== undefined) {
-        await page.screenshot({
-          path: `${SHOTS_DIR}/message-details-${profile.name}-${String(profile.width)}.png`,
-        });
-      }
+    for (const bubble of ["bot", "person"] as const) {
+      test(`the open card on the ${bubble}'s bubble is wholly inside the screen`, async ({
+        page,
+      }) => {
+        const card = await openCard(page, profile, bubble);
+        if (SHOTS_DIR !== undefined && shotWanted(bubble, profile.width)) {
+          await page.screenshot({
+            path: `${SHOTS_DIR}/message-details-${bubble}-${String(profile.width)}.png`,
+          });
+        }
 
-      const found = await box(card);
-      expect(found.x).toBeGreaterThanOrEqual(0);
-      expect(found.y).toBeGreaterThanOrEqual(0);
-      expect(found.x + found.width).toBeLessThanOrEqual(profile.width);
-      expect(found.y + found.height).toBeLessThanOrEqual(profile.height);
-    });
+        const found = await box(card);
+        expect(found.x).toBeGreaterThanOrEqual(0);
+        expect(found.y).toBeGreaterThanOrEqual(0);
+        expect(found.x + found.width).toBeLessThanOrEqual(profile.width);
+        expect(found.y + found.height).toBeLessThanOrEqual(profile.height);
+      });
+    }
 
     test("opening the card does not move the bubble's line", async ({
       page,
     }) => {
-      const button = await reachButton(page, profile);
+      const button = await reachButton(page, profile, "bot");
       const before = await box(page.locator(LINE));
 
       if (profile.touch) {
@@ -100,7 +127,7 @@ for (const profile of PROFILES) {
     });
 
     test("the model's name in the card can be selected", async ({ page }) => {
-      const card = await openCard(page, profile);
+      const card = await openCard(page, profile, "bot");
 
       const userSelect = await card
         .getByText("Opus 5")
@@ -109,11 +136,23 @@ for (const profile of PROFILES) {
     });
 
     test("Escape closes the card", async ({ page }) => {
-      await openCard(page, profile);
+      await openCard(page, profile, "bot");
 
       await page.keyboard.press("Escape");
 
       await expect(page.locator(CARD)).toHaveCount(0);
+    });
+
+    test("Escape gives focus back to the Message details button", async ({
+      page,
+    }) => {
+      await openCard(page, profile, "bot");
+
+      await page.keyboard.press("Escape");
+
+      await expect(
+        page.getByRole("button", { name: "Message details" }),
+      ).toBeFocused();
     });
   });
 }

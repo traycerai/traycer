@@ -1,5 +1,8 @@
 import type { ReactNode } from "react";
+import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
+import { UserMessageBody } from "@/components/chat/chat-message-user-body";
+import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { ChatScrollToBlockContext } from "@/components/chat/chat-scroll-to-block";
 import {
   CourierChatScopeContext,
@@ -27,6 +30,7 @@ import {
 } from "./chat-tree-fixture-session";
 import type {
   AssistantTurnMeta,
+  ChatMessage,
   MessageSegment,
 } from "@/stores/composer/chat-store";
 import "@/lib/theme-applier";
@@ -37,7 +41,9 @@ import "@/index.css";
  *
  * The real `AssistantMessageBody` under the Courier skin, drawing one bubble
  * of a bot's conversation with a full turn record behind it, so the line
- * under it carries the "Message details" button.
+ * under it carries the "Message details" button. `?bubble=person` draws the
+ * person's own bubble instead, on the right edge, through the real
+ * `UserMessageBody`.
  */
 const EPIC_ID = "message-details-epic";
 const HOST_ID = "message-details-host";
@@ -142,6 +148,55 @@ const META: AssistantTurnMeta = {
   costUsd: 0.42,
 };
 
+const PERSON_TEXT = "Please check the deploy and tell me when it is done.";
+
+const PERSON_MESSAGE: ChatMessage = {
+  ...makeMessageAt(2, "user", NOW - 100_000),
+  content: PERSON_TEXT,
+  structuredContent: {
+    type: "doc",
+    content: [
+      { type: "paragraph", content: [{ type: "text", text: PERSON_TEXT }] },
+    ],
+  },
+  persistentMessageId: "message-2",
+  senderLabel: "You",
+  sentAt: NOW - 100_000,
+};
+
+const PERSON_BUBBLE =
+  new URLSearchParams(window.location.search).get("bubble") === "person";
+
+function Bubble(): ReactNode {
+  if (PERSON_BUBBLE) {
+    return <UserMessageBody actions={null} message={PERSON_MESSAGE} />;
+  }
+  return (
+    <AssistantMessageBody
+      turnId={null}
+      segments={SEGMENTS}
+      backgroundToolBlockIds={new Set<string>()}
+      runState={null}
+      messageId="assistant:message-details"
+      elapsedStartedAt={NOW - 90_000}
+      turnHasOnlyAutonomousResumeSegments={false}
+      autonomousResumeOwed={false}
+      foldedBackgroundEvents={undefined}
+      showCompletionFooter={false}
+      pausedDurationMs={0}
+      pausedSinceMs={null}
+      completedAt={NOW - 60_000}
+      stopped={null}
+      meta={META}
+      manualRungAnchorId={null}
+      nextStepActions={null}
+      forkAction={null}
+      interviewDeliveryRetry={null}
+      routingSettledNoticeId={null}
+    />
+  );
+}
+
 export function DetailsFixture(): ReactNode {
   return (
     <FixtureProviders
@@ -160,28 +215,9 @@ export function DetailsFixture(): ReactNode {
                       tileInstanceId={TILE_INSTANCE_ID}
                     >
                       <div className="flex h-safe-dvh w-full flex-col justify-center bg-background p-4 text-foreground">
-                        <AssistantMessageBody
-                          turnId={null}
-                          segments={SEGMENTS}
-                          backgroundToolBlockIds={new Set<string>()}
-                          runState={null}
-                          messageId="assistant:message-details"
-                          elapsedStartedAt={NOW - 90_000}
-                          turnHasOnlyAutonomousResumeSegments={false}
-                          autonomousResumeOwed={false}
-                          foldedBackgroundEvents={undefined}
-                          showCompletionFooter={false}
-                          pausedDurationMs={0}
-                          pausedSinceMs={null}
-                          completedAt={NOW - 60_000}
-                          stopped={null}
-                          meta={META}
-                          manualRungAnchorId={null}
-                          nextStepActions={null}
-                          forkAction={null}
-                          interviewDeliveryRetry={null}
-                          routingSettledNoticeId={null}
-                        />
+                        <TabHostProvider hostId={HOST_ID}>
+                          <Bubble />
+                        </TabHostProvider>
                       </div>
                     </ChatFindForceStoreProvider>
                   </A2AOpenStoreProvider>
