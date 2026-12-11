@@ -1,13 +1,21 @@
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen } from "@testing-library/react";
-import { userEvent } from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { userEvent, type UserEvent } from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type {
   MockHandlerMap,
   MockMethodHandler,
 } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -26,6 +34,7 @@ import {
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   __getOpenEpicRegistryForTests,
@@ -39,38 +48,65 @@ import {
   useChatTranscriptJumpStore,
 } from "@/stores/chats/chat-transcript-jump-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
+import { requestSidebarNodeReveal } from "@/stores/epics/sidebar-node-reveal-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { useOpenTaskBots } from "../use-task-bots";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 
+const navigateSpy = vi.hoisted(() => vi.fn<(...args: unknown[]) => void>());
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  useNavigate: () => navigateSpy,
+}));
+
+// The debounce is the only timing the search adds; passing the value through
+// makes each request follow its keystroke.
+vi.mock("@/hooks/ui/use-debounced-value", () => ({
+  useDebouncedValue: <T,>(value: T) => value,
+}));
+
 const EPIC_ID = "task-search-component";
 const HOST_ID = mockLocalHostEntry.hostId;
 const OWNER_ID = "task-search-owner";
 const BOT_ID = "task-search-bot";
+const THREAD_ID = "task-search-thread";
+const AGENT_ID = "task-search-agent";
+const STRAY_ID = "task-search-stray";
 
 let queryClient: QueryClient;
 let searchHandler: MockMethodHandler<HostRpcRegistry, "chat.search">;
 let client: HostClient<HostRpcRegistry>;
 let tabId = "";
+let sessionHostId = HOST_ID;
 
-function messageMatch(chatId: string): ChatSearchMessageMatch {
+/** What each `chat.search` request asked, in arrival order. */
+let requests: Array<{
+  readonly query: string;
+  readonly tiers: ReadonlyArray<string> | null;
+}> = [];
+
+function messageMatch(
+  chatId: string,
+  tier: "user" | "assistant",
+  text: string,
+): ChatSearchMessageMatch {
   return {
     epicId: EPIC_ID,
     ownerUserId: OWNER_ID,
     chatId,
-    title: "Needle helper",
+    title: chatId === STRAY_ID ? "Stray chat" : "Needle helper",
     lifecycleState: "active",
     updatedAt: 1,
     matchCount: 1,
     best: {
       messageId: `${chatId}-message`,
-      tier: "assistant",
+      tier,
       createdAt: 1,
       interAgent: false,
       truncated: false,
-      snippet: { text: "the matching passage", highlights: [] },
+      snippet: { text, highlights: [] },
     },
     messages: [],
   };
@@ -83,6 +119,20 @@ function warmTask(): void {
       userId: OWNER_ID,
       hostId: HOST_ID,
       chatKind: "bot",
+    }),
+    chatProjection(THREAD_ID, {
+      title: "Zeta review",
+      userId: OWNER_ID,
+      hostId: HOST_ID,
+      chatKind: "thread",
+      threadOf: BOT_ID,
+    }),
+    chatProjection(AGENT_ID, {
+      title: "Omega runner",
+      userId: OWNER_ID,
+      hostId: HOST_ID,
+      chatKind: "agent",
+      parentId: BOT_ID,
     }),
   ]);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
@@ -98,7 +148,7 @@ function Panel(): ReactNode {
     <TaskPanelBotsTab
       epicId={EPIC_ID}
       tabId={tabId}
-      sessionHostId={HOST_ID}
+      sessionHostId={sessionHostId}
       bots={bots}
       frontBotId={null}
     />
@@ -113,7 +163,9 @@ function Providers(props: { readonly children: ReactNode }): ReactNode {
       <TooltipProvider>
         <EpicSessionContext.Provider value={handle}>
           <EpicSessionHostClientContext.Provider value={client}>
-            {props.children}
+            <EpicViewTabContext.Provider value={tabId}>
+              {props.children}
+            </EpicViewTabContext.Provider>
           </EpicSessionHostClientContext.Provider>
         </EpicSessionContext.Provider>
       </TooltipProvider>
@@ -133,15 +185,61 @@ function searchInput(): HTMLInputElement {
   return input;
 }
 
-function setMessageMatches(
+function answer(
   messages: ReadonlyArray<ChatSearchMessageMatch>,
-): void {
-  searchHandler = () => ({
+): ChatSearchResponse {
+  return {
     chatMatches: [],
     chatNextCursor: null,
     messageMatches: [...messages],
     messageNextCursor: null,
     indexState: "complete",
+  };
+}
+
+/** Answers every request with `messages`, whatever kinds of text it asked for. */
+function setMessageMatches(
+  messages: ReadonlyArray<ChatSearchMessageMatch>,
+): void {
+  searchHandler = () => answer(messages);
+}
+
+/** Answers the request for the person's own words and the one for all text apart. */
+function setMessageMatchesByTiers(
+  ownWords: ReadonlyArray<ChatSearchMessageMatch>,
+  allText: ReadonlyArray<ChatSearchMessageMatch>,
+): void {
+  searchHandler = (params) =>
+    answer(params.tiers === null ? allText : ownWords);
+}
+
+/** Resolves once `count` requests have arrived and every one has been answered. */
+async function answered(count: number): Promise<void> {
+  await waitFor(() => {
+    expect(requests).toHaveLength(count);
+    expect(queryClient.isFetching()).toBe(0);
+  });
+}
+
+/** Puts `text` in the box as one edit, so the host sees only that query. */
+async function enterQuery(user: UserEvent, text: string): Promise<void> {
+  await user.click(searchInput());
+  await user.paste(text);
+}
+
+function resultNamed(name: string | RegExp): HTMLElement {
+  return screen.getByRole("button", { name });
+}
+
+function sidePaneChatIds(): string[] {
+  const canvasStore = useEpicCanvasStore.getState();
+  const canvas = canvasStore.canvasByTabId[tabId];
+  if (canvas === undefined) throw new Error("the task has no canvas");
+  const pane = findPaneByRole(canvas.root, "threads");
+  if (pane === null) return [];
+  return pane.tabInstanceIds.flatMap((instanceId) => {
+    const tile = canvas.tilesByInstanceId[instanceId];
+    return tile === undefined ? [] : [tile.id];
   });
 }
 
@@ -151,7 +249,10 @@ beforeEach(() => {
   });
   warmTask();
   const handlers: MockHandlerMap<HostRpcRegistry> = {
-    "chat.search": (params) => searchHandler(params),
+    "chat.search": (params) => {
+      requests.push({ query: params.query, tiers: params.tiers });
+      return searchHandler(params);
+    },
   };
   const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -171,6 +272,9 @@ beforeEach(() => {
   recordNegotiatedHostManifest(HOST_ID, {
     "chat.search": { major: 1, minor: 0 },
   });
+  requests = [];
+  sessionHostId = HOST_ID;
+  navigateSpy.mockReset();
   setMessageMatches([]);
   useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
 });
@@ -217,19 +321,32 @@ describe("TaskPanelBotsTab task search", () => {
     await user.keyboard("{Escape}");
     expect(input.value).toBe("");
     expect(await screen.findByText("Bots", { exact: true })).toBeTruthy();
+  });
 
-    const emptyEscape = new KeyboardEvent("keydown", {
-      key: "Escape",
-      bubbles: true,
-      cancelable: true,
-    });
-    input.dispatchEvent(emptyEscape);
-    expect(emptyEscape.defaultPrevented).toBe(false);
+  it("leaves Escape in an empty field to the element around the panel", async () => {
+    const user = userEvent.setup();
+    const heard = vi.fn<(key: string) => void>();
+    render(
+      <div
+        onKeyDown={(event) => {
+          heard(event.key);
+        }}
+      >
+        <Panel />
+      </div>,
+      { wrapper: Providers },
+    );
+    searchInput().focus();
+    await user.keyboard("{Escape}");
+    expect(heard).toHaveBeenCalledWith("Escape");
   });
 
   it("opens a message hit and stores its transcript jump under the session host and chat", async () => {
     const user = userEvent.setup();
-    setMessageMatches([messageMatch(BOT_ID)]);
+    setMessageMatchesByTiers(
+      [messageMatch(BOT_ID, "user", "the matching passage")],
+      [],
+    );
     renderPanel();
     await user.type(searchInput(), "passage");
     await user.click(
@@ -273,7 +390,7 @@ describe("TaskPanelBotsTab task search", () => {
     // The second line comes once the host has answered with nothing.
     await screen.findByText("…and no messages match.");
     expect(screen.getByTestId("task-panel-bots-search-empty").textContent).toBe(
-      "No agents match your search.…and no messages match.",
+      "No bots or chats match your search.…and no messages match.",
     );
   });
 
@@ -310,5 +427,240 @@ describe("TaskPanelBotsTab task search", () => {
     expect(
       screen.getByTestId("task-panel-bots-search-result").textContent,
     ).toContain("Needle helper");
+  });
+
+  it("asks once for the person's own words and once for all text", async () => {
+    const user = userEvent.setup();
+    setMessageMatchesByTiers(
+      [messageMatch(BOT_ID, "user", "the matching passage")],
+      [],
+    );
+    renderPanel();
+    await enterQuery(user, "passage");
+    await screen.findByTestId("task-panel-bots-search-message");
+    await answered(2);
+    expect(requests.map((request) => request.tiers)).toEqual([["user"], null]);
+  });
+
+  it("shows no message line for a bot whose only hit is assistant text", async () => {
+    const user = userEvent.setup();
+    setMessageMatchesByTiers(
+      [],
+      [messageMatch(BOT_ID, "assistant", "the matching passage")],
+    );
+    renderPanel();
+    await enterQuery(user, "Needle");
+    await screen.findByTestId("task-panel-bots-search-result");
+    await answered(2);
+    expect(screen.queryByTestId("task-panel-bots-search-message")).toBeNull();
+  });
+
+  it("shows the message line of a bot's own-words hit", async () => {
+    const user = userEvent.setup();
+    setMessageMatchesByTiers(
+      [messageMatch(BOT_ID, "user", "the matching passage")],
+      [messageMatch(BOT_ID, "assistant", "an assistant reply")],
+    );
+    renderPanel();
+    await user.type(searchInput(), "Needle");
+    expect(
+      (await screen.findByTestId("task-panel-bots-search-message")).textContent,
+    ).toContain("the matching passage");
+  });
+
+  it("asks the host nothing for a blank box", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    await user.type(searchInput(), "   ");
+    expect(screen.getByText("Bots", { exact: true })).toBeTruthy();
+    expect(requests).toEqual([]);
+  });
+
+  it("asks the host nothing for one character, which still matches titles", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    await user.type(searchInput(), "z");
+    expect(
+      await screen.findByTestId("task-panel-bots-search-result"),
+    ).toBeTruthy();
+    expect(requests).toEqual([]);
+  });
+
+  it("opens a thread result in the task's side pane", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    await user.type(searchInput(), "Zeta");
+    await user.click(resultNamed(/^Thread of Needle helper:\s*Zeta review$/));
+    expect(sidePaneChatIds()).toEqual([THREAD_ID]);
+  });
+
+  it("opens an agent result in the task's side pane", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    await user.type(searchInput(), "Omega");
+    await user.click(resultNamed(/^Agent of Needle helper:\s*Omega runner$/));
+    expect(sidePaneChatIds()).toEqual([AGENT_ID]);
+  });
+
+  it("parks the message jump of an other-chat result for the session host", async () => {
+    const user = userEvent.setup();
+    setMessageMatchesByTiers(
+      [],
+      [messageMatch(STRAY_ID, "assistant", "the matching passage")],
+    );
+    renderPanel();
+    await user.type(searchInput(), "passage");
+    await user.click(
+      await screen.findByRole("button", { name: /^Chat:\s*Stray chat$/ }),
+    );
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByChatId[
+        chatTranscriptJumpKey(HOST_ID, STRAY_ID)
+      ]?.target,
+    ).toEqual({ kind: "message", messageId: `${STRAY_ID}-message` });
+  });
+
+  it("does not open a set-aside bot's result", async () => {
+    const user = userEvent.setup();
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    act(() => {
+      handle.store.setState({
+        chatMigration: {
+          generation: "generation-1",
+          seq: 1,
+          result: {
+            runId: 1,
+            quiet: false,
+            outcome: "done",
+            reason: null,
+            kindlessAreUpdating: false,
+            exemptChatIds: [],
+            uncheckedChatIds: [],
+            setAsideChatIds: [{ ownerUserId: OWNER_ID, chatId: BOT_ID }],
+            counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },
+          },
+          lastFinished: null,
+        },
+      });
+    });
+    renderPanel();
+    await user.type(searchInput(), "Needle");
+    const row = resultNamed(/Needle helper/);
+    expect((row as HTMLButtonElement).disabled).toBe(true);
+    await user.click(row);
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    expect(
+      Object.values(canvas?.tilesByInstanceId ?? {}).some(
+        (tile) => tile?.id === BOT_ID,
+      ),
+    ).toBe(false);
+  });
+
+  it("keeps the newer query's answer when an older one resolves later", async () => {
+    const user = userEvent.setup();
+    let resolveOlder: (response: ChatSearchResponse) => void = () => undefined;
+    searchHandler = (params) =>
+      params.query === "pas"
+        ? new Promise<ChatSearchResponse>((resolve) => {
+            resolveOlder = resolve;
+          })
+        : answer([messageMatch(BOT_ID, "user", "newer passage")]);
+    renderPanel();
+    await user.type(searchInput(), "pas");
+    await user.type(searchInput(), "s");
+    expect(
+      (await screen.findByTestId("task-panel-bots-search-message")).textContent,
+    ).toContain("newer passage");
+    resolveOlder(answer([messageMatch(BOT_ID, "user", "older passage")]));
+    await waitFor(() => {
+      expect(queryClient.isFetching()).toBe(0);
+    });
+    expect(
+      screen.getByTestId("task-panel-bots-search-message").textContent,
+    ).toContain("newer passage");
+  });
+
+  it("offers a computer when message search needs one", async () => {
+    const user = userEvent.setup();
+    sessionHostId = POOL_HOST_ID;
+    renderPanel();
+    await user.type(searchInput(), "Needle");
+    expect(
+      await screen.findByTestId("task-panel-bots-search-computer-needed"),
+    ).toBeTruthy();
+    expect(requests).toEqual([]);
+  });
+
+  it("shows unsupported message search when the host refuses the request", async () => {
+    const user = userEvent.setup();
+    searchHandler = () => {
+      throw new HostRpcError({
+        code: "E_HOST_UNSUPPORTED",
+        message: "chat.search is not served",
+        requestId: "task-bots-search",
+        method: "chat.search",
+        fatalDetails: null,
+      });
+    };
+    renderPanel();
+    await user.type(searchInput(), "Needle");
+    expect(
+      await screen.findByTestId("task-panel-bots-search-unsupported"),
+    ).toBeTruthy();
+    expect(
+      screen.getByTestId("task-panel-bots-search-result").textContent,
+    ).toContain("Needle helper");
+  });
+
+  it("shows only the other chats' heading when only other chats match", async () => {
+    const user = userEvent.setup();
+    setMessageMatchesByTiers(
+      [],
+      [messageMatch(STRAY_ID, "assistant", "the matching passage")],
+    );
+    renderPanel();
+    await user.type(searchInput(), "passage");
+    expect(
+      await screen.findByRole("region", { name: "Other chats in this task" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Results" })).toBeNull();
+    expect(screen.queryByTestId("task-panel-bots-search-empty")).toBeNull();
+  });
+
+  it("reads each result with its kind before its title", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    await user.type(searchInput(), "e");
+    const results = within(
+      await screen.findByRole("region", { name: "Results" }),
+    );
+    expect(
+      results.getByRole("button", { name: /^Bot:\s*Needle helper$/ }),
+    ).toBeTruthy();
+    expect(
+      results.getByRole("button", {
+        name: /^Thread of Needle helper:\s*Zeta review$/,
+      }),
+    ).toBeTruthy();
+    expect(
+      results.getByRole("button", {
+        name: /^Agent of Needle helper:\s*Omega runner$/,
+      }),
+    ).toBeTruthy();
+  });
+
+  it("clears the query on a sidebar reveal request so the bot's row is back", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    await user.type(searchInput(), "Needle");
+    await screen.findByTestId("task-panel-bots-search-result");
+    act(() => {
+      requestSidebarNodeReveal(tabId, BOT_ID);
+    });
+    expect(searchInput().value).toBe("");
+    expect(screen.getByTestId("task-panel-bot-row").textContent).toContain(
+      "Needle helper",
+    );
   });
 });

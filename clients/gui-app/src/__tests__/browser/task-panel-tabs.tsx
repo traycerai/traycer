@@ -78,31 +78,35 @@ const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
   "chat.search": (params) => ({
     chatMatches: [],
     chatNextCursor: null,
-    messageMatches: params.query.includes("needle")
-      ? [
-          {
-            epicId: EPIC_ID,
-            ownerUserId: OWNER_ID,
-            chatId: "task-panel-tabs-bot",
-            title: "Release helper",
-            lifecycleState: "active",
-            updatedAt: NOW - 60_000,
-            matchCount: 1,
-            best: {
-              messageId: "task-panel-tabs-message",
-              tier: "assistant",
-              createdAt: NOW - 30_000,
-              interAgent: false,
-              truncated: false,
-              snippet: {
-                text: "needle appears in this release note",
-                highlights: [{ start: 0, end: 6 }],
+    // A bot is searched in the person's own words, so its hit is answered to
+    // the request that asks for them.
+    messageMatches:
+      params.query.includes("needle") &&
+      (params.tiers?.includes("user") ?? false)
+        ? [
+            {
+              epicId: EPIC_ID,
+              ownerUserId: OWNER_ID,
+              chatId: "task-panel-tabs-bot",
+              title: "Release helper",
+              lifecycleState: "active",
+              updatedAt: NOW - 60_000,
+              matchCount: 1,
+              best: {
+                messageId: "task-panel-tabs-message",
+                tier: "user",
+                createdAt: NOW - 30_000,
+                interAgent: false,
+                truncated: false,
+                snippet: {
+                  text: "needle appears in this release note",
+                  highlights: [{ start: 0, end: 6 }],
+                },
               },
+              messages: [],
             },
-            messages: [],
-          },
-        ]
-      : [],
+          ]
+        : [],
     messageNextCursor: null,
     indexState: "complete",
   }),
