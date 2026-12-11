@@ -2,7 +2,10 @@ import type {
   FirstPartyClientIdentity,
   VersionedRpcRegistry,
 } from "@traycer/protocol/framework/index";
-import type { AttachGrant } from "@traycer/protocol/host-transport/remote/grant";
+import type {
+  AttachGrant,
+  AttachGrantWithheld,
+} from "@traycer/protocol/host-transport/remote/grant";
 import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   bearerSourceForUser,
@@ -365,7 +368,7 @@ export function createRemoteHostTransport<
     session = acquireRemoteSession(
       identity,
       { proactiveWakeEligible: options.proactiveWakeEligible },
-      (hasObserver) => {
+      (hasObserver, identityCurrent) => {
         // The mint's permission check. `null` is a value the grant client
         // already handles (it is the signed-out channel), so this refuses
         // through an existing, tested path rather than inventing a failure
@@ -556,25 +559,30 @@ export function createRemoteHostTransport<
           // adopt, state): an answer for an attach the session has moved past,
           // or for a closed session, spends, mints, stores and reports nothing.
           // The attempt is false once its sequence's owner is no longer current.
+          // The row this session was built for must still be current, and its
+          // keys still admitted: a superseded entry lingers only for its holder.
           const stillAsked = (): boolean =>
             !sessionClosed &&
             attempt.current() &&
+            identityCurrent() &&
             acceptHostPqKeyForDial(
               options.hostId,
               options.hostPublicKey,
               effectivePqKey,
             );
-          if (!readCompleted || !stillAsked())
-            return {
-              kind: "unavailable",
-              detail: "host identity unavailable",
-              context: "",
-            };
+          // Every refusal by `stillAsked` is the client's own: the host was
+          // not dialed, so it is no evidence about the host.
+          const withheld: AttachGrantWithheld = {
+            kind: "withheld",
+            detail: "host identity unavailable",
+          };
+          if (!readCompleted || !stillAsked()) return withheld;
           if (options.beforeGrant !== undefined) {
             const allowed = await options
               .beforeGrant(stillAsked)
               .catch(() => false);
-            if (!allowed || !stillAsked())
+            if (!stillAsked()) return withheld;
+            if (!allowed)
               return {
                 kind: "unavailable",
                 detail: "no user bearer available",
@@ -597,12 +605,7 @@ export function createRemoteHostTransport<
               detail: "no host-token era for this person",
               context: "",
             };
-          if (!stillAsked())
-            return {
-              kind: "unavailable",
-              detail: "the attach was retired before the relay pass was minted",
-              context: "",
-            };
+          if (!stillAsked()) return withheld;
           const recoverRefusal = (outcome: RelayPassMintOutcome | null) =>
             options.sendGrant === undefined &&
             outcome?.kind === "sign-in-rejected" &&
@@ -632,23 +635,14 @@ export function createRemoteHostTransport<
                     sequence,
                   ).then(recoverRefusal);
           }
+          if (!stillAsked()) return withheld;
           if (minted === null)
             return {
               kind: "unavailable",
               detail: "signed out while the relay pass was minted",
               context: "",
             };
-          if (minted.kind === "ok") {
-            if (!stillAsked())
-              return {
-                kind: "unavailable",
-                detail: "host identity unavailable",
-                context: "",
-              };
-            return { kind: "ok", grant: minted.grant };
-          }
-          // An answer for an attach the session has moved past reports nothing.
-          if (!stillAsked()) return minted.provision;
+          if (minted.kind === "ok") return { kind: "ok", grant: minted.grant };
           if (minted.kind === "not-admitted" || minted.kind === "not-a-member")
             onState(options.hostId, minted.kind);
           else if (minted.kind === "unreachable")

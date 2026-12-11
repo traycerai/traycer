@@ -12,6 +12,9 @@ import {
   type HostKeyPinStore,
   acceptHostPqKeyForDial,
   acceptHostPqKeyForPendingDial,
+  applyHostPqKeySignal,
+  observeHostPqKeySignals,
+  type HostPqKeySignal,
 } from "../host-key-pin";
 import { fetchRegisteredHostsViaHttp } from "../remote-fetcher";
 
@@ -783,5 +786,93 @@ describe("host post-quantum identity key pin", () => {
     expect(result.kind).toBe("ok");
     if (result.kind !== "ok") throw new Error("expected an ok result");
     expect(result.response.hosts).toEqual([]);
+  });
+});
+
+describe("post-quantum key signals between processes", () => {
+  it("signals a stored K that a recovered read finds behind a keyless row, and a process that applies it stops dialing that row keyless", async () => {
+    vi.useFakeTimers();
+    const stored = pqKeyWire("recovered-behind-keyless");
+    const { store } = memoryStore({ "host-1": "pk-1" }, { "host-1": stored });
+    let readable = false;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    installHostKeyPinStore({
+      store: {
+        ...store,
+        readPq: (hostId, publicKey) =>
+          readable
+            ? store.readPq(hostId, publicKey)
+            : Promise.reject(new Error("unreadable")),
+      },
+      onMismatch: () => undefined,
+      onPinWriteFailed: () => undefined,
+    });
+    const signals: HostPqKeySignal[] = [];
+    const stopObserving = observeHostPqKeySignals((signal) =>
+      signals.push(signal),
+    );
+    try {
+      expect(
+        await applyHostKeyPins([item("host-1", "pk-1", undefined)]),
+      ).toHaveLength(1);
+      readable = true;
+      await vi.advanceTimersByTimeAsync(1000);
+
+      expect(signals).toEqual([
+        {
+          kind: "held",
+          hostId: "host-1",
+          publicKey: "pk-1",
+          pqPublicKey: stored,
+        },
+      ]);
+      expect(acceptHostPqKeyForDial("host-1", "pk-1", null)).toBe(false);
+
+      // Another process of the app, with no store, that admitted the same
+      // keyless row before the signal reached it.
+      vi.resetModules();
+      const other = await import("../host-key-pin");
+      expect(
+        await other.applyHostKeyPins([item("host-1", "pk-1", undefined)]),
+      ).toHaveLength(1);
+      expect(other.acceptHostPqKeyForDial("host-1", "pk-1", null)).toBe(true);
+      other.applyHostPqKeySignal(signals[0]);
+      expect(other.acceptHostPqKeyForDial("host-1", "pk-1", null)).toBe(false);
+      expect(other.acceptHostPqKeyForDial("host-1", "pk-1", stored)).toBe(true);
+      expect(
+        await other.applyHostKeyPins([item("host-1", "pk-1", undefined)]),
+      ).toEqual([]);
+    } finally {
+      stopObserving();
+      vi.useRealTimers();
+      warn.mockRestore();
+    }
+  });
+
+  it("fences the host when a signal holds a K other than the one this process holds", () => {
+    const signals: HostPqKeySignal[] = [];
+    const stopObserving = observeHostPqKeySignals((signal) =>
+      signals.push(signal),
+    );
+    const own = pqKeyWire("held-here");
+    const elsewhere = pqKeyWire("held-elsewhere");
+    try {
+      expect(acceptHostPqKeyForDial("host-1", "pk-1", own)).toBe(true);
+      applyHostPqKeySignal({
+        kind: "held",
+        hostId: "host-1",
+        publicKey: "pk-1",
+        pqPublicKey: elsewhere,
+      });
+
+      expect(signals.map((signal) => signal.kind)).toEqual([
+        "held",
+        "conflict",
+      ]);
+      expect(acceptHostPqKeyForDial("host-1", "pk-1", own)).toBe(false);
+      expect(acceptHostPqKeyForDial("host-1", "pk-1", elsewhere)).toBe(false);
+    } finally {
+      stopObserving();
+    }
   });
 });

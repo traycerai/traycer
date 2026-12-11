@@ -11,8 +11,7 @@ import {
   firstHostPqRead,
   admittedHostKeyIdentity,
   admittedHostKeySuite,
-  observeHostPqKey,
-  observeHostPqKeyConflict,
+  observeHostPqKeySignals,
   sameHostStaticKey,
 } from "../../host-client/host-key-pin";
 import type { TimerHandle } from "../timer-handle";
@@ -419,6 +418,7 @@ export function acquireRemoteSession<
   policy: RemoteSessionAcquirePolicy,
   createSession: (
     hasObserver: () => boolean,
+    identityCurrent: () => boolean,
   ) => IRemoteSession<RpcRegistry, StreamRegistry>,
 ): IRemoteSession<RpcRegistry, StreamRegistry> {
   if (
@@ -482,8 +482,12 @@ export function acquireRemoteSession<
     notifyReadinessChanged();
   }
   if (entry === undefined) {
+    // `identityCurrent` is the supersession mark alone: a held superseded
+    // entry stays open until its release, but must dial nothing more, while a
+    // current entry keeps dialing through its keep-warm linger.
     const session = createSession(
       () => entry !== undefined && !entry.superseded && entry.refCount > 0,
+      () => entry !== undefined && !entry.superseded,
     );
     const created: CacheEntry = {
       parkRetained: false,
@@ -834,8 +838,9 @@ export function acquireRemoteSession<
  * A session held by a consumer normally closes on release. An old-suite
  * session is closed immediately when a key becomes known, so it cannot outlive
  * the identity upgrade even while a consumer still holds its lease.
- * Ordinary supersession expects the old owner's release; an authorization
- * boundary does not, so retireAllRemoteSessions closes held entries instead.
+ * Ordinary supersession expects the old owner's release, and until then the
+ * marked session asks for no grant; an authorization boundary does not wait,
+ * so retireAllRemoteSessions closes held entries instead.
  */
 function closeSupersededIdentities(
   identity: RemoteSessionIdentity,
@@ -962,33 +967,10 @@ function retireEntries(retired: Array<[string, CacheEntry]>): void {
   if (retired.length > 0) notifyReadinessChanged();
 }
 
-export function retireKeylessHostSessions(
-  hostId: string,
-  publicKey: string,
-  except: object | null,
-): void {
-  retireEntries(
-    [
-      ...entriesByKey,
-      ...[...displacedKeylessEntries].map(
-        ([entry, key]): [string, CacheEntry] => [key, entry],
-      ),
-    ].filter(
-      ([, entry]) =>
-        entry.session !== except &&
-        entry.identity.openAuth !== "pool-bearer" &&
-        entry.identity.hostId === hostId &&
-        entry.identity.hostPqPublicKey === null &&
-        sameHostStaticKey(hostId, entry.identity.hostPublicKey, publicKey),
-    ),
-  );
-}
-
-observeHostPqKey((hostId, publicKey) =>
-  retireKeylessHostSessions(hostId, publicKey, null),
-);
-
-observeHostPqKeyConflict((hostId, publicKey) => {
+// A K this process now holds retires every session for that `(hostId, S)`
+// built without it, keyless or on another K; a conflict retires them all.
+// Held views are closed too: none of them may dial again.
+observeHostPqKeySignals((signal) => {
   retireEntries(
     [
       ...entriesByKey,
@@ -998,8 +980,14 @@ observeHostPqKeyConflict((hostId, publicKey) => {
     ].filter(
       ([, entry]) =>
         entry.identity.openAuth !== "pool-bearer" &&
-        entry.identity.hostId === hostId &&
-        sameHostStaticKey(hostId, entry.identity.hostPublicKey, publicKey),
+        entry.identity.hostId === signal.hostId &&
+        sameHostStaticKey(
+          signal.hostId,
+          entry.identity.hostPublicKey,
+          signal.publicKey,
+        ) &&
+        (signal.kind === "conflict" ||
+          entry.identity.hostPqPublicKey !== signal.pqPublicKey),
     ),
   );
 });

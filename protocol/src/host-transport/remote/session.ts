@@ -194,6 +194,7 @@ import {
 import type {
   AttachGrant,
   AttachGrantProvision,
+  AttachGrantWithheld,
   AttemptGrantProvider,
 } from "./grant";
 import { LogicalStream, type LogicalStreamPort } from "./logical-stream";
@@ -3048,10 +3049,15 @@ export class RemoteSession<
     );
   }
 
-  /** A mint that produced no grant: authn refused, or none is available now. */
+  /**
+   * A mint that produced no grant: authn refused, none is available now, or
+   * the client withheld the attach.
+   */
   private onGrantNotIssued(
     generation: number,
-    provision: Exclude<AttachGrantProvision, { readonly kind: "ok" }>,
+    provision:
+      | Exclude<AttachGrantProvision, { readonly kind: "ok" }>
+      | AttachGrantWithheld,
   ): void {
     if (provision.kind === "refused") {
       // Authn's verdict, not a transient: a retry would be refused the same
@@ -3079,8 +3085,16 @@ export class RemoteSession<
     // over to local, which is the false-Offline class invariant 5 exists to
     // prevent. A host that really is down still produces its refusal at the
     // `handleConnectionLost` funnel, which observes the host's own plane.
-    this.reportEvidenceOutcome(this.dialAttemptId(generation), "indeterminate");
-    const retryCause = provision.retryCause ?? null;
+    //
+    // A `withheld` attach reports nothing at all: the client stopped it on its
+    // own check of the host identity, so it is no attempt on any plane.
+    if (provision.kind === "unavailable")
+      this.reportEvidenceOutcome(
+        this.dialAttemptId(generation),
+        "indeterminate",
+      );
+    const retryCause =
+      provision.kind === "unavailable" ? (provision.retryCause ?? null) : null;
     const connection = this.connection;
     if (connection?.relinking === true) {
       // The session is still held, and the claim that follows either
@@ -3097,17 +3111,26 @@ export class RemoteSession<
       "backoff",
       "failed-dial",
     );
-    this.dialFailures.recordFailure({
-      cause: `could not mint an attach grant: ${provision.detail}`,
-      // The per-attempt text goes in the CONTEXT, never the cause: a server
-      // body routinely carries a request id or timestamp, and a socket-level
-      // throw carries the address THIS attempt resolved, so a cause built
-      // from either would differ on every attempt and defeat this log's
-      // throttle entirely. It arrives already attributed to its source — see
-      // `AttachGrantFailure` — so it is passed through, not re-worded.
-      context: provision.context,
-      retryInMs,
-    });
+    this.dialFailures.recordFailure(
+      provision.kind === "unavailable"
+        ? {
+            cause: `could not mint an attach grant: ${provision.detail}`,
+            // The per-attempt text goes in the CONTEXT, never the cause: a
+            // server body routinely carries a request id or timestamp, and a
+            // socket-level throw carries the address THIS attempt resolved,
+            // so a cause built from either would differ on every attempt and
+            // defeat this log's throttle entirely. It arrives already
+            // attributed to its source — see `AttachGrantFailure` — so it is
+            // passed through, not re-worded.
+            context: provision.context,
+            retryInMs,
+          }
+        : {
+            cause: `withheld the attach: ${provision.detail}`,
+            context: "",
+            retryInMs,
+          },
+    );
   }
 
   /**
