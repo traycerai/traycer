@@ -418,8 +418,17 @@ async function followNamedItem(
 
 /** The line the act's page gives a failed save of it (its toast's fallback). */
 function actFailedText(save: ComputerNamedSave): string | null {
-  if (save.method === "providers.nativeMutate")
+  if (save.method === "providers.nativeMutate") {
+    const mutation = save.request.mutation;
+    if (
+      mutation.kind !== "mcp" ||
+      mutation.scope !== "global" ||
+      (mutation.mutation.action !== "remove" &&
+        mutation.mutation.action !== "toggleTool")
+    )
+      return null;
     return "Couldn't update MCP server.";
+  }
   switch (save.request.profileAction?.type) {
     case "remove":
       return "Couldn't remove profile.";
