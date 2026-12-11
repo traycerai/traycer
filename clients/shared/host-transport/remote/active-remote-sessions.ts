@@ -538,11 +538,14 @@ export function acquireRemoteSession<
   }
   if (fresh) {
     // Swept only once this caller holds the new entry. An acquire never
-    // adopts an entry that was closed or superseded before it took its
-    // reference; one superseded or retired after that, including by a
-    // listener this sweep runs, reaches its holder as an ordinary held
-    // session's supersession or close, with `terminalFatal` null.
+    // adopts an entry closed or superseded before it took its reference. A
+    // listener this sweep runs can supersede or retire the new entry; it has
+    // never started, so it closes here and reaches the caller already
+    // closed, with `terminalFatal` null, and dials nothing. One superseded
+    // or retired later reaches its holder as any held session's
+    // supersession or close.
     closeSupersededIdentities(identity, key);
+    if (entry.superseded) entry.session.close();
   }
 
   // Sound: a given cache key is only ever populated - and read back - by
