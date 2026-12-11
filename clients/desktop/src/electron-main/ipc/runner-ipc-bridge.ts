@@ -415,9 +415,6 @@ export interface IpcAuthTokenStore {
   onCredentialRemoved?(
     listener: (removed: RemovedAccountCredentials) => void,
   ): () => void;
-  onCredentialAbsent?(
-    listener: (previous: RemovedAccountCredentials) => void,
-  ): () => void;
   onAccountRetirements?(
     listener: (history: CredentialRetirementHistory | null) => void,
   ): () => void;

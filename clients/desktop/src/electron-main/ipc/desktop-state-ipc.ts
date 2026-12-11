@@ -56,10 +56,7 @@ export interface DesktopStateIpcBridge {
     "get" | "getProjection" | "fenceRemovedToken" | "recordCredentialEnd"
   >;
   readonly authTokenStore?: Partial<
-    Pick<
-      FileTokenStore,
-      "onCredentialRemoved" | "onCredentialAbsent" | "get" | "subscribe"
-    >
+    Pick<FileTokenStore, "onCredentialRemoved" | "get" | "subscribe">
   >;
   readonly disposeFns: Array<() => void>;
   /** Where account caches keep the saved identity; absent, none is kept. */
@@ -492,10 +489,10 @@ export function registerDesktopStateIpc(
     },
   );
 
-  const endRemovedCredential = (
-    { accountId, token }: RemovedAccountCredentials,
-    retired: boolean,
-  ): void => {
+  const endRemovedCredential = ({
+    accountId,
+    token,
+  }: RemovedAccountCredentials): void => {
     bridge.authSession.fenceRemovedToken(token);
     const live = bridge.authSession.get();
     const committedToken =
@@ -507,7 +504,7 @@ export function registerDesktopStateIpc(
       accountId,
       token,
       committedToken,
-      retired,
+      retired: true,
     });
     if (ended) return;
     accounts.retire(accountId);
@@ -536,7 +533,7 @@ export function registerDesktopStateIpc(
                 accountId: removed.accountId,
                 legacyEmail: removed.legacyEmail,
               });
-            endRemovedCredential(removed, true);
+            endRemovedCredential(removed);
             if (firstNotice && accounts.current() === before)
               accounts.retire(removed.accountId);
           },
@@ -544,12 +541,8 @@ export function registerDesktopStateIpc(
         .catch(logRetirementFailure);
     },
   );
-  const unsubscribeAbsence = bridge.authTokenStore?.onCredentialAbsent?.(
-    (previous) => endRemovedCredential(previous, false),
-  );
-  for (const unsubscribe of [unsubscribeRemoval, unsubscribeAbsence]) {
-    if (unsubscribe !== undefined) bridge.disposeFns.push(unsubscribe);
-  }
+  if (unsubscribeRemoval !== undefined)
+    bridge.disposeFns.push(unsubscribeRemoval);
   bridge.disposeFns.push(
     service.onAccountFence((fence) => {
       if (fence.kind === "retirement") {

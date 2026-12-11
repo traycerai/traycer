@@ -761,100 +761,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     // homeDir stays with the run's temp root: a disposed store can still finish a write into it.
   });
 
-  it("a held history read cannot reapply the prior receipt after a newer local sign-out", async () => {
-    const auth = new FileTokenStore({
-      environment: ENVIRONMENT,
-      authnBaseUrl: AUTHN_BASE_URL,
-      watchImpl: (directory) => watch(directory, () => undefined),
-    });
-    stores.push(auth);
-    expect(await auth.get()).toBeNull();
-    const token = "first-sign-in";
-    await auth.signIn({ token, refreshToken: "fixture-refresh" }, IDENTITY);
-    const first = await registerAccountRetirement(auth, token, undefined);
-    const historyCaptured =
-      Promise.withResolvers<CredentialRetirementHistory>();
-    const releaseHistory = Promise.withResolvers<void>();
-    let historyRead: Promise<void> | null = null;
-    try {
-      expect((await auth.deleteIfAccount(IDENTITY.id, token)).kind).toBe(
-        "deleted",
-      );
-      await first.state.flush();
-      const oldReceipt = (await auth.readAccountRetirements()).receipts[0];
-      expect(first.state.accountRetirementReceipt(IDENTITY.id)).toBe(
-        oldReceipt.id,
-      );
-      const secondToken = "second-sign-in";
-      await first.state.loadAccountRetirements();
-      await first.state.flush();
-
-      await waitForCredentialReserve(credentialsPath());
-      const writer = makeStoreWithoutWatchDelivery();
-      const companion = { ...IDENTITY, id: "second-account" };
-      await writer.signIn(
-        { token: "other-sign-in", refreshToken: "fixture-refresh" },
-        companion,
-      );
-      expect(
-        (await writer.deleteIfAccount(companion.id, "other-sign-in")).kind,
-      ).toBe("deleted");
-      await writer.signIn(
-        { token: secondToken, refreshToken: "fixture-refresh" },
-        IDENTITY,
-      );
-
-      const read = auth.readAccountRetirements.bind(auth);
-      vi.spyOn(auth, "readAccountRetirements").mockImplementationOnce(
-        async () => {
-          const history = await read();
-          historyCaptured.resolve(history);
-          await releaseHistory.promise;
-          return history;
-        },
-      );
-      historyRead = first.state.loadAccountRetirements();
-      const captured = await historyCaptured.promise;
-      expect(captured.receipts).toContainEqual(oldReceipt);
-      const companionReceipt = captured.receipts.find(
-        ({ accountHash }) =>
-          accountHash === credentialAccountHash(companion.id),
-      );
-      expect(companionReceipt).toBeDefined();
-      expect(first.state.accountRetirementReceipt(companion.id)).toBeNull();
-
-      expect((await auth.deleteIfAccount(IDENTITY.id, secondToken)).kind).toBe(
-        "deleted",
-      );
-      await first.state.flush();
-      const newest = first.state.accountRetirementReceipt(IDENTITY.id);
-      expect(newest).toEqual(expect.any(String));
-      expect(newest).not.toBe(oldReceipt.id);
-      const cutoff = first.state.accountChoiceRetirementCutoff(IDENTITY.id);
-
-      releaseHistory.resolve();
-      await historyRead;
-      await first.state.flush();
-      expect({
-        notices: first.fanOuts.filter(
-          ({ channel }) => channel === RunnerHostEvent.authAccountRetired,
-        ).length,
-        receipt: first.state.accountRetirementReceipt(IDENTITY.id),
-        cutoff: first.state.accountChoiceRetirementCutoff(IDENTITY.id),
-        companionReceipt: first.state.accountRetirementReceipt(companion.id),
-      }).toEqual({
-        notices: 3,
-        receipt: newest,
-        cutoff,
-        companionReceipt: companionReceipt?.id,
-      });
-    } finally {
-      releaseHistory.resolve();
-      await historyRead;
-      await first.dispose();
-    }
-  }, 60_000);
-
   it("checks live and archived parents before marking the first legacy offer after sign-out", async () => {
     const auth = makeStore();
     const token = "before-sign-out";
@@ -1853,292 +1759,237 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     });
   });
 
-  it.each(["live", "while quit", "while quit with unread WAL"] as const)(
-    "retires shared account records after real sign-out (%s)",
-    async (when) => {
-      const [initial, staged, pending] = UNDELIVERED_SEND_STORE_NAMES;
-      const other = "another-account";
-      const dropText = "outgoing-account-only-text";
-      const failed = undeliveredSendRecordKey(
-        initial,
-        `${IDENTITY.id}\u001fepic-failed`,
-      );
-      const active = undeliveredSendRecordKey(
-        initial,
-        `${IDENTITY.id}\u001fepic-pending`,
-      );
-      const send = undeliveredSendRecordKey(pending, "owned-send");
-      const stage = undeliveredSendRecordKey(staged, "pending-send:owned-send");
-      const oldOrphan = undeliveredSendRecordKey(
-        staged,
-        "pending-send:orphan-on-upgrade",
-      );
-      const ownedOrphan = undeliveredSendRecordKey(
-        staged,
-        "pending-send:orphan-now",
-      );
-      const otherSend = undeliveredSendRecordKey(pending, "other-pending");
-      const otherStage = undeliveredSendRecordKey(
-        staged,
-        "pending-send:other-pending",
-      );
-      const retry = undeliveredSendRecordKey(
-        staged,
-        "retry-request:pending-send:owned-send",
-      );
-      const keep = undeliveredSendRecordKey(initial, `${other}\u001fepic-keep`);
-      const writer = { windowId: "w1", liveWindowIds: ["w1"] };
-      const token = "outgoing-token";
-      const auth = makeStore();
-      expect(await auth.get()).toBeNull();
-      await auth.signIn({ token, refreshToken: "fixture-refresh" }, IDENTITY);
-      const options = { seedPicks: false, sharedRecords: true } as const;
-      const first = await registerAccountRetirement(auth, token, options);
-      if (first.shared === null) throw new Error("missing shared stores");
-      const { undelivered, landing, liveWindows } = first.shared;
-      const sendText = (status: string) =>
-        JSON.stringify({
-          userId: IDENTITY.id,
-          status,
-          updatedAt: Date.now(),
-          content: dropText,
-        });
-      expect(
-        await first.state.importLegacy({
-          family: "sends",
-          scan: {
-            kind: "complete",
-            batch: {
-              entries: {
-                [failed]: sendText("failed"),
-                [active]: sendText("pending"),
-                [send]: sendText("sending"),
-                [stage]: JSON.stringify({ target: "connected-stage" }),
-                [oldOrphan]: JSON.stringify({ target: "legacy-orphan-pick" }),
-                [ownedOrphan]: JSON.stringify({
-                  target: "owned-orphan-pick",
-                  userId: IDENTITY.id,
-                }),
-                [otherSend]: JSON.stringify({ userId: other }),
-                [otherStage]: JSON.stringify({
-                  target: "healthy-connected-pick",
-                }),
-                [retry]: JSON.stringify({ id: "own-retry" }),
-                [keep]: JSON.stringify({ userId: other, content: "keep this" }),
-              },
-            },
-          },
-        }),
-      ).toEqual({ kind: "done" });
-      const stamp = {
-        epicId: "created-epic",
-        hostId: "owner-host",
-        accountId: IDENTITY.id,
-        sentAt: 1000,
-        fingerprint: "outgoing-fingerprint",
-      };
-      const copies = { fingerprint: () => stamp.fingerprint };
-      expect(
-        landing.call(
-          { kind: "stamp", draftId: "delivered-draft", stamp },
-          "w1",
-          copies,
-        ).response.kind,
-      ).toBe("stamped");
-      expect(
-        landing.call(
-          {
-            kind: "settle",
-            draftId: "delivered-draft",
-            epicId: stamp.epicId,
-            sentAt: stamp.sentAt,
-            outcome: "landed",
-          },
-          "w1",
-          copies,
-        ).response.kind,
-      ).toBe("settled");
-      expect(
-        landing.call(
-          {
-            kind: "stamp",
-            draftId: "active-draft",
-            stamp: { ...stamp, epicId: "active-epic" },
-          },
-          "w1",
-          copies,
-        ).response.kind,
-      ).toBe("stamped");
-      const layout = {
-        version: 2,
-        items: [],
-        customizations: {
-          outgoing: { organizationOwnerId: IDENTITY.id },
-          other: { organizationOwnerId: other },
-        },
-      };
-      await liveWindows.update("w1", { tabStripLayout: layout });
-      const beforeSignOut =
-        liveWindows.get("w1").organizationLayoutRevision ?? 0;
-
-      let current = first;
-      let restoreWal: (() => void) | null = null;
-      let coldAuth = auth;
-      if (when === "live") {
-        await expect(
-          first.invoke(
-            RunnerHostInvoke.authTokenStoreDeleteIfAccount,
-            IDENTITY.id,
-          ),
-        ).resolves.toMatchObject({ kind: "deleted" });
-        await first.state.flush();
-      } else {
-        await first.dispose();
-        expect((await auth.deleteIfAccount(IDENTITY.id, undefined)).kind).toBe(
-          "deleted",
-        );
-        auth.dispose();
-        // Cold recovery must start after the external logout has completed.
-        coldAuth = makeStore();
-        if (when === "while quit with unread WAL") {
-          const failure = vi
-            .spyOn(coldAuth, "readAccountRetirements")
-            .mockRejectedValue(
-              Object.assign(new Error("retirement history unreadable"), {
-                code: "EIO",
+  it("retires shared account records after a live sign-out", async () => {
+    const [initial, staged, pending] = UNDELIVERED_SEND_STORE_NAMES;
+    const other = "another-account";
+    const dropText = "outgoing-account-only-text";
+    const failed = undeliveredSendRecordKey(
+      initial,
+      `${IDENTITY.id}\u001fepic-failed`,
+    );
+    const active = undeliveredSendRecordKey(
+      initial,
+      `${IDENTITY.id}\u001fepic-pending`,
+    );
+    const send = undeliveredSendRecordKey(pending, "owned-send");
+    const stage = undeliveredSendRecordKey(staged, "pending-send:owned-send");
+    const oldOrphan = undeliveredSendRecordKey(
+      staged,
+      "pending-send:orphan-on-upgrade",
+    );
+    const ownedOrphan = undeliveredSendRecordKey(
+      staged,
+      "pending-send:orphan-now",
+    );
+    const otherSend = undeliveredSendRecordKey(pending, "other-pending");
+    const otherStage = undeliveredSendRecordKey(
+      staged,
+      "pending-send:other-pending",
+    );
+    const retry = undeliveredSendRecordKey(
+      staged,
+      "retry-request:pending-send:owned-send",
+    );
+    const keep = undeliveredSendRecordKey(initial, `${other}\u001fepic-keep`);
+    const writer = { windowId: "w1", liveWindowIds: ["w1"] };
+    const token = "outgoing-token";
+    const auth = makeStore();
+    expect(await auth.get()).toBeNull();
+    await auth.signIn({ token, refreshToken: "fixture-refresh" }, IDENTITY);
+    const options = { seedPicks: false, sharedRecords: true } as const;
+    const first = await registerAccountRetirement(auth, token, options);
+    if (first.shared === null) throw new Error("missing shared stores");
+    const { undelivered, landing, liveWindows } = first.shared;
+    const sendText = (status: string) =>
+      JSON.stringify({
+        userId: IDENTITY.id,
+        status,
+        updatedAt: Date.now(),
+        content: dropText,
+      });
+    expect(
+      await first.state.importLegacy({
+        family: "sends",
+        scan: {
+          kind: "complete",
+          batch: {
+            entries: {
+              [failed]: sendText("failed"),
+              [active]: sendText("pending"),
+              [send]: sendText("sending"),
+              [stage]: JSON.stringify({ target: "connected-stage" }),
+              [oldOrphan]: JSON.stringify({ target: "legacy-orphan-pick" }),
+              [ownedOrphan]: JSON.stringify({
+                target: "owned-orphan-pick",
+                userId: IDENTITY.id,
               }),
-            );
-          restoreWal = () => failure.mockRestore();
-        }
-        current = await registerAccountRetirement(coldAuth, null, options);
-      }
-      try {
-        if (current.shared === null) throw new Error("missing shared stores");
-        if (restoreWal !== null) {
-          const { undelivered, landing, liveWindows } = current.shared;
-          expect(
-            undelivered.call({ kind: "list", name: initial }, writer).response
-              .kind,
-          ).toBe("unavailable");
-          expect(landing.view()).toBeNull();
-          expect(landing.retiredState("delivered-draft")).toBe("retired");
-          expect(liveWindows.get("w1").tabStripLayout).toEqual({
-            ...layout,
-            customizations: {},
-          });
-          await liveWindows.update("w1", {
-            tabStripLayout: { ...layout, customizations: {} },
-          });
-          restoreWal();
-          await current.state.observeAccountRetirements(
-            await coldAuth.readAccountRetirements(),
-          );
-        }
-        if (when === "live" && current.shared !== null) {
-          await current.shared.liveWindows.update("w1", {
-            tabStripLayout: layout,
-          });
-          expect(
-            current.shared.undelivered.call(
-              {
-                kind: "write",
-                clearRevision: 0,
-                writes: [
-                  { kind: "create", key: active, value: sendText("pending") },
-                ],
-              },
-              writer,
-            ).response.kind,
-          ).toBe("unavailable");
-        }
-        const file = readFileSync(
-          join(homeDir, "desktop-state", UNDELIVERED_SENDS_FILE_NAME),
-          "utf8",
-        );
-        expect(file).not.toContain(dropText);
-        expect(file).not.toContain(encodeURIComponent(IDENTITY.id + "\u001f"));
-        expect(file).not.toContain("connected-stage");
-        expect(file).not.toContain("legacy-orphan-pick");
-        expect(file).not.toContain("owned-orphan-pick");
-        expect(file).toContain("healthy-connected-pick");
-        expect(file).not.toContain("own-retry");
-        expect(file).toContain("keep this");
-        expect(current.shared?.liveWindows.get("w1").tabStripLayout).toEqual({
-          ...layout,
-          customizations: { other: layout.customizations.other },
-        });
-        expect(
-          readFileSync(join(homeDir, "desktop-windows.json"), "utf8"),
-        ).not.toContain(`"${IDENTITY.id}"`);
-        expect(current.shared?.landing.retiredState("delivered-draft")).toBe(
-          "retired",
-        );
-        expect(current.shared?.landing.view()?.stamps).toEqual({});
-        expect(current.shared?.landing.view()?.deliveries).toMatchObject([
-          {
-            draftId: "delivered-draft",
-            deleteTarget: { hostId: stamp.hostId, accountId: IDENTITY.id },
+              [otherSend]: JSON.stringify({ userId: other }),
+              [otherStage]: JSON.stringify({
+                target: "healthy-connected-pick",
+              }),
+              [retry]: JSON.stringify({ id: "own-retry" }),
+              [keep]: JSON.stringify({ userId: other, content: "keep this" }),
+            },
           },
-        ]);
-        const landingFile = readFileSync(
-          join(homeDir, "desktop-state", LANDING_SENDS_FILE_NAME),
-          "utf8",
-        );
-        expect(landingFile).not.toContain("active-epic");
-        if (when === "live") {
-          const nextToken = "verified-again";
-          await auth.signIn(
-            { token: nextToken, refreshToken: "next-token" },
-            IDENTITY,
-          );
-          const next = {
-            status: "signed-in",
-            token: nextToken,
-            profile: {
-              userId: IDENTITY.id,
-              userName: IDENTITY.name,
-              email: IDENTITY.email,
-            },
-            credentialVersion: 1,
-          } as const;
-          expect(
-            current.session.setVerified(
-              next,
-              current.session.beginCredentialSet(next),
-            ),
-          ).toBe(true);
-          await current.shared.liveWindows.update("w1", {
-            tabStripLayout: layout,
-            organizationLayoutRevision: beforeSignOut,
-          });
-          const after = current.shared.liveWindows.get("w1");
-          expect(after.tabStripLayout).toEqual({
-            ...layout,
-            customizations: { other: layout.customizations.other },
-          });
-          await current.shared.liveWindows.update("w1", {
-            tabStripLayout: {
-              ...layout,
-              customizations: {
-                other: layout.customizations.other,
-                fresh: { organizationOwnerId: IDENTITY.id },
-              },
-            },
-            organizationLayoutRevision: after.organizationLayoutRevision,
-          });
-          const newLayout = readFileSync(
-            join(homeDir, "desktop-windows.json"),
-            "utf8",
-          );
-          expect(newLayout).toContain('"fresh"');
-          expect(newLayout).not.toContain('"outgoing"');
-        }
-      } finally {
-        await current.dispose();
-      }
-    },
-    60_000,
-  );
+        },
+      }),
+    ).toEqual({ kind: "done" });
+    const stamp = {
+      epicId: "created-epic",
+      hostId: "owner-host",
+      accountId: IDENTITY.id,
+      sentAt: 1000,
+      fingerprint: "outgoing-fingerprint",
+    };
+    const copies = { fingerprint: () => stamp.fingerprint };
+    expect(
+      landing.call(
+        { kind: "stamp", draftId: "delivered-draft", stamp },
+        "w1",
+        copies,
+      ).response.kind,
+    ).toBe("stamped");
+    expect(
+      landing.call(
+        {
+          kind: "settle",
+          draftId: "delivered-draft",
+          epicId: stamp.epicId,
+          sentAt: stamp.sentAt,
+          outcome: "landed",
+        },
+        "w1",
+        copies,
+      ).response.kind,
+    ).toBe("settled");
+    expect(
+      landing.call(
+        {
+          kind: "stamp",
+          draftId: "active-draft",
+          stamp: { ...stamp, epicId: "active-epic" },
+        },
+        "w1",
+        copies,
+      ).response.kind,
+    ).toBe("stamped");
+    const layout = {
+      version: 2,
+      items: [],
+      customizations: {
+        outgoing: { organizationOwnerId: IDENTITY.id },
+        other: { organizationOwnerId: other },
+      },
+    };
+    await liveWindows.update("w1", { tabStripLayout: layout });
+    const beforeSignOut = liveWindows.get("w1").organizationLayoutRevision ?? 0;
+
+    await expect(
+      first.invoke(RunnerHostInvoke.authTokenStoreDeleteIfAccount, IDENTITY.id),
+    ).resolves.toMatchObject({ kind: "deleted" });
+    await first.state.flush();
+    const current = first;
+    try {
+      if (current.shared === null) throw new Error("missing shared stores");
+      await current.shared.liveWindows.update("w1", {
+        tabStripLayout: layout,
+      });
+      expect(
+        current.shared.undelivered.call(
+          {
+            kind: "write",
+            clearRevision: 0,
+            writes: [
+              { kind: "create", key: active, value: sendText("pending") },
+            ],
+          },
+          writer,
+        ).response.kind,
+      ).toBe("unavailable");
+      const file = readFileSync(
+        join(homeDir, "desktop-state", UNDELIVERED_SENDS_FILE_NAME),
+        "utf8",
+      );
+      expect(file).not.toContain(dropText);
+      expect(file).not.toContain(encodeURIComponent(IDENTITY.id + "\u001f"));
+      expect(file).not.toContain("connected-stage");
+      expect(file).not.toContain("legacy-orphan-pick");
+      expect(file).not.toContain("owned-orphan-pick");
+      expect(file).toContain("healthy-connected-pick");
+      expect(file).not.toContain("own-retry");
+      expect(file).toContain("keep this");
+      expect(current.shared?.liveWindows.get("w1").tabStripLayout).toEqual({
+        ...layout,
+        customizations: { other: layout.customizations.other },
+      });
+      expect(
+        readFileSync(join(homeDir, "desktop-windows.json"), "utf8"),
+      ).not.toContain(`"${IDENTITY.id}"`);
+      expect(current.shared?.landing.retiredState("delivered-draft")).toBe(
+        "retired",
+      );
+      expect(current.shared?.landing.view()?.stamps).toEqual({});
+      expect(current.shared?.landing.view()?.deliveries).toMatchObject([
+        {
+          draftId: "delivered-draft",
+          deleteTarget: { hostId: stamp.hostId, accountId: IDENTITY.id },
+        },
+      ]);
+      const landingFile = readFileSync(
+        join(homeDir, "desktop-state", LANDING_SENDS_FILE_NAME),
+        "utf8",
+      );
+      expect(landingFile).not.toContain("active-epic");
+      const nextToken = "verified-again";
+      await auth.signIn(
+        { token: nextToken, refreshToken: "next-token" },
+        IDENTITY,
+      );
+      const next = {
+        status: "signed-in",
+        token: nextToken,
+        profile: {
+          userId: IDENTITY.id,
+          userName: IDENTITY.name,
+          email: IDENTITY.email,
+        },
+        credentialVersion: 1,
+      } as const;
+      expect(
+        current.session.setVerified(
+          next,
+          current.session.beginCredentialSet(next),
+        ),
+      ).toBe(true);
+      await current.shared.liveWindows.update("w1", {
+        tabStripLayout: layout,
+        organizationLayoutRevision: beforeSignOut,
+      });
+      const after = current.shared.liveWindows.get("w1");
+      expect(after.tabStripLayout).toEqual({
+        ...layout,
+        customizations: { other: layout.customizations.other },
+      });
+      await current.shared.liveWindows.update("w1", {
+        tabStripLayout: {
+          ...layout,
+          customizations: {
+            other: layout.customizations.other,
+            fresh: { organizationOwnerId: IDENTITY.id },
+          },
+        },
+        organizationLayoutRevision: after.organizationLayoutRevision,
+      });
+      const newLayout = readFileSync(
+        join(homeDir, "desktop-windows.json"),
+        "utf8",
+      );
+      expect(newLayout).toContain('"fresh"');
+      expect(newLayout).not.toContain('"outgoing"');
+    } finally {
+      await current.dispose();
+    }
+  }, 60_000);
 
   it.each(["sign-out", "restart"] as const)(
     "ends a real credential removal independently of the preference cutoff (%s)",
@@ -2178,7 +2029,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           payload: {
             accountId: IDENTITY.id,
             legacyEmail: IDENTITY.email,
-            retirementId: expect.any(String),
           },
         });
         expect(fixture.fanOuts).toContainEqual({
@@ -2188,7 +2038,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         await fixture.dispose();
         return;
       }
-      // Even a quit flush fails. A later sign-in must preserve the owed receipt.
+      // A failed quit cleanup leaves the account's saved choice for the next launch.
       await fixture.dispose();
       store.dispose();
       const restartedStore = await recoveredStore();
@@ -2204,7 +2054,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           fs: nodeDesktopStateFs,
           clock: new FakeClock(0),
           logger: new RecordingLogger(),
-          readAccountRetirements: () => restartedStore.readAccountRetirements(),
         });
       const read = (service: DesktopStateService) =>
         service.loadAccount({
@@ -2219,7 +2068,9 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           stillAdmitted: () => true,
         });
       const fresh = reopened();
-      expect((await read(fresh))?.records[fixture.key]?.value).toBeNull();
+      expect((await read(fresh))?.records[fixture.key]?.value).toEqual(
+        fixture.picks,
+      );
       const nextPick = { version: 1, state: { harness: "new-pick" } };
       await fresh.setItem({
         requestId: "edit-after-sign-in",
@@ -2233,81 +2084,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     },
   );
 
-  describe("account picks beside the sign-outs of other accounts", () => {
-    const key = "traycer-gui-app:composer-run-settings";
-    const pick = { version: 1, state: { harness: "picked-before" } };
-    function openState(
-      store: InstanceType<typeof FileTokenStore>,
-    ): DesktopStateService {
-      return new DesktopStateService({
-        directory: join(homeDir, "desktop-state"),
-        routes: DESKTOP_STATE_ROUTES,
-        fs: nodeDesktopStateFs,
-        clock: new FakeClock(0),
-        logger: new RecordingLogger(),
-        readAccountRetirements: () => store.readAccountRetirements(),
-      });
-    }
-
-    /** `values` is the account's Local Storage bucket, as its scan reports it. */
-    async function savedPick(
-      state: DesktopStateService,
-      accountId: string,
-      values: Readonly<Record<string, string>>,
-    ): Promise<unknown> {
-      const loaded = await state.loadAccount({
-        requestId: `read-${accountId}`,
-        accountId,
-        importReport: { kind: "complete", values },
-        emailImport: null,
-        admit: () => true,
-        stillAdmitted: () => true,
-      });
-      return loaded?.records[key]?.value;
-    }
-
-    it("keeps the picks of an account that never signed out when an older build's journal dropped a receipt while the desktop was quit", async () => {
-      const store = makeStore();
-      await store.signIn(
-        { token: "x-token", refreshToken: "x-refresh" },
-        IDENTITY,
-      );
-      const signedOut = "signed-out-account";
-      const before = openState(store);
-      await before.load();
-      for (const accountId of [IDENTITY.id, signedOut])
-        await before.setItem({
-          requestId: `pick-${accountId}`,
-          id: { key, accountId },
-          value: pick,
-        });
-      await before.flush();
-
-      // What the 65th sign-out left in an older build's journal: its 64-receipt
-      // cap kept the newest 64 and recorded the epoch of the one it dropped.
-      // X is named by none; the account that has picks here is named by one.
-      const receipts = Array.from({ length: 64 }, (_, index) => ({
-        accountHash: credentialAccountHash(
-          index === 0 ? signedOut : `other-${index}`,
-        ),
-        id: randomUUID(),
-        epoch: index + 2,
-      }));
-      writeFileSync(
-        credentialsRetirementsPath(credentialsPath()),
-        JSON.stringify({ receipts, evictedThrough: 1, pending: null }),
-      );
-
-      const restarted = openState(store);
-      await restarted.load();
-      await restarted.observeAccountRetirements(
-        await store.readAccountRetirements(),
-      );
-      await restarted.flush();
-      expect(await savedPick(restarted, IDENTITY.id, {})).toEqual(pick);
-      expect(await savedPick(restarted, signedOut, {})).toBeNull();
-    }, 60_000);
-
+  describe("legacy sends beside sign-outs of other accounts", () => {
     it.each(["live", "after restart"] as const)(
       "suppresses legacy sends %s when a sign-out seen while running replaces a quarantined live file",
       async (when) => {
@@ -2765,269 +2542,267 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     }
   });
 
-  it.each([
-    "switch and logout",
-    "replacement observed",
-    "local sign-in save",
-    "replacement verified first",
-  ] as const)(
-    "reconciles a coalesced credential history (%s)",
-    async (scenario) => {
-      const writer = makeStore();
-      const a1 = "watch-history-original";
-      const b = {
-        id: "other-user",
-        email: "other@example.test",
-        name: "Other",
-      };
-      await writer.signIn(
-        { token: a1, refreshToken: "fixture-refresh" },
-        IDENTITY,
-      );
-      await waitForCredentialReserve(credentialsPath());
-      const captured =
-        Promise.withResolvers<(event: string, filename: string) => void>();
-      const watcher = new FileTokenStore({
-        environment: ENVIRONMENT,
-        authnBaseUrl: AUTHN_BASE_URL,
-        watchImpl: (directory, listener) => {
-          captured.resolve(listener);
-          return watch(directory, () => undefined);
+  it("clears A's picks when an unseen CLI switch to B is followed by B sign-out", async () => {
+    const writer = makeStore();
+    const a1 = "watch-history-original";
+    const b = {
+      id: "other-user",
+      email: "other@example.test",
+      name: "Other",
+    };
+    await writer.signIn(
+      { token: a1, refreshToken: "fixture-refresh" },
+      IDENTITY,
+    );
+    await waitForCredentialReserve(credentialsPath());
+    const captured =
+      Promise.withResolvers<(event: string, filename: string) => void>();
+    const watcher = new FileTokenStore({
+      environment: ENVIRONMENT,
+      authnBaseUrl: AUTHN_BASE_URL,
+      watchImpl: (directory, listener) => {
+        captured.resolve(listener);
+        return watch(directory, () => undefined);
+      },
+    });
+    stores.push(watcher);
+    await watcher.reconcileAccountRetirements();
+    const lock = await acquireCredentialsLock({
+      lockPath: credentialsPath() + ".lock",
+      reason: "contend the first credential read",
+      waitMs: 2_000,
+      pollIntervalMs: 50,
+      signal: null,
+    });
+    if (!lock.acquired) throw new Error("Credential lock was not acquired");
+    try {
+      expect((await watcher.get())?.token).toBe(a1);
+    } finally {
+      await lock.handle.release();
+    }
+    const fixture = await registerAccountRetirement(watcher, a1, undefined);
+    try {
+      const oldAdmission = fixture.admissions.current().admissionId;
+      const initialLoad = await fixture.invoke(
+        RunnerHostInvoke.desktopStateLoadAccount,
+        {
+          requestId: "old-view",
+          admissionId: oldAdmission,
+          accountId: IDENTITY.id,
+          importReport: { kind: "complete", values: {} },
+          emailImport: null,
         },
+      );
+      expect(initialLoad).toMatchObject({
+        kind: "loaded",
+        records: { [fixture.key]: { value: fixture.picks } },
       });
-      stores.push(watcher);
-      if (scenario === "switch and logout") {
-        await watcher.reconcileAccountRetirements();
-        const lock = await acquireCredentialsLock({
-          lockPath: credentialsPath() + ".lock",
-          reason: "contend the first credential read",
-          waitMs: 2_000,
-          pollIntervalMs: 50,
-          signal: null,
-        });
-        if (!lock.acquired) throw new Error("Credential lock was not acquired");
-        try {
-          expect((await watcher.get())?.token).toBe(a1);
-        } finally {
-          await lock.handle.release();
-        }
-      } else {
-        expect((await watcher.get())?.token).toBe(a1);
-      }
-      const fixture = await registerAccountRetirement(watcher, a1, undefined);
-      try {
-        const signingKey = createSigningKey(
-          "retirement-verification",
-          "bearer",
+      const path = (id: string) =>
+        join(
+          homeDir,
+          "desktop-state",
+          `composer-run-settings.${createHash("sha256").update(id).digest("hex").slice(0, 16)}.json`,
         );
-        const replacementToken = signingKey.sign(
-          userBearerClaims(IDENTITY.id, Date.now() + 60_000),
-        );
-        restoreFetch();
-        restoreFetch = installFetch(() =>
-          Promise.resolve(jwksResponse([signingKey.publicJwk])),
-        );
-        const oldAdmission = fixture.admissions.current().admissionId;
-        const initialLoad = await fixture.invoke(
-          RunnerHostInvoke.desktopStateLoadAccount,
-          {
-            requestId: "old-view",
-            admissionId: oldAdmission,
-            accountId: IDENTITY.id,
-            importReport: { kind: "complete", values: {} },
-            emailImport: null,
-          },
-        );
-        expect(initialLoad).toMatchObject({
-          kind: "loaded",
-          records: { [fixture.key]: { value: fixture.picks } },
-        });
-        const path = (id: string) =>
-          join(
-            homeDir,
-            "desktop-state",
-            `composer-run-settings.${createHash("sha256").update(id).digest("hex").slice(0, 16)}.json`,
-          );
-        const bPick = { version: 1, state: { harness: "saved-b-pick" } };
-        await fixture.state.setItem({
-          requestId: "seed-other-account",
-          id: { key: fixture.key, accountId: b.id },
-          value: bPick,
-        });
-        await fixture.state.flush();
-        expect(existsSync(path(b.id))).toBe(true);
-        if (scenario === "switch and logout") {
-          await writer.signIn(
-            { token: "watch-history-b", refreshToken: "new-refresh" },
-            b,
-          );
-          await writer.delete(undefined);
-        } else {
-          await writer.delete(undefined);
-          const tokens = {
-            token: replacementToken,
-            refreshToken: "new-refresh",
-          };
-          if (scenario === "local sign-in save") {
-            await expect(
-              fixture.invoke(
-                RunnerHostInvoke.authTokenStoreSignIn,
-                tokens,
-                IDENTITY,
-              ),
-            ).resolves.toBe("saved");
-            expect(fixture.admissions.current().admissionId).toBeGreaterThan(
-              oldAdmission,
-            );
-          } else {
-            await writer.signIn(tokens, IDENTITY);
-          }
-        }
-        if (
-          scenario === "switch and logout" ||
-          scenario === "replacement observed"
-        ) {
-          const next = Promise.withResolvers<TokenStoreChange>();
-          const stop = watcher.subscribe(next.resolve);
-          try {
-            const deliver = await captured.promise;
-            const changedPath =
-              scenario === "switch and logout"
-                ? credentialsRetirementsPath(credentialsPath())
-                : credentialsPath();
-            deliver("change", basename(changedPath));
-            expect((await next.promise).present).toBe(
-              scenario !== "switch and logout",
-            );
-            await fixture.state.flush();
-          } finally {
-            stop();
-          }
-        }
+      const bPick = { version: 1, state: { harness: "saved-b-pick" } };
+      await fixture.state.setItem({
+        requestId: "seed-other-account",
+        id: { key: fixture.key, accountId: b.id },
+        value: bPick,
+      });
+      await fixture.state.flush();
+      expect(existsSync(path(b.id))).toBe(true);
+      await writer.signIn(
+        { token: "watch-history-b", refreshToken: "new-refresh" },
+        b,
+      );
+      await writer.delete(undefined);
 
-        if (scenario === "switch and logout") {
-          expect(fixture.session.get().status).toBe("signed-out");
-          expect(existsSync(path(IDENTITY.id))).toBe(true);
-          expect(existsSync(path(b.id))).toBe(false);
-          expect(
-            fixture.fanOuts.filter(
-              (event) => event.channel === RunnerHostEvent.authAccountRetired,
-            ),
-          ).toEqual([
-            {
-              channel: RunnerHostEvent.authAccountRetired,
-              payload: {
-                accountHash: createHash("sha256")
-                  .update(b.id)
-                  .digest("hex")
-                  .slice(0, 16),
-              },
-            },
-          ]);
-          expect(
-            (await fixture.readAccount())?.records[fixture.key]?.value,
-          ).toEqual(fixture.picks);
-          return;
-        }
-        if (scenario === "replacement observed") {
-          expect(existsSync(path(IDENTITY.id))).toBe(false);
-        }
-        const replacement = {
+      const next = Promise.withResolvers<TokenStoreChange>();
+      const stop = watcher.subscribe(next.resolve);
+      try {
+        const deliver = await captured.promise;
+        deliver("change", basename(credentialsPath()));
+        expect((await next.promise).present).toBe(false);
+        await fixture.state.flush();
+      } finally {
+        stop();
+      }
+
+      expect(fixture.session.get().status).toBe("signed-out");
+      expect(existsSync(path(IDENTITY.id))).toBe(false);
+      expect(existsSync(path(b.id))).toBe(true);
+      expect(
+        fixture.fanOuts.filter(
+          (event) => event.channel === RunnerHostEvent.authAccountRetired,
+        ),
+      ).toEqual([
+        {
+          channel: RunnerHostEvent.authAccountRetired,
+          payload: {
+            accountId: IDENTITY.id,
+            legacyEmail: IDENTITY.email,
+          },
+        },
+      ]);
+      expect(
+        (await fixture.readAccount())?.records[fixture.key]?.value,
+      ).toBeNull();
+      const bAccount = await fixture.state.loadAccount({
+        requestId: "read-kept-b-picks",
+        accountId: b.id,
+        importReport: { kind: "complete", values: {} },
+        emailImport: null,
+        admit: () => true,
+        stillAdmitted: () => true,
+      });
+      expect(bAccount?.records[fixture.key]?.value).toEqual(bPick);
+    } finally {
+      await fixture.dispose();
+    }
+  }, 60_000);
+
+  it("clears picks on an observed sign-out before a local successor sign-in", async () => {
+    const writer = makeStore();
+    await writer.signIn(
+      { token: "watch-successor-original", refreshToken: "fixture-refresh" },
+      IDENTITY,
+    );
+    await waitForCredentialReserve(credentialsPath());
+    const captured =
+      Promise.withResolvers<(event: string, filename: string) => void>();
+    const watcher = new FileTokenStore({
+      environment: ENVIRONMENT,
+      authnBaseUrl: AUTHN_BASE_URL,
+      watchImpl: (directory, listener) => {
+        captured.resolve(listener);
+        return watch(directory, () => undefined);
+      },
+    });
+    stores.push(watcher);
+    expect((await watcher.get())?.token).toBe("watch-successor-original");
+    const fixture = await registerAccountRetirement(
+      watcher,
+      "watch-successor-original",
+      undefined,
+    );
+    try {
+      const oldAdmission = fixture.admissions.current().admissionId;
+      await writer.delete(undefined);
+
+      const next = Promise.withResolvers<TokenStoreChange>();
+      const stop = watcher.subscribe(next.resolve);
+      try {
+        const deliver = await captured.promise;
+        deliver("change", basename(credentialsPath()));
+        expect((await next.promise).present).toBe(false);
+        await fixture.state.flush();
+      } finally {
+        stop();
+      }
+
+      expect(fixture.session.get().status).toBe("signed-out");
+      expect((await fixture.readAccount())?.records[fixture.key]?.value).toBe(
+        null,
+      );
+      expect(
+        fixture.fanOuts.filter(
+          (event) => event.channel === RunnerHostEvent.authAccountRetired,
+        ),
+      ).toEqual([
+        {
+          channel: RunnerHostEvent.authAccountRetired,
+          payload: {
+            accountId: IDENTITY.id,
+            legacyEmail: IDENTITY.email,
+          },
+        },
+      ]);
+
+      await expect(
+        fixture.invoke(RunnerHostInvoke.desktopStateSetItem, {
+          requestId: "departed-view-edit",
+          admissionId: oldAdmission,
+          id: { key: fixture.key, accountId: IDENTITY.id },
+          value: fixture.picks,
+        }),
+      ).rejects.toThrow(/not bound under this admission/);
+
+      const signingKey = createSigningKey("live-successor", "bearer");
+      const token = signingKey.sign(
+        userBearerClaims(IDENTITY.id, Date.now() + 60_000),
+      );
+      restoreFetch();
+      restoreFetch = installFetch(() =>
+        Promise.resolve(jwksResponse([signingKey.publicJwk])),
+      );
+      const tokens = { token, refreshToken: "successor-refresh" };
+      await expect(
+        fixture.invoke(RunnerHostInvoke.authTokenStoreSignIn, tokens, IDENTITY),
+      ).resolves.toBe("saved");
+      await expect(
+        fixture.invoke(RunnerHostInvoke.authSessionSet, {
           status: "signed-in",
-          token: replacementToken,
+          token,
           profile: {
             userId: IDENTITY.id,
             userName: IDENTITY.name,
             email: IDENTITY.email,
           },
           credentialVersion: 0,
-        } as const;
-        await expect(
-          fixture.invoke(RunnerHostInvoke.authSessionSet, replacement),
-        ).resolves.toMatchObject({ outcome: "accepted" });
-        expect(fixture.admissions.current().admissionId).toBeGreaterThan(
-          oldAdmission,
-        );
-        expect(fixture.session.get().token).toBe(replacementToken);
-        expect(
-          fixture.fanOuts.filter(
-            (event) => event.channel === RunnerHostEvent.authAccountRetired,
-          ),
-        ).toEqual([
-          {
-            channel: RunnerHostEvent.authAccountRetired,
-            payload: {
-              accountHash: createHash("sha256")
-                .update(IDENTITY.id)
-                .digest("hex")
-                .slice(0, 16),
-            },
-          },
-        ]);
-        const load = async (): Promise<unknown> =>
-          await fixture.invoke(RunnerHostInvoke.desktopStateLoadAccount, {
-            requestId: "replacement-load",
-            admissionId: fixture.admissions.current().admissionId,
-            accountId: IDENTITY.id,
-            importReport: { kind: "complete", values: {} },
-            emailImport: null,
-          });
-        const first = await load();
-        const current =
-          typeof first === "object" &&
-          first !== null &&
-          "kind" in first &&
-          first.kind === "stale"
-            ? await load()
-            : first;
-        expect(current).toMatchObject({
-          kind: "loaded",
-          records: { [fixture.key]: { value: null } },
-        });
-        expect(fixture.admissions.current().admissionId).toBeGreaterThan(
-          oldAdmission,
-        );
-        await expect(
-          fixture.invoke(RunnerHostInvoke.desktopStateSetItem, {
-            requestId: "departed-view-edit",
-            admissionId: oldAdmission,
-            id: { key: fixture.key, accountId: IDENTITY.id },
-            value: fixture.picks,
-          }),
-        ).rejects.toThrow(/not bound under this admission/);
-        const newPick = { version: 1, state: { harness: "replacement-pick" } };
-        await fixture.invoke(RunnerHostInvoke.desktopStateSetItem, {
-          requestId: "replacement-edit",
-          admissionId: fixture.admissions.current().admissionId,
-          id: { key: fixture.key, accountId: IDENTITY.id },
-          value: newPick,
-        });
-        await fixture.state.flush();
+        }),
+      ).resolves.toMatchObject({ outcome: "accepted" });
+      expect(fixture.session.get().token).toBe(token);
+      expect(fixture.admissions.current().admissionId).toBeGreaterThan(
+        oldAdmission,
+      );
 
-        const fresh = new DesktopStateService({
-          directory: join(homeDir, "desktop-state"),
-          routes: DESKTOP_STATE_ROUTES,
-          fs: nodeDesktopStateFs,
-          clock: new FakeClock(0),
-          logger: new RecordingLogger(),
-          readAccountRetirements: () => watcher.readAccountRetirements(),
-        });
-        const read = await fresh.loadAccount({
-          requestId: "replacement-after-restart",
+      const newAdmission = fixture.admissions.current().admissionId;
+      const load = await fixture.invoke(
+        RunnerHostInvoke.desktopStateLoadAccount,
+        {
+          requestId: "successor-account-load",
+          admissionId: newAdmission,
           accountId: IDENTITY.id,
           importReport: { kind: "complete", values: {} },
           emailImport: null,
-          admit: () => true,
-          stillAdmitted: () => true,
-        });
-        expect(read?.records[fixture.key]?.value).toEqual(newPick);
-        expect(existsSync(path(b.id))).toBe(true);
-      } finally {
-        await fixture.dispose();
-      }
-    },
-    60_000,
-  );
+        },
+      );
+      expect(load).toMatchObject({
+        kind: "loaded",
+        records: { [fixture.key]: { value: null } },
+      });
+      const newPick = {
+        version: 1,
+        state: { harness: "successor-pick" },
+      };
+      await fixture.invoke(RunnerHostInvoke.desktopStateSetItem, {
+        requestId: "successor-edit",
+        admissionId: newAdmission,
+        id: { key: fixture.key, accountId: IDENTITY.id },
+        value: newPick,
+      });
+      await fixture.state.flush();
+
+      const reopened = new DesktopStateService({
+        directory: join(homeDir, "desktop-state"),
+        routes: DESKTOP_STATE_ROUTES,
+        fs: nodeDesktopStateFs,
+        clock: new FakeClock(0),
+        logger: new RecordingLogger(),
+      });
+      const read = await reopened.loadAccount({
+        requestId: "successor-after-restart",
+        accountId: IDENTITY.id,
+        importReport: { kind: "complete", values: {} },
+        emailImport: null,
+        admit: () => true,
+        stillAdmitted: () => true,
+      });
+      expect(read?.records[fixture.key]?.value).toEqual(newPick);
+    } finally {
+      await fixture.dispose();
+    }
+  }, 60_000);
 
   it("resolves the env-scoped cliCredentialsPath (never slot-scoped)", () => {
     const path = credentialsPath();
@@ -3691,14 +3466,9 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     expect(await relaunched.get()).toBeNull();
   });
 
-  // A sign-out marker that cannot be written no longer blocks sign-out, and
-  // the account's records are still retired: the receipt is in the WAL.
-  it.each([
-    "in the app",
-    "by the CLI while the app runs",
-    "by the CLI while the app is closed",
-  ] as const)(
-    "retires an account signed out %s past an unwritable sign-out marker",
+  // A missing durable marker does not block the live removal notification.
+  it.each(["in the app", "by the CLI while the app runs"] as const)(
+    "publishes a live removal for an account signed out %s past an unwritable marker",
     async (where) => {
       const { createCredentialsMutationStore } =
         await import("@traycer/protocol/config/credentials-mutation");
@@ -3722,11 +3492,8 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       );
       expect((await app.get())?.token).toBe("marker-tok");
       mkdirSync(credentialsSignOutGenerationPath(path));
-      const removed =
-        Promise.withResolvers<RemovedAccountCredentials["accountRetirement"]>();
-      const stop = app.onCredentialRemoved(({ accountRetirement }) => {
-        removed.resolve(accountRetirement);
-      });
+      const removed = Promise.withResolvers<RemovedAccountCredentials>();
+      const stop = app.onCredentialRemoved(removed.resolve);
 
       try {
         if (where === "in the app") {
@@ -3734,17 +3501,13 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
             "deleted",
           );
         } else {
-          if (where === "by the CLI while the app is closed") app.dispose();
           expect((await cli.signOut(null, undefined)).outcome).toBe("deleted");
         }
-        const accountHash = credentialAccountHash(IDENTITY.id);
-        if (where !== "by the CLI while the app is closed") {
-          expect(await removed.promise).toMatchObject({ accountHash });
-        }
-
-        // The next launch reads the same receipt from the WAL.
-        const receipts = (await makeStore().readAccountRetirements()).receipts;
-        expect(receipts).toEqual([expect.objectContaining({ accountHash })]);
+        expect(await removed.promise).toMatchObject({
+          accountId: IDENTITY.id,
+          legacyEmail: IDENTITY.email,
+        });
+        expect((await removed.promise).accountRetirement).toBeUndefined();
       } finally {
         stop();
         cli.dispose();
@@ -4549,186 +4312,85 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       }
     }, 60_000);
 
-    it.each([
-      "undone",
-      "signed out during a transient journal read error",
-      "signed out during a transient journal rename error",
-    ] as const)(
-      "does not retire the previous account when an unseen successor is %s",
-      async (removal) => {
-        const writer = new FileTokenStore({
-          environment: ENVIRONMENT,
-          authnBaseUrl: AUTHN_BASE_URL,
-          watchImpl: (directory) => watch(directory, () => undefined),
-        });
-        await waitForCredentialReserve(credentialsPath());
-        const notify = Promise.withResolvers<() => void>();
-        const watcher = new FileTokenStore({
-          environment: ENVIRONMENT,
-          authnBaseUrl: AUTHN_BASE_URL,
-          watchImpl: (directory, listener) => {
-            notify.resolve(() =>
-              listener("rename", basename(credentialsPath())),
-            );
-            return watch(directory, () => undefined);
-          },
-        });
-        stores.push(writer, watcher);
+    it("does not retire the previous account when an unseen successor is undone", async () => {
+      const writer = new FileTokenStore({
+        environment: ENVIRONMENT,
+        authnBaseUrl: AUTHN_BASE_URL,
+        watchImpl: (directory) => watch(directory, () => undefined),
+      });
+      await waitForCredentialReserve(credentialsPath());
+      const notify = Promise.withResolvers<() => void>();
+      const watcher = new FileTokenStore({
+        environment: ENVIRONMENT,
+        authnBaseUrl: AUTHN_BASE_URL,
+        watchImpl: (directory, listener) => {
+          notify.resolve(() => listener("rename", basename(credentialsPath())));
+          return watch(directory, () => undefined);
+        },
+      });
+      stores.push(writer, watcher);
+      await writer.signIn(
+        { token: "previous", refreshToken: "fixture-refresh" },
+        IDENTITY,
+      );
+      expect((await watcher.get())?.token).toBe("previous");
+      const state = await registerAccountRetirement(
+        watcher,
+        "previous",
+        undefined,
+      );
+      try {
         await writer.signIn(
-          { token: "previous", refreshToken: "fixture-refresh" },
-          IDENTITY,
+          { token: "successor", refreshToken: "fixture-refresh" },
+          { ...IDENTITY, id: "other-user" },
         );
-        expect((await watcher.get())?.token).toBe("previous");
-        const state = await registerAccountRetirement(
-          watcher,
-          "previous",
-          undefined,
-        );
+        const lock = await acquireCredentialsLock({
+          lockPath: credentialsPath() + ".lock",
+          reason: "defer retirement evidence",
+          waitMs: 2_000,
+          pollIntervalMs: 50,
+          signal: null,
+        });
+        if (!lock.acquired) throw new Error("Credential lock was not acquired");
         try {
-          await writer.signIn(
-            { token: "successor", refreshToken: "fixture-refresh" },
-            { ...IDENTITY, id: "other-user" },
-          );
-          const lock = await acquireCredentialsLock({
-            lockPath: credentialsPath() + ".lock",
-            reason: "defer retirement evidence",
-            waitMs: 2_000,
-            pollIntervalMs: 50,
-            signal: null,
-          });
-          if (!lock.acquired)
-            throw new Error("Credential lock was not acquired");
-          try {
-            expect((await watcher.get())?.token).toBe("successor");
-          } finally {
-            await lock.handle.release();
-          }
-          if (removal === "undone") {
-            expect(await writer.deleteIfToken("successor")).toBe("deleted");
-          } else {
-            const path = credentialsRetirementsPath(credentialsPath());
-            let journalReads = 0;
-            let journalRenames = 0;
-            let faultInjected = false;
-            const ioError = Object.assign(
-              new Error("transient journal error"),
-              {
-                code: "EIO",
-              },
-            );
-            if (
-              removal === "signed out during a transient journal read error"
-            ) {
-              diskWriteFault.beforeRead = (file) => {
-                // Skip the recovery preamble and fault the named prepare's first read.
-                if (file === path && ++journalReads === 2) {
-                  faultInjected = true;
-                  throw ioError;
-                }
-              };
-            } else {
-              diskWriteFault.beforeRename = (file) => {
-                if (file === path && ++journalRenames === 1) {
-                  faultInjected = true;
-                  throw ioError;
-                }
-              };
-            }
-            const retryScheduled = Promise.withResolvers<void>();
-            vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-            const setTimer = globalThis.setTimeout;
-            const timer = vi
-              .spyOn(globalThis, "setTimeout")
-              .mockImplementation((callback, delay, ...args) => {
-                if (faultInjected && delay === 20) retryScheduled.resolve();
-                return setTimer(callback, delay, ...args);
-              });
-            try {
-              const deletion = writer.deleteIfAccount(
-                "other-user",
-                "successor",
-              );
-              // A mutation without the retry may finish without setting a timer.
-              await Promise.race([retryScheduled.promise, deletion]);
-              await vi.advanceTimersByTimeAsync(20);
-              expect(await deletion).toMatchObject({
-                kind: "deleted",
-                accountId: "other-user",
-              });
-            } finally {
-              diskWriteFault.beforeRead = null;
-              diskWriteFault.beforeRename = null;
-              timer.mockRestore();
-              vi.useRealTimers();
-            }
-            if (removal === "signed out during a transient journal read error")
-              expect(journalReads).toBeGreaterThan(2);
-            expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject({
-              receipts: [{ accountHash: credentialAccountHash("other-user") }],
-              pending: null,
-            });
-          }
-          const receipts =
-            removal === "undone"
-              ? []
-              : [
-                  expect.objectContaining({
-                    accountHash: credentialAccountHash("other-user"),
-                  }),
-                ];
-          const changed = Promise.withResolvers<TokenStoreChange>();
-          const published =
-            Promise.withResolvers<CredentialRetirementHistory>();
-          const onHistory = vi.fn(
-            (history: CredentialRetirementHistory | null) => {
-              if (history !== null) published.resolve(history);
-            },
-          );
-          watcher.onAccountRetirements(onHistory);
-          watcher.subscribe(changed.resolve);
-          const deliver = await notify.promise;
-          if (removal === "undone") {
-            const holder = await acquireCredentialsLock({
-              lockPath: credentialsPath() + ".lock",
-              reason: "defer history after undo",
-              waitMs: 2_000,
-              pollIntervalMs: 50,
-              signal: null,
-            });
-            if (!holder.acquired)
-              throw new Error("Credential lock was not acquired");
-            vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-            try {
-              deliver();
-              await vi.advanceTimersByTimeAsync(50);
-              expect((await changed.promise).present).toBe(false);
-              expect(onHistory).not.toHaveBeenCalled();
-              await holder.handle.release();
-              await advanceCredentialWatchRetry(1_000);
-              expect((await published.promise).receipts).toEqual(receipts);
-            } finally {
-              vi.useRealTimers();
-              await holder.handle.release();
-            }
-          } else {
-            deliver();
-            expect((await changed.promise).present).toBe(false);
-            expect(onHistory).toHaveBeenCalledWith(
-              expect.objectContaining({ receipts }),
-            );
-          }
-          expect(
-            (await state.readAccount())?.records[state.key]?.value,
-          ).toEqual(state.picks);
-          expect((await watcher.readAccountRetirements()).receipts).toEqual(
-            receipts,
-          );
+          expect((await watcher.get())?.token).toBe("successor");
         } finally {
-          await state.dispose();
+          await lock.handle.release();
         }
-      },
-      60_000,
-    );
+        expect(await writer.deleteIfToken("successor")).toBe("deleted");
+        const changed = Promise.withResolvers<TokenStoreChange>();
+        const removal = vi.fn();
+        watcher.onCredentialRemoved(removal);
+        watcher.subscribe(changed.resolve);
+        const deliver = await notify.promise;
+        const holder = await acquireCredentialsLock({
+          lockPath: credentialsPath() + ".lock",
+          reason: "defer the absence read after undo",
+          waitMs: 2_000,
+          pollIntervalMs: 50,
+          signal: null,
+        });
+        if (!holder.acquired)
+          throw new Error("Credential lock was not acquired");
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        try {
+          deliver();
+          await vi.advanceTimersByTimeAsync(50);
+          expect((await changed.promise).present).toBe(false);
+          expect(removal).not.toHaveBeenCalled();
+          await holder.handle.release();
+          await advanceCredentialWatchRetry(1_000);
+        } finally {
+          vi.useRealTimers();
+          await holder.handle.release();
+        }
+        expect((await state.readAccount())?.records[state.key]?.value).toEqual(
+          state.picks,
+        );
+      } finally {
+        await state.dispose();
+      }
+    }, 60_000);
 
     it("reports unavailable retirement evidence when sign-in holds an unresolved intent", async () => {
       const store = new FileTokenStore({
