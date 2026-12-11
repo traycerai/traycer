@@ -42,6 +42,7 @@ const signOutSyncProbe = vi.hoisted(() => ({
   directoryPath: "",
   sidecarPath: "",
   credentialsPath: "",
+  failBeforeUnlink: false,
   failAfterUnlink: false,
   unlinked: false,
   events: [] as string[],
@@ -71,7 +72,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
               ? "prepared-sync"
               : "unprepared-sync",
         );
-        if (signOutSyncProbe.unlinked && signOutSyncProbe.failAfterUnlink)
+        if (
+          (signOutSyncProbe.unlinked && signOutSyncProbe.failAfterUnlink) ||
+          (!signOutSyncProbe.unlinked && signOutSyncProbe.failBeforeUnlink)
+        )
           throw Object.assign(new Error("simulated directory sync failure"), {
             code: "EIO",
           });
@@ -119,6 +123,7 @@ describe("credentials mutation store", () => {
     signOutSyncProbe.directoryPath = "";
     signOutSyncProbe.sidecarPath = "";
     signOutSyncProbe.credentialsPath = "";
+    signOutSyncProbe.failBeforeUnlink = false;
     signOutSyncProbe.failAfterUnlink = false;
     signOutSyncProbe.unlinked = false;
     signOutSyncProbe.events.length = 0;
@@ -287,6 +292,58 @@ describe("credentials mutation store", () => {
         expect(result.outcome).toBe("deleted");
         expect(existsSync(credentialsPath)).toBe(false);
         expect(signOutSyncProbe.events).toEqual([
+          "prepared-sync",
+          "credential-unlink",
+          "finalized-sync",
+        ]);
+      },
+    );
+
+    it.skipIf(isWindows)(
+      "keeps credentials when prepare sync fails, then syncs again before recovery unlinks",
+      async () => {
+        const store = makeStore(refreshStub(rotateOk).fn);
+        await seedSignedIn(store);
+        signOutSyncProbe.directoryPath = dirname(metaPath);
+        signOutSyncProbe.sidecarPath = metaPath;
+        signOutSyncProbe.credentialsPath = credentialsPath;
+        signOutSyncProbe.failBeforeUnlink = true;
+
+        expect((await store.signOut(null, undefined)).outcome).toBe(
+          "commit-failed",
+        );
+        expect(existsSync(credentialsPath)).toBe(true);
+        expect(signOutSyncProbe.events).not.toContain("credential-unlink");
+
+        const failedPrepareSyncs = signOutSyncProbe.events.filter(
+          (event) => event === "prepared-sync",
+        ).length;
+        await expect(
+          runInitGate({
+            paths: { credentialsPath, metaPath },
+            lockPath,
+            waitMs: 500,
+            pollIntervalMs: 15,
+          }),
+        ).resolves.toBe("unavailable");
+        expect(existsSync(credentialsPath)).toBe(true);
+        expect(
+          signOutSyncProbe.events.filter((event) => event === "prepared-sync")
+            .length,
+        ).toBeGreaterThan(failedPrepareSyncs);
+        expect(signOutSyncProbe.events).not.toContain("credential-unlink");
+
+        signOutSyncProbe.failBeforeUnlink = false;
+        await expect(
+          runInitGate({
+            paths: { credentialsPath, metaPath },
+            lockPath,
+            waitMs: 500,
+            pollIntervalMs: 15,
+          }),
+        ).resolves.toBe("ready");
+        expect(existsSync(credentialsPath)).toBe(false);
+        expect(signOutSyncProbe.events.slice(-3)).toEqual([
           "prepared-sync",
           "credential-unlink",
           "finalized-sync",

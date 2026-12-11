@@ -334,6 +334,9 @@ async function recoverPendingCore(args: {
   if (pending === null) return state;
 
   if (pending.op === "signOut") {
+    if (pending.undoTokenDigest === undefined) {
+      await syncCredentialsDirectory(paths.metaPath);
+    }
     await deleteCredentialsFile(paths.credentialsPath);
     // A sign-out prepared by a released writer still commits an invalidation.
     const epoch = Math.max(
