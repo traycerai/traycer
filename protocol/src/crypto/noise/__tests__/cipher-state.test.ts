@@ -110,6 +110,22 @@ describe("CipherState key replacement", () => {
     );
   });
 
+  it("clears the slice it was handed that overlapped its old key, and keeps the new key's bytes", async () => {
+    const buf = new Uint8Array(48).fill(7);
+    const cipher = new CipherState(buf.subarray(0, 32));
+    const handed = buf.subarray(16, 48);
+    const expected = handed.slice();
+
+    cipher.initializeKey(handed);
+
+    const sealed = await cipher.encryptWithAd(AD, PLAINTEXT);
+    await expect(
+      new CipherState(expected).decryptWithAd(AD, sealed),
+    ).resolves.toEqual(PLAINTEXT);
+    cipher.wipe();
+    expect(buf).toEqual(new Uint8Array(48));
+  });
+
   it("rejects a rekey overtaken by a re-initialisation with the same buffer", async () => {
     const key = KEY.slice();
     const cipher = new CipherState(key);
