@@ -12,9 +12,9 @@ import {
 import { vi } from "vitest";
 import {
   hostRpcRegistry,
-  HostRuntimeProvider,
   type HostRpcRegistry,
-} from "@/lib/host";
+} from "@traycer/protocol/host/index";
+import { HostRuntimeProvider } from "@/lib/host/runtime";
 import { useHostBinding } from "@/lib/host/runtime";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";

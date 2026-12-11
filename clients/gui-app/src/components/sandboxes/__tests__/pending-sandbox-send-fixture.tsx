@@ -132,6 +132,7 @@ import { PaneOpener } from "@/components/epic-canvas/canvas/pane-opener";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
 
 import type { HostOptions } from "@/components/settings/host-scope/use-host-options";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 
 // The canvas's modules extend dnd-kit's sensors when they load, so the
 // module keeps its real exports and only the hooks are replaced.
@@ -356,6 +357,7 @@ export interface HostAnswers {
 
 const mocks = vi.hoisted(() => ({
   useRuntimeBinding: false,
+  runtimeBinding: null as HostRuntimeBinding<HostRpcRegistry> | null,
   /** The hosts the task lists; none unless a case names a sandbox. */
   taskHosts: [] as TaskHostRow[],
   /** What each host's `harnesses` and `providers` queries answer. */
@@ -869,19 +871,10 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   };
 });
 
-vi.mock("@/lib/host/runtime", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/host/runtime")>();
-  return {
-    ...actual,
-    useHostClient: () =>
-      mocks.useRuntimeBinding ? actual.useHostClient() : null,
-    useHostBinding: () =>
-      mocks.useRuntimeBinding ? actual.useHostBinding() : hostBinding,
-    // The failed line's real actions read the control plane through it.
-    useAuthService: () =>
-      mocks.useRuntimeBinding ? actual.useAuthService() : hostBinding.auth,
-  };
-});
+vi.mock("@/lib/host", () => ({
+  useHostBinding: () =>
+    mocks.useRuntimeBinding ? mocks.runtimeBinding : hostBinding,
+}));
 
 // The real TabHostProvider mounts a draft mirror that needs a live stream client.
 // Only the mount is replaced: it records the host each mirror would bind.
@@ -1313,6 +1306,7 @@ export function mountWithBillingRuntime() {
       hostId={SANDBOX_HOST}
       queryClient={client}
       onBinding={(binding) => {
+        mocks.runtimeBinding = binding;
         vi.spyOn(binding.auth, "getTeamEnvironment").mockImplementation(() =>
           hostBinding.auth.getTeamEnvironment(),
         );
@@ -1355,6 +1349,7 @@ export function mountInTileBoundToWithBillingRuntime(tileHostId: string) {
       hostId={SANDBOX_HOST}
       queryClient={client}
       onBinding={(binding) => {
+        mocks.runtimeBinding = binding;
         vi.spyOn(binding.auth, "getTeamEnvironment").mockImplementation(() => {
           return hostBinding.auth.getTeamEnvironment();
         });
@@ -1399,6 +1394,7 @@ export function mountInChatWithBillingRuntime(chatId: string) {
       hostId={SANDBOX_HOST}
       queryClient={client}
       onBinding={(binding) => {
+        mocks.runtimeBinding = binding;
         vi.spyOn(binding.auth, "getTeamEnvironment").mockImplementation(() =>
           hostBinding.auth.getTeamEnvironment(),
         );
@@ -1587,6 +1583,7 @@ afterEach(async () => {
 
 beforeEach(() => {
   mocks.useRuntimeBinding = false;
+  mocks.runtimeBinding = null;
   // Every team has answered, so a row no team holds is the person's own; `null`
   // means the teams are unknown.
   mocks.authUser = createAuthenticatedUserFixture(undefined);
@@ -1691,6 +1688,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   mocks.useRuntimeBinding = false;
+  mocks.runtimeBinding = null;
   useAuthStore.getState().setSignedOut();
 });
 
