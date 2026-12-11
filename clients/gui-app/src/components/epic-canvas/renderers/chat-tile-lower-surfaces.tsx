@@ -1252,6 +1252,7 @@ function ComposerSurface(props: {
   if (model.runtime.restoredDraft) {
     return (
       <>
+        {/* Keep the live slot at its settled index through the first snapshot. */}
         {null}
         <LiveChatComposer
           model={model}

@@ -482,7 +482,7 @@ function HostReadinessControllerContents(props: {
   if (nextStartPageAwaitingHost !== startPageAwaitingHost) {
     setStartPageAwaitingHost(nextStartPageAwaitingHost);
   }
-  const restoredEditorAwaitingHost = admitsStartPageBeforeHost({
+  const restoredEditorAdmitted = admitsStartPageBeforeHost({
     startPageShown: props.restoredChatShown && !hasBeenDefaultHostReady,
     shellAdmitted: props.shellAdmitted,
     requestContextRestored,
@@ -490,6 +490,10 @@ function HostReadinessControllerContents(props: {
     removalChecked: bootRemovalChecked(props.lifecycle),
     readiness: computerReadiness,
   });
+  const restoredEditorAwaitingHost = useRestoredEditorWait(
+    restoredEditorAdmitted,
+    waitEnded || hasBeenDefaultHostReady,
+  );
 
   const controller = useMemo<HostReadinessController>(
     () => ({
@@ -513,6 +517,14 @@ function HostReadinessControllerContents(props: {
       {props.children}
     </HostReadinessControllerContext.Provider>
   );
+}
+
+/** Leaving the restored tile while the host starts must keep the app mounted. */
+function useRestoredEditorWait(admitted: boolean, waitEnded: boolean): boolean {
+  const [waiting, setWaiting] = useState(false);
+  const nextWaiting = !waitEnded && (waiting || admitted);
+  if (waiting !== nextWaiting) setWaiting(nextWaiting);
+  return nextWaiting;
 }
 
 /**

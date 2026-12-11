@@ -965,6 +965,9 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
       <div
         data-testid="pool-controller-probe"
         data-awaiting-host={String(controller.startPageAwaitingHost)}
+        data-restored-editor-wait={String(
+          controller.restoredEditorAwaitingHost === true,
+        )}
         data-has-been-ready={String(controller.hasBeenDefaultHostReady)}
         data-stage={controller.defaultHostPresentation.stage}
       />
@@ -1091,6 +1094,7 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
 
   async function mountPoolScenario(options: {
     readonly initialStartPageShown: boolean;
+    readonly initialRestoredChatShown?: boolean;
     readonly deferRemoval: boolean;
     readonly withLandingComposer: boolean;
     readonly onCommit:
@@ -1167,7 +1171,7 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
     const stableRemoteFetcher = () =>
       Promise.resolve({ kind: "hosts" as const, entries: [] });
 
-    function renderTree(startPageShown: boolean) {
+    function renderTree(startPageShown: boolean, restoredChatShown: boolean) {
       return (
         <RunnerHostContext.Provider value={runnerHost}>
           <QueryClientProvider client={queryClient}>
@@ -1185,8 +1189,14 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
                     onConfigureShell={() => undefined}
                     onOpenSettings={() => undefined}
                     startPageShown={startPageShown}
+                    restoredChatShown={restoredChatShown}
                   >
                     <ControllerProbe onCommit={options.onCommit} />
+                    {options.initialRestoredChatShown ? (
+                      <DefaultHostReadyGate>
+                        <input aria-label="Restored draft" />
+                      </DefaultHostReadyGate>
+                    ) : null}
                     {options.withLandingComposer ? (
                       <DefaultHostReadyGate>
                         <LandingComposer
@@ -1206,7 +1216,12 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
       );
     }
 
-    const view = render(renderTree(options.initialStartPageShown));
+    const view = render(
+      renderTree(
+        options.initialStartPageShown,
+        options.initialRestoredChatShown === true,
+      ),
+    );
     cleanups.push(() => {
       act(() => poolSessionPresence.sessionLost(POOL_HOST_ID, sessionId));
       queryClient.clear();
@@ -1305,7 +1320,10 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
       serveLocalHost,
       loseLocalHost,
       setStartPageShown: (startPageShown: boolean) => {
-        view.rerender(renderTree(startPageShown));
+        view.rerender(renderTree(startPageShown, false));
+      },
+      setRestoredChatShown: (restoredChatShown: boolean) => {
+        view.rerender(renderTree(false, restoredChatShown));
       },
       probe: () => screen.getByTestId("pool-controller-probe"),
     };
@@ -1321,6 +1339,45 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
       onCommit: null,
     });
   }
+
+  it("keeps the admitted restored editor mounted when selection moves before the host answers", async () => {
+    const scenario = await mountPoolScenario({
+      initialStartPageShown: false,
+      initialRestoredChatShown: true,
+      deferRemoval: false,
+      withLandingComposer: false,
+      onCommit: null,
+    });
+    act(() => scenario.publishFleetTarget());
+    await waitFor(() => {
+      expect(scenario.probe().getAttribute("data-restored-editor-wait")).toBe(
+        "true",
+      );
+    });
+    expect(scenario.probe().getAttribute("data-has-been-ready")).toBe("false");
+    const editor = screen.getByRole("textbox", { name: "Restored draft" });
+    fireEvent.change(editor, { target: { value: "unsent during startup" } });
+
+    scenario.setRestoredChatShown(false);
+    expect(scenario.probe().getAttribute("data-restored-editor-wait")).toBe(
+      "true",
+    );
+    expect(screen.queryByRole("textbox", { name: "Restored draft" })).toBe(
+      editor,
+    );
+    expect(editor).toHaveProperty("value", "unsent during startup");
+
+    act(() => scenario.serveLocalHost());
+    await waitFor(() => {
+      expect(scenario.probe().getAttribute("data-restored-editor-wait")).toBe(
+        "false",
+      );
+      expect(scenario.probe().getAttribute("data-has-been-ready")).toBe("true");
+    });
+    expect(screen.getByRole("textbox", { name: "Restored draft" })).toBe(
+      editor,
+    );
+  });
 
   it("Timing A: keeps startPageAwaitingHost armed when pool connects during local boot, clears when local host serves, and never re-arms on disconnect", async () => {
     const scenario = await mountPoolProbe({

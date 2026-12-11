@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { shallow } from "zustand/shallow";
 import {
   ChatAttachmentScopeContext,
   type ChatAttachmentScopeValue,
@@ -248,7 +249,17 @@ export function RestoredChatComposerOwner(props: {
           if (placement.release(slot)) setLive(null);
         };
       },
-      update: setLive,
+      update: (next) => {
+        setLive((previous) => {
+          if (
+            previous !== null &&
+            shallow(previous.input, next.input) &&
+            shallow(previous.contexts, next.contexts)
+          )
+            return previous;
+          return next;
+        });
+      },
       refused,
       settle: (writable) => {
         if (!placement.trySettle()) return;
@@ -272,6 +283,13 @@ export function RestoredChatComposerOwner(props: {
           showPending,
         });
   const contexts = live?.contexts ?? inherited;
+  const dropClaim = contexts.drop?.claim;
+  const drop = useMemo<ComposerDropScopeBinding | null>(() => {
+    if (dropClaim === undefined) return null;
+    // A portal's events follow the composer owner. Keep both its frame
+    // handling and the pane's claim.
+    return { claim: dropClaim, eventsReachPane: false };
+  }, [dropClaim]);
   return (
     <RestoredComposerContext value={owner}>
       {props.children}
@@ -281,18 +299,7 @@ export function RestoredChatComposerOwner(props: {
             <TabHostContext value={binding.hostId}>
               <ComposerStartupTileContext value={binding.tile}>
                 <ChatAttachmentScopeContext value={contexts.attachments}>
-                  <ComposerDropScopeContext
-                    value={
-                      contexts.drop === null
-                        ? null
-                        : {
-                            claim: contexts.drop.claim,
-                            // A portal's synthetic events follow the composer owner.
-                            // Keep the frame's handling as well as the pane's claim.
-                            eventsReachPane: false,
-                          }
-                    }
-                  >
+                  <ComposerDropScopeContext value={drop}>
                     <ChatComposerBannerPortalContext
                       value={contexts.bannerHost}
                     >
@@ -461,6 +468,6 @@ function RestoredComposerSlot(props: {
   }, [owner]);
   useLayoutEffect(() => {
     owner.update({ input, contexts });
-  });
+  }, [owner, input, contexts]);
   return <div ref={slot} className="contents" />;
 }
