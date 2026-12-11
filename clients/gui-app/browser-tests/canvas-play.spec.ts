@@ -193,6 +193,12 @@ test.describe("fullscreen steps through the reading order", () => {
       "data-canvas-fullscreen",
       "true",
     );
+
+    // The board just stepped away from is hidden, and the keyboard must not
+    // stay with it: with no click in between, a second press has to step
+    // again instead of going to A's hidden frame.
+    await page.keyboard.press("ArrowLeft");
+    await expect(fullscreenBoardChoice(page)).toHaveText("A");
   });
 });
 
