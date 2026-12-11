@@ -14,7 +14,7 @@ import { seeButNotChangeLine } from "@/components/settings/members/copy";
 import { InviteAcceptDialog } from "@/components/settings/members/invite-accept-dialog";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import {
   cancelEnvironmentInvitationReads,
   useEnvironmentInvitationsEntryHash,
@@ -26,7 +26,10 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
 import { TeamReadFailed } from "./team-read-failed";
 import { useConfigurationRevision } from "@/hooks/environment/use-configuration-revision";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import { useWindowHostOwnership } from "@/hooks/environment/use-window-host-is-team-computer";
+import {
+  usePhysicalHostOwnership,
+  useWindowHostOwnership,
+} from "@/hooks/environment/use-window-host-is-team-computer";
 
 /** The team is gone from the person's memberships: they were removed from it. */
 function noLongerInLine(teamName: string): string {
@@ -106,7 +109,11 @@ export function ConfigurationSourceBoundary(props: {
   const viewerId = useCloudChatViewerId();
   // Until the registry answers, Personal stays read-only as on a team's
   // computer.
-  const onTeamComputer = useWindowHostOwnership() !== "not-team";
+  const windowOwnership = useWindowHostOwnership();
+  const physicalOwnership = usePhysicalHostOwnership();
+  const onTeamComputer =
+    (props.section === "permissions" ? physicalOwnership : windowOwnership) !==
+    "not-team";
   const list = useEnvironmentListQuery(true);
   const descriptor = list.data?.environments.find((entry) =>
     target.kind === "team"
@@ -192,18 +199,52 @@ export function ConfigurationSourceBoundary(props: {
       key={JSON.stringify([viewerId, descriptor.environmentId])}
       value={source}
     >
-      {source.kind === "pool" &&
-      !(
-        props.section === "providers" && canManageTeamProviderAccounts(source)
-      ) &&
-      (!mayChangeConfiguration(source.effectiveRole) ||
-        source.transportReadOnly) ? (
-        <p className="px-5 pt-5 text-ui-sm text-muted-foreground">
-          {seeButNotChangeLine(descriptor.label)}
-        </p>
-      ) : null}
+      <ConfigurationAuthorityLine
+        source={source}
+        section={props.section}
+        label={descriptor.label}
+        readFailed={listFailed}
+        onRetry={() => void list.refetch()}
+      />
       {props.children}
     </ConfigurationSourceContext.Provider>
+  );
+}
+
+/**
+ * The line above a page whose configuration the person may not change. A
+ * team role that a failed re-read made unknown is the read failure with its
+ * Retry, not a claim that the person can only see: writes stay fenced until
+ * the role is read again.
+ */
+function ConfigurationAuthorityLine(props: {
+  readonly source: ConfigurationSource;
+  readonly section: SettingsSectionId | null;
+  readonly label: string;
+  /** The configuration list's last re-read failed. */
+  readonly readFailed: boolean;
+  readonly onRetry: () => void;
+}): ReactNode {
+  const { source } = props;
+  if (source.kind !== "pool") return null;
+  if (props.section === "providers" && canManageTeamProviderAccounts(source))
+    return null;
+  if (mayChangeConfiguration(source.effectiveRole) && !source.transportReadOnly)
+    return null;
+  if (props.readFailed && source.configuration === "team") {
+    return (
+      <div className="px-5 pt-5">
+        <TeamReadFailed
+          message="Couldn't read these settings."
+          onRetry={props.onRetry}
+        />
+      </div>
+    );
+  }
+  return (
+    <p className="px-5 pt-5 text-ui-sm text-muted-foreground">
+      {seeButNotChangeLine(props.label)}
+    </p>
   );
 }
 
@@ -251,6 +292,35 @@ function labelToRemember(
   )
     return null;
   return { environmentId, label: listed };
+}
+
+/**
+ * The gone-team rule for a team pick on a page that mounts no configuration
+ * boundary (outside the Environment group): the same removal, invitation and
+ * toast, so a pick restored onto a team the person has left does not wait
+ * for an Environment page to turn into Personal.
+ */
+export function GoneTeamPickUpkeep(props: {
+  readonly environmentId: string;
+}): ReactNode {
+  const { environmentId } = props;
+  const list = useEnvironmentListQuery(true);
+  const descriptor = list.data?.environments.find(
+    (entry) =>
+      entry.environmentId === environmentId &&
+      entry.ownerKind === "organization",
+  );
+  const target = useMemo<CloudConfigurationTarget>(
+    () => ({ kind: "team", environmentId }),
+    [environmentId],
+  );
+  useGoneConfiguration({
+    target,
+    listed: descriptor?.label ?? null,
+    settled: !list.isPending && !list.isError,
+    listedAt: list.dataUpdatedAt,
+  });
+  return null;
 }
 
 /**
@@ -422,8 +492,12 @@ function useGoneConfiguration(input: {
     // The selection is a store every page and the picker's trigger read, so
     // it moves after the render that found the team gone, never during it. It
     // moves whether or not the team can be named: no page can read it. The
-    // surface stays where the person is; its page answers for Personal.
-    setPickUnprompted(PERSONAL_PICK);
+    // surface stays where the person is; its page answers for Personal. Only
+    // while the gone team is still the pick: a newer pick is left alone.
+    const current = useSettingsEnvironmentPickStore.getState().pick;
+    if (current?.kind === "team" && current.environmentId === goneId) {
+      setPickUnprompted(PERSONAL_PICK);
+    }
   }, [goneId, label, setPickUnprompted]);
 
   return { invitation };
@@ -434,7 +508,6 @@ function InvitedInstead(props: {
   readonly invitation: EnvironmentInvitation;
 }): ReactNode {
   const [reviewing, setReviewing] = useState(false);
-  const setPick = useSettingsEnvironmentPickStore((state) => state.setPick);
   return (
     <div className="flex flex-wrap items-center gap-2">
       <p role="status" className="text-ui-sm text-muted-foreground">
@@ -451,10 +524,7 @@ function InvitedInstead(props: {
       <InviteAcceptDialog
         invitation={reviewing ? props.invitation : null}
         onClose={() => setReviewing(false)}
-        onAccepted={(environmentId) => {
-          setReviewing(false);
-          setPick({ kind: "team", environmentId });
-        }}
+        onAccepted={() => setReviewing(false)}
       />
     </div>
   );

@@ -7,6 +7,7 @@ import {
   statfs,
 } from "node:fs/promises";
 import { homedir } from "node:os";
+import { setTimeout as sleep } from "node:timers/promises";
 import { dirname } from "node:path";
 import { clientProcessIncarnationProbe } from "@traycer-clients/shared/host-lock/data-migration-admission";
 import type { ProcessIncarnationProbe } from "@traycer/protocol/config/data-migration-admission";
@@ -36,6 +37,10 @@ import { isPackagedRun } from "../../store/well-known-cli";
 import { windowsCliEntryImage } from "../../store/windows-cli-entry-image";
 import { regularFileSha256 } from "./installed-participants";
 import { layoutUnderRoot } from "../external-actions/ledger";
+import {
+  windowsMoveTask,
+  type MoveTask,
+} from "../external-actions/windows-move-task";
 import type { EngineCheckpoint, EngineProgress } from "./engine-types";
 import {
   createMaintenanceClient,
@@ -53,6 +58,11 @@ import {
   windowsServiceRelocationPort,
   type ServiceRelocationPort,
 } from "./service-port";
+import {
+  handoffWindowsDataMove,
+  type WindowsHostStopHandoff,
+} from "../../service/windows-host-stop";
+import type { WindowsHandoffRequest } from "../../service/windows-handoff-record";
 
 /**
  * Everything the migration engine reads from or does to the machine, behind
@@ -78,6 +88,11 @@ export type MigrationEngineDeps = {
   } | null>;
   readonly maintenance: MaintenanceClient;
   readonly services: ServiceRelocationPort;
+  readonly moveTask: MoveTask | null;
+  readonly handoffMove?: (
+    request: Extract<WindowsHandoffRequest, { kind: "move" }>,
+    sourceRoot: string,
+  ) => Promise<WindowsHostStopHandoff | null>;
   readonly census: RootUserCensus;
   readonly destination: DestinationPreparer;
   readonly secureBootstrap: (
@@ -88,6 +103,7 @@ export type MigrationEngineDeps = {
   /** The data root THIS process resolved at startup (cleanup must run from the destination). */
   readonly processDataRoot: () => string;
   readonly now: () => string;
+  readonly waitForRetry: (ms: number) => Promise<void>;
   readonly signal: AbortSignal;
   readonly checkpoint: (point: EngineCheckpoint) => Promise<void>;
   readonly progress: (event: EngineProgress) => void;
@@ -256,6 +272,8 @@ export function productionMigrationEngineDeps(input: {
       platform === "win32"
         ? windowsServiceRelocationPort()
         : defaultPosixServiceRelocationPort(),
+    moveTask: platform === "win32" ? windowsMoveTask : null,
+    ...(platform === "win32" ? { handoffMove: handoffWindowsDataMove } : {}),
     census:
       platform === "win32"
         ? windowsRootUserCensus()
@@ -268,6 +286,7 @@ export function productionMigrationEngineDeps(input: {
     freeBytes: volumeFreeBytes,
     processDataRoot: traycerDataRoot,
     now: () => new Date().toISOString(),
+    waitForRetry: (ms) => sleep(ms),
     signal: input.signal,
     checkpoint: () => Promise.resolve(),
     progress: input.progress,

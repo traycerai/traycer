@@ -10,14 +10,13 @@ import { queryClient } from "@/lib/query-client";
 import { hostQueryKeys } from "@/lib/query-keys";
 import {
   applyLandingHostDocument,
-  rememberLandingBlobsOnHost,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { blobHashesOfDocument } from "@/lib/drafts/draft-write-codec";
 import { readDraftBlobsForRecovery } from "@/lib/drafts/draft-blob-transport";
-import { putImageBytesAtHash } from "@/lib/composer/landing-image-store";
-import { RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS } from "@/lib/drafts/draft-capability";
-import { landingDraftIsRetired } from "@/lib/drafts/landing-draft-retirement";
+import { startImageRestore } from "@/lib/composer/landing-image-store";
+import { DRAFT_LIST_OPTIONS } from "@/lib/drafts/draft-capability";
+import { landingDraftAdmission } from "@/lib/drafts/landing-draft-retirement";
 import type { ClosedHeaderTab } from "./history";
 
 /** Keep future live-byte accounting consistent with the bytes actually read. */
@@ -47,8 +46,13 @@ export async function prepareSavedDraft(
   item: Extract<ClosedHeaderTab, { kind: "draft" }>,
   stillCurrent: () => boolean,
 ): Promise<boolean> {
-  const canRestore = (): boolean =>
-    stillCurrent() && !landingDraftIsRetired(item.draftId);
+  const canRestore = (): boolean => {
+    if (!stillCurrent()) return false;
+    const admission = landingDraftAdmission(item.draftId);
+    if (admission === "unavailable")
+      throw new Error("The saved draft is temporarily unavailable.");
+    return admission === "allowed";
+  };
   if (!canRestore()) return false;
   if (
     useLandingDraftStore
@@ -61,18 +65,15 @@ export async function prepareSavedDraft(
   if (item.hostId === null) return false;
   const client = resolveNamedHostClient(getHostBindingSnapshot(), item.hostId);
   if (client === null) throw new Error("The draft's host is unavailable.");
+  const params = { draftIds: [item.draftId] };
   const listed = await queryClient.fetchQuery({
     queryKey: hostQueryKeys.method<HostRpcRegistry, "drafts.list">(
       item.hostId,
       "drafts.list",
-      {},
+      params,
     ),
     queryFn: () =>
-      client.requestAsVersion(
-        "drafts.list",
-        {},
-        RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS,
-      ),
+      client.requestAsVersion("drafts.list", params, DRAFT_LIST_OPTIONS),
     staleTime: 0,
     retry: false,
   });
@@ -102,6 +103,7 @@ async function prepareHostDraft(
   client: DraftBlobClient,
   stillCurrent: () => boolean,
 ): Promise<boolean> {
+  const restore = startImageRestore();
   const hashes = blobHashesOfDocument(document);
   const images = await readDraftBlobsForRecovery(hostId, client, hashes);
   if (!stillCurrent()) return false;
@@ -135,7 +137,7 @@ async function prepareHostDraft(
   try {
     for (const [hash, image] of images) {
       if (!stillCurrent()) return false;
-      if (!(await putImageBytesAtHash(hash, image.bytes)))
+      if (!(await restore.putAtHash(hash, image.bytes)))
         throw new Error("The draft's image could not be verified.");
     }
     if (!stillCurrent()) return false;
@@ -149,15 +151,19 @@ async function prepareHostDraft(
       const sizes = new Map(
         [...images].map(([hash, image]) => [hash, image.bytes.byteLength]),
       );
-      applyLandingHostDocument(
-        { ...document, portable: { ...document.portable, closed: true } },
-        contentWithImageSizes(document.portable.content, sizes),
-      );
-      rememberLandingBlobsOnHost(document.draftId, [...images.keys()]);
+      if (
+        !applyLandingHostDocument(
+          { ...document, portable: { ...document.portable, closed: true } },
+          contentWithImageSizes(document.portable.content, sizes),
+        )
+      )
+        return false;
     }
     return true;
   } finally {
     reservation.release();
+    // The installed draft names what was restored, or nothing will.
+    restore.end();
     scheduleLandingImageReconcile();
   }
 }

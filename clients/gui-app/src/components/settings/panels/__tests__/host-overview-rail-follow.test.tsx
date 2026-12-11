@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { RefObject } from "react";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
+import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
@@ -24,18 +24,27 @@ import {
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 
 const reads = vi.hoisted(() => ({
-  statuses: new Map<string, EnvironmentStatusResponseV11 | null>(),
+  statuses: new Map<string, EnvironmentStatusResponseV13 | null>(),
+  runningHostIds: [] as string[],
 }));
 
 vi.mock(
   "@/components/settings/environment/use-hosts-running-configuration",
   () => ({
     useHostsRunningPersonal: () => ({
-      hosts: [],
+      hosts: reads.runningHostIds.map((hostId) => ({
+        hostId,
+        hostName: hostId,
+        name: hostId,
+        kind: "personal" as const,
+        isThisComputer: false,
+      })),
       state: "ready" as const,
       thisComputerUnread: false,
+      readFailed: false,
       collisions: [],
       retry: () => undefined,
     }),
@@ -57,7 +66,7 @@ vi.mock("@/hooks/environment/use-environment-invitations", () => ({
     mutate: () => undefined,
   }),
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
     data: { environments: [] },
     isError: false,
@@ -94,7 +103,16 @@ const BINDING: EnvironmentHostBinding = {
   canUnbind: false,
 };
 
-function mount(status: EnvironmentStatusResponseV11): void {
+function mount(status: EnvironmentStatusResponseV13): void {
+  mountRail(status, "picker-first");
+}
+
+// The Overview's follow and the dropdown's carry both run in the effects of
+// one commit, so which is mounted first decides which runs first.
+function mountRail(
+  status: EnvironmentStatusResponseV13,
+  order: "picker-first" | "overview-first",
+): void {
   reads.statuses.set("old", status);
   recordNegotiatedHostManifest("old", {
     "environment.status": { major: 1, minor: 1 },
@@ -105,26 +123,32 @@ function mount(status: EnvironmentStatusResponseV11): void {
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   const railFollowRef: RefObject<RailFollowOwner | null> = { current: null };
+  const picker = (
+    <EnvironmentPicker
+      scope={hostScopeFixture({
+        hosts: [host],
+        host,
+        activeHostId: "old",
+      })}
+    />
+  );
+  const overview = (
+    <HostOverviewSettingsCard
+      client={client}
+      hostId="old"
+      hostName="Old laptop"
+      status={status}
+      binding={BINDING}
+      owner={null}
+      isLocalMachine={false}
+      receipt={NO_RECEIPT}
+      railFollowRef={railFollowRef}
+    />
+  );
   render(
     <QueryClientProvider client={queryClient}>
-      <EnvironmentPicker
-        scope={hostScopeFixture({
-          hosts: [host],
-          host,
-          activeHostId: "old",
-        })}
-      />
-      <HostOverviewSettingsCard
-        client={client}
-        hostId="old"
-        hostName="Old laptop"
-        status={status}
-        binding={BINDING}
-        owner={null}
-        isLocalMachine={false}
-        receipt={NO_RECEIPT}
-        railFollowRef={railFollowRef}
-      />
+      {order === "picker-first" ? picker : overview}
+      {order === "picker-first" ? overview : picker}
     </QueryClientProvider>,
   );
 }
@@ -137,6 +161,8 @@ async function flushEffects(): Promise<void> {
 
 beforeEach(() => {
   reads.statuses.clear();
+  reads.runningHostIds = [];
+  useSettingsHostScopeStore.getState().reset();
   useSettingsEnvironmentPickStore.setState({
     pick: null,
     defaultPick: PERSONAL_PICK,
@@ -205,6 +231,102 @@ describe("the Overview row and the Environment dropdown on a stopped move", () =
     ).toContain("Old laptop");
     unsubscribe();
   });
+});
+
+describe("the Overview row and the Environment dropdown during a move", () => {
+  const moving = { setup: { stage: "moving_settings", state: "running" } };
+
+  it("keeps the computer's own settings while its planes are still its own", async () => {
+    const localPick = {
+      kind: "local" as const,
+      hostId: "old",
+      hostName: "Old laptop",
+    };
+    useSettingsEnvironmentPickStore.getState().setPick(localPick);
+    mount(
+      environmentStatusFixture({
+        ...moving,
+        planes: { records: "local", broker: "local", room: "local" },
+      }),
+    );
+    await flushEffects();
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(localPick);
+    expect(
+      screen.getByTestId("environment-picker-trigger").textContent,
+    ).toContain("Old laptop");
+    expect(
+      within(screen.getByRole("combobox", { name: "Environment" })).getByText(
+        "Old laptop",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("keeps the computer's own settings while only some of its planes have moved", async () => {
+    const localPick = {
+      kind: "local" as const,
+      hostId: "old",
+      hostName: "Old laptop",
+    };
+    useSettingsEnvironmentPickStore.getState().setPick(localPick);
+    mount(
+      environmentStatusFixture({
+        ...moving,
+        planes: { records: "moved", broker: "local", room: "local" },
+      }),
+    );
+    await flushEffects();
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(localPick);
+    expect(
+      within(screen.getByRole("combobox", { name: "Environment" })).getByText(
+        "Old laptop",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("follows Personal once no plane is the computer's own", async () => {
+    useSettingsEnvironmentPickStore.getState().setPick({
+      kind: "local",
+      hostId: "old",
+      hostName: "Old laptop",
+    });
+    mount(environmentStatusFixture(moving));
+    await flushEffects();
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+      PERSONAL_PICK,
+    );
+    expect(
+      within(screen.getByRole("combobox", { name: "Environment" })).getByText(
+        "Personal",
+      ),
+    ).toBeTruthy();
+  });
+
+  it.each(["picker-first", "overview-first"] as const)(
+    "turns its own Local pick into Personal with the computer carried, not by the Overview's own write (%s)",
+    async (order) => {
+      useSettingsEnvironmentPickStore.getState().setPick({
+        kind: "local",
+        hostId: "old",
+        hostName: "Old laptop",
+      });
+      useSettingsHostScopeStore.setState({
+        hostByEnvironment: { personal: { hostId: "other", name: "Other" } },
+      });
+      reads.runningHostIds = ["old"];
+      mountRail(environmentStatusFixture(moving), order);
+      await flushEffects();
+
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+        PERSONAL_PICK,
+      );
+      expect(
+        useSettingsHostScopeStore.getState().hostByEnvironment["personal"],
+      ).toEqual({ hostId: "old", name: "Old laptop" });
+    },
+  );
 });
 
 describe("the Overview row when the rail already shows the host source", () => {

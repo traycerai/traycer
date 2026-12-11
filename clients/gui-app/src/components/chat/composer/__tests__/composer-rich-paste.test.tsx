@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Editor } from "@tiptap/core";
 import { DOMSerializer } from "@tiptap/pm/model";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { isAuthoredComposerUpdate } from "@/lib/composer/composer-authored-edit";
 import type { SlashCommand } from "@/lib/composer/types";
 
 import {
@@ -320,7 +321,7 @@ describe("composer rich clipboard paste", () => {
         title: "Pasted image unavailable",
         message: null,
         code: null,
-        source: "Chat composer",
+        source: "Composer",
       },
     );
   });
@@ -471,6 +472,7 @@ describe("composer rich clipboard paste", () => {
       KNOWN_SLASH_NAMES,
       () => hasPastedImageBytes,
       () => undefined,
+      undefined,
     );
 
     pasteComposerContent(
@@ -668,15 +670,44 @@ describe("composer rich clipboard paste", () => {
     });
   });
 
-  it("keeps markdown-looking text literal inside a code block, with CRLF normalized", () => {
+  it("keeps markdown-looking text literal inside a code block and counts it as an edit", () => {
     const editor = makeCodeBlockEditor("");
+    const authored = vi.fn();
+    editor.on("update", ({ transaction }) => {
+      authored(isAuthoredComposerUpdate(editor, transaction));
+    });
 
-    pastePlainText(editor, "# Title\r\n- first\r\n**bold**");
+    pastePlainText(editor, "# Title\r\n- first\r\n**bold** and _italic_");
 
-    expect(editor.state.doc.firstChild?.type.name).toBe("codeBlock");
-    expect(editor.state.doc.firstChild?.textContent).toBe(
-      "# Title\n- first\n**bold**",
+    expect(editor.getJSON().content[0]).toEqual({
+      type: "codeBlock",
+      attrs: { language: null },
+      content: [
+        { type: "text", text: "# Title\n- first\n**bold** and _italic_" },
+      ],
+    });
+    expect(authored.mock.calls).toEqual([[true]]);
+  });
+
+  it("counts a literal message paste as an edit without applying markdown rules", () => {
+    const editor = makeEditorWithPastedImagePresenceGetter(
+      null,
+      () => null,
+      () => undefined,
+      { preserveMessagePaste: true },
     );
+    const authored = vi.fn();
+    editor.on("update", ({ transaction }) => {
+      authored(isAuthoredComposerUpdate(editor, transaction));
+    });
+    const literal = "look at **bold** and _italic_";
+
+    pastePlainText(editor, literal);
+
+    expect(editor.getJSON().content).toEqual([
+      { type: "paragraph", content: [{ type: "text", text: literal }] },
+    ]);
+    expect(authored.mock.calls).toEqual([[true]]);
   });
 
   it("degrades an HTML-flavored paste inside a code block to its plain text sibling", () => {
@@ -767,10 +798,10 @@ describe("composer rich clipboard paste", () => {
     if (slash === null) throw new Error("expected slash command");
     editor.commands.setTextSelection(slash.pos);
 
-    pastePlainText(editor, "/implement new work");
+    pastePlainText(editor, "/implement **new** work");
 
     expect(collectSlashCommands(editor)).toEqual(["plan"]);
-    expect(remainderText(editor)).toBe(" /implement new work existing");
+    expect(remainderText(editor)).toBe(" /implement **new** work existing");
   });
 
   it("converts a slash command paste when images appear before it", () => {
@@ -1023,6 +1054,7 @@ function makeEditorWithPastedImagePresence(
     slashNames,
     () => hasPastedImageBytes,
     onSubmit,
+    undefined,
   );
 }
 
@@ -1030,6 +1062,7 @@ function makeEditorWithPastedImagePresenceGetter(
   slashNames: ReadonlyArray<string> | null,
   getHasPastedImageBytes: () => ((hash: string) => boolean) | null,
   onSubmit: () => void,
+  options: { readonly preserveMessagePaste: true } | undefined,
 ): Editor {
   const element = document.createElement("div");
   document.body.appendChild(element);
@@ -1052,6 +1085,7 @@ function makeEditorWithPastedImagePresenceGetter(
       slashProviderId: "claude",
       getHasPastedImageBytes,
       getIngestPastedComposerImages: () => null,
+      ...options,
     }),
     content: { type: "doc", content: [{ type: "paragraph" }] },
   });

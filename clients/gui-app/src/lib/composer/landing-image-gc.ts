@@ -1,3 +1,7 @@
+import {
+  DESKTOP_STATE_FAULT_LOG_EVERY,
+  loggableDesktopStateIpcError,
+} from "@traycer-clients/shared/platform/desktop-state-fault";
 /**
  * Garbage collection for the landing / new-epic composer's content-addressed
  * image bytes (`landing-image-store`). Reclaims IndexedDB bytes + session
@@ -17,7 +21,10 @@
  *   every persisted draft's content AND every keyed live runtime. The session
  *   cache additionally protects the paste→insert window: a just-pasted hash has
  *   bytes in IndexedDB before its node lands in a runtime mirror, so it must not
- *   be IDB-deleted while it is still session-cached.
+ *   be IDB-deleted while it is still session-cached. A reconcile releases a
+ *   session entry no live root names, so the write that stored the hash holds
+ *   it until its caller has inserted the image or given it up
+ *   (`LandingImageWrite.end`).
  * - **[C1] Ready-gated sweep.** `reconcile()` is a no-op until the draft set is
  *   known. On browser the draft store hydrates synchronously from localStorage;
  *   on desktop drafts arrive asynchronously over IPC (localStorage is disabled),
@@ -25,16 +32,23 @@
  *   delete every restored image's bytes moments before the drafts arrive.
  */
 
+import type { DraftImagesBridge } from "@traycer-clients/shared/platform/draft-images";
+import { desktopDraftImages } from "@/lib/composer/draft-images-bridge";
 import {
   ensureMeasuredImageSizes,
   flushReclaimCustody,
+  type LandingImageWithhold,
   imageHashKeys,
   reclaimImageBytes,
   releaseSession,
   sessionHashKeys,
+  settleLandingImagePresence,
+  withholdLandingImagePresence,
+  writeHeldHashKeys,
 } from "@/lib/composer/landing-image-store";
 import { landingLiveImageRootHashes } from "@/lib/composer/landing-image-budget";
-import { appLogger, describeLogError } from "@/lib/logger";
+import { addStoredImageHashes } from "@/lib/composer/stored-image-hashes";
+import { appLogger } from "@/lib/logger";
 
 const RECONCILE_DEBOUNCE_MS = 250;
 
@@ -117,11 +131,7 @@ export function markLandingDraftsReady(): void {
   // Fire-and-forget startup sweep — best-effort at this boundary. A failure (no
   // IndexedDB in the runtime, a transient DB error) just leaves orphans for the
   // next trigger to reclaim; it must never surface as an unhandled rejection.
-  void reconcile().catch((error: unknown) => {
-    appLogger.warn("[landing-image-gc] startup reconcile failed", {
-      error: describeLogError(error),
-    });
-  });
+  reconcileInBackground();
 }
 
 /** Whether the draft set is known and reconcile is allowed to delete. */
@@ -131,18 +141,24 @@ export function landingDraftsReady(): boolean {
 
 /**
  * Reclaim image bytes/session entries no longer referenced. No-op until ready
- * [C1]. IDB orphans exclude both the live roots and the current session keys —
- * the session is a delete-root that protects a just-pasted, not-yet-inserted
- * hash [C2]. Session entries that have left the live roots are released, so a
- * close/submit promptly frees the object-URL; their (now session-free) bytes are
- * reclaimed by the next sweep (or the cold-start sweep, where the session is
- * empty and every unreferenced byte is collected in one pass).
+ * [C1]. IDB orphans exclude the live roots, the current session keys and what
+ * an open write holds — the session is a delete-root that protects a
+ * just-pasted, not-yet-inserted hash [C2]. Session entries that have left the
+ * live roots and that no open write holds are released, so a close/submit
+ * promptly frees the object-URL; their (now session-free) bytes are reclaimed by
+ * the next sweep (or the cold-start sweep, where the session is empty and every
+ * unreferenced byte is collected in one pass).
  */
 export async function reconcile(): Promise<void> {
   if (!draftsReady) return;
+  const desktop = desktopDraftImages();
+  if (desktop !== null) {
+    await reconcileDesktop(desktop);
+    return;
+  }
   // Read the persisted keys FIRST, then snapshot the roots. Both root reads are
   // synchronous, so capturing them AFTER the `await` means a paste that completed
-  // DURING the IndexedDB read — writing its bytes and (per `putImage`) seeding the
+  // DURING the IndexedDB read — writing its bytes and (per `LandingImageWrite.put`) seeding the
   // session before that write — is reflected in `liveRoots`/`sessionKeys` and is
   // not mistaken for an orphan and deleted. [C2: the paste↔reconcile-await race]
   // Before anything else: a previous sweep can be holding bytes whose durable
@@ -164,7 +180,7 @@ export async function reconcile(): Promise<void> {
   // below does: nothing is deleted or released on a partial set.
   const liveRoots = landingLiveImageRootHashes();
   const sessionKeys = sessionHashKeys();
-  const protectedFromDelete = new Set(sessionKeys);
+  const protectedFromDelete = new Set([...sessionKeys, ...writeHeldHashKeys()]);
   const orphans = stored.filter(
     (hash) => !liveRoots.has(hash) && !protectedFromDelete.has(hash),
   );
@@ -211,6 +227,9 @@ export async function reconcile(): Promise<void> {
   // be painting from. The release is synchronous from here on, so this read is
   // the current one when it is used.
   const rootsAfterReclaim = landingLiveImageRootHashes();
+  // A write still holding a hash keeps its session entry: its caller has not
+  // inserted the image yet, and the next sweep would reclaim the bytes.
+  for (const hash of writeHeldHashKeys()) rootsAfterReclaim.add(hash);
   let releasedUnreferenced = false;
   for (const hash of sessionKeys) {
     if (!rootsAfterReclaim.has(hash)) {
@@ -221,11 +240,95 @@ export async function reconcile(): Promise<void> {
   // A hash that was session-protected THIS sweep but is no longer referenced had
   // its bytes spared (the session is a delete-root) and its session just
   // released; only the NEXT sweep can reclaim those now-unprotected bytes. Kick
-  // one so a partial-failure orphan (a successful sibling of a failed putImage)
+  // one so a partial-failure orphan (a successful sibling of a failed image write)
   // is reclaimed promptly instead of lingering until an unrelated later sweep.
   // Terminates: the follow-up finds the hash session-free and deletes it,
   // releasing nothing new.
   if (releasedUnreferenced) scheduleLandingImageReconcile();
+}
+
+/**
+ * Desktop: release what this window's session no longer needs, then ask main
+ * to collect. Main deletes only what no window roots (`answerCollection`).
+ * A hash an open write holds is still needed: its caller has not inserted it.
+ */
+async function reconcileDesktop(desktop: DraftImagesBridge): Promise<void> {
+  await ensureMeasuredImageSizes();
+  // Throws where a root source cannot be read: nothing is released.
+  const liveRoots = landingLiveImageRootHashes();
+  for (const hash of writeHeldHashKeys()) liveRoots.add(hash);
+  for (const hash of sessionHashKeys()) {
+    if (!liveRoots.has(hash)) releaseSession(hash);
+  }
+  await desktop.collect();
+}
+
+/**
+ * Which of `candidates` this window roots: its live roots, its session, its
+ * open writes and every row in Chromium storage. `null` when any of them
+ * cannot be read.
+ */
+function rootedCandidates(
+  candidates: ReadonlyArray<string>,
+): ReadonlySet<string> | null {
+  try {
+    const roots = landingLiveImageRootHashes();
+    for (const hash of sessionHashKeys()) roots.add(hash);
+    for (const hash of writeHeldHashKeys()) roots.add(hash);
+    addStoredImageHashes(roots);
+    return new Set(candidates.filter((hash) => roots.has(hash)));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Answers main's collection polls. Computing the roots, withholding presence
+ * and sending the answer happen in one tick: nothing this window does after
+ * its answer can name a candidate without stripping, putting or reading it,
+ * and every put it sent before the answer reaches main first.
+ */
+function answerCollection(desktop: DraftImagesBridge): void {
+  const withheldByPass = new Map<number, LandingImageWithhold>();
+  desktop.onPrepare(({ id, candidates }) => {
+    const rooted = rootedCandidates(candidates);
+    if (rooted !== null) {
+      withheldByPass.set(id, withholdLandingImagePresence(candidates, rooted));
+    }
+    desktop.answer({ id, rooted: rooted === null ? null : [...rooted] });
+  });
+  desktop.onSettled(({ id, collected }) => {
+    settleLandingImagePresence(withheldByPass.get(id) ?? null, collected);
+    withheldByPass.delete(id);
+  });
+}
+
+const desktopAtLoad = desktopDraftImages();
+if (desktopAtLoad !== null) answerCollection(desktopAtLoad);
+
+let reconcileFailures = 0;
+
+function reconcileInBackground(): void {
+  void reconcile().then(
+    () => {
+      if (reconcileFailures === 0) return;
+      reconcileFailures = 0;
+      appLogger.info("[landing-image-gc] reconciliation recovered", {});
+    },
+    (error: unknown) => {
+      const retries = reconcileFailures;
+      reconcileFailures += 1;
+      if (retries === 0)
+        appLogger.warn("[landing-image-gc] reconcile failed", {
+          error: loggableDesktopStateIpcError(error),
+        });
+      else if (retries % DESKTOP_STATE_FAULT_LOG_EVERY === 0)
+        appLogger.warn("[landing-image-gc] reconciliation still held", {
+          retries,
+          error: loggableDesktopStateIpcError(error),
+        });
+    },
+  );
 }
 
 let reconcileTimer: Parameters<typeof clearTimeout>[0] | null = null;
@@ -241,11 +344,7 @@ export function scheduleLandingImageReconcile(): void {
     // Best effort, like the startup sweep: a reclaim now reads and can write
     // bytes back, so there is more than `del` to fail here, and a debounced
     // background sweep must never surface as an unhandled rejection.
-    void reconcile().catch((error: unknown) => {
-      appLogger.warn("[landing-image-gc] scheduled reconcile failed", {
-        error: describeLogError(error),
-      });
-    });
+    if (draftsReady) reconcileInBackground();
   }, RECONCILE_DEBOUNCE_MS);
 }
 

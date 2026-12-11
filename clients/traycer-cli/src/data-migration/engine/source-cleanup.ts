@@ -18,17 +18,25 @@ import { isErrnoException } from "../../runner/errors";
 import { samePath } from "../external-actions/ledger";
 import { externalActionStage } from "../external-actions/reconcile";
 import {
+  assertPlainParents,
   contentInventoryPath,
   diffSourceAgainstInventory,
   loadContentInventory,
+  matchesSourceLink,
   migrationEvidenceDir,
   parseInventoryTempName,
   RELOCATION_EVIDENCE_DIRNAME,
   sha256File,
   underRoot,
   type ContentFileEntry,
+  type ContentLinkEntry,
   type LoadedContentInventory,
 } from "./content-inventory";
+import {
+  destinationLinkTarget,
+  matchesCopiedLink,
+  unlinkProvedLink,
+} from "./content-link";
 import {
   isPrefixOfVerifiedFile,
   ownedTempNonces,
@@ -66,12 +74,10 @@ import { checkRootIdentity } from "./root-identity";
  * Before deleting anything it compares the whole source with the frozen
  * inventory (an added, changed or replaced entry refuses the whole cleanup;
  * a removed one is accepted only when resuming an interrupted cleanup) and
- * requires every remaining provider-native file's destination copy to be
- * byte-identical to the frozen bytes (the source backup is kept when a live
- * provider rewrote its destination copy). Each file is re-verified by
- * metadata and SHA-256 immediately before it is unlinked; a folder is removed
- * only when empty. Bootstrap journals and the destination's evidence are
- * never touched.
+ * requires every remaining provider-native file and link to have an intact
+ * destination copy. Each file and link is re-verified before it is unlinked;
+ * a folder is removed only when empty. Bootstrap journals and the
+ * destination's evidence are never touched.
  */
 
 function readJournal(bootstrapDir: string, id: MigrationId): MigrationJournal {
@@ -133,6 +139,22 @@ async function statBig(path: string): Promise<BigIntStats | null> {
   }
 }
 
+async function copiedLinkStats(
+  path: string,
+  entry: ContentLinkEntry,
+  journal: MigrationJournal,
+): Promise<BigIntStats | null> {
+  const stats = await statBig(path);
+  const target = destinationLinkTarget(
+    entry,
+    journal.source.path,
+    journal.destination.path,
+  );
+  return (await matchesCopiedLink(path, entry.path, stats, entry, target))
+    ? stats
+    : null;
+}
+
 async function providerPreservationBlockers(
   journal: MigrationJournal,
   inventory: LoadedContentInventory,
@@ -141,7 +163,7 @@ async function providerPreservationBlockers(
   const blockers: EngineBlocker[] = [];
   for (const entry of inventory.entries) {
     if (
-      entry.kind !== "file" ||
+      entry.kind === "dir" ||
       !isProviderPath(entry.path, inventory.header.providerRoots, platform)
     )
       continue;
@@ -149,17 +171,21 @@ async function providerPreservationBlockers(
     if ((await statBig(underRoot(journal.source.path, entry.path))) === null)
       continue;
     const copy = underRoot(journal.destination.path, entry.path);
-    const stats = await statBig(copy);
+    await assertPlainParents(
+      journal.destination.path,
+      entry.path,
+      "destination",
+    );
     const intact =
-      stats !== null &&
-      stats.isFile() &&
-      (await sha256File(copy)) === entry.sha256;
+      entry.kind === "link"
+        ? (await copiedLinkStats(copy, entry, journal)) !== null
+        : (await frozenStats(copy, entry)) !== null;
     if (!intact) {
       blockers.push(
         engineBlocker(
           "provider-bytes-not-retained",
           entry.path,
-          "a provider's file in the destination no longer matches the source backup; the backup is kept",
+          "a provider's entry in the destination no longer matches the source backup; the backup is kept",
         ),
       );
       if (blockers.length >= 50) break;
@@ -219,8 +245,9 @@ async function runCleanup(
   if (
     journal.phase === "complete" &&
     journal.cleanupProgress?.finished === true
-  )
+  ) {
     return { kind: "done", journal };
+  }
   if (
     journal.phase !== "activated" &&
     journal.phase !== "complete" &&
@@ -309,6 +336,11 @@ async function runCleanup(
       );
     }
     // The last pass removed the root itself before recording completion.
+    await deps.moveTask?.remove(
+      session.coordinatorLock,
+      journal.id,
+      bootstrapDir,
+    );
     const done = await session.advance({
       phase: "complete",
       cleanupProgress: { ...progress, finished: true },
@@ -355,6 +387,11 @@ async function runCleanup(
     deps.platform,
   );
   if (provider.length > 0) throw new EngineStop("blocked", provider, null);
+  await deps.moveTask?.remove(
+    session.coordinatorLock,
+    journal.id,
+    bootstrapDir,
+  );
   if (!resuming)
     await session.advance({ phase: "cleaning", cleanupProgress: progress });
 
@@ -380,7 +417,19 @@ async function runCleanup(
       );
     }
     const path = underRoot(journal.source.path, entry.path);
+    await assertPlainParents(journal.source.path, entry.path, "source");
     if (entry.kind === "dir") {
+      const current = await statBig(path);
+      if (current === null) continue;
+      if (!current.isDirectory()) {
+        await persist();
+        throw stopWith(
+          "conflict",
+          "source-type-changed",
+          entry.path,
+          "a source folder was replaced; cleanup stopped before deleting it",
+        );
+      }
       try {
         await rmdir(path);
       } catch (error) {
@@ -399,6 +448,29 @@ async function runCleanup(
         }
         throw error;
       }
+    } else if (entry.kind === "link") {
+      const stats = await statBig(path);
+      if (stats === null) continue;
+      const matches = await matchesSourceLink(path, stats, entry);
+      await deps.checkpoint("before-cleanup-delete");
+      await assertPlainParents(journal.source.path, entry.path, "source");
+      const removed = matches
+        ? await unlinkProvedLink(path, entry.path, {
+            stats,
+            linkType: entry.linkType,
+          })
+        : "changed";
+      if (removed === "changed") {
+        await persist();
+        throw stopWith(
+          "conflict",
+          "source-modified",
+          entry.path,
+          "a source link changed; cleanup stopped before deleting it",
+        );
+      }
+      if (removed === "gone") continue;
+      await deps.checkpoint("after-cleanup-delete");
     } else {
       const stats = await statBig(path);
       if (stats === null) continue;
@@ -415,6 +487,7 @@ async function runCleanup(
         );
       }
       await deps.checkpoint("before-cleanup-delete");
+      await assertPlainParents(journal.source.path, entry.path, "source");
       // Re-read after the hash: a write into bytes the hash had already read
       // leaves the digest equal, but never the metadata.
       const current = await statBig(path);
@@ -478,6 +551,7 @@ async function runCleanup(
  * migration's (never on a name or a timestamp alone):
  * - a copy at an inventory path whose bytes still equal the frozen source
  *   bytes (the inventory is pinned by the journal's digest);
+ * - a link at an inventory path whose type and target match the expected copy;
  * - an interrupted copy temp proven by `isOwnedCopyTemp` (a nonce the
  *   migration recorded before creating it, one temp per nonce, bytes that are
  *   a prefix of a file still hashing to the frozen digest);
@@ -627,9 +701,9 @@ async function discardContents(
   // last only while it is still the file that proof read.
   const inventoryBefore = await statBig(contentInventoryPath(root, journal.id));
   const inventory = await pinnedInventory(journal);
-  const frozen = new Map<string, ContentFileEntry>();
+  const frozen = new Map<string, ContentFileEntry | ContentLinkEntry>();
   for (const entry of inventory?.entries ?? [])
-    if (entry.kind === "file") frozen.set(entry.path, entry);
+    if (entry.kind !== "dir") frozen.set(entry.path, entry);
   const evidenceDir = migrationEvidenceDir(root, journal.id);
   const nonces = await ownedTempNonces(evidenceDir);
   const retained: EngineBlocker[] = [];
@@ -653,22 +727,29 @@ async function discardContents(
   for (const file of files) {
     const temp = parseCopyTemp(file.relative, journal.id);
     const owner = temp === null ? undefined : frozen.get(temp.file);
-    if (temp === null || owner === undefined) {
+    if (temp === null || owner?.kind !== "file" || frozen.has(file.relative)) {
       finals.push(file);
       continue;
     }
     // Read before the proof, so a write during it is seen at the unlink.
+    await assertPlainParents(root, file.relative, "destination");
     const before = await statBig(file.absolute);
     if (before === null) continue;
     let proven = false;
     if (tempsPerNonce.get(temp.nonce) === 1) {
-      for (const reference of [
-        underRoot(journal.source.path, temp.file),
-        underRoot(root, temp.file),
-      ]) {
+      for (const [referenceRoot, side] of [
+        [journal.source.path, "source"],
+        [root, "destination"],
+      ] as const) {
+        try {
+          await assertPlainParents(referenceRoot, temp.file, side);
+        } catch (error) {
+          if (side === "source" && error instanceof EngineStop) continue;
+          throw error;
+        }
         proven = await isOwnedCopyTemp({
           tempPath: file.absolute,
-          sourceFile: reference,
+          sourceFile: underRoot(referenceRoot, temp.file),
           entry: owner,
           nonceRecorded: nonces.has(temp.nonce),
           platform,
@@ -685,6 +766,7 @@ async function discardContents(
       );
   }
   for (const { file, stats } of temps) {
+    await assertPlainParents(root, file.relative, "destination");
     if ((await unlinkIfUnchanged(file.absolute, stats)) === "changed") {
       retain(
         "discard-temp-unproven",
@@ -694,17 +776,28 @@ async function discardContents(
     }
   }
   for (const file of finals) {
+    await assertPlainParents(root, file.relative, "destination");
     const entry = frozen.get(file.relative);
     const frozenCopy =
-      entry === undefined ? null : await frozenStats(file.absolute, entry);
+      entry?.kind === "link"
+        ? await copiedLinkStats(file.absolute, entry, journal)
+        : entry === undefined
+          ? null
+          : await frozenStats(file.absolute, entry);
+    const modified =
+      entry?.kind === "link"
+        ? "left in place: the link no longer matches the link the migration copied"
+        : "left in place: the file no longer equals the bytes the migration copied";
     if (frozenCopy !== null) {
-      if ((await unlinkIfUnchanged(file.absolute, frozenCopy)) === "changed") {
-        retain(
-          "discard-modified",
-          file.relative,
-          "left in place: the file no longer equals the bytes the migration copied",
-        );
-      }
+      const removed =
+        entry?.kind === "link"
+          ? await unlinkProvedLink(file.absolute, entry.path, {
+              stats: frozenCopy,
+              linkType: entry.linkType,
+            })
+          : await unlinkIfUnchanged(file.absolute, frozenCopy);
+      if (removed === "changed")
+        retain("discard-modified", file.relative, modified);
     } else if (repairedKeys.has(file.relative)) {
       retain(
         "discard-repaired-store",
@@ -718,11 +811,7 @@ async function discardContents(
         "left in place: a repair receipt has no exact record of its bytes to prove it unchanged",
       );
     } else if (entry !== undefined) {
-      retain(
-        "discard-modified",
-        file.relative,
-        "left in place: the file no longer equals the bytes the migration copied",
-      );
+      retain("discard-modified", file.relative, modified);
     } else {
       retain(
         "discard-unknown",
@@ -731,7 +820,10 @@ async function discardContents(
       );
     }
   }
-  for (const dir of dirs) await removeEmptyDir(underRoot(root, dir));
+  for (const dir of dirs) {
+    await assertPlainParents(root, dir, "destination");
+    await removeEmptyDir(underRoot(root, dir));
+  }
   if (retained.length > 0) return retained;
 
   // The evidence folder last: it is the account of what may be deleted.

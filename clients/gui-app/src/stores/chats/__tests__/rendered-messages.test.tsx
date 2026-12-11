@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { renderHook } from "@testing-library/react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { ToolCallFeedbackDraftStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import type {
   AgentSender,
   ChatEvent,
@@ -47,12 +48,27 @@ import {
   RETRY_IN_PROGRESS_ERROR_CODE,
   RETRY_RECOVERED_ERROR_CODE,
 } from "@traycer/protocol/host/agent/gui/retry-feedback";
-import {
-  PENDING,
-  SOURCE,
-} from "@/components/bots/__tests__/bot-feedback-draft-card-test-support";
+const PENDING: ToolCallFeedbackDraftStamp = {
+  category: "tool_problem",
+  toolName: "traycer_run_shell",
+  goal: "Restart a shell with a new working directory.",
+  observed: "The process kept the old directory.",
+  suggestion: null,
+  suggestDiagnostics: false,
+  state: "pending",
+  decidedAt: null,
+  failureReason: null,
+};
 
-const draftProjection = { source: SOURCE, draft: PENDING };
+const draftProjection = {
+  source: {
+    hostId: "host-1",
+    epicId: "epic-1",
+    chatId: "chat-1",
+    blockId: "block-1",
+  },
+  draft: PENDING,
+};
 
 // Mirror the host accumulator: a persisted tool_call/approval block carries
 // precomputed display fields, not the raw input. Computed via the same protocol
@@ -2283,6 +2299,7 @@ describe("useRenderedMessages", () => {
           error: null,
           agentMessageSend: null,
           managedCommand: null,
+          sandbox: null,
           agentMessageReceipt: null,
           agentMessageDelivery: null,
           botSendReceipt: null,
@@ -2349,6 +2366,7 @@ describe("useRenderedMessages", () => {
           error: null,
           agentMessageSend,
           managedCommand: null,
+          sandbox: null,
           agentMessageReceipt,
           agentMessageDelivery: null,
           botSendReceipt: null,
@@ -2425,6 +2443,7 @@ describe("useRenderedMessages", () => {
         error: null,
         agentMessageSend: SEND,
         managedCommand: null,
+        sandbox: null,
         agentMessageReceipt: overrides.receipt,
         agentMessageDelivery: delivery,
         botSendReceipt: null,
@@ -2600,6 +2619,7 @@ describe("useRenderedMessages", () => {
           error: null,
           agentMessageSend: null,
           managedCommand: null,
+          sandbox: null,
           agentMessageReceipt: null,
           agentMessageDelivery: null,
           botSendReceipt: null,
@@ -2673,6 +2693,7 @@ describe("useRenderedMessages", () => {
           error: null,
           agentMessageSend: null,
           managedCommand: null,
+          sandbox: null,
           agentMessageReceipt: null,
           agentMessageDelivery: null,
           botSendReceipt: null,
@@ -2735,6 +2756,7 @@ describe("useRenderedMessages", () => {
           error: null,
           agentMessageSend: null,
           managedCommand: null,
+          sandbox: null,
           agentMessageReceipt: null,
           agentMessageDelivery: null,
           botSendReceipt: null,
@@ -2822,6 +2844,7 @@ describe("useRenderedMessages", () => {
           error: null,
           agentMessageSend: null,
           managedCommand: null,
+          sandbox: null,
           agentMessageReceipt: null,
           agentMessageDelivery: null,
           botSendReceipt: null,
@@ -2941,6 +2964,7 @@ describe("useRenderedMessages", () => {
           error: null,
           agentMessageSend: null,
           managedCommand: null,
+          sandbox: null,
           agentMessageReceipt: null,
           agentMessageDelivery: null,
           botSendReceipt: null,
@@ -3065,6 +3089,7 @@ describe("useRenderedMessages", () => {
           error: null,
           agentMessageSend: null,
           managedCommand: null,
+          sandbox: null,
           agentMessageReceipt: null,
           agentMessageDelivery: null,
           botSendReceipt: null,
@@ -3092,6 +3117,7 @@ describe("useRenderedMessages", () => {
           error: null,
           agentMessageSend: null,
           managedCommand: null,
+          sandbox: null,
           agentMessageReceipt: null,
           agentMessageDelivery: null,
           botSendReceipt: null,
@@ -3119,6 +3145,7 @@ describe("useRenderedMessages", () => {
           error: "stopped: user requested stop",
           agentMessageSend: null,
           managedCommand: null,
+          sandbox: null,
           agentMessageReceipt: null,
           agentMessageDelivery: null,
           botSendReceipt: null,
@@ -3149,6 +3176,7 @@ describe("useRenderedMessages", () => {
           error: "failed: command exited with code 1",
           agentMessageSend: null,
           managedCommand: null,
+          sandbox: null,
           agentMessageReceipt: null,
           agentMessageDelivery: null,
           botSendReceipt: null,
@@ -3173,6 +3201,7 @@ describe("useRenderedMessages", () => {
           error: null,
           agentMessageSend: null,
           managedCommand: null,
+          sandbox: null,
           agentMessageReceipt: null,
           agentMessageDelivery: null,
           botSendReceipt: null,
@@ -3300,6 +3329,7 @@ describe("useRenderedMessages", () => {
           error: null,
           agentMessageSend: null,
           managedCommand: null,
+          sandbox: null,
           agentMessageReceipt: null,
           agentMessageDelivery: null,
           botSendReceipt: null,
@@ -3470,6 +3500,7 @@ describe("useRenderedMessages", () => {
           error: null,
           agentMessageSend: null,
           managedCommand: null,
+          sandbox: null,
           agentMessageReceipt: null,
           agentMessageDelivery: null,
           botSendReceipt: null,
@@ -4066,6 +4097,7 @@ describe("useRenderedMessages", () => {
           error: null,
           agentMessageSend: null,
           managedCommand: null,
+          sandbox: null,
           agentMessageReceipt: null,
           agentMessageDelivery: null,
           botSendReceipt: null,
@@ -4127,6 +4159,7 @@ describe("useRenderedMessages", () => {
           error: "Permission denied by user",
           agentMessageSend: null,
           managedCommand: null,
+          sandbox: null,
           agentMessageReceipt: null,
           agentMessageDelivery: null,
           botSendReceipt: null,
@@ -4969,7 +5002,7 @@ describe("useRenderedMessages setup card integration", () => {
     const m1Rows = result.current.filter((message) => message.id === "m1");
     expect(m1Rows).toHaveLength(1);
     // The persisted row wins (real send metadata, statusLabel null), not the
-    // pending echo (statusLabel "Pending").
+    // pending echo (statusLabel "Sending").
     expect(m1Rows[0].statusLabel).toBeNull();
   });
 
@@ -7537,6 +7570,7 @@ describe("useRenderedMessages: a subagent's own conversation nests under its car
       error,
       agentMessageSend: null,
       managedCommand: null,
+      sandbox: null,
       agentMessageReceipt: null,
       agentMessageDelivery: null,
       botSendReceipt: null,
@@ -8241,6 +8275,7 @@ describe("useRenderedMessages: object artifact creation cards", () => {
       error: null,
       agentMessageSend: null,
       managedCommand: null,
+      sandbox: null,
       agentMessageReceipt: null,
       agentMessageDelivery: null,
       botSendReceipt: null,

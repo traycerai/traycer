@@ -855,7 +855,7 @@ export class DesktopSupportService {
       encoding: "utf8",
       mode: 0o600,
     });
-    log.info("[support] diagnostic bundle written", { path });
+    log.info("[support] diagnostic bundle written");
     // Save-and-reveal is one action, same as `revealLog` - the whole point is
     // the user can immediately see and inspect what a "local file" means.
     shell.showItemInFolder(path);

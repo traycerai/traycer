@@ -6,6 +6,7 @@ import {
   BrowserSessionsContext,
   type BrowserSessionsState,
 } from "@/components/epic-canvas/renderers/browser-sessions-context";
+import { iconForSuggestion } from "@/lib/composer/mentions/mention-entry-display";
 import type { BrowserTabMentionAttachment } from "@/lib/composer/types";
 import {
   sessionInfo as buildSessionInfo,
@@ -91,6 +92,13 @@ function tileHostSessionsState(): BrowserSessionsState {
     lifecycle: "live",
     inventoryReady: true,
     canMaterializeElectron: false,
+    remoteDesktopAcceptance: null,
+    remoteDesktopPlacementPending: false,
+    reopenTabHere: null,
+    openTabOnWindow: () => Promise.reject(new Error("not used")),
+    prepareOpenTabOnWindow: () => {
+      throw new Error("not used");
+    },
     connectionGeneration: 0,
     viewports: {},
     setViewport: () => Promise.reject(new Error("not used")),
@@ -165,6 +173,32 @@ describe("browser-tab mention chip inside a remote-host chat tile", () => {
     // would still pass, since an empty context answers nothing either way.
     expect(screen.getByText("Canvas host page")).toBeTruthy();
     expect(screen.queryByText("captured label")).toBeNull();
+    // Neither live tab's site may be asked for an icon by the viewer.
+    expect(document.querySelector("img")).toBeNull();
+    expect(document.querySelectorAll(".lucide-earth")).toHaveLength(2);
+  });
+
+  it("draws a local icon for another host's tab in the mention list", () => {
+    render(
+      iconForSuggestion({
+        kind: "browser-tab",
+        id: "browser-tab:session-canvas:tab-canvas",
+        tabId: "tab-canvas",
+        sessionId: "session-canvas",
+        label: "Canvas host page",
+        url: "https://canvas.test/",
+        hostId: CANVAS_HOST_ID,
+        hostLabel: null,
+        coordinatorKey: CANVAS_HOST_ID,
+        contextOnly: true,
+        coLocated: false,
+        lastActivityAt: 0,
+        dormant: false,
+      }),
+    );
+
+    expect(document.querySelector("img")).toBeNull();
+    expect(document.querySelector(".lucide-earth")).not.toBeNull();
   });
 
   it("falls back to the captured label when no coordinator knows the tab", () => {

@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, renderHook } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  waitFor,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
 vi.mock(
   "@traycer-clients/shared/host-client/minimum-host-version",
   async (importOriginal) => {
@@ -11,6 +19,119 @@ vi.mock(
   },
 );
 
+vi.mock("@tanstack/react-router", () => ({
+  useRouter: () => ({ navigate: vi.fn() }),
+  useNavigate: () => vi.fn(),
+  Link: ({ children }: { readonly children: ReactNode }) => (
+    <a href="/settings/host">{children}</a>
+  ),
+  useRouterState: () => "/settings/host",
+}));
+vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
+  useIsMobileViewport: () => false,
+}));
+vi.mock("@/components/onboarding/getting-started-checklist", () => ({
+  useGettingStartedGuideIsComplete: () => true,
+}));
+vi.mock("@/components/settings/settings-modal-content", async () => {
+  const { usePersonalHostScope } =
+    await import("@/components/settings/host-scope/use-host-scope");
+  const { PersonalPageFrame } =
+    await import("@/components/settings/personal/personal-page-frame");
+  function Requester() {
+    const scope = usePersonalHostScope();
+    return (
+      <button
+        type="button"
+        data-testid="page-requester"
+        onClick={() => {
+          void scope.client
+            ?.request("environment.status", {})
+            .catch(() => undefined);
+        }}
+      >
+        {scope.client?.getActiveHostId()}
+      </button>
+    );
+  }
+  return {
+    SettingsPanelForSection: () => (
+      <PersonalPageFrame section="permissions">
+        <Requester />
+      </PersonalPageFrame>
+    ),
+  };
+});
+vi.mock(
+  "@/hooks/environment/use-registered-host-environment-statuses",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/environment/use-registered-host-environment-statuses")
+      >();
+    const { environmentStatusFixture } =
+      await import("@/lib/environment/__tests__/environment-test-support");
+    const status = environmentStatusFixture({
+      principal: null,
+      planes: { records: "local", broker: "local", room: "local" },
+    });
+    const statuses = new Map([
+      ["host-a", status],
+      ["host-b", status],
+      ["host-c", status],
+    ]);
+    return { ...actual, useRegisteredHostEnvironmentStatuses: () => statuses };
+  },
+);
+vi.mock("@/hooks/environment/use-reread-host-reads-on-focus", () => ({
+  useRereadHostReadsOnFocus: () => undefined,
+}));
+vi.mock("@/components/settings/host-scope/host-scope-gate", () => ({
+  HostMinimumVersionGate: ({ children }: { readonly children: ReactNode }) =>
+    children,
+}));
+vi.mock("@/hooks/host/use-host-negotiated-method-version", () => {
+  const versions = new Map([
+    ["host-a", { major: 1, minor: 1 }],
+    ["host-b", { major: 1, minor: 1 }],
+    ["host-c", { major: 1, minor: 1 }],
+  ]);
+  return { useHostNegotiatedMethodVersions: () => versions };
+});
+vi.mock(
+  "@/components/settings/environment/use-hosts-running-configuration",
+  () => {
+    const membership = () => ({
+      state: "ready",
+      hosts: [],
+      collisions: [],
+      retry: () => undefined,
+    });
+    return {
+      useHostsRunningPersonal: () => ({
+        state: "ready",
+        hosts: [],
+        collisions: [],
+      }),
+      useHostsRunningConfiguration: membership,
+      useHostsRunningConfigurationRead: () => ({
+        membership: membership(),
+        refusalCount: 0,
+      }),
+    };
+  },
+);
+vi.mock("@/hooks/environment/use-environment-invitations", () => ({
+  useEnvironmentInvitationsQuery: () => ({ data: { invitations: [] } }),
+  useEnvironmentInvitationsEntryHash: () => "",
+  useEnvironmentInvitationAcceptMutation: () => ({
+    isPending: false,
+    mutate: () => undefined,
+  }),
+}));
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
+  useEnvironmentListQuery: () => ({ data: { environments: [] }, error: null }),
+}));
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 import type { ReactNode } from "react";
@@ -35,12 +156,17 @@ const PICKED_HOST_ID = "host-picked";
 
 const harness = vi.hoisted(() => ({
   hosts: [] as HostScopeOption[],
+  pageDefault: null as string | null,
   activeHostId: null as string | null,
   ambientClient: null as HostClient<HostRpcRegistry> | null,
   overrideClient: null as HostClient<HostRpcRegistry> | null,
+  realSelection: false,
+  clients: {} as Record<string, HostClient<HostRpcRegistry>>,
+  requests: [] as string[],
 }));
 
 vi.mock("@/providers/use-runner-host", () => ({
+  useRunnerHostOrNull: () => null,
   useRunnerHost: () => ({
     selectionAuthority: {
       activate: () => Promise.resolve({ ok: true as const }),
@@ -52,11 +178,15 @@ vi.mock("@/providers/use-runner-host", () => ({
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   const { hostOptionsFixture } = await import("../host-scope-fixture");
   return {
-    useHostOptions: () =>
-      hostOptionsFixture({
+    useHostOptions: () => {
+      const effective = useSelectionAuthorityStore(
+        (state) => state.effectiveHostId,
+      );
+      return hostOptionsFixture({
         hosts: harness.hosts,
-        activeHostId: harness.activeHostId,
-      }),
+        activeHostId: harness.realSelection ? effective : harness.activeHostId,
+      });
+    },
   };
 });
 
@@ -65,6 +195,10 @@ vi.mock("@/lib/host", async (importOriginal) => {
   return {
     ...actual,
     useHostClient: () => {
+      if (harness.realSelection) {
+        const id = useSelectionAuthorityStore.getState().effectiveHostId;
+        if (id) return harness.clients[id];
+      }
       if (harness.ambientClient === null) {
         throw new Error("ambient client not installed");
       }
@@ -74,7 +208,10 @@ vi.mock("@/lib/host", async (importOriginal) => {
 });
 
 vi.mock("@/hooks/host/use-host-client-for", () => ({
-  useHostClientFor: () => harness.overrideClient,
+  useHostClientFor: (entry: HostDirectoryEntry | null) => {
+    if (!harness.realSelection) return harness.overrideClient;
+    return entry ? (harness.clients[entry.hostId] ?? null) : null;
+  },
 }));
 
 vi.mock("@/lib/analytics", () => ({
@@ -82,12 +219,40 @@ vi.mock("@/lib/analytics", () => ({
   AnalyticsEvent: { HostSelected: "HostSelected" },
 }));
 
+import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import {
   useAccountHostScope,
   useHostScopeFor,
   usePersonalHostScope,
 } from "@/components/settings/host-scope/use-host-scope";
+import { SettingsDefaultHost } from "@/components/settings/settings-default-host";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { SettingsSurface } from "@/components/settings/settings-surface";
+import { mountSelectionAuthorityBridge } from "@/lib/host/selection-authority-bridge";
+import { SelectionEvidenceKernel } from "@traycer-clients/shared/host-selection/selection-evidence-kernel";
+import {
+  SelectionAuthorityEngineImpl,
+  createIncrementingIncarnationIds,
+  silentAuthorityLog,
+  CONFIRMED_DEATH_REFUSAL_STREAK,
+  RETURN_TO_TARGET_STABILITY_MS,
+} from "@traycer-clients/shared/host-selection/selection-authority-engine";
+import {
+  InMemoryAuthorityIdentitySource,
+  InMemoryHostFleetSource,
+  InMemoryPreferredHostStore,
+  createInProcessSelectionAuthorityClient,
+  inertLocalHostOutageSignal,
+} from "@traycer-clients/shared/host-selection/in-process-selection-authority";
+import { createFakeAuthorityClock } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
+import { RemoteSession } from "@traycer-clients/shared/host-transport/remote/remote-session";
+import {
+  FakeRelayHost,
+  emptyStreamRegistry,
+} from "@traycer-clients/shared/host-transport/remote/__tests__/fake-relay-host";
+import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
+import { defineVersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
@@ -100,7 +265,17 @@ function renderHookWithQueryClient<Result>(callback: () => Result) {
   });
   return renderHook(callback, {
     wrapper: ({ children }: { readonly children: ReactNode }) => (
-      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      <QueryClientProvider client={queryClient}>
+        <SettingsDefaultHost
+          value={
+            harness.pageDefault === null
+              ? null
+              : { hostId: harness.pageDefault, capture: () => undefined }
+          }
+        >
+          {children}
+        </SettingsDefaultHost>
+      </QueryClientProvider>
     ),
   });
 }
@@ -121,7 +296,15 @@ function makeClient(hostId: string): HostClient<HostRpcRegistry> {
     messenger: new MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
       requestId: () => `req-personal-scope-${hostId}`,
-      handlers: {},
+      handlers: {
+        "environment.status": () => {
+          harness.requests.push(hostId);
+          return environmentStatusFixture({
+            principal: null,
+            planes: { records: "local", broker: "local", room: "local" },
+          });
+        },
+      },
     }),
   });
   client.setRequestContext(
@@ -173,6 +356,10 @@ afterEach(() => {
     pick: null,
     defaultPick: PERSONAL_PICK,
   });
+  harness.pageDefault = null;
+  harness.realSelection = false;
+  harness.clients = {};
+  harness.requests = [];
   harness.hosts = [];
   harness.activeHostId = null;
   harness.ambientClient = null;
@@ -207,6 +394,14 @@ describe("usePersonalHostScope", () => {
     expect(result.current.status).toBe("unreachable");
     expect(harness.overrideClient).not.toBeNull();
     expect(result.current.client).toBeNull();
+  });
+
+  it("uses the held page computer's requester while the window serves another computer", () => {
+    installTwoHosts();
+    harness.pageDefault = PICKED_HOST_ID;
+    const { result } = renderHookWithQueryClient(() => useAccountHostScope());
+    expect(result.current.activeHostId).toBe(WINDOW_HOST_ID);
+    expect(result.current.client?.getActiveHostId()).toBe(PICKED_HOST_ID);
   });
 
   it("reads the window's own host while the Host group is pointed at another host", () => {
@@ -359,5 +554,181 @@ describe("usePersonalHostScope under the Environment dropdown's pick", () => {
     });
 
     expect(result.current.personal.hostId).toBe(PICKED_HOST_ID);
+  });
+});
+
+describe("Settings page across a real relay return", () => {
+  it("keeps its dropdown and requester when another fallback precedes the return", async () => {
+    const a = "host-a";
+    const b = "host-b";
+    const c = "host-c";
+    const clock = createFakeAuthorityClock(0);
+    const hosts = [a, b, c].map((hostId) => ({
+      hostId,
+      kind: "remote" as const,
+      teamOwned: false,
+      route: "relay" as const,
+    }));
+    const preferredStore = new InMemoryPreferredHostStore();
+    const fleet = new InMemoryHostFleetSource({
+      revision: 0,
+      identityGeneration: 0,
+      localHostId: null,
+      hosts,
+    });
+    const engine = new SelectionAuthorityEngineImpl({
+      fleet,
+      identity: new InMemoryAuthorityIdentitySource("settings-test"),
+      preferredStore,
+      localHostEnsure: { ensureReady: () => Promise.resolve({ ok: true }) },
+      localOutage: inertLocalHostOutageSignal,
+      clock,
+      newIncarnationId: createIncrementingIncarnationIds(),
+      log: silentAuthorityLog,
+      poolConfigured: false,
+    });
+    const client = createInProcessSelectionAuthorityClient(
+      engine,
+      silentAuthorityLog,
+    );
+    const kernel = new SelectionEvidenceKernel({
+      client,
+      now: () => 0,
+      log: silentAuthorityLog,
+    });
+    await kernel.start();
+    const bridge = mountSelectionAuthorityBridge({
+      client,
+      kernel,
+      hostLabels: { labelFor: (id) => id },
+    });
+    const relay = new FakeRelayHost();
+    let nextId = 0;
+    const session = new RemoteSession({
+      hostId: a,
+      attachBaseUrl: "wss://relay.test/attach",
+      hostStaticPublicKey: relay.hostStaticPublicKey,
+      grantProvider: () =>
+        Promise.resolve({
+          kind: "ok",
+          grant: { grant: "fake-grant", expiresInSeconds: 300 },
+        }),
+      releasedSignOn: null,
+      hostToken: () => "fake-host-token",
+      auth: null,
+      door: null,
+      showsNobodySignedIn: false,
+      clock: null,
+      rpcRegistry: defineVersionedRpcRegistry({}),
+      streamRegistry: emptyStreamRegistry,
+      webSocketFactory: relay.factory,
+      requestId: () => `request-${++nextId}`,
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      livenessProbe: null,
+      evidence: kernel,
+    });
+    try {
+      await new Promise<void>((resolve) => {
+        const off = session.subscribeAvailabilityRecovered(() => {
+          off();
+          resolve();
+        });
+        session.start();
+      });
+      kernel.sessionEstablished(b, "b-ready", "remote-relay", undefined);
+      await client.activate(a);
+      relay.sendHostAttachment("host_detached");
+      clock.advance(90_000);
+      expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(b);
+      harness.realSelection = true;
+      harness.hosts = [a, b, c].map((hostId) =>
+        hostScopeOptionFixture({
+          hostId,
+          isLocalMachine: false,
+          isActive: hostId === b,
+          connectable: true,
+          entry: remoteEntry(hostId, null),
+        }),
+      );
+      harness.clients = {
+        [a]: makeClient(a),
+        [b]: makeClient(b),
+        [c]: makeClient(c),
+      };
+      harness.ambientClient = harness.clients[b];
+      harness.overrideClient = harness.clients[b];
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const rendered = render(
+        <QueryClientProvider client={queryClient}>
+          <SettingsSurface lastPath="/settings/host" />
+        </QueryClientProvider>,
+      );
+      expect(
+        screen.getByTestId("environment-picker-trigger").textContent,
+      ).toContain(b);
+      expect(screen.getByTestId("page-requester").textContent).toBe(b);
+      const count = harness.requests.length;
+      fireEvent.click(screen.getByTestId("page-requester"));
+      await waitFor(() => expect(harness.requests.slice(count)).toEqual([b]));
+      act(() => {
+        kernel.sessionEstablished(c, "c-ready", "remote-relay", undefined);
+        kernel.sessionLost(b, "b-ready", "remote-relay");
+        for (let n = 0; n < CONFIRMED_DEATH_REFUSAL_STREAK; n += 1)
+          kernel.reportDialRefusal(b, `refusal-${n}`, "remote-relay");
+        clock.advance(90_000);
+      });
+      expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(c);
+      expect(
+        screen.getByTestId("environment-picker-trigger").textContent,
+      ).toContain(b);
+      expect(screen.getByTestId("page-requester").textContent).toBe(b);
+      {
+        const count = harness.requests.length;
+        fireEvent.click(screen.getByTestId("page-requester"));
+        await waitFor(() => expect(harness.requests.slice(count)).toEqual([b]));
+      }
+      await act(async () => {
+        await new Promise<void>((resolve) => {
+          const off = session.subscribeAvailabilityRecovered(() => {
+            off();
+            resolve();
+          });
+          relay.sendHostAttachment("host_attached");
+        });
+        clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+      });
+      expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(a);
+      expect(
+        screen.getByTestId("environment-picker-trigger").textContent,
+      ).toContain(b);
+      expect(screen.getByTestId("page-requester").textContent).toBe(b);
+      {
+        const count = harness.requests.length;
+        fireEvent.click(screen.getByTestId("page-requester"));
+        await waitFor(() => expect(harness.requests.slice(count)).toEqual([b]));
+      }
+      await act(async () => {
+        await client.activate(c);
+      });
+      expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(c);
+      expect(
+        screen.getByTestId("environment-picker-trigger").textContent,
+      ).toContain(b);
+      expect(screen.getByTestId("page-requester").textContent).toBe(b);
+      {
+        const count = harness.requests.length;
+        fireEvent.click(screen.getByTestId("page-requester"));
+        await waitFor(() => expect(harness.requests.slice(count)).toEqual([b]));
+      }
+      rendered.unmount();
+    } finally {
+      session.close();
+      bridge.dispose();
+      kernel.dispose();
+      engine.dispose();
+      client.dispose();
+    }
   });
 });

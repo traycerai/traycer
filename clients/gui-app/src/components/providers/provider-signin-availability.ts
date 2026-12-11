@@ -113,6 +113,16 @@ function hostResolvedCli(state: ProviderCliState): boolean {
   );
 }
 
+/** A restriction that blocks starting or retrying an already-open sign-in flow. */
+export function isProviderLoginStartBlocked(
+  block: ProviderHostBlock | null,
+): block is Extract<
+  ProviderHostBlock,
+  { readonly kind: "macos" | "disabled" }
+> {
+  return block?.kind === "macos" || block?.kind === "disabled";
+}
+
 /** The sentence a blocked control shows in place of doing anything. */
 export function providerHostBlockLabel(
   block: ProviderHostBlock,
@@ -399,7 +409,7 @@ export function providerSignInUnavailableReason(
     // send its user to "its own CLI" when Traycer can open that CLI for them.
     // It is also FALSE for the host check: a device flow needs no loopback,
     // so terminal login works on a remote host.
-    const hint = `${providerDisplayName(state.providerId)} is signed in from a terminal. Open its model picker in a chat or on the start page and use the terminal sign-in there.`;
+    const hint = `${providerDisplayName(state.providerId)} is signed in from a terminal. Open its model picker in an agent or on a new task and use the terminal sign-in there.`;
     const keyTab = keyTabLabel(state);
     return {
       kind: "other",

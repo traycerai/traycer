@@ -1,5 +1,6 @@
 import {
   browserScreencastServerFrameSchema,
+  browserScreencastServerFrameV22Schema,
   projectBrowserScreencastClientFrameToV21,
   type BrowserScreencastClientFrame,
   type BrowserScreencastOpenRequest,
@@ -73,6 +74,7 @@ export class BrowserScreencastStreamClient {
   sendClientFrame(frame: BrowserScreencastClientFrame): void {
     if (this.closed) return;
     const version = this.session.getNegotiatedSchemaVersion();
+    if (frame.kind === "composition" && !this.servesComposition()) return;
     if (
       frame.kind === "viewport" &&
       version !== null &&
@@ -100,6 +102,11 @@ export class BrowserScreencastStreamClient {
     );
   }
 
+  private servesComposition(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return version !== null && version.major === 2 && version.minor >= 3;
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;
@@ -110,7 +117,10 @@ export class BrowserScreencastStreamClient {
     envelope: StreamFrameEnvelope,
     binaryPayload: Uint8Array | null,
   ): void {
-    const parsed = browserScreencastServerFrameSchema.safeParse(envelope);
+    const schema = this.servesComposition()
+      ? browserScreencastServerFrameSchema
+      : browserScreencastServerFrameV22Schema;
+    const parsed = schema.safeParse(envelope);
     if (!parsed.success) {
       // Issue paths only - a `dialogOpened` frame carries page-authored text
       // and `navState` carries the visited URL.

@@ -48,9 +48,11 @@ vi.mock("sonner", () => ({
   },
 }));
 
+import type { ChatActions } from "@/hooks/chats/use-chat-actions";
 import {
   canModifyChatMessages,
   chatActivityIndicator,
+  refusingPersonWrites,
   chatMessageEditingForInlineEdit,
   chatTileUiReducer,
   createInitialChatTileUiState,
@@ -152,11 +154,13 @@ function inlineEditState(dirty: boolean): InlineEditState {
 function renderInlineEdit(dirty: boolean) {
   const editing = chatMessageEditingForInlineEdit({
     editing: inlineEditState(dirty),
+    isActive: true,
     canModifyMessages: true,
     editSettings: SETTINGS,
     mentionRoots: [],
     fallbackToGlobalMentionRoots: true,
     currentEpicId: "epic-1",
+    currentChatId: "chat-1",
     onSnapshot: vi.fn(),
     onSubmit: vi.fn(),
     onCancel: vi.fn(),
@@ -167,6 +171,101 @@ function renderInlineEdit(dirty: boolean) {
   }
   return editing;
 }
+
+describe("refusingPersonWrites", () => {
+  /** Every action answers its own name, so a call through is visible. */
+  function namedActions(): ChatActions {
+    const sent = { clientActionId: "sent", messageId: "m" };
+    return {
+      sendMessage: () => sent,
+      deleteMessageSuffix: () => "deleteMessageSuffix",
+      editUserMessage: () => sent,
+      revertFileChanges: () => "revertFileChanges",
+      stopTurn: () => "stopTurn",
+      stopBackgroundItem: () => "stopBackgroundItem",
+      stopAllBackgroundItems: () => "stopAllBackgroundItems",
+      stopBackgroundSession: () => "stopBackgroundSession",
+      pauseQueue: () => "pauseQueue",
+      resumeQueue: () => "resumeQueue",
+      queueEdit: () => "queueEdit",
+      queueSettingsUpdate: () => "queueSettingsUpdate",
+      submitQueueEdit: () => "submitQueueEdit",
+      checkSendDelivery: () => undefined,
+      restampQueuedItemSettings: () => undefined,
+      updateActivePermissionMode: () => "updateActivePermissionMode",
+      updateActiveProfile: () => "updateActiveProfile",
+      queueCancel: () => "queueCancel",
+      queueReorder: () => "queueReorder",
+      queueSteerNow: () => "queueSteerNow",
+      queueAbortSteer: () => "queueAbortSteer",
+      approvalDecision: () => "approvalDecision",
+      fileEditApprovalDecision: () => "fileEditApprovalDecision",
+      restoreCheckpoint: () => "restoreCheckpoint",
+      interviewAnswer: () => "interviewAnswer",
+      interviewSkip: () => "interviewSkip",
+      interviewDeliveryRetry: () => "interviewDeliveryRetry",
+      ackFailedSendRestoration: () => undefined,
+      ackAcceptedAction: () => undefined,
+      takeSetupFailedRestoration: () => null,
+      messageDeliveryRestored: () => null,
+    };
+  }
+
+  function personWrites(actions: ChatActions): unknown[] {
+    const content: JsonContent = { type: "doc", content: [] };
+    const restore = { content, browserAnnotations: [] };
+    return [
+      actions.sendMessage({
+        content,
+        sender: { type: "user", userId: "u" },
+        settings: SETTINGS,
+        attachments: [],
+        deliveryPolicy: "auto",
+        restore,
+      }),
+      actions.editUserMessage({
+        targetMessageId: "m",
+        content,
+        sender: { type: "user", userId: "u" },
+        settings: SETTINGS,
+        revertFileChanges: false,
+        revertArtifacts: false,
+      }),
+      actions.deleteMessageSuffix("m"),
+      actions.queueEdit("q", content),
+      actions.submitQueueEdit({
+        queueItemId: "q",
+        editSessionId: "e",
+        content,
+        restore,
+        settings: SETTINGS,
+        intent: "save",
+        steerRestartConfirmed: false,
+        steerInitiatorId: "tile",
+      }),
+      actions.queueSteerNow("q", null, false, {
+        initiatorId: "tile",
+        editSettings: null,
+      }),
+    ];
+  }
+
+  it("refuses every write a person makes to the chat while it is an agent's, read at each call", () => {
+    let agent = true;
+    const actions = refusingPersonWrites(namedActions(), () => agent);
+
+    expect(personWrites(actions)).toEqual([null, null, null, null, null, null]);
+    // Stop, approvals, answers and the queue's own controls go as ever.
+    expect(actions.stopTurn()).toBe("stopTurn");
+    expect(actions.approvalDecision("a", { approved: true })).toBe(
+      "approvalDecision",
+    );
+    expect(actions.queueCancel("q")).toBe("queueCancel");
+
+    agent = false;
+    expect(personWrites(actions)).not.toContain(null);
+  });
+});
 
 describe("chatMessageEditingForInlineEdit", () => {
   it("allows resubmitting unchanged non-empty content", () => {
@@ -198,11 +297,13 @@ describe("chatMessageEditingForInlineEdit", () => {
     };
     const editing = chatMessageEditingForInlineEdit({
       editing: { ...inlineEditState(true), currentContent: fileOnly },
+      isActive: true,
       canModifyMessages: true,
       editSettings: SETTINGS,
       mentionRoots: [],
       fallbackToGlobalMentionRoots: true,
       currentEpicId: "epic-1",
+      currentChatId: "chat-1",
       onSnapshot: vi.fn(),
       onSubmit: vi.fn(),
       onCancel: vi.fn(),
@@ -1153,27 +1254,37 @@ describe("canModifyChatMessages", () => {
   }
 
   it("allows edit/delete on a fully idle chat", () => {
-    expect(canModifyChatMessages({ canAct: true, state: gateState({}) })).toBe(
-      true,
-    );
+    expect(
+      canModifyChatMessages({
+        canAct: true,
+        messageInput: true,
+        state: gateState({}),
+      }),
+    ).toBe(true);
   });
 
   it("denies when the viewer cannot act", () => {
-    expect(canModifyChatMessages({ canAct: false, state: gateState({}) })).toBe(
-      false,
-    );
+    expect(
+      canModifyChatMessages({
+        canAct: false,
+        messageInput: true,
+        state: gateState({}),
+      }),
+    ).toBe(false);
   });
 
   it("denies while the host reports a turn genuinely in progress (pre-turn activating window included)", () => {
     expect(
       canModifyChatMessages({
         canAct: true,
+        messageInput: true,
         state: gateState({ runStatus: "running", turnInProgress: true }),
       }),
     ).toBe(false);
     expect(
       canModifyChatMessages({
         canAct: true,
+        messageInput: true,
         state: gateState({ runStatus: "stopping", turnInProgress: true }),
       }),
     ).toBe(false);
@@ -1183,6 +1294,7 @@ describe("canModifyChatMessages", () => {
     expect(
       canModifyChatMessages({
         canAct: true,
+        messageInput: true,
         state: gateState({
           runStatus: "running",
           turnInProgress: false,
@@ -1206,6 +1318,7 @@ describe("canModifyChatMessages", () => {
     expect(
       canModifyChatMessages({
         canAct: true,
+        messageInput: true,
         state: gateState({
           runStatus: "running",
           turnInProgress: undefined,
@@ -1228,6 +1341,7 @@ describe("canModifyChatMessages", () => {
     expect(
       canModifyChatMessages({
         canAct: true,
+        messageInput: true,
         state: gateState({ runStatus: "running", turnInProgress: undefined }),
       }),
     ).toBe(false);
@@ -1237,6 +1351,7 @@ describe("canModifyChatMessages", () => {
     expect(
       canModifyChatMessages({
         canAct: true,
+        messageInput: true,
         state: gateState({
           runStatus: "running",
           turnInProgress: false,
@@ -1250,6 +1365,7 @@ describe("canModifyChatMessages", () => {
     expect(
       canModifyChatMessages({
         canAct: true,
+        messageInput: true,
         state: gateState({
           queue: { status: "paused", items: runnableQueue(1).items },
         }),
@@ -1261,6 +1377,7 @@ describe("canModifyChatMessages", () => {
     expect(
       canModifyChatMessages({
         canAct: true,
+        messageInput: true,
         state: gateState({
           pendingUserMessages: [PENDING_USER_MESSAGE],
         }),
@@ -1272,6 +1389,7 @@ describe("canModifyChatMessages", () => {
     expect(
       canModifyChatMessages({
         canAct: true,
+        messageInput: true,
         state: gateState({
           runStatus: "running",
           turnInProgress: false,
@@ -1289,6 +1407,7 @@ describe("canModifyChatMessages", () => {
     expect(
       canModifyChatMessages({
         canAct: true,
+        messageInput: true,
         state: gateState({
           runStatus: "running",
           turnInProgress: false,
@@ -1306,6 +1425,7 @@ describe("canModifyChatMessages", () => {
     expect(
       canModifyChatMessages({
         canAct: true,
+        messageInput: true,
         state: gateState({
           runStatus: "idle",
           pendingTurn: null,
@@ -1321,6 +1441,7 @@ describe("canModifyChatMessages", () => {
     expect(
       canModifyChatMessages({
         canAct: true,
+        messageInput: true,
         state: gateState({
           runStatus: "running",
           turnInProgress: false,
@@ -1336,6 +1457,7 @@ describe("canModifyChatMessages", () => {
     expect(
       canModifyChatMessages({
         canAct: true,
+        messageInput: true,
         state: gateState({
           runStatus: "running",
           turnInProgress: false,

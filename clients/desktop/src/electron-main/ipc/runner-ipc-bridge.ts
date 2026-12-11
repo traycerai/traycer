@@ -1,3 +1,13 @@
+import { scrubSupportMessage } from "@traycer/protocol/utils/text/support-scrub";
+import type { RunnerHostInvokeFailure } from "../../ipc-contracts/runner-host-fault";
+import {
+  DESKTOP_STATE_FAULT_LOG_EVERY,
+  loggableError,
+  desktopStateFaultMessage,
+  type LoggableError,
+} from "@traycer-clients/shared/platform/desktop-state-fault";
+import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
+import type { CredentialRetirementHistory } from "@traycer/protocol/config/credentials-wal";
 import { SandboxArtifactServer } from "../app/sandbox-artifact-server";
 import type { HostActivationDeferTarget } from "@traycer-clients/shared/platform/runner-host";
 import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
@@ -47,6 +57,9 @@ import {
 } from "./renderer-decision-requests";
 import { registerHostQuitIpc } from "./host-quit-ipc";
 import type {
+  DesktopAuthAttempt,
+  DesktopAuthProjection,
+  DesktopCredentialEnd,
   DesktopAuthSessionSnapshot,
   MenuCommandId,
   MenuCommandPayload,
@@ -74,6 +87,7 @@ import type {
 } from "../../ipc-contracts/window-types";
 import type { DesktopNotificationForegroundDisplay } from "../../ipc-contracts/notification-types";
 import type {
+  AccountCredentialDeletion,
   CredentialsMigrationOutcome,
   StoredAuthTokens,
   StoredCredentials,
@@ -87,18 +101,16 @@ import {
   type VerifiedDesktopAuthSessionSnapshot,
 } from "../auth/desktop-auth-session";
 import {
-  createEmptyPerWindowSnapshot,
-  PER_WINDOW_STATE_CAPABILITIES,
+  PerWindowState,
   type PerWindowStateChange,
 } from "../windows/per-window-state";
+import type { LandingPreferenceWindows } from "../windows/legacy-landing-picks";
+import type { SelectionAuthoritySnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
   isMruFallbackMenuCommand,
   readSenderWebContentsId,
 } from "./ipc-parsers";
-import {
-  uniqueLandingDrafts,
-  uniquePerWindowTabs,
-} from "./landing-draft-helpers";
+import { uniquePerWindowTabs } from "./landing-draft-helpers";
 import {
   findWindowIdForOpenArtifact,
   findWindowIdForOpenChat,
@@ -126,7 +138,10 @@ import { registerHostControllerStatusBroadcast } from "./host-controller-status-
 import { registerSelectionAuthorityIpc } from "./selection-authority-ipc";
 import { registerMigrationIpc } from "./migration-ipc";
 import { registerSupportIpc } from "./support-ipc";
-import { registerTraycerCliIpc } from "./traycer-cli-ipc";
+import {
+  ConfigCliDisplayError,
+  registerTraycerCliIpc,
+} from "./traycer-cli-ipc";
 import {
   registerHostLifecycleIpc,
   registerPlatformIpc,
@@ -142,12 +157,30 @@ import {
 import { SessionRecordings } from "../soundtrack/session-recordings";
 import { registerAppUpdateIpc } from "./app-update-ipc";
 import { registerGlobalShortcutsIpc } from "./global-shortcuts-ipc";
+import { registerUndeliveredSendsIpc } from "./undelivered-sends-ipc";
+import {
+  registerLandingSendsIpc,
+  type LandingSendWindows,
+} from "./landing-sends-ipc";
+import type { LandingSendStore } from "../desktop-state/landing-send-store";
+import type { UndeliveredSendsStore } from "../desktop-state/undelivered-sends-store";
+import { registerDesktopStateIpc } from "./desktop-state-ipc";
+import { registerDraftImagesIpc } from "./draft-images-ipc";
+import type { DraftImageStore } from "../draft-images/draft-image-store";
+import type { DesktopStateAdmissions } from "../desktop-state/desktop-state-admissions";
+import type {
+  DesktopStateService,
+  LandingStagingRetirements,
+} from "../desktop-state/desktop-state-service";
 import { registerZoomIpc } from "./zoom-ipc";
 import { zoomPercentToFactor } from "../windows/window-zoom";
 import { registerBrowserViewIpc } from "./browser-view-ipc";
 import { relaysPagePrompts } from "../browser-view/capture/native-dialog-relay";
 import { GUEST_PROMPT_RELAYED_CHANNEL } from "../../ipc-contracts/guest-prompt-channel";
-import type { BrowserSessionsRegistry } from "../browser-sessions/browser-sessions-owner";
+import {
+  FINAL_PRIMARY_PROFILE_FLUSH_TIMEOUT_MS,
+  type BrowserSessionsRegistry,
+} from "../browser-sessions/browser-sessions-owner";
 import { registerPipCaptureIpc } from "./pip-capture-ipc";
 import type { BrowserViewManager } from "../browser-view/browser-view-manager";
 import { registerMenuIpc } from "./menu-ipc";
@@ -213,12 +246,12 @@ export type IpcWindowRegistryEvent = "change" | "geometry";
 export interface IpcWindowRegistry {
   create(options: {
     readonly initialRoute: string | null;
-    readonly beforeLoad: ((windowId: string) => void) | null;
+    readonly beforeLoad: ((windowId: string) => void | Promise<void>) | null;
   }): Promise<string>;
   closeById(windowId: string): Promise<void>;
   forceCloseById(
     windowId: string,
-    beforeDestroy: (() => void) | undefined,
+    authorizeDestroy: (() => boolean) | undefined,
   ): Promise<void>;
   focusMru(): boolean;
   focusById(windowId: string): boolean;
@@ -254,7 +287,18 @@ export interface IpcEpicWindowOwnership {
   off(event: "change", listener: IpcOwnershipChangeListener): void;
 }
 
-export interface IpcPerWindowState {
+export interface IpcPerWindowState
+  extends
+    LandingPreferenceWindows,
+    Pick<
+      PerWindowState,
+      | "holdsNoTabs"
+      | "landingProjection"
+      | "landingDraftMoveAdmission"
+      | "waitForLandingDraftMove"
+      | "moveLandingDraft"
+      | "rollbackLandingDraftMove"
+    > {
   get(windowId: string): PerWindowSnapshot;
   capabilities(): PerWindowStateCapabilities;
   update(
@@ -284,7 +328,11 @@ type IpcAuthSessionChangeListener = (
 ) => void;
 
 export interface IpcDesktopAuthSession {
+  startAttempt(attempt: DesktopAuthAttempt): void;
+  endAttempt(attempt: DesktopAuthAttempt): boolean;
   get(): VerifiedDesktopAuthSessionSnapshot;
+  getProjection(): DesktopAuthProjection;
+  recordCredentialEnd(end: DesktopCredentialEnd): boolean;
   set(snapshot: DesktopAuthSessionSnapshot): void;
   setLocal(snapshot: DesktopAuthSessionSnapshot, generation: number): boolean;
   /**
@@ -293,6 +341,19 @@ export interface IpcDesktopAuthSession {
    * `DesktopAuthSession.beginSet`.
    */
   beginSet(): number;
+  /** A local restore of the stored pair the window holds. */
+  beginLocalSet(token: string): number;
+  /** A set ended, on every path, whether or not it landed. */
+  settleSet(generation: number): void;
+  /**
+   * Like `beginSet`, and records the credential version of this set so a
+   * retirement can fence it before it commits. See
+   * `DesktopAuthSession.beginCredentialSet`.
+   */
+  beginCredentialSet(snapshot: DesktopAuthSessionSnapshot): number;
+  fenceRemovedToken(token: string): void;
+  /** Drops a set verification refused. See `DesktopAuthSession.discardCredentialSet`. */
+  discardCredentialSet(generation: number): void;
   /**
    * Adopts a session whose bearer main verified itself. Only the auth IPC,
    * which runs the verification, calls it, with the generation it took from
@@ -320,7 +381,9 @@ export interface IpcDesktopAuthSession {
  */
 export interface IpcAuthTokenStore {
   get(): Promise<StoredCredentials | null>;
+  getSettledSignIn?(): Promise<StoredCredentials | null | undefined>;
   getSignInStorageLow(): boolean;
+  reconcileAccountRetirements?(): Promise<void>;
   subscribeSignInStorageLow(listener: (low: boolean) => void): () => void;
   signIn(
     tokens: StoredAuthTokens,
@@ -332,6 +395,30 @@ export interface IpcAuthTokenStore {
   }): Promise<TokenRotateResult>;
   delete(expectedToken: string | null | undefined): Promise<"kept" | void>;
   deleteIfToken(expectedToken: string): Promise<"deleted" | "kept">;
+  deleteIfAccount(
+    accountId: string,
+    expectedToken: string | null | undefined,
+  ): Promise<AccountCredentialDeletion>;
+  acceptVerifiedSignIn?(
+    token: string,
+    accept: () => number | null,
+  ): Promise<number | null>;
+  cancelPendingSignIn?(
+    accountId: string,
+    pendingToken: string,
+  ): Promise<AccountCredentialDeletion>;
+  onCredentialDiscarded?(
+    listener: (removed: RemovedAccountCredentials) => void,
+  ): () => void;
+  onCredentialRemoved?(
+    listener: (removed: RemovedAccountCredentials) => void,
+  ): () => void;
+  onCredentialAbsent?(
+    listener: (previous: RemovedAccountCredentials) => void,
+  ): () => void;
+  onAccountRetirements?(
+    listener: (history: CredentialRetirementHistory | null) => void,
+  ): () => void;
   subscribe(listener: (change: TokenStoreChange) => void): () => void;
   migrateLegacyCredentials(
     legacy: StoredAuthTokens,
@@ -626,6 +713,7 @@ export interface IpcHostController {
 }
 
 export interface RunnerIpcOptions {
+  readonly desktopState?: DesktopStateService;
   readonly sandboxArtifacts?: SandboxArtifactServer;
   readonly host: IpcHostLifecycle;
   readonly hostController: IpcHostController;
@@ -644,6 +732,7 @@ export interface RunnerIpcOptions {
 }
 
 export interface RunnerIpcRegistryOptions {
+  readonly desktopState?: DesktopStateService;
   readonly sandboxArtifacts?: SandboxArtifactServer;
   readonly host: IpcHostLifecycle;
   readonly hostController: IpcHostController;
@@ -682,6 +771,57 @@ interface FreshSnapshotWaiter {
   readonly resolveStale: () => void;
 }
 
+function displayInvokeError(error: unknown): string | undefined {
+  if (error instanceof ConfigCliDisplayError) return error.message;
+  const message = error instanceof Error ? error.message : error;
+  if (typeof message !== "string" || message.length === 0) return undefined;
+  const paths =
+    error instanceof Error
+      ? [
+          "path" in error ? error.path : null,
+          "dest" in error ? error.dest : null,
+        ]
+      : [];
+  const text = paths
+    .filter(
+      (path): path is string => typeof path === "string" && path.length > 0,
+    )
+    .sort((left, right) => right.length - left.length)
+    .reduce((text, path) => text.replaceAll(path, "the local path"), message);
+  return scrubSupportMessage(text).replace(/<path-\d+>/g, "the local path");
+}
+
+const UNTRUSTED_IPC_SENDER: LoggableError = {
+  code: null,
+  name: "IpcSenderNotTrustedError",
+};
+
+function runnerIpcFaultLog(
+  channel: string,
+  operation: string,
+): (error: LoggableError | null) => void {
+  let failures = 0;
+  return (error) => {
+    if (error === null) {
+      if (failures > 0) {
+        failures = 0;
+        log.info(`[runner-ipc] ${operation} available again`, { channel });
+      }
+      return;
+    }
+    if (failures === 0) {
+      log.warn(`[runner-ipc] ${operation} handler failed`, { channel, error });
+    } else if (failures % DESKTOP_STATE_FAULT_LOG_EVERY === 0) {
+      log.warn(`[runner-ipc] ${operation} still failing`, {
+        channel,
+        error,
+        retries: failures,
+      });
+    }
+    failures += 1;
+  };
+}
+
 export interface WindowUnsyncedSnapshot {
   readonly record: IpcWindowRecord;
   readonly heldFenceId?: string;
@@ -696,6 +836,22 @@ export interface WindowUnsyncedSnapshot {
  * the interface, it only passes serializable payloads.
  */
 export class RunnerIpcBridge {
+  pinHostAbsentFromCompleteFleet: (hostId: string) => boolean = () => false;
+  /** The selection authority's current snapshot; `null` before it exists. */
+  selectionSnapshot: () => SelectionAuthoritySnapshot | null = () => null;
+  private readonly selectionPlacementListeners = new Set<() => void>();
+
+  onSelectionPlacementChanged(listener: () => void): () => void {
+    this.selectionPlacementListeners.add(listener);
+    return () => {
+      this.selectionPlacementListeners.delete(listener);
+    };
+  }
+
+  notifySelectionPlacementChanged(): void {
+    for (const listener of this.selectionPlacementListeners) listener();
+  }
+
   readActivationPollGeneration:
     | ((status: HostControllerStatus) => number | null)
     | null = null;
@@ -827,7 +983,9 @@ export class RunnerIpcBridge {
   private browserViewManager: BrowserViewManager | null = null;
   private browserSessions: BrowserSessionsRegistry | null = null;
   private browserPreparation: BrowserDesktopControl | null = null;
+  private flushRemotePartitions: (() => Promise<void>) | null = null;
   private finishRecordings: FinishSoundtrackRecordings | null = null;
+  private endLandingPickCopy: (() => Promise<void>) | null = null;
   private readonly systemResumedListeners = new Set<() => void>();
 
   readonly sandboxArtifacts: SandboxArtifactServer;
@@ -865,7 +1023,7 @@ export class RunnerIpcBridge {
     } else {
       this.windowRegistry = new SingleWindowRegistry(options.window);
       this.ownership = new NullEpicWindowOwnership();
-      this.perWindowState = new NullPerWindowState();
+      this.perWindowState = new PerWindowState(null);
       this.authSession = new DesktopAuthSession();
       this.support = new NullSupportService();
       this.zoomController = options.zoomController ?? new NullZoomController();
@@ -885,6 +1043,44 @@ export class RunnerIpcBridge {
     localHostCapability: LocalHostCapability,
   ): void {
     registerHostLifecycleIpc(this, service, localHostCapability);
+  }
+
+  /**
+   * The desktop state surface (`registerDesktopStateIpc`). Separate from
+   * `install` because its service loads its files before the bridge exists;
+   * startup calls this before any window loads.
+   */
+  installDesktopState(
+    service: DesktopStateService,
+    accounts: DesktopStateAdmissions,
+    retirements: LandingStagingRetirements | null,
+  ): void {
+    this.endLandingPickCopy = registerDesktopStateIpc(
+      this,
+      service,
+      accounts,
+      retirements,
+    );
+  }
+
+  /**
+   * The draft image store (`registerDraftImagesIpc`). Separate from `install`
+   * for the reason `installDesktopState` is; startup calls it before any
+   * window loads.
+   */
+  installDraftImages(store: DraftImageStore): void {
+    registerDraftImagesIpc(this, store);
+  }
+
+  installUndeliveredSends(store: UndeliveredSendsStore): void {
+    registerUndeliveredSendsIpc(this, store);
+  }
+
+  installLandingSends(
+    store: LandingSendStore,
+    windows: LandingSendWindows,
+  ): void {
+    registerLandingSendsIpc(this, store, windows);
   }
 
   install(): void {
@@ -922,6 +1118,7 @@ export class RunnerIpcBridge {
     this.browserViewManager = browserView.manager;
     this.browserSessions = browserView.sessions;
     this.browserPreparation = browserView.preparation;
+    this.flushRemotePartitions = browserView.flushRemotePartitions;
     registerPipCaptureIpc(this, browserView.manager);
     registerMenuIpc(this);
     // Power IPC (renderer-driven sleep prevention) registers a `disposeFn`
@@ -1090,6 +1287,14 @@ export class RunnerIpcBridge {
     this.deliverToOwnedOrMru(epicId, RunnerHostEvent.trayEpicSelected, epicId);
   }
 
+  /** The menu's reload of a page shown as a browser tab; false for any other. */
+  reloadBrowserTab(webContentsId: number, ignoreCache: boolean): boolean {
+    return (
+      this.browserViewManager?.reloadBrowserTab(webContentsId, ignoreCache) ??
+      false
+    );
+  }
+
   dispatchMenuCommand(command: MenuCommandId): boolean {
     const target = this.resolveRendererHostedCommandTarget(command);
     if (target === null) {
@@ -1216,7 +1421,56 @@ export class RunnerIpcBridge {
    * process that was being torn down.
    */
   async captureFinalBrowserState(): Promise<void> {
-    await this.browserSessions?.captureFinalPrimaryProfiles(null);
+    await Promise.all([
+      this.browserSessions?.captureFinalPrimaryProfiles(null),
+      this.flushRemotePartitionsBeforeTeardown(),
+    ]);
+  }
+
+  /**
+   * The remote partitions' last flush before a window close or quit, under
+   * the same bound as the primary capture beside it. It waits on cookie reads
+   * and index writes, so a stalled one must not hold the close or quit. A
+   * flush that finishes inside the bound is awaited in full, and its failure
+   * still reaches the caller.
+   */
+  private async flushRemotePartitionsBeforeTeardown(): Promise<void> {
+    const flush = this.flushRemotePartitions?.();
+    if (flush === undefined) return;
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<"late">((resolve) => {
+      timer = setTimeout(() => {
+        resolve("late");
+      }, FINAL_PRIMARY_PROFILE_FLUSH_TIMEOUT_MS);
+    });
+    try {
+      const outcome = await Promise.race([
+        flush.then(() => "flushed" as const),
+        deadline,
+      ]);
+      if (outcome === "late") {
+        log.warn(
+          "[desktop] final remote partition flush passed its deadline - continuing",
+          { deadlineMs: FINAL_PRIMARY_PROFILE_FLUSH_TIMEOUT_MS },
+        );
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Flushes pending remote-partition cookie observer windows when the host OS
+   * announces suspend or screen lock (best effort before process freeze).
+   */
+  async flushBrowserStateForSleep(): Promise<void> {
+    try {
+      await this.flushRemotePartitions?.();
+    } catch (error) {
+      log.warn("[desktop] flushing remote partition cookies for sleep failed", {
+        error: describeLogError(error),
+      });
+    }
   }
 
   /**
@@ -1225,6 +1479,11 @@ export class RunnerIpcBridge {
    */
   finishSoundtrackRecordings(deadlineMs: number): Promise<void> {
     return this.finishRecordings?.(deadlineMs) ?? Promise.resolve();
+  }
+
+  /** Ends the copy of old landing picks; resolves once it writes nothing more. */
+  endLegacyLandingPicks(): Promise<void> {
+    return this.endLandingPickCopy?.() ?? Promise.resolve();
   }
 
   notifySystemResumed(): void {
@@ -1249,19 +1508,22 @@ export class RunnerIpcBridge {
     );
   }
 
-  async prepareBrowserWindowClose(windowId: string): Promise<void> {
-    const manager = this.browserViewManager;
-    if (manager === null || !this.needsFinalBrowserCaptureForWindow(windowId)) {
-      return;
-    }
-    try {
-      await this.browserSessions?.captureFinalPrimaryProfiles(windowId);
-    } finally {
-      // Native teardown only. The host suspends the session to dormant on
-      // route loss and re-materializes the same durable tabs later, so a
-      // window close must never read as the user closing those tabs.
-      await manager.closeNativeSessionsForWindow(windowId);
-    }
+  /** The window's own last capture. Its close can still be called off after. */
+  async captureFinalBrowserStateForWindow(windowId: string): Promise<void> {
+    await Promise.all([
+      this.browserSessions?.captureFinalPrimaryProfiles(windowId),
+      this.flushRemotePartitionsBeforeTeardown(),
+    ]);
+  }
+
+  /**
+   * Native teardown only, once the window's close is final. The host suspends
+   * the session to dormant on route loss and re-materializes the same durable
+   * tabs later, so a window close must never read as the user closing those
+   * tabs.
+   */
+  async closeBrowserGuestsForWindow(windowId: string): Promise<void> {
+    await this.browserViewManager?.closeNativeSessionsForWindow(windowId);
   }
 
   markRendererUnavailable(windowId: string): void {
@@ -1351,7 +1613,7 @@ export class RunnerIpcBridge {
       try {
         fn();
       } catch (err) {
-        log.warn("[runner-ipc] dispose error", err);
+        log.warn("[runner-ipc] dispose error", { error: loggableError(err) });
       }
     }
     this.disposeFns.length = 0;
@@ -1378,30 +1640,43 @@ export class RunnerIpcBridge {
       ...args: unknown[]
     ) => unknown | Promise<unknown>,
   ): void {
-    ipcMain.handle(channel, (event, ...args) => {
+    // These routes disclosed only fault codes before they shared this handler.
+    const isDesktopState =
+      channel.startsWith("runnerHost:draftImages:") ||
+      channel.startsWith("runnerHost:desktopState:") ||
+      channel.startsWith("runnerHost:windows:perWindowState:") ||
+      channel === RunnerHostInvoke.windowsRequestOpenDraftInNewWindow ||
+      channel === RunnerHostInvoke.authSessionReadAccountRetirements ||
+      channel === RunnerHostInvoke.authSessionAcknowledgeAccountRetirements;
+    // The image store owns the clear retry log.
+    const reportFault =
+      channel === RunnerHostInvoke.draftImagesClearCompleted
+        ? null
+        : runnerIpcFaultLog(channel, "invoke");
+    const reportUntrusted = runnerIpcFaultLog(channel, "untrusted invoke");
+    ipcMain.handle(channel, async (event, ...args) => {
       if (!this.isTrustedIpcSender(event)) {
-        log.warn("[ipc] rejected untrusted sender", {
-          channel,
-          senderUrl: event.senderFrame?.url,
-        });
-        throw new Error(`IPC sender not trusted for channel ${channel}`);
+        reportUntrusted(UNTRUSTED_IPC_SENDER);
+        return {
+          runnerHostFault: UNTRUSTED_IPC_SENDER,
+          displayMessage: `IPC sender not trusted for channel ${channel}`,
+        } satisfies RunnerHostInvokeFailure;
       }
       try {
-        return Promise.resolve(handler(event, ...args)).catch(
-          (err: unknown) => {
-            log.warn("[runner-ipc] invoke handler failed", {
-              channel,
-              error: describeLogError(err),
-            });
-            throw err;
-          },
-        );
+        const answer = await handler(event, ...args);
+        reportFault?.(null);
+        return answer;
       } catch (err) {
-        log.warn("[runner-ipc] invoke handler threw", {
-          channel,
-          error: describeLogError(err),
-        });
-        throw err;
+        const error = loggableError(err);
+        reportFault?.(error);
+        // Electron logs rejected invokes before sending the reply.
+        const displayMessage = isDesktopState
+          ? desktopStateFaultMessage(error)
+          : displayInvokeError(err);
+        return {
+          runnerHostFault: error,
+          ...(displayMessage === undefined ? {} : { displayMessage }),
+        } satisfies RunnerHostInvokeFailure;
       }
     });
   }
@@ -1446,19 +1721,19 @@ export class RunnerIpcBridge {
     channel: string,
     compute: (event: IpcMainEvent, ...args: unknown[]) => unknown,
   ): void {
+    const reportFault = runnerIpcFaultLog(channel, "sync");
+    const reportUntrusted = runnerIpcFaultLog(channel, "untrusted sync");
     const listener = (event: IpcMainEvent, ...args: unknown[]): void => {
       if (!this.isTrustedIpcSender(event)) {
-        log.warn("[ipc] rejected untrusted sender (sync)", {
-          channel,
-          senderUrl: event.senderFrame?.url,
-        });
+        reportUntrusted(UNTRUSTED_IPC_SENDER);
         event.returnValue = null;
         return;
       }
       try {
         event.returnValue = compute(event, ...args);
+        reportFault(null);
       } catch (err) {
-        log.warn("[runner-ipc] sync handler failed", { channel, err });
+        reportFault(loggableError(err));
         event.returnValue = null;
       }
     };
@@ -1466,9 +1741,9 @@ export class RunnerIpcBridge {
     this.syncListeners.push({ channel, listener });
   }
 
-  resolveSenderWindowId(
-    event: IpcMainInvokeEvent | IpcMainEvent,
-  ): string | null {
+  resolveSenderWindowId(event: {
+    readonly sender?: { readonly id?: unknown };
+  }): string | null {
     const senderId = readSenderWebContentsId(event);
     if (senderId !== null) {
       return (
@@ -1589,7 +1864,7 @@ export class RunnerIpcBridge {
     } catch (err) {
       log.warn("[runner-ipc] webContents.send failed", {
         channel,
-        err,
+        error: loggableError(err),
         windowId,
       });
       return false;
@@ -1670,12 +1945,12 @@ export class RunnerIpcBridge {
     this.safeSendToWindow(
       windowId,
       RunnerHostEvent.perWindowStateChange,
-      this.perWindowState.get(windowId),
+      this.perWindowState.landingProjection(windowId),
     );
     this.safeSendToWindow(
       windowId,
       RunnerHostEvent.authSessionChange,
-      this.authSession.get(),
+      this.authSession.getProjection(),
     );
     this.safeSendToWindow(
       windowId,
@@ -1940,6 +2215,10 @@ class NullAuthTokenStore implements IpcAuthTokenStore {
     return Promise.resolve("kept");
   }
 
+  deleteIfAccount(): Promise<AccountCredentialDeletion> {
+    return Promise.resolve({ kind: "absent" });
+  }
+
   subscribe(): () => void {
     return () => undefined;
   }
@@ -1987,76 +2266,6 @@ class NullEpicWindowOwnership implements IpcEpicWindowOwnership {
   on(_event: "change", _listener: IpcOwnershipChangeListener): void {}
 
   off(_event: "change", _listener: IpcOwnershipChangeListener): void {}
-}
-
-class NullPerWindowState implements IpcPerWindowState {
-  private readonly snapshots = new Map<string, PerWindowSnapshot>();
-
-  get(windowId: string): PerWindowSnapshot {
-    return this.snapshots.get(windowId) ?? createEmptyPerWindowSnapshot();
-  }
-
-  capabilities(): PerWindowStateCapabilities {
-    // Shared with the real store: the renderer handshake must not see a
-    // different feature set depending on which implementation backs the bridge.
-    return PER_WINDOW_STATE_CAPABILITIES;
-  }
-
-  update(
-    windowId: string,
-    patch: PerWindowStatePatch,
-  ): PerWindowStateUpdateAcknowledgement {
-    const current = this.get(windowId);
-    const landingDrafts =
-      "landingDrafts" in patch
-        ? uniqueLandingDrafts(patch.landingDrafts ?? [])
-        : uniqueLandingDrafts(current.landingDrafts);
-    const activeLandingDraftId =
-      "activeLandingDraftId" in patch
-        ? (patch.activeLandingDraftId ?? null)
-        : current.activeLandingDraftId;
-    const next: PerWindowSnapshot = {
-      revision: (current.revision ?? 0) + 1,
-      epicTabs:
-        "epicTabs" in patch
-          ? uniquePerWindowTabs(patch.epicTabs ?? [])
-          : uniquePerWindowTabs(current.epicTabs),
-      activeTabId:
-        "activeTabId" in patch
-          ? (patch.activeTabId ?? null)
-          : current.activeTabId,
-      canvasByTabId:
-        "canvasByTabId" in patch
-          ? { ...current.canvasByTabId, ...(patch.canvasByTabId ?? {}) }
-          : current.canvasByTabId,
-      landingDrafts,
-      activeLandingDraftId,
-      tabStripLayout:
-        "tabStripLayout" in patch
-          ? (patch.tabStripLayout ?? null)
-          : current.tabStripLayout,
-      activeRoute:
-        "activeRoute" in patch
-          ? (patch.activeRoute ?? null)
-          : current.activeRoute,
-    };
-    this.snapshots.set(windowId, next);
-    return { capabilities: this.capabilities(), revision: next.revision ?? 0 };
-  }
-
-  clear(windowId: string): void {
-    this.snapshots.delete(windowId);
-  }
-
-  on(
-    _event: "change",
-    _listener: (change: PerWindowStateChange) => void,
-  ): void {}
-
-  off(
-    _event: "change",
-    _listener: (change: PerWindowStateChange) => void,
-  ): void {}
 }
 
 class NullSupportService implements IpcSupportService {

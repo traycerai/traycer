@@ -7,7 +7,8 @@ import {
   screen,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
-import type { ManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
+import type { ToolCallManagedCommandStarted } from "@traycer/protocol/persistence/epic/content-blocks";
+import type { ChatManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
@@ -20,9 +21,12 @@ import {
 import {
   disposeManagedCommandChatSessions,
   installManagedCommandChatSession,
+  installOpenOnlyManagedCommandChatSession,
   type ManagedCommandChatSessionStub,
 } from "@/stores/managed-commands/test-support/managed-command-chat-session";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { findOpenTileInTab } from "@/stores/epics/canvas/canvas-selectors";
+import { makeManagedCommandOutputTileRef } from "@/stores/epics/canvas/tile-schema/managed-command-output-tile";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import { ToolSegment } from "../tool-segment";
 
@@ -63,7 +67,7 @@ const noopStreamClientFactory: EpicStreamClientFactory = () => ({
   close: () => undefined,
 });
 
-function shell(over: Partial<ManagedCommand>): ManagedCommand {
+function shell(over: Partial<ChatManagedCommand>): ChatManagedCommand {
   return {
     id: COMMAND_ID,
     monitoring: true,
@@ -105,10 +109,25 @@ function tree(node: ReactNode): ReactNode {
   );
 }
 
+const STARTED_CARD: ToolCallManagedCommandStarted = {
+  event: "started",
+  commandId: COMMAND_ID,
+  description: "deploy watcher",
+  monitoring: true,
+  cwd: "/work/repo",
+};
+
 function startCallElement(input: {
   readonly variant: "card" | "row";
   readonly correlated: boolean;
 }): ReactNode {
+  return callElement(input.variant, input.correlated ? STARTED_CARD : null);
+}
+
+function callElement(
+  variant: "card" | "row",
+  managedCommand: ToolCallManagedCommandStarted | null,
+): ReactNode {
   return (
     <ToolSegment
       id="tool-1"
@@ -117,20 +136,9 @@ function startCallElement(input: {
       inputDetail={{ kind: "command", command: COMMAND_LINE }}
       error={null}
       agentMessageSend={null}
-      managedCommand={
-        input.correlated
-          ? {
-              event: "started",
-              commandId: COMMAND_ID,
-              description: "deploy watcher",
-              monitoring: true,
-              cwd: "/work/repo",
-            }
-          : null
-      }
+      managedCommand={managedCommand}
       agentMessageReceipt={null}
       agentMessageDelivery={null}
-      botSendReceipt={null}
       isStreaming={false}
       endState={null}
       stopped={false}
@@ -143,7 +151,8 @@ function startCallElement(input: {
       artifact={null}
       mcpApp={null}
       feedbackDraft={null}
-      variant={input.variant}
+      sandbox={null}
+      variant={variant}
       headerFindUnitId={null}
     />
   );
@@ -516,7 +525,6 @@ describe("the run_shell start card", () => {
           }}
           agentMessageReceipt={null}
           agentMessageDelivery={null}
-          botSendReceipt={null}
           isStreaming={false}
           endState={null}
           stopped={false}
@@ -529,6 +537,7 @@ describe("the run_shell start card", () => {
           artifact={null}
           mcpApp={null}
           feedbackDraft={null}
+          sandbox={null}
           variant="card"
           headerFindUnitId={null}
         />
@@ -566,5 +575,134 @@ describe("the run_shell start card", () => {
     fireEvent.focus(screen.getByText("Monitor · deploy watcher"));
     expect(screen.queryByRole("tooltip")).toBeNull();
     expect(screen.queryByText(/\/work\/repo/)).toBeNull();
+  });
+});
+
+describe("the start card on a stream that carries open shells only", () => {
+  const EXITED = {
+    state: "exited",
+    exitCode: 1,
+    signal: null,
+    exitedAtMs: 90,
+  } as const;
+
+  function renderStamped(stamp: Partial<ToolCallManagedCommandStarted>): void {
+    render(tree(callElement("card", { ...STARTED_CARD, ...stamp })));
+  }
+
+  beforeEach(() => {
+    disposeManagedCommandChatSessions();
+    session = installOpenOnlyManagedCommandChatSession({
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      hostId: "host-1",
+    });
+    act(() => {
+      session.setConnectionStatus("open");
+      session.setCommands([]);
+    });
+  });
+
+  it("reads an ended shell's outcome off the card, with the door still open", () => {
+    renderStamped({ hostId: "host-1", lastStatus: EXITED });
+
+    expect(screen.getByText("Exited · code 1")).toBeTruthy();
+    expect(
+      screen
+        .getByRole("button", { name: "Open in tab" })
+        .getAttribute("aria-disabled"),
+    ).toBeNull();
+  });
+
+  it("reads an interrupted shell's outcome off the card", () => {
+    renderStamped({
+      hostId: "host-1",
+      lastStatus: { state: "interrupted", interruptedAtMs: 20 },
+    });
+
+    expect(screen.getByText("Interrupted")).toBeTruthy();
+  });
+
+  it("draws no status for a card whose last stamp is still running", () => {
+    // What a fork's copied card, or one whose final stamp never landed, holds.
+    renderStamped({
+      hostId: "host-1",
+      lastStatus: { state: "running", pid: 4410, startedAtMs: 10 },
+    });
+
+    expect(screen.getByText("Monitor · deploy watcher")).toBeTruthy();
+    expect(screen.queryByText("Running")).toBeNull();
+    expect(screen.queryByLabelText("Shell running")).toBeNull();
+  });
+
+  it("follows the live entry over the stamp while the shell is open", () => {
+    renderStamped({ hostId: "host-1", lastStatus: EXITED });
+    act(() => {
+      session.setCommands([shell({})]);
+    });
+
+    expect(screen.getByText("Running")).toBeTruthy();
+    expect(screen.queryByText("Exited · code 1")).toBeNull();
+  });
+
+  it("drops the outcome and disables the door for a stamped deletion", () => {
+    renderStamped({ hostId: "host-1", lastStatus: EXITED, deleted: true });
+
+    expect(screen.queryByText("Exited · code 1")).toBeNull();
+    expect(
+      screen
+        .getByRole("button", { name: "Open in tab - this shell was deleted" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+  });
+
+  it("names another host on the card and opens the output there", () => {
+    renderStamped({ hostId: "host-2", lastStatus: EXITED });
+
+    expect(screen.getByTestId("managed-command-host-pill-host-2")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Open in tab" }));
+    expect(
+      findOpenTileInTab(
+        TAB_ID,
+        makeManagedCommandOutputTileRef({
+          commandId: COMMAND_ID,
+          hostId: "host-2",
+        }),
+      ),
+    ).not.toBeNull();
+  });
+
+  it("shows no host pill for a shell on the chat's own host", () => {
+    renderStamped({ hostId: "host-1", lastStatus: EXITED });
+
+    expect(screen.queryByTestId("managed-command-host-pill-host-1")).toBeNull();
+  });
+
+  it("claims no host for a card stamped before hosts were recorded", () => {
+    renderStamped({});
+
+    expect(screen.queryByTestId(/^managed-command-host-pill-/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open in tab" }));
+    expect(
+      findOpenTileInTab(
+        TAB_ID,
+        makeManagedCommandOutputTileRef({
+          commandId: COMMAND_ID,
+          hostId: "host-1",
+        }),
+      ),
+    ).not.toBeNull();
+  });
+
+  it("marks a live remote shell whose stop is owed", () => {
+    renderStamped({ hostId: "host-2" });
+    act(() => {
+      session.setCommands([shell({ hostId: "host-2", stopPending: true })]);
+    });
+
+    expect(
+      screen.getByTestId("managed-command-stop-pending-pill"),
+    ).toBeTruthy();
+    expect(screen.getByTestId("managed-command-host-pill-host-2")).toBeTruthy();
   });
 });

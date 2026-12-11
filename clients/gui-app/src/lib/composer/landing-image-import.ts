@@ -23,7 +23,10 @@ import {
   tryReserveLandingImageResidency,
   type LandingImageBudgetReservation,
 } from "@/lib/composer/landing-image-budget";
-import { putImage } from "@/lib/composer/landing-image-store";
+import {
+  startImageWrite,
+  type LandingImageWrite,
+} from "@/lib/composer/landing-image-store";
 import { stringValue } from "@/lib/composer/tiptap-json-content";
 
 export interface LandingImageImportResult {
@@ -33,7 +36,8 @@ export interface LandingImageImportResult {
    * `reservation.release()` exactly once, right after it either commits this
    * content or discovers its destination is stale - never before, and never
    * more than once (release is idempotent, but a second call is a no-op, not
-   * an additional release).
+   * an additional release). From `importImagesIntoLanding` it also ends the
+   * write holding the images it stored.
    */
   readonly reservation: LandingImageBudgetReservation;
 }
@@ -66,16 +70,53 @@ export interface LandingImageImportInput {
  * `tryReserveLandingImageResidency`, which stays held across the writes below AND
  * the caller's subsequent destination decision (see
  * `LandingImageImportResult.reservation`). Writes run sequentially so a
- * first/middle/last `putImage` failure stops immediately: this function
+ * first/middle/last `LandingImageWrite.put` failure stops immediately: this function
  * releases the reservation itself and reports `null`, while bytes already
  * written before the failure are not rolled back. They become landing
  * orphans for the existing reconcile sweep.
  *
- * Returns `null` on measured-budget rejection or a `putImage` failure (both
+ * Returns `null` on measured-budget rejection or a `LandingImageWrite.put` failure (both
  * release their own reservation before returning).
  */
 export async function importImagesIntoLanding(
   input: LandingImageImportInput,
+): Promise<LandingImageImportResult | null> {
+  const write = startImageWrite();
+  const imported = await importImagesUnder(input, write).catch(
+    (error: unknown) => {
+      write.end();
+      throw error;
+    },
+  );
+  if (imported === null) {
+    write.end();
+    return null;
+  }
+  const { content, reservation } = imported;
+  // The caller's commit-or-abandon point is this release, and the write holds
+  // every image it stored until then.
+  return {
+    content,
+    reservation: {
+      settleStored: (candidateIndex, hash) => {
+        reservation.settleStored(candidateIndex, hash);
+      },
+      release: () => {
+        reservation.release();
+        write.end();
+      },
+    },
+  };
+}
+
+/**
+ * {@link importImagesIntoLanding} through `write`, begun where the operation
+ * the import belongs to was admitted: a clear since then refuses its puts.
+ * The caller ends `write` once the content is committed or given up.
+ */
+export async function importImagesUnder(
+  input: LandingImageImportInput,
+  write: LandingImageWrite,
 ): Promise<LandingImageImportResult | null> {
   const atoms = uniqueImageAtomsInOrder(input.content);
   if (atoms.length === 0) {
@@ -145,7 +186,7 @@ export async function importImagesIntoLanding(
   for (const { sourceHash, bytes } of resolved) {
     let landingHash: string;
     try {
-      landingHash = await putImage(bytes);
+      landingHash = await write.put(bytes);
     } catch {
       reservation.release();
       return null;

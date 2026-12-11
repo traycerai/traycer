@@ -1,4 +1,5 @@
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
+import { consumeMainDraftHandBack } from "@/lib/persist/landing-sends-port";
 import { pendingSandboxMessageOwnsAction } from "@/lib/sandboxes/pending-sandbox-send";
 import { useEffect, useMemo, useState } from "react";
 import { useStore } from "zustand";
@@ -16,6 +17,7 @@ import {
   type InitialChatHandoffScope,
 } from "@/stores/epics/initial-chat-handoff-store";
 import {
+  restoreComposerDraftIdentity,
   selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
@@ -37,6 +39,11 @@ import {
 } from "@/lib/chats/next-handoff-transition";
 
 import type { UserMessageSender } from "@traycer/protocol/persistence/epic/schemas";
+import {
+  sendsAsQueueOwner,
+  type QueuedWriteSender,
+} from "@/lib/auth/queued-write-owner";
+import { useHostBinding } from "@/lib/host/runtime";
 
 /**
  * Single owner for the chat-tile's initial-chat handoff lifecycle.
@@ -130,6 +137,8 @@ export function useInitialChatHandoffDriver(
     nodeId,
     getDraftBlobBridgeSupported,
   );
+  // The request context every stream of this window dials with.
+  const sender = useHostBinding()?.hostClient ?? null;
 
   useEffect(() => {
     const state = handle.store.getState();
@@ -159,6 +168,7 @@ export function useInitialChatHandoffDriver(
       replaceDraftContent,
       scope,
       sendContent,
+      sender,
       state,
       step,
     });
@@ -178,6 +188,7 @@ export function useInitialChatHandoffDriver(
     replaceDraftContent,
     scope,
     sendContent,
+    sender,
     snapshotLoaded,
   ]);
 }
@@ -341,6 +352,8 @@ interface ApplyInitialChatHandoffStepInput {
    * cannot resolve.
    */
   readonly sendContent: JsonContent | null;
+  /** What the resend goes out on; see {@link applyInitialChatHandoffStep}. */
+  readonly sender: QueuedWriteSender | null;
   readonly state: ChatSessionState;
   readonly step: HandoffStep;
 }
@@ -368,6 +381,12 @@ export function composerDraftIsEmpty(address: ChatDraftAddress): boolean {
   return !contentIsSubmittable(draft.content);
 }
 
+/**
+ * A handoff finishes for the account that registered it, once that account
+ * signs back in or the app reloads, and never goes out under another
+ * (`sendsAsQueueOwner`, asked with no await before the send). Another
+ * account's handoff stays persisted under its own key until then.
+ */
 function applyInitialChatHandoffStep(
   input: ApplyInitialChatHandoffStepInput,
 ): void {
@@ -375,7 +394,9 @@ function applyInitialChatHandoffStep(
     case "noop":
       return;
     case "send": {
-      if (input.handoff === null || input.profileUserId === null) return;
+      if (input.handoff === null) return;
+      const owner = input.handoff.userId;
+      if (owner === null || !sendsAsQueueOwner(input.sender, owner)) return;
       if (
         input.handoff.messageId === null ||
         input.handoff.clientActionId === null
@@ -385,17 +406,17 @@ function applyInitialChatHandoffStep(
       // Its images are still being resolved. Holding is the whole point of the
       // `null`: the transition fires again when that settles.
       if (input.sendContent === null) return;
-      const sender: UserMessageSender = {
-        type: "user",
-        userId: input.profileUserId,
-      };
+      const sender: UserMessageSender = { type: "user", userId: owner };
       // Reuse the handoff's pre-minted ids so this send reconciles the
       // optimistic seed in place (and matches the host turn-overlap
       // idempotency gate) rather than rendering a second user message.
       const sent = input.state.sendSeededUserMessage({
+        draftDeliveries: input.handoff.draftDeliveries,
         messageId: input.handoff.messageId,
         clientActionId: input.handoff.clientActionId,
         content: input.sendContent,
+        browserAnnotations: input.handoff.browserAnnotations,
+        accountContext: input.handoff.accountContext,
         sender,
         settings: input.handoff.settings,
         worktreeIntent: input.handoff.worktreeIntent,
@@ -429,51 +450,67 @@ function applyInitialChatHandoffStep(
         );
       return;
     }
-    case "restoreAndAckFailed": {
-      // THE consumption point for every restoration path - the pending pass,
-      // the settled pass, the rejection winner and the accepted-send pass all
-      // arrive here - so the newer-draft rule belongs here rather than at any
-      // one of them. `replaceDraftContent` is unconditional, and a queued send
-      // followed by more typing is the ordinary way to use a queue, so an
-      // unguarded restore overwrites work the user can still see themselves
-      // doing.
-      //
-      // The newer draft wins the composer and the older prompt is STATED with
-      // its text inlined. That keeps the founding invariant intact - restored
-      // XOR stated, never neither - with the composer going to whichever text
-      // the user is actually looking at. An open queue edit, in any pane of
-      // this chat, is occupied too, whatever its editor holds: the text would
-      // land in that edit.
-      //
-      // Only for the restoration the store still holds. Another pane's driver
-      // on this chat may have consumed the one this step was built from
-      // earlier in the same commit; writing its text now would put a draft in
-      // the composer that the store has already stated or adopted elsewhere.
-      if (input.state.failedSendRestoration !== input.builtFrom) return;
-      if (
-        !input.isQueueEditOpen() &&
-        composerDraftIsEmpty(input.draftAddress)
-      ) {
-        input.replaceDraftContent(input.draftAddress, input.step.content, null);
-        useComposerDraftStore
-          .getState()
-          .restoreBrowserAnnotations(
-            input.draftAddress,
-            input.step.browserAnnotations,
-          );
-        input.state.ackFailedSendRestoration(input.step.clientActionId);
-        return;
-      }
-      // The worktree hand-back already ran at RECONCILE time, so the stated
-      // prompt's binding is now staged under the user's newer draft. Left
-      // deliberately: a staged pick is VISIBLE in the composer's worktree
-      // picker, which makes it a wrong-looking choice rather than a silent
-      // local run - and the notice's own worktree clause names the binding. -
-      // Unwinding it here would mean a blind clear from a seam that does not
-      // know whose pick it is, re-opening exactly the cross-dispatch
-      // sweep-evidence lifecycle `restoreIntentForDispatch` exists to protect.
-      input.state.stateFailedSendRestoration(input.step.clientActionId);
+    case "restoreAndAckFailed":
+      restoreRefusedComposerDraft(input, input.step);
       return;
-    }
   }
+}
+
+function restoreRefusedComposerDraft(
+  input: ApplyInitialChatHandoffStepInput,
+  step: Extract<HandoffStep, { kind: "restoreAndAckFailed" }>,
+): void {
+  // THE consumption point for every restoration path - the pending pass,
+  // the settled pass, the rejection winner and the accepted-send pass all
+  // arrive here - so the newer-draft rule belongs here rather than at any
+  // one of them. `replaceDraftContent` is unconditional, and a queued send
+  // followed by more typing is the ordinary way to use a queue, so an
+  // unguarded restore overwrites work the user can still see themselves
+  // doing.
+  //
+  // The newer draft wins the composer and the older prompt is STATED with
+  // its text inlined. That keeps the founding invariant intact - restored
+  // XOR stated, never neither - with the composer going to whichever text
+  // the user is actually looking at. An open queue edit, in any pane of
+  // this chat, is occupied too, whatever its editor holds: the text would
+  // land in that edit.
+  //
+  // Only for the restoration the store still holds. Another pane's driver
+  // on this chat may have consumed the one this step was built from
+  // earlier in the same commit; writing its text now would put a draft in
+  // the composer that the store has already stated or adopted elsewhere.
+  if (input.state.failedSendRestoration !== input.builtFrom) return;
+  if (
+    input.builtFrom !== null &&
+    consumeMainDraftHandBack(
+      input.builtFrom.messageId,
+      input.builtFrom.clientActionId,
+    )
+  ) {
+    input.state.ackFailedSendRestoration(step.clientActionId);
+    return;
+  }
+  if (!input.isQueueEditOpen() && composerDraftIsEmpty(input.draftAddress)) {
+    input.replaceDraftContent(input.draftAddress, step.content, null);
+    restoreComposerDraftIdentity(
+      input.draftAddress,
+      input.builtFrom,
+      input.profileUserId,
+    );
+    useComposerDraftStore
+      .getState()
+      .restoreBrowserAnnotations(input.draftAddress, step.browserAnnotations);
+    input.state.ackFailedSendRestoration(step.clientActionId);
+    return;
+  }
+  // The worktree hand-back already ran at RECONCILE time, so the stated
+  // prompt's binding is now staged under the user's newer draft. Left
+  // deliberately: a staged pick is VISIBLE in the composer's worktree
+  // picker, which makes it a wrong-looking choice rather than a silent
+  // local run - and the notice's own worktree clause names the binding. -
+  // Unwinding it here would mean a blind clear from a seam that does not
+  // know whose pick it is, re-opening exactly the cross-dispatch
+  // sweep-evidence lifecycle `restoreIntentForDispatch` exists to protect.
+  input.state.stateFailedSendRestoration(step.clientActionId);
+  return;
 }

@@ -1,8 +1,23 @@
+import { buildDraftInitialRoute } from "../ipc/ipc-parsers";
 import type { PerWindowSnapshot } from "../../ipc-contracts/window-types";
+import type { PerWindowState } from "../windows/per-window-state";
+
+/**
+ * The route a restored window opens on, from the snapshot its renderer is
+ * given. A saved draft route can be shown while its row is held.
+ */
+export function initialRouteForRestoredWindow(
+  windows: Pick<PerWindowState, "landingProjection">,
+  windowId: string,
+): string {
+  return initialRouteForWindowSnapshot(windows.landingProjection(windowId));
+}
 
 export function initialRouteForWindowSnapshot(
   snapshot: PerWindowSnapshot,
 ): string {
+  if (snapshot.pendingLandingDraftId !== undefined)
+    return buildDraftInitialRoute(snapshot.pendingLandingDraftId);
   const activeTab =
     snapshot.activeTabId === null
       ? null
@@ -19,7 +34,7 @@ export function initialRouteForWindowSnapshot(
   // therefore denotes the visible restore surface, while activeTabId tracks the
   // last active epic tab inside the canvas.
   if (activeDraft !== null && activeDraft.closed !== true) {
-    return `/draft/${encodeURIComponent(activeDraft.id)}`;
+    return buildDraftInitialRoute(activeDraft.id);
   }
 
   if (activeTab !== null) {

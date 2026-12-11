@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { initLogger, log } from "../../app/logger";
 
 // Native-packaging follow-up bug: previously the Desktop CLI bridge
 // passed `runTraycerCliJson`'s parsed-JSON return straight to the
@@ -28,6 +29,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("electron", () => ({
   app: {
     getAppPath: (): string => "/tmp/traycer-test/desktop",
+    getPath: (): string => "/tmp/traycer-test/profile",
   },
 }));
 
@@ -36,8 +38,14 @@ Object.defineProperty(process, "resourcesPath", {
   configurable: true,
 });
 
+type LogMessage = { data: unknown[] };
+const logHooks = vi.hoisted(
+  () => [] as ((message: LogMessage) => LogMessage)[],
+);
+
 vi.mock("electron-log", () => ({
   default: {
+    hooks: logHooks,
     transports: {
       file: { level: "info" },
       console: { level: "info" },
@@ -309,6 +317,45 @@ describe("runTraycerCliJson unwraps result envelopes", () => {
       thrown = err;
     }
     expect(thrown).toBeInstanceOf(TraycerCliError);
+  });
+
+  it("logs a failed CLI call without its executable or argument paths", async () => {
+    vi.mocked(log.warn).mockClear();
+    initLogger();
+    execFileImpl = (command, _args, _opts, callback) => {
+      callback(
+        Object.assign(new Error(`Command failed: ${command}`), { code: 1 }),
+        "",
+        "could not read /home/alice/work",
+      );
+    };
+    const { runTraycerCliJson } = await import("../traycer-cli");
+    try {
+      await expect(
+        runTraycerCliJson(["host", "status", "/home/alice/work"]),
+      ).rejects.toThrow();
+      const call = vi
+        .mocked(log.warn)
+        .mock.calls.find(
+          ([message]) => message === "[traycer-cli] subprocess failed",
+        );
+      if (call === undefined)
+        throw new Error("CLI failure did not reach the logger");
+      const logged = logHooks.reduce((message, hook) => hook(message), {
+        data: call,
+      });
+      expect(logged.data).toEqual([
+        "[traycer-cli] subprocess failed",
+        {
+          command: "traycer",
+          exitCode: 1,
+          signal: null,
+          error: { code: null, name: "Error" },
+        },
+      ]);
+    } finally {
+      logHooks.length = 0;
+    }
   });
 
   it("extracts the error envelope even when execFile rejects with an Error that lacks .stdout/.stderr (Electron/Node decoration gap)", async () => {

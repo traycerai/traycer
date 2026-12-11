@@ -222,6 +222,23 @@ export class FakeStreamClient implements IHostStreamClient<HostStreamRpcRegistry
   }
 
   /**
+   * Answered for the same reason as {@link subscribeAtVersion}: a consumer that
+   * pins degrades when the method is absent. The pin is recorded on
+   * `subscribesAtVersion`; the provider is read at the pinned version.
+   */
+  subscribeWithParamsProviderAtVersion(
+    method: string,
+    schemaVersion: SchemaVersion,
+    paramsProvider: (onWireVersion: SchemaVersion | null) => unknown,
+  ): FakeStreamSession {
+    return this.subscribeAtVersion(
+      method,
+      schemaVersion,
+      paramsProvider(schemaVersion),
+    );
+  }
+
+  /**
    * Answered rather than omitted, even though this double pins nothing.
    *
    * The method is optional on `IStreamClient`, and a consumer that pins has to
@@ -336,5 +353,22 @@ export class FakeStreamClient implements IHostStreamClient<HostStreamRpcRegistry
 
   subscribeAvailabilityRecovered(): () => void {
     return () => undefined;
+  }
+}
+
+/**
+ * A {@link FakeStreamClient} whose sessions report no outbound debt, as
+ * `openHostTunnel` requires of the stream a tunnel binds.
+ */
+export class FakeTunnelStreamClient extends FakeStreamClient {
+  override subscribe(method: string, params: unknown): FakeStreamSession {
+    return Object.assign(super.subscribe(method, params), {
+      outboundDebtBytes(): number {
+        return 0;
+      },
+      onOutboundProgress(): void {
+        return;
+      },
+    });
   }
 }

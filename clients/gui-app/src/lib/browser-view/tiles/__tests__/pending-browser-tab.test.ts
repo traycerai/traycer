@@ -1,7 +1,10 @@
 import "../../../../../__tests__/test-browser-apis";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrowserSessionsState } from "@/components/epic-canvas/renderers/browser-sessions-context";
-import { preparePendingBrowserTile } from "@/lib/browser-view/tiles/pending-browser-tab";
+import {
+  openBrowserTabFromSessions,
+  preparePendingBrowserTile,
+} from "@/lib/browser-view/tiles/pending-browser-tab";
 import {
   fakePrepareOpenTab,
   independentScope,
@@ -56,6 +59,13 @@ function sessionsValue(
     lifecycle: "live",
     inventoryReady: true,
     canMaterializeElectron: false,
+    remoteDesktopAcceptance: null,
+    remoteDesktopPlacementPending: false,
+    reopenTabHere: null,
+    openTabOnWindow: () => Promise.reject(new Error("not used")),
+    prepareOpenTabOnWindow: () => {
+      throw new Error("not used");
+    },
     connectionGeneration: 0,
     items: [],
     viewports: {},
@@ -209,5 +219,189 @@ describe("preparePendingBrowserTile", () => {
     const opened = await request.send();
     expect(opened).toBeNull();
     expect(openTab).not.toHaveBeenCalled();
+  });
+});
+
+describe("remote desktop placement vs streamed fallback in pending-browser-tab", () => {
+  beforeEach(() => {
+    seedCanvasTabs();
+  });
+
+  afterEach(() => {
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  });
+
+  it("openBrowserTabFromSessions calls openTabOnWindow when accepted and falls back to openTab when refused or unsupported", async () => {
+    const openTab = vi.fn(() =>
+      Promise.resolve({
+        sessionId: "sess-stream",
+        tabId: "tab-stream",
+        handoffToken: null,
+      }),
+    );
+    const openTabOnWindow = vi.fn(() =>
+      Promise.resolve({
+        ok: true as const,
+        placement: "placed" as const,
+        sessionId: "sess-win",
+        tabId: "tab-win",
+        handoffToken: "tok-win",
+      }),
+    );
+
+    const acceptedState: BrowserSessionsState = {
+      ...sessionsValue(openTab),
+      remoteDesktopAcceptance: {
+        desktopWindowId: "win-1",
+        accepted: true,
+        refusalReason: null,
+      },
+      openTabOnWindow,
+    };
+    await expect(
+      openBrowserTabFromSessions(acceptedState, null, "http://localhost:5173/"),
+    ).resolves.toMatchObject({
+      sessionId: "sess-win",
+      tabId: "tab-win",
+      handoffToken: "tok-win",
+    });
+    expect(openTabOnWindow).toHaveBeenCalledWith(
+      null,
+      null,
+      "http://localhost:5173/",
+      "win-1",
+    );
+    expect(openTab).not.toHaveBeenCalled();
+
+    const refusedState: BrowserSessionsState = {
+      ...sessionsValue(openTab),
+      remoteDesktopAcceptance: {
+        desktopWindowId: "win-1",
+        accepted: false,
+        refusalReason: "host_disallows_remote_runtime",
+      },
+      openTabOnWindow,
+    };
+    await expect(
+      openBrowserTabFromSessions(refusedState, null, "http://localhost:5173/"),
+    ).resolves.toMatchObject({
+      sessionId: "sess-stream",
+      tabId: "tab-stream",
+    });
+    expect(openTab).toHaveBeenCalledTimes(1);
+
+    const olderHostState: BrowserSessionsState = {
+      ...sessionsValue(openTab),
+      remoteDesktopAcceptance: null,
+      remoteDesktopPlacementPending: false,
+      openTabOnWindow,
+    };
+    await expect(
+      openBrowserTabFromSessions(
+        olderHostState,
+        null,
+        "http://localhost:5173/",
+      ),
+    ).resolves.toMatchObject({
+      sessionId: "sess-stream",
+      tabId: "tab-stream",
+    });
+    expect(openTab).toHaveBeenCalledTimes(2);
+    expect(openTabOnWindow).toHaveBeenCalledTimes(1);
+  });
+
+  it("openBrowserTabFromSessions rejects with outcome.reason when openTabOnWindow answers ok: false", async () => {
+    const openTab = vi.fn();
+    const stateWithRefusal: BrowserSessionsState = {
+      ...sessionsValue(openTab),
+      remoteDesktopAcceptance: {
+        desktopWindowId: "win-1",
+        accepted: true,
+        refusalReason: null,
+      },
+      openTabOnWindow: () =>
+        Promise.resolve({
+          ok: false,
+          placement: "not_accepted",
+          reason: "Desktop window was superseded.",
+        }),
+    };
+
+    await expect(
+      openBrowserTabFromSessions(
+        stateWithRefusal,
+        null,
+        "http://localhost:5173/",
+      ),
+    ).rejects.toThrow("Desktop window was superseded.");
+    expect(openTab).not.toHaveBeenCalled();
+  });
+
+  it("preparePendingBrowserTile uses prepareOpenTabOnWindow when accepted and falls back to prepareOpenTab otherwise", () => {
+    const baseOpen = fakePrepareOpenTab({
+      hostId: () => "remote-1",
+      scope: independentScope(),
+      openTab: () =>
+        Promise.resolve({
+          sessionId: "sess-1",
+          tabId: "tab-1",
+          handoffToken: null,
+        }),
+    });
+    const prepareOpenTab = vi.fn(baseOpen);
+    const prepareOpenTabOnWindow = vi.fn<
+      BrowserSessionsState["prepareOpenTabOnWindow"]
+    >((_tabId, url, _desktopWindowId, presentation) =>
+      baseOpen(url, presentation),
+    );
+
+    preparePendingBrowserTile(
+      {
+        ...sessionsValue(() =>
+          Promise.resolve({
+            sessionId: "s",
+            tabId: "t",
+            handoffToken: null,
+          }),
+        ),
+        remoteDesktopAcceptance: {
+          desktopWindowId: "win-1",
+          accepted: true,
+          refusalReason: null,
+        },
+        prepareOpenTab,
+        prepareOpenTabOnWindow,
+      },
+      "http://localhost:5173/",
+    );
+    expect(prepareOpenTabOnWindow).toHaveBeenCalledWith(
+      null,
+      "http://localhost:5173/",
+      "win-1",
+      expect.anything(),
+    );
+    expect(prepareOpenTab).not.toHaveBeenCalled();
+
+    preparePendingBrowserTile(
+      {
+        ...sessionsValue(() =>
+          Promise.resolve({
+            sessionId: "s",
+            tabId: "t",
+            handoffToken: null,
+          }),
+        ),
+        remoteDesktopAcceptance: {
+          desktopWindowId: "win-1",
+          accepted: false,
+          refusalReason: "host_disallows_remote_runtime",
+        },
+        prepareOpenTab,
+        prepareOpenTabOnWindow,
+      },
+      "http://localhost:5173/",
+    );
+    expect(prepareOpenTab).toHaveBeenCalledOnce();
+    expect(prepareOpenTabOnWindow).toHaveBeenCalledOnce();
   });
 });

@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useMemo, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  type ReactNode,
+} from "react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { toast } from "sonner";
 import {
@@ -20,9 +26,6 @@ import {
   useHeaderTabs,
 } from "@/stores/tabs/use-header-tabs";
 import { useTabsStore } from "@/stores/tabs/store";
-import { useConnectableHostIds } from "@/hooks/host/use-connectable-host-ids";
-import { useTracyEntryItemId } from "@/stores/bots/tracy-entry";
-import { openTracyEntry } from "@/lib/bots/open-bot-channel";
 import { useHostClient } from "@/lib/host";
 import { getEpicSessionHostId } from "@/lib/registries/epic-session-registry";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
@@ -30,7 +33,7 @@ import { tabDuplicate, tabResolveIntent } from "@/stores/tabs/registry";
 import type { HeaderTab, TabRef } from "@/stores/tabs/types";
 import type { StripItem } from "@/stores/tabs/layout";
 import type { TabCustomizations, TabGroups } from "@/stores/tabs/tab-groups";
-import { openNewEpicIntent } from "@/lib/commands/actions/new-epic";
+import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
 import {
   activatePreparedPairTabIntent,
@@ -60,13 +63,6 @@ import {
   type TaskPinnedState,
 } from "@/hooks/epic/use-epic-task-pinned-states-query";
 
-/** The fixed Tracy entry as a strip presentation draws it beside Home. */
-export interface TracyStripEntry {
-  readonly tab: HeaderTab;
-  readonly isActive: boolean;
-  readonly onActivate: () => void;
-}
-
 export type TaskPinDispatch = (
   epicId: string,
   pinned: boolean,
@@ -83,11 +79,6 @@ export type TaskPinDispatch = (
  * reveal) belongs to the presentation.
  */
 export interface TabStripController {
-  /**
-   * The strip's items, its tabs and its layout, all without the fixed Tracy
-   * entry, which `tracy` carries instead: it is drawn in its own slot, never
-   * counted, numbered or dropped among the tabs.
-   */
   readonly headerItemIds: ReadonlyArray<string>;
   readonly layoutItems: ReadonlyArray<StripItem>;
   readonly groups: TabGroups | undefined;
@@ -96,7 +87,6 @@ export interface TabStripController {
   readonly activeItemId: string | null;
   readonly homeTabDrawn: boolean;
   readonly homeIsActive: boolean;
-  readonly tracy: TracyStripEntry | null;
   /** Home off, no tabs, on the landing route: the strip has nothing to draw. */
   readonly isEmptyLanding: boolean;
   readonly dropIndicatorIndex: number | null;
@@ -126,7 +116,9 @@ export interface TabStripController {
 
 export function useTabStripController(): TabStripController {
   const navigate = useNavigate();
-  const { headerItemIds, layoutItems, allTabs, tracy } = useStripWithoutTracy();
+  const headerItemIds = useHeaderStripItemIds();
+  const layoutItems = useTabsStore((state) => state.items);
+  const allTabs = useHeaderTabs();
   const groups = useTabsStore((state) => state.groups);
   const customizations = useTabsStore((state) => state.customizations);
   const openInNewWindowFlow = useTabOpenInNewWindowFlow();
@@ -160,8 +152,8 @@ export function useTabStripController(): TabStripController {
   const onSetTaskPinned = useTaskPinDispatch(taskPinnedStates);
 
   const onNewTab = useCallback(() => {
-    navigateToTabIntent(navigate, openNewEpicIntent(), undefined);
-  }, [navigate]);
+    startNewTask({ replace: false });
+  }, []);
 
   const onHomeTab = useCallback(() => {
     navigateToTabIntent(navigate, homeTabIntent(), undefined);
@@ -283,15 +275,11 @@ export function useTabStripController(): TabStripController {
     activeItemId,
     homeTabDrawn,
     homeIsActive,
-    tracy,
     // Home is a fixed tab, so with it drawn there is always something to
     // render: the one control that gets the user back to Home must not
     // disappear exactly when it is the only surface open.
     isEmptyLanding:
-      !homeTabDrawn &&
-      tracy === null &&
-      allTabs.length === 0 &&
-      activePathname === "/",
+      !homeTabDrawn && allTabs.length === 0 && activePathname === "/",
     dropIndicatorIndex,
     dropGroupId,
     dragSourceItemId,
@@ -320,78 +308,19 @@ export function useTabStripController(): TabStripController {
   };
 }
 
-/**
- * The strip split into its tabs and the fixed Tracy entry. The entry's item
- * is taken out of the ids and the layout alike, which are index-aligned, so
- * every row, drop slot and Alt-digit badge counts the tabs alone.
- */
-function useStripWithoutTracy(): {
-  readonly headerItemIds: ReadonlyArray<string>;
-  readonly layoutItems: ReadonlyArray<StripItem>;
-  readonly allTabs: ReadonlyArray<HeaderTab>;
-  readonly tracy: TracyStripEntry | null;
-} {
-  const headerItemIds = useHeaderStripItemIds();
-  const layoutItems = useTabsStore((state) => state.items);
-  const activeItemId = useTabsStore((state) => state.activeItemId);
-  const headerTabs = useHeaderTabs();
-  const tracyItemId = useTracyEntryItemId();
-  const tracyTab = useMemo(
-    () =>
-      tracyItemId === null
-        ? null
-        : (headerTabs.find((tab) => tab.kind === "tracy") ?? null),
-    [headerTabs, tracyItemId],
-  );
-  const tracyIsActive = tracyItemId !== null && activeItemId === tracyItemId;
-  const onActivateTracy = useOpenTracyEntry();
-  return useMemo(() => {
-    if (tracyItemId === null || tracyTab === null) {
-      return { headerItemIds, layoutItems, allTabs: headerTabs, tracy: null };
-    }
-    return {
-      headerItemIds: headerItemIds.filter((id) => id !== tracyItemId),
-      layoutItems: layoutItems.filter((item) => item.id !== tracyItemId),
-      allTabs: headerTabs.filter((tab) => tab !== tracyTab),
-      tracy: {
-        tab: tracyTab,
-        isActive: tracyIsActive,
-        onActivate: onActivateTracy,
-      },
-    };
-  }, [
-    headerItemIds,
-    headerTabs,
-    layoutItems,
-    onActivateTracy,
-    tracyIsActive,
-    tracyItemId,
-    tracyTab,
-  ]);
-}
-
-/**
- * Opens the surface on the channel it shows, as Home's bots list opens a
- * bot: a restored surface whose host this client can no longer dial first
- * moves to this window's host.
- */
-function useOpenTracyEntry(): () => void {
-  const navigate = useNavigate();
-  const connectable = useConnectableHostIds();
-  return useCallback(() => {
-    openTracyEntry(
-      navigate,
-      connectable.resolved ? (id) => connectable.hostIds.includes(id) : null,
-    );
-  }, [connectable.hostIds, connectable.resolved, navigate]);
-}
-
 /** The one pin dispatch site for the whole tab tree, Undo included. */
 function useTaskPinDispatch(
   taskPinnedStates: ReadonlyMap<string, TaskPinnedState>,
 ): TaskPinDispatch {
   const { mutate: setEpicPinned } = useEpicSetPinned();
   const hostClient = useHostClient();
+  // Read when a pin is dispatched, not closed over: the batch is rebuilt
+  // whenever the strip's task list changes, and a dispatch that changed with
+  // it would hand every tab new props.
+  const taskPinnedStatesRef = useRef(taskPinnedStates);
+  useLayoutEffect(() => {
+    taskPinnedStatesRef.current = taskPinnedStates;
+  }, [taskPinnedStates]);
   return useCallback(
     (epicId, pinned, displayName, addressedReading) => {
       // The same reading the menu rendered its label and availability from -
@@ -402,7 +331,7 @@ function useTaskPinDispatch(
       const poolConfigured = readProcessHostRpcTierPlan().pool !== null;
       const reading = poolConfigured
         ? addressedReading
-        : taskPinnedStates.get(epicId);
+        : taskPinnedStatesRef.current.get(epicId);
       const isLocalHome = reading?.home === "local";
       const sessionHostId = poolConfigured
         ? getEpicSessionHostId(epicId)
@@ -452,7 +381,7 @@ function useTaskPinDispatch(
         },
       });
     },
-    [hostClient, setEpicPinned, taskPinnedStates],
+    [hostClient, setEpicPinned],
   );
 }
 

@@ -7,7 +7,8 @@ import { readHostInstallRecordAtPath } from "@traycer/protocol/config/installati
 import { isErrnoException } from "../../runner/errors";
 import { pathInsideRoot } from "../external-actions/ledger";
 import { sha256File } from "./content-inventory";
-import { engineBlocker, type EngineBlocker } from "./engine-types";
+import { EngineStop, engineBlocker, type EngineBlocker } from "./engine-types";
+import { assertNoInRootLink } from "./semantic-path";
 
 /**
  * The installed-participant preflight gate: every Traycer host and CLI
@@ -97,14 +98,23 @@ async function slotHomes(
     }
     slots.push({ label, home });
   };
+  try {
+    await assertNoInRootLink(root, base, "participant-alias");
+  } catch (error) {
+    if (!(error instanceof EngineStop)) throw error;
+    return { slots, blockers: error.blockers };
+  }
   await consider("production", base);
   for (const environment of NAMED_ENVIRONMENTS)
     await consider(environment, join(base, environment));
   let runs: string[] = [];
   try {
-    runs = (await readdir(join(base, DEV_RUNS))).sort();
+    const path = join(base, DEV_RUNS);
+    await assertNoInRootLink(root, path, "participant-alias");
+    runs = (await readdir(path)).sort();
   } catch (error) {
-    if (
+    if (error instanceof EngineStop) blockers.push(...error.blockers);
+    else if (
       !isErrnoException(error) ||
       (error.code !== "ENOENT" && error.code !== "ENOTDIR")
     ) {
@@ -142,13 +152,25 @@ export async function installedCliBinaries(
 }> {
   const { slots, blockers } = await slotHomes(root, "cli");
   const binaries: { label: string; path: string }[] = [];
+  const foundBlockers = [...blockers];
   for (const slot of slots) {
+    try {
+      await assertNoInRootLink(
+        root,
+        join(slot.home, "bin"),
+        "participant-alias",
+      );
+    } catch (error) {
+      if (!(error instanceof EngineStop)) throw error;
+      foundBlockers.push(...error.blockers);
+      continue;
+    }
     for (const name of cliBinaryNames(platform)) {
       const path = join(slot.home, "bin", name);
       if (await isPresent(path)) binaries.push({ label: slot.label, path });
     }
   }
-  return { binaries, blockers };
+  return { binaries, blockers: foundBlockers };
 }
 
 export type InstalledParticipantsInput = {
@@ -213,6 +235,7 @@ async function hostSlotBlockers(
 ): Promise<EngineBlocker[]> {
   const environment = slot.label;
   const recordPath = join(slot.home, "install", "install.json");
+  await assertNoInRootLink(sourceRoot, recordPath, "participant-alias");
   if (!(await isPresent(recordPath))) return [];
   const refuse = (code: string, message: string): EngineBlocker[] => [
     engineBlocker(code, `${environment} host`, message),
@@ -237,6 +260,11 @@ async function hostSlotBlockers(
       "an installed Traycer host predates data relocation; update it first",
     );
   }
+  await assertNoInRootLink(
+    sourceRoot,
+    dirname(record.executablePath),
+    "participant-alias",
+  );
   if (
     (await regularFileSha256(record.executablePath)) !== record.executableSha256
   ) {
@@ -245,6 +273,8 @@ async function hostSlotBlockers(
       "an installed Traycer host no longer matches its install record; reinstall or update it",
     );
   }
+  const versionPath = join(dirname(record.executablePath), "version.json");
+  await assertNoInRootLink(sourceRoot, versionPath, "participant-alias");
   const declared = await declaredHostCapability(record.executablePath);
   const expectedVersion = record.runtimeVersion ?? record.version;
   if (declared === null || declared.version !== expectedVersion) {
@@ -271,10 +301,16 @@ export async function installedParticipantBlockers(
   const blockers: EngineBlocker[] = [];
   const hosts = await slotHomes(input.sourceRoot, "host");
   blockers.push(...hosts.blockers);
-  for (const slot of hosts.slots)
-    blockers.push(
-      ...(await hostSlotBlockers(input.sourceRoot, input.platform, slot)),
-    );
+  for (const slot of hosts.slots) {
+    try {
+      blockers.push(
+        ...(await hostSlotBlockers(input.sourceRoot, input.platform, slot)),
+      );
+    } catch (error) {
+      if (!(error instanceof EngineStop)) throw error;
+      blockers.push(...error.blockers);
+    }
+  }
   const clis = await installedCliBinaries(input.sourceRoot, input.platform);
   blockers.push(...clis.blockers);
   const coordinator = input.coordinatorExecutableSha256;

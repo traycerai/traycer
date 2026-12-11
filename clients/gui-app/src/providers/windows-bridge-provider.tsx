@@ -1,3 +1,6 @@
+import { bindStartupKeysToChat } from "@/lib/composer/startup-keys";
+import { restoredChatTile } from "@/lib/composer/focused-chat-tile";
+import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
   browserCanvasHydration,
   isBrowserCanvasHydrated,
@@ -11,7 +14,6 @@ import {
 } from "react";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import type { WindowsBridgeContextValue } from "@/providers/windows-bridge-context";
-import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { appLogger } from "@/lib/logger";
 import {
   applyEpicCanvasDesktopProjection,
@@ -26,9 +28,9 @@ import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-owners
 import { installCrossWindowEpicVisibility } from "@/lib/epics/cross-window-epic-visibility";
 import { installDesktopWindowVisibility } from "@/lib/epics/desktop-window-visibility";
 import { installDesktopBackgroundRendering } from "@/lib/browser-view/tiles/desktop-background-rendering";
+import { resolveDesktopWindowsBridge } from "@/lib/windows/desktop-capabilities";
 import {
-  createDebouncedDesktopPerWindowProjectionBridge,
-  DESKTOP_PER_WINDOW_PROJECTION_DEBOUNCE_MS,
+  createDesktopPerWindowProjectionBridge,
   setActiveDesktopPerWindowProjectionBridge,
 } from "@/lib/windows/per-window-projection-debounce";
 import {
@@ -38,17 +40,12 @@ import {
   configureDesktopTabsAuthority,
   drainDesktopTabsPersistence,
   hydrateDesktopTabs,
+  applyDesktopOrganizationLayout,
   installDesktopTabsPersistence,
   isDesktopTabsCapabilitySupported,
   shouldApplyDesktopTabsSnapshot,
 } from "@/stores/tabs/desktop-tabs-persistence";
 import { readPersistedCurrentRoute } from "@/lib/persistent-history";
-import {
-  bindTracySurfaceToWindow,
-  forgetClosedTracySurfaceWindows,
-  readTracySurfaceWindowRecords,
-  settleTracySurfaceAdoption,
-} from "@/stores/bots/tracy-surface-store";
 import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
 import type {
   DesktopPerWindowSnapshot,
@@ -88,6 +85,7 @@ interface DesktopTabsVerification {
 }
 
 interface DesktopSnapshotObservation {
+  organizationNotice: DesktopPerWindowSnapshot | null;
   latest: DesktopPerWindowSnapshot | null;
 }
 
@@ -225,26 +223,16 @@ function installDesktopWindowsBridge(
   bridge: DesktopWindowsBridge,
   hydrationRequest: WindowsBridgeHydrationRequest,
 ): () => void {
-  // This window's own Tracy surface record, before anything writes to it.
-  bindTracySurfaceToWindow(bridge.windowId);
   const lifecycle = { cancelled: false };
   let tabsCompatible = false;
-  const projectionBridge = createDebouncedDesktopPerWindowProjectionBridge(
+  const projectionBridge = createDesktopPerWindowProjectionBridge(
     bridge.perWindowState,
-    DESKTOP_PER_WINDOW_PROJECTION_DEBOUNCE_MS,
   );
-  // Best-effort flush on document teardown (reload / navigation / a window close
-  // that does NOT route through the quit intercept). Unlike the `before-quit`
-  // fresh-snapshot path - which AWAITS this same flush before answering main -
-  // unload handlers cannot await a promise, so we can only kick the flush and
-  // return. `flush()` enqueues the pending patch's `perWindowState.update` IPC
-  // send on the microtask queue, which the browser drains before it proceeds
-  // with the unload, so the send does leave the renderer. Residual gap: if a
-  // prior projection `update` is still in flight when this fires, the new patch
-  // is chained behind it and may not send before teardown; and main is not
-  // guaranteed to finish processing an in-flight send before the renderer dies.
-  // The deliberate quit path (Cmd+Q / "Quit Traycer") does not rely on this - it
-  // uses the awaited fresh-snapshot flush - so this remains a fallback only.
+  // On document teardown (reload / navigation / a window close that does NOT
+  // route through the quit intercept). Every projected change already left
+  // the renderer at the end of the task that made it; an unload handler
+  // cannot await, so this only sends this task's patch and resends what main
+  // has not acknowledged. The quit path awaits the same flush.
   const flushProjection = (): void => {
     void projectionBridge.flush().catch(() => undefined);
     void drainDesktopTabsPersistence().catch(() => undefined);
@@ -273,18 +261,50 @@ function installDesktopWindowsBridge(
     window.addEventListener("beforeunload", flushProjection);
   }
 
-  const snapshotObservation: DesktopSnapshotObservation = { latest: null };
+  const snapshotObservation: DesktopSnapshotObservation = {
+    latest: null,
+    organizationNotice: null,
+  };
 
   const applyNewestSnapshot = (snapshot: DesktopPerWindowSnapshot): void => {
+    if (snapshot.organizationLayoutOnly) {
+      if (
+        (snapshot.organizationLayoutRevision ?? 0) >
+        (snapshotObservation.organizationNotice?.organizationLayoutRevision ??
+          0)
+      ) {
+        snapshotObservation.organizationNotice = snapshot;
+        applyDesktopOrganizationLayout(snapshot);
+      }
+      return;
+    }
     if (
       snapshotObservation.latest !== null &&
       (snapshot.revision ?? 0) < (snapshotObservation.latest.revision ?? 0)
     ) {
       return;
     }
+    const first = snapshotObservation.latest === null;
     snapshotObservation.latest = snapshot;
-    applyPerWindowSnapshot(snapshot);
-    if (tabsCompatible && shouldApplyDesktopTabsSnapshot(snapshot)) {
+    if (first) {
+      const {
+        landingDraftOwnershipChange: _ownerChange,
+        landingDraftLineageOnly: _lineageOnly,
+        landingDraftsRestored: _restored,
+        landingDraftsRemoved: _removed,
+        ...complete
+      } = snapshot;
+      applyPerWindowSnapshot(complete);
+    } else {
+      applyPerWindowSnapshot(snapshot);
+    }
+    if (
+      tabsCompatible &&
+      snapshot.landingDraftOwnershipChange === undefined &&
+      snapshot.landingDraftsRestored === undefined &&
+      snapshot.landingDraftsRemoved === undefined &&
+      shouldApplyDesktopTabsSnapshot(snapshot)
+    ) {
       hydrateDesktopTabs(snapshot, true, null);
       commitAppliedDesktopTabsSnapshot(snapshot);
     }
@@ -294,24 +314,6 @@ function installDesktopWindowsBridge(
     bridge.perWindowState.onChange(applyNewestSnapshot);
 
   const isCancelled = (): boolean => lifecycle.cancelled;
-
-  // The desktop's windows, asked once: the first adopts the global Tracy
-  // record, and the records read before asking are swept against them.
-  // Nothing waits on the answer: the window hydrates from its own record.
-  const surfaceRecords = readTracySurfaceWindowRecords();
-  const windowIds = Promise.resolve()
-    .then(() => bridge.list())
-    .then((windows): ReadonlyArray<string> | null =>
-      windows.map((summary) => summary.windowId),
-    )
-    .catch(() => null);
-  void windowIds.then((ids) => {
-    if (isCancelled()) return;
-    settleTracySurfaceAdoption(ids !== null && ids[0] === bridge.windowId);
-    if (ids !== null) {
-      forgetClosedTracySurfaceWindows(surfaceRecords, new Set(ids));
-    }
-  });
 
   void (async () => {
     if (isCancelled()) return;
@@ -337,24 +339,34 @@ function installDesktopWindowsBridge(
           bridge,
           Math.max(hydratedTabs.revision, verification.acknowledgedRevision),
         );
+        applyDesktopOrganizationLayout(hydrationSnapshot);
+        if (snapshotObservation.organizationNotice !== null)
+          applyDesktopOrganizationLayout(
+            snapshotObservation.organizationNotice,
+          );
       }
       trackAppOpenedOnce(
         hydrationSnapshot.epicTabs.length > 0 ||
           hydrationSnapshot.landingDrafts.length > 0,
       );
+      // The chat tile the restored layout focuses is the one text typed while
+      // the window starts is kept for.
+      bindStartupKeysToChat(restoredChatTile(hydratedTabs.route));
     } catch (error) {
       if (isCancelled()) return;
       // Fall back to not applying a snapshot (empty/absent snapshot
       // semantics) rather than leaving hydration permanently pending - a
       // route gated on `useWindowsBridgeHydrated()` (e.g. `/draft/new`) would
       // otherwise spin forever.
-      appLogger.error(
+      appLogger.errorWithFields(
         "[windows-bridge] per-window snapshot hydration failed",
-        {},
-        error,
+        {
+          error: loggableDesktopStateIpcError(error),
+        },
       );
       tabsCompatible = false;
       configureDesktopTabsAuthority(false);
+      bindStartupKeysToChat(null);
     }
     queueMicrotask(() => {
       if (!lifecycle.cancelled) {
@@ -397,7 +409,7 @@ async function verifyDesktopTabsCompatibility(
     const supported =
       acknowledgement !== undefined &&
       Number.isSafeInteger(acknowledgement.revision) &&
-      acknowledgement.revision > minimumRevision() &&
+      acknowledgement.revision >= minimumRevision() &&
       isDesktopTabsCapabilitySupported(acknowledgement.capabilities);
     return {
       supported,
@@ -405,7 +417,7 @@ async function verifyDesktopTabsCompatibility(
     };
   } catch (error) {
     appLogger.warn("[windows-bridge] desktop tab persistence unavailable", {
-      error: error instanceof Error ? error.message : "unknown error",
+      error: loggableDesktopStateIpcError(error),
     });
     return { supported: false, acknowledgedRevision: null };
   }
@@ -420,7 +432,13 @@ function clearDesktopWindowsBridge(): void {
 
 function applyPerWindowSnapshot(snapshot: DesktopPerWindowSnapshot): void {
   const normalized = normalizePerWindowSnapshot(snapshot);
-  applyEpicCanvasDesktopProjection(normalized);
+  if (
+    normalized.landingDraftLineageOnly !== true &&
+    normalized.landingDraftOwnershipChange === undefined &&
+    normalized.landingDraftsRestored === undefined &&
+    normalized.landingDraftsRemoved === undefined
+  )
+    applyEpicCanvasDesktopProjection(normalized);
   applyLandingDraftDesktopProjection(normalized);
 }
 
@@ -462,63 +480,4 @@ function uniqueLandingDrafts(
     seen.add(draft.id);
     return [draft];
   });
-}
-
-function resolveDesktopWindowsBridge(
-  runnerHost: IRunnerHost,
-): DesktopWindowsBridge | null {
-  const value: unknown = Reflect.get(runnerHost, "windows");
-  return isDesktopWindowsBridge(value) ? value : null;
-}
-
-function hasFunctions(
-  value: Record<string, unknown>,
-  keys: ReadonlyArray<string>,
-): boolean {
-  for (const key of keys) {
-    if (typeof value[key] !== "function") return false;
-  }
-  return true;
-}
-
-// `requestOpenDraftInNewWindow` is intentionally NOT listed: it is optional and
-// capability-probed at its call site (`use-draft-open-in-new-window`), for the
-// same skew reason as `perWindowState.clear` below - requiring it would fail
-// the whole bridge guard against a preload built before draft moves existed.
-const ROOT_FN_KEYS = [
-  "list",
-  "onChange",
-  "requestNew",
-  "requestFocus",
-  "requestClose",
-  "requestOpenEpicInNewWindow",
-] as const;
-const OWNERSHIP_FN_KEYS = ["snapshot", "claim", "release", "onChange"] as const;
-// `clear` is intentionally NOT listed here. It is an optional, capability-probed
-// method (see `DesktopWindowsBridge.perWindowState.clear?` in lib/windows/types).
-// Requiring it in this guard would make an older preload (built before the
-// per-window `clear` RPC existed) fail the WHOLE bridge guard on a
-// renderer/preload version skew -> silent fallback to web-mode localStorage,
-// reverting canvas/landing-draft persistence. It is probed at the wipe call site
-// (`typeof perWindowState.clear === "function"`) instead.
-const PER_WINDOW_FN_KEYS = ["get", "update", "onChange"] as const;
-const AUTH_FN_KEYS = ["get", "set", "onChange"] as const;
-
-function isDesktopWindowsBridge(value: unknown): value is DesktopWindowsBridge {
-  if (!isRecord(value)) return false;
-  if (typeof value.windowId !== "string") return false;
-  if (!hasFunctions(value, ROOT_FN_KEYS)) return false;
-  if (!isRecord(value.ownership) || !isRecord(value.perWindowState)) {
-    return false;
-  }
-  if (!isRecord(value.authSession)) return false;
-  return (
-    hasFunctions(value.ownership, OWNERSHIP_FN_KEYS) &&
-    hasFunctions(value.perWindowState, PER_WINDOW_FN_KEYS) &&
-    hasFunctions(value.authSession, AUTH_FN_KEYS)
-  );
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }

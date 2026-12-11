@@ -626,6 +626,7 @@ describe("sandboxClockLine, a resting row", () => {
     todayMillicredits,
     todayAwakeMs: null,
     history: [],
+    keptFilesMillicredits: null,
   });
   const line = (
     summary: Partial<SandboxSummary>,
@@ -881,6 +882,7 @@ describe("sandboxTodayCost", () => {
       todayMillicredits,
       todayAwakeMs: null,
       history: [],
+      keptFilesMillicredits: null,
     });
     expect(sandboxTodayCost(awake, cost(3), 0)).toBe("under $0.01 so far");
     expect(sandboxTodayCost(awake, cost(20), 0)).toBe("$0.02 today");
@@ -919,6 +921,7 @@ describe("sandboxTodayCost", () => {
       todayMillicredits: 0,
       todayAwakeMs: null,
       history: [],
+      keptFilesMillicredits: null,
     };
 
     expect(sandboxTodayCost(growing, ledger, twoHoursMs)).toBe(
@@ -1193,6 +1196,7 @@ describe("sandboxClockLine, an awake row's day from the ledger", () => {
     todayMillicredits,
     todayAwakeMs,
     history: [],
+    keptFilesMillicredits: null,
   });
   const line = (ledger: SandboxCost): string =>
     sandboxClockLine({
@@ -1236,18 +1240,18 @@ describe("sandboxClockLine, an awake row's day from the ledger", () => {
 
   it("an older server's null duration hides it without repeating the state pill", () => {
     expect(line(cost(300, null))).toBe(
-      "$0.30 today · suspends after 30 idle min",
+      `$0.30 today · suspends after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle min`,
     );
   });
 
   it.each([
     [
       "resuming",
-      "Awake 12 min today · $0.30 today · suspends after 30 idle min",
+      `Awake 12 min today · $0.30 today · suspends after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle min`,
     ],
     [
       "starting",
-      "Awake 12 min today · $0.30 today · suspends after 30 idle min",
+      `Awake 12 min today · $0.30 today · suspends after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle min`,
     ],
   ] as const)(
     "reads the ledger's awake time while %s without a pending action",
@@ -1257,8 +1261,14 @@ describe("sandboxClockLine, an awake row's day from the ledger", () => {
   );
 
   it.each([
-    ["resuming", "$0.30 today · suspends after 30 idle min"],
-    ["starting", "$0.30 today · suspends after 30 idle min"],
+    [
+      "resuming",
+      `$0.30 today · suspends after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle min`,
+    ],
+    [
+      "starting",
+      `$0.30 today · suspends after ${SANDBOX_DEFAULT_IDLE_MINUTES} idle min`,
+    ],
   ] as const)(
     "omits the already-visible state word while %s when the ledger has no duration",
     (state, expected) => {

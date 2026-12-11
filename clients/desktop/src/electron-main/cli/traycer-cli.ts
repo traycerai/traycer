@@ -1,4 +1,10 @@
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
+import {
+  execFile,
+  spawn,
+  type ChildProcess,
+  type ExecFileException,
+} from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   mkdir,
@@ -243,6 +249,23 @@ export async function runTraycerCli(
   return runTraycerCliWithInvocation(inv, opts);
 }
 
+type CliProcessFailure = Error &
+  Pick<ExecFileException, "code" | "killed" | "signal">;
+
+function cliProcessFailureMessage(error: CliProcessFailure): string {
+  if (typeof error.code === "number")
+    return `The Traycer CLI exited with status ${error.code}.`;
+  if (typeof error.signal === "string")
+    return `The Traycer CLI stopped with signal ${error.signal}.`;
+  const { code } = loggableError(error);
+  if (code === "EACCES")
+    return "Permission was denied when starting the Traycer CLI.";
+  if (code === "ENOENT") return "The Traycer CLI could not be found.";
+  return code === null
+    ? "The Traycer CLI could not complete the command."
+    : `The Traycer CLI could not complete the command (${code}).`;
+}
+
 /**
  * Same as `runTraycerCli`, but the caller supplies an already-resolved
  * `TraycerCliInvocation` instead of letting this module resolve one via
@@ -257,62 +280,51 @@ async function runTraycerCliWithInvocation(
 ): Promise<TraycerCliResult> {
   const allArgs = [...inv.args, ...opts.args];
   return new Promise((resolve, reject) => {
-    execFile(
-      inv.command,
-      allArgs,
-      {
-        encoding: "utf8",
-        env: withDesktopInitiator(process.env),
-        maxBuffer: opts.maxBuffer,
-        timeout: opts.timeoutMs,
-        windowsHide: true,
-      },
-      (err, stdout, stderr) => {
-        if (err !== null) {
-          const stdoutStr = String(stdout);
-          const stderrStr = String(stderr);
-          log.warn("[traycer-cli] subprocess failed", {
-            command: inv.command,
-            args: allArgs,
-            stdout: stdoutStr.slice(-512),
-            stderr: stderrStr.slice(-512),
-            error: err.message,
-          });
-          // Build a fresh Error rather than mutating the rejected object
-          // in-place. Node's execFile is documented to decorate the
-          // callback Error with `.stdout` / `.stderr` on non-zero exit,
-          // but the property is sometimes a Buffer or missing in
-          // Electron's Node depending on the encoding negotiation - and
-          // the missing case made `runTraycerCliJson`'s envelope
-          // extraction fall through to the bare "Command failed: <cmd>"
-          // Node message instead of surfacing the CLI's real
-          // NDJSON error (e.g. `E_HOST_VERIFY_FAILED`). Wrapping in a
-          // new object force-attaches both fields as strings without
-          // mutating the original (which keeps the original observable
-          // to anyone holding a stale reference - logs, audit trails).
-          const wrapped = new Error(err.message);
-          wrapped.name = err.name;
-          wrapped.stack = err.stack;
-          const decorated = wrapped as Error & {
-            stdout: string;
-            stderr: string;
-            code: unknown;
-            killed: unknown;
-            signal: unknown;
-            cmd: unknown;
-          };
-          decorated.stdout = stdoutStr;
-          decorated.stderr = stderrStr;
-          decorated.code = (err as { code?: unknown }).code;
-          decorated.killed = (err as { killed?: unknown }).killed;
-          decorated.signal = (err as { signal?: unknown }).signal;
-          decorated.cmd = (err as { cmd?: unknown }).cmd;
-          reject(decorated);
-          return;
-        }
-        resolve({ stdout: String(stdout), stderr: String(stderr) });
-      },
-    );
+    const complete = (
+      err: CliProcessFailure | null,
+      stdout: string,
+      stderr: string,
+    ): void => {
+      const streams = { stdout: String(stdout), stderr: String(stderr) };
+      if (err === null) {
+        resolve(streams);
+        return;
+      }
+      log.warn("[traycer-cli] subprocess failed", {
+        command: "traycer",
+        exitCode: typeof err.code === "number" ? err.code : null,
+        signal: err.signal ?? null,
+        error: loggableError(err),
+      });
+      // Node's error text includes argv and can include stderr. Keep the
+      // process outcome in the message and the streams for JSON parsing.
+      const wrapped = new Error(cliProcessFailureMessage(err));
+      wrapped.name = err.name;
+      reject(
+        Object.assign(wrapped, streams, {
+          code: err.code,
+          killed: err.killed,
+          signal: err.signal,
+        }),
+      );
+    };
+    try {
+      execFile(
+        inv.command,
+        allArgs,
+        {
+          encoding: "utf8",
+          env: withDesktopInitiator(process.env),
+          maxBuffer: opts.maxBuffer,
+          timeout: opts.timeoutMs,
+          windowsHide: true,
+        },
+        complete,
+      );
+    } catch (err) {
+      // Argument validation can throw before the callback runs.
+      complete(err instanceof Error ? err : new Error(), "", "");
+    }
   });
 }
 
@@ -365,8 +377,7 @@ export async function runTraycerCliPlainJson<T>(
     const salvaged = parseCompleteJson<T>(stdout);
     if (salvaged !== null) {
       log.warn("[traycer-cli] non-zero exit after complete plain JSON", {
-        args: augmented,
-        stderrTail: stderr.slice(-512),
+        error: loggableError(err),
       });
       return salvaged.value;
     }
@@ -1086,10 +1097,8 @@ async function streamTraycerCliJsonWithInvocation<T>(
           signal !== null
         ) {
           log.warn("[traycer-cli] non-zero exit after a successful result", {
-            args: augmentedArgs,
             exitCode,
             signal,
-            stderrTail: stderrTail.slice(-512),
           });
         }
         resolve({ data: terminalResult as T });

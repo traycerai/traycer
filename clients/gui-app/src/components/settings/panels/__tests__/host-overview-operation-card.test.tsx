@@ -73,6 +73,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { ManifestMethodEntry } from "@traycer/protocol/framework/index";
+import { noteHostUpdateIdleCapability } from "@traycer/protocol/framework/host-update-idle-capability";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type { HostStatusUpdateOperationV2 } from "@traycer/protocol/host/status/index";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -254,6 +255,7 @@ function statusWith(
     sessions: null,
     updatesExternallyManaged: null,
     previousExit: null,
+    recordsHub: false,
   };
 }
 
@@ -327,6 +329,7 @@ function statusWithBusy(
     sessions: null,
     updatesExternallyManaged: null,
     previousExit: null,
+    recordsHub: false,
   };
 }
 
@@ -353,6 +356,7 @@ function statusOperationNull(
     sessions: null,
     updatesExternallyManaged: null,
     previousExit: null,
+    recordsHub: false,
   };
 }
 
@@ -837,6 +841,37 @@ describe("HostOverviewOperationCard — a refused completion write is not a fail
 // exactly one control per park - Restart for activation debt, Force update…
 // for a staged wait blocked on live work.
 describe("HostOverviewOperationCard — record-derived parks", () => {
+  it("shows the idle activation a sandbox host reports", async () => {
+    const status = statusWith(
+      attemptOperation({
+        phase: "waiting-to-activate",
+        execution: "parked",
+        continuation: "activate",
+        busySessionCount: 0,
+      }),
+    );
+    noteHostUpdateIdleCapability("host.status", status, true);
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-a",
+      isLocalMachine: false,
+      overrideHandlers: { "host.status": () => status },
+    });
+    recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = {
+      ...scopeFrom("host-a", fixture),
+      host: hostScopeOptionFixture({
+        hostId: "host-a",
+        kind: "sandbox",
+        connectable: true,
+      }),
+    };
+    renderPanel();
+
+    const phase = await screen.findByTestId("host-overview-operation-phase");
+    expect(phase.textContent).toBe("Update waits for work to finish");
+  });
+
   it("uses the exact local Desktop poll when the host does not advertise idle activation", async () => {
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
@@ -1177,7 +1212,7 @@ describe("HostOverviewOperationCard — record-derived parks", () => {
     // unavailable; the busy sentence stays the description above it.
     const detail = screen.getByTestId("host-busy-force-defer-detail");
     expect(detail.textContent).toContain("1.2.0");
-    expect(detail.textContent).toMatch(/chat/i);
+    expect(detail.textContent).toContain("agent data stores");
     expect(busyDialog.textContent).toContain(
       "v1.2.0 is downloaded and waiting",
     );

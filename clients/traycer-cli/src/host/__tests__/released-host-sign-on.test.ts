@@ -164,16 +164,20 @@ vi.mock(
   },
 );
 
-vi.mock("../../../../shared/host-transport/whatwg-stream-ws-factory", () => ({
-  createWhatwgStreamWebSocketFactory: () => ({
+vi.mock("../../../../shared/host-transport/whatwg-stream-ws-factory", () => {
+  const factory = () => ({
     create: () => {
       const socket = new harness.ScriptSocket();
       harness.sockets.push(socket);
       queueMicrotask(() => harness.wake());
       return socket;
     },
-  }),
-}));
+  });
+  return {
+    createWhatwgStreamWebSocketFactory: factory,
+    createWhatwgStreamWebSocketFactoryWith: () => factory(),
+  };
+});
 
 vi.mock("../pid-metadata", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../pid-metadata")>();

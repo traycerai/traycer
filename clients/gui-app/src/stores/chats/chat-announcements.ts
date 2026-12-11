@@ -22,6 +22,8 @@ import {
   isRoutingCancellationNotice,
   isRoutingCancellationOutcome,
 } from "@/stores/chats/hidden-transcript-notices";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { chatNoun } from "@/lib/display-title";
 
 /**
  * Polite announcements for transcript completions and fallback lifecycle.
@@ -433,22 +435,24 @@ function fallbackPlanText(
   plan: FallbackAnnouncementPlan | null,
   failedIdentity: string,
   now: number,
+  chatKind: ChatTitleKind,
 ): FallbackPlanLine {
   const countdown = plan?.countdown ?? NO_COUNTDOWN_PLAN;
+  const noun = chatNoun(chatKind);
   switch (countdown.kind) {
     case "nothing":
       return {
-        text: "There's nowhere to route this chat. It will stop and keep the error visible.",
+        text: `There's nowhere to route this ${noun}. It will stop and keep the error visible.`,
         spoken: [],
       };
     case "deciding":
-      return { text: "Working out where to route this chat…", spoken: [] };
+      return { text: `Working out where to route this ${noun}…`, spoken: [] };
     case "switch": {
       const destination = plan?.destination ?? null;
       return destination === null
         ? { text: "The host is checking the next destination.", spoken: [] }
         : {
-            text: `The chat will switch to ${destination}.`,
+            text: `The ${noun} will switch to ${destination}.`,
             spoken: [destination],
           };
     }
@@ -456,7 +460,7 @@ function fallbackPlanText(
     // chat never left, so there is nothing to switch to.
     case "resume":
       return {
-        text: `The chat will resume on ${failedIdentity}.`,
+        text: `The ${noun} will resume on ${failedIdentity}.`,
         spoken: [failedIdentity],
       };
     case "wait":
@@ -466,7 +470,7 @@ function fallbackPlanText(
             spoken: [failedIdentity],
           }
         : {
-            text: `The chat will wait for ${failedIdentity} and resume at ${formatWaitTime(countdown.resumesAt, now)}.`,
+            text: `The ${noun} will wait for ${failedIdentity} and resume at ${formatWaitTime(countdown.resumesAt, now)}.`,
             spoken: [failedIdentity],
           };
   }
@@ -483,14 +487,16 @@ function countSentence(clause: string): string {
  * fresh-session helper is the picker footer's, and a countdown applies to the
  * failed turn, not "your next message" (clutter cuts, 2026-09-27).
  */
-function fallbackHoldText(
-  pending: PendingFallback,
-  plan: FallbackAnnouncementPlan | null,
-  failedIdentity: string,
-  now: number,
-): FallbackPlanLine {
+function fallbackHoldText(input: {
+  readonly pending: PendingFallback;
+  readonly plan: FallbackAnnouncementPlan | null;
+  readonly failedIdentity: string;
+  readonly now: number;
+  readonly chatKind: ChatTitleKind;
+}): FallbackPlanLine {
+  const { pending, plan, failedIdentity, now, chatKind } = input;
   const countdown = plan?.countdown ?? NO_COUNTDOWN_PLAN;
-  const line = fallbackPlanText(plan, failedIdentity, now);
+  const line = fallbackPlanText(plan, failedIdentity, now, chatKind);
   const parts = [
     line.text,
     ...routingCountdownCountClauses(pending, countdown).map(countSentence),
@@ -534,8 +540,11 @@ export function fallbackTraversalAnnouncement(input: {
   readonly failedIdentity: string;
   readonly targetIdentity: string | null;
   readonly now: number;
+  /** The chat's kind, which the sentences name it by ("this bot"). */
+  readonly chatKind: ChatTitleKind;
 }): FallbackTraversalAnnouncement | null {
-  const { pending, plan, failedIdentity, targetIdentity, now } = input;
+  const { pending, plan, failedIdentity, targetIdentity, now, chatKind } =
+    input;
   // The transient retry row already announces its attempts. This persistent
   // path owns the intervention window and its subsequent lifecycle.
   if (pending === undefined || pending.state === "retrying") return null;
@@ -558,13 +567,19 @@ export function fallbackTraversalAnnouncement(input: {
   let spokenIdentities: ReadonlyArray<string>;
   switch (pending.state) {
     case "hold": {
-      const line = fallbackHoldText(pending, plan, failedIdentity, now);
+      const line = fallbackHoldText({
+        pending,
+        plan,
+        failedIdentity,
+        now,
+        chatKind,
+      });
       text = line.text;
       spokenIdentities = line.spoken;
       break;
     }
     case "choosing": {
-      const line = fallbackPlanText(plan, failedIdentity, now);
+      const line = fallbackPlanText(plan, failedIdentity, now, chatKind);
       text = `Countdown paused. ${line.text} Choose a destination or close the menu to resume the countdown.`;
       spokenIdentities = line.spoken;
       break;
@@ -575,7 +590,7 @@ export function fallbackTraversalAnnouncement(input: {
       // model it was already on>" announced a move that never happened. The
       // card's plan decides it, as it decides the card's "Resuming now…".
       if (plan?.countdown.kind === "resume") {
-        text = `Resuming this chat on ${failedIdentity}.`;
+        text = `Resuming this ${chatNoun(chatKind)} on ${failedIdentity}.`;
         spokenIdentities = [failedIdentity];
         break;
       }
@@ -587,7 +602,7 @@ export function fallbackTraversalAnnouncement(input: {
       // announce yet - and "The host is preparing the provider switch." was
       // false every time the rung was skipped, as on the way to a wait.
       if (destination === null) return null;
-      text = `Switching this chat to ${destination}.`;
+      text = `Switching this ${chatNoun(chatKind)} to ${destination}.`;
       // The resolved `destination`, not `targetIdentity`: when the catalogue
       // has not landed this sentence names `plan.destination` instead, and
       // keying on the input rather than on what was SAID would move the key

@@ -4,9 +4,10 @@
  * semantics, hash rewrite with fresh ids, and reservation release on failure.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Mock } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
-import type { ImageBlob } from "@/lib/attachments/image-bytes";
+import type { ImageBlob, ImageBytes } from "@/lib/attachments/image-bytes";
 import {
   LANDING_IMAGE_BUDGET_BYTES,
   reserveLandingImageBudget,
@@ -16,7 +17,6 @@ import {
   deleteImageBytesUnchecked,
   getImageBytes,
   imageHashKeys,
-  putImage,
   releaseSession,
 } from "@/lib/composer/landing-image-store";
 import * as landingImageStore from "@/lib/composer/landing-image-store";
@@ -27,6 +27,28 @@ import {
 import { ImageBlobCorruptError } from "@/lib/attachments/image-bytes";
 
 const idbData = vi.hoisted(() => new Map<string, unknown>());
+
+const realStartImageWrite = landingImageStore.startImageWrite;
+
+/** The import's puts, through the write it starts; each still stores by default. */
+function spyOnImageWritePut(): Mock<(bytes: ImageBytes) => Promise<string>> {
+  let write: landingImageStore.LandingImageWrite | null = null;
+  const put = vi.fn((bytes: ImageBytes) => {
+    if (write === null) throw new Error("the import puts through its write");
+    return write.put(bytes);
+  });
+  vi.spyOn(landingImageStore, "startImageWrite").mockImplementation(() => {
+    const started = realStartImageWrite();
+    write = started;
+    return {
+      put,
+      end: () => {
+        started.end();
+      },
+    };
+  });
+  return put;
+}
 
 function idbStringKey(key: IDBValidKey): string {
   if (typeof key !== "string") {
@@ -207,7 +229,7 @@ describe("importImagesIntoLanding", () => {
 
   it("returns content unchanged immediately when there are no images", async () => {
     const content = textDoc("no images here");
-    const putSpy = vi.spyOn(landingImageStore, "putImage");
+    const putSpy = spyOnImageWritePut();
 
     const result = await importImagesIntoLanding(
       importArgs(content, [], "draft-1"),
@@ -224,7 +246,7 @@ describe("importImagesIntoLanding", () => {
   it("dedupes repeated source hashes to one blob read and one put", async () => {
     const bytes = bytesOf([42, 42, 42]);
     const stashHash = await seedSourceImage(bytes);
-    const putSpy = vi.spyOn(landingImageStore, "putImage");
+    const putSpy = spyOnImageWritePut();
 
     const content = multiImageDoc([
       imageAttrs("node-a", stashHash, 3),
@@ -291,7 +313,7 @@ describe("importImagesIntoLanding", () => {
       await import("@/lib/composer/landing-image-budget"),
       "reserveLandingImageBudget",
     );
-    const putSpy = vi.spyOn(landingImageStore, "putImage");
+    const putSpy = spyOnImageWritePut();
 
     await expect(
       importImagesIntoLanding(
@@ -336,7 +358,7 @@ describe("importImagesIntoLanding", () => {
       await import("@/lib/composer/landing-image-budget"),
       "reserveLandingImageBudget",
     );
-    const putSpy = vi.spyOn(landingImageStore, "putImage");
+    const putSpy = spyOnImageWritePut();
 
     // Verified source blob is image/png; node claims image/jpeg with matching size.
     const mismatched = {
@@ -362,7 +384,7 @@ describe("importImagesIntoLanding", () => {
     const stashHash = await seedSourceImage(bytes);
     const budget = await import("@/lib/composer/landing-image-budget");
     vi.spyOn(budget, "tryReserveLandingImageResidency").mockReturnValue(null);
-    const putSpy = vi.spyOn(landingImageStore, "putImage");
+    const putSpy = spyOnImageWritePut();
 
     const result = await importImagesIntoLanding(
       importArgs(
@@ -376,7 +398,7 @@ describe("importImagesIntoLanding", () => {
   });
 
   it("throws when a referenced blob is missing before any landing write", async () => {
-    const putSpy = vi.spyOn(landingImageStore, "putImage");
+    const putSpy = spyOnImageWritePut();
     await expect(
       importImagesIntoLanding(
         importArgs(
@@ -391,7 +413,7 @@ describe("importImagesIntoLanding", () => {
 
   it("throws without reading when a node's hash is not in blobHashes", async () => {
     const stashHash = await seedSourceImage(bytesOf([5, 5, 5]));
-    const putSpy = vi.spyOn(landingImageStore, "putImage");
+    const putSpy = spyOnImageWritePut();
     await expect(
       importImagesIntoLanding(
         importArgs(
@@ -406,25 +428,28 @@ describe("importImagesIntoLanding", () => {
   });
 
   for (const failIndex of [0, 1, 2] as const) {
-    it(`stops on putImage failure at index ${failIndex}, leaves prior orphans, releases reservation`, async () => {
+    it(`stops on an image write failure at index ${failIndex}, leaves prior orphans, releases reservation`, async () => {
       const byteSets = [
         bytesOf([10, 10, 10]),
         bytesOf([20, 20, 20]),
         bytesOf([30, 30, 30]),
       ];
       const hashes = await Promise.all(byteSets.map((b) => seedSourceImage(b)));
-      const originalPut = putImage;
-      let call = 0;
-      vi.spyOn(landingImageStore, "putImage").mockImplementation(
-        async (bytes) => {
-          const index = call;
-          call += 1;
-          if (index === failIndex) {
-            throw new Error(`forced put failure at ${failIndex}`);
-          }
-          return originalPut(bytes);
-        },
+      const putSpy = spyOnImageWritePut();
+      // Through the write the import started, which it ends.
+      const originalPut = requireDefined(
+        putSpy.getMockImplementation(),
+        "the import's put",
       );
+      let call = 0;
+      putSpy.mockImplementation(async (bytes) => {
+        const index = call;
+        call += 1;
+        if (index === failIndex) {
+          throw new Error(`forced put failure at ${failIndex}`);
+        }
+        return originalPut(bytes);
+      });
 
       const result = await importImagesIntoLanding(
         importArgs(
@@ -551,9 +576,7 @@ describe("importImagesIntoLanding", () => {
     const big = new Uint8Array(1024);
     big.fill(7);
     const stashHash = await seedSourceImage(big);
-    vi.spyOn(landingImageStore, "putImage").mockRejectedValueOnce(
-      new Error("disk full"),
-    );
+    spyOnImageWritePut().mockRejectedValueOnce(new Error("disk full"));
 
     const failed = await importImagesIntoLanding(
       importArgs(

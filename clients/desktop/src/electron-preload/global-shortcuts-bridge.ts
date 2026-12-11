@@ -1,4 +1,4 @@
-import { ipcRenderer } from "electron";
+import { invokeRunnerHost } from "./runner-host-invoke";
 import type {
   GlobalShortcutId,
   GlobalShortcutIntent,
@@ -26,11 +26,11 @@ export function buildGlobalShortcutsBridge(): GlobalShortcutsBridgeSurface {
   return {
     globalShortcuts: {
       getSnapshot: () =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.globalShortcutsGetSnapshot,
         ) as Promise<GlobalShortcutsSnapshot>,
       set: (id, intent) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.globalShortcutsSet,
           id,
           intent,

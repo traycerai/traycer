@@ -31,7 +31,7 @@ import {
   epicStatusSubscribeClientFrameSchemaV10,
   epicStatusSubscribeServerFrameSchemaV10,
   epicStatusSubscribeServerFrameSchemaV11,
-  EPIC_STATUS_ARTIFACT_SYNC_MINOR,
+  EPIC_STATUS_CHAT_MIGRATION_MINOR,
 } from "@traycer/protocol/host/epic/status-subscribe";
 import {
   epicCloudSyncStatusSchema,
@@ -88,13 +88,13 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     // artifact kinds) and `@1.4` (anchor fields on comment thread records),
     // `@1.5` through `@1.7` (point anchors, markdown heads and the cancelled
     // status),
-    // `epic.status.subscribe` grew `@1.1` and `@1.2` after `@1.0` shipped, and
+    // `epic.status.subscribe` grew `@1.1` to `@1.3` after `@1.0` shipped, and
     // `artifact.subscribe` grew `@1.1` for `bodySync`, `@1.2` for `bodyMoved`,
     // `@1.3` for the optional read-only mark, `@1.4` for seed coverage and
     // `@1.5` for the optional chain position and `@1.6` for a client position request.
     for (const [method, latestMinor] of [
       ["epic.state.subscribe", 7],
-      ["epic.status.subscribe", 2],
+      ["epic.status.subscribe", 3],
       ["artifact.subscribe", 6],
     ] as const) {
       const majorLine = hostStreamRpcRegistry[method][1];
@@ -107,11 +107,12 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     // `@1.0` staying INSTALLED is the durable half of what the split promised;
     // the top of each line is not. cli-v1.3.0 shipped all three at `@1.0`;
     // `epic.status.subscribe` has since grown `@1.1` for the durability legs
-    // and `@1.2` for `artifactSync`, and `epic.state.subscribe` `@1.1` for tombstone metadata - which is the
+    // `@1.2` for `artifactSync` and `@1.3` for the chat migration, and
+    // `epic.state.subscribe` `@1.1` for tombstone metadata - which is the
     // correct way for a shipped lane to grow, so the table above pins each
     // line's top rather than a flat `latestMinor: 0`.
     expect(hostStreamRpcRegistry["epic.status.subscribe"][1].latestMinor).toBe(
-      EPIC_STATUS_ARTIFACT_SYNC_MINOR,
+      EPIC_STATUS_CHAT_MIGRATION_MINOR,
     );
     expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(
       ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR,
@@ -227,10 +228,11 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     expect(epicSubscribeMajors[1].versions[6]?.contract).toBe(epicSubscribeV16);
   });
 
-  it("installs the two lane unaries at 1.0, degrade: unsupported, and off the released floor", () => {
+  it("installs the lane unaries at 1.0, degrade: unsupported, and off the released floor", () => {
     for (const method of [
       "epic.getWorkspaceContext",
       "epic.retryMigration",
+      "epic.retryChatMigration",
     ] as const) {
       const registryEntry = hostRpcRegistry[method];
       expect(registryEntry[1].latestMinor).toBe(0);
@@ -245,13 +247,23 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     }
   });
 
-  it("installs epic.listChatRecords at the pending-row minor only", () => {
+  it("installs epic.listChatRecords at the pending-row minor, the public-id minors and the bot-facts minor above them", () => {
     const majorLine = hostRpcRegistry["epic.listChatRecords"][1];
-    expect(majorLine.latestMinor).toBe(7);
-    expect(Object.keys(majorLine.versions)).toEqual(["7"]);
+    expect(majorLine.latestMinor).toBe(10);
+    expect(Object.keys(majorLine.versions)).toEqual(["7", "8", "9", "10"]);
     expect(majorLine.versions[7]?.contract.schemaVersion).toEqual({
       major: 1,
       minor: 7,
+    });
+    // @1.8 states each row's public id, null when the host knows none.
+    expect(majorLine.versions[8]?.contract.schemaVersion).toEqual({
+      major: 1,
+      minor: 8,
+    });
+    // @1.10 carries each row's appearance, thread origin and kind.
+    expect(majorLine.versions[10]?.contract.schemaVersion).toEqual({
+      major: 1,
+      minor: 10,
     });
   });
 });

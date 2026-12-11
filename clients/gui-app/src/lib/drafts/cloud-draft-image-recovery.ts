@@ -1,3 +1,4 @@
+import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 /**
  * The third and last byte source for a draft image: the cloud
  * `image-attachment` blob the owning host already published.
@@ -51,7 +52,7 @@
  * hash-only for the host's own dangling-hash guard to rule on.
  *
  * A resident write reserves the landing-image budget and is digest-verified by
- * {@link putImageBytesAtHash}. An unrooted or refused write remains ephemeral:
+ * `LandingImageRestore.putAtHash`. An unrooted or refused write remains ephemeral:
  * {@link sha256Hex} verifies it before handing it to the waiting caller. A
  * digest mismatch is stored nowhere and returned to nobody.
  */
@@ -73,7 +74,8 @@ import {
 } from "@/lib/composer/landing-image-budget";
 import {
   getImageBytes,
-  putImageBytesAtHash,
+  startImageRestore,
+  type LandingImageRestore,
   releaseSession,
   sha256Hex,
 } from "@/lib/composer/landing-image-store";
@@ -569,8 +571,7 @@ async function readLocalImageBytes(hash: string): Promise<ImageBytes | null> {
     // A broken IndexedDB reads as "not here", which is the case this whole
     // module exists for - never as a reason to skip the fetch.
     appLogger.warn("[cloud-draft-image] local image read failed", {
-      hash,
-      error: describeLogError(error),
+      error: loggableDesktopStateIpcError(error),
     });
     return null;
   }
@@ -764,28 +765,43 @@ async function readAndStoreFromAnyCloudSource(
   // candidate. Same rule as the bootstrap row loop: the operation owns the
   // identity, not the innermost call.
   const walkOwner = currentDraftBlobOwnerId();
-  const tried = new Set<CloudDraftImageSource>();
-  while (tried.size < MAX_CLOUD_SOURCE_ATTEMPTS) {
-    // Before SELECTING the next candidate, not only before writing: a walk
-    // that has outlived its account should stop asking, not ask and discard.
-    if (!stillServingIdentity(walkOwner)) return null;
-    const next = cloudDraftImageSourcesFor(hash).find(
-      (source) => !tried.has(source),
-    );
-    if (next === undefined) return null;
-    // A retained record can name an account this window no longer serves -
-    // normal teardown does not clear the registry - so the SOURCE's own owner
-    // has to match too, not just the window's.
-    if (next.identity.ownerUserId !== walkOwner) {
+  // The walk's clear lifetime, taken with its owner for the same reason.
+  const restore = startImageRestore();
+  // It stores only hashes already rooted (`verifyAndMaybeStoreCloudImage`),
+  // so it holds them only until the walk returns.
+  try {
+    const tried = new Set<CloudDraftImageSource>();
+    while (tried.size < MAX_CLOUD_SOURCE_ATTEMPTS) {
+      // Before SELECTING the next candidate, not only before writing: a walk
+      // that has outlived its account should stop asking, not ask and discard.
+      if (!stillServingIdentity(walkOwner)) return null;
+      const next = cloudDraftImageSourcesFor(hash).find(
+        (source) => !tried.has(source),
+      );
+      if (next === undefined) return null;
+      // A retained record can name an account this window no longer serves -
+      // normal teardown does not clear the registry - so the SOURCE's own owner
+      // has to match too, not just the window's.
+      if (next.identity.ownerUserId !== walkOwner) {
+        tried.add(next);
+        continue;
+      }
       tried.add(next);
-      continue;
+      const bytes = await readAndStoreCloudDraftImage(
+        hash,
+        next,
+        walkOwner,
+        restore,
+      );
+      if (bytes !== null) return bytes;
     }
-    tried.add(next);
-    const bytes = await readAndStoreCloudDraftImage(hash, next, walkOwner);
-    if (bytes !== null) return bytes;
+    appLogger.warn("[cloud-draft-image] gave up after every candidate", {
+      hash,
+    });
+    return null;
+  } finally {
+    restore.end();
   }
-  appLogger.warn("[cloud-draft-image] gave up after every candidate", { hash });
-  return null;
 }
 
 function decodeBoundedCloudImage(
@@ -799,6 +815,7 @@ function decodeBoundedCloudImage(
 }
 
 async function verifyAndMaybeStoreCloudImage(
+  restore: LandingImageRestore,
   hash: string,
   bytes: ImageBytes,
 ): Promise<"stored" | "ephemeral" | "invalid"> {
@@ -813,7 +830,7 @@ async function verifyAndMaybeStoreCloudImage(
   );
   if (reservation === null) return "ephemeral";
   try {
-    return (await putImageBytesAtHash(hash, bytes)) ? "stored" : "invalid";
+    return (await restore.putAtHash(hash, bytes)) ? "stored" : "invalid";
   } finally {
     reservation.release();
   }
@@ -823,6 +840,7 @@ async function readAndStoreCloudDraftImage(
   hash: string,
   source: CloudDraftImageSource,
   owner: string | null,
+  restore: LandingImageRestore,
 ): Promise<ImageBytes | null> {
   if (payloadUnsupportedHosts.has(source.hostId)) return null;
   // Captured at the start, like the blob transport's: what matters is whether
@@ -869,10 +887,14 @@ async function readAndStoreCloudDraftImage(
       );
       return null;
     }
-    const disposition = await verifyAndMaybeStoreCloudImage(hash, bytes);
+    const disposition = await verifyAndMaybeStoreCloudImage(
+      restore,
+      hash,
+      bytes,
+    );
     if (disposition === "invalid") return null;
     // And AGAIN, after the write. The check above is not the commit point:
-    // `putImageBytesAtHash` awaits a SHA-256 digest and then IndexedDB, and it
+    // `LandingImageRestore.putAtHash` awaits a SHA-256 digest and then IndexedDB, and it
     // seeds the window-global session cache on the way - so a switch landing
     // inside those awaits puts account A's bytes in account B's partition and
     // roots them there through the session entry. A check before the last await

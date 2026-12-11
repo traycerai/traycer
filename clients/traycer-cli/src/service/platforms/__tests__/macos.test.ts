@@ -1,3 +1,4 @@
+import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import {
   afterAll,
   afterEach,
@@ -3737,7 +3738,9 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
     it("start kickstarts the AGENT label - the job launchd can actually start", async () => {
       const { calls, controller } = stageDesktopManagedRunner();
 
-      await expect(controller.start(label)).resolves.toBeUndefined();
+      await expect(
+        controller.start(label, traycerDataRoot()),
+      ).resolves.toBeUndefined();
       expect(MOCKS.requestCooperativeShutdown).not.toHaveBeenCalled();
       expect(calls.map((c) => c.args[0])).toEqual(["print", "kickstart"]);
       expect(calls[1]?.args).toEqual(["kickstart", agentTarget]);
@@ -6363,7 +6366,10 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
 
     for (const [op, expectedCalls] of [
       [() => controller.stop(label, { force: false }), ["print", "kill"]],
-      [() => controller.start(label), ["print", "print", "kickstart"]],
+      [
+        () => controller.start(label, traycerDataRoot()),
+        ["print", "print", "kickstart"],
+      ],
       [() => controller.restart(label), ["print", "print", "kickstart"]],
     ] as const) {
       calls.length = 0;
@@ -6543,7 +6549,8 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       ],
       [
         "start",
-        (controller: ServiceController) => controller.start(label),
+        (controller: ServiceController) =>
+          controller.start(label, traycerDataRoot()),
         "start",
       ],
     ] as const)(
@@ -6591,7 +6598,8 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       ],
       [
         "start",
-        (controller: ServiceController) => controller.start(label),
+        (controller: ServiceController) =>
+          controller.start(label, traycerDataRoot()),
         ["kickstart", cliTarget],
       ],
     ] as const)(
@@ -6690,7 +6698,8 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       ],
       [
         "start",
-        (controller: ServiceController) => controller.start(label),
+        (controller: ServiceController) =>
+          controller.start(label, traycerDataRoot()),
         ["kickstart", agentTarget],
       ],
     ] as const)(
@@ -8275,7 +8284,7 @@ describe("macOS controller — spawn-edge placement", () => {
     );
 
     await runWithLeaseAtServiceSpawnEdge(publish, () =>
-      controller.start(label),
+      controller.start(label, traycerDataRoot()),
     );
 
     expectEdgeImmediatelyPrecedesSpawn(

@@ -193,6 +193,7 @@ function signedInSnapshot(): DesktopAuthSessionSnapshot {
       userName: "user-a",
       email: "user-a@example.com",
     },
+    credentialVersion: 0,
   };
 }
 

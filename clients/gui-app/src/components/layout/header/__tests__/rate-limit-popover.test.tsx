@@ -1,3 +1,4 @@
+import type { ProviderRateLimits as ProviderRateLimitSnapshot } from "@traycer/protocol/host";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
@@ -25,6 +26,7 @@ import {
   type AccountContext,
 } from "@traycer/protocol/common/schemas";
 import type { RateLimitChatCredential } from "@traycer/protocol/host";
+import type { ProviderId } from "@traycer/protocol/host/provider-ids";
 import type { ProvidersConsumeRateLimitResetCreditRequest } from "@traycer/protocol/host/rate-limit";
 import type {
   ProviderAuthStatus,
@@ -52,7 +54,6 @@ import { useSettingsSearchStore } from "@/stores/settings/settings-search-store"
 import type {
   AvailableProviderRateLimits,
   ProviderRateLimitEnvelope,
-  ProviderRateLimitSnapshot,
 } from "@/lib/rate-limits/rate-limit-envelope";
 import { NO_EPISODE } from "@/lib/rate-limits/rate-limit-envelope";
 import {
@@ -109,6 +110,9 @@ type MockState = {
   // batch array). See `provider-rate-limit-fetch.test.ts` for the mechanism
   // itself; this fixture only proves each call site here dispatches it right.
   fetchProviderRateLimits: Mock<(...args: unknown[]) => Promise<unknown>>;
+  refetchProvidersListAfterRefresh: Mock<
+    (scope: unknown, reads: readonly Promise<unknown>[]) => Promise<void>
+  >;
   refreshProfileStatus: Mock<(...args: unknown[]) => Promise<unknown>>;
   consumeReset: Mock<
     (
@@ -155,6 +159,7 @@ const mocks = vi.hoisted<MockState>(() => ({
   traycerUsageUpdatedAt: {},
   openSettings: vi.fn(),
   fetchProviderRateLimits: vi.fn((..._args: unknown[]) => Promise.resolve()),
+  refetchProvidersListAfterRefresh: vi.fn(() => Promise.resolve()),
   refreshProfileStatus: vi.fn((..._args: unknown[]) => Promise.resolve()),
   consumeReset: vi.fn(),
   lastUseHostQueriesOptions: null,
@@ -331,6 +336,12 @@ vi.mock("@/lib/rate-limits/provider-rate-limit-fetch", () => ({
   // module load.
   fetchProviderRateLimits: (...args: unknown[]) =>
     mocks.fetchProviderRateLimits(...args),
+}));
+vi.mock("@/lib/rate-limits/refetch-providers-list-after-refresh", () => ({
+  refetchProvidersListAfterRefresh: (
+    scope: unknown,
+    reads: readonly Promise<unknown>[],
+  ) => mocks.refetchProvidersListAfterRefresh(scope, reads),
 }));
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings: mocks.openSettings }),
@@ -757,65 +768,66 @@ const CHAT_CREDENTIAL_COPY: ReadonlyArray<
   [
     "an API key variable",
     { kind: "api-key", source: "ANTHROPIC_API_KEY" },
-    "Chats here are billed to ANTHROPIC_API_KEY, not your Claude plan, so there are no plan limits to show.",
+    "Agents here are billed to ANTHROPIC_API_KEY, not your Claude plan, so there are no plan limits to show.",
     "ANTHROPIC_API_KEY",
   ],
   [
     "an apiKeyHelper",
     { kind: "api-key", source: "apiKeyHelper" },
-    "Chats here are billed to the key from your apiKeyHelper, not your Claude plan, so there are no plan limits to show.",
+    "Agents here are billed to the key from your apiKeyHelper, not your Claude plan, so there are no plan limits to show.",
     "apiKeyHelper",
   ],
   [
     "the Console managed key",
     { kind: "api-key", source: "/login managed key" },
-    "Chats here are billed to your Anthropic Console key, not your Claude plan, so there are no plan limits to show.",
+    "Agents here are billed to your Anthropic Console key, not your Claude plan, so there are no plan limits to show.",
     null,
   ],
   [
     "another api-key source",
     { kind: "api-key", source: "user" },
-    "Chats here are billed to user, not your Claude plan, so there are no plan limits to show.",
+    "Agents here are billed to user, not your Claude plan, so there are no plan limits to show.",
     "user",
   ],
   [
     "a token",
     { kind: "token", source: "CLAUDE_CODE_OAUTH_TOKEN" },
-    "Chats here sign in with CLAUDE_CODE_OAUTH_TOKEN instead of your Claude login.",
+    "Agents here sign in with CLAUDE_CODE_OAUTH_TOKEN instead of your Claude login.",
     "CLAUDE_CODE_OAUTH_TOKEN",
   ],
   [
     "Bedrock",
     { kind: "cloud-provider", source: "bedrock" },
-    "Chats here run on Amazon Bedrock, so there are no plan limits to show.",
+    "Agents here run on Amazon Bedrock, so there are no plan limits to show.",
     null,
   ],
   [
     "Vertex",
     { kind: "cloud-provider", source: "vertex" },
-    "Chats here run on Google Vertex AI, so there are no plan limits to show.",
+    "Agents here run on Google Vertex AI, so there are no plan limits to show.",
     null,
   ],
   [
     "Foundry",
     { kind: "cloud-provider", source: "foundry" },
-    "Chats here run on Microsoft Foundry, so there are no plan limits to show.",
+    "Agents here run on Microsoft Foundry, so there are no plan limits to show.",
     null,
   ],
   [
     "an unknown cloud provider",
     { kind: "cloud-provider", source: "gateway" },
-    "Chats here run on gateway, so there are no plan limits to show.",
+    "Agents here run on gateway, so there are no plan limits to show.",
     null,
   ],
 ];
 
 function chatCredentialEnvelope(
+  provider: ProviderId,
   chatCredential: RateLimitChatCredential,
 ): ProviderRateLimitEnvelope {
   return {
     latest: {
-      provider: "claude-code",
+      provider,
       available: false,
       reason: "rate_limits_not_available",
       chatCredential,
@@ -842,7 +854,7 @@ function renderPopover() {
  */
 function renderPopoverWithScope(scope: HostScope, hasExplicitPick: boolean) {
   const client = new QueryClient();
-  const rendered = render(
+  const tree = () => (
     <QueryClientProvider client={client}>
       <TooltipProvider>
         <Popover open>
@@ -857,9 +869,16 @@ function renderPopoverWithScope(scope: HostScope, hasExplicitPick: boolean) {
           />
         </Popover>
       </TooltipProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
-  return { ...rendered, client };
+  const rendered = render(tree());
+  // The mocked queries are read at render: a test that changes them
+  // re-renders to show what the cache would push.
+  return {
+    ...rendered,
+    client,
+    rerenderPopover: () => rendered.rerender(tree()),
+  };
 }
 
 /**
@@ -1112,6 +1131,7 @@ beforeEach(() => {
   mocks.fetchProviderRateLimits = vi.fn((..._args: unknown[]) =>
     Promise.resolve(),
   );
+  mocks.refetchProvidersListAfterRefresh = vi.fn(() => Promise.resolve());
   mocks.refreshProfileStatus = vi.fn((..._args: unknown[]) =>
     Promise.resolve(),
   );
@@ -2391,6 +2411,103 @@ describe("<RateLimitPopover /> rail", () => {
     );
   });
 
+  it("dates a profile card by the list, which one refetch moves after a provider Refresh's reads settle", async () => {
+    const profiles = ["work-profile", "home-profile"].map((profileId) =>
+      providerProfile({
+        profileId,
+        kind: "managed",
+        label: profileId,
+        tier: "Pro",
+        usageUpdatedAt: NOW - 4 * 60_000,
+      }),
+    );
+    const configure = (usageUpdatedAt: number): void => {
+      mocks.configured = [
+        {
+          providerId: "codex",
+          lane: "ephemeralProcess",
+          profiles: profiles.map((profile) => ({ ...profile, usageUpdatedAt })),
+          fetchEligibility: { ambient: false, managedProfiles: true },
+        },
+      ];
+    };
+    configure(NOW - 4 * 60_000);
+    mocks.results = Object.fromEntries(
+      profiles.map((profile) => [
+        resultKey("codex", profile.profileId),
+        readyResult(codexReady()),
+      ]),
+    );
+    // The host's list answers with the capture time of the reading the click
+    // just took.
+    mocks.refetchProvidersListAfterRefresh.mockImplementation(
+      async (_scope, reads) => {
+        await Promise.all(reads);
+        configure(Date.now());
+      },
+    );
+
+    const { rerenderPopover } = renderPopover();
+    fireEvent.click(screen.getByRole("tab", { name: "Codex" }));
+    const card = (): HTMLElement =>
+      screen.getByTestId("rate-limit-profile-card-codex-work-profile");
+    expect(within(card()).getByText("4m ago")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh Codex" }));
+
+    expect(mocks.refetchProvidersListAfterRefresh).toHaveBeenCalledTimes(1);
+    expect(mocks.refetchProvidersListAfterRefresh).toHaveBeenCalledWith(
+      fetchScope,
+      [expect.any(Promise), expect.any(Promise)],
+    );
+    await mocks.refetchProvidersListAfterRefresh.mock.results[0]?.value;
+    rerenderPopover();
+    expect(within(card()).getByText("Just now")).toBeTruthy();
+  });
+
+  it("keeps a profile card's older Updated time when an automatic read is answered from the host's gauge", () => {
+    const managed = providerProfile({
+      profileId: "work-profile",
+      kind: "managed",
+      label: "Work",
+      tier: "Pro",
+      usageUpdatedAt: NOW - 4 * 60_000,
+    });
+    mocks.configured = [
+      {
+        providerId: "codex",
+        lane: "ephemeralProcess",
+        profiles: [managed],
+        fetchEligibility: { ambient: false, managedProfiles: true },
+      },
+    ];
+    const cached = readyResult(codexReady());
+    const withLastGoodAt = (lastGoodAt: number): QueryResult => ({
+      ...cached,
+      data:
+        cached.data === undefined ? undefined : { ...cached.data, lastGoodAt },
+    });
+    mocks.results = {
+      [resultKey("codex", "work-profile")]: withLastGoodAt(NOW - 4 * 60_000),
+    };
+
+    const { rerenderPopover } = renderPopover();
+    fireEvent.click(screen.getByRole("tab", { name: "Codex" }));
+    const card = (): HTMLElement =>
+      screen.getByTestId("rate-limit-profile-card-codex-work-profile");
+    expect(within(card()).getByText("4m ago")).toBeTruthy();
+
+    // A `force: false` read the host answered from its gauge: this renderer
+    // stamps its receipt time on the reading, the gauge is still 4 minutes old.
+    mocks.results = {
+      [resultKey("codex", "work-profile")]: withLastGoodAt(Date.now()),
+    };
+    rerenderPopover();
+
+    expect(within(card()).getByText("4m ago")).toBeTruthy();
+    expect(mocks.refetchProvidersListAfterRefresh).not.toHaveBeenCalled();
+  });
+
   it("keeps a disabled profile's cached usage visible and exposes only direct maintenance refresh", () => {
     const disabledProfile: ProviderProfile = {
       ...providerProfile({
@@ -3202,7 +3319,7 @@ describe("<RateLimitPopover /> per-provider states", () => {
       ];
       mocks.results = {
         "claude-code": {
-          data: chatCredentialEnvelope(credential),
+          data: chatCredentialEnvelope("claude-code", credential),
           isPending: false,
           isFetching: false,
           isError: false,
@@ -3223,6 +3340,37 @@ describe("<RateLimitPopover /> per-provider states", () => {
       expect(screen.queryByText(/Usage limits unavailable/)).toBeNull();
     },
   );
+
+  it("names the Antigravity plan when an Antigravity account's chats use GEMINI_API_KEY", () => {
+    mocks.configured = [
+      {
+        providerId: "antigravity",
+        lane: "ephemeralProcess",
+        profiles: undefined,
+      },
+    ];
+    mocks.results = {
+      antigravity: {
+        data: chatCredentialEnvelope("antigravity", {
+          kind: "api-key",
+          source: "GEMINI_API_KEY",
+        }),
+        isPending: false,
+        isFetching: false,
+        isError: false,
+        dataUpdatedAt: NOW - 90_000,
+        refetch: vi.fn(() => Promise.resolve({})),
+      },
+    };
+    renderPopover();
+    const notice = screen.getByText(
+      (_content, element) =>
+        element?.tagName === "P" &&
+        element.textContent ===
+          "Agents here are billed to GEMINI_API_KEY, not your Antigravity plan, so there are no plan limits to show.",
+    );
+    expect(notice.querySelector("code")?.textContent).toBe("GEMINI_API_KEY");
+  });
 
   it("shows Refreshing instead of an updated timestamp while this target is fetching", () => {
     // The label's `refreshing` state is this exact target's own

@@ -4,17 +4,19 @@ import {
 } from "@/hooks/organization/organization-context";
 import { batchHeaderTabRecovery } from "@/lib/tab-recovery/history";
 import { useCallback, useMemo, type ReactNode } from "react";
-import { useNavigate, useRouterState } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { navigateToTabIntent } from "@/lib/tab-navigation";
 import { readTabStripLayout } from "@/stores/tabs/store";
 import {
   findStripItemForRef,
+  flattenLayoutRefs,
   flattenStripItemRefs,
   tabRefKey,
   type PersistedTabStripLayout,
 } from "@/stores/tabs/layout";
 import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
+import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { inVisualOrder } from "@/stores/tabs/tab-visual-order-store";
 import { isTabCloseLocked } from "@/stores/tabs/tab-structural-lock";
 import {
@@ -48,9 +50,10 @@ export function useCloseTabFlow(): CloseTabFlow {
   const picker = useNeighborTabPicker();
   const dialog = useUnsyncedCloseDialog();
   const windowsBridge = useWindowsBridge();
-  const activePathname = useRouterState({
-    select: (s) => s.location.pathname,
-  });
+  // The active route is read when a close runs, not subscribed to: a reactive
+  // pathname rebuilt `closeGroup` and `closeActiveTab`, and with them this
+  // flow, on every navigation (see `useNeighborTabPicker`).
+  const router = useRouter();
 
   const finalizeCloseTab = useCallback(
     (tab: HeaderTab) => {
@@ -118,7 +121,10 @@ export function useCloseTabFlow(): CloseTabFlow {
       const candidates = getHeaderTabs().filter(
         (other) => !preserved.has(tabRefKey(other)),
       );
-      closeTabsInBulk(candidates, layout, () => {
+      const pending = pendingDraftRefs(layout).filter(
+        (ref) => !preserved.has(tabRefKey(ref)),
+      );
+      closeTabsInBulk(candidates, pending, layout, () => {
         navigateToTabIntent(navigate, tabResolveIntent(target), undefined);
       });
     },
@@ -131,7 +137,12 @@ export function useCloseTabFlow(): CloseTabFlow {
       const members = getHeaderTabs().filter(
         (tab) => layout.customizations?.[tabRefKey(tab)]?.groupId === groupId,
       );
-      const active = members.find((tab) => tabMatchesPath(tab, activePathname));
+      const pending = pendingDraftRefs(layout).filter(
+        (ref) => layout.customizations?.[tabRefKey(ref)]?.groupId === groupId,
+      );
+      const active = members.find((tab) =>
+        tabMatchesPath(tab, router.state.location.pathname),
+      );
       // Read BEFORE the prompt below, because the prompt is what turns a
       // dirty active tab into a confirmed one. A tab that is clean here was
       // never asked about, so edits it gains later have been confirmed by
@@ -166,6 +177,8 @@ export function useCloseTabFlow(): CloseTabFlow {
               if (tab === active) continue;
               closeTab(tab);
             }
+            for (const ref of pending)
+              tabCommandCoordinator.closeRefAfterConfirmed(ref);
             if (
               active !== undefined &&
               closing.includes(active) &&
@@ -192,7 +205,7 @@ export function useCloseTabFlow(): CloseTabFlow {
         return;
       finalize();
     },
-    [activePathname, closeTab, dialog, finalizeCloseTab, organization],
+    [closeTab, dialog, finalizeCloseTab, organization, router],
   );
 
   const closeActiveTab = useCallback(() => {
@@ -205,10 +218,10 @@ export function useCloseTabFlow(): CloseTabFlow {
     // focused side does hold a tab the two agree, so the route-backed tab is
     // the right target in both cases.
     const active = getHeaderTabs().find((t) =>
-      tabMatchesPath(t, activePathname),
+      tabMatchesPath(t, router.state.location.pathname),
     );
     if (active !== undefined) requestCloseTab(active);
-  }, [activePathname, requestCloseTab]);
+  }, [requestCloseTab, router]);
 
   // Stable identity: consumers list the whole flow in `useCallback` /
   // `useEffect` deps. A fresh object literal per render gave every derived
@@ -250,7 +263,7 @@ export function useCloseTabsAfter(): (target: HeaderTab) => void {
           ? []
           : flattenStripItemRefs(activeItem).map(tabRefKey),
       );
-      closeTabsInBulk(tabsDrawnAfter(target, layout), layout, (closed) => {
+      closeTabsInBulk(tabsDrawnAfter(target, layout), [], layout, (closed) => {
         // The view stays where it is unless its own tab just closed; then it
         // lands on the tab the menu was opened on, as Close Other Tabs does.
         if (!closed.some((tab) => activeKeys.has(tabRefKey(tab)))) return;
@@ -258,6 +271,15 @@ export function useCloseTabsAfter(): (target: HeaderTab) => void {
       });
     },
     [closeTabsInBulk, navigate],
+  );
+}
+
+function pendingDraftRefs(layout: PersistedTabStripLayout): readonly TabRef[] {
+  const { omittedDrafts } = useLandingDraftStore.getState();
+  if (omittedDrafts.size === 0) return [];
+  return flattenLayoutRefs(layout).filter(
+    (ref) =>
+      ref.kind === "draft" && omittedDrafts.get(ref.id)?.closed === false,
   );
 }
 
@@ -295,13 +317,14 @@ export function tabsDrawnAfter(
  */
 function useCloseTabsInBulk(): (
   candidates: ReadonlyArray<HeaderTab>,
+  pending: ReadonlyArray<TabRef>,
   layout: PersistedTabStripLayout,
   afterClose: (closed: ReadonlyArray<HeaderTab>) => void,
 ) => void {
   const organization = useOrganization();
   const closeTab = useTabCloseCommand();
   return useCallback(
-    (candidates, layout, afterClose) => {
+    (candidates, pending, layout, afterClose) => {
       // Nothing here is ever prompted, so nothing here is ever confirmed.
       const confirmed = new Set<string>();
       const first = splitByUnsyncedEdits(
@@ -326,6 +349,8 @@ function useCloseTabsInBulk(): (
               });
             }
           }
+          for (const ref of pending)
+            tabCommandCoordinator.closeRefAfterConfirmed(ref);
         }, layout);
         warnAboutHeldTabs(first.held, false);
         // Separate, because the reason differs: these lost their group

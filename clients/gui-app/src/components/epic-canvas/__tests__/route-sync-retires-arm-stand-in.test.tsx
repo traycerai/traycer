@@ -14,6 +14,12 @@ import * as Y from "yjs";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  installHostConnectionRegistrySource,
+  resetHostConnectionRegistryForTest,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
 import {
   type EpicRouteFocusIntent,
   useEpicRouteSynchronization,
@@ -61,7 +67,10 @@ vi.mock("@/lib/canvas/tile-open/open-tile", () => ({
     _tabId: string,
     prepare: () => unknown,
   ) => prepare(),
-  openTileWithNavigation: () => null,
+  openTileReportingPlacement: () => ({
+    target: null,
+    placement: { kind: "not-placed" },
+  }),
 }));
 
 vi.mock("@/stores/epics/canvas/store", async (importOriginal) => {
@@ -73,7 +82,6 @@ vi.mock("@/stores/epics/canvas/store", async (importOriginal) => {
     closeCanvasTab: () => undefined,
     retireSeededOpenerPane: () => undefined,
     closedTilePayloadsByTabId: {},
-    seededOpenerPaneIdByTabId: {},
     pendingCreateArtifactIds: new Set<string>(),
   };
   const emptyCanvas = {
@@ -248,6 +256,7 @@ const INTENT: EpicRouteFocusIntent = {
   tabId: TAB_ID,
   focusedAt: undefined,
   focusArtifactId: undefined,
+  focusAgentPublicId: undefined,
   focusThreadId: undefined,
   focusPaneId: undefined,
   focusTileInstanceId: undefined,
@@ -354,10 +363,75 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   handle.dispose();
+  resetHostConnectionRegistryForTest();
   useAuthStore.getState().setSignedOut();
 });
 
 describe("route sync and the environment arm's copy of a just-created chat", () => {
+  it("opens a projected environment-owned record live on its sleeping team sandbox with the owner key", () => {
+    const sandbox: RemoteHostDirectoryEntry = {
+      hostId: TEAM_HOST,
+      label: "Team sandbox",
+      kind: "remote",
+      websocketUrl: null,
+      version: null,
+      transportDialability: "not-dialable",
+      owner: null,
+      publicKey: "team-key",
+      relayFuseGrace: false,
+      remoteStatus: {
+        connectivity: "offline",
+        viewerReachability: "ok",
+        clientCloud: "ok",
+        updateState: "current",
+        appVersion: null,
+        lastSeenAt: null,
+      },
+      sandbox: {
+        state: "suspended",
+        frozen: false,
+        profile: null,
+        ownerTeamName: "Platform",
+        ownerTeamId: "team-1",
+      },
+    };
+    installHostConnectionRegistrySource({
+      directory: {
+        findById: (hostId) => (hostId === TEAM_HOST ? sandbox : null),
+        onDirectoryChanged: () => ({ dispose: () => undefined }),
+      },
+      leases: null,
+    });
+    const environmentRow: ChatRecordSummaryV17 = {
+      chatId: CHAT_ID,
+      ownerUserId: ENV,
+      originHostId: TEAM_HOST,
+      title: "Environment chat",
+      isTitleEditedByUser: false,
+      parentChatId: null,
+      createdAt: 1,
+      updatedAt: 2,
+      archived: false,
+      archivedAt: null,
+      runSettingsSummary: null,
+      revision: 4,
+      visibility: "private",
+      origin: "own",
+      docResident: false,
+      evicted: false,
+      pendingMove: false,
+    };
+    handle.store.getState().applyChatRecords([environmentRow], null);
+
+    const view = mountRouteSync(handle);
+    expect(view.result.current()).toMatchObject({
+      type: "chat",
+      id: CHAT_ID,
+      hostId: TEAM_HOST,
+      ownerUserId: ENV,
+    });
+  });
+
   it("retires the creator-keyed stand-in once the environment arm serves the same chat on the same host", async () => {
     beginStandIn(handle);
     harness.armChats = [armRow({ ownerHostId: TEAM_HOST })];

@@ -72,6 +72,12 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   useCloudChatViewerId: () => "user-me",
 }));
 
+// Whose computer the window's host is: the registry's answer, as the app reads it.
+vi.mock("@/hooks/environment/use-window-host-is-team-computer", () => ({
+  useWindowHostOwnership: () => "not-team",
+  usePhysicalHostOwnership: () => "not-team",
+}));
+
 // The move sheet reads the host runtime this suite does not mount; the target
 // the retrospective sheet hands it is what is asserted.
 vi.mock("@/components/settings/move-sheet", () => ({

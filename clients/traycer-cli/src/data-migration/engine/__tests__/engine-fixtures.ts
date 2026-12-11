@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
 import {
   chmod,
   lstat,
@@ -20,7 +21,11 @@ import {
   readMigrationSelectorSync,
   type StartupGateDecision,
 } from "@traycer/protocol/config/data-bootstrap-records";
-import type { ProcessIncarnationProbe } from "@traycer/protocol/config/data-migration-admission";
+import {
+  MIGRATION_COORDINATOR_LOCK_FILENAME,
+  type MigrationCoordinatorLock,
+  type ProcessIncarnationProbe,
+} from "@traycer/protocol/config/data-migration-admission";
 import {
   canonicalJson,
   currentComponentHandshake,
@@ -37,18 +42,29 @@ import {
   type MigrationJournal,
   type MigrationPhase,
   type SessionImpact,
+  type Sha256Digest,
   type StoreAdapterReceipt,
   type StoreManifestEntry,
 } from "@traycer/protocol/config/data-migration-contracts";
 import type { DataLocationRecord } from "@traycer/protocol/config/data-root";
 import type { WindowsDataRootCommands } from "@traycer/protocol/config/data-root-target";
 import type { AttemptHolderLivenessVerdict } from "@traycer/protocol/config/host-update-attempt-liveness";
+import {
+  serviceLabelFor,
+  windowsTaskName,
+  type ServiceLabel,
+} from "../../../service/label";
+import type { ScheduledTaskXmlQuery } from "../../../service/platforms/windows-task-gate";
 import { planFileImageAction } from "../../external-actions/file-image-action";
 import type {
   ExternalActionBlocker,
   ExternalActionPlan,
 } from "../../external-actions/ledger";
-import type { DataRootPair } from "../../external-actions/windows-task-actions";
+import type { MoveTask } from "../../external-actions/windows-move-task";
+import type {
+  DataRootPair,
+  WindowsTaskActionDeps,
+} from "../../external-actions/windows-task-actions";
 import {
   bootstrapSecurer,
   posixDestinationPreparer,
@@ -64,6 +80,7 @@ import {
 import { underRoot } from "../content-inventory";
 import type { MaintenanceClient } from "../maintenance-client";
 import { startMigration } from "../migration-engine";
+import { readMoveReason } from "../move-reason";
 import type { RootUserCensus, RootUserCensusResult } from "../root-user-census";
 import type { ServiceRelocationPort } from "../service-port";
 
@@ -170,7 +187,11 @@ export type CrashingCheckpoint = {
   readonly fired: () => boolean;
 };
 
-/** Throws a CrashError the `occurrence`-th time (1-based) the normalized `target` is reached. */
+/**
+ * Throws a CrashError the `occurrence`-th time (1-based) the normalized `target`
+ * is reached, and at every checkpoint after it: a dead coordinator records and
+ * applies nothing more, however it handles the error.
+ */
 export function crashAtCheckpoint(input: {
   readonly target: string;
   readonly occurrence: number;
@@ -181,7 +202,8 @@ export function crashAtCheckpoint(input: {
   return {
     fired: () => didFire,
     checkpoint: (point) => {
-      if (!didFire && input.normalize(point) === input.target) {
+      if (didFire) return Promise.reject(new CrashError(input.target));
+      if (input.normalize(point) === input.target) {
         seen += 1;
         if (seen === input.occurrence) {
           didFire = true;
@@ -191,6 +213,46 @@ export function crashAtCheckpoint(input: {
       return Promise.resolve();
     },
   };
+}
+
+/** A pid the fake probe proves exited. */
+const DEAD_COORDINATOR_PID = 999_990;
+
+/** The stop-reason records in `bootstrapDir`, by file name. */
+function reasonRecords(bootstrapDir: string): ReadonlyMap<string, Buffer> {
+  return new Map(
+    readdirSync(bootstrapDir)
+      .filter((name) => name.startsWith("move-reason-"))
+      .map((name) => [name, readFileSync(join(bootstrapDir, name))]),
+  );
+}
+
+/**
+ * Runs a coordinator into `crash` and leaves what its death would: the durable
+ * state of that checkpoint, the stop reasons as they stood there, and a
+ * coordinator lock whose holder the probe proves exited.
+ */
+export async function expectCrash(
+  harness: EngineHarness,
+  run: Promise<unknown>,
+  crash: CrashingCheckpoint,
+): Promise<void> {
+  try {
+    await run;
+  } catch (error) {
+    if (!(error instanceof CrashError)) throw error;
+  }
+  if (!crash.fired()) throw new Error("the injected crash was never reached");
+  const kept = harness.reasonsAtCrash;
+  if (kept === null)
+    throw new Error("the crash did not pass through this harness's deps");
+  harness.reasonsAtCrash = null;
+  // The engine catches the injected error and can still write a reason.
+  for (const name of reasonRecords(harness.bootstrapDir).keys())
+    await rm(join(harness.bootstrapDir, name));
+  for (const [name, bytes] of kept)
+    await writeFile(join(harness.bootstrapDir, name), bytes, { mode: 0o600 });
+  await harness.writeCoordinatorLock(DEAD_COORDINATOR_PID);
 }
 
 /** The distinct (name, occurrence) pairs a sweep covers: first and last of each name. */
@@ -423,6 +485,25 @@ export class FakeMaintenanceClient implements MaintenanceClient {
 
 // ---- Fake service relocation port ------------------------------------------------------------
 
+/** One request to start the moved hosts, with the registrations as they stood. */
+export type HostStart = {
+  readonly root: string;
+  /** Role labels of the quiesced registrations, in ledger order. */
+  readonly hosts: readonly string[];
+  readonly taskState: string;
+  readonly definition: string;
+};
+
+/** The one start of the quiesced registration, enabled and defined for `root`. */
+export function hostStartAt(root: string): HostStart {
+  return {
+    root,
+    hosts: ["quiesce:state"],
+    taskState: STATE_ENABLED,
+    definition: definitionFor(root),
+  };
+}
+
 /**
  * "Registrations" are two plain files OUTSIDE both data roots: `task-state.txt`
  * (enabled -> disabled while quiescing, back to enabled after activation: one
@@ -435,6 +516,9 @@ export class FakeServiceRelocationPort implements ServiceRelocationPort {
   relocationBlockers: readonly ExternalActionBlocker[] = [];
   stopBlockers: readonly EngineBlocker[] = [];
   stopCalls = 0;
+  readonly starts: HostStart[] = [];
+  /** Whether a start finds the quiesced hosts running. */
+  confirmsRunning = true;
   /** Runs inside `stopRunningHosts`: a test flips the fake maintenance from running-source to clean here. */
   onStopRunningHosts: () => void = () => undefined;
   /** Ledger action id -> role label, so crash points are stable across fixtures. */
@@ -496,6 +580,27 @@ export class FakeServiceRelocationPort implements ServiceRelocationPort {
     });
   }
 
+  startHosts(
+    root: string,
+    actions: readonly ExternalAction[],
+    verify: () => void,
+    confirmRunning: () => void,
+  ): Promise<readonly EngineBlocker[]> {
+    verify();
+    const hosts = actions.flatMap((action) => {
+      const label = this.labels.get(action.id);
+      return label?.startsWith("quiesce:") === true ? [label] : [];
+    });
+    this.starts.push({
+      root,
+      hosts,
+      taskState: readFileSync(this.statePath, "utf8"),
+      definition: readFileSync(this.definitionPath, "utf8"),
+    });
+    if (this.confirmsRunning && hosts.length > 0) confirmRunning();
+    return Promise.resolve([]);
+  }
+
   stopRunningHosts(): Promise<readonly EngineBlocker[]> {
     this.stopCalls += 1;
     this.onStopRunningHosts();
@@ -505,6 +610,36 @@ export class FakeServiceRelocationPort implements ServiceRelocationPort {
 
 export function definitionFor(root: string): string {
   return `definition root=${root}\n`;
+}
+
+// ---- Fake per-move recovery task ---------------------------------------------------------------------
+
+export class FakeMoveTask implements MoveTask {
+  readonly armed = new Set<MigrationId>();
+  /** Each removal of an armed task, with how many host starts preceded it. */
+  readonly removals: {
+    readonly id: MigrationId;
+    readonly startsBefore: number;
+  }[] = [];
+
+  constructor(private readonly services: FakeServiceRelocationPort) {}
+
+  arm(lock: MigrationCoordinatorLock, id: MigrationId): Promise<void> {
+    lock.assertHeld();
+    this.armed.add(id);
+    return Promise.resolve();
+  }
+
+  exists(id: MigrationId): Promise<boolean> {
+    return Promise.resolve(this.armed.has(id));
+  }
+
+  remove(lock: MigrationCoordinatorLock, id: MigrationId): Promise<void> {
+    lock.assertHeld();
+    if (this.armed.delete(id))
+      this.removals.push({ id, startsBefore: this.services.starts.length });
+    return Promise.resolve();
+  }
 }
 
 // ---- Source tree ---------------------------------------------------------------------------------
@@ -741,6 +876,35 @@ export const rejectingWindowsCommands: WindowsDataRootCommands = {
     Promise.reject(new Error("Windows ACL in a POSIX test")),
 };
 
+/** An owned enabled task whose definition is observable, with no task writes allowed. */
+export function ownedWindowsMigrationTask(): {
+  readonly label: ServiceLabel;
+  readonly deps: WindowsTaskActionDeps;
+} {
+  const label = serviceLabelFor("production");
+  const name = windowsTaskName(label);
+  const sid = "S-1-5-21-1111-2222-3333-1001";
+  const xml = `<Task><Principals><Principal><UserId>${sid}</UserId></Principal></Principals><Settings><Enabled>true</Enabled></Settings><Actions><Exec><Command>wscript.exe</Command></Exec></Actions></Task>`;
+  const queryTaskXml = (task: string): Promise<ScheduledTaskXmlQuery> =>
+    Promise.resolve(task === name ? { kind: "xml", xml } : { kind: "absent" });
+  return {
+    label,
+    deps: {
+      queryTaskXml,
+      predictCli: () => Promise.reject(new Error("unexpected prediction")),
+      ownership: {
+        queryTaskXml,
+        callerSid: () => sid,
+        recognizesAction: null,
+        resolveAccountSid: () => Promise.resolve(null),
+        taskHiddenFromCaller: () => Promise.resolve(false),
+      },
+      run: () => Promise.reject(new Error("unexpected task write")),
+      isRegularFile: () => Promise.resolve(false),
+    },
+  };
+}
+
 // ---- Harness ---------------------------------------------------------------------------------------------------
 
 /** A clock that starts an hour ahead of real time (file mtimes of the run stay before it) and ticks one second per call. */
@@ -844,12 +1008,14 @@ export class EngineHarness {
         Promise.resolve({ sha256: this.coordinatorExecutableSha256 }),
       maintenance: this.maintenance,
       services: this.services,
+      moveTask: null,
       census: this.census,
       destination: posixDestinationPreparer,
       secureBootstrap: bootstrapSecurer("posix", rejectingWindowsCommands),
       freeBytes: () => Promise.resolve(1_000_000_000_000),
       processDataRoot: () => this.sourceRoot,
       now: this.now,
+      waitForRetry: () => Promise.resolve(),
       signal: new AbortController().signal,
       checkpoint: () => Promise.resolve(),
       progress: (event) => {
@@ -858,7 +1024,56 @@ export class EngineHarness {
       drain: { waitMs: 50, pollMs: 5 },
       copyProgressEvery: 2,
     };
-    return { ...base, ...overrides };
+    return this.mortal({ ...base, ...overrides });
+  }
+
+  /** The stop reasons as they stood when an injected crash last fired. */
+  reasonsAtCrash: ReadonlyMap<string, Buffer> | null = null;
+
+  /**
+   * Once a CrashError passes the checkpoint, this coordinator is dead: the
+   * engine catches the error, but its host starts and task removals refuse
+   * with the same crash instead of reaching the fakes.
+   */
+  private mortal(deps: MigrationEngineDeps): MigrationEngineDeps {
+    let death: CrashError | null = null;
+    const whileAlive = <T>(act: () => Promise<T>): Promise<T> =>
+      death === null ? act() : Promise.reject(death);
+    const { services, moveTask } = deps;
+    return {
+      ...deps,
+      checkpoint: async (point) => {
+        try {
+          await deps.checkpoint(point);
+        } catch (error) {
+          if (death === null && error instanceof CrashError) {
+            death = error;
+            this.reasonsAtCrash = reasonRecords(this.bootstrapDir);
+          }
+          throw error;
+        }
+      },
+      services: {
+        planQuiesce: (roots) => services.planQuiesce(roots),
+        planRelocation: (roots, ledger) =>
+          services.planRelocation(roots, ledger),
+        stopRunningHosts: (roots) => services.stopRunningHosts(roots),
+        startHosts: (root, actions, verify, confirmRunning) =>
+          whileAlive(() =>
+            services.startHosts(root, actions, verify, confirmRunning),
+          ),
+      },
+      moveTask:
+        moveTask === null
+          ? null
+          : {
+              arm: (lock, id, actions, placement) =>
+                moveTask.arm(lock, id, actions, placement),
+              exists: (id, bootstrapDir) => moveTask.exists(id, bootstrapDir),
+              remove: (lock, id, bootstrapDir) =>
+                whileAlive(() => moveTask.remove(lock, id, bootstrapDir)),
+            },
+    };
   }
 
   /** Deps for a command run from the destination (cleanup). */
@@ -893,6 +1108,23 @@ export class EngineHarness {
 
   async dispose(): Promise<void> {
     await rm(this.base, { recursive: true, force: true });
+  }
+
+  /** A coordinator lock left by `pid`; the fake probe decides whether it lives. */
+  async writeCoordinatorLock(pid: number): Promise<void> {
+    const holder = {
+      version: 1,
+      purpose: "coordinator",
+      pid,
+      startIdentity: "recorded-start",
+      nonce: "stale-nonce",
+      acquiredAt: Date.now(),
+    };
+    await writeFile(
+      join(this.bootstrapDir, MIGRATION_COORDINATOR_LOCK_FILENAME),
+      JSON.stringify(holder),
+      { mode: 0o600 },
+    );
   }
 
   /** An admission entry for THIS process: the caller precondition the engine refuses (`coordinator-admitted`). */
@@ -1079,6 +1311,67 @@ export async function expectRolledBack(
     definitionFor(harness.sourceRoot),
   );
   expect(harness.gate()).toEqual({ kind: "open", generation: null });
+}
+
+/**
+ * A stop behind the barrier that the live coordinator landed: rolled back from
+ * `from`, the host started once from the old folder, and the first blocker kept
+ * as the move's reason.
+ */
+export async function expectLandedOnSource(
+  harness: EngineHarness,
+  result: StoppedResult,
+  from: MigrationPhase,
+  reason: { readonly code: string; readonly digest: Sha256Digest | null },
+): Promise<void> {
+  const journal = readActiveJournal(harness.bootstrapDir);
+  expect(result.journal).toEqual(journal);
+  expect(journal.rollbackFromPhase).toBe(from);
+  await expectRolledBack(harness, journal, harness.initial);
+  expect(harness.services.starts).toEqual([hostStartAt(harness.sourceRoot)]);
+  expect(result.hostRunning).toBe(true);
+  expect(readMoveReason(harness.bootstrapDir, journal.id)).toEqual({
+    code: reason.code,
+    message: result.blockers[0]?.message,
+    digest: reason.digest,
+  });
+}
+
+/** The next move, to a second folder, from the old folder a rollback restored. */
+export async function expectNextMoveCompletes(
+  harness: EngineHarness,
+): Promise<void> {
+  const destination = join(harness.destinationParent, "second");
+  const journal = assertDone(
+    await startMigration(harness.makeDeps({}), {
+      destination,
+      acceptedSessionImpactDigest: null,
+      reviewImpact: false,
+    }),
+  );
+  expect(journal.phase).toBe("complete");
+  expect(readLocation(harness.bootstrapDir)?.root).toBe(destination);
+}
+
+/** The retry clock a test drives: a wait moves it and returns at once. */
+export class RetryClock {
+  readonly waits: number[] = [];
+  /** Ahead of the harness clock, so later journal revisions stay later. */
+  private time = Date.now() + 7_200_000;
+  /** Runs during each wait, after the clock moved. */
+  onWait: (ms: number) => Promise<void> = () => Promise.resolve();
+
+  readonly now = (): string => new Date(this.time).toISOString();
+
+  readonly waitForRetry = async (ms: number): Promise<void> => {
+    this.waits.push(ms);
+    this.time += ms;
+    await this.onWait(ms);
+  };
+
+  advance(ms: number): void {
+    this.time += ms;
+  }
 }
 
 export function sampleJournal(input: {

@@ -1,4 +1,8 @@
 import {
+  emptyHostDirectory,
+  type EmptyHostDirectory,
+} from "@/lib/host/__tests__/empty-host-directory-fixture";
+import {
   focusManager,
   QueryClient,
   QueryClientProvider,
@@ -29,6 +33,9 @@ import type {
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import { fakeEnvironmentCloud } from "@/components/settings/host-scope/__tests__/host-access-test-support";
+import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { MoveProgressDialog } from "@/components/settings/move/move-progress-dialog";
 import {
   buildEnvironmentClient,
@@ -38,6 +45,10 @@ import {
 } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  clearHostDoorState,
+  noteHostDoorState,
+} from "@/stores/host/host-door-state-store";
 import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
 
 const HOST_ID = "8f0c2a4e-5b1d-4c3e-9a7f-1e2d3c4b5a60";
@@ -64,7 +75,7 @@ const fixtureMock = vi.hoisted(
     client: HostClient<HostRpcRegistry> | null;
     binding: {
       auth: unknown;
-      directory: { refresh: () => Promise<void> };
+      directory: EmptyHostDirectory;
     } | null;
   } => ({
     client: null,
@@ -76,7 +87,95 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 }));
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
-  return { ...actual, useHostBinding: () => fixtureMock.binding };
+  return {
+    ...actual,
+    useHostBinding: () => fixtureMock.binding,
+    useHostClient: () => fixtureMock.client,
+  };
+});
+vi.mock("@/hooks/host/use-host-client-for", () => ({
+  useHostClientFor: (entry: unknown) =>
+    entry === null ? null : fixtureMock.client,
+}));
+// The account's computers as the host model lists them: the Move's computer,
+// the window's active one, reachable until a test says otherwise. A change
+// reaches the dialog the way a host-list change does, through a subscription.
+const hostsMock = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  const hosts = {
+    connectable: true,
+    /** The account still lists the computer. */
+    listed: true,
+    /** The account's host list shows it offline, while it keeps a route. */
+    listedOffline: false,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    setConnectable: (connectable: boolean) => {
+      hosts.connectable = connectable;
+      for (const listener of listeners) listener();
+    },
+    setListed: (listed: boolean) => {
+      hosts.listed = listed;
+      for (const listener of listeners) listener();
+    },
+    setListedOffline: (listedOffline: boolean) => {
+      hosts.listedOffline = listedOffline;
+      for (const listener of listeners) listener();
+    },
+  };
+  return hosts;
+});
+vi.mock("@/components/settings/host-scope/use-host-options", async () => {
+  const { useMemo, useSyncExternalStore } = await import("react");
+  const { hostOptionsFixture, hostScopeOptionFixture } =
+    await import("@/components/settings/host-scope/host-scope-fixture");
+  return {
+    useHostOptions: () => {
+      const connectable = useSyncExternalStore(
+        hostsMock.subscribe,
+        () => hostsMock.connectable,
+      );
+      const listed = useSyncExternalStore(
+        hostsMock.subscribe,
+        () => hostsMock.listed,
+      );
+      const listedOffline = useSyncExternalStore(
+        hostsMock.subscribe,
+        () => hostsMock.listedOffline,
+      );
+      return useMemo(
+        () =>
+          hostOptionsFixture({
+            hosts: listed
+              ? [
+                  hostScopeOptionFixture({
+                    hostId: HOST_ID,
+                    name: "Old laptop",
+                    connectable,
+                    isLocalMachine: false,
+                    ...(listedOffline
+                      ? {
+                          health: {
+                            state: "offline",
+                            label: "Offline",
+                            detail: null,
+                            tone: "idle",
+                          },
+                        }
+                      : {}),
+                  }),
+                ]
+              : [],
+            activeHostId: HOST_ID,
+          }),
+        [connectable, listed, listedOffline],
+      );
+    },
+  };
 });
 // The Details drawer has its own suite; the dialog only needs its button and
 // the subject Export diagnostics opens it for, or none: a build with no pool
@@ -114,10 +213,10 @@ const poolMock = vi.hoisted((): { readsPool: boolean } => ({
   readsPool: false,
 }));
 vi.mock(
-  "@/hooks/bots/use-host-environment-bindings-query",
+  "@/hooks/environment/use-host-environment-bindings-query",
   async (importOriginal) => ({
     ...(await importOriginal<
-      typeof import("@/hooks/bots/use-host-environment-bindings-query")
+      typeof import("@/hooks/environment/use-host-environment-bindings-query")
     >()),
     readsHostBindingsFromPool: () => poolMock.readsPool,
   }),
@@ -142,6 +241,7 @@ const LOCAL_PLANES = {
 const MOVE_ATTEMPT = {
   attemptId: ATTEMPT_ID,
   acceptanceId: ACCEPTANCE_ID,
+  target: { kind: "personal" },
 } as const;
 
 /** The computer's status while its accepted move runs: `applied` of `total` items done. */
@@ -295,7 +395,7 @@ function mountOn(
       environmentCloud: () => authn.cloud,
       listEnvironments: () => Promise.resolve(PERSONAL_DIRECTORY),
     },
-    directory: { refresh: () => Promise.resolve() },
+    directory: emptyHostDirectory(),
   };
   useAuthStore.setState({
     status: "signed-in",
@@ -308,9 +408,11 @@ function mountOn(
     "environment.setup.attempts": { major: 1, minor: 0 },
   });
   render(
-    <QueryClientProvider client={queryClient}>
-      <MoveProgressDialog />
-    </QueryClientProvider>,
+    <RunnerHostProvider runnerHost={createFakeRunnerHost({})}>
+      <QueryClientProvider client={queryClient}>
+        <MoveProgressDialog />
+      </QueryClientProvider>
+    </RunnerHostProvider>,
   );
   return {
     feed,
@@ -428,6 +530,9 @@ beforeEach(() => {
   useMoveProgressDialogStore.setState({ target: null });
   detailsMock.subject = BOUND_SUBJECT;
   poolMock.readsPool = false;
+  hostsMock.connectable = true;
+  hostsMock.listed = true;
+  hostsMock.listedOffline = false;
   saveMock.saveBlobToDisk.mockReset();
   saveMock.saveBlobToDisk.mockResolvedValue(null);
 });
@@ -438,6 +543,7 @@ afterEach(() => {
   resetNegotiatedManifests();
   fixtureMock.client = null;
   fixtureMock.binding = null;
+  clearHostDoorState(HOST_ID);
   useAuthStore.getState().setSignedOut();
 });
 
@@ -581,6 +687,20 @@ describe("<MoveProgressDialog />", () => {
       expect(
         screen.getByTestId("move-progress-dialog-done-count").textContent,
       ).toBe("45 of 45 items applied");
+    });
+
+    it("uses the accepted move count instead of pre-existing Personal status items", async () => {
+      const status = movedStatusOf(itemStatusesOf(9, 9));
+      mount({
+        ...status,
+        move: { ...MOVE_ATTEMPT, state: "done", movedItemCount: 2 },
+      });
+      openDialog();
+      await settle();
+
+      expect(
+        screen.getByTestId("move-progress-dialog-done-count").textContent,
+      ).toBe("2 of 2 items applied");
     });
 
     it.each([
@@ -932,6 +1052,189 @@ describe("<MoveProgressDialog />", () => {
       expect(saved.text).not.toContain("OPENAI_API_KEY");
       expect(saved.text).not.toContain("hash-of-the-script");
       expect(JSON.parse(saved.text)).toEqual(EXPECTED_DIAGNOSTICS);
+    });
+  });
+
+  describe("when the computer stops answering", () => {
+    it("says it cannot reach the computer instead of moving, and shows the move again once it answers", async () => {
+      const harness = mount(movingStatus(1, 3));
+      openDialog();
+      await settle();
+      expect(screen.getByTestId("move-progress-dialog-progress")).toBeTruthy();
+
+      harness.feed.hold = new Promise<void>(() => undefined);
+      act(() => {
+        hostsMock.setConnectable(false);
+      });
+      await advance(10_000);
+
+      expect(
+        screen.getByTestId("host-scope-unreachable").textContent,
+      ).toContain("Can't reach Old laptop from here");
+      expect(
+        screen.getByRole("dialog", {
+          name: "Can't reach Old laptop from here",
+        }),
+      ).toBeTruthy();
+      expect(screen.queryByText("Moving Old laptop to Personal")).toBeNull();
+      expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+      expect(screen.queryByTestId("move-progress-dialog-progress")).toBeNull();
+      expect(screen.queryByTestId("update-progress-indeterminate")).toBeNull();
+      expect(screen.getByTestId("move-progress-dialog-close")).toBeTruthy();
+
+      harness.feed.hold = null;
+      act(() => {
+        hostsMock.setConnectable(true);
+      });
+      await advance(10_000);
+
+      expect(screen.queryByTestId("host-scope-unreachable")).toBeNull();
+      expect(screen.getByTestId("move-progress-dialog-progress")).toBeTruthy();
+    });
+
+    it("says it cannot reach the computer after a read the connection lost, and the move again once it answers", async () => {
+      const harness = mount(movingStatus(1, 3));
+      openDialog();
+      await settle();
+      expect(screen.getByTestId("move-progress-dialog-progress")).toBeTruthy();
+
+      harness.feed.hold = Promise.reject(
+        new RetryableTransportError({
+          replaySafetyFromKey: false,
+          code: "RPC_ERROR",
+          message: "The relay did not answer.",
+          requestId: "req-away",
+          method: "environment.status",
+          fatalDetails: null,
+        }),
+      );
+      harness.feed.hold.catch(() => undefined);
+      await deliverNextStatusRead();
+      await settle();
+
+      expect(screen.getByTestId("host-scope-unreachable")).toBeTruthy();
+      expect(screen.queryByTestId("move-progress-dialog-progress")).toBeNull();
+
+      harness.feed.hold = null;
+      // A failed read is asked again on the status error lane, every 5 s.
+      await advance(5_000);
+      await settle();
+
+      expect(screen.queryByTestId("host-scope-unreachable")).toBeNull();
+      expect(screen.getByTestId("move-progress-dialog-progress")).toBeTruthy();
+    });
+  });
+
+  it("says it cannot reach a computer the account lists offline while it keeps a route", async () => {
+    const harness = mount(movingStatus(1, 3));
+    openDialog();
+    await settle();
+
+    harness.feed.hold = new Promise<void>(() => undefined);
+    act(() => {
+      hostsMock.setListedOffline(true);
+    });
+    await deliverNextStatusRead();
+
+    expect(screen.getByTestId("host-scope-unreachable")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(screen.queryByTestId("move-progress-dialog-progress")).toBeNull();
+  });
+
+  describe("when the computer leaves the account", () => {
+    it("says the computer is no longer registered instead of moving", async () => {
+      mount(movingStatus(1, 3));
+      openDialog();
+      await settle();
+
+      act(() => {
+        hostsMock.setListed(false);
+      });
+
+      expect(screen.getByTestId("host-scope-vanished").textContent).toContain(
+        "It was removed from your account",
+      );
+      expect(
+        screen.getByRole("dialog", {
+          name: "The host is no longer registered",
+        }),
+      ).toBeTruthy();
+      expect(screen.queryByTestId("move-progress-dialog-progress")).toBeNull();
+    });
+
+    it("keeps the done view of a move that finished", async () => {
+      mount(movedStatus());
+      openDialog();
+      await settle();
+      expect(screen.getByTestId("move-progress-dialog-done")).toBeTruthy();
+
+      // The named client goes with the account's row.
+      fixtureMock.client = null;
+      act(() => {
+        hostsMock.setListed(false);
+      });
+
+      expect(screen.getByTestId("move-progress-dialog-done")).toBeTruthy();
+      expect(screen.queryByTestId("host-scope-vanished")).toBeNull();
+    });
+  });
+
+  describe("when the person signs out on the moving computer", () => {
+    /** The computer's door after the sign-out there: it refuses this app until someone signs in. */
+    function signOutOnTheComputer(): void {
+      act(() => {
+        noteHostDoorState({
+          hostId: HOST_ID,
+          kind: "nobody-signed-in",
+          detail: { code: "UNAUTHORIZED", doorReason: "not_provisioned" },
+        });
+      });
+    }
+
+    it("says it cannot reach the computer, with Try again, instead of moving, and shows the finished move once it answers", async () => {
+      const harness = mount(movingStatus(1, 3));
+      openDialog();
+      await settle();
+      expect(screen.getByTestId("move-progress-dialog-progress")).toBeTruthy();
+
+      let answer: () => void = () => undefined;
+      harness.feed.hold = new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      signOutOnTheComputer();
+      await deliverNextStatusRead();
+
+      expect(
+        screen.getByTestId("host-scope-unreachable").textContent,
+      ).toContain("Can't reach Old laptop from here");
+      expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+      expect(screen.queryByTestId("move-progress-dialog-progress")).toBeNull();
+      expect(screen.getByTestId("move-progress-dialog-close")).toBeTruthy();
+
+      act(() => {
+        clearHostDoorState(HOST_ID);
+      });
+      harness.feed.answer = movedStatus();
+      answer();
+      await settle();
+
+      expect(screen.queryByTestId("host-scope-unreachable")).toBeNull();
+      expect(screen.getByTestId("move-progress-dialog-done")).toBeTruthy();
+    });
+
+    it("does not say the move stopped, or offer its Retry, once the computer refuses this app", async () => {
+      const harness = mount(stoppedStatus("failed"));
+      openDialog();
+      await settle();
+      expect(screen.getByTestId("move-progress-dialog-stopped")).toBeTruthy();
+
+      harness.feed.hold = new Promise<void>(() => undefined);
+      signOutOnTheComputer();
+      await deliverNextStatusRead();
+
+      expect(screen.getByTestId("host-scope-unreachable")).toBeTruthy();
+      expect(screen.queryByTestId("move-progress-dialog-stopped")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     });
   });
 

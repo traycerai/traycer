@@ -2,9 +2,12 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  ChatCatchingUpBanner,
   ChatDeadTileBanner,
   TerminalDeadTileBanner,
+  type ChatDeadTileBannerReason,
 } from "../dead-tile-banner";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 
 // Surfaced rather than stubbed to null: the report context is what a support
 // ticket carries, and it is the one part of this banner a reader never sees on
@@ -175,6 +178,7 @@ describe("<ChatDeadTileBanner />", () => {
   it("leads with the clone action and names the offline host and says the original stays there (host-offline)", () => {
     render(
       <ChatDeadTileBanner
+        chatKind="agent"
         hostLabel="mac-mini"
         reason="host-offline"
         ownedByViewer
@@ -200,7 +204,7 @@ describe("<ChatDeadTileBanner />", () => {
     expect(screen.getByTestId("chat-dead").textContent).not.toContain(
       "on this device",
     );
-    expect(screen.getByRole("button", { name: "Clone agent" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
     // "thread" is outside the approved vocabulary.
     expect(screen.getByTestId("chat-dead").textContent).not.toContain(
       "Continue this thread",
@@ -210,6 +214,7 @@ describe("<ChatDeadTileBanner />", () => {
   it("says the host unquoted when no label has resolved, never a raw id (host-offline)", () => {
     render(
       <ChatDeadTileBanner
+        chatKind="agent"
         hostLabel={null}
         reason="host-offline"
         ownedByViewer
@@ -237,6 +242,7 @@ describe("<ChatDeadTileBanner />", () => {
   it("does NOT claim the host is offline when the chat itself is confirmed absent", () => {
     render(
       <ChatDeadTileBanner
+        chatKind="agent"
         hostLabel="mac-mini"
         reason="chat-not-visible"
         ownedByViewer
@@ -254,7 +260,7 @@ describe("<ChatDeadTileBanner />", () => {
 
     const text = screen.getByTestId("chat-dead-absent").textContent;
     expect(text).toContain(
-      `This agent's history isn't available on "mac-mini". Continuing here creates a new agent on the active host; this one stays bound to "mac-mini".`,
+      `This agent's history isn't available on "mac-mini". Continuing here creates a new bot on the active host; this one stays bound to "mac-mini".`,
     );
     expect(text).not.toContain("is offline");
     expect(text).toContain("history isn't available");
@@ -272,6 +278,7 @@ describe("<ChatDeadTileBanner />", () => {
   it("names no host, and no bound-host disclosure, when this device's own host answered that the chat is not here", () => {
     render(
       <ChatDeadTileBanner
+        chatKind="agent"
         hostLabel="mac-mini"
         reason="chat-not-on-this-host"
         ownedByViewer
@@ -296,7 +303,7 @@ describe("<ChatDeadTileBanner />", () => {
     expect(text).toContain("last published copy");
     // The Clone offer survives the reword - a copy with no way forward is
     // what this banner exists to avoid.
-    expect(screen.getByRole("button", { name: "Clone agent" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
   });
 
   // The banner appears (and swaps between reasons) mid-session with no focus
@@ -311,6 +318,7 @@ describe("<ChatDeadTileBanner />", () => {
   it("says the agent is no longer shared, names no host, and offers no clone", () => {
     render(
       <ChatDeadTileBanner
+        chatKind="agent"
         hostLabel="mac-mini"
         reason="chat-no-longer-shared"
         ownedByViewer
@@ -336,7 +344,9 @@ describe("<ChatDeadTileBanner />", () => {
     // clone would have to read a transcript the server just stopped serving
     // this viewer, so the button would be an invitation to a failure.
     // Ablation: render the Clone button unconditionally and this goes red.
-    expect(screen.queryByRole("button", { name: "Clone agent" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
+    ).toBeNull();
     // The reason still reaches the DOM for the canvas tests to key on.
     expect(banner.getAttribute("data-reason")).toBe("chat-no-longer-shared");
   });
@@ -351,6 +361,7 @@ describe("<ChatDeadTileBanner />", () => {
     (reason, phrase) => {
       render(
         <ChatDeadTileBanner
+          chatKind="agent"
           hostLabel="mac-mini"
           reason={reason}
           ownedByViewer
@@ -380,6 +391,7 @@ describe("<ChatDeadTileBanner />", () => {
     it("says whose agent it is, claims no liveness, and names no host", () => {
       render(
         <ChatDeadTileBanner
+          chatKind="agent"
           hostLabel="085b919a-f0a6-42e5-b05e-241738d3dd6a"
           reason="host-offline"
           ownedByViewer={false}
@@ -404,7 +416,7 @@ describe("<ChatDeadTileBanner />", () => {
       expect(text).not.toContain("085b919a-f0a6-42e5-b05e-241738d3dd6a");
       // An editor keeps the way out - the host's fork path deliberately
       // permits a cross-user source in a shared epic.
-      expect(screen.getByRole("button", { name: "Clone agent" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
     });
 
     it.each([
@@ -412,31 +424,32 @@ describe("<ChatDeadTileBanner />", () => {
         "host-offline" as const,
         "Ada Lovelace",
         "Ada's Mac",
-        "This agent belongs to Ada Lovelace and runs on their computer, which isn't connected here. Showing the last published copy. Cloning creates your own agent on Ada's Mac.",
+        "This agent belongs to Ada Lovelace and runs on their computer, which isn't connected here. Showing the last published copy. Cloning creates your own bot on Ada's Mac.",
       ],
       [
         "host-offline" as const,
         null,
         null,
-        "This agent belongs to another collaborator and runs on their computer, which isn't connected here. Showing the last published copy. Cloning creates your own agent on the active host.",
+        "This agent belongs to another collaborator and runs on their computer, which isn't connected here. Showing the last published copy. Cloning creates your own bot on the active host.",
       ],
       [
         "chat-not-visible" as const,
         "Ada Lovelace",
         "Ada's Mac",
-        "This agent belongs to Ada Lovelace, and its history isn't available here. Showing the last published copy. Cloning creates your own agent on Ada's Mac.",
+        "This agent belongs to Ada Lovelace, and its history isn't available here. Showing the last published copy. Cloning creates your own bot on Ada's Mac.",
       ],
       [
         "chat-not-on-this-host" as const,
         null,
         null,
-        "This agent belongs to another collaborator, and its history isn't available here. Showing the last published copy. Cloning creates your own agent on the active host.",
+        "This agent belongs to another collaborator, and its history isn't available here. Showing the last published copy. Cloning creates your own bot on the active host.",
       ],
     ])(
       "names the collaborator and the clone target for %s (%s, %s)",
       (reason, ownerName, cloneTargetLabel, sentence) => {
         render(
           <ChatDeadTileBanner
+            chatKind="agent"
             hostLabel="085b919a-f0a6-42e5-b05e-241738d3dd6a"
             reason={reason}
             ownedByViewer={false}
@@ -465,6 +478,7 @@ describe("<ChatDeadTileBanner />", () => {
     it("claims no published copy when the mounting surface shows none", () => {
       render(
         <ChatDeadTileBanner
+          chatKind="agent"
           hostLabel="some-host-id"
           reason="host-offline"
           ownedByViewer={false}
@@ -483,7 +497,7 @@ describe("<ChatDeadTileBanner />", () => {
       const text = screen.getByTestId("chat-dead-foreign-no-copy").textContent;
       expect(text).toContain("belongs to another collaborator");
       expect(text).not.toContain("published copy");
-      expect(screen.getByRole("button", { name: "Clone agent" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
     });
 
     // `chat-not-visible` / `chat-not-on-this-host` are
@@ -497,6 +511,7 @@ describe("<ChatDeadTileBanner />", () => {
       ] as const) {
         const { unmount } = render(
           <ChatDeadTileBanner
+            chatKind="agent"
             hostLabel="mac-mini"
             reason={reason}
             ownedByViewer={false}
@@ -526,6 +541,7 @@ describe("<ChatDeadTileBanner />", () => {
     it("keeps the revoked copy for a collaborator chat - that reason is about the viewer, not a host", () => {
       render(
         <ChatDeadTileBanner
+          chatKind="agent"
           hostLabel="mac-mini"
           reason="chat-no-longer-shared"
           ownedByViewer={false}
@@ -557,6 +573,7 @@ describe("<ChatDeadTileBanner />", () => {
     ] as const) {
       const { unmount } = render(
         <ChatDeadTileBanner
+          chatKind="agent"
           hostLabel="mac-mini"
           reason={reason}
           ownedByViewer={false}
@@ -583,6 +600,7 @@ describe("<ChatDeadTileBanner />", () => {
     // The unreachable arm keeps the connectivity claim, which is true there.
     render(
       <ChatDeadTileBanner
+        chatKind="agent"
         hostLabel="mac-mini"
         reason="host-offline"
         ownedByViewer={false}
@@ -604,7 +622,7 @@ describe("<ChatDeadTileBanner />", () => {
 });
 
 describe("<ChatDeadTileBanner /> for a team environment's chat (environmentOwned)", () => {
-  const HOST_FACT = "This chat's host isn't available.";
+  const HOST_FACT = "This agent's host isn't available.";
 
   it("distinguishes an unavailable host from missing history, with the copy shown", () => {
     for (const reason of [
@@ -615,6 +633,7 @@ describe("<ChatDeadTileBanner /> for a team environment's chat (environmentOwned
       const testId = `chat-dead-env-${reason}`;
       const { unmount } = render(
         <ChatDeadTileBanner
+          chatKind="agent"
           hostLabel="team-computer"
           reason={reason}
           ownedByViewer={false}
@@ -655,6 +674,7 @@ describe("<ChatDeadTileBanner /> for a team environment's chat (environmentOwned
   it("claims no published copy when the mounting surface shows none, and outranks the own-chat copy", () => {
     render(
       <ChatDeadTileBanner
+        chatKind="agent"
         hostLabel="mac-mini"
         reason="host-offline"
         ownedByViewer
@@ -679,6 +699,7 @@ describe("<ChatDeadTileBanner /> for a team environment's chat (environmentOwned
   it("files a report that names the host without assuming its kind", () => {
     render(
       <ChatDeadTileBanner
+        chatKind="agent"
         hostLabel="team-computer"
         reason="host-offline"
         ownedByViewer={false}
@@ -695,15 +716,18 @@ describe("<ChatDeadTileBanner /> for a team environment's chat (environmentOwned
     );
 
     const report = screen.getByTestId("report-context");
-    expect(report.getAttribute("data-title")).toBe("Chat host isn't available");
+    expect(report.getAttribute("data-title")).toBe(
+      "Agent host isn't available",
+    );
     expect(report.getAttribute("data-message")).toBe(
-      "The chat's host isn't available.",
+      "The agent's host isn't available.",
     );
   });
 
   it("keeps the revoked-access copy, which is about the viewer and not about any host", () => {
     render(
       <ChatDeadTileBanner
+        chatKind="agent"
         hostLabel="team-sandbox"
         reason="chat-no-longer-shared"
         ownedByViewer={false}
@@ -728,6 +752,7 @@ describe("<ChatDeadTileBanner /> for a team environment's chat (environmentOwned
     it("names the sandbox the agent continues on, in the sentence and on the button", () => {
       render(
         <ChatDeadTileBanner
+          chatKind="agent"
           hostLabel="l-e2e-team-f11"
           reason="sandbox-removed"
           ownedByViewer
@@ -760,6 +785,7 @@ describe("<ChatDeadTileBanner /> for a team environment's chat (environmentOwned
     it("opens with the agent's sandbox, not 'the host', while the host label is unresolved", () => {
       render(
         <ChatDeadTileBanner
+          chatKind="agent"
           hostLabel={null}
           reason="sandbox-removed"
           ownedByViewer
@@ -783,5 +809,237 @@ describe("<ChatDeadTileBanner /> for a team environment's chat (environmentOwned
       );
       expect(text).not.toContain("the host");
     });
+  });
+});
+
+describe("the chat banners name the chat by its kind", () => {
+  function renderBanner(input: {
+    readonly chatKind: ChatTitleKind;
+    readonly reason: ChatDeadTileBannerReason;
+    readonly ownedByViewer: boolean;
+    readonly environmentOwned: boolean;
+    readonly hostLabel: string | null;
+  }): string {
+    render(
+      <ChatDeadTileBanner
+        chatKind={input.chatKind}
+        hostLabel={input.hostLabel}
+        reason={input.reason}
+        ownedByViewer={input.ownedByViewer}
+        ownerName={null}
+        cloneTargetLabel={null}
+        environmentOwned={input.environmentOwned}
+        showsPublishedCopy={false}
+        continueTargetLabel={null}
+        cloning={false}
+        onClone={() => undefined}
+        testId="named-banner"
+        className={undefined}
+      />,
+    );
+    return screen.getByTestId("named-banner").textContent;
+  }
+
+  it.each(["bot", "thread"] as const)(
+    "says 'this %s' in the own-chat host-offline sentence, and keeps the button words",
+    (kind) => {
+      const text = renderBanner({
+        chatKind: kind,
+        reason: "host-offline",
+        ownedByViewer: true,
+        environmentOwned: false,
+        hostLabel: "mac-mini",
+      });
+      expect(text).toContain(
+        `Clone this ${kind} to continue while "mac-mini" is offline; the original stays there.`,
+      );
+      expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+    },
+  );
+
+  it.each(["bot", "thread"] as const)(
+    "says 'This %s' for a collaborator's chat",
+    (kind) => {
+      const text = renderBanner({
+        chatKind: kind,
+        reason: "host-offline",
+        ownedByViewer: false,
+        environmentOwned: false,
+        hostLabel: null,
+      });
+      expect(text).toContain(`This ${kind} belongs to another collaborator`);
+    },
+  );
+
+  it.each(["bot", "thread"] as const)(
+    "says 'This %s' for a team environment's chat",
+    (kind) => {
+      const text = renderBanner({
+        chatKind: kind,
+        reason: "host-offline",
+        ownedByViewer: false,
+        environmentOwned: true,
+        hostLabel: "team-computer",
+      });
+      expect(text).toContain(`This ${kind}'s host isn't available.`);
+    },
+  );
+
+  it("names the kind in the history-gone, no-longer-shared and removed-sandbox sentences", () => {
+    const own = (chatKind: ChatTitleKind, reason: ChatDeadTileBannerReason) =>
+      renderBanner({
+        chatKind,
+        reason,
+        ownedByViewer: true,
+        environmentOwned: false,
+        hostLabel: null,
+      });
+    expect(own("bot", "chat-no-longer-shared")).toContain(
+      "This bot is no longer shared with you.",
+    );
+    cleanup();
+    expect(own("thread", "chat-not-on-this-host")).toContain(
+      "This thread's history is no longer on this host.",
+    );
+    cleanup();
+    expect(own("bot", "sandbox-removed")).toContain(
+      "This bot's sandbox was removed.",
+    );
+  });
+
+  it("an unsettled chat still reads agent", () => {
+    const text = renderBanner({
+      chatKind: "chat",
+      reason: "host-offline",
+      ownedByViewer: true,
+      environmentOwned: false,
+      hostLabel: "mac-mini",
+    });
+    expect(text).toContain("Clone this agent to continue");
+  });
+});
+
+describe("<ChatCatchingUpBanner />", () => {
+  it.each([
+    [
+      "bot",
+      "transfer",
+      "Moving this bot to its sandbox. It goes live here when ready.",
+    ],
+    [
+      "thread",
+      "transfer",
+      "Moving this thread to its sandbox. It goes live here when ready.",
+    ],
+    ["bot", "final-publication", "Saving this bot's latest messages."],
+    ["thread", "final-publication", "Saving this thread's latest messages."],
+    ["chat", "final-publication", "Saving this agent's latest messages."],
+    ["bot", "indexing", "The latest messages appear here in a moment."],
+  ] as const)("%s / %s says %s", (chatKind, reason, line) => {
+    render(
+      <ChatCatchingUpBanner
+        reason={reason}
+        chatKind={chatKind}
+        testId="catching-up"
+      />,
+    );
+    // The spinner prints its own glyphs ahead of the words.
+    expect(
+      screen
+        .getByTestId("catching-up")
+        .textContent.endsWith(`Catching up. ${line}`),
+    ).toBe(true);
+  });
+});
+
+describe("<ChatDeadTileBanner />: the clone is always a bot", () => {
+  const REASONS = [
+    "host-offline",
+    "chat-not-visible",
+    "chat-not-on-this-host",
+  ] as const;
+
+  function bannerText(
+    reason: "host-offline" | "chat-not-visible" | "chat-not-on-this-host",
+    chatKind: "bot" | "thread" | "agent",
+  ): string {
+    render(
+      <ChatDeadTileBanner
+        chatKind={chatKind}
+        hostLabel="mac-mini"
+        reason={reason}
+        ownedByViewer
+        ownerName={null}
+        cloneTargetLabel={null}
+        environmentOwned={false}
+        showsPublishedCopy={false}
+        continueTargetLabel={null}
+        cloning={false}
+        onClone={() => undefined}
+        testId="chat-dead-kind"
+        className={undefined}
+      />,
+    );
+    return screen.getByTestId("chat-dead-kind").textContent;
+  }
+
+  it.each(["bot", "thread", "agent"] as const)(
+    "labels the button Clone, never Clone agent, for a %s",
+    (chatKind) => {
+      for (const reason of REASONS) {
+        bannerText(reason, chatKind);
+        expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+        expect(
+          screen.queryByRole("button", { name: /^Clone agent$/ }),
+        ).toBeNull();
+        cleanup();
+      }
+    },
+  );
+
+  it("says a thread's clone creates a new bot, while the sentence about the chat names the thread", () => {
+    const text = bannerText("chat-not-visible", "thread");
+    expect(text).toContain(
+      `This thread's history isn't available on "mac-mini". Continuing here creates a new bot on the active host; this one stays bound to "mac-mini".`,
+    );
+  });
+
+  it("says a bot's host-offline sentence names the bot and the button stays Clone", () => {
+    const text = bannerText("host-offline", "bot");
+    expect(text).toContain(
+      'Clone this bot to continue while "mac-mini" is offline; the original stays there.',
+    );
+  });
+
+  it("says the published-copy clone clause is your own bot for every kind", () => {
+    for (const chatKind of ["bot", "thread", "agent"] as const) {
+      render(
+        <ChatDeadTileBanner
+          chatKind={chatKind}
+          hostLabel="mac-mini"
+          reason="host-offline"
+          ownedByViewer={false}
+          ownerName="Ada Lovelace"
+          cloneTargetLabel="Ada's Mac"
+          environmentOwned={false}
+          showsPublishedCopy
+          continueTargetLabel={null}
+          cloning={false}
+          onClone={() => undefined}
+          testId="chat-dead-copy"
+          className={undefined}
+        />,
+      );
+      const text = screen.getByTestId("chat-dead-copy").textContent;
+      expect(text).toContain("Cloning creates your own bot on Ada's Mac.");
+      expect(text).not.toMatch(/Cloning creates your own (agent|thread)/);
+      cleanup();
+    }
+  });
+
+  it("says a thread's cloning of a missing-history chat creates a new bot from the copy", () => {
+    expect(bannerText("chat-not-on-this-host", "thread")).toContain(
+      "This thread's history is no longer on this host. Showing the last published copy; cloning creates a new bot from it.",
+    );
   });
 });

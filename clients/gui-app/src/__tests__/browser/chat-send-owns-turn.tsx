@@ -579,6 +579,7 @@ export function Fixture(): ReactElement {
     heldManagedCommands: [],
     backgroundFailureToken: null,
     portForwardCount: 0,
+    sandboxes: [],
     queue,
     todo: null,
   });
@@ -589,7 +590,10 @@ export function Fixture(): ReactElement {
       </div>
       <div className="flex min-h-0 flex-1 flex-col">
         <ChatSessionMessagesSurface
+          oldHistory={null}
           snapshotLoaded={state.snapshotLoaded}
+          messageInput
+          layoutHandleRef={null}
           thinkingTokensSource={handle.store}
           connectionStatus="open"
           fatalClose={null}
@@ -650,6 +654,8 @@ export function Fixture(): ReactElement {
               runningManagedCommandCount={0}
               heldManagedCommandCount={0}
               portForwardCount={0}
+              sandboxes={[]}
+              sandboxRow={() => null}
               backgroundStopPendingTaskIds={NO_BACKGROUND_STOPS}
               backgroundStopAllPending={false}
               backgroundSessionStopPending={false}
@@ -707,7 +713,6 @@ export function Fixture(): ReactElement {
               workspaceAvailability={{ status: "ready", disabledHint: null }}
               topSpacing="normal"
               topSlot={null}
-              suggestedPrompt={undefined}
               restingSandbox={null}
             />
           </ChatDockCompactStripProvider>

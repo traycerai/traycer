@@ -84,7 +84,6 @@ const IDLE_LEADER: LeaderState = {
   modOwnerScopeId: null,
   altOwnerScopeId: null,
   modShiftOwnerScopeId: null,
-  pathname: "/",
 };
 const indicators: SurfaceNotificationIndicators = {
   epics: {
@@ -151,6 +150,7 @@ function BareStrip(props: { readonly input: StripTabItemInput }) {
   return createElement(StripTabContextMenu, {
     item,
     input: props.input,
+    leadingItems: null,
     children: child,
   });
 }

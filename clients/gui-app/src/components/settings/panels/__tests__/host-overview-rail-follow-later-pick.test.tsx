@@ -20,7 +20,10 @@ import {
   hostScopeFixture,
   hostScopeOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
-import { HostOverviewSettingsCardSlot } from "@/components/settings/panels/host-overview-settings-card";
+import {
+  HostOverviewOpening,
+  HostOverviewSettingsCardSlot,
+} from "@/components/settings/panels/host-overview-settings-card";
 import { NO_RECEIPT } from "@/components/settings/panels/__tests__/ownership-receipt-fixture";
 import {
   buildEnvironmentClient,
@@ -42,13 +45,13 @@ const reads = vi.hoisted(() => ({
 vi.mock("@/hooks/environment/use-environment-reads", () => ({
   useEnvironmentStatusRead: () => reads.old,
 }));
-vi.mock("@/hooks/bots/use-environment-host-read-query", () => ({
+vi.mock("@/hooks/environment/use-environment-host-read-query", () => ({
   useEnvironmentHostReadQuery: () => ({
     kind: "binding" as const,
     query: { data: reads.binding, isError: false },
   }),
 }));
-vi.mock("@/hooks/bots/use-host-environment-bindings-query", () => ({
+vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
   readsHostBindingsFromPool: () => false,
 }));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
@@ -62,6 +65,7 @@ vi.mock(
       hosts: [],
       state: "ready" as const,
       thisComputerUnread: false,
+      readFailed: false,
       collisions: [],
       retry: () => undefined,
     }),
@@ -83,7 +87,7 @@ vi.mock("@/hooks/environment/use-environment-invitations", () => ({
     mutate: () => undefined,
   }),
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
     data: { environments: [] },
     isError: false,
@@ -165,6 +169,7 @@ const SPARE_DESKTOP = {
  */
 function mountOverview(
   initialHostId: string | null,
+  isLocalMachine: boolean,
 ): (hostId: string | null) => void {
   recordNegotiatedHostManifest("old", {
     "environment.status": { major: 1, minor: 1 },
@@ -191,17 +196,22 @@ function mountOverview(
           activeHostId: "old",
         })}
       />
-      <HostOverviewSettingsCardSlot
-        client={client}
-        hostId={hostId}
-        hostName="Old laptop"
-        usable
-        owner={null}
-        isLocalMachine={false}
-        receipt={NO_RECEIPT}
-        onReturn={() => undefined}
-        shownFromRow={false}
-      />
+      {/* As `HostSettingsPanel` mounts it: the page is keyed by host, under
+          the Overview's opening. */}
+      <HostOverviewOpening>
+        <HostOverviewSettingsCardSlot
+          key={hostId}
+          client={client}
+          hostId={hostId}
+          hostName="Old laptop"
+          usable
+          owner={null}
+          isLocalMachine={isLocalMachine}
+          receipt={NO_RECEIPT}
+          onReturn={() => undefined}
+          shownFromRow={false}
+        />
+      </HostOverviewOpening>
     </QueryClientProvider>
   );
   const view = render(tree(initialHostId));
@@ -210,7 +220,7 @@ function mountOverview(
 
 /** The Overview of "old" beside the sidebar picker, both reading `old`'s answer. */
 function mount(): () => void {
-  const setOverviewHost = mountOverview("old");
+  const setOverviewHost = mountOverview("old", false);
   return () => setOverviewHost("old");
 }
 
@@ -346,7 +356,7 @@ describe("the Overview row follows only while the person has done nothing later"
   ])(
     "reselect E: keeps the row picked again after the Overview opened ($name)",
     async ({ between }) => {
-      const setOverviewHost = mountOverview(null);
+      const setOverviewHost = mountOverview(null, false);
       pickSpareInSidebar();
       expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
         SPARE_DESKTOP,
@@ -376,7 +386,7 @@ describe("the Overview row follows only while the person has done nothing later"
 
   it("null gap then the same host: keeps a pick made while the Overview's card was gone", async () => {
     oldAnswers(OLD_OWN_SETTINGS, false);
-    const setOverviewHost = mountOverview("old");
+    const setOverviewHost = mountOverview("old", false);
     await waitFor(() => {
       expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
         OLD_LAPTOP,
@@ -401,9 +411,39 @@ describe("the Overview row follows only while the person has done nothing later"
     ).toContain("Spare desktop");
   });
 
+  it("re-enrolment of this computer: keeps a pick made before its id was replaced", async () => {
+    oldAnswers(OLD_OWN_SETTINGS, false);
+    const setOverviewHost = mountOverview("old", true);
+    await waitFor(() => {
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+        OLD_LAPTOP,
+      );
+    });
+    pickSpareInSidebar();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+      SPARE_DESKTOP,
+    );
+
+    // The same computer, re-enrolled under a new id, now runs a team.
+    reads.old = { data: OLD_MOVED, supported: true, isError: false };
+    reads.binding = TEAM_BINDING;
+    setOverviewHost("old-reenrolled");
+    await waitFor(() => {
+      expect(
+        within(screen.getByRole("combobox", { name: "Environment" })).getByText(
+          "Team A",
+        ),
+      ).toBeTruthy();
+    });
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+      SPARE_DESKTOP,
+    );
+  });
+
   it("upkeep writes Personal and F's later source change still follows", async () => {
     oldAnswers(OLD_OWN_SETTINGS, false);
-    const setOverviewHost = mountOverview("old");
+    const setOverviewHost = mountOverview("old", false);
     await waitFor(() => {
       expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
         OLD_LAPTOP,

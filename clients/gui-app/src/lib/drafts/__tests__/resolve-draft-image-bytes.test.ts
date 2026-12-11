@@ -1,9 +1,13 @@
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 
 import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
-import { getImageBytes, putImage } from "@/lib/composer/landing-image-store";
+import {
+  getImageBytes,
+  startImageWrite,
+} from "@/lib/composer/landing-image-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -41,7 +45,7 @@ function unrootedBytes(): Uint8Array<ArrayBuffer> {
 }
 
 /**
- * `putImageBytesAtHash` (the write-back path `drafts.readBlob` uses) verifies
+ * `LandingImageRestore.putAtHash` (the write-back path `drafts.readBlob` uses) verifies
  * the digest before storing, so a fabricated hash silently fails to write and
  * the test would misread that as "the host leg didn't answer".
  */
@@ -79,7 +83,7 @@ afterEach(() => {
 describe("resolveDraftImageBytes", () => {
   it("resolves a local hit with no host request at all", async () => {
     const bytes = pngBytes();
-    const hash = await putImage(bytes);
+    const hash = await putAndEnd(startImageWrite(), bytes);
     let calls = 0;
     const request: FakeRequest = ((_method, _params) => {
       calls += 1;

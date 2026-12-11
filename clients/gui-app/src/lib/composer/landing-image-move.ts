@@ -12,7 +12,7 @@
  *                `…:draft-move:{draftId}:landing-images` BEFORE the move IPC.
  *   destination: adoptDraftImageHandoff  - on first projection, any referenced
  *                hash missing from the local partition is imported from the
- *                handoff DB (via `putImage`, which re-hashes and so verifies
+ *                handoff DB (via `LandingImageWrite.put`, which re-hashes and so verifies
  *                content addressing), then the handoff DB is deleted.
  *   source:      discardDraftImageHandoff - delete the handoff when the move
  *                is refused, so a cancelled move leaves nothing behind.
@@ -21,6 +21,10 @@
  * actually missing locally), so ordinary restores never touch it, and a
  * destination that crashed before adopting simply retries on its next launch -
  * the handoff DB is deleted only after an adoption pass ran.
+ *
+ * Desktop has no handoff: every window reads the main process's store, and
+ * main seeds the destination's snapshot before it prunes the source's, so a
+ * stored snapshot roots the draft's images throughout the move.
  *
  * The handoff DB is driven with RAW IndexedDB rather than `idb-keyval`
  * deliberately: `createStore` holds its connection open forever (no close is
@@ -35,7 +39,11 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
-import { getImageBytes, putImage } from "@/lib/composer/landing-image-store";
+import { desktopDraftImages } from "@/lib/composer/draft-images-bridge";
+import {
+  getImageBytes,
+  startImageWrite,
+} from "@/lib/composer/landing-image-store";
 import { PERSIST_PREFIX } from "@/lib/persist/keys";
 
 const HANDOFF_OBJECT_STORE = "bytes";
@@ -123,7 +131,7 @@ export function draftImageHashes(content: JsonContent): ReadonlyArray<string> {
 /**
  * Whether the draft still holds an attachment that has not finished ingesting.
  * An in-place structured paste leaves the image in the document as base64 with
- * NO hash until the background `putImage` rewrites that node
+ * NO hash until the background `LandingImageWrite.put` rewrites that node
  * (`startPendingImageIngest`), and such an atom is invisible to every part of
  * the move: `draftImageHashes` has no hash to stage, and the desktop
  * projection strips base64 before the snapshot the destination is seeded from.
@@ -145,6 +153,7 @@ export async function stageDraftImageHandoff(
   draftId: string,
   hashes: ReadonlyArray<string>,
 ): Promise<void> {
+  if (desktopDraftImages() !== null) return;
   const entries: Array<readonly [string, Uint8Array<ArrayBuffer>]> = [];
   for (const hash of hashes) {
     const bytes = await getImageBytes(hash);
@@ -175,6 +184,8 @@ export async function adoptDraftImageHandoff(
   draftId: string,
   hashes: ReadonlyArray<string>,
 ): Promise<void> {
+  if (desktopDraftImages() !== null) return;
+  const write = startImageWrite();
   const missing: string[] = [];
   for (const hash of hashes) {
     if ((await getImageBytes(hash)) === undefined) missing.push(hash);
@@ -191,7 +202,7 @@ export async function adoptDraftImageHandoff(
     );
     for (const value of values) {
       // Copy into a fresh plain-ArrayBuffer view: narrows the untyped IDB
-      // read to exactly what `putImage` takes, whatever realm or buffer kind
+      // read to exactly what `LandingImageWrite.put` takes, whatever realm or buffer kind
       // the driver handed back.
       if (ArrayBuffer.isView(value)) {
         imported.push(
@@ -204,16 +215,23 @@ export async function adoptDraftImageHandoff(
   } finally {
     db.close();
   }
-  // `putImage` re-hashes the bytes, so a corrupted or mismatched handoff entry
+  // `LandingImageWrite.put` re-hashes the bytes, so a corrupted or mismatched handoff entry
   // lands under its true hash and simply stays "missing" for the draft - it
   // can never impersonate the expected content.
-  for (const bytes of imported) {
-    await putImage(bytes);
+  try {
+    for (const bytes of imported) {
+      await write.put(bytes);
+    }
+  } finally {
+    // The adopted draft names the hashes it wanted; anything else stored here
+    // (a mismatched entry under its true hash) is left to the sweep.
+    write.end();
   }
   await deleteHandoffDb(draftId);
 }
 
 /** Source-side cleanup for a refused or failed move. */
 export function discardDraftImageHandoff(draftId: string): Promise<void> {
+  if (desktopDraftImages() !== null) return Promise.resolve();
   return deleteHandoffDb(draftId);
 }

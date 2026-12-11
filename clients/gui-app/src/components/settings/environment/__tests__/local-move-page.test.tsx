@@ -26,6 +26,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 
 const HOST_ID = "local-host";
 const clientMock = vi.hoisted(
@@ -66,6 +67,43 @@ vi.mock(
   },
 );
 
+// Personal's host list answers at once and names this computer, so a moved
+// pick is carried without waiting on the account's host reads.
+vi.mock(
+  "@/components/settings/environment/use-hosts-running-configuration",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/settings/environment/use-hosts-running-configuration")
+    >()),
+    useHostsRunningPersonal: () => ({
+      hosts: [
+        {
+          hostId: HOST_ID,
+          hostName: "Old laptop",
+          name: "Old laptop",
+          kind: "personal" as const,
+          isThisComputer: false,
+        },
+      ],
+      state: "ready" as const,
+      thisComputerUnread: false,
+      readFailed: false,
+      collisions: [],
+      retry: () => undefined,
+    }),
+  }),
+);
+
+vi.mock("@/components/settings/host-scope/use-host-options", async () => {
+  const { hostOptionsFixture, hostScopeOptionFixture } =
+    await import("@/components/settings/host-scope/host-scope-fixture");
+  // The account's host lists name this computer, so the upkeep keeps it as
+  // the one shown under Personal.
+  const options = hostOptionsFixture({
+    hosts: [hostScopeOptionFixture({ hostId: "local-host" })],
+  });
+  return { useHostOptions: () => options };
+});
 function renderPage(
   section: "mcp-servers" | "skills" | "sandboxes" | "storage",
   status: EnvironmentStatusResponseV13,
@@ -92,6 +130,7 @@ function renderPage(
 
 beforeEach(() => {
   useMoveSheetStore.setState({ target: null });
+  useSettingsHostScopeStore.getState().reset();
   useSettingsEnvironmentPickStore.setState({
     pick: { kind: "local", hostId: HOST_ID, hostName: "Old laptop" },
   });
@@ -129,7 +168,7 @@ describe("LocalMovePageOr", () => {
     [
       "storage",
       "Storage",
-      "Keep chats in the cloud instead of on disk, and clear out tasks nobody has used.",
+      "Keep agents in the cloud instead of on disk, and clear out tasks nobody has used.",
       "Move Old laptop to Personal to choose this once for every computer you use.",
     ],
   ] as const)(
@@ -236,20 +275,25 @@ describe("LocalMovePageOr", () => {
   });
 
   it.each([
-    ["moved", environmentStatusFixture({ principal: { kind: "personal" } })],
+    [
+      "moved",
+      environmentStatusFixture({ principal: { kind: "personal" } }),
+      HOST_ID,
+    ],
     [
       "team-owned",
       environmentStatusFixture({
         principal: { kind: "team", teamName: "Designers" },
         planes: { records: "local", broker: "local", room: "local" },
       }),
+      undefined,
     ],
   ] as const)(
     "drops a stale Local pick for a %s computer without a picker",
-    async (_label, status) => {
+    async (_label, status, shownUnderPersonal) => {
       pickerModelMock.statuses = new Map([[HOST_ID, status]]);
       pickerModelMock.current = environmentPickerModel({
-        hosts: [{ hostId: HOST_ID, name: "Old laptop" }],
+        hosts: [{ hostId: HOST_ID, name: "Old laptop", teamOwned: false }],
         statuses: new Map([[HOST_ID, status]]),
         versions: new Map([[HOST_ID, { major: 1, minor: 1 }]]),
         windowHostId: null,
@@ -271,6 +315,9 @@ describe("LocalMovePageOr", () => {
       expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
         PERSONAL_PICK,
       );
+      expect(
+        useSettingsHostScopeStore.getState().hostByEnvironment.personal?.hostId,
+      ).toBe(shownUnderPersonal);
     },
   );
 });

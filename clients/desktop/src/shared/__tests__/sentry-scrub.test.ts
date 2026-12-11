@@ -29,7 +29,7 @@ describe("desktop Sentry scrub wiring", () => {
    */
   it("wires both hooks into the renderer-shell Sentry init", async () => {
     const source = await fs.readFile(
-      path.join(DESKTOP_SRC, "renderer-shell", "main.tsx"),
+      path.join(DESKTOP_SRC, "renderer-shell", "renderer-app.tsx"),
       "utf8",
     );
     expect(source).toContain("scrubSentryEventInPlace(event)");

@@ -1,8 +1,11 @@
+import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
   BrowserWindow,
   app,
   contentTracing,
+  webContents,
   type IpcMainInvokeEvent,
+  type WebContents,
 } from "electron";
 import * as SentryElectron from "@sentry/electron/main";
 import { mkdtemp } from "node:fs/promises";
@@ -54,10 +57,12 @@ export async function handleTakeHeapSnapshot(
   const filePath = join(dir, `renderer-${Date.now()}.heapsnapshot`);
   try {
     await window.webContents.takeHeapSnapshot(filePath);
-    log.info("[diagnostics] heap snapshot captured", { filePath });
+    log.info("[diagnostics] heap snapshot captured");
     return filePath;
   } catch (err) {
-    log.error("[diagnostics] heap snapshot failed", { err, filePath });
+    log.error("[diagnostics] heap snapshot failed", {
+      error: loggableError(err),
+    });
     return null;
   }
 }
@@ -386,6 +391,10 @@ const memoryWarnStateByPid = new Map<number, RendererMemoryWarnState>();
  * "bump 4 GB if telemetry shows" loop the heap-size comment asks for actually
  * exists. `.unref()` so it never holds the process open.
  *
+ * The interval is armed only while a web contents is alive, since every
+ * renderer it samples belongs to one: an app with every window closed (macOS
+ * keeps running) holds no timer.
+ *
  * Every throttled crossing leaves a breadcrumb, which costs no quota and
  * still rides along with any later crash report from the process; only the
  * FIRST crossing for a pid also captures a message. That keeps the
@@ -394,53 +403,74 @@ const memoryWarnStateByPid = new Map<number, RendererMemoryWarnState>();
  * 19k events in a single period, throttle included.
  */
 export function startRendererMemorySampler(): void {
-  const timer = setInterval(() => {
-    const renderers = app
-      .getAppMetrics()
-      .filter((metric) => metric.type === "Tab");
-    const now = Date.now();
-    for (const renderer of renderers) {
-      if (renderer.memory.workingSetSize < RENDERER_MEMORY_WARN_KB) continue;
-      const state = memoryWarnStateByPid.get(renderer.pid);
-      const lastWarnAt = state?.lastWarnAt ?? 0;
-      if (now - lastWarnAt < MEMORY_WARN_THROTTLE_MS) continue;
-      const firstCrossing = state === undefined || !state.captured;
-      memoryWarnStateByPid.set(renderer.pid, {
-        lastWarnAt: now,
-        captured: true,
+  const live = new Set<WebContents>();
+  let timer: NodeJS.Timeout | null = null;
+  const track = (contents: WebContents): void => {
+    if (contents.isDestroyed() || live.has(contents)) return;
+    live.add(contents);
+    contents.once("destroyed", () => {
+      live.delete(contents);
+      if (live.size > 0 || timer === null) return;
+      clearInterval(timer);
+      timer = null;
+      // No renderer is left, so no throttle entry names a live pid.
+      memoryWarnStateByPid.clear();
+    });
+    if (timer !== null) return;
+    timer = setInterval(sampleRendererMemory, MEMORY_SAMPLE_INTERVAL_MS);
+    timer.unref();
+  };
+  app.on("web-contents-created", (_event, contents) => {
+    track(contents);
+  });
+  for (const contents of webContents.getAllWebContents()) track(contents);
+}
+
+function sampleRendererMemory(): void {
+  const renderers = app
+    .getAppMetrics()
+    .filter((metric) => metric.type === "Tab");
+  const now = Date.now();
+  for (const renderer of renderers) {
+    if (renderer.memory.workingSetSize < RENDERER_MEMORY_WARN_KB) continue;
+    const state = memoryWarnStateByPid.get(renderer.pid);
+    const lastWarnAt = state?.lastWarnAt ?? 0;
+    if (now - lastWarnAt < MEMORY_WARN_THROTTLE_MS) continue;
+    const firstCrossing = state === undefined || !state.captured;
+    memoryWarnStateByPid.set(renderer.pid, {
+      lastWarnAt: now,
+      captured: true,
+    });
+    const fields = {
+      pid: renderer.pid,
+      workingSetKb: renderer.memory.workingSetSize,
+      peakWorkingSetKb: renderer.memory.peakWorkingSetSize,
+    };
+    log.warn("[diagnostics] renderer memory approaching cap", fields);
+    if (isSentryEnabled()) {
+      SentryElectron.addBreadcrumb({
+        category: "renderer.memory",
+        level: "warning",
+        message: "renderer memory approaching old-space cap",
+        data: fields,
       });
-      const fields = {
-        pid: renderer.pid,
-        workingSetKb: renderer.memory.workingSetSize,
-        peakWorkingSetKb: renderer.memory.peakWorkingSetSize,
-      };
-      log.warn("[diagnostics] renderer memory approaching cap", fields);
-      if (isSentryEnabled()) {
-        SentryElectron.addBreadcrumb({
-          category: "renderer.memory",
-          level: "warning",
-          message: "renderer memory approaching old-space cap",
-          data: fields,
-        });
-        if (firstCrossing) {
-          SentryElectron.captureMessage(
-            "renderer memory approaching old-space cap",
-            {
-              level: "warning",
-              tags: { workingSetKb: String(renderer.memory.workingSetSize) },
-            },
-          );
-        }
+      if (firstCrossing) {
+        SentryElectron.captureMessage(
+          "renderer memory approaching old-space cap",
+          {
+            level: "warning",
+            tags: { workingSetKb: String(renderer.memory.workingSetSize) },
+          },
+        );
       }
     }
-    // Drop throttle state for renderers that no longer exist so the map
-    // can't grow unbounded across renderer churn.
-    const livePids = new Set(renderers.map((renderer) => renderer.pid));
-    for (const pid of memoryWarnStateByPid.keys()) {
-      if (!livePids.has(pid)) memoryWarnStateByPid.delete(pid);
-    }
-  }, MEMORY_SAMPLE_INTERVAL_MS);
-  timer.unref();
+  }
+  // Drop throttle state for renderers that no longer exist so the map
+  // can't grow unbounded across renderer churn.
+  const livePids = new Set(renderers.map((renderer) => renderer.pid));
+  for (const pid of memoryWarnStateByPid.keys()) {
+    if (!livePids.has(pid)) memoryWarnStateByPid.delete(pid);
+  }
 }
 
 let activeTraceCategories: readonly string[] | null = null;
@@ -485,6 +515,6 @@ export async function handleTraceStop(): Promise<string | null> {
   const filePath = join(dir, `trace-${Date.now()}.json`);
   const written = await contentTracing.stopRecording(filePath);
   activeTraceCategories = null;
-  log.info("[diagnostics] trace stopped", { filePath: written });
+  log.info("[diagnostics] trace stopped");
   return written;
 }

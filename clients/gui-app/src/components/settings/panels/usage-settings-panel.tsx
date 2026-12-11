@@ -9,7 +9,14 @@ import { useUsageSummarySupported } from "@/hooks/usage-analytics/use-usage-summ
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
 import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
 import { UsageSummaryPanel } from "@/components/usage-analytics/usage-summary-panel";
-import { negotiatedUsageServesLocalOnly } from "@/lib/usage-plane-admission";
+import {
+  negotiatedUsageServesLocalOnly,
+  negotiatedUsageTakesOwnerScope,
+} from "@/lib/usage-plane-admission";
+import {
+  useUsageOwnerControl,
+  type UsageOwnerControl,
+} from "@/hooks/usage-analytics/use-usage-owner-control";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import {
   authorizesCloudCapability,
@@ -83,6 +90,12 @@ export function UsageSettingsPanel(): ReactNode {
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
+  const ownerControl = useUsageOwnerControl(
+    client,
+    activeHostId,
+    negotiatedUsageTakesOwnerScope(usageVersion),
+    cloudAuthorized && !!usageVersion && usageVersion.major >= 4,
+  );
   return (
     <SettingsPanelShell
       title="Usage"
@@ -97,7 +110,7 @@ export function UsageSettingsPanel(): ReactNode {
       // account-wide total is exactly what the reader expects. Leaving that
       // helper as the one place scope is asserted keeps a single source of
       // truth for it.
-      description="Token and cost usage across your agents."
+      description="Token and cost usage across agents."
       fillHeight
       bodyClassName="overflow-visible rounded-none border-none bg-transparent"
       headerAction={undefined}
@@ -106,6 +119,7 @@ export function UsageSettingsPanel(): ReactNode {
         support={support}
         cloudAuthorized={cloudAuthorized}
         servesLocalOnly={negotiatedUsageServesLocalOnly(usageVersion)}
+        ownerControl={ownerControl}
         client={client}
         hostNames={hostNames}
         activeHostId={activeHostId}
@@ -127,6 +141,7 @@ function UsageSettingsPanelBody(props: {
    * `negotiatedUsageServesLocalOnly`.
    */
   readonly servesLocalOnly: boolean;
+  readonly ownerControl: UsageOwnerControl;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly hostNames: ReadonlyMap<string, string>;
   readonly activeHostId: string | null;
@@ -194,6 +209,7 @@ function UsageSettingsPanelBody(props: {
       // host for the cloud reader. A verdict-holding session sends nothing and
       // keeps the released host-picks-the-plane behavior.
       plane={props.cloudAuthorized ? null : "local-only"}
+      ownerControl={props.ownerControl}
     />
   );
 }
@@ -217,6 +233,12 @@ export function UsageSettingsPanelForClient(props: {
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
+  const ownerControl = useUsageOwnerControl(
+    props.client,
+    hostId,
+    negotiatedUsageTakesOwnerScope(usageVersion),
+    cloudAuthorized && !!usageVersion && usageVersion.major >= 4,
+  );
   // Same two gates in the same order as `UsageSettingsPanelBody`, minus its
   // pending branch: `useUsageSummarySupported` is the boolean form, which
   // collapses "not yet known" into "unsupported", so there is no third state
@@ -239,6 +261,7 @@ export function UsageSettingsPanelForClient(props: {
       hostNames={EMPTY_HOST_NAMES}
       currentHostId={hostId}
       plane={cloudAuthorized ? null : "local-only"}
+      ownerControl={ownerControl}
     />
   );
 }

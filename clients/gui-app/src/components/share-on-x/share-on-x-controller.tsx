@@ -7,10 +7,9 @@ import {
 } from "react";
 import { toast } from "sonner";
 import {
-  gateBlocksApp,
+  narratorDialogOverApp,
   useHostReadinessController,
   useSurfaceReadiness,
-  windowNarratorOwns,
 } from "@/components/layout/host-readiness-controller-context";
 import { matchGratitude } from "@/components/share-on-x/gratitude-match";
 import {
@@ -74,15 +73,12 @@ export function ShareOnXController(): ReactNode {
     (state) => state.status === "active",
   );
   const readiness = useSurfaceReadiness("default-host", null);
-  const { hasBeenDefaultHostReady } = useHostReadinessController();
-  const narrated =
-    windowNarratorOwns(readiness) &&
-    !gateBlocksApp({
-      readiness,
-      hasBeenReady: hasBeenDefaultHostReady,
-      signedIn,
-      bypassed: false,
-    });
+  const readinessController = useHostReadinessController();
+  const narrated = narratorDialogOverApp({
+    readiness,
+    controller: readinessController,
+    signedIn,
+  });
   const noteSeen = useShareOnXNudgeStore((state) => state.noteSeen);
   const [dialog, setDialog] = useState<OpenShareDialog | null>(null);
   // The showing on screen now, if any. Settled once, whichever way it ends:
@@ -166,37 +162,56 @@ export function ShareOnXController(): ReactNode {
     const matchKey = matchGratitude(message.text);
     if (matchKey === null) return;
     const store = useShareOnXNudgeStore.getState();
-    if (!store.claimShowing(Date.now())) return;
+    // Held for the claim, so a second message meanwhile does not claim again.
     const showing = { settled: false };
     showingRef.current = showing;
-    Analytics.getInstance().track(AnalyticsEvent.SharePromptShown, {
-      trigger: "gratitude",
-      match_key: matchKey,
-      showing: store.countedShowings + 1,
+    void store.claimShowing(Date.now()).then((won) => {
+      if (showingRef.current !== showing) return;
+      if (!won || showing.settled) {
+        showingRef.current = null;
+        return;
+      }
+      Analytics.getInstance().track(AnalyticsEvent.SharePromptShown, {
+        trigger: "gratitude",
+        match_key: matchKey,
+        showing: useShareOnXNudgeStore.getState().countedShowings + 1,
+      });
+      toast(
+        <ShareNudgeToastContent
+          onChoose={(choice) => settle(showing, choice, message)}
+        />,
+        {
+          id: SHARE_NUDGE_TOAST_ID,
+          duration: Infinity,
+          onDismiss: () => settle(showing, "close", message),
+        },
+      );
     });
-    toast(
-      <ShareNudgeToastContent
-        onChoose={(choice) => settle(showing, choice, message)}
-      />,
-      {
-        id: SHARE_NUDGE_TOAST_ID,
-        duration: Infinity,
-        onDismiss: () => settle(showing, "close", message),
-      },
-    );
   });
 
   useEffect(() => subscribeSentChatMessages(onSentMessage), []);
 
-  // A gate that closes while the toast is up takes it down unrecorded: the
-  // person never chose, so the claim's short cooldown stands.
-  useEffect(() => {
+  // A retired showing is not a choice, even if its claim is still pending.
+  const retireShowing = useEffectEvent(() => {
     const showing = showingRef.current;
-    if (canAsk || showing === null) return;
+    if (showing === null) return;
     showing.settled = true;
     showingRef.current = null;
     toast.dismiss(SHARE_NUDGE_TOAST_ID);
+  });
+
+  useEffect(() => {
+    if (!canAsk) retireShowing();
   }, [canAsk]);
+
+  useEffect(
+    () =>
+      useAuthStore.subscribe((next, previous) => {
+        if (next.contextMetadata?.userId !== previous.contextMetadata?.userId)
+          retireShowing();
+      }),
+    [],
+  );
 
   if (dialog === null) return null;
   return (

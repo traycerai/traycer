@@ -16,6 +16,7 @@ import type {
   PlanStep,
   ToolInputDetail,
   TodoItem,
+  ToolCallQuotedPersonMessage,
   WorkflowActivityEntry,
   WorkflowMeta,
 } from "@traycer/protocol/persistence/epic/schemas";
@@ -213,6 +214,13 @@ function resolveParentBlockId(
 // `text`/`reasoning` are content (a partial thought is not a failed action) and
 // are always finalized as "completed".
 export type FinalizedActionStatus = "completed" | "interrupted" | "superseded";
+
+/** The block's `quotedPersonMessage` key: present only when there is one. */
+function withQuotedPersonMessage(
+  quote: ToolCallQuotedPersonMessage | undefined,
+): { quotedPersonMessage?: ToolCallQuotedPersonMessage } {
+  return quote === undefined ? {} : { quotedPersonMessage: quote };
+}
 
 // THE single rule for how a turn's terminal outcome maps to the status its
 // still-open action blocks adopt. Every layer that has to finalize in-flight
@@ -984,6 +992,7 @@ export function accumulateEvent(
         {
           type: "tool_call",
           managedCommand: null,
+          sandbox: null,
           agentMessageReceipt: null,
           artifact: null,
           agentMessageDelivery: null,
@@ -1024,6 +1033,7 @@ export function accumulateEvent(
           // `agentMessageSend`: re-completing a block must not erase identity
           // the first completion established.
           managedCommand: event.managedCommand ?? existing.managedCommand,
+          sandbox: event.sandbox ?? existing.sandbox,
           // Same rule: the receipt is identity established by the completion
           // that carried it, and a re-completion without one keeps it.
           agentMessageReceipt:
@@ -1056,6 +1066,12 @@ export function accumulateEvent(
             event.imageResults.length > 0
               ? event.imageResults
               : existing.imageResults,
+          // The person's message a send to them answers: identity the
+          // completion established, kept by a re-completion without it, and
+          // absent from every other block.
+          ...withQuotedPersonMessage(
+            event.quotedPersonMessage ?? existing.quotedPersonMessage,
+          ),
         };
         return replaceBlock(blocks, event.blockId, updated);
       }
@@ -1074,6 +1090,7 @@ export function accumulateEvent(
           error: null,
           agentMessageSend: event.agentMessageSend,
           managedCommand: event.managedCommand ?? null,
+          sandbox: event.sandbox ?? null,
           agentMessageReceipt: event.agentMessageReceipt ?? null,
           artifact: event.artifact ?? null,
           agentMessageDelivery: event.agentMessageDelivery ?? null,
@@ -1090,6 +1107,7 @@ export function accumulateEvent(
           backgroundTask: event.backgroundTask ?? null,
           stopped: false,
           imageResults: event.imageResults,
+          ...withQuotedPersonMessage(event.quotedPersonMessage),
         },
       ];
     }
@@ -1121,6 +1139,7 @@ export function accumulateEvent(
         {
           type: "tool_call",
           managedCommand: null,
+          sandbox: null,
           agentMessageReceipt: null,
           artifact: null,
           agentMessageDelivery: null,

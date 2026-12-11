@@ -1,37 +1,42 @@
-import { useEffect, useEffectEvent, useMemo } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef } from "react";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
 import { useRefreshProviderRateLimitsOnTurn } from "@/hooks/host/use-refresh-provider-rate-limits-on-turn";
 import { useConfiguredRateLimitProviders } from "@/hooks/rate-limits/use-configured-rate-limit-providers";
 import { useProviderRateLimitFetchScope } from "@/hooks/rate-limits/use-provider-rate-limit-fetch-scope";
-import { fetchProviderRateLimits } from "@/lib/rate-limits/provider-rate-limit-fetch";
+import { fetchProviderRateLimitsWave } from "@/lib/rate-limits/provider-rate-limit-fetch";
+import {
+  startRateLimitPollSchedule,
+  type RateLimitPollSchedule,
+} from "@/lib/rate-limits/rate-limit-poll-schedule";
 import {
   rateLimitPollCandidates,
   rateLimitPollMembershipKey,
   rateLimitPollTargets,
 } from "@/lib/rate-limits/rate-limit-poll-targets";
 import { EPHEMERAL_RATE_LIMIT_POLL_INTERVAL_MS } from "@/lib/rate-limits/rate-limit-timing";
-import { startVisibleInterval } from "@/lib/dom/visible-interval";
 
 /**
  * The long-lived app-shell owner of background usage freshness for the
  * `ephemeralProcess` providers (codex, claude-code, grok), on the app-wide
  * host. It renders nothing and owns two things for the lifetime of the window:
  *
- * 1. The poll: once when the target set is first known or changes, then every
- *    `EPHEMERAL_RATE_LIMIT_POLL_INTERVAL_MS`, it asks for every fetch-eligible
- *    target whose persisted reading is stale (`rateLimitPollTargets`), with
- *    `force: false` - independent requests, no ordering, no budget. The host
- *    serves what its gauge already holds and bounds the probes it does run; a
- *    target whose reading is still fresh in this renderer is skipped before it
- *    reaches the wire.
+ * 1. The poll: once when the target set is first known or changes, on each
+ *    `EPHEMERAL_RATE_LIMIT_POLL_INTERVAL_MS` boundary, and when the window is
+ *    shown again (`startRateLimitPollSchedule`), it asks for every
+ *    fetch-eligible target whose persisted reading is stale
+ *    (`rateLimitPollTargets`), with `force: false`, one read at a time, and
+ *    refreshes `providers.list` once when every read of the wave has answered
+ *    (`fetchProviderRateLimitsWave`). The host serves what its gauge already
+ *    holds and bounds the probes it does run; a target whose reading is still
+ *    fresh in this renderer is skipped before it reaches the wire.
  * 2. OpenCode's HTTP-lane turn refresh, kept mounted even while its popover
  *    and Settings surfaces are closed.
  *
  * The timer PAUSES while `isDocumentVisible()` is false (Page Visibility AND
- * the desktop shell's on-screen bit) and resumes when the window is shown
- * again. It deliberately does NOT key off window focus (`blur` /
- * `document.hasFocus()`): the core scenario this feature exists for is
- * glancing at the icon while Traycer sits visible-but-unfocused on a second
+ * the desktop shell's on-screen bit) and resumes, on its own phase, when the
+ * window is shown again. It deliberately does NOT key off window focus
+ * (`blur` / `document.hasFocus()`): the core scenario this feature exists for
+ * is glancing at the icon while Traycer sits visible-but-unfocused on a second
  * monitor, and pausing on mere focus-loss would break exactly that.
  *
  * `httpFetch` providers are intentionally absent here - their observers opt
@@ -53,29 +58,36 @@ export function RateLimitPollProvider(): null {
   );
   const membershipKey = rateLimitPollMembershipKey(candidates);
 
-  // Staleness is judged when the tick runs, not when the list last rendered.
-  const pollTargets = useEffectEvent((): void => {
-    for (const target of rateLimitPollTargets(candidates, Date.now())) {
-      void fetchProviderRateLimits(fetchScope, target, { force: false });
-    }
-  });
+  // Staleness is judged when the wave starts, not when the list last rendered.
+  const readDueTargets = useEffectEvent((): Promise<void> =>
+    fetchProviderRateLimitsWave(
+      fetchScope,
+      rateLimitPollTargets(candidates, Date.now()),
+    ),
+  );
 
+  // The schedule, gated on host presence. Surfaces still populate their own
+  // targets on mount; this only does the background refresh. Declared before
+  // the membership effect so a host change starts the schedule that effect
+  // then asks.
+  const schedule = useRef<RateLimitPollSchedule | null>(null);
   useEffect(() => {
     if (hostId === null) return;
-    pollTargets();
-  }, [hostId, membershipKey]);
-
-  // The single shared interval timer, gated on host presence and paused while
-  // the window is hidden. Surfaces still populate their own targets on mount;
-  // this timer only does the periodic background refresh.
-  useEffect(() => {
-    if (hostId === null) return;
-    return startVisibleInterval({
-      tick: pollTargets,
+    const started = startRateLimitPollSchedule({
+      wave: readDueTargets,
       intervalMs: EPHEMERAL_RATE_LIMIT_POLL_INTERVAL_MS,
-      fireOnShow: true,
     });
+    schedule.current = started;
+    return () => {
+      started.dispose();
+      if (schedule.current === started) schedule.current = null;
+    };
   }, [hostId]);
+
+  useEffect(() => {
+    if (hostId === null) return;
+    schedule.current?.pollNow();
+  }, [hostId, membershipKey]);
 
   return null;
 }

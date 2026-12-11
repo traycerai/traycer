@@ -1,19 +1,12 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { autoJudgeTierSchema } from "@traycer/protocol/host/auto-mode/contracts";
-import { BOT_COLOR_HEX_PATTERN } from "@traycer/protocol/host/bot/colors";
 
 /**
- * `bot.*` - bots (Tracy Bots): owner-only, host-bound chat containers that
- * live in a team or personal environment. The wire mirror of the cloud's
- * `bots` row - `@traycer/protocol` is an OSS package and must not depend on
- * the internal `@traycerai/common`, so the record is declared here the way
- * `usage-analytics/schemas.ts` mirrors its aggregator.
- *
- * Every schema is a `lazySchema` thunk (the lazy-import gate). Every method
- * is OPTIONAL: registered with `degrade: { kind: "unsupported" }`, off the
- * released floor, so a host that predates bots advertises nothing and a
- * client hides the surface rather than failing the connection.
+ * The frames of the released `bot.*` streams, the bot id shape that stored
+ * payloads and the profile-move bot owner still carry, and the kind a host
+ * states for a task's chat. Every schema is a `lazySchema` thunk (the
+ * lazy-import gate).
  */
 
 /**
@@ -36,46 +29,6 @@ const botProfileSchema = lazySchema(() =>
 );
 
 /**
- * A bot's standing directive: what its trunk and thread sessions are told as
- * "your directive". At most 8,000 UTF-16 units of plain text - lines and
- * tabs, no other control character, no line or paragraph separator and no
- * bidirectional override, since the text reaches a model prompt the person
- * reading the form does not see. Mirrored by the cloud's request schema.
- */
-export const BOT_DIRECTIVE_MAX_LENGTH = 8_000;
-const botDirectiveSchema = lazySchema(() =>
-  z
-    .string()
-    .max(BOT_DIRECTIVE_MAX_LENGTH)
-    .refine((directive) => directive.trim().length > 0, {
-      message: "a directive needs text",
-    })
-    .refine(
-      (directive) =>
-        !/[\p{Zl}\p{Zp}\u202A-\u202E\u2066-\u2069]|(?![\n\t])\p{Cc}/u.test(
-          directive,
-        ),
-      {
-        message:
-          "a directive is plain text: lines and tabs, no other control characters",
-      },
-    ),
-);
-
-/**
- * `bot.create`'s request key: a lowercase UUID, and only that spelling - not
- * `z.uuid()`, which admits uppercase. No database compares the key (the cloud
- * hashes it into the bot's id), so collation never folds two spellings
- * together; one canonical spelling keeps that hash one-to-one with the key
- * the caller minted. Mirrored by the cloud's request schema.
- */
-const botRequestKeySchema = lazySchema(() =>
-  z
-    .string()
-    .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
-);
-
-/**
  * How a bot answers a member's top-level post. `thread`: in a thread under
  * the post, run by a session of its own. `direct`: the bot itself answers at
  * the channel's top level, under the post; a member may still open a thread
@@ -85,8 +38,6 @@ const botRequestKeySchema = lazySchema(() =>
 export const botReplyModeSchema = lazySchema(() =>
   z.enum(["direct", "thread"]),
 );
-export type BotReplyMode = z.infer<typeof botReplyModeSchema>;
-
 /** The bot row as the cloud returns it. */
 export const botRecordSchema = lazySchema(() =>
   z.object({
@@ -133,651 +84,6 @@ export const botRecordSchema = lazySchema(() =>
     appConversationChatId: z.string().min(1).nullable().default(null),
   }),
 );
-export type BotRecord = z.infer<typeof botRecordSchema>;
-
-// ---- a bot's appearance ------------------------------------------------ //
-
-/** The colour a bot's icon is drawn in, as it is saved. */
-const botColorHexSchema = lazySchema(() =>
-  z.string().regex(BOT_COLOR_HEX_PATTERN),
-);
-
-/**
- * The pixel mascots a bot's icon may name. A client draws the ones it has art
- * for and takes any other as no choice of shape.
- */
-export const BOT_MASCOT_SHAPES = [
-  "blob",
-  "block",
-  "flame",
-  "ghost",
-  "capsule",
-  "cat",
-  "shield",
-  "sun",
-  "diamond",
-  "doc",
-] as const;
-export const botMascotShapeSchema = lazySchema(() => z.enum(BOT_MASCOT_SHAPES));
-export type BotMascotShape = z.infer<typeof botMascotShapeSchema>;
-
-/** What a mascot wears over its eyes; `none` is a choice to wear nothing. */
-export const BOT_MASCOT_EYEWEAR = [
-  "none",
-  "glasses",
-  "shades",
-  "visor",
-] as const;
-export const botMascotEyewearSchema = lazySchema(() =>
-  z.enum(BOT_MASCOT_EYEWEAR),
-);
-export type BotMascotEyewear = z.infer<typeof botMascotEyewearSchema>;
-
-/** What a mascot carries on its head; `none` is a choice to carry nothing. */
-export const BOT_MASCOT_ACCESSORIES = [
-  "none",
-  "antenna",
-  "antennae",
-  "sprout",
-  "bow",
-  "sparkle",
-  "flag",
-  "horns",
-  "halo",
-] as const;
-export const botMascotAccessorySchema = lazySchema(() =>
-  z.enum(BOT_MASCOT_ACCESSORIES),
-);
-export type BotMascotAccessory = z.infer<typeof botMascotAccessorySchema>;
-
-/**
- * The bot's chosen icon: a mascot the GUI draws from its shape's name, never
- * stored as pixels.
- */
-export const botAppearanceMarkSchema = lazySchema(() =>
-  z.object({
-    kind: z.literal("mascot"),
-    shape: botMascotShapeSchema,
-  }),
-);
-export type BotAppearanceMark = z.infer<typeof botAppearanceMarkSchema>;
-
-/**
- * What a person chose for a bot's look, as it is written: every value one
- * this protocol knows. A mascot, eyewear or accessory is `null` for the
- * default the GUI derives from the bot's id, and clearing one brings that
- * back. A colour is `null` only on a bot created without one.
- */
-export const botAppearanceChoiceSchema = lazySchema(() =>
-  z.object({
-    mark: botAppearanceMarkSchema.nullable(),
-    /** The colour the mascot is drawn in. */
-    color: botColorHexSchema.nullable(),
-    eyewear: botMascotEyewearSchema.nullable(),
-    accessory: botMascotAccessorySchema.nullable(),
-  }),
-);
-export type BotAppearanceChoice = z.infer<typeof botAppearanceChoiceSchema>;
-
-/**
- * What a reader takes a choice it cannot read as: one a newer writer made,
- * a mark kind, mascot shape, colour, eyewear or accessory past this
- * protocol's own.
- */
-export const BOT_APPEARANCE_UNRECOGNISED = "unrecognised";
-export const BOT_UNRECOGNISED_MARK = {
-  kind: BOT_APPEARANCE_UNRECOGNISED,
-} as const;
-
-/**
- * A bot's look as it is read. A choice this protocol cannot read becomes
- * {@link BOT_APPEARANCE_UNRECOGNISED} rather than failing the row, so a
- * value a newer writer adds never blanks a list it rides in. `eyewear` and
- * `accessory` are absent from a writer that predates them, which a reader
- * takes as no choice.
- */
-export const botAppearanceSchema = lazySchema(() =>
-  z.object({
-    mark: z
-      .union([
-        botAppearanceMarkSchema,
-        z.object({ kind: z.literal(BOT_APPEARANCE_UNRECOGNISED) }),
-      ])
-      .nullable()
-      .catch(BOT_UNRECOGNISED_MARK),
-    color: z
-      .union([botColorHexSchema, z.literal(BOT_APPEARANCE_UNRECOGNISED)])
-      .nullable()
-      .catch(BOT_APPEARANCE_UNRECOGNISED),
-    /**
-     * The colour the bot was created with, which clearing its colour brings
-     * back. Read only: no request carries it. Absent or `null` on a bot
-     * created without one.
-     */
-    createdColor: botColorHexSchema.nullable().optional().catch(null),
-    eyewear: z
-      .union([botMascotEyewearSchema, z.literal(BOT_APPEARANCE_UNRECOGNISED)])
-      .nullable()
-      .optional()
-      .catch(BOT_APPEARANCE_UNRECOGNISED),
-    accessory: z
-      .union([botMascotAccessorySchema, z.literal(BOT_APPEARANCE_UNRECOGNISED)])
-      .nullable()
-      .optional()
-      .catch(BOT_APPEARANCE_UNRECOGNISED),
-  }),
-);
-export type BotAppearance = z.infer<typeof botAppearanceSchema>;
-
-/**
- * A bot row as the directory carries it (`bot.list@1.2`, `bot.read@1.1`,
- * `bot.updateAppearance@1.0`): the bot record and its appearance. Absent from
- * a host that predates it, which a reader takes as every choice at its
- * default. The record every other method and minor carries stays without it.
- */
-export const botDirectoryRecordSchemaV12 = lazySchema(() =>
-  botRecordSchema.extend({ appearance: botAppearanceSchema.optional() }),
-);
-/** `bot.list@1.3` and `bot.read@1.2`: one pending account choice per bot. */
-export const botDirectoryRecordSchema = lazySchema(() =>
-  botDirectoryRecordSchemaV12.extend({
-    profileChoice: z.literal("ambiguous").nullable().optional(),
-  }),
-);
-export type BotDirectoryRecord = z.infer<typeof botDirectoryRecordSchema>;
-
-// ---- bot.create -------------------------------------------------------- //
-
-/**
- * The host mints the trunk's chat id and binds itself as the bot's host, the
- * same way it mints every chat id it owns; the cloud takes the owner from the
- * bearer and derives the app conversation's chat id from the bot's id. The response also names the app conversation's chat id so the
- * caller can open it without a list round trip.
- *
- * `requestKey` makes the create safe to repeat: the cloud creates at most one
- * bot per caller and key, and answers a repeat with that bot as it is now, so
- * a retry after an unknown outcome - by the transport's credential recovery,
- * or by the person pressing the button again - never makes a second bot. The
- * caller mints it once per create it means (a lowercase UUID) and keeps it
- * across its own retries; a repeat whose fields differ, or whose bot was
- * deleted since, is refused with `E_BOT_REQUEST_KEY_REUSED`.
- */
-export const botCreateRequestSchema = lazySchema(() =>
-  z.object({
-    environmentId: z.string().min(1).max(36),
-    title: botTitleSchema,
-    harness: botHarnessSchema,
-    model: botModelSchema,
-    effort: botEffortSchema,
-    profile: botProfileSchema,
-    requestKey: botRequestKeySchema,
-    /** The bot's standing directive, `null` for none. */
-    directive: botDirectiveSchema.nullable(),
-  }),
-);
-export type BotCreateRequest = z.infer<typeof botCreateRequestSchema>;
-
-export const botCreateResponseSchema = lazySchema(() =>
-  z.object({
-    bot: botRecordSchema,
-    appConversationChatId: z.string().min(1),
-  }),
-);
-export type BotCreateResponse = z.infer<typeof botCreateResponseSchema>;
-
-// ---- bot.list ---------------------------------------------------------- //
-
-/**
- * Every live bot across every environment the caller belongs to, each row
- * carrying its `environmentId` so a client groups them. No environment
- * argument: a user belongs to several environments (one per team plus a
- * personal one) and there is no "current" one.
- */
-export const botListRequestSchema = lazySchema(() => z.object({}));
-export type BotListRequest = z.infer<typeof botListRequestSchema>;
-
-/** `bot.list@1.0`'s response, frozen: the rows alone. */
-export const botListResponseSchemaV10 = lazySchema(() =>
-  z.object({
-    bots: z.array(botRecordSchema),
-  }),
-);
-
-/**
- * `bot.list@1.1` adds each environment's main bot (decision 30): environment
- * id to bot id, for every listed environment with a live bot. `null` when the
- * answering host predates it (a `1.0` response upgraded), which says nothing
- * about which bot is main. Frozen: its rows carry no appearance.
- */
-export const botListResponseSchemaV11 = lazySchema(() =>
-  z.object({
-    bots: z.array(botRecordSchema),
-    mainBotIds: z.record(z.string().min(1), botIdSchema).nullable(),
-  }),
-);
-
-/** `bot.list@1.2`: each row carries the bot's appearance. */
-export const botListResponseSchemaV12 = lazySchema(() =>
-  z.object({
-    bots: z.array(botDirectoryRecordSchemaV12),
-    mainBotIds: z.record(z.string().min(1), botIdSchema).nullable(),
-  }),
-);
-/** The bound host's pending account choice, once per bot. */
-export const botListResponseSchema = lazySchema(() =>
-  z.object({
-    bots: z.array(botDirectoryRecordSchema),
-    mainBotIds: z.record(z.string().min(1), botIdSchema).nullable(),
-  }),
-);
-export type BotListResponse = z.infer<typeof botListResponseSchema>;
-
-// ---- bot.read ---------------------------------------------------------- //
-
-export const botReadRequestSchema = lazySchema(() =>
-  z.object({ botId: botIdSchema }),
-);
-export type BotReadRequest = z.infer<typeof botReadRequestSchema>;
-
-/** `bot.read@1.0`'s response, frozen: the row without its appearance. */
-export const botReadResponseSchemaV10 = lazySchema(() =>
-  z.object({ bot: botRecordSchema }),
-);
-
-/** `bot.read@1.1`: the row and its appearance. */
-export const botReadResponseSchemaV11 = lazySchema(() =>
-  z.object({ bot: botDirectoryRecordSchemaV12 }),
-);
-export const botReadResponseSchema = lazySchema(() =>
-  z.object({ bot: botDirectoryRecordSchema }),
-);
-export type BotReadResponse = z.infer<typeof botReadResponseSchema>;
-
-// ---- bot.updateTitle / bot.updateRunSettings / bot.updateDirective ------ //
-// ---- bot.updateReplyMode ----------------------------------------------- //
-
-/**
- * Narrow updates, one method per field group - the `epic.updateChatProfile`
- * posture: a client never rebuilds and replays the whole row to move one
- * field.
- */
-export const botUpdateTitleRequestSchema = lazySchema(() =>
-  z.object({ botId: botIdSchema, title: botTitleSchema }),
-);
-export type BotUpdateTitleRequest = z.infer<typeof botUpdateTitleRequestSchema>;
-
-export const botUpdateRunSettingsRequestSchema = lazySchema(() =>
-  z.object({
-    botId: botIdSchema,
-    harness: botHarnessSchema,
-    model: botModelSchema,
-    effort: botEffortSchema,
-    profile: botProfileSchema,
-  }),
-);
-export type BotUpdateRunSettingsRequest = z.infer<
-  typeof botUpdateRunSettingsRequestSchema
->;
-
-/** The directive, or `null` to clear it. */
-export const botUpdateDirectiveRequestSchema = lazySchema(() =>
-  z.object({
-    botId: botIdSchema,
-    directive: botDirectiveSchema.nullable(),
-  }),
-);
-export type BotUpdateDirectiveRequest = z.infer<
-  typeof botUpdateDirectiveRequestSchema
->;
-
-/**
- * The reply mode. `direct` on a bot of a team environment is refused with
- * `E_BOT_REPLY_MODE_NOT_ALLOWED`. The change applies from the next post;
- * threads already open stay threads.
- */
-export const botUpdateReplyModeRequestSchema = lazySchema(() =>
-  z.object({
-    botId: botIdSchema,
-    replyMode: botReplyModeSchema,
-  }),
-);
-export type BotUpdateReplyModeRequest = z.infer<
-  typeof botUpdateReplyModeRequestSchema
->;
-
-export const botUpdateResponseSchema = lazySchema(() =>
-  z.object({ bot: botRecordSchema }),
-);
-export type BotUpdateResponse = z.infer<typeof botUpdateResponseSchema>;
-
-// ---- bot.updateAppearance ---------------------------------------------- //
-
-/**
- * The bot's look, one choice at a time: a key left out keeps its choice, and
- * `null` clears it: a mascot, eyewear or accessory back to the default, a
- * colour back to the one the bot was created with. Changing it takes the
- * same authority as renaming the bot.
- */
-export const botUpdateAppearanceRequestSchema = lazySchema(() =>
-  z.object({
-    botId: botIdSchema,
-    mark: botAppearanceMarkSchema.nullable().optional(),
-    color: botColorHexSchema.nullable().optional(),
-    eyewear: botMascotEyewearSchema.nullable().optional(),
-    accessory: botMascotAccessorySchema.nullable().optional(),
-  }),
-);
-export type BotUpdateAppearanceRequest = z.infer<
-  typeof botUpdateAppearanceRequestSchema
->;
-
-export const botUpdateAppearanceResponseSchema = lazySchema(() =>
-  z.object({ bot: botDirectoryRecordSchemaV12 }),
-);
-export type BotUpdateAppearanceResponse = z.infer<
-  typeof botUpdateAppearanceResponseSchema
->;
-
-// ---- bot.notificationLevel.read / bot.notificationLevel.set ------------ //
-
-/**
- * What the caller's bell raises for one of a bot's conversations (Tracy Bots
- * T63, decisions 137 and 138): `all` of the channel's posts, announcements
- * and replies, `mentions` (answers to their requests, threads they follow,
- * mentions of them), or `off`, which mutes the channel but still counts a
- * mention of them or a question put to them. A conversation with no level
- * set reads `all` for a personal environment's bot and `mentions` for a
- * team's. A thread follows its channel's level. Stored per person in the
- * cloud, so it is the same on every device.
- */
-export const botNotificationLevelSchema = lazySchema(() =>
-  z.enum(["all", "mentions", "off"]),
-);
-export type BotNotificationLevel = z.infer<typeof botNotificationLevelSchema>;
-
-export const botNotificationLevelReadRequestSchema = lazySchema(() =>
-  z.object({ botId: botIdSchema }),
-);
-export type BotNotificationLevelReadRequest = z.infer<
-  typeof botNotificationLevelReadRequestSchema
->;
-
-/** The caller's levels by conversation id; a conversation absent reads its bot's default. */
-export const botNotificationLevelReadResponseSchema = lazySchema(() =>
-  z.object({
-    levels: z.record(z.string().min(1), botNotificationLevelSchema),
-  }),
-);
-export type BotNotificationLevelReadResponse = z.infer<
-  typeof botNotificationLevelReadResponseSchema
->;
-
-export const botNotificationLevelSetRequestSchema = lazySchema(() =>
-  z.object({
-    botId: botIdSchema,
-    conversationId: z.string().min(1),
-    level: botNotificationLevelSchema,
-  }),
-);
-export type BotNotificationLevelSetRequest = z.infer<
-  typeof botNotificationLevelSetRequestSchema
->;
-
-export const botNotificationLevelSetResponseSchema = lazySchema(() =>
-  z.object({ level: botNotificationLevelSchema }),
-);
-export type BotNotificationLevelSetResponse = z.infer<
-  typeof botNotificationLevelSetResponseSchema
->;
-
-// ---- bot.threadFollow.read / bot.threadFollow.set ---------------------- //
-
-/**
- * Whether the person follows one of a bot's threads (decision 137): a
- * followed thread's replies reach their bell at the Mentions level. Posting
- * its anchor, replying in it or being mentioned in it follows it; an
- * explicit Unfollow is never overwritten by one of those. Stored per person
- * in the cloud, so it is the same on every device.
- */
-export const botThreadFollowStateSchema = lazySchema(() =>
-  z.enum(["following", "unfollowed"]),
-);
-export type BotThreadFollowState = z.infer<typeof botThreadFollowStateSchema>;
-
-/** Why the follow is what it is: the person took part, was mentioned, or chose. */
-export const botThreadFollowReasonSchema = lazySchema(() =>
-  z.enum(["participated", "mentioned", "manual"]),
-);
-export type BotThreadFollowReason = z.infer<typeof botThreadFollowReasonSchema>;
-
-export const botThreadFollowSchema = lazySchema(() =>
-  z.object({
-    state: botThreadFollowStateSchema,
-    reason: botThreadFollowReasonSchema,
-  }),
-);
-export type BotThreadFollow = z.infer<typeof botThreadFollowSchema>;
-
-export const botThreadFollowReadRequestSchema = lazySchema(() =>
-  z.object({ botId: botIdSchema }),
-);
-export type BotThreadFollowReadRequest = z.infer<
-  typeof botThreadFollowReadRequestSchema
->;
-
-/** The caller's follow rows by thread id; a thread absent is not followed. */
-export const botThreadFollowReadResponseSchema = lazySchema(() =>
-  z.object({
-    follows: z.record(z.string().min(1), botThreadFollowSchema),
-  }),
-);
-export type BotThreadFollowReadResponse = z.infer<
-  typeof botThreadFollowReadResponseSchema
->;
-
-export const botThreadFollowSetRequestSchema = lazySchema(() =>
-  z.object({
-    botId: botIdSchema,
-    threadId: z.string().min(1),
-    state: botThreadFollowStateSchema,
-  }),
-);
-export type BotThreadFollowSetRequest = z.infer<
-  typeof botThreadFollowSetRequestSchema
->;
-
-/** The row as written: an explicit set is always `manual`. */
-export const botThreadFollowSetResponseSchema = lazySchema(() =>
-  z.object({ follow: botThreadFollowSchema }),
-);
-export type BotThreadFollowSetResponse = z.infer<
-  typeof botThreadFollowSetResponseSchema
->;
-
-// ---- bot.readCursor.read / bot.readCursor.advance ---------------------- //
-
-/**
- * A position in one of a bot's conversations (decision 139): the row, and
- * its `seq`, the row's timestamp in epoch milliseconds. Positions compare
- * by `seq`; it is per row, not dense.
- */
-export const botReadPositionSchema = lazySchema(() =>
-  z.object({
-    messageId: z.string().min(1),
-    seq: z.number().int().nonnegative(),
-  }),
-);
-export type BotReadPosition = z.infer<typeof botReadPositionSchema>;
-
-export const botReadCursorReadRequestSchema = lazySchema(() =>
-  z.object({ botId: botIdSchema }),
-);
-export type BotReadCursorReadRequest = z.infer<
-  typeof botReadCursorReadRequestSchema
->;
-
-/**
- * `cursors`: how far the caller has read each conversation (the channel or
- * a thread), kept per person in the cloud; a conversation absent was never
- * read. `latest`: each conversation's newest row as the answering host
- * knows it; a conversation absent has no row the host knows of.
- */
-export const botReadCursorReadResponseSchema = lazySchema(() =>
-  z.object({
-    cursors: z.record(z.string().min(1), botReadPositionSchema),
-    latest: z.record(z.string().min(1), botReadPositionSchema),
-  }),
-);
-export type BotReadCursorReadResponse = z.infer<
-  typeof botReadCursorReadResponseSchema
->;
-
-export const botReadCursorAdvanceRequestSchema = lazySchema(() =>
-  z.object({
-    botId: botIdSchema,
-    conversationId: z.string().min(1),
-    messageId: z.string().min(1),
-    seq: z.number().int().nonnegative(),
-  }),
-);
-export type BotReadCursorAdvanceRequest = z.infer<
-  typeof botReadCursorAdvanceRequestSchema
->;
-
-/** The cursor as stored; an advance behind it leaves it where it was. */
-export const botReadCursorAdvanceResponseSchema = lazySchema(() =>
-  z.object({ cursor: botReadPositionSchema }),
-);
-export type BotReadCursorAdvanceResponse = z.infer<
-  typeof botReadCursorAdvanceResponseSchema
->;
-
-// ---- bot.delete -------------------------------------------------------- //
-
-export const botDeleteRequestSchema = lazySchema(() =>
-  z.object({ botId: botIdSchema }),
-);
-export type BotDeleteRequest = z.infer<typeof botDeleteRequestSchema>;
-
-export const botDeleteResponseSchema = lazySchema(() =>
-  z.object({
-    /** False when the bot was already archived - idempotent, not an error. */
-    deleted: z.boolean(),
-  }),
-);
-export type BotDeleteResponse = z.infer<typeof botDeleteResponseSchema>;
-
-// ---- bot.claimAuthority ------------------------------------------------ //
-
-/**
- * Rebind the bot to THIS host (the host serving the call): the bot row and
- * every chat under it move together and both epochs advance, so the previous
- * host's next publication is refused. The request names the bot only; the
- * host supplies its own id.
- */
-export const botClaimAuthorityRequestSchema = lazySchema(() =>
-  z.object({ botId: botIdSchema }),
-);
-export type BotClaimAuthorityRequest = z.infer<
-  typeof botClaimAuthorityRequestSchema
->;
-
-export const botClaimAuthorityResponseSchema = lazySchema(() =>
-  z.object({ bot: botRecordSchema }),
-);
-export type BotClaimAuthorityResponse = z.infer<
-  typeof botClaimAuthorityResponseSchema
->;
-
-// ---- bot.open ---------------------------------------------------------- //
-
-/**
- * Open a bot on THIS host (the host serving the tab), claiming it here when
- * its bound host cannot be reached. The person never picks the host:
- * the app opens the bot through whichever host serves the tab and follows
- * the answer. A caller the bot is not visible to - not a member of its
- * environment, or the bot deleted - gets the same not-found error
- * `bot.read` answers; every other answer is an `outcome`.
- */
-export const botOpenRequestSchema = lazySchema(() =>
-  z.object({ botId: botIdSchema }),
-);
-export type BotOpenRequest = z.infer<typeof botOpenRequestSchema>;
-
-/**
- * Why this host claimed the bot: its bound host is not reachable now, or no
- * host was bound at all.
- */
-export const botOpenClaimReasonSchema = lazySchema(() =>
-  z.enum(["bound-host-unreachable", "no-bound-host"]),
-);
-export type BotOpenClaimReason = z.infer<typeof botOpenClaimReasonSchema>;
-
-/**
- * Why the bot cannot be served right now, with no claim made:
- *
- * - `host-not-in-environment`: this host is not a host of the bot's
- *   environment, so it may not run the bot;
- * - `bound-to-sandbox`: the bot runs on its environment's sandbox, which is
- *   never claimed away from, and the sandbox is not reachable from here;
- * - `bound-host-not-observable`: the bot runs on another member's machine,
- *   whose reachability this account cannot see;
- * - `reachability-unknown`: whether the bound host is reachable, or what kind
- *   of host it is, could not be read now;
- * - `trunk-busy`: this host still runs a turn of the bot's trunk from an
- *   earlier binding, and the bot is not claimed under it until it settles.
- */
-export const botOpenPausedReasonSchema = lazySchema(() =>
-  z.enum([
-    "host-not-in-environment",
-    "bound-to-sandbox",
-    "bound-host-not-observable",
-    "reachability-unknown",
-    "trunk-busy",
-  ]),
-);
-export type BotOpenPausedReason = z.infer<typeof botOpenPausedReasonSchema>;
-
-export const botOpenOutcomeSchema = lazySchema(() =>
-  z.discriminatedUnion("kind", [
-    /**
-     * This host runs the bot: it was bound here already (`claimed: null`),
-     * or this call claimed it here for `claimed`.
-     */
-    z.object({
-      kind: z.literal("serve-here"),
-      claimed: botOpenClaimReasonSchema.nullable(),
-    }),
-    /**
-     * Another host runs the bot and serves it: it is reachable
-     * (`reachable`), or another host claimed it while this call was
-     * deciding (`claimed-concurrently`) and this host made no second claim.
-     */
-    z.object({
-      kind: z.literal("serve-on-bound-host"),
-      hostId: hostIdSchema,
-      why: z.enum(["reachable", "claimed-concurrently"]),
-    }),
-    /** No host can serve the bot from here now; nothing was claimed. */
-    z.object({
-      kind: z.literal("paused"),
-      reason: botOpenPausedReasonSchema,
-    }),
-  ]),
-);
-export type BotOpenOutcome = z.infer<typeof botOpenOutcomeSchema>;
-
-export const botOpenResponseSchema = lazySchema(() =>
-  z.object({
-    /** The bot row after the decision (after the claim, when one was made). */
-    bot: botRecordSchema,
-    outcome: botOpenOutcomeSchema,
-  }),
-);
-export type BotOpenResponse = z.infer<typeof botOpenResponseSchema>;
-
-// ---- bot.subscribe ----------------------------------------------------- //
-
 /**
  * How often the bot hears about one of its tasks: a periodic check-in every
  * `seconds`, one check-in once the task's agents have all gone idle
@@ -793,21 +99,6 @@ export const botTaskCadenceSchema = lazySchema(() =>
     z.object({ kind: z.literal("none") }),
   ]),
 );
-export type BotTaskCadence = z.infer<typeof botTaskCadenceSchema>;
-
-// ---- the last delivered check-in --------------------------------------- //
-
-/*
- * What the trunk was shown about one task in the last check-in it consumed:
- * the composer's per-task section as structured rows, every row carrying the
- * ids the bot drills with (agent ids, shell ids, ticket artifact ids and
- * paths, forward ids). The host bounds it with the same caps it renders the
- * prompt under: a list holds at most the rows the prompt listed, the rest
- * are counted in its `omitted`, and text that is not the host's own (a title,
- * a shell description, a path) is cut to the prompt's per-field length with a
- * trailing ` [...]`.
- */
-
 /** An agent created in the task during the window. */
 const botCheckinAgentRowSchema = lazySchema(() =>
   z.object({
@@ -1026,8 +317,6 @@ export const botCheckinSectionsSchema = lazySchema(() =>
     ]),
   }),
 );
-export type BotCheckinSections = z.infer<typeof botCheckinSectionsSchema>;
-
 /**
  * The last check-in the trunk consumed for a task, as the bound host kept it:
  * replaced by the next one, dropped when the task's entry leaves the list or
@@ -1059,14 +348,10 @@ const botMemberIdSchema = lazySchema(() => z.string().min(1).max(36));
 export const botTaskPauseSchema = lazySchema(() =>
   z.object({ byUserId: botMemberIdSchema, since: z.number().int() }),
 );
-export type BotTaskPause = z.infer<typeof botTaskPauseSchema>;
-
 /** An automation a member stopped (T92): its entry ended `by-bot` at `at`. */
 export const botTaskStopSchema = lazySchema(() =>
   z.object({ byUserId: botMemberIdSchema, at: z.number().int() }),
 );
-export type BotTaskStop = z.infer<typeof botTaskStopSchema>;
-
 /**
  * A member's Run now not answered yet (T92): `running` when the bound host
  * composes the pass itself, `requested` when the task runs only on other
@@ -1079,8 +364,6 @@ export const botTaskRunRequestSchema = lazySchema(() =>
     state: z.enum(["running", "requested"]),
   }),
 );
-export type BotTaskRunRequest = z.infer<typeof botTaskRunRequestSchema>;
-
 /**
  * What an agent of one of the bot's tasks waits on a person for, as the
  * task's host reported it (Tracy Bots T88): a question it asked, with each
@@ -1130,8 +413,6 @@ export const botInputNeededSurfaceSchema = lazySchema(() =>
     }),
   ]),
 );
-export type BotInputNeededSurface = z.infer<typeof botInputNeededSurfaceSchema>;
-
 /**
  * One surface of a task still open, as the bot's bound host last heard of
  * it (`bot.subscribe@1.5`, T89): the host that runs the agent, by id and by
@@ -1170,10 +451,6 @@ export const botSurfaceActionRefusalCodeSchema = lazySchema(() =>
     "NOT_REACHABLE",
   ]),
 );
-export type BotSurfaceActionRefusalCode = z.infer<
-  typeof botSurfaceActionRefusalCodeSchema
->;
-
 /**
  * One of the subscriber's own actions from a bot's card sent to a task on
  * another host (`bot.surface.act`, `bot.subscribe@1.5`): `sending` until the
@@ -1249,8 +526,8 @@ export const botTaskEntrySchema = lazySchema(() =>
        */
       originRequestId: z.string().min(1).max(64).nullable().default(null),
       /**
-       * The thread whose session set the task up, by its thread id
-       * (`BotThreadSummary.threadId`); `null` for a task the trunk set up.
+       * The thread whose session set the task up, by its thread id; `null`
+       * for a task the trunk set up.
        */
       createdByChatId: z.string().min(1).max(36).nullable().default(null),
       /**
@@ -1414,10 +691,6 @@ const botTaskEntrySchemaV12 = lazySchema(() =>
 export const botSubscribeOpenRequestSchema = lazySchema(() =>
   z.object({ botId: botIdSchema }),
 );
-export type BotSubscribeOpenRequest = z.infer<
-  typeof botSubscribeOpenRequestSchema
->;
-
 /**
  * What the person can do about a failed turn: sign in to the provider,
  * update the provider's command-line tool on the bot's host
@@ -1427,8 +700,6 @@ export type BotSubscribeOpenRequest = z.infer<
 export const botActivityActionSchema = lazySchema(() =>
   z.enum(["sign-in", "update-provider", "none"]),
 );
-export type BotActivityAction = z.infer<typeof botActivityActionSchema>;
-
 /**
  * Why a session is `failed` or `parked`. For `failed`, `summary` is the
  * turn's error as the transcript draws it (the error row's text, or the
@@ -1446,8 +717,6 @@ export const botActivityReasonSchema = lazySchema(() =>
     action: botActivityActionSchema,
   }),
 );
-export type BotActivityReason = z.infer<typeof botActivityReasonSchema>;
-
 /**
  * What one of the bot's running chats (the trunk, or a thread's session) is
  * doing, as the bound host sees it (and writes it to the bot's environment
@@ -1501,8 +770,6 @@ export const botActivityTargetSchema = lazySchema(() =>
     z.object({ kind: z.literal("thread"), threadId: z.string().min(1) }),
   ]),
 );
-export type BotActivityTarget = z.infer<typeof botActivityTargetSchema>;
-
 /**
  * One of the bot's chats subscribed to its person's notification feed
  * (`bot.subscribe@1.2`, Tracy Bots T84): the trunk or a thread's session,
@@ -1524,10 +791,6 @@ export const botNotificationSubscriptionSchema = lazySchema(() =>
     digests: z.array(botNotificationDigestSchema).nullable().default(null),
   }),
 );
-export type BotNotificationSubscription = z.infer<
-  typeof botNotificationSubscriptionSchema
->;
-
 /**
  * One digest a subscribed chat was handed (T92): when its turn took it, how
  * many notifications it listed and how many of those needed the person, and
@@ -1541,8 +804,6 @@ export const botNotificationDigestSchema = lazySchema(() =>
     queueItemId: z.string().min(1),
   }),
 );
-export type BotNotificationDigest = z.infer<typeof botNotificationDigestSchema>;
-
 /**
  * A chat's notification watch a member stopped from the Activity page (T92),
  * kept beside the live ones until the chat watches again: what it watched,
@@ -1559,10 +820,6 @@ export const botStoppedNotificationWatchSchema = lazySchema(() =>
     digests: z.array(botNotificationDigestSchema),
   }),
 );
-export type BotStoppedNotificationWatch = z.infer<
-  typeof botStoppedNotificationWatchSchema
->;
-
 /** The subscription of `bot.subscribe@1.2` and `@1.3`, frozen without `since`. */
 const botNotificationSubscriptionSchemaV13 = lazySchema(() =>
   z.object({
@@ -1675,18 +932,6 @@ export const botSubscribeServerFrameSchema = lazySchema(() =>
     }),
   ]),
 );
-export type BotSubscribeServerFrame = z.infer<
-  typeof botSubscribeServerFrameSchema
->;
-
-// ---- bot.subscribe@1.5, frozen ------------------------------------------ //
-//
-// Hand-written copies of the activity schemas from before `update-provider`
-// joined the action (`@1.6`), and of the 1.5 frames over them. An unknown
-// enum value fails a peer's whole parse rather than being stripped, so the
-// host also stops emitting it below 1.6 (it sends `none`); these copies are
-// what every line from 1.1 to 1.5 binds.
-
 const botActivityReasonSchemaV15 = lazySchema(() =>
   z.object({
     summary: z.string().min(1),
@@ -1996,17 +1241,7 @@ export const botSubscribeClientFrameSchema = lazySchema(() =>
     }),
   ]),
 );
-export type BotSubscribeClientFrame = z.infer<
-  typeof botSubscribeClientFrameSchema
->;
-
-// ---- bot.listChanged --------------------------------------------------- //
-
 export const botListChangedOpenRequestSchema = lazySchema(() => z.object({}));
-export type BotListChangedOpenRequest = z.infer<
-  typeof botListChangedOpenRequestSchema
->;
-
 /**
  * `changed`: the bot list of an environment the subscriber belongs to moved
  * on another host or for another member. It carries NOTHING: the client
@@ -2027,10 +1262,6 @@ export const botListChangedServerFrameSchema = lazySchema(() =>
     }),
   ]),
 );
-export type BotListChangedServerFrame = z.infer<
-  typeof botListChangedServerFrameSchema
->;
-
 export const botListChangedClientFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({
@@ -2039,12 +1270,6 @@ export const botListChangedClientFrameSchema = lazySchema(() =>
     }),
   ]),
 );
-export type BotListChangedClientFrame = z.infer<
-  typeof botListChangedClientFrameSchema
->;
-
-// ---- bot.memory.subscribe (T87) ----------------------------------------- //
-
 /**
  * One bot's memory as the person reads it (Tracy Bots T87): opened with the
  * bot and the environment whose room keeps the pool. The serving host reads
@@ -2057,10 +1282,6 @@ export const botMemorySubscribeOpenRequestSchema = lazySchema(() =>
     environmentId: z.string().min(1).max(36),
   }),
 );
-export type BotMemorySubscribeOpenRequest = z.infer<
-  typeof botMemorySubscribeOpenRequestSchema
->;
-
 /**
  * Who wrote an entry: the bot and its chat (its trunk, or a thread's
  * session), and the member's post the chat was answering, by its request
@@ -2075,8 +1296,6 @@ export const botMemoryWriterSchema = lazySchema(() =>
     requestId: z.string().min(1).nullable(),
   }),
 );
-export type BotMemoryWriter = z.infer<typeof botMemoryWriterSchema>;
-
 /**
  * One entry of the pool. `at` is when it was written and `confirmedAt` when
  * a bot last said it still holds, each `null` where the room gives no time
@@ -2093,8 +1312,6 @@ export const botMemoryEntrySchema = lazySchema(() =>
     confirmedAt: z.number().nullable(),
   }),
 );
-export type BotMemoryEntry = z.infer<typeof botMemoryEntrySchema>;
-
 /**
  * What one tag holds against its ceiling: its entries, the characters they
  * take, and the characters it may take before the bot is told to tidy it.
@@ -2106,8 +1323,6 @@ export const botMemoryTagUsageSchema = lazySchema(() =>
     ceiling: z.number().int().positive(),
   }),
 );
-export type BotMemoryTagUsage = z.infer<typeof botMemoryTagUsageSchema>;
-
 /**
  * The entries the bot reads before every reply - those tagged its id and
  * those tagged `all` - and the usage of each of the two tags.
@@ -2119,8 +1334,6 @@ export const botMemorySchema = lazySchema(() =>
     shared: botMemoryTagUsageSchema,
   }),
 );
-export type BotMemory = z.infer<typeof botMemorySchema>;
-
 /**
  * `snapshot` carries the bot's memory whole, on open and again after every
  * change to the pool, from any host or bot. `memory` is `null` while the
@@ -2139,10 +1352,6 @@ export const botMemorySubscribeServerFrameSchema = lazySchema(() =>
     }),
   ]),
 );
-export type BotMemorySubscribeServerFrame = z.infer<
-  typeof botMemorySubscribeServerFrameSchema
->;
-
 export const botMemorySubscribeClientFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({
@@ -2151,6 +1360,18 @@ export const botMemorySubscribeClientFrameSchema = lazySchema(() =>
     }),
   ]),
 );
-export type BotMemorySubscribeClientFrame = z.infer<
-  typeof botMemorySubscribeClientFrameSchema
->;
+
+/**
+ * What a chat of a task is, as the host that created it stated it once:
+ *
+ * - `bot`: a person's chat (a person's copy of another chat and a chat on an
+ *   artifact included), or one an agent of another task started.
+ * - `agent`: a child an agent of the same task started.
+ * - `thread`: a thread of a bot; `threadOf` names which.
+ *
+ * Absent means the chat's own host has not stated it yet.
+ */
+export const chatKindSchema = lazySchema(() =>
+  z.enum(["bot", "agent", "thread"]),
+);
+export type ChatKind = z.infer<typeof chatKindSchema>;

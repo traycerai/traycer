@@ -12,7 +12,7 @@
  * session that decodes one image at a time, and the prepared size, type and
  * name the node carries.
  *
- * `putImage` is doubled rather than driven against IndexedDB: these are
+ * `LandingImageWrite.put` is doubled rather than driven against IndexedDB: these are
  * preparation pins, and the store has its own suite.
  */
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
@@ -48,7 +48,10 @@ vi.mock("@/lib/composer/landing-image-store", async (importOriginal) => {
     await importOriginal<typeof import("@/lib/composer/landing-image-store")>();
   return {
     ...actual,
-    putImage: vi.fn(() => Promise.resolve("prepared-image-hash")),
+    startImageWrite: () => ({
+      put: vi.fn(() => Promise.resolve("prepared-image-hash")),
+      end: () => undefined,
+    }),
   };
 });
 

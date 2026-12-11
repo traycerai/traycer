@@ -1,3 +1,4 @@
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -4769,4 +4770,50 @@ describe("local unary session", () => {
     }
     expect(followed.session).toBe(session);
   });
+});
+
+it("does not dispatch a queued local waiter after main's Clear advances during discovery", async () => {
+  const { factory, sockets } = makeFactory();
+  const client = makeClient(factory, 0);
+  const bearer = new MutableBearerLease("token-a", USER_A);
+  const owner = client.request(
+    "host.echo",
+    { message: "owner" },
+    optionsFor(bearer, new AbortController().signal, null, false, null),
+  );
+  let acceptedClear = 0;
+  const waiterSignal = guardHostDispatch(
+    new AbortController().signal,
+    () => acceptedClear === 0,
+  );
+  const waiter = client
+    .request(
+      "host.echo",
+      { message: "queued before Clear" },
+      optionsFor(bearer, waiterSignal, null, false, null),
+    )
+    .then(
+      (value) => ({ outcome: "sent", value }),
+      (error: unknown) => ({ outcome: "refused", error }),
+    );
+  const discovering = sockets[0];
+  if (discovering === undefined)
+    throw new Error("expected the discovering socket");
+  expect(sockets).toHaveLength(1);
+  acceptedClear = 1;
+  expect(waiterSignal.aborted).toBe(false);
+  await classify(discovering, sessionAck(true));
+  const sent = requestFrames(discovering);
+  const frame = sent[0];
+  if (frame === undefined) throw new Error("expected the owner's request");
+  respondEcho(discovering.socket, frame, "owner");
+  await expect(owner).resolves.toEqual({ echoed: "owner" });
+  const stale = sent[1];
+  if (stale !== undefined)
+    respondEcho(discovering.socket, stale, "queued before Clear");
+  expect(await waiter).toMatchObject({
+    outcome: "refused",
+    error: expect.any(HostRequestAbortedError),
+  });
+  expect(requestFrames(discovering)).toHaveLength(1);
 });

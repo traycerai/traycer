@@ -5,12 +5,15 @@ import {
 import {
   phaseIsTerminal,
   rollbackAllowedFrom,
+  type MigrationId,
   type MigrationJournal,
   type Sha256Digest,
 } from "@traycer/protocol/config/data-migration-contracts";
 import { dataBootstrapDir } from "@traycer/protocol/config/data-root";
 import { CLI_ERROR_CODES } from "../../runner/errors";
+import { sweepWindowsHandoffsAfterRecovery } from "../../service/windows-host-stop";
 import {
+  recoverAutomatic,
   restoreDamagedRecord,
   resumeMigration,
   rollbackMigration,
@@ -64,12 +67,61 @@ function readActive(bootstrapDir: string): ActiveRead {
 export async function dataRecover(
   deps: DataCommandDeps,
   input: {
+    readonly automatic: MigrationId | null;
     readonly rollback: boolean;
     readonly restoreRecord: boolean;
     readonly yes: boolean;
     readonly acceptSessionImpact: Sha256Digest | null;
   },
 ): Promise<DataCommandOutcome> {
+  const engine = deps.engine({
+    signal: deps.signal,
+    progress: engineProgressReporter(deps.io),
+  });
+
+  if (input.automatic !== null) {
+    if (input.rollback) {
+      return failed(
+        CLI_ERROR_CODES.INVALID_ARGUMENT,
+        "Use `traycer data recover --rollback` on its own to undo a move.",
+        null,
+        [],
+      );
+    }
+    if (
+      input.restoreRecord ||
+      input.acceptSessionImpact !== null ||
+      input.yes
+    ) {
+      return failed(
+        CLI_ERROR_CODES.INVALID_ARGUMENT,
+        "Remove `--automatic` to run recovery with other options.",
+        null,
+        [],
+      );
+    }
+    if (engine.moveTask === null) {
+      return failed(
+        CLI_ERROR_CODES.INVALID_ARGUMENT,
+        "`--automatic` is for Windows only. Run `traycer data recover`.",
+        null,
+        [],
+      );
+    }
+    const result = await recoverAutomatic(engine, input.automatic);
+    await sweepWindowsHandoffsAfterRecovery(engine.homeDir);
+    if (
+      result.kind === "stopped" &&
+      result.blockers[0]?.code === "coordinator-held"
+    ) {
+      return ok({ migrationId: input.automatic }, []);
+    }
+    return settleMigrationRun(deps, engine, result, {
+      prompt: false,
+      fromStart: false,
+    });
+  }
+
   if (input.rollback && input.restoreRecord) {
     return failed(
       CLI_ERROR_CODES.INVALID_ARGUMENT,
@@ -79,11 +131,6 @@ export async function dataRecover(
     );
   }
   const active = readActive(dataBootstrapDir(deps.homeDir));
-  const engine = deps.engine({
-    signal: deps.signal,
-    progress: engineProgressReporter(deps.io),
-  });
-
   if (input.restoreRecord) {
     if (
       active.kind !== "damaged-selector" &&
@@ -133,10 +180,24 @@ export async function dataRecover(
       [],
     );
   }
-  if (active.kind === "none" || phaseIsTerminal(active.journal.phase)) {
+  if (active.kind === "none") {
     return ok({ migrationId: null }, ["No data migration needs recovery."]);
   }
   const journal = active.journal;
+  if (phaseIsTerminal(journal.phase)) {
+    const result = await resumeMigration(engine, {
+      acceptedSessionImpactDigest: null,
+      reviewImpact: false,
+    });
+    if (result.kind === "done" && result.handoff !== undefined)
+      return settleMigrationRun(deps, engine, result, {
+        prompt: false,
+        fromStart: false,
+      });
+    return result.kind === "stopped"
+      ? stoppedOutcome(result, [])
+      : ok({ migrationId: null }, ["No data migration needs recovery."]);
+  }
   if (
     input.rollback &&
     journal.phase !== "rollback-requested" &&
@@ -151,21 +212,20 @@ export async function dataRecover(
         : [],
     );
   }
-  const plan =
-    input.rollback || journal.phase === "rollback-requested"
-      ? journal.phase === "planned"
-        ? `Roll back the planned move to ${journal.destination.path}. Nothing has been copied and the old folder has not been written; the destination folder it created is removed if still empty, and its record stays in ~/.traycer-bootstrap.`
-        : `Put everything back in ${journal.source.path}, undoing the move to ${journal.destination.path}.`
-      : `Continue the move from ${journal.source.path} to ${journal.destination.path} (now at: ${journal.phase}).`;
-  const refusal = await confirmOrRefuse(
-    deps,
-    input.yes,
-    [`Migration ${journal.id}`, plan],
-    "Go ahead?",
-  );
-  if (refusal !== null) return refusal;
-  // Same contract as `migrate`: only an ordinary interactive run prompts.
-  const prompt = deps.io.interactive && !input.yes;
+  const prompt =
+    journal.phase === "planned" && deps.io.interactive && !input.yes;
+  if (journal.phase === "planned") {
+    const plan = input.rollback
+      ? `Discard the planned move to ${journal.destination.path}.`
+      : `Continue the move from ${journal.source.path} to ${journal.destination.path}.`;
+    const refusal = await confirmOrRefuse(
+      deps,
+      input.yes,
+      [`Migration ${journal.id}`, plan],
+      "Go ahead?",
+    );
+    if (refusal !== null) return refusal;
+  }
   const result = input.rollback
     ? await rollbackMigration(engine)
     : await resumeMigration(engine, {

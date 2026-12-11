@@ -1,3 +1,4 @@
+import { invokeRunnerHost } from "./runner-host-invoke";
 import { ipcRenderer } from "electron";
 import {
   RunnerHostEvent,
@@ -50,7 +51,7 @@ export function buildMenuBridge(): MenuBridgeSurface {
     requestId: string,
     decision: WindowReloadDecision,
   ): Promise<void> => {
-    await ipcRenderer.invoke(RunnerHostInvoke.menuExecuteItem, {
+    await invokeRunnerHost(RunnerHostInvoke.menuExecuteItem, {
       kind: "windowReloadDecision",
       requestId,
       decision,
@@ -76,7 +77,7 @@ export function buildMenuBridge(): MenuBridgeSurface {
     menu: {
       platform: readDesktopRuntimePlatform(),
       getSnapshot: () =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.menuGetSnapshot,
         ) as Promise<DesktopMenuSnapshot>,
       executeItem: (revision, itemId, modality) => {
@@ -104,7 +105,7 @@ export function buildMenuBridge(): MenuBridgeSurface {
               : "This application menu action is unavailable.";
           return Promise.reject(new Error(message));
         }
-        return ipcRenderer.invoke(
+        return invokeRunnerHost(
           RunnerHostInvoke.menuExecuteItem,
           revision,
           itemId,
@@ -118,7 +119,7 @@ export function buildMenuBridge(): MenuBridgeSurface {
         });
       },
       requestWindowReload: async (ignoreCache) => {
-        await ipcRenderer.invoke(RunnerHostInvoke.menuExecuteItem, {
+        await invokeRunnerHost(RunnerHostInvoke.menuExecuteItem, {
           kind: "requestWindowReload",
           ignoreCache,
         });
@@ -149,7 +150,7 @@ export function buildMenuBridge(): MenuBridgeSurface {
       onCommand: (handler) =>
         subscribe<MenuCommandPayload>(RunnerHostEvent.menuCommand, handler),
       openTopLevel: (menuId, anchorX, anchorY) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.menuOpenTopLevel,
           menuId,
           anchorX,

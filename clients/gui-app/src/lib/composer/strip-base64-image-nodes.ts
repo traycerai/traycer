@@ -3,7 +3,7 @@
  *
  * In-memory composer content is CANONICAL and deliberately keeps a paste's
  * still-pending `b64content` node: that node IS the work token its background
- * prepare+hash+`putImage` job is keyed on, and a remount re-ingests it. What
+ * prepare+hash+`LandingImageWrite.put` job is keyed on, and a remount re-ingests it. What
  * must never carry base64 is anything written to LOCAL STORAGE — the persisted
  * drafts and the desktop per-window projection — because that is where a single
  * paste turned into multi-megabyte writes that then reloaded on every launch.

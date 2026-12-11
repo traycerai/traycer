@@ -63,7 +63,12 @@ vi.mock("@/lib/host", async (importOriginal) => {
     ...actual,
     useHostBinding: () => ({
       auth: mocks.auth,
-      directory: { refresh: mocks.refreshDirectory },
+      directory: {
+        refresh: mocks.refreshDirectory,
+        findById: () => null,
+        getLocalHostId: () => null,
+        onChange: () => ({ dispose: () => undefined }),
+      },
     }),
   };
 });
@@ -71,7 +76,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostMethodSupport: () => true,
 }));
-vi.mock("@/hooks/bots/use-environment-host-read-query", () => ({
+vi.mock("@/hooks/environment/use-environment-host-read-query", () => ({
   useEnvironmentHostReadQuery: () => ({
     kind: "binding",
     query: { isError: false, data: undefined },
@@ -97,7 +102,8 @@ function ownershipResult(): HostOwnershipResult {
       hostId: mockLocalHostEntry.hostId,
       owner: TEAM_OWNER,
       kind: "personal",
-      remoteAccess: false,
+      sharingGeneration: null,
+      environmentId: null,
     },
   };
 }

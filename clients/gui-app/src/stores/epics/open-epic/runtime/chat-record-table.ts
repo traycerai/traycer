@@ -230,22 +230,131 @@ function recordKey(ownerUserId: string, chatId: string): string {
  * and reaching for `origin` here would waive nothing while silently comparing
  * write authority.
  *
- * The stale-replica trap that motivated the twin's key cannot be reached
- * through this one: every inbox replica is stamped `docResident: false` by that
- * resolver, so both sides being `true` already means both are local rows.
+ * ## 3. Same-revision creator provenance
  *
- * SNAPSHOT-ONLY, like the twin's, and load-bearing for both clauses. The
- * revision test is what stops an answer already in flight from clobbering a row
- * a later delta advanced (`record-table.ts` says so at the fence), and a delta
- * arriving out of order is not a fresher read of anything.
+ * For one viewer, an equal-revision `own` stamp is monotonic: list minor 1.9
+ * adds the saved creator fact that older list/stream versions report as
+ * `foreign`. A later legacy answer cannot revoke that fact. Account changes
+ * demote retained rows before merging the next viewer's answer, and a higher
+ * revision follows the ordinary revision ordering.
+ *
+ * Equal-revision creator changes keep the own stamp and admit a known home.
+ * A confirmed point read can also carry archive facts through the existing
+ * unknown-home waiver. Snapshot archive changes follow revision ordering.
  */
+function isSameRevisionCreatorOwnershipChange(
+  candidate: HeldChatRecordRow,
+  held: HeldChatRecordRow,
+): boolean {
+  return (
+    candidate.revision === held.revision &&
+    candidate.originHostId === held.originHostId &&
+    candidate.ownerUserId.startsWith("env_") &&
+    candidate.origin !== held.origin
+  );
+}
+
+function preserveEqualRevisionCreatorOwnership(
+  candidate: HeldChatRecordRow,
+  held: HeldChatRecordRow | null,
+): HeldChatRecordRow {
+  if (held === null || !isSameRevisionCreatorOwnershipChange(candidate, held)) {
+    return candidate;
+  }
+  return {
+    ...held,
+    origin: "own",
+    docResident: held.docResident ?? candidate.docResident,
+  };
+}
+
+function preserveEqualRevisionCreatorPointRead(
+  candidate: HeldChatRecordRow,
+  held: HeldChatRecordRow | null,
+): HeldChatRecordRow {
+  const preserved = preserveEqualRevisionCreatorOwnership(candidate, held);
+  return held !== null &&
+    held.docResident === null &&
+    isSameRevisionCreatorOwnershipChange(candidate, held)
+    ? {
+        ...preserved,
+        archived: candidate.archived,
+        archivedAt: candidate.archivedAt,
+      }
+    : preserved;
+}
+
+function snapshotReplacesHeld(
+  candidate: HeldChatRecordRow,
+  held: HeldChatRecordRow,
+): boolean {
+  if (isSameRevisionCreatorOwnershipChange(candidate, held)) return true;
+  if (held.docResident === null) return true;
+  if (held.docResident && candidate.docResident === true) return true;
+  return candidate.revision > held.revision;
+}
+
+/**
+ * The delta path's bare guard: a strictly newer revision, or a same-revision
+ * creator ownership change, replaces the row.
+ */
+function upsertReplacesHeld(
+  candidate: HeldChatRecordRow,
+  held: HeldChatRecordRow,
+): boolean {
+  return (
+    candidate.revision > held.revision ||
+    isSameRevisionCreatorOwnershipChange(candidate, held)
+  );
+}
+
+/**
+ * Whether `candidate` states the kind `held` is missing at the same revision:
+ * a row held from a reply that did not carry it. A chat's kind is written
+ * once, so a row of the same revision fills it and never replaces it.
+ */
+function fillsMissingKind(
+  candidate: HeldChatRecordRow,
+  held: HeldChatRecordRow,
+): boolean {
+  return (
+    candidate.revision === held.revision &&
+    held.chatKind === undefined &&
+    candidate.chatKind !== undefined
+  );
+}
+
+/**
+ * An admitted `candidate` as it lands on `held`. A chat's kind is written
+ * once, so a held kind survives every replacement. A row admitted only to
+ * state a missing kind at the held revision ({@link fillsMissingKind}) fills
+ * it and moves no other held field.
+ */
+function landedChatRow(
+  candidate: HeldChatRecordRow,
+  held: HeldChatRecordRow | undefined,
+  replacesHeld: (
+    candidate: HeldChatRecordRow,
+    held: HeldChatRecordRow,
+  ) => boolean,
+): HeldChatRecordRow {
+  if (held === undefined) return candidate;
+  if (!replacesHeld(candidate, held)) {
+    return { ...held, chatKind: candidate.chatKind };
+  }
+  return held.chatKind === undefined || held.chatKind === candidate.chatKind
+    ? candidate
+    : { ...candidate, chatKind: held.chatKind };
+}
+
+/** {@link snapshotReplacesHeld}, or a same-revision row filling a missing kind. */
 function chatRowSupersedesOnSnapshot(
   candidate: HeldChatRecordRow,
   held: HeldChatRecordRow,
 ): boolean {
-  if (held.docResident === null) return true;
-  if (held.docResident && candidate.docResident === true) return true;
-  return candidate.revision > held.revision;
+  return (
+    snapshotReplacesHeld(candidate, held) || fillsMissingKind(candidate, held)
+  );
 }
 
 export function createChatRecordTable(
@@ -345,6 +454,16 @@ export function createChatRecordTable(
    * with a profile signed in.
    */
   let answeredForViewer: string | null = null;
+  let applyingViewerChange = false;
+  /** While a new viewer's answer lands, a same-revision row whose origin moved replaces the held one. */
+  const viewerChangeReplacesHeld = (
+    candidate: HeldChatRecordRow,
+    held: HeldChatRecordRow,
+  ): boolean =>
+    applyingViewerChange &&
+    candidate.revision === held.revision &&
+    candidate.originHostId === held.originHostId &&
+    candidate.origin !== held.origin;
   const stampIfUnanswered = (): void => {
     if (answeredForViewer === null) answeredForViewer = getCurrentUserId();
   };
@@ -469,16 +588,31 @@ export function createChatRecordTable(
           currentUserId,
           answeredForViewer,
         ),
-      supersedesOnSnapshot: chatRowSupersedesOnSnapshot,
+      supersedesOnSnapshot: (candidate, held) =>
+        viewerChangeReplacesHeld(candidate, held) ||
+        chatRowSupersedesOnSnapshot(candidate, held),
       /**
        * The bare guard, and deliberately NOT the snapshot rule - the twin
        * shares one function across both paths and this plane must not. Neither
        * waiver above survives here: both rest on "a later ANSWER is a fresher
        * read of the same map", and a delta is not a read of that map at all.
-       * See {@link chatRowSupersedesOnSnapshot}'s closing section.
+       * See {@link snapshotReplacesHeld}'s closing section. A same-revision
+       * row that fills a missing kind lands on both paths: it arrives merged
+       * into the held row and moves nothing else.
        */
       supersedesOnUpsert: (candidate, held) =>
-        candidate.revision > held.revision,
+        upsertReplacesHeld(candidate, held) ||
+        fillsMissingKind(candidate, held),
+      landedRow: (candidate, held, rule) =>
+        landedChatRow(
+          candidate,
+          held,
+          rule === "snapshot"
+            ? (row, heldRow) =>
+                viewerChangeReplacesHeld(row, heldRow) ||
+                snapshotReplacesHeld(row, heldRow)
+            : upsertReplacesHeld,
+        ),
       recency: {
         // The patch addresses the same owner-scoped identity the rows are
         // keyed by - `id` on the wire is this plane's `chatId`.
@@ -489,7 +623,7 @@ export function createChatRecordTable(
          * worth saying here: a patch is a registry quiet write, it says
          * nothing about the home, and stamping one would either state a home
          * nothing decided or retract the one the last answer stated - see
-         * {@link chatRowSupersedesOnSnapshot}'s first clause, which exists
+         * {@link snapshotReplacesHeld}'s first clause, which exists
          * because an unknown home closes every write affordance on the row.
          *
          * `revision` is untouched for a reason of the shared table's rather
@@ -609,16 +743,27 @@ export function createChatRecordTable(
     // The list states the home for every row it carries, so the answer is
     // authoritative and the held row takes it verbatim.
     applyRecords: (records, issuedAtSeq) => {
-      answeredForViewer = getCurrentUserId();
+      const nextViewer = getCurrentUserId();
+      applyingViewerChange = answeredForViewer !== nextViewer;
+      if (applyingViewerChange) {
+        table.mapRetainedRows((row) =>
+          row.origin === "own" && row.ownerUserId !== nextViewer
+            ? { ...row, origin: "foreign" }
+            : row,
+        );
+      }
+      answeredForViewer = nextViewer;
       // The answer the provisional rows stood in for.
       provisional.retire();
-      return published(
+      const result = published(
         table.applySnapshot(
           records.flatMap<HeldChatRecordRow>((record) => {
-            if (!confirmedDeletions.has(identityKey(record))) return [record];
             const held = table.retainedRow(
               recordKey(record.ownerUserId, record.chatId),
             );
+            if (!confirmedDeletions.has(identityKey(record))) {
+              return [preserveEqualRevisionCreatorOwnership(record, held)];
+            }
             // A stale deleted-host row says nothing about a same-id peer's omission.
             return held !== null && held.originHostId !== record.originHostId
               ? [held]
@@ -627,6 +772,8 @@ export function createChatRecordTable(
           issuedAtSeq,
         ),
       );
+      applyingViewerChange = false;
+      return result;
     },
 
     applyTouches: (patches) => {
@@ -648,7 +795,11 @@ export function createChatRecordTable(
             return published(table.republish());
           }
         }
-        return published(table.applyPointRead(mutation.record));
+        return published(
+          table.applyPointRead(
+            preserveEqualRevisionCreatorPointRead(mutation.record, held),
+          ),
+        );
       }
       confirmedDeletions.add(identityKey(mutation));
       confirmedDeletionsOnHost.add(
@@ -711,10 +862,10 @@ export function createChatRecordTable(
       const heldHome = held === null ? null : held.docResident;
       return published(
         table.applyUpsert(
-          {
-            ...delta.record,
-            docResident: heldHome,
-          },
+          preserveEqualRevisionCreatorOwnership(
+            { ...delta.record, docResident: heldHome },
+            held,
+          ),
           // A chat this table has never held, and the stream row cannot state
           // a home. So this apply INTRODUCES a row whose home is unknown, and
           // `routeChatWrite` reads that as "unavailable" - rename, archive,

@@ -1,7 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Smartphone } from "lucide-react";
-import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type {
   HostPageCloseReason,
@@ -9,16 +8,9 @@ import type {
 } from "@traycer-clients/shared/platform/host-page-view";
 import type { HostResourceScope } from "@traycer/protocol/host/resource-scope";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
-import {
-  LOOPBACK_GRANT_CREATE_METHOD,
-  LOOPBACK_GRANT_RELEASE_METHOD,
-} from "@traycer/protocol/host/loopback-tunnel";
-import { LOOPBACK_TUNNEL_OPEN_METHOD } from "@traycer/protocol/host/tunnel-stream";
+import { LOOPBACK_SESSION_TUNNEL_OPEN_METHOD } from "@traycer/protocol/host/tunnel-stream";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
-import type { HostRpcRegistry } from "@/lib/host";
-import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useHostPageViewSupportQuery } from "@/hooks/runner/use-host-page-view-support-query";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { HostPageConnection } from "@/lib/browser-view/open-on-phone/host-page-connector";
@@ -36,7 +28,7 @@ const FAILED = "Couldn't open the page on this phone.";
  * origin, when the page is one its host serves on its own loopback. Shown
  * only where all of it can work: an installed app whose OS and web view can
  * route the page through the in-app proxy, a task the person may edit, and a
- * host that offers the loopback grant and tunnel over this session.
+ * host that offers the session's loopback tunnel.
  */
 export function OpenOnThisPhoneButton(props: OpenOnThisPhoneProps) {
   // Ahead of every host hook: a shell with no native view mounts none of them.
@@ -60,45 +52,29 @@ function OpenOnThisPhoneAction(
   const editable = isEditableRole(
     useMaybeEpicStore((state) => state.permissionRole, null),
   );
-  const createSupported = useHostSupportsMethod(
-    props.hostId,
-    LOOPBACK_GRANT_CREATE_METHOD,
-  );
-  const releaseSupported = useHostSupportsMethod(
-    props.hostId,
-    LOOPBACK_GRANT_RELEASE_METHOD,
-  );
   const tunnelSupport = useStreamMethodSupportFor(
     props.streamClient,
-    LOOPBACK_TUNNEL_OPEN_METHOD,
+    LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
   );
-  const hostClient = useHostClientForHostId(props.hostId);
   const deviceSupport = useHostPageViewSupportQuery(bridge).data ?? null;
   const open = useMutation({
     mutationKey: browserMutationKeys.openOnPhone(props.hostId),
     retry: false,
     mutationFn: async (target: {
       readonly bridge: HostPageViewBridge;
-      readonly epicId: string;
-      readonly hostClient: HostClient<HostRpcRegistry>;
       readonly streamClient: IHostStreamClient<HostStreamRpcRegistry>;
       readonly url: string;
     }) => {
-      const { bridge, epicId, hostClient, streamClient } = target;
+      const { bridge, streamClient } = target;
       const connection = new HostPageConnection({
-        epicId,
-        createGrant: () =>
-          hostClient.request(LOOPBACK_GRANT_CREATE_METHOD, { epicId }),
-        releaseGrant: (grantId) =>
-          hostClient.request(LOOPBACK_GRANT_RELEASE_METHOD, { grantId }),
         openStream: (request) =>
-          streamClient.subscribe(LOOPBACK_TUNNEL_OPEN_METHOD, request),
+          streamClient.subscribe(LOOPBACK_SESSION_TUNNEL_OPEN_METHOD, request),
       });
       let reason: HostPageCloseReason;
       try {
         reason = await bridge.open(target.url, connection.connect);
       } finally {
-        // The button settles with dismissal. The grant stays alive while orderly tunnels drain.
+        // The button settles with dismissal; orderly tunnels drain after it.
         void connection.release();
       }
       // Something the person did not do stopped the view: the device, the
@@ -118,10 +94,7 @@ function OpenOnThisPhoneAction(
     deviceSupport === null ||
     epicId === null ||
     !editable ||
-    !createSupported ||
-    !releaseSupported ||
     tunnelSupport !== "supported" ||
-    hostClient === null ||
     streamClient === null ||
     !isOpenableLoopbackPage(props.url, deviceSupport)
   ) {
@@ -144,8 +117,6 @@ function OpenOnThisPhoneAction(
         onClick={() =>
           open.mutate({
             bridge,
-            epicId,
-            hostClient,
             streamClient,
             url: props.url,
           })

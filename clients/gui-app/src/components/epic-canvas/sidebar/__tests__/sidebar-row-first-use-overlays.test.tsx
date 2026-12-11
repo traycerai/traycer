@@ -123,24 +123,11 @@ vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
 }));
 
 vi.mock(
-  "@/hooks/notifications/use-host-notification-indicators-query",
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import("@/hooks/notifications/use-host-notification-indicators-query")
-      >();
-    const { EMPTY_INDICATOR_STATE_RESPONSE } =
-      await import("@/stores/notifications/notification-indicator-state");
-    const frozen = {
-      data: EMPTY_INDICATOR_STATE_RESPONSE,
-      copy: { kind: "released" as const },
-      isPending: false,
-      isFetching: false,
-      error: null,
-      refetch: (): Promise<void> => Promise.resolve(),
-    } as const;
-    return { ...actual, useHostNotificationIndicators: () => frozen };
-  },
+  "@/hooks/notifications/use-fleet-notification-indicators",
+  async (importOriginal) =>
+    (await import("./chat-tree-host-mocks")).notificationIndicatorsMock(
+      importOriginal,
+    ),
 );
 
 vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => {
@@ -512,8 +499,26 @@ function openSeededStore(
   return handle;
 }
 
+/**
+ * The task's chats, each stating its kind, as a labelled chat does: a chat
+ * with no kind and no update result is read-only until its host has checked
+ * it, and its row says so, which is not what these cases are about.
+ */
 function createSession(): OpenedStoreForTest {
-  return openSeededStore(seedDoc(), null);
+  const handle = openSeededStore(seedDoc(), null);
+  const { chats } = handle.store.getState();
+  handle.store.setState({
+    chats: {
+      ...chats,
+      byId: Object.fromEntries(
+        Object.entries(chats.byId).map(([id, chat]) => [
+          id,
+          { ...chat, chatKind: "bot" as const },
+        ]),
+      ),
+    },
+  });
+  return handle;
 }
 
 function createArtifactSession(ticketStatus: number): OpenedStoreForTest {

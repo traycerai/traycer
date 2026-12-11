@@ -44,6 +44,9 @@ import {
   stageDraftImageHandoff,
 } from "@/lib/composer/landing-image-move";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   readStagedSandbox,
   useStagedSandboxStore,
@@ -112,8 +115,14 @@ function baseBridgeFields(): Omit<
     },
     authSession: {
       get: () =>
-        Promise.resolve({ status: "signed-out", token: null, profile: null }),
-      set: () => Promise.resolve({ outcome: "accepted" as const }),
+        Promise.resolve({
+          status: "signed-out",
+          token: null,
+          profile: null,
+          credentialVersion: 0,
+        }),
+      set: () =>
+        Promise.resolve({ outcome: "accepted" as const, credentialVersion: 0 }),
       onChange: () => ({ dispose: () => undefined }),
     },
   };
@@ -178,6 +187,28 @@ function seedDraftTab(draftId: string): void {
   });
 }
 
+/** A New task draft's marker. */
+const TASK_INTRO: LandingDraftIntro = {
+  kind: "task",
+  environment: {
+    id: "personal",
+    bucket: "personal",
+    ownerId: null,
+    hostId: null,
+  },
+  badgeColor: null,
+  openedAt: 1,
+  accountId: null,
+  hostId: null,
+};
+
+function typed(text: string): JsonContent {
+  return {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  };
+}
+
 let flowRef: DraftNewWindowFlow | null = null;
 
 function FlowHarness({
@@ -228,6 +259,7 @@ describe("useDraftOpenInNewWindowFlow", () => {
 
   afterEach(() => {
     cleanup();
+    draftRuntimeRegistry.resetForTesting();
     useTabsStore.setState(useTabsStore.getInitialState(), true);
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
     useStagedSandboxStore.setState({ bySurface: {} });
@@ -565,6 +597,87 @@ describe("useDraftOpenInNewWindowFlow", () => {
     expect(readStagedSandbox(surfaceKey)).toBeNull();
   });
 
+  it.each([
+    ["a New task draft leaves no copy behind", "draft-intro", true, []],
+    [
+      "an ordinary draft is kept closed, as a close keeps it",
+      "draft-plain",
+      false,
+      ["draft-plain"],
+    ],
+  ] as const)(
+    "after a move of a typed draft: %s",
+    async (_name, draftId, deviceOnly, left) => {
+      seedDraftTab(draftId);
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(draftId, typed("Typed"), null);
+      if (deviceOnly) {
+        useLandingDraftStore.getState().setDraftIntro(draftId, TASK_INTRO);
+      }
+      const windows = buildControllableDraftMoveBridge();
+      renderFlow(windows.bridge, draftPathname(draftId));
+      await flush();
+      act(() => {
+        flowRef?.requestOpenInNewWindow({ draftId: draftId });
+      });
+      await flush();
+
+      act(() => {
+        windows.resolve({ result: "moved", windowId: "window-b" });
+      });
+      await flush();
+
+      expect(useLandingDraftStore.getState().drafts.map((d) => d.id)).toEqual(
+        left,
+      );
+      expect(useTabsStore.getState().items).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["written to the draft", "draft-typed-on", false],
+    ["still in its editor", "draft-typed-in-editor", true],
+  ] as const)(
+    "after a move of a New task draft typed into while its window opened (%s): it is kept closed with what was typed",
+    async (_name, draftId, inEditor) => {
+      seedDraftTab(draftId);
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(draftId, typed("Typed"), null);
+      useLandingDraftStore.getState().setDraftIntro(draftId, TASK_INTRO);
+      const windows = buildControllableDraftMoveBridge();
+      renderFlow(windows.bridge, draftPathname(draftId));
+      await flush();
+      act(() => {
+        flowRef?.requestOpenInNewWindow({ draftId: draftId });
+      });
+      await flush();
+      expect(windows.requestedDraftIds).toEqual([draftId]);
+
+      // The new window is slow to open, and typing goes on in this one.
+      if (inEditor) {
+        draftRuntimeRegistry
+          .attach(draftId)
+          ?.setSnapshot(typed("Typed more"), null);
+      } else {
+        useLandingDraftStore
+          .getState()
+          .setDraftContent(draftId, typed("Typed more"), null);
+      }
+      act(() => {
+        windows.resolve({ result: "moved", windowId: "window-b" });
+      });
+      await flush();
+
+      const left = useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === draftId);
+      expect(left?.content).toEqual(typed("Typed more"));
+      expect(useTabsStore.getState().items).toEqual([]);
+    },
+  );
+
   it("leaves the draft open when the move IPC resolves not-found, and discards the staged handoff", async () => {
     seedDraftTab("draft-c");
     const windows = buildControllableDraftMoveBridge();
@@ -606,7 +719,7 @@ describe("useDraftOpenInNewWindowFlow", () => {
     });
     await flush();
 
-    // A pasted image whose `putImage` has not landed yet has no hash to stage
+    // A pasted image whose `LandingImageWrite.put` has not landed yet has no hash to stage
     // and is stripped from the projection, so a move started here would carry
     // the draft over without it and then close the only copy that had it.
     expect(vi.mocked(stageDraftImageHandoff)).not.toHaveBeenCalled();

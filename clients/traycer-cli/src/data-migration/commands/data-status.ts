@@ -1,3 +1,4 @@
+import { readMoveReason } from "../engine/move-reason";
 import {
   evaluateStartupGate,
   listMigrationJournalIdsSync,
@@ -279,6 +280,7 @@ export async function dataStatus(
       continue;
     }
     const journal = read.journal;
+    const reason = readMoveReason(bootstrapDir, journal.id);
     const entry: Record<string, unknown> = {
       id: journal.id,
       kind: "valid",
@@ -286,11 +288,13 @@ export async function dataStatus(
       active: journal.id === activeId,
       source: journal.source.path,
       destination: journal.destination.path,
+      ...(reason === null ? {} : { stopReason: reason }),
       rollbackAllowed:
         journal.phase === "rollback-requested" ||
         rollbackAllowedFrom(journal.phase),
     };
     const relevant =
+      reason !== null ||
       journal.id === activeId ||
       !phaseIsTerminal(journal.phase) ||
       (journal.phase === "complete" &&
@@ -307,16 +311,24 @@ export async function dataStatus(
       // A discarded or never-allocated destination needs nothing more.
       if (leftover === null || leftover.kind !== "same") {
         entry.destinationLeftover = leftover?.kind ?? "unverifiable";
-        migrations.push(entry);
-        continue;
+        if (reason === null) {
+          migrations.push(entry);
+          continue;
+        }
+      } else {
+        entry.destinationLeftover = "present";
       }
-      entry.destinationLeftover = "present";
     }
     text.push(
       `Migration ${journal.id}: ${journal.phase}`,
       `  from ${journal.source.path}`,
       `  to   ${journal.destination.path}`,
     );
+    if (reason !== null) {
+      text.push(`  ${reason.message}`);
+      if (reason.digest !== null)
+        text.push(`  Session impact digest: ${reason.digest}`);
+    }
     try {
       entry.pointer = pointerState(bootstrapDir, journal);
     } catch {
@@ -364,7 +376,10 @@ export async function dataStatus(
         );
       }
     }
-    const next = nextStepLines(journal);
+    const next =
+      journal.phase === "rolled-back" && entry.destinationLeftover !== "present"
+        ? []
+        : nextStepLines(journal);
     if (next.length > 0) text.push("Next:", ...next);
     migrations.push(entry);
   }

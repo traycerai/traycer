@@ -31,16 +31,24 @@ import {
   parkedActivationRelaunchable,
 } from "../host/parked-activation-relaunch";
 import { describeUpdateLockHolder } from "../host/update-contender";
+import { readWindowsHostHandoffFailure } from "../service/windows-host-stop";
+import type { HostHandoffStatus } from "../service/windows-handoff-record";
 import { makeColorizer, shouldUseColor, type Colorizer } from "../runner/ansi";
 import type { Environment } from "../runner/environment";
 import type { CommandFn, CommandResult } from "../runner/runner";
 import type { RuntimeContext } from "../runner/runtime";
+import {
+  readServingState,
+  servingStateMessage,
+  type ServingState,
+} from "../host/serving-state";
 
 const BOOTSTRAP_LOG_TAIL_LINES = 80;
 const RECENT_ACTIVITY_ROWS = 6;
 
 interface HostStatusOutput {
   readonly running: boolean;
+  readonly servingState: ServingState | null;
   readonly pidMetadata: HostPidMetadata | null;
   readonly bootstrapMarkers: readonly BootstrapLogEntry[];
   readonly bootstrapLogPath: string;
@@ -86,6 +94,7 @@ interface HostStatusOutput {
    * this is the only thing here that moves while one runs.
    */
   readonly updateLockHolder: string | null;
+  readonly lastHandoffFailure?: HostHandoffStatus;
 }
 
 export interface HostStatusUpdateAttempt {
@@ -197,8 +206,12 @@ export const hostStatusCommand: CommandFn = async (
     ctx.runtime.environment,
   );
   const hostHome = hostHomeDir(ctx.runtime.environment);
+  const lastHandoffFailure = await readWindowsHostHandoffFailure();
   const output: HostStatusOutput = {
     running,
+    servingState: running
+      ? await readServingState(ctx.runtime.environment, pidMetadata)
+      : null,
     pidMetadata,
     bootstrapMarkers: markers,
     bootstrapLogPath: bootstrapLogPath(ctx.runtime.environment),
@@ -212,6 +225,7 @@ export const hostStatusCommand: CommandFn = async (
     lastUpdateAttempt: await readHostUpdateLastAttempt(hostHome),
     lastDownloadFailure: await readHostDownloadFailure(hostHome),
     updateLockHolder: await readUpdateLockHolder(ctx.runtime.environment),
+    ...(lastHandoffFailure === null ? {} : { lastHandoffFailure }),
   };
 
   return {
@@ -256,7 +270,15 @@ function renderHumanStatus(
 
   if (output.running && output.pidMetadata !== null) {
     const m = output.pidMetadata;
-    lines.push(`${c.green("●")} ${c.bold("Traycer host is running")}`);
+    lines.push(
+      `${c.green("●")} ${c.bold(output.servingState?.state === "not_serving" ? "Traycer host is running but not serving" : "Traycer host is running")}`,
+    );
+    if (output.servingState?.state === "not_serving")
+      lines.push(servingStateMessage(output.servingState));
+    else if (output.servingState?.state === "unknown")
+      lines.push(
+        "This computer is running, but whether it is serving is unknown. Run `traycer host doctor`.",
+      );
     lines.push("");
     lines.push(
       ...kvBlock(c, [
@@ -309,6 +331,26 @@ function renderHumanStatus(
     lines.push("");
     lines.push(c.bold("Last update"));
     lines.push(...kvBlock(c, lastUpdateRows(c, output.lastUpdateAttempt)));
+  }
+
+  if (output.lastHandoffFailure !== undefined) {
+    const status = output.lastHandoffFailure;
+    if ("command" in status) {
+      const { command, kind, message, incompleteReason } = status;
+      const result =
+        kind === "no-relaunch"
+          ? "finished without relaunching"
+          : "did not finish";
+      const prefix =
+        incompleteReason === undefined ? "The last" : "Recorded outcome.";
+      const note = incompleteReason === undefined ? "" : ` ${incompleteReason}`;
+      lines.push(
+        "",
+        `${prefix} \`traycer ${command}\` ${result}: ${message}${note}`,
+      );
+    } else {
+      lines.push("", status.message);
+    }
   }
 
   if (output.lastDownloadFailure !== null) {

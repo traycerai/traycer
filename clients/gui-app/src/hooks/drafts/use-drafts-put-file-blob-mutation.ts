@@ -23,7 +23,7 @@ import { draftsMutationKeys } from "@/lib/query-keys";
  *   rather than letting that host strip `kind` and keep the bytes as an image.
  * - The two-minute budget is the one the policy table declares for the
  *   method; up to 22 MB of base64 rides one request.
- * - The caller's signal abandons the upload when the person removes the chip.
+ * - The caller's signal abandons the upload when the chip is removed or its draft is cleared.
  *
  * No toast here: the upload queue (`lib/composer/file-attachment-upload.ts`)
  * owns what a failure says, because the same failure reads differently at
@@ -44,6 +44,7 @@ export function useDraftsPutFileBlob(): UseMutationResult<
     method: "drafts.putBlob",
     responseTimeoutMs: DRAFT_BLOB_PUT_RESPONSE_TIMEOUT_MS,
     signalFor: (variables) => variables.signal,
+    dispatchSignalFor: (variables) => variables.signal,
     idempotencyKey: (variables) => filePutIdempotencyKey(variables.request),
     requiredHostMethodVersion: () => PUT_BLOB_FILE_FLOOR,
     mapVariables: (variables) => variables.request,

@@ -1,4 +1,12 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -11,10 +19,12 @@ import { readFileImage } from "../ledger";
 import {
   checkExternalActionChains,
   externalActionStage,
-  reconcileExternalAction,
+  reconcileExternalAction as reconcileWithRoots,
   verifySettledExternalActions,
   type ExternalActionOutcome,
 } from "../reconcile";
+
+const reconcileExternalAction = reconcileWithRoots.bind(null, []);
 
 let dir = "";
 beforeEach(async () => {
@@ -57,6 +67,42 @@ function settledAction(outcome: ExternalActionOutcome): ExternalAction {
 }
 
 describe("reconcileExternalAction (file-image adapter, forward)", () => {
+  it("settles existing images through a linked parent and refuses a write through it", async () => {
+    const root = join(await realpath(dir), "data");
+    const external = join(dir, "outside");
+    const alias = join(root, "alias");
+    const alternateRoot = join(dir, "alternate-root");
+    await Promise.all([mkdir(root), mkdir(external)]);
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    await symlink(root, alternateRoot, linkType);
+    await symlink(await realpath(external), alias, linkType);
+    const externalFile = join(external, "launcher.vbs");
+    await writeFile(externalFile, BEFORE);
+    const action = plan(
+      join(alternateRoot, "alias", "launcher.vbs"),
+      BEFORE,
+      AFTER,
+    );
+    const reconcile = reconcileWithRoots.bind(null, [root]);
+    const abandoned = await reconcile(action, "inverse", [action]);
+    expect(settledAction(abandoned).state).toBe("abandoned");
+    await expect(reconcile(action, "forward", [action])).rejects.toMatchObject({
+      blockers: [{ code: "service-path-alias", object: alias }],
+    });
+    expect(await readFile(externalFile)).toEqual(BEFORE);
+
+    await writeFile(externalFile, AFTER);
+    const recorded = await reconcile(action, "forward", [action]);
+    const applied = settledAction(recorded);
+    expect(applied.state).toBe("applied");
+    await expect(
+      reconcile(applied, "inverse", [applied]),
+    ).rejects.toMatchObject({
+      blockers: [{ code: "service-path-alias", object: alias }],
+    });
+    expect(await readFile(externalFile)).toEqual(AFTER);
+  });
+
   it("applies a planned action whose object still shows the before image", async () => {
     const path = join(dir, "launcher.vbs");
     await writeFile(path, BEFORE);

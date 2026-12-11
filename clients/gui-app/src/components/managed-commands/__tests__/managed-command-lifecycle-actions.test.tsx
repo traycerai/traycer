@@ -117,6 +117,7 @@ describe("managed-command lifecycle actions", () => {
       hostId: "host-1",
       epicId: "epic-1",
       commandId: "cmd-1",
+      chat: null,
     });
   });
 

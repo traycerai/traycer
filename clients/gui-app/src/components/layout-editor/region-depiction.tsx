@@ -27,12 +27,18 @@ import {
 } from "@/components/chat/chat-diff-target";
 import { ChatDockCompactChip } from "@/components/chat/chat-dock-compact-chip";
 import { PinnedTodoPanel } from "@/components/chat/chat-pinned-stack";
+import { ChatSandboxesHeader } from "@/components/chat/chat-sandboxes-panel";
 import { contextUsageTone } from "@/components/chat/context-usage";
 import {
   SAMPLE_MESSAGE_TIME_LABEL,
   SAMPLE_RESTORE,
+  SAMPLE_SANDBOXES,
   SAMPLE_TODO,
 } from "@/components/sample-workspace/sample-workspace-scene";
+import {
+  chatAgentSandboxCounts,
+  chatAgentSandboxStateCounts,
+} from "@/lib/sandboxes/chat-agent-sandboxes";
 import { LeftPanelRailIcon } from "@/components/epic-canvas/sidebar/left-panel-rail-icon";
 import { ComposerAttachImageTrigger } from "@/components/home/toolbar/composer-attach-image-button";
 import { ToolbarIconButton } from "@/components/home/toolbar/toolbar-buttons";
@@ -185,6 +191,7 @@ const HOST_BY_REGION: Readonly<Record<RegionId, HostContextId>> = {
   runningAgents: "dock",
   changedFiles: "dock",
   background: "dock",
+  sandboxes: "dock",
   todo: "dock",
   attachImage: "toolbar",
   access: "toolbar",
@@ -705,6 +712,7 @@ function depictRunningAgents(values: SizedValues): ReactNode {
         text="1"
         working={false}
         lineDeltas={null}
+        awake={false}
         label="Active agents"
         tooltipLines={null}
         pulseToken={null}
@@ -717,7 +725,7 @@ function depictRunningAgents(values: SizedValues): ReactNode {
   }
   return (
     <Collapsible open={false} variant="panel">
-      <ActiveAgentsHeader open={false} runningCount={1} />
+      <ActiveAgentsHeader open={false} runningCount={1} midTurn={false} />
     </Collapsible>
   );
 }
@@ -730,6 +738,7 @@ function depictChangedFiles(values: SizedValues): ReactNode {
         text="1"
         working={false}
         lineDeltas={null}
+        awake={false}
         label="Changed files"
         tooltipLines={null}
         pulseToken={null}
@@ -770,6 +779,7 @@ function depictBackground(values: SizedValues): ReactNode {
         text="1"
         working={false}
         lineDeltas={null}
+        awake={false}
         label="Background"
         tooltipLines={null}
         pulseToken={null}
@@ -782,7 +792,42 @@ function depictBackground(values: SizedValues): ReactNode {
   }
   return (
     <Collapsible open={false} variant="panel">
-      <BackgroundItemsHeader open={false} headerSummary="1 running" />
+      <BackgroundItemsHeader
+        open={false}
+        headerSummary="1 running"
+        running={false}
+      />
+    </Collapsible>
+  );
+}
+
+/** The row's own header over the sample workspace's two sandboxes. */
+function depictSandboxes(values: SizedValues): ReactNode {
+  const counts = chatAgentSandboxCounts(SAMPLE_SANDBOXES);
+  if (values.size === "chip") {
+    return (
+      <ChatDockCompactChip
+        icon={<Box className="size-3.5" />}
+        text={`${counts.total}`}
+        working={false}
+        lineDeltas={null}
+        awake={counts.awake > 0}
+        label="Sandboxes"
+        tooltipLines={null}
+        pulseToken={null}
+        expanded={false}
+        controls={null}
+        testId="layout-depiction-sandboxes"
+        onClick={noop}
+      />
+    );
+  }
+  return (
+    <Collapsible open={false} variant="panel">
+      <ChatSandboxesHeader
+        open={false}
+        states={chatAgentSandboxStateCounts(SAMPLE_SANDBOXES)}
+      />
     </Collapsible>
   );
 }
@@ -800,6 +845,7 @@ function depictTodo(values: SizedValues): ReactNode {
         text="1"
         working={false}
         lineDeltas={null}
+        awake={false}
         label="Todo"
         tooltipLines={null}
         pulseToken={null}
@@ -813,6 +859,7 @@ function depictTodo(values: SizedValues): ReactNode {
   return (
     <PinnedTodoPanel
       todo={SAMPLE_TODO}
+      turnRunning={false}
       scrollRegionMaxHeightClass={SPECIMEN_SCROLL_REGION_CLASS}
       separated={false}
     />
@@ -914,12 +961,14 @@ const REGION_DEPICTIONS: {
   runningAgents: depictRunningAgents,
   changedFiles: depictChangedFiles,
   background: depictBackground,
+  sandboxes: depictSandboxes,
   todo: depictTodo,
   attachImage: () => <ComposerAttachImageTrigger />,
   access: (values) => (
     <PermissionsTrigger
       label="Full access"
       compact={values.size === "chip"}
+      labelWhenNarrow
       icon={<Shield className="size-4" />}
     />
   ),

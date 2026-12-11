@@ -1,4 +1,9 @@
 import {
+  useWritePress,
+  writePressEnded,
+  type WritePress,
+} from "@/hooks/use-write-press";
+import {
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -14,6 +19,7 @@ import { Selection } from "@tiptap/pm/state";
 import { v4 as uuidv4 } from "uuid";
 import type { IFileDropHost } from "@traycer-clients/shared/platform/runner-host";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
 
 import type { ImageAttachmentAttrs } from "@/components/chat/composer/editor/extensions/image-attachment-extension";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
@@ -33,7 +39,7 @@ import {
   mintPendingIngestHolderId,
   releasePendingIngestImageHashes,
 } from "@/lib/composer/pending-ingest-image-roots";
-import { putImage } from "@/lib/composer/landing-image-store";
+import { startImageWrite } from "@/lib/composer/landing-image-store";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import {
   LANDING_IMAGE_MAX_BYTES_PER_IMAGE,
@@ -70,6 +76,7 @@ import {
   showEditAttachRefusedToast,
   showFileTooLargeToast,
   showHostOutdatedForFilesToast,
+  showHostStartingForFilesToast,
   showNoHostForFilesToast,
   showRemoteAttachRefusedToast,
   showTooManyFilesToast,
@@ -84,6 +91,15 @@ import type { UseMutationResult } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { DraftsPutBlobResponseV12 } from "@traycer/protocol/host/drafts/schemas";
 import { usePutFileBlob } from "@/hooks/drafts/use-drafts-put-file-blob-mutation";
+import {
+  appliedClearCount,
+  subscribeAppliedClear,
+} from "@/lib/persist/preference-storage";
+
+import {
+  draftMirrorWriteIsCurrent,
+  draftMirrorWriteSignal,
+} from "@/lib/drafts/draft-mirror-write-lifetime";
 
 export const IMAGE_MIME_PREFIX = "image/";
 /**
@@ -114,7 +130,7 @@ export const FILE_PATH_RESOLUTION_TIMEOUT_MS = 20_000;
  * dropped two guarantees that reader had: a 15-second deadline, and a rejection
  * that fires the MOMENT the signal aborts rather than whenever the underlying
  * promise gets round to settling. Without them a stalled `arrayBuffer()` or
- * `putImage()` leaves `pendingImageCount` positive forever - Send disabled, the
+ * `LandingImageWrite.put` leaves `pendingImageCount` positive forever - Send disabled, the
  * budget reservation charged, and cancelling or unmounting unable to settle it.
  *
  * The underlying promise is NOT cancellable, so a late completion still
@@ -301,58 +317,12 @@ export async function prepareComposerImageFile(
   });
 }
 
-async function filesToImageAttrs(
-  files: ReadonlyArray<File>,
-  signal: AbortSignal,
-  session: ImagePreparationSession,
-): Promise<ComposerImageConversionResult> {
-  // This base64 ingest serves only Tracy's message box.
-  const trackRejected = (): void => {
-    Analytics.getInstance().track(AnalyticsEvent.AttachmentRejected, {
-      kind: "image",
-      surface: "chat",
-      blocker: "invalid_input",
-    });
-  };
-  const accepted = collectImages(files, trackRejected);
-  if (accepted.length === 0) return { attrs: [] };
-  const attrs: ImageAttachmentAttrs[] = [];
-  // Serial, and on the MOUNT's session: one decode/encode at a time, so a
-  // multi-image paste peaks at one image's memory rather than the batch's, and
-  // a second paste arriving mid-conversion queues behind this one instead of
-  // decoding alongside it.
-  for (const file of accepted) {
-    signal.throwIfAborted();
-    const prepared = await prepareComposerImageFile(
-      session,
-      file,
-      signal,
-      trackRejected,
-    );
-    if (prepared === null) continue;
-    attrs.push({
-      id: uuidv4(),
-      fileName: prepared.fileName,
-      b64content: bytesToBase64(prepared.bytes),
-      mimeType: prepared.mimeType,
-      // The PREPARED size and type, never the source's: this is what the node
-      // carries, what the budget reads back, and what is actually sent.
-      size: prepared.byteLength > 0 ? prepared.byteLength : null,
-      byHashEligible: prepared.byHashEligible,
-    } satisfies ImageAttachmentAttrs);
-  }
-  // No reserved capacity to hand off - this surface has no landing-style
-  // budget, so there is nothing for `runImageIngest` to release.
-  return { attrs };
-}
-
 /**
  * Result of converting raw files to image attachment attrs, before insertion.
  * `release` (when supplied) is capacity a surface reserved across the
  * conversion writes above (landing's hash-only ingest) - `runImageIngest`
  * below calls it exactly once, only AFTER `insertAttrs` has run (or thrown),
- * never earlier. A surface with no such reservation (Tracy's message box,
- * whose base64 ingest owns no budget) simply omits it.
+ * never earlier. A surface with no such reservation simply omits it.
  */
 export interface ComposerImageConversionResult<Attrs = ImageAttachmentAttrs> {
   readonly attrs: ReadonlyArray<Attrs>;
@@ -398,7 +368,9 @@ async function runImageIngest<Attrs>(
     const result = await imageIngest.convert(files, signal);
     release = result.release;
     const converted = result.attrs;
-    if (converted.length === 0) return;
+    // An ended job places nothing it read: a clear may have emptied the
+    // draft it was filling meanwhile.
+    if (converted.length === 0 || signal.aborted) return;
     const acceptedCount = Math.min(
       converted.length,
       Math.max(0, insertion.insert(converted)),
@@ -703,7 +675,7 @@ function showFilePathResolutionToast(
         title: "Could not resolve file path",
         message: null,
         code: null,
-        source: "Chat composer",
+        source: "Composer",
       },
     );
     return;
@@ -716,7 +688,7 @@ function showFilePathResolutionToast(
       title: "Could not resolve file path",
       message: null,
       code: null,
-      source: "Chat composer",
+      source: "Composer",
     },
   );
 }
@@ -756,6 +728,8 @@ async function resolveAndInsertFilePaths(input: {
   readonly fileUrlPaths: ReadonlyArray<string>;
   readonly filePaths: ComposerFilePathIngestArgs;
   readonly commit: PathInsertionCommit;
+  readonly writeSignal: AbortSignal;
+  readonly press: WritePress;
   readonly attachUnresolved: ((files: ReadonlyArray<File>) => void) | null;
   /** Whether the composer's target is still this machine when paths answer. */
   readonly stillReaches: () => boolean;
@@ -768,6 +742,13 @@ async function resolveAndInsertFilePaths(input: {
     fileUrlPaths,
     filePaths.fileDrops,
   );
+  if (
+    !draftMirrorWriteIsCurrent(input.writeSignal) ||
+    writePressEnded(input.press)
+  ) {
+    commit([]);
+    return;
+  }
   const uploadable =
     attachUnresolved === null
       ? []
@@ -835,11 +816,26 @@ function attachedOverlayVariant(
 async function resolveAndInsertNativeClipboardFilePaths(input: {
   readonly filePaths: ComposerFilePathIngestArgs;
   readonly commit: PathInsertionCommit;
+  readonly writeSignal: AbortSignal;
+  readonly press: WritePress;
+  readonly isHostStarting: () => boolean;
   readonly stillReaches: () => boolean;
   readonly refuse: (names: ReadonlyArray<string>) => void;
 }): Promise<void> {
   const { filePaths, commit } = input;
   const resolvedPaths = await readNativeClipboardFilePaths(filePaths.fileDrops);
+  if (
+    !draftMirrorWriteIsCurrent(input.writeSignal) ||
+    writePressEnded(input.press)
+  ) {
+    commit([]);
+    return;
+  }
+  if (resolvedPaths.length > 0 && input.isHostStarting()) {
+    if (!commit([])) return;
+    showHostStartingForFilesToast();
+    return;
+  }
   const reaches = input.stillReaches();
   const displayPaths = resolvedPaths.map((path) =>
     displayPathForInsertion(path, filePaths.mentionRoots),
@@ -853,7 +849,7 @@ async function resolveAndInsertNativeClipboardFilePaths(input: {
  * A drop zone's file-drag affordance: which overlay a file drag over the zone
  * shows, from the transfer's type names, until the drag leaves or drops. The
  * composer's paste events use it, and so does a zone that holds a drop for a
- * composer not there yet (a Tracy box still reading its draft's images).
+ * composer not there yet.
  */
 export function useComposerDragAffordance(): {
   readonly onDragEnter: (event: DragEvent<HTMLElement>) => void;
@@ -885,8 +881,8 @@ export function useComposerDragAffordance(): {
       dragZoneRef.current = event.currentTarget;
     }
     setDragState((state) => {
-      // A drag already over the zone when these handlers took it (a Tracy box
-      // swapped for its reading view mid-drag) is sent no dragenter:
+      // A drag already over the zone when these handlers took it is sent no
+      // dragenter:
       // its next dragover starts the affordance, as the drop would be taken.
       if (state.depth === 0) return { depth: 1, overlayVariant };
       if (state.overlayVariant === overlayVariant) return state;
@@ -960,10 +956,9 @@ export function useComposerDragAffordance(): {
  * Drag/drop/paste plumbing shared by every composer surface. The image ingest
  * (base64 vs hash-only) is delegated to `imageIngest`/`insertAttrs`; image
  * filtering and the source ceiling belong to the ingest via `collectImages`.
- * Surfaces wrap this with their own ingest: `useComposerPasteAdapter` (base64)
- * for Tracy's message box, `useComposerHashPasteAdapter` (hash-only) for the
- * chat surfaces, `useLandingComposerPaste` (hash-only) for landing and
- * `useArtifactImagePaste` for artifacts.
+ * Surfaces wrap this with their own ingest: `useComposerHashPasteAdapter`
+ * (hash-only) for the chat surfaces, `useLandingComposerPaste` (hash-only) for
+ * landing and `useArtifactImagePaste` for artifacts.
  * Non-image file/URL entries resolve through `filePaths`, while images keep
  * their existing independent ingest behavior.
  */
@@ -975,14 +970,18 @@ export function useComposerPasteEvents<Attrs>(args: {
     | ComposerImageInsertionFactory<Attrs>
     | undefined;
   readonly fileAttach: ComposerFileAttachArgs | null;
+  readonly hostStarting: boolean;
 }): UseComposerPasteResult & ComposerHeldTransferIngest<Attrs> {
+  const takeWritePress = useWritePress();
   const {
     imageIngest,
     insertAttrs,
     filePaths,
     captureImageInsertion,
     fileAttach,
+    hostStarting,
   } = args;
+  const chatKind = useTileChatTitleKind();
   const drag = useComposerDragAffordance();
   const { endDrag } = drag;
   const [pendingImageCount, setPendingImageCount] = useState(0);
@@ -996,10 +995,12 @@ export function useComposerPasteEvents<Attrs>(args: {
   // commit, so no answer lands between a render and the write.
   const pathsReachRef = useRef(filePaths.pathsReachTarget);
   const fileAttachRef = useRef(fileAttach);
+  const hostStartingRef = useRef(hostStarting);
   useLayoutEffect(() => {
     pathsReachRef.current = filePaths.pathsReachTarget;
     fileAttachRef.current = fileAttach;
-  }, [fileAttach, filePaths.pathsReachTarget]);
+    hostStartingRef.current = hostStarting;
+  }, [fileAttach, filePaths.pathsReachTarget, hostStarting]);
 
   useEffect(() => {
     activeRef.current = true;
@@ -1010,6 +1011,22 @@ export function useComposerPasteEvents<Attrs>(args: {
       controllers.clear();
     };
   }, []);
+
+  // A clear in any window removed the draft every image job here was
+  // filling: each ends at once, so none places what it read into the draft
+  // that replaced it. The window's preferences opening is no clear, and
+  // leaves them.
+  const clearsRef = useRef(appliedClearCount());
+  useEffect(
+    () =>
+      subscribeAppliedClear(() => {
+        const clears = appliedClearCount();
+        if (clears === clearsRef.current) return;
+        clearsRef.current = clears;
+        controllersRef.current.forEach((controller) => controller.abort());
+      }),
+    [],
+  );
 
   const trackPendingImageJob = useCallback(
     (job: (signal: AbortSignal) => Promise<void>) => {
@@ -1084,8 +1101,18 @@ export function useComposerPasteEvents<Attrs>(args: {
       files: ReadonlyArray<File>,
       insert: FileInsertion,
       route: ComposerFileAttachArgs,
+      operation: {
+        readonly writeSignal: AbortSignal;
+        readonly press: WritePress;
+      },
     ) => {
-      if (files.length === 0) return;
+      const { writeSignal, press } = operation;
+      if (
+        files.length === 0 ||
+        !draftMirrorWriteIsCurrent(writeSignal) ||
+        writePressEnded(press)
+      )
+        return;
       const admitted: File[] = [];
       let hostRefusal: "no-host" | "host-outdated" | null = null;
       for (const file of files) {
@@ -1105,6 +1132,8 @@ export function useComposerPasteEvents<Attrs>(args: {
         // In pick order, so the chips land in the order the files were
         // chosen, and so only one file's bytes are read for hashing at once.
         for (const file of admitted) {
+          if (!draftMirrorWriteIsCurrent(writeSignal) || writePressEnded(press))
+            return;
           try {
             const placed = await attachFileAttachment({
               file,
@@ -1112,9 +1141,16 @@ export function useComposerPasteEvents<Attrs>(args: {
               put: route.put,
               insert,
               settle: route.settle,
+              press,
+              writeSignal,
             });
             if (placed === "over-cap") overCap.push(file.name);
           } catch {
+            if (
+              !draftMirrorWriteIsCurrent(writeSignal) ||
+              writePressEnded(press)
+            )
+              return;
             reportableErrorToast(
               "Couldn't attach the file.",
               { description: "Please try adding it again." },
@@ -1122,12 +1158,13 @@ export function useComposerPasteEvents<Attrs>(args: {
                 title: "Could not read file attachment",
                 message: null,
                 code: null,
-                source: "Chat composer",
+                source: "Composer",
               },
             );
           }
         }
-        showTooManyFilesToast(overCap);
+        if (draftMirrorWriteIsCurrent(writeSignal) && !writePressEnded(press))
+          showTooManyFilesToast(overCap);
       })().finally(() => {
         if (!activeRef.current) return;
         setPendingFileCount((count) => Math.max(0, count - 1));
@@ -1139,14 +1176,21 @@ export function useComposerPasteEvents<Attrs>(args: {
   const attachFiles = useCallback(
     (files: ReadonlyArray<File>) => {
       if (fileAttach === null) return;
+      if (hostStarting) {
+        showHostStartingForFilesToast();
+        return;
+      }
       // Fenced NOW, before any byte is read: the pick belongs to the draft the
       // editor holds at this moment, and a file hashed after a send or a
       // switch must not land in whatever draft holds the editor then.
       const insert = fileAttach.beginInsertion();
       if (insert === null) return;
-      attachFencedFiles(files, insert, fileAttach);
+      attachFencedFiles(files, insert, fileAttach, {
+        writeSignal: draftMirrorWriteSignal(),
+        press: takeWritePress(),
+      });
     },
-    [attachFencedFiles, fileAttach],
+    [attachFencedFiles, fileAttach, hostStarting, takeWritePress],
   );
 
   // What a surface whose paths would name nothing cannot take. An inline edit
@@ -1154,9 +1198,9 @@ export function useComposerPasteEvents<Attrs>(args: {
   const refuseUntypedEntries = useCallback(
     (names: ReadonlyArray<string>) => {
       if (fileAttach === null) showEditAttachRefusedToast(names);
-      else showRemoteAttachRefusedToast(names);
+      else showRemoteAttachRefusedToast(names, chatKind);
     },
-    [fileAttach],
+    [chatKind, fileAttach],
   );
 
   // A surface whose typed paths would name nothing: its files go through
@@ -1171,15 +1215,26 @@ export function useComposerPasteEvents<Attrs>(args: {
       upload: {
         readonly route: ComposerFileAttachArgs | null;
         readonly fence: () => FileInsertion | null;
+        readonly writeSignal: AbortSignal;
+        readonly press: WritePress;
       },
     ) => {
       if (files.length === 0 && fileUrlPaths.length === 0) return;
-      const { route } = upload;
+      const { route, writeSignal } = upload;
+      if (
+        !draftMirrorWriteIsCurrent(writeSignal) ||
+        writePressEnded(upload.press)
+      )
+        return;
       const sendable =
         route === null ? [] : files.filter((file) => !folders.has(file));
       if (route !== null && sendable.length > 0) {
         const insert = upload.fence();
-        if (insert !== null) attachFencedFiles(sendable, insert, route);
+        if (insert !== null)
+          attachFencedFiles(sendable, insert, route, {
+            writeSignal,
+            press: upload.press,
+          });
       }
       refuseUntypedEntries([
         ...files
@@ -1205,17 +1260,24 @@ export function useComposerPasteEvents<Attrs>(args: {
       // to whatever draft the editor holds once resolution answers.
       const route = fileAttach;
       const fileInsert = route?.beginInsertion() ?? null;
+      const writeSignal = draftMirrorWriteSignal();
+      const press = takeWritePress();
       setPendingPathCount((count) => count + 1);
       void resolveAndInsertFilePaths({
         files,
         fileUrlPaths,
         filePaths,
         commit,
+        writeSignal,
+        press,
         attachUnresolved:
           route === null || fileInsert === null
             ? null
             : (unresolved) => {
-                attachFencedFiles(unresolved, fileInsert, route);
+                attachFencedFiles(unresolved, fileInsert, route, {
+                  writeSignal,
+                  press,
+                });
               },
         stillReaches: () => pathsReachRef.current,
         // The target moved to another machine while the paths resolved: the
@@ -1225,6 +1287,8 @@ export function useComposerPasteEvents<Attrs>(args: {
           attachWithoutPaths(files, fileUrlPaths, folders, {
             route: fileAttachRef.current,
             fence: () => fileInsert,
+            writeSignal,
+            press,
           });
         },
       }).finally(() => {
@@ -1232,7 +1296,13 @@ export function useComposerPasteEvents<Attrs>(args: {
         setPendingPathCount((count) => Math.max(0, count - 1));
       });
     },
-    [attachFencedFiles, attachWithoutPaths, fileAttach, filePaths],
+    [
+      attachFencedFiles,
+      attachWithoutPaths,
+      fileAttach,
+      filePaths,
+      takeWritePress,
+    ],
   );
 
   const attachNativeClipboardFilePaths = useCallback(() => {
@@ -1242,13 +1312,16 @@ export function useComposerPasteEvents<Attrs>(args: {
     void resolveAndInsertNativeClipboardFilePaths({
       filePaths,
       commit,
+      writeSignal: draftMirrorWriteSignal(),
+      press: takeWritePress(),
+      isHostStarting: () => hostStartingRef.current,
       stillReaches: () => pathsReachRef.current,
       refuse: refuseUntypedEntries,
     }).finally(() => {
       if (!activeRef.current) return;
       setPendingPathCount((count) => Math.max(0, count - 1));
     });
-  }, [filePaths, refuseUntypedEntries]);
+  }, [filePaths, refuseUntypedEntries, takeWritePress]);
 
   const attachNonImages = useCallback(
     (
@@ -1256,12 +1329,25 @@ export function useComposerPasteEvents<Attrs>(args: {
       fileUrlPaths: ReadonlyArray<string>,
       folders: ReadonlySet<File>,
     ) => {
+      if (
+        nonImageFiles.length === 0 &&
+        fileUrlPaths.length === 0 &&
+        folders.size === 0
+      ) {
+        return;
+      }
+      if (hostStarting) {
+        showHostStartingForFilesToast();
+        return;
+      }
       if (filePaths.pathsReachTarget) {
         attachFilePaths(nonImageFiles, fileUrlPaths, folders);
       } else {
         attachWithoutPaths(nonImageFiles, fileUrlPaths, folders, {
           route: fileAttach,
           fence: () => fileAttach?.beginInsertion() ?? null,
+          writeSignal: draftMirrorWriteSignal(),
+          press: takeWritePress(),
         });
       }
     },
@@ -1270,6 +1356,8 @@ export function useComposerPasteEvents<Attrs>(args: {
       attachWithoutPaths,
       fileAttach,
       filePaths.pathsReachTarget,
+      hostStarting,
+      takeWritePress,
     ],
   );
 
@@ -1379,72 +1467,6 @@ export function useComposerPasteEvents<Attrs>(args: {
   };
 }
 
-/**
- * Base64 paste adapter for Tracy's message box: accepted files are read as
- * base64 (`filesToImageAttrs`) and inserted as inline `b64content` nodes. The
- * box sends each image's bytes from that inline content and refuses a node
- * without it, so the images this adapter inserts stay inline.
- *
- * `admitImages` sees every image a paste, a drop or a pick hands the adapter,
- * before the source ceiling and before a byte is read: only what it returns
- * is read.
- */
-export function useComposerPasteAdapter(
-  insertAttrs: (attrs: ReadonlyArray<ImageAttachmentAttrs>) => number,
-  filePaths: ComposerFilePathIngestArgs,
-  admitImages: (files: ReadonlyArray<File>) => ReadonlyArray<File>,
-): UseComposerPasteResult & ComposerHeldTransferIngest {
-  // One session per mount: each `attachImageFiles` call is its own background
-  // job and they do not await one another, so the session is what keeps two
-  // pastes into the same composer from decoding at the same time.
-  const preparationSession = useMemo(
-    () => createComposerImagePreparationSession(),
-    [],
-  );
-  const imageIngest = useMemo(
-    (): ComposerImageIngest => ({
-      convert: (files, signal) =>
-        filesToImageAttrs(admitImages(files), signal, preparationSession),
-      onSettled: (accepted) => {
-        accepted.forEach(() => {
-          Analytics.getInstance().track(AnalyticsEvent.AttachmentAdded, {
-            kind: "image",
-            surface: "chat",
-          });
-        });
-      },
-      onRejected: (error, aborted) => {
-        Analytics.getInstance().track(AnalyticsEvent.AttachmentRejected, {
-          kind: "image",
-          surface: "chat",
-          blocker: analyticsBlockerFromError(error),
-        });
-        if (aborted) return;
-        reportableErrorToast(
-          "Couldn't attach the image.",
-          {
-            description: "Please try adding it again.",
-          },
-          {
-            title: "Could not attach image",
-            message: null,
-            code: null,
-            source: "Chat composer",
-          },
-        );
-      },
-    }),
-    [admitImages, preparationSession],
-  );
-  return useComposerPasteEvents({
-    imageIngest,
-    insertAttrs,
-    filePaths,
-    captureImageInsertion: undefined,
-    fileAttach: null,
-  });
-}
-
 function hostStorableImage(file: File): boolean {
   return isHostStorableImageMimeType(file.type);
 }
@@ -1471,6 +1493,7 @@ async function hashImageAttrsFromFiles(
   signal: AbortSignal,
   session: ImagePreparationSession,
 ): Promise<ComposerImageConversionResult> {
+  const write = startImageWrite();
   const trackRejected = (): void => {
     Analytics.getInstance().track(AnalyticsEvent.AttachmentRejected, {
       kind: "image",
@@ -1483,12 +1506,12 @@ async function hashImageAttrsFromFiles(
   const storable = accepted.filter(hostStorableImage);
   // Reserved BEFORE any bytes are written, against this partition's live roots
   // plus every other outstanding reservation, exactly as landing does. The hash
-  // is unknown until `putImage` hashes the bytes, so each candidate reserves
+  // is unknown until `LandingImageWrite.put` hashes the bytes, so each candidate reserves
   // anonymously.
   //
   // The charge is the SOURCE size capped at the per-image ceiling, because the
   // bytes this path can actually store are bounded by that ceiling and not by
-  // the file: preparation runs below and every arm that reaches `putImage` -
+  // the file: preparation runs below and every arm that reaches `LandingImageWrite.put` -
   // the re-encode and the fallback alike - has already refused anything over
   // `PREPARED_IMAGE_MAX_BYTES`. Uncapped, a 30 MB photo reserved 30 MB of a
   // 64 MiB budget to store at most 3.75 MiB, and two of them refused the batch
@@ -1564,7 +1587,7 @@ async function hashImageAttrsFromFiles(
         // batch handle releases it with the rest.
         if (prepared === null) return null;
         const bytes = prepared.bytes;
-        // Checked BEFORE `putImage` is called, not after it settles. The
+        // Checked BEFORE `LandingImageWrite.put` is called, not after it settles. The
         // argument to `withAbortableDeadline` is evaluated eagerly, so a
         // cancellation landing in the gap between the read finishing and this
         // line would otherwise still start a store write - work for a batch
@@ -1572,7 +1595,7 @@ async function hashImageAttrsFromFiles(
         signal.throwIfAborted();
         // Hoisted so the WRITE can be observed independently of the WAIT. The
         // deadline below ends this batch's wait; it cannot cancel an IndexedDB
-        // write already issued, so a stalled `putImage` that later succeeds
+        // write already issued, so a stalled `LandingImageWrite.put` that later succeeds
         // seeds the session cache and the store with bytes no node references.
         // The timeout path schedules a reconcile, but that sweep can run
         // BEFORE the late write lands - and nothing scheduled another, so the
@@ -1582,7 +1605,7 @@ async function hashImageAttrsFromFiles(
         // sweep is debounced and root-aware, so an on-time write (already
         // rooted by `holdPendingIngestImageHash` by the time it runs) costs a
         // coalesced no-op, and a rejection is nothing to reconcile.
-        const storing = putImage(bytes);
+        const storing = write.put(bytes);
         void storing.then(
           () => {
             scheduleLandingImageReconcile();
@@ -1646,11 +1669,12 @@ async function hashImageAttrsFromFiles(
   );
   if (rejected !== undefined) {
     // Every started read/write has settled by now - `allSettled`, not `all` -
-    // so releasing here cannot strand a slower sibling `putImage` landing bytes
+    // so releasing here cannot strand a slower sibling `LandingImageWrite.put` landing bytes
     // nothing will ever reference. The hash hold goes too: nothing is being
     // inserted, so those bytes are exactly what the sweep should reclaim.
     reservation?.release();
     releasePendingIngestImageHashes(holderId);
+    write.end();
     scheduleLandingImageReconcile();
     throw rejected.reason;
   }
@@ -1669,14 +1693,12 @@ async function hashImageAttrsFromFiles(
     release: () => {
       reservation?.release();
       releasePendingIngestImageHashes(holderId);
+      write.end();
     },
   };
 }
 
-/**
- * Hash-only paste adapter for the three chat surfaces: the sibling of
- * {@link useComposerPasteAdapter}, whose images stay inline for Tracy's box.
- */
+/** Hash-only paste adapter for the three chat surfaces. */
 export function useComposerHashPasteAdapter(
   insertAttrs: (attrs: ReadonlyArray<ImageAttachmentAttrs>) => number,
   filePaths: ComposerFilePathIngestArgs,
@@ -1725,7 +1747,7 @@ export function useComposerHashPasteAdapter(
               title: "Could not attach image",
               message: null,
               code: null,
-              source: "Chat composer",
+              source: "Composer",
             },
           );
         }
@@ -1741,6 +1763,7 @@ export function useComposerHashPasteAdapter(
     filePaths,
     captureImageInsertion: undefined,
     fileAttach,
+    hostStarting: false,
   });
 }
 

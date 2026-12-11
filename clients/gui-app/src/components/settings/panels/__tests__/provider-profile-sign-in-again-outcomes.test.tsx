@@ -1,357 +1,57 @@
-const clientMock = vi.hoisted(
-  (): { current: HostClient<HostRpcRegistry> | null } => ({ current: null }),
-);
-let authServiceForTest: AuthService | null = null;
-
-function currentAuthService(): AuthService {
-  if (authServiceForTest === null) {
-    throw new Error("sign-in request AuthService was not set up");
-  }
-  return authServiceForTest;
-}
-
-vi.mock("@/lib/host", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/host")>();
-  return {
-    ...actual,
-    useHostClient: () => clientMock.current,
-    useAuthService: currentAuthService,
-  };
-});
-vi.mock("@/lib/host/runtime", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/host/runtime")>();
-  return {
-    ...actual,
-    useHostClient: () => clientMock.current,
-    useAuthService: currentAuthService,
-  };
-});
-vi.mock("@/lib/providers/provider-ambient-auth", async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import("@/lib/providers/provider-ambient-auth")
-    >();
-  return { ...actual, AMBIENT_AUTH_PENDING_REPOLL_DELAY_MS: 20 };
-});
-vi.mock("@/lib/links/open-link", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/links/open-link")>();
-  return { ...actual, useOpenLink: () => () => Promise.resolve() };
-});
-
-import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { AuthService } from "@/lib/auth/auth-service";
-import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
-import type {
-  ProviderLoginProfileOutcome,
-  ProviderProfile,
-} from "@traycer/protocol/host/provider-schemas";
 import {
-  recordNegotiatedHostManifest,
-  resetNegotiatedManifests,
-} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type { ProviderMutationCliStateV21 } from "@traycer/protocol/host/provider-schemas";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+  ADD_AS_NEW,
+  clientMock,
+  type RecordedCall,
+  asksToRecordSignIn,
+  BROWSER_WAIT,
+  DID_NOT_FINISH,
+  DIFFERENT_ACCOUNT,
+  DUPLICATE_REASON,
+  HOST_ID,
+  listBody,
+  methodCount,
+  nothingChanged,
+  NOT_CHANGED,
+  PROFILE_ID,
+  PROFILE_LABEL,
+  REAUTH_DEFAULTS,
+  renderReauth,
+  SIGN_IN_AGAIN,
+  SIGN_IN_TO_LABEL,
+  SWITCH_ACCOUNT,
+  UNPROVEN,
+  workProfile,
+} from "./provider-profile-sign-in-again-test-support";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
-import { AMBIENT_AUTH_PENDING_REPOLL_CAP } from "@/lib/providers/provider-ambient-auth";
-import {
-  profile,
-  provider,
-} from "@/components/settings/panels/permissions/__tests__/judge-test-support";
+import type { ProviderLoginProfileOutcome } from "@traycer/protocol/host/provider-schemas";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { provider } from "@/components/settings/panels/permissions/__tests__/judge-test-support";
 import { ProfileEditDialog } from "@/components/settings/panels/provider-profile-edit-dialog";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { useProviderProfileAddFlowStore } from "@/stores/settings/provider-profile-add-flow-store";
-import { signInRequestAuthService } from "@/lib/auth/__tests__/provider-sign-in-request-test-support";
 import {
   ENVIRONMENT_NOT_FOUND_SIGN_IN_REQUEST_REPLY,
   FORBIDDEN_SIGN_IN_REQUEST_REPLY,
-  installSignInRequestFetchHarness,
   MOVE_ACCEPTANCE_CONFLICT_SIGN_IN_REQUEST_REPLY,
   noAnswerReply,
   RECORDED_SIGN_IN_REQUEST_REPLY,
   SIGN_IN_REQUEST_FIXTURE,
   UNAUTHORIZED_SIGN_IN_REQUEST_REPLY,
-  type SignInRequestFetchHarness,
   type SignInRequestFetchReply,
 } from "@traycer-clients/shared/test-fixtures/provider-sign-in-request-test-support";
-
-const HOST_ID = "host-sign-in-again";
-const PROFILE_ID = "work";
-const PROFILE_LABEL = "Work";
-const SIGN_IN_AGAIN = "Sign in again";
-const SIGN_IN_TO_LABEL = `Sign in to ${PROFILE_LABEL}`;
-const DIFFERENT_ACCOUNT = `That sign-in is a different account. ${PROFILE_LABEL} was not changed.`;
-const UNPROVEN =
-  "This sign-in can't be matched to the account this profile uses.";
-const NOT_CHANGED = `${PROFILE_LABEL} was not changed.`;
-const DUPLICATE_REASON = `${PROFILE_LABEL} already uses this account and organization. Sign in again and choose a different organization.`;
-const DID_NOT_FINISH = "Sign-in did not finish. Try again.";
-const ADD_AS_NEW = "Add as a new profile";
-const SWITCH_ACCOUNT = "Switch account";
-const BROWSER_WAIT = "Approve sign-in in your browser";
-
-type Offers = true | false | "absent";
-type ListResponse = ResponseOfMethod<HostRpcRegistry, "providers.list">;
-type StartResponse = ResponseOfMethod<HostRpcRegistry, "providers.startLogin">;
-type AwaitResponse = ResponseOfMethod<HostRpcRegistry, "providers.awaitLogin">;
-
-interface RecordedCall {
-  readonly method: string;
-  readonly params: unknown;
-}
-
-let activeSignInFetch: SignInRequestFetchHarness | null = null;
-
-beforeEach(() => {
-  activeSignInFetch = installSignInRequestFetchHarness();
-  authServiceForTest = signInRequestAuthService(activeSignInFetch.client);
-});
-
-let releaseHeldAwait: ((value: AwaitResponse) => void) | null = null;
-
-const REAUTH_DEFAULTS = {
-  echoedSignedIn: false,
-  ownership: false,
-  awaitAnswers: [],
-} satisfies {
-  readonly echoedSignedIn: boolean;
-  readonly ownership: boolean;
-  readonly awaitAnswers: readonly AwaitResponse[];
-};
-
-afterEach(() => {
-  releaseHeldAwait?.(nothingChanged(null));
-  releaseHeldAwait = null;
-  cleanup();
-  activeSignInFetch?.restore();
-  activeSignInFetch = null;
-  authServiceForTest?.dispose();
-  authServiceForTest = null;
-  clientMock.current = null;
-  useProviderProfileAddFlowStore.getState().close();
-  resetNegotiatedManifests();
-  vi.restoreAllMocks();
-});
-
-function workProfile(): ProviderProfile {
-  return { ...profile(PROFILE_ID, "managed"), label: PROFILE_LABEL };
-}
-
-function listBody(offers: Offers): ListResponse {
-  const body: ListResponse = {
-    providers: [provider("claude-code", [workProfile()])],
-    native: null,
-  };
-  if (offers === "absent") return body;
-  return {
-    ...body,
-    offersSignIns: offers,
-    ...(offers
-      ? { profileRecordsEnvironmentId: SIGN_IN_REQUEST_FIXTURE.environmentId }
-      : {}),
-  };
-}
-
-function startedBody(): StartResponse {
-  return {
-    url: "https://example.test/sign-in",
-    started: true,
-    profileId: PROFILE_ID,
-    userCode: null,
-    failure: null,
-    pending: null,
-    pack: null,
-    targetRefusal: null,
-  };
-}
-
-function nothingChanged(
-  outcome: ProviderLoginProfileOutcome | null,
-): AwaitResponse {
-  return {
-    state: null,
-    existingProfileId: null,
-    codeRejected: false,
-    refusal: null,
-    installation: null,
-    profileOutcome: outcome,
-    ...(outcome?.kind === "signed-in" || outcome?.kind === "already-signed-in"
-      ? { profileOutcomeEnvironmentId: SIGN_IN_REQUEST_FIXTURE.environmentId }
-      : {}),
-  };
-}
-
-function asksToRecordSignIn(): AwaitResponse {
-  return {
-    ...nothingChanged(null),
-    signInRequest: SIGN_IN_REQUEST_FIXTURE,
-  };
-}
-
-function signedInAwait(
-  outcome: ProviderLoginProfileOutcome | null,
-): AwaitResponse {
-  const row = workProfile();
-  const state: ProviderMutationCliStateV21 = {
-    providerId: "claude-code",
-    enabled: true,
-    disabledBy: null,
-    selected: { kind: "bundled" },
-    candidates: [],
-    auth: {
-      status: "authenticated",
-      badgeText: null,
-      label: null,
-      detail: null,
-    },
-    authPending: false,
-    checkedAt: null,
-    apiKey: { supported: false, configured: false, source: null },
-    terminalAgentArgs: "",
-    envOverrides: [],
-    loginCapability: null,
-    availabilityPending: false,
-    profiles: [row],
-  };
-  return {
-    ...nothingChanged(outcome),
-    state,
-    existingProfileId: PROFILE_ID,
-  };
-}
-
-function methodCount(calls: readonly RecordedCall[], method: string): number {
-  return calls.filter((call) => call.method === method).length;
-}
-
-function renderReauth(input: {
-  readonly offers: Offers;
-  readonly outcome: ProviderLoginProfileOutcome | null;
-  readonly holdAwait: boolean;
-  readonly echoedSignedIn: boolean;
-  readonly ownership: boolean;
-  readonly awaitAnswers: readonly AwaitResponse[];
-}) {
-  const calls: RecordedCall[] = [];
-  let awaitAnswerIndex = 0;
-  const { client, messenger } = buildEnvironmentClient({
-    hostId: HOST_ID,
-    handlers: {
-      "providers.list": (params) => {
-        calls.push({ method: "providers.list", params });
-        return listBody(input.offers);
-      },
-      "providers.startLogin": (params) => {
-        calls.push({ method: "providers.startLogin", params });
-        return startedBody();
-      },
-      "providers.awaitLogin": (params) => {
-        calls.push({ method: "providers.awaitLogin", params });
-        if (awaitAnswerIndex < input.awaitAnswers.length) {
-          const scriptedAnswer = input.awaitAnswers[awaitAnswerIndex];
-          awaitAnswerIndex += 1;
-          return scriptedAnswer;
-        }
-        awaitAnswerIndex += 1;
-        if (input.holdAwait) {
-          return new Promise((resolve) => {
-            releaseHeldAwait = resolve;
-          });
-        }
-        return input.echoedSignedIn
-          ? signedInAwait(input.outcome)
-          : nothingChanged(input.outcome);
-      },
-      "providers.cancelLogin": (params) => {
-        calls.push({ method: "providers.cancelLogin", params });
-        return { cancelled: true };
-      },
-    },
-  });
-  clientMock.current = client;
-  if (input.ownership) {
-    recordNegotiatedHostManifest(HOST_ID, {
-      "providers.startLogin": { major: 1, minor: 4 },
-      "providers.cancelLogin": { major: 1, minor: 2 },
-    });
-  } else {
-    recordNegotiatedHostManifest(HOST_ID, {
-      "providers.list": { major: 10, minor: 14 },
-      "providers.startLogin": { major: 1, minor: 5 },
-      "providers.awaitLogin": { major: 2, minor: 6 },
-      "providers.cancelLogin": { major: 1, minor: 2 },
-    });
-  }
-  const signInFetch = activeSignInFetch;
-  if (signInFetch === null)
-    throw new Error("sign-in request fetch harness is missing");
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      queries: { retry: false },
-      mutations: { retry: false },
-    },
-  });
-  queryClient.setQueryData(
-    hostQueryKeys.method<HostRpcRegistry, "providers.list">(
-      HOST_ID,
-      "providers.list",
-      { native: null },
-    ),
-    listBody(input.offers),
-  );
-  const onOpenChange = vi.fn<(open: boolean) => void>();
-  const selected = vi.fn<(profileId: string | null) => void>();
-  const row = workProfile();
-  const element = (open: boolean) => (
-    <QueryClientProvider client={queryClient}>
-      <TooltipProvider>
-        <ProfileEditDialog
-          state={provider("claude-code", [row])}
-          profile={row}
-          profiles={[row]}
-          canOauth
-          oauthUnavailableHint={null}
-          startInReauth
-          isLocalHost
-          open={open}
-          onOpenChange={onOpenChange}
-          remainingProfilesAfterRemoval={[]}
-          onSelectedProfileIdChange={selected}
-          profileEnablementAvailable
-          profileEnablementPending={() => false}
-          onSetProfileEnabled={() => undefined}
-        />
-      </TooltipProvider>
-    </QueryClientProvider>
-  );
-  const view = render(element(true));
-  return {
-    onOpenChange,
-    selected,
-    calls,
-    messenger,
-    cancelCount: () => methodCount(calls, "providers.cancelLogin"),
-    signInFetch,
-    closeDialog: () => {
-      view.rerender(element(false));
-    },
-  };
-}
 
 const SIGN_IN_METHODS = [
   "providers.awaitLogin",
   "providers.startLogin",
 ] as const;
+
+// `environment.host.read` is the save scope's binding read on mount.
+const READS = new Set(["environment.host.read"]);
 
 function recordedMethodNames(calls: readonly RecordedCall[]): string[] {
   return [...new Set(calls.map((call) => call.method))].sort();
@@ -530,9 +230,11 @@ describe("ProfileEditDialog startInReauth sign-in outcomes", () => {
     }
     expect(name.value).toBe(PROFILE_LABEL);
     expect(recordedMethodNames(harness.calls)).toEqual([...SIGN_IN_METHODS]);
-    expect(recordedMethodNames(harness.messenger.calls)).toEqual([
-      ...SIGN_IN_METHODS,
-    ]);
+    expect(
+      recordedMethodNames(harness.messenger.calls).filter(
+        (method) => !READS.has(method),
+      ),
+    ).toEqual([...SIGN_IN_METHODS]);
     expect(methodCount(harness.calls, "providers.startLogin")).toBe(1);
     expect(methodCount(harness.calls, "providers.awaitLogin")).toBe(1);
   });
@@ -553,23 +255,6 @@ describe("ProfileEditDialog startInReauth sign-in outcomes", () => {
       expect(harness.onOpenChange).toHaveBeenCalledWith(false);
     });
     expect(methodCount(harness.calls, "providers.awaitLogin")).toBe(2);
-  });
-
-  it("settles as a completed sign-in once the host has answered with no profile past the re-ask cap", async () => {
-    const harness = renderReauth({
-      ...REAUTH_DEFAULTS,
-      offers: true,
-      outcome: { kind: "waiting-for-profile" },
-      holdAwait: false,
-    });
-
-    await waitFor(() => {
-      expect(harness.onOpenChange).toHaveBeenCalledWith(false);
-    });
-    expect(methodCount(harness.calls, "providers.awaitLogin")).toBe(
-      AMBIENT_AUTH_PENDING_REPOLL_CAP + 1,
-    );
-    expect(harness.cancelCount()).toBe(0);
   });
 
   it.each(REAUTH_MISFITS)(

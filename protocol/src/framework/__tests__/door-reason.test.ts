@@ -132,6 +132,7 @@ describe("doorReason", () => {
       "owner_sign_in",
       "registering",
       "not_provisioned",
+      "local_record_stalled",
     ]);
   });
 

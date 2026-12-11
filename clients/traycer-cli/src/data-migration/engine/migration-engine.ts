@@ -20,6 +20,8 @@ import {
 import {
   canonicalJson,
   newMigrationId,
+  phaseHoldsStartupBarrier,
+  phaseIsPostActivation,
   phaseIsTerminal,
   plannedJournal,
   rollbackAllowedFrom,
@@ -45,7 +47,9 @@ import {
   type DataLocationRecord,
   type DataRootResolution,
 } from "@traycer/protocol/config/data-root";
-import { isErrnoException } from "../../runner/errors";
+import { isErrnoException, toCliError } from "../../runner/errors";
+import type { WindowsHandoffRequest } from "../../service/windows-handoff-record";
+import type { WindowsHostStopHandoff } from "../../service/platforms/windows-handoff";
 import { planGitWorktreeRelocation } from "../external-actions/git-worktree-actions";
 import {
   assertSourceUnchanged,
@@ -57,10 +61,11 @@ import {
   type LoadedContentInventory,
 } from "./content-inventory";
 import { withCoordinatorLock } from "./coordinator-lock";
-import { copyInventory } from "./copy-engine";
+import { copyInventory, verifyCopiedLinks } from "./copy-engine";
 import type { MigrationEngineDeps } from "./engine-deps";
 import {
   EngineStop,
+  UnexpectedDataAbort,
   engineBlocker,
   stopped,
   stopWith,
@@ -78,6 +83,11 @@ import {
 } from "./external-ledger";
 import { installedParticipantBlockers } from "./installed-participants";
 import { JournalSession } from "./journal-session";
+import {
+  readMoveReason,
+  recordMoveReason,
+  removeMoveReason,
+} from "./move-reason";
 import { managedProviderRoots } from "./provider-roots";
 import {
   assertRootIdentity,
@@ -88,15 +98,9 @@ import { excludeCoordinator } from "./root-user-census";
 import { removeAbandonedSupervisorLocks } from "./service-port";
 
 /**
- * The data-root migration engine (design: issue 718 "migration transaction,
- * maintenance API and recovery"; ticket 718-6). Internal: no command reaches
- * it yet (ticket 718-7 exposes it).
- *
- * The phase table is executable behavior here, not a progress label. Each
- * phase's work is idempotent and observation-driven, so `runForward` can be
- * entered at ANY recorded phase - after a crash, by another process - and
- * converges: it re-verifies what the phase needs, finishes what the phase
- * intended, and records the next phase only after its conditions hold.
+ * The durable phase advances only after the current phase's conditions
+ * hold. A recovering coordinator re-verifies those conditions before replaying
+ * an effect.
  *
  *   planned            read-only inventory; no barrier
  *   quiescing          barrier up; owned autostart disabled; writers stopped
@@ -112,15 +116,14 @@ import { removeAbandonedSupervisorLocks } from "./service-port";
  *   complete           owned registrations re-enabled; source retained
  *   cleaning           explicit source cleanup, launched from the destination
  *
- * Rollback is explicit (`rollbackMigration`), refused from `activated` on, and
- * itself resumable (`rollback-requested` replays the ledger's inverses).
- * Failures and cancellation never roll back on their own: the journal keeps
- * its phase (and barrier), and the result names why.
+ * A stopped forward run rolls back while the barrier is up. From activation
+ * onward only forward recovery is safe. Landing starts the owned hosts after
+ * the pointer and service registrations agree and the barrier is open.
  */
 
 // ---- Shared setup -----------------------------------------------------------
 
-/** Runs `fn` and converts an operational stop into a result carrying the journal. */
+/** Report failures with the last journal revision the coordinator recorded. */
 async function guarded(
   session: JournalSession,
   fn: () => Promise<EngineResult>,
@@ -158,8 +161,38 @@ async function guarded(
         null,
       );
     }
-    throw error;
+    return stopped(
+      "failed",
+      session.journal,
+      [
+        engineBlocker(
+          "move-failed",
+          null,
+          `The move hit an unexpected error (${moveFailureLabel(error)}) and was stopped.`,
+        ),
+      ],
+      null,
+    );
   }
+}
+
+function cancelledMove(): EngineBlocker {
+  return engineBlocker("cancelled", null, "The move was cancelled.");
+}
+
+function checkMoveCancellation(signal: AbortSignal): void {
+  if (!signal.aborted) return;
+  if (signal.reason instanceof UnexpectedDataAbort) throw signal.reason;
+  throw new EngineStop("failed", [cancelledMove()], null);
+}
+
+export function moveFailureLabel(error: unknown): string {
+  if (error instanceof UnexpectedDataAbort) error = error.cause;
+  const code = isErrnoException(error) ? error.code : undefined;
+  if (typeof code === "string" && /^[A-Z][A-Z0-9_]{1,63}$/u.test(code))
+    return code;
+  const name = error instanceof Error ? error.name : "";
+  return /^[A-Za-z][A-Za-z0-9_]{0,63}$/u.test(name) ? name : "UnknownError";
 }
 
 function currentSourceRoot(deps: MigrationEngineDeps): {
@@ -416,7 +449,9 @@ export async function inspectMigrationReadonly(
         engineBlocker(
           "migration-active",
           selector.record.activeMigrationId,
-          "a Traycer data migration is already in progress; recover it first",
+          activeMigrationMessage(
+            active.kind === "valid" ? active.record.phase : undefined,
+          ),
         ),
       );
     }
@@ -449,11 +484,24 @@ export async function inspectMigrationReadonly(
         (await deps.coordinatorExecutable())?.sha256 ?? null,
     })),
   );
-  const quiescePlan = await deps.services.planQuiesce({
-    sourceRoot,
-    destinationRoot: destinationRoot ?? sourceRoot,
-  });
-  blockers.push(...planBlockers(quiescePlan.blockers));
+  try {
+    const quiescePlan = await deps.services.planQuiesce({
+      sourceRoot,
+      destinationRoot: destinationRoot ?? sourceRoot,
+    });
+    blockers.push(...planBlockers(quiescePlan.blockers));
+  } catch (error) {
+    if (!(error instanceof EngineStop)) throw error;
+    for (const blocker of error.blockers) {
+      if (
+        !blockers.some(
+          ({ code, object }) =>
+            code === blocker.code && object === blocker.object,
+        )
+      )
+        blockers.push(blocker);
+    }
+  }
   const measured = await measureSource({ sourceRoot, signal: deps.signal });
   blockers.push(...measured.blockers);
   const free =
@@ -524,9 +572,8 @@ async function beginSession(
  * `reviewImpact` is the caller's statement that a person is present to see
  * the report: when true, `planned` stops (`acceptance-required`,
  * `session-impact-review`) until `acceptedSessionImpactDigest` names the
- * exact report even if no acceptance is required, and a report that changes
- * after quiescence is shown again. A non-interactive caller passes false;
- * a report that requires acceptance always stops either way.
+ * exact report even if no acceptance is required. A changed report after
+ * quiescence rolls back so the next review can happen with Traycer running.
  */
 export async function startMigration(
   deps: MigrationEngineDeps,
@@ -552,9 +599,13 @@ export async function startMigration(
           "blocked",
           "migration-active",
           activeId,
-          "a Traycer data migration is already in progress; recover it first",
+          activeMigrationMessage(
+            active.kind === "valid" ? active.record.phase : undefined,
+          ),
         );
       }
+      const previous = resumeSession(deps, lock, bootstrapDir, active.record);
+      await recoverTerminal(deps, previous);
     }
     // Recorded once, before any effect, so a later (possibly newer) binary
     // can recognise this exact coordinator for recovery without running it.
@@ -599,10 +650,19 @@ export async function startMigration(
       impactReviewRequested: input.reviewImpact,
     };
     const session = await beginSession(deps, lock, bootstrapDir, journal);
-    return guarded(session, () =>
-      runForward(deps, session, bootstrapDir, impactAcceptanceOf(input)),
+    return runForwardAndLand(
+      deps,
+      session,
+      bootstrapDir,
+      impactAcceptanceOf(input),
     );
   });
+}
+
+function activeMigrationMessage(phase: MigrationPhase | undefined): string {
+  return phase === "planned"
+    ? "An earlier move is still planned. Run `traycer data recover --rollback` to discard it."
+    : "A Traycer data migration is already in progress. Run `traycer data recover`.";
 }
 
 // ---- Recovery -------------------------------------------------------------------
@@ -739,19 +799,61 @@ export async function resumeMigration(
         null,
         "no data migration is recorded",
       );
-    const session = JournalSession.resume({
+    const session = resumeSession(deps, lock, bootstrapDir, journal);
+    if (phaseIsTerminal(journal.phase)) return recoverTerminal(deps, session);
+    if (journal.phase === "rollback-requested")
+      return rollbackAndLand(deps, session, bootstrapDir);
+    return runForwardAndLand(
+      deps,
+      session,
       bootstrapDir,
-      lock,
-      probe: deps.probe,
-      checkpoint: deps.checkpoint,
-      now: deps.now,
-      journal,
-    });
-    return guarded(session, () =>
-      journal.phase === "rollback-requested"
-        ? runRollback(deps, session, bootstrapDir)
-        : runForward(deps, session, bootstrapDir, impactAcceptanceOf(input)),
+      impactAcceptanceOf(input),
     );
+  });
+}
+
+export async function resumeHandedOffMigration(
+  deps: MigrationEngineDeps,
+  request: Extract<WindowsHandoffRequest, { kind: "move" }>,
+): Promise<EngineResult> {
+  return withCoordinatorLock(deps, async ({ lock, bootstrapDir }) => {
+    const journal = loadActiveJournal(bootstrapDir);
+    if (
+      journal === null ||
+      journal.id !== request.id ||
+      journal.revision !== request.revision ||
+      (journal.phase !== "planned" && journal.phase !== "quiescing")
+    ) {
+      throw stopWith(
+        "conflict",
+        "move-changed",
+        request.id,
+        "The move changed before it could start. Run `traycer data status`.",
+      );
+    }
+    const session = resumeSession(deps, lock, bootstrapDir, journal);
+    const result = await runForwardAndLand(deps, session, bootstrapDir, {
+      digest: request.acceptedDigest,
+      review: false,
+      expectedDigest: request.plannedDigest,
+    });
+    if (result.kind !== "stopped" || session.journal.phase !== "planned")
+      return result;
+    const first = result.blockers[0];
+    const notes =
+      first === undefined
+        ? []
+        : await recordMoveReason(bootstrapDir, request.id, first);
+    const discard = await guarded(session, () => discardPlan(session));
+    return {
+      ...result,
+      journal: session.journal,
+      blockers: [
+        ...result.blockers,
+        ...notes,
+        ...(discard.kind === "stopped" ? discard.blockers : []),
+      ],
+    };
   });
 }
 
@@ -768,15 +870,82 @@ export async function rollbackMigration(
         null,
         "no data migration is recorded",
       );
-    const session = JournalSession.resume({
+    return rollbackAndLand(
+      deps,
+      resumeSession(deps, lock, bootstrapDir, journal),
       bootstrapDir,
-      lock,
-      probe: deps.probe,
-      checkpoint: deps.checkpoint,
-      now: deps.now,
-      journal,
-    });
-    return guarded(session, () => runRollback(deps, session, bootstrapDir));
+    );
+  });
+}
+
+function resumeSession(
+  deps: MigrationEngineDeps,
+  lock: MigrationCoordinatorLock,
+  bootstrapDir: string,
+  journal: MigrationJournal,
+): JournalSession {
+  return JournalSession.resume({
+    bootstrapDir,
+    lock,
+    probe: deps.probe,
+    checkpoint: deps.checkpoint,
+    now: deps.now,
+    journal,
+  });
+}
+
+export async function recoverAutomatic(
+  deps: MigrationEngineDeps,
+  id: MigrationId,
+): Promise<EngineResult> {
+  return withCoordinatorLock(deps, async ({ lock, bootstrapDir }) => {
+    const read = readMigrationJournalSync(bootstrapDir, id);
+    if (read.kind !== "valid") {
+      throw stopWith(
+        "damaged",
+        "move-journal-unavailable",
+        id,
+        "Traycer could not read this move's record. Run `traycer data status`.",
+      );
+    }
+    const journal = read.record;
+    const session = resumeSession(deps, lock, bootstrapDir, journal);
+    const active = loadActiveJournal(bootstrapDir);
+    if (active?.id !== id) {
+      return guarded(session, async () => {
+        if (phaseIsTerminal(journal.phase))
+          await deps.moveTask?.remove(lock, id, bootstrapDir);
+        return { kind: "done", journal };
+      });
+    }
+    const terminal =
+      phaseIsTerminal(journal.phase) || journal.phase === "cleaning";
+    const notes =
+      !terminal && readMoveReason(bootstrapDir, id) === null
+        ? await recordMoveReason(
+            bootstrapDir,
+            id,
+            engineBlocker("interrupted", null, "The move was interrupted."),
+          )
+        : [];
+    let result: EngineResult;
+    if (terminal) {
+      result = await recoverTerminal(deps, session);
+    } else if (
+      rollbackAllowedFrom(journal.phase) ||
+      journal.phase === "rollback-requested"
+    ) {
+      result = await rollbackAndLand(deps, session, bootstrapDir);
+    } else {
+      result = await runForwardAndLand(deps, session, bootstrapDir, {
+        digest: null,
+        review: false,
+      });
+    }
+    if (notes.length === 0) return result;
+    return result.kind === "done"
+      ? stopped("failed", result.journal, notes, null)
+      : { ...result, blockers: [...result.blockers, ...notes] };
   });
 }
 
@@ -814,6 +983,7 @@ type ImpactAcceptance = {
   readonly digest: Sha256Digest | null;
   /** A person is present and must see the report even when acceptance is not required. */
   readonly review: boolean;
+  readonly expectedDigest?: Sha256Digest | null;
 };
 
 function impactAcceptanceOf(input: {
@@ -826,22 +996,276 @@ function impactAcceptanceOf(input: {
   };
 }
 
+async function recordLandingRefusal(
+  bootstrapDir: string,
+  result: EngineResult,
+): Promise<EngineResult> {
+  if (result.kind !== "stopped" || result.journal === null) return result;
+  const cause = result.blockers[0];
+  if (cause === undefined) return result;
+  const notes = await recordMoveReason(bootstrapDir, result.journal.id, cause);
+  return { ...result, blockers: [...result.blockers, ...notes] };
+}
+
+async function landTerminal(
+  deps: MigrationEngineDeps,
+  session: JournalSession,
+): Promise<EngineResult> {
+  const journal = session.journal;
+  const bootstrapDir = dataBootstrapDir(deps.homeDir);
+  const start = await guarded(session, async () => {
+    if (
+      !phaseIsPostActivation(journal.phase) &&
+      journal.rollbackFromPhase === null
+    ) {
+      return { kind: "done", journal };
+    }
+    let hostRunning = false;
+    const blockers = await startAuthoritativeHosts(deps, session, () => {
+      hostRunning = true;
+    });
+    if (blockers.length > 0) return stopped("failed", journal, blockers, null);
+    return hostRunning
+      ? { kind: "done", journal, hostRunning: true }
+      : { kind: "done", journal };
+  });
+  if (start.kind === "stopped" && start.reason !== "failed") {
+    return recordLandingRefusal(bootstrapDir, start);
+  }
+  const removal = await guarded(session, async () => {
+    await deps.moveTask?.remove(
+      session.coordinatorLock,
+      journal.id,
+      bootstrapDir,
+    );
+    return { kind: "done", journal };
+  });
+  if (start.kind === "done") {
+    if (removal.kind === "done") {
+      if (journal.phase === "complete")
+        await removeMoveReason(bootstrapDir, journal.id);
+      return start;
+    }
+    const result =
+      readMoveReason(bootstrapDir, journal.id) === null
+        ? await recordLandingRefusal(bootstrapDir, removal)
+        : removal;
+    return start.hostRunning === true
+      ? { ...result, hostRunning: true }
+      : result;
+  }
+  const result = await recordLandingRefusal(bootstrapDir, start);
+  return result.kind === "stopped" && removal.kind === "stopped"
+    ? { ...result, blockers: [...result.blockers, ...removal.blockers] }
+    : result;
+}
+
+async function startAuthoritativeHosts(
+  deps: MigrationEngineDeps,
+  session: JournalSession,
+  confirmRunning: () => void,
+): Promise<readonly EngineBlocker[]> {
+  const journal = session.journal;
+  const expected = phaseIsPostActivation(journal.phase)
+    ? migrationLocationOf(journal)
+    : journal.previousLocation;
+  const authoritativeRoot = (): string => {
+    session.coordinatorLock.assertHeld();
+    let resolution: DataRootResolution;
+    try {
+      resolution = resolveDataRoot(deps.homeDir, deps.platform);
+    } catch (error) {
+      throw stopWith(
+        "damaged",
+        "location-unreadable",
+        null,
+        error instanceof DataRootError
+          ? error.message
+          : "Traycer could not read its selected folder. Run `traycer data status`.",
+      );
+    }
+    const location =
+      resolution.kind === "configured" ? resolution.record : null;
+    if (canonicalJson(location) !== canonicalJson(expected)) {
+      throw stopWith(
+        "conflict",
+        "pointer-conflict",
+        null,
+        "Traycer's selected folder changed before the host could start. Run `traycer data status`.",
+      );
+    }
+    return resolution.root;
+  };
+  return deps.services.startHosts(
+    authoritativeRoot(),
+    journal.actions,
+    () => {
+      authoritativeRoot();
+    },
+    confirmRunning,
+  );
+}
+
+async function recoverTerminal(
+  deps: MigrationEngineDeps,
+  session: JournalSession,
+): Promise<EngineResult> {
+  return guarded(session, async () => {
+    const journal = session.journal;
+    const bootstrapDir = dataBootstrapDir(deps.homeDir);
+    if (await deps.moveTask?.exists(journal.id, bootstrapDir)) {
+      return landTerminal(deps, session);
+    }
+    await deps.moveTask?.remove(
+      session.coordinatorLock,
+      journal.id,
+      bootstrapDir,
+    );
+    return { kind: "done", journal };
+  });
+}
+
+const LANDING_RETRY_DELAYS_MS = [2_000, 4_000, 8_000, 16_000];
+
+async function retryLanding(
+  deps: MigrationEngineDeps,
+  first: EngineResult,
+  attempt: () => Promise<EngineResult>,
+): Promise<EngineResult> {
+  const deadline = Date.parse(deps.now()) + 60_000;
+  let result = first;
+  for (const delay of LANDING_RETRY_DELAYS_MS) {
+    if (
+      result.kind !== "stopped" ||
+      result.reason === "conflict" ||
+      result.reason === "damaged" ||
+      phaseIsTerminal(result.journal?.phase ?? "planned") ||
+      Date.parse(deps.now()) + delay >= deadline
+    )
+      break;
+    await deps.waitForRetry(delay);
+    if (Date.parse(deps.now()) >= deadline) break;
+    result = await attempt();
+  }
+  return result;
+}
+
+async function rollbackAndLand(
+  deps: MigrationEngineDeps,
+  session: JournalSession,
+  bootstrapDir: string,
+): Promise<EngineResult> {
+  if (session.journal.phase === "rolled-back") {
+    return recoverTerminal(deps, session);
+  }
+  const attempt = (): Promise<EngineResult> =>
+    guarded(session, () => runRollback(deps, session, bootstrapDir));
+  const retryablePhase = phaseHoldsStartupBarrier(session.journal.phase);
+  const first = await attempt();
+  const result = retryablePhase
+    ? await retryLanding(deps, first, attempt)
+    : first;
+  if (result.journal?.phase === "rolled-back")
+    return landTerminal(deps, session);
+  return retryablePhase ? recordLandingRefusal(bootstrapDir, result) : result;
+}
+
+async function runForwardAndLand(
+  deps: MigrationEngineDeps,
+  session: JournalSession,
+  bootstrapDir: string,
+  accepted: ImpactAcceptance,
+): Promise<EngineResult> {
+  let result = await guarded(session, async () => {
+    try {
+      return await runForward(deps, session, bootstrapDir, accepted);
+    } catch (error) {
+      if (deps.signal.reason instanceof UnexpectedDataAbort)
+        throw deps.signal.reason;
+      if (error instanceof Error && error.name === "AbortError")
+        checkMoveCancellation(deps.signal);
+      throw error;
+    }
+  });
+  if (result.kind === "stopped" && session.journal.phase === "activated") {
+    result = await retryLanding(deps, result, () =>
+      guarded(session, async () => {
+        await forwardActivated(deps, session);
+        return { kind: "done", journal: session.journal };
+      }),
+    );
+  }
+  if (
+    result.kind === "stopped" &&
+    phaseHoldsStartupBarrier(session.journal.phase)
+  ) {
+    const cause = result.blockers[0];
+    const notes =
+      cause === undefined
+        ? []
+        : await recordMoveReason(bootstrapDir, session.journal.id, cause);
+    const rollback = await rollbackAndLand(deps, session, bootstrapDir);
+    return {
+      ...result,
+      journal: session.journal,
+      ...(rollback.hostRunning === true ? { hostRunning: true } : {}),
+      blockers: [
+        ...result.blockers,
+        ...notes,
+        ...(rollback.kind === "stopped" ? rollback.blockers : []),
+      ],
+    };
+  }
+  if (session.journal.phase === "complete") {
+    return landTerminal(deps, session);
+  }
+  if (
+    session.journal.phase === "activated" ||
+    (result.kind === "stopped" && result.blockers[0]?.code === "cancelled")
+  ) {
+    return recordLandingRefusal(bootstrapDir, result);
+  }
+  return result;
+}
+
 async function runForward(
   deps: MigrationEngineDeps,
   session: JournalSession,
   bootstrapDir: string,
   accepted: ImpactAcceptance,
 ): Promise<EngineResult> {
+  const beganQuiescing = session.journal.phase === "quiescing";
   for (;;) {
     const phase: MigrationPhase = session.journal.phase;
     deps.progress({ kind: "phase", phase });
+    if (rollbackAllowedFrom(phase)) checkMoveCancellation(deps.signal);
     switch (phase) {
-      case "planned":
-        await forwardPlanned(deps, session, accepted);
+      case "planned": {
+        const handoff = await forwardPlanned(deps, session, accepted);
+        if (handoff !== null)
+          return { kind: "done", journal: session.journal, handoff };
         break;
-      case "quiescing":
-        await forwardQuiescing(deps, session, accepted);
+      }
+      case "quiescing": {
+        if (beganQuiescing) {
+          const handoff = await handoffMove(
+            deps,
+            session.journal,
+            session.journal.acceptedSessionImpactDigest,
+          );
+          if (handoff !== null)
+            return { kind: "done", journal: session.journal, handoff };
+          const id = session.journal.id;
+          if (
+            readMoveReason(bootstrapDir, id)?.code === "move-handoff-refused"
+          ) {
+            session.coordinatorLock.assertHeld();
+            await removeMoveReason(bootstrapDir, id);
+          }
+        }
+        await forwardQuiescing(deps, session);
         break;
+      }
       case "copying":
         await forwardCopying(deps, session);
         break;
@@ -864,7 +1288,6 @@ async function runForward(
         await forwardActivated(deps, session);
         break;
       case "rollback-requested":
-        return runRollback(deps, session, bootstrapDir);
       case "cleaning":
       case "complete":
       case "rolled-back":
@@ -887,7 +1310,7 @@ async function durableReview(
     await session.advance({ impactReviewRequested: true });
   }
   return {
-    digest: accepted.digest,
+    ...accepted,
     review: session.journal.impactReviewRequested,
   };
 }
@@ -896,7 +1319,7 @@ async function forwardPlanned(
   deps: MigrationEngineDeps,
   session: JournalSession,
   requested: ImpactAcceptance,
-): Promise<void> {
+): Promise<WindowsHostStopHandoff | null> {
   const accepted = await durableReview(session, requested);
   const journal = session.journal;
   if (
@@ -925,6 +1348,17 @@ async function forwardPlanned(
   // Provisional while live; recomputed authoritatively after quiescence.
   const response = await runMaintenance(deps, session, "inventory", null);
   const impact = presentImpact(impactReportOf(session.journal, response));
+  if (
+    accepted.expectedDigest !== undefined &&
+    accepted.expectedDigest !== impact.digest
+  ) {
+    throw stopWith(
+      "session-impact-changed",
+      "session-impact-changed",
+      impact.digest,
+      "The sessions affected by the move changed. Run the move again to review them.",
+    );
+  }
   // A writer proven running is the one condition the cooperative stop below
   // resolves, so it alone defers to the quiesced re-inventory, which refuses
   // on ANY blocker. Everything else (ambiguous liveness, owed transactional
@@ -970,11 +1404,66 @@ async function forwardPlanned(
       impact.report,
     );
   }
+  const actions = ledgerWithPlanned(
+    session.journal.actions,
+    quiescePlan.actions,
+  );
+  checkMoveCancellation(deps.signal);
+  const handoff = await handoffMove(
+    deps,
+    session.journal,
+    mustAccept ? impact.digest : null,
+  );
+  if (handoff !== null) return handoff;
+  const bootstrapDir = dataBootstrapDir(deps.homeDir);
+  await deps.moveTask?.arm(
+    session.coordinatorLock,
+    journal.id,
+    quiescePlan.actions,
+    { ...rootsOf(journal), bootstrapDir },
+  );
+  // Arming clears every earlier reason, this move's own included, so any
+  // reason recorded after it is this run's.
+  try {
+    for (const id of listMigrationJournalIdsSync(bootstrapDir)) {
+      await removeMoveReason(bootstrapDir, id);
+    }
+  } catch {
+    // Retiring diagnostics must not prevent an armed move from starting.
+  }
   await session.advance({
     phase: "quiescing",
     acceptedSessionImpactDigest: mustAccept ? impact.digest : null,
-    actions: ledgerWithPlanned(session.journal.actions, quiescePlan.actions),
+    actions,
   });
+  return null;
+}
+
+async function handoffMove(
+  deps: MigrationEngineDeps,
+  journal: MigrationJournal,
+  acceptedDigest: Sha256Digest | null,
+): Promise<WindowsHostStopHandoff | null> {
+  if (deps.handoffMove === undefined) return null;
+  try {
+    return await deps.handoffMove(
+      {
+        kind: "move",
+        id: journal.id,
+        revision: journal.revision,
+        acceptedDigest,
+        plannedDigest: journal.sessionImpactDigest,
+      },
+      journal.source.path,
+    );
+  } catch (error) {
+    throw stopWith(
+      "blocked",
+      "move-handoff-refused",
+      journal.id,
+      toCliError(error).message,
+    );
+  }
 }
 
 async function drainAdmittedProcesses(
@@ -988,6 +1477,7 @@ async function drainAdmittedProcesses(
       probe: deps.probe,
       reap: true,
     });
+    checkMoveCancellation(deps.signal);
     if (survey.handshakeBlockers.length > 0) {
       throw new EngineStop(
         "blocked",
@@ -1008,11 +1498,7 @@ async function drainAdmittedProcesses(
     const undecidable = remaining.filter(
       (report) => report.state === "ambiguous" || report.state === "unreadable",
     );
-    if (
-      undecidable.length > 0 ||
-      Date.now() >= deadline ||
-      deps.signal.aborted
-    ) {
+    if (undecidable.length > 0 || Date.now() >= deadline) {
       throw new EngineStop(
         "blocked",
         remaining.map((report) =>
@@ -1053,9 +1539,7 @@ function identityStoreKeys(response: MaintenanceResponse): string[] {
 async function forwardQuiescing(
   deps: MigrationEngineDeps,
   session: JournalSession,
-  requested: ImpactAcceptance,
 ): Promise<void> {
-  const accepted = await durableReview(session, requested);
   const journal = session.journal;
   const bootstrapDir = dataBootstrapDir(deps.homeDir);
   await assertRootIdentity(journal.source, "source");
@@ -1065,6 +1549,7 @@ async function forwardQuiescing(
   try {
     await drainAdmittedProcesses(deps, bootstrapDir);
   } catch (error) {
+    checkMoveCancellation(deps.signal);
     if (!(error instanceof EngineStop)) throw error;
     throw new EngineStop(
       error.reason,
@@ -1080,6 +1565,7 @@ async function forwardQuiescing(
     session.coordinatorLock.incarnation,
     deps.probe,
   );
+  checkMoveCancellation(deps.signal);
   if (census.kind === "unprovable") {
     throw stopWith(
       "blocked",
@@ -1117,31 +1603,22 @@ async function forwardQuiescing(
       null,
       "the storage inventory returned no digest",
     );
-  if (session.journal.sessionImpactDigest !== impact.digest) {
-    // Material change since it was presented: show it again before copying.
-    await session.advance({
-      sessionImpactDigest: impact.digest,
-      acceptedSessionImpactDigest: null,
-    });
-  }
   if (
-    (impact.requiresAcceptance || accepted.review) &&
-    session.journal.acceptedSessionImpactDigest !== impact.digest
+    journal.sessionImpactDigest !== impact.digest ||
+    ((impact.requiresAcceptance || journal.impactReviewRequested) &&
+      journal.acceptedSessionImpactDigest !== impact.digest)
   ) {
-    if (accepted.digest !== impact.digest) {
-      throw new EngineStop(
-        "acceptance-required",
-        [
-          engineBlocker(
-            "session-impact-changed",
-            impact.digest,
-            "the session impact changed after Traycer stopped; review and accept it again",
-          ),
-        ],
-        impact.report,
-      );
-    }
-    await session.advance({ acceptedSessionImpactDigest: impact.digest });
+    throw new EngineStop(
+      "session-impact-changed",
+      [
+        engineBlocker(
+          "session-impact-changed",
+          impact.digest,
+          "The sessions affected by the move changed while Traycer was stopping.",
+        ),
+      ],
+      impact.report,
+    );
   }
   const providerRoots = await managedProviderRoots({
     sourceRoot: journal.source.path,
@@ -1180,7 +1657,7 @@ async function forwardQuiescing(
     }),
     copyManifest: {
       digest,
-      entryCount: inventory.header.fileCount + inventory.header.dirCount,
+      entryCount: inventory.entries.length,
       byteCount: inventory.header.byteCount,
       verifiedCount: 0,
     },
@@ -1312,6 +1789,7 @@ function mirrorReceipts(
 async function verifyCopy(
   deps: MigrationEngineDeps,
   session: JournalSession,
+  inventory: LoadedContentInventory,
 ): Promise<void> {
   const response = await runMaintenance(
     deps,
@@ -1338,6 +1816,7 @@ async function verifyCopy(
       );
     }
   }
+  await verifyCopiedLinks({ ...rootsOf(session.journal), inventory });
 }
 
 async function forwardRepairing(
@@ -1371,7 +1850,7 @@ async function forwardRepairing(
     await session.advance({ adapterReceipts: mirrored });
   }
   await deps.checkpoint("after-receipt-mirror");
-  await verifyCopy(deps, session);
+  await verifyCopy(deps, session, inventory);
   const verified: JournalAdapterReceipt[] = session.journal.adapterReceipts.map(
     (receipt) => ({
       ...receipt,
@@ -1384,7 +1863,10 @@ async function forwardRepairing(
     await session.advance({ adapterReceipts: verified });
   }
   const roots = rootsOf(journal);
-  const git = await planGitWorktreeRelocation({ roots });
+  const git = await planGitWorktreeRelocation({
+    roots,
+    links: inventory.entries.filter((entry) => entry.kind === "link"),
+  });
   const services = await deps.services.planRelocation(
     roots,
     session.journal.actions,
@@ -1406,7 +1888,7 @@ async function forwardRepairing(
 async function revalidate(
   deps: MigrationEngineDeps,
   session: JournalSession,
-): Promise<void> {
+): Promise<LoadedContentInventory> {
   const journal = session.journal;
   await assertRootIdentity(journal.source, "source");
   await assertRootIdentity(journal.destination, "destination");
@@ -1426,6 +1908,7 @@ async function revalidate(
   }
   const ledger = await verifyLedger(journal.actions);
   if (ledger.length > 0) throw new EngineStop("conflict", ledger, null);
+  return inventory;
 }
 
 async function forwardPreparingExternal(
@@ -1446,8 +1929,8 @@ async function forwardPreparingExternal(
       "not every staged external change is in place",
     );
   }
-  await revalidate(deps, session);
-  await verifyCopy(deps, session);
+  const inventory = await revalidate(deps, session);
+  await verifyCopy(deps, session, inventory);
   await session.advance({ phase: "ready" });
 }
 
@@ -1455,7 +1938,8 @@ async function forwardReady(
   deps: MigrationEngineDeps,
   session: JournalSession,
 ): Promise<void> {
-  await revalidate(deps, session);
+  const inventory = await revalidate(deps, session);
+  await verifyCopiedLinks({ ...rootsOf(session.journal), inventory });
   await session.advance({ phase: "switching" });
 }
 
@@ -1485,6 +1969,10 @@ async function forwardSwitching(
     await assertRootIdentity(journal.destination, "destination");
     await session.bind();
     await deps.checkpoint("before-pointer-switch");
+    await verifyCopiedLinks({
+      ...rootsOf(journal),
+      inventory: await loadInventory(journal),
+    });
     await switchLocationForMigration({
       bootstrapDir,
       held: session.coordinatorLock,
@@ -1517,8 +2005,8 @@ async function forwardSwitched(
       "the data location record changed after the switch",
     );
   }
-  await revalidate(deps, session);
-  await verifyCopy(deps, session);
+  const inventory = await revalidate(deps, session);
+  await verifyCopy(deps, session, inventory);
   // Walked again after the last maintenance run: a write to the source while
   // it ran would otherwise survive only in the backup, past rollback.
   await assertSourceUnchanged({
@@ -1534,7 +2022,6 @@ async function forwardActivated(
   deps: MigrationEngineDeps,
   session: JournalSession,
 ): Promise<void> {
-  // Forward only: a failure is reported and retried by the next recovery.
   await runStageForward(session, "activate", deps.checkpoint);
   if (!stageApplied(session.journal.actions, "activate")) {
     throw stopWith(

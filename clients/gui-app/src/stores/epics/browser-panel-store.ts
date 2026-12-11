@@ -1,8 +1,10 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import { z } from "zod";
 import { basePersistOptions, persistKey } from "@/lib/persist";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 const preferenceSchema = z.object({
   showOffline: z.boolean(),
@@ -25,7 +27,7 @@ interface BrowserPanelStore {
 }
 
 export const useBrowserPanelStore = create<BrowserPanelStore>()(
-  persist(
+  persistRouted(
     (set) => ({
       preferences: {},
       setShowOffline: (scope, value) =>
@@ -54,7 +56,7 @@ export const useBrowserPanelStore = create<BrowserPanelStore>()(
     }),
     {
       ...basePersistOptions(persistKey("browser-panel")),
-      storage: createJSONStorage(() => window.localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       partialize: (state) => ({ preferences: state.preferences }),
       merge: (value, current) => {
         const parsed = z

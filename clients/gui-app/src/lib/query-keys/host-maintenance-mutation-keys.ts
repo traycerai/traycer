@@ -32,4 +32,5 @@ export const hostMaintenanceMutationKeys = {
   // were the same operation in flight.
   serviceRegister: () => ["host.service.register"] as const,
   serviceDeregister: () => ["host.service.deregister"] as const,
+  previousAccountRemove: () => ["host.previousAccount.remove"] as const,
 };

@@ -13,7 +13,15 @@
  *  - post-success removal routes through the coordinator
  */
 import { useEffect, type ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
 import {
   createMemoryHistory,
@@ -23,8 +31,11 @@ import {
 } from "@tanstack/react-router";
 import { useEpicOpenInNewWindowFlow } from "@/components/layout/hooks/use-epic-open-in-new-window";
 import type { EpicNewWindowFlow } from "@/components/layout/hooks/use-epic-open-in-new-window";
+import { useTabOpenInNewWindowFlow } from "@/components/layout/tabs/use-tab-open-in-new-window";
+import type { TabNewWindowFlow } from "@/components/layout/tabs/use-tab-open-in-new-window";
 import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
 import type {
+  DesktopPerWindowStatePatch,
   DesktopOpenEpicInNewWindowResult,
   DesktopPerWindowSnapshot,
   DesktopPerWindowStateUpdateAcknowledgement,
@@ -40,14 +51,40 @@ import {
   updateDesktopTabsActiveRoute,
 } from "@/stores/tabs/desktop-tabs-persistence";
 import {
+  applyEpicCanvasDesktopProjection,
   setEpicCanvasDesktopProjectionBridge,
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
 import {
-  createDebouncedDesktopPerWindowProjectionBridge,
+  createDesktopPerWindowProjectionBridge,
   setActiveDesktopPerWindowProjectionBridge,
 } from "@/lib/windows/per-window-projection-debounce";
-import { SPEC_A } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
+import {
+  CHAT_A,
+  SPEC_A,
+  SPEC_B,
+  SPEC_C,
+} from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
+import { parseEpicCanvasState } from "@/stores/epics/canvas/migrate-canvas";
+import {
+  projectCanvasByTabIdForDesktop,
+  projectTabsForDesktop,
+} from "@/stores/epics/canvas/canvas-desktop-projection";
+import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
+import {
+  MANUAL_TILE_OPEN,
+  commitWithoutNavigation,
+  openTileReportingPlacement,
+} from "@/lib/canvas/tile-open/open-tile";
+import {
+  __resetChatOpenExpectationsForTests,
+  chatPlacementAuthority,
+  installChatOpenExpectation,
+  sealRefusedChatOpenExpectation,
+} from "@/lib/chats/chat-open-expectations";
+import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { useTabsStore } from "@/stores/tabs/store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import {
@@ -64,6 +101,7 @@ const CAPABILITIES = {
 const MOVING: TabRef = { kind: "epic", id: "moving-tab" };
 const PARTNER: TabRef = { kind: "epic", id: "partner-tab" };
 const MOVING_ROUTE = "/epics/epic-moving/moving-tab";
+const PARTNER_ROUTE = "/epics/epic-partner/partner-tab";
 
 const fakeStreamClientFactory: EpicStreamClientFactory = () => ({
   applyUpdate: () => undefined,
@@ -192,8 +230,14 @@ function createControllableWindowsBridge(): ControllableWindowsBridge {
     },
     authSession: {
       get: () =>
-        Promise.resolve({ status: "signed-out", token: null, profile: null }),
-      set: () => Promise.resolve({ outcome: "accepted" as const }),
+        Promise.resolve({
+          status: "signed-out",
+          token: null,
+          profile: null,
+          credentialVersion: 0,
+        }),
+      set: () =>
+        Promise.resolve({ outcome: "accepted" as const, credentialVersion: 0 }),
       onChange: () => ({ dispose: () => undefined }),
     },
   };
@@ -236,26 +280,140 @@ function seedPairedSplit(): void {
   });
 }
 
+const MEMBER_CHAT = { chatId: "chat-member", hostId: "host-member" };
+
+interface AdmittedMember {
+  readonly instanceId: string;
+  readonly refuse: () => void;
+}
+
+/**
+ * `tab` gains a chat tile that is a genuine admitted member of a fresh
+ * expectation, placed by exact authority. `refuse` retires it through the real
+ * store action, as a refused open does.
+ */
+function placeAdmittedMember(tab: TabRef, epicId: string): AdmittedMember {
+  const address = { epicId, ...MEMBER_CHAT };
+  const expected = { ownerUserId: "owner-1", publicId: "agt-member" };
+  const install = installChatOpenExpectation(
+    address,
+    expected,
+    expected.publicId,
+  );
+  if (install.kind !== "filed") throw new Error("the filing was refused");
+  const { placement } = openTileReportingPlacement(
+    {
+      ...tileIntent(
+        makeOpenableNodeRef({
+          id: address.chatId,
+          instanceId: "inst-member",
+          type: "chat",
+          name: "Member",
+          hostId: address.hostId,
+        }),
+        { tabId: tab.id },
+        "explicit",
+        "direct_ui",
+      ),
+      addressAuthority: chatPlacementAuthority({
+        address,
+        token: install.token,
+        ownerUserId: expected.ownerUserId,
+        focusOnly: false,
+        checkDestination: () => true,
+      }),
+    },
+    commitWithoutNavigation,
+    { ...MANUAL_TILE_OPEN, provenance: "user" },
+  );
+  if (placement.kind !== "created") throw new Error("the open was refused");
+  const { instanceId } = placement;
+  return {
+    instanceId,
+    refuse: () => {
+      const sealed = sealRefusedChatOpenExpectation(
+        address,
+        install.token,
+        instanceId,
+      );
+      if (sealed === null) throw new Error("the refusal was not sealed");
+      useEpicCanvasStore
+        .getState()
+        .retireRefusedChatTiles(address.epicId, sealed.members, tab.id);
+      sealed.announce();
+    },
+  };
+}
+
+function canvasTileIds(canvas: unknown): string[] {
+  return Object.keys(parseEpicCanvasState(canvas)?.tilesByInstanceId ?? {});
+}
+
+function expectDestinationLayout(
+  tiles: readonly string[] | null,
+  extra: boolean,
+): void {
+  expect(tiles?.toSorted()).toEqual(extra ? ["inst-a", "inst-b"] : ["inst-a"]);
+}
+
+function expectPartnerWithout(
+  admitted: AdmittedMember,
+  published: DesktopPerWindowStatePatch | undefined,
+): void {
+  const displayed = useEpicCanvasStore.getState().canvasByTabId[PARTNER.id];
+  const projected = parseEpicCanvasState(
+    published?.canvasByTabId?.[PARTNER.id],
+  );
+  expect(displayed).toBeDefined();
+  expect(projected).not.toBeNull();
+  expect(Object.keys(displayed?.tilesByInstanceId ?? {})).not.toContain(
+    admitted.instanceId,
+  );
+  expect(Object.keys(projected?.tilesByInstanceId ?? {})).not.toContain(
+    admitted.instanceId,
+  );
+}
+
 let flowRef: EpicNewWindowFlow | null = null;
+let tabRequestOpenRef: TabNewWindowFlow["requestOpen"] | null = null;
 
 function FlowHarness(): ReactNode {
   const flow = useEpicOpenInNewWindowFlow();
+  const { requestOpen } = useTabOpenInNewWindowFlow();
   useEffect(() => {
     flowRef = flow;
+    tabRequestOpenRef = requestOpen;
   });
   return null;
 }
 
-function renderFlow() {
+function renderFlow(initialRoute: string) {
   const rootRoute = createRootRoute({ component: FlowHarness });
   const router = createRouter({
     routeTree: rootRoute,
     history: createMemoryHistory({
-      initialEntries: [MOVING_ROUTE],
+      initialEntries: [initialRoute],
     }),
   });
   render(<RouterProvider router={router} />);
   return router;
+}
+
+interface NavigableRouter {
+  readonly history: { readonly push: (path: string) => void };
+  readonly load: () => Promise<void>;
+  readonly state: { readonly location: { readonly pathname: string } };
+}
+
+async function navigateTo(
+  router: NavigableRouter,
+  path: string,
+): Promise<void> {
+  await act(async () => {
+    router.history.push(path);
+    await router.load();
+  });
+  expect(router.state.location.pathname).toBe(path);
 }
 
 async function flush(): Promise<void> {
@@ -272,7 +430,9 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     __getOpenEpicRegistryForTests().disposeAll();
     resetTabStructuralLockForTesting();
+    __resetTabNavigationControllerForTesting();
     flowRef = null;
+    tabRequestOpenRef = null;
   });
 
   afterEach(() => {
@@ -293,7 +453,7 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     setDesktopEpicOwnershipBridge(windows.bridge);
     installControllableDesktopTabsPersistence();
     const separateSpy = vi.spyOn(tabCommandCoordinator, "separateBeforeMove");
-    renderFlow();
+    renderFlow(MOVING_ROUTE);
     await flush();
 
     act(() => {
@@ -331,7 +491,7 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     setDesktopEpicOwnershipBridge(windows.bridge);
     const persistence = installControllableDesktopTabsPersistence();
 
-    renderFlow();
+    renderFlow(MOVING_ROUTE);
     await flush();
 
     act(() => {
@@ -372,22 +532,19 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     const projectionWrite: { resolve: (() => void) | null } = {
       resolve: null,
     };
-    const projection = createDebouncedDesktopPerWindowProjectionBridge(
-      {
-        update: (patch) => {
-          expect(patch.canvasByTabId?.[MOVING.id]).toBeDefined();
-          return new Promise<void>((resolve) => {
-            projectionWrite.resolve = resolve;
-          });
-        },
+    const projection = createDesktopPerWindowProjectionBridge({
+      update: (patch) => {
+        expect(patch.canvasByTabId?.[MOVING.id]).toBeDefined();
+        return new Promise<{ readonly revision: number }>((resolve) => {
+          projectionWrite.resolve = () => resolve({ revision: 1 });
+        });
       },
-      60_000,
-    );
+    });
     setActiveDesktopPerWindowProjectionBridge(projection);
     setEpicCanvasDesktopProjectionBridge(projection);
     useEpicCanvasStore.getState().openTileInTab(MOVING.id, SPEC_A);
 
-    renderFlow();
+    renderFlow(MOVING_ROUTE);
     await flush();
     act(() => {
       flowRef?.requestOpenInNewWindow({
@@ -416,13 +573,274 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     ]);
   });
 
+  it("moves the later edit sent while an unrelated projection is still in flight", async () => {
+    seedPairedSplit();
+    const windows = createControllableWindowsBridge();
+    const moved = Promise.withResolvers<void>();
+    const detached = Promise.withResolvers<void>();
+    const unrelatedStarted = Promise.withResolvers<void>();
+    const savedAtMove: { tiles: string[] | null } = { tiles: null };
+    const saved: Record<string, unknown> = {};
+    const unrelatedWrite = Promise.withResolvers<void>();
+    const laterStarted = Promise.withResolvers<void>();
+    const laterDurable = Promise.withResolvers<void>();
+    let updates = 0;
+    const savedTiles = (tabId: string): string[] =>
+      Object.keys(parseEpicCanvasState(saved[tabId])?.tilesByInstanceId ?? {});
+    setDesktopEpicOwnershipBridge({
+      ...windows.bridge,
+      requestOpenEpicInNewWindow: (epicId, title, tabId) => {
+        savedAtMove.tiles = savedTiles(MOVING.id);
+        moved.resolve();
+        return windows.bridge.requestOpenEpicInNewWindow(epicId, title, tabId);
+      },
+    });
+    const persistence = installControllableDesktopTabsPersistence();
+    const projection = createDesktopPerWindowProjectionBridge({
+      update: async (patch) => {
+        const revision = ++updates;
+        Object.assign(saved, patch.canvasByTabId);
+        if (revision === 1) {
+          unrelatedStarted.resolve();
+          await unrelatedWrite.promise;
+        }
+        const patchedCanvas = parseEpicCanvasState(
+          patch.canvasByTabId?.[MOVING.id],
+        );
+        if (patchedCanvas?.tilesByInstanceId["inst-b"] !== undefined) {
+          laterStarted.resolve();
+          await laterDurable.promise;
+        }
+        return { revision };
+      },
+    });
+    onTestFinished(() => {
+      projection.dispose();
+    });
+    // Signal when the move has started its real projection flush.
+    setActiveDesktopPerWindowProjectionBridge({
+      ...projection,
+      flush: () => {
+        const result = projection.flush();
+        detached.resolve();
+        return result;
+      },
+    });
+    setEpicCanvasDesktopProjectionBridge(projection);
+    const store = useEpicCanvasStore.getState();
+    // An unrelated write goes in flight and stays there.
+    store.openTileInTab(PARTNER.id, CHAT_A);
+    void projection.flush();
+    await unrelatedStarted.promise;
+    expect(updates).toBe(1);
+    // The moving tab's canvas is [A, C] when the move is requested.
+    store.openTileInTab(MOVING.id, SPEC_A);
+    store.openTileInTab(MOVING.id, SPEC_C);
+
+    renderFlow(MOVING_ROUTE);
+    await flush();
+    act(() => {
+      flowRef?.requestOpenInNewWindow({
+        epicId: "epic-moving",
+        tabId: MOVING.id,
+        title: "Moving",
+      });
+    });
+    await flush();
+    // The hook waits for tabs persistence first; the canvas barrier follows.
+    act(() => {
+      persistence.resolve({ capabilities: CAPABILITIES, revision: 1 });
+    });
+    await act(async () => {
+      await detached.promise;
+    });
+    expect(savedAtMove.tiles).toBeNull();
+    // The later edit sends at the end of this task while the earlier flush
+    // still waits for the unrelated acknowledgement.
+    useEpicCanvasStore.getState().openTileInTab(MOVING.id, SPEC_B);
+
+    try {
+      await act(async () => {
+        await laterStarted.promise;
+        unrelatedWrite.resolve();
+      });
+      expect(windows.openInNewWindowCalls).toEqual([]);
+    } finally {
+      laterDurable.resolve();
+    }
+    await act(async () => {
+      await moved.promise;
+    });
+
+    expect(savedAtMove.tiles?.sort()).toEqual(["inst-a", "inst-b", "inst-c"]);
+    expect(windows.openInNewWindowCalls).toEqual([
+      { epicId: "epic-moving", title: "Moving", tabId: MOVING.id },
+    ]);
+  });
+
+  describe.each([
+    {
+      name: "a member refused in the moving tab, lagged inbound [A,B]",
+      memberIn: "moving",
+      extra: false,
+    },
+    {
+      name: "a member refused in the moving tab, inbound [A,B] plus an unrelated D",
+      memberIn: "moving",
+      extra: true,
+    },
+    {
+      name: "a member refused in the other open tab, filtered in the same apply, inbound [A]",
+      memberIn: "partner",
+      extra: false,
+    },
+    {
+      name: "no member anywhere, clean inbound [A,D] with nothing filtered",
+      memberIn: null,
+      extra: true,
+    },
+  ] as const)("the moving tab with $name", ({ memberIn, extra }) => {
+    it("hands the destination the displayed canvas at the original move: the queued C is absent, B stays out, D survives, and the incoming apply itself is silent", async () => {
+      seedPairedSplit();
+      const windows = createControllableWindowsBridge();
+      const moved = Promise.withResolvers<void>();
+      const saved: Record<string, unknown> = {};
+      const savedAtMove: { tiles: string[] | null } = { tiles: null };
+      const published: DesktopPerWindowStatePatch[] = [];
+      setDesktopEpicOwnershipBridge({
+        ...windows.bridge,
+        requestOpenEpicInNewWindow: (epicId, title, tabId) => {
+          savedAtMove.tiles = canvasTileIds(saved[MOVING.id]);
+          moved.resolve();
+          return windows.bridge.requestOpenEpicInNewWindow(
+            epicId,
+            title,
+            tabId,
+          );
+        },
+      });
+      const persistence = installControllableDesktopTabsPersistence();
+      const projection = createDesktopPerWindowProjectionBridge({
+        update: (patch) => {
+          for (const [id, canvas] of Object.entries(
+            patch.canvasByTabId ?? {},
+          )) {
+            if (canvas === null) delete saved[id];
+            else saved[id] = canvas;
+          }
+          return Promise.resolve({ revision: 1 });
+        },
+      });
+      onTestFinished(() => {
+        projection.dispose();
+        __resetChatOpenExpectationsForTests();
+      });
+      setActiveDesktopPerWindowProjectionBridge(projection);
+      // What the store publishes is recorded on its way into the real bridge.
+      setEpicCanvasDesktopProjectionBridge({
+        ...projection,
+        update: (patch) => {
+          published.push(patch);
+          return projection.update(patch);
+        },
+      });
+      const store = useEpicCanvasStore.getState();
+      const echo = (): DesktopPerWindowSnapshot => {
+        const state = useEpicCanvasStore.getState();
+        const epicTabs = projectTabsForDesktop(state);
+        const canvasByTabId = projectCanvasByTabIdForDesktop(state);
+        if (epicTabs === undefined || canvasByTabId === undefined) {
+          throw new Error("expected a whole desktop projection");
+        }
+        return {
+          ...emptySnapshot(),
+          epicTabs,
+          activeTabId: state.activeTabId,
+          canvasByTabId,
+        };
+      };
+
+      // Persisted: the moving tab holds A; a member B sits in the moving tab or the other open tab.
+      store.openTileInTab(MOVING.id, SPEC_A);
+      let admitted: AdmittedMember | null = null;
+      if (memberIn === "moving") {
+        admitted = placeAdmittedMember(MOVING, "epic-moving");
+      } else if (memberIn === "partner") {
+        admitted = placeAdmittedMember(PARTNER, "epic-partner");
+      }
+      let inbound = echo();
+      if (extra) {
+        store.openTileInTab(MOVING.id, SPEC_B);
+        inbound = echo();
+        const canvas = useEpicCanvasStore.getState().canvasByTabId[MOVING.id];
+        const pane = canvas
+          ? collectPanes(canvas.root).find((candidate) =>
+              candidate.tabInstanceIds.includes("inst-b"),
+            )
+          : undefined;
+        if (pane === undefined) throw new Error("D is not open");
+        store.closeCanvasTab(MOVING.id, pane.id, "inst-b");
+      }
+      await projection.flush();
+      expect(canvasTileIds(saved[MOVING.id])).toContain("inst-a");
+
+      // Locally: C is queued, B (if any) is refused, leaving [A, C] queued.
+      store.openTileInTab(MOVING.id, SPEC_C);
+      admitted?.refuse();
+      // The desktop's own lagged layout arrives; applying it publishes nothing.
+      Object.assign(saved, inbound.canvasByTabId);
+      const publishedBefore = published.length;
+      applyEpicCanvasDesktopProjection({ ...inbound, revision: 16 });
+      expect(published).toHaveLength(publishedBefore);
+      useEpicCanvasStore.getState().renameTab(MOVING.id, "Renamed");
+
+      const renamed = published.slice(publishedBefore);
+      const displayed = Object.keys(
+        useEpicCanvasStore.getState().canvasByTabId[MOVING.id]
+          ?.tilesByInstanceId ?? {},
+      );
+
+      renderFlow(MOVING_ROUTE);
+      await flush();
+      act(() => {
+        flowRef?.requestOpenInNewWindow({
+          epicId: "epic-moving",
+          tabId: MOVING.id,
+          title: "Moving",
+        });
+      });
+      await flush();
+      act(() => {
+        persistence.resolve({ capabilities: CAPABILITIES, revision: 1 });
+      });
+      await act(async () => {
+        await moved.promise;
+      });
+
+      expectDestinationLayout(savedAtMove.tiles, extra);
+      expect(savedAtMove.tiles).toEqual(displayed);
+
+      // The ordinary rename published every displayed open canvas.
+      expect(renamed).toHaveLength(1);
+      expect(Object.keys(renamed[0]?.canvasByTabId ?? {}).sort()).toEqual(
+        [MOVING.id, PARTNER.id].sort(),
+      );
+      expect(canvasTileIds(renamed[0]?.canvasByTabId?.[MOVING.id])).toEqual(
+        displayed,
+      );
+      if (memberIn === "partner" && admitted !== null) {
+        expectPartnerWithout(admitted, renamed[0]);
+      }
+    });
+  });
+
   it("aborts cleanly and never calls the move IPC if the tab is closed while the flush is in flight", async () => {
     seedPairedSplit();
     const windows = createControllableWindowsBridge();
     setDesktopEpicOwnershipBridge(windows.bridge);
     const persistence = installControllableDesktopTabsPersistence();
 
-    renderFlow();
+    renderFlow(MOVING_ROUTE);
     await flush();
 
     act(() => {
@@ -456,7 +874,7 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     setDesktopEpicOwnershipBridge(windows.bridge);
     const persistence = installControllableDesktopTabsPersistence();
 
-    renderFlow();
+    renderFlow(MOVING_ROUTE);
     await flush();
 
     act(() => {
@@ -487,7 +905,7 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     const persistence = installControllableDesktopTabsPersistence();
     const removeMovedRefSpy = vi.spyOn(tabCommandCoordinator, "removeMovedRef");
 
-    renderFlow();
+    renderFlow(MOVING_ROUTE);
     await flush();
 
     act(() => {
@@ -534,7 +952,7 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     const persistence = installControllableDesktopTabsPersistence();
     const removeMovedRefSpy = vi.spyOn(tabCommandCoordinator, "removeMovedRef");
 
-    renderFlow();
+    renderFlow(MOVING_ROUTE);
     await flush();
 
     act(() => {
@@ -572,7 +990,7 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     setDesktopEpicOwnershipBridge(windows.bridge);
     const persistence = installControllableDesktopTabsPersistence();
 
-    renderFlow();
+    renderFlow(MOVING_ROUTE);
     await flush();
 
     act(() => {
@@ -622,7 +1040,7 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     // Deliberately do NOT install a persistence controller - mirrors
     // `desktop-dialog-host.test.tsx`'s fixture, which never installs one.
 
-    renderFlow();
+    renderFlow(MOVING_ROUTE);
     await flush();
 
     act(() => {
@@ -647,7 +1065,7 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     setDesktopEpicOwnershipBridge(windows.bridge);
     const persistence = installControllableDesktopTabsPersistence();
 
-    renderFlow();
+    renderFlow(MOVING_ROUTE);
     await flush();
 
     act(() => {
@@ -726,7 +1144,7 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
       (ref) => ref.kind === PARTNER.kind && ref.id === PARTNER.id,
     );
 
-    renderFlow();
+    renderFlow(MOVING_ROUTE);
     await flush();
 
     act(() => {
@@ -756,4 +1174,84 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
 
     unregister();
   });
+
+  it("keeps both open-in-new-window callbacks across a navigation", async () => {
+    seedPairedSplit();
+    const router = renderFlow(MOVING_ROUTE);
+    await act(() => router.load());
+    const requestOpenInNewWindow = flowRef?.requestOpenInNewWindow;
+    const requestOpen = tabRequestOpenRef;
+    expect(requestOpenInNewWindow).toBeDefined();
+    expect(requestOpen).not.toBeNull();
+
+    await navigateTo(router, PARTNER_ROUTE);
+
+    expect(flowRef?.requestOpenInNewWindow).toBe(requestOpenInNewWindow);
+    expect(tabRequestOpenRef).toBe(requestOpen);
+  });
+
+  it.each([
+    {
+      name: "navigates to the fallback tab when the moved tab became active",
+      from: "/epics",
+      to: MOVING_ROUTE,
+      landsOn: PARTNER_ROUTE,
+    },
+    {
+      name: "stays put when the moved tab is no longer active",
+      from: MOVING_ROUTE,
+      to: "/epics",
+      landsOn: "/epics",
+    },
+  ])(
+    "reads the route when the move is requested: $name",
+    async ({ from, to, landsOn }) => {
+      seedPairedSplit();
+      const windows = createControllableWindowsBridge();
+      const requested = Promise.withResolvers<void>();
+      setDesktopEpicOwnershipBridge({
+        ...windows.bridge,
+        requestOpenEpicInNewWindow: (epicId, title, tabId) => {
+          requested.resolve();
+          return windows.bridge.requestOpenEpicInNewWindow(
+            epicId,
+            title,
+            tabId,
+          );
+        },
+      });
+      const removed = Promise.withResolvers<void>();
+      onTestFinished(
+        useEpicCanvasStore.subscribe((state) => {
+          if (state.tabsById[MOVING.id] === undefined) removed.resolve();
+        }),
+      );
+      const router = renderFlow(from);
+      await act(() => router.load());
+      // Held from before the navigation, as a memoized tab holds it.
+      const requestOpenInNewWindow = flowRef?.requestOpenInNewWindow;
+      await navigateTo(router, to);
+
+      act(() => {
+        requestOpenInNewWindow?.({
+          epicId: "epic-moving",
+          tabId: MOVING.id,
+          title: "Moving",
+        });
+      });
+      await act(() => requested.promise);
+      await act(() => {
+        windows.resolveOpenInNewWindow({
+          result: "moved",
+          windowId: "window-b",
+        });
+        return removed.promise;
+      });
+      // The move navigates, if at all, in the same turn as the removal, so
+      // this load settles on wherever it went.
+      await act(() => router.load());
+
+      expect(router.state.location.pathname).toBe(landsOn);
+    },
+  );
 });

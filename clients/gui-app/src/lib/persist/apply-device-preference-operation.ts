@@ -1,0 +1,344 @@
+import {
+  applyDraftEntryOperation,
+  type DraftEntryOperation,
+} from "@traycer-clients/shared/draft-entry-operations";
+import type {
+  DevicePreferenceListItem,
+  DevicePreferenceOperation,
+} from "@traycer-clients/shared/device-preference-operations";
+import {
+  isFieldRecord,
+  type PreferenceFieldRecord,
+  type PreferenceFieldValue,
+  type PreferenceOperationOutcome,
+} from "@traycer-clients/shared/preference-field-edits";
+import {
+  addToDeviceList,
+  DEVICE_PREFERENCE_LISTS,
+  removeFromDeviceList,
+} from "./device-preference-lists";
+import { applyThemeLibraryOperation } from "@/lib/themes/theme-library-operations";
+import {
+  addWorkspaceFolders,
+  parsePersistedByHost,
+  removeWorkspaceFolder,
+  setPrimaryWorkspaceFolder,
+  type WorkspaceFoldersByHost,
+} from "@/stores/workspace/workspace-folders-operations";
+import {
+  changeExpansion,
+  parseExpandedPathsByScope,
+  pruneExpansion,
+} from "@/stores/file-tree/file-tree-expansion";
+import {
+  claimShareNudgeShowing,
+  noteShareNudgeSeen,
+  persistedShareOnXNudgeRecord,
+  recordShareNudgeCooldown,
+  type ShareOnXNudgeRecord,
+} from "@/stores/settings/share-on-x-nudge-record";
+import {
+  claimAnnouncement,
+  consumeAnnouncement,
+  isFeatureAnnouncementId,
+  persistedFeatureAnnouncements,
+  type FeatureAnnouncementsRecord,
+} from "@/stores/settings/feature-announcements-record";
+
+/** A claim another window holds. */
+export const CLAIM_TAKEN = "claim-taken";
+
+type StateResult =
+  | { readonly kind: "state"; readonly state: PreferenceFieldRecord }
+  | { readonly kind: "refused"; readonly reason: string };
+
+/** A typed value as the record's JSON: `undefined` fields are dropped. */
+function toFieldValue(value: unknown): PreferenceFieldValue {
+  if (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean"
+  ) {
+    return value;
+  }
+  if (Array.isArray(value)) return value.map(toFieldValue);
+  if (typeof value === "object") {
+    const record: Record<string, PreferenceFieldValue> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      if (entry !== undefined) record[key] = toFieldValue(entry);
+    }
+    return record;
+  }
+  return null;
+}
+
+function withFields(
+  state: PreferenceFieldRecord,
+  fields: Readonly<Record<string, unknown>>,
+): StateResult {
+  const next: Record<string, PreferenceFieldValue> = { ...state };
+  for (const [field, value] of Object.entries(fields)) {
+    next[field] = toFieldValue(value);
+  }
+  return { kind: "state", state: next };
+}
+
+function listOf(
+  value: PreferenceFieldValue | undefined,
+): DevicePreferenceListItem[] {
+  if (!Array.isArray(value)) return [];
+  const items: DevicePreferenceListItem[] = [];
+  for (const entry of value) {
+    if (typeof entry === "string") items.push(entry);
+    else if (isFieldRecord(entry) && typeof entry.query === "string") {
+      const scope = entry.scope;
+      const scopeTitle =
+        typeof entry.scopeTitle === "string" ? entry.scopeTitle : null;
+      if (isFieldRecord(scope) && scope.kind === "all") {
+        items.push({ query: entry.query, scope: { kind: "all" }, scopeTitle });
+      } else if (
+        isFieldRecord(scope) &&
+        scope.kind === "bot" &&
+        typeof scope.botId === "string"
+      ) {
+        items.push({
+          query: entry.query,
+          scope: { kind: "bot", botId: scope.botId },
+          scopeTitle,
+        });
+      }
+    }
+  }
+  return items;
+}
+
+function nudgeRecord(state: PreferenceFieldRecord): ShareOnXNudgeRecord {
+  return persistedShareOnXNudgeRecord(state);
+}
+
+function announcements(
+  state: PreferenceFieldRecord,
+): FeatureAnnouncementsRecord {
+  return persistedFeatureAnnouncements(state);
+}
+
+function foldersOf(state: PreferenceFieldRecord): WorkspaceFoldersByHost {
+  return parsePersistedByHost(state.byHost);
+}
+
+type StateOperation = Exclude<
+  DevicePreferenceOperation,
+  { kind: `theme-${string}` } | DraftEntryOperation
+>;
+type ListOperation = Extract<StateOperation, { kind: `list-${string}` }>;
+type ThemeOperation = Extract<
+  DevicePreferenceOperation,
+  { kind: `theme-${string}` }
+>;
+
+function isThemeOperation(
+  operation: DevicePreferenceOperation,
+): operation is ThemeOperation {
+  return operation.kind.startsWith("theme-");
+}
+
+function applyListOperation(
+  state: PreferenceFieldRecord,
+  operation: ListOperation,
+): StateResult {
+  const { field } = DEVICE_PREFERENCE_LISTS[operation.list];
+  const list = listOf(state[field]);
+  switch (operation.kind) {
+    case "list-add": {
+      const added = addToDeviceList(list, operation.item, operation.list);
+      if (added.kind === "refused") return added;
+      return added.kind === "unchanged"
+        ? { kind: "state", state }
+        : withFields(state, { [field]: added.list });
+    }
+    case "list-remove": {
+      const next = removeFromDeviceList(list, operation.item);
+      return next === list
+        ? { kind: "state", state }
+        : withFields(state, { [field]: next });
+    }
+    case "list-clear":
+      return list.length === 0
+        ? { kind: "state", state }
+        : withFields(state, { [field]: [] });
+  }
+}
+
+function claimed(
+  claim:
+    | { readonly won: true; readonly record: object }
+    | { readonly won: false },
+  state: PreferenceFieldRecord,
+): StateResult {
+  return claim.won
+    ? withFields(state, { ...claim.record })
+    : { kind: "refused", reason: CLAIM_TAKEN };
+}
+
+function applyRecordOperation(
+  state: PreferenceFieldRecord,
+  operation: Exclude<StateOperation, ListOperation>,
+): StateResult {
+  switch (operation.kind) {
+    case "workspace-folders-add":
+      return withFields(state, {
+        byHost: addWorkspaceFolders(
+          foldersOf(state),
+          operation.hostId,
+          operation.folders,
+        ),
+      });
+    case "workspace-folders-remove":
+      return withFields(state, {
+        byHost: removeWorkspaceFolder(
+          foldersOf(state),
+          operation.hostId,
+          operation.path,
+        ),
+      });
+    case "workspace-folders-primary":
+      return withFields(state, {
+        byHost: setPrimaryWorkspaceFolder(
+          foldersOf(state),
+          operation.hostId,
+          operation.path,
+        ),
+      });
+    case "file-tree-expansion":
+      return withFields(state, {
+        expandedPathsByScope: changeExpansion(
+          parseExpandedPathsByScope(state.expandedPathsByScope),
+          operation.scopeKey,
+          operation.expand,
+          operation.collapse,
+        ),
+      });
+    case "file-tree-prune":
+      return withFields(state, {
+        expandedPathsByScope: pruneExpansion(
+          parseExpandedPathsByScope(state.expandedPathsByScope),
+          operation.scopeKey,
+          operation.directories,
+        ),
+      });
+    case "watch-host-select":
+      return withFields(state, {
+        scopedHostId: operation.hostId,
+        scopedHostName: operation.name,
+      });
+    case "share-nudge-seen":
+      return withFields(state, {
+        ...noteShareNudgeSeen(nudgeRecord(state), operation.at),
+      });
+    case "share-nudge-cooldown":
+      return withFields(state, {
+        ...recordShareNudgeCooldown(
+          nudgeRecord(state),
+          operation.nextEligibleAt,
+          operation.counted,
+        ),
+      });
+    case "share-nudge-claim":
+      return claimed(
+        claimShareNudgeShowing(
+          nudgeRecord(state),
+          operation.now,
+          operation.nextEligibleAt,
+          operation.claimant,
+        ),
+        state,
+      );
+    case "announcement-consume":
+      return isFeatureAnnouncementId(operation.id)
+        ? withFields(state, {
+            ...consumeAnnouncement(
+              announcements(state),
+              operation.id,
+              operation.at,
+            ),
+          })
+        : { kind: "state", state };
+    case "announcement-claim":
+      return isFeatureAnnouncementId(operation.id)
+        ? claimed(
+            claimAnnouncement(
+              announcements(state),
+              operation.id,
+              operation.at,
+              operation.claimant,
+            ),
+            state,
+          )
+        : { kind: "refused", reason: CLAIM_TAKEN };
+  }
+}
+
+function isDraftOperation(
+  operation: DevicePreferenceOperation,
+): operation is DraftEntryOperation {
+  return operation.kind === "draft-fences-move";
+}
+
+function isListOperation(
+  operation: StateOperation,
+): operation is ListOperation {
+  return operation.kind.startsWith("list-");
+}
+
+function applyToState(
+  state: PreferenceFieldRecord,
+  operation: StateOperation,
+): StateResult {
+  return isListOperation(operation)
+    ? applyListOperation(state, operation)
+    : applyRecordOperation(state, operation);
+}
+
+function sameJson(left: unknown, right: unknown): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+/**
+ * Apply a device operation to a record, as the main process does to the
+ * live one and a window does to its copy. A persist route's record is
+ * `{ state, version }`; the theme library's record is the library itself.
+ * A record of a newer version than the operation's is left alone.
+ */
+export function applyDevicePreferenceOperation(
+  record: PreferenceFieldRecord | null,
+  version: number,
+  operation: DevicePreferenceOperation,
+): PreferenceOperationOutcome {
+  if (isThemeOperation(operation)) {
+    const result = applyThemeLibraryOperation(record, operation);
+    if (result.kind === "refused") return result;
+    const next = toFieldValue(result.library);
+    if (!isFieldRecord(next) || sameJson(next, record))
+      return { kind: "unchanged" };
+    return { kind: "applied", record: next };
+  }
+  const current =
+    typeof record?.version === "number" ? record.version : version;
+  if (current > version) return { kind: "refused", reason: "newer-record" };
+  if (isDraftOperation(operation)) {
+    const next = applyDraftEntryOperation(record, operation);
+    return next === null
+      ? { kind: "unchanged" }
+      : { kind: "applied", record: { ...next, version } };
+  }
+  const state = isFieldRecord(record?.state) ? record.state : {};
+  const result = applyToState(state, operation);
+  if (result.kind === "refused") return result;
+  if (record !== null && current === version && sameJson(result.state, state))
+    return { kind: "unchanged" };
+  return {
+    kind: "applied",
+    record: { ...record, version, state: result.state },
+  };
+}

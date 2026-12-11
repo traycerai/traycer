@@ -2,7 +2,6 @@ import { useCallback } from "react";
 import {
   CancelledError,
   queryOptions,
-  useMutation,
   useQueryClient,
   type QueryClient,
 } from "@tanstack/react-query";
@@ -21,6 +20,14 @@ import { useProvidersRefreshPackDiscoveryForClient } from "@/hooks/providers/use
 import type { HostRpcRegistry } from "@/lib/host";
 import { providerCliIdForHarness } from "@/lib/provider-ordering";
 import { providersListQueryKey, providersMutationKeys } from "@/lib/query-keys";
+import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import {
+  failedOnPress,
+  sendOnPress,
+  useWritePress,
+  type WritePress,
+} from "@/hooks/use-write-press";
 
 export interface ProviderUpdate {
   /** Updates the harness's provider on the host; `null` where the host cannot. */
@@ -39,7 +46,10 @@ interface UpdatePress {
 
 type ProvidersList = ResponseOfMethod<HostRpcRegistry, "providers.list">;
 
-/** Tells one press's post-update list read from every other press's. */
+/** The row's words for a press whose sign-in ended; any other failure keeps the host's. */
+const UPDATE_FAILED = "Couldn't update provider.";
+
+/** Tells one press's own list reads from every other press's. */
 let pressCount = 0;
 
 /**
@@ -52,8 +62,10 @@ let pressCount = 0;
  * Pressed by a person only: `ensurePack` marks the request user-initiated.
  *
  * A press is one mutation. The check names the provider's pack, which only
- * `providers.list` carries: read from its cache, or fetched through `client`
- * when none is cached. The host only starts the install, so the press then
+ * `providers.list` carries: read from its cache, or, when none is cached,
+ * fetched through `client` under a key of its own, so a provider change that
+ * replaces the shared list's first read cannot take the lookup's answer with
+ * it. The host only starts the install, so the press then
  * reads the list once more under a key of its own, which no other read joins
  * or cancels: sent after the host answered the update, it is answered after
  * the host took it. That answer goes into the list's cache, and from there
@@ -80,23 +92,43 @@ export function useProviderUpdateForClient(
   );
   const refresh = useProvidersRefreshPackDiscoveryForClient(client, null);
   const ensure = useProvidersEnsurePackForClient(client);
-  const press = useMutation({
+  const capturePress = useWritePress();
+  const press = usePressCapturedMutation<
+    UpdatePress,
+    Error,
+    UpdatePress,
+    WritePress
+  >(capturePress, {
     mutationKey: providersMutationKeys.updateProvider(hostId),
-    mutationFn: (variables: UpdatePress): Promise<UpdatePress> => {
-      if (client === null) {
-        return Promise.reject(new Error("No host to update the provider on."));
-      }
-      return runPress(
-        {
-          client,
-          queryClient,
-          canRefresh,
-          refresh: (packId) => refresh.mutateAsync({ packId }),
-          ensure: (providerId) => ensure.mutateAsync({ providerId }),
-        },
-        variables,
-      );
-    },
+    mutationFn: (variables, write): Promise<UpdatePress> =>
+      failedOnPress(write, "providers.ensurePack", UPDATE_FAILED, () => {
+        if (client === null) {
+          return Promise.reject(
+            new Error("No host to update the provider on."),
+          );
+        }
+        // The check and the update each wait for what came before them, so
+        // both go out only on the press's sign-in.
+        return runPress(
+          {
+            client,
+            queryClient,
+            canRefresh,
+            refresh: (packId) =>
+              sendOnPress(
+                write,
+                "providers.refreshPackDiscovery",
+                UPDATE_FAILED,
+                () => refresh.mutateAsync({ packId }),
+              ),
+            ensure: (providerId) =>
+              sendOnPress(write, "providers.ensurePack", UPDATE_FAILED, () =>
+                ensure.mutateAsync({ providerId }),
+              ),
+          },
+          variables,
+        );
+      }),
   });
   // A press belongs to the host it was made on.
   const ours = press.variables?.hostId === (client?.getActiveHostId() ?? null);
@@ -121,7 +153,9 @@ export function useProviderUpdateForClient(
     update: canEnsure ? update : null,
     ...presentPress(
       ours && press.isPending,
-      ours ? (press.error?.message ?? null) : null,
+      ours && press.error !== null
+        ? (reportedSaveFailure(press.error, UPDATE_FAILED)?.message ?? null)
+        : null,
       installSlot(listed.data, following),
     ),
   };
@@ -151,20 +185,25 @@ async function runPress(
   const queryFn = (): Promise<ProvidersList> =>
     client.request("providers.list", { native: null });
   // A cached list names the pack as well as a fresh one.
-  const cached = deps.canRefresh
-    ? await queryClient
-        .fetchQuery(
-          queryOptions({
-            queryKey: listKey,
-            queryFn,
-            staleTime: Number.POSITIVE_INFINITY,
-            retry: false,
-          }),
-        )
-        .catch(() => null)
+  const readList = (): Promise<ProvidersList | null> => {
+    pressCount += 1;
+    return queryClient
+      .fetchQuery(
+        queryOptions({
+          queryKey: [...listKey, "pack-lookup", pressCount],
+          queryFn,
+          staleTime: 0,
+          gcTime: 0,
+          retry: false,
+        }),
+      )
+      .catch(() => null);
+  };
+  const listed = deps.canRefresh
+    ? (queryClient.getQueryData<ProvidersList>(listKey) ?? (await readList()))
     : null;
   const packId =
-    cached?.providers.find(
+    listed?.providers.find(
       (candidate) => candidate.providerId === variables.providerId,
     )?.packId ?? null;
   // A refused or failed check is toasted by its hook; the update still runs,

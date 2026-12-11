@@ -21,6 +21,7 @@
  * BEFORE the rejection updater would still leave the map empty by the end of
  * the test, but would fail these in-spy assertions.
  */
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -40,7 +41,7 @@ import {
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
-import { putImage } from "@/lib/composer/landing-image-store";
+import { startImageWrite } from "@/lib/composer/landing-image-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import {
   putDraftBlobs,
@@ -261,7 +262,7 @@ function rejectMissingAttachmentBytes(
 async function seedConfirmedImage(
   bytes: Uint8Array<ArrayBuffer>,
 ): Promise<string> {
-  await putImage(bytes);
+  await putAndEnd(startImageWrite(), bytes);
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   const hash = Array.from(new Uint8Array(digest), (byte) =>
     byte.toString(16).padStart(2, "0"),

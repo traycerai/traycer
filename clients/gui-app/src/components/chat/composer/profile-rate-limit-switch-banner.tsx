@@ -1,4 +1,6 @@
+import { ProfileUsageSignInMenuItem } from "@/components/providers/profile-usage-sign-in-menu-item";
 import {
+  Fragment,
   useEffect,
   useId,
   useRef,
@@ -323,7 +325,7 @@ export function ProfileRateLimitSwitchBanner(
                 htmlFor={checkboxId}
                 className="min-w-0 cursor-pointer select-none text-foreground"
               >
-                Also switch {props.affectedChatCount - 1} other chat
+                Also switch {props.affectedChatCount - 1} other agent
                 {props.affectedChatCount === 2 ? "" : "s"} in this task
               </label>
             </div>
@@ -569,17 +571,23 @@ function ProfileRateLimitMenuContent({
         {readOnly ? "Profile limits" : "Switch to"}
       </DropdownMenuLabel>
       {rows.map((row) => (
-        <ProfileRateLimitMenuRow
-          key={row.profile.profileId}
-          row={row}
-          readOnly={readOnly}
-          usageEntry={usagePresentation.entries.get(
-            profileCommitId(row.profile),
-          )}
-          onPreview={onPreview}
-          onFocusPreview={onFocusPreview}
-          onSwitchProfile={onSwitchProfile}
-        />
+        <Fragment key={row.profile.profileId}>
+          <ProfileRateLimitMenuRow
+            row={row}
+            readOnly={readOnly}
+            usageEntry={usagePresentation.entries.get(
+              profileCommitId(row.profile),
+            )}
+            onPreview={onPreview}
+            onFocusPreview={onFocusPreview}
+            onSwitchProfile={onSwitchProfile}
+          />
+          <ProfileUsageSignInMenuItem
+            profile={row.profile}
+            entry={usagePresentation.entries.get(profileCommitId(row.profile))}
+            isHostReady={usagePresentation.isHostReady}
+          />
+        </Fragment>
       ))}
       {readOnly ? (
         <p className="px-1.5 py-1 text-ui-xs text-muted-foreground">

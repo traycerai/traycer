@@ -17,13 +17,14 @@ import {
   providersListResponseSchema,
   providersListResponseSchemaV1011Preimage,
   providersListResponseSchemaV1010Preimage,
-  providersStartLoginResponseSchemaV13,
+  providersStartLoginResponseSchemaV15,
   type ProviderCliState,
   type ProviderMutationCliStateV21,
   type ProviderLoginProfileOutcome,
+  type ProviderLoginTargetRefusal,
   type ProvidersAwaitLoginResponse,
   type ProvidersListResponse,
-  type ProvidersStartLoginResponseV13,
+  type ProvidersStartLoginResponseV15,
 } from "@traycer/protocol/host/provider-schemas";
 import {
   callHostRpc,
@@ -177,6 +178,7 @@ interface StartSpec {
     readonly reason: string | null;
     readonly retryAtMs: number | null;
   } | null;
+  readonly targetRefusal?: ProviderLoginTargetRefusal | null;
 }
 
 const DEFAULT_START: StartSpec = {
@@ -191,8 +193,8 @@ const DEFAULT_START: StartSpec = {
 
 function startAnswer(
   fields: Partial<StartSpec>,
-): ProvidersStartLoginResponseV13 {
-  return providersStartLoginResponseSchemaV13.parse({
+): ProvidersStartLoginResponseV15 {
+  return providersStartLoginResponseSchemaV15.parse({
     ...DEFAULT_START,
     ...fields,
   });
@@ -203,6 +205,12 @@ interface AwaitSpec {
   readonly existingProfileId: string | null;
   readonly codeRejected: boolean;
   readonly profileOutcome?: ProviderLoginProfileOutcome | null;
+  readonly profileOutcomeEnvironmentId?: string;
+  readonly installation?: {
+    readonly kind: "waiting-for-readers";
+    readonly admissionId: string;
+    readonly count: number;
+  } | null;
   readonly refusal: {
     readonly reason: string;
     readonly actionUrl: string | null;
@@ -293,7 +301,7 @@ interface Scenario {
   laterListReads: ListedProvider | Error | null;
   /** When set, `providers.startLogin` rejects with it instead of answering. */
   startFailure: Error | null;
-  startAnswers: readonly ProvidersStartLoginResponseV13[];
+  startAnswers: readonly ProvidersStartLoginResponseV15[];
   awaitLogin: (
     dispatch: HostRpcDispatch,
   ) => Promise<ProvidersAwaitLoginResponse>;
@@ -343,7 +351,7 @@ function listEnvelopeFor(
   );
 }
 
-function nextStartAnswer(): ProvidersStartLoginResponseV13 {
+function nextStartAnswer(): ProvidersStartLoginResponseV15 {
   const index = Math.min(startIndex, scenario.startAnswers.length - 1);
   startIndex += 1;
   const answer = scenario.startAnswers[index];
@@ -2655,13 +2663,18 @@ interface RemovedEntry {
   readonly aliases: readonly string[];
 }
 
-function syncList(spec: {
+interface SyncListSpec {
   readonly profiles: readonly SyncProfileSpec[];
   readonly codePaste: boolean;
   readonly selfOpensBrowser: boolean;
   readonly removedProfiles: readonly RemovedEntry[];
-}): ListedProvider {
-  const parsed = providersListResponseSchema.parse({
+}
+
+function syncEnvelope(
+  spec: SyncListSpec,
+  profileRecordsEnvironmentId: string | null,
+): ProvidersListResponse {
+  return providersListResponseSchema.parse({
     providers: [
       {
         ...stateInput({
@@ -2700,8 +2713,14 @@ function syncList(spec: {
       profileId: entry.profileId,
       aliases: [...entry.aliases],
     })),
+    ...(profileRecordsEnvironmentId === null
+      ? {}
+      : { profileRecordsEnvironmentId }),
   });
-  const provider = parsed.providers[0];
+}
+
+function syncList(spec: SyncListSpec): ListedProvider {
+  const provider = syncEnvelope(spec, null).providers[0];
   if (provider === undefined) throw new Error("unreachable: no provider");
   return provider;
 }
@@ -3719,35 +3738,33 @@ describe("profile login outcomes", () => {
     ]);
   });
 
-  it("reports a completed add that is not listed yet", async () => {
-    scenario.awaitLogin = () =>
-      Promise.resolve(
-        awaitResult({
-          state: null,
-          codeRejected: true,
-          refusal: { reason: "legacy refusal", actionUrl: null },
-          profileOutcome: { kind: "waiting-for-profile" },
-        }),
-      );
-
-    const result = await runLogin(
-      create("Work"),
-      makeIo(false),
-      makeCtx(false, false),
-    );
-
-    expect(result.human).toBe(
-      "Your sign-in is complete. The profile is not ready to use yet.",
-    );
-    expect(result.exitCode).toBe(0);
-    expect(result.data).toEqual({
-      providerId: "claude-code",
-      status: "waiting-for-profile",
+  it("asks again after an add's waiting-for-profile instead of reporting it", async () => {
+    scenario.laterListReads = listState({
+      ...NO_PROFILES,
+      profiles: [NEW_PROFILE],
     });
-    expectOutcomeCalls([
-      "providers.list",
-      "providers.startLogin",
-      "providers.awaitLogin",
+    setAwaitResults([
+      awaitResult({
+        state: null,
+        codeRejected: true,
+        refusal: { reason: "legacy refusal", actionUrl: null },
+        profileOutcome: { kind: "waiting-for-profile" },
+      }),
+      awaitResult({
+        state: null,
+        profileOutcome: { kind: "signed-in", profileId: "prof_new" },
+      }),
+    ]);
+    const fake = makeIo(false);
+
+    const result = await runLogin(create("Work"), fake, makeCtx(false, false));
+
+    expect(result.human).toBe("Signed in as Work");
+    expect(result.exitCode).toBe(0);
+    expect(fake.wait).toHaveBeenCalledTimes(1);
+    expect(callsTo("providers.awaitLogin").map((call) => call[1])).toEqual([
+      { providerId: "claude-code", profileId: "prof_new" },
+      { providerId: "claude-code", profileId: "prof_new" },
     ]);
   });
 
@@ -3819,43 +3836,7 @@ describe("profile login outcomes", () => {
     }
   });
 
-  it("accepts waiting-for-profile on login", async () => {
-    scenario.listState = listState({
-      ...NO_PROFILES,
-      profiles: [WORK_PROFILE],
-    });
-    scenario.startAnswers = [startAnswer({ profileId: "prof_work" })];
-    scenario.awaitLogin = () =>
-      Promise.resolve(
-        awaitResult({
-          state: null,
-          codeRejected: true,
-          profileOutcome: { kind: "waiting-for-profile" },
-        }),
-      );
-
-    const result = await runLogin(
-      existing("prof_work"),
-      makeIo(false),
-      makeCtx(false, false),
-    );
-
-    expect(result.human).toBe(
-      "Your sign-in is complete. The profile is not ready to use yet.",
-    );
-    expect(result.exitCode).toBe(0);
-    expect(result.data).toEqual({
-      providerId: "claude-code",
-      status: "waiting-for-profile",
-    });
-    expectOutcomeCalls([
-      "providers.list",
-      "providers.startLogin",
-      "providers.awaitLogin",
-    ]);
-  });
-
-  it("reads already-signed-in on login as the legacy existing-profile result", async () => {
+  it("reads already-signed-in on login as a terminal result", async () => {
     scenario.listState = listState({
       ...NO_PROFILES,
       profiles: [WORK_PROFILE],
@@ -3879,14 +3860,13 @@ describe("profile login outcomes", () => {
       makeCtx(false, false),
     );
 
-    expect(result.human).toBe(
-      'That account is already claude (Claude Code) profile prof_work "Work". No profile was added.',
-    );
+    expect(result.human).toBe("Already signed in as Work");
     expect(result.exitCode).toBe(0);
     expect(result.data).toEqual({
       providerId: "claude-code",
       status: "already-exists",
       profile: rowOf(WORK_PROFILE, "Work"),
+      created: false,
     });
     expectOutcomeCalls([
       "providers.list",
@@ -3927,14 +3907,13 @@ describe("profile login outcomes", () => {
       makeCtx(false, false),
     );
 
-    expect(result.human).toBe(
-      'That account is already claude (Claude Code) profile prof_work "Work". No profile was added.',
-    );
+    expect(result.human).toBe("Already signed in as Work");
     expect(result.exitCode).toBe(0);
     expect(result.data).toEqual({
       providerId: "claude-code",
       status: "already-exists",
       profile: rowOf(WORK_PROFILE, "Work"),
+      created: false,
     });
     expect(recordSignInRequest).not.toHaveBeenCalled();
     expect(fetchHarness.fetchMock).not.toHaveBeenCalled();
@@ -3944,54 +3923,6 @@ describe("profile login outcomes", () => {
     expectOutcomeCalls([
       "providers.list",
       "providers.startLogin",
-      "providers.awaitLogin",
-    ]);
-  });
-
-  it("repolls a pending ambient verdict when already-signed-in is ignored on login", async () => {
-    scenario.startAnswers = [startAnswer({ profileId: null })];
-    const answers = [
-      awaitResult({
-        state: { auth: "unknown", authPending: true, profiles: [] },
-        profileOutcome: {
-          kind: "already-signed-in",
-          profileId: "prof_work",
-        },
-      }),
-      awaitResult({
-        state: { auth: "authenticated", authPending: false, profiles: [] },
-        profileOutcome: {
-          kind: "already-signed-in",
-          profileId: "prof_work",
-        },
-      }),
-    ];
-    let answerIndex = 0;
-    scenario.awaitLogin = () => {
-      const answer = answers[answerIndex];
-      answerIndex += 1;
-      if (answer === undefined) throw new Error("missing scenario answer");
-      return Promise.resolve(answer);
-    };
-
-    const result = await runLogin(
-      existing("ambient"),
-      makeIo(false),
-      makeCtx(false, false),
-    );
-
-    expect(result.human).toBe("Signed in to claude (Claude Code).");
-    expect(result.exitCode).toBe(0);
-    expect(result.data).toEqual({
-      providerId: "claude-code",
-      status: "signed-in",
-      profile: null,
-      created: false,
-    });
-    expectOutcomeCalls([
-      "providers.list",
-      "providers.startLogin",
-      "providers.awaitLogin",
       "providers.awaitLogin",
     ]);
   });
@@ -4370,56 +4301,60 @@ describe("profile login outcomes", () => {
     }
   });
 
-  it("returns noncompletion for target-refused and staged-for-leave over legacy success", async () => {
+  it("returns noncompletion for staged-for-leave over legacy success", async () => {
     scenario.listState = listState({
       ...NO_PROFILES,
       profiles: [WORK_PROFILE],
     });
     scenario.startAnswers = [startAnswer({ profileId: "prof_work" })];
-
-    for (const profileOutcome of [
-      { kind: "target-refused", reason: "target-removed" },
-      { kind: "staged-for-leave", profileId: "prof_work" },
-    ] as const) {
-      dispatchMock.mockClear();
-      startIndex = 0;
-      listReads = 0;
-      scenario.awaitLogin = () =>
-        Promise.resolve(
-          awaitResult({
-            state: signedInState([WORK_PROFILE]),
-            existingProfileId: "prof_work",
-            profileOutcome,
-          }),
-        );
-
-      const result = await runLogin(
-        existing("prof_work"),
-        makeIo(false),
-        makeCtx(false, false),
+    scenario.awaitLogin = () =>
+      Promise.resolve(
+        awaitResult({
+          state: signedInState([WORK_PROFILE]),
+          existingProfileId: "prof_work",
+          profileOutcome: { kind: "staged-for-leave", profileId: "prof_work" },
+        }),
       );
 
-      expect(result.human).toBe("The sign-in did not complete.");
-      expect(result.exitCode).toBe(1);
-      expect(result.data).toEqual({
-        providerId: "claude-code",
-        status: "not-completed",
-      });
-      expectOutcomeCalls([
-        "providers.list",
-        "providers.startLogin",
-        "providers.awaitLogin",
-      ]);
-    }
+    const result = await runLogin(
+      existing("prof_work"),
+      makeIo(false),
+      makeCtx(false, false),
+    );
+
+    expect(result.human).toBe("The sign-in did not complete.");
+    expect(result.exitCode).toBe(1);
+    expect(result.data).toEqual({
+      providerId: "claude-code",
+      status: "not-completed",
+    });
+    expectOutcomeCalls([
+      "providers.list",
+      "providers.startLogin",
+      "providers.awaitLogin",
+    ]);
   });
 
   it("does not repoll pending legacy state for target-refused or staged-for-leave", async () => {
     scenario.listState = listState(NO_PROFILES);
     scenario.startAnswers = [startAnswer({ profileId: null })];
 
-    for (const profileOutcome of [
-      { kind: "target-refused", reason: "target-removed" },
-      { kind: "staged-for-leave", profileId: "prof_work" },
+    for (const { profileOutcome, data } of [
+      {
+        profileOutcome: {
+          kind: "target-refused",
+          reason: "target-unavailable",
+        },
+        data: {
+          providerId: "claude-code",
+          status: "target-refused",
+          reason: "target-unavailable",
+        },
+      },
+      {
+        profileOutcome: { kind: "staged-for-leave", profileId: "prof_work" },
+        data: { providerId: "claude-code", status: "not-completed" },
+      },
     ] as const) {
       dispatchMock.mockClear();
       startIndex = 0;
@@ -4440,10 +4375,7 @@ describe("profile login outcomes", () => {
 
       expect(result.human).toBe("The sign-in did not complete.");
       expect(result.exitCode).toBe(1);
-      expect(result.data).toEqual({
-        providerId: "claude-code",
-        status: "not-completed",
-      });
+      expect(result.data).toEqual(data);
       expectOutcomeCalls([
         "providers.list",
         "providers.startLogin",
@@ -4500,5 +4432,513 @@ describe("profile login outcomes", () => {
         "providers.awaitLogin",
       ]);
     }
+  });
+});
+
+function noSuchProfile(profileId: string): string {
+  return `traycer: claude (Claude Code) has no profile '${profileId}' - run 'traycer profile list claude' to see them.`;
+}
+
+const PERMISSION_REFUSED = "You don't have permission to do that.";
+
+function setWorkProfileList(): void {
+  scenario.listState = listState({
+    ...NO_PROFILES,
+    profiles: [WORK_PROFILE],
+  });
+  scenario.startAnswers = [startAnswer({ profileId: "prof_work" })];
+}
+
+/** Holds an await until Ctrl+C aborts it, as a host's long poll does. */
+function holdAwaitUntilAborted(dispatch: HostRpcDispatch): Promise<never> {
+  return new Promise((_resolve, reject) => {
+    dispatch.signal?.addEventListener("abort", () => {
+      reject(new Error("aborted"));
+    });
+  });
+}
+
+function interruptOf(fake: FakeIo): () => void {
+  const handler = fake.interruptHandlers[0];
+  if (handler === undefined) throw new Error("no interrupt handler registered");
+  return handler;
+}
+
+describe("J-12: a reader wait is not the end of the sign-in", () => {
+  const WAITING_FOR_READERS = (count: number): ProvidersAwaitLoginResponse =>
+    awaitResult({
+      state: null,
+      installation: {
+        kind: "waiting-for-readers",
+        admissionId: "adm_1",
+        count,
+      },
+    });
+
+  it("asks again under the admission handle with the last reader count until the final success", async () => {
+    setWorkProfileList();
+    setAwaitResults([
+      WAITING_FOR_READERS(2),
+      WAITING_FOR_READERS(1),
+      awaitResult({ state: signedInState([WORK_PROFILE]) }),
+    ]);
+    const fake = makeIo(false);
+
+    const result = await runLogin(
+      existing("prof_work"),
+      fake,
+      makeCtx(false, false),
+    );
+
+    expect(callsTo("providers.awaitLogin").map((call) => call[1])).toEqual([
+      { providerId: "claude-code", profileId: "prof_work" },
+      {
+        providerId: "claude-code",
+        profileId: "adm_1",
+        lastSeenReaderCount: 2,
+      },
+      {
+        providerId: "claude-code",
+        profileId: "adm_1",
+        lastSeenReaderCount: 1,
+      },
+    ]);
+    expect(fake.wait).not.toHaveBeenCalled();
+    expect(result.human).toBe(
+      'Signed in claude (Claude Code) profile prof_work "Work" (work@example.com).',
+    );
+    expect(result.exitCode).toBe(0);
+  });
+
+  it("cancels the admission handle on Ctrl+C while its await is in flight", async () => {
+    setWorkProfileList();
+    let asked = 0;
+    scenario.awaitLogin = (dispatch) => {
+      asked += 1;
+      return asked === 1
+        ? Promise.resolve(WAITING_FOR_READERS(2))
+        : holdAwaitUntilAborted(dispatch);
+    };
+    const fake = makeIo(false);
+
+    const run = runLogin(existing("prof_work"), fake, makeCtx(false, false));
+    await vi.waitFor(() => {
+      expect(callsTo("providers.awaitLogin")).toHaveLength(2);
+    });
+    interruptOf(fake)();
+    const result = await run;
+
+    expect(onlyCallTo("providers.cancelLogin")[1]).toEqual({
+      providerId: "claude-code",
+      profileId: "adm_1",
+      holderId: HOLDER_ID,
+    });
+    expect(result.human).toBe("Sign-in cancelled.");
+    expect(result.exitCode).toBe(130);
+  });
+});
+
+describe("a nonterminal waiting-for-profile", () => {
+  const WAITING = awaitResult({
+    state: null,
+    profileOutcome: { kind: "waiting-for-profile" },
+  });
+
+  it("is asked again past the old cap, each time after the repoll delay, until the named result", async () => {
+    setWorkProfileList();
+    setAwaitResults([
+      WAITING,
+      WAITING,
+      WAITING,
+      WAITING,
+      awaitResult({
+        state: signedInState([WORK_PROFILE]),
+        profileOutcome: { kind: "signed-in", profileId: "prof_work" },
+      }),
+    ]);
+    const fake = makeIo(false);
+    const ctx = makeCtx(false, false);
+
+    const result = await runLogin(existing("prof_work"), fake, ctx);
+
+    const requests = callsTo("providers.awaitLogin").map((call) => call[1]);
+    expect(requests).toHaveLength(5);
+    for (const request of requests) {
+      expect(request).toEqual({
+        providerId: "claude-code",
+        profileId: "prof_work",
+      });
+    }
+    expect(fake.wait.mock.calls).toEqual(
+      Array.from({ length: 4 }, () => [2_000, expect.any(AbortSignal)]),
+    );
+    expect(result.human).toBe("Signed in as Work");
+    expect(result.exitCode).toBe(0);
+    expect(ctx.output.humanRequired).not.toHaveBeenCalledWith(
+      "Your sign-in is complete. The profile is not ready to use yet.",
+    );
+  });
+
+  it("is cancelled by Ctrl+C during the wait", async () => {
+    setWorkProfileList();
+    scenario.awaitLogin = () => Promise.resolve(WAITING);
+    const fake = makeIo(false);
+    fake.wait.mockImplementation(
+      (_ms, signal) =>
+        new Promise((resolve) => {
+          signal.addEventListener("abort", () => {
+            resolve();
+          });
+        }),
+    );
+
+    const run = runLogin(existing("prof_work"), fake, makeCtx(false, false));
+    await vi.waitFor(() => {
+      expect(fake.wait).toHaveBeenCalledWith(2_000, expect.any(AbortSignal));
+    });
+    interruptOf(fake)();
+    const result = await run;
+
+    expect(onlyCallTo("providers.cancelLogin")[1]).toEqual({
+      providerId: "claude-code",
+      profileId: "prof_work",
+      holderId: HOLDER_ID,
+    });
+    expect(result.human).toBe("Sign-in cancelled.");
+    expect(result.exitCode).toBe(130);
+  });
+});
+
+describe("J-16: reauth's already-signed-in is terminal", () => {
+  it("names the account the host says already holds the sign-in", async () => {
+    setWorkProfileList();
+    scenario.laterListReads = listState({
+      ...NO_PROFILES,
+      profiles: [WORK_PROFILE],
+    });
+    scenario.awaitLogin = () =>
+      Promise.resolve(
+        awaitResult({
+          state: null,
+          profileOutcome: {
+            kind: "already-signed-in",
+            profileId: "prof_work",
+          },
+        }),
+      );
+
+    const result = await runLogin(
+      existing("prof_work"),
+      makeIo(false),
+      makeCtx(false, false),
+    );
+
+    expect(result.human).toBe("Already signed in as Work");
+    expect(result.exitCode).toBe(0);
+    expect(result.data).toEqual({
+      providerId: "claude-code",
+      status: "already-exists",
+      profile: rowOf(WORK_PROFILE, "Work"),
+      created: false,
+    });
+  });
+
+  it("reads a legacy existing-profile echo on a login as already signed in", async () => {
+    setWorkProfileList();
+    scenario.awaitLogin = () =>
+      Promise.resolve(
+        awaitResult({
+          state: signedInState([WORK_PROFILE]),
+          existingProfileId: "prof_work",
+        }),
+      );
+
+    const result = await runLogin(
+      existing("prof_work"),
+      makeIo(false),
+      makeCtx(false, false),
+    );
+
+    expect(result.human).toBe("Already signed in as Work");
+    expect(result.exitCode).toBe(0);
+    expect(result.data).toEqual(
+      expect.objectContaining({
+        status: "already-exists",
+        profile: rowOf(WORK_PROFILE, "Work"),
+      }),
+    );
+  });
+});
+
+describe("J-17: typed refusals and the old authenticated echo", () => {
+  const startRefusals: readonly {
+    readonly reason: "target-removed" | "not-authorized" | "target-unavailable";
+    readonly human: string;
+  }[] = [
+    { reason: "target-removed", human: noSuchProfile("prof_work") },
+    { reason: "not-authorized", human: PERMISSION_REFUSED },
+    { reason: "target-unavailable", human: "The sign-in did not start." },
+  ];
+
+  it.each(startRefusals)(
+    "reads a start refused with $reason",
+    async ({ reason, human }) => {
+      setWorkProfileList();
+      scenario.startAnswers = [
+        startAnswer({
+          started: false,
+          url: null,
+          profileId: null,
+          targetRefusal: reason,
+        }),
+      ];
+
+      const result = await runLogin(
+        existing("prof_work"),
+        makeIo(false),
+        makeCtx(false, false),
+      );
+
+      expect(result.human).toBe(human);
+      expect(result.exitCode).toBe(1);
+      expect(result.data).toEqual({
+        providerId: "claude-code",
+        status: "target-refused",
+        reason,
+      });
+      expect(callsTo("providers.awaitLogin")).toHaveLength(0);
+    },
+  );
+
+  const awaitRefusals: readonly {
+    readonly reason:
+      | "target-removed"
+      | "not-authorized"
+      | "target-unavailable"
+      | "offer-refused";
+    readonly human: string;
+  }[] = [
+    { reason: "target-removed", human: noSuchProfile("prof_work") },
+    { reason: "not-authorized", human: PERMISSION_REFUSED },
+    { reason: "target-unavailable", human: "The sign-in did not complete." },
+    { reason: "offer-refused", human: "The sign-in did not complete." },
+  ];
+
+  it.each(awaitRefusals)(
+    "reads a completion refused with $reason",
+    async ({ reason, human }) => {
+      setWorkProfileList();
+      scenario.awaitLogin = () =>
+        Promise.resolve(
+          awaitResult({
+            state: signedInState([WORK_PROFILE]),
+            existingProfileId: "prof_work",
+            profileOutcome: { kind: "target-refused", reason },
+          }),
+        );
+
+      const result = await runLogin(
+        existing("prof_work"),
+        makeIo(false),
+        makeCtx(false, false),
+      );
+
+      expect(result.human).toBe(human);
+      expect(result.exitCode).toBe(1);
+      expect(result.data).toEqual({
+        providerId: "claude-code",
+        status: "target-refused",
+        reason,
+      });
+    },
+  );
+
+  it("does not take a rejected code as success when the old row still reads authenticated", async () => {
+    setWorkProfileList();
+    scenario.awaitLogin = () =>
+      Promise.resolve(
+        awaitResult({
+          state: signedInState([WORK_PROFILE]),
+          codeRejected: true,
+        }),
+      );
+
+    const result = await runLogin(
+      existing("prof_work"),
+      makeIo(false),
+      makeCtx(false, false),
+    );
+
+    expect(result.human).toBe(
+      "That code was rejected. Run the command again for a new link.",
+    );
+    expect(result.exitCode).toBe(1);
+  });
+
+  it("does not take a rejected code as success when the ambient login still reads authenticated", async () => {
+    scenario.startAnswers = [startAnswer({ profileId: null })];
+    scenario.awaitLogin = () =>
+      Promise.resolve(
+        awaitResult({
+          state: { auth: "authenticated", authPending: false, profiles: [] },
+          codeRejected: true,
+        }),
+      );
+
+    const result = await runLogin(
+      existing("ambient"),
+      makeIo(false),
+      makeCtx(false, false),
+    );
+
+    expect(result.human).toBe(
+      "That code was rejected. Run the command again for a new link.",
+    );
+    expect(result.exitCode).toBe(1);
+  });
+});
+
+describe("J-8: a named result is resolved against the list that can witness it", () => {
+  const NOT_READY =
+    "Your sign-in is complete. The profile is not ready to use yet.";
+
+  function rereadEnvelope(
+    profiles: readonly SyncProfileSpec[],
+    removedProfiles: readonly RemovedEntry[],
+    environmentId: string,
+  ): ProvidersListResponse {
+    return syncEnvelope(
+      {
+        profiles,
+        codePaste: false,
+        selfOpensBrowser: false,
+        removedProfiles,
+      },
+      environmentId,
+    );
+  }
+
+  function namedResult(
+    profileId: string,
+    environmentId: string,
+  ): ProvidersAwaitLoginResponse {
+    return awaitResult({
+      state: null,
+      profileOutcome: { kind: "signed-in", profileId },
+      profileOutcomeEnvironmentId: environmentId,
+    });
+  }
+
+  const OTHER_ROW = workRow("prof_work", [], "Work", WORK_EMAIL);
+
+  it.each([
+    { name: "id", entry: { profileId: "prof_new", aliases: [] } },
+    {
+      name: "alias",
+      entry: { profileId: "rec_1", aliases: ["prof_new"] },
+    },
+  ])("ends on a removal the list records by $name", async ({ entry }) => {
+    scenario.laterListEnvelope = rereadEnvelope(
+      [OTHER_ROW],
+      [{ providerId: "claude-code", ...entry }],
+      "env_1",
+    );
+    scenario.awaitLogin = () =>
+      Promise.resolve(namedResult("prof_new", "env_1"));
+    const ctx = makeCtx(false, false);
+
+    const result = await runLogin(create(null), makeIo(false), ctx);
+
+    expect(result.human).toBe(noSuchProfile("prof_new"));
+    expect(result.exitCode).toBe(1);
+    expect(result.data).toEqual({
+      providerId: "claude-code",
+      status: "removed",
+      profileId: "prof_new",
+    });
+    expect(callsTo("providers.setEnabled")).toHaveLength(0);
+    for (const [line] of vi.mocked(ctx.output.humanRequired).mock.calls) {
+      expect(line).not.toMatch(/^Signed in/);
+    }
+  });
+
+  it("resolves a named alias to its live row", async () => {
+    setWorkProfileList();
+    scenario.laterListEnvelope = rereadEnvelope(
+      [workRow("prof_work", ["prof_old"], "Work", WORK_EMAIL)],
+      [],
+      "env_1",
+    );
+    scenario.awaitLogin = () =>
+      Promise.resolve(namedResult("prof_old", "env_1"));
+
+    const result = await runLogin(
+      existing("prof_work"),
+      makeIo(false),
+      makeCtx(false, false),
+    );
+
+    expect(result.human).toBe("Signed in as Work");
+    expect(result.exitCode).toBe(0);
+    expect(result.data).toEqual(
+      expect.objectContaining({
+        status: "signed-in",
+        profile: expect.objectContaining({ profileId: "prof_work" }),
+      }),
+    );
+  });
+
+  it.each([
+    {
+      name: "a live row with the named id",
+      profiles: [workRow("prof_new", [], "Work", WORK_EMAIL)],
+      removed: [],
+    },
+    {
+      name: "a removal of the named id",
+      profiles: [OTHER_ROW],
+      removed: [
+        { providerId: "claude-code", profileId: "prof_new", aliases: [] },
+      ],
+    },
+  ])(
+    "does not use $name from another environment's list",
+    async ({ profiles, removed }) => {
+      scenario.laterListEnvelope = rereadEnvelope(profiles, removed, "env_2");
+      scenario.awaitLogin = () =>
+        Promise.resolve(namedResult("prof_new", "env_1"));
+
+      const result = await runLogin(
+        create(null),
+        makeIo(false),
+        makeCtx(false, false),
+      );
+
+      expect(result.human).toBe(NOT_READY);
+      expect(result.exitCode).toBe(0);
+      expect(result.data).toEqual({
+        providerId: "claude-code",
+        status: "waiting-for-profile",
+      });
+    },
+  );
+
+  it("still says the profile is not ready when its own list neither has nor removed the id", async () => {
+    scenario.laterListEnvelope = rereadEnvelope([OTHER_ROW], [], "env_1");
+    scenario.awaitLogin = () =>
+      Promise.resolve(namedResult("prof_new", "env_1"));
+
+    const result = await runLogin(
+      create(null),
+      makeIo(false),
+      makeCtx(false, false),
+    );
+
+    expect(result.human).toBe(NOT_READY);
+    expect(result.exitCode).toBe(0);
+    expect(result.data).toEqual({
+      providerId: "claude-code",
+      status: "waiting-for-profile",
+    });
   });
 });

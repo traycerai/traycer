@@ -83,7 +83,13 @@ function ownerResult(
 ): HostOwnershipResult {
   return {
     kind: "ok",
-    host: { hostId, owner, kind: "personal", remoteAccess: false },
+    host: {
+      hostId,
+      owner,
+      kind: "personal",
+      sharingGeneration: null,
+      environmentId: null,
+    },
   };
 }
 
@@ -250,7 +256,7 @@ afterEach(() => {
 });
 
 describe("landing team line uses the resolved host owner", () => {
-  it("reads local ownership even while Remote access is off", async () => {
+  it("reads local ownership with no remote entry for the host", async () => {
     const harness = await createOwnerHarness({
       owner: { current: TEAM_OWNER },
       remoteEntries: [],
@@ -259,7 +265,7 @@ describe("landing team line uses the resolved host owner", () => {
 
     expect(harness.directory.findById(LOCAL_HOST_ID)?.kind).toBe("local");
     expect(
-      await screen.findByText("Chats here are visible to everyone in acme"),
+      await screen.findByText("Agents here are visible to everyone in acme"),
     ).toBeTruthy();
     await waitForLocalOwnershipQuery(harness);
   });
@@ -283,7 +289,7 @@ describe("landing team line uses the resolved host owner", () => {
     renderLandingOwnerLine(harness, REMOTE_HOST_ID);
 
     expect(
-      await screen.findByText("Chats here are visible to everyone in acme"),
+      await screen.findByText("Agents here are visible to everyone in acme"),
     ).toBeTruthy();
     expect(harness.ownershipReads).toEqual([]);
   });
@@ -295,7 +301,7 @@ describe("landing team line uses the resolved host owner", () => {
     const endpoint = harness.directory.findById(LOCAL_HOST_ID)?.websocketUrl;
 
     expect(
-      await screen.findByText("Chats here are visible to everyone in acme"),
+      await screen.findByText("Agents here are visible to everyone in acme"),
     ).toBeTruthy();
     await waitForLocalOwnershipQuery(harness);
 
@@ -308,7 +314,7 @@ describe("landing team line uses the resolved host owner", () => {
       ),
     });
     expect(
-      await screen.findByText("Chats here are visible to everyone in beta"),
+      await screen.findByText("Agents here are visible to everyone in beta"),
     ).toBeTruthy();
 
     owner.current = USER_OWNER;

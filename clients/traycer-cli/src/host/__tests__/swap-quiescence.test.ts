@@ -8,6 +8,7 @@ import type { Environment } from "../../runner/environment";
 import type { HostPidMetadata, HostPidMetadataEvidence } from "../pid-metadata";
 import { singleChatStoreSurveyRoot } from "../chat-store-survey-roots";
 import type { SwapQuiescence } from "../swap-quiescence";
+import { readProcessStartIdentity } from "../../store/process-identity";
 import { ServiceMutationAuthorityError } from "../../service/mutation-authority";
 
 const mocks = vi.hoisted(() => ({
@@ -511,6 +512,51 @@ describe("observeSwapQuiescence", () => {
 
       await expect(
         observeSwapQuiescence("dev", DEV_ROOTS, fakeLogger()),
+      ).resolves.toEqual({
+        established: false,
+        reason: "writer-still-running",
+      });
+    });
+
+    it("is NOT established while the live process named by a degraded host's holder.json runs, with no pid.json anywhere", async () => {
+      // The record exactly as a host that started without the lock writes it
+      // at the start of its boot, read by the real reader from a real file.
+      const identity = readProcessStartIdentity(process.pid);
+      const hostRoot = join(root, "host", "dev", "identities", "identity-a");
+      await mkdir(hostRoot, { recursive: true });
+      await writeFile(
+        join(hostRoot, "holder.json"),
+        JSON.stringify({
+          pid: process.pid,
+          startedAt: "2026-12-03T00:00:00.000Z",
+          processStartIdentity: identity,
+          degraded: {
+            cause: "lock-path-invalid",
+            evidence: "kernel lifecycle lock acquisition was not determinable",
+          },
+          folder: { dev: "16777234", ino: "8590012345" },
+        }),
+      );
+      const actual =
+        await vi.importActual<typeof import("../holder-record")>(
+          "../holder-record",
+        );
+      mocks.readHostHolderEvidenceMock.mockImplementation(
+        actual.readHostHolderEvidenceAt,
+      );
+
+      await expect(
+        observeSwapQuiescence(
+          "dev",
+          {
+            roots: [
+              { path: join(root, "host", "dev"), label: "host" },
+              { path: hostRoot, label: "identity-a" },
+            ],
+            enumerationFailed: false,
+          },
+          fakeLogger(),
+        ),
       ).resolves.toEqual({
         established: false,
         reason: "writer-still-running",

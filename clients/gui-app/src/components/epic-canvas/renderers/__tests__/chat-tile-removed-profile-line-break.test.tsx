@@ -54,7 +54,7 @@ const REASON = "That profile no longer exists. Choose a profile.";
 const WORKTREE_COPY =
   "Its staged worktree a new branch feat/doomed from main no longer exists, so it was not restored.";
 const SETTINGS_COPY =
-  "It was going to run with model gpt-5-codex; the chat uses different settings now, so a resend will not match unless you set them back.";
+  "It was going to run with model gpt-5-codex; the agent uses different settings now, so a resend will not match unless you set them back.";
 const QUEUE_ITEM_ID = "queue-item-1";
 const MESSAGE_ID = "queued-message-1";
 

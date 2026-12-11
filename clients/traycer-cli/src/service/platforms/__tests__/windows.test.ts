@@ -1,3 +1,5 @@
+import { traycerDataRoot } from "@traycer/protocol/config/data-root";
+import { asWindowsHostStopWorker } from "../../../host/windows-host-stop-handoff";
 import { WINDOWS_RESTORE_UNCONFIRMED } from "../../windows-task-restoration";
 import { createHash } from "node:crypto";
 import {
@@ -661,8 +663,9 @@ describe("Windows service stale host cleanup", () => {
   });
 
   it("parses PowerShell process table JSON", () => {
+    const rows = (raw: string) => parseWindowsProcessTableJson(raw).rows;
     expect(
-      parseWindowsProcessTableJson(
+      rows(
         '[{"ProcessId":100,"ParentProcessId":1,"ClaimedParentProcessId":1,"Created":1000,"Slot":true},' +
           '{"ProcessId":200,"ParentProcessId":100,"ClaimedParentProcessId":100,"Created":2000,"Slot":false}]',
       ),
@@ -673,6 +676,7 @@ describe("Windows service stale host cleanup", () => {
         claimedParentProcessId: 1,
         created: 1000,
         slot: true,
+        callerStartIdentity: null,
       },
       {
         processId: 200,
@@ -680,11 +684,12 @@ describe("Windows service stale host cleanup", () => {
         claimedParentProcessId: 100,
         created: 2000,
         slot: false,
+        callerStartIdentity: null,
       },
     ]);
     // Windows PowerShell 5.1 emits a bare object for a single row.
     expect(
-      parseWindowsProcessTableJson(
+      rows(
         '{"ProcessId":100,"ParentProcessId":1,"ClaimedParentProcessId":1,"Created":1000,"Slot":true}',
       ),
     ).toEqual([
@@ -694,12 +699,13 @@ describe("Windows service stale host cleanup", () => {
         claimedParentProcessId: 1,
         created: 1000,
         slot: true,
+        callerStartIdentity: null,
       },
     ]);
     // A row whose ProcessId equals this test process's own pid parses fine -
     // the table scan is deliberately unfiltered.
     expect(
-      parseWindowsProcessTableJson(
+      rows(
         `{"ProcessId":${process.pid},"ParentProcessId":1,"ClaimedParentProcessId":1,"Created":1000,"Slot":false}`,
       ),
     ).toEqual([
@@ -709,6 +715,7 @@ describe("Windows service stale host cleanup", () => {
         claimedParentProcessId: 1,
         created: 1000,
         slot: false,
+        callerStartIdentity: null,
       },
     ]);
     // The System Idle Process is pid 0 with parent 0, and `Get-CimInstance
@@ -717,7 +724,7 @@ describe("Windows service stale host cleanup", () => {
     // fallback. A parent of 0 ("no verified parent") is equally ordinary, and
     // so is a `Created` of 0 ("no creation time Windows could report").
     expect(
-      parseWindowsProcessTableJson(
+      rows(
         '[{"ProcessId":0,"ParentProcessId":0,"ClaimedParentProcessId":0,"Created":0,"Slot":false},' +
           '{"ProcessId":100,"ParentProcessId":0,"ClaimedParentProcessId":0,"Created":0,"Slot":true}]',
       ),
@@ -728,6 +735,7 @@ describe("Windows service stale host cleanup", () => {
         claimedParentProcessId: 0,
         created: 0,
         slot: false,
+        callerStartIdentity: null,
       },
       {
         processId: 100,
@@ -735,70 +743,67 @@ describe("Windows service stale host cleanup", () => {
         claimedParentProcessId: 0,
         created: 0,
         slot: true,
+        callerStartIdentity: null,
       },
     ]);
     // Negative ids are still malformed, `ClaimedParentProcessId` and
     // `Created` included - they are held to the same non-negative-integer
     // shape as every other id/timestamp field.
     expect(
-      parseWindowsProcessTableJson(
+      rows(
         '[{"ProcessId":-1,"ParentProcessId":0,"ClaimedParentProcessId":0,"Created":0,"Slot":false}]',
       ),
     ).toBeNull();
     expect(
-      parseWindowsProcessTableJson(
+      rows(
         '[{"ProcessId":100,"ParentProcessId":-1,"ClaimedParentProcessId":0,"Created":0,"Slot":false}]',
       ),
     ).toBeNull();
     expect(
-      parseWindowsProcessTableJson(
+      rows(
         '[{"ProcessId":100,"ParentProcessId":1,"ClaimedParentProcessId":-1,"Created":0,"Slot":false}]',
       ),
     ).toBeNull();
     expect(
-      parseWindowsProcessTableJson(
+      rows(
         '[{"ProcessId":100,"ParentProcessId":1,"ClaimedParentProcessId":1,"Created":-1,"Slot":false}]',
       ),
     ).toBeNull();
-    expect(parseWindowsProcessTableJson("[]")).toEqual([]);
+    expect(rows("[]")).toEqual([]);
     // Empty output means the scan never ran - `null`, not `[]`: a real
     // Win32_Process scan is never empty.
-    expect(parseWindowsProcessTableJson("")).toBeNull();
-    expect(parseWindowsProcessTableJson("not-json")).toBeNull();
+    expect(rows("")).toBeNull();
+    expect(rows("not-json")).toBeNull();
     // Any malformed row fails the WHOLE parse (all-or-nothing).
     expect(
-      parseWindowsProcessTableJson(
+      rows(
         '[{"ProcessId":"100","ParentProcessId":1,"ClaimedParentProcessId":1,"Created":0,"Slot":true}]',
       ),
     ).toBeNull();
+    expect(rows('[{"ProcessId":100,"Slot":true}]')).toBeNull();
     expect(
-      parseWindowsProcessTableJson('[{"ProcessId":100,"Slot":true}]'),
-    ).toBeNull();
-    expect(
-      parseWindowsProcessTableJson(
+      rows(
         '[{"ProcessId":100,"ParentProcessId":1,"ClaimedParentProcessId":1,"Created":0,"Slot":"true"}]',
       ),
     ).toBeNull();
     // Missing the new fields entirely is also malformed - a scan script that
     // regresses to emitting the old three-field row must not silently parse.
     expect(
-      parseWindowsProcessTableJson(
-        '[{"ProcessId":100,"ParentProcessId":1,"Slot":true}]',
-      ),
+      rows('[{"ProcessId":100,"ParentProcessId":1,"Slot":true}]'),
     ).toBeNull();
     // Missing just ONE of the two new fields is equally malformed - the
     // all-or-nothing parse does not partially trust a row.
     expect(
-      parseWindowsProcessTableJson(
+      rows(
         '[{"ProcessId":100,"ParentProcessId":1,"ClaimedParentProcessId":1,"Slot":true}]',
       ),
     ).toBeNull();
     expect(
-      parseWindowsProcessTableJson(
+      rows(
         '[{"ProcessId":100,"ParentProcessId":1,"Created":1000,"Slot":true}]',
       ),
     ).toBeNull();
-    expect(parseWindowsProcessTableJson('[100, "not-a-row"]')).toBeNull();
+    expect(rows('[100, "not-a-row"]')).toBeNull();
     // Two rows sharing a pid is not a table this code can reason over: the
     // parent map, the child map and the age lookup would each silently keep
     // a different one of the duplicates depending on iteration order, and
@@ -806,7 +811,7 @@ describe("Windows service stale host cleanup", () => {
     // this, so a response that does is malformed - refused whole, like
     // every other shape violation above.
     expect(
-      parseWindowsProcessTableJson(
+      rows(
         '[{"ProcessId":100,"ParentProcessId":1,"ClaimedParentProcessId":1,"Created":1000,"Slot":true},' +
           '{"ProcessId":100,"ParentProcessId":2,"ClaimedParentProcessId":2,"Created":2000,"Slot":false}]',
       ),
@@ -825,6 +830,7 @@ describe("Windows service stale host cleanup", () => {
   it("builds a table scan with the slot's install\\ prefix, ParentProcessId, and Slot fields, and no $excluded/$PID", () => {
     const script = buildWindowsSlotProcessTableScanScript(
       "C:\\Users\\Traycer Dev\\.traycer\\host\\staging",
+      null,
     );
     expect(script).toContain("ParentProcessId = $parentId");
     expect(script).toContain("Slot = $hostMatch");
@@ -844,6 +850,7 @@ describe("Windows service stale host cleanup", () => {
     (quoteChar: string) => {
       const script = buildWindowsSlotProcessTableScanScript(
         `C:\\Users\\O${quoteChar}Brien\\.traycer\\host\\staging`,
+        null,
       );
       expect(script).toContain(`${quoteChar}${quoteChar}`);
     },
@@ -862,6 +869,7 @@ describe("Windows service stale host cleanup", () => {
     // which the fixtures below cover.
     const script = buildWindowsSlotProcessTableScanScript(
       "C:\\Users\\Traycer Dev\\.traycer\\host",
+      null,
     );
     // One read, materialised, so the ages compared come from the same
     // snapshot as the matches.
@@ -925,6 +933,7 @@ describe("Windows service stale host cleanup", () => {
   it("does not use broad production roots as process-match prefixes", () => {
     const script = buildWindowsSlotProcessTableScanScript(
       "C:\\Users\\Traycer Dev\\.traycer\\host",
+      null,
     );
     expect(script).toContain(
       "c:\\users\\traycer dev\\.traycer\\host\\install\\",
@@ -946,6 +955,7 @@ describe("Windows service stale host cleanup", () => {
     // must contain the identical shared slot-match block, verbatim.
     const tableScan = buildWindowsSlotProcessTableScanScript(
       "C:\\Users\\Traycer Dev\\.traycer\\host",
+      null,
     );
     const sharedBlock = [
       "    $exe = ([string]$_.ExecutablePath).ToLowerInvariant().Replace('/', '\\')",
@@ -4302,6 +4312,7 @@ describe("handle-bound kill script", () => {
     const epoch = ".ToUniversalTime() - [datetime]'1970-01-01').Ticks";
     const scan = buildWindowsSlotProcessTableScanScript(
       "C:\\Users\\me\\.traycer\\host",
+      null,
     );
     const kill = buildWindowsHandleBoundKillScript(
       [{ processId: 1, created: 1 }],
@@ -6123,7 +6134,7 @@ describe("Windows startService post-/Run spawn verification", () => {
 
     const controller = createWindowsController(runner, noTimingDeps);
     await expect(
-      controller.start(serviceLabelFor("staging")),
+      controller.start(serviceLabelFor("staging"), traycerDataRoot()),
     ).rejects.toMatchObject({
       code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
       message: expect.stringContaining("Last Run Result: 0x1"),
@@ -6173,7 +6184,7 @@ describe("Windows startService post-/Run spawn verification", () => {
     const runner: ProcessRunner = async () => success("");
     const controller = createWindowsController(runner, noTimingDeps);
     await expect(
-      controller.start(serviceLabelFor("staging")),
+      controller.start(serviceLabelFor("staging"), traycerDataRoot()),
     ).resolves.toBeUndefined();
     expect(polls).toBeGreaterThanOrEqual(2);
   });
@@ -6307,6 +6318,7 @@ describe("Windows startService post-/Run spawn verification", () => {
     try {
       await createWindowsController(runner, noTimingDeps).start(
         serviceLabelFor("staging"),
+        traycerDataRoot(),
       );
     } catch (error) {
       caught = error;
@@ -6366,6 +6378,7 @@ describe("Windows startService post-/Run spawn verification", () => {
     try {
       await createWindowsController(runner, noTimingDeps).start(
         serviceLabelFor("staging"),
+        traycerDataRoot(),
       );
     } catch (error) {
       caught = error;
@@ -6442,6 +6455,7 @@ describe("Windows startService post-/Run spawn verification", () => {
     try {
       await createWindowsController(runner, noTimingDeps).start(
         serviceLabelFor("staging"),
+        traycerDataRoot(),
       );
     } catch (error) {
       caught = error;
@@ -6584,6 +6598,7 @@ describe("Windows startService post-/Run spawn verification", () => {
     try {
       await createWindowsController(runner, noTimingDeps).start(
         serviceLabelFor("staging"),
+        traycerDataRoot(),
       );
     } catch (error) {
       caught = error;
@@ -10178,6 +10193,46 @@ describe("Windows cooperative stop", () => {
     expect(killedPids(calls)).toEqual([401]);
   });
 
+  it("transferred uninstall refuses a busy host before deregistration or process cleanup", async () => {
+    mocks.requestCooperativeShutdownReporting.mockResolvedValue({
+      kind: "busy",
+    });
+    const { runner, calls } = convergingTableRunner([
+      { processId: 401, parentProcessId: 1, slot: true },
+    ]);
+    const controller = createWindowsController(runner, noTimingDeps);
+
+    await expect(
+      asWindowsHostStopWorker("exit", () =>
+        controller.uninstall({ label, leaveForegroundRun: null }),
+      ),
+    ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
+    expect(calls.some((call) => call.command === "schtasks")).toBe(false);
+    expect(killedPids(calls)).toEqual([]);
+    expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
+  });
+
+  it("transferred forced uninstall proceeds without asking a busy host", async () => {
+    mocks.requestCooperativeShutdownReporting.mockResolvedValue({
+      kind: "busy",
+    });
+    const { runner, calls } = convergingTableRunner([
+      { processId: 401, parentProcessId: 1, slot: true },
+    ]);
+    const controller = createWindowsController(runner, noTimingDeps);
+
+    await asWindowsHostStopWorker("exit", () =>
+      controller.uninstall({ label, leaveForegroundRun: null, force: true }),
+    );
+    expect(mocks.requestCooperativeShutdownReporting).not.toHaveBeenCalled();
+    expect(
+      calls.some(
+        (call) => call.command === "schtasks" && call.args[0] === "/Delete",
+      ),
+    ).toBe(true);
+    expect(killedPids(calls)).toEqual([401]);
+  });
+
   it.each(["stop", "restart"] as const)(
     "%s: losing service mutation authority during the cooperative request aborts with no OS command and no forced cleanup",
     async (operation) => {
@@ -10359,7 +10414,7 @@ describe("Windows controller — spawn-edge placement", () => {
     const controller = createWindowsController(runner, noTimingDeps);
 
     await runWithLeaseAtServiceSpawnEdge(publish, () =>
-      controller.start(serviceLabelFor("staging")),
+      controller.start(serviceLabelFor("staging"), traycerDataRoot()),
     );
 
     expectPublishImmediatelyPrecedes(log, "/Run");
@@ -10542,7 +10597,7 @@ describe("Windows controller — spawn-edge placement", () => {
 
     const rejection: unknown = await runWithLeaseAtServiceSpawnEdge(
       publish,
-      () => controller.start(serviceLabelFor("staging")),
+      () => controller.start(serviceLabelFor("staging"), traycerDataRoot()),
     ).catch((cause: unknown) => cause);
 
     expect(rejection).toBe(publishError);

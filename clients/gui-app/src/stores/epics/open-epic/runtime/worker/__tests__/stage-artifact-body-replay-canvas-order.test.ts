@@ -1,3 +1,4 @@
+import { OwedBodyWork } from "../owed-body-work";
 import { artifactDocumentBundle } from "@/editor-core/artifact-document-bundle";
 import { EditorState } from "@tiptap/pm/state";
 import { EditorView } from "@tiptap/pm/view";
@@ -254,6 +255,7 @@ describe("strict replay decode", () => {
         update: seedUpdate,
         stage: (fresh) => {
           const placement = stageBodyObligation({
+            work: new OwedBodyWork(),
             key: ARTIFACT_ID,
             fresh,
             target: {
@@ -634,6 +636,7 @@ describe("stageArtifactBodyReplay canvas ordering", () => {
             const before = Y.encodeStateAsUpdate(fresh);
             try {
               stageBodyObligation({
+                work: new OwedBodyWork(),
                 key: ARTIFACT_ID,
                 target: {
                   docGuid: targetGuid,
@@ -726,6 +729,7 @@ describe("stageArtifactBodyReplay canvas ordering", () => {
             ...grant,
             stage: (fresh) => {
               stageBodyObligation({
+                work: new OwedBodyWork(),
                 key: ARTIFACT_ID,
                 target,
                 fresh,

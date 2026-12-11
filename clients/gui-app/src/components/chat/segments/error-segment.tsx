@@ -1,5 +1,5 @@
 import { useCallback, useContext, type ReactNode } from "react";
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, ChevronRight } from "lucide-react";
 import { ENV_CREDENTIAL_AUTH_ERROR_CODE } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type {
@@ -26,6 +26,12 @@ import { useTeamBillingAdmin } from "@/hooks/sandboxes/use-team-billing-admin";
 import { ProviderUpdateAction } from "@/components/chat/segments/provider-update-action";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { Button } from "@/components/ui/button";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
+import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import {
   agentFailureHeadline,
   agentFailurePresentation,
@@ -174,16 +180,26 @@ function ErrorSegmentHeading({
   headline,
   harnessId,
   code,
+  courierSkin,
 }: {
   readonly headline: string | null;
   readonly harnessId: GuiHarnessId | null;
   readonly code: string | null;
+  /** A bot's conversation says what happened in words, and no code. */
+  readonly courierSkin: boolean;
 }) {
   if (headline !== null) {
     return (
       <div className="flex items-center gap-2">
         <span className="font-medium text-warning-foreground">{headline}</span>
       </div>
+    );
+  }
+  if (courierSkin) {
+    return (
+      <span className="font-medium text-destructive">
+        The bot couldn&apos;t reply.
+      </span>
     );
   }
   return (
@@ -261,7 +277,7 @@ export function ErrorSegment({
           title: "Agent error",
           message: null,
           code: null,
-          source: "Chat",
+          source: "Agent",
         }),
         capturePersistedAgentError({
           message:
@@ -396,6 +412,7 @@ function ErrorSegmentRow({
           headline: sandboxRefusal.headline,
         };
   const interrupted = presentation === "interrupted";
+  const courierSkin = useCourierSkin();
   return (
     <div
       data-chat-find-unit={findUnitId ?? undefined}
@@ -422,10 +439,15 @@ function ErrorSegmentRow({
             headline={interrupted ? headline : null}
             harnessId={harnessId}
             code={code}
+            courierSkin={courierSkin}
           />
-          <span className="whitespace-pre-wrap break-words text-foreground/90">
-            {sandboxRefusal === null ? message : sandboxRefusal.description}
-          </span>
+          {sandboxRefusal === null && courierSkin ? (
+            <ErrorSegmentDetails message={message} />
+          ) : (
+            <span className="whitespace-pre-wrap break-words text-foreground/90">
+              {sandboxRefusal === null ? message : sandboxRefusal.description}
+            </span>
+          )}
           {sandboxRefusal === null ||
           sandboxRefusal.hostDetail === null ? null : (
             <span
@@ -444,5 +466,31 @@ function ErrorSegmentRow({
         {reportAction}
       </div>
     </div>
+  );
+}
+
+/**
+ * The failure in its provider's own words, folded under Details in a bot's
+ * conversation, where the heading already says what happened.
+ */
+function ErrorSegmentDetails(props: { readonly message: string }): ReactNode {
+  return (
+    <Collapsible className="group/error-details">
+      <CollapsibleTrigger
+        variant="quiet"
+        className="-ml-1 flex w-fit items-center text-ui-xs"
+      >
+        Details
+        <ChevronRight
+          className="size-3 transition-transform group-data-[state=open]/error-details:rotate-90"
+          aria-hidden
+        />
+      </CollapsibleTrigger>
+      <CollapsibleContent className="mt-1">
+        <span className="block whitespace-pre-wrap break-words text-muted-foreground">
+          {props.message}
+        </span>
+      </CollapsibleContent>
+    </Collapsible>
   );
 }

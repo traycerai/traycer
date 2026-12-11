@@ -1,5 +1,6 @@
 import { useCallback, useRef, type ChangeEvent, type ReactNode } from "react";
 import { isImageFile } from "@/hooks/composer/use-composer-paste";
+import { appliedClearCount } from "@/lib/persist/preference-storage";
 
 /**
  * The hidden file input behind an Attach control and the function that opens
@@ -15,6 +16,10 @@ import { isImageFile } from "@/hooks/composer/use-composer-paste";
  * once after reading the selection - so re-picking the same file still fires a
  * `change` event. Keeping both halves here means no caller can copy one and
  * forget the other.
+ *
+ * A pick made after its window applied a clear that came after the picker
+ * opened lands nothing: the clear emptied the draft it was picked for, in
+ * every window. A picker opened after the clear takes its pick as usual.
  */
 export function useComposerAttachPicker(options: {
   readonly accept: string | undefined;
@@ -23,11 +28,13 @@ export function useComposerAttachPicker(options: {
 }): { readonly input: ReactNode; readonly open: () => void } {
   const { accept, onAttachImages, onAttachFiles } = options;
   const inputRef = useRef<HTMLInputElement>(null);
+  const openedAtClearRef = useRef(appliedClearCount());
 
   const open = useCallback(() => {
     const input = inputRef.current;
     if (input === null) return;
     input.value = "";
+    openedAtClearRef.current = appliedClearCount();
     input.click();
   }, []);
 
@@ -36,6 +43,7 @@ export function useComposerAttachPicker(options: {
       const files = Array.from(event.currentTarget.files ?? []);
       event.currentTarget.value = "";
       if (files.length === 0) return;
+      if (appliedClearCount() !== openedAtClearRef.current) return;
       const images = files.filter(isImageFile);
       const others = files.filter((file) => !isImageFile(file));
       if (images.length > 0) onAttachImages(images);

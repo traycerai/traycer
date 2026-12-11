@@ -9,12 +9,25 @@
  * zustand discard the old blob and reboot from initial state.
  */
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
+import { installCrossWindowRehydrate } from "@/lib/persist/cross-window-rehydrate";
+import {
+  preferenceStorage,
+  withPreferenceOperation,
+} from "@/lib/persist/preference-storage";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
+import {
+  addToDeviceList,
+  DEVICE_PREFERENCE_LISTS,
+  removeFromDeviceList,
+} from "@/lib/persist/device-preference-lists";
 
-const RECENTS_LIMIT = 8;
-const PINNED_LIMIT = 5;
-const COMMAND_PALETTE_PERSIST_KEY = persistKey(STORE_KEYS.commandPalette);
+const RECENTS_LIMIT = DEVICE_PREFERENCE_LISTS["palette-recents"].cap;
+const PINNED_LIMIT = DEVICE_PREFERENCE_LISTS["palette-pins"].cap;
+export const COMMAND_PALETTE_PERSIST_KEY = persistKey(
+  STORE_KEYS.commandPalette,
+);
 
 export interface CommandPaletteState {
   readonly open: boolean;
@@ -29,7 +42,7 @@ export interface CommandPaletteState {
 }
 
 export const useCommandPaletteStore = create<CommandPaletteState>()(
-  persist(
+  persistRouted(
     (set, get) => ({
       open: false,
       query: "",
@@ -49,41 +62,78 @@ export const useCommandPaletteStore = create<CommandPaletteState>()(
       },
 
       recordUse: (id) => {
-        set((state) => {
-          const without = state.recentIds.filter((existing) => existing !== id);
-          const next = [id, ...without].slice(0, RECENTS_LIMIT);
-          return { recentIds: next };
-        });
+        withPreferenceOperation(
+          { kind: "list-add", list: "palette-recents", item: id },
+          () => {
+            set((state) => {
+              const added = addToDeviceList(
+                state.recentIds,
+                id,
+                "palette-recents",
+              );
+              return added.kind === "applied"
+                ? { recentIds: added.list }
+                : state;
+            });
+          },
+        );
       },
 
       togglePin: (id) => {
         const { pinnedIds } = get();
-        const isPinned = pinnedIds.includes(id);
-        if (isPinned) {
-          set({ pinnedIds: pinnedIds.filter((existing) => existing !== id) });
+        if (pinnedIds.includes(id)) {
+          withPreferenceOperation(
+            { kind: "list-remove", list: "palette-pins", item: id },
+            () => {
+              set((state) => ({
+                pinnedIds: removeFromDeviceList(state.pinnedIds, id),
+              }));
+            },
+          );
           return true;
         }
-        if (pinnedIds.length >= PINNED_LIMIT) {
-          return false;
-        }
-        set({ pinnedIds: [...pinnedIds, id] });
+        const added = addToDeviceList(pinnedIds, id, "palette-pins");
+        if (added.kind === "refused") return false;
+        // Main decides against the live list: a pin another window took the
+        // last slot for is withdrawn by its answer, and refused.
+        withPreferenceOperation(
+          { kind: "list-add", list: "palette-pins", item: id },
+          () => {
+            set((state) => {
+              const next = addToDeviceList(state.pinnedIds, id, "palette-pins");
+              return next.kind === "applied" ? { pinnedIds: next.list } : state;
+            });
+          },
+        );
         return true;
       },
 
       clearRecents: () => {
-        set((state) =>
-          state.recentIds.length === 0 ? state : { recentIds: [] },
+        if (get().recentIds.length === 0) return;
+        withPreferenceOperation(
+          { kind: "list-clear", list: "palette-recents" },
+          () => {
+            set({ recentIds: [] });
+          },
         );
       },
     }),
     {
       ...basePersistOptions(COMMAND_PALETTE_PERSIST_KEY),
+      storage: createJSONStorage(() => preferenceStorage),
       partialize: (state) => ({
         recentIds: state.recentIds,
         pinnedIds: state.pinnedIds,
       }),
     },
   ),
+);
+
+// Another window's pin or recent reaches this one, and main's answer
+// withdraws a pin it refused.
+installCrossWindowRehydrate(
+  useCommandPaletteStore,
+  COMMAND_PALETTE_PERSIST_KEY,
 );
 
 export const COMMAND_PALETTE_LIMITS = {

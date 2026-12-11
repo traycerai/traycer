@@ -1,8 +1,10 @@
 import type { FileHandle } from "node:fs/promises";
 import {
+  mkdir,
   mkdtemp,
   readFile,
   readdir,
+  rename,
   rm,
   symlink,
   writeFile,
@@ -11,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { externalActionSchema } from "@traycer/protocol/config/data-migration-contracts";
+import { assertMutationPath } from "../../engine/semantic-path";
 import {
   compareAndSetFileImage,
   decodeImage,
@@ -174,6 +177,9 @@ describe("compareAndSetFileImage", () => {
     await rm(dir, { recursive: true, force: true });
   });
 
+  const proveMutationPath = (path: string): Promise<void> =>
+    assertMutationPath([dir], path, "file", "service-path-alias");
+
   it("writes when the current bytes match the expected image", async () => {
     const path = join(dir, "f.bin");
     await writeFile(path, Buffer.from([1, 2, 3]));
@@ -181,10 +187,40 @@ describe("compareAndSetFileImage", () => {
       path,
       Buffer.from([1, 2, 3]),
       Buffer.from([9, 0, 9]),
+      proveMutationPath,
     );
     expect((await readFile(path)).equals(Buffer.from([9, 0, 9]))).toBe(true);
     // No temp file is left behind.
     expect(await readdir(dir)).toEqual(["f.bin"]);
+  });
+
+  it("keeps the original error and leaves the temp if its parent becomes a link", async () => {
+    const parent = join(dir, "parent");
+    const moved = join(dir, "moved");
+    const path = join(parent, "f.bin");
+    const original = new Error("promotion failed");
+    await mkdir(parent);
+    const attempt = compareAndSetFileImage(
+      path,
+      null,
+      Buffer.from("new"),
+      async (candidate) => {
+        if (candidate === path) {
+          await rename(parent, moved);
+          await symlink(
+            moved,
+            parent,
+            process.platform === "win32" ? "junction" : "dir",
+          );
+          throw original;
+        }
+        await proveMutationPath(candidate);
+      },
+    );
+    await expect(attempt).rejects.toBe(original);
+    const [temp] = await readdir(moved);
+    if (temp === undefined) throw new Error("expected the staged image");
+    expect(await readFile(join(moved, temp), "utf8")).toBe("new");
   });
 
   it("raises a conflict on mismatch and leaves the bytes untouched", async () => {
@@ -194,6 +230,7 @@ describe("compareAndSetFileImage", () => {
       path,
       Buffer.from("expected"),
       Buffer.from("next"),
+      proveMutationPath,
     );
     await expect(attempt).rejects.toBeInstanceOf(ExternalActionConflictError);
     await attempt.catch((cause: unknown) => {
@@ -206,7 +243,12 @@ describe("compareAndSetFileImage", () => {
 
   it("creates a file that was absent (absent -> present)", async () => {
     const path = join(dir, "new.bin");
-    await compareAndSetFileImage(path, null, Buffer.from("hello"));
+    await compareAndSetFileImage(
+      path,
+      null,
+      Buffer.from("hello"),
+      proveMutationPath,
+    );
     expect(await readFile(path, "utf8")).toBe("hello");
   });
 
@@ -223,7 +265,12 @@ describe("compareAndSetFileImage", () => {
       };
 
       await expect(
-        compareAndSetFileImage(path, null, Buffer.from("replacement")),
+        compareAndSetFileImage(
+          path,
+          null,
+          Buffer.from("replacement"),
+          proveMutationPath,
+        ),
       ).rejects.toBeInstanceOf(ExternalActionConflictError);
       expect(openGap.step).toBeNull();
       expect(await readFile(path, "utf8")).toBe("landed contents");
@@ -239,7 +286,12 @@ describe("compareAndSetFileImage", () => {
       await symlink(target, path);
 
       await expect(
-        compareAndSetFileImage(path, null, Buffer.from("replacement")),
+        compareAndSetFileImage(
+          path,
+          null,
+          Buffer.from("replacement"),
+          proveMutationPath,
+        ),
       ).rejects.toBeInstanceOf(ExternalActionConflictError);
       expect(await readFile(target, "utf8")).toBe("target contents");
     },
@@ -249,7 +301,7 @@ describe("compareAndSetFileImage", () => {
     const path = join(dir, "there.bin");
     await writeFile(path, "x");
     await expect(
-      compareAndSetFileImage(path, null, Buffer.from("y")),
+      compareAndSetFileImage(path, null, Buffer.from("y"), proveMutationPath),
     ).rejects.toBeInstanceOf(ExternalActionConflictError);
     expect(await readFile(path, "utf8")).toBe("x");
   });
@@ -257,10 +309,15 @@ describe("compareAndSetFileImage", () => {
   it("removes a file (present -> absent) and conflicts when it expected presence of an absent file", async () => {
     const path = join(dir, "gone.bin");
     await writeFile(path, "x");
-    await compareAndSetFileImage(path, Buffer.from("x"), null);
+    await compareAndSetFileImage(
+      path,
+      Buffer.from("x"),
+      null,
+      proveMutationPath,
+    );
     expect(await readFileImage(path)).toBeNull();
     await expect(
-      compareAndSetFileImage(path, Buffer.from("x"), null),
+      compareAndSetFileImage(path, Buffer.from("x"), null, proveMutationPath),
     ).rejects.toBeInstanceOf(ExternalActionConflictError);
   });
 

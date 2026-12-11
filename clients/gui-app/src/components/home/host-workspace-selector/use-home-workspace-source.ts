@@ -1,5 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
+import {
+  captureRestoredFolderSeedLifetime,
+  type AccountWriteLifetime,
+} from "@/lib/persist/preference-storage";
 import type {
   WorktreeFolderIntent,
   WorktreeIntent,
@@ -19,6 +23,7 @@ import {
 } from "@/stores/home/landing-draft-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import {
+  applyWorktreeStagingWrite,
   useWorktreeIntentStagingStore,
   worktreeStagingKeyString,
   type WorktreeStagingKey,
@@ -26,7 +31,6 @@ import {
 import { useSeededWorkspaceSnapshotStore } from "@/stores/worktree/seeded-workspace-snapshot-store";
 import { resolvePrimaryPath } from "@/lib/worktree/resolve-primary-path";
 import { workspaceFolderName } from "@/lib/worktree/workspace-folder-name";
-import { restampWorktreeIntentPrimary } from "./worktree-intent-merge";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 
 export interface PrimaryRemovalTransition {
@@ -55,7 +59,8 @@ export interface HomeWorkspaceSource {
   ) => void;
   readonly removeFolder: (folderPath: string) => PrimaryRemovalTransition;
   readonly setPrimaryFolder: (folderPath: string) => void;
-  readonly stageEntry: (entry: WorktreeFolderIntent) => void;
+  readonly seedEntry: (entry: WorktreeFolderIntent) => void;
+  readonly stageEntry: (entry: WorktreeFolderIntent) => boolean;
 }
 
 /**
@@ -90,6 +95,12 @@ export function useHomeWorkspaceSource(
       return state.draftPatchesByEpicId[modalEpicId]?.workspace ?? null;
     }),
   );
+  // The staging copy is the signed-in account's: the account edge rebinds it
+  // in the same turn as a sign-in, switch or sign-out. The picker shows and
+  // writes that copy, which is exactly what Send reads.
+  const boundBucket = useWorktreeIntentStagingStore(
+    () => useWorktreeIntentStagingStore.persist.getOptions().name,
+  );
   const stagingKeyId = worktreeStagingKeyString(stagingKey);
   const capturedIntent = useWorktreeIntentStagingStore(
     (state) => state.intentByKey[stagingKeyId] ?? null,
@@ -100,8 +111,8 @@ export function useHomeWorkspaceSource(
   const unstageStoreEntry = useWorktreeIntentStagingStore(
     (state) => state.unstageEntry,
   );
-  const setStagedIntent = useWorktreeIntentStagingStore(
-    (state) => state.setIntent,
+  const restampStagedPrimary = useWorktreeIntentStagingStore(
+    (state) => state.restampPrimary,
   );
   const addGlobalResolvedFolders = useWorkspaceFoldersStore(
     (state) => state.addResolvedFolders,
@@ -169,6 +180,25 @@ export function useHomeWorkspaceSource(
   // way, or the two would disagree about which folder is primary.
   const primaryPath = source !== null ? source.primaryPath : globalPrimaryPath;
   const folders = source !== null ? source.folders : globalFolders;
+  // A restored folder keeps the lifetime it started with even when clearing
+  // the staged slot reruns the seeding effect. Newly added folders get fresh
+  // lifetimes while the same workspace remains mounted.
+  const [folderSeeds, setFolderSeeds] = useState(() => ({
+    folders,
+    lifetimes: new Map(
+      folders.map((path) => [path, captureRestoredFolderSeedLifetime()]),
+    ),
+  }));
+  let seedLifetimes = folderSeeds.lifetimes;
+  if (folderSeeds.folders !== folders) {
+    seedLifetimes = new Map(
+      folders.map((path) => [
+        path,
+        folderSeeds.lifetimes.get(path) ?? captureRestoredFolderSeedLifetime(),
+      ]),
+    );
+    setFolderSeeds({ folders, lifetimes: seedLifetimes });
+  }
   const primaryWorkspacePath = resolvePrimaryPath(folders, primaryPath);
   const sourceFolderInfoByPath =
     source !== null ? source.folderInfoByPath : globalFolderInfoByPath;
@@ -186,14 +216,21 @@ export function useHomeWorkspaceSource(
       .getState()
       .setSnapshot(stagingKey, seededWorkspace);
   }, [usingSeededWorkspace, seededWorkspace, stagingKey]);
-  return useMemo(
-    () => ({
+  return useMemo<HomeWorkspaceSource>(() => {
+    // Check live state too: a child callback can run before the owner change
+    // has reached React, or after an async picker has returned.
+    // A callback from before a rebind (an async picker returning after a
+    // switch) belongs to the copy it was rendered for, not the new one.
+    const mayStage = (): boolean =>
+      useWorktreeIntentStagingStore.persist.getOptions().name === boundBucket;
+    return {
       source,
       capturedIntent,
       folders,
       primaryPath,
       primaryWorkspacePath,
       addResolvedFolders: (folders) => {
+        if (!mayStage()) return;
         // The 50-folder cap can evict a SECONDARY folder as a side effect of
         // an add; an evicted folder disappears from rows/persistence but its
         // staged intent entry (if any) would otherwise survive and still
@@ -243,6 +280,7 @@ export function useHomeWorkspaceSource(
         }
       },
       removeFolder: (folderPath) => {
+        if (!mayStage()) return { primaryChanged: false, newPrimaryName: null };
         const beforeFolders = source?.folders ?? globalFolders;
         const beforePrimary = resolvePrimaryPath(beforeFolders, primaryPath);
         unstageStoreEntry(stagingKey, folderPath);
@@ -286,6 +324,7 @@ export function useHomeWorkspaceSource(
         };
       },
       setPrimaryFolder: (folderPath) => {
+        if (!mayStage()) return;
         // Suppress only the duplicate EVENT on a same-primary re-selection;
         // the state writes below must still run so a staged worktree intent's
         // stale isPrimary bit is restamped before launch consumers read it.
@@ -319,48 +358,55 @@ export function useHomeWorkspaceSource(
         }
         // Restamp staged intent entries in place (never remove/unstage) so a
         // switch never leaves a stale `isPrimary` bit for another consumer
-        // to read before the next launch-boundary canonicalization.
-        const restamped = restampWorktreeIntentPrimary(
-          capturedIntent,
-          folderPath,
+        // to read before the next launch-boundary canonicalization. Applied
+        // to the slot as it is then, so a sibling's newer branch survives.
+        restampStagedPrimary(stagingKey, folderPath);
+      },
+      seedEntry: (entry) => {
+        const lifetime: AccountWriteLifetime | undefined = seedLifetimes.get(
+          entry.workspacePath,
         );
-        if (restamped !== capturedIntent) {
-          setStagedIntent(stagingKey, restamped);
-        }
+        if (lifetime === undefined) return;
+        applyWorktreeStagingWrite(lifetime, (staging) => {
+          staging.stageEntry(stagingKey, entry);
+        });
       },
       stageEntry: (entry) => {
+        if (!mayStage()) return false;
         stageStoreEntry(stagingKey, entry);
+        return true;
       },
-    }),
-    [
-      activeDraftId,
-      addDraftResolvedFolders,
-      addGlobalResolvedFolders,
-      addModalResolvedFolders,
-      capturedIntent,
-      folders,
-      globalFolders,
-      hostId,
-      modalEpicId,
-      modalSeedWorkspace,
-      primaryPath,
-      primaryWorkspacePath,
-      removeDraftFolder,
-      removeGlobalFolder,
-      removeModalFolder,
-      seededWorkspaceState,
-      setDraftWorkspacePrimary,
-      setGlobalPrimaryFolder,
-      setModalPrimaryFolder,
-      setStagedIntent,
-      sourceFolderInfoByPath,
-      usingSeededWorkspace,
-      source,
-      stageStoreEntry,
-      stagingKey,
-      unstageStoreEntry,
-    ],
-  );
+    };
+  }, [
+    activeDraftId,
+    boundBucket,
+    addDraftResolvedFolders,
+    addGlobalResolvedFolders,
+    addModalResolvedFolders,
+    capturedIntent,
+    folders,
+    globalFolders,
+    hostId,
+    modalEpicId,
+    modalSeedWorkspace,
+    primaryPath,
+    primaryWorkspacePath,
+    removeDraftFolder,
+    removeGlobalFolder,
+    removeModalFolder,
+    seededWorkspaceState,
+    seedLifetimes,
+    setDraftWorkspacePrimary,
+    setGlobalPrimaryFolder,
+    setModalPrimaryFolder,
+    restampStagedPrimary,
+    sourceFolderInfoByPath,
+    usingSeededWorkspace,
+    source,
+    stageStoreEntry,
+    stagingKey,
+    unstageStoreEntry,
+  ]);
 }
 
 // The narrated reassignment name for `removeFolder`'s

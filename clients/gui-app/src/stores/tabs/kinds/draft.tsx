@@ -1,4 +1,3 @@
-import { lazy } from "react";
 import { LayersPlus } from "lucide-react";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import type { LandingDraftTab } from "@/stores/home/landing-draft-store";
@@ -7,18 +6,25 @@ import { draftRoute, draftPathname } from "@/lib/routes";
 import { draftTabIntent } from "@/lib/tab-navigation/intents";
 import type { TabKindModule } from "@/stores/tabs/types";
 import { TAB_KIND_SPLIT_ELIGIBILITY } from "@/stores/tabs/tab-kind-policy";
+import { deferredComponent } from "@/lib/deferred-component";
 
-const landingDraftSurface = lazy(() =>
-  import("@/components/home/landing-draft-surface").then((module) => ({
-    default: module.LandingDraftSurface,
-  })),
+// Deferred rather than `lazy`: once the idle warm-up has loaded them
+// (`lib/warm-route-chunks.ts`), a Start Page renders in the commit that opens
+// it, with no Suspense fallback and no reveal throttle.
+const landingDraftSurface = deferredComponent(() =>
+  import("@/components/home/landing-draft-surface").then(
+    (module) => module.LandingDraftSurface,
+  ),
 );
 
-const draftSurfaceProvider = lazy(() =>
-  import("@/providers/draft-surface-provider").then((module) => ({
-    default: module.DraftSurfaceProvider,
-  })),
+const draftSurfaceProvider = deferredComponent(() =>
+  import("@/providers/draft-surface-provider").then(
+    (module) => module.DraftSurfaceProvider,
+  ),
 );
+
+export const preloadLandingDraftSurface = landingDraftSurface.preload;
+export const preloadDraftSurfaceProvider = draftSurfaceProvider.preload;
 
 /**
  * Module for `kind: "draft"` tabs. Each draft has its own
@@ -27,7 +33,7 @@ const draftSurfaceProvider = lazy(() =>
  * needed at the strip level. The display `name` is derived at build
  * time from the draft content's first line (cheap - content is
  * hash-only, no base64); empty derived text (e.g. image-only draft)
- * → fallback label "Start Page".
+ * → fallback label "New task".
  */
 export const draftTabModule: TabKindModule<"draft", LandingDraftTab> = {
   kind: "draft",
@@ -71,8 +77,12 @@ export const draftTabModule: TabKindModule<"draft", LandingDraftTab> = {
 };
 
 function renderDraftSurface(draftId: string) {
-  const DraftSurfaceProvider = draftSurfaceProvider;
-  const LandingDraftSurface = landingDraftSurface;
+  // A mount ahead of the warm-up loads both halves at once rather than the
+  // surface only after the provider; a failed load reaches the boundary
+  // through the surface's own render.
+  landingDraftSurface.preload().catch(() => undefined);
+  const DraftSurfaceProvider = draftSurfaceProvider.Component;
+  const LandingDraftSurface = landingDraftSurface.Component;
   return (
     <DraftSurfaceProvider draftId={draftId}>
       <LandingDraftSurface />

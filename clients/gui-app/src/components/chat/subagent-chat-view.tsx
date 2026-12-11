@@ -268,7 +268,7 @@ function SubagentChatBreadcrumb(props: {
         data-testid="subagent-chat-back"
       >
         <ArrowLeft aria-hidden />
-        Chat
+        Agent
       </Button>
       {path.map((card, index) => {
         const current = index === path.length - 1;
@@ -333,6 +333,7 @@ function SubagentChatBody(props: {
           <LivePulse
             size="xs"
             tone="active"
+            running
             ariaLabel="Subagent running"
             className={undefined}
           />

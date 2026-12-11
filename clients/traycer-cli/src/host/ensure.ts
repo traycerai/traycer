@@ -1,8 +1,10 @@
 import type { UpdateMutationCapabilityAdoption } from "@traycer-clients/shared/host-update";
 import { config } from "../config";
 import { currentInstallPlatform, type InstallSourceArg } from "../installer";
-import { readBundledHostDescriptor } from "../installer/bundled-descriptor";
-import { resolveBundledHostArchive } from "../installer/bundled-host";
+import {
+  resolveBundledHostArchive,
+  resolveBundledInstallSource,
+} from "../installer/bundled-host";
 import { readHostInstallRecord } from "../manifest/host-install";
 import {
   createDefaultRegistryClient,
@@ -20,10 +22,7 @@ import {
   type HostProvisionResult,
   type HostSatisfactionPolicy,
 } from "./provision";
-import {
-  configuredSupportedHostVersion,
-  defaultRegistryHostVersionRequest,
-} from "./supported-host-version";
+import { defaultRegistryHostVersionRequest } from "./supported-host-version";
 import { installSourceLogFields } from "./install-source-log-fields";
 import type { HostStartOrigin } from "./lifecycle-origin";
 
@@ -75,6 +74,8 @@ export interface EnsureHostOptions {
   // installing, registering or starting a host, never on the no-op fast
   // path. `host ensure` hangs its sign-in pre-flight here.
   readonly beforeMutate: (() => Promise<void>) | null;
+  /** See `ProvisionHostOptions.beforeLifecycleMutation`. Forwarded verbatim. */
+  readonly beforeLifecycleMutation: (() => void) | null;
   /** See `ProvisionHostOptions.adoption`. Forwarded verbatim. */
   readonly adoption: UpdateMutationCapabilityAdoption | undefined;
   /** See `ProvisionHostOptions.lifecycleOrigin`. Forwarded verbatim. */
@@ -220,6 +221,7 @@ export async function ensureHost(
     holdExplicitDowngrade,
     onProgress: opts.onProgress,
     beforeMutate: opts.beforeMutate,
+    beforeLifecycleMutation: opts.beforeLifecycleMutation,
   };
   let result: HostEnsureResult;
   try {
@@ -274,14 +276,7 @@ async function resolveEnsureSource(
   }
   const bundled = opts.bundledPath ?? (await resolveBundledHostArchive());
   if (bundled !== null) {
-    if (configuredSupportedHostVersion() === null) {
-      return { kind: "local-file", path: bundled };
-    }
-    return {
-      kind: "bundled",
-      path: bundled,
-      descriptor: await readBundledHostDescriptor(bundled),
-    };
+    return resolveBundledInstallSource(bundled);
   }
   return {
     kind: "registry",

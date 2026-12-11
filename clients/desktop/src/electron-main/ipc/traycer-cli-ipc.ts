@@ -2,6 +2,7 @@ import { constants as fsConstants } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import { dialog } from "electron";
 import { isShellExecutablePathSupported } from "@traycer/protocol/config/shell-executable";
+import { scrubSupportText } from "@traycer/protocol/utils/text/support-scrub";
 import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
 import type { TraycerShellProbeResult } from "../../ipc-contracts/traycer-cli-types";
 import { runTraycerCli, runTraycerCliJson } from "../cli/traycer-cli";
@@ -61,6 +62,75 @@ function optionalStringArray(
   throw new Error(
     `${channel}: '${key}' must be a string[] or null (got ${JSON.stringify(value)})`,
   );
+}
+
+const CONFIG_INVALID_VALUE = "E_CONFIG_INVALID_VALUE";
+const CONFIG_MISSING_KEY = "E_CONFIG_MISSING_KEY";
+
+interface ConfigCliFailure {
+  readonly code: typeof CONFIG_INVALID_VALUE | typeof CONFIG_MISSING_KEY;
+  readonly message: string;
+  readonly displayMessage: string;
+}
+
+/** Known CLI copy whose dynamic values have been prepared for display. */
+export class ConfigCliDisplayError extends Error {
+  constructor(
+    readonly code: ConfigCliFailure["code"],
+    message: string,
+  ) {
+    super(message);
+    this.name = "ConfigCliDisplayError";
+  }
+}
+
+function shellPathFailure(
+  path: string,
+  describe: (path: string) => string,
+): ConfigCliFailure {
+  return {
+    code: CONFIG_INVALID_VALUE,
+    message: describe(path),
+    displayMessage: describe("the local path"),
+  };
+}
+
+function invalidShellPath(command: string, path: string): ConfigCliFailure {
+  return shellPathFailure(
+    path,
+    (value) =>
+      `config shell ${command}: --path must be an absolute path (got '${value}')`,
+  );
+}
+
+async function runConfigMutation(
+  args: readonly string[],
+  knownFailures: readonly ConfigCliFailure[],
+): Promise<void> {
+  try {
+    await runTraycerCli({ args, maxBuffer: 64 * 1024, timeoutMs: 10_000 });
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      "stderr" in error &&
+      typeof error.stderr === "string"
+    ) {
+      // A piped CLI emits its terminal domain error with a code suffix.
+      // Only an exact known line can select a display message.
+      const terminalLine = error.stderr.trimEnd().split(/\r?\n/).at(-1);
+      const known = knownFailures.find(
+        ({ code, message }) =>
+          terminalLine === `error: ${message} [code=${code}]`,
+      );
+      if (known !== undefined)
+        throw new ConfigCliDisplayError(known.code, known.displayMessage);
+    }
+    throw error;
+  }
+}
+
+function displayOverrideName(key: string): string {
+  return scrubSupportText(key).replace(/<path-\d+>/g, "the local path");
 }
 
 /**
@@ -129,11 +199,20 @@ export function registerTraycerCliIpc(bridge: RunnerIpcBridge): void {
           cliArgs.push("--", ...args);
         }
       }
-      await runTraycerCli({
-        args: cliArgs,
-        maxBuffer: 64 * 1024,
-        timeoutMs: 10_000,
-      });
+      const missingOptions =
+        "config shell set: pass --path, args after `--`, or --clear-args";
+      await runConfigMutation(
+        cliArgs,
+        path === null
+          ? [
+              {
+                code: CONFIG_INVALID_VALUE,
+                message: missingOptions,
+                displayMessage: missingOptions,
+              },
+            ]
+          : [invalidShellPath("set", path)],
+      );
     },
   );
 
@@ -156,11 +235,22 @@ export function registerTraycerCliIpc(bridge: RunnerIpcBridge): void {
     RunnerHostInvoke.traycerConfigShellAdd,
     async (_event, raw: unknown) => {
       const path = requireString(raw, "path", "traycerConfigShellAdd");
-      await runTraycerCli({
-        args: ["config", "shell", "add", "--path", path],
-        maxBuffer: 64 * 1024,
-        timeoutMs: 10_000,
-      });
+      await runConfigMutation(
+        ["config", "shell", "add", "--path", path],
+        [
+          invalidShellPath("add", path),
+          shellPathFailure(
+            path,
+            (value) =>
+              `config shell add: '${value}' exists but is not executable`,
+          ),
+          shellPathFailure(
+            path,
+            (value) =>
+              `config shell add: '${value}' does not exist on this machine`,
+          ),
+        ],
+      );
     },
   );
 
@@ -168,11 +258,10 @@ export function registerTraycerCliIpc(bridge: RunnerIpcBridge): void {
     RunnerHostInvoke.traycerConfigShellRemove,
     async (_event, raw: unknown) => {
       const path = requireString(raw, "path", "traycerConfigShellRemove");
-      await runTraycerCli({
-        args: ["config", "shell", "remove", "--path", path],
-        maxBuffer: 64 * 1024,
-        timeoutMs: 10_000,
-      });
+      await runConfigMutation(
+        ["config", "shell", "remove", "--path", path],
+        [invalidShellPath("remove", path)],
+      );
     },
   );
 
@@ -180,11 +269,10 @@ export function registerTraycerCliIpc(bridge: RunnerIpcBridge): void {
     RunnerHostInvoke.traycerConfigShellRevertArgs,
     async (_event, raw: unknown) => {
       const path = requireString(raw, "path", "traycerConfigShellRevertArgs");
-      await runTraycerCli({
-        args: ["config", "shell", "revert-args", "--path", path],
-        maxBuffer: 64 * 1024,
-        timeoutMs: 10_000,
-      });
+      await runConfigMutation(
+        ["config", "shell", "revert-args", "--path", path],
+        [invalidShellPath("revert-args", path)],
+      );
     },
   );
 
@@ -250,11 +338,19 @@ export function registerTraycerCliIpc(bridge: RunnerIpcBridge): void {
         value === null
           ? ["config", "env", "unset", "--key", key]
           : ["config", "env", "set", "--key", key, "--value", value];
-      await runTraycerCli({
-        args,
-        maxBuffer: 64 * 1024,
-        timeoutMs: 10_000,
-      });
+      const describeInvalidKey = (name: string): string =>
+        `config env ${value === null ? "unset" : "set"}: invalid key '${name}'. Keys must match /^[A-Za-z_][A-Za-z0-9_]*$/`;
+      const displayKey =
+        value !== null && value.length > 0 && key.includes(value)
+          ? "the override name"
+          : displayOverrideName(key);
+      await runConfigMutation(args, [
+        {
+          code: CONFIG_INVALID_VALUE,
+          message: describeInvalidKey(key),
+          displayMessage: describeInvalidKey(displayKey),
+        },
+      ]);
     },
   );
 
@@ -262,12 +358,17 @@ export function registerTraycerCliIpc(bridge: RunnerIpcBridge): void {
     RunnerHostInvoke.traycerConfigEnvDelete,
     async (_event, raw: unknown) => {
       const key = requireString(raw, "key", "traycerConfigEnvDelete");
-      const args = ["config", "env", "delete", "--key", key];
-      await runTraycerCli({
-        args,
-        maxBuffer: 64 * 1024,
-        timeoutMs: 10_000,
-      });
+      const missingOverride = `(no override for ${key})`;
+      await runConfigMutation(
+        ["config", "env", "delete", "--key", key],
+        [
+          {
+            code: CONFIG_MISSING_KEY,
+            message: missingOverride,
+            displayMessage: `(no override for ${displayOverrideName(key)})`,
+          },
+        ],
+      );
     },
   );
 }

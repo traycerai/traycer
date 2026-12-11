@@ -1035,12 +1035,25 @@ function requireHandler(
 
 const UNREGISTERED_SENDER_ID = 90909;
 
+async function expectUnregisteredSenderRefusal(
+  channel: string,
+  ...args: unknown[]
+): Promise<void> {
+  const handler = requireHandler(channel);
+  await expect(
+    handler(sender(UNREGISTERED_SENDER_ID), ...args),
+  ).resolves.toEqual({
+    runnerHostFault: { code: null, name: "IpcSenderNotTrustedError" },
+    displayMessage: `IPC sender not trusted for channel ${channel}`,
+  });
+}
+
 describe("untrusted sender rejection through the real bridge", () => {
   it("hostQuitListening rejects an unregistered sender", async () => {
     const fixture = await newFixture(true);
-    const handler = requireHandler(RunnerHostInvoke.hostQuitListening);
-    expect(() => handler(sender(UNREGISTERED_SENDER_ID), true)).toThrow(
-      /not trusted/,
+    await expectUnregisteredSenderRefusal(
+      RunnerHostInvoke.hostQuitListening,
+      true,
     );
     expect(fixture.bridge.hostQuitListeningWindowIds.size).toBe(0);
   });
@@ -1056,9 +1069,9 @@ describe("untrusted sender rejection through the real bridge", () => {
       );
     });
     const requestId = fixture.requestIdOf(fixture.w1);
-    const handler = requireHandler(RunnerHostInvoke.hostQuitAcknowledge);
-    expect(() => handler(sender(UNREGISTERED_SENDER_ID), requestId)).toThrow(
-      /not trusted/,
+    await expectUnregisteredSenderRefusal(
+      RunnerHostInvoke.hostQuitAcknowledge,
+      requestId,
     );
   });
 
@@ -1074,13 +1087,13 @@ describe("untrusted sender rejection through the real bridge", () => {
     });
     const requestId = fixture.requestIdOf(fixture.w1);
     fixture.ack(101, requestId);
-    const handler = requireHandler(RunnerHostInvoke.hostQuitRespond);
     const response: HostQuitDecisionResponse = {
       requestId,
       decision: { kind: "keep", remember: false },
     };
-    expect(() => handler(sender(UNREGISTERED_SENDER_ID), response)).toThrow(
-      /not trusted/,
+    await expectUnregisteredSenderRefusal(
+      RunnerHostInvoke.hostQuitRespond,
+      response,
     );
     // The untrusted invoke must not have resolved the real waiter either.
     expect(rig.nativeAsked).toHaveLength(0);
@@ -1089,19 +1102,16 @@ describe("untrusted sender rejection through the real bridge", () => {
   it("hostLifecycleGet rejects an unregistered sender", async () => {
     const fixture = await newFixture(true);
     installFakeLifecycle(fixture, "managed");
-    const handler = requireHandler(RunnerHostInvoke.hostLifecycleGet);
-    expect(() => handler(sender(UNREGISTERED_SENDER_ID))).toThrow(
-      /not trusted/,
-    );
+    await expectUnregisteredSenderRefusal(RunnerHostInvoke.hostLifecycleGet);
   });
 
   it("hostLifecycleSet rejects an unregistered sender", async () => {
     const fixture = await newFixture(true);
     installFakeLifecycle(fixture, "managed");
-    const handler = requireHandler(RunnerHostInvoke.hostLifecycleSet);
-    expect(() =>
-      handler(sender(UNREGISTERED_SENDER_ID), { mode: "none", stop: null }),
-    ).toThrow(/not trusted/);
+    await expectUnregisteredSenderRefusal(RunnerHostInvoke.hostLifecycleSet, {
+      mode: "none",
+      stop: null,
+    });
   });
 
   it("positive control: hostLifecycleGet/Set answer a registered sender", async () => {

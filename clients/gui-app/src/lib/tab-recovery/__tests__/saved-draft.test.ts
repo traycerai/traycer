@@ -3,10 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   DraftDocument,
+  DraftsListRequestV21,
   DraftsListResponse,
   DraftsReadBlobRequest,
   DraftsReadBlobResponse,
 } from "@traycer/protocol/host";
+import { DRAFT_LIST_OPTIONS } from "@/lib/drafts/draft-capability";
 import {
   hostRpcRegistry,
   type HostRpcRegistry,
@@ -97,7 +99,7 @@ vi.mock("idb-keyval", () => ({
 const IMAGE_BYTES = new Uint8Array([1, 2, 3]);
 
 interface HostBehavior {
-  readonly list: () => Promise<DraftsListResponse>;
+  readonly list: (params: DraftsListRequestV21) => Promise<DraftsListResponse>;
   readonly readBlob: (
     params: DraftsReadBlobRequest,
   ) => Promise<DraftsReadBlobResponse>;
@@ -119,7 +121,7 @@ function createHostFixture(behavior: HostBehavior): HostFixture {
   });
   messenger.setHandlerAtVersion(
     "drafts.list",
-    { major: 2, minor: 0 },
+    DRAFT_LIST_OPTIONS.callerVersion,
     behavior.list,
   );
   const spine = new HostClient<HostRpcRegistry>({
@@ -359,11 +361,14 @@ describe("prepareSavedDraft", () => {
   });
 
   it("returns false when the named host has an authoritative absence", async () => {
+    const listedParams: DraftsListRequestV21[] = [];
     const fixture = createHostFixture({
-      list: () =>
-        Promise.resolve(
+      list: (params) => {
+        listedParams.push(params);
+        return Promise.resolve(
           listResponse([], [{ draftId: "deleted-draft", revision: 4 }]),
-        ),
+        );
+      },
       readBlob: () => Promise.reject(new Error("unexpected blob read")),
     });
     mocks.resolveNamedHostClient.mockReturnValue(fixture.client);
@@ -374,6 +379,7 @@ describe("prepareSavedDraft", () => {
     );
 
     expect(result).toBe(false);
+    expect(listedParams).toEqual([{ draftIds: ["deleted-draft"] }]);
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
   });
 
@@ -424,7 +430,6 @@ describe("prepareSavedDraft", () => {
     expect(restored.content).toEqual(
       imageDocumentWithSize(hash, IMAGE_BYTES.byteLength),
     );
-    expect(restored.confirmedHostBlobHashes).toEqual([hash]);
   });
 
   it("installs a closed local mirror when the host record is open", async () => {

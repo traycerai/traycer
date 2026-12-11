@@ -8,6 +8,12 @@ export default defineConfig({
   plugins: [vitestRunTemp()],
   resolve: {
     alias: [
+      // gui-app stores, loaded by the desktop preference tests. A string
+      // alias of "@" would also claim @traycer packages.
+      {
+        find: /^@\/(.*)$/,
+        replacement: path.resolve(__dirname, "../gui-app/src/$1"),
+      },
       {
         find: "@traycer-clients/shared",
         replacement: path.resolve(__dirname, "../shared"),

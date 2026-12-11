@@ -60,6 +60,7 @@ import type {
   PushBindingPluginSlice,
   StampedRegister,
 } from "./push-binding";
+import { approvedBuildAndPhoneDetails } from "./sentry";
 
 /**
  * How long a scheduled re-registration waits for the next reason to send
@@ -1319,7 +1320,7 @@ function fetchResultStatus(result: PushTokenFetchResult): number {
   }
 }
 
-type PushRegistrationFailure =
+export type PushRegistrationFailure =
   | "provider-error"
   | "provider-timeout"
   | "listener-error"
@@ -1331,19 +1332,25 @@ type PushRegistrationFailure =
 
 function reportPushRegistrationFailure(reason: PushRegistrationFailure): void {
   // Native/HTTP errors can contain credentials or addresses. Only this closed
-  // vocabulary leaves the process, without inherited user data or breadcrumbs.
+  // vocabulary leaves the process, without inherited user data or breadcrumbs,
+  // plus which build and phone sent it - taken from the shell's own approved
+  // copies, never from the processed event's tags or contexts.
   withScope((scope) => {
     scope.clear();
-    scope.addEventProcessor((event) => ({
-      event_id: event.event_id,
-      timestamp: event.timestamp,
-      platform: event.platform,
-      release: event.release,
-      environment: event.environment,
-      level: "error",
-      message: "Mobile push registration failed",
-      tags: { "push.failure": reason },
-    }));
+    scope.addEventProcessor((event) => {
+      const details = approvedBuildAndPhoneDetails();
+      return {
+        event_id: event.event_id,
+        timestamp: event.timestamp,
+        platform: event.platform,
+        release: event.release,
+        environment: event.environment,
+        level: "error",
+        message: "Mobile push registration failed",
+        contexts: details.contexts,
+        tags: { ...details.tags, "push.failure": reason },
+      };
+    });
     captureMessage("Mobile push registration failed", "error");
   });
 }
@@ -1438,19 +1445,16 @@ function readString(value: unknown): string | null {
 
 /**
  * Maps a tapped push's `data` (`{entryId, epicId, chatId}` from the server's
- * fan-out contract, with `botId`, `threadId` and `messageId` for a row of a
- * bot's channel) onto the GUI's versioned notification-activation envelope,
- * so the focus bridge routes it exactly like a desktop native notification
- * click and acknowledges the correlated cloud feed row.
+ * fan-out contract) onto the GUI's versioned notification-activation
+ * envelope, so the focus bridge routes it exactly like a desktop native
+ * notification click and acknowledges the correlated cloud feed row.
  *
  * The push data carries no route `kind`, so the mapping is by presence. A row
  * that names its exact target - a browser tab that needs the person, an
  * approval, an interview or a drafted feedback block, with the host it came
  * from - opens that target, as the same row does from the notification
  * center. Otherwise it is chat when both ids exist, epic when only the epic
- * does. A chat that names its bot carries the bot's row with it, which opens
- * the bot's channel with the thread beside it; without one it opens as a
- * chat. Anything less returns `{}`, which the bridge parses as `unknown` and
+ * does. Anything less returns `{}`, which the bridge parses as `unknown` and
  * answers by opening the notification center - the honest fallback, never a
  * dropped tap.
  */
@@ -1460,15 +1464,6 @@ export function activationPayloadFromPushData(data: unknown): unknown {
   const epicId = readString(record.epicId);
   const chatId = readString(record.chatId);
   const originHostId = readString(record.originHostId);
-  const botId = readString(record.botId);
-  const bot =
-    botId === null
-      ? {}
-      : {
-          botId,
-          threadId: readString(record.threadId),
-          messageId: readString(record.messageId),
-        };
   const target =
     epicId !== null && originHostId !== null
       ? exactPushTarget(record, epicId, chatId)
@@ -1476,7 +1471,7 @@ export function activationPayloadFromPushData(data: unknown): unknown {
   const route =
     target ??
     (epicId !== null && chatId !== null
-      ? { kind: "chat", epicId, chatId, ...bot }
+      ? { kind: "chat", epicId, chatId }
       : epicId !== null
         ? { kind: "epic", epicId }
         : null);

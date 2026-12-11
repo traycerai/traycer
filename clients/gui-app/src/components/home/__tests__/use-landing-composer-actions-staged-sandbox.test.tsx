@@ -256,7 +256,7 @@ vi.mock("@/lib/host/runtime", () => ({
   }),
 }));
 
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
     data: {
       environments: [
@@ -407,6 +407,7 @@ vi.mock("@/lib/composer/landing-image-store", () => ({
   getImageBytes: imageStoreMocks.getImageBytes,
   imageHashKeys: imageStoreMocks.imageHashKeys,
   sessionHashKeys: imageStoreMocks.sessionHashKeys,
+  writeHeldHashKeys: (): string[] => [],
   deleteImageBytesUnchecked: imageStoreMocks.deleteImageBytesUnchecked,
   releaseSession: imageStoreMocks.releaseSession,
   ensureMeasuredImageSizes: imageStoreMocks.ensureMeasuredImageSizes,

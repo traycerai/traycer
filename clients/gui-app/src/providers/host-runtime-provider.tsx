@@ -24,13 +24,21 @@ import {
   noteHostTokenRefusal,
   noteHostTokenRenewal,
 } from "@/lib/host/host-door-observer";
-import { retireAllRemoteSessions } from "@traycer-clients/shared/host-transport/remote/index";
+import { refreshReturnParks } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
+import { authEpochFor } from "@traycer-clients/shared/host-transport/remote/create-remote-transport";
+import {
+  retireAllRemoteSessions,
+  subscribeRemoteSessionReadiness,
+} from "@traycer-clients/shared/host-transport/remote/index";
 import {
   createDoorAwareRetryingMessenger,
   DEFAULT_TRANSPORT_RETRY_POLICY,
 } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import { hostNobodySignedIn } from "@/stores/host/host-door-state-store";
-import type { RemoteHostFetcher } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  isRemoteHostDirectoryEntry,
+  type RemoteHostFetcher,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { HostBindingAuthorityRegistry } from "@traycer-clients/shared/host-client/host-binding-authority-registry";
 import { HostRequestCoordinator } from "@traycer-clients/shared/host-client/host-request-coordinator";
@@ -69,6 +77,7 @@ import {
   runnerQueryKeys,
 } from "@/lib/query-keys/runner-mutation-keys";
 import { useRunnerHost } from "@/providers/use-runner-host";
+import { resolveDesktopWindowsBridge } from "@/lib/windows/desktop-capabilities";
 import { hostNameFromLabel } from "@/lib/host/host-name";
 
 export interface HostRuntimeBinding<Registry extends VersionedRpcRegistry> {
@@ -178,7 +187,9 @@ export interface TypedHostRuntime<Registry extends VersionedRpcRegistry> {
  *      the runner host from context.
  *   2. Build the messenger (`WsRpcClient` by default; tests inject mocks).
  *   3. Construct the shared `HostRuntime` with the services + messenger.
- *   4. `await auth.start()` to rehydrate any persisted token, then
+ *   4. `await auth.startWithMainSession()` to rehydrate any persisted token
+ *      (on the desktop, consulting main's session before showing one it
+ *      cannot verify), then
  *      `await directory.startSeeded()` to subscribe to local-host snapshots -
  *      the registry listing is left in flight rather than waited on, because
  *      nothing that paints reads it - then `runtime.start()` to wire auth /
@@ -558,12 +569,42 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
           runtime.hostClient.invalidateHostScopeAfterKeyRotation(hostId);
         },
       });
+      const updateParks = (): void => {
+        const snapshot = selectionKernel.snapshot();
+        const context = requestContextProvider.current();
+        refreshReturnParks((identity) => {
+          if (
+            context === null ||
+            identity.userId !== context.identity.userId ||
+            identity.authEpoch !== authEpochFor(context.credentials)
+          )
+            return null;
+          const row = directory.findById(identity.hostId);
+          if (
+            !row ||
+            !isRemoteHostDirectoryEntry(row) ||
+            row.publicKey !== identity.hostPublicKey ||
+            row.websocketUrl !== identity.relayAttachUrl
+          )
+            return null;
+          if (snapshot.departedHostIds?.includes(identity.hostId))
+            return "departed";
+          return snapshot.servingPeer?.kind === "computer" &&
+            snapshot.servingPeer.hostId === identity.hostId
+            ? "serving"
+            : null;
+        });
+      };
+      const parkSelection = selectionKernel.onChange(updateParks);
+      const parkReadiness = subscribeRemoteSessionReadiness(updateParks);
+      updateParks();
       const rotationSweepSubscription = directory.onChange(
         sweepRotatedHostScopes,
       );
       // The same directory signal resumes reads cancelled below the minimum
       // after a local or remote update, and drops thawed sandbox verdicts.
       const thawedVerdictSubscription = directory.onChange(() => {
+        updateParks();
         runtimeMessenger?.hostListChanged();
       });
       void (async () => {
@@ -573,7 +614,10 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
             hasCustomMessenger: messengerFactory !== null,
             hasRemoteFetcher: remoteFetcher !== null,
           });
-          await auth.start();
+          const desktop = resolveDesktopWindowsBridge(runnerHost);
+          await auth.startWithMainSession(
+            desktop === null ? null : () => desktop.authSession.get(),
+          );
           if (isDisposed()) {
             auth.dispose();
             activeRuntime.dispose();
@@ -645,6 +689,9 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
           runtimeTransportUnsubscribe();
           taskHostRefusalResetSubscription();
           signInReadsReaskSubscription();
+          parkSelection.dispose();
+          parkReadiness();
+          refreshReturnParks(() => null);
           rotationSweepSubscription.dispose();
           thawedVerdictSubscription.dispose();
           auth.dispose();
@@ -673,6 +720,9 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
         runtimeTransportUnsubscribe();
         taskHostRefusalResetSubscription();
         signInReadsReaskSubscription();
+        parkSelection.dispose();
+        parkReadiness();
+        refreshReturnParks(() => null);
         rotationSweepSubscription.dispose();
         thawedVerdictSubscription.dispose();
         activeRuntime.dispose();

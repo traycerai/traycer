@@ -11,7 +11,10 @@ const endTime = new Intl.DateTimeFormat("en-US", {
   hourCycle: "h23",
 });
 
-function taskSandboxEndCause(end: TaskSandboxEnd): string {
+/** `by Priya`, `after 30 idle minutes`; empty for a cause with no words. */
+export function taskSandboxEndCause(
+  end: Pick<TaskSandboxEnd, "cause" | "actor" | "idleMinutes">,
+): string {
   if (end.actor !== null) return `by ${end.actor}`;
   switch (end.cause) {
     case "idle":
@@ -37,5 +40,5 @@ export function taskSandboxEndLine(name: string, end: TaskSandboxEnd): string {
   const when = `${endDate.format(end.destroyedAt)} at ${endTime.format(end.destroyedAt)}`;
   const cause = taskSandboxEndCause(end);
   const after = cause.length > 0 ? ` ${cause}` : "";
-  return `${name} was destroyed on ${when}${after}. Its files are gone; this chat stays readable.`;
+  return `${name} was destroyed on ${when}${after}. Its files are gone; this conversation stays readable.`;
 }

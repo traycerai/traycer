@@ -1,3 +1,20 @@
+import {
+  sendOnPress,
+  writePressEnded,
+  type WritePress,
+} from "@/hooks/use-write-press";
+import {
+  anyAbortSignal,
+  untilAborted,
+} from "@traycer-clients/shared/auth/request-abort";
+import {
+  guardHostDispatch,
+  hostDispatchIsCurrent,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
+import {
+  draftMirrorWriteIsCurrent,
+  draftMirrorWriteSignal,
+} from "@/lib/drafts/draft-mirror-write-lifetime";
 import { v4 as uuidv4 } from "uuid";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import {
@@ -10,6 +27,8 @@ import {
   type DraftsPutBlobRequestV12,
   type DraftsPutBlobResponseV12,
 } from "@traycer/protocol/host/drafts/schemas";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { chatNoun } from "@/lib/display-title";
 
 import type { HostRpcRegistry } from "@/lib/host";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
@@ -19,6 +38,8 @@ import { bytesToBase64Async } from "@/lib/composer/image-base64";
 import { formatByteSize } from "@/lib/format-byte-size";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
+import { toast } from "sonner";
+import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 
 import {
   FILE_ATTACHMENT_FALLBACK_MEDIA_TYPE,
@@ -162,7 +183,7 @@ function displayName(file: File): string {
   return file.name.length > 0 ? file.name : "file";
 }
 
-const TOAST_SOURCE = "Chat composer";
+const TOAST_SOURCE = "Composer";
 
 export function showFileTooLargeToast(file: File): void {
   reportableErrorToast(
@@ -214,6 +235,16 @@ export function showHostOutdatedForFilesToast(): void {
   );
 }
 
+/**
+ * What a file gesture gets on a Start page waiting for this machine's host
+ * (`HostReadinessController.startPageAwaitingHost`): the waiting state's one
+ * line, the hint its disabled controls carry. Nothing failed, so nothing is
+ * reported.
+ */
+export function showHostStartingForFilesToast(): void {
+  toast(HOST_PROGRESS_IDLE_HEADING);
+}
+
 export function showNoHostForFilesToast(): void {
   reportableErrorToast(
     "Couldn't attach the file.",
@@ -256,16 +287,17 @@ function couldNotAttachMessage(names: ReadonlyArray<string>): string | null {
  */
 export function showRemoteAttachRefusedToast(
   names: ReadonlyArray<string>,
+  chatKind: ChatTitleKind,
 ): void {
   const message = couldNotAttachMessage(names);
   if (message === null) return;
   reportableErrorToast(
     message,
     {
-      description: "This chat runs on another computer. Use the attach button.",
+      description: `This ${chatNoun(chatKind)} runs on another computer. Use the attach button.`,
     },
     {
-      title: "Could not attach to a chat on another computer",
+      title: "Could not attach to an agent on another computer",
       message: null,
       code: null,
       source: TOAST_SOURCE,
@@ -309,7 +341,13 @@ export function refuseFileAttachment(
   return null;
 }
 
-type PutOutcome = "stored" | "host-outdated" | "failed";
+type PutOutcome = "stored" | "host-outdated" | "failed" | "cancelled";
+
+function fileUploadIsCurrent(signal: AbortSignal, press: WritePress): boolean {
+  return (
+    !signal.aborted && hostDispatchIsCurrent(signal) && !writePressEnded(press)
+  );
+}
 
 async function putFile(input: {
   readonly put: PutFileBlob;
@@ -321,30 +359,42 @@ async function putFile(input: {
     readonly mediaType: string;
   };
   readonly signal: AbortSignal;
+  readonly press: WritePress;
 }): Promise<PutOutcome> {
-  const { put, target, file, identity, signal } = input;
+  const { put, target, file, identity, signal, press } = input;
   try {
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    signal.throwIfAborted();
+    if (!fileUploadIsCurrent(signal, press)) return "cancelled";
+    const bytes = new Uint8Array(
+      await untilAborted(file.arrayBuffer(), signal),
+    );
+    if (!fileUploadIsCurrent(signal, press)) return "cancelled";
     // Re-read, so a file whose bytes changed on disk since the pick is not
     // sent under the old digest; the host would refuse it anyway.
-    if ((await sha256Hex(bytes)) !== identity.hash) return "failed";
-    const bytesBase64 = await bytesToBase64Async(bytes);
-    signal.throwIfAborted();
-    const response = await put({
-      target,
-      request: {
-        kind: "file",
-        sha256: identity.hash,
-        bytesBase64,
-        fileName: identity.fileName,
-        mediaType: identity.mediaType,
-      },
+    const hash = await untilAborted(sha256Hex(bytes), signal);
+    if (!fileUploadIsCurrent(signal, press)) return "cancelled";
+    if (hash !== identity.hash) return "failed";
+    const bytesBase64 = await untilAborted(bytesToBase64Async(bytes), signal);
+    if (!fileUploadIsCurrent(signal, press)) return "cancelled";
+    const response = await untilAborted(
+      sendOnPress(press, "drafts.putBlob", null, () =>
+        put({
+          target,
+          request: {
+            kind: "file",
+            sha256: identity.hash,
+            bytesBase64,
+            fileName: identity.fileName,
+            mediaType: identity.mediaType,
+          },
+          signal,
+        }),
+      ),
       signal,
-    });
+    );
+    if (!fileUploadIsCurrent(signal, press)) return "cancelled";
     return response.ok ? "stored" : "failed";
   } catch (error: unknown) {
-    if (signal.aborted) return "failed";
+    if (!fileUploadIsCurrent(signal, press)) return "cancelled";
     if (
       error instanceof HostMethodVersionUnsatisfiedError ||
       isDraftsCapabilityMissing(error) ||
@@ -396,12 +446,29 @@ export async function attachFileAttachment(input: {
   readonly put: PutFileBlob;
   readonly insert: FileInsertion;
   readonly settle: FileNodeSettle;
+  readonly press: WritePress;
+  readonly writeSignal?: AbortSignal;
 }): Promise<"inserted" | "over-cap" | "dropped"> {
   const { file, target, put, insert, settle } = input;
   // `crypto.subtle` digests off the JS thread; the buffer is dropped as soon
   // as the hash exists and re-read for the upload, so a queued file does not
   // hold its bytes while it waits its turn.
-  const hash = await sha256Hex(new Uint8Array(await file.arrayBuffer()));
+  const lifetime = input.writeSignal ?? draftMirrorWriteSignal();
+  if (!draftMirrorWriteIsCurrent(lifetime) || writePressEnded(input.press))
+    return "dropped";
+  let hash: string;
+  try {
+    const bytes = await untilAborted(file.arrayBuffer(), lifetime);
+    if (!draftMirrorWriteIsCurrent(lifetime) || writePressEnded(input.press))
+      return "dropped";
+    hash = await untilAborted(sha256Hex(new Uint8Array(bytes)), lifetime);
+  } catch (error: unknown) {
+    if (!draftMirrorWriteIsCurrent(lifetime) || writePressEnded(input.press))
+      return "dropped";
+    throw error;
+  }
+  if (!draftMirrorWriteIsCurrent(lifetime) || writePressEnded(input.press))
+    return "dropped";
   const attrs: ComposerFileAttachmentAttrs = {
     id: uuidv4(),
     hash,
@@ -418,6 +485,10 @@ export async function attachFileAttachment(input: {
     setUploadEntry(attrs.id, { status: "cancelled", controller });
     return placed;
   }
+  const signal = guardHostDispatch(
+    anyAbortSignal([controller.signal, lifetime]),
+    () => draftMirrorWriteIsCurrent(lifetime),
+  );
   void runSerially(async () => {
     if (readFileAttachmentUploadStatus(attrs.id) !== "uploading") return;
     const outcome = await putFile({
@@ -425,9 +496,14 @@ export async function attachFileAttachment(input: {
       target,
       file,
       identity: attrs,
-      signal: controller.signal,
+      signal,
+      press: input.press,
     });
     if (readFileAttachmentUploadStatus(attrs.id) !== "uploading") return;
+    if (outcome === "cancelled" || !fileUploadIsCurrent(signal, input.press)) {
+      setUploadEntry(attrs.id, { status: "cancelled", controller });
+      return;
+    }
     if (outcome === "stored") {
       setUploadEntry(attrs.id, { status: "stored", controller });
       settle(attrs.id, { kind: "stored" });

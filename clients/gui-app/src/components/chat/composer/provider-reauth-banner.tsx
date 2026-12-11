@@ -72,10 +72,22 @@ import {
   ProviderLoginRefusalMessage,
 } from "@/components/providers/provider-login-refusal";
 import { providerLoginRetryLabel } from "@/lib/providers/provider-login-retry-label";
-import { CredentialRefusalNote } from "@/components/providers/credential-refusal-note";
-import { useHostCredentialRefusal } from "@/hooks/host/use-host-credential-refusal";
+import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
+import { chatNoun } from "@/lib/display-title";
 
 import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
+import { useHostOwnEnvironment } from "@/hooks/environment/use-host-own-environment";
+import { useEnvironmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
+import { useSecretsOperationMutation } from "@/hooks/environment/use-environment-secrets-calls";
+import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
+import { environmentMutationKeys } from "@/lib/query-keys/environment-mutation-keys";
+import { toastFromHostError } from "@/lib/host-error-toast";
+import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
+import {
+  configurationWriteIssue,
+  type ConfigurationWriteIssue,
+} from "@/components/settings/environment/configuration-write-issue";
+import { ConfigurationWriteFeedback } from "@/components/settings/environment/configuration-write-feedback";
 import {
   deviceKeyCustodyLine,
   hostRunsPersonal,
@@ -174,16 +186,12 @@ function ProfileUnavailableBanner({
   readonly onContinueOnAmbient: (() => void) | null;
 }) {
   const providerLabel = PROVIDER_DISPLAY_NAMES[providerId];
+  const noun = chatNoun(useTileChatTitleKind());
   const message =
     reason === "profile_missing"
-      ? `This agent's ${providerLabel} profile is no longer available.`
+      ? `This ${noun}'s ${providerLabel} profile is no longer available.`
       : `"${profileLabel ?? providerLabel}" is signed out.`;
   const { openSettings } = useSystemTabModalActions();
-  // On a sandbox tab the sign-in is refused; Manage in Settings and the
-  // Terminal-account fallback stay.
-  const credentialRefusal = useHostCredentialRefusal(hostId);
-  const signInRefused =
-    reason === "profile_unauthenticated" && credentialRefusal !== null;
   const openProviderSettings = (): void => {
     if (profileId !== null) {
       useProvidersFocusStore.getState().setProfileFocus({
@@ -219,20 +227,12 @@ function ProfileUnavailableBanner({
             Continue on Terminal account
           </Button>
         )}
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={signInRefused}
-          onClick={openProviderSettings}
-        >
+        <Button size="sm" variant="ghost" onClick={openProviderSettings}>
           {reason === "profile_unauthenticated"
             ? "Sign in"
             : "Manage in Settings"}
         </Button>
       </div>
-      {signInRefused ? (
-        <CredentialRefusalNote refusal={credentialRefusal} />
-      ) : null}
     </ReauthBannerShell>
   );
 }
@@ -443,12 +443,10 @@ export function ProviderReauthBanner({
   onContinueOnAmbient,
 }: ProviderReauthBannerProps) {
   const tabHostId = useTabHostId();
+  const tileChatKind = useTileChatTitleKind();
   const directory = useHostDirectoryList();
   const tabClient = useTabHostClient();
   const realBinding = useHostBinding();
-  // The tab's host is a sandbox: no reconnect form (OAuth, terminal, key) is
-  // offered, because each one would send a credential to it.
-  const credentialRefusal = useHostCredentialRefusal(tabHostId);
   // The configuration the tab's host runs, which the sentence names and which
   // decides where a pasted key is stored.
   const principal =
@@ -504,22 +502,6 @@ export function ProviderReauthBanner({
     );
   }
 
-  if (credentialRefusal !== null) {
-    return (
-      <ReauthBannerShell
-        icon={BANNER_HEADER_ICON}
-        action={null}
-        providerId={providerId}
-        reason={reason}
-      >
-        <span className="text-foreground/90">
-          {PROVIDER_DISPLAY_NAMES[providerId]} is signed out.
-        </span>
-        <CredentialRefusalNote refusal={credentialRefusal} />
-      </ReauthBannerShell>
-    );
-  }
-
   // The tab's host is momentarily unreachable (directory/client still
   // resolving, or genuinely offline): re-auth can't be driven from here.
   if (scopedBinding === null) {
@@ -532,8 +514,8 @@ export function ProviderReauthBanner({
       >
         <span className="text-foreground/90">{message}</span>
         <span className="text-ui-xs text-muted-foreground">
-          This agent&apos;s host is unavailable. Sign in once it&apos;s back
-          online.
+          This {chatNoun(tileChatKind)}&apos;s host is unavailable. Sign in once
+          it&apos;s back online.
         </span>
       </ReauthBannerShell>
     );
@@ -757,14 +739,17 @@ function OAuthReauthForm({
   const ensurePack = useProvidersEnsurePack();
 
   const supportsLoginOwnership = useProvidersLoginOwnership();
+  const tabHostId = useTabHostId();
   const flow = useProviderProfileLoginFlow({
     hostBlock,
     supportsLoginOwnership,
+    startLoginHostId: tabHostId,
     mode: "reauth",
     providerId,
     // No profile picker yet - re-auth always targets the ambient login, not
     // a Traycer-managed profile.
     existingProfileId: null,
+    retainAwaitOnUnmount: providerId === "antigravity",
     loginCapability,
     startLogin,
     awaitLogin,
@@ -940,7 +925,7 @@ function OAuthWaitingDetails(props: {
       )}
       {codePaste.enabled && userCode === null ? (
         <div className="border-t border-border/50 pt-2.5">
-          {processingCode ? null : (
+          {processingCode || codePaste.providerId === "antigravity" ? null : (
             <div className="mb-2">
               <p className="text-ui-xs font-medium text-foreground">
                 Didn&apos;t return automatically?
@@ -993,6 +978,7 @@ function OAuthWaitingRow({
   const processingCode = codePaste.phase !== "idle";
   const { title, guidance } = waitingStepCopy({
     phase: codePaste.phase,
+    manualCode: codePaste.enabled && codePaste.providerId === "antigravity",
     queuePending: false,
     startingCopy: null,
     cancelRequested: false,
@@ -1087,6 +1073,118 @@ function PastedKeyCustody(props: {
   );
 }
 
+const SAVE_FAILED = "Couldn't save these settings.";
+
+/** The pasted token's put: the token itself is read at dispatch, never kept. */
+interface TokenPut {
+  readonly environmentId: string;
+  readonly key: string;
+  readonly revision: number | null;
+}
+
+/**
+ * A pasted token on a tab host in an environment: the variable is the
+ * environment's, saved there the way the Providers page saves it, and the
+ * computer reads it at once. `save` answers false only when not `enabled` or
+ * on a computer known to be Local, where the caller saves through the host. Save waits while the
+ * host's placement is read, and sends nothing when that read fails or names
+ * no environment for a host placed in one.
+ */
+function useEnvironmentTokenSave(enabled: boolean): {
+  readonly busy: boolean;
+  readonly issue: ConfigurationWriteIssue;
+  /** Whether this took the save; `afterWrite` runs once it is saved there. */
+  readonly save: (
+    key: string,
+    value: string,
+    afterWrite: () => void,
+  ) => boolean;
+} {
+  const own = useHostOwnEnvironment(
+    useTabHostClient(),
+    useTabHostId(),
+    enabled,
+  );
+  const environmentId = own.environmentId;
+  const items = useEnvironmentCloudQuery({
+    method: "environment.configuration.items",
+    params: { environmentId: environmentId ?? "" },
+    cacheKeyIdentity: ["provider-reauth"],
+    mapResponse: (response) => response.items,
+    enabled: environmentId !== null,
+    poll: false,
+  });
+  const submitted = useSubmittedSecretInput<string>(SAVE_FAILED);
+  const queryClient = useQueryClient();
+  const put = useSecretsOperationMutation<
+    EnvironmentConfigurationItemWriteResponse,
+    TokenPut
+  >({
+    mutationKey: environmentMutationKeys.configurationItemsPut(),
+    failedText: SAVE_FAILED,
+    mutationFn: (request, send) =>
+      send("environment.configuration.items.put", {
+        environmentId: request.environmentId,
+        kind: "env_override",
+        key: request.key,
+        os: null,
+        value: { value: submitted.read() },
+        revision: request.revision,
+        from: null,
+      }),
+    onSettled: (_result, _error, request) => {
+      submitted.clear();
+      invalidateConfigurationReads(queryClient, request.environmentId, [
+        "environment.configuration.items",
+      ]);
+    },
+    onError: (error) => toastFromHostError(error, SAVE_FAILED),
+  });
+  const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
+  const save = (
+    key: string,
+    value: string,
+    afterWrite: () => void,
+  ): boolean => {
+    setIssue(null);
+    // A provider with its own key store saves through the host.
+    if (!enabled) return false;
+    if (environmentId === null && own.local) return false;
+    // A failed read, or a host placed in an environment its reads do not
+    // name: nothing is sent.
+    if (environmentId === null) {
+      if (own.failed) own.retry();
+      setIssue({ kind: "refused", line: SAVE_FAILED });
+      return true;
+    }
+    const row = items.data?.find(
+      (item) =>
+        item.kind === "env_override" &&
+        item.key === key &&
+        (item.os === null || item.os === "any"),
+    );
+    submitted.set(value);
+    put.mutate(
+      { environmentId, key, revision: row?.revision ?? null },
+      {
+        onSuccess: (result) => {
+          setIssue(configurationWriteIssue(result));
+          if (result.outcome === "saved") afterWrite();
+        },
+      },
+    );
+    return true;
+  };
+  return {
+    busy:
+      put.isPending ||
+      (enabled && !own.resolved && !own.failed) ||
+      (environmentId !== null && items.isLoading),
+    issue,
+    save,
+  };
+}
+
 function TokenReauthForm({
   providerId,
   envVars,
@@ -1127,6 +1225,7 @@ function TokenReauthForm({
   const refreshProviders = useTabRefreshProviders();
   const queryClient = useQueryClient();
   const tabHostId = useTabHostId();
+  const environmentSave = useEnvironmentTokenSave(!apiKeySupported);
 
   // Derive the active variable instead of syncing state via an effect: keep the
   // user's pick while it's still offered, else default to the first var.
@@ -1136,7 +1235,11 @@ function TokenReauthForm({
       : (envVars[0] ?? "");
   const activeCredentialLabel = activeVar === "" ? "API key" : activeVar;
 
-  const busy = setEnvOverride.isPending || setApiKey.isPending || probing;
+  const busy =
+    setEnvOverride.isPending ||
+    setApiKey.isPending ||
+    probing ||
+    environmentSave.busy;
 
   // Shared post-write step: force-probe auth after the credential is stored.
   // `useTabRefreshProviders` writes the fresh probe result into the query cache
@@ -1185,6 +1288,8 @@ function TokenReauthForm({
       return;
     }
     setTokenError(null);
+    if (environmentSave.save(`${providerId}:${activeVar}`, trimmed, afterWrite))
+      return;
     if (apiKeySupported) {
       sentApiKey.current = trimmed;
       setApiKey.mutate(
@@ -1280,6 +1385,7 @@ function TokenReauthForm({
       {tokenError !== null ? (
         <p className="text-ui-xs text-destructive">{tokenError}</p>
       ) : null}
+      <ConfigurationWriteFeedback issue={environmentSave.issue} />
       {apiKeySupported ? (
         <PastedKeyCustody providerId={providerId} keyCustody={keyCustody} />
       ) : null}

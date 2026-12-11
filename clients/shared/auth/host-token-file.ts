@@ -48,20 +48,24 @@ export function createHostTokenFilePersistence(options: {
   const lockPath = `${cliCredentialsPath(options.environment)}.lock`;
   const update = async (
     change: (table: HostTokenTable) => HostTokenTable | Promise<HostTokenTable>,
+    signal: AbortSignal | null,
   ): Promise<HostTokenTable> => {
+    const cancelled = (): boolean => signal?.aborted === true;
     const result = await withCredentialsLock(
       {
         lockPath,
         reason: "host-tokens",
         waitMs: options.lockWaitMs,
         pollIntervalMs: options.lockPollIntervalMs,
-        signal: null,
+        signal,
       },
       async () => {
         const latest = await readTable(path);
+        if (cancelled()) return latest;
         const replacement = change(latest);
         const next =
           replacement instanceof Promise ? await replacement : replacement;
+        if (cancelled()) return latest;
         if (next !== latest)
           await writeJsonFileAtomic(path, serializeHostTokenFile(next), 0o600);
         return next;
@@ -71,21 +75,31 @@ export function createHostTokenFilePersistence(options: {
       throw new Error("The credentials lock stayed busy; nothing was saved");
     return result.value;
   };
+  const writeSession = async (
+    userId: string,
+    familyId: string,
+    change: (table: HostTokenTable) => HostTokenTable,
+    signal: AbortSignal | null,
+  ) => {
+    let current = false;
+    const next = await update(async (latest) => {
+      const credentials = await readCredentialsFile(
+        cliCredentialsPath(options.environment),
+      );
+      current =
+        credentials?.user.id === userId &&
+        readAccessTokenFamilyId(credentials.token) === familyId;
+      return current ? change(latest) : latest;
+    }, signal);
+    return { table: next, current };
+  };
   return {
     load: () => readTable(path),
-    update,
-    writeSession: async (userId, familyId, change) => {
-      let current = false;
-      const next = await update(async (latest) => {
-        const credentials = await readCredentialsFile(
-          cliCredentialsPath(options.environment),
-        );
-        current =
-          credentials?.user.id === userId &&
-          readAccessTokenFamilyId(credentials.token) === familyId;
-        return current ? change(latest) : latest;
-      });
-      return { table: next, current };
-    },
+    update: (change) => update(change, null),
+    updateWithSignal: (change, signal) => update(change, signal),
+    writeSession: (userId, familyId, change) =>
+      writeSession(userId, familyId, change, null),
+    writeSessionWithSignal: (userId, familyId, change, signal) =>
+      writeSession(userId, familyId, change, signal),
   };
 }

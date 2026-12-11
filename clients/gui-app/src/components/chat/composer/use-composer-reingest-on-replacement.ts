@@ -33,7 +33,7 @@ import {
  *
  * Call it AFTER `useChatComposerDraft`, so the reset bridge's own effect has
  * already installed the replacement by the time this one runs in the same
- * commit. Idempotent regardless: `putImage` is content-addressed and
+ * commit. Idempotent regardless: `LandingImageWrite.put` is content-addressed and
  * single-flight, and the rewrite is by node id.
  *
  * A real hook rather than an inline effect in `chat-composer.tsx` so a test can

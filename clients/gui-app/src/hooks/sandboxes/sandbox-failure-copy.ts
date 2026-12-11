@@ -1,5 +1,6 @@
 import {
   SANDBOX_OUT_OF_CREDITS,
+  sandboxWakeCapacityRefusalMessage,
   type SandboxControlFailure,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
@@ -121,7 +122,7 @@ export function sandboxCapacityFailureMessage(
 ): string | null {
   return failureCode === "firecracker-no-capacity" ||
     failureCode === "no_capacity"
-    ? "No room for a new sandbox right now. Try again in a few minutes."
+    ? "No room for this sandbox right now. Try again in a few minutes."
     : null;
 }
 
@@ -143,6 +144,7 @@ export function sandboxFailureMessage(failure: SandboxControlFailure): string {
   switch (failure.code) {
     case SANDBOX_REFUSAL_CODE_PROVIDER_FAILED:
       return (
+        sandboxWakeCapacityRefusalMessage(failure.failureCode) ??
         sandboxCapacityFailureMessage(failure.failureCode) ??
         "Couldn't complete the sandbox action."
       );

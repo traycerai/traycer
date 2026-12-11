@@ -46,6 +46,7 @@ class WhatwgStreamWebSocket implements StreamWebSocketLike {
   private readonly ticket: DialTicket;
   readonly dialStarted: Promise<void>;
   private native: WebSocket | null = null;
+  private readonly makeSocket: (url: string) => WebSocket;
   /**
    * Guards against emitting a second close for a socket already given up on,
    * and - since a mid-dial close now aborts rather than deferring - marks the
@@ -53,7 +54,11 @@ class WhatwgStreamWebSocket implements StreamWebSocketLike {
    */
   private closeRequested = false;
 
-  constructor(url: string, priority: DialPriority) {
+  constructor(
+    url: string,
+    priority: DialPriority,
+    makeSocket: (url: string) => WebSocket,
+  ) {
     // Checked BEFORE queueing so a runtime without the global still fails
     // synchronously out of `create()`, as it did before the gate existed.
     if (typeof WebSocket === "undefined") {
@@ -62,6 +67,7 @@ class WhatwgStreamWebSocket implements StreamWebSocketLike {
       );
     }
     this.url = url;
+    this.makeSocket = makeSocket;
     this.ticket = hostDialGate.acquire(priority, () => {
       this.dial();
     });
@@ -71,7 +77,7 @@ class WhatwgStreamWebSocket implements StreamWebSocketLike {
   private dial(): void {
     let native: WebSocket;
     try {
-      native = new WebSocket(this.url);
+      native = this.makeSocket(this.url);
     } catch (cause) {
       // See the unary factory: no caller frame is left to throw into, so a URL
       // the platform rejects is reported as the failed dial it is. Release
@@ -179,9 +185,15 @@ class WhatwgStreamWebSocket implements StreamWebSocketLike {
 }
 
 export function createWhatwgStreamWebSocketFactory(): IStreamWebSocketFactory {
+  return createWhatwgStreamWebSocketFactoryWith((url) => new WebSocket(url));
+}
+
+export function createWhatwgStreamWebSocketFactoryWith(
+  makeSocket: (url: string) => WebSocket,
+): IStreamWebSocketFactory {
   return {
     create(url: string, priority: DialPriority): StreamWebSocketLike {
-      return new WhatwgStreamWebSocket(url, priority);
+      return new WhatwgStreamWebSocket(url, priority, makeSocket);
     },
   };
 }

@@ -1,3 +1,4 @@
+import { EMPTY_CHAT_RECORD_REFS } from "@/stores/epics/open-epic/chat-record-refs";
 import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import { idleWriteAdmission } from "@/stores/epics/open-epic/test-support/write-admission-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -48,6 +49,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type {
   OpenEpicState,
   OpenEpicStoreHandle,
@@ -369,6 +371,7 @@ function createBaseRunnerHost(): IRunnerHost {
     attachTaskEnvironment: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCost: () => Promise.resolve({ kind: "unauthorized" as const }),
+    getSandbox: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCosts: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCatalogue: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
@@ -384,20 +387,6 @@ function createBaseRunnerHost(): IRunnerHost {
       Promise.resolve({ kind: "unauthorized" as const }),
     openSandboxAutomation: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
-    readSlackApp: () => Promise.resolve({ kind: "unauthorized" as const }),
-    getSlackAppManifest: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
-    registerSlackApp: () => Promise.resolve({ kind: "unauthorized" as const }),
-    mintSlackAppInstallUrl: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
-    disconnectSlackApp: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
-    setSlackAppDms: () => Promise.resolve({ kind: "unauthorized" as const }),
-    updateBotRunSettings: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
-    updateBotReplyMode: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
-    deleteBot: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxGrants: () => Promise.resolve({ kind: "unauthorized" as const }),
     getTeamEnvironment: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
@@ -456,6 +445,7 @@ function createBaseRunnerHost(): IRunnerHost {
         }),
       delete: () => Promise.resolve(),
       deleteIfToken: () => Promise.resolve("kept" as const),
+      deleteIfAccount: () => Promise.resolve({ kind: "absent" as const }),
       subscribe: () => ({ dispose: () => undefined }),
       migrateLegacyCredentials: () =>
         Promise.resolve("identity-unknown" as const),
@@ -477,6 +467,7 @@ function createBaseRunnerHost(): IRunnerHost {
       Promise.resolve({ kind: "ok" as const, closedAt: null }),
     setVoiceSessionLive: () => Promise.resolve(),
     setVoiceSessionIndicator: () => Promise.resolve(),
+    reportVisibleScreen: () => undefined,
     requestHostRespawn: () => Promise.resolve({ kind: "restarted" as const }),
     forceRestartUnresponsiveHost: () =>
       Promise.resolve({ kind: "restarted" as const }),
@@ -542,8 +533,10 @@ function createDesktopWindowsBridgeForTests(calls: {
           status: "signed-out" as const,
           token: null,
           profile: null,
+          credentialVersion: 0,
         }),
-      set: () => Promise.resolve({ outcome: "accepted" as const }),
+      set: () =>
+        Promise.resolve({ outcome: "accepted" as const, credentialVersion: 0 }),
       onChange: () => ({ dispose: () => undefined }),
     },
   };
@@ -557,6 +550,7 @@ function createDirtyEpicHandle(
   const awareness = new Awareness(doc);
   const store = create<OpenEpicState>()((set, get) => ({
     ...idleWriteAdmission,
+    displayedWriterByArtifactId: {},
     epicId,
     doc,
     awareness,
@@ -572,6 +566,7 @@ function createDirtyEpicHandle(
     chatRecords: EMPTY_CHATS_SLICE,
     chatRecordHeads: {},
     chatRecordStarters: {},
+    chatRecordRefs: EMPTY_CHAT_RECORD_REFS,
     chatRecordInitialPermissionModes: {},
     evictedChatIds: new Set(),
     chatRecordListAuthoritative: true,
@@ -601,6 +596,7 @@ function createDirtyEpicHandle(
     connectionStatus: "open",
     hostTransportStatus: "open",
     recordsTransportStatus: "open",
+    controlTransportStatus: "open",
     cloudSyncStatus: "connected",
     durabilityStatus: null,
     durabilityPauseReason: null,
@@ -624,6 +620,8 @@ function createDirtyEpicHandle(
       chunksDone: 0,
       chunksTotal: 0,
     },
+    chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
+    chatMigrationRetryPending: false,
     isDirty: true,
     retainedUnsyncedEdits: null,
     localRootEditRevision: 0,
@@ -650,6 +648,7 @@ function createDirtyEpicHandle(
     requestFreshSnapshot: () => undefined,
     wakeTransport: () => undefined,
     retryMigration: () => undefined,
+    retryChatMigration: () => undefined,
     // These became ASYNC when the replica moved: the queue mints ids and the
     // mutations stamp the overlay on the worker thread, so every one of them
     // answers over the bridge. The stub keeps its verdicts and only changes
@@ -665,6 +664,7 @@ function createDirtyEpicHandle(
     applyChatRecords: () => undefined,
     applyChatRecordTouches: () => undefined,
     applyChatRecordEvictions: () => undefined,
+    applyChatRecordRefs: () => undefined,
     peekChatIngestSeq: () => 0,
     markChatRecordListAuthoritative: () => undefined,
     setChatRecordListFailed: (failed) => {
@@ -691,6 +691,7 @@ function createDirtyEpicHandle(
       });
     },
     applyChatRecordDelta: () => undefined,
+    applyChatRecordRefDelta: () => undefined,
     applyConfirmedChatMutation: () => undefined,
     republishChatRecordsForCurrentUser: () => undefined,
     beginPendingChatCreation: () => undefined,
@@ -1025,7 +1026,7 @@ describe("<DesktopDialogHost />", () => {
 
     fireEvent.click(screen.getByRole("combobox"));
     expect(
-      await screen.findByRole("option", { name: "Start page (current)" }),
+      await screen.findByRole("option", { name: "New task (current)" }),
     ).not.toBeNull();
     expect(screen.queryByRole("option", { name: "/ (current)" })).toBeNull();
   });

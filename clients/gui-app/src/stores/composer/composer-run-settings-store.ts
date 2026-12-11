@@ -1,107 +1,36 @@
+import { isRecord } from "@/lib/editor/prosemirror-json";
 import { profileBindingsEqual } from "@traycer/protocol/host/provider-profile-inheritance";
+import {
+  type ComposerRunSettingsEntry,
+  epicHostKey,
+  hostIdOfKey,
+  cappedForHost,
+  type ComposerRunSettingsStore,
+  RUN_SETTINGS_MIGRATION,
+  adoptLegacyInto,
+  parseLandingRunSelections,
+  type LandingDraftRunSelection,
+} from "./composer-run-settings-persisted";
+export {
+  COMPOSER_RUN_SETTINGS_EPIC_CAP,
+  type ComposerRunSettingsEntry,
+  migrateComposerRunSettingsPersistedState,
+} from "./composer-run-settings-persisted";
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
+import {
+  accountPreferenceStorage,
+  withPreferenceOperation,
+} from "@/lib/persist/preference-storage";
+import { migrateOnRead } from "@/lib/persist/migrate-on-read";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import { chatRunSettingsSchema } from "@traycer/protocol/host/agent/gui/subscribe";
-import { cappedByUpdatedAt } from "@/lib/bounded-record";
+
 import { basePersistOptions, composerRunSettingsKey } from "@/lib/persist";
-
-export const COMPOSER_RUN_SETTINGS_EPIC_CAP = 200;
-
-export interface ComposerRunSettingsEntry {
-  readonly settings: ChatRunSettings;
-  readonly updatedAt: number;
-}
-
-// One flat record over every (epic, host) pair, space-separated like the
-// sibling harness-memory store's `harnessModelKey`. An epic id is a UUID and
-// never contains a space, so splitting at the FIRST space always recovers
-// the epic id - `clearEpicRunSettings` matches an epic across all hosts - and
-// everything after it is the host id (see `cappedForHost`, which LRUs each
-// host's slice separately).
-function epicHostKey(epicId: string, hostId: string): string {
-  return `${epicId} ${hostId}`;
-}
 
 function epicIdOfKey(key: string): string {
   const separatorIndex = key.indexOf(" ");
   return separatorIndex === -1 ? key : key.slice(0, separatorIndex);
-}
-
-function hostIdOfKey(key: string): string | null {
-  const separatorIndex = key.indexOf(" ");
-  return separatorIndex === -1 ? null : key.slice(separatorIndex + 1);
-}
-
-/**
- * Apply the epic cap WITHIN one host's entries. The record is flat, but the
- * cap has always meant "how many epics one host remembers": capping the flat
- * (epic, host) map instead would divide each host's memory by the number of
- * hosts, so merely enrolling a second host would start evicting the first
- * host's epics. Only the written host's slice is trimmed, so the total is
- * bounded by cap x hosts - hosts are enrolled machines, a handful at most.
- */
-function cappedForHost(
-  entries: Record<string, ComposerRunSettingsEntry>,
-  hostId: string,
-): Record<string, ComposerRunSettingsEntry> {
-  const hostEntries = Object.fromEntries(
-    Object.entries(entries).filter(([key]) => hostIdOfKey(key) === hostId),
-  );
-  if (Object.keys(hostEntries).length <= COMPOSER_RUN_SETTINGS_EPIC_CAP) {
-    return entries;
-  }
-  const kept = cappedByUpdatedAt(hostEntries, COMPOSER_RUN_SETTINGS_EPIC_CAP);
-  return Object.fromEntries(
-    Object.entries(entries).filter(
-      ([key]) => hostIdOfKey(key) !== hostId || Object.hasOwn(kept, key),
-    ),
-  );
-}
-
-interface ComposerRunSettingsStore {
-  // hostId -> the last settings any composer ran with ON THAT HOST. Hosts have
-  // different harness/model/profile catalogs, so a cross-host read would seed
-  // state the target host may not even be able to serve.
-  globalLastRunSettingsByHostId: Record<string, ChatRunSettings>;
-  // `${epicId} ${hostId}` -> that pair's last-run entry, LRU-capped per host.
-  epicRunSettingsByEpicHost: Record<string, ComposerRunSettingsEntry>;
-  // Frozen pre-host-scoping (v1) data, kept as a read-only fallback so the
-  // common single-host install keeps its remembered settings across the
-  // migration. Never written after migration; per-key reads prefer the host
-  // bucket and fall back here only when it has no entry.
-  legacyGlobalLastRunSettings: ChatRunSettings | null;
-  legacyEpicRunSettingsByEpicId: Record<string, ComposerRunSettingsEntry>;
-  // WRITE - `hostId === null` (no resolved target host) drops the write:
-  // settings that cannot be attributed to a host must not leak across hosts.
-  setGlobalRunSettings: (
-    hostId: string | null,
-    settings: ChatRunSettings,
-    updatedAt: number,
-  ) => void;
-  setEpicRunSettings: (
-    epicId: string,
-    hostId: string | null,
-    settings: ChatRunSettings,
-    updatedAt: number,
-  ) => void;
-  getGlobalRunSettings: (hostId: string | null) => ChatRunSettings | null;
-  getEpicRunSettings: (
-    epicId: string,
-    hostId: string | null,
-  ) => ChatRunSettings | null;
-  clearEpicRunSettings: (epicIds: ReadonlyArray<string>) => void;
-  /**
-   * Clear these epics' settings on one host only: for a Task deleted on that
-   * host alone (a local-homed Task), whose id another host may still serve.
-   * The host acting adopts the transitional legacy tier into its own bucket
-   * and retires it first, so the cleared entry cannot fall back to it.
-   */
-  clearEpicRunSettingsForHost: (
-    epicIds: ReadonlyArray<string>,
-    hostId: string,
-  ) => void;
-  resetForTests: () => void;
 }
 
 /**
@@ -167,104 +96,79 @@ export function selectEpicRunSettingsEntry(
     : null;
 }
 
-interface ComposerRunSettingsPersistedState {
-  readonly globalLastRunSettingsByHostId: Record<string, ChatRunSettings>;
-  readonly epicRunSettingsByEpicHost: Record<string, ComposerRunSettingsEntry>;
-  readonly legacyGlobalLastRunSettings: ChatRunSettings | null;
-  readonly legacyEpicRunSettingsByEpicId: Record<
-    string,
-    ComposerRunSettingsEntry
-  >;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function parsePersistedChatRunSettings(value: unknown): ChatRunSettings | null {
-  const parsed = chatRunSettingsSchema.safeParse(value);
-  return parsed.success ? { ...parsed.data, ultracode: false } : null;
-}
-
-function parsePersistedEntry(value: unknown): ComposerRunSettingsEntry | null {
-  if (!isRecord(value)) return null;
-  const settings = parsePersistedChatRunSettings(value.settings);
-  if (settings === null) return null;
-  const { updatedAt } = value;
-  if (typeof updatedAt !== "number" || !Number.isFinite(updatedAt)) return null;
-  return { settings, updatedAt };
-}
-
-function parsePersistedEntryRecord(
-  value: unknown,
-): Record<string, ComposerRunSettingsEntry> {
-  if (!isRecord(value)) return {};
-  return Object.fromEntries(
-    Object.entries(value).flatMap(([key, entry]) => {
-      const parsed = parsePersistedEntry(entry);
-      return parsed === null ? [] : [[key, parsed]];
-    }),
-  );
-}
-
-/**
- * v1 -> v2 migration. v1 stored one flat `globalLastRunSettings` +
- * `epicRunSettingsByEpicId` with no host coordinate, so switching hosts
- * restored another host's provider/model/reasoning. v2 keys both by host and
- * freezes the v1 data as the read-only legacy fallback (a migration cannot
- * know which host the flat data belonged to).
- */
-export function migrateComposerRunSettingsPersistedState(
-  persisted: unknown,
-): ComposerRunSettingsPersistedState {
-  if (!isRecord(persisted)) {
-    return {
-      globalLastRunSettingsByHostId: {},
-      epicRunSettingsByEpicHost: {},
-      legacyGlobalLastRunSettings: null,
-      legacyEpicRunSettingsByEpicId: {},
-    };
-  }
-  return {
-    globalLastRunSettingsByHostId: {},
-    epicRunSettingsByEpicHost: {},
-    legacyGlobalLastRunSettings: parsePersistedChatRunSettings(
-      persisted.globalLastRunSettings,
-    ),
-    legacyEpicRunSettingsByEpicId: parsePersistedEntryRecord(
-      persisted.epicRunSettingsByEpicId,
-    ),
-  };
+export function selectLandingDraftRunSelection(
+  state: Pick<ComposerRunSettingsStore, "landingRunSettingsByDraftId">,
+  draftId: string | null,
+): LandingDraftRunSelection | null {
+  return draftId !== null &&
+    Object.hasOwn(state.landingRunSettingsByDraftId, draftId)
+    ? state.landingRunSettingsByDraftId[draftId]
+    : null;
 }
 
 export const useComposerRunSettingsStore = create<ComposerRunSettingsStore>()(
-  persist(
+  persistRouted(
     (set, get) => ({
       globalLastRunSettingsByHostId: {},
       epicRunSettingsByEpicHost: {},
       legacyGlobalLastRunSettings: null,
       legacyEpicRunSettingsByEpicId: {},
+      landingRunSettingsByDraftId: {},
+      setLandingDraftRunSelection: (draftId, selection) => {
+        withPreferenceOperation(
+          {
+            kind: "run-draft",
+            draftKey: draftId,
+            settings: selection.settings,
+            followsDefault: selection.followsDefault,
+          },
+          () =>
+            set((state) => {
+              const current = selectLandingDraftRunSelection(state, draftId);
+              if (
+                current !== null &&
+                current.followsDefault === selection.followsDefault &&
+                sameChatRunSettings(current.settings, selection.settings)
+              )
+                return state;
+              return {
+                landingRunSettingsByDraftId: {
+                  ...state.landingRunSettingsByDraftId,
+                  [draftId]: {
+                    ...selection,
+                    settings: { ...selection.settings },
+                  },
+                },
+              };
+            }),
+        );
+      },
       setGlobalRunSettings: (hostId, settings, _updatedAt) => {
         if (hostId === null) return;
         if (!chatRunSettingsModelResolved(settings)) return;
         const remembered = { ...settings, ultracode: false };
-        set((state) => {
-          const existing = Object.hasOwn(
-            state.globalLastRunSettingsByHostId,
-            hostId,
-          )
-            ? state.globalLastRunSettingsByHostId[hostId]
-            : null;
-          if (existing !== null && sameChatRunSettings(existing, remembered)) {
-            return state;
-          }
-          return {
-            globalLastRunSettingsByHostId: {
-              ...state.globalLastRunSettingsByHostId,
-              [hostId]: remembered,
-            },
-          };
-        });
+        withPreferenceOperation({ kind: "run-global", hostId, settings }, () =>
+          set((state) => {
+            const existing = Object.hasOwn(
+              state.globalLastRunSettingsByHostId,
+              hostId,
+            )
+              ? state.globalLastRunSettingsByHostId[hostId]
+              : null;
+            if (
+              existing !== null &&
+              sameChatRunSettings(existing, remembered)
+            ) {
+              return state;
+            }
+            return {
+              globalLastRunSettingsByHostId: {
+                ...state.globalLastRunSettingsByHostId,
+                [hostId]: remembered,
+              },
+            };
+          }),
+        );
       },
       setEpicRunSettings: (epicId, hostId, settings, updatedAt) => {
         if (hostId === null) return;
@@ -272,18 +176,22 @@ export const useComposerRunSettingsStore = create<ComposerRunSettingsStore>()(
         // Always write - no value dedup. `updatedAt` is the recency key the cap
         // sorts on, so even re-selecting the same settings must refresh it; a
         // just-touched epic must not be evicted as "least recently used".
-        set((state) => ({
-          epicRunSettingsByEpicHost: cappedForHost(
-            {
-              ...state.epicRunSettingsByEpicHost,
-              [epicHostKey(epicId, hostId)]: {
-                settings: { ...settings, ultracode: false },
-                updatedAt,
-              },
-            },
-            hostId,
-          ),
-        }));
+        withPreferenceOperation(
+          { kind: "run-epic", hostId, epicId, settings, updatedAt },
+          () =>
+            set((state) => ({
+              epicRunSettingsByEpicHost: cappedForHost(
+                {
+                  ...state.epicRunSettingsByEpicHost,
+                  [epicHostKey(epicId, hostId)]: {
+                    settings: { ...settings, ultracode: false },
+                    updatedAt,
+                  },
+                },
+                hostId,
+              ),
+            })),
+        );
       },
       getGlobalRunSettings: (hostId) => {
         return selectGlobalLastRunSettings(get(), hostId);
@@ -296,60 +204,66 @@ export const useComposerRunSettingsStore = create<ComposerRunSettingsStore>()(
       clearEpicRunSettings: (epicIds) => {
         if (epicIds.length === 0) return;
         const epicIdSet = new Set(epicIds);
-        set((state) => {
-          let changed = false;
-          const nextByEpicHost = { ...state.epicRunSettingsByEpicHost };
-          for (const key of Object.keys(nextByEpicHost)) {
-            if (!epicIdSet.has(epicIdOfKey(key))) continue;
-            delete nextByEpicHost[key];
-            changed = true;
-          }
-          const nextLegacy = { ...state.legacyEpicRunSettingsByEpicId };
-          for (const epicId of epicIds) {
-            if (!Object.hasOwn(nextLegacy, epicId)) continue;
-            delete nextLegacy[epicId];
-            changed = true;
-          }
-          return changed
-            ? {
-                epicRunSettingsByEpicHost: nextByEpicHost,
-                legacyEpicRunSettingsByEpicId: nextLegacy,
+        withPreferenceOperation(
+          { kind: "run-clear", epicIds, hostId: null },
+          () =>
+            set((state) => {
+              let changed = false;
+              const nextByEpicHost = { ...state.epicRunSettingsByEpicHost };
+              for (const key of Object.keys(nextByEpicHost)) {
+                if (!epicIdSet.has(epicIdOfKey(key))) continue;
+                delete nextByEpicHost[key];
+                changed = true;
               }
-            : state;
-        });
+              const nextLegacy = { ...state.legacyEpicRunSettingsByEpicId };
+              for (const epicId of epicIds) {
+                if (!Object.hasOwn(nextLegacy, epicId)) continue;
+                delete nextLegacy[epicId];
+                changed = true;
+              }
+              return changed
+                ? {
+                    epicRunSettingsByEpicHost: nextByEpicHost,
+                    legacyEpicRunSettingsByEpicId: nextLegacy,
+                  }
+                : state;
+            }),
+        );
       },
       clearEpicRunSettingsForHost: (epicIds, hostId) => {
         if (epicIds.length === 0) return;
         const epicIdSet = new Set(epicIds);
-        set((state) => {
-          // This sweep is the host acting, so it adopts the transitional
-          // legacy tier first (gui-app AGENTS.md): otherwise the cleared
-          // bucket falls back to the legacy entry it had superseded.
-          const adopted = adoptLegacyInto(state, hostId);
-          let changed = adopted.changed;
-          const nextByEpicHost = { ...adopted.epicRunSettingsByEpicHost };
-          for (const key of Object.keys(nextByEpicHost)) {
-            if (!epicIdSet.has(epicIdOfKey(key))) continue;
-            if (hostIdOfKey(key) !== hostId) continue;
-            delete nextByEpicHost[key];
-            changed = true;
-          }
-          // The cap runs once, on the final set: capping the adopted set
-          // before these deletions would evict a survivor for an entry that
-          // is about to go anyway.
-          return changed
-            ? {
-                globalLastRunSettingsByHostId:
-                  adopted.globalLastRunSettingsByHostId,
-                epicRunSettingsByEpicHost: cappedForHost(
-                  nextByEpicHost,
-                  hostId,
-                ),
-                legacyGlobalLastRunSettings: null,
-                legacyEpicRunSettingsByEpicId: {},
-              }
-            : state;
-        });
+        withPreferenceOperation({ kind: "run-clear", epicIds, hostId }, () =>
+          set((state) => {
+            // This sweep is the host acting, so it adopts the transitional
+            // legacy tier first (gui-app AGENTS.md): otherwise the cleared
+            // bucket falls back to the legacy entry it had superseded.
+            const adopted = adoptLegacyInto(state, hostId);
+            let changed = adopted.changed;
+            const nextByEpicHost = { ...adopted.epicRunSettingsByEpicHost };
+            for (const key of Object.keys(nextByEpicHost)) {
+              if (!epicIdSet.has(epicIdOfKey(key))) continue;
+              if (hostIdOfKey(key) !== hostId) continue;
+              delete nextByEpicHost[key];
+              changed = true;
+            }
+            // The cap runs once, on the final set: capping the adopted set
+            // before these deletions would evict a survivor for an entry that
+            // is about to go anyway.
+            return changed
+              ? {
+                  globalLastRunSettingsByHostId:
+                    adopted.globalLastRunSettingsByHostId,
+                  epicRunSettingsByEpicHost: cappedForHost(
+                    nextByEpicHost,
+                    hostId,
+                  ),
+                  legacyGlobalLastRunSettings: null,
+                  legacyEpicRunSettingsByEpicId: {},
+                }
+              : state;
+          }),
+        );
       },
       resetForTests: () => {
         set({
@@ -357,75 +271,36 @@ export const useComposerRunSettingsStore = create<ComposerRunSettingsStore>()(
           epicRunSettingsByEpicHost: {},
           legacyGlobalLastRunSettings: null,
           legacyEpicRunSettingsByEpicId: {},
+          landingRunSettingsByDraftId: {},
         });
       },
     }),
     {
       ...basePersistOptions(composerRunSettingsKey(null)),
-      version: 2,
-      storage: createJSONStorage(() => window.localStorage),
+      ...RUN_SETTINGS_MIGRATION,
+      storage: createJSONStorage(() =>
+        migrateOnRead(accountPreferenceStorage, RUN_SETTINGS_MIGRATION),
+      ),
       partialize: (state) => ({
         globalLastRunSettingsByHostId: state.globalLastRunSettingsByHostId,
         epicRunSettingsByEpicHost: state.epicRunSettingsByEpicHost,
         legacyGlobalLastRunSettings: state.legacyGlobalLastRunSettings,
         legacyEpicRunSettingsByEpicId: state.legacyEpicRunSettingsByEpicId,
+        landingRunSettingsByDraftId: state.landingRunSettingsByDraftId,
       }),
-      migrate: (persisted) =>
-        migrateComposerRunSettingsPersistedState(persisted),
+      merge: (persisted, current) => {
+        const record = isRecord(persisted) ? persisted : {};
+        return {
+          ...current,
+          ...record,
+          landingRunSettingsByDraftId: parseLandingRunSelections(
+            record.landingRunSettingsByDraftId,
+          ),
+        };
+      },
     },
   ),
 );
-
-interface AdoptedLegacy {
-  readonly globalLastRunSettingsByHostId: Record<string, ChatRunSettings>;
-  readonly epicRunSettingsByEpicHost: Record<string, ComposerRunSettingsEntry>;
-  /** False when there was no legacy tier to adopt. */
-  readonly changed: boolean;
-}
-
-/**
- * Adopt the whole legacy tier into `hostId`'s bucket, the host's own entries
- * winning, for a caller that then retires it. Once retired no host falls back
- * to it, so a choice this host superseded cannot resurface after its own
- * entry is cleared. Uncapped: the caller caps the host's slice once its own
- * changes are applied, so the cap sees the final set.
- */
-function adoptLegacyInto(
-  state: Pick<
-    ComposerRunSettingsStore,
-    | "globalLastRunSettingsByHostId"
-    | "epicRunSettingsByEpicHost"
-    | "legacyGlobalLastRunSettings"
-    | "legacyEpicRunSettingsByEpicId"
-  >,
-  hostId: string,
-): AdoptedLegacy {
-  const legacyGlobal = state.legacyGlobalLastRunSettings;
-  const legacyEpics = Object.entries(state.legacyEpicRunSettingsByEpicId);
-  if (legacyGlobal === null && legacyEpics.length === 0) {
-    return {
-      globalLastRunSettingsByHostId: state.globalLastRunSettingsByHostId,
-      epicRunSettingsByEpicHost: state.epicRunSettingsByEpicHost,
-      changed: false,
-    };
-  }
-  const adoptedGlobal =
-    legacyGlobal !== null &&
-    !Object.hasOwn(state.globalLastRunSettingsByHostId, hostId)
-      ? { ...state.globalLastRunSettingsByHostId, [hostId]: legacyGlobal }
-      : state.globalLastRunSettingsByHostId;
-  const adoptedEpics = Object.fromEntries(
-    legacyEpics.map(([epicId, entry]) => [epicHostKey(epicId, hostId), entry]),
-  );
-  return {
-    globalLastRunSettingsByHostId: adoptedGlobal,
-    epicRunSettingsByEpicHost: {
-      ...adoptedEpics,
-      ...state.epicRunSettingsByEpicHost,
-    },
-    changed: true,
-  };
-}
 
 function chatRunSettingsModelResolved(settings: ChatRunSettings): boolean {
   return settings.model.length > 0;

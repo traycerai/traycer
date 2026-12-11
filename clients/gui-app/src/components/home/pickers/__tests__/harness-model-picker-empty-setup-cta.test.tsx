@@ -43,7 +43,6 @@ vi.mock("@/hooks/providers/use-landing-provider-terminal-login", () => ({
     isPending: false,
     // The sandbox refusal has its own suite
     // (`provider-setup-terminal-action.test.tsx`).
-    credentialRefusal: null,
   }),
 }));
 
@@ -71,9 +70,21 @@ function harnessEntry(
 }
 
 function modelRowsStateFixture(
-  props: Omit<Parameters<typeof ModelRowsState>[0], "onOpenHostUpdates">,
+  props: Omit<
+    Parameters<typeof ModelRowsState>[0],
+    | "onOpenHostUpdates"
+    | "onSignInProfile"
+    | "onChooseAccount"
+    | "onRetryModels"
+  >,
 ) {
-  return ModelRowsState({ ...props, onOpenHostUpdates: () => undefined });
+  return ModelRowsState({
+    ...props,
+    onOpenHostUpdates: () => undefined,
+    onSignInProfile: null,
+    onChooseAccount: null,
+    onRetryModels: null,
+  });
 }
 
 // The `providers.list` row for `providerId`, carrying a `loginCapability` that
@@ -450,7 +461,7 @@ describe("<ModelRowsState /> provider setup CTA (reasonix)", () => {
     expect(code).toBeDefined();
     expect(
       screen.getByText(
-        "Choose “Set up in terminal” from a chat's model picker or the start page's. It opens Reasonix's setup wizard on the host that composer runs on.",
+        "Choose “Set up in terminal” from an agent's model picker or a new task's. It opens Reasonix's setup wizard on the host that composer runs on.",
       ),
     ).toBeDefined();
     expect(
@@ -575,7 +586,7 @@ describe("<ModelRowsState /> provider setup CTA (reasonix)", () => {
     ]);
     expect(
       screen.queryByText(
-        "Choose “Set up in terminal” from a chat's model picker or the start page's. It opens Reasonix's setup wizard on the host that composer runs on.",
+        "Choose “Set up in terminal” from an agent's model picker or a new task's. It opens Reasonix's setup wizard on the host that composer runs on.",
       ),
     ).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
@@ -621,7 +632,7 @@ describe("<ModelRowsState /> provider setup CTA (reasonix)", () => {
     );
     expect(
       screen.queryByText(
-        "Choose “Set up in terminal” from a chat's model picker or the start page's. It opens Reasonix's setup wizard on the host that composer runs on.",
+        "Choose “Set up in terminal” from an agent's model picker or a new task's. It opens Reasonix's setup wizard on the host that composer runs on.",
       ),
     ).toBeNull();
 
@@ -707,7 +718,7 @@ describe("<ModelRowsState /> provider setup CTA (reasonix)", () => {
     ).toBeNull();
     const steps = screen.getAllByRole("listitem");
     expect(steps[0]?.textContent).toBe(
-      "Choose “Set up in terminal” from a chat's model picker or the start page's. It opens Reasonix's setup wizard on the host that composer runs on.",
+      "Choose “Set up in terminal” from an agent's model picker or a new task's. It opens Reasonix's setup wizard on the host that composer runs on.",
     );
   });
 

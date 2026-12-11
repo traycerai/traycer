@@ -2,11 +2,9 @@
  * The two Send-time agent checks a sandbox adds to a composer:
  *
  * - `useSandboxAgentGate`: the composer's host IS a sandbox, so the agent the
- *   person picked cannot be swapped for another; one not offered or unusable
- *   there is refused at Send.
- * - `useStagedSendSignInCheck`: the server catalogue says whether the selected
- *   agent can run on a staged sandbox, so an unoffered pick is refused before
- *   create or wake; a legacy catalogue leaves readiness to that host.
+ *   person picked stays selected and is checked against that host's readiness.
+ * - `useStagedSendSignInCheck`: checks credits and the selected Traycer model
+ *   before create or wake. The destination host checks agent readiness.
  *
  * Real hooks and the real host directory; only the host reads are answered.
  */
@@ -85,13 +83,7 @@ const answers = vi.hoisted(() => ({
     vi.fn<(address: { configurationId: string; pageId: string }) => void>(),
   onOpenTerminalInstead: vi.fn<() => void>(),
   onChooseAnotherHost: vi.fn<() => void>(),
-  openForHarness:
-    vi.fn<
-      (
-        harnessId: GuiHarnessId,
-        offeredAgents: ReadonlyArray<string> | null,
-      ) => void
-    >(),
+  openForHarness: vi.fn<(harnessId: GuiHarnessId) => void>(),
 }));
 
 vi.mock("@/providers/use-runner-host", () => ({
@@ -150,7 +142,7 @@ vi.mock("@/hooks/environment/use-environment-reads", () => ({
     isError: false,
   }),
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
     data: { environments: answers.environments },
   }),
@@ -347,41 +339,15 @@ describe("useSandboxAgentGate", () => {
     expect(result.current.blocked).toBe(false);
   });
 
-  it("refuses an agent not offered on sandboxes, with the model picker and other remedies", () => {
-    answers.catalogue = { providers: [], offeredAgents: ["traycer"] };
-    registerOpenForHarness();
-    const gate = gateOn(SANDBOX_HOST, "claude");
-
-    expect(gate.blocked).toBe(true);
-    expect(gate.notice).toMatchObject({
-      kind: "refused",
-      message:
-        "Claude Code doesn't run on sandboxes. Choose a Traycer model to run agents here.",
-      action: { label: "Choose a model" },
-      secondaryActions: [
-        { label: "Open terminal instead" },
-        { label: "Choose another host" },
-      ],
-    });
-    gate.notice?.action?.onAction();
-    expect(answers.openForHarness).toHaveBeenCalledWith("traycer", ["traycer"]);
-    gate.notice?.secondaryActions?.[0]?.onAction();
-    gate.notice?.secondaryActions?.[1]?.onAction();
-    expect(answers.onOpenTerminalInstead).toHaveBeenCalledOnce();
-    expect(answers.onChooseAnotherHost).toHaveBeenCalledOnce();
-  });
-
   // Traycer Inference is each computer's own switch, and no Settings page
   // reaches a sandbox's, so the refusal names it and links nowhere. Choose a
   // model still opens on Traycer's cloud models, as on every refusal.
   it.each([
     ["Traycer", SANDBOX_HOST, "traycer"],
-    ["an agent sandboxes don't offer", SANDBOX_HOST, "claude"],
     ["Traycer on a team's sandbox", TEAM_SANDBOX_HOST, "traycer"],
   ] as const)(
-    "refuses %s when the sandbox's own Traycer Inference is off, choosing a model on what sandboxes run",
+    "refuses %s when the sandbox's own Traycer Inference is off, with a model picker remedy",
     (_label, hostId, harnessId) => {
-      answers.catalogue = { providers: [], offeredAgents: ["traycer"] };
       answers.harnesses = [harnessRow("traycer", { enabled: false })];
       answers.providers = [
         { ...providerRow("traycer", { status: "installed" }), enabled: false },
@@ -392,11 +358,10 @@ describe("useSandboxAgentGate", () => {
 
       expect(gate).toMatchObject({
         blocked: true,
-        hint: "Traycer Inference is off on this sandbox, so agents can't run on it.",
+        hint: "Traycer Inference is off on this sandbox.",
         notice: {
           kind: "refused",
-          message:
-            "Traycer Inference is off on this sandbox, so agents can't run on it.",
+          message: "Traycer Inference is off on this sandbox.",
           action: { label: "Choose a model" },
           secondaryActions: [
             { label: "Open terminal instead" },
@@ -405,9 +370,7 @@ describe("useSandboxAgentGate", () => {
         },
       });
       gate.notice?.action?.onAction();
-      expect(answers.openForHarness).toHaveBeenCalledWith("traycer", [
-        "traycer",
-      ]);
+      expect(answers.openForHarness).toHaveBeenCalledWith("traycer");
     },
   );
 
@@ -415,9 +378,8 @@ describe("useSandboxAgentGate", () => {
     ["Personal's", SANDBOX_HOST],
     ["a team's", TEAM_SANDBOX_HOST],
   ] as const)(
-    "says no agent runs on %s sandbox whose Traycer Inference is on but unavailable, choosing a model on what sandboxes run",
+    "offers the model picker when Traycer Inference is enabled but unavailable on %s sandbox",
     (_label, hostId) => {
-      answers.catalogue = { providers: [], offeredAgents: ["traycer"] };
       answers.harnesses = [harnessRow("traycer", { available: false })];
       answers.providers = [providerRow("traycer", { status: "installed" })];
       registerOpenForHarness();
@@ -426,7 +388,7 @@ describe("useSandboxAgentGate", () => {
 
       expect(gate.notice).toMatchObject({
         kind: "refused",
-        message: "Agents can't run on this sandbox.",
+        message: "Traycer Inference can't run on Sandbox.",
         action: { label: "Choose a model" },
         secondaryActions: [
           { label: "Open terminal instead" },
@@ -434,14 +396,11 @@ describe("useSandboxAgentGate", () => {
         ],
       });
       gate.notice?.action?.onAction();
-      expect(answers.openForHarness).toHaveBeenCalledWith("traycer", [
-        "traycer",
-      ]);
+      expect(answers.openForHarness).toHaveBeenCalledWith("traycer");
     },
   );
 
   it("refuses a failed install with Choose a model, the exits, then the configuration's Providers", () => {
-    answers.catalogue = { providers: [], offeredAgents: ["traycer"] };
     answers.harnesses = [harnessRow("traycer", {})];
     answers.providers = [
       providerRow("traycer", { status: "installed" }),
@@ -469,12 +428,11 @@ describe("useSandboxAgentGate", () => {
       ],
     });
     gate.notice?.action?.onAction();
-    expect(answers.openForHarness).toHaveBeenCalledWith("traycer", ["traycer"]);
+    expect(answers.openForHarness).toHaveBeenCalledWith("traycer");
   });
 
   it("offers no Providers link for a failed install while the team's environment is unread", () => {
     answers.environments = [];
-    answers.catalogue = { providers: [], offeredAgents: ["traycer"] };
     answers.harnesses = [harnessRow("traycer", {})];
     answers.providers = [
       providerRow("traycer", { status: "installed" }),
@@ -594,7 +552,6 @@ function checkFor(harnessId: "codex" | "claude" | null) {
 }
 
 const QUOTED_CATALOGUE: SandboxCatalogue = {
-  offeredAgents: ["codex"],
   providers: [
     {
       provider: "firecracker",
@@ -686,7 +643,6 @@ describe("useStagedSendSignInCheck", () => {
     );
     answers.catalogue = {
       ...autoSizingListedNoRatesCatalogue(),
-      offeredAgents: ["codex"],
     };
     const stage = stageIn({ kind: "personal" }, 80 * 1024);
 
@@ -746,72 +702,7 @@ describe("useStagedSendSignInCheck", () => {
     },
   );
 
-  it("refuses a picked agent the sandbox launch catalogue does not offer", () => {
-    answers.catalogue = { providers: [], offeredAgents: ["traycer"] };
-    registerActiveModelPicker({
-      toggle: vi.fn(),
-      openForHarness: answers.openForHarness,
-      getSelectionSummary: () => null,
-    });
-
-    const refusal = checkFor("claude")(stageIn({ kind: "personal" }, null));
-
-    expect(refusal).toMatchObject({
-      kind: "refused",
-      message:
-        "Claude Code doesn't run on sandboxes. Choose a Traycer model to run agents here.",
-      action: { label: "Choose a model" },
-      secondaryActions: [
-        { label: "Open terminal instead" },
-        { label: "Use This computer" },
-      ],
-    });
-    refusal?.action?.onAction();
-    refusal?.secondaryActions?.[0]?.onAction();
-    refusal?.secondaryActions?.[1]?.onAction();
-    expect(answers.openForHarness).toHaveBeenCalledWith("traycer", ["traycer"]);
-    expect(answers.onOpenTerminalInstead).toHaveBeenCalledOnce();
-    expect(answers.onChooseAnotherHost).toHaveBeenCalledOnce();
-  });
-
-  it("shows a checking notice while the sandbox catalogue is unresolved", () => {
-    answers.catalogue = undefined;
-    answers.catalogueFetching = true;
-
-    const notice = checkFor("claude")(stageIn({ kind: "personal" }, null));
-
-    expect(notice).toEqual({
-      kind: "mirror",
-      pending: true,
-      message: "Checking which agents run on sandboxes.",
-      action: null,
-    });
-  });
-
-  it("refuses a staged send when the catalogue couldn't be read, offering Retry", () => {
-    answers.catalogue = undefined;
-    answers.catalogueError = true;
-
-    expect(
-      checkFor("claude")(stageIn({ kind: "personal" }, null)),
-    ).toMatchObject({
-      kind: "refused",
-      message: "Couldn't check which agents run on sandboxes.",
-      action: { label: "Retry" },
-    });
-  });
-
-  it("allows a picked agent present in the catalogue regardless of desktop auth", () => {
-    answers.catalogue = { providers: [], offeredAgents: ["codex"] };
-    answers.harnesses = [
-      harnessRow("codex", { authStatus: "unauthenticated" }),
-    ];
-
-    expect(checkFor("codex")(stageIn({ kind: "personal" }, null))).toBeNull();
-  });
-
-  it("allows a legacy catalogue response without offeredAgents to reach the sandbox host", () => {
-    answers.catalogue = { providers: [] };
+  it("lets the staged send proceed when the selected agent is signed out on the desktop", () => {
     answers.harnesses = [
       harnessRow("codex", { authStatus: "unauthenticated" }),
     ];
@@ -820,8 +711,6 @@ describe("useStagedSendSignInCheck", () => {
   });
 
   it("refuses nothing when no agent is picked", () => {
-    answers.catalogue = { providers: [], offeredAgents: [] };
-
     expect(checkFor(null)(stageIn({ kind: "personal" }, null))).toBeNull();
   });
 });

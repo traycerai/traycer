@@ -38,8 +38,6 @@ import {
   environmentPlansUnlinkUpgradeV10ToV11,
 } from "@traycer/protocol/host/environment/configuration-contracts";
 import {
-  environmentReviewHeldApplyRequestSchema,
-  environmentReviewHeldApplyResponseSchema,
   environmentReviewRecordRequestSchema,
   environmentReviewRecordResponseSchema,
 } from "@traycer/protocol/host/environment-schemas";
@@ -75,21 +73,12 @@ import {
   environmentMoveStopPreviewV13,
   environmentMoveStopUpgradeV10ToV11,
   environmentMoveStopUpgradeV11ToV12,
+  environmentMoveStopUpgradeV12ToV13,
   environmentMoveStopV10,
   environmentMoveStopV11,
   environmentMoveStopV12,
+  environmentMoveStopV13,
 } from "@traycer/protocol/host/environment/move-contracts";
-
-/**
- * `environment.review.heldApply@1.0`: the retrospective sheet's choice for one
- * held entry. Shapes in `environment-schemas.ts`.
- */
-export const environmentReviewHeldApplyV10 = defineRpcContract({
-  method: "environment.review.heldApply",
-  schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: environmentReviewHeldApplyRequestSchema,
-  responseSchema: environmentReviewHeldApplyResponseSchema,
-});
 
 /**
  * `environment.review.record@1.0`: the retrospective sheet shown, or
@@ -238,7 +227,7 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
   "environment.move.stop": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: environmentMoveStopV10,
@@ -251,6 +240,11 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
         2: {
           contract: environmentMoveStopV12,
           upgradeFromPreviousVersion: environmentMoveStopUpgradeV11ToV12,
+        },
+        3: {
+          contract: environmentMoveStopV13,
+          upgradeFromPreviousVersion: environmentMoveStopUpgradeV12ToV13,
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},
@@ -624,19 +618,6 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
       versions: {
         0: {
           contract: environmentMembersNoticeSeenV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "environment.review.heldApply": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: environmentReviewHeldApplyV10,
           upgradeFromPreviousVersion: null,
         },
       },

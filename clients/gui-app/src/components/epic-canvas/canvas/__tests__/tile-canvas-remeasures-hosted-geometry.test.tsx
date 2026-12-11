@@ -54,7 +54,10 @@ Object.defineProperty(globalThis, "ResizeObserver", {
   value: ControllableResizeObserver,
 });
 
-vi.mock("@dnd-kit/core", () => ({
+// The canvas's modules extend dnd-kit's sensors when they load, so the
+// module keeps its real exports and only the hooks are replaced.
+vi.mock("@dnd-kit/core", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@dnd-kit/core")>()),
   useDroppable: () => ({ setNodeRef: () => undefined }),
 }));
 

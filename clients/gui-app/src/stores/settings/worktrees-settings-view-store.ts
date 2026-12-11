@@ -1,10 +1,12 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import {
   WORKTREE_TIER_ORDER,
   type WorktreeTier,
 } from "@traycer-clients/shared/worktree/classify-worktree";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 export type WorktreeSortMode = "newest" | "oldest";
 
@@ -69,7 +71,7 @@ function persistedTierFilters(
 
 export const useWorktreesSettingsViewStore =
   create<WorktreesSettingsViewStoreState>()(
-    persist(
+    persistRouted(
       (set, get) => ({
         searchText: "",
         sortMode: DEFAULT_WORKTREE_SORT_MODE,
@@ -97,7 +99,7 @@ export const useWorktreesSettingsViewStore =
       }),
       {
         ...basePersistOptions(WORKTREES_SETTINGS_VIEW_PERSIST_KEY),
-        storage: createJSONStorage(() => localStorage),
+        storage: createJSONStorage(() => preferenceStorage),
         merge: (persistedState, currentState) => ({
           ...currentState,
           searchText: persistedSearchText(persistedState),

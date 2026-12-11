@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 import { CLI_ERROR_CODES } from "../../../runner/errors";
 import { startMigration } from "../../engine/migration-engine";
 import {
-  CrashError,
   crashAtCheckpoint,
+  expectCrash,
   FakeProcessProbe,
   harnessScope,
   readActiveJournal,
@@ -81,6 +81,7 @@ function record(value: unknown): Record<string, unknown> {
 }
 
 const RECOVER = {
+  automatic: null,
   rollback: false,
   restoreRecord: false,
   yes: true,
@@ -102,13 +103,15 @@ describe.skipIf(process.platform === "win32")(
         occurrence: 1,
         normalize: harness.normalizeCheckpoint,
       });
-      await expect(
+      await expectCrash(
+        harness,
         startMigration(harness.makeDeps({ checkpoint: crash.checkpoint }), {
           destination: harness.destinationRoot,
           acceptedSessionImpactDigest: null,
           reviewImpact: false,
         }),
-      ).rejects.toBeInstanceOf(CrashError);
+        crash,
+      );
       expect(readActiveJournal(harness.bootstrapDir).phase).toBe(phase);
       return harness;
     }

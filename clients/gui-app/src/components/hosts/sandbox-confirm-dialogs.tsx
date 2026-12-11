@@ -352,7 +352,7 @@ export function SandboxDestroyDialog(
       open={props.open}
       onOpenChange={props.onOpenChange}
       title={`Destroy ${name}?`}
-      description={`${sandboxDestroySessionsSentence(report, runsNothing)} The disk is not recoverable; files on it were never synced anywhere. Published chats stay readable.`}
+      description={`${sandboxDestroySessionsSentence(report, runsNothing)} The disk is not recoverable; files on it were never synced anywhere. Published conversations stay readable.`}
       cascadeSummary={null}
       actionLabel="Destroy"
       isPending={operation?.kind === "pending" && operation.verb === "destroy"}
@@ -813,7 +813,7 @@ function IdleSettingsForm(props: {
       <SandboxPeriodField
         label="Suspend when idle for (at least 2 minutes)"
         draft={idle}
-        placeholder="30"
+        placeholder={String(SANDBOX_DEFAULT_IDLE_MINUTES)}
         disabled={props.pending}
         refusal={idleRefusal}
         testId="sandbox-idle-settings-idle"
@@ -957,8 +957,8 @@ function SandboxDestroyAllIdleConfirmation(props: {
               <span key={target.id}>{target.displayName}</span>
             ))}
           </span>
-          Files on these sandboxes cannot be recovered; published chats stay
-          readable.
+          Files on these sandboxes cannot be recovered; published conversations
+          stay readable.
         </>
       }
       cascadeSummary={null}

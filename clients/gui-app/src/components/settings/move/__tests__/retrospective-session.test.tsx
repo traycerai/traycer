@@ -7,6 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { Toaster, toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -14,16 +15,23 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type { ReviewHeldEntry } from "@traycer-clients/shared/environment/environment-review";
+import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
-  EnvironmentTransportAnswer,
-  EnvironmentTransportRequest,
-} from "@traycer-clients/shared/environment/environment-cloud";
+  EnvironmentMovePersonalProfile,
+  EnvironmentMoveStopResponseV11,
+} from "@traycer/protocol/host/environment/move-contracts";
 import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
+import { providerState } from "@/components/providers/__tests__/profile-pin-fixtures";
+import {
+  buildConnectionManifest,
+  SERVES_EVERY_INSTALLED_MAJOR,
+} from "@traycer/protocol/framework/capability-manifest";
+import { hostRpcRegistry } from "@traycer/protocol/host";
 import { RetrospectiveSession } from "@/components/settings/move/retrospective-session";
-import { reviewEntryFixture } from "@/components/settings/host-scope/__tests__/host-access-test-support";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
+import { onSettingsDate } from "@/lib/settings/settings-date";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
 import {
   mountTeamPage,
@@ -31,7 +39,6 @@ import {
   requireTeamEnvironmentAuthnBinding,
   requireTeamHostClient,
   resetTeamPageHarness,
-  setTeamEnvironmentCloudOverride,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 
 vi.mock("@/lib/host", async (importOriginal) => ({
@@ -46,6 +53,12 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   useCloudChatViewerId: () => "user-1",
 }));
 
+// Whose computer the window's host is: the registry's answer, as the app reads it.
+vi.mock("@/hooks/environment/use-window-host-is-team-computer", () => ({
+  useWindowHostOwnership: () => "not-team",
+  usePhysicalHostOwnership: () => "not-team",
+}));
+
 vi.mock("@/lib/settings-navigation", () => ({
   navigateToSettingsSection: vi.fn(),
 }));
@@ -55,128 +68,86 @@ afterEach(() => {
   resetTeamPageHarness();
   resetNegotiatedManifests();
   useMoveSheetStore.setState({ target: null });
+  useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+  toast.dismiss();
 });
 
-const COMMAND_DETAIL_TAIL =
-  "Once approved, it runs on every computer and sandbox running Personal.";
-const REVISION_CONFLICT_ANSWER: EnvironmentTransportAnswer = {
-  status: 409,
-  text: JSON.stringify({ code: "revision_conflict", current: null }),
-};
-
-function applyRequests(
-  requests: readonly CapturedReviewRequest[],
-): CapturedReviewRequest[] {
-  return requests.filter(
-    ({ method, url }) => method === "POST" && url.includes("/review/held/"),
+/** Every method the host serves, as a host of this build advertises it. */
+function fullHostManifest(): Record<string, { major: number; minor: number }> {
+  return Object.fromEntries(
+    Object.entries(
+      buildConnectionManifest(hostRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR),
+    ).map(([method, version]) => [
+      method,
+      { major: version.major, minor: version.minor },
+    ]),
   );
-}
-
-function reviewReads(
-  requests: readonly CapturedReviewRequest[],
-): CapturedReviewRequest[] {
-  return requests.filter(
-    ({ method, url }) =>
-      method === "GET" && new URL(url).pathname.endsWith("/review"),
-  );
-}
-
-interface CapturedReviewRequest {
-  readonly method: string;
-  readonly url: string;
-  readonly body: unknown;
-}
-
-function heldValue(entry: ReviewHeldEntry): unknown {
-  switch (entry.kind) {
-    case "mcp_server":
-      return {
-        definition: {
-          transport: "stdio",
-          command: entry.command ?? "run-server",
-          args: [],
-        },
-      };
-    case "shell":
-      return { path: entry.command ?? "/bin/zsh", args: [] };
-    case "setup_script":
-      return { text: entry.command ?? "setup" };
-    case "variable":
-    case "env_override":
-      return { value: entry.value ?? "setting" };
-    default:
-      return {};
-  }
-}
-
-function authnHeldEntry(entry: ReviewHeldEntry): Record<string, unknown> {
-  return {
-    type: "held",
-    heldId: entry.entryId,
-    revision: entry.heldRevision,
-    kind: entry.kind,
-    key: entry.key,
-    os: entry.os === "any" ? null : entry.os,
-    hostId: entry.hostId ?? mockLocalHostEntry.hostId,
-    sharingGeneration: null,
-    hostName: "Old laptop",
-    heldAt: entry.heldAt,
-    op: entry.op,
-    value: entry.op === "delete" ? null : heldValue(entry),
-    live:
-      entry.liveRevision === null
-        ? null
-        : { revision: entry.liveRevision, value: {} },
-  };
 }
 
 interface SessionHarness {
   readonly rerender: (open: boolean) => void;
-  readonly requests: readonly CapturedReviewRequest[];
-  /** The base authn's requests are sent to, as the binding's sign-in has it. */
-  readonly authnBaseUrl: string;
-  readonly resolveApply: (answer: EnvironmentTransportAnswer) => void;
-}
-
-/** A held entry with the facts the review sheet displays. */
-function entryOf(overrides: Partial<ReviewHeldEntry>): ReviewHeldEntry {
-  return {
-    ...reviewEntryFixture({}),
-    command: null,
-    event: null,
-    description: null,
-    harness: null,
-    value: null,
-    op: "put",
-    heldRevision: 1,
-    liveRevision: 1,
-    ...overrides,
-  };
+  /** Answers what the computer's held `environment.status` read waits on. */
+  readonly releaseStatus: () => void;
+  /** What the computer's status reads from now on, once a read is made. */
+  readonly setStatus: (status: EnvironmentStatusResponseV13) => void;
+  /** Reads every active query again, as a poll or an invalidation does. */
+  readonly rereadAll: () => Promise<void>;
+  readonly statusReads: () => number;
+  /** How many times the computer's own review was read. */
+  readonly reviewReads: () => number;
 }
 
 function renderSession(
   status: EnvironmentStatusResponseV13,
-  entries: readonly ReviewHeldEntry[],
   recorded: string[],
-): void {
-  renderSessionWith(status, entries, recorded, {
-    onOpenChange: vi.fn(),
-  });
+): SessionHarness {
+  return renderSessionWith(status, recorded, { onOpenChange: vi.fn() });
 }
 
 function renderSessionWith(
   status: EnvironmentStatusResponseV13,
-  entries: readonly ReviewHeldEntry[],
   recorded: string[],
   session: {
     readonly onOpenChange: (open: boolean) => void;
-    readonly applyAnswer?: EnvironmentTransportAnswer;
-    readonly deferApply?: boolean;
-    readonly readFailures?: number;
+    /** The date the computer's own review gives for the upload; null reads none. */
+    readonly evidenceAt?: number | null;
+    /** The computer's review cannot be read. */
+    readonly reviewFails?: boolean;
+    /** `environment.status` is not answered until released. */
+    readonly holdStatus?: boolean;
+    /** Host methods beyond the review's, and the whole host's manifest. */
+    readonly extraHandlers?: MockHandlerMap<HostRpcRegistry>;
+    readonly fullManifest?: boolean;
+    readonly toaster?: boolean;
   },
 ): SessionHarness {
+  let currentStatus = status;
+  let statusReads = 0;
+  let reviewReads = 0;
+  let releaseStatus: () => void = () => undefined;
+  const statusGate =
+    session.holdStatus === true
+      ? new Promise<void>((resolve) => {
+          releaseStatus = resolve;
+        })
+      : null;
   const handlers: MockHandlerMap<HostRpcRegistry> = {
-    "environment.status": () => status,
+    "environment.status": async () => {
+      statusReads += 1;
+      if (statusGate !== null) await statusGate;
+      return currentStatus;
+    },
+    "environment.review": () => {
+      reviewReads += 1;
+      if (session.reviewFails === true)
+        throw new Error("the review cannot be read");
+      return {
+        shownAt: null,
+        acknowledgedAt: null,
+        evidence: { version: null, at: session.evidenceAt ?? null },
+        entries: [],
+      };
+    },
     "environment.list": () => ({
       environments: [
         {
@@ -196,56 +167,13 @@ function renderSessionWith(
       recorded.push(request.event);
       return { outcome: "recorded" };
     },
+    ...session.extraHandlers,
   };
   const harness = mountTeamPage(personalPoolSource(), handlers);
   const client = requireTeamHostClient();
-  let remainingReadFailures = session.readFailures ?? 0;
-  let currentEntries = entries;
-  const requests: CapturedReviewRequest[] = [];
-  let applyResolver: ((answer: EnvironmentTransportAnswer) => void) | null =
-    null;
-  const cloud = requireTeamEnvironmentAuthnBinding().auth.environmentCloud();
-  setTeamEnvironmentCloudOverride({
-    ...cloud,
-    transport: async (request: EnvironmentTransportRequest) => {
-      const path = new URL(request.url).pathname;
-      requests.push({
-        method: request.method,
-        url: request.url,
-        body: request.body,
-      });
-      if (request.method === "GET" && path.endsWith("/review")) {
-        if (remainingReadFailures > 0) {
-          remainingReadFailures -= 1;
-          return {
-            status: 503,
-            text: JSON.stringify({ error: "unavailable" }),
-          };
-        }
-        return {
-          status: 200,
-          text: JSON.stringify({
-            review: { hosts: [], needsYou: currentEntries.map(authnHeldEntry) },
-          }),
-        };
-      }
-      if (request.method === "POST" && path.includes("/review/held/")) {
-        if (session.deferApply === true) {
-          return new Promise((resolve) => {
-            applyResolver = resolve;
-          });
-        }
-        const answer = session.applyAnswer ?? { status: 200, text: "{}" };
-        if (path.endsWith("/discard") && answer.status === 200) {
-          const heldId = path.split("/").at(-2);
-          currentEntries = currentEntries.filter(
-            (entry) => entry.entryId !== heldId,
-          );
-        }
-        return answer;
-      }
-      return cloud.transport(request);
-    },
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
   });
   recordNegotiatedHostManifest(mockLocalHostEntry.hostId, {
     "environment.status": { major: 1, minor: 1 },
@@ -253,20 +181,20 @@ function renderSessionWith(
     "environment.review.record": { major: 1, minor: 0 },
     "environment.list": { major: 1, minor: 1 },
   });
+  if (session.fullManifest === true)
+    recordNegotiatedHostManifest(mockLocalHostEntry.hostId, fullHostManifest());
   harness.queryClient.setDefaultOptions({
     queries: { retry: false, gcTime: 0, refetchOnWindowFocus: false },
     mutations: { retry: false },
   });
   const ui = (open: boolean) => (
     <harness.Wrapper>
+      {session.toaster === true ? <Toaster /> : null}
       <RetrospectiveSession
         client={client}
-        reviewHostId={mockLocalHostEntry.hostId}
-        stopClient={client}
-        stopHostId={mockLocalHostEntry.hostId}
+        hostId={mockLocalHostEntry.hostId}
         hostName="Old laptop"
         open={open}
-        held={null}
         onOpenChange={session.onOpenChange}
       />
     </harness.Wrapper>
@@ -274,32 +202,16 @@ function renderSessionWith(
   const view = render(ui(true));
   return {
     rerender: (open) => view.rerender(ui(open)),
-    requests,
-    authnBaseUrl: cloud.authnBaseUrl,
-    resolveApply: (answer) => {
-      if (applyResolver === null) throw new Error("Apply did not start");
-      const resolve = applyResolver;
-      applyResolver = null;
-      resolve(answer);
+    releaseStatus: () => {
+      releaseStatus();
     },
+    setStatus: (next) => {
+      currentStatus = next;
+    },
+    rereadAll: () => harness.queryClient.invalidateQueries(),
+    statusReads: () => statusReads,
+    reviewReads: () => reviewReads,
   };
-}
-
-function heldChoiceEntries(): readonly ReviewHeldEntry[] {
-  return [
-    entryOf({
-      entryId: "hook-1",
-      reason: "executable_entry",
-      kind: "hook",
-      key: "notify",
-    }),
-    entryOf({
-      entryId: "hook-2",
-      reason: "executable_entry",
-      kind: "hook",
-      key: "format",
-    }),
-  ];
 }
 
 describe("<RetrospectiveSession /> Stop using Personal", () => {
@@ -307,9 +219,12 @@ describe("<RetrospectiveSession /> Stop using Personal", () => {
     renderSession(
       environmentStatusFixture({
         principal: { kind: "team", teamName: "Designers" },
-        planes: { records: "local", broker: "local", room: "local" },
+        planes: {
+          records: "shared_unrecorded",
+          broker: "local",
+          room: "local",
+        },
       }),
-      [],
       [],
     );
 
@@ -323,9 +238,12 @@ describe("<RetrospectiveSession /> Stop using Personal", () => {
       renderSession(
         environmentStatusFixture({
           principal,
-          planes: { records: "local", broker: "local", room: "local" },
+          planes: {
+            records: "shared_unrecorded",
+            broker: "local",
+            room: "local",
+          },
         }),
-        [],
         [],
       );
 
@@ -349,476 +267,313 @@ describe("<RetrospectiveSession /> Stop using Personal", () => {
         },
       }),
       [],
-      [],
     );
 
     expect(
       (await screen.findByTestId("retrospective-stop-sharing")).textContent,
     ).toBe("Stop using Personal on this computer");
   });
+});
 
-  it("hides it once every plane has stopped, and keeps Got it", async () => {
-    const recorded: string[] = [];
-    renderSession(
+const SHARED_UNRECORDED = environmentStatusFixture({
+  planes: { records: "shared_unrecorded", broker: "local", room: "local" },
+});
+const EVIDENCE_AT = Date.UTC(2026, 8, 14, 12);
+
+describe("<RetrospectiveSession /> a computer that records no unasked upload", () => {
+  it.each([
+    [
+      "moved",
+      environmentStatusFixture({
+        planes: { records: "moved", broker: "moved", room: "moved" },
+      }),
+    ],
+    [
+      "local",
+      environmentStatusFixture({
+        planes: { records: "local", broker: "local", room: "local" },
+      }),
+    ],
+    [
+      "stopped",
       environmentStatusFixture({
         planes: { records: "stopped", broker: "stopped", room: "stopped" },
         stoppedAt: Date.UTC(2026, 9, 21, 12),
       }),
-      [],
-      recorded,
-    );
-
-    // The sheet records `shown` once the review and the planes have loaded.
-    await waitFor(() => expect(recorded).toEqual(["shown"]));
-    expect(screen.queryByTestId("retrospective-stop-sharing")).toBeNull();
-    expect(screen.getByTestId("retrospective-got-it")).toBeTruthy();
-  });
-});
-
-describe("<RetrospectiveSession /> commands on hold", () => {
-  const SHARED = environmentStatusFixture({
-    planes: { records: "shared_unrecorded", broker: "local", room: "local" },
-  });
-
-  it("lists held commands under Commands on hold with available details", async () => {
-    renderSession(
-      SHARED,
-      [
-        entryOf({
-          entryId: "mcp-1",
-          reason: "executable_entry",
-          kind: "mcp_server",
-          key: "github",
-          command: "npx -y @acme/github-mcp --readonly",
-        }),
-        entryOf({
-          entryId: "mcp-2",
-          reason: "executable_entry",
-          kind: "mcp_server",
-          key: "legacy",
-          command: "node ./legacy",
-        }),
-      ],
-      [],
-    );
-
-    const commands = await screen.findByTestId("retrospective-held-commands");
-    expect(within(commands).getByText("Commands on hold")).toBeTruthy();
-    const rowLine = (id: string): string => {
-      const line = within(commands)
-        .getByTestId(`retrospective-held-${id}`)
-        .querySelector("p");
-      if (line === null) throw new Error(`Missing held row line for ${id}`);
-      return line.textContent;
-    };
-    expect(rowLine("mcp-1")).toBe(
-      `github (MCP server) runs npx -y @acme/github-mcp --readonly. ${COMMAND_DETAIL_TAIL}`,
-    );
-    expect(rowLine("mcp-2")).toBe(
-      `legacy (MCP server) runs node ./legacy. ${COMMAND_DETAIL_TAIL}`,
-    );
-  });
-
-  it.each([
-    ["managed_profile", "claude:work", null, "claude:work (managed profile)"],
-    ["pack_policy", "pack-a", null, "pack-a (pack policy)"],
-    [
-      "variable",
-      "NODE_ENV",
-      "production",
-      "NODE_ENV (variable) changes how programs start: NODE_ENV=production. Once approved, every computer and sandbox running Personal starts programs with it.",
     ],
   ])(
-    "words a held %s by what it is and what approving it does",
-    async (kind, key, value, line) => {
-      renderSession(
-        SHARED,
-        [
-          entryOf({
-            entryId: "held-1",
-            reason: "executable_entry",
-            kind,
-            key,
-            value,
-          }),
-        ],
-        [],
-      );
+    "draws nothing and reads no review when its planes read %s",
+    async (_reading, status) => {
+      const recorded: string[] = [];
+      const view = renderSession(status, recorded);
 
-      const row = await screen.findByTestId("retrospective-held-held-1");
-      expect(row.querySelector("p")?.textContent).toBe(line);
+      await waitFor(() => expect(view.statusReads()).toBeGreaterThan(0));
+      await act(() => view.rereadAll());
+
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByTestId("retrospective-sheet")).toBeNull();
+      expect(view.reviewReads()).toBe(0);
+      expect(recorded).toEqual([]);
     },
   );
 
-  it("draws the masked held values from authn's review response", async () => {
-    const EVERYWHERE = "every computer and sandbox running Personal";
-    const cases: readonly {
-      readonly entry: ReviewHeldEntry;
-      readonly line: string;
-    }[] = [
-      {
-        entry: entryOf({
-          entryId: "future-1",
-          kind: "future_widget",
-          key: "review",
-        }),
-        line: "review (future widget)",
+  it("draws nothing when its status cannot be read", async () => {
+    const recorded: string[] = [];
+    const view = renderSessionWith(environmentStatusFixture({}), recorded, {
+      onOpenChange: vi.fn(),
+      extraHandlers: {
+        "environment.status": () => {
+          throw new Error("the status cannot be read");
+        },
       },
-      {
-        entry: entryOf({
-          entryId: "shell-1",
-          kind: "shell",
-          key: "shell",
-          os: "macos",
-          command: "/bin/zsh -l",
-        }),
-        line: "shell (shell for macOS) is what terminals and agents start in: /bin/zsh -l. Once approved, every macOS computer and sandbox running Personal uses it.",
-      },
-      {
-        entry: entryOf({
-          entryId: "shell-2",
-          kind: "shell",
-          key: "shell",
-          os: "any",
-        }),
-        line: "shell (shell) is what terminals and agents start in: /bin/zsh. Once approved, every computer and sandbox running Personal uses it.",
-      },
-      {
-        entry: entryOf({
-          entryId: "setup-1",
-          kind: "setup_script",
-          key: "setup",
-          command: "brew bundle",
-        }),
-        line: "setup (setup script) runs brew bundle when a sandbox first gets it or it changes. Once approved, it runs on every sandbox running Personal, never on a computer.",
-      },
-      {
-        entry: entryOf({
-          entryId: "setup-secret-1",
-          kind: "setup_script",
-          key: "setup-secret",
-          command: "export API_KEY=abc123\nnpm ci",
-        }),
-        line: "setup-secret (setup script) runs export API_KEY=•••; npm ci when a sandbox first gets it or it changes. Once approved, it runs on every sandbox running Personal, never on a computer.",
-      },
-      {
-        entry: entryOf({
-          entryId: "agent-1",
-          kind: "agent_definition",
-          key: "reviewer",
-        }),
-        line: `reviewer (agent definition) describes an agent a provider can start. Once approved, ${EVERYWHERE} gets it.`,
-      },
-      {
-        entry: entryOf({
-          entryId: "env-1",
-          kind: "env_override",
-          key: "claude:NODE_OPTIONS",
-          harness: "claude",
-          value: "--inspect",
-        }),
-        line: `NODE_OPTIONS (variable) changes how Claude Code starts: NODE_OPTIONS=--inspect. Once approved, ${EVERYWHERE} starts Claude Code with it.`,
-      },
-      {
-        entry: entryOf({
-          entryId: "var-1",
-          kind: "variable",
-          key: "PATH_EXTRA",
-        }),
-        line: `PATH_EXTRA (variable) changes how programs start: PATH_EXTRA=setting. Once approved, ${EVERYWHERE} starts programs with it.`,
-      },
-    ];
-    renderSession(
-      SHARED,
-      cases.map(({ entry }) => ({ ...entry, reason: "executable_entry" })),
-      [],
-    );
+    });
 
-    const commands = await screen.findByTestId("retrospective-held-commands");
-    for (const { entry, line } of cases) {
-      const rowLine = within(commands)
-        .getByTestId(`retrospective-held-${entry.entryId}`)
-        .querySelector("p");
-      expect(rowLine).not.toBeNull();
-      expect(rowLine?.textContent).toBe(line);
-    }
+    await act(() => view.rereadAll());
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(view.reviewReads()).toBe(0);
+    expect(recorded).toEqual([]);
   });
 });
 
-describe("<RetrospectiveSession /> an authn refusal for a held choice", () => {
-  it("discards a held choice through authn with its hold revision", async () => {
-    const view = renderSessionWith(
-      environmentStatusFixture({
-        planes: {
-          records: "shared_unrecorded",
-          broker: "local",
-          room: "local",
-        },
-      }),
-      [
-        entryOf({
-          entryId: "hook-1",
-          reason: "executable_entry",
-          kind: "hook",
-          key: "notify",
-          heldRevision: 8,
-          liveRevision: 3,
-        }),
-      ],
-      [],
-      { onOpenChange: vi.fn() },
-    );
-
-    fireEvent.click(
-      await screen.findByTestId("retrospective-held-hook-1-discard"),
-    );
-
-    await waitFor(() => {
-      expect(applyRequests(view.requests)).toHaveLength(1);
-      expect(screen.queryByTestId("retrospective-held-hook-1")).toBeNull();
+describe("<RetrospectiveSession /> an upload no person accepted", () => {
+  it("opens the retrospective with the evidence line, with no held row, and records that it was shown", async () => {
+    const recorded: string[] = [];
+    renderSessionWith(SHARED_UNRECORDED, recorded, {
+      onOpenChange: vi.fn(),
+      evidenceAt: EVIDENCE_AT,
     });
-    expect(reviewReads(view.requests)[0]).toEqual({
-      method: "GET",
-      url: `${view.authnBaseUrl}/api/v3/environments/env-personal/review?include=operation`,
-      body: null,
-    });
-    expect(applyRequests(view.requests)).toEqual([
-      {
-        method: "POST",
-        url: `${view.authnBaseUrl}/api/v3/environments/env-personal/review/held/hook-1/discard`,
-        body: { revision: 8 },
-      },
-    ]);
-  });
 
-  it("says the person no longer has access, and keeps the sheet open", async () => {
-    const onOpenChange = vi.fn<(open: boolean) => void>();
-    const view = renderSessionWith(
-      environmentStatusFixture({
-        planes: {
-          records: "shared_unrecorded",
-          broker: "local",
-          room: "local",
-        },
-      }),
-      [
-        entryOf({
-          entryId: "hook-1",
-          reason: "executable_entry",
-          kind: "hook",
-          key: "notify",
-          heldRevision: 8,
-          liveRevision: 3,
-        }),
-      ],
-      [],
-      {
-        onOpenChange,
-        applyAnswer: {
-          status: 403,
-          text: JSON.stringify({ error: "This change needs permission." }),
-        },
-      },
-    );
-
-    const row = await screen.findByTestId("retrospective-held-hook-1");
-    fireEvent.click(within(row).getByRole("button", { name: "Approve" }));
-
-    await waitFor(() => expect(applyRequests(view.requests)).toHaveLength(1));
-    expect(applyRequests(view.requests)).toEqual([
-      {
-        method: "POST",
-        url: `${view.authnBaseUrl}/api/v3/environments/env-personal/review/held/hook-1/apply`,
-        body: { revision: 8, expectedLiveRevision: 3 },
-      },
-    ]);
-    expect((await screen.findByRole("status")).textContent).toBe(
-      "You no longer have access to change these settings.",
-    );
-    expect(screen.getByTestId("retrospective-sheet")).toBeTruthy();
-    expect(onOpenChange).not.toHaveBeenCalled();
-  });
-});
-
-describe("<RetrospectiveSession /> an inventory that cannot be read", () => {
-  it("says where the settings could not be read, and Retry brings the rows", async () => {
-    const entries = [
-      entryOf({
-        entryId: "hook-1",
-        reason: "executable_entry",
-        kind: "hook",
-        key: "notify",
-      }),
-    ];
-    renderSessionWith(
-      environmentStatusFixture({
-        planes: {
-          records: "shared_unrecorded",
-          broker: "local",
-          room: "local",
-        },
-      }),
-      entries,
-      [],
-      {
-        onOpenChange: vi.fn(),
-        readFailures: 1,
-      },
-    );
     const sheet = await screen.findByTestId("retrospective-sheet");
-    expect((await within(sheet).findByRole("status")).textContent).toBe(
-      "Couldn't read Old laptop's settings.Retry",
+    expect(within(sheet).getByText(/What an earlier version/)).toBeTruthy();
+    expect(
+      await within(sheet).findByText(
+        `An earlier version of Traycer shared this computer's settings into Personal ${onSettingsDate(EVIDENCE_AT)} without asking.`,
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("retrospective-held-commands")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Review" })).toBeNull();
+    await waitFor(() => expect(recorded).toEqual(["shown"]));
+  });
+
+  it("says the date wasn't recorded when the computer's own review reads none or cannot be read", async () => {
+    renderSessionWith(SHARED_UNRECORDED, [], {
+      onOpenChange: vi.fn(),
+      evidenceAt: null,
+    });
+
+    const sheet = await screen.findByTestId("retrospective-sheet");
+    const line = await within(sheet).findByText(/the date wasn't recorded/);
+    expect(line.textContent).toBe(
+      "An earlier version of Traycer shared this computer's settings into Personal without asking; the date wasn't recorded.",
     );
-    expect(screen.queryByTestId("retrospective-held-hook-1")).toBeNull();
-
-    fireEvent.click(within(sheet).getByRole("button", { name: "Retry" }));
-
-    expect(await screen.findByTestId("retrospective-held-hook-1")).toBeTruthy();
   });
 });
 
-describe("<RetrospectiveSession /> a held Approve that conflicts", () => {
-  const SHARED = environmentStatusFixture({
-    planes: { records: "shared_unrecorded", broker: "local", room: "local" },
-  });
-
-  it("disables only that row's Approve and sends nothing on another press", async () => {
-    const view = renderSessionWith(SHARED, heldChoiceEntries(), [], {
+describe("<RetrospectiveSession /> before the computer's planes are known", () => {
+  it("draws nothing while its status is unanswered, then the retrospective once it reads shared_unrecorded", async () => {
+    const view = renderSessionWith(SHARED_UNRECORDED, [], {
       onOpenChange: vi.fn(),
-      applyAnswer: REVISION_CONFLICT_ANSWER,
+      holdStatus: true,
     });
-    const approve = await screen.findByTestId(
-      "retrospective-held-hook-1-approve",
-    );
-    await screen.findByTestId("retrospective-held-hook-2-approve");
+    await waitFor(() => expect(view.statusReads()).toBeGreaterThan(0));
 
-    fireEvent.click(approve);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(view.reviewReads()).toBe(0);
 
-    await waitFor(() => expect(applyRequests(view.requests)).toHaveLength(1));
-    await waitFor(() =>
-      expect(
-        screen
-          .getByTestId("retrospective-held-hook-1-approve")
-          .hasAttribute("disabled"),
-      ).toBe(true),
-    );
-    expect(
-      screen
-        .getByTestId("retrospective-held-hook-1-discard")
-        .hasAttribute("disabled"),
-    ).toBe(false);
-    expect(
-      screen
-        .getByTestId("retrospective-held-hook-2-approve")
-        .hasAttribute("disabled"),
-    ).toBe(false);
+    view.releaseStatus();
 
-    fireEvent.click(screen.getByTestId("retrospective-held-hook-1-approve"));
-
-    expect(applyRequests(view.requests)).toHaveLength(1);
+    expect(await screen.findByTestId("retrospective-sheet")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Review" })).toBeNull();
   });
+});
 
-  it("offers Approve again after the sheet closes and opens", async () => {
-    const view = renderSessionWith(SHARED, heldChoiceEntries(), [], {
-      onOpenChange: vi.fn(),
-      applyAnswer: REVISION_CONFLICT_ANSWER,
-    });
-    const approve = await screen.findByTestId(
-      "retrospective-held-hook-1-approve",
-    );
-    fireEvent.click(approve);
-    await waitFor(() => expect(applyRequests(view.requests)).toHaveLength(1));
-    await waitFor(() =>
-      expect(
-        screen
-          .getByTestId("retrospective-held-hook-1-approve")
-          .hasAttribute("disabled"),
-      ).toBe(true),
-    );
+const LEAVE_PROFILE: EnvironmentMovePersonalProfile = {
+  providerId: "codex",
+  profileId: "folder-one",
+  label: "Work",
+  signIn: "offered",
+  shared: false,
+};
 
-    act(() => view.rerender(false));
-    await waitFor(() =>
-      expect(
-        screen.queryByTestId("retrospective-held-hook-1-approve"),
-      ).toBeNull(),
-    );
-    act(() => view.rerender(true));
-
-    await waitFor(() =>
-      expect(
-        screen
-          .getByTestId("retrospective-held-hook-1-approve")
-          .hasAttribute("disabled"),
-      ).toBe(false),
-    );
-  });
-
-  it("keeps Approve enabled when the held choice is gone", async () => {
-    const view = renderSessionWith(SHARED, heldChoiceEntries(), [], {
-      onOpenChange: vi.fn(),
-      applyAnswer: { status: 404, text: JSON.stringify({ error: "gone" }) },
-    });
-    const approve = await screen.findByTestId(
-      "retrospective-held-hook-1-approve",
-    );
-
-    fireEvent.click(approve);
-
-    await waitFor(() => expect(applyRequests(view.requests)).toHaveLength(1));
-    await waitFor(() => expect(approve.hasAttribute("disabled")).toBe(false));
-  });
-
-  it("keeps Approve enabled when a 409 does not name a live-item conflict", async () => {
-    const view = renderSessionWith(SHARED, heldChoiceEntries(), [], {
-      onOpenChange: vi.fn(),
-      applyAnswer: {
-        status: 409,
-        text: JSON.stringify({ code: "hold_revision_conflict" }),
+/** The leave's provider metadata and a sign-in that stages for the Stop. */
+function leaveSignInHandlers(
+  stop: () => Promise<EnvironmentMoveStopResponseV11>,
+): MockHandlerMap<HostRpcRegistry> {
+  const providers: ResponseOfMethod<HostRpcRegistry, "providers.list"> = {
+    providers: [
+      {
+        ...providerState({
+          providerId: "codex",
+          authStatus: "unauthenticated",
+          profiles: [],
+        }),
+        cliBinaryResolved: true,
+        candidates: [
+          {
+            kind: "bundled",
+            path: "/usr/bin/codex",
+            version: "1.0.0",
+            available: true,
+            versionPending: false,
+          },
+        ],
       },
-    });
-    const approve = await screen.findByTestId(
-      "retrospective-held-hook-1-approve",
-    );
+    ],
+    native: null,
+    removedProfiles: [],
+  };
+  return {
+    "environment.move.stopPreview": () => ({
+      managed: [],
+      needsChoice: [],
+      personalProfiles: [LEAVE_PROFILE],
+    }),
+    "providers.list": () => providers,
+    "providers.startLogin": () => ({
+      url: null,
+      started: true,
+      profileId: "held-admission",
+      userCode: null,
+      failure: null,
+      pending: null,
+      pack: null,
+      targetRefusal: null,
+      acceptsCode: null,
+    }),
+    "providers.awaitLogin": () => ({
+      state: null,
+      existingProfileId: null,
+      codeRejected: false,
+      refusal: null,
+      installation: null,
+      profileOutcome: { kind: "staged-for-leave", profileId: "folder-one" },
+    }),
+    "environment.move.stop": stop,
+  };
+}
 
-    fireEvent.click(approve);
-
-    await waitFor(() => expect(applyRequests(view.requests)).toHaveLength(1));
-    expect(applyRequests(view.requests)[0]).toMatchObject({
-      method: "POST",
-      url: `${view.authnBaseUrl}/api/v3/environments/env-personal/review/held/hook-1/apply`,
-      body: { revision: 1, expectedLiveRevision: 1 },
-    });
-    await waitFor(() => expect(approve.hasAttribute("disabled")).toBe(false));
+/** A Stop pressed with a sign-in kept, then its sheet closed by X while the Stop is out. */
+async function closeStopSheetWhilePending(): Promise<{
+  readonly answer: PromiseWithResolvers<EnvironmentMoveStopResponseV11>;
+}> {
+  const answer = Promise.withResolvers<EnvironmentMoveStopResponseV11>();
+  const requested = Promise.withResolvers<void>();
+  renderSessionWith(SHARED_UNRECORDED, [], {
+    onOpenChange: vi.fn(),
+    fullManifest: true,
+    toaster: true,
+    extraHandlers: leaveSignInHandlers(() => {
+      requested.resolve();
+      return answer.promise;
+    }),
   });
 
-  it("does not apply a late conflict to the next opening", async () => {
-    const view = renderSessionWith(SHARED, heldChoiceEntries(), [], {
+  fireEvent.click(await screen.findByTestId("retrospective-stop-sharing"));
+  const row = await screen.findByTestId("personal-leave-codex-folder-one");
+  fireEvent.click(within(row).getByRole("button", { name: "Sign in" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+  expect(await screen.findByText("Signed in")).toBeTruthy();
+  fireEvent.click(screen.getByTestId("stop-sharing-confirm"));
+  await requested.promise;
+
+  const sheet = screen.getByTestId("stop-sharing-sheet");
+  fireEvent.click(within(sheet).getByRole("button", { name: "Close" }));
+  await waitFor(() =>
+    expect(screen.queryByTestId("stop-sharing-sheet")).toBeNull(),
+  );
+  return { answer };
+}
+
+describe("<RetrospectiveSession /> a Stop pressed on the retrospective", () => {
+  it("still reports a sign-in it could not keep after the Stop turns the computer's planes to stopped", async () => {
+    let answerStop: (answer: EnvironmentMoveStopResponseV11) => void = () =>
+      undefined;
+    let stopPressed = false;
+    const view = renderSessionWith(SHARED_UNRECORDED, [], {
       onOpenChange: vi.fn(),
-      deferApply: true,
+      fullManifest: true,
+      toaster: true,
+      extraHandlers: leaveSignInHandlers(
+        () =>
+          new Promise((resolve) => {
+            stopPressed = true;
+            answerStop = resolve;
+          }),
+      ),
     });
-    const approve = await screen.findByTestId(
-      "retrospective-held-hook-1-approve",
-    );
-    fireEvent.click(approve);
-    await waitFor(() => expect(applyRequests(view.requests)).toHaveLength(1));
 
-    act(() => view.rerender(false));
+    fireEvent.click(await screen.findByTestId("retrospective-stop-sharing"));
+    const row = await screen.findByTestId("personal-leave-codex-folder-one");
+    fireEvent.click(within(row).getByRole("button", { name: "Sign in" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText("Signed in")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("stop-sharing-confirm"));
+    await waitFor(() => expect(stopPressed).toBe(true));
+
+    // The Stop turns the planes to stopped while its answer is on the way.
+    view.setStatus(
+      environmentStatusFixture({
+        planes: { records: "stopped", broker: "stopped", room: "stopped" },
+        stoppedAt: Date.UTC(2026, 9, 21, 12),
+      }),
+    );
+    await act(() => view.rereadAll());
     await waitFor(() =>
-      expect(
-        screen.queryByTestId("retrospective-held-hook-1-approve"),
-      ).toBeNull(),
+      expect(screen.queryByTestId("retrospective-sheet")).toBeNull(),
     );
-    act(() => view.rerender(true));
-    await screen.findByTestId("retrospective-held-hook-1-approve");
 
-    act(() => view.resolveApply(REVISION_CONFLICT_ANSWER));
+    answerStop({
+      outcome: "stopped",
+      profileResults: [
+        {
+          providerId: "codex",
+          profileId: "folder-one",
+          signIn: "installation-failed",
+        },
+      ],
+    });
 
-    await waitFor(() =>
-      expect(
-        screen
-          .getByTestId("retrospective-held-hook-1-approve")
-          .hasAttribute("disabled"),
-      ).toBe(false),
-    );
+    expect(
+      await screen.findByText(
+        "The sign-in for Work wasn't kept. It works until Codex asks for a new sign-in.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("reports a sign-in it could not keep after its closed sheet's Stop succeeds", async () => {
+    const { answer } = await closeStopSheetWhilePending();
+
+    await act(async () => {
+      answer.resolve({
+        outcome: "stopped",
+        profileResults: [
+          {
+            providerId: "codex",
+            profileId: "folder-one",
+            signIn: "installation-failed",
+          },
+        ],
+      });
+      await answer.promise;
+    });
+
+    const line =
+      "The sign-in for Work wasn't kept. It works until Codex asks for a new sign-in.";
+    expect(await screen.findByText(line)).toBeTruthy();
+    expect(screen.getAllByText(line)).toHaveLength(1);
+  });
+
+  it("keeps the stop failure toast when its sheet closes while Stop is pending", async () => {
+    const { answer } = await closeStopSheetWhilePending();
+
+    await act(async () => {
+      answer.reject(new Error("The computer refused to stop sharing."));
+      await answer.promise.catch(() => undefined);
+    });
+
+    const failure = "Couldn't stop using Personal on this computer.";
+    expect(await screen.findByText(failure)).toBeTruthy();
+    expect(screen.getAllByText(failure)).toHaveLength(1);
   });
 });

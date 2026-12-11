@@ -1,3 +1,4 @@
+import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import { execFile } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -1185,7 +1186,10 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
         });
         // A later service call in the same scope, against the host the launch
         // brought up.
-        await controller.start(labelFor("ai.traycer.host.dev"));
+        await controller.start(
+          labelFor("ai.traycer.host.dev"),
+          traycerDataRoot(),
+        );
       });
 
       const starts = commands.filter((c) =>
@@ -1508,7 +1512,7 @@ describe("recycle timeout (systemctl restart / start)", () => {
       const { calls, controller } = stageRecycleRunner("start", resolveSuccess);
 
       await expect(
-        controller.start(labelFor("ai.traycer.host.dev")),
+        controller.start(labelFor("ai.traycer.host.dev"), traycerDataRoot()),
       ).resolves.toBeUndefined();
 
       const startCall = calls.find(
@@ -1531,7 +1535,7 @@ describe("recycle timeout (systemctl restart / start)", () => {
       );
 
       await expect(
-        controller.start(labelFor("ai.traycer.host.dev")),
+        controller.start(labelFor("ai.traycer.host.dev"), traycerDataRoot()),
       ).resolves.toBeUndefined();
     });
 
@@ -1541,7 +1545,7 @@ describe("recycle timeout (systemctl restart / start)", () => {
       );
 
       await expect(
-        controller.start(labelFor("ai.traycer.host.dev")),
+        controller.start(labelFor("ai.traycer.host.dev"), traycerDataRoot()),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
         message: expect.stringContaining("systemctl start failed for"),
@@ -1552,7 +1556,7 @@ describe("recycle timeout (systemctl restart / start)", () => {
       const { controller } = stageRecycleRunner("start", pastTheBound);
 
       const rejection: unknown = await controller
-        .start(labelFor("ai.traycer.host.dev"))
+        .start(labelFor("ai.traycer.host.dev"), traycerDataRoot())
         .then(() => null)
         .catch((error: unknown) => error);
       expect(rejection).toMatchObject({
@@ -1578,69 +1582,6 @@ describe("recycle timeout (systemctl restart / start)", () => {
 // `EMITTED_SERVICE_KEYS` / `EMITTED_SERVICE_VALUES`) mirrors this list and
 // admits nothing else, so a change here needs the same change there.
 describe("systemd unit — [Service] directive pin", () => {
-  it("buildSystemdUnit emits TimeoutStopSec=47 inside [Service]", () => {
-    const unit = buildSystemdUnit({
-      label: labelFor("ai.traycer.host.dev"),
-      cli: { command: "/home/test/.traycer/cli/bin/traycer", args: [] },
-    });
-
-    expect(unit).toContain("\nTimeoutStopSec=47\n");
-
-    const serviceSection = unit
-      .split(/\n\[Service\]\n/)[1]
-      ?.split(/\n\[Install\]/)[0];
-    expect(serviceSection).toBeDefined();
-    const keys = (serviceSection ?? "")
-      .split("\n")
-      .filter((line) => line.length > 0 && !line.startsWith("#"))
-      .map((line) => line.split("=")[0]);
-
-    expect(keys).toEqual([
-      "Type",
-      "SyslogIdentifier",
-      "Environment",
-      "ExecStart",
-      "OOMPolicy",
-      "Restart",
-      "RestartSec",
-      "TimeoutStopSec",
-    ]);
-  });
-
-  it("SYSTEMD_UNIT_SERVICE_DIRECTIVES pins the fixed values and their order", () => {
-    expect(SYSTEMD_UNIT_SERVICE_DIRECTIVES).toEqual({
-      Type: "simple",
-      SyslogIdentifier: null,
-      ExecStart: null,
-      OOMPolicy: "continue",
-      Restart: "on-failure",
-      RestartSec: "5",
-      TimeoutStopSec: "47",
-    });
-    expect(Object.keys(SYSTEMD_UNIT_SERVICE_DIRECTIVES)).toEqual([
-      "Type",
-      "SyslogIdentifier",
-      "ExecStart",
-      "OOMPolicy",
-      "Restart",
-      "RestartSec",
-      "TimeoutStopSec",
-    ]);
-  });
-
-  // The two tests above pin two DIFFERENT things - the emitted text, and the
-  // constant object - and neither one alone proves the emitter actually
-  // reads the constant rather than carrying its own parallel copy that
-  // happens to agree today. This one parses the REAL `buildSystemdUnit`
-  // output's `[Service]` section (skipping blanks and `#` comments) and
-  // pins the fixed directives directly against
-  // `SYSTEMD_UNIT_SERVICE_DIRECTIVES`: same order, and - for every directive
-  // whose pinned value is not `null` (the per-install directives,
-  // `SyslogIdentifier`/`ExecStart`) - the exact emitted value. The dynamic
-  // `Environment` entry is pinned by the emitter golden and install-flow
-  // assertions. A drift between the emitter and the constant, in either the
-  // key order or a fixed value, reddens here even if both of the narrower
-  // pins above were each individually kept in sync by hand.
   it("the emitted [Service] section parses back to exactly SYSTEMD_UNIT_SERVICE_DIRECTIVES, keys in order and every fixed value", () => {
     const unit = buildSystemdUnit({
       label: labelFor("ai.traycer.host.dev"),
@@ -1659,12 +1600,10 @@ describe("systemd unit — [Service] directive pin", () => {
         return [line.slice(0, eq), line.slice(eq + 1)] as const;
       });
 
-    expect(entries.map(([key]) => key)).toEqual([
-      "Type",
-      "SyslogIdentifier",
-      "Environment",
-      ...Object.keys(SYSTEMD_UNIT_SERVICE_DIRECTIVES).slice(2),
-    ]);
+    expect(entries.map(([key]) => key)).toEqual(
+      Object.keys(SYSTEMD_UNIT_SERVICE_DIRECTIVES),
+    );
+    expect(entries).toContainEqual(["TimeoutStopSec", "47"]);
     const pinned = new Map<string, string | null>(
       Object.entries(SYSTEMD_UNIT_SERVICE_DIRECTIVES),
     );
@@ -1726,7 +1665,7 @@ describe("Linux controller — spawn-edge placement", () => {
     const controller = createLinuxController(loggingRunner(log));
 
     await runWithLeaseAtServiceSpawnEdge(publish, () =>
-      controller.start(label),
+      controller.start(label, traycerDataRoot()),
     );
 
     expectPublishImmediatelyPrecedes(log, "start");

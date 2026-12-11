@@ -19,7 +19,8 @@ export interface MessageSessionHarness {
   readonly sent: ChatSubscribeClientFrame[];
   openAsOwner(): void;
   acknowledgeSend(clientActionId: string): void;
-  rejectSend(clientActionId: string, reason: string): void;
+  startDelivery(messageId: string): void;
+  rejectSend(clientActionId: string, reason: string, code: string | null): void;
 }
 
 export function createMessageSessionHarness(input: {
@@ -104,6 +105,24 @@ export function createMessageSessionHarness(input: {
         },
       });
     },
+    startDelivery: (messageId) => {
+      live().onMessageDeliveryChanged({
+        kind: "messageDeliveryChanged",
+        hasBinaryPayload: false,
+        epicId: input.epicId,
+        chatId: input.chatId,
+        delivery: {
+          messageId,
+          revision: 1,
+          worktreeIntent: null,
+          state: {
+            phase: "started",
+            turnId: "turn",
+            assistantMessageId: "assistant",
+          },
+        },
+      });
+    },
     acknowledgeSend: (clientActionId) => {
       live().onActionAck({
         kind: "actionAck",
@@ -119,7 +138,7 @@ export function createMessageSessionHarness(input: {
         token: null,
       });
     },
-    rejectSend: (clientActionId, reason) => {
+    rejectSend: (clientActionId, reason, code) => {
       live().onActionAck({
         kind: "actionAck",
         hasBinaryPayload: false,
@@ -129,7 +148,7 @@ export function createMessageSessionHarness(input: {
         action: "send",
         status: "rejected",
         reason,
-        code: null,
+        code,
         backgroundStopTaskIds: [],
         token: null,
       });

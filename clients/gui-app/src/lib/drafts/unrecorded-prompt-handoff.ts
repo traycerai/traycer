@@ -69,6 +69,7 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
+import type { DisplacedDraftRecovery } from "@traycer-clients/shared/landing-send-operations";
 import type { ReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
 
 import { sniffImageMimeType } from "@/lib/attachments/image-mime-signature";
@@ -90,7 +91,7 @@ import {
 import { sha256Hex } from "@/lib/composer/landing-image-store";
 import { stringValue } from "@/lib/composer/tiptap-json-content";
 import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
-import { mintDraftId } from "@/lib/drafts/draft-ids";
+import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import { withAppWordsAfterReason } from "@/lib/chats/rejected-frame-reason";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import {
@@ -145,6 +146,11 @@ const DROPPED_IMAGE_CLAUSE: Readonly<Record<DroppedImageCause, string>> = {
 export interface PromptHandoffRecovery {
   readonly draftId: string;
   readonly settings: ChatRunSettings | null;
+  readonly displacedRecovery?: {
+    readonly scope: DisplacedDraftRecovery["scope"];
+    readonly actionId: string;
+    readonly clearRevision: number;
+  };
 }
 
 /**
@@ -162,8 +168,10 @@ export interface PromptHandoffRecovery {
  * ordinary path once the import that won the race has finished.
  */
 export interface PromptHandoffOutcome {
-  /** The installed draft's id, or `null` when the identity fence refused it. */
+  /** The installed draft's id, or `null` when there was no install. */
   readonly draftId: string | null;
+  /** The install preserved the full prompt and its attachments. */
+  readonly complete: boolean;
   /** Settles once every image read this handoff started has finished. */
   readonly readsSettled: Promise<void>;
 }
@@ -195,7 +203,7 @@ type ImportOutcome =
  * install, because every await above it is a window in which a sign-out or a
  * user switch could have moved the account this text belongs to.
  *
- * Resolves to the installed draft id (or `null` when the fence refused it)
+ * Resolves to the installed draft id (or `null` when there was no install)
  * together with `readsSettled` - see {@link PromptHandoffOutcome}. Rejects only
  * if even the text-only fallback cannot be installed as `durability` asks,
  * which the caller treats as unrecoverable.
@@ -229,11 +237,17 @@ export async function buildUnrecordedPromptHandoff(args: {
    * saved; `"in-memory"` for one whose copy is already gone.
    */
   readonly durability: LandingDraftDurability;
+  /** A caller retaining the source can retry without publishing a partial draft. */
+  readonly requireComplete?: boolean;
 }): Promise<PromptHandoffOutcome> {
   // Started BEFORE the race and held afterwards, whichever leg wins. The race
   // bounds how long the handoff waits; it does not cancel anything, so this
   // promise is the only remaining owner of whatever the import allocates.
   const pending = resolveHandoffImages(args.content, args.readHashImage);
+  const fallback = (cause: DroppedImageCause) =>
+    args.requireComplete === true
+      ? Promise.resolve(null)
+      : installTextOnly({ ...args, cause });
   try {
     // BOUNDED. `readHashImage` reaches the host for a digest this window does
     // not hold locally, and that read can hang - it is the same leg
@@ -257,24 +271,29 @@ export async function buildUnrecordedPromptHandoff(args: {
       });
       // Awaited INSIDE the try on purpose: a rejection from the text-only path
       // must reach the catch below, not escape to the caller.
-      const draftId = await installTextOnly({ ...args, cause: "timed-out" });
-      return { draftId, readsSettled };
+      const draftId = await fallback("timed-out");
+      return { draftId, readsSettled, complete: false };
     }
     if (raced.kind === "failed") throw raced.error;
     // A budget refusal, not a read failure - the words are still here and the
     // images are the only loss, so it takes the same text-only install rather
     // than throwing.
     if (raced.kind === "refused") {
-      const draftId = await installTextOnly({ ...args, cause: "capacity" });
-      return { draftId, readsSettled: Promise.resolve() };
+      const draftId = await fallback("capacity");
+      return { draftId, readsSettled: Promise.resolve(), complete: false };
     }
     try {
+      const complete =
+        raced.droppedInline === 0 && args.browserAnnotations.length === 0;
+      if (args.requireComplete === true && !complete)
+        return { draftId: null, readsSettled: Promise.resolve(), complete };
       const draftId = installHandoffDraft({
         recovery: args.recovery,
         content: raced.result.content,
         stillCurrent: args.stillCurrent,
         returnedSandbox: args.returnedSandbox,
         durability: args.durability,
+        complete,
         qualification: teardownQualification({
           reason: args.reason,
           reasonIsRemovedProfile: args.reasonIsRemovedProfile,
@@ -292,17 +311,21 @@ export async function buildUnrecordedPromptHandoff(args: {
           droppedAnnotations: args.browserAnnotations.length,
         }),
       });
-      return { draftId, readsSettled: Promise.resolve() };
+      return {
+        draftId,
+        readsSettled: Promise.resolve(),
+        complete: draftId !== null && complete,
+      };
     } finally {
       // Always: an install that threw must not pin the reservation for the
       // rest of the session.
       raced.result.reservation.release();
     }
   } catch (error: unknown) {
-    const draftId = await installTextOnly({ ...args, cause: causeOf(error) });
+    const draftId = await fallback(causeOf(error));
     // The import either settled (that is how we got here) or has already had
     // its reservation released by the `finally` above.
-    return { draftId, readsSettled: Promise.resolve() };
+    return { draftId, readsSettled: Promise.resolve(), complete: false };
   }
 }
 
@@ -452,6 +475,7 @@ export function buildTextOnlyPromptHandoff(
   // are free the moment this returns.
   return installTextOnly(args).then((draftId) => ({
     draftId,
+    complete: false,
     readsSettled: Promise.resolve(),
   }));
 }
@@ -476,6 +500,7 @@ function installTextOnly(
         stillCurrent: args.stillCurrent,
         returnedSandbox: args.returnedSandbox,
         durability: args.durability,
+        complete: false,
         qualification: teardownQualification({
           reason: args.reason,
           reasonIsRemovedProfile: args.reasonIsRemovedProfile,
@@ -509,6 +534,7 @@ function installHandoffDraft(args: {
   readonly stillCurrent: () => boolean;
   readonly returnedSandbox: ReturnedSandbox | null;
   readonly durability: LandingDraftDurability;
+  readonly complete: boolean;
 }): string | null {
   // SYNCHRONOUS with the install, with no await between them. The fence is
   // about WHO this text belongs to, and the image reads above it are long
@@ -516,7 +542,8 @@ function installHandoffDraft(args: {
   // account's private prompt in the incoming account's drafts list, and root
   // its images in that account's partition.
   if (!args.stillCurrent()) return null;
-  const draftId = args.recovery?.draftId ?? mintDraftId();
+  const draftId = args.recovery?.draftId ?? allocateLandingDraftId();
+  const displacedRecovery = args.recovery?.displacedRecovery;
   const installed = useLandingDraftStore.getState().installLandingDraft({
     id: draftId,
     content: appendPromptQualification(args.content, args.qualification),
@@ -534,6 +561,20 @@ function installHandoffDraft(args: {
     // machine; resending it starts a task wherever the composer points.
     namedHostId: null,
     durability: args.durability,
+    ...(displacedRecovery === undefined
+      ? {}
+      : {
+          displacedRecovery: {
+            authority: {
+              scope: displacedRecovery.scope,
+              actionId: displacedRecovery.actionId,
+              // A saved hand-back ends with the omissions named in its document.
+              // A teardown preview keeps the source so a later read can upgrade it.
+              complete: args.durability === "saved" || args.complete,
+            },
+            clearRevision: displacedRecovery.clearRevision,
+          },
+        }),
   });
   if (installed) return draftId;
   // An existing row under this id counts as the install when it is one the
@@ -585,7 +626,7 @@ function blobReaderFor(
  * One builder for both paths so the two cannot drift into describing the same
  * loss differently - and so a NEW kind of loss has one place to be added.
  */
-function teardownQualification(args: {
+export function teardownQualification(args: {
   readonly reason: string;
   readonly reasonIsRemovedProfile: boolean;
   readonly droppedImages: number;

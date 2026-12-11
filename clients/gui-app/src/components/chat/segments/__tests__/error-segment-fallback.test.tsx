@@ -154,7 +154,15 @@ vi.mock(
 const FALLBACK_EPIC_ID = "epic-fallback-live-gate";
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
-  useMaybeOpenEpicHandle: () => ({ epicId: FALLBACK_EPIC_ID }),
+  // A task with no chat rows: the chat's kind is then unsettled, so its
+  // sentences keep the word "agent".
+  useMaybeOpenEpicHandle: () => ({
+    epicId: FALLBACK_EPIC_ID,
+    store: {
+      getState: () => ({ chats: { allIds: [], byId: {} } }),
+      subscribe: () => () => undefined,
+    },
+  }),
 }));
 
 /**
@@ -635,7 +643,7 @@ describe("ErrorSegment failed-turn card, through the transcript row", () => {
     renderErrorRowWithFallbackAttempt(RATE_LIMIT_ROW);
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(screen.getByRole("status").textContent).toBe(
-      "This chat has moved on since that message. Send a new message to continue.",
+      "This agent has moved on since that message. Send a new message to continue.",
     );
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(rungAnswer.toast).not.toHaveBeenCalled();

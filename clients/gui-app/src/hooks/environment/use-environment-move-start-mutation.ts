@@ -1,14 +1,21 @@
+import { refreshComputerPlacementReads } from "@/hooks/environment/environment-host-list-key";
 import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
+  beginEnvironmentCloudOperation,
   invalidateEnvironmentReads,
   useEnvironmentCloud,
+  useEnvironmentHandOver,
 } from "@/hooks/environment/use-environment-cloud";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { environmentCloudHostError } from "@/lib/environment/environment-cloud-calls";
+import {
+  saveOwnExecutables,
+  type OwnExecutableRow,
+} from "@/lib/environment/move-own-executables";
 import {
   runEnvironmentMove,
   type EnvironmentMoveAcceptance,
@@ -22,32 +29,39 @@ import { environmentMutationKeys } from "@/lib/query-keys";
 
 const METHOD = "environment.move.start";
 
-const MOVE_READS = ["environment.status", "environment.move.plan"] as const;
+/** The saves are handed over once, after the last (`saveOwnExecutables`). */
+const NO_HAND_OVER = (): Promise<void> => Promise.resolve();
 
 interface PressedMove {
   readonly operation: EnvironmentCloud | null;
   readonly client: HostClient<HostRpcRegistry> | null;
 }
 
-/** A failure toasts `errorMessage`; `null` leaves it to the surface's inline line. */
+/**
+ * What Accept sends: the acceptance, and the setup scripts the app saves into the target
+ * once the staged plan matches, with the executables the stage answers
+ * (`saveOwnExecutables`). A save that does not land posts no acceptance.
+ */
+export interface MoveStartRequest extends EnvironmentMoveAcceptance {
+  readonly ownExecutables: readonly OwnExecutableRow[];
+}
+
+/** A failure toasts `errorMessage`'s line for it; `null` leaves it to the surface's inline line. */
 export function useEnvironmentMoveStartMutation(
   client: HostClient<HostRpcRegistry> | null,
-  errorMessage: string | null,
-): UseMutationResult<
-  EnvironmentMoveResult,
-  HostRpcError,
-  EnvironmentMoveAcceptance
-> {
+  errorMessage: ((error: HostRpcError) => string) | null,
+): UseMutationResult<EnvironmentMoveResult, HostRpcError, MoveStartRequest> {
   const queryClient = useQueryClient();
   const cloud = useEnvironmentCloud();
+  const handOver = useEnvironmentHandOver();
   return usePressCapturedMutation<
     EnvironmentMoveResult,
     HostRpcError,
-    EnvironmentMoveAcceptance,
+    MoveStartRequest,
     PressedMove
   >(() => ({ operation: cloud === null ? null : cloud(), client }), {
     mutationKey: environmentMutationKeys.moveStart(),
-    mutationFn: (accepted, pressed) =>
+    mutationFn: ({ ownExecutables, ...accepted }, pressed) =>
       withHostQueryErrorBoundary(METHOD, async () => {
         const { operation, client: pressedClient } = pressed;
         cloudVerdictPreflight(METHOD)();
@@ -65,16 +79,35 @@ export function useEnvironmentMoveStartMutation(
             },
             operation,
             accepted,
+            (staged) =>
+              saveOwnExecutables(
+                pressedClient,
+                {
+                  operation,
+                  send: beginEnvironmentCloudOperation(
+                    () => operation,
+                    NO_HAND_OVER,
+                  ),
+                  handOver,
+                },
+                accepted.target.environmentId,
+                {
+                  rows: ownExecutables,
+                  executables:
+                    "executables" in staged ? (staged.executables ?? []) : [],
+                },
+              ),
           );
         } catch (error) {
           throw environmentCloudHostError(METHOD, error);
         }
       }),
-    onSettled: () => {
-      void invalidateEnvironmentReads(queryClient, MOVE_READS);
+    onSettled: (_data, _error, accepted) => {
+      refreshComputerPlacementReads(queryClient, accepted.hostId);
+      void invalidateEnvironmentReads(queryClient, ["environment.move.plan"]);
     },
     onError: (error) => {
-      if (errorMessage !== null) toastFromHostError(error, errorMessage);
+      if (errorMessage !== null) toastFromHostError(error, errorMessage(error));
     },
   });
 }

@@ -6,7 +6,13 @@ import {
   type HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { toastFromHostError } from "@/lib/host-error-toast";
-import type { ConfigShellProbeResponse } from "@traycer/protocol/host/config/index";
+import type {
+  ConfigEnvDeleteRequest,
+  ConfigEnvDeleteResponse,
+  ConfigEnvSetRequest,
+  ConfigEnvSetResponse,
+  ConfigShellProbeResponse,
+} from "@traycer/protocol/host/config/index";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mutation";
@@ -26,6 +32,15 @@ import {
 } from "@/components/settings/panels/shell/shell-save-selection";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
+  failedOnPress,
+  pendingOnPress,
+  pressEndedError,
+  sendOnPress,
+  useWritePress,
+  writePressEnded,
+  type WritePress,
+} from "@/hooks/use-write-press";
+import {
   captureSettingsSaveOrigin,
   type SettingsSaveOrigin,
 } from "@/lib/environment/settings-save-origin";
@@ -36,13 +51,14 @@ import {
   type PrepareSettingsSave,
 } from "@/hooks/environment/use-settings-save";
 import {
-  everyAnswerProposes,
   sendFollowedSave,
+  SettingsSaveSignInEndedError,
   type PendingSettingsSave,
 } from "@/lib/environment/settings-save-follow";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 
 interface PressedEnvRename {
+  readonly write: WritePress;
   readonly prepare: PrepareSettingsSave;
   readonly origin: SettingsSaveOrigin;
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -60,6 +76,34 @@ interface PressedEnvRename {
 const SHELL_LIST_STALE_MS = Number.POSITIVE_INFINITY;
 
 const SAVED_KINDS = ["shell", "variable"] as const;
+
+// A variable the service saved is answered as the host answers one it saved.
+function envSetAnswer(request: ConfigEnvSetRequest): ConfigEnvSetResponse {
+  return { key: request.key, value: request.value };
+}
+
+function envDeleteAnswer(
+  request: ConfigEnvDeleteRequest,
+): ConfigEnvDeleteResponse {
+  return { key: request.key, deleted: true };
+}
+
+/**
+ * A save prepared after an earlier leg of its press may have left. Refused
+ * because the press's sign-in ended, it fails as that press, judged by what
+ * the press sent rather than as a save nothing of was sent.
+ */
+function laterLegSave(
+  write: WritePress,
+  method: string,
+  pending: PendingSettingsSave,
+): PendingSettingsSave {
+  return pending.kind === "refused" &&
+    pending.error instanceof SettingsSaveSignInEndedError &&
+    writePressEnded(write)
+    ? { kind: "refused", error: pressEndedError(write, method, null, null) }
+    : pending;
+}
 
 /**
  * The Shell panel over the selected host's own config RPC.
@@ -130,7 +174,7 @@ export function useRpcShellConfigController(props: {
           sentOn.getActiveHostId(),
           pressedOn,
         ),
-      proposes: everyAnswerProposes,
+      answerSaved: ({ send }) => send(),
     },
     mutationKey: configMutationKeys.shellSet(),
     errorMessage: "Couldn't update the shell configuration",
@@ -146,7 +190,7 @@ export function useRpcShellConfigController(props: {
           sentOn.getActiveHostId(),
           pressedOn,
         ),
-      proposes: everyAnswerProposes,
+      answerSaved: ({ send }) => send(),
     },
     mutationKey: configMutationKeys.shellReset(),
     errorMessage: "Couldn't use the system default shell",
@@ -162,7 +206,7 @@ export function useRpcShellConfigController(props: {
           sentOn.getActiveHostId(),
           pressedOn,
         ),
-      proposes: everyAnswerProposes,
+      answerSaved: ({ send }) => send(),
     },
     mutationKey: configMutationKeys.shellAdd(),
     errorMessage: "Couldn't add that shell",
@@ -178,7 +222,7 @@ export function useRpcShellConfigController(props: {
           sentOn.getActiveHostId(),
           pressedOn,
         ),
-      proposes: everyAnswerProposes,
+      answerSaved: ({ send }) => send(),
     },
     mutationKey: configMutationKeys.shellRemove(),
     errorMessage: "Couldn't remove that shell",
@@ -194,7 +238,7 @@ export function useRpcShellConfigController(props: {
           sentOn.getActiveHostId(),
           pressedOn,
         ),
-      proposes: everyAnswerProposes,
+      answerSaved: ({ send }) => send(),
     },
     mutationKey: configMutationKeys.shellRevertArgs(),
     errorMessage: "Couldn't restore the default flags",
@@ -211,7 +255,7 @@ export function useRpcShellConfigController(props: {
           sentOn.getActiveHostId(),
           pressedOn,
         ),
-      proposes: everyAnswerProposes,
+      answerSaved: ({ request }) => Promise.resolve(envSetAnswer(request)),
     },
     mutationKey: configMutationKeys.envSet(),
     errorMessage: "Couldn't save the variable",
@@ -227,14 +271,16 @@ export function useRpcShellConfigController(props: {
           sentOn.getActiveHostId(),
           pressedOn,
         ),
-      proposes: everyAnswerProposes,
+      answerSaved: ({ request }) => Promise.resolve(envDeleteAnswer(request)),
     },
     mutationKey: configMutationKeys.envDelete(),
     errorMessage: "Couldn't remove the variable",
     invalidateMethods: ["config.env.list"],
   });
 
-  // Both host writes use one press's editor, sign-in classification and client.
+  // Both host writes use one press's sign-in, editor, sign-in classification
+  // and client, and each checks the press as it goes.
+  const pressWrite = useWritePress();
   const envRenameMutation = usePressCapturedMutation<
     void,
     HostRpcError,
@@ -247,6 +293,7 @@ export function useRpcShellConfigController(props: {
     { readonly hostId: string | null }
   >(
     () => ({
+      write: pressWrite(),
       prepare: prepareSave,
       origin: captureSettingsSaveOrigin(cloudSource),
       client,
@@ -255,7 +302,7 @@ export function useRpcShellConfigController(props: {
     {
       mutationKey: configMutationKeys.envRename(),
       mutationFn: async (rename, pressed) => {
-        const { client: pressedClient, hostId: sentOn } = pressed;
+        const { write, client: pressedClient, hostId: sentOn } = pressed;
         if (pressedClient === null) {
           // Normalized so `onError` always receives the `HostRpcError` shape the
           // toast helper reads, rather than a bare `Error` it cannot classify.
@@ -271,17 +318,37 @@ export function useRpcShellConfigController(props: {
           value: rename.value,
           executableWriteGrant: null,
         };
-        await sendFollowedSave(
-          await prepare({ method: "config.env.set", request: set }),
-          () => pressedClient.request("config.env.set", set),
-          everyAnswerProposes,
+        await failedOnPress(write, "config.env.set", null, async () =>
+          sendFollowedSave(
+            pendingOnPress(
+              write,
+              await prepare({ method: "config.env.set", request: set }),
+            ),
+            () =>
+              sendOnPress(write, "config.env.set", null, () =>
+                pressedClient.request("config.env.set", set),
+              ),
+            () => Promise.resolve(envSetAnswer(set)),
+          ),
         );
         if (rename.oldKey.length === 0) return;
         const remove = { key: rename.oldKey };
-        await sendFollowedSave(
-          await prepare({ method: "config.env.delete", request: remove }),
-          () => pressedClient.request("config.env.delete", remove),
-          everyAnswerProposes,
+        await failedOnPress(write, "config.env.delete", null, async () =>
+          sendFollowedSave(
+            pendingOnPress(
+              write,
+              laterLegSave(
+                write,
+                "config.env.delete",
+                await prepare({ method: "config.env.delete", request: remove }),
+              ),
+            ),
+            () =>
+              sendOnPress(write, "config.env.delete", null, () =>
+                pressedClient.request("config.env.delete", remove),
+              ),
+            () => Promise.resolve(envDeleteAnswer(remove)),
+          ),
         );
       },
       onMutate: () => ({ hostId: client?.getActiveHostId() ?? null }),

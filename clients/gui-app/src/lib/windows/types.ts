@@ -1,4 +1,16 @@
 import type {
+  LandingDraftProjectionEdit,
+  LandingRecoveryUpgrade,
+} from "@traycer-clients/shared/landing-draft-projection";
+import type {
+  LandingDraftLineage,
+  LandingDraftLineageEdit,
+} from "@traycer-clients/shared/landing-draft-lineage";
+import type {
+  RendererAccountRetirement,
+  RendererAccountRetirementStatus,
+} from "@traycer-clients/shared/auth/account-retirement";
+import type {
   GlobalShortcutId,
   GlobalShortcutIntent,
   GlobalShortcutStatus,
@@ -71,6 +83,7 @@ export interface DesktopPerWindowStateUpdateAcknowledgement {
 
 export interface DesktopPerWindowLandingDraft {
   readonly id: string;
+  readonly ownershipEpoch?: string;
   /**
    * Full editor JSON (hash-only image nodes, no base64). Crosses the IPC
    * boundary as opaque `DesktopJsonValue`; validated on parse, not via casts.
@@ -90,12 +103,28 @@ export interface DesktopPerWindowLandingDraft {
   readonly closed: boolean | null;
   /** The sandbox a given-back message was going to; present only while set. */
   readonly returnedSandbox?: DesktopJsonValue;
+  readonly workspaceSeedPending?: boolean;
+  readonly runSettingsKey?: string;
   /** Present, as `true`, only while nobody chose the draft's account. */
   readonly accountFollowsDefault?: boolean;
   /** The host the draft was opened for; present only while set. */
   readonly namedHostId?: string;
+  /** Host that owns or is adopting the mirrored row. */
+  readonly mirrorHostId?: string;
+  /** This window has edited content the owning host has not acknowledged. */
+  readonly localContentEdit?: true;
+  /** Identity of the current content edit, kept through a matching host ACK. */
+  readonly localContentEditId?: string;
+  /** A window edit saved under a new ID by delivery reconciliation. */
+  readonly retainedEdit?: true;
   /** Source for rebuilding a setup log attachment on the receiving sandbox. */
   readonly sandboxSetupFixFile?: DesktopJsonValue;
+  /**
+   * A device-only draft (the task list's New task or New factory): its text
+   * and marker, `{ content, intro }`, with `content` above null so every
+   * reader that predates it drops the row.
+   */
+  readonly deviceOnly?: DesktopJsonValue;
   /** The offer that opened a setup draft; present only while set. */
   readonly sandboxSetupOrigin?: DesktopJsonValue;
   /** The new sandbox a setup draft was opened staged for; present only while set. */
@@ -104,11 +133,32 @@ export interface DesktopPerWindowLandingDraft {
 
 export interface DesktopPerWindowSnapshot {
   readonly revision?: number;
+  /** The last clear of local app state main applied to the landing drafts. */
+  readonly landingClearRevision?: number;
+  readonly landingDraftLineage?: LandingDraftLineage;
+  readonly landingDraftLineageOnly?: boolean;
+  readonly landingDraftOwnershipChange?: string;
+  readonly pendingLandingDraftId?: string;
+  /**
+   * The drafts main let back after holding them while the import ledger
+   * could not be read: a window that already shows its drafts adds these
+   * and changes nothing else.
+   */
+  readonly landingDraftsRestored?: readonly string[];
+  /** Content the existing fallback must still have for a recovery upgrade. */
+  readonly landingRecoveryUpgrades?: Readonly<
+    Record<string, LandingRecoveryUpgrade>
+  >;
+  /** Draft IDs consumed by a confirmed Send. */
+  readonly landingDraftsRemoved?: readonly string[];
   readonly epicTabs: readonly DesktopPerWindowEpicViewTab[];
   readonly activeTabId: string | null;
   readonly canvasByTabId: Readonly<Record<string, DesktopJsonValue>>;
   readonly landingDrafts: readonly DesktopPerWindowLandingDraft[];
   readonly activeLandingDraftId: string | null;
+  readonly organizationLayoutRevision?: number;
+  /** An account-authority notice reconciles just the organization fields. */
+  readonly organizationLayoutOnly?: boolean;
   readonly tabStripLayout?: DesktopJsonValue | null;
   readonly activeRoute?: string | null;
 }
@@ -117,8 +167,11 @@ export interface DesktopPerWindowStatePatch {
   readonly epicTabs?: readonly DesktopPerWindowEpicViewTab[];
   readonly activeTabId?: string | null;
   readonly canvasByTabId?: Readonly<Record<string, DesktopJsonValue>>;
+  readonly landingLineageEdits?: readonly LandingDraftLineageEdit[];
+  readonly landingDraftEdits?: readonly LandingDraftProjectionEdit<DesktopPerWindowLandingDraft>[];
   readonly landingDrafts?: readonly DesktopPerWindowLandingDraft[];
   readonly activeLandingDraftId?: string | null;
+  readonly organizationLayoutRevision?: number;
   readonly tabStripLayout?: DesktopJsonValue | null;
   readonly activeRoute?: string | null;
 }
@@ -134,17 +187,75 @@ export type DesktopLocalAuthSessionRestoreResult =
   | "superseded"
   | "unavailable";
 
+export interface DesktopProvisionalAvatar {
+  readonly userName: string;
+  readonly avatarUrl: string | null;
+}
+
+export interface DesktopLocalAuthSessionExpected {
+  readonly userId: string;
+  readonly token: string;
+  /** Null withdraws the cached presentation. Omission contributes no evidence. */
+  readonly provisionalAvatar?: DesktopProvisionalAvatar | null;
+}
+
 export interface DesktopAuthSessionProfile {
   readonly userId: string;
   readonly userName: string;
   readonly email: string;
+  readonly provisionalAvatar?: DesktopProvisionalAvatar | null;
 }
 
 export interface DesktopAuthSessionSnapshot {
   readonly status: DesktopAuthSessionStatus;
   readonly token: string | null;
   readonly profile: DesktopAuthSessionProfile | null;
+  /**
+   * The credential session this snapshot commits, assigned by main when the
+   * set begins. `0` is no committed credential. A retirement names the version
+   * it captured, so a later session of the same account is a different one.
+   */
+  readonly credentialVersion: number;
 }
+
+/** One device-flow presentation owned by the window that started it. */
+export interface DesktopAuthAttempt {
+  readonly ownerWindowId: string | null;
+  readonly attemptId: string;
+}
+
+export type DesktopAuthPresentation = DesktopAuthAttempt & {
+  readonly kind: "signing-in" | "idle";
+};
+
+export interface DesktopCredentialEnd {
+  readonly accountId: string;
+  readonly token: string;
+  readonly committedToken: string | null;
+  readonly retired: boolean;
+}
+
+/** Main's committed session and the attempt showing when a window joins. */
+export interface DesktopAuthProjection extends DesktopAuthSessionSnapshot {
+  /**
+   * Main's own verdict on the bearer: a signed-in session whose verification
+   * was revoked stays signed-in with this false. Absent from a shell that
+   * predates it, which counts as unverified.
+   */
+  readonly verified?: boolean;
+  readonly credentialEnd?: DesktopCredentialEnd;
+  readonly established?: boolean;
+  readonly attempt?: DesktopAuthAttempt | null;
+}
+
+/** Local buckets to remove after main retires a credential. */
+export type DesktopAccountRetirement =
+  | {
+      readonly accountId: string;
+      readonly legacyEmail: string | null;
+      readonly retirementId?: string | undefined;
+    }
+  | { readonly accountHash: string };
 
 /**
  * Why main refused to adopt a renderer-pushed auth session. Every value is a
@@ -163,7 +274,7 @@ export type DesktopAuthSessionRefusalReason =
   | "subject-mismatch";
 
 export type DesktopAuthSessionSetResult =
-  | { readonly outcome: "accepted" }
+  | { readonly outcome: "accepted"; readonly credentialVersion: number }
   | {
       readonly outcome: "refused";
       readonly reason: DesktopAuthSessionRefusalReason;
@@ -1000,12 +1111,11 @@ export interface DesktopWindowsBridge {
     };
   };
   authSession: {
-    get(): Promise<DesktopAuthSessionSnapshot>;
+    get(): Promise<DesktopAuthProjection>;
     /** Absent on older shells; only main's stored pair can establish local identity. */
-    restoreLocal?(expected: {
-      readonly userId: string;
-      readonly token: string;
-    }): Promise<DesktopLocalAuthSessionRestoreResult>;
+    restoreLocal?(
+      expected: DesktopLocalAuthSessionExpected,
+    ): Promise<DesktopLocalAuthSessionRestoreResult>;
     set(
       snapshot: DesktopAuthSessionSnapshot,
     ): Promise<DesktopAuthSessionSetResult>;
@@ -1053,5 +1163,23 @@ export interface DesktopWindowsBridge {
     ): {
       dispose(): void;
     };
+    onPresentation?(handler: (presentation: DesktopAuthPresentation) => void): {
+      dispose(): void;
+    };
+    /**
+     * Named retirement fan-out. The payload is the account id. Optional for
+     * the same reason as `onVerificationRevoked`.
+     */
+    onAccountRetired?(
+      handler: (retirement: DesktopAccountRetirement) => void,
+    ): {
+      dispose(): void;
+    };
+    readonly readAccountRetirements?: () => Promise<
+      readonly RendererAccountRetirementStatus[] | null
+    >;
+    readonly acknowledgeAccountRetirements?: (
+      receipts: readonly RendererAccountRetirement[],
+    ) => Promise<void>;
   };
 }

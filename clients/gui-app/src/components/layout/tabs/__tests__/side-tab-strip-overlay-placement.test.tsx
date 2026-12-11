@@ -1,9 +1,9 @@
 /**
  * Overlay placement: the real `SideTabStrip` provides `ColumnEdgeContext`
- * with its own edge, and the strip's real Notifications drawer (`SideStripNavRows`,
- * top block) and real `UserMenu` (foot's account row) must actually read it
- * through that boundary - a context wired at the wrong layer would still pass
- * a unit test on the hook alone. Everything else in the strip (rows, keybinding
+ * with its own edge, and the strip's real notifications bell (top controls),
+ * real task rows and real `UserMenu` (foot's account row) must actually read
+ * it through that boundary - a context wired at the wrong layer would still
+ * pass a unit test on the hook alone. Everything else in the strip (keybinding
  * registration, indicator batching) is `side-tab-strip.test.tsx`'s concern and
  * is stubbed here exactly as it is there.
  */
@@ -30,6 +30,7 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { IHostMessenger } from "@traycer-clients/shared/host-transport/host-messenger";
+import { MobileStripFormContext } from "@/components/layout/tabs/mobile-strip-form-context";
 import { SideTabStrip } from "@/components/layout/tabs/side-strip/side-tab-strip";
 import {
   HeaderIdentity,
@@ -167,7 +168,10 @@ vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
   return {
     ...actual,
-    useHostClient: () => ({ getActiveHostId: () => "host-a" }),
+    useHostClient: () => ({
+      getActiveHostId: () => "host-a",
+      onChange: () => () => undefined,
+    }),
   };
 });
 vi.mock("@/hooks/epic/use-epic-activity-status", async (importOriginal) => {
@@ -233,6 +237,7 @@ function makeMessengerFactory(): (args: {
             sessions: null,
             updatesExternallyManaged: null,
             previousExit: null,
+            recordsHub: false,
           }),
       },
     });
@@ -336,7 +341,7 @@ describe("<SideTabStrip /> real overlay placement, right edge (D7)", () => {
     resetSharedState();
   });
 
-  it("opens the Inbox drawer and the user menu toward the content (side=left, align=start/end)", async () => {
+  it("opens the bell's notifications and the user menu toward the content (side=left, align=start/end)", async () => {
     renderHarness(
       <WindowsBridgeContext.Provider
         value={{ bridge: null, hasHydrated: true }}
@@ -351,20 +356,19 @@ describe("<SideTabStrip /> real overlay placement, right edge (D7)", () => {
     // `null`) at the same tree position as the `Tooltip` it replaces, so React
     // unmounts and remounts the button - a captured reference before the open
     // click is detached by the time this closes it.
-    fireEvent.pointerDown(screen.getByTestId("side-strip-inbox"));
-    fireEvent.click(screen.getByTestId("side-strip-inbox"));
+    fireEvent.pointerDown(screen.getByTestId("notifications-bell"));
+    fireEvent.click(screen.getByTestId("notifications-bell"));
     await screen.findByTestId("notifications-popover");
-    // The drawer shares the same open state the bell reads elsewhere.
-    expect(useNotificationsPopoverStore.getState().open).toBe(true);
-    const drawer = screen.getByTestId("side-strip-inbox-drawer");
-    expect(drawer.getAttribute("data-side")).toBe("left");
-    expect(drawer.getAttribute("data-align")).toBe("start");
+    // The bell sits in the strip's top controls, so its notifications hang
+    // from its top edge.
+    const center = popoverContentFor("notifications-popover");
+    expect(center.getAttribute("data-side")).toBe("left");
+    expect(center.getAttribute("data-align")).toBe("start");
 
-    fireEvent.click(screen.getByTestId("side-strip-inbox"));
+    fireEvent.click(screen.getByTestId("notifications-bell"));
     await waitFor(() => {
       expect(screen.queryByTestId("notifications-popover")).toBeNull();
     });
-    expect(useNotificationsPopoverStore.getState().open).toBe(false);
 
     const userTrigger = screen.getByTestId("user-menu-trigger");
     // The account row's trigger is a custom Radix trigger: it opens on Radix's
@@ -375,7 +379,7 @@ describe("<SideTabStrip /> real overlay placement, right edge (D7)", () => {
     expect(menu.getAttribute("data-align")).toBe("end");
   });
 
-  it("opens the Inbox drawer toward the content on the opposite edge (side=right, align=start)", async () => {
+  it("opens the bell's notifications toward the content on the opposite edge (side=right, align=start)", async () => {
     renderHarness(
       <WindowsBridgeContext.Provider
         value={{ bridge: null, hasHydrated: true }}
@@ -385,12 +389,12 @@ describe("<SideTabStrip /> real overlay placement, right edge (D7)", () => {
     );
     await screen.findByTestId("side-tab-strip");
 
-    fireEvent.pointerDown(screen.getByTestId("side-strip-inbox"));
-    fireEvent.click(screen.getByTestId("side-strip-inbox"));
+    fireEvent.pointerDown(screen.getByTestId("notifications-bell"));
+    fireEvent.click(screen.getByTestId("notifications-bell"));
     await screen.findByTestId("notifications-popover");
-    const drawer = screen.getByTestId("side-strip-inbox-drawer");
-    expect(drawer.getAttribute("data-side")).toBe("right");
-    expect(drawer.getAttribute("data-align")).toBe("start");
+    const center = popoverContentFor("notifications-popover");
+    expect(center.getAttribute("data-side")).toBe("right");
+    expect(center.getAttribute("data-align")).toBe("start");
   });
 });
 
@@ -416,6 +420,16 @@ function openAlphaTab(): void {
 function hoverIn(trigger: HTMLElement): void {
   fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
   fireEvent.mouseEnter(trigger);
+}
+
+/**
+ * The task list row around a tab element: the card's trigger is the whole
+ * row, and `mouseenter` does not bubble from the tab element inside it.
+ */
+function taskListRowOf(tabElement: HTMLElement): HTMLElement {
+  const row = tabElement.closest<HTMLElement>("[data-task-list-row]");
+  if (row === null) throw new Error("expected a task list row");
+  return row;
 }
 
 describe("<SideTabStrip /> the sides its overlays open on, per edge (D7)", () => {
@@ -445,20 +459,17 @@ describe("<SideTabStrip /> the sides its overlays open on, per edge (D7)", () =>
           <SideTabStrip edge={edge} ownsTitleBar={false} />
         </WindowsBridgeContext.Provider>,
       );
-      const row = await screen.findByTestId("tab-epic-e-alpha");
-      // After the strip has mounted on real timers: the card's open delay is
-      // the only clock this test needs to drive.
-      vi.useFakeTimers({ shouldAdvanceTime: true });
-      expect(screen.queryByTestId("side-tab-hover-card")).toBeNull();
+      const row = taskListRowOf(await screen.findByTestId("tab-epic-e-alpha"));
+      expect(screen.queryByTestId("task-row-hover-card")).toBeNull();
 
-      hoverIn(row);
+      // The task list's cards open with no wait.
       act(() => {
-        vi.advanceTimersByTime(1000);
+        hoverIn(row);
       });
 
       // The row's own card, read off the real strip: the edge it took its side
       // from is the one `SideTabStrip` provided, not one this test wrote.
-      const card = screen.getByTestId("side-tab-hover-card");
+      const card = screen.getByTestId("task-row-hover-card");
       expect(card.getAttribute("data-side")).toBe(side);
       expect(card.getAttribute("data-align")).toBe("start");
     },
@@ -526,11 +537,17 @@ function setSideStripView(view: "layered" | "activity"): void {
   });
 }
 
+/**
+ * The phone shell's strip lists the open tabs rather than the task list, and
+ * its rows' cards are the ones that follow the side strip view.
+ */
 async function dwellOnAlphaRow(): Promise<void> {
   openAlphaTab();
   renderHarness(
     <WindowsBridgeContext.Provider value={{ bridge: null, hasHydrated: true }}>
-      <SideTabStrip edge="left" ownsTitleBar={false} />
+      <MobileStripFormContext.Provider value="expanded">
+        <SideTabStrip edge="left" ownsTitleBar={false} />
+      </MobileStripFormContext.Provider>
     </WindowsBridgeContext.Provider>,
   );
   const row = await screen.findByTestId("tab-epic-e-alpha");
@@ -541,7 +558,7 @@ async function dwellOnAlphaRow(): Promise<void> {
   });
 }
 
-describe("<SideTabStrip /> a task row's hover card, by view", () => {
+describe("<SideTabStrip /> an open tab's hover card in the phone shell, by view", () => {
   beforeEach(() => {
     resetSharedState();
     signIn();

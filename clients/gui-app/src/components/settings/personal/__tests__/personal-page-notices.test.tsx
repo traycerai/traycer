@@ -4,12 +4,24 @@
 const scopeOverrides = vi.hoisted((): { current: Record<string, unknown> } => ({
   current: {},
 }));
-vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
-  const { hostScopeFixture } =
-    await import("@/components/settings/host-scope/host-scope-fixture");
-  const useHostScope = () => hostScopeFixture(scopeOverrides.current);
-  return { useHostScope, usePersonalHostScope: useHostScope };
-});
+vi.mock(
+  "@/components/settings/host-scope/use-host-scope",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/settings/host-scope/use-host-scope")
+      >();
+    const { hostScopeFixture } =
+      await import("@/components/settings/host-scope/host-scope-fixture");
+    const useHostScope = () => hostScopeFixture(scopeOverrides.current);
+    return {
+      ...actual,
+      useHostScope,
+      usePersonalHostScope: useHostScope,
+      useHostScopeFor: useHostScope,
+    };
+  },
+);
 
 // The page's reads of Personal's id, notices and review sheet are the app's own
 // calls to authn through the real runtime's binding, with only its `auth`
@@ -40,10 +52,13 @@ vi.mock("@/lib/host", async (importOriginal) => {
   };
 });
 
-// Where the Review button asks Settings to go.
-const navigateToSettingsSectionMock = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/settings-navigation", () => ({
-  navigateToSettingsSection: navigateToSettingsSectionMock,
+// Whose computer the window's host is: the registry's answer, as the app reads it.
+const ownership = vi.hoisted(() => ({
+  value: "not-team" as "team" | "not-team" | "unknown",
+}));
+vi.mock("@/hooks/environment/use-window-host-is-team-computer", () => ({
+  useWindowHostOwnership: () => ownership.value,
+  usePhysicalHostOwnership: () => ownership.value,
 }));
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -62,10 +77,12 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import {
+  recordNegotiatedHostManifest,
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type {
+  EnvironmentNotice,
   EnvironmentReviewEntry,
   EnvironmentReviewEntryV12,
   EnvironmentStatusResponse,
@@ -96,8 +113,10 @@ import { useHostScope } from "@/components/settings/host-scope/use-host-scope";
 import { useScopedHostBinding } from "@/components/settings/host-scope/use-scoped-host-binding";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { EnvironmentSheetsHost } from "@/components/settings/move/environment-sheets-host";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { provider } from "@/components/settings/panels/permissions/__tests__/judge-test-support";
+import { BrowserAgentAccessGroup } from "@/components/settings/panels/browser-agent-access-group";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import {
@@ -107,6 +126,7 @@ import {
   type HostRpcRegistry,
 } from "@/lib/host";
 import type { SettingsSectionId } from "@/lib/settings-sections";
+import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 
@@ -117,9 +137,13 @@ afterEach(() => {
   resetNegotiatedManifests();
   scopeOverrides.current = {};
   hostMock.auth = null;
-  navigateToSettingsSectionMock.mockReset();
   toastErrorMock.mockReset();
-  useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+  ownership.value = "not-team";
+  useAuthStore.setState({
+    status: "signed-out",
+    contextMetadata: null,
+    shareableTeams: [],
+  });
 });
 
 function FakePanel(): ReactNode {
@@ -130,8 +154,21 @@ function FakePanel(): ReactNode {
   );
 }
 
+function PermissionsFakePanel(): ReactNode {
+  return (
+    <SettingsPanelShell title="Permissions" description="What agents may do.">
+      <button type="button">Open Rules</button>
+      <BrowserAgentAccessGroup />
+    </SettingsPanelShell>
+  );
+}
+
 interface FrameOptions {
   readonly section: SettingsSectionId;
+  /** Which source the page is read from: a Local row's computer, Personal, or the team. */
+  readonly pick: "local" | "personal" | "team";
+  /** The page's own content: a plain shell, or Permissions' Browser tab and one other control. */
+  readonly panel: "shell" | "permissions";
   readonly methods: readonly string[];
   /** The host id the window addresses; the notice's host id is compared to it. */
   readonly windowHostId: string;
@@ -145,6 +182,8 @@ interface FrameOptions {
 
 const SHELL_PAGE: FrameOptions = {
   section: "shell",
+  pick: "local",
+  panel: "shell",
   methods: ACCESS_METHODS,
   windowHostId: ACCESS_HOST_ID,
   runnerHost: null,
@@ -162,7 +201,6 @@ function authnLog(queryClient: QueryClient): AuthnLog {
   return { queryClient, requests: [], notices: 0, review: 0 };
 }
 
-// An Undo is recorded among the host's writes so "keep here, then undo everywhere" is ordered.
 function hostBackedAuthnAnswer(
   host: AccessHost,
   log: AuthnLog,
@@ -301,15 +339,29 @@ function renderPage(host: AccessHost, options: FrameOptions): AuthnLog {
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   const log = authnLog(queryClient);
-  recordNegotiatedHostMethods(options.windowHostId, options.methods);
+  if (options.pick !== "local") {
+    // Which source Personal reads waits on the window host's negotiated
+    // `environment.status` version, which a bare method list does not carry.
+    recordNegotiatedHostManifest(
+      options.windowHostId,
+      Object.fromEntries(
+        options.methods.map((method) => [
+          method,
+          { major: 1, minor: method === "environment.status" ? 1 : 0 },
+        ]),
+      ),
+    );
+  } else {
+    recordNegotiatedHostMethods(options.windowHostId, options.methods);
+  }
   const { auth } = createFakeEnvironmentCloudServices({
     listEnvironments: () =>
       Promise.resolve({
         kind: "ok" as const,
-        list: { environments: PERSONAL_ENVIRONMENTS },
+        list: { environments: ACCOUNT_ENVIRONMENTS },
       }),
     transport: createFakeEnvironmentCloudTransport({
-      environments: () => PERSONAL_ENVIRONMENTS,
+      environments: () => ACCOUNT_ENVIRONMENTS,
       onRequest: (request) => {
         log.requests.push(request);
         return (
@@ -325,14 +377,10 @@ function renderPage(host: AccessHost, options: FrameOptions): AuthnLog {
   useAuthStore.setState({
     status: "signed-in",
     contextMetadata: { userId: "user-me", username: "user-me" },
+    shareableTeams: [{ teamId: "team-a", slug: "acme", avatarUrl: null }],
   });
-  // These cases are about a host's own pages, which a Local row reads.
   useSettingsEnvironmentPickStore.setState({
-    pick: {
-      kind: "local",
-      hostId: options.windowHostId,
-      hostName: ACCESS_HOST_NAME,
-    },
+    pick: pickOf(options),
   });
   scopeOverrides.current = {
     host: hostScopeOptionFixture({
@@ -344,9 +392,16 @@ function renderPage(host: AccessHost, options: FrameOptions): AuthnLog {
     client: host.client,
   };
   const page: ReactNode = (
-    <PersonalPageFrame section={options.section}>
-      <FakePanel />
-    </PersonalPageFrame>
+    <>
+      <PersonalPageFrame section={options.section}>
+        {options.panel === "permissions" ? (
+          <PermissionsFakePanel />
+        ) : (
+          <FakePanel />
+        )}
+      </PersonalPageFrame>
+      <EnvironmentSheetsHost />
+    </>
   );
   render(
     <QueryClientProvider client={queryClient}>
@@ -362,7 +417,18 @@ function renderPage(host: AccessHost, options: FrameOptions): AuthnLog {
   return log;
 }
 
-const PERSONAL_ENVIRONMENTS: EnvironmentDescriptorV11[] = [
+function pickOf(options: FrameOptions): EnvironmentPick {
+  if (options.pick === "personal") return { kind: "personal" };
+  if (options.pick === "team") return { kind: "team", environmentId: TEAM_ID };
+  return {
+    kind: "local",
+    hostId: options.windowHostId,
+    hostName: ACCESS_HOST_NAME,
+  };
+}
+
+const TEAM_ID = "environment-team";
+const ACCOUNT_ENVIRONMENTS: EnvironmentDescriptorV11[] = [
   {
     environmentId: "environment-personal",
     ownerKind: "user" as const,
@@ -373,6 +439,17 @@ const PERSONAL_ENVIRONMENTS: EnvironmentDescriptorV11[] = [
     kind: "personal" as const,
     hostCount: 1,
     providerHandle: null,
+  },
+  {
+    environmentId: "environment-team",
+    ownerKind: "organization" as const,
+    ownerId: "team-a",
+    roomId: "room-team",
+    label: "Acme",
+    effectiveRole: "admin" as const,
+    kind: "team" as const,
+    hostCount: 1,
+    providerHandle: "acme",
   },
 ];
 
@@ -386,21 +463,6 @@ function renderUndoAuthnPage(code: string): EnvironmentTransportRequest[] {
         ? { status: 403, text: JSON.stringify({ code }) }
         : null,
   }).requests;
-}
-
-/** A held entry as an `environment.review@1.2` host sends it. */
-function heldCommandEntry(
-  overrides: Partial<EnvironmentReviewEntryV12>,
-): EnvironmentReviewEntryV12 {
-  return {
-    ...reviewEntryFixture({}),
-    command: null,
-    event: null,
-    description: null,
-    harness: null,
-    value: null,
-    ...overrides,
-  };
 }
 
 function hostWith(
@@ -614,123 +676,89 @@ describe("Undo on a notice", () => {
   });
 });
 
-describe("Keep this host's value", () => {
-  const KEEP = "Keep dev-box's value on dev-box";
+describe("A notice for a provider's variable", () => {
+  const PROVIDER_KEY = "claude-code:ANTHROPIC_BASE_URL";
 
-  it("keeps the current value on this host FIRST and undoes the change everywhere SECOND", async () => {
+  function claudeProvider(value: string) {
+    return {
+      ...provider("claude-code", []),
+      envOverrides: [{ key: "ANTHROPIC_BASE_URL", value }],
+    };
+  }
+
+  function providerNotice(
+    from: Partial<EnvironmentNotice>["from"],
+  ): EnvironmentNotice {
+    return noticeFixture({ kind: "env_override", key: PROVIDER_KEY, from });
+  }
+
+  const PROVIDERS_PAGE: FrameOptions = { ...SHELL_PAGE, section: "providers" };
+
+  it("from this host offers Undo and no Keep, and Undo sends only the undo", async () => {
     const host = hostWith(
       {},
       {
-        notices: [noticeFixture({ from: FROM_DEV_BOX })],
-        envEntries: [{ key: "LOG_LEVEL", value: "debug" }],
+        notices: [providerNotice(FROM_DEV_BOX)],
+        providers: [claudeProvider("http://proxy")],
       },
     );
-    renderPage(host, SHELL_PAGE);
+    const log = renderPage(host, PROVIDERS_PAGE);
 
-    fireEvent.click(await screen.findByRole("button", { name: KEEP }));
+    const row = await screen.findByTestId("personal-notice");
+    expect(row.textContent).toContain(
+      "ANTHROPIC_BASE_URL from dev-box now applies everywhere.",
+    );
+    await settled(log);
+    expect(within(row).queryByRole("button", { name: /^Keep / })).toBeNull();
+    expect(host.requestedMethods()).not.toContain(
+      "config.env.localOverride.set",
+    );
+
+    fireEvent.click(within(row).getByRole("button", { name: "Undo" }));
 
     await waitFor(() => {
-      expect(methodsOf(host)).toEqual([
-        "config.env.localOverride.set",
-        "environment.undo",
-      ]);
+      expect(methodsOf(host)).toEqual(["environment.undo"]);
     });
-    expect(host.requests).toEqual([
-      {
-        method: "config.env.localOverride.set",
-        params: {
-          target: { kind: "variable", key: "LOG_LEVEL" },
-          value: "debug",
-          executableWriteGrant: null,
-        },
-      },
-      {
-        method: "environment.undo",
-        params: { kind: "variable", key: "LOG_LEVEL", os: null },
-      },
+    expect(host.paramsOf("environment.undo")).toEqual([
+      { kind: "env_override", key: PROVIDER_KEY, os: null },
     ]);
-    expect(screen.queryByTestId("personal-notice-refusal")).toBeNull();
-  });
-
-  it("keeps the value on this host even when the undo is refused as stale, and says so", async () => {
-    const host = hostWith(
-      {},
-      {
-        notices: [noticeFixture({ from: FROM_DEV_BOX })],
-        envEntries: [{ key: "LOG_LEVEL", value: "debug" }],
-        undoAnswer: {
-          outcome: "stale",
-          currentRevision: 5,
-          changedBy: { kind: "dashboard" },
-        },
-      },
-    );
-    renderPage(host, SHELL_PAGE);
-
-    fireEvent.click(await screen.findByRole("button", { name: KEEP }));
-
-    expect(
-      (await screen.findByTestId("personal-notice-refusal")).textContent,
-    ).toBe(
-      "Kept on dev-box, but couldn't undo the change everywhere: LOG_LEVEL was changed again since.",
-    );
-    // The override stays: it was set, and nothing took it back.
-    expect(methodsOf(host)).toEqual([
+    expect(host.requestedMethods()).not.toContain(
       "config.env.localOverride.set",
-      "environment.undo",
-    ]);
-    expect(host.paramsOf("config.env.localOverride.clear")).toEqual([]);
-  });
-
-  it("does not undo anything when the host will not keep the value without a confirmation", async () => {
-    const host = hostWith(
-      {},
-      {
-        notices: [noticeFixture({ from: FROM_DEV_BOX })],
-        envEntries: [{ key: "LOG_LEVEL", value: "debug" }],
-        localOverrideNeedsGrant: true,
-      },
     );
-    renderPage(host, SHELL_PAGE);
-
-    fireEvent.click(await screen.findByRole("button", { name: KEEP }));
-
-    expect(
-      (await screen.findByTestId("personal-notice-refusal")).textContent,
-    ).toBe("Couldn't keep the value without your confirmation.");
-    expect(methodsOf(host)).toEqual(["config.env.localOverride.set"]);
   });
 
-  it("is offered only on the host the change came from", async () => {
+  it("from another host offers Undo and no Keep", async () => {
     const host = hostWith(
       {},
       {
         notices: [
-          noticeFixture({
-            from: { kind: "host", hostId: "host-b", hostLabel: "laptop" },
+          providerNotice({
+            kind: "host",
+            hostId: "host-b",
+            hostLabel: "laptop",
           }),
         ],
-        envEntries: [{ key: "LOG_LEVEL", value: "debug" }],
+        providers: [claudeProvider("http://proxy")],
       },
     );
-    const log = renderPage(host, SHELL_PAGE);
+    const log = renderPage(host, PROVIDERS_PAGE);
 
     const row = await screen.findByTestId("personal-notice");
-    expect(row.textContent).toContain("LOG_LEVEL from laptop");
+    expect(row.textContent).toContain("ANTHROPIC_BASE_URL from laptop");
     expect(within(row).getByRole("button", { name: "Undo" })).toBeTruthy();
     await settled(log);
     expect(within(row).queryByRole("button", { name: /^Keep / })).toBeNull();
   });
 
-  it("is not offered for a change made in the dashboard", async () => {
+  it("made in the dashboard offers Undo and no Keep", async () => {
     const host = hostWith(
       {},
       {
-        notices: [noticeFixture({ from: { kind: "dashboard" } })],
-        envEntries: [{ key: "LOG_LEVEL", value: "debug" }],
+        notices: [providerNotice({ kind: "dashboard" })],
+        providers: [claudeProvider("http://proxy")],
       },
     );
-    const log = renderPage(host, SHELL_PAGE);
+    const log = renderPage(host, PROVIDERS_PAGE);
 
     const row = await screen.findByTestId("personal-notice");
     await settled(log);
@@ -738,12 +766,12 @@ describe("Keep this host's value", () => {
     expect(within(row).queryByRole("button", { name: /^Keep / })).toBeNull();
   });
 
-  it("is not offered until the host's current value is read", async () => {
+  it("for a variable offers Undo and no Keep", async () => {
     const host = hostWith(
       {},
       {
         notices: [noticeFixture({ from: FROM_DEV_BOX })],
-        envEntries: [{ key: "OTHER", value: "x" }],
+        envEntries: [{ key: "LOG_LEVEL", value: "debug" }],
       },
     );
     const log = renderPage(host, SHELL_PAGE);
@@ -751,10 +779,10 @@ describe("Keep this host's value", () => {
     const row = await screen.findByTestId("personal-notice");
     await settled(log);
     expect(within(row).getByRole("button", { name: "Undo" })).toBeTruthy();
-    expect(within(row).queryByRole("button", { name: /^Keep / })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Keep / })).toBeNull();
   });
 
-  it("draws no row and no Keep for a change authn's list does not carry", async () => {
+  it("is not drawn for a change authn's list does not carry", async () => {
     const host = hostWith(
       {},
       { notices: [], envEntries: [{ key: "LOG_LEVEL", value: "debug" }] },
@@ -766,136 +794,6 @@ describe("Keep this host's value", () => {
     });
     await settled(log);
     expect(screen.queryByTestId("personal-notice")).toBeNull();
-    expect(screen.queryByRole("button", { name: /^Keep / })).toBeNull();
-  });
-
-  it("keeps a provider's variable as that provider's override", async () => {
-    const claude = {
-      ...provider("claude-code", []),
-      envOverrides: [{ key: "ANTHROPIC_BASE_URL", value: "http://proxy" }],
-    };
-    const host = hostWith(
-      {},
-      {
-        notices: [
-          noticeFixture({
-            kind: "env_override",
-            key: "claude-code:ANTHROPIC_BASE_URL",
-            from: FROM_DEV_BOX,
-          }),
-        ],
-        providers: [claude],
-      },
-    );
-    // Nothing else on the page reads the provider list: the Keep row reads
-    // the value itself.
-    renderPage(host, { ...SHELL_PAGE, section: "providers" });
-
-    expect(
-      (await screen.findByTestId("personal-notice")).textContent,
-    ).toContain("ANTHROPIC_BASE_URL from dev-box now applies everywhere.");
-    fireEvent.click(await screen.findByRole("button", { name: KEEP }));
-
-    await waitFor(() => {
-      expect(methodsOf(host)).toEqual([
-        "config.env.localOverride.set",
-        "environment.undo",
-      ]);
-    });
-    expect(host.paramsOf("config.env.localOverride.set")).toEqual([
-      {
-        target: {
-          kind: "env_override",
-          providerId: "claude-code",
-          key: "ANTHROPIC_BASE_URL",
-        },
-        value: "http://proxy",
-        executableWriteGrant: null,
-      },
-    ]);
-  });
-});
-
-describe("a Personal page's 'needs you' rows", () => {
-  it("says why a held command waits, and sends it to the host's retrospective sheet", async () => {
-    const host = hostWith(
-      {},
-      {
-        review: [
-          heldCommandEntry({
-            entryId: "entry-2",
-            kind: "shell",
-            key: "shell",
-            reason: "executable_entry",
-            command: "zsh -l",
-          }),
-        ],
-      },
-    );
-    renderPage(host, SHELL_PAGE);
-
-    const rows = await screen.findAllByTestId("personal-review-row");
-    expect(rows.map((row) => row.textContent)).toEqual([
-      expect.stringContaining(
-        "shell (shell) is what terminals and agents start in: zsh -l and is on hold until you choose",
-      ),
-    ]);
-    expect(
-      within(rows[0]).getByRole("button", { name: "Review" }),
-    ).toBeTruthy();
-
-    // A held command's opens the host's retrospective sheet.
-    fireEvent.click(within(rows[0]).getByRole("button", { name: "Review" }));
-    expect(navigateToSettingsSectionMock).not.toHaveBeenCalled();
-    expect(useRetrospectiveSheetStore.getState()).toMatchObject({
-      open: true,
-      target: { hostId: ACCESS_HOST_ID, hostName: ACCESS_HOST_NAME },
-    });
-  });
-
-  it("words a held variable from a host that sends none by what it changes", async () => {
-    const host = hostWith(
-      {},
-      {
-        review: [
-          heldCommandEntry({
-            entryId: "entry-1",
-            kind: "variable",
-            key: "SHELL_INIT",
-            reason: "executable_entry",
-          }),
-        ],
-      },
-    );
-    renderPage(host, SHELL_PAGE);
-
-    const rows = await screen.findAllByTestId("personal-review-row");
-    expect(rows.map((row) => row.textContent)).toEqual([
-      expect.stringContaining(
-        "SHELL_INIT (variable) changes how programs start and is on hold until you choose",
-      ),
-    ]);
-  });
-
-  it("shows only the rows of this page's kinds", async () => {
-    const host = hostWith(
-      {},
-      {
-        review: [
-          reviewEntryFixture({ kind: "variable", key: "DATABASE_URL" }),
-          reviewEntryFixture({
-            entryId: "entry-2",
-            kind: "mcp_server",
-            key: "linear",
-          }),
-        ],
-      },
-    );
-    renderPage(host, SHELL_PAGE);
-
-    const rows = await screen.findAllByTestId("personal-review-row");
-    expect(rows).toHaveLength(1);
-    expect(rows[0].textContent).toContain("DATABASE_URL");
   });
 });
 
@@ -937,5 +835,118 @@ describe("a team's host on a Personal page", () => {
     await settled(log);
     expect(edit.closest("[inert]")).toBeNull();
     expect(screen.queryByTestId("team-owned-line")).toBeNull();
+  });
+});
+
+describe("Memories through a computer", () => {
+  const MEMORIES_PAGE: FrameOptions = {
+    ...SHELL_PAGE,
+    section: "agent-memories",
+  };
+
+  it("puts the page in an inert region under the team line on a team's computer", async () => {
+    renderPage(
+      hostWith({ principal: { kind: "team", teamName: "Acme" } }, {}),
+      MEMORIES_PAGE,
+    );
+
+    const line = await screen.findByTestId("team-owned-line");
+    expect(line.closest("[inert]")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Edit the page" }).closest("[inert]"),
+    ).not.toBeNull();
+  });
+
+  it("puts the page in an inert region under the update line on a computer that predates these settings", async () => {
+    renderPage(hostWith({}, {}), {
+      ...MEMORIES_PAGE,
+      methods: ["host.status"],
+    });
+
+    const line = await screen.findByTestId("personal-page-read-only");
+    expect(line.closest("[inert]")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Edit the page" }).closest("[inert]"),
+    ).not.toBeNull();
+  });
+
+  it("lists an agent memory's convergence notice with Undo on a computer that runs Personal", async () => {
+    const host = hostWith(
+      {},
+      { notices: [noticeFixture({ kind: "agent_memory", key: "memory" })] },
+    );
+    renderPage(host, MEMORIES_PAGE);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+
+    await waitFor(() => {
+      expect(host.paramsOf("environment.undo")).toEqual([
+        { kind: "agent_memory", key: "memory", os: null },
+      ]);
+    });
+  });
+});
+
+describe("Permissions through a computer", () => {
+  const PERMISSIONS_PAGE: FrameOptions = {
+    ...SHELL_PAGE,
+    section: "permissions",
+    panel: "permissions",
+  };
+  const BROWSER_SWITCH = "Let agents use the in-app browser";
+
+  it("puts the Browser group in an inert region under the team line on a team's computer, and leaves the rest of the page editable", async () => {
+    renderPage(
+      hostWith({ principal: { kind: "team", teamName: "Acme" } }, {}),
+      PERMISSIONS_PAGE,
+    );
+
+    const line = await screen.findByTestId("team-owned-line");
+    expect(line.closest("[inert]")).toBeNull();
+    expect(
+      screen.getByRole("switch", { name: BROWSER_SWITCH }).closest("[inert]"),
+    ).not.toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Open Rules" }).closest("[inert]"),
+    ).toBeNull();
+  });
+
+  it("puts the Browser group in an inert region under the update line on a computer that predates these settings", async () => {
+    renderPage(hostWith({}, {}), {
+      ...PERMISSIONS_PAGE,
+      methods: ["host.status"],
+    });
+
+    const line = await screen.findByTestId("personal-page-read-only");
+    expect(line.closest("[inert]")).toBeNull();
+    expect(
+      screen.getByRole("switch", { name: BROWSER_SWITCH }).closest("[inert]"),
+    ).not.toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Open Rules" }).closest("[inert]"),
+    ).toBeNull();
+  });
+
+  it("lists a browser agent access notice with Undo on a computer that runs Personal, and leaves the Browser group editable", async () => {
+    const host = hostWith(
+      {},
+      {
+        notices: [
+          noticeFixture({ kind: "browser_agent_access", key: "browser" }),
+        ],
+      },
+    );
+    renderPage(host, PERMISSIONS_PAGE);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+
+    await waitFor(() => {
+      expect(host.paramsOf("environment.undo")).toEqual([
+        { kind: "browser_agent_access", key: "browser", os: null },
+      ]);
+    });
+    expect(
+      screen.getByRole("switch", { name: BROWSER_SWITCH }).closest("[inert]"),
+    ).toBeNull();
   });
 });

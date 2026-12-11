@@ -1,4 +1,5 @@
 import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
+import { type DesktopDraftDelivery } from "@/lib/persist/landing-sends-port";
 import {
   decodePendingSandboxObservation,
   pendingSandboxOperationResultCurrent,
@@ -6,6 +7,7 @@ import {
   type PendingSandboxPresence,
 } from "@/lib/sandboxes/pending-sandbox-observation";
 import { create } from "zustand";
+import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import { createJSONStorage, persist } from "zustand/middleware";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
@@ -13,7 +15,7 @@ import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic
 import type { ChatQueueDeliveryPolicy } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
-  CreateChatRequestV14,
+  CreateChatRequestV15,
   CreateChatForkSourceV11,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
@@ -36,6 +38,11 @@ import {
   type StagedSandbox,
 } from "@/stores/composer/staged-sandbox-store";
 import { recordMapStorageKey } from "@/lib/persist/keys";
+import {
+  desktopUndeliveredSends,
+  readUndeliveredSend,
+  requireUndeliveredSendsLoaded,
+} from "@/lib/persist/undelivered-sends-port";
 import {
   createPendingSendStorage,
   requestPendingDispatchRetry,
@@ -76,6 +83,7 @@ export type PendingSandboxSendRequest =
       readonly kind: "chat";
       readonly parentId: string | null;
       readonly placement: ExplicitTilePlacement | null;
+      readonly browserAnnotations?: readonly BrowserAnnotationRecord[];
     }
   /**
    * A terminal on the sandbox, in place of an agent (`Open terminal
@@ -106,11 +114,16 @@ export interface PendingSandboxSendDelivery {
 
 /** The exact request remains replayable even after the account's stage is cleared. */
 export interface PendingSandboxSendDispatch {
-  readonly input: CreateChatRequestV14 & { readonly settings: ChatRunSettings };
+  readonly input: CreateChatRequestV15 & { readonly settings: ChatRunSettings };
   readonly delivery: PendingSandboxSendDelivery;
   /** A transport failure cannot say whether the host accepted the request. */
   readonly status: "sending" | "uncertain";
   readonly blocker?: PendingSendBlocker;
+  /**
+   * The server's failure code for the refused wake that set the `wake`
+   * blocker; it ends with that blocker.
+   */
+  readonly wakeFailureCode?: string;
 }
 
 /**
@@ -131,7 +144,15 @@ export interface PendingSandboxSend {
   readonly epicId: string;
   readonly request: PendingSandboxSendRequest;
   readonly content: JsonContent;
+  readonly draftDeliveries?: readonly DesktopDraftDelivery[];
   readonly sandboxSetupFixFile?: SandboxSetupFixFile;
+  /**
+   * The marker of the New task or New factory draft the message came from,
+   * so whoever gives the message back puts it in a draft of the same kind,
+   * environment and account. Read with `parseLandingDraftIntro`: a stored
+   * record is not trusted.
+   */
+  readonly intro?: LandingDraftIntro;
   /**
    * The setup draft's offer and sandbox, carried to the draft a given-back
    * message returns to, so it is still a setup draft there.
@@ -278,6 +299,10 @@ export function pendingSandboxSendFacts(
       ),
     terminalDisposition: stored?.ended === true,
     stopRequested: stored?.stopRequested === true,
+    // Whether the send's account is present, for every effect it gates. A
+    // send finishes for the account that queued it and never goes out under
+    // another: that is asked at each send itself (`sendsAsQueueOwner`), on
+    // the account the request goes out under.
     accountActive:
       (useAuthStore.getState().profile?.userId ?? null) === send.userId,
     owns: ownsPendingSandboxSend(id),
@@ -522,9 +547,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** Reads the record itself: a delayed storage event must not permit withdrawal. */
 function storedSend(id: string): Record<string, unknown> | null {
   try {
-    const raw = localStorage.getItem(
-      recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id),
+    const key = recordMapStorageKey(
+      persistKey(STORE_KEYS.pendingSandboxSend),
+      id,
     );
+    // On the desktop main answers from what is on disk.
+    const raw = desktopUndeliveredSends()
+      ? readUndeliveredSend(key)
+      : localStorage.getItem(key);
     const parsed: unknown = raw === null ? null : JSON.parse(raw);
     return isRecord(parsed) ? parsed : null;
   } catch {
@@ -595,6 +625,36 @@ function projectDispatchTransition(
   )
     return dispatch;
   return { ...dispatch, status: plan.state.phase, blocker: plan.state.blocker };
+}
+
+/**
+ * A failed wake that sets the `wake` blocker records the server's code for
+ * it. A later event keeps the code only while that blocker stands.
+ */
+function wakeFailureCodeAfter(
+  dispatch: PendingSandboxSendDispatch,
+  event: PendingSendEvent,
+  plan: PendingSendTransition,
+  facts: PendingSendFacts,
+): string | undefined {
+  if (event === "wake-failed" && plan.effects.includes("report-not-sent"))
+    return facts.observation.kind === "wake-result"
+      ? facts.observation.failureCode
+      : undefined;
+  return dispatch.blocker === "wake" ? dispatch.wakeFailureCode : undefined;
+}
+
+function withWakeFailureCode(
+  dispatch: PendingSandboxSendDispatch | null,
+  event: PendingSendEvent,
+  plan: PendingSendTransition,
+  facts: PendingSendFacts,
+): PendingSandboxSendDispatch | null {
+  if (dispatch === null) return null;
+  const code = wakeFailureCodeAfter(dispatch, event, plan, facts);
+  if (code === dispatch.wakeFailureCode) return dispatch;
+  const { wakeFailureCode: _previous, ...rest } = dispatch;
+  return code === undefined ? rest : { ...rest, wakeFailureCode: code };
 }
 
 export const usePendingSandboxSendStore =
@@ -965,10 +1025,20 @@ export const usePendingSandboxSendStore =
           )
             return false;
           try {
+            const { request } = send;
+            const receiptRequest =
+              request.kind === "chat" || request.kind === "message"
+                ? { ...request, browserAnnotations: undefined }
+                : request;
             set({
               sends: withoutOldDeliveries({
                 ...sends,
-                [id]: { ...send, dispatch: null, delivery },
+                [id]: {
+                  ...send,
+                  request: receiptRequest,
+                  dispatch: null,
+                  delivery,
+                },
               }),
             });
             const stored = storedSend(id);
@@ -1050,9 +1120,11 @@ export const usePendingSandboxSendStore =
           if (!Object.hasOwn(sends, id)) return null;
           const send = sends[id];
           const plan = pendingDecision(send, event, environment);
-          const dispatch = projectDispatchTransition(
-            send.dispatch ?? null,
+          const dispatch = withWakeFailureCode(
+            projectDispatchTransition(send.dispatch ?? null, plan),
+            event,
             plan,
+            environment,
           );
           const ack = plan.effects.includes("acknowledge-retry")
             ? send.retryRequest?.id
@@ -1108,7 +1180,9 @@ export const usePendingSandboxSendStore =
       }),
       {
         ...basePersistOptions(persistKey(STORE_KEYS.pendingSandboxSend)),
-        storage: createJSONStorage(createPendingSendStorage),
+        storage: createJSONStorage(() =>
+          createPendingSendStorage(DELIVERED_KEPT),
+        ),
         // Source content roots images by hash. A claimed request keeps its
         // prepared content, including inline bytes required by older hosts.
         partialize: (state) => ({
@@ -1136,20 +1210,24 @@ installCrossWindowRehydrate(
 // stay rooted against the landing GC until it is delivered, when its agent's
 // first-turn handoff roots them, or ends.
 registerExtraImageRootSource({
-  hashes: () =>
-    Object.values(usePendingSandboxSendStore.getState().sends).flatMap(
+  hashes: () => {
+    // Unknown until this window has read the sends from main.
+    requireUndeliveredSendsLoaded(persistKey(STORE_KEYS.pendingSandboxSend));
+    return Object.values(usePendingSandboxSendStore.getState().sends).flatMap(
       (send) =>
         send.delivery === null
           ? [
               ...blobHashesFromContent(send.content),
-              ...(send.request.kind === "message"
+              ...(send.request.kind === "message" ||
+              send.request.kind === "chat"
                 ? collectAnnotationImageHashes(
                     send.request.browserAnnotations ?? [],
                   )
                 : []),
             ]
           : [],
-    ),
+    );
+  },
 });
 
 /** The stage key a pending send's create runs under. */

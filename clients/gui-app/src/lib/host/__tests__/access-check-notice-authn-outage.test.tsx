@@ -335,6 +335,7 @@ describe("the access-check line while the sign-in service cannot be reached", ()
         avatarUrl: null,
       },
       contextMetadata: null,
+      signedOutCause: null,
     });
     expect(harness.env.auth.getCurrentSessionSnapshot().token).toBe(
       replacement,

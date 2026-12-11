@@ -1,3 +1,4 @@
+import { invokeRunnerHost } from "./runner-host-invoke";
 import { ipcRenderer } from "electron";
 import {
   RunnerHostEvent,
@@ -67,7 +68,7 @@ function pullLocalHostOnce(): void {
   localHostPullStarted = true;
   const generationAtRequest = localHostPushGeneration;
   void (
-    ipcRenderer.invoke(RunnerHostInvoke.localHostSnapshot) as Promise<unknown>
+    invokeRunnerHost(RunnerHostInvoke.localHostSnapshot) as Promise<unknown>
   )
     .then((payload: unknown) => {
       if (localHostPushGeneration !== generationAtRequest) return;
@@ -132,9 +133,7 @@ function pullUnresponsiveOnce(): void {
   unresponsivePullStarted = true;
   const generationAtRequest = unresponsivePushGeneration;
   void (
-    ipcRenderer.invoke(
-      RunnerHostInvoke.localHostUnresponsive,
-    ) as Promise<unknown>
+    invokeRunnerHost(RunnerHostInvoke.localHostUnresponsive) as Promise<unknown>
   )
     .then((payload: unknown) => {
       if (unresponsivePushGeneration !== generationAtRequest) return;
@@ -217,18 +216,18 @@ export function buildHostBridge(): HostBridgeSurface {
       subscribe<VoiceTrayAction>(RunnerHostEvent.voiceTrayAction, handler),
 
     requestHostRespawn: () =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.requestHostRespawn,
       ) as Promise<HostRestartRequestResult>,
 
     forceRestartUnresponsiveHost: (offer) =>
-      ipcRenderer.invoke(RunnerHostInvoke.forceRestartUnresponsiveHost, {
+      invokeRunnerHost(RunnerHostInvoke.forceRestartUnresponsiveHost, {
         pid: offer.pid,
         offerId: offer.offerId,
       }) as Promise<HostRestartRequestResult>,
 
     getLastKnownLocalHostId: () =>
-      ipcRenderer.invoke(RunnerHostInvoke.lastKnownLocalHostId) as Promise<
+      invokeRunnerHost(RunnerHostInvoke.lastKnownLocalHostId) as Promise<
         string | null
       >,
   };

@@ -441,7 +441,7 @@ export function UsageImage(props: {
           </span>
           <span className="share-image__number-label">
             tokens across {plural(facts.agents.length, "agent", "agents")} and{" "}
-            {plural(facts.chatCount, "chat", "chats")}
+            {plural(facts.chatCount, "agent", "agents")}
           </span>
         </div>
         <div className="share-image__split">

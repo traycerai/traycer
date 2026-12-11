@@ -325,6 +325,11 @@ export class PriorityScheduler {
         blockedStreams.add(streamId);
         continue;
       }
+      if (!item.source.mayBegin()) {
+        queue.splice(index, 1);
+        index -= 1;
+        continue;
+      }
       const frameBytes = item.source.nextFrameByteSize;
       if (!this.pacer.tryConsume(frameBytes)) {
         this.notePaceWait(this.pacer.msUntilAvailable(frameBytes));

@@ -86,6 +86,27 @@ describe("readHostHolderEvidenceAt", () => {
     });
   });
 
+  it("reads the record a host that started without the lock writes, keeping its pid and start stamp", async () => {
+    await writeFile(
+      path,
+      JSON.stringify({
+        pid: 4242,
+        startedAt: "2026-12-03T00:00:00.000Z",
+        processStartIdentity: "linux:boot-abc 4242",
+        degraded: {
+          cause: "lock-path-invalid",
+          evidence: "kernel lifecycle lock acquisition was not determinable",
+        },
+        folder: { dev: "16777234", ino: "8590012345" },
+      }),
+      "utf8",
+    );
+    await expect(readHostHolderEvidenceAt(path, "dev")).resolves.toEqual({
+      kind: "read",
+      holder: { pid: 4242, processStartIdentity: "linux:boot-abc 4242" },
+    });
+  });
+
   it("keeps the record when the start stamp is unusable, rather than dropping the holder", async () => {
     // A stamp this CLI cannot parse costs the identity comparison, not the
     // record: the pid still names a process that may be writing this root.

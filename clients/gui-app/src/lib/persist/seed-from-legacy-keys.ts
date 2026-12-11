@@ -1,5 +1,11 @@
 import { CURRENT_PERSIST_VERSION } from "@/lib/persist/persist-options";
 
+/** Where the store and its legacy records live. */
+export interface SeedStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
 /**
  * Seed a persisted store's key, ONCE, from a value carried by other stores'
  * records — before that store hydrates.
@@ -27,6 +33,7 @@ import { CURRENT_PERSIST_VERSION } from "@/lib/persist/persist-options";
  * starts at its defaults, which is what an install with no legacy record gets.
  */
 export function seedPersistedStateFromLegacyKeys(input: {
+  readonly storage: SeedStorage;
   /** The store's own key. Present ⇒ nothing happens. */
   readonly name: string;
   /** Legacy record keys, in precedence order. */
@@ -41,13 +48,13 @@ export function seedPersistedStateFromLegacyKeys(input: {
   ) => Record<string, unknown> | null;
 }): void {
   try {
-    if (window.localStorage.getItem(input.name) !== null) return;
+    if (input.storage.getItem(input.name) !== null) return;
     for (const legacyName of input.legacyNames) {
-      const legacyState = readPersistedState(legacyName);
+      const legacyState = readPersistedState(input.storage, legacyName);
       if (legacyState === null) continue;
       const seed = input.seedFrom(legacyState);
       if (seed === null) continue;
-      window.localStorage.setItem(
+      input.storage.setItem(
         input.name,
         JSON.stringify({ state: seed, version: CURRENT_PERSIST_VERSION }),
       );
@@ -64,8 +71,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** One persisted record's `state` object, or `null` if it is not readable. */
-function readPersistedState(name: string): Record<string, unknown> | null {
-  const raw = window.localStorage.getItem(name);
+function readPersistedState(
+  storage: SeedStorage,
+  name: string,
+): Record<string, unknown> | null {
+  const raw = storage.getItem(name);
   if (raw === null) return null;
   try {
     const parsed: unknown = JSON.parse(raw);

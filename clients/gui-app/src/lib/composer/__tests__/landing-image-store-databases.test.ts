@@ -6,6 +6,7 @@
  * knows and can still do. The in-memory stand-in of `landing-image-store.test.ts`
  * has no connections, so it cannot show any of it.
  */
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import {
   afterEach,
   beforeEach,
@@ -129,7 +130,10 @@ describe("the landing image databases when another window deletes them", () => {
     const seededHash = await seedWindow.sha256Hex(seeded);
     await rawPut(IMAGES_DB, "bytes", seededHash, seeded);
     const windowB = await loadWindow();
-    const putHash = await windowB.putImage(new Uint8Array([4, 5, 6]));
+    const putHash = await putAndEnd(
+      windowB.startImageWrite(),
+      new Uint8Array([4, 5, 6]),
+    );
     expect(numbers(await windowB.getImageBytes(seededHash))).toEqual([1, 2, 3]);
 
     // Before anything that could wait on the deletion.
@@ -138,7 +142,7 @@ describe("the landing image databases when another window deletes them", () => {
     expect(await windowB.getImageBytes(seededHash)).toBeUndefined();
     expect(windowB.hasLandingImageBytes(putHash)).toBe(true);
     const fresh = new Uint8Array([7, 8, 9]);
-    const freshHash = await windowB.putImage(fresh);
+    const freshHash = await putAndEnd(windowB.startImageWrite(), fresh);
     const reloaded = await loadWindow();
     expect(numbers(await reloaded.getImageBytes(freshHash))).toEqual([7, 8, 9]);
     expect(await reloaded.getImageBytes(seededHash)).toBeUndefined();
@@ -150,7 +154,10 @@ describe("the landing image databases when another window deletes them", () => {
     const seededHash = await seedWindow.sha256Hex(seeded);
     await rawPut(IMAGES_DB, "bytes", seededHash, seeded);
     const windowB = await loadWindow();
-    const putHash = await windowB.putImage(new Uint8Array([4, 5, 6, 7]));
+    const putHash = await putAndEnd(
+      windowB.startImageWrite(),
+      new Uint8Array([4, 5, 6, 7]),
+    );
     expect(numbers(await windowB.getImageBytes(seededHash))).toEqual([1, 2, 3]);
     expect(windowB.hasLandingImageBytes(seededHash)).toBe(true);
     expect(windowB.measuredLandingImageSize(seededHash)).toBe(3);
@@ -174,7 +181,7 @@ describe("the landing image databases when another window deletes them", () => {
     const readDone = new Promise<void>((resolve) => {
       holds.readDone = resolve;
     });
-    const settled = windowB.putImage(bytes);
+    const settled = putAndEnd(windowB.startImageWrite(), bytes);
     await readDone;
 
     expect(await deleteDatabaseOutcome(IMAGES_DB)).toBe("deleted");
@@ -189,13 +196,19 @@ describe("the landing image databases when another window deletes them", () => {
 
   it("records a new image's size in the new sizes database once the sizes database was deleted", async () => {
     const windowB = await loadWindow();
-    const firstHash = await windowB.putImage(new Uint8Array([1, 2, 3]));
+    const firstHash = await putAndEnd(
+      windowB.startImageWrite(),
+      new Uint8Array([1, 2, 3]),
+    );
     await settledSizeWrites();
     expect(await rawGet(SIZES_DB, "sizes", firstHash)).toBe(3);
 
     expect(await deleteDatabaseOutcome(SIZES_DB)).toBe("deleted");
 
-    const hash = await windowB.putImage(new Uint8Array([7, 8, 9, 10]));
+    const hash = await putAndEnd(
+      windowB.startImageWrite(),
+      new Uint8Array([7, 8, 9, 10]),
+    );
     await settledSizeWrites();
     expect(await rawGet(SIZES_DB, "sizes", hash)).toBe(4);
   });
@@ -323,7 +336,7 @@ describe("an operation of the window that a deletion of the image database overt
       const { window, hash } = await windowOverDiskOnlyImage(SEEDED);
       const held = await holdImageDatabase(hash);
       const reads = holds.reads;
-      const put = window.putImage(SEEDED);
+      const put = putAndEnd(window.startImageWrite(), SEEDED);
       // The put has seeded the session, which it does just before it queues its read.
       await readStarted(reads + 1);
       expect(window.sessionImageBytes(hash)).not.toBeNull();
@@ -370,7 +383,7 @@ describe("an operation of the window that a deletion of the image database overt
     it("claims no more once the session lets go of bytes the deletion took, when nothing wrote them again", async () => {
       const window = await loadWindow();
       await window.awaitLandingImageSizes();
-      const hash = await window.putImage(SEEDED);
+      const hash = await putAndEnd(window.startImageWrite(), SEEDED);
       expect(await storedBytes(hash)).toEqual([1, 2, 3]);
 
       const deletion = deleteAndAwaitInvalidation(
@@ -396,7 +409,7 @@ describe("an operation of the window that a deletion of the image database overt
       const held1 = await holdImageDatabase(hash);
       const settledAt: number[] = [];
       const reads = holds.reads;
-      const put = window.putImage(SEEDED).then((stored) => {
+      const put = putAndEnd(window.startImageWrite(), SEEDED).then((stored) => {
         settledAt.push(window.landingImageDeletions());
         return stored;
       });
@@ -441,7 +454,7 @@ describe("an operation of the window that a deletion of the image database overt
   it("records a put image's size again in the new sizes database after the wipe deleted both databases, though the window had measured it", async () => {
     const window = await loadWindow();
     await window.awaitLandingImageSizes();
-    const hash = await window.putImage(SEEDED);
+    const hash = await putAndEnd(window.startImageWrite(), SEEDED);
     await settledSizeWrites();
     expect(await rawGet(SIZES_DB, "sizes", hash)).toBe(3);
     window.releaseSession(hash);
@@ -452,7 +465,7 @@ describe("an operation of the window that a deletion of the image database overt
       window.onLandingImagesDeleted,
     );
     await Promise.all([deletion.removed, deleteDatabaseWhenClosed(SIZES_DB)]);
-    await window.putImage(SEEDED);
+    await putAndEnd(window.startImageWrite(), SEEDED);
 
     await settledSizeWrites();
     expect(await rawGet(SIZES_DB, "sizes", hash)).toBe(3);
@@ -461,7 +474,7 @@ describe("an operation of the window that a deletion of the image database overt
   it("reports a reclaim absent, and claims neither presence nor a size, once another window's sweep removed the bytes it had seen", async () => {
     const window = await loadWindow();
     await window.awaitLandingImageSizes();
-    const hash = await window.putImage(SEEDED);
+    const hash = await putAndEnd(window.startImageWrite(), SEEDED);
     window.releaseSession(hash);
     expect(numbers(await window.getImageBytes(hash))).toEqual([1, 2, 3]);
     expect(window.measuredLandingImageSize(hash)).toBe(3);

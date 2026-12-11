@@ -1,4 +1,4 @@
-import { v4 as uuidv4 } from "uuid";
+import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { appLogger, describeLogError } from "@/lib/logger";
@@ -23,7 +23,7 @@ import type { TabRef } from "@/stores/tabs/types";
  * tab exactly as they were).
  */
 export function forkLandingDraftInPlace(sourceId: string): string | null {
-  const nextId = uuidv4();
+  const nextId = allocateLandingDraftId();
   let replaced: TabRef | null;
   try {
     replaced = tabCommandCoordinator.replaceDraftWithDraft({

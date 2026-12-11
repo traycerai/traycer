@@ -1,3 +1,9 @@
+import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
+import {
+  draftMirrorRequestLifetime,
+  draftMirrorWriteIsCurrent,
+  draftMirrorWriteSignal,
+} from "./draft-mirror-write-lifetime";
 import type { ImageBlob, ImageBytes } from "@/lib/attachments/image-bytes";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { DraftWrite } from "@traycer/protocol/host";
@@ -9,7 +15,8 @@ import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messen
 import type { HostRpcRegistry } from "@/lib/host";
 import {
   getImageBytes,
-  putImageBytesAtHash,
+  startImageRestore,
+  type LandingImageRestore,
   releaseSession,
   sha256Hex,
 } from "@/lib/composer/landing-image-store";
@@ -60,8 +67,7 @@ const blobUnsupportedHosts = new Set<string>();
  *    would both upload. The key carries the OWNER as well as the digest,
  *    because the host's blob store is owner-partitioned: a joiner under a
  *    different account would be handed an answer about bytes that landed in
- *    somebody else's partition, and that answer feeds the landing draft's
- *    eviction gate.
+ *    somebody else's partition.
  *  - `unbridgeableBlobs`: digests this host answered `unsupported-format` for.
  *    Deliberately NOT owner-keyed - what a host's writer can decode is a
  *    property of the host BUILD, so a different account cannot change the
@@ -78,23 +84,9 @@ const blobUnsupportedHosts = new Set<string>();
  * blob - recording it then would leave the gate confident about bytes nothing
  * holds, and the send would go out bare.
  *
- * So each upload captures the host's epoch when it STARTS and reports success
- * only if that epoch still stands. Both consumers of the answer need the same
- * fence, which is why the retired-epoch arm reports FAILURE rather than "the
- * wire call succeeded but we did not memoize it":
- *
- *  - the send gate reads the memo, and a stale confirmation would send a bare
- *    hash to a host that no longer holds it;
- *  - `rememberLandingBlobsOnHost` reads `putDraftBlobs`' return, and
- *    `landingDraftPinsLocalImageBytes` stops pinning a landing draft's local
- *    bytes once every hash in it is "confirmed on the host". A stale
- *    acknowledgement there authorizes `evictAdoptedLandingMirrors` to discard
- *    the draft holding the only copy of the image.
- *
- * The second is the one that costs bytes rather than a round trip, and it is
- * exactly the host-restart case: the old conversation's ack cannot establish
- * custody on the new one. Reporting failure re-uploads on the new conversation,
- * which is the fail-safe direction.
+ * Each upload captures the host's epoch when it starts and reports success
+ * only while that epoch still stands. A stale confirmation must not let the
+ * send gate trust bytes on a host that may no longer hold them.
  *
  * `DraftMirrorSession`'s own `bootGeneration` looks like the right counter and
  * is not: it bumps only in `close()`, so the reconnect re-bootstrap - the case
@@ -103,7 +95,11 @@ const blobUnsupportedHosts = new Set<string>();
  * change's to move.
  */
 const confirmedBlobOwners = new Map<string, Map<string, string>>();
-const inFlightBlobUploads = new Map<string, Map<string, Promise<boolean>>>();
+interface BlobUploadFlight {
+  readonly lifetime: AbortSignal;
+  readonly result: Promise<boolean>;
+}
+const inFlightBlobUploads = new Map<string, Map<string, BlobUploadFlight>>();
 const unbridgeableBlobs = new Map<string, Set<string>>();
 const blobEpochs = new Map<string, number>();
 
@@ -211,7 +207,7 @@ export function currentDraftBlobOwnerId(): string | null {
  * reporting the previous account's id. A read that started under A therefore
  * passes an id-only check for the whole attempt, and if that attempt settles
  * as B, A's bytes are already in B's partition - and rooted there by the
- * session entry `putImageBytesAtHash` seeds on its way through.
+ * session entry `LandingImageRestore.putAtHash` seeds on its way through.
  *
  * The cloud leg has always paired the two, checking `authorizesCloudCapability`
  * beside its owner comparison. This is the host leg catching up to it.
@@ -389,13 +385,25 @@ export type DraftBlobClient = {
   readonly requestWithOptions: HostRequester<HostRpcRegistry>["requestWithOptions"];
 };
 
+interface BlobUploadScope {
+  readonly ownerUserId: string | null;
+  readonly lifetime: AbortSignal;
+}
+
 export async function putDraftBlobsForWrite(
   hostId: string,
   client: DraftBlobClient,
   write: DraftWrite,
-  ownerUserId: string | null,
+  scope: BlobUploadScope,
 ): Promise<ReadonlyArray<string>> {
-  return putDraftBlobs(hostId, client, blobHashesOfWrite(write), ownerUserId);
+  return putDraftBlobsWithProgress({
+    hostId,
+    client,
+    hashes: blobHashesOfWrite(write),
+    ownerUserId: scope.ownerUserId,
+    writeSignal: scope.lifetime,
+    onProgress: null,
+  });
 }
 
 export async function putDraftBlobs(
@@ -453,10 +461,13 @@ export async function putDraftBlobsWithProgress(input: {
   readonly client: DraftBlobClient;
   readonly hashes: readonly string[];
   readonly ownerUserId: string | null;
+  readonly writeSignal?: AbortSignal;
   readonly onProgress: DraftBlobUploadProgressListener | null;
 }): Promise<ReadonlyArray<string>> {
   const { hostId, client, hashes, ownerUserId, onProgress } = input;
-  if (hashes.length === 0) return [];
+  const lifetime = input.writeSignal ?? draftMirrorWriteSignal();
+  const scope = { ownerUserId, lifetime };
+  if (!draftMirrorWriteIsCurrent(lifetime) || hashes.length === 0) return [];
   if (blobUnsupportedHosts.has(hostId)) return [];
   const confirmed: string[] = [];
   const pending: string[] = [];
@@ -506,7 +517,7 @@ export async function putDraftBlobsWithProgress(input: {
       // holding a second one would charge the host's limit for a request it
       // never sends - three joiners of one flight would fill the gate and
       // park a fourth caller's genuinely new digest behind them.
-      const joined = joinBlobUploadInFlight(hostId, sha256, ownerUserId);
+      const joined = joinBlobUploadInFlight(hostId, sha256, scope);
       if (joined !== null) {
         acknowledged = await joined;
       } else {
@@ -528,20 +539,17 @@ export async function putDraftBlobsWithProgress(input: {
           // be the one that discovers that, and its joiner sees it only
           // through this flag. Every digest still waiting stops at the same
           // signal, so the remaining ones are never sent.
+          if (!draftMirrorWriteIsCurrent(lifetime)) return;
           if (isDraftBlobConfirmed(hostId, sha256, ownerUserId)) {
             acknowledged = true;
           } else if (!blobUnsupportedHosts.has(hostId)) {
-            joinedAfterWait = joinBlobUploadInFlight(
-              hostId,
-              sha256,
-              ownerUserId,
-            );
+            joinedAfterWait = joinBlobUploadInFlight(hostId, sha256, scope);
             if (joinedAfterWait === null) {
               acknowledged = await joinOrStartBlobUpload(
                 hostId,
                 client,
                 sha256,
-                ownerUserId,
+                scope,
               );
             }
           }
@@ -550,7 +558,8 @@ export async function putDraftBlobsWithProgress(input: {
         }
         if (joinedAfterWait !== null) acknowledged = await joinedAfterWait;
       }
-      if (acknowledged && !settled) confirmed.push(sha256);
+      if (acknowledged && !settled && draftMirrorWriteIsCurrent(lifetime))
+        confirmed.push(sha256);
       if (settled) return;
       completed += 1;
       onProgress?.({ completed, total });
@@ -609,16 +618,11 @@ function blobUploadKey(sha256: string, ownerUserId: string | null): string {
 }
 
 /**
- * One upload per (host, digest, owner) at a time. A second caller for a digest
- * already going up under the SAME owner awaits that promise instead of starting
- * its own.
+ * One upload per host, digest, owner and Clear lifetime. A new lifetime
+ * never joins an upload that Clear ended.
  *
- * The owner is in the key because the host partitions blobs by it. Keyed by
- * digest alone, owner B joining owner A's flight was told `true` while
- * `uploadOneDraftBlob` recorded the confirmation only for A - and that `true`
- * is what `rememberLandingBlobsOnHost` turns into permission to evict B's local
- * bytes, in a partition that may not hold them. Same shape as the retired-epoch
- * bug one function down: an answer about one conversation used for another.
+ * The owner is in the key because the host partitions blobs by it. An upload
+ * under one account cannot confirm bytes in another account's partition.
  *
  * The registration is synchronous with the decision to start - before
  * `uploadOneDraftBlob`'s first await - which is the only ordering that actually
@@ -629,21 +633,25 @@ function joinOrStartBlobUpload(
   hostId: string,
   client: DraftBlobClient,
   sha256: string,
-  ownerUserId: string | null,
+  scope: BlobUploadScope,
 ): Promise<boolean> {
-  const joined = joinBlobUploadInFlight(hostId, sha256, ownerUserId);
+  const { ownerUserId, lifetime } = scope;
+  const joined = joinBlobUploadInFlight(hostId, sha256, scope);
   if (joined !== null) return joined;
   const key = blobUploadKey(sha256, ownerUserId);
   // Never rejects - every failure is contained into `false` - so the cleanup
   // below and the joiners above need no rejection handling of their own.
-  const flight = uploadOneDraftBlob(hostId, client, sha256, ownerUserId);
+  const flight = {
+    lifetime,
+    result: uploadOneDraftBlob(hostId, client, sha256, scope),
+  };
   const perHost = inFlightBlobUploads.get(hostId);
   if (perHost === undefined) {
     inFlightBlobUploads.set(hostId, new Map([[key, flight]]));
   } else {
     perHost.set(key, flight);
   }
-  void flight.finally(() => {
+  void flight.result.finally(() => {
     const live = inFlightBlobUploads.get(hostId);
     // Identity-checked: `forgetConfirmedDraftBlobs` may have dropped this
     // host's map and a NEWER upload of the same digest may already own the
@@ -652,19 +660,20 @@ function joinOrStartBlobUpload(
     live.delete(key);
     if (live.size === 0) inFlightBlobUploads.delete(hostId);
   });
-  return flight;
+  return flight.result;
 }
 
 /** The flight already going up for `(host, digest, owner)`, or `null`. */
 function joinBlobUploadInFlight(
   hostId: string,
   sha256: string,
-  ownerUserId: string | null,
+  scope: BlobUploadScope,
 ): Promise<boolean> | null {
-  return (
-    inFlightBlobUploads.get(hostId)?.get(blobUploadKey(sha256, ownerUserId)) ??
-    null
-  );
+  const { ownerUserId, lifetime } = scope;
+  const flight = inFlightBlobUploads
+    .get(hostId)
+    ?.get(blobUploadKey(sha256, ownerUserId));
+  return flight?.lifetime === lifetime ? flight.result : null;
 }
 
 /** Resolves `true` when the host acknowledged holding the digest. Never rejects. */
@@ -672,8 +681,9 @@ async function uploadOneDraftBlob(
   hostId: string,
   client: DraftBlobClient,
   sha256: string,
-  ownerUserId: string | null,
+  scope: BlobUploadScope,
 ): Promise<boolean> {
+  const { ownerUserId, lifetime } = scope;
   // Captured at the START, per the module doc: what matters is whether the
   // conversation this upload belongs to is still the live one by the time it
   // is answered.
@@ -685,12 +695,15 @@ async function uploadOneDraftBlob(
     // became a SECOND, detached unhandled rejection even when the caller
     // handled the first. The "never rejects" claim above has to be true across
     // the whole operation for that discarded promise to be safe.
-    const bytes = await getImageBytes(sha256);
-    if (bytes === undefined) return false;
+    if (!draftMirrorWriteIsCurrent(lifetime)) return false;
+    const bytes = await untilAborted(getImageBytes(sha256), lifetime);
+    if (bytes === undefined || !draftMirrorWriteIsCurrent(lifetime))
+      return false;
     // Encoded off the main thread: this is a prepared image of up to 3.75 MiB,
     // and the synchronous helper spends ~70 ms of renderer time per image on
     // it - jank the composer shows as a stutter for every image in a burst.
-    const bytesBase64 = await bytesToBase64Async(bytes);
+    const bytesBase64 = await untilAborted(bytesToBase64Async(bytes), lifetime);
+    if (!draftMirrorWriteIsCurrent(lifetime)) return false;
     const response = await client.requestWithOptions(
       "drafts.putBlob",
       { sha256, bytesBase64 },
@@ -713,14 +726,11 @@ async function uploadOneDraftBlob(
         // No floor: the method has existed since `drafts@1.0`, and a host that
         // withholds it is already handled as an old host below.
         requiredHostMethodVersion: null,
-        // No caller cancellation. The upload is a background mirror of a draft
-        // the user has already pasted; abandoning it mid-body would leave the
-        // hash unconfirmed and force an inline send for bytes that were nearly
-        // there. With joiners sharing this one request, a caller-owned abort
-        // would also cancel somebody else's.
-        signal: undefined,
+        // Joiners share this Clear lifetime. A new lifetime owns its own flight.
+        ...draftMirrorRequestLifetime(lifetime),
       },
     );
+    if (!draftMirrorWriteIsCurrent(lifetime)) return false;
     if (!response.ok) {
       appLogger.warn("[draft-blobs] putBlob digest-mismatch", { sha256 });
       return false;
@@ -736,14 +746,7 @@ async function uploadOneDraftBlob(
       return false;
     }
     if (ownerUserId === null) {
-      // Acknowledged, and still UNCONFIRMED - the third case of the same rule
-      // as the two arms above. With no signed-in identity there is nothing to
-      // memoize against, so `isDraftBlobConfirmed` will keep answering false;
-      // returning `true` here would put the digest in
-      // `confirmedHostBlobHashes` anyway, and `landingDraftPinsLocalImageBytes`
-      // would stop pinning the local bytes on the strength of a claim no memo
-      // can corroborate. The two consumers must agree, and the memo is the one
-      // that can be asked again.
+      // Without an owner there is no account against which to confirm bytes.
       appLogger.warn("[draft-blobs] putBlob acknowledged with no owner", {
         sha256,
       });
@@ -752,6 +755,7 @@ async function uploadOneDraftBlob(
     recordConfirmedBlob(hostId, sha256, ownerUserId);
     return true;
   } catch (error: unknown) {
+    if (!draftMirrorWriteIsCurrent(lifetime)) return false;
     if (isBlobUnsupported(error)) {
       // Fenced on the SAME epoch as a success, and for the mirror reason. A
       // refusal is a verdict about the host BUILD, and the re-bootstrap that
@@ -799,10 +803,19 @@ export function readDraftBlobsIntoLocalStore(
   client: DraftBlobClient,
   hashes: readonly string[],
 ): Promise<ReadonlyMap<string, ImageBlob>> {
-  return readDraftBlobs(hostId, client, hashes, storeRecoveredHostBlob);
+  // The clear lifetime: a clear adopted while a read is out refuses its write.
+  // It stores only hashes already rooted (`storeRecoveredHostBlob`), so it
+  // holds them only until the read returns.
+  const restore = startImageRestore();
+  return readDraftBlobs(hostId, client, hashes, (hash, bytes) =>
+    storeRecoveredHostBlob(restore, hash, bytes),
+  ).finally(() => {
+    restore.end();
+  });
 }
 
 async function storeRecoveredHostBlob(
+  restore: LandingImageRestore,
   hash: string,
   bytes: ImageBytes,
 ): Promise<"stored" | "ephemeral" | "invalid"> {
@@ -818,7 +831,7 @@ async function storeRecoveredHostBlob(
   );
   if (reservation === null) return "ephemeral";
   try {
-    return (await putImageBytesAtHash(hash, bytes)) ? "stored" : "invalid";
+    return (await restore.putAtHash(hash, bytes)) ? "stored" : "invalid";
   } finally {
     reservation.release();
   }

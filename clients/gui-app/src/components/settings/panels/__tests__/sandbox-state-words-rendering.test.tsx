@@ -47,7 +47,10 @@ vi.mock(
     useSandboxWakeString: () => null,
   }),
 );
-vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
+vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/sandboxes/use-sandbox-list-query")
+  >()),
   useSandboxReadsEnabled: () => false,
   useSandboxList: () => ({
     data: { sandboxes: fixtures.rows },
@@ -106,7 +109,7 @@ vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
 vi.mock("@/lib/relative-time", () => ({
   useSampledNow: () => 1_791_100_000_000,
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({ data: undefined, isError: false }),
 }));
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({

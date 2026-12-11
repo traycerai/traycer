@@ -37,6 +37,7 @@ import { dashboardRunnerHost } from "@/components/settings/host-scope/__tests__/
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { RunnerHostContext } from "@/providers/runner-host-context";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 
 const ENVIRONMENT_ID = "env-a";
 const OTHER_ENVIRONMENT_ID = "env-b";
@@ -46,6 +47,7 @@ const hostBinding = vi.hoisted((): { value: unknown } => ({ value: null }));
 const noteHostMembershipChanged = vi.hoisted(() =>
   vi.fn<(hostId: string) => void>(),
 );
+const toasts = vi.hoisted(() => ({ error: vi.fn() }));
 
 const previewLocalFacts = vi.hoisted(
   (): {
@@ -71,6 +73,17 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => hostBinding.value,
   useHostClient: () => requireTeamHostClient(),
+}));
+vi.mock("sonner", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("sonner")>()),
+  toast: {
+    error: toasts.error,
+    success: vi.fn(),
+    info: vi.fn(),
+    warning: vi.fn(),
+    message: vi.fn(),
+    dismiss: vi.fn(),
+  },
 }));
 
 const listTeamComputers =
@@ -197,7 +210,35 @@ async function openClaimDialog(user: UserEvent) {
   return screen.findByRole("dialog");
 }
 
+/** A claim pressed, then its dialog closed by Escape while the claim is out. */
+async function closeClaimWhilePending() {
+  const pending = Promise.withResolvers<TeamComputerReleaseResult>();
+  releaseTeamComputer.mockReturnValue(pending.promise);
+  const { harness } = mountSection(
+    ENVIRONMENT_ID,
+    "editor",
+    `handle-${ENVIRONMENT_ID}`,
+  );
+  const user = userEvent.setup();
+  await screen.findByRole("button", { name: "Claim this computer" });
+  const dialog = await openClaimDialog(user);
+  await user.click(
+    within(dialog).getByRole("button", { name: "Claim this computer" }),
+  );
+  await waitFor(() =>
+    expect(
+      within(dialog)
+        .getByRole("button", { name: "Claim this computer" })
+        .hasAttribute("disabled"),
+    ).toBe(true),
+  );
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  return { pending, harness };
+}
+
 beforeEach(() => {
+  toasts.error.mockReset();
   hostBinding.value = { auth, directory };
   previewLocalFacts.answer = () => ({ activeTurns: null, terminals: null });
   askedHostIds.length = 0;
@@ -441,6 +482,51 @@ describe("TeamComputersSection", () => {
     expect(noteHostMembershipChanged).toHaveBeenCalledTimes(1);
   });
 
+  it("closes a pending claim on Escape and lets the claim finish", async () => {
+    const { pending } = await closeClaimWhilePending();
+
+    expect(releaseTeamComputer).toHaveBeenCalledOnce();
+    await act(async () => {
+      pending.resolve({ kind: "ok" });
+      await pending.promise;
+    });
+    await waitFor(() =>
+      expect(noteHostMembershipChanged).toHaveBeenCalledWith("host-computer-a"),
+    );
+    expect(noteHostMembershipChanged).toHaveBeenCalledOnce();
+  });
+
+  it("toasts a claim failure answered after its dialog closes", async () => {
+    const { pending } = await closeClaimWhilePending();
+
+    await act(async () => {
+      pending.reject(new Error("The claim request failed."));
+      await pending.promise.catch(() => undefined);
+    });
+
+    await waitFor(() =>
+      expect(toasts.error).toHaveBeenCalledWith("The claim request failed."),
+    );
+    expect(toasts.error).toHaveBeenCalledOnce();
+    expect(noteHostMembershipChanged).not.toHaveBeenCalled();
+  });
+
+  it("does not toast an ended claim after its dialog closes", async () => {
+    const { pending, harness } = await closeClaimWhilePending();
+    const error = new SettingsSaveSignInEndedError(
+      "teamComputer.claim",
+      { shows: () => false, hold: () => undefined },
+      null,
+      null,
+    );
+    await act(async () => {
+      pending.reject(error);
+      await pending.promise.catch(() => undefined);
+    });
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+    expect(toasts.error).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["answers no count", () => ({ activeTurns: null, terminals: null })],
     [
@@ -469,14 +555,16 @@ describe("TeamComputersSection", () => {
         ]),
       );
       expect(askedHostIds).toContain("host-computer-a");
-      expect(within(dialog).getByText("Running chats will stop.")).toBeTruthy();
+      expect(
+        within(dialog).getByText("Running agents will stop."),
+      ).toBeTruthy();
       expect(within(dialog).queryByText(/running and will stop/)).toBeNull();
     },
   );
 
   it.each([
-    [3, "3 chats are running and will stop."],
-    [1, "1 chat is running and will stop."],
+    [3, "3 agents are running and will stop."],
+    [1, "1 agent is running and will stop."],
   ] as const)(
     "says how many chats will stop when the computer counts %i",
     async (activeTurns, line) => {
@@ -488,7 +576,9 @@ describe("TeamComputersSection", () => {
       const dialog = await openClaimDialog(user);
 
       expect(await within(dialog).findByText(line)).toBeTruthy();
-      expect(within(dialog).queryByText("Running chats will stop.")).toBeNull();
+      expect(
+        within(dialog).queryByText("Running agents will stop."),
+      ).toBeNull();
     },
   );
 
@@ -505,7 +595,9 @@ describe("TeamComputersSection", () => {
     const dialog = await openClaimDialog(user);
 
     await waitFor(() =>
-      expect(within(dialog).queryByText("Running chats will stop.")).toBeNull(),
+      expect(
+        within(dialog).queryByText("Running agents will stop."),
+      ).toBeNull(),
     );
     expect(harness.paramsOf("environment.previewLocalFacts")).toHaveLength(1);
     expect(
@@ -529,7 +621,7 @@ describe("TeamComputersSection", () => {
     await waitFor(() =>
       expect(harness.paramsOf("environment.previewLocalFacts")).toHaveLength(1),
     );
-    expect(within(dialog).queryByText("Running chats will stop.")).toBeNull();
+    expect(within(dialog).queryByText("Running agents will stop.")).toBeNull();
 
     previewLocalFacts.answer = () => {
       throw new Error("The computer did not answer.");
@@ -538,7 +630,7 @@ describe("TeamComputersSection", () => {
 
     expect(harness.paramsOf("environment.previewLocalFacts")).toHaveLength(2);
     expect(
-      await within(dialog).findByText("Running chats will stop."),
+      await within(dialog).findByText("Running agents will stop."),
     ).toBeTruthy();
   });
 

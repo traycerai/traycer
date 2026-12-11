@@ -11,7 +11,7 @@ import {
   renderHook,
   screen,
 } from "@testing-library/react";
-import { environmentCloudQueryKey } from "@/hooks/environment/use-environment-cloud";
+import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { useHostScope } from "@/components/settings/host-scope/use-host-scope";
@@ -75,7 +75,7 @@ vi.mock("@/hooks/host/use-host-client-for", () => ({
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
   useCloudChatViewerId: () => "",
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
     data: facts.failedEnvironment
       ? undefined
@@ -180,7 +180,7 @@ it("holds cached ready Personal membership until the unresolved pick resolves", 
     defaultOptions: { queries: { retry: false } },
   });
   const membershipQuery = queryOptions({
-    queryKey: environmentCloudQueryKey(
+    ...environmentCloudQuery(
       "environment.host.list",
       { environmentId: "personal-env" },
       "",

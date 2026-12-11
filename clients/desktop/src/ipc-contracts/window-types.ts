@@ -1,3 +1,11 @@
+import type {
+  LandingDraftProjectionEdit,
+  LandingRecoveryUpgrade,
+} from "@traycer-clients/shared/landing-draft-projection";
+import type {
+  LandingDraftLineage,
+  LandingDraftLineageEdit,
+} from "@traycer-clients/shared/landing-draft-lineage";
 /**
  * Plain-data mirrors for desktop-only multi-window bridges. These types are
  * intentionally kept out of the shared `IRunnerHost` contract; desktop
@@ -76,8 +84,21 @@ export interface PerWindowStateUpdateAcknowledgement {
   readonly revision: number;
 }
 
+/**
+ * Main applied the change and keeps it, but cannot write it while the window
+ * state file cannot be read. The preload answers it as a rejection; main
+ * answers it without throwing, so an unreadable file costs no error line per
+ * change.
+ */
+export interface PerWindowStateUnwritten {
+  readonly unwritten: true;
+  readonly reason: string;
+}
+
 export interface PerWindowLandingDraft {
   readonly id: string;
+  /** Main-issued incarnation of a row that moved between windows. */
+  readonly ownershipEpoch?: string;
   /**
    * Full editor JSON (hash-only image nodes, no base64), carried opaquely as
    * `JsonValue`. The renderer validates the doc shape on parse.
@@ -100,6 +121,8 @@ export interface PerWindowLandingDraft {
    * renderer parses. Present only while the draft has one.
    */
   readonly returnedSandbox?: JsonValue;
+  readonly workspaceSeedPending?: boolean;
+  readonly runSettingsKey?: string;
   /** Present, as `true`, only while nobody chose the draft's account. */
   readonly accountFollowsDefault?: boolean;
   /**
@@ -107,7 +130,24 @@ export interface PerWindowLandingDraft {
    * Present only while the draft has one.
    */
   readonly namedHostId?: string;
+  /** Host that owns or is adopting the mirrored row. */
+  readonly mirrorHostId?: string;
+  /** This window has edited content the owning host has not acknowledged. */
+  readonly localContentEdit?: true;
+  /** Identity of the current content edit, kept through a matching host ACK. */
+  readonly localContentEditId?: string;
+  /** Set by main in the order it receives authored edits and Send stamps. */
+  readonly sendDuringEdit?: number | undefined;
+  /** A window edit saved under a new ID by delivery reconciliation. */
+  readonly retainedEdit?: true;
   readonly sandboxSetupFixFile?: JsonValue;
+  /**
+   * A device-only draft (the task list's New task or New factory): its text
+   * and marker, `{ content, intro }`, as opaque JSON the renderer parses. Its
+   * `content` above is null, so a build that predates it drops the row and
+   * never shows or mirrors the draft.
+   */
+  readonly deviceOnly?: JsonValue;
   /** The offer that opened a setup draft, as opaque JSON the renderer parses. */
   readonly sandboxSetupOrigin?: JsonValue;
   /** The new sandbox a setup draft was opened staged for, as opaque JSON. */
@@ -117,12 +157,33 @@ export interface PerWindowLandingDraft {
 export interface PerWindowSnapshot {
   /** Monotonic, per-window persisted revision. Legacy snapshots begin at 0. */
   readonly revision?: number;
+  /** The last clear of local app state main applied to the landing drafts. */
+  readonly landingClearRevision?: number;
+  readonly landingDraftLineage?: LandingDraftLineage;
+  readonly landingDraftLineageOnly?: boolean;
+  readonly landingDraftOwnershipChange?: string;
+  readonly pendingLandingDraftId?: string;
+  /**
+   * The drafts main let back after holding them while the import ledger
+   * could not be read: a window that already shows its drafts adds these
+   * and changes nothing else.
+   */
+  readonly landingDraftsRestored?: readonly string[];
+  /** Content the existing fallback must still have for a recovery upgrade. */
+  readonly landingRecoveryUpgrades?: Readonly<
+    Record<string, LandingRecoveryUpgrade>
+  >;
+  /** Draft IDs consumed by a confirmed Send. */
+  readonly landingDraftsRemoved?: readonly string[];
   readonly epicTabs: readonly PerWindowEpicViewTab[];
   readonly activeTabId: string | null;
   readonly canvasByTabId: Readonly<Record<string, JsonValue>>;
   readonly landingDrafts: readonly PerWindowLandingDraft[];
   readonly activeLandingDraftId: string | null;
   /** Opaque renderer-owned JSON for the version-2 tab strip. */
+  readonly organizationLayoutRevision?: number;
+  /** An account-authority notice reconciles just the organization fields. */
+  readonly organizationLayoutOnly?: boolean;
   readonly tabStripLayout?: JsonValue | null;
   /** Last accepted app-relative route, paired atomically with tabStripLayout. */
   readonly activeRoute?: string | null;
@@ -132,8 +193,11 @@ export interface PerWindowStatePatch {
   readonly epicTabs?: readonly PerWindowEpicViewTab[];
   readonly activeTabId?: string | null;
   readonly canvasByTabId?: Readonly<Record<string, JsonValue>>;
+  readonly landingLineageEdits?: readonly LandingDraftLineageEdit[];
+  readonly landingDraftEdits?: readonly LandingDraftProjectionEdit<PerWindowLandingDraft>[];
   readonly landingDrafts?: readonly PerWindowLandingDraft[];
   readonly activeLandingDraftId?: string | null;
+  readonly organizationLayoutRevision?: number;
   readonly tabStripLayout?: JsonValue | null;
   readonly activeRoute?: string | null;
 }
@@ -150,17 +214,69 @@ export type DesktopLocalAuthSessionRestoreResult =
   | "superseded"
   | "unavailable";
 
+export interface DesktopProvisionalAvatar {
+  readonly userName: string;
+  readonly avatarUrl: string | null;
+}
+
+export interface DesktopLocalAuthSessionExpected {
+  readonly userId: string;
+  readonly token: string;
+  /** Null withdraws the cached presentation. Omission contributes no evidence. */
+  readonly provisionalAvatar?: DesktopProvisionalAvatar | null;
+}
+
 export interface DesktopAuthSessionProfile {
   readonly userId: string;
   readonly userName: string;
   readonly email: string;
+  readonly provisionalAvatar?: DesktopProvisionalAvatar | null;
 }
 
 export interface DesktopAuthSessionSnapshot {
   readonly status: DesktopAuthSessionStatus;
   readonly token: string | null;
   readonly profile: DesktopAuthSessionProfile | null;
+  /**
+   * The credential session this snapshot commits, assigned by main when the
+   * set begins. `0` is no committed credential. A retirement names the version
+   * it captured, so a later session of the same account is a different one.
+   */
+  readonly credentialVersion: number;
 }
+
+/** One device-flow presentation owned by the window that started it. */
+export interface DesktopAuthAttempt {
+  readonly ownerWindowId: string | null;
+  readonly attemptId: string;
+}
+
+export type DesktopAuthPresentation = DesktopAuthAttempt & {
+  readonly kind: "signing-in" | "idle";
+};
+
+export interface DesktopCredentialEnd {
+  readonly accountId: string;
+  readonly token: string;
+  readonly committedToken: string | null;
+  readonly retired: boolean;
+}
+
+/** Main's committed session and the attempt showing when a window joins. */
+export interface DesktopAuthProjection extends DesktopAuthSessionSnapshot {
+  readonly credentialEnd?: DesktopCredentialEnd;
+  readonly established: boolean;
+  readonly attempt: DesktopAuthAttempt | null;
+}
+
+/** Local buckets to remove after main retires a credential. */
+export type DesktopAccountRetirement =
+  | {
+      readonly accountId: string;
+      readonly legacyEmail: string | null;
+      readonly retirementId?: string | undefined;
+    }
+  | { readonly accountHash: string };
 
 /**
  * The payload of the verdict-loss fan-out (`authVerificationRevoked`): the
@@ -191,7 +307,7 @@ export type DesktopAuthSessionRefusalReason =
   | "subject-mismatch";
 
 export type DesktopAuthSessionSetResult =
-  | { readonly outcome: "accepted" }
+  | { readonly outcome: "accepted"; readonly credentialVersion: number }
   /**
    * Verified, but not installed: a set begun after this one had already
    * committed by the time this one's verification came back, so this one is

@@ -1,7 +1,6 @@
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { ENVIRONMENT_SKILL_READ_ONLY_REASON } from "@traycer/protocol/host/environment/configuration-contracts";
-import { readOnlyUploadRefusal } from "@/components/settings/environment/mcp-skills-copy";
-import { useEnvironmentHostReadQuery } from "@/hooks/bots/use-environment-host-read-query";
+import { skillUploadRefusal } from "@/components/settings/environment/mcp-skills-copy";
+import { useEnvironmentHostReadQuery } from "@/hooks/environment/use-environment-host-read-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useConfigurationReadClient } from "@/hooks/environment/team/use-configuration-read-client";
 import { useConfigurationSkillsUploadMutation } from "@/hooks/environment/team/use-skills-upload-mutation";
@@ -15,6 +14,15 @@ import { skillArchiveBase64 } from "./provider-skill-archive";
 import type { ServedSkillEnvironment } from "./provider-skill-composer-model";
 
 const WRITE_FAILED = "Couldn't add this skill.";
+
+/**
+ * Refusals of the archive itself, which this route builds from the written
+ * `SKILL.md`: nothing the person typed can fix one, so none is worded.
+ */
+const ARCHIVE_REFUSALS: ReadonlySet<string> = new Set([
+  "invalid_archive",
+  "no_skill_md",
+]);
 
 interface SkillEnvironmentRoute {
   /**
@@ -104,12 +112,13 @@ export function useSkillEnvironmentRoute(): SkillEnvironmentRoute {
         });
         if (result.outcome === "saved") return null;
         if (result.outcome === "not_served") return notServed;
-        if (result.outcome === "forbidden") {
-          return `Only ${served.name}'s editors can add skills to it.`;
-        }
-        return result.reason === ENVIRONMENT_SKILL_READ_ONLY_REASON
-          ? readOnlyUploadRefusal(skill.name)
-          : WRITE_FAILED;
+        if (result.reason !== null && ARCHIVE_REFUSALS.has(result.reason))
+          return WRITE_FAILED;
+        return skillUploadRefusal(
+          { outcome: result.outcome, reason: result.reason },
+          skill.name,
+          served.name,
+        );
       } catch {
         return WRITE_FAILED;
       }

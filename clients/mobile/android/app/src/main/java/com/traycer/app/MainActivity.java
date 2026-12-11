@@ -10,6 +10,7 @@ public class MainActivity extends BridgeActivity {
         // `cap sync` auto-registers only the npm plugins; a plugin that lives
         // in this app module is registered here, before the bridge loads.
         registerPlugin(AuthSessionPlugin.class);
+        registerPlugin(CrashContextPlugin.class);
         registerPlugin(DeviceDictationPlugin.class);
         registerPlugin(HostPageViewPlugin.class);
         registerPlugin(PushBindingPlugin.class);
@@ -18,6 +19,9 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(VoiceAudioPlugin.class);
         registerPlugin(WindowBackgroundPlugin.class);
         super.onCreate(savedInstanceState);
+        // Null when WebView failed to load: Capacitor then shows its own
+        // no-WebView screen, and there is no web view to watch.
+        if (bridge != null) bridge.addWebViewListener(new WebContentProcessGoneListener(getLifecycle()));
         EdgeToEdge.enable(this);
     }
 }

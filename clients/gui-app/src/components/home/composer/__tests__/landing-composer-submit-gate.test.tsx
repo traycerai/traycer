@@ -2,6 +2,9 @@ import type { QueryObserverResult } from "@tanstack/react-query";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import { SupersededAuthEraError } from "@/lib/auth/auth-service";
+import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
+import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
+import { installDesktopLandingSends } from "@/lib/persist/landing-sends-port";
 import {
   userSubscription,
   userWith,
@@ -14,11 +17,10 @@ import {
   render as renderComponent,
   screen,
   waitFor,
-  within,
   type RenderResult,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ReactElement } from "react";
+import type { ReactElement, ReactNode } from "react";
 import {
   afterEach,
   beforeEach,
@@ -37,6 +39,11 @@ import type { LandingStagedSandboxTaskArgs } from "@/components/home/hooks/use-l
 import type { LandingOwnerTeam } from "@/components/home/composer/landing-owner-model";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
+import {
+  HostReadinessControllerContext,
+  useHostReadinessController,
+} from "@/components/layout/host-readiness-controller-context";
+import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 import { LandingComposer } from "../landing-composer";
 import { useSandboxStaging } from "@/components/composer/use-sandbox-staging";
 import { HostSwitcher } from "@/components/settings/host-scope/host-switcher";
@@ -44,6 +51,7 @@ import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-sc
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { TerminalAccountFirstMention } from "@/components/home/pickers/terminal-account-first-mention";
 import { useTerminalAccountMentionStore } from "@/stores/onboarding/terminal-account-mention-store";
+import { MISSING_PROFILE_MESSAGE } from "@traycer-clients/shared/host-transport/profile-lifecycle-rejection";
 import { SIGNED_OUT_SEND_HINT } from "@/components/chat/composer/use-provider-reauth-gate";
 import {
   readStagedSandbox,
@@ -126,6 +134,8 @@ const testState = vi.hoisted(() => ({
   /** The agent the person picked, as the toolbar holds it raw. */
   pickHarness: "codex",
   pickModel: "gpt-6.1-sol",
+  /** The account the person picked, as the toolbar holds it raw. */
+  pickProfileId: null as string | null,
   /** The composer's pack gate: the client it read and the harness it asked for. */
   packGateCalls: [] as Array<{
     readonly client: unknown;
@@ -175,6 +185,12 @@ const testState = vi.hoisted(() => ({
         readonly candidates: [];
       }>
     | undefined,
+  /** The resolved host's removed accounts, beside `providers`. */
+  removedProfiles: [] as Array<{
+    readonly providerId: string;
+    readonly profileId: string;
+    readonly aliases: string[];
+  }>,
   providerListeners: new Set<() => void>(),
   modelCatalogEnabled: false,
   namedModels: [] as Array<ModelOption>,
@@ -323,6 +339,8 @@ vi.mock("@/stores/home/landing-draft-store", () => {
     isOpenLandingDraft: (draft: { readonly closed: boolean }) => !draft.closed,
     // Every draft in this suite is an ordinary one: none was opened for a host.
     useLandingDraftNamedHostId: () => testState.namedDraftHostId,
+    // Off desktop no draft holds an account-scoped run selection.
+    useLandingDraftRunSelection: () => null,
   };
 });
 
@@ -483,7 +501,9 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", () => {
           get modelSlug() {
             return testState.pickModel;
           },
-          profileId: null,
+          get profileId() {
+            return testState.pickProfileId;
+          },
         },
         permission: "supervised",
         reasoning: "high",
@@ -527,7 +547,10 @@ vi.mock(
           () => testState.providers,
         );
         return {
-          data: providers === undefined ? undefined : { providers },
+          data:
+            providers === undefined
+              ? undefined
+              : { providers, removedProfiles: testState.removedProfiles },
           isError: false,
         };
       },
@@ -727,6 +750,7 @@ vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
     testState.actionTargetHostIds.push(target.resolvedHostId);
     return {
       resolveOwnerForCreate: testState.resolveOwnerForCreate,
+      admitIntroDraft: () => null,
       submit: testState.submit,
       startTaskOnStagedSandbox: testState.startTask,
       placementAdmitsTask: () => testState.placementAdmits,
@@ -995,6 +1019,8 @@ afterEach(() => {
   testState.toolbarStore?.setState({ reasoning: "medium" });
   testState.pickHarness = "codex";
   testState.pickModel = "gpt-6.1-sol";
+  testState.pickProfileId = null;
+  testState.removedProfiles = [];
   testState.packGateCalls = [];
   testState.defaultHostPackGateReads = 0;
   testState.namedDraftHostId = null;
@@ -1118,6 +1144,7 @@ function StagedHostChip(): ReactElement {
       disabled={false}
       isLoading={false}
       listsFailed={false}
+      accountHasHost={false}
       onRetryLists={() => undefined}
       updateViewForHost={null}
       composer={staging?.composer ?? null}
@@ -1183,7 +1210,79 @@ function onlyPendingStage() {
   return stages[0][1];
 }
 
+function WindowHostLatches(props: {
+  readonly startPageAwaitingHost: boolean;
+  readonly hasBeenDefaultHostReady: boolean;
+  readonly children: ReactNode;
+}): ReactNode {
+  const base = useHostReadinessController();
+  return (
+    <HostReadinessControllerContext.Provider
+      value={{
+        ...base,
+        startPageAwaitingHost: props.startPageAwaitingHost,
+        hasBeenDefaultHostReady: props.hasBeenDefaultHostReady,
+      }}
+    >
+      {props.children}
+    </HostReadinessControllerContext.Provider>
+  );
+}
+
 describe("LandingComposer direct submit gate", () => {
+  describe("a Start page opened before the host was ever ready", () => {
+    function renderWithLatches(hasBeenDefaultHostReady: boolean): void {
+      testState.useRealSendControl = true;
+      render(
+        <WindowHostLatches
+          startPageAwaitingHost={!hasBeenDefaultHostReady}
+          hasBeenDefaultHostReady={hasBeenDefaultHostReady}
+        >
+          {landingComposerForDraft(null)}
+        </WindowHostLatches>,
+      );
+      const installEditor = testState.installEditor;
+      if (installEditor === null) throw new Error("expected ComposerBody seam");
+      installEditor();
+      const snapshot = testState.snapshot;
+      if (snapshot === null) throw new Error("expected snapshot seam");
+      act(() => {
+        snapshot();
+      });
+    }
+
+    it("holds Send with the starting hint and sends nothing on Send or Enter", () => {
+      renderWithLatches(false);
+
+      const send = screen.getByRole("button", { name: "Send" });
+      expect(send.getAttribute("aria-disabled")).toBe("true");
+      expect(screen.getByTestId("send-hint").textContent).toBe(
+        HOST_PROGRESS_IDLE_HEADING,
+      );
+
+      fireEvent.click(send);
+      const enterSubmit = testState.bodySubmit;
+      if (enterSubmit === null) throw new Error("expected ComposerBody seam");
+      act(() => {
+        enterSubmit();
+      });
+
+      expect(testState.submit).not.toHaveBeenCalled();
+      expect(testState.clearEditor).not.toHaveBeenCalled();
+    });
+
+    it("releases Send once the host has been ready", () => {
+      renderWithLatches(true);
+
+      expect(
+        screen
+          .getByRole("button", { name: "Send" })
+          .getAttribute("aria-disabled"),
+      ).toBeNull();
+      expect(screen.getByTestId("send-hint").textContent).toBe("");
+    });
+  });
+
   it("keeps the real Send on a named landing draft and refuses its offline owner", async () => {
     testState.namedDraftHostId = "named-computer";
     testState.placementHostId = "named-computer";
@@ -1226,7 +1325,6 @@ describe("LandingComposer direct submit gate", () => {
   });
 
   it("keeps the staged draft when owner resolution is superseded", async () => {
-    testState.catalogue = { providers: [], offeredAgents: ["codex"] };
     testState.displayedHarness = "codex";
     testState.modelSlug = "gpt-6.1-sol";
     const ownerResolution = Promise.withResolvers<LandingOwnerTeam | null>();
@@ -1250,7 +1348,6 @@ describe("LandingComposer direct submit gate", () => {
   });
 
   it("resolves a staged owner before balance refresh and keeps that owner for Start", async () => {
-    testState.catalogue = { providers: [], offeredAgents: ["codex"] };
     testState.displayedHarness = "codex";
     testState.modelSlug = "gpt-6.1-sol";
     const ownerResolution = Promise.withResolvers<LandingOwnerTeam | null>();
@@ -1302,7 +1399,6 @@ describe("LandingComposer direct submit gate", () => {
   it.each(["draft", "agent"] as const)(
     "keeps a changed %s after a held auth refresh, until another Send",
     async (change) => {
-      testState.catalogue = { providers: [], offeredAgents: ["codex"] };
       testState.displayedHarness = "codex";
       testState.modelSlug = "gpt-6.1-sol";
       const refreshed =
@@ -1357,15 +1453,9 @@ describe("LandingComposer direct submit gate", () => {
       await userEvent.click(
         screen.getByRole("button", { name: "Submit landing" }),
       );
-      if (change === "draft") {
-        await waitFor(() => expect(testState.startTask).toHaveBeenCalledOnce());
-        expect(onlyPendingSend().text).toBe("draft B");
-      } else {
-        expect((await screen.findByRole("alert")).textContent).toContain(
-          "Claude Code doesn't run on sandboxes",
-        );
-        expect(testState.startTask).not.toHaveBeenCalled();
-      }
+      await waitFor(() => expect(testState.startTask).toHaveBeenCalledOnce());
+      if (change === "draft") expect(onlyPendingSend().text).toBe("draft B");
+      else expect(onlyPendingSend().settings.harnessId).toBe("claude");
     },
   );
 
@@ -1971,238 +2061,7 @@ describe("LandingComposer direct submit gate", () => {
       expect(testState.submit).toHaveBeenCalledTimes(1);
     });
 
-    it.each([
-      {
-        harnessId: "claude",
-        agent: "Claude Code",
-        model: "claude-sonnet-5-5",
-        providerId: "claude-code",
-      },
-      {
-        harnessId: "codex",
-        agent: "Codex",
-        model: "gpt-6.1-sol",
-        providerId: "codex",
-      },
-    ] as const)(
-      "refuses $agent at Send on a team stage, keeping its chip and draft and creating no task",
-      async ({ harnessId, agent, model, providerId }) => {
-        testState.pickHarness = harnessId;
-        testState.pickModel = model;
-        testState.displayedHarness = harnessId;
-        testState.modelSlug = model;
-        testState.catalogue = { providers: [], offeredAgents: ["traycer"] };
-        testState.providers = [
-          {
-            ...claudeCodeProvider(null),
-            providerId,
-            auth: { status: "unauthenticated" },
-          },
-        ];
-        const target: StagedSandboxTarget = {
-          ...NEW_STAGE,
-          configuration: {
-            kind: "team",
-            teamId: "pool-e2e-fixture",
-            teamName: "pool-e2e-fixture",
-          },
-        };
-        useStagedSandboxStore.getState().stage("landing:window-test", target);
-        const staged = readStagedSandbox("landing:window-test");
-
-        const { rerender } = await sendFromComposer();
-        rerender();
-
-        const notice = within(screen.getByRole("alert"));
-        expect(
-          notice.getByText(
-            `${agent} doesn't run on sandboxes. Choose a Traycer model to run agents here.`,
-          ),
-        ).toBeDefined();
-        for (const action of [
-          "Choose a model",
-          "Open terminal instead",
-          "Use Workstation",
-        ]) {
-          expect(notice.getByRole("button", { name: action })).toHaveProperty(
-            "disabled",
-            false,
-          );
-        }
-        expect(screen.getByTestId("settings-host-switcher").textContent).toBe(
-          "New pool-e2e-fixture sandbox · 2 vCPU · 4 GB",
-        );
-        expect(readStagedSandbox("landing:window-test")).toEqual(staged);
-        expect(
-          useLandingDraftStore.getState().setDraftContent,
-        ).toHaveBeenLastCalledWith("draft-for-test", DIRTY_CONTENT, {
-          from: 1,
-          to: 1,
-        });
-        expect(testState.clearEditor).not.toHaveBeenCalled();
-        expect(
-          screen.getByRole("button", { name: "Submit landing" }),
-        ).toHaveProperty("disabled", false);
-        expect(testState.startTask).not.toHaveBeenCalled();
-        expect(testState.submit).not.toHaveBeenCalled();
-        expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-        expect(screen.queryByTestId("reauth-banner")).toBeNull();
-        expect(
-          screen.queryByText(/Sign in to .* to run (?:it|agents).*Personal/),
-        ).toBeNull();
-      },
-    );
-
-    it.each([
-      ["new", NEW_STAGE],
-      ["existing", EXISTING_RESUME],
-    ] as const)(
-      "refuses an unoffered agent before create or wake and keeps the %s stage and draft",
-      async (_kind, target) => {
-        testState.pickHarness = "claude";
-        testState.catalogue = { providers: [], offeredAgents: ["traycer"] };
-        useStagedSandboxStore.getState().stage("landing:window-test", target);
-
-        await sendFromComposer();
-
-        expect(screen.getByRole("alert").textContent).toContain(
-          "Claude Code doesn't run on sandboxes. Choose a Traycer model to run agents here.",
-        );
-        expect(testState.startTask).not.toHaveBeenCalled();
-        expect(testState.submit).not.toHaveBeenCalled();
-        expect(
-          Object.keys(usePendingSandboxSendStore.getState().sends),
-        ).toEqual([]);
-        expect(readStagedSandbox("landing:window-test")).toMatchObject({
-          target,
-          phase: "staged",
-          clientRequestId: null,
-        });
-        expect(
-          screen.getByRole("button", { name: "Submit landing" }),
-        ).toBeDefined();
-        expect(
-          screen.getByRole("button", { name: "Open terminal instead" }),
-        ).toBeDefined();
-
-        fireEvent.click(screen.getByTestId("composer-host-notice-action"));
-        expect(testState.openModelPicker).toHaveBeenCalledExactlyOnceWith(
-          "traycer",
-          null,
-          ["traycer"],
-        );
-        fireEvent.click(
-          screen.getByRole("button", { name: "Use Workstation" }),
-        );
-        expect(readStagedSandbox("landing:window-test")).toBeNull();
-      },
-    );
-
-    it("follows the pick after a refusal at Send: another unoffered agent switches the line, an offered one clears it", async () => {
-      testState.pickHarness = "codex";
-      testState.displayedHarness = "codex";
-      testState.modelSlug = "gpt-6.1-sol";
-      testState.catalogue = { providers: [], offeredAgents: ["traycer"] };
-      useStagedSandboxStore.getState().stage("landing:window-test", NEW_STAGE);
-      const { rerender } = await sendFromComposer();
-      expect(screen.getByRole("alert").textContent).toContain(
-        "Codex doesn't run on sandboxes. Choose a Traycer model to run agents here.",
-      );
-
-      testState.pickHarness = "claude";
-      testState.displayedHarness = "claude";
-      testState.modelSlug = "claude-sonnet";
-      act(() => testState.toolbarStore?.setState({}));
-      rerender();
-
-      expect(screen.getByRole("alert").textContent).toContain(
-        "Claude Code doesn't run on sandboxes. Choose a Traycer model to run agents here.",
-      );
-
-      testState.pickHarness = "traycer";
-      testState.displayedHarness = "traycer";
-      testState.modelSlug = "traycer-default";
-      act(() => testState.toolbarStore?.setState({}));
-      rerender();
-
-      expect(screen.queryByRole("alert")).toBeNull();
-      expect(testState.startTask).not.toHaveBeenCalled();
-    });
-
-    it("keeps the send pending while the catalogue loads and waits for another Send after it settles", async () => {
-      testState.catalogue = undefined;
-      testState.catalogueFetching = true;
-      useStagedSandboxStore.getState().stage("landing:window-test", NEW_STAGE);
-
-      const { rerender } = await sendFromComposer();
-
-      expect(screen.getByRole("status").textContent).toContain(
-        "Checking which agents run on sandboxes.",
-      );
-      expect(
-        screen.getByRole("button", { name: "Submit landing" }),
-      ).toHaveProperty("disabled", true);
-      expect(testState.startTask).not.toHaveBeenCalled();
-      expect(testState.submit).not.toHaveBeenCalled();
-      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-      expect(readStagedSandbox("landing:window-test")).toMatchObject({
-        target: NEW_STAGE,
-        phase: "staged",
-        clientRequestId: null,
-      });
-      expect(
-        screen.getByRole("button", { name: "Submit landing" }),
-      ).toBeDefined();
-
-      testState.catalogue = { providers: [] };
-      testState.catalogueFetching = false;
-      expect(testState.startTask).not.toHaveBeenCalled();
-      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-      rerender();
-      expect(
-        screen.getByRole("button", { name: "Submit landing" }),
-      ).toHaveProperty("disabled", false);
-
-      await userEvent.click(
-        screen.getByRole("button", { name: "Submit landing" }),
-      );
-
-      expect(testState.startTask).toHaveBeenCalledOnce();
-      expect(
-        Object.values(usePendingSandboxSendStore.getState().sends),
-      ).toHaveLength(1);
-    });
-
-    it.each([
-      ["new", NEW_STAGE],
-      ["existing", EXISTING_RESUME],
-    ] as const)(
-      "refuses the %s stage when the catalogue couldn't be read: nothing is created or woken, the draft stays, and Retry reads it again",
-      async (_kind, target) => {
-        testState.catalogue = undefined;
-        testState.catalogueFetching = false;
-        useStagedSandboxStore.getState().stage("landing:window-test", target);
-
-        await sendFromComposer();
-
-        expect(screen.getByRole("alert").textContent).toContain(
-          "Couldn't check which agents run on sandboxes.",
-        );
-        expect(testState.startTask).not.toHaveBeenCalled();
-        expect(testState.submit).not.toHaveBeenCalled();
-        expect(usePendingSandboxSendStore.getState().sends).toEqual({});
-        expect(readStagedSandbox("landing:window-test")).toMatchObject({
-          target,
-          phase: "staged",
-          clientRequestId: null,
-        });
-
-        fireEvent.click(screen.getByTestId("composer-host-notice-action"));
-        expect(testState.refetchCatalogue).toHaveBeenCalledOnce();
-      },
-    );
-
-    it("lets a legacy server without offeredAgents create the sandbox and defer readiness to its host", async () => {
+    it("hands the picked agent to the sandbox without checking a provider list in the cloud", async () => {
       useStagedSandboxStore.getState().stage("landing:window-test", NEW_STAGE);
 
       await sendFromComposer();
@@ -2280,6 +2139,36 @@ describe("LandingComposer direct submit gate", () => {
 
     expect(testState.submit).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId("reauth-banner")).toBeNull();
+  });
+
+  it("refuses a send on a removed account and names it as removed on the send button, never as a sign-in", () => {
+    testState.pickHarness = "claude";
+    testState.pickProfileId = "claude-removed";
+    testState.providers = [claudeCodeProvider(null)];
+    testState.removedProfiles = [
+      { providerId: "claude-code", profileId: "claude-removed", aliases: [] },
+    ];
+    render(
+      <LandingComposer
+        draftId={null}
+        pendingCreateId={null}
+        initialSettings={null}
+        workspaceControls={() => null}
+      />,
+    );
+    const installEditor = testState.installEditor;
+    if (installEditor === null) throw new Error("expected ComposerBody seam");
+    installEditor();
+    const snapshot = testState.snapshot;
+    if (snapshot === null) throw new Error("expected snapshot seam");
+    snapshot();
+
+    fireEvent.click(screen.getByRole("button", { name: "Submit landing" }));
+
+    expect(testState.submit).not.toHaveBeenCalled();
+    expect(screen.getByTestId("send-hint").textContent).toBe(
+      MISSING_PROFILE_MESSAGE,
+    );
   });
 
   it("locks editor input, paste ingestion, and workspace controls during a submission", () => {
@@ -2471,6 +2360,82 @@ describe("LandingComposer direct submit gate", () => {
     fireEvent.click(screen.getByRole("button", { name: "Submit landing" }));
     expect(testState.submit).toHaveBeenCalledTimes(1);
   });
+
+  // Last in this file: once a window keeps its landing Sends in main, it
+  // keeps them for the rest of its life, as on the desktop.
+  it("keeps Send off on a draft another window's Send stamped, until that Send is given up", async () => {
+    landingDrafts.drafts = [{ id: "draft-held", closed: false }];
+    const main = await LandingSendsTestMain.start(null);
+    onTestFinished(async () => {
+      landingDrafts.drafts = [];
+      await main.remove();
+    });
+    installDesktopLandingSends(main.openWindow("w1").landingSends);
+    // Another window shows the same draft and presses Send; its host has
+    // not answered.
+    const sibling = main.openWindow("w2");
+    const row = {
+      id: "draft-held",
+      content: { type: "doc", content: [{ type: "paragraph" }] },
+      selection: null,
+      lastTouchedAt: 1,
+      settings: null,
+      workspace: null,
+      closed: false,
+    };
+    await sibling.updateWindowState({
+      landingDraftEdits: [{ kind: "create", draft: row, clearRevision: 0 }],
+    });
+    const stamp = {
+      epicId: "epic-1",
+      hostId: "host-test",
+      accountId: "user-1",
+      sentAt: 1,
+      fingerprint: landingDraftContentFingerprint(row.content),
+    };
+    const view = render(
+      <LandingComposer
+        draftId="draft-held"
+        pendingCreateId={null}
+        initialSettings={null}
+        workspaceControls={() => null}
+      />,
+    );
+    testState.installEditor?.();
+    testState.snapshot?.();
+    view.rerender(
+      <LandingComposer
+        draftId="draft-held"
+        pendingCreateId={null}
+        initialSettings={null}
+        workspaceControls={() => null}
+      />,
+    );
+    const send = (): HTMLElement =>
+      screen.getByRole("button", { name: "Submit landing" });
+    expect(send()).toHaveProperty("disabled", false);
+
+    act(() => {
+      sibling.landingSends.call({
+        kind: "stamp",
+        draftId: "draft-held",
+        stamp,
+      });
+    });
+    expect(send()).toHaveProperty("disabled", true);
+
+    // Its deadline passed with no epic: the draft is an ordinary draft again.
+    act(() => {
+      sibling.landingSends.call({
+        kind: "settle",
+        draftId: "draft-held",
+        epicId: stamp.epicId,
+        sentAt: stamp.sentAt,
+        outcome: "given-up",
+      });
+    });
+    expect(send()).toHaveProperty("disabled", false);
+  });
 });
 
 function editorHandle(): ComposerPromptEditorHandle {
@@ -2486,6 +2451,8 @@ function editorHandle(): ComposerPromptEditorHandle {
     clear: testState.clearEditor,
     setContent: () => undefined,
     syncContent: () => undefined,
+    projectHostDraft: () => true,
+    resetContent: () => undefined,
     insertFileAttachment: () => false,
     settleFileAttachment: () => false,
     insertImageAttachments: () => undefined,

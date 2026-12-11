@@ -9,10 +9,19 @@ import {
   type OpenChatSubscribeWindowedServerFrame,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import {
+  CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
+  type ChatOpenExpectation,
+} from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatSkeletonResume } from "@traycer/protocol/persistence/chat-transcript/skeleton-resume";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
+  guardHostDispatch,
+  hostDispatchIsCurrent,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
+import {
   CHAT_SUBSCRIBE_QUEUED_WORKTREE_INTENT_MINOR,
+  CHAT_SUBSCRIBE_REMOTE_SHELLS_MINOR,
   CHAT_SUBSCRIBE_STEER_RESTART_CONFIRM_MINOR,
   normalizeV16BrowserPayloadsInFrame,
   normalizeV16InterviewFieldsInFrame,
@@ -31,7 +40,7 @@ import type {
   StreamContinuity,
   StreamFrameEnvelope,
 } from "./i-stream-session";
-import type { IStreamClient } from "./i-stream-client";
+import type { IStreamClient, StreamParamsProvider } from "./i-stream-client";
 
 /**
  * Typed handlers for a `chat.subscribe@1.1` session. The GUI chat store binds
@@ -185,6 +194,18 @@ export interface ChatStreamCallbacks {
     >,
   ) => void;
   /**
+   * The chat's own host restates its answer to a person's write
+   * (`chat.subscribe@1.52`): the committed kind and the refusal, `null` for a
+   * write it takes. Sent only when it changed; a host below `1.52` never sends
+   * it, and its snapshot carries neither key.
+   */
+  readonly onPersonWriteChanged: (
+    frame: Extract<
+      ChatSubscribeServerFrame,
+      { readonly kind: "personWriteChanged" }
+    >,
+  ) => void;
+  /**
    * `retryCause` is the host's reason for a retryable close, on the
    * `reconnecting` transition it causes, and `null` otherwise (see
    * `StatusChangeHandler`).
@@ -290,11 +311,97 @@ function carriesSkeletonResume(version: SchemaVersion | null): boolean {
   );
 }
 
-export interface ChatStreamClientOptions {
+/**
+ * Opens the chat stream. An open whose expectation no 1.49 peer has accepted
+ * yet pins the minor that carries it: a peer below would drop it unread, so
+ * the open is refused before the subscribe is sent, and the session closes
+ * with the pinned-version fatal error. A new session for an already accepted
+ * open can negotiate below 1.49 and send its subscribe without the expectation.
+ * Acceptance does not change the version floor of the current session.
+ */
+function openChatSubscribeSession(
+  client: IStreamClient<HostStreamRpcRegistry>,
+  pinned: boolean,
+  paramsProvider: StreamParamsProvider<HostStreamRpcRegistry, "chat.subscribe">,
+): IStreamSession {
+  if (!pinned) {
+    return client.subscribeWithParamsProvider("chat.subscribe", paramsProvider);
+  }
+  if (client.subscribeWithParamsProviderAtVersion === undefined) {
+    throw new Error("This stream transport cannot pin a schema version");
+  }
+  return client.subscribeWithParamsProviderAtVersion(
+    "chat.subscribe",
+    { major: 1, minor: CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR },
+    paramsProvider,
+  );
+}
+
+/** What an open by address states about the chat, with the state of its check. */
+export interface ChatStreamOpenExpectation {
+  /**
+   * What this open expects the chat to be, or null for an open that expects
+   * nothing. Held in memory only: it carries an account identifier.
+   */
+  readonly expected: ChatOpenExpectation | null;
+  /**
+   * Whether a 1.49 peer has already accepted an open stating `expected`.
+   * Until it has, the open is pinned at 1.49.
+   */
+  readonly expectationChecked: boolean;
+  /** Called once, when a pinned open's first frame shows the peer accepted it. */
+  readonly onExpectationChecked: () => void;
+}
+
+/**
+ * An ordinary open supplies none of the expectation members, and is the same
+ * open as one that supplies `expected: null`. The members come all together or
+ * not at all.
+ */
+export type ChatStreamClientOptions = {
   readonly wsStreamClient: IStreamClient<HostStreamRpcRegistry>;
   readonly epicId: string;
   readonly chatId: string;
   readonly callbacks: ChatStreamCallbacks;
+} & (
+  | ChatStreamOpenExpectation
+  | {
+      readonly expected?: never;
+      readonly expectationChecked?: never;
+      readonly onExpectationChecked?: never;
+    }
+);
+
+/** An open's expectation as the stream acts on it. */
+interface ActiveOpenExpectation {
+  readonly expected: ChatOpenExpectation | null;
+  /** Whether the open is pinned at the minor that carries `expected`. */
+  readonly pinned: boolean;
+  readonly onChecked: () => void;
+}
+
+const NO_OPEN_EXPECTATION: ActiveOpenExpectation = {
+  expected: null,
+  pinned: false,
+  onChecked: () => undefined,
+};
+
+/**
+ * The one place an absent expectation and a null one become the same: neither
+ * pins, both state `expected: null` on a line that carries the field, and
+ * neither ever reports a check.
+ */
+function activeOpenExpectation(
+  options: ChatStreamClientOptions,
+): ActiveOpenExpectation {
+  if (options.expected === undefined || options.expected === null) {
+    return NO_OPEN_EXPECTATION;
+  }
+  return {
+    expected: options.expected,
+    pinned: !options.expectationChecked,
+    onChecked: options.onExpectationChecked,
+  };
 }
 
 /** The candidate stopped being usable before anything was sent. */
@@ -342,17 +449,29 @@ export class ChatStreamClient {
     // line below the claim nothing is read at all: the older line's open
     // request would strip the claim anyway, and reading would record an offer
     // no host will ever answer.
-    this.session = options.wsStreamClient.subscribeWithParamsProvider(
-      "chat.subscribe",
-      (onWireVersion) => ({
-        epicId: options.epicId,
-        chatId: options.chatId,
-        resume: carriesSkeletonResume(onWireVersion)
-          ? this.callbacks.readSkeletonResume()
-          : null,
-      }),
+    const expectation = activeOpenExpectation(options);
+    const paramsProvider = (onWireVersion: SchemaVersion | null) => ({
+      epicId: options.epicId,
+      chatId: options.chatId,
+      resume: carriesSkeletonResume(onWireVersion)
+        ? this.callbacks.readSkeletonResume()
+        : null,
+      expected: expectation.expected,
+    });
+    const { pinned } = expectation;
+    this.session = openChatSubscribeSession(
+      options.wsStreamClient,
+      pinned,
+      paramsProvider,
     );
+    // The serving peer checks the expectation before it sends anything, so a
+    // pinned session's first frame is the acceptance.
+    let acceptanceReported = !pinned;
     this.session.onServerFrame((envelope, binaryPayload) => {
+      if (!acceptanceReported) {
+        acceptanceReported = true;
+        expectation.onChecked();
+      }
       this.handleServerFrame(envelope, binaryPayload);
     });
     let awaitingRecoveryOpen = requiredPoolStreamHandshake !== undefined;
@@ -383,7 +502,7 @@ export class ChatStreamClient {
    * exactly what a pre-`1.7` peer receives.
    */
   sendAction(frame: ChatSubscribeClientFrame): void {
-    if (this.closed) return;
+    if (this.closed || !hostDispatchIsCurrent(frame)) return;
     let projected: ProjectedChatSubscribeClientFrame;
     try {
       projected = projectChatClientFrameForVersion(
@@ -393,7 +512,12 @@ export class ChatStreamClient {
     } catch {
       return;
     }
-    this.session.sendClientFrame(projected, null);
+    this.session.sendClientFrame(
+      projected === frame
+        ? projected
+        : guardHostDispatch(projected, () => hostDispatchIsCurrent(frame)),
+      null,
+    );
   }
 
   /**
@@ -495,6 +619,20 @@ export class ChatStreamClient {
   queuePauseReasonProtocolSupported(): boolean {
     const version = this.session.getNegotiatedSchemaVersion();
     return version !== null && version.major === 1 && version.minor >= 18;
+  }
+
+  /**
+   * Whether THIS session's negotiated line sends only open managed commands
+   * (`chat.subscribe@1.51`), omitting ended shells except at most one latest
+   * failed shell for the Background pill pulse.
+   */
+  managedCommandsOpenOnlyProtocolSupported(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      version.major === 1 &&
+      version.minor >= CHAT_SUBSCRIBE_REMOTE_SHELLS_MINOR
+    );
   }
 
   /**
@@ -721,6 +859,10 @@ export class ChatStreamClient {
       }
       case "thinkingTokens": {
         this.callbacks.onThinkingTokens(frame);
+        return;
+      }
+      case "personWriteChanged": {
+        this.callbacks.onPersonWriteChanged(frame);
         return;
       }
       case "pong": {
@@ -981,6 +1123,10 @@ export class ChatStreamClient {
       }
       case "thinkingTokens": {
         this.callbacks.onThinkingTokens(frame);
+        return;
+      }
+      case "personWriteChanged": {
+        this.callbacks.onPersonWriteChanged(frame);
         return;
       }
       case "pong": {

@@ -3,10 +3,6 @@ import type {
   QueryFunctionContext,
   QueryObserverResult,
 } from "@tanstack/react-query";
-import type {
-  AuthEra,
-  RequestContextListener,
-} from "@traycer-clients/shared/auth/request-context-provider";
 import { afterEach, describe, expect, it } from "vitest";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import {
@@ -15,49 +11,7 @@ import {
   type SignInEras,
 } from "@/lib/auth/sign-in-moves";
 
-type Signal = "change" | "bearer" | "verified";
-
-function signalSource(): {
-  auth: SignInEras;
-  move: (signal: Signal) => void;
-} {
-  let era: AuthEra = { identity: "viewer", credentialGeneration: 1 };
-  const changes = new Set<RequestContextListener>();
-  const bearerRotations = new Set<(bearerChanged: boolean) => void>();
-  const verifications = new Set<(nextEra: AuthEra) => void>();
-  return {
-    auth: {
-      currentAuthEra: () => era,
-      getRequestContextProvider: () => ({
-        onChange: (listener) => {
-          changes.add(listener);
-          return () => changes.delete(listener);
-        },
-        onBearerRotated: (listener) => {
-          bearerRotations.add(listener);
-          return () => bearerRotations.delete(listener);
-        },
-        onSessionVerified: (listener) => {
-          verifications.add(listener);
-          return () => verifications.delete(listener);
-        },
-      }),
-    },
-    move: (signal) => {
-      era = {
-        identity: "viewer",
-        credentialGeneration: era.credentialGeneration + 1,
-      };
-      if (signal === "change") {
-        for (const listener of [...changes]) listener(null, era);
-      } else if (signal === "bearer") {
-        for (const listener of [...bearerRotations]) listener(true);
-      } else {
-        for (const listener of [...verifications]) listener(era);
-      }
-    },
-  };
-}
+import { signalSource, type Signal } from "./sign-in-moves-fixture";
 
 function newQueryClient(): QueryClient {
   return new QueryClient({
@@ -134,7 +88,7 @@ describe("sign-in read re-asking", () => {
 
   function install(): { auth: SignInEras; move: (signal: Signal) => void } {
     queryClient = newQueryClient();
-    const source = signalSource();
+    const source = signalSource("viewer");
     unsubscribe = subscribeSignInReadsReask({
       auth: source.auth,
       queryClient,

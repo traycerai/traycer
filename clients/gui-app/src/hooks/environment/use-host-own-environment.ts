@@ -1,3 +1,4 @@
+import { useEnvironmentStatusQuery } from "@/hooks/environment/use-environment-status-lifecycle";
 import { useCallback } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
@@ -5,22 +6,34 @@ import type { EnvironmentStatusResponse } from "@traycer/protocol/host/environme
 import {
   useEnvironmentHostLists,
   type EnvironmentHostLists,
-} from "@/hooks/bots/use-environment-host-lists-query";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+} from "@/hooks/environment/use-environment-host-lists-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import {
   usePersonalEnvironment,
   type AddressedEnvironment,
 } from "@/hooks/environment/use-addressed-environment";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
-import { useHostQuery } from "@/hooks/host/use-host-query";
 import type { HostRpcRegistry } from "@/lib/host";
-
-const STATUS_PARAMS = {};
 
 export interface HostOwnEnvironment extends AddressedEnvironment {
   /** A read that answered is not asked again. */
   readonly retry: () => void;
+}
+
+/** {@link useHostOwnEnvironment}'s answer. */
+export interface HostPlacement extends HostOwnEnvironment {
+  /**
+   * A read that says where this host is placed failed: whether it is in an
+   * environment is not known until `retry` answers.
+   */
+  readonly failed: boolean;
+  /**
+   * This host said it is in no environment, or predates environments: a save
+   * of its own stays here. False for a host placed in an environment its
+   * reads do not name.
+   */
+  readonly local: boolean;
 }
 
 const PENDING: AddressedEnvironment = { environmentId: null, resolved: false };
@@ -34,23 +47,21 @@ export function useHostOwnEnvironment(
   client: HostClient<HostRpcRegistry> | null,
   hostId: string | null,
   enabled: boolean,
-): HostOwnEnvironment {
+): HostPlacement {
   const asking = enabled && client !== null && hostId !== null;
   const statusSupported = useHostMethodSupport(hostId, "environment.status");
-  const status = useHostQuery<HostRpcRegistry, "environment.status">({
-    cacheKeyIdentity: undefined,
+  const status = useEnvironmentStatusQuery(hostId, {
     client,
-    method: "environment.status",
-    params: STATUS_PARAMS,
     // Adds no cadence of its own: a principal changes only with a move.
     options: { enabled: asking && statusSupported === true, poll: false },
   });
   const principal = status.data?.principal;
-  const personal = usePersonalEnvironment(
-    asking && principal?.kind === "personal",
-  );
+  const onPersonal = asking && principal?.kind === "personal";
+  const personal = usePersonalEnvironment(onPersonal);
   const onTeam = asking && principal?.kind === "team";
-  const environments = useEnvironmentListQuery(onTeam);
+  // Personal's id is read from the same list, so its failure is seen here too.
+  const listAsked = onTeam || onPersonal;
+  const environments = useEnvironmentListQuery(listAsked);
   const listed = environmentReadData(environments);
   const teamIds = teamEnvironmentIds(listed);
   const hostLists = useEnvironmentHostLists(teamIds, onTeam);
@@ -62,7 +73,7 @@ export function useHostOwnEnvironment(
     if (listFailed) void refetchList();
     retryHostLists();
   }, [statusFailed, refetchStatus, listFailed, refetchList, retryHostLists]);
-  if (!asking) return { ...PENDING, retry };
+  if (!asking) return { ...PENDING, failed: false, local: false, retry };
   const own = ownEnvironmentFrom({
     statusSupported,
     statusFailed: status.isError,
@@ -76,7 +87,47 @@ export function useHostOwnEnvironment(
       hostId,
     ),
   });
-  return { ...own, retry };
+  const failed = placementReadFailed({
+    statusSupported,
+    statusFailed: status.isError,
+    listAsked,
+    listed: listed !== undefined,
+    listFailed: environments.isError,
+    hostListsAsked: onTeam,
+    resolved: own.resolved,
+    hostListFailures: hostLists.failedEnvironmentIds.size,
+  });
+  const local = knownLocal(statusSupported, status.isError, principal);
+  return { ...own, failed, local, retry };
+}
+
+function knownLocal(
+  statusSupported: boolean | null,
+  statusFailed: boolean,
+  principal: EnvironmentStatusResponse["principal"] | undefined,
+): boolean {
+  return (
+    statusSupported === false ||
+    (statusSupported === true && !statusFailed && principal === null)
+  );
+}
+
+/** Any read this host's placement waits on failed, each while it was asked. */
+function placementReadFailed(facts: {
+  readonly statusSupported: boolean | null;
+  readonly statusFailed: boolean;
+  readonly listAsked: boolean;
+  readonly listed: boolean;
+  readonly listFailed: boolean;
+  readonly hostListsAsked: boolean;
+  readonly resolved: boolean;
+  readonly hostListFailures: number;
+}): boolean {
+  return (
+    (facts.statusSupported === true && facts.statusFailed) ||
+    (facts.listAsked && !facts.listed && facts.listFailed) ||
+    (facts.hostListsAsked && !facts.resolved && facts.hostListFailures > 0)
+  );
 }
 
 function ownEnvironmentFrom(facts: {

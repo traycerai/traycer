@@ -42,17 +42,29 @@ import {
   collectAssistantReplyMarkdowns,
   collectAssistantReplyText,
 } from "@/lib/chat/collect-assistant-reply-text";
+import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
+import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   useEpicAgentRoleClaimsByAgentId,
   useEpicArtifactRecords,
+  useOpenEpicId,
+  type EpicTreeRecord,
 } from "@/lib/epic-selectors";
+import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
 import { spokenParagraphsFromRenderedReply } from "@/lib/speech/spoken-reply-dom";
 import {
   spokenParagraphsFromReplyMarkdown,
   type AgentLabelResolver,
+  type AgentReferenceDisplay,
 } from "@/markdown/spoken-paragraphs";
 import { EpicSessionGate } from "@/providers/epic-session-gate";
-import { resolveAgentReference } from "./agent-reference-resolution";
+import {
+  resolveAgentReference,
+  type ListedChatRow,
+} from "./agent-reference-resolution";
+import { readCachedTaskOrLocatedAgentLabel } from "./task-reference-resolution";
+import { useListedChatRows } from "./use-listed-chat-rows";
 import { knownHarnessId } from "@/lib/chat/sender-display";
 import { formatClockDuration, formatWorkedFor } from "@/lib/format-duration";
 import { formatUsd, pickElapsedVerb } from "@/lib/chat/turn-footer-format";
@@ -61,6 +73,29 @@ import {
   useSampledNow,
 } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
+import {
+  CourierBotBubble,
+  CourierPullRequestCard,
+} from "@/components/courier/courier-cards";
+import { CourierAnsweredQuestionCard } from "@/components/courier/courier-answered-question-card";
+import { useCourierSkin } from "@/components/courier/courier-skin-context";
+import {
+  CourierPullRequestCardsContext,
+  useCourierThreadMarks,
+} from "@/components/courier/courier-thread-context";
+import { courierSegmentKey } from "@/components/courier/courier-thread-marks";
+import { CourierBubbleQuote } from "@/components/courier/courier-bubble-quote";
+import {
+  courierSegmentQuote,
+  courierSegmentTime,
+} from "@/components/courier/courier-transcript-projection";
+import {
+  CourierBubbleActions,
+  type CourierBubbleMoreContent,
+  CourierBubbleLine,
+} from "@/components/courier/courier-bubble-actions";
+import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
+import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import type { ChatMessageForkAction } from "./chat-message";
 import type { InterviewDeliveryRetryAction } from "./segments/interview-delivery-retry-action";
 import { ActivityGroupSegment } from "./segments/activity-group-segment";
@@ -90,6 +125,9 @@ import { distinctRenderKeys } from "./segment-render-keys";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 
 const COPIED_RESET_MS = 1600;
+
+/** A bot's bubble: More copies the bubble's text. */
+const COPY_ANCHOR_TEXT: CourierBubbleMoreContent = { kind: "copy-anchor-text" };
 
 const handleCopyError = (): void => {
   reportableErrorToast("Couldn't copy to clipboard.", undefined, {
@@ -291,6 +329,13 @@ function turnPartView(
   };
 }
 
+/** A bot's conversation stacks a turn's bubbles and cards 8px apart. */
+function assistantTurnClassName(courierSkin: boolean): string {
+  return courierSkin
+    ? "flex w-full max-w-none flex-col items-start gap-2 @container"
+    : "flex w-full max-w-none flex-col gap-2 py-1 @container";
+}
+
 export function AssistantMessageBody({
   segments,
   backgroundToolBlockIds,
@@ -316,6 +361,7 @@ export function AssistantMessageBody({
   part,
 }: AssistantBodyProps) {
   const partView = turnPartView(part);
+  const courierSkin = useCourierSkin();
   const activityTimelineTurnState = runState === null ? "complete" : "active";
   // A ghost while the editor points at hidden Thinking (L-14).
   const thinkingShown = useRegionShown("thinking");
@@ -452,10 +498,7 @@ export function AssistantMessageBody({
     // The row's own turn, for a report from an error anywhere inside it -
     // nested subagent cards included (`ChatRowTurnContext`).
     <ChatRowTurnContext value={turnId}>
-      <div
-        className="flex w-full max-w-none flex-col gap-2 py-1 @container"
-        data-assistant-turn
-      >
+      <div className={assistantTurnClassName(courierSkin)} data-assistant-turn>
         {partItems.map(({ item, key }) => {
           if (item.kind === "activity_group") {
             return <ActivityGroupSegment key={key} group={item.group} />;
@@ -476,6 +519,29 @@ export function AssistantMessageBody({
           });
           // The settled notice is painted inside the anchor's settled card.
           if (recovery === "absorbed") return null;
+          if (
+            courierSkin &&
+            item.segment.kind === "text" &&
+            item.segment.browserSession === undefined
+          ) {
+            return (
+              <CourierTextItem
+                key={key}
+                id={item.id}
+                messageId={messageId}
+                segment={item.segment}
+                nextStepActions={nextStepActions}
+                sentAt={completedAt ?? elapsedStartedAt}
+              />
+            );
+          }
+          if (courierSkin && item.segment.kind === "interview") {
+            return (
+              <ChatBlockNavigationAnchor key={key} blockId={item.id}>
+                <CourierAnsweredQuestionCard segment={item.segment} />
+              </ChatBlockNavigationAnchor>
+            );
+          }
           return (
             <ChatBlockNavigationAnchor key={key} blockId={item.id}>
               <AssistantSegment
@@ -551,6 +617,90 @@ export function AssistantMessageBody({
 }
 
 /**
+ * A text block in a bot's conversation: the bot's bubble, the thread opened
+ * from it, the pull requests opened just before it, and the line under them
+ * with its time and its actions.
+ */
+function CourierTextItem({
+  id,
+  messageId,
+  segment,
+  nextStepActions,
+  sentAt,
+}: {
+  readonly id: string;
+  readonly messageId: string;
+  readonly segment: Extract<MessageSegment, { kind: "text" }>;
+  readonly nextStepActions: NextStepActionHandler | null;
+  /** The turn's time, for a bubble whose own send time is not recorded. */
+  readonly sentAt: number;
+}) {
+  const marks = useCourierThreadMarks();
+  const scope = useCourierChatScope();
+  const pullRequestCards = use(CourierPullRequestCardsContext);
+  const key = courierSegmentKey(messageId, segment.id);
+  const time = marks?.botBubbleTime.get(key) ?? null;
+  const pullRequests = pullRequestCards?.byBubble.get(key) ?? [];
+  const quote = courierSegmentQuote(segment);
+  const actions =
+    scope === null || segment.isStreaming ? null : (
+      <CourierBubbleActions
+        scope={scope}
+        author={scope.botName}
+        more={COPY_ANCHOR_TEXT}
+        anchor={{
+          messageId: segment.id,
+          at: courierSegmentTime(segment) ?? sentAt,
+          text: segment.markdown,
+        }}
+      />
+    );
+  return (
+    <div className="group/courier-bubble flex w-full min-w-0 flex-col items-start">
+      {/* Stretched, not start-aligned: the bubble's width cap is a share of
+          this column, so the anchor around it must be as wide as the column. */}
+      <div className="flex w-full min-w-0 flex-col gap-2">
+        <ChatBlockNavigationAnchor blockId={id}>
+          <CourierBotBubble focusable={actions !== null}>
+            {quote === null ? null : <CourierBubbleQuote quote={quote} />}
+            <TextSegment
+              findUnitId={chatFindSegmentUnitId(id)}
+              markdown={segment.markdown}
+              isStreaming={segment.isStreaming}
+              nextStepActions={nextStepActions}
+              imageContext={segment.assistantImageContext}
+            />
+          </CourierBotBubble>
+        </ChatBlockNavigationAnchor>
+        {scope === null ? null : (
+          <CourierThreadChip
+            scope={scope}
+            anchorId={segment.id}
+            anchorText={segment.markdown}
+            side="bot"
+          />
+        )}
+        {pullRequestCards === null
+          ? null
+          : pullRequests.map((pr) => (
+              <CourierPullRequestCard
+                key={pr.prUrl}
+                pr={pr}
+                onOpen={pullRequestCards.open}
+              />
+            ))}
+      </div>
+      <CourierBubbleLine
+        side="bot"
+        time={time}
+        actions={actions}
+        actionsShown={false}
+      />
+    </div>
+  );
+}
+
+/**
  * How the turn ENDED, and nothing about what it said: the in-progress
  * indicator, the note for a turn stopped before it replied, and the elapsed
  * footer with its reply actions. A background event the agent let pass says
@@ -592,6 +742,9 @@ function AssistantTurnEnding({
   boundaryReplySegments: ReadonlyArray<MessageSegment> | null;
   forkAction: ChatMessageForkAction | null;
 }) {
+  // A bot's conversation ends a turn with the group's time alone: no elapsed
+  // line and no reply actions under its bubbles.
+  const courierSkin = useCourierSkin();
   return (
     <>
       {/* Trailing indicator keeps the in-progress cue visible for the whole
@@ -607,7 +760,7 @@ function AssistantTurnEnding({
         />
       ) : null}
       {stoppedBeforeResponding ? <StoppedBeforeResponding /> : null}
-      {showElapsedFooter ? (
+      {showElapsedFooter && !courierSkin ? (
         <AssistantElapsedFooter
           messageId={messageId}
           createdAt={elapsedStartedAt}
@@ -1021,13 +1174,59 @@ function readRenderedReply(
   return turn === null ? [] : spokenParagraphsFromRenderedReply(turn);
 }
 
-const UNRESOLVED_AGENT_LABEL: AgentLabelResolver = () => null;
+/**
+ * The label a reference chip would show for `referenceId`, read synchronously
+ * from what the window already holds (never sending a host request): first the
+ * open task's agents and role claims, then a task chip or located agent chip.
+ */
+function resolveCachedReferenceChipLabel(args: {
+  readonly queryClient: QueryClient | undefined;
+  readonly hostClient: HostClient<HostRpcRegistry> | null;
+  readonly openTask: {
+    readonly taskId: string;
+    readonly records: ReadonlyArray<EpicTreeRecord>;
+    readonly roleClaimsByAgentId: Readonly<
+      Record<string, readonly RoleClaim[]>
+    >;
+    readonly chats: ReadonlyArray<ListedChatRow>;
+  } | null;
+  readonly referenceId: string;
+  readonly display: AgentReferenceDisplay;
+}): string | null {
+  if (args.openTask !== null) {
+    const resolution = resolveAgentReference({
+      referenceId: args.referenceId,
+      records: args.openTask.records,
+      roleClaimsByAgentId: args.openTask.roleClaimsByAgentId,
+      chats: args.openTask.chats,
+    });
+    switch (resolution.kind) {
+      case "listed-chat":
+      case "legacy":
+        return resolution.label;
+      case "tie":
+      case "pending-move":
+        return null;
+      case "none":
+        break;
+    }
+  }
+  if (args.queryClient === undefined || args.hostClient === null) return null;
+  return readCachedTaskOrLocatedAgentLabel({
+    queryClient: args.queryClient,
+    hostClient: args.hostClient,
+    openTaskId: args.openTask?.taskId ?? null,
+    referenceId: args.referenceId,
+    display: args.display,
+  });
+}
 
 /**
  * A stopped-boundary row's Play/Stop. Its reply is drawn by earlier rows of
  * the turn, which the virtualized transcript may have unmounted, so it is
- * projected from the same parsed parts those rows render. Agent references
- * resolve as their chips do, and read as written with no open epic.
+ * projected from the same parsed parts those rows render. Id-shaped tokens
+ * resolve synchronously to the label their chip would show from what the
+ * window already holds, without starting any host read.
  */
 function BoundaryReplyReadAloudButton({
   segments,
@@ -1036,15 +1235,36 @@ function BoundaryReplyReadAloudButton({
 }) {
   return (
     <EpicSessionGate
-      fallback={
-        <BoundaryReplyReadAloud
-          segments={segments}
-          resolveAgentLabel={UNRESOLVED_AGENT_LABEL}
-        />
-      }
+      fallback={<UnscopedBoundaryReplyReadAloud segments={segments} />}
     >
       <ResolvedBoundaryReplyReadAloud segments={segments} />
     </EpicSessionGate>
+  );
+}
+
+function UnscopedBoundaryReplyReadAloud({
+  segments,
+}: {
+  segments: ReadonlyArray<MessageSegment>;
+}) {
+  const queryClient = use(QueryClientContext);
+  const hostClient = useOptionalHostClient();
+  const resolveAgentLabel = useCallback<AgentLabelResolver>(
+    (referenceId, display) =>
+      resolveCachedReferenceChipLabel({
+        queryClient,
+        hostClient,
+        openTask: null,
+        referenceId,
+        display,
+      }),
+    [queryClient, hostClient],
+  );
+  return (
+    <BoundaryReplyReadAloud
+      segments={segments}
+      resolveAgentLabel={resolveAgentLabel}
+    />
   );
 }
 
@@ -1053,13 +1273,22 @@ function ResolvedBoundaryReplyReadAloud({
 }: {
   segments: ReadonlyArray<MessageSegment>;
 }) {
+  const queryClient = use(QueryClientContext);
+  const hostClient = useOptionalHostClient();
+  const taskId = useOpenEpicId();
   const records = useEpicArtifactRecords();
   const roleClaimsByAgentId = useEpicAgentRoleClaimsByAgentId();
+  const chats = useListedChatRows();
   const resolveAgentLabel = useCallback<AgentLabelResolver>(
-    (referenceId) =>
-      resolveAgentReference({ referenceId, records, roleClaimsByAgentId })
-        ?.label ?? null,
-    [records, roleClaimsByAgentId],
+    (referenceId, display) =>
+      resolveCachedReferenceChipLabel({
+        queryClient,
+        hostClient,
+        openTask: { taskId, records, roleClaimsByAgentId, chats },
+        referenceId,
+        display,
+      }),
+    [queryClient, hostClient, taskId, records, roleClaimsByAgentId, chats],
   );
   return (
     <BoundaryReplyReadAloud
@@ -1363,6 +1592,10 @@ function AssistantRunIndicator({
 }) {
   // The tile latches the send-seeded verb across the host row remount.
   const runVerb = use(WorkingVerbContext);
+  // A bot's conversation draws no run indicator: the line above its message
+  // box says the bot is working.
+  const courierSkin = useCourierSkin();
+  if (courierSkin) return null;
   const verb =
     runState === "stopping"
       ? "Stopping"
@@ -1603,7 +1836,6 @@ export function AssistantSegment({
           managedCommand={segment.managedCommand}
           agentMessageReceipt={segment.agentMessageReceipt}
           agentMessageDelivery={segment.agentMessageDelivery}
-          botSendReceipt={segment.botSendReceipt}
           isStreaming={segment.isStreaming || isBackgroundRunning}
           endState={isBackgroundRunning ? null : segment.endState}
           stopped={segment.stopped}
@@ -1616,6 +1848,7 @@ export function AssistantSegment({
           artifact={segment.artifact}
           mcpApp={segment.mcpApp}
           feedbackDraft={segment.feedbackDraft}
+          sandbox={segment.sandbox ?? null}
           variant="card"
           headerFindUnitId={
             segment.agentMessageSend === null ? findUnitId : null
@@ -1793,10 +2026,6 @@ export function AssistantSegment({
       return null;
     case "auto-judge-notice":
       // A judge notice: synthesized system row only, like the refusal above.
-      return null;
-    case "bot-exchanges":
-      // A bot channel's line of bot-to-bot messages: synthesized system row
-      // only, like the two above.
       return null;
     default: {
       const _exhaustive: never = segment;

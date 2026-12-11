@@ -133,6 +133,7 @@ vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
       resolutionsById: new Map(),
       pendingTaskIds: new Set<string>(),
       localHomedTaskIds: new Set(query.data?.localHomedTaskIds ?? []),
+      homeAnsweredTaskIds: new Set<string>(),
       taskIdsWithHomeAnswer: new Set(
         Object.entries(query.data?.tasks ?? {}).flatMap(
           ([taskId, resolution]) =>
@@ -247,6 +248,7 @@ function organizationFixture(
     ...organizationViewSource(view),
     register: () => () => undefined,
     command: () => Promise.resolve(undefined),
+    editAppearance: () => Promise.resolve(undefined),
     refresh: () => Promise.resolve(undefined),
     openDialog: vi.fn(),
   };

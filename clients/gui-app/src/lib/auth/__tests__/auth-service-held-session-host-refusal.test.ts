@@ -24,6 +24,7 @@ import {
 } from "@traycer-clients/shared/auth/auth-validation";
 import {
   AuthService,
+  AUTH_ERROR_DEVICE_DENIED,
   AUTH_ERROR_SESSION_EXPIRED,
   AUTH_ERROR_SIGNED_OUT_EVERYWHERE,
   type AuthSessionSnapshot,
@@ -250,7 +251,7 @@ const DEFAULT_IDENTITY = {
   name: "Test User",
 } as const;
 
-/** The `/api/v3/user` body startup validation accepts (auth-service.test.ts's shape). */
+/** The `/api/v3/user` body from `okWithProfile` in `auth-service-lifecycle.fixture.ts`. */
 function okUser(): Promise<Response> {
   return Promise.resolve(
     new Response(
@@ -754,40 +755,40 @@ describe("AuthService - a host refusing the bearer of a session authn refused", 
     expect(expiry.count()).toBe(1);
   });
 
-  it("sends a refused session back to sign-in again when a failed sign-in attempt hands the same expired bearer back to the recovery loop", async () => {
+  it("restores the refused session after a failed attempt and keeps its workspace blocked", async () => {
     useFakeClock();
     const { service, host } = await startRefusedSession(authn, EXPIRED_TOKEN);
-    // A host refuses the expired bearer, so the shell is on the sign-in page.
     expect(
       await service.revalidateExpectedBearer(liveCredentials(service)),
     ).toBe("rejected");
     expect(useAuthStore.getState().hostRefusedHeldBearer).toBe(true);
+    const committed = service.getCurrentSessionSnapshot();
+    const storedPair = await host.tokenStore.get();
 
-    // The person starts signing in again: the attempt retires the refusal,
-    // since they are no longer held on the dead bearer...
     await service.signIn();
     expect(useAuthStore.getState().status).toBe("signing-in");
     expect(useAuthStore.getState().hostRefusedHeldBearer).toBe(false);
 
-    // ...and then the attempt FAILS (the person denies the request, the code
-    // expires, the browser is closed). Nothing was destroyed: the stored pair
-    // is still on disk, and the recovery loop re-arms to look at it.
-    host.deviceFlow.emitResult({ kind: "denied" });
-    await vi.waitFor(() => {
-      expect(useAuthStore.getState().status).toBe("signed-out");
+    const presentations: AuthSessionSnapshot["status"][] = [];
+    const unsubscribe = useAuthStore.subscribe((state) => {
+      presentations.push(state.status);
     });
-    expect(useAuthStore.getState().hostRefusedHeldBearer).toBe(false);
+    try {
+      host.deviceFlow.emitResult({ kind: "denied" });
+      await vi.waitFor(() => {
+        expect(useAuthStore.getState().status).toBe("unverified");
+      });
+    } finally {
+      unsubscribe();
+    }
 
-    // The loop's first tick (1 s) re-admits the stored session, which authn
-    // still refuses. It is the SAME expired bearer, so the shell must go
-    // straight back to the sign-in page rather than mount a workspace no host
-    // will serve.
-    await vi.advanceTimersByTimeAsync(1_000);
+    expect(presentations).not.toContain("signed-out");
+    expect(service.getCurrentSessionSnapshot()).toEqual(committed);
+    expect(service.getLastError()).toBe(AUTH_ERROR_DEVICE_DENIED);
+    expect(await host.tokenStore.get()).toEqual(storedPair);
+
     const after = useAuthStore.getState();
-    expect(after.status).toBe("unverified");
-    expect(service.getCurrentSessionSnapshot().token).toBe(EXPIRED_TOKEN);
     expect(after.cloudVerdictLoss).toBe("session-rejected");
-    expect(after.hostRefusedHeldBearer).toBe(true);
     expect(
       resolveShellLocalPlaneAdmission(
         after.status,
@@ -797,31 +798,39 @@ describe("AuthService - a host refusing the bearer of a session authn refused", 
     ).toEqual({ admitted: false, refusal: "unverified-host-refused" });
   });
 
-  it("re-flags the same expired bearer on a recovery tick that only finds authn unreachable, through the unverified projection alone", async () => {
+  it("blocks the restored workspace when the refused bearer expires during an attempt while authn is unreachable", async () => {
     useFakeClock();
-    const { service, host } = await startRefusedSession(authn, EXPIRED_TOKEN);
-    await service.signIn();
-    host.deviceFlow.emitResult({ kind: "denied" });
-    await vi.waitFor(() => {
-      expect(useAuthStore.getState().status).toBe("signed-out");
-    });
+    const { service, host } = await startRefusedSession(
+      authn,
+      SOON_EXPIRING_TOKEN,
+    );
     expect(useAuthStore.getState().hostRefusedHeldBearer).toBe(false);
+    const storedPair = await host.tokenStore.get();
 
-    // This time authn does not answer at all when the recovery loop looks, so
-    // the tick lands on its network-error arm: it re-admits the stored session
-    // WITHOUT a fresh verdict, and nothing but the projection itself can
-    // restore the refusal the failed attempt cleared. The terminal latch and
-    // the stored `session-rejected` loss both survived the attempt.
+    await service.signIn();
+    expect(useAuthStore.getState().status).toBe("signing-in");
+    // The bearer expires while the attempt owns the presentation. Restoring the
+    // session has to apply the refusal without a new verdict or host request.
+    vi.setSystemTime(PAST_EXPIRY_MS);
     authn.answerValidation = unreachable;
     authn.answerRefresh = unreachable;
+    const validationAtFailure = authn.validationCalls;
+    const refreshAtFailure = authn.refreshCalls;
+    host.deviceFlow.emitResult({ kind: "denied" });
+
+    await vi.waitFor(() => {
+      expect(useAuthStore.getState().status).toBe("unverified");
+    });
+    expect(useAuthStore.getState().hostRefusedHeldBearer).toBe(true);
+    expect(authn.validationCalls).toBe(validationAtFailure);
+
     await vi.advanceTimersByTimeAsync(1_000);
     await advancePastAuthRetries();
 
     const after = useAuthStore.getState();
     expect(after.status).toBe("unverified");
-    expect(service.getCurrentSessionSnapshot().token).toBe(EXPIRED_TOKEN);
+    expect(service.getCurrentSessionSnapshot().token).toBe(SOON_EXPIRING_TOKEN);
     expect(after.cloudVerdictLoss).toBe("session-rejected");
-    expect(after.hostRefusedHeldBearer).toBe(true);
     expect(
       resolveShellLocalPlaneAdmission(
         after.status,
@@ -829,6 +838,9 @@ describe("AuthService - a host refusing the bearer of a session authn refused", 
         after.hostRefusedHeldBearer,
       ),
     ).toEqual({ admitted: false, refusal: "unverified-host-refused" });
+    expect(authn.validationCalls).toBeGreaterThan(validationAtFailure);
+    expect(authn.refreshCalls).toBe(refreshAtFailure);
+    expect(await host.tokenStore.get()).toEqual(storedPair);
   });
 
   it("stands down without asking authn while a sign-in attempt is replacing the refused session, and keeps the attempt's status", async () => {

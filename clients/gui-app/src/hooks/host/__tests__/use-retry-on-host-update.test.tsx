@@ -34,6 +34,8 @@ vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
 
 // Only the draft mirror lists before it subscribes.
 const hostClient = vi.hoisted(() => ({
+  getRequestContextUserId: () => "mirror-test-account",
+  onChange: () => () => undefined,
   requestAsVersion: vi.fn((): Promise<DraftsListResponse> =>
     Promise.resolve({ drafts: [], tombstones: [], snapshotSeq: 0 }),
   ),
@@ -59,8 +61,6 @@ vi.mock("@/providers/use-runner-host", () => ({
 import { installHostRow } from "@/hooks/host/__tests__/installed-host-row";
 import { useSimulatorStream } from "@/components/simulator-tile/use-simulator-stream";
 import { useHostFileAsset } from "@/hooks/assets/use-file-asset";
-import { useBotListChangedSubscriptionForHost } from "@/hooks/bots/use-bot-list-changed-subscription";
-import { useBotSubscriptionForHost } from "@/hooks/bots/use-bot-subscription";
 import { useDraftMirrorForHost } from "@/hooks/drafts/use-draft-mirror-for-host";
 import { useGitListChangedFilesSubscription } from "@/hooks/git/use-git-list-changed-files-subscription";
 import { usePrListSubscriptionForClient } from "@/hooks/pr/use-pr-list-subscription";
@@ -75,6 +75,8 @@ import { useScreencastSession } from "@/lib/browser-view/sessions/use-screencast
 import { GlobalResourcesStreamMount } from "@/providers/resources-stream-mount";
 import { resourcesRegistry } from "@/stores/resources/resources-registry";
 import { draftsCloudScopeId } from "@/lib/drafts/draft-mirror-coordinator";
+import { remoteAwareOwnerIdentity } from "@/lib/host/transport-key";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 const SCOPE = { kind: "epic", epicId: "epic-1" } as const;
 const ignore = (): void => undefined;
@@ -121,16 +123,6 @@ function SimulatorTile(): ReactNode {
     visible: true,
     hostId: HOST_ID,
   });
-  return null;
-}
-
-function BotReader(): ReactNode {
-  useBotSubscriptionForHost({ hostId: HOST_ID, botId: "bot-1", enabled: true });
-  return null;
-}
-
-function BotList(): ReactNode {
-  useBotListChangedSubscriptionForHost(HOST_ID, true);
   return null;
 }
 
@@ -224,9 +216,22 @@ async function mount(
 ): Promise<MountedReader> {
   const client = new FakeStreamClient(false);
   client.methodSupport = "supported";
+  if (Reader === DraftMirror) {
+    const userId = hostClient.getRequestContextUserId();
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId, username: userId },
+    });
+  }
   stream.binding = {
     client,
-    transportKey: "transport-1",
+    transportKey:
+      Reader === DraftMirror
+        ? remoteAwareOwnerIdentity(
+            mockLocalHostEntry,
+            hostClient.getRequestContextUserId(),
+          )
+        : "transport-1",
     pin: ignore,
     unpin: ignore,
   };
@@ -270,6 +275,7 @@ async function mount(
 describe("useRetryOnHostUpdate, through the streams that keep their client across a host update", () => {
   afterEach(() => {
     cleanup();
+    useAuthStore.setState(useAuthStore.getInitialState());
     resetHostConnectionRegistryForTest();
     stream.binding = null;
     hostClient.requestAsVersion.mockReset();
@@ -280,8 +286,6 @@ describe("useRetryOnHostUpdate, through the streams that keep their client acros
     { name: "picture in picture", Reader: PictureInPicture, readers: 1 },
     { name: "a simulator tile", Reader: SimulatorTile, readers: 1 },
     { name: "a file preview", Reader: FilePreview, readers: 1 },
-    { name: "a bot", Reader: BotReader, readers: 2 },
-    { name: "the bot list", Reader: BotList, readers: 2 },
     { name: "a pull request list", Reader: PullRequestList, readers: 2 },
     { name: "the Git panel", Reader: GitPanel, readers: 2 },
     { name: "a file tree", Reader: FileTree, readers: 2 },

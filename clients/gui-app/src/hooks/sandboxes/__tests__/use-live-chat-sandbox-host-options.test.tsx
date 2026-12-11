@@ -135,6 +135,7 @@ function ChatHostStatus(): ReactNode {
         disabled={false}
         isLoading={options.isLoading}
         listsFailed={options.listsFailed}
+        accountHasHost={false}
         onRetryLists={options.retryLists}
         updateViewForHost={null}
         composer={null}

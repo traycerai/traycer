@@ -622,8 +622,9 @@ describe.skipIf(process.platform === "win32")("maintenance client", () => {
           join(dir, "empty", `${environment}.json`),
         platform: "posix",
       });
+      const journal = sampleJournal({ maintenanceBuild: null });
       const stop = await captureStop(
-        locate(sampleJournal({ maintenanceBuild: null })),
+        locate({ ...journal, source: { ...journal.source, path: dir } }),
       );
       expect(stop.reason).toBe("failed");
       expect(stopCodes(stop)).toEqual(["maintenance-host-missing"]);

@@ -1,3 +1,4 @@
+import { invokeRunnerHost } from "./runner-host-invoke";
 import { ipcRenderer } from "electron";
 import {
   RunnerHostEvent,
@@ -39,9 +40,9 @@ export interface HostLifecycleBridgeSurface {
 
 export function buildHostLifecycleBridge(): HostLifecycleBridgeSurface {
   return {
-    get: () => ipcRenderer.invoke(RunnerHostInvoke.hostLifecycleGet),
+    get: () => invokeRunnerHost(RunnerHostInvoke.hostLifecycleGet),
     set: (request) =>
-      ipcRenderer.invoke(RunnerHostInvoke.hostLifecycleSet, request),
+      invokeRunnerHost(RunnerHostInvoke.hostLifecycleSet, request),
     onChange: (handler) =>
       subscribe<HostLifecycleView>(
         RunnerHostEvent.hostLifecycleChange,
@@ -49,7 +50,7 @@ export function buildHostLifecycleBridge(): HostLifecycleBridgeSurface {
       ),
     onQuitRequest: buildQuitRequestSubscriber(),
     respondToQuitRequest: (response) =>
-      ipcRenderer.invoke(RunnerHostInvoke.hostQuitRespond, response),
+      invokeRunnerHost(RunnerHostInvoke.hostQuitRespond, response),
     onQuitState: (handler) =>
       subscribe<HostQuitStateEvent>(RunnerHostEvent.hostQuitState, handler),
   };
@@ -77,9 +78,9 @@ function buildQuitRequestSubscriber(): (
 ) => Disposable {
   let subscribers = 0;
   const reportListening = (listening: boolean): void => {
-    void ipcRenderer
-      .invoke(RunnerHostInvoke.hostQuitListening, listening)
-      .catch(() => undefined);
+    void invokeRunnerHost(RunnerHostInvoke.hostQuitListening, listening).catch(
+      () => undefined,
+    );
   };
   return (handler) => {
     const wrapped = (_event: unknown, payload: unknown): void => {
@@ -87,9 +88,10 @@ function buildQuitRequestSubscriber(): (
       // A throwing handler skips the ack on purpose: main then treats this
       // window as unable to service the request and asks natively.
       handler(request);
-      void ipcRenderer
-        .invoke(RunnerHostInvoke.hostQuitAcknowledge, request.requestId)
-        .catch(() => undefined);
+      void invokeRunnerHost(
+        RunnerHostInvoke.hostQuitAcknowledge,
+        request.requestId,
+      ).catch(() => undefined);
     };
     ipcRenderer.on(RunnerHostEvent.hostQuitRequest, wrapped);
     subscribers += 1;

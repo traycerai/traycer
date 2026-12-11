@@ -124,18 +124,25 @@ vi.mock(
       await importOriginal<
         typeof import("../../../../shared/host-transport/whatwg-ws-factory")
       >();
+    const fake = () => ({
+      create: (url: string) => {
+        harness.dialedUrls.push(url);
+        const socket = new harness.RecordingSocket();
+        harness.sockets.push(socket);
+        return socket;
+      },
+    });
     return {
       createWhatwgWebSocketFactory: () =>
         harness.state.realSockets
           ? actual.createWhatwgWebSocketFactory()
-          : {
-              create: (url: string) => {
-                harness.dialedUrls.push(url);
-                const socket = new harness.RecordingSocket();
-                harness.sockets.push(socket);
-                return socket;
-              },
-            },
+          : fake(),
+      createWhatwgWebSocketFactoryWith: (
+        makeSocket: (url: string) => WebSocket,
+      ) =>
+        harness.state.realSockets
+          ? actual.createWhatwgWebSocketFactoryWith(makeSocket)
+          : fake(),
     };
   },
 );

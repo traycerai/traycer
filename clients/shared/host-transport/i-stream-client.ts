@@ -72,6 +72,20 @@ export interface IStreamClient<Registry extends VersionedStreamRpcRegistry> {
   ): IStreamSession;
 
   /**
+   * {@link subscribeWithParamsProvider} pinned as {@link subscribeAtVersion}
+   * pins: a host whose line for `method` is below `schemaVersion` (same major,
+   * lower minor) is refused before any subscribe is sent, so an open request
+   * field that an older host would strip silently is never sent to one.
+   * Optional as `subscribeAtVersion` is; a consumer that needs the pin treats
+   * its absence as a host it cannot check.
+   */
+  subscribeWithParamsProviderAtVersion?<Method extends keyof Registry & string>(
+    method: Method,
+    schemaVersion: SchemaVersion,
+    paramsProvider: StreamParamsProvider<Registry, Method>,
+  ): IStreamSession;
+
+  /**
    * The schema version the peer negotiated for `method`, or `null` when it is
    * not (yet) known. Wrappers use it to gate additive minor-line features
    * (e.g. `ChatStreamClient.sameTurnSteeringProtocolSupported`).

@@ -712,8 +712,7 @@ describe("environment.move stopPreview@1.3 marks a shared folder", () => {
 });
 
 describe("environment.move stop@1.2 tells a pressed Skip from an untouched row", () => {
-  it("names 1.2 the latest stop", () => {
-    expect(stopRegistry[1].latestMinor).toBe(2);
+  it("keeps the 1.2 stop contract", () => {
     expect(stopRegistry[1].versions[2].contract.schemaVersion).toEqual(stopV12);
   });
 
@@ -809,5 +808,42 @@ describe("environment.move stop@1.2 tells a pressed Skip from an untouched row",
         "environment.move.stop",
       ),
     ).toEqual({ outcome: "stopped", profileResults });
+  });
+});
+
+describe("environment.move stop@1.3 reports stale sign-ins", () => {
+  const stale = {
+    providerId: "codex",
+    profileId: "folder",
+    admissionId: "held",
+  };
+
+  it("keeps 1.2 requests and upgrades its responses", () => {
+    expect(stopRegistry[1].latestMinor).toBe(3);
+    expect(stopRegistry[1].versions[3].contract.requestSchema).toBe(
+      stopRegistry[1].versions[2].contract.requestSchema,
+    );
+    expect(
+      stopRegistry[1].versions[3].upgradeFromPreviousVersion.upgradeResponse({
+        outcome: "stopped",
+      }),
+    ).toEqual({ outcome: "stopped", staleSignIns: null });
+  });
+
+  it("accepts stale admissions only on the new outcome", () => {
+    const schema = stopRegistry[1].versions[3].contract.responseSchema;
+    expect(
+      schema.parse({ outcome: "sign-ins-stale", staleSignIns: [stale] }),
+    ).toEqual({ outcome: "sign-ins-stale", staleSignIns: [stale] });
+    expect(schema.safeParse({ outcome: "sign-ins-stale" }).success).toBe(false);
+    expect(
+      schema.safeParse({ outcome: "stopped", staleSignIns: [stale] }).success,
+    ).toBe(false);
+    expect(
+      stopRegistry[1].versions[2].contract.responseSchema.safeParse({
+        outcome: "sign-ins-stale",
+        staleSignIns: [stale],
+      }).success,
+    ).toBe(false);
   });
 });

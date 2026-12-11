@@ -1,3 +1,5 @@
+import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
+import type { LandingDraftTransfer } from "../windows/per-window-state";
 import { movedTabLayout } from "../windows/moved-tab-layout";
 import { dialog } from "electron";
 import { config } from "../../config";
@@ -266,7 +268,7 @@ async function openEpicInNewWindow(
               "[windows-ipc] destination move state persistence failed",
               {
                 windowId,
-                error,
+                error: loggableError(error),
               },
             );
           });
@@ -297,7 +299,7 @@ async function openEpicInNewWindow(
     .catch((error: unknown) => {
       log.warn("[windows-ipc] source move state persistence failed", {
         windowId: sourceWindowId,
-        error,
+        error: loggableError(error),
       });
     });
   bridge.windowRegistry.focusById(destinationWindowId);
@@ -323,88 +325,127 @@ async function openDraftInNewWindow(
   sourceWindowId: string,
   draftId: string,
 ): Promise<OpenDraftInNewWindowResult> {
-  const sourceSnapshot = bridge.perWindowState.get(sourceWindowId);
-  const movedDraft = sourceSnapshot.landingDrafts.find(
-    (draft) => draft.id === draftId,
-  );
-  if (movedDraft === undefined) {
-    return { result: "not-found", windowId: "" };
-  }
-  const destination = { windowId: null as string | null };
-  let destinationWindowId: string;
+  const refused = { result: "not-found", windowId: "" } as const;
+  if (
+    bridge.perWindowState.landingDraftMoveAdmission(sourceWindowId, draftId) ===
+    "retired"
+  )
+    return refused;
+  const move: {
+    windowId: string | null;
+    transfer: LandingDraftTransfer | null;
+    pending: Promise<LandingDraftTransfer | null> | null;
+    refused: boolean;
+  } = {
+    windowId: null,
+    transfer: null,
+    pending: null,
+    refused: false,
+  };
+  const lifetime = new AbortController();
+  const windowChanged = (): void => {
+    if (move.windowId === null) return;
+    const records = bridge.windowRegistry.records();
+    if (
+      !records.some(({ windowId }) => windowId === move.windowId) ||
+      (move.pending !== null &&
+        !records.some(({ windowId }) => windowId === sourceWindowId))
+    )
+      lifetime.abort();
+  };
+  bridge.windowRegistry.on("change", windowChanged);
   try {
-    destinationWindowId = await bridge.windowRegistry.create({
+    const destinationWindowId = await bridge.windowRegistry.create({
       initialRoute: buildDraftInitialRoute(draftId),
-      beforeLoad: (windowId) => {
-        destination.windowId = windowId;
-        // Deferred like the epic move's destination write: a synchronous
-        // `update` implementation throwing must not abort `beforeLoad` and
-        // fail the whole move over a persistence warning.
-        void Promise.resolve()
-          .then(() =>
-            bridge.perWindowState.update(windowId, {
-              epicTabs: [],
-              activeTabId: null,
-              canvasByTabId: {},
-              landingDrafts: [movedDraft],
-              activeLandingDraftId: draftId,
-              tabStripLayout: movedTabLayout(
-                sourceSnapshot.tabStripLayout,
-                "draft",
-                draftId,
-              ),
-            }),
-          )
-          .catch((error: unknown) => {
-            log.warn(
-              "[windows-ipc] destination draft-move state persistence failed",
-              { windowId, error },
-            );
-          });
+      beforeLoad: async (windowId) => {
+        move.windowId = windowId;
+        if (
+          bridge.perWindowState.landingDraftMoveAdmission(
+            sourceWindowId,
+            draftId,
+          ) === "unknown"
+        ) {
+          move.pending = bridge.perWindowState.waitForLandingDraftMove(
+            sourceWindowId,
+            windowId,
+            draftId,
+            lifetime.signal,
+          );
+          return;
+        }
+        const transfer = bridge.perWindowState.moveLandingDraft(
+          sourceWindowId,
+          windowId,
+          draftId,
+        );
+        if (transfer === null) {
+          move.refused = true;
+          throw new Error("The source draft is no longer open");
+        }
+        move.transfer = transfer;
+        await transfer.accepted;
       },
     });
-  } catch (err) {
-    if (destination.windowId !== null) {
-      const windowId = destination.windowId;
-      await bridge.windowRegistry.forceCloseById(windowId, () => {
-        bridge.perWindowState.clear(windowId);
-      });
+    bridge.windowRegistry.focusById(destinationWindowId);
+    if (move.pending !== null) {
+      move.transfer = await move.pending;
+      if (move.transfer === null) {
+        await closeWindowHoldingNoTabs(bridge, destinationWindowId);
+        return refused;
+      }
+      await move.transfer.accepted;
     }
-    throw err;
+    return { result: "moved", windowId: destinationWindowId };
+  } catch (error) {
+    lifetime.abort();
+    if (move.pending !== null && move.transfer === null)
+      move.transfer = await move.pending;
+    if (move.windowId !== null) {
+      const rollback =
+        move.transfer === null
+          ? Promise.resolve()
+          : bridge.perWindowState.rollbackLandingDraftMove(move.transfer);
+      if (rollback !== null) {
+        try {
+          await rollback;
+        } finally {
+          // Main has accepted the rollback even if its first write failed.
+          // Queue the removal with the owed snapshot and recheck the live
+          // destination, which could have received work during that write.
+          await closeWindowHoldingNoTabs(bridge, move.windowId);
+        }
+      }
+    }
+    if (move.refused) return refused;
+    throw error;
+  } finally {
+    lifetime.abort();
+    bridge.windowRegistry.off("change", windowChanged);
   }
+}
 
-  // The prune is a read-modify-write of whatever the source has projected BY
-  // NOW, not of `sourceSnapshot`: `create` above awaited the destination's
-  // load, and in that gap the source renderer may have projected a newer
-  // snapshot (another draft edited, a new one started). Writing the pre-await
-  // array back wholesale would revert those. Only this draft is removed.
-  //
-  // The active id is nulled rather than pointed at a successor: the source
-  // RENDERER owns successor selection (its `closeRefAfterConfirmed` picks the
-  // neighbouring tab and re-projects), and a successor chosen here would race
-  // that pick. This patch only matters if the source crashes before its own
-  // close runs.
-  void Promise.resolve()
-    .then(() => {
-      const current = bridge.perWindowState.get(sourceWindowId);
-      return bridge.perWindowState.update(sourceWindowId, {
-        landingDrafts: current.landingDrafts.filter(
-          (draft) => draft.id !== draftId,
-        ),
-        activeLandingDraftId:
-          current.activeLandingDraftId === draftId
-            ? null
-            : current.activeLandingDraftId,
-      });
-    })
-    .catch((error: unknown) => {
-      log.warn("[windows-ipc] source draft-move state persistence failed", {
-        windowId: sourceWindowId,
-        error,
-      });
-    });
-  bridge.windowRegistry.focusById(destinationWindowId);
-  return { result: "moved", windowId: destinationWindowId };
+/**
+ * Closes the window and drops its snapshot only while it holds no tab. Its
+ * close can wait on a question or a last snapshot, and work saved meanwhile
+ * keeps the window open.
+ */
+async function closeWindowHoldingNoTabs(
+  bridge: RunnerIpcBridge,
+  windowId: string,
+): Promise<void> {
+  const { perWindowState, windowRegistry } = bridge;
+  if (!perWindowState.holdsNoTabs(windowId)) return;
+  if (
+    !windowRegistry.records().some((record) => record.windowId === windowId)
+  ) {
+    perWindowState.clear(windowId);
+    return;
+  }
+  await windowRegistry.forceCloseById(windowId, () => {
+    if (!perWindowState.holdsNoTabs(windowId)) return false;
+    perWindowState.clear(windowId);
+    return true;
+  });
 }
 
 async function rollbackFailedEpicMove(
@@ -424,5 +465,6 @@ async function rollbackFailedEpicMove(
       }
     }
     bridge.perWindowState.clear(destinationWindowId);
+    return true;
   });
 }

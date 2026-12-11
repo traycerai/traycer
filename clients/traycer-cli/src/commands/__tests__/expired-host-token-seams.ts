@@ -23,8 +23,6 @@ export const seams: Seams = {
  * past its wait.
  */
 export const endpointDelaysMs: number[] = [];
-/** Every unary read the case's commands made, by method, in order. */
-export const rpcCalls: string[] = [];
 /** The case's host door; `streamFactoryModule` dials it. */
 export const live: {
   door: { accept: () => StubStreamWebSocket } | null;
@@ -33,18 +31,6 @@ export const live: {
 export const liveUnary: {
   door: { accept: () => WebSocketLike } | null;
 } = { door: null };
-
-/** What the case's unary reads (`bot.list` and the like) answer. */
-export function answerUnaryReads(
-  routes: Readonly<Record<string, (params: unknown) => unknown>>,
-): void {
-  seams.rpc = (method, params) => {
-    const route = routes[method];
-    if (route === undefined)
-      return Promise.reject(new Error(`unexpected host RPC ${method}`));
-    return Promise.resolve(route(params));
-  };
-}
 
 /**
  * Every running mint a session handed the client to wait on, after a host's
@@ -90,15 +76,20 @@ export function streamFactoryModule(): {
   createWhatwgStreamWebSocketFactory: () => {
     create: () => StubStreamWebSocket;
   };
+  createWhatwgStreamWebSocketFactoryWith: (
+    makeSocket: (url: string) => WebSocket,
+  ) => { create: () => StubStreamWebSocket };
 } {
+  const factory = () => ({
+    create: () => {
+      const door = live.door;
+      if (door === null) throw new Error("no case is open");
+      return door.accept();
+    },
+  });
   return {
-    createWhatwgStreamWebSocketFactory: () => ({
-      create: () => {
-        const door = live.door;
-        if (door === null) throw new Error("no case is open");
-        return door.accept();
-      },
-    }),
+    createWhatwgStreamWebSocketFactory: factory,
+    createWhatwgStreamWebSocketFactoryWith: () => factory(),
   };
 }
 
@@ -117,10 +108,7 @@ export function hostRpcModule<T extends object>(
         await new Promise<void>((resolve) => setTimeout(resolve, delay));
       return seams.endpoint;
     },
-    callHostRpc: (method, params) => {
-      rpcCalls.push(method);
-      return seams.rpc(method, params);
-    },
+    callHostRpc: (method, params) => seams.rpc(method, params),
   };
 }
 
@@ -202,15 +190,20 @@ export function hostOwnershipModule<T extends object>(
 /** `whatwg-ws-factory`: every unary socket the real `callHostRpc` dials is the unary door's. */
 export function unaryFactoryModule(): {
   createWhatwgWebSocketFactory: () => { create: () => WebSocketLike };
+  createWhatwgWebSocketFactoryWith: (
+    makeSocket: (url: string) => WebSocket,
+  ) => { create: () => WebSocketLike };
 } {
+  const factory = () => ({
+    create: () => {
+      const door = liveUnary.door;
+      if (door === null) throw new Error("no case is open");
+      return door.accept();
+    },
+  });
   return {
-    createWhatwgWebSocketFactory: () => ({
-      create: () => {
-        const door = liveUnary.door;
-        if (door === null) throw new Error("no case is open");
-        return door.accept();
-      },
-    }),
+    createWhatwgWebSocketFactory: factory,
+    createWhatwgWebSocketFactoryWith: () => factory(),
   };
 }
 
@@ -269,12 +262,26 @@ export function hostTokenFileModule(
     createHostTokenFilePersistence: (options) => {
       const real = actual.createHostTokenFilePersistence(options);
       const writeSession = real.writeSession;
-      if (writeSession === undefined)
+      const writeSessionWithSignal = real.writeSessionWithSignal;
+      if (writeSession === undefined || writeSessionWithSignal === undefined)
         throw new Error("host-token persistence has no scoped writer");
       return {
         ...real,
         writeSession: async (userId, familyId, change) => {
           const next = await writeSession(userId, familyId, change);
+          if (next.current) {
+            publishLag.written?.();
+            if (publishLag.hold !== null) await publishLag.hold;
+          }
+          return next;
+        },
+        writeSessionWithSignal: async (userId, familyId, change, signal) => {
+          const next = await writeSessionWithSignal(
+            userId,
+            familyId,
+            change,
+            signal,
+          );
           if (next.current) {
             publishLag.written?.();
             if (publishLag.hold !== null) await publishLag.hold;

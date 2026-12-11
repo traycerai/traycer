@@ -2,6 +2,7 @@ import {
   chatRunSettingsSchema,
   chatRunSettingsSchemaPreProfileBinding,
 } from "@traycer/protocol/persistence/epic/foundation";
+import { chatKindSchema } from "@traycer/protocol/host/bot/schemas";
 /**
  * `chat.subscribe` - versioned streaming-RPC contract for a single host-owned
  * GUI chat session. The LATEST minor is whatever `registry.ts` says it is
@@ -124,7 +125,10 @@ import {
   openChatEventSchemaPreProviderSelection,
   openChatSchema as openChatSchemaLive,
   openRuntimeEventSchema,
+  openRuntimeEventSchemaPreRemoteShell,
+  openRuntimeEventSchemaPreQuotedPerson,
   openRuntimeEventSchemaPreSandboxSetupProposal,
+  openRuntimeEventSchemaPreSandbox,
   openRuntimeEventSchemaPreNotApplied,
   openRuntimeEventSchemaPreDelivery,
   openRuntimeEventSchemaPreHtml,
@@ -143,6 +147,7 @@ import {
   worktreeIntentSchemaV10,
 } from "@traycer/protocol/host/worktree-schemas";
 import {
+  chatManagedCommandSchema,
   heldManagedCommandUpdateSchema,
   managedCommandSchema,
   managedCommandSchemaPreRelaunch,
@@ -173,7 +178,10 @@ import {
   chatTranscriptWindowSchemaPreProviderSelection,
   chatTranscriptWindowSchemaPreMessageDelivery,
   openChatRangeResponseSchema,
+  openChatRangeResponseSchemaPreRemoteShell,
+  openChatRangeResponseSchemaPreQuotedPerson,
   openChatRangeResponseSchemaPreSandboxSetupProposal,
+  openChatRangeResponseSchemaPreSandbox,
   openChatRangeResponseSchemaPreFeedbackOrigin,
   openChatRangeResponseSchemaPreProviderSelection,
   openChatRangeResponseSchemaPreFeedbackDraft,
@@ -188,7 +196,10 @@ import {
   openChatTranscriptWindowSchemaPreConversation,
   openChatTranscriptWindowSchemaPreMcpApp,
   openChatTranscriptWindowSchema,
+  openChatTranscriptWindowSchemaPreRemoteShell,
+  openChatTranscriptWindowSchemaPreQuotedPerson,
   openChatTranscriptWindowSchemaPreSandboxSetupProposal,
+  openChatTranscriptWindowSchemaPreSandbox,
   openChatTranscriptWindowSchemaPreFeedbackOrigin,
   openChatTranscriptWindowSchemaPreProviderSelection,
   openChatTranscriptWindowSchemaPreFeedbackDraft,
@@ -285,6 +296,66 @@ export const chatSubscribeOpenRequestSchemaV119 = lazySchema(() =>
 export type ChatSubscribeOpenRequestV119 = z.infer<
   typeof chatSubscribeOpenRequestSchemaV119
 >;
+
+/**
+ * What an open states it expects the chat to be (`chat.subscribe@1.49`): the
+ * owner key and, when known, the public id. A not-cloud-confirmed answer,
+ * a reference drawn from a pool row without a public id, or a saved tile
+ * with only an owner tag can send an owner-only expectation.
+ *
+ * `ownerUserId` is an account identifier: the host never logs it above DEBUG.
+ */
+export const chatOpenExpectationSchema = lazySchema(() =>
+  z.object({
+    ownerUserId: z.string().min(1),
+    publicId: z.string().min(1).nullable(),
+  }),
+);
+export type ChatOpenExpectation = z.infer<typeof chatOpenExpectationSchema>;
+
+/**
+ * `1.49` and later require an explicit nullable `expected`; `null` is an open
+ * that expects nothing, as every open before it. The serving host checks the
+ * expectation only after its visibility check passes, so a caller with no
+ * access gets `CHAT_NOT_VISIBLE` whatever it sends. Then a different owner or
+ * public id closes {@link CHAT_EXPECTATION_MISMATCH_CODE}, and a public id the
+ * host cannot prove for its chat closes
+ * {@link CHAT_EXPECTATION_UNCONFIRMED_CODE}. A peer below 1.49 (an older host,
+ * or the server pool, which does not check it) strips the key, so a client
+ * pins its first open with an expectation at this minor. Only after a 1.49
+ * peer has accepted one may a resubscribe on a peer below go without it.
+ */
+export const chatSubscribeOpenRequestSchemaV149 = lazySchema(() =>
+  chatSubscribeOpenRequestSchemaV119.extend({
+    expected: chatOpenExpectationSchema.nullable(),
+  }),
+);
+export type ChatSubscribeOpenRequestV149 = z.infer<
+  typeof chatSubscribeOpenRequestSchemaV149
+>;
+
+/** The first `chat.subscribe` minor that carries an open's expectation. */
+export const CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR = 49;
+
+/**
+ * Fatal close: the chat this host holds is not the one the open expected (its
+ * owner or its public id differs). The message echoes neither.
+ */
+export const CHAT_EXPECTATION_MISMATCH_CODE = "CHAT_EXPECTATION_MISMATCH";
+
+/**
+ * Fatal close: the open expected a public id this host could not prove for its
+ * chat, after one attempt when the cloud was reachable.
+ */
+export const CHAT_EXPECTATION_UNCONFIRMED_CODE = "CHAT_EXPECTATION_UNCONFIRMED";
+
+/**
+ * Fatal close: the chat's own host set it aside when it updated the task's
+ * chats, and its store refuses to open it. Nothing in it was deleted; no
+ * retry changes it, so a reader shows the set-aside card with Report. An
+ * older reader shows its generic fatal pane with the close's sentence.
+ */
+export const CHAT_SET_ASIDE_CODE = "CHAT_SET_ASIDE";
 
 // Frozen action set of the RELEASED `chat.subscribe@≤1.5` lines. `actionAck`
 // echoes the action kind back, so a new action literal is a host→client
@@ -2805,18 +2876,8 @@ export const lastFallbackOutcomeSchema = lazySchema(() =>
 export type LastFallbackOutcome = z.infer<typeof lastFallbackOutcomeSchema>;
 
 /**
- * The provider's predicted next prompt for this chat (`chat.subscribe@1.20`),
- * for a click-to-fill chip above the composer. The chip fills the composer
- * and never sends.
- *
- * Carried the way `lastFallbackOutcome` is, on the snapshot AND on
- * `turnStateChanged`: it outlives the provider frame that produced it (which
- * lands after the turn has already ended), and an ABSENT key CLEARS - the host
- * drops it on any send, any run opening and teardown, and a renderer that kept
- * its last value would offer a suggestion for a conversation that has moved
- * on. Live state only: never persisted, never published.
- *
- * Model-authored text, rendered as plain text.
+ * Current hosts never set `suggestedPrompt`, and current clients ignore it. It
+ * stays because no minor on this line may remove a key an earlier minor had.
  */
 export const chatSuggestedPromptSchema = lazySchema(() => z.string());
 
@@ -2962,11 +3023,14 @@ export const chatSnapshotSchemaPreUltracode = lazySchema(() =>
     // because its whole job is to be readable after the incident's transcript
     // row has left the bounded tail.
     lastFallbackOutcome: lastFallbackOutcomeSchema.optional(),
-    // The `1.20` live-only keys, kept in step with the windowed snapshot for
-    // the reason `portForwards` is above. No line that binds this shape can
-    // carry them - every full-snapshot line is below `1.20` - so the host
-    // deletes both from every snapshot it sends on one.
+    // Current hosts never set it and current clients ignore it; it stays
+    // because a minor on this line cannot remove a key - see
+    // `chatSuggestedPromptSchema`.
     suggestedPrompt: chatSuggestedPromptSchema.optional(),
+    // The `1.20` live-only estimate, kept in step with the windowed snapshot
+    // for the reason `portForwards` is above. No line that binds this shape can
+    // carry it - every full-snapshot line is below `1.20` - so the host deletes
+    // it from every snapshot it sends on one.
     thinkingTokensEstimate: chatThinkingTokensEstimateSchema.optional(),
     // Absent on older hosts; clients then approximate queue admission locally.
     sendWouldQueue: z.boolean().optional(),
@@ -3065,12 +3129,13 @@ const chatSubscribeTurnStateChangedServerFrameSchemaV118 = lazySchema(() =>
 );
 
 // The live frame (`chat.subscribe@1.20`): the cron kind in `backgroundItems`
-// and the provider's suggested prompt. `.extend` over an existing key keeps
-// its position, so the new key lands last and nothing else moves.
+// and `suggestedPrompt`. `.extend` over an existing key keeps its position, so
+// the new key lands last and nothing else moves.
 const chatSubscribeTurnStateChangedServerFrameSchema = lazySchema(() =>
   chatSubscribeTurnStateChangedServerFrameSchemaV118.extend({
     backgroundItems: z.array(backgroundItemSchema).optional(),
-    // Same rule as the fallback keys: an absent key CLEARS the chip - see
+    // Current hosts never set it and current clients ignore it; it stays
+    // because a minor on this line cannot remove a key - see
     // `chatSuggestedPromptSchema`.
     suggestedPrompt: chatSuggestedPromptSchema.optional(),
   }),
@@ -3145,6 +3210,10 @@ function managedCommandsChangedServerFrameSchema<
 
 const chatSubscribeManagedCommandsChangedServerFrameSchema = lazySchema(() =>
   managedCommandsChangedServerFrameSchema(managedCommandSchema),
+);
+
+const chatSubscribeManagedCommandsChangedServerFrameSchemaV151 = lazySchema(
+  () => managedCommandsChangedServerFrameSchema(chatManagedCommandSchema),
 );
 
 /**
@@ -3625,6 +3694,13 @@ export type ChatQueueSteerRestartReason = z.infer<
 /** The `actionAck.code` of a queued steer refused for want of confirmation. */
 export const QUEUE_STEER_RESTART_UNCONFIRMED_CODE =
   "QUEUE_STEER_RESTART_UNCONFIRMED";
+
+/**
+ * The `actionAck.code` of a person's message, edit or steer refused because
+ * the chat's host could not check it after an update: it stays read-only
+ * until a later check gives it a kind.
+ */
+export const CHAT_NOT_CHECKED_CODE = "CHAT_NOT_CHECKED";
 
 // Every reason a queued steer would restart the turn, on a `rejected` ack
 // carrying `QUEUE_STEER_RESTART_UNCONFIRMED`: the host refuses a restart the
@@ -6476,7 +6552,9 @@ const chatWindowedSnapshotSchemaV120 = lazySchema(() =>
     // Both cards gain `cautious` and `displayFacts` on this line.
     pendingFileEditApprovals: z.array(chatFileEditApprovalStateSchema),
     backgroundItems: z.array(backgroundItemSchemaPreCronNextRun).optional(),
-    // The provider's predicted next prompt - see `chatSuggestedPromptSchema`.
+    // Current hosts never set it and current clients ignore it; it stays
+    // because a minor on this line cannot remove a key - see
+    // `chatSuggestedPromptSchema`.
     suggestedPrompt: chatSuggestedPromptSchema.optional(),
     // The latest thinking-token estimate for the active turn, so a reconnect
     // mid-thought is not blank - see `thinkingTokens` for the live updates.
@@ -8292,8 +8370,8 @@ export const chatSubscribeV119 = defineStreamRpcContract({
  * `1.20` adds six host-authored surfaces, every one of them live-only state -
  * nothing here is persisted, published or written to a chat-sync record:
  *
- *   - `suggestedPrompt` on the snapshot and on `turnStateChanged`, where an
- *     absent key clears the chip;
+ *   - `suggestedPrompt` on the snapshot and on `turnStateChanged` (current
+ *     hosts never set it - see `chatSuggestedPromptSchema`);
  *   - `thinkingTokensEstimate` on the snapshot, and the light `thinkingTokens`
  *     frame that updates it;
  *   - the `cron` background-item kind, which has no `scheduledFor` and no stop
@@ -8942,20 +9020,71 @@ const accountWaitFieldsV146 = {
   ),
 };
 
+/**
+ * The chat's own host's answer to a person's write: the code and sentence the
+ * chat stream's ack carries when it refuses one (an agent's chat, or an old
+ * chat being updated or not checked). `code` is an open string.
+ */
+export const chatPersonWriteRefusalSchema = lazySchema(() =>
+  z.object({
+    code: z.string().min(1),
+    reason: z.string().min(1),
+  }),
+);
+export type ChatPersonWriteRefusal = z.infer<
+  typeof chatPersonWriteRefusalSchema
+>;
+
+/**
+ * `chat.subscribe@1.52`: the snapshot states the chat's committed kind
+ * (`null`: none stated) and the host's answer to a person's write (`null`:
+ * accepted), read the way the host's own gate reads it. Absent means the host
+ * does not say: an older host, or a line below 1.52. A reader takes that as
+ * unknown, never as open, so a value it cannot read decodes as absent too,
+ * never as `null`.
+ */
+const personWriteFieldsV152 = {
+  chatKind: lazySchema(() =>
+    chatKindSchema.nullable().optional().catch(undefined),
+  ),
+  personWriteRefusal: lazySchema(() =>
+    chatPersonWriteRefusalSchema.nullable().optional().catch(undefined),
+  ),
+};
+
+/**
+ * `chat.subscribe@1.52`: the snapshot's `chatKind` and `personWriteRefusal`
+ * changed. Sent to a subscriber only when they differ from what it was last
+ * sent; never below 1.52 (dropped there, not a floor).
+ */
+const chatSubscribePersonWriteChangedServerFrameSchema = lazySchema(() =>
+  z.object({
+    kind: z.literal("personWriteChanged"),
+    ...textFrameFields,
+    ...chatReferenceFields,
+    chatKind: chatKindSchema.nullable(),
+    personWriteRefusal: chatPersonWriteRefusalSchema.nullable(),
+  }),
+);
+
 export const chatSnapshotSchema = lazySchema(() =>
   chatSnapshotSchemaPreUltracode.extend({
     chat: chatSchemaLive,
     queue: chatQueueStateSchema,
+    managedCommands: z.array(chatManagedCommandSchema).default([]),
     ...ultracodeFallbackFields,
     ...deliveryWorktreeIntentFields,
+    ...personWriteFieldsV152,
   }),
 );
 export const openChatSnapshotSchema = lazySchema(() =>
   openChatSnapshotSchemaPreUltracode.extend({
     chat: openChatSchemaLive,
     queue: openChatQueueStateSchema,
+    managedCommands: z.array(chatManagedCommandSchema).default([]),
     ...ultracodeFallbackFields,
     ...deliveryWorktreeIntentFields,
+    ...personWriteFieldsV152,
   }),
 );
 export const chatWindowedSnapshotSchema = lazySchema(() =>
@@ -8963,8 +9092,10 @@ export const chatWindowedSnapshotSchema = lazySchema(() =>
     tail: chatTranscriptWindowSchema,
     chat: chatRecordSchemaLive,
     queue: chatQueueStateSchema,
+    managedCommands: z.array(chatManagedCommandSchema).default([]),
     ...ultracodeFallbackFields,
     ...deliveryWorktreeIntentFields,
+    ...personWriteFieldsV152,
   }),
 );
 const openChatWindowedSnapshotSchemaV141 = lazySchema(() =>
@@ -9008,7 +9139,10 @@ const openChatWindowedSnapshotSchemaV147 = lazySchema(() =>
 );
 export const openChatWindowedSnapshotSchema = lazySchema(() =>
   openChatWindowedSnapshotSchemaPreAccountWait.extend({
+    tail: openChatTranscriptWindowSchema,
     queue: openChatQueueStateSchema,
+    managedCommands: z.array(chatManagedCommandSchema).default([]),
+    ...personWriteFieldsV152,
   }),
 );
 const chatSubscribeCommonServerFrameSchemasOpenHarnessV141 =
@@ -9248,11 +9382,15 @@ function composeOpenChatWindowedServerFrameSchema<
   TurnState extends typeof chatSubscribeTurnStateChangedServerFrameSchemaV144,
   Range extends z.ZodType,
   RuntimeEvent extends z.ZodType,
+  ManagedCommandsChanged extends
+    | typeof chatSubscribeManagedCommandsChangedServerFrameSchema
+    | typeof chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
 >(parts: {
   snapshot: Snapshot;
   turnState: TurnState;
   range: Range;
   runtimeEvent: RuntimeEvent;
+  managedCommandsChanged: ManagedCommandsChanged;
 }) {
   return z.discriminatedUnion("kind", [
     chatSubscribeWindowedSnapshotServerFrameSchemaOpenHarnessV139.extend({
@@ -9265,7 +9403,7 @@ function composeOpenChatWindowedServerFrameSchema<
       range: parts.range,
     }),
     parts.turnState,
-    chatSubscribeManagedCommandsChangedServerFrameSchema,
+    parts.managedCommandsChanged,
     chatSubscribePortForwardsChangedServerFrameSchema,
     chatSubscribeHeldUpdatesChangedServerFrameSchema,
     chatSubscribeThinkingTokensServerFrameSchema,
@@ -9284,6 +9422,8 @@ const openChatSubscribeWindowedServerFrameSchemaV147 = lazySchema(() =>
     turnState: chatSubscribeTurnStateChangedServerFrameSchemaV146,
     range: openChatRangeResponseSchemaPreSandboxSetupProposal,
     runtimeEvent: openRuntimeEventSchemaPreSandboxSetupProposal,
+    managedCommandsChanged:
+      chatSubscribeManagedCommandsChangedServerFrameSchema,
   }),
 );
 /**
@@ -9295,23 +9435,87 @@ const openChatSubscribeWindowedServerFrameSchemaV147 = lazySchema(() =>
 const openChatSubscribeWindowedServerFrameSchemaV148 = lazySchema(() =>
   composeOpenChatWindowedServerFrameSchema({
     snapshot: openChatWindowedSnapshotSchemaV147.extend({
-      tail: openChatTranscriptWindowSchema,
+      tail: openChatTranscriptWindowSchemaPreSandbox,
     }),
     turnState: chatSubscribeTurnStateChangedServerFrameSchemaV146,
-    range: openChatRangeResponseSchema,
-    runtimeEvent: openRuntimeEventSchema,
+    range: openChatRangeResponseSchemaPreSandbox,
+    runtimeEvent: openRuntimeEventSchemaPreSandbox,
+    managedCommandsChanged:
+      chatSubscribeManagedCommandsChangedServerFrameSchema,
   }),
 );
 
-export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
+/** The open server frame `chat.subscribe@1.50` ships: 1.49's frames with the host's sandbox card. */
+const openChatSubscribeWindowedServerFrameSchemaV150 = lazySchema(() =>
   composeOpenChatWindowedServerFrameSchema({
-    snapshot: openChatWindowedSnapshotSchema.extend({
-      tail: openChatTranscriptWindowSchema,
+    snapshot: openChatWindowedSnapshotSchemaV147.extend({
+      tail: openChatTranscriptWindowSchemaPreRemoteShell,
     }),
-    turnState: chatSubscribeTurnStateChangedServerFrameSchemaV144,
-    range: openChatRangeResponseSchema,
-    runtimeEvent: openRuntimeEventSchema,
+    turnState: chatSubscribeTurnStateChangedServerFrameSchemaV146,
+    range: openChatRangeResponseSchemaPreRemoteShell,
+    runtimeEvent: openRuntimeEventSchemaPreRemoteShell,
+    managedCommandsChanged:
+      chatSubscribeManagedCommandsChangedServerFrameSchema,
   }),
+);
+
+/**
+ * The open server frame `chat.subscribe@1.51` ships: 1.50's frames, with
+ * `managedCommands` rows that can name another host (`hostId`, `stopPending`,
+ * `starting`, `statusUnknown`) and shell cards stamped with host, last status
+ * and deleted.
+ */
+const openChatSubscribeWindowedServerFrameSchemaV151 = lazySchema(() =>
+  composeOpenChatWindowedServerFrameSchema({
+    snapshot: openChatWindowedSnapshotSchemaV147.extend({
+      managedCommands: z.array(chatManagedCommandSchema).default([]),
+      tail: openChatTranscriptWindowSchemaPreQuotedPerson,
+    }),
+    turnState: chatSubscribeTurnStateChangedServerFrameSchemaV146,
+    range: openChatRangeResponseSchemaPreQuotedPerson,
+    runtimeEvent: openRuntimeEventSchemaPreQuotedPerson,
+    managedCommandsChanged:
+      chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+  }),
+);
+
+/**
+ * The open server frame `chat.subscribe@1.52` ships: 1.51's frames with a tool
+ * call's quoted person message, the snapshot's `chatKind` and
+ * `personWriteRefusal`, and `personWriteChanged`.
+ */
+const openChatSubscribeWindowedServerFrameSchemaV152 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...composeOpenChatWindowedServerFrameSchema({
+      snapshot: openChatWindowedSnapshotSchemaV147.extend({
+        managedCommands: z.array(chatManagedCommandSchema).default([]),
+        tail: openChatTranscriptWindowSchema,
+        ...personWriteFieldsV152,
+      }),
+      turnState: chatSubscribeTurnStateChangedServerFrameSchemaV146,
+      range: openChatRangeResponseSchema,
+      runtimeEvent: openRuntimeEventSchema,
+      managedCommandsChanged:
+        chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+    }).options,
+    chatSubscribePersonWriteChangedServerFrameSchema,
+  ]),
+);
+
+export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...composeOpenChatWindowedServerFrameSchema({
+      snapshot: openChatWindowedSnapshotSchema.extend({
+        tail: openChatTranscriptWindowSchema,
+      }),
+      turnState: chatSubscribeTurnStateChangedServerFrameSchemaV144,
+      range: openChatRangeResponseSchema,
+      runtimeEvent: openRuntimeEventSchema,
+      managedCommandsChanged:
+        chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+    }).options,
+    chatSubscribePersonWriteChangedServerFrameSchema,
+  ]),
 );
 export const chatSubscribeServerFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -9319,11 +9523,12 @@ export const chatSubscribeServerFrameSchema = lazySchema(() =>
       snapshot: chatSnapshotSchema,
     }),
     chatSubscribeTurnStateChangedServerFrameSchemaV144,
-    chatSubscribeManagedCommandsChangedServerFrameSchema,
+    chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
     chatSubscribePortForwardsChangedServerFrameSchema,
     chatSubscribeHeldUpdatesChangedServerFrameSchema,
     chatSubscribeThinkingTokensServerFrameSchema,
     messageDeliveryChangedServerFrameSchemaV142,
+    chatSubscribePersonWriteChangedServerFrameSchema,
     ...chatSubscribeCommonServerFrameSchemasV141,
     blockDeltaServerFrameSchema(runtimeEventSchema),
   ]),
@@ -9611,6 +9816,67 @@ export const chatSubscribeV148 = defineStreamRpcContract({
   clientFrameSchema: chatSubscribeV147.clientFrameSchema,
 });
 
+/**
+ * 1.49: the open request's `expected` (see
+ * {@link chatSubscribeOpenRequestSchemaV149}). Frames are 1.48's. The two
+ * expectation closes are sent only in reply to an expectation, which only a
+ * client on 1.49 or later sends.
+ */
+export const chatSubscribeV149 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: 49 } as const,
+  openRequestSchema: chatSubscribeOpenRequestSchemaV149,
+  serverFrameSchema: chatSubscribeV148.serverFrameSchema,
+  clientFrameSchema: chatSubscribeV148.clientFrameSchema,
+});
+
+/** 1.50 carries the host's block for a sandbox the agent created. */
+export const chatSubscribeV150 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: 50 } as const,
+  openRequestSchema: chatSubscribeV149.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV150,
+  clientFrameSchema: chatSubscribeV149.clientFrameSchema,
+});
+
+/**
+ * 1.51 carries a chat's open shells only, and shells on another host.
+ * `managedCommands` rows carry `hostId`, `stopPending`, `starting` and
+ * `statusUnknown`; shell start and restart cards carry `hostId`, and start
+ * cards carry `lastStatus` and `deleted`. Below 1.51 the host omits shells on
+ * another host and strips the new keys.
+ */
+export const chatSubscribeV151 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: 51 } as const,
+  openRequestSchema: chatSubscribeV150.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV151,
+  clientFrameSchema: chatSubscribeV150.clientFrameSchema,
+});
+
+/**
+ * 1.52: a tool call's `quotedPersonMessage`, the person's message a send to
+ * them answers, on rows in snapshots, tails and ranges and on
+ * `tool_call.completed`; the snapshot's `chatKind` and `personWriteRefusal`;
+ * and `personWriteChanged`. Optional and reader-only. The open request is
+ * 1.49's.
+ *
+ * `1.51` and every older line bind the frozen tool block and completed event
+ * and never carry the person-write keys. The host strips them below 1.52 and
+ * for a peer that has not negotiated yet
+ * (`CHAT_SUBSCRIBE_QUOTED_PERSON_MESSAGE_MINOR`,
+ * `CHAT_SUBSCRIBE_PERSON_WRITE_MINOR`); a client reading an older host simply
+ * never sees them. (This line was 1.51 until main took 1.51 for shells on
+ * another host.)
+ */
+export const chatSubscribeV152 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: 52 } as const,
+  openRequestSchema: chatSubscribeV151.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV152,
+  clientFrameSchema: chatSubscribeV151.clientFrameSchema,
+});
+
 const chatSubscribeCommonServerFrameSchemasV141 =
   buildChatSubscribeCommonServerFrameSchemas({
     message: userMessageSchema,
@@ -9642,12 +9908,13 @@ export const chatSubscribeWindowedServerFrameSchema = lazySchema(() =>
       range: chatRangeResponseSchema,
     }),
     chatSubscribeTurnStateChangedServerFrameSchemaV144,
-    chatSubscribeManagedCommandsChangedServerFrameSchema,
+    chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
     chatSubscribePortForwardsChangedServerFrameSchema,
     chatSubscribeHeldUpdatesChangedServerFrameSchema,
     chatSubscribeThinkingTokensServerFrameSchema,
     messageDeliveryChangedServerFrameSchemaV142,
+    chatSubscribePersonWriteChangedServerFrameSchema,
     ...chatSubscribeCommonServerFrameSchemasV141,
-    blockDeltaServerFrameSchema(runtimeEventSchemaPreSandboxSetupProposal),
+    blockDeltaServerFrameSchema(runtimeEventSchema),
   ]),
 );

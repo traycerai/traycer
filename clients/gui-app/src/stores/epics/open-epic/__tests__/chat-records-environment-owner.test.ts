@@ -13,8 +13,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import type {
   ChatRecordOrigin,
+  ChatRecordSummaryV18,
   ChatRecordSummaryV17,
 } from "@traycer/protocol/host/epic/chat-records";
+import { listChatRecordsResponseV18Schema } from "@traycer/protocol/host/epic/chat-records";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -27,6 +29,7 @@ import {
 
 const ENV = "env_team";
 const HOST = "host-team";
+const POOL_CHAT_ID = "same-id-echo";
 /** An `issuedAtSeq` no delta in these tests has reached. */
 const LATER_THAN_ANY_DELTA = 1_000_000;
 
@@ -115,6 +118,66 @@ function envRecord(
   overrides: Partial<ChatRecordSummaryV17>,
 ): ChatRecordSummaryV17 {
   return record({ ownerUserId: ENV, ...overrides });
+}
+
+const CAPTURED_POOL_LIST_1_8 = {
+  chatId: POOL_CHAT_ID,
+  ownerUserId: "env_team",
+  originHostId: "synthetic-host",
+  title: "No public id claim",
+  isTitleEditedByUser: true,
+  parentChatId: null,
+  createdAt: 10,
+  updatedAt: 10,
+  archived: false,
+  archivedAt: null,
+  runSettingsSummary: null,
+  revision: 1,
+  visibility: "task",
+  origin: "foreign",
+  docResident: false,
+  head: null,
+  evicted: false,
+  pendingMove: false,
+  publicId: null,
+} satisfies ChatRecordSummaryV18;
+
+const CAPTURED_POOL_LIST_1_9 = {
+  chatId: POOL_CHAT_ID,
+  ownerUserId: "env_team",
+  originHostId: "synthetic-host",
+  title: "No public id claim",
+  isTitleEditedByUser: true,
+  parentChatId: null,
+  createdAt: 10,
+  updatedAt: 10,
+  archived: false,
+  archivedAt: null,
+  runSettingsSummary: null,
+  revision: 1,
+  visibility: "task",
+  origin: "own",
+  docResident: false,
+  head: null,
+  evicted: false,
+  pendingMove: false,
+  publicId: null,
+} satisfies ChatRecordSummaryV18;
+
+function parseCapturedPoolListRow(
+  captured: ChatRecordSummaryV18,
+): ChatRecordSummaryV18 {
+  const response = listChatRecordsResponseV18Schema.parse({
+    kind: "snapshot",
+    listStamp: null,
+    chats: [captured],
+    publicationRedirectRevision: null,
+  });
+  if (response.kind !== "snapshot") {
+    throw new Error("Expected a captured pool list snapshot");
+  }
+  const row = response.chats[0];
+  return row;
 }
 
 function signedInAs(userId: string): void {
@@ -308,6 +371,403 @@ describe("an environment-owned `own` row, through the record table", () => {
     expect(Object.hasOwn(store.getState().chats.byId, "env-chat")).toBe(true);
     handle.dispose();
   });
+
+  it("projects the viewer-scoped foreign summary as own only for its creator", () => {
+    signedInAs("user-b");
+    const handle = newSession();
+    try {
+      handle.store.getState().applyChatRecords(
+        [
+          envRecord({
+            chatId: "private-started-here",
+            origin: "own",
+          }),
+          envRecord({
+            chatId: "private-started-by-someone-else",
+            origin: "foreign",
+          }),
+        ],
+        null,
+      );
+
+      const chats = handle.store.getState().chats;
+      expect(chats.allIds).toEqual(["private-started-here"]);
+      expect(chats.byId["private-started-here"].userId).toBe(ENV);
+      expect(chats.byId["private-started-here"].ownedByViewer).toBe(true);
+      expect(chats.byId["private-started-by-someone-else"]).toBeUndefined();
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it("applies a same-revision creator stamp without replacing the held summary", () => {
+    signedInAs("user-b");
+    const handle = newSession();
+    try {
+      handle.store.getState().applyChatRecords(
+        [
+          envRecord({
+            chatId: "creator-chat",
+            origin: "foreign",
+            revision: 7,
+            title: "held title",
+          }),
+        ],
+        null,
+      );
+      handle.store.getState().applyChatRecordDelta({
+        kind: "upsert",
+        epicId: "epic-test",
+        record: envRecord({
+          chatId: "creator-chat",
+          origin: "own",
+          revision: 7,
+          title: "stale stream title",
+        }),
+      });
+
+      const creator = handle.store.getState().chats.byId["creator-chat"];
+      expect(creator).toMatchObject({
+        id: "creator-chat",
+        userId: ENV,
+        title: "held title",
+      });
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it("keeps the real pool creator row across same-revision 1.8 and 1.9 answers", () => {
+    signedInAs("synthetic-editor");
+    const list18 = parseCapturedPoolListRow(CAPTURED_POOL_LIST_1_8);
+    const list19 = parseCapturedPoolListRow(CAPTURED_POOL_LIST_1_9);
+    // These literals are the exact captured listAt(8) and listAt(9) answers
+    // from the real pool producer, parsed through the shared 1.8/1.9 wire
+    // response schema (both minors use the same row shape).
+    const handle = newSession();
+    try {
+      const store = handle.store;
+      store.getState().applyChatRecords([list18], null);
+      expect(store.getState().chats.allIds).toEqual([]);
+
+      store.getState().applyChatRecords([list19], null);
+      expect(store.getState().chats.allIds).toEqual([POOL_CHAT_ID]);
+      expect(store.getState().chats.byId[POOL_CHAT_ID]).toMatchObject({
+        userId: "env_team",
+        ownedByViewer: true,
+        title: "No public id claim",
+      });
+
+      const reverse = newSession();
+      try {
+        reverse.store.getState().applyChatRecords([list19], null);
+        expect(reverse.store.getState().chats.allIds).toEqual([POOL_CHAT_ID]);
+
+        reverse.store.getState().applyChatRecords([list18], null);
+        expect(reverse.store.getState().chats.allIds).toEqual([POOL_CHAT_ID]);
+        expect(reverse.store.getState().chats.byId[POOL_CHAT_ID]).toMatchObject(
+          {
+            userId: "env_team",
+            ownedByViewer: true,
+            title: "No public id claim",
+          },
+        );
+      } finally {
+        reverse.dispose();
+      }
+
+      const newerForeign = newSession();
+      try {
+        newerForeign.store.getState().applyChatRecords([list19], null);
+        newerForeign.store.getState().applyChatRecords(
+          [
+            {
+              ...list18,
+              revision: 2,
+              title: "Newer foreign answer",
+            },
+          ],
+          null,
+        );
+
+        expect(newerForeign.store.getState().chats.allIds).toEqual([]);
+        expect(
+          newerForeign.store.getState().chats.byId[POOL_CHAT_ID],
+        ).toBeUndefined();
+      } finally {
+        newerForeign.dispose();
+      }
+
+      const streamed = newSession();
+      try {
+        const streamStore = streamed.store;
+        streamStore.getState().applyChatRecordDelta({
+          kind: "upsert",
+          epicId: "epic-test",
+          record: envRecord({
+            chatId: POOL_CHAT_ID,
+            originHostId: "synthetic-host",
+            origin: "own",
+            revision: 1,
+          }),
+        });
+        expect(streamStore.getState().chats.byId[POOL_CHAT_ID]).toMatchObject({
+          ownedByViewer: true,
+          docResident: null,
+        });
+
+        streamStore
+          .getState()
+          .applyChatRecords(
+            [list18],
+            streamStore.getState().peekChatIngestSeq(),
+          );
+
+        expect(streamStore.getState().chats.byId[POOL_CHAT_ID]).toMatchObject({
+          ownedByViewer: true,
+          docResident: false,
+        });
+      } finally {
+        streamed.dispose();
+      }
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it("does not let a later equal-revision pool snapshot undo a confirmed archive", () => {
+    signedInAs("synthetic-editor");
+    const list18 = parseCapturedPoolListRow(CAPTURED_POOL_LIST_1_8);
+    const handle = newSession();
+    try {
+      const store = handle.store;
+      store.getState().applyChatRecordDelta({
+        kind: "upsert",
+        epicId: "epic-test",
+        record: envRecord({
+          chatId: list18.chatId,
+          originHostId: list18.originHostId,
+          origin: "own",
+          revision: list18.revision,
+        }),
+      });
+      store.getState().applyConfirmedChatMutation({
+        kind: "upsert",
+        record: {
+          ...list18,
+          archived: true,
+          archivedAt: null,
+        },
+      });
+      expect(store.getState().chats.byId[list18.chatId]).toMatchObject({
+        ownedByViewer: true,
+        docResident: false,
+        archivedAt: 2,
+      });
+
+      const dispatchedAt = store.getState().peekChatIngestSeq();
+      store.getState().applyChatRecords([list18], dispatchedAt);
+
+      expect(store.getState().chats.byId[list18.chatId]).toMatchObject({
+        ownedByViewer: true,
+        docResident: false,
+        archivedAt: 2,
+      });
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it("keeps the personal-owner row when its chat id collides with a creator's environment row", () => {
+    signedInAs("user-b");
+    const handle = newSession();
+    try {
+      handle.store.getState().applyChatRecords(
+        [
+          envRecord({
+            chatId: "shared-id",
+            origin: "foreign",
+            revision: 1,
+            title: "Environment chat",
+          }),
+          record({
+            chatId: "shared-id",
+            ownerUserId: "user-b",
+            origin: "own",
+            revision: 1,
+            title: "Personal chat",
+          }),
+        ],
+        null,
+      );
+
+      const collision = handle.store.getState().chats.byId["shared-id"];
+      expect(collision).toMatchObject({
+        userId: "user-b",
+        title: "Personal chat",
+      });
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it("keeps the personal row when a delayed same-revision creator stamp follows the collision snapshot", () => {
+    signedInAs("user-b");
+    const handle = newSession();
+    try {
+      handle.store.getState().applyChatRecords(
+        [
+          envRecord({
+            chatId: "shared-id",
+            origin: "foreign",
+            revision: 9,
+            title: "Environment chat",
+          }),
+          record({
+            chatId: "shared-id",
+            ownerUserId: "user-b",
+            origin: "own",
+            revision: 9,
+            title: "Personal chat",
+          }),
+        ],
+        null,
+      );
+      handle.store.getState().applyChatRecordDelta({
+        kind: "upsert",
+        epicId: "epic-test",
+        record: envRecord({
+          chatId: "shared-id",
+          origin: "own",
+          revision: 9,
+          title: "Environment chat",
+        }),
+      });
+
+      const chats = handle.store.getState().chats;
+      expect(chats.allIds).toEqual(["shared-id"]);
+      expect(chats.byId["shared-id"]).toMatchObject({
+        userId: "user-b",
+        title: "Personal chat",
+      });
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it("keeps the personal row when the creator stamp arrives before the collision snapshot", () => {
+    signedInAs("user-b");
+    const handle = newSession();
+    try {
+      handle.store.getState().applyChatRecordDelta({
+        kind: "upsert",
+        epicId: "epic-test",
+        record: envRecord({
+          chatId: "shared-id",
+          origin: "own",
+          revision: 9,
+          title: "Environment chat",
+        }),
+      });
+      handle.store.getState().applyChatRecords(
+        [
+          envRecord({
+            chatId: "shared-id",
+            origin: "foreign",
+            revision: 9,
+            title: "Environment chat",
+          }),
+          record({
+            chatId: "shared-id",
+            ownerUserId: "user-b",
+            origin: "own",
+            revision: 9,
+            title: "Personal chat",
+          }),
+        ],
+        null,
+      );
+
+      const chats = handle.store.getState().chats;
+      expect(chats.allIds).toEqual(["shared-id"]);
+      expect(chats.byId["shared-id"]).toMatchObject({
+        userId: "user-b",
+        title: "Personal chat",
+      });
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it("keeps a same-viewer creator stamp when an equal-revision stream upsert says foreign", () => {
+    signedInAs("user-b");
+    const handle = newSession();
+    try {
+      handle.store
+        .getState()
+        .applyChatRecords(
+          [envRecord({ chatId: "creator-chat", origin: "own", revision: 9 })],
+          null,
+        );
+      expect(handle.store.getState().chats.allIds).toEqual(["creator-chat"]);
+
+      handle.store.getState().applyChatRecordDelta({
+        kind: "upsert",
+        epicId: "epic-test",
+        record: envRecord({
+          chatId: "creator-chat",
+          origin: "foreign",
+          revision: 9,
+          title: "Current noncreator summary",
+        }),
+      });
+
+      expect(handle.store.getState().chats.allIds).toEqual(["creator-chat"]);
+      expect(handle.store.getState().chats.byId["creator-chat"]).toMatchObject({
+        ownedByViewer: true,
+      });
+    } finally {
+      handle.dispose();
+    }
+  });
+});
+
+describe("doc-resident chat record snapshots", () => {
+  it("keeps revision-zero document refreshes flowing through the record table", () => {
+    signedInAs("user-b");
+    const handle = newSession();
+    try {
+      handle.store.getState().applyChatRecords(
+        [
+          record({
+            chatId: "doc-chat",
+            revision: 0,
+            docResident: true,
+            title: "Before document refresh",
+          }),
+        ],
+        null,
+      );
+      handle.store.getState().applyChatRecords(
+        [
+          record({
+            chatId: "doc-chat",
+            revision: 0,
+            docResident: true,
+            title: "After document refresh",
+          }),
+        ],
+        null,
+      );
+
+      expect(handle.store.getState().chats.byId["doc-chat"]).toMatchObject({
+        docResident: true,
+        title: "After document refresh",
+      });
+    } finally {
+      handle.dispose();
+    }
+  });
 });
 
 describe("an account switch on a table that has only seen deltas", () => {
@@ -336,6 +796,88 @@ describe("an account switch on a table that has only seen deltas", () => {
     expect(store.getState().chats.allIds).toEqual([]);
     handle.dispose();
   });
+
+  it("keeps a prior creator stamp hidden after the next viewer's snapshot", () => {
+    signedInAs("user-a");
+    const handle = newSession();
+    const store = handle.store;
+    store.getState().applyChatRecords(
+      [
+        record({
+          chatId: "shared-environment-chat",
+          // A personal chat can also retain its old viewer-scoped origin.
+          ownerUserId: "user-a",
+          origin: "own",
+          revision: 4,
+        }),
+      ],
+      null,
+    );
+    expect(store.getState().chats.allIds).toEqual(["shared-environment-chat"]);
+
+    signedInAs("user-b");
+    expect(store.getState().chats.allIds).toEqual([]);
+    store.getState().applyChatRecords(
+      [
+        record({
+          chatId: "shared-environment-chat",
+          ownerUserId: "user-a",
+          origin: "foreign",
+          revision: 4,
+        }),
+      ],
+      null,
+    );
+    expect(store.getState().chats.allIds).toEqual([]);
+    expect(
+      store.getState().chats.byId["shared-environment-chat"],
+    ).toBeUndefined();
+    handle.dispose();
+  });
+
+  it.each(["foreign carry", "omission"] as const)(
+    "keeps a post-dispatch B row hidden after the B snapshot %s",
+    (snapshotKind) => {
+      signedInAs("user-a");
+      const handle = newSession();
+      const store = handle.store;
+      store.getState().applyChatRecords(
+        [
+          envRecord({
+            chatId: "shared-environment-chat",
+            origin: "own",
+            revision: 4,
+          }),
+        ],
+        null,
+      );
+      expect(store.getState().chats.allIds).toEqual([
+        "shared-environment-chat",
+      ]);
+
+      signedInAs("user-b");
+      const dispatchFence = store.getState().peekChatIngestSeq();
+      const bForeign = envRecord({
+        chatId: "shared-environment-chat",
+        origin: "foreign",
+        revision: 5,
+      });
+      store.getState().applyChatRecordDelta({
+        kind: "upsert",
+        epicId: "epic-test",
+        record: bForeign,
+      });
+      store
+        .getState()
+        .applyChatRecords(
+          snapshotKind === "foreign carry" ? [bForeign] : [],
+          dispatchFence,
+        );
+
+      expect(store.getState().chats.allIds).toEqual([]);
+      handle.dispose();
+    },
+  );
 });
 
 describe("a pre-P11 row with no environment owner", () => {

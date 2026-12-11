@@ -22,6 +22,8 @@ import { isProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
 import { readFeatureSettingsSync } from "@traycer/protocol/config/store";
 import { config } from "./config";
+import { resolveHostAuth } from "./internal/host-auth";
+import { currentCliAuthMode } from "./internal/managed-host-auth";
 import { resolveCliVersion } from "./cli-version";
 import {
   admitCliInvocation,
@@ -31,6 +33,21 @@ import {
   runDataControlEntry,
   selectsDataControlCommand,
 } from "./data-migration/commands/data-control-entry";
+import { runHandedOffDataMove } from "./data-migration/commands/data-migrate";
+import { withWindowsEnsureUntilMutate } from "./host/windows-host-stop-handoff";
+import {
+  clearWindowsHostHandoffFailure,
+  handoffWindowsHostStop,
+  refuseWindowsMaintenanceInJob,
+  runWindowsHostStopWorker,
+  selectWindowsHostStopWorker,
+} from "./service/windows-host-stop";
+import {
+  windowsHandoffErrorOutcome,
+  windowsHostStopCommand,
+  type WindowsHandoffOutcome,
+  type WindowsHandoffRequest,
+} from "./service/windows-handoff-record";
 import { buildCliFinalizeUpgradeCommand } from "./commands/cli-finalize-upgrade";
 import { cliIdentityCommand } from "./commands/cli-identity";
 import {
@@ -57,10 +74,6 @@ import {
 } from "./commands/agent-role";
 import { buildAgentSelectionGuideCommand } from "./commands/agent-selection-guide";
 import { buildAgentSendCommand } from "./commands/agent-send";
-import { buildBotCheckinsCommand } from "./commands/bot-checkins";
-import { buildBotListCommand } from "./commands/bot-list";
-import { buildBotThreadsCommand } from "./commands/bot-threads";
-import { buildBotPostCommand, buildBotReplyCommand } from "./commands/bot-post";
 import { buildAgentTranscriptCommand } from "./commands/agent-transcript";
 import { buildTerminalListCommand } from "./commands/terminal-list";
 import { buildTerminalOutputCommand } from "./commands/terminal-output";
@@ -104,6 +117,8 @@ import { buildHostStoreFormatsCommand } from "./commands/host-store-formats";
 import { buildHostPurgeStageCommand } from "./commands/host-purge-stage";
 import { buildHostAvailableCommand } from "./commands/host-available";
 import { buildHostDownloadCommand } from "./commands/host-download";
+import { hostRemovePreviousCommand } from "./commands/host-remove-previous";
+import { REMOVE_PREVIOUS_SUBCOMMAND } from "./host/previous-account";
 import { hostDoctorCommand } from "./commands/host-doctor";
 import { buildHostEnsureCommand } from "./commands/host-ensure";
 import { buildHostUseCommand } from "./commands/host-use";
@@ -167,7 +182,12 @@ import {
   serviceRefreshCommand,
 } from "./commands/service-refresh";
 import { buildWhoamiCommand } from "./commands/whoami";
-import { CLI_ERROR_CODES, CliError, cliError } from "./runner/errors";
+import {
+  CLI_ERROR_CODES,
+  CliError,
+  cliError,
+  toCliError,
+} from "./runner/errors";
 import {
   createCliLogger,
   describeErrorOrigin,
@@ -184,10 +204,17 @@ import { addRunnerFlags, extractRunnerFlags } from "./runner/commander-flags";
 import {
   finishAfterProcessFatal,
   finishAndExit,
+  isProcessFatal,
+  markCommandSettled,
+  markCommandStarted,
   markProcessFatal,
 } from "./runner/exit";
 import { parsePositiveIntegerArg } from "./runner/parse-positive-integer-arg";
-import { runCommand, type CommandFn } from "./runner/runner";
+import {
+  runCommand,
+  runCommandWithExit,
+  type CommandFn,
+} from "./runner/runner";
 import { readonlyEnv, resolveRuntimeContext } from "./runner/runtime";
 import { createOutput } from "./runner/output";
 import {
@@ -351,7 +378,7 @@ function assertLifecycleOriginCommands(program: Command): void {
  * deliberately leave the floor standing.
  */
 const ACCEPT_STORE_FORMAT_LOSS_HELP =
-  "Install the selected host even when a chat store or the task store on this machine was written in a newer format than it reads. Those chats, and all local tasks, are unavailable for as long as that host is installed, and a host that meets a chat store it cannot open may crash-loop rather than report it. Never implied by --force or --allow-downgrade.";
+  "Install the selected host even when an agent data store or the task store on this machine was written in a newer format than it reads. Those agents, and all local tasks, are unavailable for as long as that host is installed, and a host that meets an agent data store it cannot open may crash-loop rather than report it. Never implied by --force or --allow-downgrade.";
 
 function attemptAdoptionNonce(opts: Record<string, unknown>): string | null {
   const value = opts.attemptAdoption;
@@ -423,6 +450,13 @@ export function commanderCommandPath(command: CommanderCommand): string {
   return segments.join(" ");
 }
 
+type HostStopWorker = {
+  readonly command: string;
+  outcome: WindowsHandoffOutcome | null;
+};
+
+let hostStopWorker: HostStopWorker | null = null;
+
 function withRunner(
   cmd: CommanderCommand,
   build: (
@@ -457,6 +491,107 @@ function withRunner(
       return build(optsBag, positionals)(ctx);
     };
     const flags = extractRunnerFlags(optsBag);
+    const worker = hostStopWorker;
+    if (worker !== null) {
+      await runCommandWithExit(
+        async (ctx) => {
+          try {
+            const result = await guarded(ctx);
+            worker.outcome = {
+              exitCode: result.exitCode,
+              error: null,
+              data: result.data ?? null,
+              text: result.human === null ? [] : [result.human],
+            };
+            return result;
+          } catch (error) {
+            worker.outcome = windowsHandoffErrorOutcome(toCliError(error));
+            throw error;
+          }
+        },
+        flags,
+        async (code) => {
+          const outcome = worker.outcome;
+          // The worker reports a process fatal with the command's own result at publication.
+          if (!isProcessFatal() && outcome?.exitCode !== code) {
+            worker.outcome = windowsHandoffErrorOutcome(
+              cliError({
+                code: CLI_ERROR_CODES.UNEXPECTED,
+                message: "Traycer could not confirm the command finished.",
+                details: null,
+                exitCode: code,
+              }),
+            );
+          }
+        },
+      );
+      return;
+    }
+    const windowsStop = windowsHostStopCommand(commandPath);
+    const windowsHostStop =
+      process.platform === "win32" &&
+      windowsStop !== null &&
+      (windowsStop !== "host apply" || optsBag.service !== false) &&
+      (windowsStop !== "host install" || optsBag.serviceRegister !== false);
+    let ensureUntilMutate = false;
+    if (windowsHostStop) {
+      try {
+        const handoff = await handoffWindowsHostStop(
+          {
+            kind: "host",
+            command: windowsStop,
+            args: process.argv.slice(2),
+            cwd: process.cwd(),
+          },
+          async () => {
+            if (windowsStop !== "host install" && windowsStop !== "host ensure")
+              return false;
+            if (typeof optsBag.team === "string") return true;
+            const needsSignIn =
+              optsBag.serviceRegister !== false &&
+              currentCliAuthMode() !== "managed" &&
+              (await resolveHostAuth("optional").catch(() => null)) === null;
+            ensureUntilMutate = windowsStop === "host ensure" && needsSignIn;
+            return needsSignIn;
+          },
+        );
+        ensureUntilMutate = false;
+        if (handoff !== null) {
+          await runCommand(async (ctx) => {
+            if (handoff.wait === null) {
+              return {
+                data: { handedOff: true, command: windowsStop },
+                human: hostStopHandoffMessage(windowsStop),
+                exitCode: 0,
+              };
+            }
+            const outcome = await handoff.wait();
+            if (outcome.error !== null) {
+              for (const line of outcome.text) ctx.output.human(line);
+              throw cliError({
+                ...outcome.error,
+                exitCode: outcome.exitCode,
+              });
+            }
+            return {
+              data: outcome.data,
+              human: outcome.text.join("\n") || null,
+              exitCode: outcome.exitCode,
+            };
+          }, flags);
+          return;
+        }
+      } catch (error) {
+        if (
+          !ensureUntilMutate ||
+          !(error instanceof CliError) ||
+          error.code !== CLI_ERROR_CODES.INVALID_ARGUMENT
+        ) {
+          await runCommand(() => Promise.reject(error), flags);
+          return;
+        }
+      }
+    }
     // Linux: a command that is about to stop the host runs in a transient
     // scope of its own, because on this platform it would otherwise be killed
     // by the stop it issues (see host/cgroup-relocation.ts).
@@ -489,8 +624,26 @@ function withRunner(
       await finishAndExit(relocation.exitCode);
       return;
     }
+    if (windowsHostStop) {
+      await runCommandWithExit(
+        ensureUntilMutate
+          ? (ctx) => withWindowsEnsureUntilMutate(() => guarded(ctx))
+          : guarded,
+        flags,
+        async (code) => {
+          if (code === 0)
+            await clearWindowsHostHandoffFailure().catch(() => undefined);
+          await finishAndExit(code);
+        },
+      );
+      return;
+    }
     await runCommand(guarded, flags);
   });
+}
+
+function hostStopHandoffMessage(command: string): string {
+  return `Traycer will run \`traycer ${command}\` outside this terminal. This terminal may close if Traycer stops. Check the result with \`traycer host status\`.`;
 }
 
 /**
@@ -951,7 +1104,6 @@ function registerCommands(program: Command, agentRolesEnabled: boolean): void {
   registerWorktreeCommands(program);
   registerTaskCommands(program);
   registerAgentCommands(program, agentRolesEnabled);
-  registerBotCommands(program);
 }
 
 function registerAuthCommands(program: Command): void {
@@ -987,7 +1139,7 @@ function registerAuthCommands(program: Command): void {
     program
       .command("logout")
       .description(
-        "Sign out: forget the stored credentials and delete cached published-chat content",
+        "Sign out: forget the stored credentials and delete cached published agent content",
       )
       .addHelpText(
         "after",
@@ -998,7 +1150,7 @@ function registerAuthCommands(program: Command): void {
           "    other clients read the same file, so they lose the session too, as",
           "    each notices the change. A Traycer Host that is already running",
           "    holds its own delegated credential and keeps it until it stops.",
-          "  - The local published-chat cache. Every entry is a copy of bytes the",
+          "  - The local published agent cache. Every entry is a copy of bytes the",
           "    cloud still holds, so this only costs a re-fetch after signing in.",
           "",
           "Exit codes:",
@@ -1404,6 +1556,7 @@ function registerHostCommands(program: Command): void {
         return;
       }
       try {
+        await refuseWindowsMaintenanceInJob();
         await runHostMaintenanceLease(config.environment, admission, target);
       } catch (err) {
         writeStdout(
@@ -1543,11 +1696,15 @@ function registerHostCommands(program: Command): void {
       // before Commander handles the argv.
       .option(
         "--release <version>",
-        "Registry version to install (defaults to 'latest'). Mutually exclusive with --from.",
+        "Registry version to install (defaults to 'latest'). Mutually exclusive with --from and --bundled.",
       )
       .option(
         "--from <path>",
-        "Install from a local archive. Mutually exclusive with --release.",
+        "Install from a local archive. Mutually exclusive with --release and --bundled.",
+      )
+      .option(
+        "--bundled <path>",
+        "Install from a bundled host archive. Mutually exclusive with --from and --release.",
       )
       .option(
         "--no-linger",
@@ -1605,7 +1762,9 @@ function registerHostCommands(program: Command): void {
           ? opts.release
           : null;
       const fromPath = typeof opts.from === "string" ? opts.from : null;
-      // The --release/--from mutual-exclusion check must run INSIDE the
+      const bundledPath =
+        typeof opts.bundled === "string" ? opts.bundled : null;
+      // The source mutual-exclusion check must run INSIDE the
       // returned CommandFn so the runner catches it (CliError → NDJSON
       // error envelope). Throwing in this build callback escapes
       // runCommand's try/catch and dumps a raw stack trace with no
@@ -1620,16 +1779,30 @@ function registerHostCommands(program: Command): void {
             exitCode: 1,
           });
         }
+        if (
+          bundledPath !== null &&
+          (typeof opts.release === "string" || fromPath !== null)
+        ) {
+          throw cliError({
+            code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+            message:
+              "host install: --bundled, --release and --from are mutually exclusive",
+            details: null,
+            exitCode: 1,
+          });
+        }
         return buildHostInstallCommand({
           team: typeof opts.team === "string" ? opts.team : null,
           attemptAdoption: attemptAdoptionNonce(opts),
           lifecycleOrigin: hostStartOriginFromOption(opts.lifecycleOrigin),
-          // Registry path defaults to "latest" when neither flag is set.
+          // Registry path defaults to "latest" when no source flag is set.
           // For --from installs the value is unused (the archive supplies
           // the version), but the underlying command contract still wants
           // a concrete token - pass "latest" as the safe placeholder.
+          // Bundled installs also ignore the placeholder.
           versionRequest: explicitVersion ?? "latest",
           fromPath,
+          bundledPath,
           // commander's `--no-linger` materialises as `linger: false`.
           enableLinger: opts.linger !== false,
           allowSelfInvocation: opts.allowSelfInvocation === true,
@@ -1757,6 +1930,11 @@ function registerHostCommands(program: Command): void {
   );
 
   withRunner(
+    host.command(REMOVE_PREVIOUS_SUBCOMMAND),
+    () => hostRemovePreviousCommand,
+  );
+
+  withRunner(
     host
       .command("apply")
       .description(
@@ -1840,7 +2018,7 @@ function registerHostCommands(program: Command): void {
     host
       .command("store-formats", { hidden: true })
       .description(
-        "Internal: report the on-disk chat store format stamp of every epic under this environment's host data root, plus what the installed host reads. Read-only - it never migrates a store.",
+        "Internal: report the on-disk agent data store format stamp of every task under this environment's host data root, plus what the installed host reads. Read-only - it never migrates a store.",
       ),
     () => buildHostStoreFormatsCommand(),
   );
@@ -2544,6 +2722,11 @@ function registerServiceCommands(host: Command): void {
         "Run the host with administrator rights. Needs --start-at-boot.",
       )
       .addOption(new Option("--desktop-register-over-park").hideHelp())
+      .addOption(
+        new Option("--only-if-host-down")
+          .hideHelp()
+          .conflicts(["expectHostPid", "expectHostStartIdentity"]),
+      )
       .addOption(attemptAdoptionOption())
       .addOption(expectHostPidOption())
       .addOption(expectHostStartIdentityOption())
@@ -2558,7 +2741,10 @@ function registerServiceCommands(host: Command): void {
         startAtBoot: opts.startAtBoot === true,
         runAsAdministrator: opts.runAsAdministrator === true,
         desktopRegisterOverPark: opts.desktopRegisterOverPark === true,
-        expectedHost: expectedRestartHostArg("host service install", opts),
+        expectedHost:
+          opts.onlyIfHostDown === true
+            ? "down"
+            : expectedRestartHostArg("host service install", opts),
       })(ctx),
   );
 
@@ -3906,110 +4092,6 @@ function registerAgentCommands(
   }
 }
 
-function registerBotCommands(program: Command): void {
-  const bot = program
-    .command("bot")
-    .description(
-      "List your bots, post to them, follow their threads, and see what they follow",
-    );
-  const botArgument = "Bot id, or its title";
-
-  withRunner(
-    bot
-      .command("list")
-      .description(
-        "List your bots in every environment you belong to, with the host each runs on and its open requests",
-      ),
-    () => buildBotListCommand(),
-  );
-
-  const waitOption =
-    "Wait up to this long for the bot to answer, e.g. 30s, 5m or 2h. Works only on the host the bot runs on.";
-  withRunner(
-    bot
-      .command("post")
-      .description(
-        "Post to a bot and print the request it opens. The bot answers in a new thread, in turns that count toward your usage like any other agent's.",
-      )
-      .argument("<bot>", botArgument)
-      .argument("<text>", "The post")
-      .option("--wait <duration>", waitOption),
-    (opts, args) =>
-      buildBotPostCommand({
-        bot: expectRequiredPositional(args[0], "bot"),
-        text: expectRequiredPositional(args[1], "text"),
-        wait: typeof opts.wait === "string" ? opts.wait : null,
-      }),
-  );
-
-  withRunner(
-    bot
-      .command("threads")
-      .description(
-        "List a bot's threads with the post each answers, its replies, open requests and cost, most recent activity first. Works only on the host the bot runs on.",
-      )
-      .argument("<bot>", botArgument)
-      .option("--limit <count>", "List at most this many threads")
-      .option(
-        "--cursor <cursor>",
-        "Continue after the page a listing ended, with the cursor it printed",
-      ),
-    (opts, args) => {
-      const limit =
-        typeof opts.limit === "string"
-          ? parsePositiveIntegerArg(opts.limit)
-          : null;
-      if (typeof opts.limit === "string" && limit === null) {
-        throw cliError({
-          code: CLI_ERROR_CODES.INVALID_ARGUMENT,
-          message: "bot threads: --limit must be a positive whole number",
-          details: { limit: opts.limit },
-          exitCode: 1,
-        });
-      }
-      return buildBotThreadsCommand({
-        bot: expectRequiredPositional(args[0], "bot"),
-        limit,
-        cursor: typeof opts.cursor === "string" ? opts.cursor : null,
-      });
-    },
-  );
-
-  withRunner(
-    bot
-      .command("reply")
-      .description(
-        "Write in one of a bot's threads and print the request it opens. The bot answers there, in turns that count toward your usage like any other agent's.",
-      )
-      .argument("<bot>", botArgument)
-      .argument("<thread>", "Thread id, from `traycer bot threads`")
-      .argument("<text>", "The message")
-      .option("--wait <duration>", waitOption),
-    (opts, args) =>
-      buildBotReplyCommand({
-        bot: expectRequiredPositional(args[0], "bot"),
-        threadId: expectRequiredPositional(args[1], "thread"),
-        text: expectRequiredPositional(args[2], "text"),
-        wait: typeof opts.wait === "string" ? opts.wait : null,
-      }),
-  );
-
-  withRunner(
-    bot
-      .command("checkins")
-      .description(
-        "List the tasks a bot follows, how often it checks in on each, and when it last did",
-      )
-      .argument("<bot>", botArgument)
-      .option("--task <id>", "Show only this task"),
-    (opts, args) =>
-      buildBotCheckinsCommand({
-        bot: expectRequiredPositional(args[0], "bot"),
-        taskId: typeof opts.task === "string" ? opts.task : null,
-      }),
-  );
-}
-
 // Script entry. Skipped when this module is imported (e.g. by the
 // command-registration smoke test) so `buildProgram()` consumers don't
 // trigger `parseAsync` against `process.argv`. The check matches
@@ -4018,6 +4100,56 @@ function registerBotCommands(program: Command): void {
 // the CLI invocation itself - including the Windows `traycer.exe`
 // suffix.
 const entryArgv = typeof process !== "undefined" ? process.argv[1] : undefined;
+const hostStopWorkerId = isTraycerCliEntrypoint(entryArgv)
+  ? selectWindowsHostStopWorker(process.argv)
+  : null;
+if (hostStopWorkerId !== null) {
+  markCommandStarted();
+  void runWindowsHostStopWorker(hostStopWorkerId, executeWindowsHostStopRequest)
+    .catch(() => 1)
+    .finally(markCommandSettled)
+    .then(finishAndExit);
+}
+
+async function executeWindowsHostStopRequest(
+  request: WindowsHandoffRequest,
+): Promise<WindowsHandoffOutcome> {
+  if (request.kind === "move") return runHandedOffDataMove(request);
+  process.chdir(request.cwd);
+  process.argv.splice(2, process.argv.length - 2, ...request.args);
+  installStdioErrorGuards();
+  installProcessFailureHandlers(createCliLogger(config.environment));
+  const admission = await admitCliInvocation();
+  if (admission.kind === "refused") {
+    throw cliError({
+      code: CLI_ERROR_CODES.DATA_MIGRATION_BLOCKED,
+      message: admission.message,
+      details: null,
+      exitCode: 1,
+    });
+  }
+  const worker: HostStopWorker = { command: request.command, outcome: null };
+  hostStopWorker = worker;
+  try {
+    const program = buildProgram();
+    program.hook("preAction", (_program, command) => {
+      if (commanderCommandPath(command) !== worker.command)
+        throw cliError({
+          code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+          message:
+            "Traycer could not match the command it was asked to continue.",
+          details: null,
+          exitCode: 1,
+        });
+    });
+    await program.parseAsync(process.argv);
+    if (worker.outcome === null)
+      throw new Error("The handed-off command did not run");
+    return worker.outcome;
+  } finally {
+    hostStopWorker = null;
+  }
+}
 // `traycer data ...` takes its own control entry INSTEAD of everything below:
 // no CLI log, no migration admission, no slot refresh, no ordinary program.
 // It must answer while a migration holds the startup barrier or the location
@@ -4025,14 +4157,16 @@ const entryArgv = typeof process !== "undefined" ? process.argv[1] : undefined;
 // admitted participant nor a writer of the folder it moves. Only argv whose
 // command is `data` goes there; see `data-control-entry.ts`.
 const dataControl =
-  isTraycerCliEntrypoint(entryArgv) && selectsDataControlCommand(process.argv);
+  hostStopWorkerId === null &&
+  isTraycerCliEntrypoint(entryArgv) &&
+  selectsDataControlCommand(process.argv);
 if (dataControl) {
   void runDataControlEntry(process.argv);
 }
 // The hidden commands a 1.5.x host's terminal-agent plugins still run take
 // their own silent entry too; see `retired-terminal-agent-commands.ts`.
 const retiredCommand =
-  isTraycerCliEntrypoint(entryArgv) && !dataControl
+  hostStopWorkerId === null && isTraycerCliEntrypoint(entryArgv) && !dataControl
     ? selectsRetiredTerminalAgentCommand(process.argv)
     : null;
 if (retiredCommand !== null) {
@@ -4040,6 +4174,7 @@ if (retiredCommand !== null) {
 }
 if (
   isTraycerCliEntrypoint(entryArgv) &&
+  hostStopWorkerId === null &&
   !dataControl &&
   retiredCommand === null
 ) {

@@ -1,3 +1,4 @@
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { del as idbDel, get as idbGet, set as idbSet } from "idb-keyval";
@@ -26,7 +27,7 @@ import {
 } from "@/lib/browser-view/annotation/__tests__/browser-annotation-idb-fixtures";
 import {
   getImageBytes,
-  putImage,
+  startImageWrite,
   sessionObjectUrl,
 } from "@/lib/composer/landing-image-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
@@ -203,14 +204,14 @@ describe("BrowserAnnotationCard", () => {
     expect(card.querySelector(".animate-pulse")).not.toBeNull();
   });
 
-  it("renders the thumbnail when putImage has stored the crop", async () => {
+  it("renders the thumbnail when an image write has stored the crop", async () => {
     const stub = createStubBrowserAnnotationPayloadFor({
       annotationId: "ann-thumb",
       tabId: "tab-thumb",
       sessionId: "session-card",
       comment: LONG_COMMENT,
     });
-    const hash = await putImage(stub.png);
+    const hash = await putAndEnd(startImageWrite(), stub.png);
     renderCard(
       makeRecord({
         annotationId: "ann-thumb",

@@ -1,12 +1,9 @@
-import { BotReadObservedRow } from "@/components/bots/bot-transcript-reading";
-import { memo, useContext, type ReactElement } from "react";
+import { memo, type ReactElement } from "react";
 import { cn } from "@/lib/utils";
 import type {
   ChatMessage as ChatMessageModel,
   MessageSegment,
 } from "@/stores/composer/chat-store";
-import { ChatBotMessage } from "./chat-bot-message";
-import { ChatBotPresentationContext } from "./chat-bot-presentation-context";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import { AssistantMessageBody } from "./chat-message-assistant-body";
@@ -14,13 +11,14 @@ import { chatFindSegmentUnitId } from "./chat-find";
 import { ChatSenderOverline } from "./chat-message-timestamp";
 import { rowPaintsNothing, singleSpecialSegment } from "./chat-special-segment";
 import { UserMessageBody } from "./chat-message-user-body";
+import { userRowStatusLabel } from "./user-row-status-label";
 import { ForkedChatLinkSegment } from "./segments/forked-chat-link-segment";
 import { ImportedChatMarkerSegment } from "./segments/imported-chat-marker-segment";
 import { AutoJudgeUnattendedDenialSegment } from "./segments/auto-judge-unattended-denial-segment";
 import type { InterviewDeliveryRetryAction } from "./segments/interview-delivery-retry-action";
 import { SetupCardSegment } from "./segments/setup-card-segment";
-import { BotExchangeLineSegment } from "./segments/bot-exchange-line-segment";
-import { PersonAvatar } from "@/components/bots/bot-avatars";
+import { PersonAvatar } from "@/components/identity/person-avatar";
+import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import type { NextStepActionHandler } from "./segments/next-steps-action-group";
 import type { TranscriptRowPart } from "@/stores/chats/assistant-turn-parts";
 
@@ -58,6 +56,7 @@ interface ChatMessageProps {
 export type ChatForkMode = "plain" | "cross-question" | "ab-worktree";
 
 export interface ChatMessageEditing {
+  readonly isActive: boolean;
   readonly initialContent: JsonContent;
   readonly currentContent: JsonContent;
   readonly pending: boolean;
@@ -67,6 +66,8 @@ export interface ChatMessageEditing {
   readonly mentionRoots: ReadonlyArray<string>;
   readonly fallbackToGlobalMentionRoots: boolean;
   readonly currentEpicId: string | null;
+  /** The chat the edited message is re-sent to. */
+  readonly currentChatId: string | null;
   readonly onSnapshot: (
     content: JsonContent,
     selection: { from: number; to: number },
@@ -175,15 +176,6 @@ function renderSpecialSegment(segment: MessageSegment): ReactElement | null {
       </div>
     );
   }
-  if (segment.kind === "bot-exchanges") {
-    return (
-      <BotExchangeLineSegment
-        id={segment.id}
-        pairs={segment.pairs}
-        lastAt={segment.lastAt}
-      />
-    );
-  }
   if (segment.kind === "auto-judge-unattended-denial") {
     return (
       <div data-chat-find-unit={chatFindSegmentUnitId(segment.id)}>
@@ -254,7 +246,8 @@ function renderAssistantMessage(props: ChatMessageProps): ReactElement {
 
 function ChatMessageImpl(props: ChatMessageProps) {
   const { actions, message } = props;
-  const botPresentation = useContext(ChatBotPresentationContext);
+  // A bot's conversation draws the person's messages with no sender line.
+  const courierSkin = useCourierSkin();
   // The list withholds these rows (`withholdUnpaintedRows`); this is the same
   // predicate for a model that reaches a `ChatMessage` some other way. It
   // returns before the role branches below, so the row's `system` role and
@@ -264,35 +257,19 @@ function ChatMessageImpl(props: ChatMessageProps) {
   if (specialSegment !== null) {
     return renderSpecialSegment(specialSegment);
   }
-  // A bot's channel or thread draws its rows in Slack's layout; the bot's
-  // own sessions (trunk, thread forks) provide no presentation and keep the
-  // transcript's.
-  if (botPresentation !== null && message.role !== "system") {
-    return (
-      <BotReadObservedRow message={message}>
-        <ChatBotMessage
-          message={message}
-          presentation={botPresentation}
-          hoverActions
-          timeLink={null}
-        />
-      </BotReadObservedRow>
-    );
-  }
   if (message.role === "assistant") {
     return renderAssistantMessage(props);
   }
 
+  const userActions = actions?.type === "user" ? actions : null;
   const senderLabel = message.senderLabel ?? ROLE_LABELS[message.role];
-  const label =
-    message.statusLabel === null
-      ? senderLabel
-      : `${senderLabel} - ${message.statusLabel}`;
-  // A queued row leads with its status instead of a time: it has not been sent
-  // yet, so stamping it would read as a send time it does not have. A non-null
-  // `statusLabel` means exactly that here - the other two labels ("Streaming",
-  // "Completed") are applied under a `role === "assistant"` guard, and an
-  // assistant row returns above without ever reaching this overline.
+  const status = userRowStatusLabel(message, userActions);
+  const label = status === null ? senderLabel : `${senderLabel} - ${status}`;
+  // A row the model does not have yet leads with its status instead of a
+  // time: stamping it would read as a send time it does not have. The other
+  // two labels ("Streaming", "Completed") are applied under a
+  // `role === "assistant"` guard, and an assistant row returns above without
+  // ever reaching this overline.
   // The stamp draws its own " · " so the two hang off one predicate: a
   // persisted row can carry an instant a `Date` cannot represent, and the
   // Timestamps setting can hide it, and a lone separator after the label is
@@ -302,7 +279,7 @@ function ChatMessageImpl(props: ChatMessageProps) {
     <ChatSenderOverline
       label={label}
       sentAt={sentAt}
-      stamped={message.statusLabel === null}
+      stamped={status === null}
       instanceId={message.id}
     />
   );
@@ -328,11 +305,14 @@ function ChatMessageImpl(props: ChatMessageProps) {
         messageAlignmentClass(message),
       )}
     >
-      {message.agentSenderInfo === null ? overline : null}
-      <UserMessageBody
-        message={message}
-        actions={actions?.type === "user" ? actions : null}
-      />
+      {message.agentSenderInfo === null && !courierSkin ? overline : null}
+      <UserMessageBody message={message} actions={userActions} />
+      {/* Mounted for the row's life, so a change of status - "Sending" to
+          "Setting up" - is announced; the visible status above is not a live
+          region, as its stamp would announce every tick. */}
+      <span className="sr-only" role="status">
+        {status ?? ""}
+      </span>
     </div>
   );
 }

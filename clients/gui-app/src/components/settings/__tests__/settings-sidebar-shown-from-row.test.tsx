@@ -30,6 +30,10 @@ import { remoteEntry as fixtureRemoteEntry } from "@traycer-clients/shared/host-
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { queryKeys } from "@/lib/query-keys";
+import {
+  CONFIGURATION_HOSTS_HIDDEN_LINE,
+  CONFIGURATION_HOSTS_HIDDEN_NOTICE,
+} from "@/components/settings/host-scope/configuration-hosts-hidden-copy";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
@@ -51,8 +55,12 @@ import {
 
 const harness = vi.hoisted(() => ({
   hostIds: [] as string[],
+  /** The account's host lists are still on their first read. */
+  isLoading: false,
   activeHostId: "host-a" as string | null,
   personalMembershipHostIds: ["host-x"],
+  /** How the picked configuration's member read stands. */
+  membershipState: "ready" as "ready" | "loading" | "failed",
   clients: {} as Record<string, HostClient<HostRpcRegistry>>,
   currentClient: null as HostClient<HostRpcRegistry> | null,
   statusCalls: {} as Record<string, number>,
@@ -192,6 +200,7 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
       return hostOptionsFixture({
         hosts: cached.hosts,
         activeHostId: harness.activeHostId,
+        isLoading: harness.isLoading,
       });
     },
   };
@@ -212,33 +221,42 @@ vi.mock(
 
 vi.mock(
   "@/components/settings/environment/use-hosts-running-configuration",
-  () => ({
-    useHostsRunningPersonal: () => ({
-      hosts: [],
-      state: "ready" as const,
-      thisComputerUnread: false,
-      collisions: [],
-      retry: () => undefined,
-    }),
-    useHostsRunningConfiguration: () => ({
+  () => {
+    const membership = () => ({
       hosts: harness.personalMembershipHostIds.map((hostId) => ({
         hostId,
         name: hostId === "host-x" ? "Host X" : "Host A",
       })),
-      state: "ready" as const,
+      state: harness.membershipState,
       thisComputerUnread: false,
+      readFailed: harness.membershipState === "failed",
       collisions: [],
       retry: () => undefined,
-    }),
-  }),
+    });
+    return {
+      useHostsRunningPersonal: () => ({
+        hosts: [],
+        state: "ready" as const,
+        thisComputerUnread: false,
+        readFailed: false,
+        collisions: [],
+        retry: () => undefined,
+      }),
+      useHostsRunningConfiguration: membership,
+      useHostsRunningConfigurationRead: () => ({
+        membership: membership(),
+        refusalCount: 0,
+      }),
+    };
+  },
 );
 
 vi.mock(
-  "@/hooks/bots/use-host-environment-bindings-query",
+  "@/hooks/environment/use-host-environment-bindings-query",
   async (importOriginal) => {
     const actual =
       await importOriginal<
-        typeof import("@/hooks/bots/use-host-environment-bindings-query")
+        typeof import("@/hooks/environment/use-host-environment-bindings-query")
       >();
     return {
       ...actual,
@@ -274,6 +292,14 @@ vi.mock("@/lib/host", async (importOriginal) => ({
     },
     directory: null,
     auth: {
+      chosenSignIn: () => ({
+        identityGeneration: 1,
+        accountGeneration: 1,
+        sessionFamily: null,
+        userId: "test-user",
+      }),
+      signInCurrent: () => true,
+      environmentCloud: () => ({ onOriginSignIn: () => true }),
       deregisterHostFromAccount: (hostId: string) => {
         harness.accountRemovals.push(hostId);
         return new Promise<{ readonly kind: "ok" }>((resolve) => {
@@ -343,7 +369,7 @@ vi.mock("@/hooks/host/use-fleet-update-views", async () => {
   };
 });
 
-vi.mock("@/hooks/bots/use-host-environment-labels", async () => {
+vi.mock("@/hooks/environment/use-host-environment-labels", async () => {
   const { useQueries } = await import("@tanstack/react-query");
   const { queryKeys: keys } = await import("@/lib/query-keys");
   return {
@@ -679,8 +705,10 @@ function renderPage(queryClient: QueryClient) {
 
 function resetState(): void {
   harness.hostIds = ["host-a", "host-x"];
+  harness.isLoading = false;
   harness.activeHostId = "host-a";
   harness.personalMembershipHostIds = ["host-x"];
+  harness.membershipState = "ready";
   harness.clients = {};
   harness.currentClient = null;
   harness.statusCalls = {};
@@ -1890,4 +1918,82 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
       ),
     ).toBeNull();
   });
+});
+
+describe("<HostSettingsPanel /> on a Personal pick that names no computer", () => {
+  const NO_HOSTS_NOTICE =
+    "No hosts yetInstall the Traycer host on a computer and sign in — it appears here on its own.";
+
+  function switcherEmptyLine(): HTMLElement {
+    return screen.getByTestId("settings-host-switcher-empty");
+  }
+
+  it("says there are no hosts to show, not No hosts yet, and offers no removal while the account lists a computer Personal does not name", async () => {
+    // The listed computer A is not in Personal: the account is not empty.
+    harness.hostIds = ["host-a"];
+    harness.personalMembershipHostIds = [];
+    const management = makeInstalledManagement();
+    harness.management = management;
+    harness.showPanel = true;
+    renderPage(newQueryClient());
+
+    expect((await screen.findByTestId("host-scope-empty")).textContent).toBe(
+      CONFIGURATION_HOSTS_HIDDEN_NOTICE.title,
+    );
+    expect(
+      within(switcherEmptyLine()).getByText(CONFIGURATION_HOSTS_HIDDEN_LINE),
+    ).not.toBeNull();
+    expect(management.installedRecord).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("settings-remove-traycer")).toBeNull();
+  });
+
+  it("keeps No hosts yet and the install line, and offers removal, for an account with no registered computer", async () => {
+    harness.hostIds = [];
+    harness.activeHostId = null;
+    harness.personalMembershipHostIds = [];
+    harness.management = makeInstalledManagement();
+    harness.showPanel = true;
+    renderPage(newQueryClient());
+
+    expect(await screen.findByTestId("settings-remove-traycer")).not.toBeNull();
+    expect(screen.getByTestId("host-scope-empty").textContent).toBe(
+      NO_HOSTS_NOTICE,
+    );
+    expect(
+      within(switcherEmptyLine()).getByText("No hosts yet"),
+    ).not.toBeNull();
+  });
+
+  it("reads Finding your hosts… in both places while the account's lists are loading", () => {
+    harness.hostIds = [];
+    harness.activeHostId = null;
+    harness.personalMembershipHostIds = [];
+    harness.isLoading = true;
+    harness.showPanel = true;
+    renderPage(newQueryClient());
+
+    expect(screen.getByTestId("host-scope-empty").textContent).toBe(
+      "Finding your hosts…",
+    );
+    expect(
+      within(switcherEmptyLine()).getByText("Finding your hosts…"),
+    ).not.toBeNull();
+  });
+
+  it.each(["loading", "failed"] as const)(
+    "offers removal to an empty account while the configuration's member read is %s",
+    async (membershipState) => {
+      harness.hostIds = [];
+      harness.activeHostId = null;
+      harness.personalMembershipHostIds = [];
+      harness.membershipState = membershipState;
+      harness.management = makeInstalledManagement();
+      harness.showPanel = true;
+      renderPage(newQueryClient());
+
+      expect(
+        await screen.findByTestId("settings-remove-traycer"),
+      ).not.toBeNull();
+    },
+  );
 });

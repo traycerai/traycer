@@ -2,7 +2,9 @@
  * Update the keybindings docs whenever the persisted shape or storage key changes.
  */
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import {
   ACTION_IDS,
@@ -18,7 +20,7 @@ import { isMac } from "@/lib/keybindings/platform";
  * User-configured keyboard shortcuts. `bindings[id] === null` means the
  * action is explicitly unbound and will not fire from any chord.
  *
- * Persisted to `localStorage` with `version: 1`. Hydration preserves custom
+ * Persisted through `preferenceStorage` with `version: 1`. Hydration preserves custom
  * user bindings, while `mergePersistedKeybindings` carries forward narrow
  * default corrections that should apply to existing default users.
  */
@@ -43,7 +45,7 @@ const NAV_FORWARD_CHORD: ChordString = "mod+shift+.";
 const KEYBINDING_STORE_KEY = persistKey(STORE_KEYS.keybinding);
 
 export const useKeybindingStore = create<KeybindingState>()(
-  persist(
+  persistRouted(
     (set) => ({
       bindings: getDefaultBindings(),
       setBinding: (id, chord) => {
@@ -65,6 +67,7 @@ export const useKeybindingStore = create<KeybindingState>()(
     }),
     {
       ...basePersistOptions(KEYBINDING_STORE_KEY),
+      storage: createJSONStorage(() => preferenceStorage),
       merge: mergePersistedKeybindings,
     },
   ),
@@ -74,14 +77,11 @@ export const useKeybindingStore = create<KeybindingState>()(
 // window's own changes and reads once at module load, so without this a
 // second window's rebind never reaches window A's in-memory `bindings` -
 // conflict checks there (both directions with the desktop global summon
-// shortcut) would keep validating against a stale snapshot. The browser
-// `storage` event only fires in OTHER same-origin windows, never the one
-// that wrote, so this can't loop with `setBinding`/`clearBinding`/`resetAll`.
-// `event.key === null` covers an explicit `localStorage.clear()`.
-window.addEventListener("storage", (event) => {
-  if (event.key === null || event.key === KEYBINDING_STORE_KEY) {
-    void useKeybindingStore.persist.rehydrate();
-  }
+// shortcut) would keep validating against a stale snapshot. The storage
+// reports only OTHER windows' changes, never this window's own, so this
+// can't loop with `setBinding`/`clearBinding`/`resetAll`.
+preferenceStorage.subscribe(KEYBINDING_STORE_KEY, () => {
+  void useKeybindingStore.persist.rehydrate();
 });
 
 function isRecord(value: unknown): value is Record<string, unknown> {

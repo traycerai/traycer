@@ -354,14 +354,26 @@ describe("the rest of the retired record", () => {
     expect(window.localStorage.getItem(RETIRED_KEY)).toBeNull();
   });
 
-  it("removes a retired record that is not JSON and writes nothing", async () => {
+  it("removes a malformed retired record without writing the destination", async () => {
     window.localStorage.setItem(RETIRED_KEY, "{ not json");
+    const store = window.localStorage;
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
 
-    await rehydrate();
+    try {
+      await rehydrate();
 
-    expect(window.localStorage.getItem(RETIRED_KEY)).toBeNull();
-    expect(savedDraftKeys()).toEqual([]);
-    expect(useComposerDraftStore.getState().drafts).toEqual({});
+      expect(
+        setItem.mock.calls.some(
+          ([key], index) =>
+            key === BY_TASK_KEY && setItem.mock.contexts[index] === store,
+        ),
+      ).toBe(false);
+      expect(window.localStorage.getItem(RETIRED_KEY)).toBeNull();
+      expect(savedRecord().drafts).toEqual({});
+      expect(useComposerDraftStore.getState().drafts).toEqual({});
+    } finally {
+      setItem.mockRestore();
+    }
   });
 
   it("keeps the retired record when storage refuses the write, and moves it on the next read", async () => {
@@ -386,7 +398,7 @@ describe("the rest of the retired record", () => {
     await rehydrate();
 
     expect(window.localStorage.getItem(RETIRED_KEY)).not.toBeNull();
-    expect(savedDraftKeys()).toEqual([]);
+    expect(savedRecord().drafts).toEqual({});
     refusal.mockRestore();
 
     await rehydrate();
@@ -992,9 +1004,7 @@ describe("a retired draft with no draft id", () => {
       ).toBeNull();
     });
 
-    // The cost Main accepted for this PR, pinned so a change to it is a
-    // decision: it is not intended behaviour.
-    it("known cost: loses its annotation when the caret is placed in the draft between a refused annotation write and the retry", async () => {
+    it("keeps its annotation when the caret is placed in the draft between a refused annotation write and the retry", async () => {
       const refusal = await loadWithRefusedAnnotationWrite();
       expect(savedRow(ADDRESS_X)?.draftId ?? null).toBeNull();
 
@@ -1002,12 +1012,15 @@ describe("a retired draft with no draft id", () => {
         .getState()
         .setSelection(ADDRESS_X, { from: 1, to: 1 }, "host-a");
 
-      expect(savedRow(ADDRESS_X)?.draftId).toEqual(expect.any(String));
+      expect(savedRow(ADDRESS_X)).toMatchObject({
+        draftId: null,
+        selection: { from: 1, to: 1 },
+      });
       refusal.mockRestore();
 
       await rehydrate();
 
-      expect(annotationIds(ADDRESS_X)).toEqual([]);
+      expect(annotationIds(ADDRESS_X)).toEqual(["canvas-ann"]);
       expect(
         window.localStorage.getItem(
           retiredComposerCanvasAnnotationsKey(WINDOW),

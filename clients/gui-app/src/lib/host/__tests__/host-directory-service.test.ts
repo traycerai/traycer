@@ -389,15 +389,18 @@ describe("HostDirectoryService", () => {
       },
     };
     let owner: HostOwnerPrincipal = { kind: "user", id: "user-a" };
+    let isListed = true;
     const remoteFetcher: RemoteHostFetcher = () =>
       Promise.resolve({
         kind: "hosts",
-        entries: [
-          hostListItemToDirectoryEntry(
-            { ...registeredHost, owner },
-            "wss://relay.test/attach",
-          ),
-        ],
+        entries: isListed
+          ? [
+              hostListItemToDirectoryEntry(
+                { ...registeredHost, owner },
+                "wss://relay.test/attach",
+              ),
+            ]
+          : [],
       });
     const directory = makeDirectory({
       authContextId: null,
@@ -408,10 +411,13 @@ describe("HostDirectoryService", () => {
     });
     await directory.start();
 
+    const initialSnapshot = directory.snapshot();
+    expect(directory.snapshot()).toBe(initialSnapshot);
     const published: HostDirectoryEntry[][] = [];
     directory.onChange((entries) => published.push([...entries]));
     owner = { kind: "team", id: "team-a", name: "Alpha" };
     await directory.refresh();
+    const refreshedSnapshot = directory.snapshot();
 
     expect(published).toHaveLength(1);
     expect(published[0][0]).toMatchObject({
@@ -419,6 +425,27 @@ describe("HostDirectoryService", () => {
       sandbox: null,
       owner: { kind: "team", id: "team-a", name: "Alpha" },
     });
+    expect(refreshedSnapshot).not.toBe(initialSnapshot);
+    expect(directory.findById("team-host")).toMatchObject({
+      owner: { kind: "team", id: "team-a", name: "Alpha" },
+    });
+    expect(directory.snapshot()).toBe(refreshedSnapshot);
+
+    isListed = false;
+    await directory.refresh();
+    const removedSnapshot = directory.snapshot();
+    expect(removedSnapshot).not.toBe(refreshedSnapshot);
+    expect(directory.findById("team-host")).toBeNull();
+
+    isListed = true;
+    await directory.refresh();
+    const readdedSnapshot = directory.snapshot();
+    expect(readdedSnapshot).not.toBe(removedSnapshot);
+    expect(directory.findById("team-host")).toMatchObject({
+      hostId: "team-host",
+      owner: { kind: "team", id: "team-a", name: "Alpha" },
+    });
+    expect(directory.snapshot()).toBe(readdedSnapshot);
   });
 
   it("carries the registry twin's owner through every local directory read and refresh", async () => {

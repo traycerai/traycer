@@ -57,6 +57,8 @@ function makeListRef(input: {
       ({
         scroll: input.scroll,
         scrollLength: input.scrollLength,
+        // The list holds every row the test renders, from row 0.
+        data: { length: Number.MAX_SAFE_INTEGER },
         positionAtIndex: (index: number) => index * 100,
         sizeAtIndex: () => 100,
       }) as never,
@@ -112,10 +114,12 @@ function renderMinimap() {
         shown
         bottomInset={0}
         inViewRefreshRef={{ current: () => undefined }}
+        listStartRef={{ current: 0 }}
         listRef={makeListRef({ scroll: 1050, scrollLength: 160 })}
         atEndRef={{ current: false }}
         rows={transcriptListRows({
           splitLongTurns: true,
+          oldHistory: null,
           window: null,
           rendered: makeTranscript(12),
         })}

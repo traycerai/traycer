@@ -114,6 +114,7 @@ export type {
   SandboxCreateFetchResult,
   SandboxListFetchResult,
   SandboxCostFetchResult,
+  SandboxFetchResult,
   SandboxCostsFetchResult,
   SandboxLifecycleVerbFetchResult,
   SandboxVerbFetchResult,
@@ -137,16 +138,6 @@ export type {
   SecretRequestDecideFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-secrets";
 export type { SecretRequestDecision } from "@traycer/protocol/host/sandbox-secrets";
-export type {
-  SlackAppInstallUrlResult,
-  SlackAppManifestResult,
-  SlackAppReadResult,
-  SlackAppWriteResult,
-} from "@traycer-clients/shared/host-client/slack-app";
-export type {
-  SlackAppDmsRequest,
-  SlackAppRegisterRequest,
-} from "@traycer/protocol/host/slack-app";
 export type {
   SandboxAutomationOpenTarget,
   SandboxCreateRequest,

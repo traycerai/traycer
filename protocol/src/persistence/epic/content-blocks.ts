@@ -4,6 +4,7 @@ import {
 } from "@traycer/protocol/common/registry";
 import { getRecordSchema } from "@traycer/protocol/framework/index";
 import { managedCommandStatusSchema } from "@traycer/protocol/host/managed-command/unary-schemas";
+import { sandboxOsSchema } from "@traycer/protocol/host/sandbox-control";
 import { sandboxSetupRepositorySchema } from "@traycer/protocol/host/sandbox-setup";
 import {
   userMessageSenderSchema,
@@ -657,10 +658,49 @@ export type ImageGenerationResult = z.infer<typeof imageGenerationResultSchema>;
  * still names itself "Monitor · deploy watcher" instead of degrading to an
  * anonymous row.
  */
-const toolCallManagedCommandIdentityFields = {
+const toolCallManagedCommandIdentityFieldsPreRemoteShell = {
   commandId: lazySchema(() => z.string()),
   description: lazySchema(() => z.string()),
   monitoring: lazySchema(() => z.boolean()),
+};
+
+export const toolCallManagedCommandStartedSchemaPreRemoteShell = lazySchema(
+  () =>
+    z.object({
+      event: z.literal("started").default("started"),
+      ...toolCallManagedCommandIdentityFieldsPreRemoteShell,
+      cwd: z.string().nullable().default(null),
+    }),
+);
+
+export const toolCallManagedCommandRestartedSchemaPreRemoteShell = lazySchema(
+  () =>
+    z.object({
+      event: z.literal("restarted"),
+      ...toolCallManagedCommandIdentityFieldsPreRemoteShell,
+      effectiveCommand: z.string(),
+      effectiveCwd: z.string(),
+      commandChanged: z.boolean(),
+      cwdChanged: z.boolean(),
+      outcome: managedCommandStatusSchema,
+    }),
+);
+
+export const toolCallManagedCommandSchemaPreRemoteShell = lazySchema(() =>
+  z.union([
+    toolCallManagedCommandRestartedSchemaPreRemoteShell,
+    toolCallManagedCommandStartedSchemaPreRemoteShell,
+  ]),
+);
+
+const toolCallManagedCommandIdentityFields = {
+  ...toolCallManagedCommandIdentityFieldsPreRemoteShell,
+  /**
+   * The host that runs this shell (`chat.subscribe@1.51`). Stamped for both
+   * local and remote shells so a card knows where to open output or show a
+   * host pill even after the shell ends or is retired. Null on pre-update cards.
+   */
+  hostId: lazySchema(() => z.string().nullable().optional()),
 };
 
 /**
@@ -689,6 +729,18 @@ export const toolCallManagedCommandStartedSchema = lazySchema(() =>
     event: z.literal("started").default("started"),
     ...toolCallManagedCommandIdentityFields,
     cwd: z.string().nullable().default(null),
+    /**
+     * Latest known lifecycle status stamped on the start card
+     * (`chat.subscribe@1.51`), so a finished or retired shell's card still
+     * shows its outcome once the live stream drops ended shells. Null on
+     * pre-update cards.
+     */
+    lastStatus: managedCommandStatusSchema.nullable().optional(),
+    /**
+     * True only when the shell was explicitly deleted (`chat.subscribe@1.51`).
+     * False for retired shells, which keep their host and lastStatus visible.
+     */
+    deleted: z.boolean().optional(),
   }),
 );
 export type ToolCallManagedCommandStarted = z.infer<
@@ -724,6 +776,12 @@ export const toolCallManagedCommandRestartedSchema = lazySchema(() =>
     commandChanged: z.boolean(),
     cwdChanged: z.boolean(),
     outcome: managedCommandStatusSchema,
+    /**
+     * True once the shell was explicitly deleted (`chat.subscribe@1.51`), so
+     * the card stops offering its output. `outcome` stays frozen; this is the
+     * one field of a restart stamp the host rewrites.
+     */
+    deleted: z.boolean().optional(),
   }),
 );
 export type ToolCallManagedCommandRestarted = z.infer<
@@ -1017,7 +1075,9 @@ export const toolCallBlockSchemaPreFeedbackOrigin = lazySchema(() =>
     botSendReceipt: botSendReceiptSchema.nullable().default(null),
     // The shell a `traycer_run_shell` call created - see
     // `toolCallManagedCommandSchema`. Null for every other tool call.
-    managedCommand: toolCallManagedCommandSchema.nullable().default(null),
+    managedCommand: toolCallManagedCommandSchemaPreRemoteShell
+      .nullable()
+      .default(null),
     // Latest intermediate progress line for an in-flight call (replace-latest,
     // never an append-log). Shown by the GUI only while `status === "streaming"`.
     // Nullable + defaulted so blocks persisted before this field parse cleanly.
@@ -1083,7 +1143,9 @@ export const toolCallBlockSchemaPreArtifact = lazySchema(() =>
     error: z.string().nullable(),
     agentMessageSend: agentMessageSendSchema.nullable().default(null),
     agentMessageReceipt: agentMessageReceiptSchema.nullable().default(null),
-    managedCommand: toolCallManagedCommandSchema.nullable().default(null),
+    managedCommand: toolCallManagedCommandSchemaPreRemoteShell
+      .nullable()
+      .default(null),
     progress: z.string().nullable().default(null),
     backgroundOutput: backgroundTaskOutputSchema.nullable().default(null),
     startedAt: z.number().nullable().default(null),
@@ -1146,9 +1208,70 @@ export type ToolCallSandboxSetupProposalStamp = z.infer<
   typeof toolCallSandboxSetupProposalStampSchema
 >;
 
-export const toolCallBlockSchema = lazySchema(() =>
+export const toolCallSandboxCreatedSchema = lazySchema(() =>
+  z.object({
+    sandboxId: z.string(),
+    hostId: z.string(),
+    name: z.string(),
+    os: sandboxOsSchema,
+    cpus: z.number().positive(),
+    memoryMb: z.number().int().positive(),
+  }),
+);
+export type ToolCallSandboxCreated = z.infer<
+  typeof toolCallSandboxCreatedSchema
+>;
+
+/** The tool block `chat.subscribe@1.48` and `@1.49` ship: no sandbox created stamp, no quoted person message. */
+export const toolCallBlockSchemaPreSandbox = lazySchema(() =>
   toolCallBlockSchemaPreSandboxSetupProposal.extend({
     sandboxSetupProposal: toolCallSandboxSetupProposalStampSchema.optional(),
+  }),
+);
+/**
+ * The tool block `chat.subscribe@1.50` ships: the sandbox created stamp, the
+ * shell stamp before it named a host, and no quoted person message.
+ */
+export const toolCallBlockSchemaPreRemoteShell = lazySchema(() =>
+  toolCallBlockSchemaPreSandbox.extend({
+    sandbox: toolCallSandboxCreatedSchema.nullable().default(null),
+  }),
+);
+/**
+ * The tool block `chat.subscribe@1.51` ships: the shell stamp that names its
+ * host, last status and deleted mark, and no quoted person message.
+ */
+export const toolCallBlockSchemaPreQuotedPerson = lazySchema(() =>
+  toolCallBlockSchemaPreRemoteShell.extend({
+    managedCommand: toolCallManagedCommandSchema.nullable().default(null),
+  }),
+);
+
+/**
+ * The person's message a send to them answers, stamped by the host from that
+ * message's own row when it accepts the send: never from what the sender
+ * wrote.
+ */
+export const toolCallQuotedPersonMessageSchema = lazySchema(() =>
+  z.object({
+    messageId: z.string().min(1).max(255),
+    /** Its first line, or its attachments' names; `""` when it has neither. */
+    text: z.string(),
+    /** Who wrote it, as the row's sender names them. */
+    senderUserId: z.string().min(1).max(255),
+  }),
+);
+export type ToolCallQuotedPersonMessage = z.infer<
+  typeof toolCallQuotedPersonMessageSchema
+>;
+
+export const toolCallBlockSchema = lazySchema(() =>
+  toolCallBlockSchemaPreQuotedPerson.extend({
+    /**
+     * The person's message this send to them answers
+     * (`chat.subscribe@1.52`). Absent for every other call.
+     */
+    quotedPersonMessage: toolCallQuotedPersonMessageSchema.optional(),
   }),
 );
 
@@ -1171,7 +1294,9 @@ export const toolCallBlockSchemaPreFeedbackDraft = lazySchema(() =>
     agentMessageReceipt: agentMessageReceiptSchema.nullable().default(null),
     agentMessageDelivery: agentMessageDeliverySchema.nullable().default(null),
     botSendReceipt: botSendReceiptSchema.nullable().default(null),
-    managedCommand: toolCallManagedCommandSchema.nullable().default(null),
+    managedCommand: toolCallManagedCommandSchemaPreRemoteShell
+      .nullable()
+      .default(null),
     progress: z.string().nullable().default(null),
     backgroundOutput: backgroundTaskOutputSchema.nullable().default(null),
     startedAt: z.number().nullable().default(null),
@@ -1201,7 +1326,9 @@ export const toolCallBlockSchemaPreBotSendReceipt = lazySchema(() =>
     agentMessageSend: agentMessageSendSchema.nullable().default(null),
     agentMessageReceipt: agentMessageReceiptSchema.nullable().default(null),
     agentMessageDelivery: agentMessageDeliverySchema.nullable().default(null),
-    managedCommand: toolCallManagedCommandSchema.nullable().default(null),
+    managedCommand: toolCallManagedCommandSchemaPreRemoteShell
+      .nullable()
+      .default(null),
     progress: z.string().nullable().default(null),
     backgroundOutput: backgroundTaskOutputSchema.nullable().default(null),
     startedAt: z.number().nullable().default(null),
@@ -1230,7 +1357,9 @@ export const toolCallBlockSchemaPreDelivery = lazySchema(() =>
     error: z.string().nullable(),
     agentMessageSend: agentMessageSendSchema.nullable().default(null),
     agentMessageReceipt: agentMessageReceiptSchema.nullable().default(null),
-    managedCommand: toolCallManagedCommandSchema.nullable().default(null),
+    managedCommand: toolCallManagedCommandSchemaPreRemoteShell
+      .nullable()
+      .default(null),
     progress: z.string().nullable().default(null),
     backgroundOutput: backgroundTaskOutputSchema.nullable().default(null),
     startedAt: z.number().nullable().default(null),
@@ -1259,7 +1388,9 @@ export const toolCallBlockSchemaPreMcpApp = lazySchema(() =>
     error: z.string().nullable(),
     agentMessageSend: agentMessageSendSchema.nullable().default(null),
     agentMessageReceipt: agentMessageReceiptSchema.nullable().default(null),
-    managedCommand: toolCallManagedCommandSchema.nullable().default(null),
+    managedCommand: toolCallManagedCommandSchemaPreRemoteShell
+      .nullable()
+      .default(null),
     progress: z.string().nullable().default(null),
     backgroundOutput: backgroundTaskOutputSchema.nullable().default(null),
     startedAt: z.number().nullable().default(null),
@@ -1286,7 +1417,9 @@ export const toolCallBlockSchemaPreReceipt = lazySchema(() =>
     taskTodoItems: z.array(parsedTaskTodoSchema).nullable().default(null),
     error: z.string().nullable(),
     agentMessageSend: agentMessageSendSchema.nullable().default(null),
-    managedCommand: toolCallManagedCommandSchema.nullable().default(null),
+    managedCommand: toolCallManagedCommandSchemaPreRemoteShell
+      .nullable()
+      .default(null),
     progress: z.string().nullable().default(null),
     backgroundOutput: backgroundTaskOutputSchema.nullable().default(null),
     startedAt: z.number().nullable().default(null),

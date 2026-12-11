@@ -1,3 +1,4 @@
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
@@ -7,7 +8,7 @@ import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/ho
 
 import type { HostRpcRegistry } from "@/lib/host";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
-import { putImage } from "@/lib/composer/landing-image-store";
+import { startImageWrite } from "@/lib/composer/landing-image-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   type DraftBlobClient,
@@ -217,7 +218,7 @@ afterEach(() => {
 
 describe("useQueuedPromptBlobRepair", () => {
   it("forgets the stale ack, re-uploads every named hash, and resumes the queue", async () => {
-    const hash = await putImage(pngBytes(1));
+    const hash = await putAndEnd(startImageWrite(), pngBytes(1));
     blobMocks.ackedHashes.add(hash);
     // This window already uploaded these bytes once and holds the host's ack -
     // the state the queued failure actually happens in.
@@ -296,7 +297,7 @@ describe("useQueuedPromptBlobRepair", () => {
    * does not have - the exact loop this arm exists to break.
    */
   it("retracts the stale ack even when the re-upload fails, so the next send cannot skip it", async () => {
-    const hash = await putImage(pngBytes(6));
+    const hash = await putAndEnd(startImageWrite(), pngBytes(6));
     // Confirmed on this host first...
     blobMocks.ackedHashes.add(hash);
     await putDraftBlobs(HOST_ID, CLIENT, [hash], OWNER_ID);
@@ -350,7 +351,7 @@ describe("useQueuedPromptBlobRepair", () => {
 
     // And the attempt is NOT spent: nothing resumed, so nothing can loop, and a
     // later row for this item that does name hashes must still repair.
-    const hash = await putImage(pngBytes(17));
+    const hash = await putAndEnd(startImageWrite(), pngBytes(17));
     blobMocks.ackedHashes.add(hash);
     arm.rerender({
       events: [
@@ -374,7 +375,7 @@ describe("useQueuedPromptBlobRepair", () => {
   });
 
   it("the same event delivered twice runs one upload pass and resumes once", async () => {
-    const hash = await putImage(pngBytes(2));
+    const hash = await putAndEnd(startImageWrite(), pngBytes(2));
     blobMocks.ackedHashes.add(hash);
     const event = preparationFailedEvent({
       eventId: "event-1",
@@ -413,7 +414,7 @@ describe("useQueuedPromptBlobRepair", () => {
    * to be per ITEM.
    */
   it("a second failure for the same item under a new event id does not repair again", async () => {
-    const hash = await putImage(pngBytes(7));
+    const hash = await putAndEnd(startImageWrite(), pngBytes(7));
     blobMocks.ackedHashes.add(hash);
 
     const arm = mountArm({
@@ -492,7 +493,7 @@ describe("useQueuedPromptBlobRepair", () => {
     expect(blobMocks.putBlobCalls).toEqual([]);
 
     // The user makes the bytes local again and the item fails once more.
-    const hash = await putImage(pngBytes(9));
+    const hash = await putAndEnd(startImageWrite(), pngBytes(9));
     blobMocks.ackedHashes.add(hash);
     arm.rerender({
       events: [
@@ -523,7 +524,7 @@ describe("useQueuedPromptBlobRepair", () => {
   });
 
   it("the per-item cap is per item: a different queueItemId still repairs", async () => {
-    const hash = await putImage(pngBytes(8));
+    const hash = await putAndEnd(startImageWrite(), pngBytes(8));
     blobMocks.ackedHashes.add(hash);
     const otherItemId = "queue-item-2";
 
@@ -618,7 +619,7 @@ describe("useQueuedPromptBlobRepair", () => {
   }
 
   it("does not resume when the failed item was cancelled while its upload was in flight", async () => {
-    const hash = await putImage(pngBytes(10));
+    const hash = await putAndEnd(startImageWrite(), pngBytes(10));
     blobMocks.ackedHashes.add(hash);
     const arm = await startDeferredRepair(hash);
 
@@ -644,7 +645,7 @@ describe("useQueuedPromptBlobRepair", () => {
   });
 
   it("does not resume when the queue was resumed by hand while the upload was in flight", async () => {
-    const hash = await putImage(pngBytes(11));
+    const hash = await putAndEnd(startImageWrite(), pngBytes(11));
     blobMocks.ackedHashes.add(hash);
     const arm = await startDeferredRepair(hash);
 
@@ -668,7 +669,7 @@ describe("useQueuedPromptBlobRepair", () => {
   });
 
   it("does not resume after the tile unmounts mid-upload", async () => {
-    const hash = await putImage(pngBytes(12));
+    const hash = await putAndEnd(startImageWrite(), pngBytes(12));
     blobMocks.ackedHashes.add(hash);
     const arm = await startDeferredRepair(hash);
 
@@ -683,7 +684,7 @@ describe("useQueuedPromptBlobRepair", () => {
   });
 
   it("does not resume when the queue was resumed and re-paused during the upload", async () => {
-    const hash = await putImage(pngBytes(13));
+    const hash = await putAndEnd(startImageWrite(), pngBytes(13));
     blobMocks.ackedHashes.add(hash);
     const arm = await startDeferredRepair(hash);
     const events = [
@@ -711,7 +712,7 @@ describe("useQueuedPromptBlobRepair", () => {
   });
 
   it("a resume that did not dispatch does not spend the item's attempt", async () => {
-    const hash = await putImage(pngBytes(14));
+    const hash = await putAndEnd(startImageWrite(), pngBytes(14));
     blobMocks.ackedHashes.add(hash);
     // `resumeQueue` answers `null` when it could not send - disconnected, or no
     // session. Nothing resumed, so nothing can loop.
@@ -756,7 +757,7 @@ describe("useQueuedPromptBlobRepair", () => {
   });
 
   it("a read-only viewer neither repairs nor consumes the event, so the owner still can", async () => {
-    const hash = await putImage(pngBytes(15));
+    const hash = await putAndEnd(startImageWrite(), pngBytes(15));
     blobMocks.ackedHashes.add(hash);
     const events = [
       preparationFailedEvent({
@@ -807,7 +808,7 @@ describe("useQueuedPromptBlobRepair", () => {
    * reason that has nothing to do with the deps and would pass either way.
    */
   it("starts the repair when eligibility arrives on the SAME mount, inputs unchanged", async () => {
-    const hash = await putImage(pngBytes(18));
+    const hash = await putAndEnd(startImageWrite(), pngBytes(18));
     blobMocks.ackedHashes.add(hash);
     // Built once and reused by reference on the rerender.
     const events: ReadonlyArray<ChatEvent> = [
@@ -835,7 +836,7 @@ describe("useQueuedPromptBlobRepair", () => {
   });
 
   it("does not resume when the viewer stops being able to act mid-upload", async () => {
-    const hash = await putImage(pngBytes(16));
+    const hash = await putAndEnd(startImageWrite(), pngBytes(16));
     blobMocks.ackedHashes.add(hash);
     const arm = await startDeferredRepair(hash);
 
@@ -859,7 +860,7 @@ describe("useQueuedPromptBlobRepair", () => {
   });
 
   it("fires from a snapshot that already contains the event at mount", async () => {
-    const hash = await putImage(pngBytes(3));
+    const hash = await putAndEnd(startImageWrite(), pngBytes(3));
     blobMocks.ackedHashes.add(hash);
 
     // No live delivery at all: the arm mounts onto a transcript that already
@@ -886,7 +887,7 @@ describe("useQueuedPromptBlobRepair", () => {
   });
 
   it("ignores a preparation failure whose item has left the queue, and a running queue", async () => {
-    const hash = await putImage(pngBytes(4));
+    const hash = await putAndEnd(startImageWrite(), pngBytes(4));
     blobMocks.ackedHashes.add(hash);
     const event = preparationFailedEvent({
       eventId: "event-1",
@@ -914,7 +915,7 @@ describe("useQueuedPromptBlobRepair", () => {
   });
 
   it("ignores a send.failed carrying another preparation code", async () => {
-    const hash = await putImage(pngBytes(5));
+    const hash = await putAndEnd(startImageWrite(), pngBytes(5));
     blobMocks.ackedHashes.add(hash);
 
     mountArm({

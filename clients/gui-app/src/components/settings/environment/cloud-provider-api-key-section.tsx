@@ -1,10 +1,8 @@
 import { useId, useRef, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { providerApiKeyRefusal } from "@traycer/protocol/host/provider-api-key-issuer";
-import {
-  PROVIDER_DISPLAY_NAMES,
-  type ProviderId,
-} from "@traycer/protocol/host/provider-schemas";
+import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
+import { providerApiKeyPlaceholder } from "@/lib/providers/provider-api-key-placeholder";
 import {
   isProviderKeyProviderId,
   type ProviderKeyProviderId,
@@ -15,7 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
 import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
 import { useCloudProviderApiKeyMutation } from "@/hooks/providers/use-cloud-provider-api-key-mutation";
@@ -171,7 +169,7 @@ function CloudProviderApiKeyControls(props: {
           placeholder={
             props.configured
               ? "Replace stored key…"
-              : `Paste your ${PROVIDER_DISPLAY_NAMES[props.providerId]} API key`
+              : providerApiKeyPlaceholder(props.providerId)
           }
           value={props.draft}
           onChange={(event) => props.onDraft(event.target.value)}

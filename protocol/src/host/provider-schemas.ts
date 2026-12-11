@@ -43,7 +43,9 @@ import {
   nativeAuthPollContextSchema,
   nativeAuthResultSchema,
   nativeListQuerySchema,
+  nativeListQuerySchemaV1016,
   nativeListResultSchema,
+  nativeListResultSchemaV1016,
   nativeListResultSchemaBeforeMcpRemedies,
   nativeListResultSchemaV101Preimage,
   nativeListResultSchemaV70Preimage,
@@ -56,6 +58,7 @@ import {
   nativeMutationSchemaV12,
   nativeMutationSchemaV15,
   nativeMutationSchemaV10Preimage,
+  providerNativeAccountSelectorSchema,
   providerNativeCapabilitiesSchema,
   providerNativeCapabilitiesSchemaBeforeOpenChatPlugins,
   providerNativeCapabilitiesSchemaBeforeMcpRemedies,
@@ -1723,26 +1726,55 @@ const providerProfileProjectionSchemaV1010 = lazySchema(() =>
   ),
 );
 
+export const ANTIGRAVITY_LOGIN_METHODS = [
+  "oauth-personal",
+  "oauth-business",
+  "agent-platform",
+] as const;
+
+export const antigravityLoginMethodSchema = lazySchema(() =>
+  z.enum(ANTIGRAVITY_LOGIN_METHODS),
+);
+export type AntigravityLoginMethod = z.infer<
+  typeof antigravityLoginMethodSchema
+>;
+
+/** Frozen 10.11..10.17 read projection, before 10.18 added per-profile `antigravityAuthMethod`. */
+const providerProfileProjectionObjectSchemaV1015 = lazySchema(() =>
+  providerProfileProjectionObjectSchemaV1010.extend({
+    // The ids of its folded duplicates, so a chat, bot or interview pinned to one finds it.
+    aliases: z.array(z.string().min(1)).optional().catch(undefined),
+    personNotice: providerProfilePersonNoticeSchema
+      .nullable()
+      .optional()
+      .catch(undefined),
+    // Whether this computer's Terminal login is this row's account.
+    terminalOnThisComputer: z.boolean().optional().catch(undefined),
+    // Empty once a person has chosen one (`providers.answerProfileName`).
+    otherNames: z.array(z.string().min(1)).optional().catch(undefined),
+  }),
+);
+
+const providerProfileProjectionSchemaV1015 = lazySchema(() =>
+  providerProfileProjectionObjectSchemaV1015.catch((context) =>
+    unreadableProjectedProfile(context.input),
+  ),
+);
+
 /**
  * Read projection: a future row is one disabled, explained row, never a lost
  * inventory.
  *
- * The four 10.11 keys live only here, so mutation echoes and released lines never carry them; each
+ * The 10.11+ keys live only here, so mutation echoes and released lines never carry them; each
  * falls back at its own field.
  */
 export const providerProfileProjectionSchema = lazySchema(() =>
-  providerProfileProjectionObjectSchemaV1010
+  providerProfileProjectionObjectSchemaV1015
     .extend({
-      // The ids of its folded duplicates, so a chat, bot or interview pinned to one finds it.
-      aliases: z.array(z.string().min(1)).optional().catch(undefined),
-      personNotice: providerProfilePersonNoticeSchema
+      antigravityAuthMethod: antigravityLoginMethodSchema
         .nullable()
         .optional()
         .catch(undefined),
-      // Whether this computer's Terminal login is this row's account.
-      terminalOnThisComputer: z.boolean().optional().catch(undefined),
-      // Empty once a person has chosen one (`providers.answerProfileName`).
-      otherNames: z.array(z.string().min(1)).optional().catch(undefined),
     })
     .catch((context) => unreadableProjectedProfile(context.input)),
 );
@@ -2291,11 +2323,36 @@ const providerCliStateSchemaV1012Preimage = lazySchema(() =>
   }),
 );
 /** List-only record routing; absent means the computer reports legacy key custody. */
-export const providerCliStateSchema = lazySchema(() =>
+export const providerCliStateSchemaV1015Preimage = lazySchema(() =>
   providerCliStateSchemaV1012Preimage.extend({
     apiKey: providerApiKeyStateSchema.extend({
       recordEnvironmentId: z.string().min(1).nullable().optional(),
     }),
+  }),
+);
+
+/** Frozen 10.16..10.17 provider row, before 10.18 added `antigravityCli`. */
+const providerCliStateSchemaV1017Preimage = lazySchema(() =>
+  providerCliStateSchemaV1015Preimage.extend({
+    // True when this row projects Antigravity's `agy` CLI picker table
+    // (`antigravity-cli` pack, PATH `agy`, custom `agy` paths) rather than the
+    // legacy `agy_acp_server` table (`false`, e.g. on a team computer even when
+    // `packId` is `null`); absent on older hosts and on every other provider row.
+    antigravityCliPicker: z.boolean().optional(),
+  }),
+);
+
+/** List-only record routing, the CLI picker flag and the observed Antigravity CLI. */
+export const providerCliStateSchema = lazySchema(() =>
+  providerCliStateSchemaV1017Preimage.extend({
+    antigravityCli: z
+      .object({
+        path: z.string().min(1),
+        version: z.string().min(1),
+      })
+      .nullable()
+      .optional()
+      .catch(undefined),
   }),
 );
 export type ProviderCliState = z.infer<typeof providerCliStateSchema>;
@@ -2679,6 +2736,21 @@ export const providersListRequestSchema = lazySchema(() =>
 export type ProvidersListRequest = z.infer<typeof providersListRequestSchema>;
 
 /**
+ * `providers.list@10.16` request: adds optional per-account targeting on the
+ * `native` query arms while leaving `providersListRequestSchema` frozen for
+ * `@7.0..@10.15`.
+ */
+export const providersListRequestSchemaV1016 = lazySchema(() =>
+  z.object({
+    forceAuthRefresh: z.boolean().optional(),
+    native: nativeListQuerySchemaV1016.nullable().default(null),
+  }),
+);
+export type ProvidersListRequestV1016 = z.infer<
+  typeof providersListRequestSchemaV1016
+>;
+
+/**
  * Frozen request shape for every released `providers.list` line before v7.0
  * (v1.0 through v6.0 all shipped exactly this). Hand-pinned rather than
  * derived from the live schema via `.omit()` so a future request field cannot
@@ -2727,12 +2799,8 @@ export const providersListResponseSchemaV108Preimage = lazySchema(() =>
   z.object({
     providers: z.array(providerCliStateSchemaV109),
     native: nativeListResultSchema.nullable().default(null),
-    // True on a sandbox host: it stores no provider credential
-    // (`SANDBOX_HOST_REFUSES_CREDENTIALS`), so API keys, logins and profiles
-    // are managed in the user's account and reach the sandbox through the
-    // egress broker. The Providers panel then replaces its credential controls
-    // with one line pointing there. Absent means false, which is every host
-    // that is not a sandbox and every host that predates the flag.
+    // Legacy flag for hosts that directed credential management to the
+    // account. Current hosts omit it and offer their own provider controls.
     //
     // A new KEY on `providers.list@10.5`. The frozen 10.0-10.4 responses strip
     // it on the within-major re-parse, so no emission gate is needed.
@@ -2794,7 +2862,7 @@ export const providersListResponseSchemaV1011Preimage = lazySchema(() =>
       providerCliStateSchemaV1012Preimage.extend({
         // Older hosts omit the key; current hosts report adapter capability.
         usageReporting: z.boolean().optional(),
-        profiles: z.array(providerProfileProjectionSchema).catch([]),
+        profiles: z.array(providerProfileProjectionSchemaV1015).catch([]),
       }),
     ),
     // The ids a person removed, never rows: the only source of "Was removed". An id in no
@@ -2823,17 +2891,127 @@ export const providersListResponseSchemaV1012Preimage = lazySchema(() =>
 export const providersListResponseSchemaV1013Preimage = lazySchema(() =>
   providersListResponseSchemaV1012Preimage.extend({
     providers: z.array(
+      providerCliStateSchemaV1015Preimage.extend({
+        usageReporting: z.boolean().optional(),
+        profiles: z.array(providerProfileProjectionSchemaV1015).catch([]),
+      }),
+    ),
+  }),
+);
+/** Frozen 10.14 list: carries the list’s mirror environment even if the mirror has no records. */
+export const providersListResponseSchemaV1014Preimage = lazySchema(() =>
+  providersListResponseSchemaV1013Preimage.extend({
+    profileRecordsEnvironmentId: z.string().min(1).optional(),
+  }),
+);
+
+/**
+ * The item of the environment this computer runs that each of its own acts on an
+ * account or a provider's MCP server edits, as the computer decides it: a folder
+ * signed in to another account names no item, and a server names the item of the
+ * entry its provider holds, or whose copy it reads. A computer running Personal
+ * refuses those edits, and the app writes them to the service by these keys. An
+ * act with no entry is this computer's own.
+ */
+export const providersListEnvironmentItemsSchema = lazySchema(() =>
+  z.object({
+    /**
+     * Where this computer's acts are now:
+     * - `environment`: in `environmentId`. The items below are the ones its
+     *   acts there edit; an act they don't name is its own.
+     * - `unsettled`: it can't name them yet. Its placement, or that
+     *   environment's configuration, is not read yet, or changed as it read.
+     * - `none`: in no environment.
+     * Each is an answer: a computer that omits the field leaves its acts its
+     * own. Only `environment` carries items.
+     */
+    placement: z.discriminatedUnion("kind", [
+      z.object({
+        kind: z.literal("environment"),
+        environmentId: z.string().min(1),
+      }),
+      z.object({ kind: z.literal("unsettled") }),
+      z.object({ kind: z.literal("none") }),
+    ]),
+    /**
+     * By the id an account's acts name. Its Remove deletes `itemKey`; its rename
+     * and colour edit that item only when `renames`.
+     */
+    profiles: z.array(
+      z.object({
+        providerId: z.string().min(1),
+        profileId: z.string().min(1),
+        itemKey: z.string().min(1),
+        renames: z.boolean(),
+      }),
+    ),
+    /**
+     * By a provider's global MCP server name. Its Remove deletes `itemKey`; its
+     * tool toggle edits that item only when `togglesTools`.
+     */
+    mcpServers: z.array(
+      z.object({
+        providerId: z.string().min(1),
+        name: z.string().min(1),
+        itemKey: z.string().min(1),
+        togglesTools: z.boolean(),
+      }),
+    ),
+  }),
+);
+export type ProvidersListEnvironmentItems = z.infer<
+  typeof providersListEnvironmentItemsSchema
+>;
+
+/**
+ * Frozen `providers.list@10.15` response: carries `environmentItems` before
+ * 10.16 added `readOnly` to the `skills` native list result and per-account
+ * Antigravity native tabs.
+ */
+export const providersListResponseSchemaV1015Preimage = lazySchema(() =>
+  providersListResponseSchemaV1014Preimage.extend({
+    environmentItems: providersListEnvironmentItemsSchema.optional(),
+  }),
+);
+
+/**
+ * Frozen `providers.list@10.16` response: carries, on `@10.16` native skills
+ * reads, optional `readOnly`, before 10.17 added `antigravityCliPicker` on the
+ * row.
+ */
+export const providersListResponseSchemaV1016Preimage = lazySchema(() =>
+  providersListResponseSchemaV1015Preimage.extend({
+    native: nativeListResultSchemaV1016.nullable().default(null),
+  }),
+);
+
+/**
+ * Frozen `providers.list@10.17` response: carries `antigravityCliPicker` on the
+ * row, before 10.18 added `antigravityCli` on the row and
+ * `antigravityAuthMethod` on the profile.
+ */
+export const providersListResponseSchemaV1017Preimage = lazySchema(() =>
+  providersListResponseSchemaV1016Preimage.extend({
+    providers: z.array(
+      providerCliStateSchemaV1017Preimage.extend({
+        usageReporting: z.boolean().optional(),
+        profiles: z.array(providerProfileProjectionSchemaV1015).catch([]),
+      }),
+    ),
+  }),
+);
+/**
+ * Carries Antigravity CLI availability on the row and each profile's stored
+ * sign-in method.
+ */
+export const providersListResponseSchema = lazySchema(() =>
+  providersListResponseSchemaV1017Preimage.extend({
+    providers: z.array(
       providerCliStateSchema.extend({
         usageReporting: z.boolean().optional(),
         profiles: z.array(providerProfileProjectionSchema).catch([]),
       }),
     ),
-  }),
-);
-/** Carries the list’s mirror environment even if the mirror has no records. */
-export const providersListResponseSchema = lazySchema(() =>
-  providersListResponseSchemaV1013Preimage.extend({
-    profileRecordsEnvironmentId: z.string().min(1).optional(),
   }),
 );
 export type ProvidersListResponse = z.infer<typeof providersListResponseSchema>;
@@ -4063,19 +4241,45 @@ export type ProvidersDeleteEnvOverrideResponse = z.infer<
   typeof providersDeleteEnvOverrideResponseSchema
 >;
 
+/** Frozen `providers.detectVersion@1.0` request. */
+export const providersDetectVersionRequestSchemaV10 = lazySchema(() =>
+  z.object({
+    candidatePath: z.string().min(1),
+  }),
+);
+
+/** Frozen `providers.detectVersion@1.0` response. */
+export const providersDetectVersionResponseSchemaV10 = lazySchema(() =>
+  z.object({
+    executable: z.boolean(),
+    version: z.string().nullable(),
+  }),
+);
+
+/**
+ * `providers.detectVersion@1.1` names the provider the path is for. A provider
+ * whose save checks the binary's identity (Antigravity's `agy`) is previewed
+ * by that same check; `null` keeps the plain executable and version probe.
+ */
 export const providersDetectVersionRequestSchema = lazySchema(() =>
   z.object({
     candidatePath: z.string().min(1),
+    providerId: providerIdSchema.nullable(),
   }),
 );
 export type ProvidersDetectVersionRequest = z.infer<
   typeof providersDetectVersionRequestSchema
 >;
 
+/**
+ * `refusal` is the sentence saving this path would be refused with, and
+ * `version` is then `null`: a binary the save refuses is never "detected".
+ */
 export const providersDetectVersionResponseSchema = lazySchema(() =>
   z.object({
     executable: z.boolean(),
     version: z.string().nullable(),
+    refusal: z.string().nullable(),
   }),
 );
 export type ProvidersDetectVersionResponse = z.infer<
@@ -4227,6 +4431,28 @@ export type ProvidersStartLoginRequestV15 = z.infer<
 
 /** The first start line that validates a listed target at its route claim. */
 export const PROVIDERS_LISTED_SIGN_IN_START_MINOR = 6;
+
+/** The first `providers.startLogin` minor that accepts `antigravityMethod`. */
+export const PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_START_MINOR = 8;
+export const PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_MIN_VERSION = {
+  major: 1,
+  minor: PROVIDERS_ANTIGRAVITY_LOGIN_METHOD_START_MINOR,
+} as const;
+
+/**
+ * `providers.startLogin@1.8` request - adds `antigravityMethod` so an
+ * Antigravity CLI sign-in can choose personal Google OAuth, Gemini Enterprise,
+ * or Google Cloud Application Default Credentials. Null/absent preserves
+ * personal OAuth (or an existing profile's stored method).
+ */
+export const providersStartLoginRequestSchemaV18 = lazySchema(() =>
+  providersStartLoginRequestSchemaV15.extend({
+    antigravityMethod: antigravityLoginMethodSchema.nullable().optional(),
+  }),
+);
+export type ProvidersStartLoginRequestV18 = z.infer<
+  typeof providersStartLoginRequestSchemaV18
+>;
 
 /** A listed sign-in repeats its selected ID in the environment destination. */
 export function listedProviderSignInTarget(
@@ -4396,6 +4622,19 @@ export type ProvidersStartLoginResponseV15 = z.infer<
 >;
 
 /**
+ * Antigravity's started or attached login attempt accepts a pasted code when
+ * true. Null means the attempt is unknown or not applicable to the provider.
+ */
+export const providersStartLoginResponseSchemaV17 = lazySchema(() =>
+  providersStartLoginResponseSchemaV15.extend({
+    acceptsCode: z.boolean().nullable(),
+  }),
+);
+export type ProvidersStartLoginResponseV17 = z.infer<
+  typeof providersStartLoginResponseSchemaV17
+>;
+
+/**
  * `providers.awaitLogin@2.1` request. Blocks until an in-flight
  * `providers.startLogin` child finishes (the browser loopback completes or the
  * CLI exits), then returns the freshly re-probed state - the honest "did the
@@ -4535,11 +4774,8 @@ export const providersAwaitLoginResponseSchemaV23 = lazySchema(() =>
   }),
 );
 
-/**
- * Signed-in ids name destination list rows; a leave-staged id names the exact folder,
- * which may be an alias in the list, not its admission handle.
- */
-export const providerLoginProfileOutcomeSchema = lazySchema(() =>
+/** Frozen 2.4–2.6 profile outcomes. */
+export const providerLoginProfileOutcomeSchemaV26 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("waiting-for-profile") }),
     z.object({ kind: z.literal("account-mismatch") }),
@@ -4567,13 +4803,47 @@ export const providerLoginProfileOutcomeSchema = lazySchema(() =>
     }),
   ]),
 );
+/**
+ * Signed-in ids name destination list rows; a leave-staged id names the exact folder,
+ * which may be an alias in the list, not its admission handle.
+ */
+export const providerLoginProfileOutcomeSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("waiting-for-profile") }),
+    z.object({ kind: z.literal("account-mismatch") }),
+    z.object({ kind: z.literal("account-unproven") }),
+    z.object({
+      kind: z.literal("target-refused"),
+      reason: z.enum([
+        "not-authorized",
+        "target-unavailable",
+        "target-removed",
+        "offer-refused",
+        "profile-sign-out-in-progress",
+      ]),
+    }),
+    z.object({
+      kind: z.literal("staged-for-leave"),
+      profileId: z.string().min(1),
+    }),
+    z.object({
+      kind: z.literal("signed-in"),
+      profileId: z.string().min(1),
+      restoredExisting: z.literal(true).optional(),
+    }),
+    z.object({
+      kind: z.literal("already-signed-in"),
+      profileId: z.string().min(1),
+    }),
+  ]),
+);
 export type ProviderLoginProfileOutcome = z.infer<
   typeof providerLoginProfileOutcomeSchema
 >;
 
 export const providersAwaitLoginResponseSchemaV24 = lazySchema(() =>
   providersAwaitLoginResponseSchemaV23.extend({
-    profileOutcome: providerLoginProfileOutcomeSchema
+    profileOutcome: providerLoginProfileOutcomeSchemaV26
       .nullable()
       .optional()
       .catch(null),
@@ -4608,10 +4878,18 @@ export const providersAwaitLoginResponseSchemaV25 = lazySchema(() =>
       .catch(null),
   }),
 );
-export const providersAwaitLoginResponseSchema = lazySchema(() =>
+export const providersAwaitLoginResponseSchemaV26 = lazySchema(() =>
   providersAwaitLoginResponseSchemaV25.extend({
     // The environment of the original recorded or recovered sign-in.
     profileOutcomeEnvironmentId: z.string().min(1).optional(),
+  }),
+);
+export const providersAwaitLoginResponseSchema = lazySchema(() =>
+  providersAwaitLoginResponseSchemaV26.extend({
+    profileOutcome: providerLoginProfileOutcomeSchema
+      .nullable()
+      .optional()
+      .catch(null),
   }),
 );
 export const providersAwaitLoginResponseSchemaV20 = lazySchema(() =>
@@ -4869,6 +5147,20 @@ export const providersNativeMutateRequestSchemaV15 = lazySchema(() =>
 );
 export type ProvidersNativeMutateRequestV15 = z.infer<
   typeof providersNativeMutateRequestSchemaV15
+>;
+
+/**
+ * `providers.nativeMutate@1.6` request: adds optional per-account targeting so
+ * account-scoped providers (Antigravity) never fall through to an implicit
+ * Terminal account.
+ */
+export const providersNativeMutateRequestSchemaV16 = lazySchema(() =>
+  providersNativeMutateRequestSchemaV15.extend({
+    account: providerNativeAccountSelectorSchema.nullable().optional(),
+  }),
+);
+export type ProvidersNativeMutateRequestV16 = z.infer<
+  typeof providersNativeMutateRequestSchemaV16
 >;
 
 /**
@@ -5250,6 +5542,23 @@ export const providersEnsurePackRequestSchema = lazySchema(() =>
 );
 export type ProvidersEnsurePackRequest = z.infer<
   typeof providersEnsurePackRequestSchema
+>;
+
+/**
+ * `providers.ensurePack@1.1` adds an optional `pack` filter so a multi-pack
+ * provider picker (such as Antigravity's `agy` CLI table, which manages only
+ * `antigravity-cli`) can retry that specific pack without touching the legacy
+ * `antigravity` server pack. Omitting `pack` preserves `@1.0`'s meaning
+ * ("ensure every eligible pack owned by `providerId`").
+ */
+export const providersEnsurePackRequestSchemaV11 = lazySchema(() =>
+  z.object({
+    providerId: providerIdSchema,
+    pack: z.string().min(1).optional(),
+  }),
+);
+export type ProvidersEnsurePackRequestV11 = z.infer<
+  typeof providersEnsurePackRequestSchemaV11
 >;
 
 /**
@@ -5987,6 +6296,10 @@ export type DowngradableToV10ProviderState = (
   // (v10.10) the model providers hidden from Traycer's pickers, absent from
   // earlier rows.
   hiddenModelProviders?: ProviderCliState["hiddenModelProviders"];
+  // (v10.17) which Antigravity table the row projects, absent from earlier rows.
+  antigravityCliPicker?: ProviderCliState["antigravityCliPicker"];
+  // (v10.18) the observed Antigravity CLI, absent from earlier rows.
+  antigravityCli?: ProviderCliState["antigravityCli"];
   // `V70` is named explicitly rather than left to ride the `V10` arm on the
   // strength of structural width: the v7.0 and v8.0 list lines are pinned to
   // `providerLoginCapabilitySchemaV70`, so that is the concrete shape those
@@ -6025,6 +6338,9 @@ export function downgradeProviderCliStateToV10(
   //   native-memory switch and its enforceability.
   // - `hiddenModelProviders` (v10.10) — the model providers hidden from
   //   Traycer's pickers.
+  // - `antigravityCliPicker` (v10.17) — which Antigravity table the row
+  //   projects.
+  // - `antigravityCli` (v10.18) — the observed Antigravity CLI.
   // - `packId` / `managedVersions` / `managedVersionsUnavailable` /
   //   `nextRunBinary` (v7.0) — the version manager. Same trap, and it is worth
   //   restating rather than assuming the list above covers it: this parse is
@@ -6073,6 +6389,10 @@ export function downgradeProviderCliStateToV10(
     nativeMemorySupported: _nativeMemorySupported,
     // (v10.10) the model providers hidden from Traycer's pickers.
     hiddenModelProviders: _hiddenModelProviders,
+    // (v10.17) which Antigravity table the row projects.
+    antigravityCliPicker: _antigravityCliPicker,
+    // (v10.18) the observed Antigravity CLI.
+    antigravityCli: _antigravityCli,
     ...rest
   } = state;
   const parsed = providerCliStateSchemaV10.safeParse({
@@ -6296,15 +6616,37 @@ export function downgradeProviderCliStateListToV80(
 }
 
 /**
+ * Resets Antigravity's `nativeCapabilities` to the pre-10.16 default
+ * (`["general", "env", "usage"]`, `mcp/plugins/skills: null`) so peers below
+ * `providers.list@10.16` never render accountless MCP/Plugins/Skills tabs that
+ * cannot pass an explicit `account` selector.
+ */
+export function stripAntigravityNativeCapabilitiesForPreV1016<
+  T extends {
+    readonly providerId: unknown;
+    readonly nativeCapabilities?: unknown;
+  },
+>(state: T): T {
+  if (state.providerId !== "antigravity") return state;
+  return {
+    ...state,
+    nativeCapabilities: DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
+  };
+}
+
+/**
  * Drop the providers major 9 cannot spell for an already-shipped major-9
- * client. Nothing else differs from the head row, so the reparse is a pure row
- * filter - an id outside the frozen enum fails the parse and the row is
- * dropped, exactly as the v8.0 helper drops a post-v8.0 one.
+ * client, and keep Antigravity's pre-10.16 tab set.
  */
 export function downgradeProviderCliStateListToV92(
   states: readonly unknown[],
 ): ProviderCliStateV92[] {
-  return projectRowsOntoFrozenLine(providerCliStateSchemaV92, states);
+  const projected = states.map((row) =>
+    row !== null && typeof row === "object" && "providerId" in row
+      ? stripAntigravityNativeCapabilitiesForPreV1016(row)
+      : row,
+  );
+  return projectRowsOntoFrozenLine(providerCliStateSchemaV92, projected);
 }
 
 /**

@@ -139,7 +139,17 @@ export async function readProvisionalSessionSnapshot(
   // __tests__/secure-local-storage.test.ts` is what guards it now, against
   // the real module.
   if (raw === null || raw.length === 0) return null;
+  return parseProvisionalSnapshot(raw, expectedUserId);
+}
 
+/**
+ * The user a saved snapshot holds for `expectedUserId`, or `null` when it
+ * holds none this build accepts.
+ */
+function parseProvisionalSnapshot(
+  raw: string,
+  expectedUserId: string,
+): AuthenticatedUser | null {
   let decoded: unknown;
   try {
     decoded = JSON.parse(raw);
@@ -226,6 +236,26 @@ export async function writeProvisionalSessionSnapshot(
   storage: ISecureStorage,
   user: AuthenticatedUser,
 ): Promise<void> {
+  const encoded = encodeProvisionalSnapshot(user);
+  if (encoded === null) {
+    await clearProvisionalSessionSnapshot(storage);
+    return;
+  }
+  try {
+    await storage.set(SNAPSHOT_KEY, encoded);
+  } catch (error) {
+    appLogger.warn("[auth] provisional session snapshot write failed", {
+      error: describeLogError(error),
+    });
+  }
+}
+
+/**
+ * The envelope {@link parseProvisionalSnapshot} reads back, or `null` when
+ * `user` cannot be said at the saved major: the caller then drops what it
+ * holds rather than keep an older session's snapshot.
+ */
+function encodeProvisionalSnapshot(user: AuthenticatedUser): string | null {
   const downgraded = downgradeRecordAcrossMajors(
     RECORD_REGISTRY,
     LATEST_RECORD_MAJOR,
@@ -242,21 +272,14 @@ export async function writeProvisionalSessionSnapshot(
     appLogger.warn("[auth] provisional session snapshot cannot be downgraded", {
       code: downgraded.error.code,
     });
-    await clearProvisionalSessionSnapshot(storage);
-    return;
+    return null;
   }
   const payload: PersistedSnapshot = {
     schemaVersion: RECORD.schemaVersion,
     userId: downgraded.value.user.id,
     user: downgraded.value,
   };
-  try {
-    await storage.set(SNAPSHOT_KEY, JSON.stringify(payload));
-  } catch (error) {
-    appLogger.warn("[auth] provisional session snapshot write failed", {
-      error: describeLogError(error),
-    });
-  }
+  return JSON.stringify(payload);
 }
 
 /** Drops the snapshot on sign-out. Never throws, for the same reason. */

@@ -1,4 +1,3 @@
-import { REMOTE_ACCESS_OFF_FATAL_CODE } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import { useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -88,25 +87,21 @@ export function SnapshotErrorBanner(props: SnapshotErrorBannerProps) {
           <LocalStoreRepair error={props.error} />
         ) : null}
         <div className="flex flex-wrap justify-center gap-2">
-          {/* Remote access to that computer is off: a retry is refused
-              until it is turned back on there, so none is offered. */}
-          {props.error.code === REMOTE_ACCESS_OFF_FATAL_CODE ? null : (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              data-testid="snapshot-error-retry"
-              onClick={() => requestFreshSnapshot()}
-            >
-              Retry
-            </Button>
-          )}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="snapshot-error-retry"
+            onClick={() => requestFreshSnapshot()}
+          >
+            Retry
+          </Button>
           <ReportIssueAction
             context={createReportIssueContext({
-              title: "Failed to load epic",
-              message: "The Epic snapshot could not be loaded.",
+              title: "Failed to load task",
+              message: "The task snapshot could not be loaded.",
               code: props.error.code,
-              source: "Epic snapshot",
+              source: "Task snapshot",
             })}
             presentation="text"
             className={undefined}
@@ -229,5 +224,5 @@ function errorTitle(
   if (clockOffsetMs !== null) {
     return "System clock is incorrect";
   }
-  return versionSkewTitle ?? "Failed to load epic";
+  return versionSkewTitle ?? "Failed to load task";
 }

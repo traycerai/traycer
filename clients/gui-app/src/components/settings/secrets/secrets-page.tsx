@@ -1,6 +1,7 @@
 import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
 import { readServingTierHostId } from "@/lib/host/app-serving-decision";
 import { useConfigurationKey } from "@/components/settings/environment/use-configuration-key";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useCallback, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
@@ -8,7 +9,6 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import { AddSecretDialog } from "@/components/settings/secrets/add-secret-dialog";
 import { RemovedSecretRow } from "@/components/settings/secrets/removed-secret-row";
 import { SecretRow } from "@/components/settings/secrets/secret-row";
-import { HeldItemsLine } from "@/components/settings/secrets/held-items-line";
 import { isListedSecret } from "@/components/settings/secrets/listed-secrets";
 import { Button } from "@/components/ui/button";
 import { useEnvironmentSecretsQuery } from "@/hooks/environment/team/use-secrets-query";
@@ -107,6 +107,7 @@ export function SecretsPage(props: {
   const canEdit = useCanEditConfiguration();
   const source = useConfigurationSource();
   const configurationKey = useConfigurationKey();
+  const viewerId = useCloudChatViewerId();
 
   const reread = (): void => {
     for (const method of SECRET_READS) {
@@ -130,9 +131,6 @@ export function SecretsPage(props: {
   const personal = pick.kind === "personal" || source.kind === "host";
   return (
     <section className="flex flex-col gap-3" data-testid="secrets-page">
-      {source.kind === "host" ? (
-        <HeldItemsLine client={props.client} hostId={props.hostId} />
-      ) : null}
       {read.failed ? (
         <div
           role="status"
@@ -215,9 +213,10 @@ export function SecretsPage(props: {
       )}
       {canEdit ? (
         <AddSecretDialog
-          // Keyed by configuration: a half-filled form stays with the
-          // configuration it was started in.
-          key={configurationKey}
+          // Keyed by configuration and viewer: a half-filled form stays with
+          // the configuration it was started in, and neither it nor its notes
+          // stay for the next account.
+          key={`${viewerId}:${configurationKey}`}
           open={adding}
           prefill={null}
           client={configurationClient}

@@ -63,6 +63,10 @@ class FakeCacheStorage implements ChatPartCacheStorage {
     this.deleted.push(name);
     return Promise.resolve(this.caches.delete(name));
   }
+
+  keys(): Promise<readonly string[]> {
+    return Promise.resolve([...this.caches.keys()]);
+  }
 }
 
 const DIGEST =

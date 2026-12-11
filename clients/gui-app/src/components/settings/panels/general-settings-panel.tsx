@@ -24,10 +24,7 @@ import type {
 import { toastFromRunnerError } from "@/lib/runner-error-toast";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { trackSettingChanged, type AnalyticsSetting } from "@/lib/analytics";
-import {
-  GENERAL,
-  MOD_ENTER_LABEL,
-} from "@/components/settings/panels/general-settings.definitions";
+import { GENERAL } from "@/components/settings/panels/general-settings.definitions";
 import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-availability-context";
 import { useRunnerFeatureSettingsQuery } from "@/hooks/runner/use-runner-feature-settings-query";
 import { useRunnerAgentFeedbackSet } from "@/hooks/runner/use-runner-agent-feedback-set-mutation";
@@ -44,14 +41,6 @@ export function GeneralSettingsPanel() {
   );
   const quoteReplyEnabled = useSettingsStore((s) => s.quoteReplyEnabled);
   const setQuoteReplyEnabled = useSettingsStore((s) => s.setQuoteReplyEnabled);
-  const steerOnModEnterEnabled = useSettingsStore(
-    (s) => s.steerOnModEnterEnabled,
-  );
-  const setSteerOnModEnterEnabled = useSettingsStore(
-    (s) => s.setSteerOnModEnterEnabled,
-  );
-  const showTracy = useSettingsStore((s) => s.showTracy);
-  const setShowTracy = useSettingsStore((s) => s.setShowTracy);
   const compact = useSettingsDensity() === "compact";
   const featureSettings = useRunnerFeatureSettingsQuery();
   const setAgentRoles = useRunnerAgentRolesSet();
@@ -97,19 +86,6 @@ export function GeneralSettingsPanel() {
                   setQuoteReplyEnabled(value);
                 }}
                 aria-label="Quote reply on text selection"
-              />
-            }
-          />
-          <SettingsRow
-            row={GENERAL.definitions.steerOnModEnter}
-            control={
-              <Switch
-                checked={steerOnModEnterEnabled}
-                onCheckedChange={(value) => {
-                  trackGeneralSetting("steerOnModEnterEnabled");
-                  setSteerOnModEnterEnabled(value);
-                }}
-                aria-label={`Steer with ${MOD_ENTER_LABEL}`}
               />
             }
           />
@@ -176,28 +152,6 @@ export function GeneralSettingsPanel() {
             />
           ) : null}
           <ChatAutoArchiveSettingsRow />
-        </SettingsGroup>
-
-        <SettingsGroup
-          group={GENERAL.definitions.bots}
-          showTitle
-          tone="default"
-          dataTestId="settings-general-bots"
-          fill={false}
-        >
-          <SettingsRow
-            row={GENERAL.definitions.showTracy}
-            control={
-              <Switch
-                checked={showTracy}
-                onCheckedChange={(value) => {
-                  trackGeneralSetting("showTracy");
-                  setShowTracy(value);
-                }}
-                aria-label="Show Tracy"
-              />
-            }
-          />
         </SettingsGroup>
 
         <DangerZoneSection />

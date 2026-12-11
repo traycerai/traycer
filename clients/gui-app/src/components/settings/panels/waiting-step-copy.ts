@@ -29,6 +29,7 @@ export function waitingStepCopy(args: {
   readonly startingCopy: ProviderLoginStartCopy | null;
   readonly cancelRequested: boolean;
   readonly deviceCode: boolean;
+  readonly manualCode: boolean;
 }): WaitingStepCopy {
   if (args.cancelRequested) {
     return {
@@ -63,7 +64,8 @@ export function waitingStepCopy(args: {
   }
   return {
     title: "Approve sign-in in your browser",
-    guidance:
-      "We opened the sign-in page in your browser. We'll continue automatically after you approve.",
+    guidance: args.manualCode
+      ? "Paste the code shown after approval."
+      : "We opened the sign-in page in your browser. We'll continue automatically after you approve.",
   };
 }

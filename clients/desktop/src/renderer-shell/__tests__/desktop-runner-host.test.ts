@@ -172,6 +172,7 @@ function buildFakeBridge(
     attachTaskEnvironment: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCost: () => Promise.resolve({ kind: "unauthorized" as const }),
+    getSandbox: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCosts: async () => ({
       kind: "network-error" as const,
       detail: "test",
@@ -226,33 +227,6 @@ function buildFakeBridge(
       kind: "network-error" as const,
       detail: "test",
     }),
-    readSlackApp: async () => ({
-      kind: "network-error" as const,
-      detail: "test",
-    }),
-    getSlackAppManifest: async () => ({
-      kind: "network-error" as const,
-      detail: "test",
-    }),
-    registerSlackApp: async () => ({
-      kind: "network-error" as const,
-      detail: "test",
-    }),
-    mintSlackAppInstallUrl: async () => ({
-      kind: "network-error" as const,
-      detail: "test",
-    }),
-    disconnectSlackApp: async () => ({
-      kind: "network-error" as const,
-      detail: "test",
-    }),
-    setSlackAppDms: async () => ({
-      kind: "network-error" as const,
-      detail: "test",
-    }),
-    updateBotRunSettings: async () => ({ kind: "no_response" as const }),
-    updateBotReplyMode: async () => ({ kind: "no_response" as const }),
-    deleteBot: async () => ({ kind: "no_response" as const }),
     getSandboxGrants: async () => ({
       kind: "network-error" as const,
       detail: "test",
@@ -305,6 +279,20 @@ function buildFakeBridge(
           }
           stored = null;
           return "deleted" as const;
+        },
+        deleteIfAccount: async (accountId: string) => {
+          if (stored === null) return { kind: "absent" as const };
+          if (stored.user.id !== accountId) {
+            return { kind: "kept" as const, credentials: stored };
+          }
+          const removed = stored;
+          stored = null;
+          return {
+            kind: "deleted" as const,
+            accountId: removed.user.id,
+            token: removed.token,
+            refreshToken: removed.refreshToken,
+          };
         },
         subscribe: () => ({ dispose: () => undefined }),
         migrateLegacyCredentials: async () => "identity-unknown" as const,
@@ -572,6 +560,61 @@ function buildFakeBridge(
       }),
       onChange: (_handler) => ({ dispose: () => undefined }),
     },
+    desktopState: {
+      noticeFrom: 0,
+      currentClearRevision: () => 0,
+      open: async () => {
+        throw new Error("not used by the runner host");
+      },
+      importLegacy: async () => {
+        throw new Error("not used by the runner host");
+      },
+      awaitDurable: async () => {
+        throw new Error("not used by the runner host");
+      },
+      setItem: async () => {
+        throw new Error("not used by the runner host");
+      },
+      removeItem: async () => {
+        throw new Error("not used by the runner host");
+      },
+      saveConfirmed: async () => {
+        throw new Error("not used by the runner host");
+      },
+      setPins: async () => {
+        throw new Error("not used by the runner host");
+      },
+      setClearTime: async () => {
+        throw new Error("not used by the runner host");
+      },
+      markSeen: async () => {
+        throw new Error("not used by the runner host");
+      },
+      clear: async () => {
+        throw new Error("not used by the runner host");
+      },
+      admission: async () => {
+        throw new Error("not used by the runner host");
+      },
+      loadAccount: async () => {
+        throw new Error("not used by the runner host");
+      },
+      onChange: (_handler) => ({ dispose: () => undefined }),
+      onAdmission: (_handler) => ({ dispose: () => undefined }),
+    },
+    undeliveredSends: {
+      call: () => {
+        throw new Error("not used by the runner host");
+      },
+      onChange: (_handler) => ({ dispose: () => undefined }),
+    },
+    landingSends: {
+      call: () => {
+        throw new Error("not used by the runner host");
+      },
+      onRetirementsChange: (_handler) => ({ dispose: () => undefined }),
+      onChange: (_handler) => ({ dispose: () => undefined }),
+    },
     support: {
       getSnapshot: async () => ({
         appName: "Traycer",
@@ -648,8 +691,12 @@ function buildFakeBridge(
           status: "signed-out",
           token: null,
           profile: null,
+          credentialVersion: 0,
         }),
-        set: async () => ({ outcome: "accepted" as const }),
+        set: async () => ({
+          outcome: "accepted" as const,
+          credentialVersion: 0,
+        }),
         revoke: async () => undefined,
         onChange: (_handler) => ({ dispose: () => undefined }),
       },
@@ -839,6 +886,7 @@ function buildFakeBridge(
       getSaveLogins: async () => true,
       setSaveLogins: async (enabled) => enabled,
       forgetLogins: async () => true,
+      closeRealTabsOfTask: async () => undefined,
       clearSavedLoginSite: async () => true,
       onFindChange: (_handler) => ({ dispose: () => undefined }),
       onDownloadChange: (_handler) => ({ dispose: () => undefined }),
@@ -866,6 +914,8 @@ function buildFakeBridge(
       reportGuestFrameRehide: async () => undefined,
       onPagePromptChange: (_handler) => ({ dispose: () => undefined }),
       answerPagePrompt: async () => undefined,
+      onPasskeyPickerChange: (_handler) => ({ dispose: () => undefined }),
+      answerPasskeyPicker: async () => undefined,
       onGuestInputHeld: (_handler) => ({ dispose: () => undefined }),
       reportGuestHeldInput: async () => undefined,
       onAgentFocusSignal: (_handler) => ({ dispose: () => undefined }),
@@ -1135,46 +1185,6 @@ describe("DesktopRunnerHost.runSandboxVerb", () => {
   });
 });
 
-describe("DesktopRunnerHost bot setup writes", () => {
-  it("forwards each bearer and request unchanged to the preload bridge", async () => {
-    const runSettings = vi.fn<DesktopPreloadBridge["updateBotRunSettings"]>(
-      async () => ({ kind: "no_response" }),
-    );
-    const replyMode = vi.fn<DesktopPreloadBridge["updateBotReplyMode"]>(
-      async () => ({ kind: "no_response" }),
-    );
-    const deleteBot = vi.fn<DesktopPreloadBridge["deleteBot"]>(async () => ({
-      kind: "no_response",
-    }));
-    const host = new DesktopRunnerHost({
-      bridge: {
-        ...buildFakeBridge(null).bridge,
-        updateBotRunSettings: runSettings,
-        updateBotReplyMode: replyMode,
-        deleteBot,
-      },
-      signInUrl: "https://auth.example.invalid/sign-in",
-    });
-    const settings = {
-      botId: "bot-1",
-      harness: "claude",
-      model: "model-1",
-      effort: null,
-      profile: null,
-    };
-    const reply = { botId: "bot-1", replyMode: "thread" } as const;
-    const deletion = { botId: "bot-1" };
-
-    await host.updateBotRunSettings("bearer-1", settings);
-    await host.updateBotReplyMode("bearer-1", reply);
-    await host.deleteBot("bearer-1", deletion);
-
-    expect(runSettings).toHaveBeenCalledWith("bearer-1", settings);
-    expect(replyMode).toHaveBeenCalledWith("bearer-1", reply);
-    expect(deleteBot).toHaveBeenCalledWith("bearer-1", deletion);
-  });
-});
-
 describe("DesktopRunnerHost Automations calls", () => {
   it("hands the preload bridge the bearer for the read and for the open, and returns each answer", async () => {
     const getSandboxAutomation = vi.fn<
@@ -1311,6 +1321,7 @@ describe("DesktopRunnerHost.replaceEnvironmentApiKey", () => {
       profileId: "profile-1",
       harnessId: "claude",
       key: "fixture-key",
+      expectedHostId: null,
     };
 
     await expect(

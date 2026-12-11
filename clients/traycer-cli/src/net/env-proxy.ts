@@ -1,4 +1,34 @@
-import { EnvHttpProxyAgent, setGlobalDispatcher } from "undici";
+import {
+  Client,
+  EnvHttpProxyAgent,
+  type buildConnector,
+  getGlobalDispatcher,
+  setGlobalDispatcher,
+} from "undici";
+
+let installedProxy: EnvHttpProxyAgent | null = null;
+let installedOptions: {
+  httpProxy: string;
+  httpsProxy: string;
+  noProxy: string;
+} | null = null;
+
+/** Give each CLI WebSocket its own cancellable proxy tunnel. */
+export function createWebSocketProxyDispatcher(
+  connect: buildConnector.connector,
+): EnvHttpProxyAgent | null {
+  if (
+    installedProxy === null ||
+    installedOptions === null ||
+    getGlobalDispatcher() !== installedProxy
+  )
+    return null;
+  return new EnvHttpProxyAgent({
+    ...installedOptions,
+    connect,
+    clientFactory: (origin) => new Client(origin, { connect }),
+  });
+}
 
 /**
  * Route the CLI's outbound HTTP through the machine's configured proxy.
@@ -58,14 +88,14 @@ export function installEnvProxyDispatcher(
     (name) => (env[name] ?? "").trim().length > 0,
   );
   if (configured === undefined) return null;
-  setGlobalDispatcher(
-    new EnvHttpProxyAgent({
-      // Lowercase-first, matching the precedence undici applies when it reads
-      // these itself, so naming them changes only WHERE they are read from.
-      httpProxy: readEnv(env, ["http_proxy", "HTTP_PROXY"]),
-      httpsProxy: readEnv(env, ["https_proxy", "HTTPS_PROXY"]),
-      noProxy: readEnv(env, ["no_proxy", "NO_PROXY"]),
-    }),
-  );
+  installedOptions = {
+    // Lowercase-first, matching the precedence undici applies when it reads
+    // these itself, so naming them changes only WHERE they are read from.
+    httpProxy: readEnv(env, ["http_proxy", "HTTP_PROXY"]),
+    httpsProxy: readEnv(env, ["https_proxy", "HTTPS_PROXY"]),
+    noProxy: readEnv(env, ["no_proxy", "NO_PROXY"]),
+  };
+  installedProxy = new EnvHttpProxyAgent(installedOptions);
+  setGlobalDispatcher(installedProxy);
   return configured;
 }

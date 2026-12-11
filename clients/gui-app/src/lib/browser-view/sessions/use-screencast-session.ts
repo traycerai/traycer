@@ -158,6 +158,9 @@ export interface ScreencastSession {
   readonly composing: boolean;
   readonly disarm: () => void;
   readonly requestNav: ScreencastController["requestNav"];
+  /** See {@link ScreencastController.afterPressReachesHost}. */
+  readonly afterPressReachesHost: ScreencastController["afterPressReachesHost"];
+  readonly hasTextFocusSupport: ScreencastController["hasTextFocusSupport"];
   readonly releaseForwardedPageKeys: () => void;
   readonly respondToDialog: ScreencastController["respondToDialog"];
   /**
@@ -862,11 +865,33 @@ export function useScreencastSession(
       }));
     };
 
+    const onKeyboardStateFrame = (
+      frame: BrowserScreencastServerFrame,
+    ): boolean => {
+      switch (frame.kind) {
+        case "compositionCapability":
+          controller.noteCompositionCapability(frame);
+          return true;
+        case "textFocusReady":
+          controller.noteTextFocusReady(frame.supported);
+          return true;
+        case "textFocus":
+          controller.noteTextFocus(frame);
+          return true;
+        case "compositionEnded":
+          controller.noteCompositionEnded(frame);
+          return true;
+        default:
+          return false;
+      }
+    };
+
     const onServerFrame = (
       frame: BrowserScreencastServerFrame,
       binaryPayload: Uint8Array | null,
     ): void => {
       if (stream !== null && !isCurrent()) return;
+      if (onKeyboardStateFrame(frame)) return;
       // A fresh capture the client has not presented yet: the ack-tracking
       // sequence resets so the ended plane's stale one cannot linger.
       if (PRESENTED_SEQUENCE_RESET_KINDS.has(frame.kind)) {
@@ -1218,11 +1243,27 @@ export function useScreencastSession(
     };
     document.addEventListener("beforeinput", onBeforeInput, true);
     document.addEventListener("keyup", onDocumentKeyUp, true);
+    document.addEventListener("focusin", controller.noteLocalFocusChange, true);
+    document.addEventListener(
+      "focusout",
+      controller.noteLocalFocusChange,
+      true,
+    );
     window.addEventListener("blur", controller.abandonKeystrokes);
     const unsubscribe = subscribeDocumentVisibility(onVisibilityChange);
     return () => {
       document.removeEventListener("beforeinput", onBeforeInput, true);
       document.removeEventListener("keyup", onDocumentKeyUp, true);
+      document.removeEventListener(
+        "focusin",
+        controller.noteLocalFocusChange,
+        true,
+      );
+      document.removeEventListener(
+        "focusout",
+        controller.noteLocalFocusChange,
+        true,
+      );
       window.removeEventListener("blur", controller.abandonKeystrokes);
       unsubscribe();
     };
@@ -1309,6 +1350,8 @@ export function useScreencastSession(
     composing,
     disarm: controller.disarm,
     requestNav: controller.requestNav,
+    afterPressReachesHost: controller.afterPressReachesHost,
+    hasTextFocusSupport: controller.hasTextFocusSupport,
     releaseForwardedPageKeys: controller.releaseForwardedPageKeys,
     respondToDialog: controller.respondToDialog,
     notePresented,

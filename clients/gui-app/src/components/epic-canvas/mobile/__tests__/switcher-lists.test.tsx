@@ -292,7 +292,7 @@ vi.mock("@/hooks/notifications/use-notification-indicators-query", () => ({
     return holder.indicators;
   },
 }));
-// Each category list renders its own create row/menu (Agents: New chat,
+// Each category list renders its own create row/menu (Agents: New agent,
 // Terminals: New terminal, Artifacts: a "+" kind menu); stub all three to
 // markers so their own wiring (composer mode, the terminal picker dialog, the
 // artifact-kind dropdown) doesn't need to mount here - this file exercises
@@ -540,7 +540,7 @@ describe("<SwitcherArtifactsList />", () => {
     holder.activeId = "tk-2";
     render(<SwitcherArtifactsList {...PROPS} />);
 
-    const tree = screen.getByRole("tree", { name: "Epic artifacts tree" });
+    const tree = screen.getByRole("tree", { name: "Task artifacts tree" });
     const items = screen.getAllByRole("treeitem");
     expect(items).toHaveLength(3);
     // The rows are windowed, so they are siblings under the tree and each
@@ -589,7 +589,7 @@ describe("<SwitcherArtifactsList />", () => {
     expect(screen.getByTestId("switcher-artifact-row-tk-299")).toBeDefined();
     expect(screen.queryByTestId("switcher-artifact-row-tk-0")).toBeNull();
 
-    const tree = screen.getByRole("tree", { name: "Epic artifacts tree" });
+    const tree = screen.getByRole("tree", { name: "Task artifacts tree" });
     tree.scrollTop = 300 * 46;
     fireEvent.scroll(tree);
     expect(screen.getByTestId("switcher-artifact-row-tk-0")).toBeDefined();
@@ -705,11 +705,11 @@ describe("<SwitcherArtifactsList />", () => {
 });
 
 describe("<SwitcherAgentsList />", () => {
-  it("disables New chat when the frozen placement is unavailable", () => {
+  it("disables New agent when the frozen placement is unavailable", () => {
     holder.newChatUnavailable = true;
     render(<SwitcherAgentsList {...PROPS} />);
 
-    const newChat = screen.getByRole("button", { name: "New chat" });
+    const newChat = screen.getByRole("button", { name: "New agent" });
     expect(newChat.hasAttribute("disabled")).toBe(true);
     fireEvent.click(newChat);
     expect(holder.startNewChat).not.toHaveBeenCalled();

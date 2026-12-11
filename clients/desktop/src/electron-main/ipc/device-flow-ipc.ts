@@ -1,14 +1,41 @@
+import { randomUUID } from "node:crypto";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
 } from "../../ipc-contracts/ipc-channels";
 import { assertString } from "./ipc-parsers";
-import type { RunnerIpcBridge } from "./runner-ipc-bridge";
+import type { DesktopAuthSession } from "../auth/desktop-auth-session";
 import {
   DeviceFlowController,
   type DeviceFlowResultPayload,
 } from "../auth/device-flow-controller";
 import { PROTOCOL_SCHEME } from "../auth/deep-link";
+
+export interface DeviceFlowInvokeEvent {
+  readonly sender: {
+    readonly id: number;
+    isDestroyed(): boolean;
+    once(event: "destroyed", listener: () => void): unknown;
+    removeListener(event: "destroyed", listener: () => void): unknown;
+  };
+}
+
+interface DeviceFlowIpcBridge {
+  readonly options: { readonly authnBaseUrl: string };
+  readonly authSession: Pick<DesktopAuthSession, "startAttempt" | "endAttempt">;
+  readonly disposeFns: Array<() => void>;
+  handleInvoke(
+    channel: string,
+    handler: (event: DeviceFlowInvokeEvent, ...args: unknown[]) => unknown,
+  ): void;
+  resolveSenderWindowId(event: DeviceFlowInvokeEvent): string | null;
+  fanOut(channel: string, payload: unknown): void;
+  safeSendToWindow(
+    windowId: string,
+    channel: string,
+    payload: unknown,
+  ): boolean;
+}
 
 /**
  * Wires the renderer-facing device-flow IPC to the main-process
@@ -22,7 +49,7 @@ import { PROTOCOL_SCHEME } from "../auth/deep-link";
  * `webContents` is destroyed we cancel the attempt, so closing a window mid
  * device-flow never leaks a 10-minute poll (Finding 9).
  */
-export function registerDeviceFlowIpc(bridge: RunnerIpcBridge): void {
+export function registerDeviceFlowIpc(bridge: DeviceFlowIpcBridge): void {
   // The registered scheme (environment- and slot-specific) rides the
   // verification URL so the browser's return deep link reopens THIS build,
   // never an installed sibling.
@@ -30,48 +57,50 @@ export function registerDeviceFlowIpc(bridge: RunnerIpcBridge): void {
     bridge.options.authnBaseUrl,
     PROTOCOL_SCHEME,
   );
-  // Tracks each started attempt's owner-window listener cleanup so EVERY
-  // terminal path removes it exactly once: `deviceFlowCancel`, `disposeAll`, and
-  // a thrown `controller.start()` would otherwise leave stale `destroyed`
-  // listeners accumulating across repeated cancelled sign-ins.
-  const cleanupByAttemptId = new Map<string, () => void>();
+  const attempts = new Map<
+    string,
+    { readonly senderId: number; cancel(): void }
+  >();
 
   bridge.handleInvoke(RunnerHostInvoke.deviceFlowStart, async (event) => {
-    const windowId = bridge.resolveSenderWindowId(event);
     const sender = event.sender;
-    // Watch the owner window for the WHOLE attempt lifecycle, not just after
-    // `start()` resolves: a window closed mid-`/device/authorize` would
-    // otherwise leave the poll loop running once the attempt id lands. The
-    // listener is removed on the terminal result (and on a failed start) so
-    // repeated sign-ins don't accumulate stale `destroyed` listeners.
-    let startedAttemptId: string | null = null;
-    let senderDestroyed = false;
-    const onSenderDestroyed = (): void => {
-      senderDestroyed = true;
-      if (startedAttemptId !== null) {
-        controller.cancel(startedAttemptId);
+    if (sender.isDestroyed()) return { ok: false };
+    const ownerWindowId = bridge.resolveSenderWindowId(event);
+    const attemptId = randomUUID();
+    const attempt = { ownerWindowId, attemptId };
+    const authorization = new AbortController();
+
+    const finish = (): boolean => {
+      if (!attempts.delete(attemptId)) return false;
+      sender.removeListener("destroyed", cancel);
+      if (bridge.authSession.endAttempt(attempt)) {
+        bridge.fanOut(RunnerHostEvent.authPresentation, {
+          ...attempt,
+          kind: "idle",
+        });
       }
+      return true;
     };
-    const cleanupSenderDestroyedListener = (): void => {
-      sender.removeListener("destroyed", onSenderDestroyed);
-      if (startedAttemptId !== null) {
-        cleanupByAttemptId.delete(startedAttemptId);
-      }
+    const cancel = (): void => {
+      authorization.abort();
+      controller.cancel(attemptId);
+      finish();
     };
-    sender.once("destroyed", onSenderDestroyed);
-    const deliver = (
-      attemptId: string,
-      result: DeviceFlowResultPayload,
-    ): void => {
-      cleanupSenderDestroyedListener();
-      const payload = { attemptId, result };
-      // Deliver to the window that started the attempt; device-flow results are
-      // process-global (not Epic-scoped), so fall back to a broadcast if that
-      // window can no longer be resolved.
+    attempts.set(attemptId, { senderId: sender.id, cancel });
+    sender.once("destroyed", cancel);
+    bridge.authSession.startAttempt(attempt);
+    bridge.fanOut(RunnerHostEvent.authPresentation, {
+      ...attempt,
+      kind: "signing-in",
+    });
+
+    const deliver = (id: string, result: DeviceFlowResultPayload): void => {
+      if (!finish()) return;
+      const payload = { attemptId: id, result };
       if (
-        windowId === null ||
+        ownerWindowId === null ||
         !bridge.safeSendToWindow(
-          windowId,
+          ownerWindowId,
           RunnerHostEvent.deviceFlowResult,
           payload,
         )
@@ -81,54 +110,40 @@ export function registerDeviceFlowIpc(bridge: RunnerIpcBridge): void {
     };
 
     try {
-      const outcome = await controller.start({ onResult: deliver });
-      if (outcome.ok) {
-        startedAttemptId = outcome.attemptId;
-        cleanupByAttemptId.set(
-          outcome.attemptId,
-          cleanupSenderDestroyedListener,
-        );
-        // The window may have closed while `/device/authorize` was in flight -
-        // before we had an attempt id to cancel - so reconcile now (and tear
-        // down the listener, since the attempt is already cancelled).
-        if (senderDestroyed || sender.isDestroyed()) {
-          controller.cancel(outcome.attemptId);
-          cleanupSenderDestroyedListener();
-        }
-      } else {
-        cleanupSenderDestroyedListener();
-      }
+      const outcome = await controller.start({
+        attemptId,
+        signal: authorization.signal,
+        onResult: deliver,
+      });
+      if (!outcome.ok) finish();
       return outcome;
-    } catch (err) {
-      // A thrown `start()` (e.g. abort during shutdown) is still a terminal
-      // path: remove the listener so it can't leak.
-      cleanupSenderDestroyedListener();
-      throw err;
+    } catch (error) {
+      finish();
+      throw error;
     }
   });
 
   bridge.handleInvoke(
     RunnerHostInvoke.deviceFlowPollNow,
-    (_event, attemptId: unknown) => {
+    (event, attemptId: unknown) => {
       assertString(attemptId, "deviceFlowPollNow");
-      controller.pollNow(attemptId);
+      if (attempts.get(attemptId)?.senderId === event.sender.id) {
+        controller.pollNow(attemptId);
+      }
     },
   );
 
   bridge.handleInvoke(
     RunnerHostInvoke.deviceFlowCancel,
-    (_event, attemptId: unknown) => {
+    (event, attemptId: unknown) => {
       assertString(attemptId, "deviceFlowCancel");
-      controller.cancel(attemptId);
-      cleanupByAttemptId.get(attemptId)?.();
+      const attempt = attempts.get(attemptId);
+      if (attempt?.senderId === event.sender.id) attempt.cancel();
     },
   );
 
   bridge.disposeFns.push(() => {
-    for (const cleanup of cleanupByAttemptId.values()) {
-      cleanup();
-    }
-    cleanupByAttemptId.clear();
+    for (const attempt of attempts.values()) attempt.cancel();
     controller.disposeAll();
   });
 }

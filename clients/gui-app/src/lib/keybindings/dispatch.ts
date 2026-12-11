@@ -8,7 +8,6 @@ import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { inVisualOrder } from "@/stores/tabs/tab-visual-order-store";
 import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
 import type { HeaderTab } from "@/stores/tabs/types";
-import { isTracyEntryRef } from "@/stores/bots/tracy-entry";
 import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { isSettingsPath } from "@/stores/tabs/kinds/settings";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
@@ -98,13 +97,6 @@ export interface KeybindingRouter {
   readonly navigateToTabIntent: (intent: TabActivationIntent) => void;
   readonly navigateNestedFocus?: NavigateNestedFocus;
   readonly navigateNestedFocusToPrimaryEditor?: NavigateNestedFocus;
-  /**
-   * Opens the Tracy surface on `botId`'s channel (`openBotChannel`, decision
-   * 150), with this client's dialable hosts as the directory answers them
-   * when it runs. Optional, as the nested-focus members are, so the router
-   * fixtures of callers that open no bot need no stub of it.
-   */
-  readonly openBotChannel?: (botId: string) => void;
   /**
    * In-app history back/forward. Delegate to the shared
    * `goBack`/`goForward` actions on the CURRENT router (the live
@@ -401,8 +393,8 @@ function hasLongerTabSlotWithPrefix(
 type StaticHandler = (router: KeybindingRouter) => boolean;
 
 const STATIC_HANDLERS: Readonly<Partial<Record<ActionId, StaticHandler>>> = {
-  "epic.new": (r) => {
-    openNewEpic(r);
+  "epic.new": () => {
+    openNewEpic();
     return true;
   },
   "epic.duplicate-tab": (r) => duplicateActiveEpicTab(r),
@@ -496,11 +488,6 @@ export function dispatchAction(
 // have no handler while their bridge is unmounted yet must still be reserved.
 const EXTERNALLY_HANDLED_ACTIONS: ReadonlySet<ActionId> = new Set([
   "composer.dictation.toggle",
-  // Matched by the chat composer's own editor keydown hook, and only while a
-  // suggestion is showing over an empty draft. Its default is a bare →, and a
-  // person may rebind it to Tab: reserved here, either would be swallowed in
-  // every field of the app.
-  "composer.suggestion.accept",
 ]);
 
 export function isExternallyHandled(id: ActionId): boolean {
@@ -544,13 +531,9 @@ export function isRepeatSensitiveAction(id: ActionId): boolean {
 // ---------------------------------------------------------------------------
 
 // A digit opens the tab its badge is on, and next/previous step to the row
-// drawn beside the current one: both follow the strip's drawn order. The
-// fixed Tracy entry is drawn beside Home, not among the tabs, so like Home it
-// takes no digit and no step.
+// drawn beside the current one: both follow the strip's drawn order.
 function numberedHeaderTabs(): ReadonlyArray<HeaderTab> {
-  return inVisualOrder(getHeaderTabs()).filter(
-    (tab) => !isTracyEntryRef({ kind: tab.kind, id: tab.id }),
-  );
+  return inVisualOrder(getHeaderTabs());
 }
 
 function switchToTabByIndex(router: KeybindingRouter, index: number): boolean {

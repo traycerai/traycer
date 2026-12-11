@@ -3,7 +3,8 @@ import { SYSTEMD_TIMEOUT_STOP_SECONDS } from "./spawn-edge-bounds";
 /**
  * Every `[Service]` directive `buildUnit` (`platforms/linux.ts`) writes, in
  * emission order, with the fixed value it writes - `null` where the value is
- * per-install (`SyslogIdentifier` is the label id, `ExecStart` the CLI
+ * per-install (`SyslogIdentifier` is the label id, `Environment` carries the
+ * registration home as a quoted `HOME=` assignment, and `ExecStart` is the CLI
  * invocation).
  *
  * ONE list on purpose, because the host mirrors it: its unit reader
@@ -33,6 +34,7 @@ import { SYSTEMD_TIMEOUT_STOP_SECONDS } from "./spawn-edge-bounds";
 export const SYSTEMD_UNIT_SERVICE_DIRECTIVES = {
   Type: "simple",
   SyslogIdentifier: null,
+  Environment: null,
   ExecStart: null,
   OOMPolicy: "continue",
   Restart: "on-failure",

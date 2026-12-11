@@ -1,9 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
+import { useSetAsideChat } from "@/lib/bots-in-tasks/use-set-aside-chat";
 import { sessionKeyOf } from "@traycer-clients/shared/replica-runtime";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { selectChatPrewarmRefs } from "@/components/epic-canvas/chat-prewarm-selection";
 import { subscribeChatTileSessionAcquired } from "@/components/epic-canvas/chat-prewarm-handoff";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import {
+  isOwnerlessReferenceTile,
+  useAdmittedChatOpenMember,
+} from "@/lib/chats/chat-open-expectations";
 import { useEpicParked } from "@/lib/epics/epic-parking";
 import { useChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import { useEpicCanvas, useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -143,10 +148,20 @@ function ChatStreamPrewarmLease(props: {
     const timer = setTimeout(() => setHandedOff(true), 30_000);
     return () => clearTimeout(timer);
   }, [props.snapshotLoaded, handedOff, startedBeforeSnapshot]);
+  const member = useAdmittedChatOpenMember(props, props.instanceId);
+  // A chat set aside reads nothing, prewarm included.
+  const setAside = useSetAsideChat(props.chatId, props.hostId);
+  // The real tile selects the owner-qualified pool binding from placement on,
+  // confirmed or not. The speculative shared lease has no owner and must not
+  // open first, hydrate or fill its resume cache.
   useChatSessionHandle(
     props.chatId,
     props.hostId,
-    startedBeforeSnapshot && !handedOff,
+    startedBeforeSnapshot &&
+      !handedOff &&
+      !setAside &&
+      member === null &&
+      !isOwnerlessReferenceTile(props.instanceId),
   );
   return null;
 }

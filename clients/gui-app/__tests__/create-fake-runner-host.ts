@@ -345,6 +345,7 @@ export function createFakeRunnerHost(
     attachTaskEnvironment: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCost: () => Promise.resolve({ kind: "unauthorized" as const }),
+    getSandbox: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCosts: () =>
       Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
     getSandboxCatalogue: () =>
@@ -371,22 +372,6 @@ export function createFakeRunnerHost(
       }),
     openSandboxAutomation: () =>
       Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
-    readSlackApp: () =>
-      Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
-    getSlackAppManifest: () =>
-      Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
-    registerSlackApp: () =>
-      Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
-    mintSlackAppInstallUrl: () =>
-      Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
-    disconnectSlackApp: () =>
-      Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
-    setSlackAppDms: () =>
-      Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
-    updateBotRunSettings: () =>
-      Promise.resolve({ kind: "no_response" as const }),
-    updateBotReplyMode: () => Promise.resolve({ kind: "no_response" as const }),
-    deleteBot: () => Promise.resolve({ kind: "no_response" as const }),
     getSandboxGrants: () =>
       Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
     getTeamEnvironment: () =>
@@ -446,6 +431,7 @@ export function createFakeRunnerHost(
         }),
       delete: () => Promise.resolve(),
       deleteIfToken: () => Promise.resolve("kept" as const),
+      deleteIfAccount: () => Promise.resolve({ kind: "absent" as const }),
       subscribe: () => ({ dispose: () => undefined }),
       migrateLegacyCredentials: () =>
         Promise.resolve("identity-unknown" as const),
@@ -471,6 +457,7 @@ export function createFakeRunnerHost(
       Promise.resolve({ kind: "ok" as const, closedAt: null }),
     setVoiceSessionLive: () => Promise.resolve(),
     setVoiceSessionIndicator: () => Promise.resolve(),
+    reportVisibleScreen: () => undefined,
     requestHostRespawn: () => Promise.resolve({ kind: "restarted" as const }),
     forceRestartUnresponsiveHost: () =>
       Promise.resolve({ kind: "restarted" as const }),

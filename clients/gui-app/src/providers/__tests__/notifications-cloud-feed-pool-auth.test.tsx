@@ -27,6 +27,10 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  recordNegotiatedStreamMethodVersions,
+  resetNegotiatedStreamVersions,
+} from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import { accountWideManifestFixtures } from "@traycer-clients/shared/test-fixtures/account-wide-manifest";
 import { stageNotificationPartitionFloors } from "./notification-partition-floors";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -121,10 +125,6 @@ vi.mock("@/lib/host/runtime", async (importActual) => {
         : { hostClient: harness.client, directory },
   };
 });
-
-vi.mock("@/hooks/bots/use-bot-list-changed-subscription", () => ({
-  useBotListChangedSubscriptionForHost: () => undefined,
-}));
 
 vi.mock("@/lib/host/stream-runtime-context", () => ({
   useStreamMethodSupport: () => "supported",
@@ -426,18 +426,28 @@ function recordComputerNotificationsManifest(cloudFeedMinor: number): void {
     "host.notifications.markAllRead": { major: 1, minor: 1 },
     "host.notifications.indicatorState": { major: 1, minor: 1 },
     "host.notifications.clearAll": { major: 1, minor: 1 },
-    "host.notifications.cloudFeed.subscribe": {
-      major: 1,
-      minor: cloudFeedMinor,
-    },
   });
+  recordNegotiatedStreamMethodVersions(
+    mockLocalHostEntry.hostId,
+    new Map([
+      [
+        "host.notifications.cloudFeed.subscribe",
+        { major: 1, minor: cloudFeedMinor },
+      ],
+    ]),
+  );
 }
 
 function recordRemoteCloudFeedManifest(): void {
   recordNegotiatedHostManifest(REMOTE_PERSONAL_HOST_ID, {
-    "host.notifications.cloudFeed.subscribe": { major: 1, minor: 2 },
     "host.notifications.cloudFeed.markRead": { major: 1, minor: 1 },
   });
+  recordNegotiatedStreamMethodVersions(
+    REMOTE_PERSONAL_HOST_ID,
+    new Map([
+      ["host.notifications.cloudFeed.subscribe", { major: 1, minor: 2 }],
+    ]),
+  );
 }
 
 function recordTeamComputerManifest(): void {
@@ -454,11 +464,16 @@ function recordTeamComputerManifest(): void {
     "host.notifications.markAllRead": { major: 1, minor: 1 },
     "host.notifications.indicatorState": { major: 1, minor: 1 },
     "host.notifications.clearAll": { major: 1, minor: 1 },
-    "host.notifications.cloudFeed.subscribe": { major: 1, minor: 2 },
   });
   recordNegotiatedHostManifest(
     mockLocalHostEntry.hostId,
     manifest satisfies ConnectionManifest,
+  );
+  recordNegotiatedStreamMethodVersions(
+    mockLocalHostEntry.hostId,
+    new Map([
+      ["host.notifications.cloudFeed.subscribe", { major: 1, minor: 2 }],
+    ]),
   );
 }
 
@@ -610,6 +625,7 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
     harness.cloudArrivalCompletions.length = 0;
     window.localStorage.clear();
     resetNegotiatedManifests();
+    resetNegotiatedStreamVersions();
     useSelectionAuthorityStore.getState().reset();
     useNotificationsPopoverStore.getState().setOpen(false);
     harness.noComputer = false;
@@ -645,6 +661,7 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
     useSelectionAuthorityStore.getState().reset();
     useNotificationsPopoverStore.getState().setOpen(false);
     resetNegotiatedManifests();
+    resetNegotiatedStreamVersions();
     await viewReplicaStore.evict({ kind: "identity-retired" });
     useAuthStore.setState({
       status: "signed-out",
@@ -892,13 +909,14 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
   ] as const)(
     "keeps local notification lanes on the bell computer and routes the cloud feed to $cloudPeer when its cloud minor is $localCloudFeedMinor",
     async ({ localCloudFeedMinor, cloudPeer }) => {
-      const { pool, remote, serving } = await renderPoolNotificationsProvider({
-        noComputer: false,
-        servingPeer: "remote",
-        teamServing: false,
-        localCloudFeedMinor,
-        child: <NotificationsBell />,
-      });
+      const { messenger, pool, remote, serving } =
+        await renderPoolNotificationsProvider({
+          noComputer: false,
+          servingPeer: "remote",
+          teamServing: false,
+          localCloudFeedMinor,
+          child: <NotificationsBell />,
+        });
 
       const expectedLocalMethods = [
         "agent.activity.subscribe",
@@ -957,6 +975,18 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
             .read(notificationFeedReplicaService, replicaAddress)
             ?.page.rows.map((storedRow) => storedRow.entryId),
         ).toEqual([row.entryId]);
+      });
+      fireEvent.click(screen.getByTestId("notifications-bell"));
+      await screen.findByTestId("notification-title");
+      fireEvent.click(screen.getByRole("button", { name: "Mark as read" }));
+      await waitFor(() => {
+        expect(
+          messenger.calls
+            .filter(
+              (call) => call.method === "host.notifications.cloudFeed.markRead",
+            )
+            .map((call) => call.authority.endpoint.hostId),
+        ).toEqual([cloudHostId]);
       });
     },
   );

@@ -28,6 +28,7 @@ import {
   type StatusBarScheduledTransientRead,
 } from "@/hooks/rate-limits/use-status-bar-rate-limit-segments";
 import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
+import { rateLimitCapableProviderIdSchema } from "@traycer/protocol/host/rate-limit";
 import {
   useRateLimitPopoverStore,
   type RateLimitPopoverRevealTarget,
@@ -39,6 +40,7 @@ import {
   fetchProviderRateLimits,
   type ProviderRateLimitFetchScope,
 } from "@/lib/rate-limits/provider-rate-limit-fetch";
+import { refetchProvidersListAfterRefresh } from "@/lib/rate-limits/refetch-providers-list-after-refresh";
 import {
   manualRateLimitRetryWithheld,
   rateLimitAccountLedgerKey,
@@ -47,10 +49,7 @@ import {
   releaseManualRateLimitRetry,
   reserveManualRateLimitRetry,
 } from "@/lib/rate-limits/rate-limit-read-ledger";
-import {
-  isRateLimitCapableProvider,
-  rateLimitFetchLane,
-} from "@/lib/rate-limit-providers";
+import { rateLimitFetchLane } from "@/lib/rate-limit-providers";
 import { TRANSIENT_RATE_LIMIT_RETRY_DELAY_MS } from "@/lib/rate-limits/rate-limit-timing";
 import { cn } from "@/lib/utils";
 
@@ -138,7 +137,7 @@ export function StatusBarRateLimitCluster(props: {
     // however the read ends. It does not move the date - a reserved click is
     // refused, not stamped.
     if (!reserveManualRateLimitRetry(key)) return;
-    void readOneAccount({
+    const read = readOneAccount({
       fetchScope,
       httpRefetches: refresh.httpRefetches,
       target,
@@ -150,6 +149,7 @@ export function StatusBarRateLimitCluster(props: {
       .finally(() => {
         releaseManualRateLimitRetry(key);
       });
+    void refetchProvidersListAfterRefresh(fetchScope, [read]);
   };
   return (
     <>
@@ -499,11 +499,13 @@ function statusBarSegmentAtClick(
   if (!(target instanceof Element)) return null;
   const segment = target.closest("[data-provider-id]");
   if (segment === null) return null;
-  const providerId = segment.getAttribute("data-provider-id");
-  if (!isRateLimitCapableProvider(providerId)) return null;
+  const providerId = rateLimitCapableProviderIdSchema.safeParse(
+    segment.getAttribute("data-provider-id"),
+  );
+  if (!providerId.success) return null;
   const profileId = segment.getAttribute("data-profile-id") ?? "";
   return {
-    providerId,
+    providerId: providerId.data,
     profileId: profileId === "" ? null : profileId,
   };
 }
@@ -528,20 +530,21 @@ function StatusBarRateLimitRefresh(props: {
   // driven by the observers' own fetching state, not by awaiting a round whose
   // slowest target would hold every other one's spinner.
   const refreshAll = (): Promise<void> => {
-    props.refresh.ephemeralTargets.forEach((target) => {
-      void fetchProviderRateLimits(
-        fetchScope,
-        {
-          providerId: target.providerId,
-          accountContext: DEFAULT_ACCOUNT_CONTEXT,
-          profileId: target.profileId,
-        },
-        { force: true },
-      );
-    });
-    props.refresh.httpRefetches.forEach((entry) => {
-      void entry.refetch();
-    });
+    const reads = [
+      ...props.refresh.ephemeralTargets.map((target) =>
+        fetchProviderRateLimits(
+          fetchScope,
+          {
+            providerId: target.providerId,
+            accountContext: DEFAULT_ACCOUNT_CONTEXT,
+            profileId: target.profileId,
+          },
+          { force: true },
+        ),
+      ),
+      ...props.refresh.httpRefetches.map((entry) => entry.refetch()),
+    ];
+    void refetchProvidersListAfterRefresh(fetchScope, reads);
     return Promise.resolve();
   };
   return (

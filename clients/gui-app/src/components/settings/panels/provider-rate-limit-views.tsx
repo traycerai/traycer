@@ -6,19 +6,18 @@
  */
 import type { ReactNode } from "react";
 import type {
+  AntigravityRateLimitWindow,
   ProviderRateLimits,
   ProviderRateLimitWindow,
   RateLimitChatCredential,
   RateLimitUnavailableReason,
 } from "@traycer/protocol/host";
+import type { ProviderId } from "@traycer/protocol/host/provider-ids";
 import {
   classifyProviderRateLimitWindow,
   isOpenCodeGoRateLimitWindowLimited,
 } from "@traycer/protocol/host/rate-limit";
-import type {
-  AvailableProviderRateLimits,
-  ProviderRateLimitEnvelope,
-} from "@/lib/rate-limits/rate-limit-envelope";
+import type { ProviderRateLimitEnvelope } from "@/lib/rate-limits/rate-limit-envelope";
 import { Badge } from "@/components/ui/badge";
 import {
   AgentSpinningDots,
@@ -119,6 +118,10 @@ export interface ProviderRateLimitQueryState {
   readonly envelope: ProviderRateLimitEnvelope | null | undefined;
 }
 
+type AvailableProviderRateLimits = Extract<
+  ProviderRateLimits,
+  { available: true }
+>;
 type CodexRateLimits = Extract<ProviderRateLimits, { provider: "codex" }>;
 type ClaudeRateLimits = Extract<
   ProviderRateLimits,
@@ -132,6 +135,10 @@ type KiloCodeRateLimits = Extract<ProviderRateLimits, { provider: "kilocode" }>;
 type GrokRateLimits = Extract<ProviderRateLimits, { provider: "grok" }>;
 type CursorRateLimits = Extract<ProviderRateLimits, { provider: "cursor" }>;
 type KimiRateLimits = Extract<ProviderRateLimits, { provider: "kimi" }>;
+type AntigravityRateLimits = Extract<
+  ProviderRateLimits,
+  { provider: "antigravity" }
+>;
 type HuggingFaceRateLimits = Extract<
   ProviderRateLimits,
   { provider: "huggingface" }
@@ -1552,11 +1559,75 @@ function CursorIncludedUsageBar({
   );
 }
 
+/**
+ * Antigravity's usage detail: Google's model groups in wire order (Gemini
+ * first), each a heading, its description as a caption, then one row per
+ * window labelled by duration. The groups are separated the way Codex
+ * separates its limits. A group that reports no windows keeps its heading and
+ * caption, since upstream allows purely informational groups.
+ *
+ * The plan is not part of this body: the popover header renders it as a chip
+ * (`resolveProviderPlanLabel`), the same as Codex's and Claude's.
+ */
+export function AntigravityRateLimitView({
+  data,
+}: {
+  readonly data: AntigravityRateLimits;
+  readonly variant: RateLimitViewVariant;
+}): ReactNode {
+  return (
+    <RateLimitGroupStack
+      groups={data.groups.map((group) => ({
+        key: `${group.displayName}:${group.windows.map((window) => window.bucketId).join(",")}`,
+        node: <AntigravityGroup group={group} />,
+      }))}
+    />
+  );
+}
+
+function AntigravityGroup({
+  group,
+}: {
+  readonly group: AntigravityRateLimits["groups"][number];
+}): ReactNode {
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-0.5">
+        <p className="text-ui-sm font-medium text-foreground">
+          {group.displayName}
+        </p>
+        {group.description !== null ? (
+          <p className="text-ui-xs text-muted-foreground">
+            {group.description}
+          </p>
+        ) : null}
+      </div>
+      {group.windows.map((window) => (
+        <RateLimitWindowRow
+          key={window.bucketId}
+          label={antigravityWindowLabel(window)}
+          window={window}
+        />
+      ))}
+    </div>
+  );
+}
+
+// A window kind Traycer has no duration for keeps Google's own token rather
+// than the generic "Usage", which would read the same for every such window.
+function antigravityWindowLabel(window: AntigravityRateLimitWindow): string {
+  if (window.durationMinutes !== null) {
+    return formatWindowDuration(window.durationMinutes);
+  }
+  return window.windowKind ?? window.bucketId;
+}
+
 export function ProviderRateLimitBody(
   props: ProviderRateLimitQueryState & {
     readonly codexResetAction: CodexResetCreditActionRenderer | null;
     readonly openModelProvidersAction: (() => void) | null;
     readonly readError: HostRpcError | null;
+    readonly onSignIn?: (() => void) | null;
   },
 ): ReactNode {
   const state = resolveProviderRateLimitViewState(props);
@@ -1602,7 +1673,28 @@ export function ProviderRateLimitBody(
   }
   const data = state.data;
   if (!data.available && data.chatCredential !== undefined) {
-    return <ChatCredentialNotice credential={data.chatCredential} />;
+    return (
+      <ChatCredentialNotice
+        provider={data.provider}
+        credential={data.chatCredential}
+      />
+    );
+  }
+  if (
+    !data.available &&
+    data.provider === "antigravity" &&
+    data.reason === "not_signed_in"
+  ) {
+    return (
+      <button
+        type="button"
+        className="text-left text-ui-xs text-muted-foreground underline"
+        disabled={props.onSignIn === null || props.onSignIn === undefined}
+        onClick={props.onSignIn ?? undefined}
+      >
+        Sign in to see usage
+      </button>
+    );
   }
   if (!data.available) {
     return (
@@ -1650,14 +1742,16 @@ export function ProviderRateLimitBody(
  * header popover so both say the same thing.
  */
 export function ChatCredentialNotice({
+  provider,
   credential,
 }: {
+  readonly provider: ProviderId;
   readonly credential: RateLimitChatCredential;
 }): ReactNode {
   return (
     <p className="rounded-md border border-warning/30 bg-warning/10 px-2 py-1.5 text-ui-xs text-warning-foreground">
       {/* A notice's runs never repeat, so each run's text is its key. */}
-      {formatChatCredentialNotice(credential).map((part) =>
+      {formatChatCredentialNotice(provider, credential).map((part) =>
         part.code ? (
           <code key={part.text} className="font-mono">
             {part.text}
@@ -1756,6 +1850,10 @@ export function ProviderRateLimitDetail({
     // the spend-only layout OpenRouter/Kilo Code/Hugging Face use.
     case "cursor":
       return <CursorRateLimitView data={data} variant={variant} />;
+    // Antigravity is windowed and grouped: each Google model group carries its
+    // own 5h and weekly windows, so it renders Codex-style limit groups.
+    case "antigravity":
+      return <AntigravityRateLimitView data={data} variant={variant} />;
     case "kimi":
       return <KimiRateLimitView data={data} />;
   }

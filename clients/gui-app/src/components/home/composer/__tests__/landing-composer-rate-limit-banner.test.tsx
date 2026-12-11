@@ -156,8 +156,13 @@ vi.mock("@/stores/home/landing-draft-store", () => {
     (selector: (value: typeof state) => unknown) => selector(state),
     { getState: () => state, subscribe: () => () => undefined },
   );
-  // No draft in this suite was opened for a host.
-  return { useLandingDraftStore, useLandingDraftNamedHostId: () => null };
+  return {
+    useLandingDraftStore,
+    // No draft in this suite was opened for a host.
+    useLandingDraftNamedHostId: () => null,
+    // Off desktop no draft holds an account-scoped run selection.
+    useLandingDraftRunSelection: () => null,
+  };
 });
 
 vi.mock("@/stores/composer/composer-run-settings-store", () => {
@@ -330,6 +335,7 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", () => {
 vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
   useLandingComposerActions: () => ({
     submit: vi.fn(),
+    admitIntroDraft: () => null,
     attachmentUpload: null,
   }),
 }));

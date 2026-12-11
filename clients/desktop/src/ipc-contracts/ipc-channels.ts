@@ -42,6 +42,9 @@ export const RunnerHostInvoke = {
   authTokenStoreRotate: "runnerHost:auth:tokenStore:rotate",
   authTokenStoreDelete: "runnerHost:auth:tokenStore:delete",
   authTokenStoreDeleteIfToken: "runnerHost:auth:tokenStore:deleteIfToken",
+  authTokenStoreDeleteIfAccount: "runnerHost:auth:tokenStore:deleteIfAccount",
+  authTokenStoreCancelPendingSignIn:
+    "runnerHost:auth:tokenStore:cancelPendingSignIn",
   authTokenStoreMigrateLegacy: "runnerHost:auth:tokenStore:migrateLegacy",
   // The person's host-only tokens, owned by main beside the credentials file.
   // No channel carries the sign-in token: main mints with its own copy.
@@ -107,6 +110,7 @@ export const RunnerHostInvoke = {
   attachTaskEnvironment: "runnerHost:tasks:attachEnvironment",
   getSandboxCosts: "runnerHost:sandboxes:costs",
   getSandboxCost: "runnerHost:sandboxes:cost",
+  getSandbox: "runnerHost:sandboxes:get",
   getSandboxCatalogue: "runnerHost:sandboxes:catalogue",
   // traycer-server's Traycer model catalog, for a sandbox's model picker.
   getTraycerModels: "runnerHost:traycer:models",
@@ -131,18 +135,6 @@ export const RunnerHostInvoke = {
   runSandboxVerb: "runnerHost:sandboxes:verb",
   getSandboxAutomation: "runnerHost:sandboxes:automation:get",
   openSandboxAutomation: "runnerHost:sandboxes:automation:open",
-  // A bot's Slack app (traycer-server `/api/slack/apps/*`), for the same
-  // reason as the sandbox control plane.
-  readSlackApp: "runnerHost:slackApps:read",
-  getSlackAppManifest: "runnerHost:slackApps:manifest",
-  registerSlackApp: "runnerHost:slackApps:register",
-  mintSlackAppInstallUrl: "runnerHost:slackApps:installUrl",
-  disconnectSlackApp: "runnerHost:slackApps:disconnect",
-  setSlackAppDms: "runnerHost:slackApps:dms",
-  // A bot's settings (`/api/bots/*`), for the same reason.
-  updateBotRunSettings: "runnerHost:bots:updateRunSettings",
-  updateBotReplyMode: "runnerHost:bots:updateReplyMode",
-  deleteBot: "runnerHost:bots:delete",
   // The secrets broker (authn), from Electron main for the same reason.
   getSandboxGrants: "runnerHost:sandboxSecrets:grants",
   getTeamEnvironment: "runnerHost:environments:team",
@@ -234,7 +226,17 @@ export const RunnerHostInvoke = {
   perWindowStateCapabilities: "runnerHost:windows:perWindowState:capabilities",
   perWindowStateUpdate: "runnerHost:windows:perWindowState:update",
   perWindowStateClear: "runnerHost:windows:perWindowState:clear",
+  draftImagesPut: "runnerHost:draftImages:put",
+  draftImagesGet: "runnerHost:draftImages:get",
+  draftImagesList: "runnerHost:draftImages:list",
+  draftImagesClearCompleted: "runnerHost:draftImages:clearCompleted",
+  draftImagesCollect: "runnerHost:draftImages:collect",
+  draftImagesAnswer: "runnerHost:draftImages:answer",
   authSessionGet: "runnerHost:windows:authSession:get",
+  authSessionReadAccountRetirements:
+    "runnerHost:authSession:readAccountRetirements",
+  authSessionAcknowledgeAccountRetirements:
+    "runnerHost:authSession:acknowledgeAccountRetirements",
   authSessionSet: "runnerHost:windows:authSession:set",
   authSessionRestoreLocal: "runnerHost:windows:authSession:restoreLocal",
   authSessionRevoke: "runnerHost:windows:authSession:revoke",
@@ -307,6 +309,21 @@ export const RunnerHostInvoke = {
   appUpdateResolveCompatRecovery: "runnerHost:appUpdate:resolveCompatRecovery",
   globalShortcutsGetSnapshot: "runnerHost:globalShortcuts:getSnapshot",
   globalShortcutsSet: "runnerHost:globalShortcuts:set",
+  // The person's choices kept in files by the main process
+  // (`desktop-state-types.ts`): one invoke per operation. Each operation
+  // that changes state runs whole, file work included, in arrival order.
+  desktopStateOpen: "runnerHost:desktopState:open",
+  desktopStateSetItem: "runnerHost:desktopState:setItem",
+  desktopStateRemoveItem: "runnerHost:desktopState:removeItem",
+  desktopStateSaveConfirmed: "runnerHost:desktopState:saveConfirmed",
+  desktopStateSetPins: "runnerHost:desktopState:setPins",
+  desktopStateSetClearTime: "runnerHost:desktopState:setClearTime",
+  desktopStateMarkSeen: "runnerHost:desktopState:markSeen",
+  desktopStateAwaitDurable: "runnerHost:desktopState:awaitDurable",
+  desktopStateImportLegacy: "runnerHost:desktopState:importLegacy",
+  desktopStateClear: "runnerHost:desktopState:clear",
+  desktopStateAdmission: "runnerHost:desktopState:admission",
+  desktopStateLoadAccount: "runnerHost:desktopState:loadAccount",
   systemPreferencesAccentColor: "runnerHost:systemPreferences:accentColor",
   systemPreferencesAppearance: "runnerHost:systemPreferences:appearance",
   systemPreferencesAccessibilityTheme:
@@ -476,6 +493,7 @@ export const RunnerHostInvoke = {
   browserViewGuestFrameRehideResult:
     "runnerHost:browserView:guest:frameRehideResult",
   browserViewPagePromptAnswer: "runnerHost:browserView:pagePrompt:answer",
+  browserViewPasskeyPickerAnswer: "runnerHost:browserView:passkeyPicker:answer",
   browserViewGuestHeldInputReport:
     "runnerHost:browserView:guest:heldInputReport",
   browserViewAgentFocusReport: "runnerHost:browserView:agentFocus:report",
@@ -500,6 +518,10 @@ export const RunnerHostInvoke = {
   // the ledger, which is what reaches the hosts that were not connected
   // (universal-sign-in decision 6).
   browserViewForgetLogins: "runnerHost:browserView:forgetLogins",
+  // A task stopped being editable in this window: main closes that task's
+  // real tabs in the sending window, and acts on nothing else in the message.
+  browserViewCloseRealTabsOfTask:
+    "runnerHost:browserView:realTabs:closeForTask",
   // "Clear" on one row of Settings > Browser. Main confirms it and main sends
   // the `clearSite` frames: it is forget-all one domain at a time as far as a
   // host's slice is concerned, so a renderer may ask for it and may not
@@ -575,7 +597,16 @@ export const RunnerHostEvent = {
   epicVisibilityChange: "runnerHost:event:windows:epicVisibility:change",
   windowVisibilityChange: "runnerHost:event:windows:windowVisibility:change",
   perWindowStateChange: "runnerHost:event:windows:perWindowState:change",
+  draftImagesPrepare: "runnerHost:event:draftImages:prepare",
+  draftImagesSettled: "runnerHost:event:draftImages:settled",
   authSessionChange: "runnerHost:event:windows:authSession:change",
+  /**
+   * Display of an interactive attempt. Not a session change: main relays it
+   * and does not store it as the committed session.
+   */
+  authPresentation: "runnerHost:event:windows:authPresentation",
+  /** Main accepted retirement and names the account's renderer-local buckets. */
+  authAccountRetired: "runnerHost:event:windows:authAccountRetired",
   /**
    * A terminal verdict loss, fanned to EVERY window.
    *
@@ -645,6 +676,8 @@ export const RunnerHostEvent = {
   browserViewGuestFrameRehideRequested:
     "runnerHost:event:browserView:guest:frameRehideRequested",
   browserViewPagePromptChange: "runnerHost:event:browserView:pagePrompt:change",
+  browserViewPasskeyPickerChange:
+    "runnerHost:event:browserView:passkeyPicker:change",
   browserViewGuestInputHeld: "runnerHost:event:browserView:guest:inputHeld",
   browserViewAgentFocusSignal: "runnerHost:event:browserView:agentFocus:signal",
   browserViewNativeTabStatusChange:
@@ -675,6 +708,16 @@ export const RunnerHostEvent = {
   // Native-tab PiP capture frames (`started` / `frame` / `stalled`).
   pipCaptureFrame: "runnerHost:event:pipCapture:frame",
   globalShortcutsChange: "runnerHost:event:globalShortcuts:change",
+  // Every applied desktop state change; an account's records only to the
+  // windows bound to that account.
+  desktopStateChange: "runnerHost:event:desktopState:change",
+  desktopStateAdmission: "runnerHost:event:desktopState:admission",
+  // Keys of the undelivered sends another window or main changed.
+  undeliveredSendsChange: "runnerHost:event:undeliveredSends:change",
+  // Every landing draft's Send in flight, after main changed them.
+  landingDraftRetirementsChange:
+    "runnerHost:event:landingDraftRetirements:change",
+  landingSendsChange: "runnerHost:event:landingSends:change",
   // Selection-authority broadcasts. THREE kinds, each emission carrying its
   // own unique authority revision, so one high-water mark per client totally
   // orders all three (see `selection-authority-ipc.ts`).
@@ -726,6 +769,16 @@ export const RunnerHostSync = {
   // Whether this build can save a recording of the music: true only in dev and
   // staging. Elsewhere the recording channels are not registered at all.
   soundtrackRecordingAvailable: "runnerHost:sync:soundtrackRecordingAvailable",
+  // The desktop's only copy of a message sent before it was delivered
+  // (`undelivered-sends-store.ts`): every read and write is one synchronous
+  // call, answered once the change is on disk.
+  undeliveredSends: "runnerHost:sync:undeliveredSends",
+  // The landing drafts with a Send in flight (`landing-send-store.ts`): a
+  // stamp or a settlement is answered once it is on disk.
+  landingSends: "runnerHost:sync:landingSends",
+  // The clear revision main had accepted when this document began, read once
+  // by its preload: a clear above it happened during the document's life.
+  desktopStateNoticeFrom: "runnerHost:sync:desktopStateNoticeFrom",
 } as const;
 
 type RunnerHostInvokeChannel =

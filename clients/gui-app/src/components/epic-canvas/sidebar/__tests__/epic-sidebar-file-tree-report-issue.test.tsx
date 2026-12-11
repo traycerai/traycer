@@ -161,7 +161,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 }));
 
 vi.mock("@/hooks/worktree/use-latest-conversation-workspace-seed", () => ({
-  useLatestConversationWorkspaceSeed: () => null,
+  useLatestConversationWorkspaceSeed: () => ({ seed: null, pending: false }),
 }));
 
 vi.mock("@/hooks/worktree/use-worktree-get-binding-query", () => ({
@@ -493,6 +493,18 @@ vi.mock("@/components/epic-canvas/sidebar/file-tree-workspace-picker", () => ({
 
 import { EpicLeftPanelHost } from "@/components/epic-canvas/sidebar/epic-sidebar";
 
+import { bindAccountPreferences } from "@/lib/persist/preference-storage";
+import { releaseRetiredAccountLocally } from "@/providers/account-preference-edge";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  requestFileTreeReveal,
+  useFileTreeRevealStore,
+} from "@/stores/file-tree/file-tree-reveal-store";
+import {
+  tabSurfaceKey,
+  useSurfaceHostSelectionStore,
+} from "@/stores/host/surface-host-selection-store";
+
 const TAB_ID = "tab-1";
 const EPIC_ID = "epic-1";
 
@@ -583,6 +595,48 @@ describe("epic sidebar file-tree workspace picker persistence", () => {
       </QueryClientProvider>,
     );
   }
+
+  it("drops a queued Reveal in Sidebar when its account lifetime ends before routing", () => {
+    const accountId = "alice";
+    const pinKey = tabSurfaceKey("file-tree", TAB_ID);
+    const target = {
+      hostId: "host-2",
+      workspacePath: "/work/repo",
+      filePath: "main.ts",
+    };
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: {
+        userId: accountId,
+        userName: "Alice",
+        email: "alice@example.com",
+      },
+    });
+    bindAccountPreferences({ accountId, legacyEmail: null });
+    try {
+      renderPanel();
+      act(() => {
+        requestFileTreeReveal(TAB_ID, target);
+        releaseRetiredAccountLocally({ accountId, legacyEmail: null });
+      });
+      expect(
+        useSurfaceHostSelectionStore.getState().selections[pinKey],
+      ).toBeUndefined();
+      expect(
+        useFileTreeRevealStore.getState().requestsByViewTabId[TAB_ID],
+      ).toBeUndefined();
+
+      act(() => requestFileTreeReveal(TAB_ID, target));
+      expect(useSurfaceHostSelectionStore.getState().selections[pinKey]).toBe(
+        "host-2",
+      );
+    } finally {
+      useFileTreeRevealStore.setState({ requestsByViewTabId: {} });
+      useSurfaceHostSelectionStore.getState().resetForTests();
+      bindAccountPreferences(null);
+      useAuthStore.setState(useAuthStore.getInitialState());
+    }
+  });
 
   it("keeps the picker when NO workspace resolves", () => {
     // Zero rows is what a host that cannot answer resolves to, so the panel

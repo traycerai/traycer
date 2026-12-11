@@ -21,13 +21,20 @@ export interface EnvironmentMoveHost {
   ) => Promise<EnvironmentMoveOutcomeAnswer>;
 }
 
-/** `personal` is the exact read the plan was drawn against; null for a give. */
+/**
+ * `personal` is the exact read the plan was drawn against; null for a give.
+ * `savesExecutables`: the plan was read asking for the computer's own
+ * executables to move, and the caller saves the ones staged before the
+ * acceptance is posted.
+ */
 export interface EnvironmentMoveAcceptance {
   readonly hostId: string;
   readonly target: EnvironmentOperationTarget;
   readonly planHash: string;
   readonly keyChoices: readonly EnvironmentMoveStaysChoice[];
   readonly personal: EnvironmentMovePersonal;
+  readonly providerKeysInUse?: EnvironmentMoveStageRequest["providerKeysInUse"];
+  readonly savesExecutables: boolean;
 }
 
 /** `plan_changed`: the computer staged a list other than the one read, so nothing was accepted. */
@@ -71,27 +78,39 @@ function stagedAsAccepted(
 
 const SIGN_IN_CHANGED = { kind: "sign_in_changed" } as const;
 
-function isNotAwaiting(error: unknown): boolean {
+/** The computer has no move waiting for a word: its attempt has moved on, or there is none. */
+export function isMoveNotAwaiting(error: unknown): boolean {
   return error instanceof HostRpcError && error.code === "E_MOVE_NOT_AWAITING";
 }
 
 /**
  * The computer moves itself; the app never asks it to record the consent. Once a
  * call answers, nothing more is sent or reported unless `cloud`'s sign-in is current.
+ * `beforeAcceptance` runs with the stage's answer once the staged plan is the one the
+ * person accepted, and before the acceptance is posted: a stage that fails, cannot
+ * reach Traycer or answers a changed plan runs nothing, and a step that fails posts
+ * no acceptance.
  */
 export async function runEnvironmentMove(
   host: EnvironmentMoveHost,
   cloud: EnvironmentCloud,
   accepted: EnvironmentMoveAcceptance,
+  beforeAcceptance: (staged: EnvironmentMoveStageResponse) => Promise<void>,
 ): Promise<EnvironmentMoveResult> {
   try {
     const staged = await host.stage({
       target: accepted.target,
       keyChoices: [...accepted.keyChoices],
       personal: accepted.personal,
+      ...(accepted.providerKeysInUse === undefined
+        ? {}
+        : { providerKeysInUse: accepted.providerKeysInUse }),
+      savesExecutables: accepted.savesExecutables,
     });
     if (!cloud.onOriginSignIn()) return SIGN_IN_CHANGED;
     if (!stagedAsAccepted(staged, accepted)) return { kind: "plan_changed" };
+    await beforeAcceptance(staged);
+    if (!cloud.onOriginSignIn()) return SIGN_IN_CHANGED;
     const acceptance = await recordMoveAcceptance(
       cloud,
       accepted.hostId,
@@ -108,7 +127,7 @@ export async function runEnvironmentMove(
     return { kind: "started", outcome };
   } catch (error) {
     if (!cloud.onOriginSignIn()) return SIGN_IN_CHANGED;
-    if (isNotAwaiting(error)) return { kind: "not_awaiting" };
+    if (isMoveNotAwaiting(error)) return { kind: "not_awaiting" };
     throw error;
   }
 }

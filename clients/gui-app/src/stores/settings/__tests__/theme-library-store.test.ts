@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { wcagContrast } from "culori";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 import { createThemeFromPreset } from "@/lib/themes/theme-library";
 import type {
@@ -43,13 +44,13 @@ describe("useThemeLibraryStore", () => {
   beforeEach(resetStore);
   afterEach(resetStore);
 
-  it("saves a draft, selects it for its appearance, and cancels drafts", () => {
+  it("saves a draft, selects it for its appearance, and cancels drafts", async () => {
     const light = theme("light-theme", "light");
     const store = useThemeLibraryStore.getState();
     store.setDraft(light);
     expect(useThemeLibraryStore.getState().draft).toBe(light);
 
-    expect(store.saveTheme(light)).toBe(true);
+    expect(await store.saveTheme(light)).toBe(true);
     expect(useThemeLibraryStore.getState().draft).toBeNull();
     expect(useThemeLibraryStore.getState().selected.light).toBe(light.id);
 
@@ -58,7 +59,41 @@ describe("useThemeLibraryStore", () => {
     expect(useThemeLibraryStore.getState().draft).toBeNull();
   });
 
-  it("keeps state unchanged when durable storage reports quota failure", () => {
+  it.each(["save", "reset"] as const)(
+    "preserves a newer draft when a queued %s completes",
+    async (operation) => {
+      const first = theme("original", "light");
+      const latest = { ...first, name: "Unsaved name" };
+      // The save waits until the test lets it reach storage.
+      const persisted = Promise.withResolvers<undefined>();
+      const original = preferenceStorage.saveOperation.bind(preferenceStorage);
+      const save = vi
+        .spyOn(preferenceStorage, "saveOperation")
+        .mockImplementation(async (key, version, change) => {
+          await persisted.promise;
+          return original(key, version, change);
+        });
+      const state = useThemeLibraryStore.getState();
+      try {
+        state.setDraft(first);
+        const pending =
+          operation === "save" ? state.saveTheme(first) : state.resetLibrary();
+        expect(save).toHaveBeenCalledOnce();
+        state.setDraft(latest);
+        persisted.resolve(undefined);
+        expect(await pending).toBe(true);
+        expect(useThemeLibraryStore.getState().draft).toBe(latest);
+        expect(useThemeLibraryStore.getState().themes).toEqual(
+          operation === "save" ? [first] : [],
+        );
+      } finally {
+        persisted.resolve(undefined);
+        save.mockRestore();
+      }
+    },
+  );
+
+  it("keeps state unchanged when durable storage reports quota failure", async () => {
     const originalWindowStorage = window.localStorage;
     const originalGlobalStorage = globalThis.localStorage;
     const storage: Storage = {
@@ -82,7 +117,7 @@ describe("useThemeLibraryStore", () => {
 
     try {
       expect(
-        useThemeLibraryStore.getState().saveTheme(theme("quota", "dark")),
+        await useThemeLibraryStore.getState().saveTheme(theme("quota", "dark")),
       ).toBe(false);
       expect(useThemeLibraryStore.getState().themes).toEqual([]);
       expect(useThemeLibraryStore.getState().error).toBe(
@@ -107,7 +142,7 @@ describe("useThemeLibraryStore", () => {
     );
   });
 
-  it("preserves saved themes and preferences when retired glass storage is rewritten", () => {
+  it("preserves saved themes and preferences when retired glass storage is rewritten", async () => {
     const saved = theme("saved-theme", "dark");
     window.localStorage.setItem(
       PERSIST_KEY,
@@ -126,7 +161,7 @@ describe("useThemeLibraryStore", () => {
     );
 
     expect(
-      useThemeLibraryStore
+      await useThemeLibraryStore
         .getState()
         .setAppearancePreference({ contrast: 120 }),
     ).toBe(true);
@@ -150,18 +185,18 @@ describe("useThemeLibraryStore", () => {
     expect(rewritten.panelAnimationDuration).toBe(250);
   });
 
-  it("blocks writes until corrupt storage is explicitly reset", () => {
+  it("blocks writes until corrupt storage is explicitly reset", async () => {
     const saved = theme("saved", "light");
-    expect(useThemeLibraryStore.getState().saveTheme(saved)).toBe(true);
+    expect(await useThemeLibraryStore.getState().saveTheme(saved)).toBe(true);
     window.localStorage.setItem(PERSIST_KEY, "not-json");
 
     expect(
-      useThemeLibraryStore.getState().saveTheme(theme("blocked", "dark")),
+      await useThemeLibraryStore.getState().saveTheme(theme("blocked", "dark")),
     ).toBe(false);
     expect(useThemeLibraryStore.getState().themes).toEqual([saved]);
     expect(window.localStorage.getItem(PERSIST_KEY)).toBe("not-json");
 
-    expect(useThemeLibraryStore.getState().resetLibrary()).toBe(true);
+    expect(await useThemeLibraryStore.getState().resetLibrary()).toBe(true);
     expect(useThemeLibraryStore.getState().themes).toEqual([]);
     expect(useThemeLibraryStore.getState().selected).toEqual({
       light: null,
@@ -170,11 +205,11 @@ describe("useThemeLibraryStore", () => {
     expect(window.localStorage.getItem(PERSIST_KEY)).not.toBe("not-json");
   });
 
-  it("preserves corrupt storage and state when reset cannot write", () => {
+  it("preserves corrupt storage and state when reset cannot write", async () => {
     const originalWindowStorage = window.localStorage;
     const originalGlobalStorage = globalThis.localStorage;
     const saved = theme("saved", "light");
-    expect(useThemeLibraryStore.getState().saveTheme(saved)).toBe(true);
+    expect(await useThemeLibraryStore.getState().saveTheme(saved)).toBe(true);
     originalWindowStorage.setItem(PERSIST_KEY, "not-json");
 
     const storage: Storage = {
@@ -197,7 +232,7 @@ describe("useThemeLibraryStore", () => {
     });
 
     try {
-      expect(useThemeLibraryStore.getState().resetLibrary()).toBe(false);
+      expect(await useThemeLibraryStore.getState().resetLibrary()).toBe(false);
       expect(useThemeLibraryStore.getState().themes).toEqual([saved]);
       expect(useThemeLibraryStore.getState().selected).toEqual({
         light: saved.id,
@@ -214,27 +249,27 @@ describe("useThemeLibraryStore", () => {
     }
   });
 
-  it("tracks independent light and dark selections and rejects a mismatched mode", () => {
+  it("tracks independent light and dark selections and rejects a mismatched mode", async () => {
     const light = theme("light-theme", "light");
     const dark = theme("dark-theme", "dark");
-    expect(useThemeLibraryStore.getState().saveThemes([light, dark])).toBe(
-      true,
-    );
+    expect(
+      await useThemeLibraryStore.getState().saveThemes([light, dark]),
+    ).toBe(true);
     expect(useThemeLibraryStore.getState().selected).toEqual({
       light: light.id,
       dark: dark.id,
     });
 
-    expect(useThemeLibraryStore.getState().selectTheme("light", dark.id)).toBe(
-      false,
-    );
+    expect(
+      await useThemeLibraryStore.getState().selectTheme("light", dark.id),
+    ).toBe(false);
     expect(useThemeLibraryStore.getState().selected.light).toBe(light.id);
-    expect(useThemeLibraryStore.getState().selectTheme("dark", dark.id)).toBe(
-      true,
-    );
+    expect(
+      await useThemeLibraryStore.getState().selectTheme("dark", dark.id),
+    ).toBe(true);
   });
 
-  it("replaces every variant in an imported collection and clears obsolete selections", () => {
+  it("replaces every variant in an imported collection and clears obsolete selections", async () => {
     const collection = { id: "vsix:fixture.pack", name: "Fixture pack" };
     const oldLight = { ...theme("old-light", "light"), collection };
     const oldDark = { ...theme("old-dark", "dark"), collection };
@@ -259,7 +294,7 @@ describe("useThemeLibraryStore", () => {
     );
 
     expect(
-      useThemeLibraryStore
+      await useThemeLibraryStore
         .getState()
         .installThemes(
           [replacementLight, replacementDark],
@@ -277,20 +312,22 @@ describe("useThemeLibraryStore", () => {
     });
   });
 
-  it("keeps a sibling when a single JSON variant updates by ID", () => {
+  it("keeps a sibling when a single JSON variant updates by ID", async () => {
     const collection = { id: "json:pair", name: "JSON pair" };
     const light = { ...theme("json-light", "light"), collection };
     const dark = { ...theme("json-dark", "dark"), collection };
-    expect(useThemeLibraryStore.getState().saveThemes([light, dark])).toBe(
-      true,
-    );
+    expect(
+      await useThemeLibraryStore.getState().saveThemes([light, dark]),
+    ).toBe(true);
 
     const updatedLight = {
       ...light,
       colors: { primary: "#abcdefff" },
     };
     expect(
-      useThemeLibraryStore.getState().installThemes([updatedLight], [], null),
+      await useThemeLibraryStore
+        .getState()
+        .installThemes([updatedLight], [], null),
     ).toBe(true);
 
     expect(useThemeLibraryStore.getState().themes).toEqual([
@@ -299,7 +336,7 @@ describe("useThemeLibraryStore", () => {
     ]);
   });
 
-  it("replaces only listed VSIX collections in a mixed import", () => {
+  it("replaces only listed VSIX collections in a mixed import", async () => {
     const collectionA = { id: "vsix:a", name: "A" };
     const collectionB = { id: "vsix:b", name: "B" };
     const oldA = { ...theme("old-a", "dark"), collection: collectionA };
@@ -314,7 +351,7 @@ describe("useThemeLibraryStore", () => {
     };
     const json = theme("plain-json", "light");
     expect(
-      useThemeLibraryStore
+      await useThemeLibraryStore
         .getState()
         .saveThemes([oldA, oldAOther, oldB, oldBOther, json]),
     ).toBe(true);
@@ -325,7 +362,7 @@ describe("useThemeLibraryStore", () => {
       collection: collectionA,
     };
     expect(
-      useThemeLibraryStore
+      await useThemeLibraryStore
         .getState()
         .installThemes([updatedJson, replacementA], [collectionA.id], null),
     ).toBe(true);
@@ -340,10 +377,12 @@ describe("useThemeLibraryStore", () => {
     expect(themes).toContainEqual(updatedJson);
   });
 
-  it("rejects an import when durable storage changed without a storage event", () => {
+  it("rejects an import when durable storage changed without a storage event", async () => {
     const collection = { id: "vsix:stale", name: "Stale" };
     const original = { ...theme("stale", "dark"), collection };
-    expect(useThemeLibraryStore.getState().saveTheme(original)).toBe(true);
+    expect(await useThemeLibraryStore.getState().saveTheme(original)).toBe(
+      true,
+    );
     const incoming = {
       ...original,
       colors: { primary: "#abcdefff" },
@@ -364,7 +403,7 @@ describe("useThemeLibraryStore", () => {
     );
 
     expect(
-      useThemeLibraryStore
+      await useThemeLibraryStore
         .getState()
         .installThemes([incoming], [collection.id], baseline),
     ).toBe(false);
@@ -374,7 +413,7 @@ describe("useThemeLibraryStore", () => {
     );
   });
 
-  it("repairs an imported v1 theme's collapsed borders on migration to v2, and leaves a preset-derived one untouched", () => {
+  it("repairs an imported v1 theme's collapsed borders on migration to v2, and leaves a preset-derived one untouched", async () => {
     const base = createThemeFromPreset("neutral", "light");
     // A realistic non-null `syntax` - the provenance marker the VS Code
     // import path populates - so this fixture genuinely exercises the
@@ -421,7 +460,7 @@ describe("useThemeLibraryStore", () => {
     // triggers the v1 -> v2 migration and asserts its result through
     // `readLibrary()`'s one seam.
     expect(
-      useThemeLibraryStore
+      await useThemeLibraryStore
         .getState()
         .setAppearancePreference({ contrast: 100 }),
     ).toBe(true);

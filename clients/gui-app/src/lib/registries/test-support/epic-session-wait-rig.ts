@@ -27,6 +27,7 @@ import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/e
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { RETURN_TO_TARGET_STABILITY_MS } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import { beginPendingChatCreation } from "@/lib/chats/pending-chat-creations";
 import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
@@ -58,6 +59,7 @@ import {
   type PoolTaskTransportSpy,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import { closeDenied } from "@/lib/registries/test-support/pool-task-tab-fixture";
+import { registerRecordingBodyEditorHandoff } from "@/lib/registries/test-support/recording-body-editor-handoff";
 import { tapRuntimeWorkerFatals } from "@/lib/registries/test-support/runtime-worker-fatal-tap";
 import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
 import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
@@ -320,10 +322,14 @@ export interface WaitRig {
   computerDies(computer: WaitRigComputer): void;
   /** The candidate session the controller opened at that index, with no lane opened. */
   candidateAt(sessionIndex: number): WaitRigComputer;
+  /** Opens a candidate's records lane without publishing a task status. */
+  candidatePublishesRecords(computer: WaitRigComputer): void;
   /** The pool's task state changes: a record is revised and the lane sends it. */
   poolTaskStateChanges(artifactId: string): Promise<void>;
   /** The computer goes away: the pool serves the task again. */
   computerGoesAway(): void;
+  /** Publish the same selection authority snapshot again. */
+  republishSelection(): void;
   /**
    * The pool's new session opens its task and serves every open document from
    * the copy the pool holds.
@@ -559,6 +565,7 @@ export async function openWaitRig(options: {
       },
     ],
     readyComputers: [COMPUTER_HOST_ID],
+    authenticatedSessions: true,
   });
   openTestEpicTab(tabId, epicId, "Wait task");
   controller.attachSurface(epicId, tabId);
@@ -605,6 +612,34 @@ export async function openWaitRig(options: {
         .getState()
         .acquireArtifactBodyLease(artifactId);
       const unmount = shownBy.observeMountedBody?.(artifactId);
+      let unregisterHandoff: (() => void) | null = null;
+      let unsubscribeForBody: (() => void) | null = null;
+      let registering = false;
+      const ensureHandoff = (): boolean => {
+        if (unregisterHandoff !== null) return true;
+        if (registering) return false;
+        if (shownBy.store.getState().getArtifactFragment(artifactId) === null)
+          return false;
+        registering = true;
+        try {
+          const registration = registerRecordingBodyEditorHandoff(
+            shownBy,
+            artifactId,
+            () => true,
+          );
+          unregisterHandoff = () => registration.unregister();
+          unsubscribeForBody?.();
+          unsubscribeForBody = null;
+          return true;
+        } finally {
+          registering = false;
+        }
+      };
+      if (!ensureHandoff()) {
+        const subscribe = shownBy.store.subscribe;
+        unsubscribeForBody = subscribe.call(shownBy.store, ensureHandoff);
+        ensureHandoff();
+      }
       const stopWriter = shownBy.registerBodyWriter?.(
         artifactId,
         () => undefined,
@@ -612,10 +647,13 @@ export async function openWaitRig(options: {
       tile.handle = shownBy;
       tile.release = () => {
         stopWriter?.();
+        unsubscribeForBody?.();
+        unregisterHandoff?.();
         unmount?.();
         releaseLease();
       };
       releasePrevious();
+      ensureHandoff();
     }
   };
   onTestFinished(() => {
@@ -628,19 +666,26 @@ export async function openWaitRig(options: {
   const flush = async (): Promise<void> => {
     for (let pass = 0; pass < 6; pass += 1) {
       await act(async () => {
-        for (const worker of spy.workers) {
-          if (poolReadsParked && worker === spy.workers.at(1)) continue;
-          const pending = { done: false };
-          const flushed = worker.flush().finally(() => {
-            pending.done = true;
-          });
-          // A round of the pipe ends on a timer, which a fake clock must be
-          // moved to; a real clock would wait for it instead.
-          while (vi.isFakeTimers() && !pending.done) {
-            await vi.advanceTimersByTimeAsync(0);
-          }
-          await flushed;
+        const workers = spy.workers.filter(
+          (worker) => !poolReadsParked || worker !== spy.workers.at(1),
+        );
+        if (!vi.isFakeTimers()) {
+          for (const worker of workers) await worker.flush();
+          return;
         }
+        // Each independent pipe settles at a timer boundary; advance them together.
+        const pending = { done: false };
+        const flushed = Promise.all(
+          workers.map((worker) => worker.flush()),
+        ).finally(() => {
+          pending.done = true;
+        });
+        for (let tick = 0; !pending.done; tick += 1) {
+          if (tick === 100)
+            throw new Error("the wait rig worker pipe did not settle");
+          await vi.advanceTimersByTimeAsync(1);
+        }
+        await flushed;
       });
     }
     followTiles();
@@ -961,7 +1006,7 @@ export async function openWaitRig(options: {
       if (explicit) controller.openOnOriginalHost(epicId);
       else {
         authority.connectComputer(COMPUTER_HOST_ID);
-        authority.finishReturnDamping();
+        authority.advance(RETURN_TO_TARGET_STABILITY_MS);
       }
       return openCandidate(sessionIndex);
     },
@@ -969,7 +1014,7 @@ export async function openWaitRig(options: {
       if (explicit) controller.openOnOriginalHost(epicId);
       else {
         authority.connectComputer(COMPUTER_HOST_ID);
-        authority.finishReturnDamping();
+        authority.advance(RETURN_TO_TARGET_STABILITY_MS);
       }
       await waitFor(() => expect(spy.sessions).toHaveLength(sessionIndex + 1));
       const session = spy.sessions.at(sessionIndex);
@@ -994,6 +1039,16 @@ export async function openWaitRig(options: {
         epoch: `${name}-computer-${String(sessionIndex)}`,
         index: sessionIndex,
       };
+    },
+    candidatePublishesRecords: (computer) => {
+      const { session } = computer;
+      assertPoolTaskLanes(session, "expected the candidate lanes");
+      act(() => {
+        session.state.onConnectionStatus("open", null, null, null);
+        session.state.onSnapshot(
+          stateSnapshot(computer.epoch, artifactIds, []),
+        );
+      });
     },
     poolTaskStateChanges: async (artifactId) => {
       assertPoolTaskLanes(poolSession, "expected the pool's lanes");
@@ -1021,11 +1076,14 @@ export async function openWaitRig(options: {
       act(() => poolSession.state.onDelta(frame));
       await flush();
     },
+    republishSelection: () => {
+      authority.advance(0);
+    },
     computerGoesAway: () => {
       authority.goCold(COMPUTER_HOST_ID);
     },
     poolServesAgain: async (sessionIndex) => {
-      await waitFor(() => expect(spy.sessions).toHaveLength(sessionIndex + 1));
+      await waitFor(() => expect(spy.sessions.at(sessionIndex)).toBeDefined());
       const session = spy.sessions.at(sessionIndex);
       assertTestFixture(session, "expected the pool's new session");
       poolEpoch = `${name}-pool-${String(sessionIndex)}`;

@@ -171,6 +171,7 @@ const stagedSource: StagedHostInstallSource = {
   stagingDir: "/tmp/staging",
   archivePath: "/tmp/staging/archive.tar.gz",
   archiveIsTemporary: true,
+  acquiredFromLocalSource: false,
   executablePath: "/tmp/staging/traycer-host",
   version: "2.0.0",
   runtimeVersion: null,

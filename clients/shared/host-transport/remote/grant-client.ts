@@ -813,20 +813,31 @@ const MEMBERSHIP_REFUSED: AttachGrantProvision = {
   context: "",
 };
 
-/**
- * Never sends `purpose`. A revoked computer (403) and remote access off
- * (403 `remote_access_off`) keep their own answers.
- */
+/** Never sends `purpose`. A revoked computer (403) keeps its own answer. */
 export async function mintRelayPassWithHostTokenViaHttp(
   authnBaseUrl: string,
   hostId: string,
   signInToken: string,
 ): Promise<RelayPassMintOutcome> {
+  return mintRelayPassWithHostTokenViaHttpWithSignal(
+    authnBaseUrl,
+    hostId,
+    signInToken,
+    null,
+  );
+}
+
+export async function mintRelayPassWithHostTokenViaHttpWithSignal(
+  authnBaseUrl: string,
+  hostId: string,
+  signInToken: string,
+  signal: AbortSignal | null,
+): Promise<RelayPassMintOutcome> {
   const answer = await postHostRoute(
     hostRouteUrl(authnBaseUrl, hostId, "attach-grant"),
     signInToken,
     JSON.stringify({ role: "client", session_grant_version: 2 }),
-    null,
+    signal,
   );
   if (answer.kind === "unavailable")
     return {

@@ -61,8 +61,10 @@ vi.mock("electron", () => {
 });
 
 vi.mock("../../app/logger", () => ({
-  log: { info: vi.fn(), warn: vi.fn() },
+  log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
   describeLogError: (error: unknown) => String(error),
+  isDebugEnabled: () => false,
+  sanitizeLogFields: (fields: unknown) => fields,
 }));
 
 vi.mock("../../app/cert-trust", () => ({
@@ -83,8 +85,8 @@ vi.mock("../../browser-view/browser-view-manager", () => ({
 
     clearCertificateError(): void {}
 
-    recreateNativeTabsOnCurrentPartition(): Promise<void> {
-      return Promise.resolve();
+    recreateNativeTabsOnCurrentPartition(): Promise<readonly never[]> {
+      return Promise.resolve([]);
     }
 
     dispose(): void {}
@@ -94,7 +96,11 @@ vi.mock("../../browser-view/browser-view-manager", () => ({
 vi.mock("../../browser-view/browser-session", () => {
   const fakeSession = { partition: "persist:traycer-browser" };
   return {
-    BROWSER_VIEW_PARTITION: "persist:traycer-browser",
+    browserPrimaryRemovalGeneration: () => 0,
+    browserPrimaryUnsentRemovalSites: () => [],
+    browserPrimarySiteRemovedSince: () => false,
+    durablePrimaryPartition: () => "persist:traycer-browser",
+    setBrowserPrimaryAccount: vi.fn(() => true),
     BROWSER_VIEW_EPHEMERAL_PARTITION: "traycer-browser-ephemeral",
     createBrowserViewWebPreferences: vi.fn(() => ({})),
     cancelBrowserViewDownload: vi.fn(),
@@ -106,6 +112,7 @@ vi.mock("../../browser-view/browser-session", () => {
     isBrowserPrimaryProfileClearInProgress: vi.fn(() => false),
     onBrowserPrimaryProfileDelta: vi.fn(() => () => undefined),
     onBrowserViewCertificateError: vi.fn(),
+    onBrowserViewPasskeyRequest: vi.fn(),
     onBrowserViewDownloadChange: vi.fn(),
     partitionForProfile: vi.fn(() => "persist:traycer-browser"),
     readBrowserViewPendingCertificateError: vi.fn(() => null),
@@ -134,6 +141,8 @@ vi.mock("../../browser-sessions/browser-sessions-owner", () => ({
     closeWindow(): void {}
 
     send(): void {}
+
+    reportGuestsClosed(): void {}
 
     capturePrimaryProfileOnEveryHost(): Promise<number> {
       fixture.captureCalls += 1;
@@ -176,6 +185,7 @@ vi.mock("../../browser-view/storage/browser-storage-state", () => ({
     }),
   ),
   clearBrowserSite: vi.fn(() => Promise.resolve()),
+  browserStorageCookies: vi.fn(() => []),
   cookieKeyId: (key: {
     readonly domain: string;
     readonly name: string;

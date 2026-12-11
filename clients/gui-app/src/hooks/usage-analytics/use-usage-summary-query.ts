@@ -5,10 +5,12 @@ import type {
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { UsageOwnerScope } from "@traycer/protocol/host/usage-analytics/schemas";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { getViewerTimeZone } from "@/lib/usage-analytics/viewer-timezone";
 import { USAGE_SUMMARY_RESPONSE_TIMEOUT_MS } from "@/lib/usage-analytics/usage-summary-timing";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 
 /**
  * The window picker offers 7/30/90; 365 is the activity heatmap's fixed
@@ -66,6 +68,18 @@ export function buildUsageSummaryRequest(input: {
    * than stripping it and the whole read fails.
    */
   readonly plane: "local-only" | null;
+  /**
+   * `host.usage.summary@3.0`'s owner scope: whose usage the read covers.
+   * `null` = every owner the viewer can read, which the host accepts only on
+   * a read scoped by `epicId` or `chatId`; an account-wide read names an
+   * environment or `{ kind: "none" }` and is refused otherwise.
+   *
+   * Name an environment only to a host that negotiated `@3.0`
+   * (`negotiatedUsageTakesOwnerScope` in `lib/usage-plane-admission.ts`): the
+   * downgrade to an older major refuses it. `none` and `null` downgrade to
+   * the read an older host always served.
+   */
+  readonly owner: UsageOwnerScope | null;
 }): UsageSummaryRequest {
   return {
     timezone: getViewerTimeZone(),
@@ -79,6 +93,7 @@ export function buildUsageSummaryRequest(input: {
     // downgrade path, which REFUSES a request carrying the selector, reads
     // `!== undefined` to decide.
     plane: input.plane ?? undefined,
+    owner: input.owner,
   };
 }
 
@@ -108,8 +123,9 @@ export function useUsageSummaryForClient(
   enabled: boolean,
   poll: boolean,
 ): UseQueryResult<UsageSummaryResponse, HostRpcError> {
+  const viewerId = useCloudChatViewerId();
   return useHostQuery<HostRpcRegistry, "host.usage.summary">({
-    cacheKeyIdentity: undefined,
+    cacheKeyIdentity: [viewerId],
     client,
     method: "host.usage.summary",
     responseTimeoutMs: USAGE_SUMMARY_RESPONSE_TIMEOUT_MS,

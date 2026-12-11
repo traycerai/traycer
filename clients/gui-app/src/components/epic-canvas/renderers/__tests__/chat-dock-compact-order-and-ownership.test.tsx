@@ -149,6 +149,7 @@ import {
   useLayoutStore,
 } from "@/stores/layout/layout-store";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
+import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 
 const EPIC_ID = "epic-1";
 const TAB_ID = "tab-1";
@@ -217,9 +218,11 @@ function surfacesProps(patch: {
     runtime: { snapshotLoaded: true },
     access: {
       isViewer: false,
+      sandboxesReadOnly: false,
       isCopy: false,
       canAct: true,
       readOnlyNotice: null,
+      messageInput: true,
     },
     turn: {
       activeTurnStatus: null,
@@ -294,7 +297,6 @@ function surfacesProps(patch: {
       workspaceAvailability: WORKSPACE_COMPOSER_READY,
       onClone: () => undefined,
       onContinueOnTeamHosts: () => undefined,
-      suggestedPrompt: undefined,
     },
     todo: null,
     restoreContext: {
@@ -324,7 +326,7 @@ function tile(props: ChatLowerInteractionSurfacesProps): ReactElement {
 }
 
 function renderSurfaces(props: ChatLowerInteractionSurfacesProps) {
-  return render(tile(props));
+  return render(tile(props), { wrapper: WithTestQueryClient });
 }
 
 beforeEach(() => {

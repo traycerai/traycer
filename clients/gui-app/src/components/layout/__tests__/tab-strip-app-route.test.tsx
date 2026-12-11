@@ -61,6 +61,12 @@ vi.mock("@/components/layout/bridges/notification-focus-bridge", () => ({
 vi.mock("@/components/layout/bridges/notification-emission-controller", () => ({
   NotificationEmissionController: () => null,
 }));
+// Always mounted by RootComponent, and it reports the screen in front to the
+// runner host. This harness has no RunnerHostProvider, so stub it like the
+// other shell bridges.
+vi.mock("@/components/layout/bridges/visible-screen-publisher", () => ({
+  VisibleScreenPublisher: () => null,
+}));
 vi.mock("@/hooks/notifications/use-app-icon-badge", () => ({
   useAppIconBadge: () => undefined,
 }));
@@ -134,9 +140,10 @@ vi.mock("@/hooks/epic/use-epic-pin-local-home-support", () => ({
 }));
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
+  const client = { getActiveHostId: () => null };
   return {
     ...actual,
-    useHostClient: () => ({ getActiveHostId: () => null }),
+    useHostClient: () => client,
     useAuthService: () => ({
       revalidateCurrentContextAfterInvalidation: () => Promise.resolve(null),
     }),
@@ -150,15 +157,6 @@ vi.mock("@/components/layout/bridges/tray-open-epic-bridge", () => ({
 // computer's host through a <HostRuntimeProvider> this tree does not build.
 vi.mock("@/components/settings/move/environment-sheets-host", () => ({
   EnvironmentSheetsHost: () => null,
-}));
-// The app shell's Tracy entry resolves the main bot through the host runtime
-// too. Unmounted, it fixes no bot, so the strip draws no entry.
-vi.mock("@/components/layout/tabs/tracy-entry-controller", () => ({
-  TracyEntryController: () => null,
-}));
-// The voice layer resolves the runner host the same way, so it stays unmounted.
-vi.mock("@/components/layout/voice/call-controller", () => ({
-  CallController: () => null,
 }));
 
 // The shell's two-finger history swipe reads the desktop bridge through the
@@ -281,8 +279,8 @@ vi.mock("@/components/layout/root-landing-page", () => ({
 }));
 
 function resetStores(): void {
-  // The header strip these cases navigate from: the shipped left strip is
-  // side-tab-strip.test.tsx.s subject.
+  // A saved top placement, which the desktop draws as the left task list these
+  // cases navigate from.
   useLayoutStore.setState({
     ...DEFAULT_LAYOUT_SNAPSHOT,
     arrangement: {
@@ -380,6 +378,7 @@ describe("app route tab-strip navigation", () => {
       search: {
         focusedAt: undefined,
         focusArtifactId: undefined,
+        focusAgentPublicId: undefined,
         focusThreadId: undefined,
         migrationSource: undefined,
         focusPaneId: undefined,
@@ -398,6 +397,7 @@ describe("app route tab-strip navigation", () => {
       search: {
         focusedAt: undefined,
         focusArtifactId: undefined,
+        focusAgentPublicId: undefined,
         focusThreadId: undefined,
         migrationSource: undefined,
         focusPaneId: undefined,
@@ -409,18 +409,5 @@ describe("app route tab-strip navigation", () => {
     await waitFor(() => {
       expect(router.state.location.pathname).toBe(`/draft/${draftId}`);
     });
-  });
-  it("draws the header's own hairline baseline", async () => {
-    const epicTabId = useEpicCanvasStore
-      .getState()
-      .openEpicTab("epic-current", "Current Epic");
-    renderAppAt(`/epics/epic-current/${epicTabId}`);
-    await screen.findByTestId("epic-route-session-body");
-
-    const headerClassTokens = screen
-      .getByTestId("app-header")
-      .className.split(/\s+/);
-    expect(headerClassTokens).toContain("after:bg-border/90");
-    expect(headerClassTokens).toContain("after:h-px");
   });
 });

@@ -30,6 +30,10 @@ export function useProvidersCancelLoginForClient(
 ): CancelLoginMutationResult {
   return useHostScopedMutationForClient(client, {
     method: "providers.cancelLogin",
+    requiredHostMethodVersion: (request) =>
+      request.holderId === null
+        ? null
+        : { method: "providers.cancelLogin", version: { major: 1, minor: 2 } },
     mutationKey: providersMutationKeys.cancelLogin(),
     errorMessage: "Couldn't cancel the sign-in flow.",
     invalidateMethods: [],

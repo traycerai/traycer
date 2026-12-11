@@ -21,10 +21,12 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
+  HostMethodVersionUnsatisfiedError,
   HostRpcError,
   toHostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useHostMutation } from "@/hooks/host/use-host-query";
+import { CREATE_CHAT_ANNOTATION_REQUIREMENT } from "@/lib/host/read-negotiated-method-version";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import {
@@ -39,6 +41,7 @@ import {
   toastRequestedRecordWrite,
 } from "@/lib/epics/record-write-outcome-toast";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { refuseChatOnOlderComputer } from "@/lib/bots-in-tasks/older-computer";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { epicMutationKeys } from "@/lib/query-keys";
@@ -81,6 +84,8 @@ import {
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { readCachedChatPublicationId } from "@/hooks/chats/use-chat-publication-targets";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
+import { blobClientOnPress, writePressEnded } from "@/hooks/use-write-press";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
 /**
@@ -275,8 +280,11 @@ export function useEpicCreateChatForHostClient(
 }
 
 /**
- * A durable sandbox dispatch can settle after sign-out. Its caller records the
- * original account's receipt; these lifecycle effects belong only to that account.
+ * A durable sandbox dispatch finishes for the account that queued it and never
+ * goes out under another (`sendsAsQueueOwner`), each send asked on `client`:
+ * the create, and the resend after its images are uploaded again. It can
+ * settle after sign-out; its caller records the original account's receipt,
+ * and these lifecycle effects belong only to that account.
  */
 export function useEpicCreateChatForPendingSandbox(
   client: HostClient<HostRpcRegistry> | null,
@@ -290,6 +298,9 @@ function useCreateChatForClient(
   ownerFence: { readonly ownerUserId: string | null } | null,
 ) {
   const queryClient = useQueryClient();
+  // Read with no await before the send it guards takes its context.
+  const ownerAway = (): boolean =>
+    ownerFence !== null && !sendsAsQueueOwner(client, ownerFence.ownerUserId);
   return useHostMutation<
     HostRpcRegistry,
     "epic.createChat",
@@ -298,11 +309,12 @@ function useCreateChatForClient(
   >({
     client,
     method: "epic.createChat",
+    requiredHostMethodVersion: (params) =>
+      (params.initialMessage?.browserAnnotations?.length ?? 0) > 0
+        ? CREATE_CHAT_ANNOTATION_REQUIREMENT
+        : null,
     mapVariables: (params) => {
-      if (
-        ownerFence !== null &&
-        ownerFence.ownerUserId !== currentProfileUserId()
-      ) {
+      if (ownerAway()) {
         throw new HostRpcError({
           code: "RPC_ERROR",
           message:
@@ -313,6 +325,7 @@ function useCreateChatForClient(
         });
       }
       const clientHostId = client?.getActiveHostId() ?? null;
+      refuseChatOnOlderComputer(params.epicId, params.hostId);
       if (clientHostId !== params.hostId) {
         throw new HostRpcError({
           code: "RPC_ERROR",
@@ -336,33 +349,50 @@ function useCreateChatForClient(
     // modal creates close on submit. This retry is different: the host already
     // said it created nothing because attachment bytes were missing. Repair
     // those bytes and send the identical request, with no new chat or message.
-    resolveResponse: async (response, variables, redispatch) => {
-      if (
-        ownerFence !== null &&
-        ownerFence.ownerUserId !== currentProfileUserId()
-      )
-        return response;
+    resolveResponse: async (response, variables, redispatch, press) => {
+      if (ownerAway()) return response;
       if (response.refusal?.kind !== "missing-attachment-bytes") {
         return response;
       }
+      const finish = (result: typeof response): typeof response => {
+        if (
+          result.refusal?.kind === "missing-attachment-bytes" &&
+          !ownerAway() &&
+          !writePressEnded(press)
+        ) {
+          reportEpicCreateRefusal(
+            result.refusal,
+            client?.getActiveHostId() ?? null,
+          );
+        }
+        return result;
+      };
       const hostId = client?.getActiveHostId() ?? null;
-      if (client === null || hostId === null) return response;
+      if (client === null || hostId === null) return finish(response);
       const content = variables.initialMessage?.content ?? null;
-      if (content === null) return response;
+      if (content === null) return finish(response);
       const hashes = hashOnlyImageHashes(content);
-      if (hashes.length === 0) return response;
+      if (hashes.length === 0) return finish(response);
       // Retracted before the re-upload, exactly as on `epic.create`'s twin:
       // this refusal is the only evidence the client gets that its ack memo is
       // wrong, and a hash whose re-upload fails here must not keep reading as
       // confirmed to the next message that carries it.
       invalidateDraftBlobConfirmations(hostId, hashes);
-      await putDraftBlobs(hostId, client, hashes, currentDraftBlobOwnerId());
-      if (
-        ownerFence !== null &&
-        ownerFence.ownerUserId !== currentProfileUserId()
-      )
-        return response;
-      return redispatch();
+      // The press's own legs: once its sign-in ends, no image goes out.
+      try {
+        await putDraftBlobs(
+          hostId,
+          blobClientOnPress(press, client),
+          hashes,
+          currentDraftBlobOwnerId(),
+        );
+      } catch (error: unknown) {
+        if (writePressEnded(press)) return finish(response);
+        throw error;
+      }
+      if (writePressEnded(press)) return finish(response);
+      if (ownerAway()) return response;
+      return finish(await redispatch());
     },
     options: {
       mutationKey: epicMutationKeys.createChat(),
@@ -371,11 +401,7 @@ function useCreateChatForClient(
         ownerUserId: currentProfileUserId(),
       }),
       onSuccess: (data, params, ctx) => {
-        if (
-          ownerFence !== null &&
-          ownerFence.ownerUserId !== currentProfileUserId()
-        )
-          return;
+        if (ownerAway()) return;
         // A REFUSAL ARRIVES HERE, not in `onError`, and it has to be read
         // BEFORE anything treats this body as a created chat. `@1.2` gave
         // `epic.createChat` a `refusal` key it has never had, and the released
@@ -391,7 +417,8 @@ function useCreateChatForClient(
         // belongs to the caller, which is the only side that knows what it
         // registered.
         if (data.refusal !== undefined) {
-          reportEpicCreateRefusal(data.refusal, ctx.hostId);
+          if (data.refusal.kind !== "missing-attachment-bytes")
+            reportEpicCreateRefusal(data.refusal, ctx.hostId);
           clearEpicCreateSeedPending(params.epicId, params.chatId);
           return;
         }
@@ -419,11 +446,7 @@ function useCreateChatForClient(
         invalidateEpicChatRecords(queryClient, ctx.hostId);
       },
       onError: (error, variables) => {
-        if (
-          ownerFence !== null &&
-          ownerFence.ownerUserId !== currentProfileUserId()
-        )
-          return;
+        if (ownerAway()) return;
         releaseCreatedChat(variables);
         // Beside `releaseCreatedChat` and for the same reason: nothing else
         // would ever remove a deferred modal create's marker entry. No tile
@@ -432,6 +455,11 @@ function useCreateChatForClient(
         // rejection that can have armed a timer is a lifecycle throw inside the
         // `onSuccess` above, AFTER the arm, and this clear cancels it.
         clearEpicCreateSeedPending(variables.epicId, variables.chatId);
+        if (
+          ownerFence !== null &&
+          error instanceof HostMethodVersionUnsatisfiedError
+        )
+          return;
         if (isInlineForkRefusal(error)) return;
         // A step inside an operation that recovers from it, not the end of
         // one: the clone-on-host-switch flow narrates the history downgrade

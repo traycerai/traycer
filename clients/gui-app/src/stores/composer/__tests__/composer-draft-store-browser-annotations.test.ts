@@ -1,3 +1,4 @@
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { del as idbDel, get as idbGet, set as idbSet } from "idb-keyval";
 
@@ -11,7 +12,7 @@ import { markLandingDraftsReady } from "@/lib/composer/landing-image-gc";
 import {
   hasLandingImageBytes,
   imageHashKeys,
-  putImage,
+  startImageWrite,
 } from "@/lib/composer/landing-image-store";
 import {
   drainImages,
@@ -154,7 +155,7 @@ describe("composer draft store browserAnnotations", () => {
       sessionId: "session-add",
       comment: "Make the heading larger",
     });
-    const hash = await putImage(stub.png);
+    const hash = await putAndEnd(startImageWrite(), stub.png);
     expect(hasLandingImageBytes(hash)).toBe(true);
 
     const record = {
@@ -304,7 +305,7 @@ describe("composer draft store browserAnnotations", () => {
       sessionId: "session-persist",
       comment: "survives relaunch",
     });
-    const hash = await putImage(stub.png);
+    const hash = await putAndEnd(startImageWrite(), stub.png);
     const persistedRecord = {
       kind: "browser-annotation" as const,
       annotationId: stub.payload.annotationId,

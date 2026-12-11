@@ -1,9 +1,9 @@
-// The configuration, MCP, policy, history and plans methods answered by authn
-// directly, in the shapes the host's forwarder answered.
+// The configuration, MCP, policy and plans methods answered by authn directly,
+// in the shapes the host's forwarder answered. The history is
+// `configuration-hosts.ts`'s.
 import { z } from "zod";
 import {
   environmentConfigurationRevisionResponseSchema,
-  environmentHistoryResponseSchema,
   type environmentConfigurationMcpServerDeleteRequestSchema,
   type environmentConfigurationMcpServerSetEnabledRequestSchema,
   type EnvironmentConfigurationItemDeleteRequest,
@@ -16,8 +16,6 @@ import {
   type EnvironmentConfigurationPolicyPutRequest,
   type EnvironmentConfigurationRevisionResponse,
   type EnvironmentConfigurationWriteResponse,
-  type EnvironmentHistoryRequest,
-  type EnvironmentHistoryResponse,
   type EnvironmentPlansListResponse,
   type EnvironmentPlansUnlinkResponse,
 } from "@traycer/protocol/host/environment/configuration-contracts";
@@ -28,6 +26,7 @@ import type {
 import {
   ITEM_ROUTE_KINDS,
   MANAGED_PROFILE_IDENTITY_CAPABILITY,
+  managedProfileEntryId,
   authnHarnessConnectionsResponseSchema,
   authnHarnessDisconnectResponseSchema,
   authnItemConflictSchema,
@@ -54,9 +53,12 @@ import {
   readSettingsWithCapabilities,
   sendSettings,
   settingsRefusal,
+  writeSettingsForHost,
   type EnvironmentAnswer,
   type EnvironmentCloud,
 } from "./environment-cloud";
+import { readConfigurationHistory } from "./configuration-hosts";
+import { isHostNotBound } from "./expected-host";
 
 function mutationOutcome(answer: EnvironmentAnswer): {
   outcome: "saved" | "forbidden" | "refused";
@@ -85,57 +87,105 @@ export async function readConfigurationRevision(
   );
 }
 
+/** `capabilities` is what this reader declares to authn; none reads the released value shapes. */
 export async function readConfigurationItems(
   cloud: EnvironmentCloud,
   environmentId: string,
+  capabilities: readonly string[],
 ): Promise<EnvironmentConfigurationItemsResponse> {
-  const pages = await Promise.all(
-    ITEM_ROUTE_KINDS.map(async (kind) => {
-      const answer = await sendSettings(
-        cloud,
-        "GET",
-        `${environmentPath(environmentId)}/items?kind=${encodeURIComponent(kind)}`,
-        null,
-      );
-      // An older authn has no route for a newer kind: that kind has no rows, and every
-      // other kind still reads.
-      if (
-        answer.status === 400 &&
-        errorBodyCode(answer.body) === "kind_not_item_route"
-      ) {
-        return { items: [] };
-      }
-      return parseSettings(answer, authnItemsResponseSchema);
-    }),
+  return readConfigurationItemsWithSettlement(
+    cloud,
+    environmentId,
+    false,
+    capabilities,
   );
-  return { items: pages.flatMap((page) => page.items) };
+}
+
+export async function readConfigurationItemsSettled(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+): Promise<EnvironmentConfigurationItemsResponse> {
+  return readConfigurationItemsWithSettlement(cloud, environmentId, true, []);
+}
+
+async function readConfigurationItemsWithSettlement(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  settleAll: boolean,
+  capabilities: readonly string[],
+): Promise<EnvironmentConfigurationItemsResponse> {
+  const reads = ITEM_ROUTE_KINDS.map(async (kind) => {
+    const path = `${environmentPath(environmentId)}/items?kind=${encodeURIComponent(kind)}`;
+    const answer =
+      capabilities.length === 0
+        ? await sendSettings(cloud, "GET", path, null)
+        : await readSettingsWithCapabilities(cloud, path, capabilities);
+    // An older authn has no route for a newer kind: that kind has no rows, and every
+    // other kind still reads.
+    if (
+      answer.status === 400 &&
+      errorBodyCode(answer.body) === "kind_not_item_route"
+    ) {
+      return { items: [] };
+    }
+    return parseSettings(answer, authnItemsResponseSchema);
+  });
+  if (!settleAll) {
+    const pages = await Promise.all(reads);
+    return { items: pages.flatMap((page) => page.items) };
+  }
+  const results = await Promise.allSettled(reads);
+  const failures = results.flatMap((result) =>
+    result.status === "rejected" ? [result.reason] : [],
+  );
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures);
+  return {
+    items: results.flatMap((result) =>
+      result.status === "fulfilled" ? result.value.items : [],
+    ),
+  };
+}
+
+/**
+ * Which row a refused put named: a rename's renamed row (`from`, moved or
+ * gone) or the row at the put's own address (`key`; for a rename, its new
+ * name is taken). Null for an answer that is not a refusal.
+ */
+export interface ConfigurationItemPutRefusal {
+  readonly refusedAt: "from" | "key" | null;
+}
+
+interface ItemWriteAnswer {
+  readonly response: EnvironmentConfigurationItemWriteResponse;
+  /** The row a 409 named; null for a gone row and for every other answer. */
+  readonly conflicting: AuthnItemRow | null;
 }
 
 async function itemWriteOutcome(
   cloud: EnvironmentCloud,
   environmentId: string,
   kind: string,
-  key: string,
   answer: EnvironmentAnswer,
-): Promise<EnvironmentConfigurationItemWriteResponse> {
-  if (answer.status === 403) return { outcome: "forbidden" };
+): Promise<ItemWriteAnswer> {
+  if (answer.status === 403)
+    return { response: { outcome: "forbidden" }, conflicting: null };
   if (answer.status === 409) {
     const conflict = authnItemConflictSchema.safeParse(answer.body);
     if (conflict.success) {
       const current = conflict.data.current;
-      if (current === null) return { outcome: "conflict", current: null };
+      if (current === null)
+        return {
+          response: { outcome: "conflict", current: null },
+          conflicting: null,
+        };
       let changedBy: string | null = null;
       try {
-        const query = new URLSearchParams({ subject: `${kind}:${key}` });
-        const history = parseSettings(
-          await sendSettings(
-            cloud,
-            "GET",
-            `${environmentPath(environmentId)}/history?${query.toString()}`,
-            null,
-          ),
-          environmentHistoryResponseSchema,
-        );
+        // The row the refusal named: for a rename, either side.
+        const history = await readConfigurationHistory(cloud, {
+          environmentId,
+          subject: { kind, key: current.key },
+        });
         const matching = history.entries.filter(
           (entry) => entry.at === current.updatedAt && entry.actor !== null,
         );
@@ -145,56 +195,121 @@ async function itemWriteOutcome(
         // A missing actor label must not hide the authoritative conflict.
       }
       return {
-        outcome: "conflict",
-        current: {
-          revision: current.revision,
-          changedBy,
-          changedAt: current.updatedAt,
+        response: {
+          outcome: "conflict",
+          current: {
+            revision: current.revision,
+            changedBy,
+            changedAt: current.updatedAt,
+          },
         },
+        conflicting: current,
       };
     }
   }
-  if (answer.status === 204) return { outcome: "saved", revision: null };
+  if (answer.status === 204)
+    return {
+      response: { outcome: "saved", revision: null },
+      conflicting: null,
+    };
   const written = parseSettings(answer, authnItemWriteResponseSchema);
-  return { outcome: "saved", revision: written.revision };
+  return {
+    response: { outcome: "saved", revision: written.revision },
+    conflicting: null,
+  };
+}
+
+/** A rename's refusal is its renamed row's when authn names that row, or no row (it is gone). */
+function refusalOf(
+  answer: ItemWriteAnswer,
+  from: EnvironmentConfigurationItemPutRequest["from"],
+): ConfigurationItemPutRefusal["refusedAt"] {
+  if (answer.response.outcome !== "conflict") return null;
+  if (from === null) return "key";
+  const row = answer.conflicting;
+  return row === null || (row.key === from.key && row.os === from.os)
+    ? "from"
+    : "key";
+}
+
+/** One row's put or delete. */
+export type ConfigurationItemWrite =
+  | {
+      readonly method: "PUT";
+      readonly request: EnvironmentConfigurationItemPutRequest;
+    }
+  | {
+      readonly method: "DELETE";
+      readonly request: EnvironmentConfigurationItemDeleteRequest;
+    };
+
+function sendItemWrite(
+  cloud: EnvironmentCloud,
+  { method, request }: ConfigurationItemWrite,
+  hostId: string | null,
+): Promise<EnvironmentAnswer> {
+  const { environmentId, kind, ...body } = request;
+  const path = `${environmentPath(environmentId)}/items/${encodeURIComponent(kind)}`;
+  // Only a rename names `from`: an authn from before renames refuses a body
+  // that carries it, and a plain put must still reach that one.
+  const sent = Object.fromEntries(
+    Object.entries({ ...body, upload: null }).filter(
+      ([field, value]) => field !== "from" || value !== null,
+    ),
+  );
+  return hostId === null
+    ? sendSettings(cloud, method, path, sent)
+    : writeSettingsForHost(cloud, method, path, sent, hostId);
 }
 
 export async function putConfigurationItem(
   cloud: EnvironmentCloud,
   request: EnvironmentConfigurationItemPutRequest,
-): Promise<EnvironmentConfigurationItemWriteResponse> {
-  const { environmentId, kind, ...body } = request;
-  return itemWriteOutcome(
+): Promise<
+  EnvironmentConfigurationItemWriteResponse & ConfigurationItemPutRefusal
+> {
+  const answer = await itemWriteOutcome(
     cloud,
-    environmentId,
-    kind,
-    body.key,
-    await sendSettings(
-      cloud,
-      "PUT",
-      `${environmentPath(environmentId)}/items/${encodeURIComponent(kind)}`,
-      { ...body, upload: null },
-    ),
+    request.environmentId,
+    request.kind,
+    await sendItemWrite(cloud, { method: "PUT", request }, null),
   );
+  return { ...answer.response, refusedAt: refusalOf(answer, request.from) };
 }
 
 export async function deleteConfigurationItem(
   cloud: EnvironmentCloud,
   request: EnvironmentConfigurationItemDeleteRequest,
 ): Promise<EnvironmentConfigurationItemWriteResponse> {
-  const { environmentId, kind, ...body } = request;
-  return itemWriteOutcome(
+  const answer = await itemWriteOutcome(
     cloud,
-    environmentId,
-    kind,
-    body.key,
-    await sendSettings(
-      cloud,
-      "DELETE",
-      `${environmentPath(environmentId)}/items/${encodeURIComponent(kind)}`,
-      { ...body, upload: null },
-    ),
+    request.environmentId,
+    request.kind,
+    await sendItemWrite(cloud, { method: "DELETE", request }, null),
   );
+  return answer.response;
+}
+
+/** An item write's answer, or authn's refusal of one whose computer left its environment. */
+export type ConfigurationItemWriteForHostAnswer =
+  | EnvironmentConfigurationItemWriteResponse
+  | { readonly outcome: "host_not_bound" };
+
+/**
+ * The same write, held to `hostId` still being in the write's environment
+ * when one is named. Authn's `host_not_bound` refusal is answered apart from
+ * any other 409.
+ */
+export async function writeConfigurationItemForHost(
+  cloud: EnvironmentCloud,
+  write: ConfigurationItemWrite,
+  hostId: string | null,
+): Promise<ConfigurationItemWriteForHostAnswer> {
+  const answer = await sendItemWrite(cloud, write, hostId);
+  if (isHostNotBound(answer.status, answer.body))
+    return { outcome: "host_not_bound" };
+  const { environmentId, kind } = write.request;
+  return (await itemWriteOutcome(cloud, environmentId, kind, answer)).response;
 }
 
 interface McpServerItem {
@@ -622,30 +737,6 @@ export async function putConfigurationPolicy(
   );
 }
 
-export async function readConfigurationHistory(
-  cloud: EnvironmentCloud,
-  request: EnvironmentHistoryRequest,
-): Promise<EnvironmentHistoryResponse> {
-  const query = new URLSearchParams();
-  if (request.subject !== null) {
-    query.set("subject", `${request.subject.kind}:${request.subject.key}`);
-  }
-  const history = parseSettings(
-    await sendSettings(
-      cloud,
-      "GET",
-      `${environmentPath(request.environmentId)}/history${query.size === 0 ? "" : `?${query.toString()}`}`,
-      null,
-    ),
-    environmentHistoryResponseSchema,
-  );
-  // The contract is newest first; authn lists oldest first. `toSorted` is stable.
-  return {
-    ...history,
-    entries: history.entries.toSorted((a, b) => b.at - a.at),
-  };
-}
-
 function planStatus(
   connection: AuthnHarnessConnection,
 ): "linked" | "pending" | "expired" | "empty" {
@@ -736,7 +827,7 @@ function managedProfileValue(
   return value.data;
 }
 
-/** authn never chains `mergedInto`, so one hop reaches the family's entry. */
+/** The binding of the family entry `profileId` belongs to. */
 export async function readManagedProfileBinding(
   cloud: EnvironmentCloud,
   environmentId: string,
@@ -753,17 +844,21 @@ export async function readManagedProfileBinding(
   );
   const own = managedProfileValue(items, harnessId, profileId);
   if (own === null) return null;
-  const entryProfileId = own.mergedInto ?? profileId;
+  const entryProfileId = managedProfileEntryId(own, profileId);
   const entry =
-    own.mergedInto === undefined
+    entryProfileId === profileId
       ? own
-      : managedProfileValue(items, harnessId, own.mergedInto);
+      : managedProfileValue(items, harnessId, entryProfileId);
   if (entry === null) return null;
   return {
     entryProfileId,
     bindingVersion: entry.bindingVersion ?? null,
     spendScopeKey: entry.spendScopeKey ?? null,
   };
+}
+
+function planUnlinkPath(environmentId: string, profileId: string): string {
+  return `${environmentPath(environmentId)}/secrets/harness-connections/${encodeURIComponent(profileId)}`;
 }
 
 export async function unlinkConfigurationPlan(
@@ -775,9 +870,39 @@ export async function unlinkConfigurationPlan(
   const answer = await sendSettings(
     cloud,
     "DELETE",
-    `${environmentPath(environmentId)}/secrets/harness-connections/${encodeURIComponent(profileId)}`,
+    planUnlinkPath(environmentId, profileId),
     { expectedBindingVersion },
   );
+  return planUnlinkOutcome(answer);
+}
+
+/**
+ * The same unlink, held to `hostId` still being in `environmentId` when one is
+ * named. Authn's `host_not_bound` refusal is answered apart from any other 409.
+ */
+export async function unlinkConfigurationPlanForHost(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  profileId: string,
+  expectedBindingVersion: number,
+  hostId: string | null,
+): Promise<
+  EnvironmentPlansUnlinkResponse | { readonly outcome: "host_not_bound" }
+> {
+  const path = planUnlinkPath(environmentId, profileId);
+  const body = { expectedBindingVersion };
+  const answer =
+    hostId === null
+      ? await sendSettings(cloud, "DELETE", path, body)
+      : await writeSettingsForHost(cloud, "DELETE", path, body, hostId);
+  if (isHostNotBound(answer.status, answer.body))
+    return { outcome: "host_not_bound" };
+  return planUnlinkOutcome(answer);
+}
+
+function planUnlinkOutcome(
+  answer: EnvironmentAnswer,
+): EnvironmentPlansUnlinkResponse {
   if (answer.status === 409)
     throw new EnvironmentCloudError(
       "invalid",

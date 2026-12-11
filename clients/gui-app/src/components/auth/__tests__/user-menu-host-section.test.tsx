@@ -35,14 +35,15 @@ import {
   type HostRpcRegistry,
 } from "@/lib/host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
-import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useTitleBarDragStore } from "@/stores/layout/title-bar-drag-store";
 import {
   hostOptionsFixture,
   hostScopeOptionFixture,
+  teamComputerOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
 import {
   useHostOptions,
@@ -72,6 +73,7 @@ const hostOptionsRef = vi.hoisted((): { value: HostOptions } => ({
     listsFailed: false,
     retryLists: () => undefined,
     nowMs: 0,
+    localHost: { running: false, settingUp: false, takingDown: false },
   },
 }));
 const makeActiveRef = vi.hoisted(
@@ -196,6 +198,7 @@ function makeMessengerFactory(): (args: {
             sessions: null,
             updatesExternallyManaged: null,
             previousExit: null,
+            recordsHub: false,
           }),
       },
     });
@@ -615,7 +618,6 @@ describe("<UserMenu /> host section", () => {
         label: "Offline",
         detail: null,
         tone: "idle",
-        live: false,
       },
     });
     hostOptionsRef.value = hostOptionsFixture({
@@ -654,6 +656,79 @@ describe("<UserMenu /> host section", () => {
     expect(nameAndStatus?.contains(screen.getByText("offline"))).toBe(true);
   });
 
+  it("checks the connecting selection while only the local host is listed", async () => {
+    const activeHostId = "preferred-remote";
+    const localHostId = "local-host";
+    hostOptionsRef.value = hostOptionsFixture({
+      hosts: [
+        hostScopeOptionFixture({
+          hostId: localHostId,
+          name: "This Mac",
+          isActive: true,
+        }),
+      ],
+      activeHostId: localHostId,
+    });
+    await openMenu();
+
+    act(() => {
+      useSelectionAuthorityStore.getState().applyKernelSnapshot({
+        attached: true,
+        preferredHostId: activeHostId,
+        targetHostId: activeHostId,
+        effectiveHostId: localHostId,
+        fleetMembership: {
+          accountId: "test-user",
+          complete: false,
+          hostIds: [localHostId],
+        },
+        leases: [{ hostId: localHostId, status: "ready", dead: null }],
+        servingPeer: null,
+        noPeerPresentation: null,
+        selectionRevision: 10,
+      });
+    });
+    const pending = screen.getByRole("menuitemradio", {
+      name: /Connecting/,
+      checked: true,
+    });
+    expect(pending.getAttribute("aria-disabled")).toBe("true");
+    expect(
+      screen.getByRole("menuitemradio", { name: /This Mac/, checked: false }),
+    ).toBeTruthy();
+    // B's auth projection can reach this window before B's fleet does.
+    act(() => {
+      useAuthStore
+        .getState()
+        .setSignedIn(
+          { userId: "account-b", userName: "B", email: "b@example.com" },
+          { userId: "account-b", username: "B" },
+          [],
+        );
+    });
+    expect(screen.queryByRole("menuitemradio", { checked: true })).toBeNull();
+
+    act(() => {
+      useSelectionAuthorityStore.getState().applyKernelSnapshot({
+        attached: true,
+        preferredHostId: null,
+        targetHostId: null,
+        effectiveHostId: null,
+        fleetMembership: {
+          accountId: "account-b",
+          complete: true,
+          hostIds: [],
+        },
+        leases: [],
+        servingPeer: null,
+        noPeerPresentation: null,
+        selectionRevision: 11,
+      });
+      hostOptionsRef.value = hostOptionsFixture({ hosts: [] });
+    });
+    expect(screen.queryByRole("menuitemradio", { checked: true })).toBeNull();
+  });
+
   it("bounds the host list while keeping account actions after it", async () => {
     const hosts = Array.from({ length: 15 }, (_, index) =>
       hostScopeOptionFixture({
@@ -668,7 +743,6 @@ describe("<UserMenu /> host section", () => {
                 label: "Offline",
                 detail: null,
                 tone: "idle",
-                live: false,
               },
             }
           : {}),
@@ -744,6 +818,31 @@ describe("<UserMenu /> host section", () => {
     expect(
       screen.queryByTestId("user-menu-host-option-sandbox-team"),
     ).toBeNull();
+  });
+
+  it("lists a team's computer only when it is this app's own computer", async () => {
+    const active = hostScopeOptionFixture({
+      hostId: "host-active",
+      isActive: true,
+      connectable: true,
+    });
+    hostOptionsRef.value = hostOptionsFixture({
+      hosts: [
+        active,
+        teamComputerOptionFixture("team-elsewhere", false),
+        teamComputerOptionFixture("team-local", true),
+        hostScopeOptionFixture({ hostId: "personal", kind: "personal" }),
+      ],
+      activeHostId: active.hostId,
+    });
+
+    await openMenu();
+
+    expect(
+      screen.queryByTestId("user-menu-host-option-team-elsewhere"),
+    ).toBeNull();
+    expect(screen.getByTestId("user-menu-host-option-team-local")).toBeTruthy();
+    expect(screen.getByTestId("user-menu-host-option-personal")).toBeTruthy();
   });
 
   it("leaves a team's sandbox out of the list while its registry row has not arrived", async () => {
@@ -1123,7 +1222,6 @@ describe("<UserMenu /> host section", () => {
           label: "Offline",
           detail: null,
           tone: "idle",
-          live: false,
         },
       });
       hostOptionsRef.value = hostOptionsFixture({
@@ -1170,7 +1268,6 @@ describe("<UserMenu /> host section", () => {
           label: "Offline",
           detail: null,
           tone: "idle",
-          live: false,
         },
       });
       hostOptionsRef.value = hostOptionsFixture({

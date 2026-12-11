@@ -239,6 +239,7 @@ function createBaseRunnerHost(): IRunnerHost {
     attachTaskEnvironment: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCost: () => Promise.resolve({ kind: "unauthorized" as const }),
+    getSandbox: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCosts: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCatalogue: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
@@ -254,20 +255,6 @@ function createBaseRunnerHost(): IRunnerHost {
       Promise.resolve({ kind: "unauthorized" as const }),
     openSandboxAutomation: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
-    readSlackApp: () => Promise.resolve({ kind: "unauthorized" as const }),
-    getSlackAppManifest: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
-    registerSlackApp: () => Promise.resolve({ kind: "unauthorized" as const }),
-    mintSlackAppInstallUrl: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
-    disconnectSlackApp: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
-    setSlackAppDms: () => Promise.resolve({ kind: "unauthorized" as const }),
-    updateBotRunSettings: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
-    updateBotReplyMode: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
-    deleteBot: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxGrants: () => Promise.resolve({ kind: "unauthorized" as const }),
     getTeamEnvironment: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
@@ -345,6 +332,7 @@ function createBaseRunnerHost(): IRunnerHost {
         }),
       delete: () => Promise.resolve(),
       deleteIfToken: () => Promise.resolve("kept" as const),
+      deleteIfAccount: () => Promise.resolve({ kind: "absent" as const }),
       subscribe: () => ({ dispose: () => undefined }),
       migrateLegacyCredentials: () =>
         Promise.resolve("identity-unknown" as const),
@@ -366,6 +354,7 @@ function createBaseRunnerHost(): IRunnerHost {
       Promise.resolve({ kind: "ok" as const, closedAt: null }),
     setVoiceSessionLive: () => Promise.resolve(),
     setVoiceSessionIndicator: () => Promise.resolve(),
+    reportVisibleScreen: () => undefined,
     requestHostRespawn: () => Promise.resolve({ kind: "restarted" as const }),
     forceRestartUnresponsiveHost: () =>
       Promise.resolve({ kind: "restarted" as const }),

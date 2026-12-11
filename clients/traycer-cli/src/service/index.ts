@@ -1,7 +1,19 @@
+import { withDataRootPaths } from "@traycer/protocol/config/data-root";
 import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
 import { platform as osPlatform } from "node:os";
 import { config } from "../config";
+import { decideUnattendedStart } from "../host/lifecycle-admission";
+import {
+  effectiveModeOf,
+  probeDesktopPresenceLiveness,
+  readDesktopPresence,
+  readHostLifecyclePolicy,
+} from "../host/lifecycle-files";
 import { createCliLogger } from "../logger";
+import {
+  verifyServiceMutationAuthority,
+  withServiceMutationAuthority,
+} from "./mutation-authority";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import type { CliInvocation } from "./cli-binary";
 import type { ServiceLabel } from "./label";
@@ -39,7 +51,11 @@ import {
   type StopIntentIdentity,
 } from "../host/stop-intent";
 import { findLiveIncumbentHost } from "../host/incumbent-check";
-import type { SpawnEvidenceBaseline } from "../host/spawn-evidence";
+import {
+  captureSpawnEvidenceBaseline,
+  collectSpawnEvidence,
+  type SpawnEvidenceBaseline,
+} from "../host/spawn-evidence";
 import type { ForegroundHostRun } from "../host/foreground-host-run";
 import { hostHomeDir } from "../store/paths";
 import { guardedHostStop } from "./guarded-host-stop";
@@ -98,6 +114,8 @@ export interface InstallServiceOptions {
 
 export interface UninstallServiceOptions {
   readonly label: ServiceLabel;
+  /** Full host uninstall can explicitly force the Windows teardown. */
+  readonly force?: true;
   /**
    * A host a person started in a terminal, found live under the caller's lock
    * (`findForegroundHostRun`). The uninstall removes the registration beside
@@ -260,6 +278,8 @@ export interface UpdateShutdownOptions {
 }
 
 export interface StopServiceOptions extends UpdateShutdownOptions {
+  /** The forced update can start the agent without recycling a confirmed successor. */
+  readonly restartForUpdate?: true;
   readonly force: boolean;
   /** Announces a granted strict stop immediately before commit. */
   readonly onBeforeCooperativeCommit?: BeforeCooperativeCommit;
@@ -284,7 +304,8 @@ export interface ServiceController {
   uninstall(options: UninstallServiceOptions): Promise<void>;
   status(label: ServiceLabel): Promise<ServiceStatus>;
   stop(label: ServiceLabel, options: StopServiceOptions): Promise<void>;
-  start(label: ServiceLabel): Promise<void>;
+  /** Windows uses dataRoot to recognize the task and verify the start. */
+  start(label: ServiceLabel, dataRoot: string): Promise<void>;
   restart(label: ServiceLabel): Promise<void>;
   /**
    * The identity that the OS service manager will actually launch for this
@@ -809,9 +830,9 @@ function withHomeBoundRegistration(
       if (!runsThisHome()) return { kind: "not-applicable" };
       return controller.retireCompetingRegistration(label);
     },
-    start: async (label) => {
+    start: async (label, dataRoot) => {
       if (!runsThisHome()) throw runsAnotherHome("service start", label);
-      return controller.start(label);
+      return controller.start(label, dataRoot);
     },
     restart: async (label) => {
       if (!runsThisHome()) throw runsAnotherHome("service restart", label);
@@ -936,6 +957,60 @@ export function createServiceController():
     details: { platform },
     exitCode: 1,
   });
+}
+
+/** Demand an unattended start while the migration owns the verified data location. */
+export async function startRelocatedHost(
+  label: ServiceLabel,
+  dataRoot: string,
+  verify: () => void,
+): Promise<boolean> {
+  return withDataRootPaths(dataRoot, () =>
+    withServiceMutationAuthority(
+      () => {
+        verify();
+        return Promise.resolve();
+      },
+      async () => {
+        const controller = createServiceController();
+        const status = await controller.status(label).catch(() => null);
+        await verifyServiceMutationAuthority();
+        if (status?.state === "running") return true;
+        const mode = effectiveModeOf(
+          await readHostLifecyclePolicy(label.environment),
+        );
+        const presence =
+          mode === "background"
+            ? null
+            : await readDesktopPresence(label.environment);
+        const liveness =
+          presence?.kind === "valid"
+            ? await probeDesktopPresenceLiveness(presence.record)
+            : null;
+        if (decideUnattendedStart(mode, liveness) === "park") {
+          await verifyServiceMutationAuthority();
+          return false;
+        }
+        const baseline =
+          osPlatform() === "win32"
+            ? await captureSpawnEvidenceBaseline(label.environment)
+            : null;
+        await controller.start(label, dataRoot);
+        const started = await controller.status(label).catch(() => null);
+        if (started === null) return false;
+        if (started.state === "running") return true;
+        const evidence =
+          baseline === null
+            ? null
+            : await collectSpawnEvidence(baseline, label.environment).catch(
+                () => null,
+              );
+        if (evidence?.kind === "terminal-marker")
+          throw new Error("The relocated host failed to start");
+        return false;
+      },
+    ),
+  );
 }
 
 /**

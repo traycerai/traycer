@@ -23,7 +23,7 @@ import {
   type ImagePreparationSession,
   type PreparedComposerImage,
 } from "@/lib/composer/composer-image-preparation";
-import { putImage } from "@/lib/composer/landing-image-store";
+import { startImageWrite } from "@/lib/composer/landing-image-store";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import { reserveLandingImageBudget } from "@/lib/composer/landing-image-budget";
 import { base64ToBytes } from "@/lib/composer/image-base64";
@@ -33,6 +33,7 @@ import {
   AnalyticsEvent,
   analyticsBlockerFromError,
 } from "@/lib/analytics";
+import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
 
 /**
  * Landing-composer paste/drop ingest. Accepted files are stored
@@ -71,7 +72,7 @@ import {
  * sees this batch's bytes charged. On a write failure, every started
  * read/write is awaited (`Promise.allSettled`, not `Promise.all`) before this
  * function releases and re-throws - a `Promise.all`-style short-circuit would
- * release while a slower sibling `putImage` is still landing bytes nothing
+ * release while a slower sibling `LandingImageWrite.put` is still landing bytes nothing
  * will ever reference.
  */
 async function landingImageAttrsFromFiles(
@@ -80,6 +81,7 @@ async function landingImageAttrsFromFiles(
   signal: AbortSignal,
   session: ImagePreparationSession,
 ): Promise<ComposerImageConversionResult> {
+  const write = startImageWrite();
   const trackRejected = (): void => {
     Analytics.getInstance().track(AnalyticsEvent.AttachmentRejected, {
       kind: "image",
@@ -104,10 +106,10 @@ async function landingImageAttrsFromFiles(
   // Reserve against this draft's roots (plus every other outstanding
   // reservation, landing paste or stash import) before storing bytes. A
   // capacity miss rejects only this attachment; GC never discards another
-  // draft to make room. The hash isn't known until `putImage` hashes the
+  // draft to make room. The hash isn't known until `LandingImageWrite.put` hashes the
   // bytes below, so each candidate reserves anonymously (see
   // `landing-image-budget.ts`). The charge is the PREPARED length, which is
-  // what `putImage` is about to store and what the node's `size` will report
+  // what `LandingImageWrite.put` is about to store and what the node's `size` will report
   // back to the budget's steady-state accounting.
   const reservation = reserveLandingImageBudget(
     draftId,
@@ -126,7 +128,7 @@ async function landingImageAttrsFromFiles(
   const settled = await Promise.allSettled(
     prepared.map(async (image, candidateIndex) => {
       signal.throwIfAborted();
-      const hash = await putImage(image.bytes);
+      const hash = await write.put(image.bytes);
       // These bytes are in the partition now, and whatever roots them charges
       // them from here on. Hand THIS candidate's slot over to the hash rather
       // than holding both until the slowest sibling finishes - that double
@@ -158,6 +160,7 @@ async function landingImageAttrsFromFiles(
     // Every started read/write above has now settled - only then release, so
     // a slower sibling write can never land after this reservation is gone.
     reservation.release();
+    write.end();
     throw rejected.reason;
   }
 
@@ -165,7 +168,16 @@ async function landingImageAttrsFromFiles(
   for (const result of settled) {
     if (result.status === "fulfilled") attrs.push(result.value);
   }
-  return { attrs, release: () => reservation.release() };
+  // `runImageIngest` calls this once insertion has decided the attrs' fate:
+  // until then the write holds every hash, including one whose put finished
+  // while a sibling's was still running.
+  return {
+    attrs,
+    release: () => {
+      reservation.release();
+      write.end();
+    },
+  };
 }
 
 export function useLandingComposerPaste(params: {
@@ -271,7 +283,7 @@ export function useLandingComposerPaste(params: {
               title: "Could not attach image",
               message: null,
               code: null,
-              source: "Chat composer",
+              source: "Composer",
             },
           );
         }
@@ -281,12 +293,17 @@ export function useLandingComposerPaste(params: {
     [disabled, draftId, preparationSession],
   );
   const fileAttach = useComposerFileAttachArgs(editorRef, fileRoute);
+  // A Start page waiting for this machine's host has no host to upload a file
+  // to or to read a path on: such gestures wait with the page; images, which
+  // need no host, still attach.
+  const hostStarting = useHostReadinessController().startPageAwaitingHost;
   return useComposerPasteEvents({
     imageIngest,
     insertAttrs,
     filePaths,
     captureImageInsertion: undefined,
     fileAttach,
+    hostStarting,
   });
 }
 
@@ -304,7 +321,7 @@ const MAX_PASTED_IMAGE_B64_LENGTH =
  * file pipeline does — encoded-length cap, `image/*` MIME, decode, the source
  * ceiling — but WITHOUT building a `File` or inserting, because the in-place
  * paste keeps the node in the document and only needs the raw bytes for the
- * background prepare + hash + `putImage` job. Preparation runs inside that job
+ * background prepare + hash + `LandingImageWrite.put` job. Preparation runs inside that job
  * (`startPendingImageIngest`), not here: this call is on the synchronous paste
  * path, which has to return a verdict per image before it can yield.
  */

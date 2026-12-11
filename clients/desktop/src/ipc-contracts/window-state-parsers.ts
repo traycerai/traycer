@@ -69,7 +69,7 @@ function parseJsonValueAtDepth(value: unknown, depth: number): ParsedJsonValue {
       const parsed = parseJsonValueAtDepth(entry, depth + 1);
       if (parsed === DEPTH_EXCEEDED) return DEPTH_EXCEEDED;
       if (parsed !== undefined) {
-        out[key] = parsed;
+        assignJsonProperty(out, key, parsed);
       }
     }
     return out;
@@ -87,10 +87,27 @@ export function parseJsonRecord(
   for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
     const parsed = parseJsonValue(entry);
     if (parsed !== undefined) {
-      out[key] = parsed;
+      assignJsonProperty(out, key, parsed);
     }
   }
   return out;
+}
+
+/**
+ * `__proto__` is an own data property when the sender kept one. Assignment
+ * would set the prototype instead, and `JSON.stringify` would then drop it.
+ */
+function assignJsonProperty(
+  out: Record<string, JsonValue>,
+  key: string,
+  value: JsonValue,
+): void {
+  Object.defineProperty(out, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
 }
 
 export function parseLandingDraft(
@@ -110,11 +127,19 @@ export function parseLandingDraft(
   // a non-null object `content`; a legacy prompt-only entry has no `content`
   // and is dropped — intended (no back-compat; dev feature).
   const content = parseJsonValue(obj.content);
+  // A device-only draft keeps its text in `deviceOnly`, its `content` null.
+  const deviceOnly = parseJsonValue(obj.deviceOnly) ?? null;
+  const deviceOnlyRow =
+    content === null &&
+    deviceOnly !== null &&
+    typeof deviceOnly === "object" &&
+    !Array.isArray(deviceOnly);
   if (
-    content === undefined ||
-    content === null ||
-    typeof content !== "object" ||
-    Array.isArray(content)
+    !deviceOnlyRow &&
+    (content === undefined ||
+      content === null ||
+      typeof content !== "object" ||
+      Array.isArray(content))
   ) {
     return null;
   }
@@ -124,7 +149,7 @@ export function parseLandingDraft(
   const sandboxSetupStage = parseJsonValue(obj.sandboxSetupStage);
   return {
     id: obj.id,
-    content,
+    content: content ?? null,
     selection: parseJsonValue(obj.selection) ?? null,
     lastTouchedAt:
       typeof obj.lastTouchedAt === "number" &&
@@ -135,13 +160,36 @@ export function parseLandingDraft(
     workspace: parseJsonValue(obj.workspace) ?? null,
     closed: typeof obj.closed === "boolean" ? obj.closed : null,
     ...(returnedSandbox === null ? {} : { returnedSandbox }),
+    ...(typeof obj.workspaceSeedPending === "boolean"
+      ? { workspaceSeedPending: obj.workspaceSeedPending }
+      : {}),
+    ...(typeof obj.ownershipEpoch === "string" && obj.ownershipEpoch.length > 0
+      ? { ownershipEpoch: obj.ownershipEpoch }
+      : {}),
+    ...(typeof obj.runSettingsKey === "string" && obj.runSettingsKey.length > 0
+      ? { runSettingsKey: obj.runSettingsKey }
+      : {}),
     ...(obj.accountFollowsDefault === true
       ? { accountFollowsDefault: true }
       : {}),
     ...(typeof obj.namedHostId === "string" && obj.namedHostId.length > 0
       ? { namedHostId: obj.namedHostId }
       : {}),
+    ...(typeof obj.mirrorHostId === "string" && obj.mirrorHostId.length > 0
+      ? { mirrorHostId: obj.mirrorHostId }
+      : {}),
+    ...(obj.localContentEdit === true ? { localContentEdit: true } : {}),
+    ...(typeof obj.localContentEditId === "string" &&
+    obj.localContentEditId.length > 0
+      ? { localContentEditId: obj.localContentEditId }
+      : {}),
+    ...(typeof obj.sendDuringEdit === "number" &&
+    Number.isSafeInteger(obj.sendDuringEdit)
+      ? { sendDuringEdit: obj.sendDuringEdit }
+      : {}),
+    ...(obj.retainedEdit === true ? { retainedEdit: true } : {}),
     ...(sandboxSetupFixFile === undefined ? {} : { sandboxSetupFixFile }),
+    ...(deviceOnlyRow ? { deviceOnly } : {}),
     ...(sandboxSetupOrigin === undefined ? {} : { sandboxSetupOrigin }),
     ...(sandboxSetupStage === undefined ? {} : { sandboxSetupStage }),
   };

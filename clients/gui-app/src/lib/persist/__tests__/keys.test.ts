@@ -14,7 +14,6 @@ import {
   epicCanvasKey,
   lastLocalHostIdKey,
   interviewDraftKey,
-  botBoxDraftsKey,
   surfaceHostSelectionKey,
   interviewDraftKeyPrefix,
   landingTerminalsKey,
@@ -142,10 +141,6 @@ describe("persist key builders — output-preserving against current source", ()
     expect(persistKey("feature-announcements")).toBe(
       "traycer-gui-app:feature-announcements",
     );
-    // Source: src/stores/hosts/host-access-prompts-store.ts
-    expect(persistKey("host-access-prompts")).toBe(
-      "traycer-gui-app:host-access-prompts",
-    );
     // Source: src/stores/onboarding/terminal-account-mention-store.ts
     expect(persistKey("terminal-account-mention")).toBe(
       "traycer-gui-app:terminal-account-mention",
@@ -203,9 +198,6 @@ describe("persist key builders — output-preserving against current source", ()
     expect(surfaceHostSelectionKey("a@b.com")).toBe(
       "traycer-gui-app:surface-host-selection:a@b.com",
     );
-    // Source: src/stores/bots/bot-drafts-store.ts (`botBoxDraftsKey`).
-    expect(botBoxDraftsKey(null)).toBe("traycer-gui-app:bot-box-drafts:anon");
-    expect(botBoxDraftsKey("u1")).toBe("traycer-gui-app:bot-box-drafts:u1");
     // Source: src/stores/epics/open-epic/store.ts (local
     // `persistKey(epicId, userId)` emits `…:open-epic:{userBucket}:{epicId}`).
     expect(openEpicKey(null, "e1")).toBe("traycer-gui-app:open-epic:anon:e1");

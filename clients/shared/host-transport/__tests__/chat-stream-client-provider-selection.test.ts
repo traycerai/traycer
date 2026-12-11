@@ -72,6 +72,9 @@ describe("ChatStreamClient delivers providerSelection on a negotiated 1.44 sessi
       wsStreamClient,
       epicId: "epic-1",
       chatId: "chat-1",
+      expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
       callbacks: noopCallbacks({
         onWindowedSnapshot: (frame) => {
           heard.snapshot.push(...frame.snapshot.tail.events);

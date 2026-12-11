@@ -1,4 +1,7 @@
-import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import {
+  markInitialChatLanded,
+  useInitialChatLanded,
+} from "@/lib/epics/landed-initial-chats";
 import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, cleanup, render, renderHook } from "@testing-library/react";
@@ -7,10 +10,6 @@ import { EpicSessionLifecycleBridge } from "@/providers/auth-lifecycle-bridge";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  setSettingsHostSelection,
-  settingsHostSelection,
-} from "@/stores/settings/__tests__/settings-host-scope-test-support";
 import { useWatchHostStore } from "@/stores/host-scope/watch-host-store";
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
@@ -40,6 +39,7 @@ import {
   openSandboxDetails,
   useSandboxDetailsStore,
 } from "@/stores/sandboxes/sandbox-details-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
   requestSandboxesPageConfiguration,
   useSandboxesPageStore,
@@ -148,10 +148,26 @@ function resetAuth(
       status,
       profile: { userId, userName: email, email },
       contextMetadata: { userId, username: email },
+      signedOutCause: null,
+      namedRetirementAccountId: null,
     });
     return;
   }
+  if (status === "signed-out") {
+    // The launch default: signed out, naming no account. A case starts from it
+    // whatever the case before it did.
+    useAuthStore.getState().setSignedOutUnclassified();
+    return;
+  }
   useAuthStore.setState({ status, profile: null, contextMetadata: null });
+}
+
+/**
+ * A sign-out retires only the account it names; a signed-out status with no
+ * name is held and retires nothing. `setSignedOut` names the profile's account.
+ */
+function signOut(): void {
+  useAuthStore.getState().setSignedOut();
 }
 
 describe("<EpicSessionLifecycleBridge />", () => {
@@ -168,9 +184,7 @@ describe("<EpicSessionLifecycleBridge />", () => {
     resetAuth("signed-out", null, null);
     // Module-level stores: without this a leaked pick or an open dialog would
     // travel between the cases below and the assertions would stop meaning
-    // anything.
-    useSettingsHostScopeStore.getState().reset();
-    // This one PERSISTS, so it needs both halves and in this order: the store
+    // anything. The watch pick PERSISTS, so it needs both halves and in this order: the store
     // first, then the storage the persist middleware just rewrote. Two cases
     // below set it and rely on the bridge's own transition to clear it - a
     // case that fails or exits before that transition would otherwise hand the
@@ -220,7 +234,7 @@ describe("<EpicSessionLifecycleBridge />", () => {
 
     // Flip to signed-out.
     act(() => {
-      resetAuth("signed-out", null, null);
+      signOut();
     });
 
     expect(epicRegistry.size()).toBe(0);
@@ -279,42 +293,6 @@ describe("<EpicSessionLifecycleBridge />", () => {
     expect(nextChat.userId).toBe("bob@example.com");
     expect(chatRegistry.size()).toBe(1);
     expect(c2.closeCount()).toBe(0);
-  });
-
-  it("drops the Settings host scope on user-switch so it cannot name the prior account's machine", () => {
-    // A host id belongs to an ACCOUNT. Carrying account A's pick into account
-    // B's session opened Settings on a `vanished` host B has never seen and
-    // cannot dismiss without re-picking. `null` restores "follow the active
-    // host", which is the store's unset state, not an empty one.
-    setSettingsHostSelection("host-owned-by-alice");
-
-    render(
-      <EpicSessionLifecycleBridge>
-        <div />
-      </EpicSessionLifecycleBridge>,
-    );
-
-    act(() => {
-      resetAuth("signed-in", "bob@example.com", "user-bob");
-    });
-
-    expect(settingsHostSelection()?.hostId ?? null).toBeNull();
-  });
-
-  it("drops the Settings host scope on sign-out", () => {
-    setSettingsHostSelection("host-owned-by-alice");
-
-    render(
-      <EpicSessionLifecycleBridge>
-        <div />
-      </EpicSessionLifecycleBridge>,
-    );
-
-    act(() => {
-      resetAuth("signed-out", null, null);
-    });
-
-    expect(settingsHostSelection()?.hostId ?? null).toBeNull();
   });
 
   it("drops the shared watch-host pick on user-switch", () => {
@@ -609,6 +587,72 @@ describe("<EpicSessionLifecycleBridge />", () => {
     expect(useSandboxesPageStore.getState().requestedConfiguration).toBeNull();
   });
 
+  it("drops the landed-create markers on user-switch, so a chat tile waits for its record again", () => {
+    markInitialChatLanded("host-1", "epic-landed", "chat-landed");
+    const marker = renderHook(() =>
+      useInitialChatLanded("host-1", "epic-landed", "chat-landed"),
+    );
+    expect(marker.result.current).toBe(true);
+
+    render(
+      <EpicSessionLifecycleBridge>
+        <div />
+      </EpicSessionLifecycleBridge>,
+    );
+    act(() => {
+      resetAuth("signed-in", "bob@example.com", "user-bob");
+    });
+
+    expect(marker.result.current).toBe(false);
+  });
+
+  it("stops a Settings follow started under the outgoing account from writing the next account's pick", () => {
+    const pick = useSettingsEnvironmentPickStore.getState();
+    pick.setPick({ kind: "personal" });
+    const aliceFollow = pick.startFollow();
+
+    render(
+      <EpicSessionLifecycleBridge>
+        <div />
+      </EpicSessionLifecycleBridge>,
+    );
+
+    act(() => {
+      resetAuth("signed-in", "bob@example.com", "user-bob");
+    });
+    act(() => {
+      useSettingsEnvironmentPickStore
+        .getState()
+        .followPick(aliceFollow, { kind: "team", environmentId: "env-alice" });
+    });
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "personal",
+    });
+  });
+
+  it("refuses a Settings follow from the outgoing account the moment the account changes, before any effect runs", () => {
+    const pick = useSettingsEnvironmentPickStore.getState();
+    pick.setPick({ kind: "personal" });
+    const aliceFollow = pick.startFollow();
+    render(
+      <EpicSessionLifecycleBridge>
+        <div />
+      </EpicSessionLifecycleBridge>,
+    );
+
+    // The answer lands in the same synchronous turn as the switch, ahead of
+    // every effect the switch schedules.
+    resetAuth("signed-in", "bob@example.com", "user-bob");
+    useSettingsEnvironmentPickStore
+      .getState()
+      .followPick(aliceFollow, { kind: "team", environmentId: "env-alice" });
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "personal",
+    });
+  });
+
   it("drops the shared watch-host pick on sign-out", () => {
     useWatchHostStore.getState().setScopedHostId("host-owned-by-alice");
 
@@ -619,7 +663,7 @@ describe("<EpicSessionLifecycleBridge />", () => {
     );
 
     act(() => {
-      resetAuth("signed-out", null, null);
+      signOut();
     });
 
     expect(useWatchHostStore.getState().scopedHostId).toBeNull();
@@ -658,7 +702,7 @@ describe("<EpicSessionLifecycleBridge />", () => {
     );
 
     act(() => {
-      resetAuth("signed-out", null, null);
+      signOut();
     });
 
     expect(useAddHostDialogStore.getState().open).toBe(false);
@@ -729,22 +773,6 @@ describe("<EpicSessionLifecycleBridge />", () => {
 
     expect(useAddHostDialogStore.getState().open).toBe(true);
     expect(useAddHostDialogStore.getState().knownHostIds).toEqual(["host-a"]);
-  });
-
-  it("keeps the Settings host scope when the same identity merely re-mounts", () => {
-    // The counterpart of the sessions case below: a hydration is not a
-    // transition, so an explicit pick must survive it. Without this the two
-    // assertions above would also pass for a bridge that cleared the scope on
-    // every render.
-    setSettingsHostSelection("host-a");
-
-    render(
-      <EpicSessionLifecycleBridge>
-        <div />
-      </EpicSessionLifecycleBridge>,
-    );
-
-    expect(settingsHostSelection()?.hostId ?? null).toBe("host-a");
   });
 
   it("does not clear sessions on the initial mount when already signed-in", () => {

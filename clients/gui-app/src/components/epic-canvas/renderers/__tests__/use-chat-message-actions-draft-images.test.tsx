@@ -38,7 +38,10 @@ import {
   type ChatMessageActionsInput,
 } from "@/components/epic-canvas/renderers/use-chat-message-actions";
 import type { ChatMessageDeliveryPhase } from "@/components/chat/chat-message";
-import type { InlineEditState } from "@/components/epic-canvas/renderers/chat-tile-session-state";
+import type {
+  ChatTileUiAction,
+  InlineEditState,
+} from "@/components/epic-canvas/renderers/chat-tile-session-state";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import type { ChatActions } from "@/hooks/chats/use-chat-actions";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -107,6 +110,7 @@ const TAB_CLIENT = {
         : { ok: false as const, reason: "digest-mismatch" as const },
     );
   }) as HostRequester<HostRpcRegistry>["requestWithOptions"],
+  getRequestContextUserId: () => "user-1",
 } as HostClient<HostRpcRegistry>;
 
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
@@ -254,6 +258,7 @@ function baseInput(
     slashCatalog: null,
     mentionRoots: [],
     fallbackToGlobalMentionRoots: false,
+    isActive: true,
     currentEpicId: "epic-1",
     node: { id: "chat-1", instanceId: "tile-1", name: "Chat" },
     chatTitle: null,
@@ -269,6 +274,8 @@ function baseInput(
     setForkTarget: () => undefined,
     worktreeBinding: null,
     revertOnEditOpen: false,
+    revertOnEditRevertArtifacts: true,
+    messageInput: true,
     queuedCount: 0,
     // Bridge DOWN by default - see the file docblock. Every case below that
     // does not override this runs the pre-bridge behaviour unchanged.
@@ -325,6 +332,38 @@ afterEach(() => {
   vi.restoreAllMocks();
   useAuthStore.setState({ profile: null, contextMetadata: null });
   resetDraftBlobTransportForTests();
+});
+
+describe("an edit open when the chat is labelled an agent's", () => {
+  it.each([
+    ["an inline edit", true, false],
+    ["the revert question", false, true],
+  ] as const)(
+    "closes %s, and only once the chat takes no person's message",
+    (_name, editing, revertOpen) => {
+      const dispatched: ChatTileUiAction[] = [];
+      const input = (messageInput: boolean): ChatMessageActionsInput =>
+        baseInput({
+          dispatchUi: (action) => dispatched.push(action),
+          activeInlineEdit: editing ? inlineEdit({}) : null,
+          revertOnEditOpen: revertOpen,
+          messageInput,
+        });
+      const { rerender } = renderHook(
+        (props: { readonly messageInput: boolean }) =>
+          useChatMessageActions(input(props.messageInput)),
+        { wrapper, initialProps: { messageInput: true } },
+      );
+      expect(dispatched).toEqual([]);
+
+      rerender({ messageInput: false });
+
+      expect(dispatched).toEqual([
+        { type: "clearInlineEdit" },
+        { type: "setRevertOnEditOpen", open: false },
+      ]);
+    },
+  );
 });
 
 describe("performEditSubmit (via revertOnEdit.onDontRevert)", () => {
@@ -1003,6 +1042,20 @@ describe("opening prompt delivery status beside the setup card or working row", 
 
   it("pending beside a setup card still shows 'Sending'", () => {
     expect(deliveryPhaseFor("pending", true, false)).toBe("pending");
+  });
+
+  it("shows the Sending state for a local pending row before it has a host record", () => {
+    const { result } = renderHook(
+      () => useChatMessageActions(baseInput({ messageDelivery: null })),
+      { wrapper },
+    );
+    expect(
+      result.current.messageActionsFor({
+        ...baseMessage(),
+        persistentMessageId: null,
+        statusLabel: "Sending",
+      }),
+    ).toMatchObject({ type: "user", enabled: false, deliveryPhase: "pending" });
   });
 
   it("drops the status when the working row appears on a later render", () => {

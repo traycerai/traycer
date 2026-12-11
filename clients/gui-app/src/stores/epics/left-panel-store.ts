@@ -1,5 +1,32 @@
+import { isRecord } from "@/lib/editor/prosemirror-json";
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import {
+  CHAT_OWNERSHIP,
+  type ChatOwnershipFilter,
+  type ChatArchiveVisibility,
+  DEFAULT_CHAT_ARCHIVE_VISIBILITY,
+  isChatArchiveVisibility,
+  type ChatFilter,
+  EMPTY_CHAT_FILTER,
+  isChatFilterActive,
+  normalizeChatFilter,
+  LEFT_PANEL_MIGRATION,
+  DEFAULT_SIDEBAR_WIDTH_PX,
+} from "./left-panel-persisted";
+export {
+  DEFAULT_SIDEBAR_WIDTH_PX,
+  CHAT_OWNERSHIP,
+  type ChatOwnershipFilter,
+  CHAT_ARCHIVE_VISIBILITY,
+  type ChatArchiveVisibility,
+  DEFAULT_CHAT_ARCHIVE_VISIBILITY,
+  type ChatFilter,
+  EMPTY_CHAT_FILTER,
+  isChatFilterActive,
+  migrateLeftPanelPersistedState,
+} from "./left-panel-persisted";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import {
   basePersistOptions,
   installCrossWindowRehydrate,
@@ -12,13 +39,9 @@ import type {
 } from "@traycer/protocol/common/registry";
 import { panelVisibilityOverridesFromValues } from "@/lib/layout/rail";
 import { effectiveLayoutValues } from "@/lib/layout/layout-presets";
-// Imported for its module-load side effect, and for that reason only: the
-// shipped-key carry (L-49, L-61) reads this store's record RAW, and zustand's
-// `persist` rewrites that record through the current `partialize` the moment
-// `create()` runs below. Capturing it first has to be strictly earlier than
-// this module's body, which an import is and a bootstrap call is not.
-import "@/lib/layout/legacy-layout-records";
+import { retainLegacyLayoutFields } from "@/lib/layout/legacy-layout-records";
 import { useLayoutStore } from "@/stores/layout/layout-store";
+import { showTaskPanelViewForLeftPanel } from "@/stores/task-bots/task-panel-store";
 import {
   currentMaxRailNaturalWidthPx,
   useMaxRailNaturalWidthPx,
@@ -36,6 +59,8 @@ import {
   type SortField,
   type SortMode,
 } from "@/lib/epic-sort";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
+import { migrateOnRead } from "@/lib/persist/migrate-on-read";
 
 // The two panels that own a root-create affordance and a reparent drop target
 // (the chat/agent tree and the artifact tree). Kept as a runtime tuple so DnD
@@ -43,38 +68,6 @@ import {
 // target without re-listing the slugs.
 export const ROOT_CREATE_PANEL_IDS = ["chats", "artifacts"] as const;
 export type RootCreatePanelId = (typeof ROOT_CREATE_PANEL_IDS)[number];
-
-// ─── Sidebar panel filters (chats / artifacts) ────────────────────────────
-// Persisted per epic because filters describe content, not a single tab's view
-// chrome. Only active filters are written back; an inactive ("all"/empty)
-// filter restores as the frozen EMPTY_* constant so a reload shows everything
-// by default.
-
-export const CHAT_OWNERSHIP = {
-  All: "all",
-  Mine: "mine",
-  Others: "others",
-} as const;
-export type ChatOwnershipFilter =
-  (typeof CHAT_OWNERSHIP)[keyof typeof CHAT_OWNERSHIP];
-
-export const CHAT_ARCHIVE_VISIBILITY = {
-  Unarchived: "unarchived",
-  Archived: "archived",
-  All: "all",
-} as const;
-export type ChatArchiveVisibility =
-  (typeof CHAT_ARCHIVE_VISIBILITY)[keyof typeof CHAT_ARCHIVE_VISIBILITY];
-export const DEFAULT_CHAT_ARCHIVE_VISIBILITY =
-  CHAT_ARCHIVE_VISIBILITY.Unarchived;
-
-function isChatArchiveVisibility(
-  value: unknown,
-): value is ChatArchiveVisibility {
-  return Object.values(CHAT_ARCHIVE_VISIBILITY).some(
-    (visibility) => visibility === value,
-  );
-}
 
 export const ARTIFACT_READ = {
   All: "all",
@@ -101,10 +94,6 @@ export function artifactStatusesMatching(
   );
 }
 
-export interface ChatFilter {
-  readonly ownership: ChatOwnershipFilter;
-}
-
 export interface ArtifactFilter {
   /** Allowed status codes (0=Todo, 1=In Progress, 2=Done). Empty = all. */
   readonly statuses: readonly ArtifactStatusFilter[];
@@ -112,19 +101,11 @@ export interface ArtifactFilter {
   readonly kinds: readonly EpicArtifactKind[];
   readonly read: ArtifactReadFilter;
 }
-
-export const EMPTY_CHAT_FILTER: ChatFilter = Object.freeze({
-  ownership: CHAT_OWNERSHIP.All,
-});
 export const EMPTY_ARTIFACT_FILTER: ArtifactFilter = Object.freeze({
   statuses: Object.freeze([]),
   kinds: Object.freeze([]),
   read: ARTIFACT_READ.All,
 });
-
-export function isChatFilterActive(filter: ChatFilter): boolean {
-  return filter.ownership !== CHAT_OWNERSHIP.All;
-}
 
 export function chatFilterCount(filter: ChatFilter): number {
   return filter.ownership === CHAT_OWNERSHIP.All ? 0 : 1;
@@ -192,7 +173,6 @@ export const DEFAULT_LEFT_PANEL_ID: LeftPanelId = "chats";
 // user layout preference like the rail's own order, not per-tab view chrome.
 // Bounds ported from paseo's panel store; the resize handle additionally caps
 // the live drag at half the layout row so the canvas always keeps space.
-export const DEFAULT_SIDEBAR_WIDTH_PX = 320;
 export const MIN_SIDEBAR_WIDTH_PX = 200;
 export const MAX_SIDEBAR_WIDTH_PX = 600;
 
@@ -351,70 +331,6 @@ interface LeftPanelStore {
 }
 
 const PERSIST_KEY = persistKey(STORE_KEYS.leftPanel);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object";
-}
-
-function isChatOwnershipFilter(value: unknown): value is ChatOwnershipFilter {
-  return Object.values(CHAT_OWNERSHIP).some((ownership) => ownership === value);
-}
-
-function normalizeChatFilter(value: unknown): ChatFilter {
-  if (!isRecord(value)) return EMPTY_CHAT_FILTER;
-  return {
-    ownership: isChatOwnershipFilter(value.ownership)
-      ? value.ownership
-      : CHAT_OWNERSHIP.All,
-  };
-}
-
-/**
- * v2 replaces the binary `chatShowArchivedByEpicId` preference with the full
- * three-state archive visibility model. A legacy `true` meant exactly what
- * `All` means now; absent/false remains the default unarchived-only view.
- *
- * v3 adds ownership to each chat filter. An older filter without it defaults
- * to All.
- */
-export function migrateLeftPanelPersistedState(persisted: unknown): unknown {
-  if (!isRecord(persisted)) return persisted;
-  const chatFilterByEpicId: Record<string, ChatFilter> = {};
-  if (isRecord(persisted.chatFilterByEpicId)) {
-    for (const [epicId, value] of Object.entries(
-      persisted.chatFilterByEpicId,
-    )) {
-      const filter = normalizeChatFilter(value);
-      if (isChatFilterActive(filter)) chatFilterByEpicId[epicId] = filter;
-    }
-  }
-  const archiveVisibilityByEpicId: Record<string, ChatArchiveVisibility> = {};
-  if (isRecord(persisted.chatArchiveVisibilityByEpicId)) {
-    for (const [epicId, visibility] of Object.entries(
-      persisted.chatArchiveVisibilityByEpicId,
-    )) {
-      if (
-        isChatArchiveVisibility(visibility) &&
-        visibility !== DEFAULT_CHAT_ARCHIVE_VISIBILITY
-      ) {
-        archiveVisibilityByEpicId[epicId] = visibility;
-      }
-    }
-  } else if (isRecord(persisted.chatShowArchivedByEpicId)) {
-    for (const [epicId, showArchived] of Object.entries(
-      persisted.chatShowArchivedByEpicId,
-    )) {
-      if (showArchived === true) {
-        archiveVisibilityByEpicId[epicId] = CHAT_ARCHIVE_VISIBILITY.All;
-      }
-    }
-  }
-  const migrated = { ...persisted };
-  delete migrated.chatShowArchivedByEpicId;
-  migrated.chatFilterByEpicId = chatFilterByEpicId;
-  migrated.chatArchiveVisibilityByEpicId = archiveVisibilityByEpicId;
-  return migrated;
-}
 
 function getPersistedPanelSectionCollapsed(
   collapsedByPanelId: PanelSectionCollapsedByPanelId,
@@ -586,7 +502,7 @@ function getPanelRootPending<T>(
 }
 
 export const useLeftPanelStore = create<LeftPanelStore>()(
-  persist(
+  persistRouted(
     (set, get) => ({
       activePanelIdByTabId: {},
       mainCollapsedByTabId: {},
@@ -606,6 +522,7 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
         get().activePanelIdByTabId[tabId] ?? DEFAULT_LEFT_PANEL_ID,
 
       setActivePanelId: (tabId, panelId) => {
+        showTaskPanelViewForLeftPanel(tabId, panelId);
         set((state) => {
           const current =
             state.activePanelIdByTabId[tabId] ?? DEFAULT_LEFT_PANEL_ID;
@@ -620,18 +537,17 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
       },
 
       setActivePanelIdAndExpand: (tabId, panelId) => {
+        // The task panel offers every view whatever the layout's rail
+        // settings say, so its view and the column always follow.
+        showTaskPanelViewForLeftPanel(tabId, panelId);
+        // The phone's switcher still leaves out a panel the user explicitly
+        // switched off, so that panel never becomes the active one there.
+        // Only an explicit `false` blocks: a presence-gated panel that is
+        // merely absent is not a user decision, and its own reveal path
+        // (`revealCommentsPanel`) makes it visible in the same turn.
+        const switchedOff =
+          currentPanelVisibilityOverrides()[panelId] === false;
         set((state) => {
-          // A panel the user explicitly switched off never becomes the active
-          // one. Several call sites switch panels FOR the user - activating a
-          // comment thread, focusing a tab type - and without this they would
-          // point the sidebar at a panel that has no rail icon, leaving the
-          // body to fall back to a different panel than the one asked for.
-          // Only an explicit `false` blocks: a presence-gated panel that is
-          // merely absent is not a user decision, and its own reveal path
-          // (`revealCommentsPanel`) makes it visible in the same turn.
-          if (currentPanelVisibilityOverrides()[panelId] === false) {
-            return state;
-          }
           const currentPanelId =
             state.activePanelIdByTabId[tabId] ?? DEFAULT_LEFT_PANEL_ID;
           const currentCollapsed = mainCollapsedOf(
@@ -643,8 +559,9 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
           // that panel showing (L-167) - and the way back out of a section
           // the user collapsed and then navigated to.
           const sectionCollapsed =
-            state.panelSectionCollapsedByPanelId[panelId] ?? false;
-          const panelChanged = currentPanelId !== panelId;
+            !switchedOff &&
+            (state.panelSectionCollapsedByPanelId[panelId] ?? false);
+          const panelChanged = !switchedOff && currentPanelId !== panelId;
           if (!panelChanged && !currentCollapsed && !sectionCollapsed)
             return state;
           return {
@@ -1109,9 +1026,12 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
     }),
     {
       ...basePersistOptions(PERSIST_KEY),
-      version: 3,
-      storage: createJSONStorage(() => window.localStorage),
+      ...LEFT_PANEL_MIGRATION,
+      storage: createJSONStorage(() =>
+        migrateOnRead(preferenceStorage, LEFT_PANEL_MIGRATION),
+      ),
       partialize: (state) => ({
+        ...retainLegacyLayoutFields("leftPanel"),
         activePanelIdByTabId: getPersistedActivePanelIds(
           state.activePanelIdByTabId,
         ),
@@ -1145,7 +1065,6 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
           isSortModeActive,
         ),
       }),
-      migrate: (persisted) => migrateLeftPanelPersistedState(persisted),
       merge: mergeLeftPanelPersistedState,
     },
   ),

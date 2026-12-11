@@ -36,6 +36,127 @@ import {
 
 const POOL_PLAN = createHostRpcTierPlan(poolEntry);
 
+describe("stream-owned family negotiation", () => {
+  const family = [
+    "organization.command",
+    "organization.read",
+    "organization.refresh",
+  ] as const;
+  it("selects the stream peer while its unary handshake is pending", () => {
+    const serving = {
+      servingPeer: personalRemoteEntry,
+      servingPeerMethods: null,
+      servingPeerStreamMethods: new Map([
+        ["organization.subscribe", { major: 1, minor: 1 }],
+      ]),
+      servingPeerEnvironmentId: null,
+    };
+    expect(
+      hostRpcServingTierHostId(
+        "organization.command",
+        personalRemoteEntry.hostId,
+        POOL_PLAN,
+        null,
+        serving,
+        null,
+      ),
+    ).toBe(personalRemoteEntry.hostId);
+    expect(
+      decideHostStreamDispatch(
+        "organization.subscribe",
+        personalRemoteEntry,
+        new Set(["organization.subscribe"]),
+        POOL_PLAN,
+        null,
+        {
+          ...serving,
+          servingPeerMethods: new Set(["organization.subscribe"]),
+          servingPeerUnaryMethods: null,
+        },
+      ),
+    ).toEqual({ kind: "dispatch", entry: personalRemoteEntry });
+  });
+  it.each([null, ...family])(
+    "routes the subscription and every operation together when missing %s",
+    (missing) => {
+      const unary = new Set(family.filter((method) => method !== missing));
+      const stream = new Map([
+        ["organization.subscribe", { major: 1, minor: 1 }],
+      ]);
+      const serving = {
+        servingPeer: personalRemoteEntry,
+        servingPeerMethods: unary,
+        servingPeerStreamMethods: stream,
+        servingPeerEnvironmentId: null,
+      };
+      const expected = missing === null ? personalRemoteEntry : poolEntry;
+      expect(
+        decideHostStreamDispatch(
+          "organization.subscribe",
+          personalRemoteEntry,
+          new Set(["organization.subscribe"]),
+          POOL_PLAN,
+          null,
+          { ...serving, servingPeerUnaryMethods: unary },
+        ),
+      ).toEqual({ kind: "dispatch", entry: expected });
+      for (const method of family) {
+        expect(
+          hostRpcServingTierHostId(
+            method,
+            personalRemoteEntry.hostId,
+            POOL_PLAN,
+            null,
+            serving,
+            null,
+          ),
+        ).toBe(expected.hostId);
+        expect(
+          decideHostRpcDispatch(
+            method,
+            "account-wide-stream",
+            personalRemoteEntry,
+            unary,
+            POOL_PLAN,
+            null,
+            serving,
+            null,
+          ),
+        ).toEqual({ kind: "dispatch", entry: expected });
+      }
+    },
+  );
+  it("uses the pool when the stream is absent and preserves no-pool routing", () => {
+    const unary = new Set<string>(family);
+    const serving = {
+      servingPeer: personalRemoteEntry,
+      servingPeerMethods: unary,
+      servingPeerStreamMethods: new Map(),
+      servingPeerEnvironmentId: null,
+    };
+    expect(
+      hostRpcServingTierHostId(
+        "organization.command",
+        personalRemoteEntry.hostId,
+        POOL_PLAN,
+        null,
+        serving,
+        null,
+      ),
+    ).toBe(poolEntry.hostId);
+    expect(
+      decideHostStreamDispatch(
+        "organization.subscribe",
+        personalRemoteEntry,
+        null,
+        NO_POOL_HOST_RPC_TIER_PLAN,
+        null,
+        serving,
+      ),
+    ).toEqual({ kind: "dispatch", entry: personalRemoteEntry });
+  });
+});
+
 const CONFIGURATION_ACCOUNT_WIDE = [
   "environment.configuration.guide.get",
   "environment.configuration.guide.reset",
@@ -169,7 +290,7 @@ describe("host RPC routing table", () => {
         ...Object.entries(HOST_UNARY_RPC_ROUTES),
         ...Object.entries(HOST_STREAM_RPC_ROUTES),
       ].filter(([, route]) => route === "account-wide"),
-    ).toHaveLength(56);
+    ).toHaveLength(48);
   });
 
   it("reads the local History contribution from the host that holds it", () => {
@@ -228,16 +349,21 @@ describe("decideHostRpcDispatch", () => {
     } = accountWideManifestFixtures();
     const fixtures = [released151, released154, current];
     expect(fixtures.map((fixture) => fixture.size)).toEqual([14, 54, 23]);
-    expect(accountWideMethods).toHaveLength(56);
+    expect(accountWideMethods).toHaveLength(48);
     expect(
       fixtures.map(
         (fixture) =>
           accountWideMethods.filter((method) => fixture.has(method)).length,
       ),
-    ).toEqual([14, 54, 23]);
+    ).toEqual([6, 46, 15]);
     expect(
       fixtures.map((fixture) =>
-        [...fixture].filter((method) => !accountWideMethods.includes(method)),
+        [...fixture].filter(
+          (method) =>
+            !accountWideMethods.includes(method) &&
+            hostRpcRouteOf(method) !== "addressed-peer" &&
+            hostRpcRouteOf(method) !== "account-wide-stream",
+        ),
       ),
     ).toEqual([[], [], []]);
 
@@ -395,12 +521,26 @@ describe("decideHostRpcDispatch", () => {
                 {
                   servingPeer: servingCase.peer,
                   servingPeerMethods: servingCase.methods,
+                  servingPeerStreamMethods: null,
                   servingPeerEnvironmentId: servingCase.environmentId,
                 },
                 servingCase.callEnvironmentId,
               );
               let expected: typeof result;
               switch (route) {
+                case "account-wide-stream":
+                  expected =
+                    plan.pool !== null
+                      ? { kind: "dispatch", entry: plan.pool }
+                      : target === null
+                        ? {
+                            kind: "refuse",
+                            code: "RPC_ERROR",
+                            message:
+                              "Cannot call host RPC without an active host",
+                          }
+                        : { kind: "dispatch", entry: target };
+                  break;
                 case "account-wide":
                   if (plan.pool === null) {
                     expected =
@@ -926,54 +1066,5 @@ describe("isMachineHostDirectoryEntry", () => {
     expect(isMachineHostDirectoryEntry(personalSandboxEntry)).toBe(false);
     expect(isMachineHostDirectoryEntry(teamSandboxEntry)).toBe(false);
     expect(isMachineHostDirectoryEntry(poolEntry)).toBe(false);
-  });
-});
-
-describe("the bot shell output stream's route", () => {
-  const METHOD = "managedCommand.subscribeBotOutput";
-
-  it("is served by the host the tab is bound to, as the epic output stream is", () => {
-    expect(HOST_STREAM_RPC_ROUTES[METHOD]).toBe("target-host");
-    expect(HOST_STREAM_RPC_ROUTES[METHOD]).toBe(
-      HOST_STREAM_RPC_ROUTES["managedCommand.subscribeOutput"],
-    );
-  });
-
-  it("dispatches to the bound sandbox host, never to the pool, and refuses on the pool", () => {
-    expect(
-      decideHostRpcDispatch(
-        "test.method",
-        "target-host",
-        teamSandboxEntry,
-        null,
-        POOL_PLAN,
-        null,
-        NO_SERVING_PEER_DECISION,
-        null,
-      ),
-    ).toEqual({ kind: "dispatch", entry: teamSandboxEntry });
-    expect(
-      decideHostRpcDispatch(
-        "test.method",
-        "target-host",
-        personalSandboxEntry,
-        null,
-        POOL_PLAN,
-        null,
-        NO_SERVING_PEER_DECISION,
-        null,
-      ),
-    ).toEqual({ kind: "dispatch", entry: personalSandboxEntry });
-    const decision = decideHostRpcDispatch(
-      "test.method",
-      "target-host",
-      poolEntry,
-      null,
-      POOL_PLAN,
-      null,
-      NO_SERVING_PEER_DECISION,
-      null,
-    );
-    expect(decision.kind).toBe("refuse");
   });
 });

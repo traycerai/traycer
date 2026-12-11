@@ -1,6 +1,10 @@
-import { PopoverContent } from "@/components/ui/popover";
+import { PickerPopoverContent } from "@/components/home/pickers/picker-popover";
 import { useCoarsePointerOpenAutoFocus } from "@/hooks/ui/use-coarse-pointer-open-autofocus";
-import { focusActiveComposer } from "@/lib/composer/composer-focus-registry";
+import { useComposerFocusSurfaceId } from "@/components/home/composer/composer-focus-surface-context";
+import {
+  focusRegisteredActiveComposer,
+  focusRegisteredComposerSurface,
+} from "@/lib/composer/composer-focus-registry";
 import { LEADER_SCOPE_MODEL_PICKER } from "@/lib/keybindings/leader-scope";
 import { HarnessModelPickerSearch } from "@/components/home/pickers/harness-model-picker-search";
 import { HarnessModelPickerList } from "@/components/home/pickers/harness-model-picker-list";
@@ -9,15 +13,14 @@ import {
   PickerProviderAuthLine,
   PickerTerminalSetupGuidance,
 } from "@/components/home/pickers/harness-model-picker-auth-line";
-import { PickerSandboxCredentialLine } from "@/components/home/pickers/harness-sandbox-credential-line";
-import { useOnTeamSandbox } from "@/hooks/sandboxes/use-on-team-sandbox";
-import {
-  TEAM_SANDBOX_HARNESS_UNAVAILABLE,
-  teamSandboxHarnessBlocked,
-} from "@/lib/sandboxes/team-sandbox-harness";
 import { PickerProfileDropdown } from "@/components/home/pickers/picker-profile-dropdown";
+import type { ProfileDropdownOpenHandle } from "@/components/providers/profile-dropdown";
 import { TerminalAccountFirstMention } from "@/components/home/pickers/terminal-account-first-mention";
 import { isProfileUsageSidecarTarget } from "@/components/providers/profile-usage-sidecar-target";
+import {
+  applyAccountWrite,
+  captureAccountWriteLifetime,
+} from "@/lib/persist/preference-storage";
 import { useProviderProfileAddFlowStore } from "@/stores/settings/provider-profile-add-flow-store";
 import { pickerProfileShortcutHintForIndex } from "@/components/home/pickers/harness-model-picker-shortcut-hint";
 import type {
@@ -31,6 +34,7 @@ import type {
 } from "@traycer/protocol/host/provider-schemas";
 import {
   profileDropdownShown,
+  profileSignInWithheld,
   resolvedProfileRow,
   type ProfileRowAdmission,
   type RemovedProviderProfile,
@@ -44,6 +48,7 @@ import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-term
 import type { VirtuosoHandle } from "react-virtuoso";
 import {
   useCallback,
+  useRef,
   useState,
   type KeyboardEvent,
   type ReactNode,
@@ -77,8 +82,6 @@ export interface HarnessModelPickerPanelBodyProps {
   readonly activeDescendant: string | undefined;
   readonly catalogHarnesses: ReadonlyArray<HarnessOption>;
   readonly fallbackHarnesses: ReadonlyArray<HarnessOption>;
-  /** See `VisibleRailEntriesInput.offeredAgents`. */
-  readonly offeredAgents: ReadonlyArray<string> | null;
   readonly profilesByHarnessId: ReadonlyMap<
     GuiHarnessId,
     ReadonlyArray<ProviderProfile>
@@ -116,6 +119,10 @@ export interface HarnessModelPickerPanelBodyProps {
    *  dropdown's "Add a profile" row, which opens the add-profile flow in
    *  its own global host, not Settings. */
   readonly onClosePicker: () => void;
+  /** Starts a sign-in of the browsed account; see `ModelRowsState`. */
+  readonly onSignInProfile: (() => void) | null;
+  /** Lists the browsed account's models again; see `ModelRowsState`. */
+  readonly onRetryModels: (() => void) | null;
   readonly listRef: RefObject<VirtuosoHandle | null>;
   readonly listKey: string;
   readonly visibleRows: ReadonlyArray<HarnessModelRow>;
@@ -184,6 +191,7 @@ const PICKER_BODY_HEIGHT =
 
 /** The picker's popover: the body in its Radix surface. */
 export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
+  const composerSurfaceId = useComposerFocusSurfaceId();
   const { contentRef, onOpenAutoFocus: coarseOpenAutoFocus } =
     useCoarsePointerOpenAutoFocus();
   const {
@@ -196,7 +204,8 @@ export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
   } = props;
 
   return (
-    <PopoverContent
+    <PickerPopoverContent
+      sheetTitle="Model"
       side="bottom"
       align="end"
       sideOffset={8}
@@ -214,15 +223,19 @@ export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
           : "max-h-[var(--radix-popover-content-available-height)]",
         "w-[min(86vw,30rem)]",
       )}
-      // Return focus to the composer editor (not the trigger pill) on close so
-      // the user can keep typing after picking a model. No-op on surfaces with
-      // no registered composer (e.g. the terminal launcher), where Radix's
-      // default focus restore stands. An embedded picker never asks: the
-      // registry falls back to ANY registered composer, which from outside
-      // one would pull an unrelated chat to the front.
+      // Return focus to the active composer editor (not the trigger pill) on
+      // close so the user can keep typing after picking a model. No-op when no
+      // composer currently owns focus (e.g. the terminal launcher, or a split
+      // partner whose editor is not active), where Radix's default focus
+      // restore stands. An embedded picker never asks, keeping focus on its own
+      // trigger instead of pulling an active chat composer to the front.
       onCloseAutoFocus={(event) => {
         if (!closeFocusesComposer) return;
-        if (focusActiveComposer()) event.preventDefault();
+        const focused =
+          composerSurfaceId !== null
+            ? focusRegisteredComposerSurface(composerSurfaceId)
+            : focusRegisteredActiveComposer();
+        if (focused) event.preventDefault();
       }}
       ref={contentRef}
       // The search field is the first tabbable descendant, so Radix's own
@@ -262,7 +275,7 @@ export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
           </div>
         </>
       )}
-    </PopoverContent>
+    </PickerPopoverContent>
   );
 }
 
@@ -281,7 +294,6 @@ export function HarnessModelPickerPanelBody(
     activeDescendant,
     catalogHarnesses,
     fallbackHarnesses,
-    offeredAgents,
     profilesByHarnessId,
     removedProfilesByHarnessId,
     resolvedActiveProviderId,
@@ -301,6 +313,8 @@ export function HarnessModelPickerPanelBody(
     onOpenProviderSettings,
     onOpenHostUpdates,
     onClosePicker,
+    onSignInProfile,
+    onRetryModels,
     listRef,
     listKey,
     visibleRows,
@@ -327,15 +341,6 @@ export function HarnessModelPickerPanelBody(
     createProfileDisabledReason,
     profileAdmission,
   } = props;
-  // On a team sandbox only a harness whose credential stays a placeholder is
-  // offered; any other is listed, not selectable.
-  const onTeamSandbox = useOnTeamSandbox(runTargetHostId);
-  const teamBlocked =
-    activeProvider !== null &&
-    teamSandboxHarnessBlocked(
-      activeProvider.sandboxCredentialMode,
-      onTeamSandbox,
-    );
   const openAddProfile = useProviderProfileAddFlowStore(
     (state) => state.openForHarness,
   );
@@ -350,6 +355,18 @@ export function HarnessModelPickerPanelBody(
   const activeRemovedProfiles = removedProfilesForHarness(
     removedProfilesByHarnessId,
     resolvedActiveProviderId,
+  );
+  const profileDropdown = useRef<ProfileDropdownOpenHandle>(null);
+  const showsProfileDropdown = profileDropdownShown(
+    guiHarnessIdToProviderId(resolvedActiveProviderId),
+    profilesByHarnessId.get(resolvedActiveProviderId),
+    activeRemovedProfiles,
+    activeProfileId,
+  );
+  const browsedProfileRow = resolvedProfileRow(
+    activeProviderProfiles,
+    activeRemovedProfiles,
+    activeProfileId,
   );
 
   return (
@@ -381,25 +398,20 @@ export function HarnessModelPickerPanelBody(
           onRefresh={onRefreshCatalog}
           refreshDisabledReason={hostUnavailableLabel ?? undefined}
           onOpenProviderSettings={onOpenProviderSettings}
-          offeredAgents={offeredAgents}
         />
         <div
           ref={bindProfileDropdownContainer}
           className="flex min-h-0 min-w-0 flex-col overflow-hidden"
         >
           {/* The dropdown is the picker's second interaction level: only when
-              `profileDropdownShown` (a removed pin, one row of a provider
-              that can have profiles, two rows of any other), and
+              `profileDropdownShown` (a removed pin, a pin the answered list
+              does not resolve, one row of a provider that can have
+              profiles, two rows of any other), and
               it persists while typing - search stays scoped to the active
               provider+profile pair. Otherwise the same slot carries the
               ambient-auth line instead, so account identity has one home
               either way. */}
-          {profileDropdownShown(
-            guiHarnessIdToProviderId(resolvedActiveProviderId),
-            activeProviderProfiles,
-            activeRemovedProfiles,
-            activeProfileId,
-          ) ? (
+          {showsProfileDropdown ? (
             <>
               <div className="shrink-0 border-b p-2">
                 <PickerProfileDropdown
@@ -412,11 +424,16 @@ export function HarnessModelPickerPanelBody(
                   }
                   onCreateProfile={() => {
                     onClosePicker();
+                    // The sign-in can outlast a Clear or an account switch.
+                    const lifetime = captureAccountWriteLifetime();
                     openAddProfile(
                       resolvedActiveProviderId,
                       createProfileHostId,
-                      (profileId) =>
-                        onProfileChange(resolvedActiveProviderId, profileId),
+                      (profileId) => {
+                        applyAccountWrite(lifetime, () =>
+                          onProfileChange(resolvedActiveProviderId, profileId),
+                        );
+                      },
                     );
                   }}
                   createProfileDisabled={createProfileDisabled}
@@ -427,6 +444,7 @@ export function HarnessModelPickerPanelBody(
                   inputRef={inputRef}
                   runTargetHostId={runTargetHostId}
                   admissionByProfileId={profileAdmission}
+                  openHandle={profileDropdown}
                 />
                 {/* The Personal sign-in hint. */}
                 <TerminalAccountFirstMention
@@ -437,11 +455,7 @@ export function HarnessModelPickerPanelBody(
                 />
               </div>
               <PickerTerminalSetupGuidance
-                selectedProfile={resolvedProfileRow(
-                  activeProviderProfiles,
-                  activeRemovedProfiles,
-                  activeProfileId,
-                )}
+                selectedProfile={browsedProfileRow}
                 state={activeProviderState}
                 harness={activeProvider}
                 terminalLoginSurface={terminalLoginSurface}
@@ -457,16 +471,6 @@ export function HarnessModelPickerPanelBody(
               runTargetHostId={runTargetHostId}
               onClosePicker={onClosePicker}
             />
-          )}
-          {teamBlocked ? (
-            <p
-              className="px-3 py-1 text-ui-xs text-muted-foreground"
-              data-testid="picker-team-sandbox-unavailable"
-            >
-              {TEAM_SANDBOX_HARNESS_UNAVAILABLE}
-            </p>
-          ) : (
-            <PickerSandboxCredentialLine harness={activeProvider} />
           )}
           <div className="min-h-0 flex-1 overflow-hidden">
             <HarnessModelPickerList
@@ -495,7 +499,20 @@ export function HarnessModelPickerPanelBody(
               terminalLoginSurface={terminalLoginSurface}
               runTargetHostId={runTargetHostId}
               onClosePicker={onClosePicker}
-              rowsDisabled={teamBlocked}
+              // The model list's refusal and the account row are separate
+              // reads: a row that now reads waiting withholds the sign-in.
+              onSignInProfile={
+                browsedProfileRow !== null &&
+                profileSignInWithheld(browsedProfileRow)
+                  ? null
+                  : onSignInProfile
+              }
+              onChooseAccount={
+                showsProfileDropdown
+                  ? () => profileDropdown.current?.open()
+                  : null
+              }
+              onRetryModels={onRetryModels}
             />
           </div>
           {ultracodeFooter === null ? null : (

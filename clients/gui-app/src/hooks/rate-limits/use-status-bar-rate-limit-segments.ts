@@ -49,7 +49,6 @@ import {
   NO_EPISODE,
   resolveRetainedProviderRateLimits,
   type ProviderRateLimitEnvelope,
-  type ProviderRateLimitSnapshot,
 } from "@/lib/rate-limits/rate-limit-envelope";
 import {
   manualRateLimitRetryRevision,
@@ -552,7 +551,7 @@ function segmentState(
 }
 
 function liveWindows(
-  rateLimits: ProviderRateLimitSnapshot | null,
+  rateLimits: ProviderRateLimits | null,
   now: number,
 ): ReadonlyArray<StatusBarRateLimitWindow> {
   if (rateLimits === null) return [];

@@ -2,7 +2,8 @@ import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { hostNameFromLabel } from "@/lib/host/host-name";
-import { useRef, useState, type ReactNode } from "react";
+import { use, useRef, useState, type ReactNode } from "react";
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import {
   AlertTriangleIcon,
   ArrowLeftIcon,
@@ -175,7 +176,7 @@ function multipleAgentsDetail(
 ): string {
   if (provenance.agents.length === 0) return "Several agents";
   return provenance.agents
-    .map((agent) => agent.chatTitle?.trim() || "Untitled chat")
+    .map((agent) => agent.chatTitle?.trim() || "Untitled agent")
     .join(", ");
 }
 
@@ -238,7 +239,7 @@ function AgentProvenanceDetail(props: {
   readonly chatAccessibleName: string | undefined;
   readonly onOpenChat: (chatId: string) => void;
 }): ReactNode {
-  const title = props.provenance.chatTitle?.trim() || "Untitled chat";
+  const title = props.provenance.chatTitle?.trim() || "Untitled agent";
   return (
     <p className="px-3 pb-3 text-ui-xs text-muted-foreground">
       Agent ·{" "}
@@ -327,6 +328,9 @@ export function ArtifactVersionHistoryEntryPoint(props: {
 function ArtifactVersionHistoryEntryPointContent(props: {
   readonly artifactId: string;
 }): ReactNode {
+  const presentation = use(EpicSessionPresentationContext);
+  const readOnly =
+    presentation?.kind === "establishing" || presentation?.kind === "failed";
   const available = useArtifactVersionHistoryAvailable();
   const openEpicHandle = useMaybeOpenEpicHandle();
   const hostId = useTabHostId();
@@ -337,7 +341,10 @@ function ArtifactVersionHistoryEntryPointContent(props: {
 
   if (!open) {
     return (
-      <div className="pointer-events-none absolute top-2 right-2 z-10 flex items-center">
+      <div
+        inert={readOnly}
+        className="pointer-events-none absolute top-2 right-2 z-10 flex items-center"
+      >
         <span className="pointer-events-auto flex shrink-0 items-center rounded-md border border-border/60 bg-canvas px-0.5 shadow-sm">
           <TooltipWrapper
             label="Version history"
@@ -367,6 +374,7 @@ function ArtifactVersionHistoryEntryPointContent(props: {
       hostId={hostId}
       client={client}
       openEpicHandle={openEpicHandle}
+      readOnly={readOnly}
       onClose={() => setOpen(false)}
     />
   );
@@ -375,6 +383,7 @@ function ArtifactVersionHistoryEntryPointContent(props: {
 // This coordinates the restore union and both panel modes as one state machine.
 // eslint-disable-next-line complexity
 function ArtifactVersionHistoryPanel(props: {
+  readonly readOnly: boolean;
   readonly onClose: () => void;
   readonly artifactId: string;
   readonly epicId: string;
@@ -393,7 +402,8 @@ function ArtifactVersionHistoryPanel(props: {
     "epic.artifactVersionSettings.get",
   );
   const permissionRole = useEpicPermissionRole();
-  const canRestore = supportsRestore && isEditableRole(permissionRole);
+  const canRestore =
+    !props.readOnly && supportsRestore && isEditableRole(permissionRole);
   const [maximized, setMaximized] = useState(false);
   // A phone has no room beside the artifact, so the panel always covers the
   // tile there and shows ONE pane at a time: the list, then the version a tap
@@ -421,14 +431,14 @@ function ArtifactVersionHistoryPanel(props: {
       limit: 200,
     },
     cacheKeyIdentity: undefined,
-    options: { enabled: true },
+    options: { enabled: !props.readOnly },
   });
   const settings = useHostQuery({
     client: props.client,
     method: "epic.artifactVersionSettings.get",
     params: {},
     cacheKeyIdentity: undefined,
-    options: { enabled: supportsSettings },
+    options: { enabled: !props.readOnly && supportsSettings },
   });
   const loadOlder = useHostScopedMutationForClient(props.client, {
     method: "epic.artifactVersions.list",
@@ -483,7 +493,7 @@ function ArtifactVersionHistoryPanel(props: {
     cacheKeyIdentity:
       selected?.contentHash === undefined ? undefined : [selected.contentHash],
     options: {
-      enabled: selected !== null && selected.available,
+      enabled: !props.readOnly && selected !== null && selected.available,
     },
   });
   const comparisonBlob = useHostQuery({
@@ -502,7 +512,7 @@ function ArtifactVersionHistoryPanel(props: {
         ? undefined
         : [comparison.entry.contentHash],
     options: {
-      enabled: comparison?.kind === "parent",
+      enabled: !props.readOnly && comparison?.kind === "parent",
     },
   });
 
@@ -715,8 +725,13 @@ function ArtifactVersionHistoryPanel(props: {
                   variant="outline"
                   size="sm"
                   className="mt-2"
+                  disabled={props.readOnly}
                   onClick={() => {
-                    if (showHostUpdateNeededForGesture(props.hostId)) return;
+                    if (
+                      props.readOnly ||
+                      showHostUpdateNeededForGesture(props.hostId)
+                    )
+                      return;
                     redialHostForRetry(props.hostId);
                     void history.refetch();
                   }}
@@ -735,7 +750,11 @@ function ArtifactVersionHistoryPanel(props: {
               selectedId={selected === null ? null : selected.observationId}
               outcome={outcome}
               onSelect={(observationId) => {
-                if (showHostUpdateNeededForGesture(props.hostId)) return;
+                if (
+                  !props.readOnly &&
+                  showHostUpdateNeededForGesture(props.hostId)
+                )
+                  return;
                 setSelectedId(observationId);
                 setDetailOpen(true);
               }}
@@ -747,7 +766,7 @@ function ArtifactVersionHistoryPanel(props: {
                   variant="ghost"
                   size="sm"
                   className="w-full"
-                  disabled={loadOlder.isPending}
+                  disabled={props.readOnly || loadOlder.isPending}
                   onClick={() =>
                     loadOlder.mutate({
                       epicId: props.epicId,
@@ -785,8 +804,20 @@ function ArtifactVersionHistoryPanel(props: {
                   : null
               }
               afterMarkdown={selectedBlob.data?.markdown ?? null}
-              loading={selectedBlob.isLoading || comparisonBlob.isLoading}
-              failed={selectedBlob.isError || comparisonBlob.isError}
+              loading={
+                !props.readOnly &&
+                (selectedBlob.isLoading || comparisonBlob.isLoading)
+              }
+              failed={
+                selectedBlob.isError ||
+                comparisonBlob.isError ||
+                (props.readOnly &&
+                  selected !== null &&
+                  (selectedBlob.data === undefined ||
+                    (comparison?.kind === "parent" &&
+                      comparisonBlob.data === undefined)))
+              }
+              retryDisabled={props.readOnly}
               canRestore={canRestore}
               outcome={
                 outcome !== null &&
@@ -796,7 +827,11 @@ function ArtifactVersionHistoryPanel(props: {
                   : null
               }
               onRetry={() => {
-                if (showHostUpdateNeededForGesture(props.hostId)) return;
+                if (
+                  props.readOnly ||
+                  showHostUpdateNeededForGesture(props.hostId)
+                )
+                  return;
                 redialHostForRetry(props.hostId);
                 if (selectedBlob.isError) void selectedBlob.refetch();
                 if (comparisonBlob.isError) void comparisonBlob.refetch();
@@ -1003,7 +1038,7 @@ function VersionObservationList(props: {
     ].join(", ");
     const chatName =
       entry.provenance.kind === "agent"
-        ? `${entry.provenance.chatTitle?.trim() || "Untitled chat"}, ${capturedAt}`
+        ? `${entry.provenance.chatTitle?.trim() || "Untitled agent"}, ${capturedAt}`
         : undefined;
     const day = dayLabel(entry.capturedAt);
     const showDay = day !== previousDay;
@@ -1066,6 +1101,7 @@ function VersionDiffView(props: {
   readonly loading: boolean;
   readonly failed: boolean;
   readonly canRestore: boolean;
+  readonly retryDisabled: boolean;
   readonly outcome: OutcomeNotice["status"] | null;
   readonly onRetry: () => void;
   readonly onRestore: () => void;
@@ -1078,6 +1114,7 @@ function VersionDiffView(props: {
     props.beforeMarkdown === props.afterMarkdown;
   const patch =
     props.afterMarkdown === null ||
+    (props.comparisonKind === "parent" && props.beforeMarkdown === null) ||
     props.comparisonKind === "parent_unavailable"
       ? null
       : buildSnapshotUnifiedPatch({
@@ -1151,6 +1188,7 @@ function VersionDiffView(props: {
       <VersionDiffBody
         loading={props.loading}
         failed={props.failed}
+        retryDisabled={props.retryDisabled}
         parentUnavailable={props.comparisonKind === "parent_unavailable"}
         unchanged={unchanged}
         patch={patch}
@@ -1177,6 +1215,7 @@ function comparisonLabel(
 }
 
 function VersionDiffBody(props: {
+  readonly retryDisabled: boolean;
   readonly loading: boolean;
   readonly failed: boolean;
   readonly parentUnavailable: boolean;
@@ -1198,6 +1237,7 @@ function VersionDiffBody(props: {
           variant="outline"
           size="sm"
           className="mt-2"
+          disabled={props.retryDisabled}
           onClick={props.onRetry}
         >
           Retry
@@ -1258,6 +1298,9 @@ function RestoreVersionDialog(props: {
   readonly onRetry: () => void;
   readonly onConfirm: () => void;
 }): ReactNode {
+  const presentation = use(EpicSessionPresentationContext);
+  const readOnly =
+    presentation?.kind === "establishing" || presentation?.kind === "failed";
   return (
     <Dialog
       open={props.target !== null}
@@ -1320,6 +1363,7 @@ function RestoreVersionDialog(props: {
                 variant="outline"
                 size="sm"
                 className="mt-2"
+                disabled={readOnly}
                 onClick={props.onRetry}
               >
                 Retry
@@ -1327,13 +1371,14 @@ function RestoreVersionDialog(props: {
             ) : null}
           </div>
         )}
-        <RestoreVersionDialogFooter {...props} />
+        <RestoreVersionDialogFooter {...props} readOnly={readOnly} />
       </DialogContent>
     </Dialog>
   );
 }
 
 function RestoreVersionDialogFooter(props: {
+  readonly readOnly: boolean;
   readonly preflight: RestorePreflight | null;
   readonly unavailable: string | null;
   readonly refreshing: boolean;
@@ -1342,6 +1387,7 @@ function RestoreVersionDialogFooter(props: {
   readonly onConfirm: () => void;
 }): ReactNode {
   const disabled =
+    props.readOnly ||
     props.preflight === null ||
     props.unavailable !== null ||
     props.refreshing ||

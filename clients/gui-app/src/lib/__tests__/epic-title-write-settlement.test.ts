@@ -131,14 +131,14 @@ describe("settleEpicTitleWrite", () => {
       onCommitted: () => {
         throw new Error("committed work must not run for a rejected answer");
       },
-      source: "Epic tabs",
+      source: "Task tabs",
       handle,
     });
     await drainRejections();
     expect(reportableErrorToast).toHaveBeenCalledWith(
-      "Couldn't rename epic.",
+      "Couldn't rename task.",
       undefined,
-      expect.objectContaining({ message: "title taken", source: "Epic tabs" }),
+      expect.objectContaining({ message: "title taken", source: "Task tabs" }),
     );
   });
 
@@ -146,19 +146,19 @@ describe("settleEpicTitleWrite", () => {
     const onCommitted = vi.fn();
     settleEpicTitleWrite(
       Promise.reject(new PoolReplacementAbandonedWriteError()),
-      { onCommitted, source: "Epic tabs", handle },
+      { onCommitted, source: "Task tabs", handle },
     );
     await drainRejections();
 
     expect(onCommitted).not.toHaveBeenCalled();
     expect(reportableErrorToast).toHaveBeenCalledTimes(1);
     expect(reportableErrorToast).toHaveBeenCalledWith(
-      "Couldn't rename epic.",
+      "Couldn't rename task.",
       undefined,
       expect.objectContaining({
-        title: "Could not rename Epic",
+        title: "Could not rename task",
         message: null,
-        source: "Epic tabs",
+        source: "Task tabs",
       }),
     );
   });
@@ -194,7 +194,7 @@ describe("settleDetachedEpicTitleCommit", () => {
         // `callOrNullOnTeardown` answers `null` only for a disposed bridge and
         // RETHROWS a decode failure or a worker that threw.
         Promise.reject(new Error("worker threw")),
-        "Epic tabs",
+        "Task tabs",
       );
       await drainRejections();
 
@@ -204,9 +204,9 @@ describe("settleDetachedEpicTitleCommit", () => {
       // nothing on the one path here that raised no toast.
       expect(capture.seen).toEqual([]);
       expect(reportableErrorToast).toHaveBeenCalledWith(
-        "Couldn't rename epic.",
+        "Couldn't rename task.",
         undefined,
-        expect.objectContaining({ source: "Epic tabs" }),
+        expect.objectContaining({ source: "Task tabs" }),
       );
     } finally {
       capture.stop();
@@ -218,7 +218,7 @@ describe("settleDetachedEpicTitleCommit", () => {
     try {
       settleDetachedEpicTitleCommit(
         Promise.reject(new EpicSessionEndedError("disposed")),
-        "Epic tabs",
+        "Task tabs",
       );
       await drainRejections();
 
@@ -233,7 +233,7 @@ describe("settleDetachedEpicTitleCommit", () => {
   });
 
   it("stays silent for a commit that resolves", async () => {
-    settleDetachedEpicTitleCommit(Promise.resolve(), "Epic tabs");
+    settleDetachedEpicTitleCommit(Promise.resolve(), "Task tabs");
     await drainRejections();
     expect(reportableErrorToast).not.toHaveBeenCalled();
   });

@@ -294,7 +294,7 @@ describe("task create, the host's invitation heard while the mint is out, then a
       ]);
 
       other = callHostRpcWithDispatch(
-        "bot.list",
+        "agent.selectionGuide.getGlobal",
         {},
         { ...PLAIN_DISPATCH, failFast: true },
       ).catch(() => undefined);

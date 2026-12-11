@@ -9,6 +9,14 @@ import { rename, rm, stat, utimes, writeFile } from "node:fs/promises";
  * modules that need them.
  */
 
+export const CREDENTIALS_FILE_ATTEMPTS = 3;
+
+export function waitForCredentialsFileRetry(): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, 20);
+  });
+}
+
 /** The `code` of a Node errno-style error, or `null` when there isn't one. */
 export function errorCode(error: unknown): string | null {
   if (error === null || typeof error !== "object") return null;

@@ -48,7 +48,7 @@ vi.mock("../desktop-log-level", () => ({
 }));
 
 import { scrubLogTail } from "@traycer/protocol/utils/text/support-scrub";
-import { initLogger, isDebugEnabled } from "../logger";
+import { initLogger, isDebugEnabled, log } from "../logger";
 
 /** What every installed hook does to one log call's arguments. */
 function throughHooks(data: unknown[]): unknown[] {
@@ -59,6 +59,7 @@ function throughHooks(data: unknown[]): unknown[] {
 describe("electron-log sanitizing hook", () => {
   beforeEach(() => {
     hooks.length = 0;
+    vi.mocked(log.info).mockClear();
     transports.file.level = "info";
     transports.console.level = "info";
     initLogger();
@@ -66,6 +67,83 @@ describe("electron-log sanitizing hook", () => {
 
   it("is installed by initLogger", () => {
     expect(hooks).toHaveLength(1);
+  });
+
+  it("keeps the log destination on the transport and gives the startup line only its basename", () => {
+    const call = vi.mocked(log.info).mock.calls[0];
+    if (call === undefined) throw new Error("Logger did not report startup");
+    expect(throughHooks(call)).toEqual([
+      "[desktop] logger initialised",
+      { file: "traycer-desktop.log" },
+    ]);
+    expect(transports.file.resolvePathFn()).toBe(
+      "/tmp/traycer-desktop-logger-test/traycer-desktop.log",
+    );
+  });
+
+  it("removes unfamiliar roots, file URLs and paths with lowercase spaces before transport", () => {
+    const uncPath = "\\\\server\\share name\\private\\settings.json";
+    const data = throughHooks([
+      "failed to open /projects/private-folder/desktop state.json",
+      {
+        url: "file:///projects/private-folder/settings.json",
+        stack: "at /Volumes/foo bar/private/settings.json:20:4",
+        escaped: `open ${JSON.stringify(uncPath).slice(1, -1)}`,
+      },
+    ]);
+    expect(data).toEqual([
+      "failed to open <path-1>",
+      { url: "<path-1>", stack: "at <path-1>", escaped: "open <path-1>" },
+    ]);
+  });
+
+  it.each([
+    "//fileserver/private-team/job/credentials",
+    "/mnt/Customer (Internal)/settings",
+    "/Volumes/customer legal files",
+    "/opt/Ada's Research/private.settings",
+    "/mnt/[customer]/credentials",
+    "/mnt/Acme, Inc/private/credentials",
+    "/mnt/client.json private contract.txt",
+    "/mnt/customer;private/designs/credentials",
+    "/mnt/customer; private/designs/credentials",
+  ])("removes the complete path from logger text and fields (%s)", (path) => {
+    expect(
+      throughHooks([
+        `[desktop] could not read ${path}`,
+        `[desktop] could not read '${path}'`,
+        { path },
+      ]),
+    ).toEqual([
+      "[desktop] could not read <path-1>",
+      "[desktop] could not read '<path-1>'",
+      { path: "<path-1>" },
+    ]);
+  });
+
+  it("only logs code and class for a Node filesystem error", () => {
+    const path = "/projects/private-folder/settings.json";
+    const error = Object.assign(new Error(`EACCES: open '${path}'`), {
+      path,
+      code: "EACCES",
+    });
+    expect(throughHooks([error])).toEqual([{ name: "Error", code: "EACCES" }]);
+  });
+
+  it("scrubs paths from text, object keys, values, and errors before transport", () => {
+    const path = "/home/alice/.config/Traycer Staging/traycer-desktop.log";
+    const data = throughHooks([
+      `[desktop] could not read '${path}'`,
+      { args: [`--state=${path}`], [path]: new Error(`open '${path}'`) },
+    ]);
+    expect(JSON.stringify(data)).not.toContain("/home/alice");
+    expect(data).toMatchObject([
+      "[desktop] could not read '<path-1>'",
+      {
+        args: ["--state=<path-1>"],
+        "<path-1>": { message: "open '<path-1>'" },
+      },
+    ]);
   });
 
   it("redacts a secret inside an object argument no call site remembered to scrub", () => {

@@ -1,3 +1,4 @@
+import { invokeRunnerHost } from "./runner-host-invoke";
 import { ipcRenderer, webUtils } from "electron";
 import { RunnerHostInvoke } from "../ipc-contracts/ipc-channels";
 import type {
@@ -58,30 +59,30 @@ export function buildFileDropsBridge(
   return {
     getPathForFile: (file) => webUtils.getPathForFile(file),
     writeTemporaryFile: (input) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.fileDropWriteTemporary,
         input,
       ) as Promise<string>,
     copyTemporaryFiles: (paths) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.fileDropCopyTemporary,
         paths,
       ) as Promise<readonly string[]>,
     readNativeClipboardFilePaths: () =>
       nativeClipboardReadGate.allowsRead()
-        ? (ipcRenderer.invoke(
+        ? (invokeRunnerHost(
             RunnerHostInvoke.fileDropReadNativeClipboardPaths,
           ) as Promise<readonly string[]>)
         : Promise.resolve([]),
     saveFile: (input) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.fileSave,
         input,
       ) as Promise<FileSaveResult | null>,
     openSavedFile: (path) =>
-      ipcRenderer.invoke(RunnerHostInvoke.fileOpenSaved, path) as Promise<void>,
+      invokeRunnerHost(RunnerHostInvoke.fileOpenSaved, path) as Promise<void>,
     downloadUrl: (input) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.fileDownloadUrl,
         input,
       ) as Promise<FileSaveResult | null>,

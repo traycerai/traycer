@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate, useRouterState } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
   LANDING_ROUTE,
   epicPathname,
@@ -84,9 +84,7 @@ export interface EpicNewWindowFlow {
 
 export function useEpicOpenInNewWindowFlow(): EpicNewWindowFlow {
   const navigate = useNavigate();
-  const activePathname = useRouterState({
-    select: (s) => s.location.pathname,
-  });
+  const router = useRouter();
   const [pendingMove, setPendingMove] = useState<EpicNewWindowRequest | null>(
     null,
   );
@@ -99,6 +97,7 @@ export function useEpicOpenInNewWindowFlow(): EpicNewWindowFlow {
     (request: EpicNewWindowRequest, discardUnsyncedEdits: boolean) => {
       const bridge = getDesktopEpicOwnershipBridge();
       if (bridge === null) return;
+      const activePathname = router.state.location.pathname;
       if (discardUnsyncedEdits) {
         const handle = getOpenEpicRegistry().get(request.epicId);
         handle?.store.getState().discardUnsyncedEdits();
@@ -147,8 +146,8 @@ export function useEpicOpenInNewWindowFlow(): EpicNewWindowFlow {
           );
           if (!flushed) return;
         }
-        // Canvas projection is a separate 100ms-debounced channel from the
-        // tab strip. Flush it independently so a just-mutated layout and its
+        // Canvas projection is a separate channel from the tab strip. Flush
+        // it independently so a just-mutated layout and its
         // stable tile instance ids arrive before the move IPC hydrates the
         // destination renderer.
         const canvasFlushed =
@@ -230,7 +229,7 @@ export function useEpicOpenInNewWindowFlow(): EpicNewWindowFlow {
         });
       });
     },
-    [activePathname, navigate],
+    [navigate, router],
   );
 
   const requestOpenInNewWindow = useCallback(

@@ -229,16 +229,17 @@ function resetAuthSignedIn(userId: string, email: string): void {
     },
     contextMetadata: { userId, username: userId },
     shareableTeams: [],
+    signedOutCause: null,
+    namedRetirementAccountId: null,
   });
 }
 
-function resetAuthSignedOut(): void {
-  useAuthStore.setState({
-    status: "signed-out",
-    profile: null,
-    contextMetadata: null,
-    shareableTeams: [],
-  });
+/**
+ * A sign-out retires only the account it names; a signed-out status with no
+ * name is held and retires nothing. `setSignedOut` names the profile's account.
+ */
+function signOut(): void {
+  useAuthStore.getState().setSignedOut();
 }
 
 function persistEntries(
@@ -685,7 +686,7 @@ describe("NotificationEmissionController", () => {
       expect(showNotification).toHaveBeenCalledOnce();
     });
     act(() => {
-      resetAuthSignedOut();
+      signOut();
     });
     await waitFor(() => {
       expect(useAppLocalNotificationsStore.getState().activeUserId).toBeNull();

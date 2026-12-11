@@ -15,6 +15,7 @@ import type {
   HostUpdateAttemptClaimBaseline,
   HostUpdateAttemptRecord,
 } from "@traycer-clients/shared/host-update";
+import type { ClaimShutdownResponse } from "@traycer/protocol/host/lifecycle";
 import type { ILogger, LogFields } from "../../logger";
 import type { HostInstallRecord } from "../../manifest/host-install";
 import type { LifecycleTeardown, OwnedHostChild } from "../lifecycle-teardown";
@@ -499,7 +500,9 @@ describe("teardown and the next supervisor start beside a parked update", () => 
       await admissionScope.run(ownRecord, async () => {
         const parked = attemptRecord({});
         const attemptPath = await writeAttempt(parked);
-        guardedClaim.mockResolvedValue({ denied: { reason: "busy" } });
+        guardedClaim.mockResolvedValue({
+          denied: "busy",
+        } satisfies ClaimShutdownResponse);
 
         const { child, cleanup } = await spawnRealHostChild();
         try {

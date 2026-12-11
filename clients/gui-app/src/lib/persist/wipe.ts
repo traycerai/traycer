@@ -1,4 +1,6 @@
+import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { reloadRendererWindow } from "@/lib/windows/browser-unload-protection";
+import { withAccountStorageLock } from "./account-storage-lock";
 import { resetTabRecoveryHistory } from "@/lib/tab-recovery/history";
 import {
   CANVAS_BROWSER_DB_NAME,
@@ -11,30 +13,38 @@ import {
 // later ticket) resolves the desktop bridge, capability-probes the host `clear`
 // RPC, and passes it in. The util only orchestrates the destructive sequence:
 //
-//   1. Drain + clear           — first drain any pending debounced projection
-//      push (so the unload-time flush can't resurrect the snapshot we're about
-//      to clear), then run the authoritative host `clear` RPC. On a shell
-//      without the RPC the drain IS the degraded fallback; in web mode the
-//      caller passes `null` and the flush no-ops.
-//   2. Blanket-prefix sweep    — remove every `traycer-gui-app:`-prefixed key
+//   1. Drain                   — drain any pending projection push (so the
+//      unload-time flush can't resurrect the snapshot we're about to clear).
+//   2. Preference files        — the desktop main process deletes the files
+//      the routed preference stores keep. Absent on the web and the phone.
+//      It can refuse, so it runs before anything is deleted.
+//   3. Host clear              — the authoritative host `clear` RPC. On a
+//      shell without the RPC the drain IS the degraded fallback; in web mode
+//      the caller passes `null`.
+//   4. Blanket-prefix sweep    — remove every `traycer-gui-app:`-prefixed key
 //      from BOTH localStorage and sessionStorage. Auth (`traycer.`) and any
 //      non-`traycer-gui-app:` key survive.
-//   3. Drop renderer dbs       — delete every per-window IndexedDB partition
+//   5. Drop renderer dbs       — delete every per-window IndexedDB partition
 //      for pasted image bytes, their measured sizes and file-edit recovery
-//      drafts, plus the
+//      drafts, the desktop main process's draft images, plus the
 //      app-global legacy stash database the drafts migration reads, so wiped
 //      state doesn't leak draft bytes. Enumeration is Chromium-only;
 //      absent → no-op.
-//   4. Reload last             — re-hydrate from the now-cleared storage / host
+//   6. Reload last            — re-hydrate from the now-cleared storage / host
 //      state without racing a pending write.
 
 import { PERSIST_PREFIX, persistKey } from "@/lib/persist/keys";
 import {
+  applyDesktopClear,
+  requestDesktopClear,
+  type ProvenDesktopClear,
+} from "@/lib/persist/preference-storage";
+import {
   APPEARANCE_DB_NAME,
   clearAppearanceCache,
 } from "@/lib/appearance/appearance-cache";
-import { flushActiveDesktopPerWindowProjection } from "@/lib/windows/per-window-projection-debounce";
-import { stopBotBoxDraftWrites } from "@/lib/bots/bot-box-draft-storage";
+import { desktopDraftImages } from "@/lib/composer/draft-images-bridge";
+import { drainActiveDesktopPerWindowProjection } from "@/lib/windows/per-window-projection-debounce";
 import { drainDesktopTabsPersistence } from "@/stores/tabs/desktop-tabs-persistence";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { FILE_EDIT_RECOVERY_DB_SUFFIX } from "@/lib/workspace/file-edit-recovery-store";
@@ -210,65 +220,71 @@ async function deleteRendererDatabases(): Promise<void> {
   });
 }
 
-export async function clearAllPersistedStores(args: {
+/** Steps 2–5 of {@link clearAllPersistedStores}. */
+async function clearSharedStores(args: {
   hostClear: (() => Promise<void>) | null;
 }): Promise<void> {
-  appLogger.info("[persist] clearing local GUI state", {
-    hasHostClear: args.hostClear !== null,
-  });
-  // 1. Drain any pending debounced projection push FIRST. This flushes it to
-  //    the host and clears `pendingPatch`, so the beforeunload/pagehide flush
-  //    fired during the reload below can't re-push pre-wipe state and re-create
-  //    the snapshot we're about to clear.
-  await flushActiveDesktopPerWindowProjection();
-  await drainDesktopTabsPersistence().catch((error: unknown) => {
-    // The wipe continues either way, but this is the only signal that the
-    // pre-wipe drain failed - every other failure path here logs too.
-    appLogger.warn("[persist] tabs persistence drain failed", {
-      error: describeLogError(error),
+  // 2. Preference files. The main process can refuse the clear before
+  //    accepting it (its ledger unreadable, its folder unlistable), so it
+  //    runs before every destructive step below: a refused clear deletes
+  //    nothing. Main replies only once its ledger holding the clear is
+  //    proven on disk, so nothing below deletes before that; the wait holds
+  //    no account retirement lock, so a sign-out in another window is not
+  //    held behind it. A clear it replied to has already reset every window's
+  //    choices; if a later step then fails, Settings reports it and a second
+  //    Clear finishes the rest. Main retries file cleanup independently of
+  //    the renderer sweep.
+  let cleared: ProvenDesktopClear | null;
+  try {
+    cleared = await requestDesktopClear();
+  } catch (error) {
+    appLogger.warn("[persist] preference files clear failed", {
+      error: loggableDesktopStateIpcError(error),
     });
-  });
-  // Then the authoritative host clear when the RPC exists. On a shell without
-  // it (older preload) the drain above is the degraded fallback; in web mode
-  // `hostClear` is null and there is nothing host-side to clear.
-  if (args.hostClear !== null) {
-    try {
-      await args.hostClear();
-    } catch (error) {
-      appLogger.warn("[persist] host-side state clear failed", {
-        error: describeLogError(error),
-      });
-      throw error;
-    }
-  } else {
-    appLogger.info("[persist] host-side state clear unavailable", {});
+    // The main process's reason is for the log; the person is told only
+    // that local app state was not cleared.
+    throw new Error("", { cause: error });
   }
+  const { localStorageCount, sessionStorageCount } =
+    await withAccountStorageLock(async () => {
+      applyDesktopClear(cleared);
 
-  await resetTabRecoveryHistory();
-  await retireCanvasBrowserStorage();
+      // 3. The authoritative host clear when the RPC exists. On a shell
+      //    without it (older preload) the drain above is the degraded
+      //    fallback; in web mode `hostClear` is null.
+      if (args.hostClear !== null) {
+        try {
+          await args.hostClear();
+        } catch (error) {
+          appLogger.warn("[persist] host-side state clear failed", {
+            error: loggableDesktopStateIpcError(error),
+          });
+          throw error;
+        }
+      } else {
+        appLogger.info("[persist] host-side state clear unavailable", {});
+      }
 
-  // Stop edit timers before deleting their journal (step 3 below). Deferred
-  // until after the failure-prone host clear above: if `hostClear` rejects,
-  // this function aborts before ever reaching here, so the still-mounted
-  // file-editor hooks keep pointing at live (not disposed) runtimes and
-  // in-place editing keeps working without a manual reload. The retired
-  // runtimes still cannot recreate a recovery entry from the reload's
-  // pagehide handler, since this remains ordered before the journal delete.
-  await fileEditRuntimeRegistry.teardown();
+      await resetTabRecoveryHistory();
+      await retireCanvasBrowserStorage();
 
-  // The bot boxes write their drafts after a pause in typing, and on the
-  // reload's pagehide: neither may land after the sweep.
-  stopBotBoxDraftWrites();
+      // Stop writes only after the authoritative clears succeed. A failed
+      // clear leaves the mounted editors and draft writers usable. The sweep
+      // below can now remove their journal without a pagehide write recreating it.
+      await fileEditRuntimeRegistry.teardown();
 
-  // 2. Blanket-prefix sweep across BOTH storages.
-  const localStorageCount = sweepStorage(window.localStorage);
-  const sessionStorageCount = sweepStorage(window.sessionStorage);
+      // 4. Sweep before writers under the new clear revision take the lock.
+      return {
+        localStorageCount: sweepStorage(window.localStorage),
+        sessionStorageCount: sweepStorage(window.sessionStorage),
+      };
+    });
   appLogger.info("[persist] browser storage sweep complete", {
     localStorageCount,
     sessionStorageCount,
   });
 
-  // 3. Drop every renderer-owned IndexedDB partition.
+  // 5. Drop every renderer-owned IndexedDB partition.
   //    The localStorage sweep above already removed the draft keys that point
   //    at some of these bytes; this reclaims the bytes themselves so nothing
   //    leaks past the wipe.
@@ -281,8 +297,52 @@ export async function clearAllPersistedStores(args: {
   // Fences queued replica writes before its database is deleted below.
   await viewReplicaStore.evict({ kind: "identity-retired" });
   await deleteRendererDatabases();
+  // Desktop keeps draft images in the main process, which deletes them once
+  // it accepts the clear (step 2) and retries until it has, at the next start
+  // too. Waited for like the partitions above, and best-effort like them.
+  await desktopDraftImages()
+    ?.clearCompleted()
+    .catch((error: unknown) => {
+      appLogger.warn("[persist] draft images clear failed", {
+        error: loggableDesktopStateIpcError(error),
+      });
+    });
+}
 
-  // 4. Reload last.
+function withDesktopClearLock(run: () => Promise<void>): Promise<void> {
+  const browser: { readonly locks?: LockManager } = navigator;
+  return browser.locks === undefined
+    ? run()
+    : browser.locks.request("traycer-desktop-clear", run);
+}
+
+export async function clearAllPersistedStores(args: {
+  hostClear: (() => Promise<void>) | null;
+}): Promise<void> {
+  appLogger.info("[persist] clearing local GUI state", {
+    hasHostClear: args.hostClear !== null,
+  });
+  // 1. Drain any pending projection push FIRST. This flushes it to the host
+  //    and leaves nothing owed, so the beforeunload/pagehide flush
+  //    fired during the reload below can't re-push pre-wipe state and re-create
+  //    the snapshot we're about to clear. A push main applied but has not
+  //    proven written does not stop the clear: nothing resends it.
+  await drainActiveDesktopPerWindowProjection();
+  await drainDesktopTabsPersistence().catch((error: unknown) => {
+    // The wipe continues either way, but this is the only signal that the
+    // pre-wipe drain failed - every other failure path here logs too.
+    appLogger.warn("[persist] tabs persistence drain failed", {
+      error: loggableDesktopStateIpcError(error),
+    });
+  });
+  // 2–5 run under one Clear-wide lock, from main's Clear through the last
+  //    shared deletion: a Clear another window asks meanwhile is asked only
+  //    after this one's sweep, so no sweep runs under an older proof than
+  //    the newest. It is not the account retirement lock, which step 4
+  //    takes alone, so a sign-out never waits on a Clear's proof.
+  await withDesktopClearLock(() => clearSharedStores(args));
+
+  // 6. Reload last.
   appLogger.info("[persist] local GUI state clear complete - reloading", {});
   reloadRendererWindow();
 }

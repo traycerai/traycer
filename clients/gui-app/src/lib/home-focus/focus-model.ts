@@ -79,9 +79,12 @@ export interface FocusBackgroundRow {
    */
   readonly chatTitle: string | null;
   /** The machine this job runs on, carried so the section can group by it.
-   * `null` for a session handle whose host the registry cannot name - which is
-   * also exactly when the row is unstoppable. */
+   * For a shell an agent started on another machine that is the shell's host,
+   * not its chat's. `null` for a session handle whose host the registry cannot
+   * name - which is also exactly when the row is unstoppable. */
   readonly hostId: string | null;
+  /** The host of the chat the job belongs to, which is where the row opens. */
+  readonly chatHostId: string | null;
   readonly label: string; // managed command description or background item title
   readonly kind: "managed-command" | "background-item";
   /** The background item's own kind, for the row's glyph. `null` for a managed

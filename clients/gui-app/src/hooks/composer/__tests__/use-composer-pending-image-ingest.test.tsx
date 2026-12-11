@@ -113,18 +113,30 @@ registerExtraImageRootSource({
 });
 
 const landingImageStoreMocks = vi.hoisted(() => ({
-  putImage: vi.fn<(bytes: ImageBytes) => Promise<string>>(),
-  actualPutImage: null as ((bytes: ImageBytes) => Promise<string>) | null,
+  put: vi.fn<(bytes: ImageBytes) => Promise<string>>(),
+  actualPut: null as ((bytes: ImageBytes) => Promise<string>) | null,
 }));
 
 vi.mock("@/lib/composer/landing-image-store", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/composer/landing-image-store")>();
-  landingImageStoreMocks.actualPutImage = actual.putImage;
+  const actualPut = (bytes: ImageBytes): Promise<string> => {
+    const write = actual.startImageWrite();
+    return write.put(bytes).finally(() => {
+      write.end();
+    });
+  };
+  landingImageStoreMocks.actualPut = actualPut;
   // Calls through to the real, content-addressed store by default; only the
   // "failed ingest" test below (and the F3 mixed-batch test) override this.
-  landingImageStoreMocks.putImage.mockImplementation(actual.putImage);
-  return { ...actual, putImage: landingImageStoreMocks.putImage };
+  landingImageStoreMocks.put.mockImplementation(actualPut);
+  return {
+    ...actual,
+    startImageWrite: () => ({
+      put: landingImageStoreMocks.put,
+      end: () => undefined,
+    }),
+  };
 });
 
 function fakeEditor(initial: JsonContent): {
@@ -203,10 +215,10 @@ beforeEach(() => {
 afterEach(() => {
   // `mockClear()` only, never `mockReset()`: reset would also wipe the
   // call-through implementation the `vi.mock` factory installed at module
-  // load (it runs once), leaving every later test's `putImage` a bare stub
+  // load (it runs once), leaving every later test's `LandingImageWrite.put` a bare stub
   // that resolves `undefined` - which is exactly indistinguishable from a
   // real hash until it hits `IDBObjectStore.get` as an invalid key.
-  landingImageStoreMocks.putImage.mockClear();
+  landingImageStoreMocks.put.mockClear();
   // Same reasoning as above: clear calls, keep the passthrough implementation
   // the `vi.mock` factory installed once at module load. Any test that
   // installs its own wrapping implementation restores the passthrough itself
@@ -355,7 +367,7 @@ describe("ingestPastedComposerImages - F3: format verdict runs before budget adm
       expect(editor.rewriteImageAttachmentHashById).toHaveBeenCalledTimes(1);
     });
     expect(editor.rewriteImageAttachmentHashById.mock.calls[0][0]).toBe(pngId);
-    expect(landingImageStoreMocks.putImage).toHaveBeenCalledTimes(1);
+    expect(landingImageStoreMocks.put).toHaveBeenCalledTimes(1);
     expect(editor.removeImageAttachmentById).not.toHaveBeenCalled();
   });
 
@@ -387,15 +399,15 @@ describe("ingestPastedComposerImages - F3: format verdict runs before budget adm
       releaseFirstPng = resolve;
     });
     let putImageCallCount = 0;
-    landingImageStoreMocks.putImage.mockImplementation(async (bytes) => {
+    landingImageStoreMocks.put.mockImplementation(async (bytes) => {
       putImageCallCount += 1;
       // The FIRST storable image's store call is the one we gate - it is
-      // index 0's PNG, invoked before the BMP (which never calls `putImage`
+      // index 0's PNG, invoked before the BMP (which never calls `LandingImageWrite.put`
       // at all) and before the second PNG.
       const isFirstCall = putImageCallCount === 1;
       if (isFirstCall) await gate;
-      const actual = landingImageStoreMocks.actualPutImage;
-      if (actual === null) throw new Error("actual putImage not captured");
+      const actual = landingImageStoreMocks.actualPut;
+      if (actual === null) throw new Error("the real put was not captured");
       return actual(bytes);
     });
 
@@ -474,9 +486,9 @@ describe("ingestPastedComposerImages - F3: format verdict runs before budget adm
         return actual(draftId, candidates);
       },
     );
-    landingImageStoreMocks.putImage.mockImplementation((bytes) => {
-      const actual = landingImageStoreMocks.actualPutImage;
-      if (actual === null) throw new Error("actual putImage not captured");
+    landingImageStoreMocks.put.mockImplementation((bytes) => {
+      const actual = landingImageStoreMocks.actualPut;
+      if (actual === null) throw new Error("the real put was not captured");
       return actual(bytes);
     });
   });
@@ -594,8 +606,8 @@ describe("reingestPendingImages (mount-time restart)", () => {
 });
 
 describe("a failed ingest removes the node and toasts, keeping no inline bytes", () => {
-  it("putImage rejecting removes the node instead of leaving it stuck or re-inlined", async () => {
-    landingImageStoreMocks.putImage.mockImplementationOnce(() =>
+  it("an image write rejecting removes the node instead of leaving it stuck or re-inlined", async () => {
+    landingImageStoreMocks.put.mockImplementationOnce(() =>
       Promise.reject(new Error("store unavailable")),
     );
     const editor = fakeEditor({
@@ -667,18 +679,18 @@ describe("F5: the 15s deadline and abort responsiveness (use-composer-pending-im
     vi.useRealTimers();
   });
 
-  it("a putImage that never resolves fails at the 15s deadline: the node is removed, a toast fires, and the reservation is released", async () => {
+  it("an image write that never resolves fails at the 15s deadline: the node is removed, a toast fires, and the reservation is released", async () => {
     // Pre-fix (e1bdceff5): `putImage(bytes)` was awaited directly, with no
     // deadline wrapper. A stalled store left `pendingImageCount` positive
     // forever - Send disabled, the reservation charged, with no way to settle
     // it. There is also nothing here BEFORE the deadline that this test could
-    // pass on trivially: `putImage` never settles on its own, so only the
+    // pass on trivially: `LandingImageWrite.put` never settles on its own, so only the
     // 15s timeout can end this job.
     let putImageEntered: () => void = () => undefined;
     const entered = new Promise<void>((resolve) => {
       putImageEntered = resolve;
     });
-    landingImageStoreMocks.putImage.mockImplementation(() => {
+    landingImageStoreMocks.put.mockImplementation(() => {
       putImageEntered();
       // Never resolves and never rejects.
       return new Promise<string>(() => undefined);
@@ -718,7 +730,7 @@ describe("F5: the 15s deadline and abort responsiveness (use-composer-pending-im
   it("aborting mid-flight releases the reservation immediately, without waiting for the stalled write to ever settle", async () => {
     // Pre-fix, the only abort check was `signal.throwIfAborted()` - which the
     // module doc calls out as NOT a substitute, because it only runs once the
-    // wrapped promise settles. A stalled `putImage` meant the abort could
+    // wrapped promise settles. A stalled `LandingImageWrite.put` meant the abort could
     // never be observed at all, so this reservation would sit held for the
     // life of the renderer. This test never advances the 15s deadline timer -
     // it proves the SEPARATE, faster abort path settles the job on its own.
@@ -726,7 +738,7 @@ describe("F5: the 15s deadline and abort responsiveness (use-composer-pending-im
     const entered = new Promise<void>((resolve) => {
       putImageEntered = resolve;
     });
-    landingImageStoreMocks.putImage.mockImplementation(() => {
+    landingImageStoreMocks.put.mockImplementation(() => {
       putImageEntered();
       return new Promise<string>(() => undefined);
     });
@@ -790,7 +802,7 @@ describe("F5: the 15s deadline and abort responsiveness (use-composer-pending-im
   });
 });
 describe("noteContentImages: edge-triggered, safe to call on every change", () => {
-  // The F5 block above installs a never-resolving `putImage` with
+  // The F5 block above installs a never-resolving `LandingImageWrite.put` with
   // `mockImplementation`, and the shared `afterEach` only `mockClear()`s - so
   // every case here inherits that stall, reaches the 15s deadline, and lands in
   // the job's catch arm, which REMOVES the node instead of rewriting it. The
@@ -799,9 +811,9 @@ describe("noteContentImages: edge-triggered, safe to call on every change", () =
   // Restoring the passthrough is the convention the top-level `afterEach`
   // names, and the reason these cases pass in isolation and fail in the file.
   beforeEach(() => {
-    const passthrough = landingImageStoreMocks.actualPutImage;
+    const passthrough = landingImageStoreMocks.actualPut;
     if (passthrough !== null) {
-      landingImageStoreMocks.putImage.mockImplementation(passthrough);
+      landingImageStoreMocks.put.mockImplementation(passthrough);
     }
   });
 
@@ -867,7 +879,7 @@ describe("noteContentImages: edge-triggered, safe to call on every change", () =
       expect(editor.rewriteImageAttachmentHashById).toHaveBeenCalledTimes(1);
     });
     expect(counter.count).toBe(1);
-    expect(landingImageStoreMocks.putImage).toHaveBeenCalledTimes(1);
+    expect(landingImageStoreMocks.put).toHaveBeenCalledTimes(1);
     const [rewrittenId] = editor.rewriteImageAttachmentHashById.mock.calls[0];
     expect(rewrittenId).toBe("shot-1");
 
@@ -902,7 +914,7 @@ describe("noteContentImages: edge-triggered, safe to call on every change", () =
     // SETTLE the job, then assert - a poll on a counter that starts at zero
     // would pass before the refusal was ever reached.
     await Promise.all(counter.settled);
-    expect(landingImageStoreMocks.putImage).not.toHaveBeenCalled();
+    expect(landingImageStoreMocks.put).not.toHaveBeenCalled();
 
     for (let i = 0; i < 10; i += 1) {
       result.current.noteContentImages(content);
@@ -966,20 +978,20 @@ describe("preparation runs INSIDE the job, and its output is what lands", () => 
   // ones rather than the pasted ones.
   const originalCreateImageBitmap = globalThis.createImageBitmap;
   // Restored INDIVIDUALLY, never with `vi.restoreAllMocks()`: this file's
-  // module-level `putImage` and `reserveLandingImageBudget` mocks carry
+  // module-level `LandingImageWrite.put` and `reserveLandingImageBudget` mocks carry
   // call-through implementations installed once at module load (see the
   // top-level `afterEach`), and a blanket restore here would strip them for
   // every describe that runs after this one.
   const installedSpies: Array<{ readonly mockRestore: () => void }> = [];
 
-  // Same inheritance as the describe above: F5's never-resolving `putImage`
+  // Same inheritance as the describe above: F5's never-resolving `LandingImageWrite.put`
   // survives the shared `mockClear()`, and this block's whole point is that the
   // bytes the store RECEIVES are the prepared ones - which it cannot observe
   // through a store that never settles.
   beforeEach(() => {
-    const passthrough = landingImageStoreMocks.actualPutImage;
+    const passthrough = landingImageStoreMocks.actualPut;
     if (passthrough !== null) {
-      landingImageStoreMocks.putImage.mockImplementation(passthrough);
+      landingImageStoreMocks.put.mockImplementation(passthrough);
     }
   });
 
@@ -1069,13 +1081,13 @@ describe("preparation runs INSIDE the job, and its output is what lands", () => 
     const [, rewrite] = editor.rewriteImageAttachmentHashById.mock.calls[0];
 
     // The bytes that reached the store are the encoder's output, NOT the 8192
-    // source bytes - preparation ran between the paste and `putImage`.
+    // source bytes - preparation ran between the paste and `LandingImageWrite.put`.
     // `.at(0)`, not `calls[0]`: without `noUncheckedIndexedAccess` an index
     // read is typed as present, so the chains below would be guarding a state
     // the type has ruled out. `.at()` types the miss, which keeps them real -
-    // if `putImage` never ran this fails as "expected undefined to be 64",
+    // if `LandingImageWrite.put` never ran this fails as "expected undefined to be 64",
     // naming the absent call rather than throwing on a property of nothing.
-    const storedBytes = landingImageStoreMocks.putImage.mock.calls.at(0)?.[0];
+    const storedBytes = landingImageStoreMocks.put.mock.calls.at(0)?.[0];
     expect(storedBytes?.byteLength).toBe(64);
     expect(storedBytes?.byteLength).not.toBe(sourceBytes.byteLength);
     const stored = await getImageBytes(rewrite.hash);
@@ -1096,15 +1108,15 @@ describe("preparation runs INSIDE the job, and its output is what lands", () => 
 });
 
 describe("a full budget does not delete an image the draft already holds", () => {
-  // The F5 block installs a never-resolving `putImage` with
+  // The F5 block installs a never-resolving `LandingImageWrite.put` with
   // `mockImplementation` and the shared `afterEach` only `mockClear()`s, so a
   // test running after it inherits that stall. Restoring the passthrough is the
   // convention this file's afterEach comment names; without it this test times
-  // out inside `putImage` and never reaches the branch it is about.
+  // out inside `LandingImageWrite.put` and never reaches the branch it is about.
   beforeEach(() => {
-    const passthrough = landingImageStoreMocks.actualPutImage;
+    const passthrough = landingImageStoreMocks.actualPut;
     if (passthrough !== null) {
-      landingImageStoreMocks.putImage.mockImplementation(passthrough);
+      landingImageStoreMocks.put.mockImplementation(passthrough);
     }
   });
 
@@ -1158,7 +1170,7 @@ describe("a full budget does not delete an image the draft already holds", () =>
     await settled;
     await flushMicrotasks();
 
-    expect(landingImageStoreMocks.putImage).toHaveBeenCalled();
+    expect(landingImageStoreMocks.put).toHaveBeenCalled();
     // The node is untouched: not deleted, and not rewritten to a hash whose
     // bytes were never charged to the budget.
     expect(editor.removeImageAttachmentById).not.toHaveBeenCalled();
@@ -1168,9 +1180,9 @@ describe("a full budget does not delete an image the draft already holds", () =>
 
 describe("the budget's admission while the image roots cannot be read", () => {
   beforeEach(() => {
-    const passthrough = landingImageStoreMocks.actualPutImage;
+    const passthrough = landingImageStoreMocks.actualPut;
     if (passthrough !== null) {
-      landingImageStoreMocks.putImage.mockImplementation(passthrough);
+      landingImageStoreMocks.put.mockImplementation(passthrough);
     }
   });
 
@@ -1225,7 +1237,7 @@ describe("the budget's admission while the image roots cannot be read", () => {
       expect.anything(),
       expect.anything(),
     );
-    expect(landingImageStoreMocks.putImage).not.toHaveBeenCalled();
+    expect(landingImageStoreMocks.put).not.toHaveBeenCalled();
     // Bytes no other case pastes, since an earlier case's write can still be landing in the fresh database.
     const stored = await imageHashKeys();
     for (const bytes of ["unreadable-first", "unreadable-second"]) {
@@ -1272,7 +1284,7 @@ describe("the budget's admission while the image roots cannot be read", () => {
     expect(jobs).toHaveLength(1);
     await Promise.all(jobs);
 
-    expect(landingImageStoreMocks.putImage).toHaveBeenCalled();
+    expect(landingImageStoreMocks.put).toHaveBeenCalled();
     expect(editor.removeImageAttachmentById).not.toHaveBeenCalled();
     expect(editor.rewriteImageAttachmentHashById).not.toHaveBeenCalled();
     expect(toastMocks.reportableErrorToast).not.toHaveBeenCalled();

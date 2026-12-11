@@ -132,7 +132,7 @@ export class BrowserAnnotationSession {
     if (current !== null) {
       if (await current) return;
       throw new Error(
-        "Couldn't save the annotation to a chat draft. Try again before resizing.",
+        "Couldn't save the annotation to an agent draft. Try again before resizing.",
       );
     }
     if (this.markCount === 0) return;
@@ -146,7 +146,7 @@ export class BrowserAnnotationSession {
     }
     if (request === null || !(await this.captureAttach(request))) {
       throw new Error(
-        "Couldn't save the annotation to a chat draft. Choose a chat and check the marks before resizing.",
+        "Couldn't save the annotation to an agent draft. Choose an agent and check the marks before resizing.",
       );
     }
   }
@@ -486,10 +486,15 @@ export class BrowserAnnotationSession {
    * session decodes `Page.getFrameTree` / `Page.createIsolatedWorld` exactly
    * the way every other consumer does. A malformed reply while the debugger is
    * still attached is reported as the absent-frame / absent-world outcome the
-   * caller already handles; losing the debugger keeps rejecting.
+   * caller already handles; losing the debugger keeps rejecting. Only these
+   * two reads: they go out as raw commands, past the answers
+   * `BrowserDebugSession.dispatchAround` gives itself (a reload).
    */
   private async dispatchCurated(
-    command: BrowserCdpCommand,
+    command: Extract<
+      BrowserCdpCommand,
+      { readonly kind: "cdpGetFrameTree" | "cdpCreateIsolatedWorld" }
+    >,
   ): Promise<BrowserCdpResult | null> {
     try {
       return await dispatchCuratedCdp(

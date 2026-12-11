@@ -343,6 +343,8 @@ describe("useStripSections", () => {
         section: "needs-you",
         reason: "approval",
         agentTitle: "Deploy agent",
+        // Its task is not open here, so the chat's kind is not known.
+        agentTitleKind: "chat",
         count: 1,
         createdAt: 2_000,
       },
@@ -352,6 +354,7 @@ describe("useStripSections", () => {
         section: "needs-you",
         reason: "approval",
         agentTitle: "Orphan agent",
+        agentTitleKind: "chat",
         count: 1,
         createdAt: 100,
       },

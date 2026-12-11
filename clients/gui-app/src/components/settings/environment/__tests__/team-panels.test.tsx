@@ -2,7 +2,6 @@ import "../../../../../__tests__/test-browser-apis";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AgentDefinitionsTab } from "@/components/settings/panels/agent-definitions-tab";
 import { BrowserAgentAccessGroup } from "@/components/settings/panels/browser-agent-access-group";
 import {
   configurationItem,
@@ -42,109 +41,6 @@ afterEach(() => {
   resetTeamPageHarness();
 });
 
-const definition = (text: string, revision: number) =>
-  configurationItem({
-    kind: "agent_definition",
-    key: "reviewer",
-    value: { text },
-    revision,
-  });
-
-describe("AgentDefinitionsTab on a team", () => {
-  it("reads the team's definitions from cloud items, never the host's list", async () => {
-    const harness = mountTeamPage(poolSource("editor"), {
-      "environment.configuration.items": () => ({
-        items: [definition("Review the diff", 7)],
-      }),
-    });
-    render(<AgentDefinitionsTab />, { wrapper: harness.Wrapper });
-
-    expect((await screen.findByLabelText("reviewer text")).textContent).toBe(
-      "Review the diff",
-    );
-    expect(harness.paramsOf("environment.configuration.items")[0]).toEqual({
-      environmentId: "env-a",
-    });
-    expect(harness.paramsOf("environment.agentDefinitions.list")).toHaveLength(
-      0,
-    );
-  });
-
-  it("keeps the host path on the host's own definitions list", async () => {
-    const harness = mountTeamPage(
-      { kind: "host" },
-      {
-        "environment.agentDefinitions.list": () => ({
-          definitions: [{ name: "reviewer", text: "Own text", revision: 2 }],
-        }),
-      },
-    );
-    render(<AgentDefinitionsTab />, { wrapper: harness.Wrapper });
-
-    expect((await screen.findByLabelText("reviewer text")).textContent).toBe(
-      "Own text",
-    );
-    expect(harness.paramsOf("environment.configuration.items")).toHaveLength(0);
-  });
-
-  it("gives a viewer read-only text with no Save, Delete or New verbs", async () => {
-    const harness = mountTeamPage(poolSource("viewer"), {
-      "environment.configuration.items": () => ({
-        items: [definition("Review the diff", 7)],
-      }),
-    });
-    render(<AgentDefinitionsTab />, { wrapper: harness.Wrapper });
-
-    const field = await screen.findByLabelText("reviewer text");
-    expect(field).toHaveProperty("readOnly", true);
-    for (const verb of ["Save", "Delete", "Add"]) {
-      expect(
-        screen.queryByRole("button", { name: new RegExp(verb) }),
-      ).toBeNull();
-    }
-    expect(screen.queryByLabelText("Agent definition name")).toBeNull();
-  });
-
-  it("saves against the displayed revision, and a conflict rereads the current text beside the changed-by line", async () => {
-    let current = definition("Review the diff", 7);
-    const harness = mountTeamPage(poolSource("editor"), {
-      "environment.configuration.items": () => ({ items: [current] }),
-      "environment.configuration.items.put": () => {
-        current = definition("Review for security", 8);
-        return {
-          outcome: "conflict",
-          current: { revision: 8, changedBy: "Grace", changedAt: 2 },
-        };
-      },
-    });
-    render(<AgentDefinitionsTab />, { wrapper: harness.Wrapper });
-
-    const field = await screen.findByLabelText("reviewer text");
-    await userEvent.clear(field);
-    await userEvent.type(field, "Mine");
-    await userEvent.click(screen.getByRole("button", { name: "Save" }));
-
-    expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
-      {
-        environmentId: "env-a",
-        kind: "agent_definition",
-        key: "reviewer",
-        os: null,
-        value: { text: "Mine" },
-        revision: 7,
-      },
-    ]);
-    expect(
-      await screen.findByText("Changed by Grace a moment ago"),
-    ).toBeTruthy();
-    await waitFor(() => {
-      expect(screen.getByLabelText("reviewer text").textContent).toBe(
-        "Review for security",
-      );
-    });
-  });
-});
-
 describe("BrowserAgentAccessGroup on a team", () => {
   const access = (enabled: boolean, revision: number) =>
     configurationItem({
@@ -182,6 +78,7 @@ describe("BrowserAgentAccessGroup on a team", () => {
           os: null,
           value: { enabled: false },
           revision: 4,
+          from: null,
         },
       ]);
       expect(harness.paramsOf("config.browser.get")).toHaveLength(0);

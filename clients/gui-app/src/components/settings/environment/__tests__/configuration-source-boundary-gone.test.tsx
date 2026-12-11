@@ -36,7 +36,7 @@ import {
   ConfigurationSourceBoundary,
   type CloudConfigurationTarget,
 } from "@/components/settings/environment/configuration-source-boundary";
-import { TeamPermissions } from "@/components/settings/environment/team-permissions";
+import { EnvironmentPolicy } from "@/components/settings/environment/team-permissions";
 import {
   useCanEditConfiguration,
   useConfigurationSource,
@@ -47,6 +47,7 @@ import {
 } from "@/components/settings/environment/team-pick-label";
 import { HeldValueHostRuntime } from "@/components/settings/personal/__tests__/held-value-host-runtime";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
+import type { SettingsSectionId } from "@/lib/settings-sections";
 import { SettingsSurface } from "@/components/settings/settings-surface";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
@@ -332,30 +333,41 @@ const LOCAL_TEAM_HOST_REGISTRY_ROW: HostListItem = {
 
 function mountOwnershipConsumers(
   registeredHosts: () => Promise<HostListResponse | null>,
-): void {
+  section: SettingsSectionId | null,
+): TeamPageHarness["queryClient"] {
   const harness = mountTeamPage(poolSource("admin"), {
     "environment.list": () => ({ environments: [PERSONAL, team("admin")] }),
     "environment.plans.list": () => ({ plans: [] }),
   });
   harness.auth.fetchRegisteredHosts = registeredHosts;
+  const directory = teamHostBoundary.directory;
+  if (directory === null)
+    throw new Error("The Team host directory was not mounted");
+  vi.spyOn(directory, "getLocalHostId").mockReturnValue(
+    mockLocalHostEntry.hostId,
+  );
   useAuthStore.setState({
     status: "signed-in",
     contextMetadata: { userId: "user-me", username: "user-me" },
   });
   render(
     <>
-      <ConfigurationSourceBoundary target={{ kind: "personal" }} section={null}>
+      <ConfigurationSourceBoundary
+        target={{ kind: "personal" }}
+        section={section}
+      >
         <ConfigurationPermissionProbe testId="personal-ownership-probe" />
       </ConfigurationSourceBoundary>
       <ConfigurationSourceBoundary
         target={{ kind: "team", environmentId: "env-a" }}
-        section={null}
+        section={section}
       >
         <ConfigurationPermissionProbe testId="team-ownership-probe" />
       </ConfigurationSourceBoundary>
     </>,
     { wrapper: harness.Wrapper },
   );
+  return harness.queryClient;
 }
 
 async function expectOwnershipConsumers(options: {
@@ -469,6 +481,7 @@ function mountBoundary(options: {
 function mountFrame(options: {
   readonly environments: () => readonly EnvironmentDescriptorV11[];
   readonly invitations: readonly EnvironmentInvitation[];
+  readonly section: SettingsSectionId;
 }): { readonly rerenderList: () => Promise<void> } {
   useSettingsEnvironmentPickStore.setState({
     pick: { kind: "team", environmentId: "env-a" },
@@ -481,7 +494,7 @@ function mountFrame(options: {
   }));
   render(
     <HeldValueHostRuntime>
-      <PersonalPageFrame section="secrets">
+      <PersonalPageFrame section={options.section}>
         <Probe />
       </PersonalPageFrame>
     </HeldValueHostRuntime>,
@@ -502,6 +515,7 @@ describe("a team the environment list no longer carries", () => {
       current: [PERSONAL, team("editor")],
     };
     const { rerenderList } = mountFrame({
+      section: "secrets",
       environments: () => listed.current,
       invitations: [],
     });
@@ -537,6 +551,7 @@ describe("a team the environment list no longer carries", () => {
 
   it("raises nothing for a team it never read the name of", async () => {
     const { rerenderList } = mountFrame({
+      section: "secrets",
       environments: () => [PERSONAL],
       invitations: [],
     });
@@ -550,6 +565,36 @@ describe("a team the environment list no longer carries", () => {
     // A pick made on another computer: the selection still moves, because no
     // page can read it, but no removal is claimed from a team never seen.
     expect(hoisted.toasts).toEqual([]);
+  });
+
+  it("moves a team the list no longer carries to Personal on a page outside the Environment group", async () => {
+    const { rerenderList } = mountFrame({
+      environments: () => [PERSONAL],
+      invitations: [],
+      section: "host",
+    });
+    await rerenderList();
+
+    await waitFor(() =>
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+        PERSONAL_PICK,
+      ),
+    );
+  });
+
+  it("keeps a team that invited the person back on a page outside the Environment group", async () => {
+    const { rerenderList } = mountFrame({
+      environments: () => [PERSONAL],
+      invitations: [INVITATION],
+      section: "host",
+    });
+    await rerenderList();
+    await screen.findByTestId("probe");
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "team",
+      environmentId: "env-a",
+    });
   });
 
   it("offers Review for a team that has invited the person back", async () => {
@@ -1382,11 +1427,13 @@ describe("configuration access after the team-computer lift", () => {
 
     await waitFor(() => expect(listQuery.state.status).toBe("error"));
     expect(probe.getAttribute("data-can-edit")).toBe("false");
+    // The role is unknown, not lost: the page says the read failed.
     expect(
-      await screen.findByText(
-        "You can see Acme's settings but not change them.",
-      ),
+      await screen.findByText("Couldn't read these settings."),
     ).toBeTruthy();
+    expect(
+      screen.queryByText("You can see Acme's settings but not change them."),
+    ).toBeNull();
   });
 
   it("makes the approval policy read-only when its cached Admin role read fails", async () => {
@@ -1408,7 +1455,7 @@ describe("configuration access after the team-computer lift", () => {
           ],
         }),
       },
-      children: <TeamPermissions>{null}</TeamPermissions>,
+      children: <EnvironmentPolicy />,
     });
 
     // An editable CodeMirror draws no `aria-readonly`; it is drawn only once
@@ -1480,6 +1527,7 @@ describe("configuration access while this computer's owner is being read", () =>
   it("keeps Personal read-only while the registry is pending", async () => {
     mountOwnershipConsumers(
       () => new Promise<HostListResponse | null>(() => undefined),
+      null,
     );
 
     await expectOwnershipConsumers({
@@ -1488,8 +1536,9 @@ describe("configuration access while this computer's owner is being read", () =>
   });
 
   it("keeps Personal read-only after a cold registry failure", async () => {
-    mountOwnershipConsumers(() =>
-      Promise.reject(new Error("registry unavailable")),
+    mountOwnershipConsumers(
+      () => Promise.reject(new Error("registry unavailable")),
+      null,
     );
 
     await expectOwnershipConsumers({
@@ -1498,7 +1547,7 @@ describe("configuration access while this computer's owner is being read", () =>
   });
 
   it("opens Personal for its owner once the registry says this is Personal", async () => {
-    mountOwnershipConsumers(() => Promise.resolve({ hosts: [] }));
+    mountOwnershipConsumers(() => Promise.resolve({ hosts: [] }), null);
 
     await expectOwnershipConsumers({
       personalEditable: true,
@@ -1506,12 +1555,39 @@ describe("configuration access while this computer's owner is being read", () =>
   });
 
   it("keeps Personal read-only on a team-owned computer while team settings follow the role", async () => {
-    mountOwnershipConsumers(() =>
-      Promise.resolve({ hosts: [LOCAL_TEAM_HOST_REGISTRY_ROW] }),
+    mountOwnershipConsumers(
+      () => Promise.resolve({ hosts: [LOCAL_TEAM_HOST_REGISTRY_ROW] }),
+      null,
     );
 
     await expectOwnershipConsumers({
       personalEditable: false,
     });
+  });
+
+  it("keeps Personal read-only on Permissions when the successful registry list omits the physical host", async () => {
+    const registered = { current: [LOCAL_TEAM_HOST_REGISTRY_ROW] };
+    const queryClient = mountOwnershipConsumers(
+      () => Promise.resolve({ hosts: registered.current }),
+      "permissions",
+    );
+
+    await expectOwnershipConsumers({ personalEditable: false });
+    registered.current = [];
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: authQueryKeys.registeredHostsAll(),
+      });
+    });
+
+    await waitFor(() =>
+      expect(
+        queryClient
+          .getQueryCache()
+          .findAll({ queryKey: authQueryKeys.registeredHostsAll() })
+          .map((query) => query.state.data),
+      ).toContainEqual({ hosts: [] }),
+    );
+    await expectOwnershipConsumers({ personalEditable: false });
   });
 });

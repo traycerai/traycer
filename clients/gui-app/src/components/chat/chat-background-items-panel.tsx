@@ -1,5 +1,4 @@
 import { useContext, useId, useMemo, useState, type ReactNode } from "react";
-import { BotShellOutputContext } from "@/components/bots/bot-shell-output-context";
 import {
   ChatStatusExtraRowsContext,
   ChatStatusFreshContext,
@@ -40,6 +39,10 @@ import {
   ChatDockPillActions,
 } from "@/components/chat/chat-dock-attached-panel";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import {
+  ManagedCommandHostPill,
+  ManagedCommandStopPendingPill,
+} from "@/components/managed-commands/managed-command-host-pill";
 import { ManagedCommandMonitorIcon } from "@/components/managed-commands/managed-command-monitor-icon";
 import { ManagedCommandStopAction } from "@/components/managed-commands/managed-command-lifecycle-actions";
 import {
@@ -50,8 +53,8 @@ import {
 } from "@/hooks/managed-command/use-managed-command-lifecycle-mutations";
 import { managedCommandTitle } from "@/lib/managed-commands/managed-command-copy";
 import {
-  localManagedCommandDoor,
   useManagedCommandDoor,
+  type ManagedCommandDoor,
 } from "@/lib/managed-commands/use-managed-command-door";
 import {
   MANAGED_COMMAND_OUTPUT_DND_TYPE,
@@ -68,8 +71,8 @@ import {
 import { usePortForwardsForChat } from "@/stores/port-forwards/port-forwards-for-chat";
 import { PortForwardRow } from "@/components/chat/port-forward-row";
 import type {
+  ChatManagedCommand,
   HeldManagedCommandUpdate,
-  ManagedCommand,
 } from "@traycer/protocol/host/managed-command/unary-schemas";
 import { cn } from "@/lib/utils";
 import { TreeGroupGuide } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-guide";
@@ -82,9 +85,11 @@ import {
   type BackgroundTreeNode,
   type RememberedBackgroundNode,
 } from "@/lib/chat/background-item-tree";
+import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
+import { chatNoun } from "@/lib/display-title";
 
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-const NO_MANAGED_COMMANDS: readonly ManagedCommand[] = [];
+const NO_MANAGED_COMMANDS: readonly ChatManagedCommand[] = [];
 const NO_HELD_COMMANDS: readonly HeldManagedCommandUpdate[] = [];
 const NO_PORT_FORWARDS: readonly ChatPortForward[] = [];
 
@@ -358,15 +363,16 @@ function BackgroundStopButton(props: {
 function HeldManagedCommandRow(props: {
   readonly held: HeldManagedCommandUpdate;
   /** The live record when this shell is ALSO still running; null otherwise. */
-  readonly command: ManagedCommand | null;
+  readonly command: ChatManagedCommand | null;
   readonly epicId: string;
   readonly hostId: string;
   readonly stoppable: boolean;
-  readonly onOpen: ((commandId: string) => void) | null;
+  readonly onOpen: ManagedCommandDoor | null;
 }) {
   const { held, command, onOpen } = props;
+  const noun = chatNoun(useTileChatTitleKind());
+  const shellHostId = command?.hostId ?? null;
   const readOnly = useContext(ChatStatusReadOnlyContext);
-  const openBotOutput = useContext(BotShellOutputContext);
   const content = (
     <>
       {command !== null && command.status.state === "running" ? (
@@ -389,6 +395,11 @@ function HeldManagedCommandRow(props: {
       >
         {held.description}
       </span>
+      <ManagedCommandHostPill
+        shellHostId={shellHostId}
+        chatHostId={props.hostId}
+        className="shrink-0"
+      />
       <span
         className={cn(
           "shrink-0 text-muted-foreground",
@@ -406,19 +417,7 @@ function HeldManagedCommandRow(props: {
           className={CHAT_DOCK_PANEL_ROW}
           style={{ paddingLeft: chatDockPanelRowTreeInset(0) }}
         >
-          {openBotOutput === null ? (
-            <div className={CHAT_DOCK_PANEL_ROW_BUTTON}>{content}</div>
-          ) : (
-            <button
-              type="button"
-              className={CHAT_DOCK_PANEL_ROW_BUTTON}
-              onClick={(event) =>
-                openBotOutput(held.commandId, event.currentTarget)
-              }
-            >
-              {content}
-            </button>
-          )}
+          <div className={CHAT_DOCK_PANEL_ROW_BUTTON}>{content}</div>
         </div>
       </li>
     );
@@ -429,7 +428,7 @@ function HeldManagedCommandRow(props: {
         style={{ paddingLeft: chatDockPanelRowTreeInset(0) }}
       >
         <TooltipWrapper
-          label={`${held.description} — output that arrived as this chat was stopped is held back. It reaches the agent when the chat next wakes (a message or a resume), or right now with Deliver.`}
+          label={`${held.description} — output that arrived as this ${noun} was stopped is held back. It reaches the ${noun} when the ${noun} next wakes (a message or a resume), or right now with Deliver.`}
           side="top"
           sideOffset={undefined}
           align={undefined}
@@ -439,7 +438,7 @@ function HeldManagedCommandRow(props: {
             data-testid={`held-managed-command-row-${held.commandId}`}
             disabled={onOpen === null}
             onClick={() => {
-              onOpen?.(held.commandId);
+              onOpen?.(held.commandId, shellHostId);
             }}
             className={CHAT_DOCK_PANEL_ROW_BUTTON}
           >
@@ -459,6 +458,30 @@ function HeldManagedCommandRow(props: {
       </div>
     </li>
   );
+}
+
+/** What a running-shell row says after its name: an owed stop, or its clock. */
+function ManagedCommandRowState(props: {
+  readonly command: ChatManagedCommand;
+}) {
+  const { command } = props;
+  if (command.stopPending === true) {
+    return <ManagedCommandStopPendingPill className="shrink-0" />;
+  }
+  if (command.starting === true || command.statusUnknown === true) {
+    return (
+      <span
+        className={cn(
+          "shrink-0 text-muted-foreground",
+          CHAT_DOCK_PANEL_ROW_TEXT,
+        )}
+      >
+        {command.starting === true ? "Starting…" : "Status unavailable"}
+      </span>
+    );
+  }
+  if (command.status.state !== "running") return null;
+  return <LiveElapsed startedAt={command.status.startedAtMs} />;
 }
 
 /**
@@ -488,20 +511,26 @@ function HeldManagedCommandRow(props: {
  * menu to place it deliberately was the only reason to go there.
  */
 function ManagedCommandRow(props: {
-  readonly command: ManagedCommand;
+  readonly command: ChatManagedCommand;
   readonly epicId: string;
   readonly hostId: string;
   readonly viewTabId: string;
   readonly stoppable: boolean;
-  readonly onOpen: ((commandId: string) => void) | null;
+  readonly onOpen: ManagedCommandDoor | null;
 }) {
   const { command, epicId, hostId, viewTabId, onOpen } = props;
+  const shellHostId = command.hostId ?? null;
+  const effectiveHostId = shellHostId ?? hostId;
+  const isStarting = command.starting === true;
   const readOnly = useContext(ChatStatusReadOnlyContext);
-  const openBotOutput = useContext(BotShellOutputContext);
   const title = managedCommandTitle(command);
   const tile = useMemo(
-    () => makeManagedCommandOutputTileRef({ commandId: command.id, hostId }),
-    [command.id, hostId],
+    () =>
+      makeManagedCommandOutputTileRef({
+        commandId: command.id,
+        hostId: effectiveHostId,
+      }),
+    [command.id, effectiveHostId],
   );
   const dragData = useMemo<EpicCanvasManagedCommandOutputDragData>(
     () => ({
@@ -517,7 +546,7 @@ function ManagedCommandRow(props: {
   // copy's node. The occurrence key keeps ids unique per mounted row; the drop
   // reads the payload, never the id.
   const occurrenceId = useId();
-  const dragDisabled = useDragSourceDisabled();
+  const dragDisabled = useDragSourceDisabled() || isStarting;
   const { listeners, setNodeRef, isDragging } = useDraggable({
     id: getPaneScopedDndId(
       viewTabId,
@@ -543,9 +572,12 @@ function ManagedCommandRow(props: {
       >
         {title}
       </span>
-      {command.status.state === "running" ? (
-        <LiveElapsed startedAt={command.status.startedAtMs} />
-      ) : null}
+      <ManagedCommandHostPill
+        shellHostId={shellHostId}
+        chatHostId={hostId}
+        className="shrink-0"
+      />
+      <ManagedCommandRowState command={command} />
     </>
   );
   if (readOnly)
@@ -558,19 +590,7 @@ function ManagedCommandRow(props: {
           className={CHAT_DOCK_PANEL_ROW}
           style={{ paddingLeft: chatDockPanelRowTreeInset(0) }}
         >
-          {openBotOutput === null ? (
-            <div className={CHAT_DOCK_PANEL_ROW_BUTTON}>{content}</div>
-          ) : (
-            <button
-              type="button"
-              className={CHAT_DOCK_PANEL_ROW_BUTTON}
-              onClick={(event) =>
-                openBotOutput(command.id, event.currentTarget)
-              }
-            >
-              {content}
-            </button>
-          )}
+          <div className={CHAT_DOCK_PANEL_ROW_BUTTON}>{content}</div>
         </div>
       </li>
     );
@@ -597,9 +617,9 @@ function ManagedCommandRow(props: {
             {...listeners}
             type="button"
             data-testid={`managed-command-background-row-${command.id}`}
-            disabled={onOpen === null}
+            disabled={onOpen === null || isStarting}
             onClick={() => {
-              onOpen?.(command.id);
+              if (!isStarting) onOpen?.(command.id, shellHostId);
             }}
             className={cn(
               CHAT_DOCK_PANEL_ROW_BUTTON,
@@ -900,11 +920,12 @@ function BackgroundPanelActions(props: {
   readonly onDeliver: () => void;
   readonly onStopAll: () => void;
 }) {
+  const noun = chatNoun(useTileChatTitleKind());
   return (
     <>
       {!props.readOnly && props.heldCount > 0 ? (
         <TooltipWrapper
-          label="Wake the agent now with the output Stop held back. Otherwise it arrives when the chat next wakes (a message or a resume)."
+          label={`Wake the ${noun} now with the output Stop held back. Otherwise it arrives when the ${noun} next wakes (a message or a resume).`}
           side="top"
           sideOffset={undefined}
           align={undefined}
@@ -1070,42 +1091,48 @@ export function BackgroundItemsPanel(props: {
     [managedCommands, heldCommandIds],
   );
   // The chip's number comes from the same helper, so the two cannot disagree.
-  const baseSummary = backgroundHeaderSummary(
-    backgroundSectionCounts({
-      tree,
-      runningManagedCommandIds: managedCommands.map((command) => command.id),
-      heldManagedCommandIds: heldManagedCommands.map((held) => held.commandId),
-      portForwardCount: portForwards.length,
-    }),
-  );
+  const counts = backgroundSectionCounts({
+    tree,
+    runningManagedCommandIds: managedCommands.map((command) => command.id),
+    heldManagedCommandIds: heldManagedCommands.map((held) => held.commandId),
+    portForwardCount: portForwards.length,
+  });
+  const baseSummary = backgroundHeaderSummary(counts);
   const extraCount = extraRows.filter((row) => row.countable).length;
   const headerSummary = statusSummary(fresh, baseSummary, extraCount);
   const deliverHeld = useManagedCommandDeliverHeld(props.chatId);
   const deliverHeldPending = useManagedCommandDeliverHeldIsPending(
     props.chatId,
   );
-  // The panel lists the shells this host runs for the chat, never a
-  // remote one, so its doors open on the tab's host.
-  const openManagedCommand = localManagedCommandDoor(useManagedCommandDoor());
+  // Each shell opens against its own host (`command.hostId ?? tabHostId`).
+  const openManagedCommand = useManagedCommandDoor();
   const stopAllManagedCommands = useManagedCommandStopAll(props.chatId);
   // Cross-instance: the same chat can be open in two tiles, and each panel
   // owns its own mutation observer - the shared read is what keeps the second
   // tile's button dead while the first tile's batch runs.
   const stopAllManagedPending = useManagedCommandStopAllIsPending(props.chatId);
+  const stoppableManagedCommands = useMemo(
+    () =>
+      managedCommands.filter(
+        (command) => command.starting !== true && command.stopPending !== true,
+      ),
+    [managedCommands],
+  );
   // "Stop all" means every row the panel is showing, and its two halves ride
   // different channels: the harness half needs the chat stream open, the
-  // managed half is an RPC to the host that a reconnecting chat has no bearing
-  // on. Each half is offered and sent on its own capability - gating the
-  // button on the harness half alone left it dead during a reconnect, which is
-  // exactly when a runaway shell most needs the one-click stop.
+  // managed half is an RPC to each shell's host that a reconnecting chat has
+  // no bearing on. Each half is offered and sent on its own capability - gating
+  // the button on the harness half alone left it dead during a reconnect, which
+  // is exactly when a runaway shell most needs the one-click stop.
   //
-  // The managed half is the whole running set, NOT the subset rendered as
+  // The managed half is the whole stoppable set, NOT the subset rendered as
   // running: a shell that is held and still running renders as a held row, and
   // leaving it out here would be a "Stop all" that knowingly left a process
-  // alive. That is why the header's running total is a floor on this button's
-  // reach rather than an equality - see `backgroundHeaderSummary`.
+  // alive. Shells still starting or already stop-pending are skipped.
   const managedStopAllReady =
-    managedStoppable && managedCommands.length > 0 && !stopAllManagedPending;
+    managedStoppable &&
+    stoppableManagedCommands.length > 0 &&
+    !stopAllManagedPending;
   const [confirmingSessionStop, setConfirmingSessionStop] = useState(false);
   // One button, one rule: live while there is something it can do, dead while
   // anything it started is still in flight. Re-enabling as soon as one half
@@ -1118,9 +1145,12 @@ export function BackgroundItemsPanel(props: {
   const stopAllManaged = () => {
     if (!managedStopAllReady) return;
     stopAllManagedCommands.mutate({
-      hostId,
       epicId: props.epicId,
-      commandIds: managedCommands.map((command) => command.id),
+      chatHostId: hostId,
+      targets: stoppableManagedCommands.map((command) => ({
+        hostId: command.hostId ?? hostId,
+        commandId: command.id,
+      })),
     });
   };
   const stopAll = () => {
@@ -1268,7 +1298,11 @@ export function BackgroundItemsPanel(props: {
       variant="panel"
     >
       <div className="flex items-stretch">
-        <BackgroundItemsHeader open={open} headerSummary={headerSummary} />
+        <BackgroundItemsHeader
+          open={open}
+          headerSummary={headerSummary}
+          running={counts.working}
+        />
         <div className="flex shrink-0 items-center gap-1 pr-1.5">{actions}</div>
       </div>
       <CollapsibleContent>
@@ -1349,9 +1383,12 @@ function sessionStopDialogDescription(input: {
 export function BackgroundItemsHeader({
   open,
   headerSummary,
+  running,
 }: {
   open: boolean;
   headerSummary: string;
+  /** A task or shell in the section is doing work now; a rate-limit wait is not. */
+  running: boolean;
 }) {
   return (
     <CollapsibleTrigger
@@ -1368,6 +1405,7 @@ export function BackgroundItemsHeader({
       <LivePulse
         size="xs"
         tone="active"
+        running={running}
         ariaLabel="Background activity"
         className={undefined}
       />

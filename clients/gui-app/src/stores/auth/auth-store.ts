@@ -178,23 +178,28 @@ export type SignInAttemptKind = "device" | "link";
 
 /**
  * WHY the current `signed-out` was projected - the one fact the status alone
- * cannot carry and that the identity-transition hook needs.
+ * cannot carry, and the only one any consumer reads to decide whether a
+ * `signed-out` deletes account-scoped state.
  *
- * - `retired` - the identity the local plane was held for is gone: an
- *   explicit `signOut()` after the credentials file was deleted, a file found
- *   deleted / tombstoned / owned by another user, or another window's
- *   sign-out projected into this one. Account-scoped state is purged.
+ * - `retired` - the identity is gone: an explicit `signOut()` that deleted
+ *   the credentials file, a file found deleted / tombstoned / owned by another
+ *   user, or another window's retirement projected into this one. The only
+ *   destructive cause: account-scoped state is purged.
  * - `attempt-failed` - an interactive sign-in attempt failed. `applyFailure`
- *   never touches the shared credentials file, so a stored identity may still
- *   be on disk and recovery may re-admit it; a `signed-out` reached this way
- *   from a held attempt is NOT a retirement, and the lifecycle bridges keep the
- *   pre-attempt account's state bound across it.
- *
- * Two reducers rather than one parameterised `setSignedOut`: every retirement
- * site in the service and every test that signs out already calls the bare
- * form, and the failure path is the single caller that means something else.
+ *   never touches the shared credentials file, so the stored identity is still
+ *   on disk and recovery re-admits it. Held.
+ * - `no-credentials` - startup read the credential store successfully and
+ *   found no session. This names no account and retires nothing.
+ * - `unclassified` - no retirement was established: the launch default before
+ *   any session is read, a credentials store that could not be read, or a
+ *   verdict the file is deliberately kept through. Held, and never applied by
+ *   a sibling window.
  */
-export type SignedOutCause = "retired" | "attempt-failed";
+export type SignedOutCause =
+  | "retired"
+  | "attempt-failed"
+  | "no-credentials"
+  | "unclassified";
 
 /**
  * Subset of the AuthnV3 `/api/v3/user` response that the GUI surfaces in the
@@ -209,6 +214,8 @@ export interface AuthProfile {
   readonly userName: string;
   readonly email: string;
   readonly avatarUrl?: string | null;
+  /** A cached account picture admitted for local display only. */
+  readonly displayCachedAvatar?: true;
 }
 
 /**
@@ -337,10 +344,16 @@ export interface AuthState {
   readonly signingInAttempt: SignInAttemptKind | null;
   /**
    * Set while `status === "signed-out"`, `null` under every other status. See
-   * {@link SignedOutCause}; `useAuthIdentityTransition` reads it to decide
-   * whether a `signed-out` that ends a held attempt retires the identity.
+   * {@link SignedOutCause}. Display only: a consumer deletes from
+   * {@link namedRetirementAccountId}, never from this cause.
    */
   readonly signedOutCause: SignedOutCause | null;
+  /**
+   * The account a real retirement of this window named, or `null` when the
+   * signed-out display is a failed attempt, an unreadable store, or the
+   * launch default. Set in the same update as `signed-out`.
+   */
+  readonly namedRetirementAccountId: string | null;
   setCloudVerdictLoss(loss: CloudVerdictLoss): void;
   /**
    * Record that the host refuses the held bearer. A no-op unless the session
@@ -371,6 +384,17 @@ export interface AuthState {
   /** Project `signed-out` with cause `retired` - the identity is gone. */
   setSignedOut(): void;
   /**
+   * Display of a session main ended. The cause is `retired` and no account is
+   * named, so nothing deletes until the named command has run.
+   */
+  setCommittedSignOutDisplay(): void;
+  /**
+   * The named command retired `accountId` and this window is already signed
+   * out. Names the account so the identity transition runs. A no-op while a
+   * session is still projected.
+   */
+  noteNamedRetirement(accountId: string): void;
+  /**
    * Project `signed-out` with cause `attempt-failed`: the same projection as
    * {@link setSignedOut} for every surface that renders status, but the
    * credentials file was not touched, so a held attempt's bridges do not
@@ -378,6 +402,13 @@ export interface AuthState {
    * only caller.
    */
   setInteractiveAttemptFailed(): void;
+  /** Establish that startup found no session, if the window is still unresolved. */
+  noteNoStoredCredentials(): void;
+  /**
+   * Project `signed-out` with cause `unclassified`: this window holds no
+   * session, and nothing established that the identity is gone.
+   */
+  setSignedOutUnclassified(): void;
 }
 
 function signedOutState(
@@ -419,14 +450,33 @@ function coalesceUserName(
   return userName ?? email ?? "";
 }
 
+export function showsAccountMenu(state: AuthState): boolean {
+  return (
+    state.status === "signed-in" ||
+    (state.status === "unverified" &&
+      state.profile?.displayCachedAvatar === true)
+  );
+}
+
+/**
+ * The account's saved address, or `null` when it has none: authn leaves a
+ * second account on an address with none, which `/api/v3/user` sends as null
+ * or blank and the profile carries as `""`. Nullable for the same runtime
+ * reason as {@link coalesceUserName}.
+ */
+export function savedEmailOrNull(email: string | undefined): string | null {
+  if (email === undefined) return null;
+  return email.trim().length > 0 ? email : null;
+}
+
 export const useAuthStore = create<AuthState>()((set) => ({
   signInStorageLow: false,
   setSignInStorageLow: (low) => set({ signInStorageLow: low }),
   status: "signed-out",
   signingInAttempt: null,
-  // The initial `signed-out` is the absence of any identity, which is a
-  // retirement as far as a bridge is concerned: there is nothing to hold.
-  signedOutCause: "retired",
+  // No session has been read yet, which retires nothing.
+  signedOutCause: "unclassified",
+  namedRetirementAccountId: null,
   profile: null,
   contextMetadata: null,
   shareableTeams: [],
@@ -448,6 +498,7 @@ export const useAuthStore = create<AuthState>()((set) => ({
       status: "signing-in",
       signingInAttempt: attempt,
       signedOutCause: null,
+      namedRetirementAccountId: null,
       hostRefusedHeldBearer: false,
     });
   },
@@ -463,7 +514,7 @@ export const useAuthStore = create<AuthState>()((set) => ({
     // can deliver it absent at runtime - the type is a serialization-boundary
     // guarantee the wire can violate. Coerce here so it is never absent
     // downstream; otherwise startup consumers throw on it:
-    // `readFirstName(userName).replace(...)` in HomeHero and
+    // `readFirstName(userName)` in the bot's greeting and
     // `computeInitials(userName).trim()` in the header avatar.
     const safeProfile = {
       ...profile,
@@ -473,6 +524,7 @@ export const useAuthStore = create<AuthState>()((set) => ({
       status: "signed-in",
       signingInAttempt: null,
       signedOutCause: null,
+      namedRetirementAccountId: null,
       hostRefusedHeldBearer: false,
       profile: safeProfile,
       contextMetadata,
@@ -481,7 +533,10 @@ export const useAuthStore = create<AuthState>()((set) => ({
     // Email is the one person property sent (deliberate product decision so
     // PostHog dashboards can look users up); the final sanitizer drops
     // everything else the SDK stages on $identify.
-    Analytics.getInstance().identify(contextMetadata.userId, safeProfile.email);
+    Analytics.getInstance().identify(
+      contextMetadata.userId,
+      savedEmailOrNull(safeProfile.email),
+    );
   },
   setSubscriptionStatus: (status: SubscriptionStatus | null) => {
     set({ subscriptionStatus: status });
@@ -492,12 +547,14 @@ export const useAuthStore = create<AuthState>()((set) => ({
   ) => {
     // Same runtime coercion as `setSignedIn`, and for a sharper reason: this
     // profile comes off the credentials FILE, which a stale writer can leave
-    // partial. `readFirstName(userName)` in HomeHero throws on an absent one,
-    // and HomeHero is on the very surface this state exists to render.
+    // partial. `readFirstName(userName)` in the bot's greeting throws on an
+    // absent one, and that greeting is on the very surface this state exists
+    // to render.
     set({
       status: "unverified",
       signingInAttempt: null,
       signedOutCause: null,
+      namedRetirementAccountId: null,
       // `AuthService` re-derives it for the bearer it has just projected.
       hostRefusedHeldBearer: false,
       profile: {
@@ -518,14 +575,50 @@ export const useAuthStore = create<AuthState>()((set) => ({
     // `applySignedIn` that follows a successful revalidation makes it.
   },
   setSignedOut: () => {
-    set(signedOutState("retired"));
+    set((state) => ({
+      ...signedOutState("retired"),
+      namedRetirementAccountId:
+        state.profile?.userId ?? state.namedRetirementAccountId,
+    }));
     Analytics.getInstance().reset();
   },
+  setCommittedSignOutDisplay: () => {
+    set({
+      ...signedOutState("retired"),
+      namedRetirementAccountId: null,
+    });
+    Analytics.getInstance().reset();
+  },
+  noteNamedRetirement: (accountId: string) => {
+    if (accountId.length === 0) return;
+    set((state) =>
+      state.status === "signed-out"
+        ? { signedOutCause: "retired", namedRetirementAccountId: accountId }
+        : state,
+    );
+  },
   setInteractiveAttemptFailed: () => {
-    set(signedOutState("attempt-failed"));
+    set({
+      ...signedOutState("attempt-failed"),
+      namedRetirementAccountId: null,
+    });
     // The analytics identity is reset exactly as for a retirement: the failed
     // attempt held no verified account, and whatever `unverified` identity
     // recovery re-admits was never `identify`-ed (see `setUnverifiedSession`).
+    Analytics.getInstance().reset();
+  },
+  noteNoStoredCredentials: () => {
+    set((state) =>
+      state.status === "signed-out" && state.signedOutCause === "unclassified"
+        ? { signedOutCause: "no-credentials" }
+        : state,
+    );
+  },
+  setSignedOutUnclassified: () => {
+    set({
+      ...signedOutState("unclassified"),
+      namedRetirementAccountId: null,
+    });
     Analytics.getInstance().reset();
   },
 }));

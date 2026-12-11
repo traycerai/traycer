@@ -1,3 +1,6 @@
+import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
+import { useHostClient } from "@/lib/host";
+import { supportsAntigravityUsage } from "@/lib/rate-limits/antigravity-usage-capability";
 import type { ReactNode } from "react";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { RefreshIconButton } from "@/components/refresh-icon-button";
@@ -8,6 +11,9 @@ import { useHostProviderRateLimitsQuery } from "@/hooks/host/use-host-provider-r
 import { useRefreshProviderRateLimitsOnMount } from "@/hooks/host/use-refresh-provider-rate-limits-on-mount";
 import { useRefreshProviderRateLimitsOnTurn } from "@/hooks/host/use-refresh-provider-rate-limits-on-turn";
 import { useProviderRateLimitRefresh } from "@/hooks/rate-limits/use-provider-rate-limit-refresh";
+import { useRelativeTimestamp } from "@/lib/relative-time";
+import { resolveProviderRateLimitViewState } from "@/lib/provider-rate-limit-content";
+import type { ProviderRateLimitEnvelope } from "@/lib/rate-limits/rate-limit-envelope";
 import {
   isRateLimitCapableProvider,
   type RateLimitProviderId,
@@ -19,14 +25,22 @@ export function ProviderRateLimitForProvider({
   usageUpdatedAt,
   fetchEligible,
   onOpenModelProviders,
+  onSignIn,
 }: {
   readonly providerId: ProviderId;
   readonly profileId: string | null;
   readonly usageUpdatedAt: number | null;
   readonly fetchEligible: boolean;
   readonly onOpenModelProviders?: () => void;
+  readonly onSignIn?: (() => void) | null;
 }): ReactNode {
+  const version = useHostNegotiatedMethodVersion(
+    useHostClient(),
+    "host.getRateLimitUsage",
+  );
   if (!isRateLimitCapableProvider(providerId)) return null;
+  if (providerId === "antigravity" && !supportsAntigravityUsage(version))
+    return null;
   return (
     <ProviderRateLimitSettingsCard
       providerId={providerId}
@@ -34,6 +48,7 @@ export function ProviderRateLimitForProvider({
       usageUpdatedAt={usageUpdatedAt}
       fetchEligible={fetchEligible}
       onOpenModelProviders={onOpenModelProviders ?? null}
+      onSignIn={onSignIn ?? null}
     />
   );
 }
@@ -43,7 +58,11 @@ export function ProviderRateLimitForProvider({
  * A Personal page reads through the window's own host and offers no other, so
  * the heading carries no `Use another host`.
  */
-function RateLimitsHeading(): ReactNode {
+function RateLimitsHeading({
+  updatedAt,
+}: {
+  readonly updatedAt: number | null;
+}): ReactNode {
   const hostName = usePersonalHostName();
   return (
     <div className="text-ui-sm text-foreground">
@@ -54,26 +73,77 @@ function RateLimitsHeading(): ReactNode {
           · as reported by {hostName}
         </span>
       )}
+      {updatedAt === null ? null : <ReadingUpdated updatedAt={updatedAt} />}
     </div>
+  );
+}
+
+/**
+ * When the reading the body shows was taken, as the popover dates it: the
+ * host's capture time for a profile, the reading's own time otherwise. Only
+ * for a fresh reading with quota: an unavailable answer or a billing notice
+ * shows no reading, and a degraded one prints its own time in the body. The
+ * panel's "Checked" is the last provider status check, not this reading.
+ */
+function shownReadingAt(
+  query: {
+    readonly isPending: boolean;
+    readonly isFetching: boolean;
+    readonly isError: boolean;
+    readonly data: ProviderRateLimitEnvelope | undefined;
+  },
+  usageUpdatedAt: number | null,
+): number | null {
+  const view = resolveProviderRateLimitViewState({
+    isPending: query.isPending,
+    isFetching: query.isFetching,
+    isError: query.isError,
+    envelope: query.data,
+  });
+  if (view.kind !== "data" || !view.data.available || view.degraded)
+    return null;
+  return usageUpdatedAt ?? view.lastGoodAt;
+}
+
+function ReadingUpdated({
+  updatedAt,
+}: {
+  readonly updatedAt: number;
+}): ReactNode {
+  const relative = useRelativeTimestamp(updatedAt);
+  return (
+    <span className="text-muted-foreground">
+      {" "}
+      · updated {relative === "Just now" ? "just now" : relative}
+    </span>
   );
 }
 
 /** Rate limits for the profile the surrounding Profiles card has selected. */
 export function EmbeddedProviderRateLimitForProvider({
   providerId,
+  onSignIn,
   profileId,
   usageUpdatedAt,
   fetchEligible,
 }: {
   readonly providerId: ProviderId;
+  readonly onSignIn?: (() => void) | null;
   readonly profileId: string | null;
   readonly usageUpdatedAt: number | null;
   readonly fetchEligible: boolean;
 }): ReactNode {
+  const version = useHostNegotiatedMethodVersion(
+    useHostClient(),
+    "host.getRateLimitUsage",
+  );
   if (!isRateLimitCapableProvider(providerId)) return null;
+  if (providerId === "antigravity" && !supportsAntigravityUsage(version))
+    return null;
   return (
     <EmbeddedProviderRateLimitSettingsCard
       providerId={providerId}
+      onSignIn={onSignIn ?? null}
       profileId={profileId}
       usageUpdatedAt={usageUpdatedAt}
       fetchEligible={fetchEligible}
@@ -83,11 +153,13 @@ export function EmbeddedProviderRateLimitForProvider({
 
 function EmbeddedProviderRateLimitSettingsCard({
   providerId,
+  onSignIn,
   profileId,
   usageUpdatedAt,
   fetchEligible,
 }: {
   readonly providerId: RateLimitProviderId;
+  readonly onSignIn: (() => void) | null;
   readonly profileId: string | null;
   readonly usageUpdatedAt: number | null;
   readonly fetchEligible: boolean;
@@ -109,7 +181,7 @@ function EmbeddedProviderRateLimitSettingsCard({
 
   return (
     <div className="flex flex-col gap-3 border-t border-border/60 pt-3">
-      <RateLimitsHeading />
+      <RateLimitsHeading updatedAt={shownReadingAt(query, usageUpdatedAt)} />
       <ProviderRateLimitBody
         isPending={query.isPending}
         isFetching={query.isFetching}
@@ -122,6 +194,7 @@ function EmbeddedProviderRateLimitSettingsCard({
           true,
         )}
         openModelProvidersAction={null}
+        onSignIn={onSignIn}
       />
     </div>
   );
@@ -133,12 +206,14 @@ function ProviderRateLimitSettingsCard({
   usageUpdatedAt,
   fetchEligible,
   onOpenModelProviders,
+  onSignIn,
 }: {
   readonly providerId: RateLimitProviderId;
   readonly profileId: string | null;
   readonly usageUpdatedAt: number | null;
   readonly fetchEligible: boolean;
   readonly onOpenModelProviders: (() => void) | null;
+  readonly onSignIn: (() => void) | null;
 }): ReactNode {
   const query = useHostProviderRateLimitsQuery(
     providerId,
@@ -162,7 +237,7 @@ function ProviderRateLimitSettingsCard({
   return (
     <div className="mb-3 flex flex-col gap-3 rounded-lg border border-border/60 p-3">
       <div className="flex items-center justify-between gap-2">
-        <RateLimitsHeading />
+        <RateLimitsHeading updatedAt={shownReadingAt(query, usageUpdatedAt)} />
         {fetchEligible ? (
           <RefreshIconButton
             onRefresh={refresh}
@@ -183,6 +258,7 @@ function ProviderRateLimitSettingsCard({
           true,
         )}
         openModelProvidersAction={onOpenModelProviders}
+        onSignIn={onSignIn}
       />
     </div>
   );

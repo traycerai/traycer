@@ -176,7 +176,7 @@ export interface SideTabRowProps {
  * focus. The fade is 100ms, and instant on keyboard focus and with reduced
  * motion.
  */
-const REVEAL_CLASS =
+export const REVEAL_CLASS =
   "pointer-events-none opacity-0 transition-opacity duration-100 motion-reduce:transition-none group-hover/side-tab:pointer-events-auto group-hover/side-tab:opacity-100 group-focus-visible/side-tab:pointer-events-auto group-focus-visible/side-tab:opacity-100 group-focus-visible/side-tab:duration-0 group-has-[:focus-visible]/side-tab:pointer-events-auto group-has-[:focus-visible]/side-tab:opacity-100 group-has-[:focus-visible]/side-tab:duration-0";
 
 /**
@@ -186,14 +186,14 @@ const REVEAL_CLASS =
  * still paints, and hit-tests, above the close sharing its cell, so a click
  * on the close landed on the glyph and activated the row.
  */
-const YIELD_TO_CLOSE_CLASS =
+export const YIELD_TO_CLOSE_CLASS =
   "transition-opacity duration-100 motion-reduce:transition-none group-hover/side-tab:pointer-events-none group-hover/side-tab:opacity-0 group-focus-visible/side-tab:pointer-events-none group-focus-visible/side-tab:opacity-0 group-focus-visible/side-tab:duration-0 group-has-[:focus-visible]/side-tab:pointer-events-none group-has-[:focus-visible]/side-tab:opacity-0 group-has-[:focus-visible]/side-tab:duration-0";
 
 /**
  * The room of a trailing control that joins the row's content: none at rest,
  * 20px while the row is hovered or focused. It stays in the tab order at rest.
  */
-const JOIN_ON_REVEAL_CLASS =
+export const JOIN_ON_REVEAL_CLASS =
   "w-0 min-w-0 group-hover/side-tab:w-5 group-focus-visible/side-tab:w-5 group-has-[:focus-visible]/side-tab:w-5";
 
 /**
@@ -326,7 +326,7 @@ function hoverCardAllowed(props: SideTabRowProps): boolean {
   );
 }
 
-function SideTabDropIndicator(props: {
+export function SideTabDropIndicator(props: {
   readonly side: SideTabRowProps["dropIndicator"];
   readonly variant: SideTabRowVariant;
 }) {
@@ -427,7 +427,7 @@ function collapsedFill(props: SideTabRowProps): string {
  * inline-start edge; filled, it paints nothing and stays in the tree so the
  * dim exemption's `:has([data-layout-session-tab])` keeps the row lit.
  */
-function SideSessionMark(props: {
+export function SideSessionMark(props: {
   readonly session: "active" | "rest";
   readonly tint: string | null;
 }) {
@@ -454,7 +454,7 @@ function SideSessionMark(props: {
  * Skipped on the session tab, which already carries its own edge mark
  * (`SideSessionMark`, L-163).
  */
-function SideTabAccent(props: {
+export function SideTabAccent(props: {
   readonly variant: SideTabRowVariant;
   readonly color: string | null;
 }) {
@@ -644,7 +644,7 @@ function TrailingContent(props: {
       {close === null ? null : (
         <span
           className={cn(
-            "grid shrink-0 items-center justify-items-end",
+            "grid shrink-0 grid-cols-1 items-center justify-items-end",
             // The close of a stayed status takes no room until revealed; every
             // other close has its own 20px cell, empty or holding the glyph.
             status !== null && !shared && !active

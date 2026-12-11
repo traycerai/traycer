@@ -1,3 +1,5 @@
+import { fleetMembershipMatchesAccount } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useCallback, useEffect, useMemo } from "react";
 import {
   selectSoleEpicNodeHostId,
@@ -10,7 +12,7 @@ import { useSelectionAuthorityAttached } from "@/hooks/host/use-selection-author
 import {
   gitDiffPanelSurfaceKey,
   isSurfacePinDeposed,
-  isSurfacePinFleetKnown,
+  surfacePinFleetMissing,
   isTaskPanelSurfaceKey,
   resolvedSurfaceHostId,
   tabSurfaceKey,
@@ -21,6 +23,10 @@ import {
 } from "@/stores/host/surface-host-selection-store";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
+import {
+  accountWriteLifetimeCurrent,
+  captureAccountWriteLifetime,
+} from "@/lib/persist/preference-storage";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
@@ -164,9 +170,19 @@ function useSurfaceHostPinResolved(
   const effectiveHostId = useEffectiveHostId();
   const leases = useHostLeases();
   const authorityAttached = useSelectionAuthorityAttached();
+  const membership = useSelectionAuthorityStore(
+    (state) => state.fleetMembership,
+  );
+  const accountId = useAuthStore((state) => state.profile?.userId ?? null);
   const fleet = useMemo<SurfacePinFleetView>(
-    () => ({ authorityAttached, leases }),
-    [authorityAttached, leases],
+    () => ({
+      authorityAttached:
+        authorityAttached &&
+        fleetMembershipMatchesAccount(membership, accountId),
+      leases,
+      membership,
+    }),
+    [authorityAttached, leases, membership, accountId],
   );
   const honoredSelection: SurfaceHostSelection =
     selection !== null && isSurfacePinDeposed(selection, fleet)
@@ -187,17 +203,41 @@ function useSurfaceHostPinResolved(
     fleet,
   );
   const resolvedFrom = resolvedTier(honoredSelection, honoredDefaultHostId);
+  const accountLifetime = captureAccountWriteLifetime();
 
   // Deregistration clears the pin; death never does. Runs as an effect rather
   // than at an app-wide mount so this stays out of the composition root - a
   // pin whose surface is unmounted is pruned the next time it mounts, and the
   // resolver's own absence arm means it is never SERVED in the meantime.
   useEffect(() => {
-    if (selection === null) return;
-    if (!isSurfacePinFleetKnown(fleet)) return;
-    if (fleet.leases.some((lease) => lease.hostId === selection)) return;
+    if (selection === null || !accountWriteLifetimeCurrent(accountLifetime))
+      return;
+    if (!surfacePinFleetMissing(fleet, selection)) return;
+    if (
+      useSurfaceHostSelectionStore.getState().selections[surfaceKey] !==
+      selection
+    )
+      return;
+    const {
+      attached,
+      leases: liveLeases,
+      fleetMembership,
+    } = useSelectionAuthorityStore.getState();
+    const live = {
+      authorityAttached: attached,
+      leases: liveLeases,
+      membership: fleetMembership,
+    };
+    if (
+      !fleetMembershipMatchesAccount(
+        fleetMembership,
+        useAuthStore.getState().profile?.userId ?? null,
+      ) ||
+      !surfacePinFleetMissing(live, selection)
+    )
+      return;
     clearPinsForHost(selection);
-  }, [clearPinsForHost, fleet, selection]);
+  }, [accountLifetime, clearPinsForHost, fleet, selection, surfaceKey]);
 
   const setSelection = useCallback(
     (next: SurfaceHostSelection) => {

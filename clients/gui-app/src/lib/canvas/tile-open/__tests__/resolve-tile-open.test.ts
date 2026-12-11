@@ -6,10 +6,12 @@
 import { describe, expect, it } from "vitest";
 import { makeBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/browser-tile";
 import type { TileLayoutNode, TilePane } from "@/stores/epics/canvas/tile-tree";
-import type {
-  EpicCanvasState,
-  EpicCanvasTileRef,
-  EpicNodeRef,
+import {
+  makeOpenableNodeRef,
+  type EpicArtifactRef,
+  type EpicCanvasState,
+  type EpicCanvasTileRef,
+  type EpicNodeRef,
 } from "@/stores/epics/canvas/types";
 import {
   CHAT_A,
@@ -30,7 +32,7 @@ import {
   type TileOpenMode,
   type TileOpenPlan,
 } from "../intent";
-import { resolveTileOpen } from "../resolve-tile-open";
+import { openTileHit, resolveTileOpen } from "../resolve-tile-open";
 
 const TAB_ID = "view-tab-1";
 
@@ -327,6 +329,91 @@ describe("dedupe", () => {
 // ---------------------------------------------------------------------------
 // 3. Gesture -> mode
 // ---------------------------------------------------------------------------
+
+describe("an open by address", () => {
+  const CHAT_A_ARTIFACT: EpicArtifactRef = makeOpenableNodeRef({
+    id: CHAT_A.id,
+    instanceId: CHAT_A.instanceId,
+    type: "chat",
+    name: "Chat A",
+    hostId: TEST_HOST_ID,
+  });
+
+  /** The pane holds CHAT_A as `inst-chat-a`, tagged with `owner` (untagged for `null`). */
+  function holding(owner: string | null): EpicCanvasState {
+    const held: EpicCanvasTileRef =
+      owner === null ? CHAT_A : { ...CHAT_A_ARTIFACT, ownerUserId: owner };
+    return canvasOf({
+      root: pane("p1", [held.instanceId]),
+      activePaneId: "p1",
+      tiles: [held],
+    });
+  }
+
+  function byAddress(owner: string | null): TileOpenIntent {
+    const intent: TileOpenIntent = {
+      ...BASE_INTENT,
+      node: { ...CHAT_A, instanceId: "inst-new" },
+    };
+    return owner === null ? intent : { ...intent, addressOwnerUserId: owner };
+  }
+
+  function resolveOn(canvas: EpicCanvasState, intent: TileOpenIntent) {
+    return resolve({
+      intent,
+      settings: DEFAULT_SETTINGS,
+      canvas,
+      singleTileViewport: false,
+    });
+  }
+
+  it("is a no-op, never a focus or a new tile, when the held tile is tagged with another owner than the one verified", () => {
+    const canvas = holding("owner-a");
+
+    expect(resolveOn(canvas, byAddress("owner-b"))).toEqual({ kind: "noop" });
+    expect(openTileHit(byAddress("owner-b"), canvas)).toBeNull();
+  });
+
+  it("is a no-op too when the open does not dedupe", () => {
+    expect(
+      resolveOn(holding("owner-a"), {
+        ...byAddress("owner-b"),
+        dedupe: false,
+      }),
+    ).toEqual({ kind: "noop" });
+  });
+
+  it.each([
+    ["tagged with the verified owner", "owner-b"],
+    ["untagged", null],
+  ])("focuses the held tile when it is %s", (_name, tag) => {
+    const canvas = holding(tag);
+
+    expect(resolveOn(canvas, byAddress("owner-b"))).toEqual({
+      kind: "focus-existing",
+      tabId: TAB_ID,
+      paneId: "p1",
+      instanceId: CHAT_A.instanceId,
+      promote: false,
+    });
+    expect(openTileHit(byAddress("owner-b"), canvas)).toMatchObject({
+      instanceId: CHAT_A.instanceId,
+    });
+  });
+
+  it("focuses the held tile whatever its tag when the open names no owner", () => {
+    expect(resolveOn(holding("owner-a"), byAddress(null))).toMatchObject({
+      kind: "focus-existing",
+      instanceId: CHAT_A.instanceId,
+    });
+  });
+
+  it("opens a tile when the pane holds none at the address, whoever it names", () => {
+    expect(resolveOn(SINGLE_PANE_CANVAS, byAddress("owner-b"))).toMatchObject({
+      kind: "open-in-pane",
+    });
+  });
+});
 
 describe("gesture -> mode", () => {
   const CASES: ReadonlyArray<{

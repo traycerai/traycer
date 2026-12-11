@@ -13,11 +13,13 @@ import {
 import {
   use,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ChangeEvent,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import type { KeyboardEvent } from "react";
@@ -60,9 +62,22 @@ import {
   omitImageAtomsByHash,
 } from "@/lib/composer/image-atoms";
 import { useA2AMessagePeer } from "@/hooks/agent/use-a2a-message-peer";
-import { useStandaloneBotName } from "@/hooks/bots/use-standalone-bot-name";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { cn } from "@/lib/utils";
+import { useCourierSkin } from "@/components/courier/courier-skin-context";
+import {
+  CourierBubbleActions,
+  CourierBubbleLine,
+  CourierBubbleMore,
+  type CourierBubbleMoreContent,
+} from "@/components/courier/courier-bubble-actions";
+import type { CourierBubbleTime } from "@/components/courier/courier-thread-marks";
+import {
+  useCourierChatScope,
+  type CourierChatScope,
+} from "@/components/courier/courier-chat-scope";
+import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
+import { useCourierBubbleQuoteColor } from "@/components/courier/use-courier-quote-color";
 import { SlackMark } from "@/components/icons/slack-mark";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import { deriveA2AReceivedCollapsibleKey } from "@/components/chat/chat-collapsible-key";
@@ -89,6 +104,10 @@ import type {
   ChatMessageUserActions,
 } from "./chat-message";
 import { ChatMessageTimestamp } from "./chat-message-timestamp";
+import {
+  isUnstoredLocalSend,
+  userRowStatusLabel,
+} from "./user-row-status-label";
 import { useSentMessageSelection } from "./sent-message-selection";
 import {
   createSentImageBytes,
@@ -101,6 +120,9 @@ import {
 import { UserMessageAttachmentGallery } from "./user-message-attachment-gallery";
 import { BrowserReferenceChips } from "./browser-reference-chips";
 import { ComposerArea } from "@/components/home/composer/composer-shell";
+import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { chatTileCatalogActivity } from "@/components/epic-canvas/renderers/chat-tile-surface-activity";
+import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
 import { LivePulse } from "@/components/ui/live-pulse";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { A2APeerPicture } from "./segments/a2a-peer-picture";
@@ -125,7 +147,10 @@ import { containsPendingFileAttachment } from "@/lib/composer/file-attachments";
 import { useComposerPendingImageIngest } from "@/hooks/composer/use-composer-pending-image-ingest";
 import { useWorkspaceMentionRoots } from "@/hooks/composer/use-workspace-mention-roots";
 import { useEpicAttachmentBytesPresence } from "@/lib/attachments/use-attachment-blob-src";
-import { hasLandingImageBytes } from "@/lib/composer/landing-image-store";
+import {
+  hasLandingImageBytes,
+  landingImageWithheld,
+} from "@/lib/composer/landing-image-store";
 import { useChatAttachmentByteReader } from "@/lib/attachments/use-chat-image-fetcher";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import { resolveDraftImageBytes } from "@/lib/drafts/resolve-draft-image-bytes";
@@ -177,7 +202,11 @@ export function UserMessageBody({
   actions,
   message,
 }: UserBodyProps): ReactNode {
-  const editing = actions?.editing ?? null;
+  const courierSkin = useCourierSkin();
+  // Editing a message is the Detailed view's. An edit started there stays in
+  // the tile while the bubble view is on, with no editor here to show it or
+  // send it, and is there again when the person goes back.
+  const editing = courierSkin ? null : (actions?.editing ?? null);
 
   if (message.role !== "user") {
     return (
@@ -233,8 +262,8 @@ export function UserMessageBody({
           agentMessage={message.agentMessage}
           agentSenderInfo={message.agentSenderInfo}
           sentAt={message.sentAt ?? message.createdAt}
+          status={userRowStatusLabel(message, actions)}
         />
-        <MessageDeliveryFooter actions={actions} />
       </>
     );
   }
@@ -253,12 +282,14 @@ function AgentMessageDisplayView({
   agentMessage,
   agentSenderInfo,
   sentAt,
+  status,
 }: {
   messageId: string;
   messageText: string;
   agentMessage: ChatMessageModel["agentMessage"];
   agentSenderInfo: NonNullable<ChatMessageModel["agentSenderInfo"]>;
   sentAt: number;
+  status: string | null;
 }): ReactNode {
   const tileInstanceId = useChatCollapsibleTileInstanceId();
   const collapsibleKey = useMemo(
@@ -289,8 +320,6 @@ function AgentMessageDisplayView({
     agentMessage?.senderTitle ??
     agentSenderInfo.senderTitle ??
     `${agentSenderInfo.agentId.slice(0, 8)}…`;
-  const senderBotId = sender?.bot?.botId ?? null;
-  const senderChipName = useStandaloneBotName(senderBotId, senderName);
   const expectReply =
     agentMessage?.reply.expectsReply ?? agentSenderInfo.expectReply;
 
@@ -302,10 +331,9 @@ function AgentMessageDisplayView({
     // tile, which picks it up whether it is already mounted or is being
     // opened by the call above. This row's own id IS the receipt the sender's
     // harness stamped on its send block, so the landing is the exact "Sent
-    // message" card. A sender reported as a terminal has no transcript, a bot's
-    // session opens the bot's channel, which has no such card, and a send
+    // message" card. A sender reported as a terminal has no transcript, and a send
     // persisted before receipts existed just leaves the tile open at rest.
-    if (sender.surface !== "gui" || sender.bot !== null) return;
+    if (sender.surface !== "gui") return;
     requestJump(sender.hostId, sender.agentId, {
       kind: "receipt",
       messageId,
@@ -315,8 +343,7 @@ function AgentMessageDisplayView({
   // Same shape as the sent card's header (`A2ASendToolSegment`): the sender
   // name is the only element allowed to shrink, so the direction words are
   // for assistive tech only and reply-expected is an icon. "from" carries
-  // the direction for sighted users, and the picture after it says whether
-  // the sender is a bot or an agent.
+  // the direction for sighted users.
   //
   // The arrival stamp trails the row, past the `flex-1` name cell, so it lands
   // at the header's right edge. Agent-to-agent traffic is where a timeline is
@@ -327,17 +354,18 @@ function AgentMessageDisplayView({
       <span className="sr-only">Received message</span>
       <span className="flex min-w-0 flex-1 items-center gap-1.5 text-ui-sm">
         <span className="shrink-0 text-muted-foreground">from</span>
-        <A2APeerPicture botId={senderBotId} glyphClassName="text-primary" />
+        <A2APeerPicture glyphClassName="text-primary" />
         <AgentHeaderLink
-          name={senderChipName}
-          onOpen={sender !== null ? openSenderTab : null}
+          name={senderName}
+          // A bot's session belongs to no task, so it has nothing to open.
+          onOpen={sender !== null && sender.bot === null ? openSenderTab : null}
         />
         {expectReply ? <ReplyExpectedIcon /> : null}
       </span>
-      <ChatMessageTimestamp
-        timestamp={sentAt}
-        separated={false}
-        instanceId={messageId}
+      <ReceivedHeaderStamp
+        status={status}
+        sentAt={sentAt}
+        messageId={messageId}
       />
     </>
   );
@@ -432,6 +460,33 @@ function SlackMessageDisplayView({
   );
 }
 
+/**
+ * A sent message's content as its bubble shows it; in a bot's conversation its
+ * lines and paragraphs sit as close as the bot's.
+ */
+function UserMessageDisplayBody(props: {
+  readonly message: ChatMessageModel;
+  readonly displayContent: JsonContent | null;
+}): ReactNode {
+  const courierSkin = useCourierSkin();
+  if (props.displayContent === null) {
+    return (
+      <ChatUserMessageContent
+        content={props.message.content}
+        attachments={props.message.attachments}
+      />
+    );
+  }
+  return (
+    <ComposerContentRenderer
+      content={props.displayContent}
+      variant={undefined}
+      className={courierSkin ? "gap-2 leading-normal" : undefined}
+      testId={undefined}
+    />
+  );
+}
+
 function UserMessageDisplayView({
   message,
   actions,
@@ -442,6 +497,8 @@ function UserMessageDisplayView({
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [isOverflowing, setIsOverflowing] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const courierSkin = useCourierSkin();
+  const quoteColor = useCourierBubbleQuoteColor();
 
   useLayoutEffect(() => {
     const el = contentRef.current;
@@ -464,20 +521,9 @@ function UserMessageDisplayView({
     () => userMessageDisplayContent(message),
     [message],
   );
-  const body =
-    displayContent !== null ? (
-      <ComposerContentRenderer
-        content={displayContent}
-        variant={undefined}
-        className={undefined}
-        testId={undefined}
-      />
-    ) : (
-      <ChatUserMessageContent
-        content={message.content}
-        attachments={message.attachments}
-      />
-    );
+  const body = (
+    <UserMessageDisplayBody message={message} displayContent={displayContent} />
+  );
 
   const profileProvenance = useTombstonedProfileLabel(message.sessionAnchor);
   // Present whenever `profileProvenance` is (the resolver only returns a
@@ -503,10 +549,16 @@ function UserMessageDisplayView({
   const resolveImageBytes = useSentImageBytesResolver();
   const [imageBytes] = useState(createSentImageBytes);
   useSentMessageSelection(contentRef, resolveImageBytes, imageBytes);
+  // The host has not accepted the message yet: drawn fainter in a bot's
+  // conversation, and it offers only to copy its text.
+  const sending = isUnstoredLocalSend(message);
 
   return (
     <div
-      className="group/user-message flex min-w-0 w-full flex-col items-end"
+      className={cn(
+        "group/user-message flex min-w-0 w-full flex-col items-end",
+        courierSkin && "group/courier-bubble",
+      )}
       data-user-message-display=""
     >
       {visibleSteerBadge !== null ? (
@@ -514,7 +566,17 @@ function UserMessageDisplayView({
           <UserMessageSteerBadge badge={visibleSteerBadge} />
         </div>
       ) : null}
-      <div className="relative min-w-0 max-w-full">
+      <div
+        // In a bot's conversation a click or tap focuses the bubble, which is
+        // what shows its actions in the line under it where there is no hover.
+        // A reply's quote there is an inset card on the chat's ground, with a
+        // bar in the bot's colour: its author, then one line of the message
+        // it answers. The ground, not a tint over the fill, keeps its text
+        // 4.5:1 in every preset.
+        tabIndex={courierSkin ? -1 : undefined}
+        style={{ "--qc": quoteColor } as CSSProperties}
+        className={userBubbleFrameClass(courierSkin, sending)}
+      >
         <UserMessageBubble>
           <UserMessageAttachmentGallery
             attachments={message.attachments}
@@ -549,21 +611,23 @@ function UserMessageDisplayView({
             under the user message rather than after a tall hover gap. The copy
             button is rendered independently of `actions` so it stays available
             on hover even while a turn is streaming (when edit/delete are gated
-            off and `actions` is null). */}
-        <UserMessageActionOverlay
-          confirmingDelete={confirmingDelete}
-          actions={actions}
-          copyText={copyText}
-          structuredContent={message.structuredContent}
-        />
-        <UserMessageTouchMenu
+            off and `actions` is null). A bot's conversation has its own, in the
+            line under the bubble. */}
+        <UserMessageCornerActions
           confirmingDelete={confirmingDelete}
           actions={actions}
           copyText={copyText}
           structuredContent={message.structuredContent}
         />
       </div>
-      <MessageDeliveryFooter actions={actions} />
+      <UserMessageCourierLine
+        messageId={message.id}
+        at={message.sentAt ?? message.createdAt}
+        status={userRowStatusLabel(message, actions)}
+        sending={sending}
+        copyText={copyText}
+        structuredContent={message.structuredContent}
+      />
       {profileProvenance !== null && tombstoneIdentity !== null ? (
         <UserMessageTombstonedProfileFooter
           profileId={tombstoneIdentity.profileId}
@@ -578,30 +642,161 @@ function UserMessageDisplayView({
 }
 
 /**
- * Where the host is with a row it has not started yet - the chat's opening
- * prompt while its worktree and session are set up. Nothing to act on: once it
- * starts it is an ordinary message, and a withdrawn row has left the
- * transcript with its text back in the composer.
+ * The frame around the person's bubble. In a bot's conversation it narrows the
+ * bubble and draws a reply's quote; a message the host has not accepted yet is
+ * drawn fainter there until it is.
  */
-function MessageDeliveryFooter({
-  actions,
-}: {
+function userBubbleFrameClass(courierSkin: boolean, sending: boolean): string {
+  if (!courierSkin) return "relative min-w-0 max-w-full";
+  return cn(
+    "relative min-w-0 max-w-[86%] outline-none [&_blockquote]:-mx-2 [&_blockquote]:-mt-1 [&_blockquote]:mb-2 [&_blockquote]:flex [&_blockquote]:flex-col [&_blockquote]:gap-px [&_blockquote]:rounded-md [&_blockquote]:border-l-3 [&_blockquote]:border-(--qc) [&_blockquote]:bg-background [&_blockquote]:px-2.5 [&_blockquote]:py-1.5 [&_blockquote]:text-ui-sm [&_blockquote>*]:truncate [&_blockquote>*:nth-child(n+3)]:hidden",
+    sending && "opacity-55",
+  );
+}
+
+interface UserMessageActionsInput {
+  readonly confirmingDelete: boolean;
   readonly actions: ChatMessageUserActions | null;
-}): ReactNode {
-  const phase = actions?.deliveryPhase ?? null;
-  if (phase === null) return null;
+  readonly copyText: string;
+  readonly structuredContent: JsonContent | null;
+}
+
+/** The action chip on the bubble's corner, and its touch menu; none in a bot's conversation. */
+function UserMessageCornerActions(props: UserMessageActionsInput): ReactNode {
+  const courierSkin = useCourierSkin();
+  if (courierSkin) return null;
   return (
-    <div
-      className="mt-2 flex flex-wrap items-center justify-end gap-2 text-ui-xs text-muted-foreground"
-      role="status"
-    >
-      <span>{phase === "pending" ? "Sending" : "Setting up"}</span>
-      <AgentSpinningDots
-        className={undefined}
-        testId={undefined}
-        variant={undefined}
+    <>
+      <UserMessageActionOverlay
+        confirmingDelete={props.confirmingDelete}
+        actions={props.actions}
+        copyText={props.copyText}
+        structuredContent={props.structuredContent}
       />
-    </div>
+      <UserMessageTouchMenu
+        confirmingDelete={props.confirmingDelete}
+        actions={props.actions}
+        copyText={props.copyText}
+        structuredContent={props.structuredContent}
+      />
+    </>
+  );
+}
+
+/** What the line under the person's bubble in a bot's conversation reads. */
+interface UserMessageCourierInput {
+  readonly messageId: string;
+  readonly at: number;
+  /** Its one status until the model has it, or `null` once it is a message. */
+  readonly status: string | null;
+  readonly sending: boolean;
+  readonly copyText: string;
+  readonly structuredContent: JsonContent | null;
+}
+
+/**
+ * In a bot's conversation, what follows the person's bubble: the thread opened
+ * from it, then the line with the same actions a bot's bubble has, whose More
+ * copies the message's text. Editing and deleting a message stay in the
+ * Detailed view, so a delete waiting there for its confirm shows nothing
+ * here. The person's own messages show no time; one the model does not have
+ * yet shows its status there instead, as the transcript's sender line does,
+ * and one the host has not accepted yet offers only to copy its text.
+ */
+function UserMessageCourierLine(props: UserMessageCourierInput): ReactNode {
+  const courierSkin = useCourierSkin();
+  const scope = useCourierChatScope();
+  if (!courierSkin) return null;
+  return (
+    <>
+      {scope === null ? null : (
+        <div className="mt-2 flex max-w-[86%] min-w-0 self-end empty:hidden">
+          <CourierThreadChip
+            scope={scope}
+            anchorId={props.messageId}
+            anchorText={props.copyText}
+            side="person"
+          />
+        </div>
+      )}
+      <CourierBubbleLine
+        side="person"
+        time={courierStatusMark(props.status)}
+        actions={userMessageCourierLineActions(scope, props)}
+        actionsShown={false}
+      />
+    </>
+  );
+}
+
+/** Where a time would sit: the row's status, while it has one. */
+function courierStatusMark(status: string | null): CourierBubbleTime | null {
+  return status === null ? null : { label: `${status}…`, shown: true };
+}
+
+function userMessageCourierLineActions(
+  scope: CourierChatScope | null,
+  props: UserMessageCourierInput,
+): ReactNode {
+  if (scope === null) return null;
+  // With no text to copy, More would hold nothing: the bubble draws none.
+  const hasText = props.copyText.trim().length > 0;
+  const moreItems = (
+    <UserMessageMoreItems
+      copyText={props.copyText}
+      structuredContent={props.structuredContent}
+    />
+  );
+  if (props.sending) {
+    return hasText ? <CourierBubbleMore items={moreItems} /> : null;
+  }
+  return (
+    <CourierBubbleActions
+      scope={scope}
+      author="You"
+      anchor={{
+        messageId: props.messageId,
+        at: props.at,
+        text: props.copyText,
+      }}
+      more={hasText ? { kind: "items", items: moreItems } : NO_MORE}
+    />
+  );
+}
+
+const NO_MORE: CourierBubbleMoreContent = { kind: "none" };
+
+/** More on the person's own bubble: copy its text. */
+function UserMessageMoreItems(props: {
+  readonly copyText: string;
+  readonly structuredContent: JsonContent | null;
+}): ReactNode {
+  const { onCopy } = useUserMessageCopy(
+    props.copyText,
+    props.structuredContent,
+  );
+  return <DropdownMenuItem onSelect={onCopy}>Copy text</DropdownMenuItem>;
+}
+
+/** Until the model has the message, its status stands where the time goes. */
+function ReceivedHeaderStamp({
+  status,
+  sentAt,
+  messageId,
+}: {
+  readonly status: string | null;
+  readonly sentAt: number;
+  readonly messageId: string;
+}): ReactNode {
+  if (status !== null) {
+    return <span className="shrink-0 text-muted-foreground/50">{status}</span>;
+  }
+  return (
+    <ChatMessageTimestamp
+      timestamp={sentAt}
+      separated={false}
+      instanceId={messageId}
+    />
   );
 }
 
@@ -631,14 +826,34 @@ function UserMessageActionOverlay({
           : "pointer-events-none opacity-0 group-hover/user-message:pointer-events-auto group-hover/user-message:opacity-100 pointer-fine:group-focus-within/user-message:pointer-events-auto pointer-fine:group-focus-within/user-message:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100",
       )}
     >
-      {actions !== null ? <MessageActionBar actions={actions} /> : null}
-      {!confirmingDelete && copyText.trim().length > 0 ? (
+      <UserMessageActions
+        confirmingDelete={confirmingDelete}
+        actions={actions}
+        copyText={copyText}
+        structuredContent={structuredContent}
+        size="icon-sm"
+      />
+    </div>
+  );
+}
+
+/** Edit and delete, or their confirm, then copy whenever there is text. */
+function UserMessageActions(
+  props: UserMessageActionsInput & { readonly size: MessageActionIconSize },
+): ReactNode {
+  return (
+    <>
+      {props.actions !== null ? (
+        <MessageActionBar actions={props.actions} size={props.size} />
+      ) : null}
+      {!props.confirmingDelete && props.copyText.trim().length > 0 ? (
         <MessageCopyButton
-          text={copyText}
-          structuredContent={structuredContent}
+          text={props.copyText}
+          structuredContent={props.structuredContent}
+          size={props.size}
         />
       ) : null}
-    </div>
+    </>
   );
 }
 
@@ -746,6 +961,7 @@ function UserMessageSteerBadge({
         <LivePulse
           size="xs"
           tone="active"
+          running
           ariaLabel="Steering queued message"
           className={undefined}
         />
@@ -769,6 +985,23 @@ function InlineUserMessageEditor({
   editing: ChatMessageEditing;
 }): ReactNode {
   const [pickerStore] = useState(() => createComposerPickerStore());
+  const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
+  const paneFocused = usePaneFocused();
+  const tabSelected = useTabBodySelected();
+  const focused = chatTileCatalogActivity(
+    paneFocused,
+    tabSelected,
+    editing.isActive,
+  );
+  const focusedRef = useRef(focused);
+  useLayoutEffect(() => {
+    focusedRef.current = focused;
+  }, [focused]);
+  useEffect(() => {
+    if (focused) return;
+    editorRef.current?.dismissActiveSuggestion();
+    pickerStore.getState().close();
+  }, [focused, pickerStore]);
   const hostClient = useTabHostClient();
   const tabHostId = useTabHostId();
   const resolvedMentionRoots = useWorkspaceMentionRoots(
@@ -776,7 +1009,6 @@ function InlineUserMessageEditor({
     editing.fallbackToGlobalMentionRoots,
     tabHostId,
   );
-  const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
   const epicImagePresence = useEpicAttachmentBytesPresence();
   // Local partition OR epic replica. The epic map answers for a SENT image
   // only, so on its own it strips a pasted hash-only node whose bytes are
@@ -784,14 +1016,13 @@ function InlineUserMessageEditor({
   // hold it" as "these bytes do not exist". It is partial availability, never
   // provenance.
   //
-  // `null` before the snapshot loads is preserved rather than collapsed into a
-  // permissive predicate: that is the paste handler's own "do not filter at
-  // all" signal, and it is what this surface has always passed while the
-  // replica is unknown.
+  // Before the snapshot loads nothing is filtered, except a hash a draft
+  // image collection may be deleting.
   const hasPastedImageBytes = useMemo(
     () =>
       epicImagePresence === null
-        ? null
+        ? (hash: string) =>
+            hasLandingImageBytes(hash) || !landingImageWithheld(hash)
         : (hash: string) =>
             hasLandingImageBytes(hash) || epicImagePresence(hash),
     [epicImagePresence],
@@ -842,8 +1073,8 @@ function InlineUserMessageEditor({
     profileId: editing.slashProfileId,
     mentionRoots: resolvedMentionRoots,
     currentEpicId: editing.currentEpicId,
-    // The inline editor mounts only while a message is being edited - active.
-    isActive: true,
+    currentChatId: editing.currentChatId,
+    isActive: focused,
     // An edited message is re-sent to THIS chat; there is no fork to offer.
     localSlashCommands: NO_LOCAL_SLASH_COMMANDS,
   });
@@ -917,6 +1148,10 @@ function InlineUserMessageEditor({
     const scrollSnapshot = captureScrollSnapshot(containerRef.current);
     let attempt = 0;
     const focusWhenReady = (): void => {
+      if (!focusedRef.current) {
+        focusFrameRef.current = null;
+        return;
+      }
       editorRef.current?.focusAtEnd("hold-view");
       restoreScrollSnapshot(scrollSnapshot);
       attempt += 1;
@@ -954,7 +1189,7 @@ function InlineUserMessageEditor({
         slashProviderId={editing.slashProviderId}
         hasPastedImageBytes={hasPastedImageBytes}
         ingestPastedComposerImages={ingestPastedComposerImages}
-        isActive
+        isActive={focused}
         disabled={editing.pending}
         placeholder="Edit message"
         editorClassName="max-h-[min(60vh,18rem)] min-h-9 overflow-y-auto text-ui leading-7 text-foreground"
@@ -966,7 +1201,6 @@ function InlineUserMessageEditor({
         onDragOver={onDragOver}
         onDrop={onDrop}
         onKeyDown={handleEditorKeyDown}
-        interceptKeyDown={null}
         onFocus={NOOP}
         onBlur={NOOP}
         onEditorReady={reingestPendingImages}
@@ -974,6 +1208,7 @@ function InlineUserMessageEditor({
     ),
     [
       editing,
+      focused,
       handleEditorKeyDown,
       ingestPastedComposerImages,
       onDragOver,
@@ -992,6 +1227,7 @@ function InlineUserMessageEditor({
       <>
         <ChatComposerAttachmentsStrip
           draftAddress={null}
+          hostId={null}
           content={editing.currentContent}
           editingQueueItemId={null}
           onCancelQueueEdit={null}
@@ -1086,10 +1322,14 @@ function InlineUserMessageEditor({
   );
 }
 
+type MessageActionIconSize = "icon-sm" | "icon-xs";
+
 function MessageActionBar({
   actions,
+  size,
 }: {
   actions: ChatMessageUserActions;
+  size: MessageActionIconSize;
 }): ReactNode {
   if (!actions.enabled && actions.editing === null) return null;
 
@@ -1099,7 +1339,7 @@ function MessageActionBar({
         <MessageActionButton
           label="Confirm delete"
           variant="success-ghost"
-          size="icon-sm"
+          size={size}
           tooltip={false}
           disabled={!actions.enabled}
           className={undefined}
@@ -1110,7 +1350,7 @@ function MessageActionBar({
         <MessageActionButton
           label="Cancel delete"
           variant="destructive-ghost"
-          size="icon-sm"
+          size={size}
           tooltip={false}
           disabled={!actions.enabled}
           className={undefined}
@@ -1127,7 +1367,7 @@ function MessageActionBar({
       <MessageActionButton
         label="Edit message"
         variant="ghost"
-        size="icon-sm"
+        size={size}
         tooltip={false}
         disabled={!actions.enabled}
         className={undefined}
@@ -1138,7 +1378,7 @@ function MessageActionBar({
       <MessageActionButton
         label="Delete message"
         variant="destructive-ghost"
-        size="icon-sm"
+        size={size}
         tooltip={false}
         disabled={!actions.enabled}
         className={undefined}
@@ -1159,7 +1399,7 @@ function MessageActionButton(props: {
     | "secondary"
     | "destructive-ghost"
     | "success-ghost";
-  readonly size: "default" | "icon-sm";
+  readonly size: "default" | MessageActionIconSize;
   readonly tooltip: boolean;
   readonly disabled: boolean;
   readonly className: string | undefined;
@@ -1302,7 +1542,7 @@ function useUserMessageCopy(
             title: "Images were not copied",
             message: null,
             code: null,
-            source: "Chat message",
+            source: "Message",
           },
         );
       }
@@ -1320,9 +1560,11 @@ function useUserMessageCopy(
 function MessageCopyButton({
   text,
   structuredContent,
+  size,
 }: {
   text: string;
   structuredContent: JsonContent | null;
+  size: MessageActionIconSize;
 }): ReactNode {
   const { copied, onCopy } = useUserMessageCopy(text, structuredContent);
 
@@ -1330,7 +1572,7 @@ function MessageCopyButton({
     <MessageActionButton
       label={copied ? "Copied" : "Copy message"}
       variant="ghost"
-      size="icon-sm"
+      size={size}
       tooltip={false}
       disabled={false}
       className={undefined}

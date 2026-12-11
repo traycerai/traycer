@@ -16,7 +16,7 @@ const ENTITY_LABEL: Record<
   string
 > = {
   task: "Task",
-  chat: "Chat",
+  chat: "Agent",
   bot: "Bot",
 };
 

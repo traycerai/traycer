@@ -3,6 +3,7 @@ import { setMobileApp } from "@/lib/mobile-app";
 import {
   adoptLandingDraft,
   applyLandingDraftDesktopProjection,
+  collectUnadoptedLandingDrafts,
   emptyLandingDraftWorkspaceSnapshot,
   EMPTY_LANDING_DRAFT_CONTENT,
   LANDING_DRAFT_PERSIST_KEY,
@@ -26,6 +27,7 @@ import * as landingImageGc from "@/lib/composer/landing-image-gc";
 import * as landingImageMove from "@/lib/composer/landing-image-move";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
 
 function textContent(text: string): JsonContent {
   if (text.length === 0) return EMPTY_LANDING_DRAFT_CONTENT;
@@ -79,6 +81,7 @@ import {
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import type {
   DesktopJsonValue,
+  DesktopPerWindowLandingDraft,
   DesktopPerWindowSnapshot,
   DesktopPerWindowStatePatch,
 } from "@/lib/windows/types";
@@ -95,6 +98,8 @@ import {
   draftRuntimeRegistry,
   type DraftSubmissionPlacement,
 } from "@/stores/home/draft-runtime-registry";
+import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
+import { PerWindowState } from "../../../../../desktop/src/electron-main/windows/per-window-state";
 
 // `readCurrentLandingDraftWorkspaceSnapshot` resolves the app-wide host
 // imperatively via `activeHostIdOrNull()` (see landing-draft-store.ts), which
@@ -151,6 +156,7 @@ function resetStore(): void {
   useLandingDraftStore.setState({
     drafts: [],
     activeDraftId: null,
+    omittedDrafts: new Map(),
     resumeDraftId: null,
   });
   useWorkspaceFoldersStore.setState({ byHost: {} });
@@ -164,6 +170,29 @@ function resetStore(): void {
     stripOrder: [],
     systemTabs: { history: null, settings: null },
   });
+}
+
+const WINDOW_ID = "window-1";
+
+/**
+ * The main process's copy of this window: the store's projection reaches it
+ * through the real bridge, and main applies the edits it carries. `saved`
+ * answers what main then holds, as a reopened window reads it.
+ */
+function projectToMainWindow(): {
+  readonly saved: () => Promise<DesktopPerWindowSnapshot>;
+} {
+  const windows = new PerWindowState(null);
+  const projection = createDesktopPerWindowProjectionBridge({
+    update: (patch) => windows.update(WINDOW_ID, patch),
+  });
+  setLandingDraftDesktopProjectionBridge(projection);
+  return {
+    saved: async () => {
+      await projection.flush();
+      return windows.landingProjection(WINDOW_ID);
+    },
+  };
 }
 
 function emptyWindowSnapshot(
@@ -307,6 +336,392 @@ describe("useLandingDraftStore", () => {
     resetDraftMirrorCoordinatorForTests();
   });
 
+  describe("a New task or New factory draft stays on this device", () => {
+    const INTRO: LandingDraftIntro = {
+      kind: "factory",
+      environment: {
+        id: "personal",
+        bucket: "personal",
+        ownerId: null,
+        hostId: null,
+      },
+      badgeColor: "green",
+      openedAt: 5,
+      accountId: "user-1",
+      hostId: HOST_A,
+    };
+    const TYPED: JsonContent = {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "Hello" }] },
+      ],
+    };
+
+    function introOf(draftId: string): LandingDraftIntro | undefined {
+      return useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === draftId)?.intro;
+    }
+
+    function storedIds(key: string): unknown {
+      const stored: unknown = JSON.parse(
+        window.localStorage.getItem(key) ?? "null",
+      );
+      const rows: unknown =
+        isRecord(stored) && isRecord(stored.state)
+          ? stored.state.drafts
+          : stored;
+      return Array.isArray(rows)
+        ? rows.map((row: unknown) => (isRecord(row) ? row.id : null))
+        : null;
+    }
+
+    const DEVICE_ONLY_KEY = `${LANDING_DRAFT_PERSIST_KEY}:device-only`;
+
+    function contentOf(draftId: string): JsonContent | undefined {
+      return useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === draftId)?.content;
+    }
+
+    /** Storage that refuses `method` for `failingKey` only, until restored. */
+    function failStorage(
+      method: "setItem" | "removeItem",
+      failingKey: string,
+    ): () => void {
+      const refuse = (): never => {
+        throw new DOMException("Storage quota exceeded", "QuotaExceededError");
+      };
+      if (method === "setItem") {
+        const setItem = Storage.prototype.setItem.bind(window.localStorage);
+        const spy = vi
+          .spyOn(Storage.prototype, "setItem")
+          .mockImplementation((key, value) => {
+            if (key === failingKey) refuse();
+            setItem(key, value);
+          });
+        return () => spy.mockRestore();
+      }
+      const removeItem = Storage.prototype.removeItem.bind(window.localStorage);
+      const spy = vi
+        .spyOn(Storage.prototype, "removeItem")
+        .mockImplementation((key) => {
+          if (key === failingKey) refuse();
+          removeItem(key);
+        });
+      return () => spy.mockRestore();
+    }
+
+    /** A reload: the store emptied in memory only, then read back from both keys. */
+    async function reload(): Promise<void> {
+      const shared = window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY);
+      const deviceOnly = window.localStorage.getItem(DEVICE_ONLY_KEY);
+      useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+      for (const [key, value] of [
+        [LANDING_DRAFT_PERSIST_KEY, shared],
+        [DEVICE_ONLY_KEY, deviceOnly],
+      ] as const) {
+        if (value === null) window.localStorage.removeItem(key);
+        else window.localStorage.setItem(key, value);
+      }
+      await useLandingDraftStore.persist.rehydrate();
+    }
+
+    it("is persisted under a key of its own, which an older build never reads, and never adopted by the mirror", () => {
+      const marked = useLandingDraftStore.getState().createDraft(null);
+      useLandingDraftStore.getState().setDraftContent(marked, TYPED, null);
+      useLandingDraftStore.getState().setDraftIntro(marked, INTRO);
+      const plain = useLandingDraftStore.getState().createDraft(null);
+      useLandingDraftStore.getState().setDraftContent(plain, TYPED, null);
+
+      // The drafts' own key, all an older build reads: no sign of it.
+      expect(storedIds(LANDING_DRAFT_PERSIST_KEY)).toEqual([plain]);
+      expect(
+        window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY),
+      ).not.toContain(marked);
+      // Its own key holds it, with its marker.
+      const deviceOnly: unknown = JSON.parse(
+        window.localStorage.getItem(
+          `${LANDING_DRAFT_PERSIST_KEY}:device-only`,
+        ) ?? "null",
+      );
+      expect(deviceOnly).toEqual([
+        expect.objectContaining({ id: marked, intro: INTRO }),
+      ]);
+      const unadopted = collectUnadoptedLandingDrafts().map(
+        (draft) => draft.id,
+      );
+      expect(unadopted).toContain(plain);
+      expect(unadopted).not.toContain(marked);
+    });
+
+    it("is projected to this device's other windows with its marker, and comes back from the projection", () => {
+      const patches: DesktopPerWindowStatePatch[] = [];
+      setLandingDraftDesktopProjectionBridge({
+        update: (patch) => {
+          patches.push(patch);
+          return Promise.resolve();
+        },
+        flush: () => Promise.resolve(),
+        dispose: () => undefined,
+      });
+      try {
+        const id = useLandingDraftStore.getState().createDraft(null);
+        useLandingDraftStore.getState().setDraftContent(id, TYPED, null);
+        useLandingDraftStore.getState().setDraftIntro(id, INTRO);
+        // The row as this device's other windows build it from the edits:
+        // the draft's create, then each set's content and device-only part.
+        const edits = patches.flatMap((p) => p.landingDraftEdits ?? []);
+        const created = edits.find(
+          (edit) => edit.kind === "create" && edit.draft.id === id,
+        );
+        if (created?.kind !== "create") {
+          throw new Error("the draft was not projected");
+        }
+        let projected: DesktopPerWindowLandingDraft = created.draft;
+        for (const edit of edits) {
+          if (edit.kind !== "set" || edit.draftId !== id) continue;
+          const { content, deviceOnly } = edit.fields;
+          projected = {
+            ...projected,
+            ...(content === undefined ? {} : { content }),
+            ...(deviceOnly === undefined || deviceOnly === null
+              ? {}
+              : { deviceOnly }),
+          };
+        }
+        // No content of its own: a reader that predates it (main's window
+        // store, an older renderer) drops the row whole.
+        expect(projected).toMatchObject({
+          content: null,
+          deviceOnly: { content: TYPED, intro: INTRO },
+        });
+        const outbound = [projected];
+
+        useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+        applyLandingDraftDesktopProjection({
+          epicTabs: [],
+          activeTabId: null,
+          canvasByTabId: {},
+          landingDrafts: outbound,
+          activeLandingDraftId: null,
+        });
+
+        expect(introOf(id)).toEqual(INTRO);
+      } finally {
+        setLandingDraftDesktopProjectionBridge(null);
+      }
+    });
+
+    it("comes back from its own key after a reload, beside the drafts an older build kept", async () => {
+      const marked = useLandingDraftStore.getState().createDraft(null);
+      useLandingDraftStore.getState().setDraftContent(marked, TYPED, null);
+      useLandingDraftStore.getState().setDraftIntro(marked, INTRO);
+      const plain = useLandingDraftStore.getState().createDraft(null);
+      useLandingDraftStore.getState().setDraftContent(plain, TYPED, null);
+      const shared = window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY);
+      const deviceOnly = window.localStorage.getItem(
+        `${LANDING_DRAFT_PERSIST_KEY}:device-only`,
+      );
+      useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+      if (shared === null || deviceOnly === null) {
+        throw new Error("expected both keys stored");
+      }
+      // An older build ran meanwhile and wrote its own drafts' key back.
+      window.localStorage.setItem(LANDING_DRAFT_PERSIST_KEY, shared);
+      window.localStorage.setItem(
+        `${LANDING_DRAFT_PERSIST_KEY}:device-only`,
+        deviceOnly,
+      );
+
+      await useLandingDraftStore.persist.rehydrate();
+
+      expect(introOf(marked)).toEqual(INTRO);
+      expect(
+        useLandingDraftStore.getState().drafts.map((draft) => draft.id),
+      ).toEqual(expect.arrayContaining([plain, marked]));
+    });
+
+    it("when its own key cannot be written, stays in memory, puts nothing typed under its marker in the drafts' key, and is saved by the next write", async () => {
+      const id = useLandingDraftStore.getState().createDraft(null);
+      const sharedBefore = window.localStorage.getItem(
+        LANDING_DRAFT_PERSIST_KEY,
+      );
+      const restore = failStorage("setItem", DEVICE_ONLY_KEY);
+      try {
+        // As any refused persist write does, the store's change throws with
+        // the change already made in memory.
+        expect(() =>
+          useLandingDraftStore.getState().setDraftIntro(id, INTRO),
+        ).toThrow("Storage quota exceeded");
+        expect(() =>
+          useLandingDraftStore.getState().setDraftContent(id, TYPED, null),
+        ).toThrow("Storage quota exceeded");
+      } finally {
+        restore();
+      }
+      expect(introOf(id)).toEqual(INTRO);
+      expect(contentOf(id)).toEqual(TYPED);
+      // Neither key moved: the draft still reads back as it was last saved.
+      expect(window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY)).toBe(
+        sharedBefore,
+      );
+      expect(window.localStorage.getItem(DEVICE_ONLY_KEY)).toBeNull();
+
+      // The next change writes it all again.
+      useLandingDraftStore.getState().createDraft(null);
+      expect(storedIds(DEVICE_ONLY_KEY)).toEqual([id]);
+      expect(storedIds(LANDING_DRAFT_PERSIST_KEY)).not.toContain(id);
+      await reload();
+      expect(introOf(id)).toEqual(INTRO);
+      expect(contentOf(id)).toEqual(TYPED);
+    });
+
+    it("when the drafts' key cannot be written after its own was, reads back from its own key and is never offered to the mirror", async () => {
+      const id = useLandingDraftStore.getState().createDraft(null);
+      useLandingDraftStore.getState().setDraftContent(id, TYPED, null);
+      expect(storedIds(LANDING_DRAFT_PERSIST_KEY)).toContain(id);
+      const restore = failStorage("setItem", LANDING_DRAFT_PERSIST_KEY);
+      try {
+        expect(() =>
+          useLandingDraftStore.getState().setDraftIntro(id, INTRO),
+        ).toThrow("Storage quota exceeded");
+      } finally {
+        restore();
+      }
+      // Its own key has it; the drafts' key still holds the copy from before
+      // it was marked.
+      expect(storedIds(DEVICE_ONLY_KEY)).toEqual([id]);
+      expect(storedIds(LANDING_DRAFT_PERSIST_KEY)).toContain(id);
+
+      await reload();
+
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.filter((draft) => draft.id === id),
+      ).toHaveLength(1);
+      expect(introOf(id)).toEqual(INTRO);
+      expect(
+        collectUnadoptedLandingDrafts().map((draft) => draft.id),
+      ).not.toContain(id);
+    });
+
+    it("when its own key cannot be removed as its marker clears, reads back from that key, marked, and is never offered to the mirror", async () => {
+      const id = useLandingDraftStore.getState().createDraft(null);
+      useLandingDraftStore.getState().setDraftIntro(id, INTRO);
+      useLandingDraftStore.getState().setDraftContent(id, TYPED, null);
+      const restore = failStorage("removeItem", DEVICE_ONLY_KEY);
+      try {
+        expect(() =>
+          useLandingDraftStore.getState().setDraftIntro(id, null),
+        ).toThrow("Storage quota exceeded");
+      } finally {
+        restore();
+      }
+      // A copy in each key: the drafts' key without its marker, its own with.
+      expect(storedIds(LANDING_DRAFT_PERSIST_KEY)).toContain(id);
+      expect(storedIds(DEVICE_ONLY_KEY)).toEqual([id]);
+
+      await reload();
+
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.filter((draft) => draft.id === id),
+      ).toHaveLength(1);
+      expect(introOf(id)).toEqual(INTRO);
+      expect(contentOf(id)).toEqual(TYPED);
+      expect(
+        collectUnadoptedLandingDrafts().map((draft) => draft.id),
+      ).not.toContain(id);
+    });
+
+    it("read from both keys, is the copy in its own key, whatever the drafts' key says", async () => {
+      const row = {
+        id: "both",
+        selection: null,
+        lastTouchedAt: 1,
+        settings: null,
+        composerMode: "chat",
+      };
+      const older: JsonContent = {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "Older" }] },
+        ],
+      };
+      window.localStorage.setItem(
+        LANDING_DRAFT_PERSIST_KEY,
+        JSON.stringify({
+          state: {
+            drafts: [{ ...row, content: older }],
+            activeDraftId: null,
+          },
+          version: 1,
+        }),
+      );
+      window.localStorage.setItem(
+        DEVICE_ONLY_KEY,
+        JSON.stringify([{ ...row, content: TYPED, intro: INTRO }]),
+      );
+
+      await useLandingDraftStore.persist.rehydrate();
+
+      const read = useLandingDraftStore
+        .getState()
+        .drafts.filter((draft) => draft.id === "both");
+      expect(read).toHaveLength(1);
+      expect(read.at(0)?.intro).toEqual(INTRO);
+      expect(read.at(0)?.content).toEqual(TYPED);
+      expect(
+        collectUnadoptedLandingDrafts().map((draft) => draft.id),
+      ).not.toContain("both");
+    });
+
+    it("comes back after a reload with its marker; a marker that does not read as one is dropped and its draft kept", async () => {
+      window.localStorage.setItem(
+        LANDING_DRAFT_PERSIST_KEY,
+        JSON.stringify({
+          state: {
+            drafts: [
+              {
+                id: "with-intro",
+                content: TYPED,
+                selection: null,
+                lastTouchedAt: 1,
+                settings: null,
+                composerMode: "chat",
+                intro: INTRO,
+              },
+              {
+                id: "bad-intro",
+                content: TYPED,
+                selection: null,
+                lastTouchedAt: 1,
+                settings: null,
+                composerMode: "chat",
+                intro: { ...INTRO, kind: "bogus" },
+              },
+            ],
+            activeDraftId: null,
+          },
+          version: 1,
+        }),
+      );
+
+      await useLandingDraftStore.persist.rehydrate();
+
+      expect(introOf("with-intro")).toEqual(INTRO);
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.some((draft) => draft.id === "bad-intro"),
+      ).toBe(true);
+      expect(introOf("bad-intro")).toBeUndefined();
+    });
+  });
+
   describe("localStorage rehydration sanitization", () => {
     it("keeps a legacy draft that predates `workspace` and reads folders safely", async () => {
       setLandingDraftDesktopProjectionBridge(null);
@@ -322,6 +737,7 @@ describe("useLandingDraftStore", () => {
                 lastTouchedAt: 123,
                 settings: null,
                 composerMode: "chat",
+                confirmedHostBlobHashes: ["legacy-image-hash"],
                 // no `workspace` - the pre-workspace persisted shape
               },
             ],
@@ -337,6 +753,7 @@ describe("useLandingDraftStore", () => {
       const draft = drafts[0];
       // The former crash site: reading `.workspace.folders` must not throw.
       expect(draft.workspace.folders).toEqual([]);
+      expect(Object.hasOwn(draft, "confirmedHostBlobHashes")).toBe(false);
       expect(useLandingDraftStore.getState().activeDraftId).toBe(
         "legacy-no-workspace",
       );
@@ -575,19 +992,17 @@ describe("useLandingDraftStore", () => {
     };
     const HOLDS_SOMETHING: ReadonlyArray<{
       readonly label: string;
-      readonly patch: Partial<LandingDraftTab>;
+      readonly edit: (id: string) => void;
     }> = [
-      { label: "content", patch: { content: TYPED } },
-      { label: "settings", patch: { settings: HAIKU_SETTINGS } },
       {
-        label: "folders",
-        patch: {
-          workspace: {
-            folders: [WORKSPACE_A.path],
-            folderInfoByPath: { [WORKSPACE_A.path]: WORKSPACE_A },
-            primaryPath: WORKSPACE_A.path,
-          },
-        },
+        label: "content",
+        edit: (id) =>
+          useLandingDraftStore.getState().setDraftContent(id, TYPED, null),
+      },
+      {
+        label: "settings",
+        edit: (id) =>
+          useLandingDraftStore.getState().setDraftSettings(id, HAIKU_SETTINGS),
       },
     ];
 
@@ -624,23 +1039,54 @@ describe("useLandingDraftStore", () => {
     });
 
     it.each(HOLDS_SOMETHING)(
-      "is not seeded once it holds $label",
-      ({ patch }) => {
+      "takes only the host's folders once it holds $label",
+      ({ edit }) => {
         const id = useLandingDraftStore.getState().createDraft(null);
-        useLandingDraftStore.setState((state) => ({
-          drafts: state.drafts.map((entry) =>
-            entry.id === id ? { ...entry, ...patch } : entry,
-          ),
-        }));
+        edit(id);
         remember(MANAGED_SETTINGS, [WORKSPACE_B]);
-        const before = useLandingDraftStore.getState().drafts;
+        const before = row(id);
 
         expect(
           useLandingDraftStore.getState().seedUnseededDraft(id, HOST_B),
-        ).toBe(false);
-        expect(useLandingDraftStore.getState().drafts).toBe(before);
+        ).toBe(true);
+
+        const after = row(id);
+        expect(after.content).toBe(before.content);
+        expect(after.settings).toBe(before.settings);
+        expect(after.workspace.folders).toEqual([WORKSPACE_B.path]);
+        expect(after.workspaceSeedPending).toBe(false);
       },
     );
+
+    it("is not seeded once a folder is picked", () => {
+      const id = useLandingDraftStore.getState().createDraft(null);
+      useLandingDraftStore
+        .getState()
+        .addDraftResolvedFolders(id, [WORKSPACE_A]);
+      remember(MANAGED_SETTINGS, [WORKSPACE_B]);
+      const before = useLandingDraftStore.getState().drafts;
+
+      expect(
+        useLandingDraftStore.getState().seedUnseededDraft(id, HOST_B),
+      ).toBe(false);
+      expect(useLandingDraftStore.getState().drafts).toBe(before);
+    });
+
+    it("is not reseeded once a picked folder is removed", () => {
+      const id = useLandingDraftStore.getState().createDraft(null);
+      const { addDraftResolvedFolders, removeDraftFolder } =
+        useLandingDraftStore.getState();
+      addDraftResolvedFolders(id, [WORKSPACE_A]);
+      removeDraftFolder(id, WORKSPACE_A.path);
+      expect(row(id).workspace.folders).toEqual([]);
+      remember(null, [WORKSPACE_B]);
+      const before = useLandingDraftStore.getState().drafts;
+
+      expect(
+        useLandingDraftStore.getState().seedUnseededDraft(id, HOST_B),
+      ).toBe(false);
+      expect(useLandingDraftStore.getState().drafts).toBe(before);
+    });
 
     it("takes the host's settings and folders in one edit, and asks to publish", () => {
       const id = useLandingDraftStore.getState().createDraft(null);
@@ -1386,7 +1832,7 @@ describe("useLandingDraftStore", () => {
     );
   });
 
-  it("round-trips rich content (including a hash-only image) through the desktop projection", () => {
+  it("round-trips rich content (including a hash-only image) through the desktop projection", async () => {
     // T6: outbound projection -> inbound parse must preserve the full editor
     // JSON by value. A hash-only image node and the selection survive intact;
     // nothing is downgraded to plain text.
@@ -1411,36 +1857,22 @@ describe("useLandingDraftStore", () => {
       ],
     };
 
-    const patches: DesktopPerWindowStatePatch[] = [];
-    setLandingDraftDesktopProjectionBridge({
-      update: (patch) => {
-        patches.push(patch);
-        return Promise.resolve();
-      },
-      flush: () => Promise.resolve(),
-      dispose: () => undefined,
-    });
-
+    const main = projectToMainWindow();
     try {
       const id = useLandingDraftStore.getState().createDraft(null);
       useLandingDraftStore
         .getState()
         .setDraftContent(id, imageContent, { from: 2, to: 5 });
 
-      const outbound = patches.at(-1)?.landingDrafts;
-      expect(outbound).toHaveLength(1);
+      const saved = await main.saved();
+      expect(saved.landingDrafts).toHaveLength(1);
       // content out === content in (hash-only image survives the walk).
-      expect(outbound?.[0].content).toEqual(imageContent);
-      expect(outbound?.[0].selection).toEqual({ from: 2, to: 5 });
+      expect(saved.landingDrafts[0]?.content).toEqual(imageContent);
+      expect(saved.landingDrafts[0]?.selection).toEqual({ from: 2, to: 5 });
 
-      // Feed the projected snapshot back inbound and confirm it restores.
-      applyLandingDraftDesktopProjection({
-        epicTabs: [],
-        activeTabId: null,
-        canvasByTabId: {},
-        landingDrafts: outbound ?? [],
-        activeLandingDraftId: patches.at(-1)?.activeLandingDraftId ?? null,
-      });
+      // A reopened window reads main's copy and restores it.
+      resetStore();
+      applyLandingDraftDesktopProjection(saved);
     } finally {
       setLandingDraftDesktopProjectionBridge(null);
     }
@@ -1451,63 +1883,8 @@ describe("useLandingDraftStore", () => {
     expect(restored[0].selection).toEqual({ from: 2, to: 5 });
   });
 
-  it.each([
-    { label: "a managed profile", profileId: "profile-a" },
-    { label: "the ambient profile", profileId: null },
-  ])(
-    "carries $label through the desktop projection and a restart",
-    ({ profileId }) => {
-      const settings: ChatRunSettings = { ...HAIKU_SETTINGS, profileId };
-      const patches: DesktopPerWindowStatePatch[] = [];
-      setLandingDraftDesktopProjectionBridge({
-        update: (patch) => {
-          patches.push(patch);
-          return Promise.resolve();
-        },
-        flush: () => Promise.resolve(),
-        dispose: () => undefined,
-      });
-
-      try {
-        useLandingDraftStore.getState().createDraft(settings);
-      } finally {
-        setLandingDraftDesktopProjectionBridge(null);
-      }
-
-      const outbound = patches.at(-1)?.landingDrafts ?? [];
-      expect(outbound).toHaveLength(1);
-      expect(outbound[0].settings).toEqual({
-        harnessId: settings.harnessId,
-        model: settings.model,
-        permissionMode: settings.permissionMode,
-        reasoningEffort: settings.reasoningEffort,
-        serviceTier: settings.serviceTier,
-        agentMode: settings.agentMode,
-        profileId,
-      });
-
-      // A restart: the window comes back holding nothing but the projection.
-      resetStore();
-      applyLandingDraftDesktopProjection(
-        emptyWindowSnapshot({ landingDrafts: outbound }),
-      );
-
-      expect(useLandingDraftStore.getState().drafts[0].settings).toEqual(
-        settings,
-      );
-    },
-  );
-
-  it("projects raw Terminal and the provenance bit, and a bit-only inbound change lands", () => {
-    const patches: DesktopPerWindowStatePatch[] = [];
-    setLandingDraftDesktopProjectionBridge({
-      update: (patch) => {
-        patches.push(patch);
-        return Promise.resolve();
-      },
-      flush: () => Promise.resolve(),
-      dispose: () => undefined,
-    });
+  it("projects raw Terminal and the provenance bit, and a bit-only inbound change lands", async () => {
+    const main = projectToMainWindow();
 
     const followsId = useLandingDraftStore
       .getState()
@@ -1529,17 +1906,22 @@ describe("useLandingDraftStore", () => {
     if (followsTouchedAt === undefined || chosenTouchedAt === undefined) {
       throw new Error("the desktop projection omitted a draft");
     }
-    const outbound = patches.at(-1)?.landingDrafts ?? [];
+    const saved = await main.saved();
+    const outbound = saved.landingDrafts;
+    // Main keeps no run settings in a window row: the pick is the account's
+    // (`landingRunSettingsByDraftId`), and the folder seed stays pending until
+    // a folder arrives.
     expect(outbound).toEqual(
       rawTerminalLandingProjection({ followsTouchedAt, chosenTouchedAt }).map(
-        (draft) => {
-          const { composerMode: _mode, ...rest } = draft;
-          return rest;
-        },
+        ({ composerMode: _mode, ...row }) => ({
+          ...row,
+          settings: null,
+          workspaceSeedPending: true,
+        }),
       ),
     );
 
-    const activeLandingDraftId = patches.at(-1)?.activeLandingDraftId ?? null;
+    const activeLandingDraftId = saved.activeLandingDraftId;
     applyLandingDraftDesktopProjection(
       emptyWindowSnapshot({
         landingDrafts: outbound,
@@ -1551,11 +1933,6 @@ describe("useLandingDraftStore", () => {
         .getState()
         .drafts.find((draft) => draft.id === followsId)?.accountFollowsDefault,
     ).toBe(true);
-    expect(
-      useLandingDraftStore
-        .getState()
-        .drafts.find((draft) => draft.id === followsId)?.settings?.profileId,
-    ).toBeNull();
 
     const echoed = useLandingDraftStore.getState().drafts;
     applyLandingDraftDesktopProjection(
@@ -1796,24 +2173,16 @@ describe("useLandingDraftStore", () => {
       ).toEqual(mixedPendingContent);
     });
 
-    it("the desktop projection strips the pending b64 node (keeping text + hash)", () => {
-      const patches: DesktopPerWindowStatePatch[] = [];
-      setLandingDraftDesktopProjectionBridge({
-        update: (patch) => {
-          patches.push(patch);
-          return Promise.resolve();
-        },
-        flush: () => Promise.resolve(),
-        dispose: () => undefined,
-      });
+    it("the desktop projection strips the pending b64 node (keeping text + hash)", async () => {
+      const main = projectToMainWindow();
       try {
         const id = useLandingDraftStore.getState().createDraft(null);
         useLandingDraftStore
           .getState()
           .setDraftContent(id, mixedPendingContent, null);
-        const outbound = patches.at(-1)?.landingDrafts;
+        const outbound = (await main.saved()).landingDrafts;
         expect(outbound).toHaveLength(1);
-        expect(outbound?.[0].content).toEqual(strippedContent);
+        expect(outbound[0]?.content).toEqual(strippedContent);
       } finally {
         setLandingDraftDesktopProjectionBridge(null);
       }
@@ -1835,7 +2204,7 @@ describe("useLandingDraftStore", () => {
       expect(parsed.state?.drafts?.[0]?.content).toEqual(strippedContent);
     });
 
-    it("drops an attachmentGroup left empty after stripping its only b64 child from the serialized form", () => {
+    it("drops an attachmentGroup left empty after stripping its only b64 child from the serialized form", async () => {
       const onlyPending: JsonContent = {
         type: "doc",
         content: [
@@ -1856,15 +2225,7 @@ describe("useLandingDraftStore", () => {
           },
         ],
       };
-      const patches: DesktopPerWindowStatePatch[] = [];
-      setLandingDraftDesktopProjectionBridge({
-        update: (patch) => {
-          patches.push(patch);
-          return Promise.resolve();
-        },
-        flush: () => Promise.resolve(),
-        dispose: () => undefined,
-      });
+      const main = projectToMainWindow();
       try {
         const id = useLandingDraftStore.getState().createDraft(null);
         useLandingDraftStore.getState().setDraftContent(id, onlyPending, null);
@@ -1885,7 +2246,7 @@ describe("useLandingDraftStore", () => {
         // reachability stopped being hypothetical. A draft that restores this
         // projection would have taken the composer down with it instead of
         // coming up empty.
-        expect(patches.at(-1)?.landingDrafts?.[0].content).toEqual({
+        expect((await main.saved()).landingDrafts[0]?.content).toEqual({
           type: "doc",
           content: [{ type: "paragraph" }],
         });
@@ -1969,7 +2330,7 @@ describe("useLandingDraftStore", () => {
   });
 
   describe("[B1] empty-inbound clobber guard", () => {
-    it("preserves non-empty in-memory drafts on empty inbound and re-projects outbound", () => {
+    it("preserves non-empty in-memory drafts on empty inbound and re-projects outbound", async () => {
       // Stub the GC gates (no call-through): this suite has no idb-keyval mock,
       // and the assertion is about whether the guard fires them, not the sweep.
       // mount→readiness is covered with the real GC in
@@ -1981,15 +2342,15 @@ describe("useLandingDraftStore", () => {
       const markAuthoritative = vi
         .spyOn(landingImageGc, "markLandingDraftsAuthoritativeNonEmpty")
         .mockImplementation(() => undefined);
+      const windows = new PerWindowState(null);
       const patches: DesktopPerWindowStatePatch[] = [];
-      setLandingDraftDesktopProjectionBridge({
+      const projection = createDesktopPerWindowProjectionBridge({
         update: (patch) => {
           patches.push(patch);
-          return Promise.resolve();
+          return windows.update(WINDOW_ID, patch);
         },
-        flush: () => Promise.resolve(),
-        dispose: () => undefined,
       });
+      setLandingDraftDesktopProjectionBridge(projection);
 
       try {
         // The first host-owned snapshot is authoritative even when empty. Only
@@ -2001,32 +2362,38 @@ describe("useLandingDraftStore", () => {
           .setDraftContent(id, textContent("alive draft"), null);
         const inMemoryBefore = useLandingDraftStore.getState().drafts;
         expect(inMemoryBefore).toHaveLength(1);
+        await projection.flush();
         patches.length = 0;
         markReady.mockClear();
         markAuthoritative.mockClear();
 
-        // Spurious empty projection (registry churn / stale cold-start read).
+        // Main's copy comes back empty (registry churn / stale cold-start
+        // read) and reaches the window.
+        await windows.update(WINDOW_ID, {
+          landingDrafts: [],
+          activeLandingDraftId: null,
+        });
         applyLandingDraftDesktopProjection(
-          emptyWindowSnapshot({
-            landingDrafts: [],
-            activeLandingDraftId: null,
-          }),
+          windows.landingProjection(WINDOW_ID),
         );
 
         // In-memory truth is preserved.
         expect(useLandingDraftStore.getState().drafts).toEqual(inMemoryBefore);
         expect(useLandingDraftStore.getState().activeDraftId).toBe(id);
-        // Guard re-projects outbound so disk reconverges to the live draft.
+        // Guard re-projects outbound, in one write, so main reconverges to
+        // the live draft.
+        await projection.flush();
         expect(patches).toHaveLength(1);
-        expect(patches[0].landingDrafts).toHaveLength(1);
-        expect(patches[0].landingDrafts?.[0]?.id).toBe(id);
-        expect(patches[0].activeLandingDraftId).toBe(id);
+        const saved = windows.landingProjection(WINDOW_ID);
+        expect(saved.landingDrafts.map((draft) => draft.id)).toEqual([id]);
+        expect(saved.activeLandingDraftId).toBe(id);
         // Ready/authoritative gates must NOT flip on a bad empty inbound -
         // that is the exact path that would fire a reaping reconcile.
         expect(markReady).not.toHaveBeenCalled();
         expect(markAuthoritative).not.toHaveBeenCalled();
       } finally {
         setLandingDraftDesktopProjectionBridge(null);
+        projection.dispose();
         markReady.mockRestore();
         markAuthoritative.mockRestore();
       }

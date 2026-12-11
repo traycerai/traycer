@@ -1,9 +1,9 @@
 import type { ClearStorageDataOptions, Cookie } from "electron";
 import { describe, expect, it, vi } from "vitest";
 import type { BrowserPrimaryProfileDelta } from "@traycer/protocol/host/browser/contracts";
+import { browserCookieValueDigest } from "@traycer/protocol/host/browser/cookie-value-digest";
 import {
   BROWSER_COOKIE_DELTA_WINDOW_MS,
-  BROWSER_COOKIE_REMOVAL_GRACE_MS,
   BrowserCookieChangeObserver,
 } from "../browser-cookie-change-observer";
 import {
@@ -156,6 +156,36 @@ describe("clearBrowserSite", () => {
       { origin: "https://app.example.com", storages: ["localstorage"] },
     ]);
     expect(session.flushes).toBe(1);
+  });
+
+  it("clears an IPv6-literal site, whose cookies the jar files under the bracketed host", async () => {
+    // `[::1]` is how Chromium spells the host of `http://[::1]:3000/`, and a
+    // real tab on a home's loopback is exactly such a site. The site itself
+    // reaches the clear in canonical form, without the brackets.
+    const session = new FakeClearSiteSession([
+      ...SITE_JAR,
+      makeCookie({ name: "dev-sid", domain: "[::1]" }),
+      makeCookie({ name: "other-loopback", domain: "[::2]" }),
+    ]);
+
+    await clearBrowserSite("::1", session, () => [
+      "http://[::1]:3000",
+      "http://[::2]:3000",
+    ]);
+
+    expect(session.names()).toEqual([
+      "lookalike",
+      "other-loopback",
+      "other-site",
+      "prefs",
+      "sid",
+    ]);
+    expect(session.removeCalls).toEqual([
+      { url: "https://[::1]/", name: "dev-sid" },
+    ]);
+    expect(session.clearedStorage).toEqual([
+      { origin: "http://[::1]:3000", storages: ["localstorage"] },
+    ]);
   });
 
   it("flushes the jar, so a quit right after the clear cannot resurrect it", async () => {
@@ -394,29 +424,21 @@ describe("clearBrowserSite against an in-flight observation", () => {
 });
 
 describe("clearBrowserSite delta behaviour", () => {
-  /**
-   * Attached, then stepped past the observer's startup grace window: inside it
-   * no removal is witnessed at all (universal-sign-in decision 7), and a clear
-   * is a steady-state action. A clear that DOES fall inside the window still
-   * reaches the host - `recordForgottenBrowserSite` bumps the forget ledger
-   * before the jar is touched and the digest is what prunes the host's store
-   * (ticket 04) - it just does not reach it through `removedKeys`.
-   */
   function attachObserver(
     session: FakeClearSiteSession,
     deltas: BrowserPrimaryProfileDelta[],
   ): BrowserCookieChangeObserver {
-    let now = 1_000;
     const observer = new BrowserCookieChangeObserver({
       cookies: session.cookies,
       emit: (delta) => deltas.push(delta),
-      now: () => now,
-      monotonicNow: () => now,
+      now: () => 1_000,
+      removalGraceClock: null,
       coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
+      singleHome: false,
+      onSiteRemoval: () => undefined,
       onLocalCookieWrite: () => undefined,
     });
     observer.attach();
-    now += BROWSER_COOKIE_REMOVAL_GRACE_MS;
     return observer;
   }
 
@@ -460,6 +482,8 @@ describe("clearBrowserSite delta behaviour", () => {
           domain: cookie.domain,
           name: cookie.name,
           path: cookie.path,
+          valueDigest: browserCookieValueDigest(cookie.value),
+          withinRemovalGrace: false,
         }))
         .sort(byName);
       // Pin the positive count first: comparing two empty arrays would pass

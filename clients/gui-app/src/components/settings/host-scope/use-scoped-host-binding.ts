@@ -26,8 +26,8 @@ import type { HostScope } from "@/components/settings/host-scope/use-host-scope"
  * leaving a headline and a list disagreeing about how many there are. The ten:
  *
  *   `rate-limit-icon`, `shell`, `diagnostics`, `providers`, `host`,
- *   `environment-host-binding` (around the Agent definitions and Browser agent
- *   access pages, which read the ambient binding: a Local row's pick reaches
+ *   `environment-host-binding` (around the Browser agent access page, which
+ *   reads the ambient binding: a Local row's pick reaches
  *   them through it; Settings pages, no composer beneath),
  *   `app-status-bar` (the bottom strip, re-providing for the host it watches),
  *   `layout` (around its WHOLE Status bar group: the live preview at the top of

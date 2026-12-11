@@ -55,7 +55,10 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   useEpicTitle: () => "Epic 1",
   useEpicChatRecordListAuthoritative: () => true,
   useEpicChatRetraction: () => null,
-  useEpicTabDisplayTitle: (node: { readonly name: string }) => node.name,
+  useEpicTabDisplayTitle: (node: { readonly name: string }) => ({
+    display: node.name,
+    saveable: node.name,
+  }),
   useEpicLiveArtifactTitleGenerating: () => false,
   useEpicPermissionRole: () => "owner",
   useEpicSnapshotLoaded: () => true,
@@ -65,6 +68,9 @@ vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: <T,>(
     selector: (state: { artifacts: ArtifactsSlice }) => T,
   ): T => selector({ artifacts: mocks.artifacts }),
+  // No task session is mounted (the handle below is null), so the tolerant
+  // read answers its fallback, as the real hook does without a handle.
+  useMaybeEpicStore: <T,>(_selector: unknown, fallback: T): T => fallback,
 }));
 
 // Everything the shown tile's surroundings ask of a host runtime or of an epic
@@ -116,7 +122,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
     isFetching: false,
   }),
   useCloudChatHasCloudAuthorization: () => true,
-  useCloudChatViewerId: () => "",
+  useCloudChatViewerId: () => "viewer-1",
   cloudChatListAuthorizesRecordSweep: () => false,
 }));
 vi.mock("@/components/epic-canvas/mobile/mobile-current-tile-bar", () => ({

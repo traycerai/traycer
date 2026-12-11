@@ -1,3 +1,4 @@
+import { invokeRunnerHost } from "./runner-host-invoke";
 import { ipcRenderer } from "electron";
 import {
   RunnerHostEvent,
@@ -150,30 +151,30 @@ export function buildSupportBridge(
     createForegroundNotificationDisplayChannel();
   return {
     openExternalLink: (url) =>
-      ipcRenderer.invoke(RunnerHostInvoke.openExternalLink, url),
+      invokeRunnerHost(RunnerHostInvoke.openExternalLink, url),
 
     getRegisteredUrlSchemes: (schemes) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.getRegisteredUrlSchemes,
         schemes,
       ) as Promise<readonly string[]>,
 
     requestMicrophoneAccess: () =>
-      ipcRenderer.invoke(RunnerHostInvoke.requestMicrophoneAccess) as Promise<
+      invokeRunnerHost(RunnerHostInvoke.requestMicrophoneAccess) as Promise<
         "granted" | "denied"
       >,
 
     openMicrophoneSettings: () =>
-      ipcRenderer.invoke(RunnerHostInvoke.openMicrophoneSettings),
+      invokeRunnerHost(RunnerHostInvoke.openMicrophoneSettings),
     openFullDiskAccessSettings: () =>
-      ipcRenderer.invoke(RunnerHostInvoke.openFullDiskAccessSettings),
+      invokeRunnerHost(RunnerHostInvoke.openFullDiskAccessSettings),
 
     notifications: {
       systemSettings:
         platform === "darwin" || platform === "win32"
           ? {
               open: () =>
-                ipcRenderer.invoke(
+                invokeRunnerHost(
                   RunnerHostInvoke.notificationOpenSystemSettings,
                 ),
             }
@@ -188,7 +189,7 @@ export function buildSupportBridge(
         foregroundAppLocal,
         feedOccurrences,
       ) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.notificationShow,
           title,
           body,
@@ -207,63 +208,63 @@ export function buildSupportBridge(
 
     workspaceFolders: {
       pickFolders: () =>
-        ipcRenderer.invoke(RunnerHostInvoke.workspaceFoldersPick) as Promise<
+        invokeRunnerHost(RunnerHostInvoke.workspaceFoldersPick) as Promise<
           readonly string[]
         >,
     },
 
     support: {
       getSnapshot: () =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.supportSnapshotGet,
         ) as Promise<SupportSnapshot>,
       revealLog: (target) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.supportRevealLog,
           target,
         ) as Promise<SupportRevealLogResult>,
       submitReport: (form) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.supportSubmitReport,
           form,
         ) as Promise<SupportSubmitReportResult>,
       tailLog: (input) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.supportTailLog,
           input,
         ) as Promise<SupportLogTailResult>,
       freezeEvidence: (input) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.supportFreezeEvidence,
           input,
         ) as Promise<SupportFreezeEvidenceResult>,
       discardFrozenEvidence: (draftId) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.supportDiscardFrozenEvidence,
           draftId,
         ),
       readFrozenLogTail: (input) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.supportReadFrozenLogTail,
           input,
         ) as Promise<SupportLogTailResult>,
       freezeOtherHostLogs: (input) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.supportFreezeOtherHostLogs,
           input,
         ) as Promise<SupportFreezeOtherHostLogsResult>,
       saveDiagnosticBundle: (form) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.supportSaveDiagnosticBundle,
           form,
         ) as Promise<SupportSaveDiagnosticBundleResult>,
       getFingerprintOccurrence: (fingerprint) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.supportGetFingerprintOccurrence,
           fingerprint,
         ) as Promise<SupportFingerprintOccurrence | null>,
       buildPublicDraft: (form) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.supportBuildPublicDraft,
           form,
         ) as Promise<SupportBuildPublicDraftResult>,

@@ -132,6 +132,7 @@ import type {
   ISecureStorage,
   IStatusBarTapHost,
   ISystemBackHost,
+  AccountCredentialDeletion,
   ITokenStore,
   ITrayState,
   IWorkspaceFoldersHost,
@@ -153,6 +154,7 @@ import type {
   SignInSaveResult,
   TrayEpic,
   TrayIndicatorState,
+  VisibleScreen,
 } from "@traycer-clients/shared/platform/runner-host";
 import type { HostPageViewBridge } from "@traycer-clients/shared/platform/host-page-view";
 import {
@@ -177,38 +179,11 @@ import type {
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import {
-  disconnectSlackAppViaHttp,
-  fetchSlackAppManifestViaHttp,
-  mintSlackAppInstallUrlViaHttp,
-  readSlackAppViaHttp,
-  setSlackAppDmsViaHttp,
-  registerSlackAppViaHttp,
-  type SlackAppInstallUrlResult,
-  type SlackAppManifestResult,
-  type SlackAppReadResult,
-  type SlackAppWriteResult,
-} from "@traycer-clients/shared/host-client/slack-app";
-import type {
-  SlackAppDmsRequest,
-  SlackAppRegisterRequest,
-} from "@traycer/protocol/host/slack-app";
-import {
-  deleteBotViaHttp,
-  updateBotReplyModeViaHttp,
-  updateBotRunSettingsViaHttp,
-  type BotDeleteResult,
-  type BotSetupWriteResult,
-} from "@traycer-clients/shared/host-client/bot-setup";
-import type {
-  BotDeleteRequest,
-  BotUpdateReplyModeRequest,
-  BotUpdateRunSettingsRequest,
-} from "@traycer/protocol/host/bot/schemas";
-import {
   createSandboxViaHttp,
   destroySandboxViaHttp,
   fetchSandboxCatalogueViaHttp,
   fetchSandboxCostViaHttp,
+  fetchSandboxViaHttp,
   fetchTraycerModelsViaHttp,
   getSandboxAutomationViaHttp,
   keepSandboxViaHttp,
@@ -222,6 +197,7 @@ import {
   type SandboxCatalogueFetchResult,
   type SandboxCostsFetchResult,
   type SandboxCostFetchResult,
+  type SandboxFetchResult,
   type SandboxCreateFetchResult,
   type SandboxListFetchResult,
   type SandboxLifecycleVerbFetchResult,
@@ -275,6 +251,7 @@ import type {
 import type { MobileAuthSheet } from "./auth-sheet";
 import type { MobileVoiceAudio } from "./voice-audio";
 import type { MobilePushRegistration } from "./push-registration";
+import { approveVisibleScreen } from "./sentry";
 import { MobileAppIconBadge, type AppBadgePluginSlice } from "./app-badge";
 import { SignedInUser } from "./signed-in-user";
 import {
@@ -1256,6 +1233,18 @@ export class MobileRunnerHost implements IRunnerHost {
     );
   }
 
+  getSandbox(
+    bearerToken: string,
+    sandboxId: string,
+  ): Promise<SandboxFetchResult> {
+    return fetchSandboxViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      null,
+      sandboxId,
+    );
+  }
+
   getSandboxCatalogue(
     bearerToken: string,
     context: SandboxCatalogueReadinessRequest | null,
@@ -1330,6 +1319,10 @@ export class MobileRunnerHost implements IRunnerHost {
     // No menu-bar or notification-area item on the phone.
     void indicator;
     return Promise.resolve();
+  }
+
+  reportVisibleScreen(screen: VisibleScreen): void {
+    approveVisibleScreen(screen);
   }
 
   createSandbox(
@@ -1427,117 +1420,6 @@ export class MobileRunnerHost implements IRunnerHost {
       bearerToken,
       null,
       target,
-    );
-  }
-
-  readSlackApp(
-    bearerToken: string,
-    botId: string,
-  ): Promise<SlackAppReadResult> {
-    return readSlackAppViaHttp(this.serverBaseUrl, bearerToken, null, botId);
-  }
-
-  getSlackAppManifest(
-    bearerToken: string,
-    botId: string,
-  ): Promise<SlackAppManifestResult> {
-    return fetchSlackAppManifestViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      null,
-      botId,
-    );
-  }
-
-  registerSlackApp(
-    bearerToken: string,
-    request: SlackAppRegisterRequest,
-  ): Promise<SlackAppWriteResult> {
-    // The app's secrets ride in the body: through the native request that
-    // follows no redirect, not the patched `fetch`.
-    return registerSlackAppViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      null,
-      nativeEnvironmentTransport,
-      request,
-    );
-  }
-
-  mintSlackAppInstallUrl(
-    bearerToken: string,
-    botId: string,
-  ): Promise<SlackAppInstallUrlResult> {
-    return mintSlackAppInstallUrlViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      null,
-      botId,
-    );
-  }
-
-  disconnectSlackApp(
-    bearerToken: string,
-    botId: string,
-  ): Promise<SlackAppWriteResult> {
-    return disconnectSlackAppViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      null,
-      botId,
-    );
-  }
-
-  setSlackAppDms(
-    bearerToken: string,
-    request: SlackAppDmsRequest,
-  ): Promise<SlackAppWriteResult> {
-    return setSlackAppDmsViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      null,
-      request,
-    );
-  }
-
-  // A bot's settings: through the native request that follows no redirect,
-  // as the environment list goes.
-  updateBotRunSettings(
-    bearerToken: string,
-    request: BotUpdateRunSettingsRequest,
-  ): Promise<BotSetupWriteResult> {
-    return updateBotRunSettingsViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      null,
-      nativeEnvironmentTransport,
-      request,
-    );
-  }
-
-  updateBotReplyMode(
-    bearerToken: string,
-    request: BotUpdateReplyModeRequest,
-  ): Promise<BotSetupWriteResult> {
-    return updateBotReplyModeViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      null,
-      nativeEnvironmentTransport,
-      request,
-    );
-  }
-
-  deleteBot(
-    bearerToken: string,
-    request: BotDeleteRequest,
-  ): Promise<BotDeleteResult> {
-    return deleteBotViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      null,
-      nativeEnvironmentTransport,
-      request,
     );
   }
 
@@ -2006,9 +1888,16 @@ function isMissingStorageItem(error: unknown): boolean {
 /**
  * Secure-storage-backed `ITokenStore` holding the full `StoredCredentials`
  * JSON under a single key. Mirrors the shared mock's rotate/migration
- * semantics (same guards, real HTTP refresh) - mobile has a single JS runtime
- * and no shared credentials file, so there is no cross-process lock; the
- * sequential guards inside `rotate` are the whole protocol.
+ * semantics (same guards, real HTTP refresh) - the installed app has a single
+ * JS runtime and no shared credentials file, so there is no cross-process
+ * lock; the sequential guards inside `rotate` are the whole protocol. For the
+ * same reason this store's own writes are the only changes to its item, so the
+ * item is read from storage once per process and served from memory after
+ * that: on Android every read decrypts it block by block with the keystore
+ * key. The dev entry served to a plain browser tab is the exception: there the
+ * plugin keeps the item in `localStorage`, which every tab of the origin
+ * shares, and each tab keeps its own copy, so a sign-in, refresh or sign-out
+ * in one tab is not seen by another until that tab reloads.
  */
 class MobileTokenStore implements ITokenStore {
   private readonly listeners = new Set<(change: TokenStoreChange) => void>();
@@ -2017,6 +1906,15 @@ class MobileTokenStore implements ITokenStore {
   >();
   private revision = 0;
   private commitSeq = 0;
+  /**
+   * The stored credential as this process last read or wrote it. Readers that
+   * arrive while the first storage read is in flight share it. Every write and
+   * delete reads through here first, so it waits for that read and then
+   * replaces the value once its own storage call resolves. `null` means storage
+   * must be read: before the first read, and after a read, write or delete
+   * that threw, when what storage holds is unknown.
+   */
+  private cachedCredential: Promise<StoredCredentials | null> | null = null;
   /**
    * Every write, delete and announced read runs on this chain in call order,
    * so each commit's sequence number and value are those of the write that
@@ -2042,9 +1940,17 @@ class MobileTokenStore implements ITokenStore {
   }
 
   async get(): Promise<StoredCredentials | null> {
-    return parseStoredCredentials(
-      await this.secureStorage.get(MOBILE_TOKEN_STORE_KEY),
-    );
+    if (this.cachedCredential === null) {
+      const read = this.secureStorage
+        .get(MOBILE_TOKEN_STORE_KEY)
+        .then(parseStoredCredentials)
+        .catch((error: unknown) => {
+          if (this.cachedCredential === read) this.cachedCredential = null;
+          throw error;
+        });
+      this.cachedCredential = read;
+    }
+    return this.cachedCredential;
   }
 
   async signIn(
@@ -2177,12 +2083,7 @@ class MobileTokenStore implements ITokenStore {
         (current?.token ?? null) !== expectedToken
       )
         return "kept";
-      if (current !== null) {
-        await this.prepareDestructiveChange(current);
-      }
-      await this.secureStorage.delete(MOBILE_TOKEN_STORE_KEY);
-      this.onSignInEnded?.();
-      this.commit(null, true);
+      await this.removeStoredCredential(current);
     });
   }
 
@@ -2194,12 +2095,49 @@ class MobileTokenStore implements ITokenStore {
       if (stored === null || stored.token !== expectedToken) {
         return "kept";
       }
-      await this.prepareDestructiveChange(stored);
-      await this.secureStorage.delete(MOBILE_TOKEN_STORE_KEY);
-      this.onSignInEnded?.();
-      this.commit(null, true);
+      await this.removeStoredCredential(stored);
       return "deleted";
     });
+  }
+
+  deleteIfAccount(
+    accountId: string,
+    expectedToken: string | null | undefined,
+  ): Promise<AccountCredentialDeletion> {
+    return this.serialize(async () => {
+      const stored = await this.get();
+      if (
+        expectedToken !== undefined &&
+        (stored?.token ?? null) !== expectedToken
+      )
+        return { kind: "kept", credentials: stored };
+      if (stored === null) return { kind: "absent" };
+      if (stored.user.id !== accountId) {
+        return { kind: "kept", credentials: stored };
+      }
+      await this.removeStoredCredential(stored);
+      return {
+        kind: "deleted",
+        accountId: stored.user.id,
+        token: stored.token,
+        refreshToken: stored.refreshToken,
+      };
+    });
+  }
+
+  private async removeStoredCredential(
+    current: StoredCredentials | null,
+  ): Promise<void> {
+    if (current !== null) await this.prepareDestructiveChange(current);
+    try {
+      await this.secureStorage.delete(MOBILE_TOKEN_STORE_KEY);
+    } catch (error) {
+      this.cachedCredential = null;
+      throw error;
+    }
+    this.cachedCredential = Promise.resolve(null);
+    this.onSignInEnded?.();
+    this.commit(null, true);
   }
 
   subscribe(listener: (change: TokenStoreChange) => void): Disposable {
@@ -2308,10 +2246,16 @@ class MobileTokenStore implements ITokenStore {
       if (current !== null && !sameLogin(current, credentials)) {
         await this.prepareDestructiveChange(current);
       }
-      await this.secureStorage.set(
-        MOBILE_TOKEN_STORE_KEY,
-        JSON.stringify(credentials),
-      );
+      try {
+        await this.secureStorage.set(
+          MOBILE_TOKEN_STORE_KEY,
+          JSON.stringify(credentials),
+        );
+      } catch (error) {
+        this.cachedCredential = null;
+        throw error;
+      }
+      this.cachedCredential = Promise.resolve(credentials);
       if (current !== null && current.user.id !== credentials.user.id) {
         this.onSignInEnded?.();
       }

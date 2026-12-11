@@ -502,7 +502,7 @@ function JsHeapReadout(): ReactNode {
           className="border-t border-border/60 px-4 py-3 text-ui-xs"
           data-testid="diagnostics-managed-data-accounting"
         >
-          <div className="font-medium">Managed replica and chat data</div>
+          <div className="font-medium">Managed replica and agent data</div>
           <p className="mt-1 text-muted-foreground">
             Accounted data only, not renderer memory. Raw bytes are UTF-8
             serialized data; estimated heap bytes model retained objects and
@@ -533,11 +533,11 @@ function JsHeapReadout(): ReactNode {
             <span className="text-right">
               {formatMemoryBytes(managedData.estimatedMainProjectionHeapBytes)}
             </span>
-            <span>Other chat state, raw</span>
+            <span>Other agent state, raw</span>
             <span className="text-right">
               {formatMemoryBytes(managedData.rawChatOwnedStateBytes)}
             </span>
-            <span>Other chat state, estimated heap</span>
+            <span>Other agent state, estimated heap</span>
             <span className="text-right">
               {formatMemoryBytes(managedData.estimatedChatOwnedStateHeapBytes)}
             </span>

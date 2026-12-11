@@ -1,3 +1,10 @@
+import { bindDesktopAccountRetirement } from "../desktop-state/desktop-account-retirement";
+import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
+import {
+  imagesLegacyApplier,
+  sendsLegacyApplier,
+  stashLegacyApplier,
+} from "../desktop-state/legacy-appliers";
 import { SandboxArtifactServer } from "../app/sandbox-artifact-server";
 import { createHostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
 import { createHostTokenFilePersistence } from "@traycer-clients/shared/auth/host-token-file";
@@ -8,7 +15,12 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { initLogger, log } from "../app/logger";
+import { describeLogError, initLogger, log } from "../app/logger";
+import {
+  DRAFT_IMAGES_DIRECTORY_NAME,
+  DraftImageStore,
+  hexHashesIn,
+} from "../draft-images/draft-image-store";
 import { admitClientProcess } from "@traycer-clients/shared/host-lock/data-migration-admission";
 import { MigrationAdmissionError } from "@traycer/protocol/config/data-migration-admission";
 import {
@@ -148,6 +160,22 @@ import {
   resolveDesktopStateFilePath,
 } from "../windows/desktop-state-store";
 import {
+  DESKTOP_STATE_DIRECTORY_NAME,
+  DesktopStateService,
+  nodeDesktopStateFs,
+  systemDesktopStateClock,
+} from "../desktop-state/desktop-state-service";
+import { DESKTOP_STATE_ROUTES } from "../desktop-state/desktop-state-routes";
+import {
+  nodeUndeliveredSendsFs,
+  UndeliveredSendsStore,
+} from "../desktop-state/undelivered-sends-store";
+import { LandingSendStore } from "../desktop-state/landing-send-store";
+import { draftRecordImageRoots } from "../desktop-state/draft-record-image-roots";
+import { QUIT_STATE_FLUSH_TIMEOUT_MS, QuitGate } from "./quit-gate";
+import { quitStateFlushes } from "./quit-state-flushes";
+import { DesktopStateAdmissions } from "../desktop-state/desktop-state-admissions";
+import {
   createWindowZoomController,
   loadInitialZoomPercentSync,
   zoomPercentToFactor,
@@ -169,7 +197,7 @@ import { processReleasedHosts } from "@traycer-clients/shared/host-transport/rel
 import { FileTokenStore } from "../auth/file-token-store";
 import { DesktopSupportService } from "../app/support";
 import { MenuController } from "../menu/menu-controller";
-import { initialRouteForWindowSnapshot } from "./window-initial-route";
+import { initialRouteForRestoredWindow } from "./window-initial-route";
 import { ShellQuitState } from "./shell-quit-state";
 import { planActivateWithoutLiveWindow } from "./activate-window-plan";
 import type { RestorableWindowEntry } from "../windows/desktop-state-store";
@@ -192,6 +220,7 @@ import {
   trimUnusedChromiumFeatures,
 } from "../app/lifecycle";
 import {
+  acceptKeyringlessKeystore,
   browserSavedLoginsFilePath,
   initBrowserSavedLogins,
 } from "../browser-view/storage/browser-saved-logins";
@@ -199,7 +228,19 @@ import {
   browserForgetLedgerFilePath,
   initBrowserForgetLedger,
 } from "../browser-view/storage/browser-forget-ledger";
+import {
+  browserPrimaryUnansweredRemovalsFilePath,
+  initBrowserPrimaryUnansweredRemovals,
+} from "../browser-view/storage/browser-primary-unanswered-removals";
+import {
+  keepLegacyBrowserForgets,
+  retireLegacyBrowserJar,
+} from "../browser-view/storage/browser-legacy-jar";
 import { installProductionProxyAuthHandler } from "../app/proxy-auth";
+import {
+  browserRemotePartitionsFilePath,
+  initRemotePartitionStore,
+} from "../browser-view/remote-network/remote-partition-store";
 import {
   installDesktopHostKeyPins,
   setHostKeyPinMismatchEmitter,
@@ -258,18 +299,18 @@ import { retireCompetingCliRegistrationWithContender } from "../host/launch-repa
 import { DESKTOP_APP_NAME } from "../../config";
 
 // Per-window fresh-snapshot query budget during `before-quit`. Each renderer,
-// on receiving `getFreshUnsyncedSnapshot`, first AWAITS its debounced per-window
+// on receiving `getFreshUnsyncedSnapshot`, first AWAITS its per-window
 // projection flush (open epic tabs / pane layout / drafts -> main's
-// `PerWindowState`) and only then replies. So by the time this query resolves,
-// main's per-window state - and thus the subsequent `desktopStateStore.flush()`
-// - already reflects the latest layout. 200ms comfortably covers the two local
-// IPC round-trips (projection `update`, then the fresh-snapshot reply) a
-// responsive renderer needs - they are same-machine calls over a small JSON
-// payload, typically well under ~20ms combined. It is deliberately NOT larger:
-// the ceiling exists to bound how long quit hangs when a renderer is frozen
-// (where no timeout would help), and the cached ambient snapshot is the
-// fail-safe fallback on timeout.
-const QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS = 200;
+// `PerWindowState`) and only then replies. Main applies a projected patch as
+// it arrives, so the `desktopStateStore.flush()` that follows writes the latest
+// layout whether or not the reply makes this budget. A flush that sends
+// something answers after main's write batch (at most 100ms) and one write
+// with two fsyncs (a few ms on a local disk), plus two local IPC round-trips
+// over a small JSON payload; 300ms leaves room for that. It is deliberately
+// NOT larger: the ceiling exists to bound how long quit hangs when a renderer
+// is frozen (where no timeout would help), and the cached ambient snapshot is
+// the fail-safe fallback on timeout.
+const QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS = 300;
 
 // How long the quit waits to learn whether a local host is running before it
 // asks what to do with it. A pid.json read and a loopback presence probe
@@ -585,10 +626,14 @@ async function timed(
   } catch (err) {
     log.warn("[startup] step failed", { phase, step, err });
   } finally {
-    log.debug("[startup] step", {
+    // INFO: a packaged build's log is the only record of where its start
+    // went. One line per on-ready and deferred step, names and times only.
+    const end = performance.now();
+    log.info("[startup] step", {
       phase,
       step,
-      ms: Math.round(performance.now() - start),
+      ms: Math.round(end - start),
+      msSinceStart: Math.round(end),
     });
   }
 }
@@ -648,9 +693,17 @@ async function runOnReady(state: BootState): Promise<void> {
     timed("on-ready", "user-agent", () => configureUserAgent()),
     timed("on-ready", "host-resolver-doh", () => configureHostResolverDoH()),
     timed("on-ready", "harden-session", () => hardenDefaultSession()),
+    // Before anything is wrapped: a Linux desktop with no keyring keeps keys
+    // under safeStorage's fixed key, as Chrome does there.
+    timed("on-ready", "browser-keystore", () => acceptKeyringlessKeystore()),
     // One file read: whether this machine saves browser logins. On by default.
     timed("on-ready", "browser-saved-logins", () =>
       initBrowserSavedLogins(browserSavedLoginsFilePath()),
+    ),
+    // The index of real tabs' remote partitions, which a sign-out removes even
+    // when they were not opened in this run.
+    timed("on-ready", "browser-remote-partitions", () =>
+      initRemotePartitionStore(browserRemotePartitionsFilePath()),
     ),
     // The second: which logins the user has forgotten, and how far each host
     // has confirmed it pruned them (universal-sign-in ticket 04). It has to be
@@ -659,6 +712,28 @@ async function runOnReady(state: BootState): Promise<void> {
     timed("on-ready", "browser-forget-ledger", () =>
       initBrowserForgetLedger(browserForgetLedgerFilePath()),
     ),
+    // The sign-outs from this desktop's own jar each home has not answered:
+    // read before any host stream can attach, so each connection holds them.
+    timed("on-ready", "browser-primary-unanswered-removals", () =>
+      initBrowserPrimaryUnansweredRemovals(
+        browserPrimaryUnansweredRemovalsFilePath(),
+      ),
+    ),
+    // Once, on the first start where each account has its own jar: the jar
+    // every account shared, and its ledger, go. What that ledger still owes,
+    // and to which accounts, is kept first, and read on every start before
+    // any host stream can attach. The clear is not awaited: no account browses on
+    // that jar, so nothing waits for it to empty.
+    timed("on-ready", "browser-legacy-jar", async () => {
+      await keepLegacyBrowserForgets(state.config.environment);
+      void retireLegacyBrowserJar(state.config.environment).catch(
+        (error: unknown) => {
+          log.warn("[browser-view] retiring the shared browser jar failed", {
+            error: describeLogError(error),
+          });
+        },
+      );
+    }),
     timed("on-ready", "spell-check", () => enableSpellCheck()),
     timed("on-ready", "notification-handler", () =>
       installNotificationActivationHandler(),
@@ -695,6 +770,91 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     logger: log,
   });
   await desktopStateStore.load();
+  const authSession = new DesktopAuthSession();
+  // A released computer main remembered was the person's who signed out.
+  authSession.on("change", (session) => {
+    if (session.status !== "signed-in") processReleasedHosts.forgetAll();
+  });
+  // Owner of the single machine-local credentials file (tech plan §3). ENV-scoped
+  // (shared across dev slots + the CLI), never slot-scoped. The bridge disposes it.
+  const authTokenStore = new FileTokenStore({
+    environment: config.environment,
+    authnBaseUrl: config.authnBaseUrl,
+    watchImpl: undefined,
+  });
+  // Before any window exists: every window's first read is this snapshot.
+  const desktopStateService = new DesktopStateService({
+    directory: join(app.getPath("userData"), DESKTOP_STATE_DIRECTORY_NAME),
+    routes: DESKTOP_STATE_ROUTES,
+    fs: nodeDesktopStateFs,
+    clock: systemDesktopStateClock,
+    logger: log,
+    readAccountRetirements: () => authTokenStore.readAccountRetirements(),
+  });
+  const draftImageStore = new DraftImageStore({
+    directory: join(
+      app.getPath("userData"),
+      DESKTOP_STATE_DIRECTORY_NAME,
+      DRAFT_IMAGES_DIRECTORY_NAME,
+    ),
+    logger: log,
+    ledger: desktopStateService,
+    clock: systemDesktopStateClock,
+  });
+  const undeliveredSends = new UndeliveredSendsStore({
+    directory: join(app.getPath("userData"), DESKTOP_STATE_DIRECTORY_NAME),
+    fs: nodeUndeliveredSendsFs,
+    clock: systemDesktopStateClock,
+    logger: log,
+    ledger: desktopStateService,
+  });
+  // Every legacy family's destination takes its apply through the service's
+  // one publication; a family a crash left staged is finished before any
+  // window is served (`recoverLegacy`, once the windows' state exists).
+  desktopStateService.registerLegacyFamily(
+    "sends",
+    sendsLegacyApplier(undeliveredSends),
+  );
+  desktopStateService.registerLegacyFamily(
+    "images",
+    imagesLegacyApplier(draftImageStore),
+  );
+  const landingSends = new LandingSendStore({
+    directory: join(app.getPath("userData"), DESKTOP_STATE_DIRECTORY_NAME),
+    fs: nodeUndeliveredSendsFs,
+    clock: systemDesktopStateClock,
+    logger: log,
+    ledger: desktopStateService,
+  });
+  let livePerWindowState: PerWindowState | null = null;
+  const stopSharedAccountRetirement = bindDesktopAccountRetirement(
+    desktopStateService,
+    authSession,
+    {
+      undelivered: undeliveredSends,
+      landing: landingSends,
+      windows: desktopStateStore,
+      liveWindows: () => livePerWindowState,
+    },
+  );
+  await desktopStateService.load();
+  await desktopStateService.loadAccountRetirements();
+  // Bind the Clear fence before any window can read its landing rows.
+  desktopStateStore.bindClearFence(desktopStateService);
+  await draftImageStore.load().catch((error: unknown) => {
+    log.warn("[draft-images] could not load the store", {
+      error: loggableError(error),
+    });
+  });
+  undeliveredSends.load();
+  landingSends.load();
+  // A send not yet delivered keeps its images; unread or held, collection holds.
+  draftImageStore.registerPersistedImageRootSource(() =>
+    undeliveredSends.rootHashes(),
+  );
+  draftImageStore.registerPersistedImageRootSource(() =>
+    landingSends.chatDraftRootHashes(),
+  );
 
   const launchDisplay =
     readResolutionTestDisplay(process.env) ??
@@ -717,13 +877,14 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   let closeToTray: CloseToTray | null = null;
   async function requestWindowClose(
     windowId: string,
+    authorize: () => boolean,
     close: (nativeClose: boolean) => void,
   ): Promise<void> {
     const bridge = state.bridge;
     const window = windowRegistry?.getWindowById(windowId);
     if (window == null || window.isDestroyed()) return;
     if (bridge === null || appExitAuthorized) {
-      close(false);
+      if (authorize()) close(false);
       return;
     }
     if (shellQuitState.isQuitting()) return;
@@ -771,9 +932,11 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
             { reviewOnly: false },
           );
         }
-        if (bridge.needsFinalBrowserCaptureForWindow(windowId)) {
+        const ownsBrowserGuests =
+          bridge.needsFinalBrowserCaptureForWindow(windowId);
+        if (ownsBrowserGuests) {
           await bridge
-            .prepareBrowserWindowClose(windowId)
+            .captureFinalBrowserStateForWindow(windowId)
             .catch((error: unknown) => {
               log.warn(
                 "[desktop] final browser capture failed during window close",
@@ -781,13 +944,24 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
               );
             });
         }
-        if (
+        closing =
           windowRegistry?.getWindowById(windowId) === window &&
-          !window.isDestroyed()
-        ) {
-          close(sealed.nativeClose);
-          closeRequested = true;
-        }
+          !window.isDestroyed() &&
+          authorize();
+        if (!closing) return;
+        // Nothing is awaited between the decision and the close, so no work can
+        // reach the window after it was found free to go.
+        const guestsClosed = ownsBrowserGuests
+          ? bridge.closeBrowserGuestsForWindow(windowId)
+          : Promise.resolve();
+        close(sealed.nativeClose);
+        closeRequested = true;
+        await guestsClosed.catch((error: unknown) => {
+          log.warn("[desktop] closing a window's browser tabs failed", {
+            windowId,
+            error,
+          });
+        });
       } finally {
         // Native close can return before the renderer actually unloads.
         if (!closeRequested) sealed.release();
@@ -812,7 +986,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     const window = windowRegistry.getWindowById(windowId);
     if (window === null) return;
     event.preventDefault();
-    void requestWindowClose(windowId, (nativeClose) => {
+    const close = (nativeClose: boolean): void => {
       if (nativeClose) {
         window.destroy();
         return;
@@ -823,9 +997,12 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
       } finally {
         approvedNativeCloses.delete(windowId);
       }
-    }).catch((error: unknown) => {
-      log.warn("[desktop] window close failed", { windowId, error });
-    });
+    };
+    void requestWindowClose(windowId, () => true, close).catch(
+      (error: unknown) => {
+        log.warn("[desktop] window close failed", { windowId, error });
+      },
+    );
   }
   installAppIconBadgeOutput(
     appIconBadgeWindows,
@@ -895,14 +1072,35 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
       prunedOwnershipCount: reconciliation.prunedOwnershipCount,
       removedDuplicateTabCount: reconciliation.removedDuplicateTabCount,
     });
-    for (const entry of desktopStateStore.getRestorableWindowEntries()) {
-      windowRegistry.createWithId({
-        windowId: entry.windowId,
-        initialRoute: initialRouteForWindowSnapshot(entry.snapshot),
-        beforeLoad: null,
-      });
-    }
-  } else {
+  }
+
+  const ownership = new EpicWindowOwnership(desktopStateStore);
+  const perWindowState = new PerWindowState(desktopStateStore);
+  livePerWindowState = perWindowState;
+  // Before any window reads its drafts: a delivered draft is never served.
+  perWindowState.bindDeliveredLandingDrafts(landingSends);
+  perWindowState.followAcceptedClear(() =>
+    desktopStateService.publishedClearRevision(),
+  );
+  desktopStateService.registerLegacyFamily(
+    "stash",
+    stashLegacyApplier(perWindowState),
+  );
+  await desktopStateService.recoverLegacy();
+  // After recovery: a recovered stash can give a window its first saved
+  // drafts, and it opens with the rest. A blank window only when there is
+  // none to restore.
+  for (const entry of desktopStateStore.getRestorableWindowEntries()) {
+    windowRegistry.createWithId({
+      windowId: entry.windowId,
+      initialRoute: initialRouteForRestoredWindow(
+        perWindowState,
+        entry.windowId,
+      ),
+      beforeLoad: null,
+    });
+  }
+  if (windowRegistry.records().length === 0) {
     windowRegistry.createWithId({
       windowId: randomUUID(),
       initialRoute: null,
@@ -910,20 +1108,21 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     });
   }
 
-  const ownership = new EpicWindowOwnership(desktopStateStore);
-  const perWindowState = new PerWindowState(desktopStateStore);
-  const authSession = new DesktopAuthSession();
-  // A released computer main remembered was the person's who signed out.
-  authSession.on("change", (session) => {
-    if (session.status !== "signed-in") processReleasedHosts.forgetAll();
+  // Every window's landing drafts and canvases, as main holds them and as the
+  // file has them: never narrower than either.
+  draftImageStore.registerPersistedImageRootSource(() => {
+    if (!desktopStateStore.loadedAuthoritatively()) {
+      throw new Error("desktop-windows.json has not loaded authoritatively");
+    }
+    const roots = new Set<string>();
+    hexHashesIn(perWindowState.allSnapshots(), roots);
+    hexHashesIn(desktopStateStore.getWindowSnapshots(), roots);
+    return roots;
   });
-  // Owner of the single machine-local credentials file (tech plan §3). ENV-scoped
-  // (shared across dev slots + the CLI), never slot-scoped. The bridge disposes it.
-  const authTokenStore = new FileTokenStore({
-    environment: config.environment,
-    authnBaseUrl: config.authnBaseUrl,
-    watchImpl: undefined,
-  });
+  // Every unsent draft's images, as the draft records name them.
+  draftImageStore.registerPersistedImageRootSource(() =>
+    draftRecordImageRoots(desktopStateService),
+  );
   // The person's host-only tokens, in the file beside the credentials file and
   // written under its lock. Main is the only writer on this machine's desktop.
   const hostTokens = createHostTokenSource({
@@ -1091,6 +1290,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
 
   log.debug("[desktop] authn base URL", { authnBaseUrl: config.authnBaseUrl });
   const bridge = new RunnerIpcBridge({
+    desktopState: desktopStateService,
     sandboxArtifacts: state.sandboxArtifacts,
     host,
     hostController,
@@ -1111,6 +1311,24 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     quitState: shellQuitState,
   });
   bridge.install();
+  const desktopStateAdmissions = new DesktopStateAdmissions(authSession);
+  bridge.disposeFns.push(() => {
+    desktopStateAdmissions.dispose();
+  });
+  bridge.installDesktopState(
+    desktopStateService,
+    desktopStateAdmissions,
+    landingSends,
+  );
+  bridge.installDraftImages(draftImageStore);
+  bridge.installUndeliveredSends(undeliveredSends);
+  bridge.installLandingSends(landingSends, perWindowState);
+  bridge.disposeFns.push(() => {
+    stopSharedAccountRetirement();
+    landingSends.dispose();
+    undeliveredSends.dispose();
+    draftImageStore.dispose();
+  });
   // Before any window loads: the preload reads `localHostCapability`
   // synchronously at load.
   bridge.installHostLifecycle(hostLifecycle, localHostCapability);
@@ -1185,6 +1403,8 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     zoomController: createdZoomController,
     dispatchRendererCommand: (command) =>
       bridge.dispatchMenuCommand(command) ?? false,
+    reloadBrowserTab: (webContentsId, ignoreCache) =>
+      bridge.reloadBrowserTab(webContentsId, ignoreCache),
     checkForUpdates: () =>
       checkForUpdatesNow(config.isDev, "manual").then(() => undefined),
     localHostLanes: {
@@ -1246,6 +1466,8 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
       bridge,
       tray,
       desktopStateStore,
+      desktopStateService,
+      landingSends,
       windowGeometryPersistence,
       quitState: shellQuitState,
     },
@@ -1389,9 +1611,12 @@ function runDeferredBackground(state: BootState, services: AppServices): void {
         }
       },
       // The leave edge (suspend, screen lock): a live voice session ends so
-      // its microphone never outlives the person at the machine.
+      // its microphone never outlives the person at the machine, and pending
+      // remote partition cookie windows flush best-effort before sleep freezes
+      // the process.
       () => {
         state.bridge?.fanOut(RunnerHostEvent.systemSuspended, undefined);
+        void state.bridge?.flushBrowserStateForSleep();
       },
     ),
   );
@@ -1707,6 +1932,8 @@ interface LifecycleServices {
   readonly bridge: RunnerIpcBridge;
   readonly tray: DesktopTrayController | null;
   readonly desktopStateStore: DesktopStateStore;
+  readonly desktopStateService: DesktopStateService;
+  readonly landingSends: LandingSendStore;
   readonly windowGeometryPersistence: WindowGeometryPersistence;
   readonly quitState: ShellQuitState;
 }
@@ -1730,9 +1957,41 @@ function wireAppLifecycle(
     openWindowWithoutLiveWindow(services);
   });
 
-  // Flag flipped once the quit is authorized. Subsequent `before-quit` fires
+  // Once the gate has let the quit through, later `before-quit` passes
   // short-circuit so `app.quit()` can complete.
-  let quitAuthorized = false;
+  const quitGate = new QuitGate({
+    ...quitStateFlushes({
+      windows: services.desktopStateStore,
+      service: {
+        flush: async () => {
+          try {
+            await services.desktopStateService.flush();
+          } finally {
+            await services.landingSends.flushLandingRetirementsAtQuit();
+            await services.landingSends.flushChatDraftsAtQuit((drafts) =>
+              services.desktopStateService.removeSubmittedDraftVersions(drafts),
+            );
+          }
+        },
+        isDrained: () => services.desktopStateService.isDrained(),
+        unsavedStores: () => services.desktopStateService.unsavedStores(),
+      },
+      geometry: services.windowGeometryPersistence,
+      endPicksCopy: () => services.bridge.endLegacyLandingPicks(),
+    }),
+    flushTimeoutMs: QUIT_STATE_FLUSH_TIMEOUT_MS,
+    schedule: (delayMs, callback) => {
+      const handle = setTimeout(callback, delayMs);
+      return {
+        cancel: () => {
+          clearTimeout(handle);
+        },
+      };
+    },
+    quit: () => {
+      app.quit();
+    },
+  });
   services.bridge.disposeFns.push(
     registerRelocationExitGate(
       async () =>
@@ -1740,17 +1999,6 @@ function wireAppLifecycle(
         (await runUnsyncedEditsGate(services.bridge)) === "proceed",
     ),
   );
-
-  const flushShellState = async (): Promise<void> => {
-    await Promise.all([
-      services.desktopStateStore.flush().catch((err) => {
-        log.warn("[desktop] per-window state flush failed", err);
-      }),
-      services.windowGeometryPersistence.flushLatest().catch((err) => {
-        log.warn("[desktop] window-geometry flush failed", err);
-      }),
-    ]);
-  };
 
   const teardownShellObservers = (): void => {
     authorizeWindowTeardown();
@@ -1771,11 +2019,9 @@ function wireAppLifecycle(
       ) ?? Promise.resolve();
     try {
       await Promise.all([
-        (
-          state.bridge?.requestFreshUnsyncedSnapshot(
-            QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS,
-          ) ?? Promise.resolve()
-        ).then(flushShellState),
+        state.bridge?.requestFreshUnsyncedSnapshot(
+          QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS,
+        ),
         finishedRecordings.catch((error: unknown) => {
           log.warn(
             "[desktop] finishing a soundtrack recording failed - quitting anyway",
@@ -1790,11 +2036,10 @@ function wireAppLifecycle(
         }),
       ]);
       if (!commit()) return false;
-      quitAuthorized = true;
-      app.quit();
+      quitGate.release();
       return true;
     } catch (error) {
-      log.error("[desktop] failed to authorize quit after state flush", error);
+      log.error("[desktop] failed to authorize quit", error);
       return false;
     }
   };
@@ -1873,8 +2118,7 @@ function wireAppLifecycle(
       }),
     authorizeQuitAfterFlush,
     authorizeQuitNow: () => {
-      quitAuthorized = true;
-      app.quit();
+      quitGate.release();
     },
     stayOpen: () => {
       services.quitState.resetQuitting();
@@ -1903,7 +2147,7 @@ function wireAppLifecycle(
     // closing window's restore snapshot for the remainder of the quit - even the
     // non-last windows a Cmd+Q closes. Idempotent across the multi-pass quit.
     services.quitState.markQuitting();
-    if (quitAuthorized) {
+    if (quitGate.isAuthorized()) {
       teardownShellObservers();
       return;
     }
@@ -1919,16 +2163,14 @@ function wireAppLifecycle(
     // chose "Restart", and intercepting it with the unsynced-edits prompt would
     // silently swallow the install - and its only "allow" is that branch's
     // existing second pass: the updater re-firing `quit()` is let through,
-    // once the `handoff` verdict is on disk.
+    // once the `handoff` verdict is on disk and the state is flushed.
+    event.preventDefault();
     if (quitTransactions.onBeforeQuit() === "allow") {
       log.info(
-        "[desktop] before-quit - update install in progress, allowing quit",
+        "[desktop] before-quit - update install in progress, allowing quit after the state flush",
       );
-      quitAuthorized = true;
-      teardownShellObservers();
-      return;
+      quitGate.release();
     }
-    event.preventDefault();
   });
 }
 
@@ -2036,7 +2278,10 @@ function restorePreservedWindowOnActivate(
 ): void {
   services.windowRegistry.createWithId({
     windowId: entry.windowId,
-    initialRoute: initialRouteForWindowSnapshot(entry.snapshot),
+    initialRoute: initialRouteForRestoredWindow(
+      services.bridge.perWindowState,
+      entry.windowId,
+    ),
     beforeLoad: null,
   });
   void services.windowRegistry.loadById(entry.windowId).catch((err) => {
@@ -2116,17 +2361,18 @@ async function configureAppIdentity(iconPath: string): Promise<void> {
   try {
     buffer = await readFile(iconPath);
   } catch (err) {
-    log.warn("[desktop] app icon missing or unreadable", { iconPath, err });
+    log.warn("[desktop] app icon missing or unreadable", {
+      error: loggableError(err),
+    });
     return;
   }
   const image = nativeImage.createFromBuffer(buffer);
   if (image.isEmpty()) {
-    log.warn("[desktop] app icon decoded empty", { iconPath });
+    log.warn("[desktop] app icon decoded empty");
     return;
   }
   app.dock?.setIcon(image);
   log.debug("[desktop] configured app identity", {
     appName: app.getName(),
-    iconPath,
   });
 }

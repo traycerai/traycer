@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
@@ -32,7 +32,7 @@ afterEach(() => {
  */
 describe("insertPathSpansCommand via the real composer editor", () => {
   it("inserts a single path as an inline-code span followed by a trailing plain space", async () => {
-    const handleRef = await mountedHandle();
+    const handleRef = await mountedHandle(undefined);
 
     act(() => {
       handleRef.current?.beginPathInsertion()?.(["src/app.ts"]);
@@ -47,7 +47,7 @@ describe("insertPathSpansCommand via the real composer editor", () => {
   });
 
   it("inserts multiple paths as separate code spans joined by plain spaces", async () => {
-    const handleRef = await mountedHandle();
+    const handleRef = await mountedHandle(undefined);
 
     act(() => {
       handleRef.current?.beginPathInsertion()?.(["a.ts", "nested/b.ts"]);
@@ -65,7 +65,7 @@ describe("insertPathSpansCommand via the real composer editor", () => {
   });
 
   it("preserves a selection and inserts at its caret end", async () => {
-    const handleRef = await mountedHandle();
+    const handleRef = await mountedHandle(undefined);
 
     act(() => {
       handleRef.current?.setContent(paragraphText("abcdef"), {
@@ -83,7 +83,7 @@ describe("insertPathSpansCommand via the real composer editor", () => {
   });
 
   it("does nothing for an empty path list", async () => {
-    const handleRef = await mountedHandle();
+    const handleRef = await mountedHandle(undefined);
     const before = handleRef.current?.getJSON();
 
     act(() => {
@@ -94,7 +94,7 @@ describe("insertPathSpansCommand via the real composer editor", () => {
   });
 
   it("undoes a multi-path insertion in a single step", async () => {
-    const handleRef = await mountedHandle();
+    const handleRef = await mountedHandle(undefined);
     const before = handleRef.current?.getJSON();
 
     act(() => {
@@ -112,7 +112,8 @@ describe("insertPathSpansCommand via the real composer editor", () => {
   });
 
   it("inserts a dropped attachment as the same mention node used by @", async () => {
-    const handleRef = await mountedHandle();
+    const authored = vi.fn();
+    const handleRef = await mountedHandle(authored);
 
     let inserted = false;
     act(() => {
@@ -140,6 +141,7 @@ describe("insertPathSpansCommand via the real composer editor", () => {
     });
 
     expect(inserted).toBe(true);
+    expect(authored).toHaveBeenCalledOnce();
     const nodes = handleRef.current?.getJSON().content?.[0]?.content ?? [];
     expect(nodes).toHaveLength(2);
     expect(nodes[0]?.type).toBe("mention");
@@ -153,13 +155,20 @@ describe("insertPathSpansCommand via the real composer editor", () => {
   });
 });
 
-async function mountedHandle(): Promise<{
+async function mountedHandle(
+  onAuthoredDocumentChange: (() => void) | undefined,
+): Promise<{
   readonly current: ComposerPromptEditorHandle | null;
 }> {
   const handleRef: { current: ComposerPromptEditorHandle | null } = {
     current: null,
   };
-  render(<Harness handleRef={handleRef} />);
+  render(
+    <Harness
+      handleRef={handleRef}
+      onAuthoredDocumentChange={onAuthoredDocumentChange}
+    />,
+  );
   await waitFor(() => {
     expect(handleRef.current?.isReady()).toBe(true);
   });
@@ -168,8 +177,10 @@ async function mountedHandle(): Promise<{
 
 function Harness({
   handleRef,
+  onAuthoredDocumentChange,
 }: {
   readonly handleRef: { current: ComposerPromptEditorHandle | null };
+  readonly onAuthoredDocumentChange: (() => void) | undefined;
 }) {
   const [pickerStore] = useState<ComposerPickerStore>(() =>
     createComposerPickerStore(),
@@ -192,14 +203,13 @@ function Harness({
       ingestPastedComposerImages={null}
       stabilizeImageAttachmentCaret={false}
       onDocumentChange={() => undefined}
-
+      onAuthoredDocumentChange={onAuthoredDocumentChange}
       onSelectionChange={() => undefined}
       onSubmit={() => undefined}
       onPaste={() => undefined}
       onDragOver={() => undefined}
       onDrop={() => undefined}
       onKeyDown={undefined}
-      interceptKeyDown={null}
       onFocus={() => undefined}
       onBlur={() => undefined}
       onEditorReady={null}

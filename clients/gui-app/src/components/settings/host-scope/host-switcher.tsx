@@ -26,10 +26,10 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
+  PickerPopover,
+  PickerPopoverContent,
+  PickerPopoverTrigger,
+} from "@/components/home/pickers/picker-popover";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
@@ -58,6 +58,7 @@ import { preserveWhenNestedOverlay } from "@/components/home/host-workspace-sele
 import { useHostBinding } from "@/lib/host";
 import type { FleetUpdateView } from "@/lib/host/fleet-update/fleet-update-view";
 import { cn } from "@/lib/utils";
+import { CONFIGURATION_HOSTS_HIDDEN_LINE } from "@/components/settings/host-scope/configuration-hosts-hidden-copy";
 import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
 import {
   splitNewRows,
@@ -336,6 +337,11 @@ export function HostSwitcher(props: {
   readonly isLoading: boolean;
   /** A host list request FAILED, so an empty `hosts` proves nothing. */
   readonly listsFailed: boolean;
+  /**
+   * The account has a registered host though `hosts` lists none: a picker
+   * over one configuration's computers, none of which this app can show.
+   */
+  readonly accountHasHost: boolean;
   readonly onRetryLists: () => void;
   /**
    * Resolves each row's projected update state, or `null` for a picker that
@@ -402,6 +408,7 @@ export function HostSwitcher(props: {
       <HostSwitcherEmptyList
         listsFailed={props.listsFailed}
         isLoading={props.isLoading}
+        accountHasHost={props.accountHasHost}
         onRetryLists={props.onRetryLists}
         trailingAction={trailingAction}
       />
@@ -413,7 +420,7 @@ export function HostSwitcher(props: {
       {/* The gear keeps its size. The trigger yields width, so the row stays
           inside its container and a long staged label truncates. */}
       <span className="min-w-0 flex-1">
-        <Popover open={open} onOpenChange={setOpen}>
+        <PickerPopover open={open} onOpenChange={setOpen}>
           <HostSwitcherTrigger
             intent={props.intent}
             selected={selected}
@@ -422,7 +429,8 @@ export function HostSwitcher(props: {
             surface={surface}
             composer={props.composer}
           />
-          <PopoverContent
+          <PickerPopoverContent
+            sheetTitle="Computer"
             align="start"
             sideOffset={surface.sideOffsetPx}
             // Never narrower than the row it drops out of. A list floating at its
@@ -612,8 +620,8 @@ export function HostSwitcher(props: {
                 </button>
               </div>
             ) : null}
-          </PopoverContent>
-        </Popover>
+          </PickerPopoverContent>
+        </PickerPopover>
       </span>
       <HostSwitcherStagedGear
         composer={props.composer}
@@ -744,10 +752,11 @@ function HostSwitcherStagedGear(props: {
   );
 }
 
-/** The picker's place when the account lists no host: why, and what to do. */
+/** The picker's place when it lists no host: why, and what to do. */
 function HostSwitcherEmptyList(props: {
   readonly listsFailed: boolean;
   readonly isLoading: boolean;
+  readonly accountHasHost: boolean;
   readonly onRetryLists: () => void;
   readonly trailingAction:
     | (HostSwitcherActionPresentation & { readonly onSelect: () => void })
@@ -781,14 +790,15 @@ function HostSwitcherEmptyList(props: {
       </div>
     );
   }
+  let emptyLine = "No hosts yet";
+  if (props.isLoading) emptyLine = "Finding your hosts…";
+  else if (props.accountHasHost) emptyLine = CONFIGURATION_HOSTS_HIDDEN_LINE;
   return (
     <div
       className="flex w-full flex-col gap-2 px-3 py-2"
       data-testid="settings-host-switcher-empty"
     >
-      <span className="text-ui-xs text-muted-foreground">
-        {props.isLoading ? "Finding your hosts…" : "No hosts yet"}
-      </span>
+      <span className="text-ui-xs text-muted-foreground">{emptyLine}</span>
       {/* Genuinely zero hosts is exactly when this action matters most, and
           it used to be unreachable here — the only opener lived in a popover
           this branch returned before rendering. */}
@@ -1380,7 +1390,7 @@ function HostSwitcherTrigger(props: {
       open={tooltip.open}
       onOpenChange={tooltip.onOpenChange}
     >
-      <PopoverTrigger asChild>
+      <PickerPopoverTrigger asChild>
         <Button
           type="button"
           variant="ghost"
@@ -1436,7 +1446,7 @@ function HostSwitcherTrigger(props: {
           />
           <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
         </Button>
-      </PopoverTrigger>
+      </PickerPopoverTrigger>
     </TooltipWrapper>
   );
 }

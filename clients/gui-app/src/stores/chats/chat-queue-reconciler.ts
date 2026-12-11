@@ -19,6 +19,7 @@ import {
 } from "@/lib/composer/content-recovery";
 import type {
   AcceptedChatAction,
+  ChatSendRestore,
   ChatRestoreSlot,
   FailedSendRestorationState,
   PendingChatAction,
@@ -258,7 +259,32 @@ export function worktreeSweepFor(
  * settled patch below is applied by spreading it into the state update, and a
  * colliding name would silently replace the ring with the delta.
  */
+export interface ReturnedDraftSend {
+  readonly clientActionId: string;
+  readonly messageId: string;
+}
+
+function returnedDraftSend(
+  previous: readonly ReturnedDraftSend[] | undefined,
+  action: {
+    readonly clientActionId: string;
+    readonly action: string;
+    readonly messageId: string;
+    readonly restore: ChatSendRestore;
+  },
+): Pick<ReconcileSnapshotPatch, "returnedDraftSends"> {
+  if (action.action !== "send" || action.restore.draftDeliveries === undefined)
+    return {};
+  return {
+    returnedDraftSends: [
+      ...(previous ?? []),
+      { clientActionId: action.clientActionId, messageId: action.messageId },
+    ],
+  };
+}
+
 export type ReconcileSnapshotPatch = {
+  readonly returnedDraftSends?: readonly ReturnedDraftSend[];
   readonly pendingActions: Readonly<Record<string, PendingChatAction>>;
   readonly acceptedActions: Readonly<Record<string, AcceptedChatAction>>;
   readonly pendingUserMessages: ReadonlyArray<PendingUserMessage>;
@@ -308,9 +334,9 @@ export type ReconcileSnapshotPatch = {
  * empty slot and no account of it, which is the one shape that misleads.
  */
 export const WORKTREE_SUPERSEDED_STATEMENT =
-  "Its staged worktree was taken by a later message and was not restored, so a resend runs against this chat's current worktree unless you pick one.";
+  "Its staged worktree was taken by a later message and was not restored, so a resend runs against this agent's current worktree unless you pick one.";
 
-export interface UnrecoverableSend {
+export interface UnrecoverableSend extends ChatSendRestore {
   readonly clientActionId: string;
   readonly content: JsonContent;
   /**
@@ -414,7 +440,7 @@ function quotedDraftOf(content: JsonContent): string | null {
  * no restore can read back. So the document travels beside the notice, from
  * the one function that builds every last-copy notice there is.
  */
-export interface UnrecoverableSendPrompt {
+export interface UnrecoverableSendPrompt extends ChatSendRestore {
   readonly clientActionId: string;
   readonly content: JsonContent;
   /** The sidecar travels with the document; see {@link UnrecoverableSend}. */
@@ -435,6 +461,8 @@ export function unrecoverableSendPrompt(
     clientActionId: send.clientActionId,
     content: send.content,
     browserAnnotations: send.browserAnnotations,
+    ...(send.lifetime === undefined ? {} : { lifetime: send.lifetime }),
+    ...(send.mainDisplaced === true ? { mainDisplaced: true } : {}),
     reason: `${send.circumstance}.${deadSendAccountClauses(send.account, false)}`,
     reasonIsRemovedProfile: send.reasonIsRemovedProfile,
   };
@@ -773,10 +801,10 @@ function worktreeAccountClause(
     return ` Its staged worktree ${swept.join(", ")} no longer exists; the rest of its staging came back, so check the binding before resending.`;
   }
   if (swept.length === 0) {
-    return ` It was staged to run in ${survivors.join(", ")} - re-pick that before resending, or it runs against this chat's current worktree.`;
+    return ` It was staged to run in ${survivors.join(", ")} - re-pick that before resending, or it runs against this agent's current worktree.`;
   }
   if (survivors.length === 0) {
-    return ` It was staged to run in ${swept.join(", ")}, which no longer exists - a resend runs against this chat's current worktree unless you pick another.`;
+    return ` It was staged to run in ${swept.join(", ")}, which no longer exists - a resend runs against this agent's current worktree unless you pick another.`;
   }
   return ` It was staged to run in ${survivors.join(", ")} - re-pick that before resending. It was also staged to run in ${swept.join(", ")}, which no longer exists.`;
 }
@@ -877,7 +905,7 @@ function settingsDriftClause(
     ...accountDrift(sentAccount, currentAccount),
   ];
   if (named.length === 0) return "";
-  return ` It was going to run with ${named.join(", ")}; the chat uses different settings now, so a resend will not match unless you set them back.`;
+  return ` It was going to run with ${named.join(", ")}; the agent uses different settings now, so a resend will not match unless you set them back.`;
 }
 
 /**
@@ -1257,9 +1285,14 @@ export function reconcileSnapshotChange(
       // would restore or state text that is about to materialize anyway: the
       // same manufactured duplicate this pass exists to prevent, one side over.
       // Its ack, or the next connection's snapshot, settles it truthfully.
-      if (pending.connectionEpoch >= input.connectionEpoch) {
+      if (!fromEarlierConnection(pending, input.connectionEpoch)) {
         return next;
       }
+      const handBack = returnedDraftSend(next.returnedDraftSends, {
+        ...pending,
+        messageId: pending.messageId,
+        restore: pending.restore,
+      });
       // The slot is taken by a longer-waiting send. Keep first-writer-wins,
       // but SETTLE this one rather than leaving it parked: its ack died with
       // the connection and this snapshot is authoritative, so it can never
@@ -1271,8 +1304,7 @@ export function reconcileSnapshotChange(
       if (next.failedSendRestoration !== null) {
         const reconnectLastCopy: UnrecoverableSend = {
           clientActionId: pending.clientActionId,
-          content: pending.restore.content,
-          browserAnnotations: pending.restore.browserAnnotations,
+          ...pending.restore,
           circumstance: "A message was not confirmed after reconnect",
           reasonIsRemovedProfile: false,
           account: {
@@ -1290,6 +1322,7 @@ export function reconcileSnapshotChange(
         };
         return {
           ...next,
+          ...handBack,
           pendingActions: withoutPendingAction(
             next.pendingActions,
             pending.clientActionId,
@@ -1323,6 +1356,7 @@ export function reconcileSnapshotChange(
       };
       return {
         ...next,
+        ...handBack,
         pendingActions: withoutPendingAction(
           next.pendingActions,
           pending.clientActionId,
@@ -1333,8 +1367,7 @@ export function reconcileSnapshotChange(
         failedSendRestoration: {
           clientActionId: pending.clientActionId,
           messageId: pending.messageId,
-          content: pending.restore.content,
-          browserAnnotations: pending.restore.browserAnnotations,
+          ...pending.restore,
           reason: `Message was not confirmed after reconnect.${deadSendAccountClauses(
             snapshotAccount,
             true,
@@ -1359,6 +1392,16 @@ export function reconcileSnapshotChange(
 }
 
 const NO_SETTLED_ACCEPTED_IDS: ReadonlySet<string> = new Set();
+
+function fromEarlierConnection(
+  pending: PendingChatAction,
+  connectionEpoch: number,
+): boolean {
+  return (
+    pending.resumedDraftTake !== true &&
+    pending.connectionEpoch < connectionEpoch
+  );
+}
 
 /**
  * Settle ACCEPTED sends the snapshot cannot account for.
@@ -1446,6 +1489,11 @@ function reconcileAcceptedSends(
       if (accepted.messageId === input.deliveryViewMessageId) return next;
       // ...and absence is evidence only against a dead connection.
       if (accepted.connectionEpoch >= input.connectionEpoch) return next;
+      const handBack = returnedDraftSend(next.returnedDraftSends, {
+        ...accepted,
+        messageId: accepted.messageId,
+        restore: accepted.restore,
+      });
       const settledAcceptedActionIds = new Set(next.settledAcceptedActionIds);
       settledAcceptedActionIds.add(accepted.clientActionId);
       const account: DeadSendAccount = {
@@ -1466,14 +1514,14 @@ function reconcileAcceptedSends(
       if (next.failedSendRestoration !== null) {
         const queuedLastCopy: UnrecoverableSend = {
           clientActionId: accepted.clientActionId,
-          content: accepted.restore.content,
-          browserAnnotations: accepted.restore.browserAnnotations,
+          ...accepted.restore,
           circumstance: "A queued message was not confirmed after reconnect",
           reasonIsRemovedProfile: false,
           account,
         };
         return {
           ...next,
+          ...handBack,
           settledAcceptedActionIds,
           appendedErrorNotices: [
             ...next.appendedErrorNotices,
@@ -1487,12 +1535,12 @@ function reconcileAcceptedSends(
       }
       return {
         ...next,
+        ...handBack,
         settledAcceptedActionIds,
         failedSendRestoration: {
           clientActionId: accepted.clientActionId,
           messageId: accepted.messageId,
-          content: accepted.restore.content,
-          browserAnnotations: accepted.restore.browserAnnotations,
+          ...accepted.restore,
           reason: `A queued message was not confirmed after reconnect.${deadSendAccountClauses(
             account,
             true,
@@ -1550,6 +1598,7 @@ export type ReconcileTurnSettledInput = {
 };
 
 export type ReconcileTurnSettledPatch = {
+  readonly returnedDraftSends?: readonly ReturnedDraftSend[];
   readonly pendingUserMessages: ReadonlyArray<PendingUserMessage>;
   readonly failedSendRestoration: FailedSendRestorationState | null;
   /** Delta, appended by the caller - see {@link ReconcileSnapshotPatch}. */
@@ -1706,8 +1755,8 @@ export function reconcileTurnSettled(
     )
     .map((message) => ({
       clientActionId: message.clientActionId,
+      ...message.restore,
       content: message.content,
-      browserAnnotations: message.restore.browserAnnotations,
       circumstance: "A message was not recorded before the turn stopped",
       reasonIsRemovedProfile: false,
       account: {
@@ -1723,7 +1772,15 @@ export function reconcileTurnSettled(
         currentAccountContext: input.currentAccountContext,
       },
     }));
+  const returnedDraftSends = stranded.flatMap(
+    ({ clientActionId, messageId, restore }) =>
+      !confirmedMessageIds.has(messageId) &&
+      restore.draftDeliveries !== undefined
+        ? [{ clientActionId, messageId }]
+        : [],
+  );
   return {
+    ...(returnedDraftSends.length === 0 ? {} : { returnedDraftSends }),
     // Every stranded row this pass settled - restored or stated - takes its
     // accepted record with it, so no later pass can find the same send
     // unaccounted for and recover it twice.
@@ -1741,8 +1798,7 @@ export function reconcileTurnSettled(
         : {
             clientActionId: restorable.clientActionId,
             messageId: restorable.messageId,
-            content: restorable.restore.content,
-            browserAnnotations: restorable.restore.browserAnnotations,
+            ...restorable.restore,
             reason: `The message was not recorded before the turn stopped.${deadSendAccountClauses(
               settledAccount ?? EMPTY_DEAD_SEND_ACCOUNT,
               true,
@@ -1922,6 +1978,7 @@ export function addAcceptedAction(
         revertArtifacts: pending.revertArtifacts,
         interviewBlockId: pending.interviewBlockId,
         interviewDeliveryRetry: pending.interviewDeliveryRetry,
+        approvalId: pending.approvalId,
         messageId: pending.messageId,
         acceptedAt: now,
         sentAt: pending.createdAt,
@@ -1934,6 +1991,7 @@ export function addAcceptedAction(
         accountContext: pending.accountContext,
         deliveryPolicy: pending.deliveryPolicy,
         restoreWorktreeIntent: pending.restoreWorktreeIntent,
+        worktreeWriteLifetime: pending.worktreeWriteLifetime,
         // Queue confirmation deliberately keeps this display copy: queued
         // sends are accepted before their deferred worktree setup begins.
         // Transcript confirmation (or an edit ack, which follows setup)

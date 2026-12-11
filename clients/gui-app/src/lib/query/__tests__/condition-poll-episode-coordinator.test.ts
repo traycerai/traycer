@@ -247,6 +247,36 @@ describe("condition-poll episode coordinator", () => {
     }).toThrow(/missing a hostRpcMethod stamp/);
   });
 
+  it("names an unstamped authn poller by its scope and method, never its params or viewer", () => {
+    const observer = new QueryObserver(client, {
+      queryKey: [
+        "host",
+        "authn",
+        "environment.host.list",
+        { environmentId: "env-made-up" },
+        "viewer-made-up",
+      ],
+      queryFn: () => Promise.resolve({ hosts: [] }),
+      refetchInterval: 5_000,
+      staleTime: Infinity,
+      gcTime: Infinity,
+    });
+    let thrown: unknown = null;
+    try {
+      unsubscribes.push(observer.subscribe(() => undefined));
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBeInstanceOf(Error);
+    const message = thrown instanceof Error ? thrown.message : "";
+    expect(message).toContain(
+      'Polling host query ["host","authn","environment.host.list"] is missing',
+    );
+    expect(message).not.toContain("viewer-made-up");
+    expect(message).not.toContain("env-made-up");
+  });
+
   it("resumes per-lane counters across unavailable → pending → unavailable", () => {
     const key = nextKey("resume-trace");
     const interval = coordinator.refetchIntervalFor(HARNESS_METHOD);
@@ -751,4 +781,53 @@ describe("condition-poll episode coordinator", () => {
       },
     };
   }
+});
+
+describe("condition-poll episode coordinator in a development window", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it("logs a poller without a stamp and keeps running, without the viewer's id", async () => {
+    vi.stubEnv("MODE", "development");
+    vi.stubEnv("DEV", true);
+    vi.resetModules();
+    const { QueryClient: DevQueryClient, QueryObserver: DevQueryObserver } =
+      await import("@tanstack/react-query");
+    const { appLogger } = await import("@/lib/logger");
+    const { getConditionPollEpisodeCoordinator: devCoordinator } =
+      await import("@/lib/query/condition-poll-episode-coordinator");
+    const logged = vi.spyOn(appLogger, "error").mockImplementation(() => {
+      // The line is observed here, not written.
+    });
+    const devClient = new DevQueryClient();
+    const coordinator = devCoordinator(devClient);
+    const observer = new DevQueryObserver(devClient, {
+      queryKey: [
+        "host",
+        "authn",
+        "environment.host.list",
+        { environmentId: "env-made-up" },
+        "viewer-made-up",
+      ],
+      queryFn: () => Promise.resolve({ hosts: [] }),
+      refetchInterval: 5_000,
+      staleTime: Infinity,
+      gcTime: Infinity,
+    });
+
+    const unsubscribe = observer.subscribe(() => undefined);
+
+    expect(logged).toHaveBeenCalledOnce();
+    const [message, , error] = logged.mock.calls[0];
+    expect(message).toBe("[condition-poll] host query poll policy broken");
+    expect(error).toBeInstanceOf(Error);
+    const detail = error instanceof Error ? error.message : "";
+    expect(detail).toContain("is missing a hostRpcMethod stamp");
+    expect(detail).not.toContain("viewer-made-up");
+    unsubscribe();
+    coordinator.dispose();
+    devClient.clear();
+  });
 });

@@ -1,6 +1,7 @@
 import {
   createChatRequestSchemaV14,
   createChatRequestSchemaV15,
+  createChatRequestSchemaV16,
   createEpicRequestSchemaV14,
   createEpicRequestSchemaV15,
   updateChatRunSettingsRequestSchemaV12,
@@ -87,6 +88,7 @@ import {
   getTaskContextsRequestSchema,
   getTaskContextsResponseSchema,
   getTaskContextsResponseSchemaPre14,
+  getTaskContextsResponseSchemaPre15,
   getTaskContextsResponseSchemaPre12,
   getTaskContextsResponseSchemaV10,
   getTaskContextsResponseSchemaPre13,
@@ -97,6 +99,7 @@ import {
   listTasksRequestSchemaV11,
   listTasksRequestSchemaPre13,
   listTasksResponseSchema,
+  listTasksResponseSchemaPre111,
   listTasksResponseSchemaPre18,
   listTasksResponseSchemaPre19,
   listTasksResponseSchemaV10,
@@ -192,6 +195,10 @@ import {
   setCloudChatVisibilityResponseSchema,
 } from "@traycer/protocol/host/epic/cloud-chat";
 import {
+  LIST_CLOUD_CHATS_KIND_MINOR,
+  listCloudChatsResponseV13Schema,
+} from "@traycer/protocol/host/epic/cloud-chat-kind";
+import {
   listChatPublicationTargetsRequestSchema,
   listChatPublicationTargetsResponseSchema,
 } from "@traycer/protocol/host/epic/chat-publication-identity";
@@ -206,6 +213,8 @@ import {
 import {
   listChatRecordsRequestV13Schema,
   listChatRecordsResponseV17Schema,
+  listChatRecordsResponseV18Schema,
+  listChatRecordsResponseV110Schema,
   getChatRunSettingsRequestSchema,
   getChatRunSettingsResponseSchema,
   getChatRunSettingsResponseSchemaV10,
@@ -216,6 +225,16 @@ import {
   getChatRunSettingsBatchResponseSchema,
   getChatRunSettingsBatchResponseSchemaV10,
 } from "@traycer/protocol/host/epic/chat-records";
+import {
+  setChatAppearanceRequestSchema,
+  setChatAppearanceResponseSchema,
+} from "@traycer/protocol/host/epic/chat-appearance";
+import {
+  getChatMemoryRequestSchema,
+  getChatMemoryResponseSchema,
+  setChatMemoryRequestSchema,
+  setChatMemoryResponseSchema,
+} from "@traycer/protocol/host/epic/chat-memory";
 import {
   readChatAttachmentRequestSchema,
   readChatAttachmentRequestSchemaPre11,
@@ -235,10 +254,16 @@ import {
   deletedArtifactsListRequestSchema,
   deletedArtifactsListResponseSchema,
   deletedArtifactsListResponseSchemaV10,
+  deletedArtifactsListRequestSchemaV20,
+  deletedArtifactsListResponseSchemaV20,
   deletedArtifactsReadRequestSchema,
   deletedArtifactsReadResponseSchema,
+  deletedArtifactsReadRequestSchemaV20,
+  deletedArtifactsReadResponseSchemaV20,
   deletedArtifactsReviveRequestSchema,
   deletedArtifactsReviveResponseSchema,
+  deletedArtifactsReviveRequestSchemaV20,
+  deletedArtifactsReviveResponseSchemaV20,
   artifactVersionSettingsGetRequestSchema,
   artifactVersionSettingsGetResponseSchema,
   artifactVersionSettingsSetEnabledRequestSchema,
@@ -471,7 +496,7 @@ export const epicListTasksV19 = defineRpcContract({
   method: "epic.listTasks",
   schemaVersion: { major: 1, minor: 9 } as const,
   requestSchema: listTasksRequestSchemaPre110,
-  responseSchema: listTasksResponseSchema,
+  responseSchema: listTasksResponseSchemaPre111,
 });
 
 export const epicListTasksUpgradeV18ToV19 = defineUpgradePath<
@@ -491,7 +516,7 @@ export const epicListTasksV110 = defineRpcContract({
   method: "epic.listTasks",
   schemaVersion: { major: 1, minor: 10 } as const,
   requestSchema: listTasksRequestSchema,
-  responseSchema: listTasksResponseSchema,
+  responseSchema: listTasksResponseSchemaPre111,
 });
 
 export const epicListTasksUpgradeV19ToV110 = defineUpgradePath<
@@ -500,6 +525,23 @@ export const epicListTasksUpgradeV19ToV110 = defineUpgradePath<
 >({
   from: epicListTasksV19.schemaVersion,
   to: epicListTasksV110.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const epicListTasksV111 = defineRpcContract({
+  method: "epic.listTasks",
+  schemaVersion: { major: 1, minor: 11 } as const,
+  requestSchema: listTasksRequestSchema,
+  responseSchema: listTasksResponseSchema,
+});
+
+export const epicListTasksUpgradeV110ToV111 = defineUpgradePath<
+  typeof epicListTasksV110,
+  typeof epicListTasksV111
+>({
+  from: epicListTasksV110.schemaVersion,
+  to: epicListTasksV111.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
@@ -653,7 +695,7 @@ export const epicGetTaskContextsV14 = defineRpcContract({
   method: "epic.getTaskContexts",
   schemaVersion: { major: 1, minor: 4 } as const,
   requestSchema: getTaskContextsRequestSchema,
-  responseSchema: getTaskContextsResponseSchema,
+  responseSchema: getTaskContextsResponseSchemaPre15,
 });
 
 export const epicGetTaskContextsUpgradeV13ToV14 = defineUpgradePath<
@@ -662,6 +704,25 @@ export const epicGetTaskContextsUpgradeV13ToV14 = defineUpgradePath<
 >({
   from: epicGetTaskContextsV13.schemaVersion,
   to: epicGetTaskContextsV14.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+// `@1.5` adds a sibling map of each found task's kind and look; a negotiated
+// older peer strips it.
+export const epicGetTaskContextsV15 = defineRpcContract({
+  method: "epic.getTaskContexts",
+  schemaVersion: { major: 1, minor: 5 } as const,
+  requestSchema: getTaskContextsRequestSchema,
+  responseSchema: getTaskContextsResponseSchema,
+});
+
+export const epicGetTaskContextsUpgradeV14ToV15 = defineUpgradePath<
+  typeof epicGetTaskContextsV14,
+  typeof epicGetTaskContextsV15
+>({
+  from: epicGetTaskContextsV14.schemaVersion,
+  to: epicGetTaskContextsV15.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
@@ -1799,6 +1860,45 @@ export const epicListCloudChatsV11 = defineRpcContract({
   responseSchema: listCloudChatsResponseSchema,
 });
 
+// The viewer can re-evaluate creator-scoped ownership after an account change.
+export const epicListCloudChatsV12 = defineRpcContract({
+  method: "epic.listCloudChats",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: listCloudChatsRequestSchema,
+  responseSchema: listCloudChatsResponseSchema,
+});
+
+export const epicListCloudChatsUpgradeV11ToV12 = defineUpgradePath<
+  typeof epicListCloudChatsV11,
+  typeof epicListCloudChatsV12
+>({
+  from: epicListCloudChatsV11.schemaVersion,
+  to: epicListCloudChatsV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+// Each row states what the chat is (`chatKind`, `threadOf`), so the task panel
+// can list a teammate's bots and threads by kind. Unreleased: see the renumber
+// note at `LIST_CLOUD_CHATS_KIND_MINOR`.
+export const epicListCloudChatsV13 = defineRpcContract({
+  method: "epic.listCloudChats",
+  schemaVersion: { major: 1, minor: LIST_CLOUD_CHATS_KIND_MINOR } as const,
+  requestSchema: listCloudChatsRequestSchema,
+  responseSchema: listCloudChatsResponseV13Schema,
+});
+
+/** A 1.2 row is a 1.3 row that states no kind. */
+export const epicListCloudChatsUpgradeV12ToV13 = defineUpgradePath<
+  typeof epicListCloudChatsV12,
+  typeof epicListCloudChatsV13
+>({
+  from: epicListCloudChatsV12.schemaVersion,
+  to: epicListCloudChatsV13.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 export const epicListCloudChatsUpgradeV10ToV11 = defineUpgradePath<
   typeof epicListCloudChatsV10,
   typeof epicListCloudChatsV11
@@ -1821,6 +1921,24 @@ export const epicResolveCloudChatHeadV11 = defineRpcContract({
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: resolveCloudChatHeadRequestSchema,
   responseSchema: resolveCloudChatHeadResponseSchema,
+});
+
+// The viewer can re-evaluate creator-scoped ownership after an account change.
+export const epicResolveCloudChatHeadV12 = defineRpcContract({
+  method: "epic.resolveCloudChatHead",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: resolveCloudChatHeadRequestSchema,
+  responseSchema: resolveCloudChatHeadResponseSchema,
+});
+
+export const epicResolveCloudChatHeadUpgradeV11ToV12 = defineUpgradePath<
+  typeof epicResolveCloudChatHeadV11,
+  typeof epicResolveCloudChatHeadV12
+>({
+  from: epicResolveCloudChatHeadV11.schemaVersion,
+  to: epicResolveCloudChatHeadV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const epicResolveCloudChatHeadUpgradeV10ToV11 = defineUpgradePath<
@@ -1876,6 +1994,23 @@ export const epicSetCloudChatVisibilityV10 = defineRpcContract({
   responseSchema: setCloudChatVisibilityResponseSchema,
 });
 
+// Same shape as 1.0; the client handles creator ownership on viewer changes.
+export const epicSetCloudChatVisibilityV11 = defineRpcContract({
+  method: "epic.setCloudChatVisibility",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: setCloudChatVisibilityRequestSchema,
+  responseSchema: setCloudChatVisibilityResponseSchema,
+});
+export const epicSetCloudChatVisibilityUpgradeV10ToV11 = defineUpgradePath<
+  typeof epicSetCloudChatVisibilityV10,
+  typeof epicSetCloudChatVisibilityV11
+>({
+  from: epicSetCloudChatVisibilityV10.schemaVersion,
+  to: epicSetCloudChatVisibilityV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 export const epicSetChatSharingDefaultV10 = defineRpcContract({
   method: "epic.setChatSharingDefault",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -1927,6 +2062,102 @@ export const epicListChatRecordsV17 = defineRpcContract({
   schemaVersion: { major: 1, minor: 7 } as const,
   requestSchema: listChatRecordsRequestV13Schema,
   responseSchema: listChatRecordsResponseV17Schema,
+});
+
+// `@1.8` says on each row the chat's public id when the host knows it. Request
+// unchanged from `@1.3`; the row gains one required key, which an older peer's
+// schema strips.
+export const epicListChatRecordsV18 = defineRpcContract({
+  method: "epic.listChatRecords",
+  schemaVersion: { major: 1, minor: 8 } as const,
+  requestSchema: listChatRecordsRequestV13Schema,
+  responseSchema: listChatRecordsResponseV18Schema,
+});
+
+// Same shape as 1.8; the client re-evaluates creator-scoped origin on viewer changes.
+export const epicListChatRecordsV19 = defineRpcContract({
+  method: "epic.listChatRecords",
+  schemaVersion: { major: 1, minor: 9 } as const,
+  requestSchema: listChatRecordsRequestV13Schema,
+  responseSchema: listChatRecordsResponseV18Schema,
+});
+export const epicListChatRecordsUpgradeV18ToV19 = defineUpgradePath<
+  typeof epicListChatRecordsV18,
+  typeof epicListChatRecordsV19
+>({
+  from: epicListChatRecordsV18.schemaVersion,
+  to: epicListChatRecordsV19.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+/**
+ * A `@1.7` host's rows carry no `publicId`. The upgraded row states `null`,
+ * the row having none to match; a client that keeps "an older host" apart from
+ * "no known public id" reads the negotiated minor, not this value.
+ */
+export const epicListChatRecordsUpgradeV17ToV18 = defineUpgradePath<
+  typeof epicListChatRecordsV17,
+  typeof epicListChatRecordsV18
+>({
+  from: epicListChatRecordsV17.schemaVersion,
+  to: epicListChatRecordsV18.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) =>
+    response.kind === "unchanged"
+      ? response
+      : {
+          ...response,
+          chats: response.chats.map((row) => ({ ...row, publicId: null })),
+        },
+});
+
+// `@1.10` says on each row what the chat is as a bot: its appearance, the bot
+// it is a thread of, and its kind. Request unchanged from `@1.3`; every added
+// row key is optional, which a `@1.9` peer's schema strips.
+export const epicListChatRecordsV110 = defineRpcContract({
+  method: "epic.listChatRecords",
+  schemaVersion: { major: 1, minor: 10 } as const,
+  requestSchema: listChatRecordsRequestV13Schema,
+  responseSchema: listChatRecordsResponseV110Schema,
+});
+
+/** A `@1.9` host's rows carry no bot facts, and absent is the honest answer for it. */
+export const epicListChatRecordsUpgradeV19ToV110 = defineUpgradePath<
+  typeof epicListChatRecordsV19,
+  typeof epicListChatRecordsV110
+>({
+  from: epicListChatRecordsV19.schemaVersion,
+  to: epicListChatRecordsV110.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+// Sets one chat's appearance (`chat-appearance.ts`). Optional and off the
+// released floor: a host that predates it answers `E_HOST_UNSUPPORTED` and
+// the caller keeps the appearance it derives from the chat's id.
+export const epicSetChatAppearanceV10 = defineRpcContract({
+  method: "epic.setChatAppearance",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: setChatAppearanceRequestSchema,
+  responseSchema: setChatAppearanceResponseSchema,
+});
+
+// Reads and replaces one chat's memory text (`chat-memory.ts`). Optional and
+// off the released floor: a host that predates them answers
+// `E_HOST_UNSUPPORTED` and the caller shows no memory.
+export const epicGetChatMemoryV10 = defineRpcContract({
+  method: "epic.getChatMemory",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: getChatMemoryRequestSchema,
+  responseSchema: getChatMemoryResponseSchema,
+});
+
+export const epicSetChatMemoryV10 = defineRpcContract({
+  method: "epic.setChatMemory",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: setChatMemoryRequestSchema,
+  responseSchema: setChatMemoryResponseSchema,
 });
 
 // Brings an evicted chat's records back onto its host before a message is
@@ -2026,6 +2257,27 @@ export const epicDeletedArtifactsListUpgradeV10ToV11 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
+export const epicDeletedArtifactsListV20 = defineRpcContract({
+  method: "epic.deletedArtifacts.list",
+  schemaVersion: { major: 2, minor: 0 } as const,
+  requestSchema: deletedArtifactsListRequestSchemaV20,
+  responseSchema: deletedArtifactsListResponseSchemaV20,
+});
+
+export const epicDeletedArtifactsListUpgradeV11ToV20 = defineUpgradePath<
+  typeof epicDeletedArtifactsListV11,
+  typeof epicDeletedArtifactsListV20
+>({
+  from: epicDeletedArtifactsListV11.schemaVersion,
+  to: epicDeletedArtifactsListV20.schemaVersion,
+  upgradeRequest: (request) => ({ ...request, cursor: null, limit: 50 }),
+  upgradeResponse: (response) => ({
+    source: "legacy",
+    entries: response.entries,
+    nextCursor: null,
+  }),
+});
+
 export const epicDeletedArtifactsReadV10 = defineRpcContract({
   method: "epic.deletedArtifacts.read",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -2033,11 +2285,45 @@ export const epicDeletedArtifactsReadV10 = defineRpcContract({
   responseSchema: deletedArtifactsReadResponseSchema,
 });
 
+export const epicDeletedArtifactsReadV20 = defineRpcContract({
+  method: "epic.deletedArtifacts.read",
+  schemaVersion: { major: 2, minor: 0 } as const,
+  requestSchema: deletedArtifactsReadRequestSchemaV20,
+  responseSchema: deletedArtifactsReadResponseSchemaV20,
+});
+
+export const epicDeletedArtifactsReadUpgradeV10ToV20 = defineUpgradePath<
+  typeof epicDeletedArtifactsReadV10,
+  typeof epicDeletedArtifactsReadV20
+>({
+  from: epicDeletedArtifactsReadV10.schemaVersion,
+  to: epicDeletedArtifactsReadV20.schemaVersion,
+  upgradeRequest: (request) => ({ ...request, deleteId: null }),
+  upgradeResponse: (response) => ({ ...response, source: "legacy" }),
+});
+
 export const epicDeletedArtifactsReviveV10 = defineRpcContract({
   method: "epic.deletedArtifacts.revive",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: deletedArtifactsReviveRequestSchema,
   responseSchema: deletedArtifactsReviveResponseSchema,
+});
+
+export const epicDeletedArtifactsReviveV20 = defineRpcContract({
+  method: "epic.deletedArtifacts.revive",
+  schemaVersion: { major: 2, minor: 0 } as const,
+  requestSchema: deletedArtifactsReviveRequestSchemaV20,
+  responseSchema: deletedArtifactsReviveResponseSchemaV20,
+});
+
+export const epicDeletedArtifactsReviveUpgradeV10ToV20 = defineUpgradePath<
+  typeof epicDeletedArtifactsReviveV10,
+  typeof epicDeletedArtifactsReviveV20
+>({
+  from: epicDeletedArtifactsReviveV10.schemaVersion,
+  to: epicDeletedArtifactsReviveV20.schemaVersion,
+  upgradeRequest: (request) => ({ ...request, deleteId: null }),
+  upgradeResponse: (response) => ({ ...response, source: "legacy" }),
 });
 
 export const epicArtifactVersionSettingsGetV10 = defineRpcContract({
@@ -2189,7 +2475,7 @@ export const epicGetChatRunSettingsDowngradeV40ToV30 = defineDowngradePath<
         error: {
           code: "DOWNGRADE_UNSUPPORTED",
           message:
-            "Reading this chat's run settings requires a newer Traycer client.",
+            "Reading this agent's run settings requires a newer Traycer client.",
         },
       };
     }
@@ -2212,7 +2498,7 @@ export const epicGetChatRunSettingsDowngradeV40ToV20 = defineDowngradePath<
         error: {
           code: "DOWNGRADE_UNSUPPORTED",
           message:
-            "Reading this chat's run settings requires a newer Traycer client.",
+            "Reading this agent's run settings requires a newer Traycer client.",
         },
       };
     }
@@ -2235,7 +2521,7 @@ export const epicGetChatRunSettingsDowngradeV40ToV10 = defineDowngradePath<
         error: {
           code: "DOWNGRADE_UNSUPPORTED",
           message:
-            "Reading this chat's run settings requires a newer Traycer client.",
+            "Reading this agent's run settings requires a newer Traycer client.",
         },
       };
     }
@@ -2272,7 +2558,7 @@ export const epicGetChatRunSettingsDowngradeV30ToV20 = defineDowngradePath<
         error: {
           code: "DOWNGRADE_UNSUPPORTED",
           message:
-            "Reading this chat's run settings requires a newer Traycer client.",
+            "Reading this agent's run settings requires a newer Traycer client.",
         },
       };
     }
@@ -2295,7 +2581,7 @@ export const epicGetChatRunSettingsDowngradeV30ToV10 = defineDowngradePath<
         error: {
           code: "DOWNGRADE_UNSUPPORTED",
           message:
-            "Reading this chat's run settings requires a newer Traycer client.",
+            "Reading this agent's run settings requires a newer Traycer client.",
         },
       };
     }
@@ -2350,7 +2636,7 @@ export const epicGetChatRunSettingsDowngradeV20ToV10 = defineDowngradePath<
         error: {
           code: "DOWNGRADE_UNSUPPORTED",
           message:
-            "Reading this chat's run settings requires a newer Traycer client.",
+            "Reading this agent's run settings requires a newer Traycer client.",
         },
       };
     }
@@ -2509,6 +2795,28 @@ export const epicCreateChatUpgradeV14ToV15 = defineUpgradePath<
   upgradeRequest: (request) => createChatRequestSchemaV15.parse(request),
   upgradeResponse: (response) => response,
 });
+
+/**
+ * `@1.6`: `thread` opens the new chat as a thread of a bot chat in the same
+ * task. The upgrade parses through the `@1.6` schema; a `@1.5` caller never
+ * sends the key, which the host reads as a plain chat. The response is
+ * unchanged.
+ */
+export const epicCreateChatV16 = defineRpcContract({
+  method: "epic.createChat",
+  schemaVersion: { major: 1, minor: 6 } as const,
+  requestSchema: createChatRequestSchemaV16,
+  responseSchema: createChatResponseSchemaV12,
+});
+export const epicCreateChatUpgradeV15ToV16 = defineUpgradePath<
+  typeof epicCreateChatV15,
+  typeof epicCreateChatV16
+>({
+  from: epicCreateChatV15.schemaVersion,
+  to: epicCreateChatV16.schemaVersion,
+  upgradeRequest: (request) => createChatRequestSchemaV16.parse(request),
+  upgradeResponse: (response) => response,
+});
 export const epicUpdateChatRunSettingsV12 = defineRpcContract({
   method: "epic.updateChatRunSettings",
   schemaVersion: { major: 1, minor: 2 } as const,
@@ -2624,7 +2932,7 @@ export const epicGetChatRunSettingsDowngradeV42ToV30 = defineDowngradePath<
         error: {
           code: "DOWNGRADE_UNSUPPORTED",
           message:
-            "Reading this chat's run settings requires a newer Traycer client.",
+            "Reading this agent's run settings requires a newer Traycer client.",
         },
       };
     }
@@ -2647,7 +2955,7 @@ export const epicGetChatRunSettingsDowngradeV42ToV20 = defineDowngradePath<
         error: {
           code: "DOWNGRADE_UNSUPPORTED",
           message:
-            "Reading this chat's run settings requires a newer Traycer client.",
+            "Reading this agent's run settings requires a newer Traycer client.",
         },
       };
     }
@@ -2670,7 +2978,7 @@ export const epicGetChatRunSettingsDowngradeV42ToV10 = defineDowngradePath<
         error: {
           code: "DOWNGRADE_UNSUPPORTED",
           message:
-            "Reading this chat's run settings requires a newer Traycer client.",
+            "Reading this agent's run settings requires a newer Traycer client.",
         },
       };
     }

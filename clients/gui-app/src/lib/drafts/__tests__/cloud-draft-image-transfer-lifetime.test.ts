@@ -20,7 +20,7 @@
  * unrooted reply stays ephemeral and never reaches that write; that contract
  * is covered in `cloud-draft-image-recovery.test.ts`.
  *
- * `putImageBytesAtHash` is mocked module-wide so the write-back cases can stall it,
+ * `LandingImageRestore.putAtHash` is mocked module-wide so the write-back cases can stall it,
  * but delegates to the REAL implementation by default (captured from
  * `importOriginal`) so the transfer-lifetime cases still exercise genuine digest
  * verification and an actual IndexedDB write - only the two write-back cases swap in
@@ -53,13 +53,10 @@ import {
 import type { DraftBlobClient } from "@/lib/drafts/draft-blob-transport";
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
 
-type PutImageBytesAtHash = (
-  hash: string,
-  bytes: ImageBytes,
-) => Promise<boolean>;
+type PutAtHash = (hash: string, bytes: ImageBytes) => Promise<boolean>;
 
 const putState = vi.hoisted(() => ({
-  impl: null as PutImageBytesAtHash | null,
+  impl: null as PutAtHash | null,
 }));
 
 vi.mock("@/lib/composer/landing-image-store", async (importOriginal) => {
@@ -67,14 +64,22 @@ vi.mock("@/lib/composer/landing-image-store", async (importOriginal) => {
     await importOriginal<typeof import("@/lib/composer/landing-image-store")>();
   // Default to the REAL implementation so every test not deliberately
   // overriding it still gets genuine digest verification and a real write.
-  putState.impl = actual.putImageBytesAtHash;
+  putState.impl = (hash, bytes) => {
+    const restore = actual.startImageRestore();
+    return restore.putAtHash(hash, bytes).finally(() => {
+      restore.end();
+    });
+  };
   return {
     ...actual,
-    putImageBytesAtHash: (hash: string, bytes: ImageBytes) => {
-      const impl = putState.impl;
-      if (impl === null) throw new Error("putImageBytesAtHash impl unset");
-      return impl(hash, bytes);
-    },
+    startImageRestore: () => ({
+      putAtHash: (hash: string, bytes: ImageBytes) => {
+        const impl = putState.impl;
+        if (impl === null) throw new Error("putAtHash impl unset");
+        return impl(hash, bytes);
+      },
+      end: () => undefined,
+    }),
   };
 });
 
@@ -339,7 +344,12 @@ describe("cloud-draft-image-recovery - stalled write-back (F4)", () => {
     const actual = await vi.importActual<
       typeof import("@/lib/composer/landing-image-store")
     >("@/lib/composer/landing-image-store");
-    putState.impl = actual.putImageBytesAtHash;
+    putState.impl = (hash, bytes) => {
+      const restore = actual.startImageRestore();
+      return restore.putAtHash(hash, bytes).finally(() => {
+        restore.end();
+      });
+    };
   });
 
   it("a write-back that never settles yields null to the caller within the 10s bound", async () => {

@@ -1,5 +1,11 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { isDeepStrictEqual } from "node:util";
+import {
+  DESKTOP_STATE_FAULT_LOG_EVERY,
+  loggableError,
+} from "@traycer-clients/shared/platform/desktop-state-fault";
+import { mkdir, readFile, rename, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
+import { syncDirectory, writeFileDurably } from "./durable-file-write";
 import { log } from "./logger";
 
 /**
@@ -22,6 +28,18 @@ export interface StrictJsonFileStore<T> extends JsonFileStore<T> {
   saveStrict(value: T): Promise<void>;
 }
 
+export function savedJsonEquals(saved: string | null, next: string): boolean {
+  if (saved === next) return true;
+  if (saved === null) return false;
+  try {
+    const oldValue: unknown = JSON.parse(saved);
+    const newValue: unknown = JSON.parse(next);
+    return isDeepStrictEqual(oldValue, newValue);
+  } catch {
+    return false;
+  }
+}
+
 export function createJsonFileStore<T>(
   filePath: string,
   fallback: T,
@@ -29,18 +47,66 @@ export function createJsonFileStore<T>(
 ): StrictJsonFileStore<T> {
   let writeChain: Promise<unknown> = Promise.resolve();
   let dirEnsured = false;
+  let writeFailures = 0;
+  let durableText: string | null = null;
+  let renamedText: string | null = null;
 
   async function persist(value: T): Promise<void> {
-    if (!dirEnsured) {
-      await mkdir(dirname(filePath), { recursive: true });
-      dirEnsured = true;
+    const text = JSON.stringify(value, null, 2);
+    if (savedJsonEquals(durableText, text)) return;
+    if (durableText === null && renamedText === null) {
+      const existing = await readFile(filePath, "utf8").catch(() => null);
+      if (savedJsonEquals(existing, text)) {
+        durableText = existing;
+        return;
+      }
     }
-    const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-    await writeFile(tmp, JSON.stringify(value, null, 2), {
-      encoding: "utf8",
-      mode: 0o600,
-    });
-    await rename(tmp, filePath);
+    if (!savedJsonEquals(renamedText, text)) {
+      if (!dirEnsured) {
+        await mkdir(dirname(filePath), { recursive: true });
+        dirEnsured = true;
+      }
+      const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+      try {
+        await writeFileDurably(tmp, text, 0o600);
+        await rename(tmp, filePath);
+      } catch (error) {
+        await unlink(tmp).catch(() => undefined);
+        throw error;
+      }
+      durableText = null;
+      renamedText = text;
+    }
+    // Retrying the same rename owes only the directory sync.
+    await syncDirectory(dirname(filePath));
+    durableText = renamedText;
+    renamedText = null;
+  }
+
+  function queueSave(value: T): Promise<void> {
+    const next = writeChain.then(() => persist(value));
+    writeChain = next.then(
+      () => {
+        if (writeFailures > 0) {
+          writeFailures = 0;
+          log.info("[json-store] persist available again");
+        }
+      },
+      (error: unknown) => {
+        const retries = writeFailures;
+        writeFailures += 1;
+        if (retries === 0)
+          log.warn("[json-store] persist failed", {
+            error: loggableError(error),
+          });
+        else if (retries % DESKTOP_STATE_FAULT_LOG_EVERY === 0)
+          log.warn("[json-store] persist still held", {
+            retries,
+            error: loggableError(error),
+          });
+      },
+    );
+    return next;
   }
 
   return {
@@ -50,25 +116,16 @@ export function createJsonFileStore<T>(
         return parse(JSON.parse(raw));
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
-          log.warn("[json-store] load failed", { filePath, err });
+          log.warn("[json-store] load failed", { error: loggableError(err) });
         }
         return fallback;
       }
     },
     async save(value: T) {
-      const next = writeChain.then(() => persist(value));
-      writeChain = next.catch((err) => {
-        log.warn("[json-store] persist failed", { filePath, err });
-      });
+      queueSave(value);
       await writeChain;
     },
-    async saveStrict(value: T) {
-      const next = writeChain.then(() => persist(value));
-      writeChain = next.catch((err) => {
-        log.warn("[json-store] persist failed", { filePath, err });
-      });
-      await next;
-    },
+    saveStrict: queueSave,
     flush() {
       return writeChain.then(() => undefined);
     },

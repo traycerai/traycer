@@ -46,7 +46,6 @@ vi.mock("@/components/home/pickers/terminal-account-first-mention", () => ({
 }));
 
 vi.mock("@/hooks/sandboxes/use-on-team-sandbox", () => ({
-  useOnTeamSandbox: (): boolean => mocks.onTeamSandbox.current,
   useHostOwnerTeamId: (): string | null =>
     mocks.onTeamSandbox.current ? "t1" : null,
 }));
@@ -60,6 +59,13 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   }),
 }));
 
+// These picker fixtures do not connect to a host to read its environment.
+vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
+  useHostEnvironmentBindings: () => ({
+    ownSettingsHostIds: [],
+    byHostId: new Map(),
+  }),
+}));
 vi.mock("@/hooks/rate-limits/use-profile-usage-comparison", () => ({
   useProfileUsageComparison: (args: {
     readonly runTargetHostId: string | null;

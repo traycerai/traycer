@@ -22,7 +22,9 @@ import {
   useEpicAgentRoleClaimsByAgentId,
   useEpicAgentReference,
   useEpicCommentsHaveNoUsableRoom,
+  useEpicFileArtifactViewer,
   useEpicSyncPillState,
+  useRegisteredEpicFileArtifactViewer,
   useRegisteredEpicLiveAgents,
 } from "@/lib/epic-selectors";
 
@@ -41,6 +43,11 @@ import {
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  installHostConnectionRegistrySource,
+  resetHostConnectionRegistryForTest,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
 
 const handles: OpenedStoreForTest[] = [];
 
@@ -52,6 +59,7 @@ afterEach(() => {
     handle.dispose();
   }
   handles.length = 0;
+  resetHostConnectionRegistryForTest();
 });
 
 describe("useRegisteredEpicLiveAgents", () => {
@@ -236,6 +244,69 @@ describe("useEpicArtifactRecords", () => {
         "host-session",
       )?.hostId,
     ).toBe("host-a");
+  });
+
+  it("keeps the environment owner key on a projected record reference for a team sandbox", () => {
+    const sandbox: RemoteHostDirectoryEntry = {
+      hostId: "host-team-sandbox",
+      label: "Team sandbox",
+      kind: "remote",
+      websocketUrl: null,
+      version: null,
+      transportDialability: "not-dialable",
+      owner: null,
+      publicKey: "team-key",
+      relayFuseGrace: false,
+      remoteStatus: {
+        connectivity: "offline",
+        viewerReachability: "ok",
+        clientCloud: "ok",
+        updateState: "current",
+        appVersion: null,
+        lastSeenAt: null,
+      },
+      sandbox: {
+        state: "suspended",
+        frozen: false,
+        profile: null,
+        ownerTeamName: "Platform",
+        ownerTeamId: "team-1",
+      },
+    };
+    installHostConnectionRegistrySource({
+      directory: {
+        findById: (hostId) => (hostId === sandbox.hostId ? sandbox : null),
+        onDirectoryChanged: () => ({ dispose: () => undefined }),
+      },
+      leases: null,
+    });
+    const handle = createHandle("epic-team-sandbox-owner");
+    handleHostIds.set(handle, "host-session");
+    handle.store.setState({
+      chats: {
+        allIds: ["env-owned-chat"],
+        byId: {
+          "env-owned-chat": {
+            ...chat("env-owned-chat", "claude"),
+            userId: "env_team",
+            hostId: sandbox.hostId,
+          },
+        },
+      },
+    });
+
+    expect(
+      epicNodeRefForNodeId(
+        handle.store.getState(),
+        "env-owned-chat",
+        "host-session",
+      ),
+    ).toMatchObject({
+      id: "env-owned-chat",
+      type: "chat",
+      hostId: sandbox.hostId,
+      ownerUserId: "env_team",
+    });
   });
 });
 
@@ -943,5 +1014,86 @@ describe("epicNodeRecency", () => {
     });
 
     expect(recency).toEqual({});
+  });
+});
+
+describe("useEpicFileArtifactViewer", () => {
+  it("resolves extension-based viewers from relativePath when folderName holds only the stem", () => {
+    const registry = __getOpenEpicRegistryForTests();
+    const handle = openStoreForTest({
+      epicId: "epic-file-viewer",
+      userId: null,
+      factories: {
+        streamClientFactory: fakeStreamClientFactory,
+        laneSelection: null,
+      },
+      writeCommand: null,
+    });
+    handle.store.setState({
+      artifacts: {
+        allIds: ["docx-1", "fallback-1"],
+        byId: {
+          "docx-1": {
+            id: "docx-1",
+            kind: "file",
+            layout: "file",
+            title: "proposal.docx",
+            folderName: "proposal",
+            relativePath: "docs/proposal.docx",
+            parentId: null,
+            artifactRoomId: null,
+            createdAt: 0,
+            updatedAt: 0,
+            status: null,
+            createdManually: false,
+            object: {
+              sha256: "a".repeat(64),
+              byteLength: 100,
+              mediaType: "application/octet-stream",
+              status: "published",
+            },
+          },
+          "fallback-1": {
+            id: "fallback-1",
+            kind: "file",
+            layout: "file",
+            title: "report.pdf",
+            folderName: "report.pdf",
+            parentId: null,
+            artifactRoomId: null,
+            createdAt: 0,
+            updatedAt: 0,
+            status: null,
+            createdManually: false,
+            object: {
+              sha256: "b".repeat(64),
+              byteLength: 100,
+              mediaType: "application/octet-stream",
+              status: "published",
+            },
+          },
+        },
+      },
+    });
+    registry.acquire("epic-file-viewer", () => handle);
+    const wrapper = ({ children }: { readonly children: ReactNode }) => (
+      <EpicSessionContext.Provider value={handle}>
+        {children}
+      </EpicSessionContext.Provider>
+    );
+
+    const { result: direct } = renderHook(
+      () => ({
+        docx: useEpicFileArtifactViewer("docx-1"),
+        fallback: useEpicFileArtifactViewer("fallback-1"),
+      }),
+      { wrapper },
+    );
+    expect(direct.current).toEqual({ docx: "docx", fallback: "pdf" });
+
+    const { result: registered } = renderHook(() =>
+      useRegisteredEpicFileArtifactViewer("epic-file-viewer", "docx-1"),
+    );
+    expect(registered.current).toBe("docx");
   });
 });

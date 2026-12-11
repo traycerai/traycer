@@ -16,6 +16,7 @@ import {
   runEnvironmentMove,
   type EnvironmentMoveAcceptance,
   type EnvironmentMoveHost,
+  type EnvironmentMoveResult,
 } from "../environment-move-flow";
 
 const HOST_ID = "8f0c2a4e-5b1d-4c3e-9a7f-1e2d3c4b5a60";
@@ -31,6 +32,7 @@ const teamAcceptance: EnvironmentMoveAcceptance = {
   planHash: PLAN_HASH,
   keyChoices: [{ key: "variable:API_URL", choice: "stays" }],
   personal: null,
+  savesExecutables: false,
 };
 
 function teamStage(
@@ -115,6 +117,30 @@ function fakeCloud(
   return { cloud, sent, origin };
 }
 
+interface StepRun {
+  readonly move: Promise<EnvironmentMoveResult>;
+  readonly calls: HostCalls;
+  readonly sent: EnvironmentTransportRequest[];
+}
+
+/** A team give whose pre-acceptance step is `step`, given the sign-in it may end. */
+function moveWithStep(
+  step: (origin: { current: boolean }) => Promise<void>,
+): StepRun {
+  const { host, calls } = fakeHost(() => Promise.resolve(teamStage({})));
+  const { cloud, sent, origin } = fakeCloud({
+    status: 201,
+    body: { acceptanceId: ACCEPTANCE_ID },
+  });
+  const move = runEnvironmentMove(host, cloud, teamAcceptance, () =>
+    step(origin),
+  );
+  return { move, calls, sent };
+}
+
+/** A give, or a Move with nothing of the computer's to save first. */
+const NO_SAVES = async (): Promise<void> => undefined;
+
 describe("runEnvironmentMove", () => {
   it("stages, records the acceptance at authn, then starts the computer with it", async () => {
     const { host, calls } = fakeHost(() => Promise.resolve(teamStage({})));
@@ -123,13 +149,19 @@ describe("runEnvironmentMove", () => {
       body: { acceptanceId: ACCEPTANCE_ID },
     });
 
-    const result = await runEnvironmentMove(host, cloud, teamAcceptance);
+    const result = await runEnvironmentMove(
+      host,
+      cloud,
+      teamAcceptance,
+      NO_SAVES,
+    );
 
     expect(calls.stage).toEqual([
       {
         target: teamAcceptance.target,
         keyChoices: teamAcceptance.keyChoices,
         personal: null,
+        savesExecutables: false,
       },
     ]);
     expect(
@@ -159,6 +191,98 @@ describe("runEnvironmentMove", () => {
         acceptanceId: ACCEPTANCE_ID,
       },
     });
+  });
+
+  it("runs the pre-acceptance step after staging and before posting consent", async () => {
+    const events: string[] = [];
+    const { host: base } = fakeHost(() => {
+      events.push("stage");
+      return Promise.resolve(teamStage({}));
+    });
+    const { cloud } = fakeCloud(() => {
+      events.push("acceptance");
+      return { status: 201, body: { acceptanceId: ACCEPTANCE_ID } };
+    });
+    const host: EnvironmentMoveHost = {
+      ...base,
+      start: (request) => {
+        events.push("start");
+        return base.start(request);
+      },
+    };
+    await expect(
+      runEnvironmentMove(host, cloud, teamAcceptance, () => {
+        events.push("before");
+        return Promise.resolve();
+      }),
+    ).resolves.toMatchObject({ kind: "started" });
+    expect(events).toEqual(["stage", "before", "acceptance", "start"]);
+  });
+
+  it("does not run the pre-acceptance step when stage throws", async () => {
+    const failure = new Error("stage failed");
+    const { host } = fakeHost(() => Promise.reject(failure));
+    const { cloud, sent } = fakeCloud({
+      status: 201,
+      body: { acceptanceId: ACCEPTANCE_ID },
+    });
+    let called = false;
+    await expect(
+      runEnvironmentMove(host, cloud, teamAcceptance, () => {
+        called = true;
+        return Promise.resolve();
+      }),
+    ).rejects.toBe(failure);
+    expect(called).toBe(false);
+    expect(sent).toEqual([]);
+  });
+
+  it("does not run the pre-acceptance step when stage answers a changed plan", async () => {
+    const { host } = fakeHost(() =>
+      Promise.resolve(teamStage({ planHash: "c".repeat(64) })),
+    );
+    const { cloud, sent } = fakeCloud({
+      status: 201,
+      body: { acceptanceId: ACCEPTANCE_ID },
+    });
+    let called = false;
+    await expect(
+      runEnvironmentMove(host, cloud, teamAcceptance, () => {
+        called = true;
+        return Promise.resolve();
+      }),
+    ).resolves.toEqual({ kind: "plan_changed" });
+    expect(called).toBe(false);
+    expect(sent).toEqual([]);
+  });
+
+  it("posts nothing and rejects with the step's failure when the step throws", async () => {
+    const failure = new Error("save failed");
+    const { move, calls, sent } = moveWithStep(() => Promise.reject(failure));
+    await expect(move).rejects.toBe(failure);
+    expect(calls.stage).toHaveLength(1);
+    expect(sent).toEqual([]);
+    expect(calls.start).toEqual([]);
+  });
+
+  it("posts nothing and answers sign_in_changed when the sign-in ends during the saves", async () => {
+    const { move, calls, sent } = moveWithStep((origin) => {
+      origin.current = false;
+      return Promise.resolve();
+    });
+    await expect(move).resolves.toEqual({ kind: "sign_in_changed" });
+    expect(sent).toEqual([]);
+    expect(calls.start).toEqual([]);
+  });
+
+  it("posts nothing and answers sign_in_changed when the step fails after the sign-in ends", async () => {
+    const { move, calls, sent } = moveWithStep((origin) => {
+      origin.current = false;
+      return Promise.reject(new Error("save failed"));
+    });
+    await expect(move).resolves.toEqual({ kind: "sign_in_changed" });
+    expect(sent).toEqual([]);
+    expect(calls.start).toEqual([]);
   });
 
   it("stages a move into Personal against the read of Personal the sheet was drawn from", async () => {
@@ -196,19 +320,26 @@ describe("runEnvironmentMove", () => {
       body: { acceptanceId: ACCEPTANCE_ID },
     });
 
-    await runEnvironmentMove(host, cloud, {
-      hostId: HOST_ID,
-      target: { kind: "personal", environmentId: "env-me" },
-      planHash: PLAN_HASH,
-      keyChoices: [],
-      personal,
-    });
+    await runEnvironmentMove(
+      host,
+      cloud,
+      {
+        hostId: HOST_ID,
+        target: { kind: "personal", environmentId: "env-me" },
+        planHash: PLAN_HASH,
+        keyChoices: [],
+        personal,
+        savesExecutables: false,
+      },
+      NO_SAVES,
+    );
 
     expect(calls.stage).toEqual([
       {
         target: { kind: "personal", environmentId: "env-me" },
         keyChoices: [],
         personal,
+        savesExecutables: false,
       },
     ]);
   });
@@ -222,7 +353,12 @@ describe("runEnvironmentMove", () => {
       const { host, calls } = fakeHost(() => Promise.resolve(staged));
       const { cloud, sent } = fakeCloud({ status: 201, body: {} });
 
-      const result = await runEnvironmentMove(host, cloud, teamAcceptance);
+      const result = await runEnvironmentMove(
+        host,
+        cloud,
+        teamAcceptance,
+        NO_SAVES,
+      );
 
       expect(result).toEqual({ kind: "plan_changed" });
       expect(sent).toEqual([]);
@@ -236,7 +372,12 @@ describe("runEnvironmentMove", () => {
       const { host, calls } = fakeHost(() => Promise.resolve(teamStage({})));
       const { cloud } = fakeCloud({ status: 409, body: { code } });
 
-      const result = await runEnvironmentMove(host, cloud, teamAcceptance);
+      const result = await runEnvironmentMove(
+        host,
+        cloud,
+        teamAcceptance,
+        NO_SAVES,
+      );
 
       expect(result).toEqual({ kind: "refused" });
       expect(calls.start).toEqual([]);
@@ -247,7 +388,7 @@ describe("runEnvironmentMove", () => {
     const { host, calls } = fakeHost(() => Promise.resolve(teamStage({})));
     const { cloud } = fakeCloud({ status: 403, body: {} });
 
-    const run = runEnvironmentMove(host, cloud, teamAcceptance);
+    const run = runEnvironmentMove(host, cloud, teamAcceptance, NO_SAVES);
 
     await expect(run).rejects.toBeInstanceOf(EnvironmentCloudError);
     await expect(run).rejects.toMatchObject({ kind: "forbidden" });
@@ -269,7 +410,7 @@ describe("runEnvironmentMove", () => {
       return acceptance.promise;
     });
 
-    const move = runEnvironmentMove(host, cloud, teamAcceptance);
+    const move = runEnvironmentMove(host, cloud, teamAcceptance, NO_SAVES);
     await requested.promise;
     origin.current = false;
     acceptance.resolve({
@@ -300,7 +441,12 @@ describe("runEnvironmentMove", () => {
       },
     };
 
-    const result = await runEnvironmentMove(host, cloud, teamAcceptance);
+    const result = await runEnvironmentMove(
+      host,
+      cloud,
+      teamAcceptance,
+      NO_SAVES,
+    );
 
     expect(calls.start).toEqual([
       {
@@ -326,7 +472,12 @@ describe("runEnvironmentMove", () => {
     );
     const { cloud, sent } = fakeCloud({ status: 201, body: {} });
 
-    const result = await runEnvironmentMove(host, cloud, teamAcceptance);
+    const result = await runEnvironmentMove(
+      host,
+      cloud,
+      teamAcceptance,
+      NO_SAVES,
+    );
 
     expect(result).toEqual({ kind: "not_awaiting" });
     expect(sent).toEqual([]);

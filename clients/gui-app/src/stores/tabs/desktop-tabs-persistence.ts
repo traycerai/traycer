@@ -38,9 +38,15 @@ import {
   tabSourceRefs,
 } from "@/stores/tabs/source-refs";
 import type { SystemTab, TabRef } from "@/stores/tabs/types";
-import { isTracyPath, tracyPathname } from "@/lib/routes";
-import { useTracySurfaceStore } from "@/stores/bots/tracy-surface-store";
-import { TRACY_TAB_REF } from "@/stores/tabs/kinds/tracy";
+import { readDraftIdFromPath } from "@/lib/routes";
+import {
+  desktopLandingDraftPresentation,
+  desktopLandingSends,
+} from "@/lib/persist/landing-sends-port";
+import {
+  parseTabCustomizations,
+  parseTabGroups,
+} from "@/stores/tabs/tab-groups";
 
 const DEBOUNCE_MS = 100;
 
@@ -49,6 +55,7 @@ interface DesktopTabsPersistenceController {
   flush(): Promise<DesktopPerWindowStateUpdateAcknowledgement>;
   canApplySnapshot(snapshot: DesktopPerWindowSnapshot): boolean;
   commitAppliedSnapshot(snapshot: DesktopPerWindowSnapshot): void;
+  applyOrganizationLayout(snapshot: DesktopPerWindowSnapshot): void;
   hasPending(): boolean;
   dispose(): void;
 }
@@ -97,22 +104,59 @@ export function hydrateDesktopTabs(
   // reconstruction. A browser-local v1 marker is never allowed to select
   // focus after either desktop authority path wins.
   discardLegacyTabsSourceActiveSelection();
-  const layout =
+  let layout =
     compatible && hasPersistedV2Layout(snapshot.tabStripLayout)
       ? sanitizeDesktopLayout(
           migrateTabsPersistedState(snapshot.tabStripLayout),
         )
       : legacyDesktopLayout(snapshot, legacyHistoryRoute);
+  const savedRef = routeRef(routePath(snapshot.activeRoute ?? null));
+  if (
+    savedRef?.kind === "draft" &&
+    savedRef.id === snapshot.activeLandingDraftId &&
+    (layoutHomeIsActive(layout) || !refIsInLayout(layout, savedRef)) &&
+    tabSourceRefs().some(
+      (ref) => ref.kind === "draft" && ref.id === savedRef.id,
+    )
+  ) {
+    layout = focusLayoutRef(createLayoutItem(layout, savedRef), savedRef);
+  }
   tabCommandCoordinator.restoreHydratedLayout(layout);
-  const restoredRoute = restoreRoute(layout, snapshot.activeRoute ?? null);
+  const heldDraftId = heldDesktopDraftId(snapshot, savedRef);
+  const restoredRoute =
+    heldDraftId === undefined
+      ? restoreRoute(layout, snapshot.activeRoute ?? null)
+      : `/draft/${encodeURIComponent(heldDraftId)}`;
   pendingRestoredRoute = restoredRoute;
   return { route: restoredRoute, revision: snapshot.revision ?? 0 };
+}
+
+function heldDesktopDraftId(
+  snapshot: DesktopPerWindowSnapshot,
+  savedRef: TabRef | null,
+): string | undefined {
+  if (snapshot.pendingLandingDraftId !== undefined)
+    return snapshot.pendingLandingDraftId;
+  if (
+    savedRef?.kind === "draft" &&
+    savedRef.id === snapshot.activeLandingDraftId &&
+    desktopLandingSends() &&
+    desktopLandingDraftPresentation(savedRef.id, undefined) === "unavailable"
+  )
+    return savedRef.id;
+  return undefined;
 }
 
 export function consumeDesktopRestoredRoute(): string | null {
   const route = pendingRestoredRoute;
   pendingRestoredRoute = null;
   return route;
+}
+
+export function applyDesktopOrganizationLayout(
+  snapshot: DesktopPerWindowSnapshot,
+): void {
+  activeController?.applyOrganizationLayout(snapshot);
 }
 
 export function installDesktopTabsPersistence(
@@ -189,6 +233,7 @@ function createDesktopTabsPersistenceController(
   initialRevision: number,
 ): DesktopTabsPersistenceController {
   let activeRoute: string | null = null;
+  let organizationLayoutRevision = 0;
   let latestSequence = 0;
   let acknowledgedSequence = 0;
   // One floor spans negotiated handshake revisions, durable local write acks,
@@ -263,19 +308,24 @@ function createDesktopTabsPersistenceController(
       );
     }
     const projection = desktopLayoutJson(layout);
+    const organizationRevision = organizationLayoutRevision;
     const write = writeChain
       .catch(() => null)
       .then(async () => {
         const acknowledgement = await bridge.perWindowState.update({
           tabStripLayout: projection,
           activeRoute: route,
+          ...(organizationRevision === 0
+            ? {}
+            : { organizationLayoutRevision: organizationRevision }),
         });
         if (!isAcknowledgement(acknowledgement)) {
           throw new Error(
             "Desktop did not acknowledge a durable tab projection",
           );
         }
-        if (acknowledgement.revision <= revisionFloor) {
+        // Main can durably acknowledge an unchanged projection at the same revision.
+        if (acknowledgement.revision < revisionFloor) {
           throw new Error(
             "Desktop acknowledged a stale tab projection revision",
           );
@@ -315,11 +365,34 @@ function createDesktopTabsPersistenceController(
     flush,
     canApplySnapshot: (snapshot) =>
       (snapshot.revision ?? 0) > revisionFloor &&
+      (snapshot.organizationLayoutRevision ?? 0) >=
+        organizationLayoutRevision &&
       latestSequence === acknowledgedSequence,
+    applyOrganizationLayout: (snapshot) => {
+      const revision = snapshot.organizationLayoutRevision ?? 0;
+      if (revision <= organizationLayoutRevision) return;
+      organizationLayoutRevision = revision;
+      const layout = snapshot.tabStripLayout;
+      const organizations = isRecord(layout) ? layout : {};
+      useTabsStore.setState((state) => ({
+        groups: reconcileOrganizationRows(
+          state.groups,
+          parseTabGroups(organizations.groups),
+        ),
+        customizations: reconcileOrganizationRows(
+          state.customizations,
+          parseTabCustomizations(organizations.customizations),
+        ),
+      }));
+    },
     commitAppliedSnapshot: (snapshot) => {
       const revision = snapshot.revision ?? 0;
       if (revision <= revisionFloor) return;
       revisionFloor = revision;
+      organizationLayoutRevision = Math.max(
+        organizationLayoutRevision,
+        snapshot.organizationLayoutRevision ?? 0,
+      );
     },
     hasPending: () => pending,
     dispose: () => {
@@ -328,6 +401,22 @@ function createDesktopTabsPersistenceController(
       unsubscribe();
     },
   };
+}
+
+function reconcileOrganizationRows<
+  T extends { readonly organizationOwnerId?: string | null },
+>(
+  current: Readonly<Record<string, T>> | undefined,
+  saved: Readonly<Record<string, T>>,
+): Readonly<Record<string, T>> {
+  return Object.fromEntries([
+    ...Object.entries(current ?? {}).filter(
+      ([, row]) => typeof row.organizationOwnerId !== "string",
+    ),
+    ...Object.entries(saved).filter(
+      ([, row]) => typeof row.organizationOwnerId === "string",
+    ),
+  ]);
 }
 
 function hasPersistedV2Layout(
@@ -585,9 +674,6 @@ function routeForRef(layout: PersistedTabStripLayout, ref: TabRef): string {
       : `/epics/${encodeURIComponent(tab.epicId)}/${encodeURIComponent(tab.tabId)}`;
   }
   if (ref.kind === "draft") return `/draft/${encodeURIComponent(ref.id)}`;
-  if (ref.kind === "tracy") {
-    return tracyPathname(useTracySurfaceStore.getState().botId);
-  }
   // A `home` ref never reaches here: it is not a layout ref (`validRef` refuses
   // one) and not a source ref, so nothing this module walks can produce it.
   if (ref.kind === "home") return "/";
@@ -619,10 +705,7 @@ function routeRef(route: string | null): TabRef | null {
     const tabId = decodeRouteSegment(epicMatch[2]);
     return tabId === null ? null : { kind: "epic", id: tabId };
   }
-  if (pathname !== null && isTracyPath(pathname)) return TRACY_TAB_REF;
-  const draftMatch = pathname?.match(/^\/draft\/([^/]+)\/?$/);
-  if (draftMatch === null || draftMatch === undefined) return null;
-  const draftId = decodeRouteSegment(draftMatch[1]);
+  const draftId = pathname === null ? null : readDraftIdFromPath(pathname);
   return draftId === null ? null : { kind: "draft", id: draftId };
 }
 
@@ -640,7 +723,6 @@ function routeMatchesHydratedRef(route: string, ref: TabRef): boolean {
   if (ref.kind === "sample-workspace") return pathname === "/sample-workspace";
   if (ref.kind === "draft")
     return pathname === `/draft/${encodeURIComponent(ref.id)}`;
-  if (ref.kind === "tracy") return isTracyPath(pathname);
   if (ref.kind === "history")
     return pathname === "/epics" || pathname === "/epics/";
   return isSettingsRoutePath(pathname);

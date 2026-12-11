@@ -471,6 +471,7 @@ describe("host method poll policy table", () => {
             state: "running",
             attemptId: "8f0c2a4e-5b1d-4c3e-9a7f-1e2d3c4b5a60",
             acceptanceId: "c3d4e5f6-0718-4a29-8b3c-4d5e6f708192",
+            target: { kind: "personal" },
           },
         }),
       ),
@@ -493,22 +494,6 @@ describe("host method poll policy table", () => {
     const policy = HOST_METHOD_POLL_TABLE["host.getInstallationInfo"].poll;
     const intervalMs: number = policy.intervalMs;
     expect(intervalMs).toBe(10_000);
-  });
-
-  // The bot's subscription reads `bot.thread.list` again when its
-  // conversations move, so nothing reads it on a timer.
-  it("never polls bot.thread.list", () => {
-    const entry = HOST_METHOD_POLL_TABLE["bot.thread.list"];
-    expect(entry.mode).toBe("latest");
-    expect(entry.poll).toBeNull();
-  });
-
-  // A send mints a request: two identical sends must stay two messages, never
-  // coalesce into one, and nothing re-reads it on a timer.
-  it("runs bot.conversation.send as an unpolled fifo mutation", () => {
-    const entry = HOST_METHOD_POLL_TABLE["bot.conversation.send"];
-    expect(entry.mode).toBe("fifo");
-    expect(entry.poll).toBeNull();
   });
 
   it("consumes condition cache data as unknown", () => {

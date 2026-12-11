@@ -1,9 +1,11 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 /**
- * Per-device unread tracking for epic artifacts, persisted to localStorage so a
+ * Per-device unread tracking for epic artifacts, persisted on the device so a
  * user's read/unread view survives reloads and app restarts. Collaborators and
  * other devices each keep their own view of what's "new".
  *
@@ -50,7 +52,7 @@ export const ARTIFACT_READ_STATE_PERSIST_KEY = persistKey(
 );
 
 export const useArtifactReadStateStore = create<ArtifactReadState>()(
-  persist(
+  persistRouted(
     (set) => ({
       seedAtByEpic: {},
       lastSeenByArtifact: {},
@@ -106,7 +108,7 @@ export const useArtifactReadStateStore = create<ArtifactReadState>()(
     }),
     {
       ...basePersistOptions(ARTIFACT_READ_STATE_PERSIST_KEY),
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       // Persist only the data maps; actions come from the initializer on rehydrate.
       partialize: (state) => ({
         seedAtByEpic: state.seedAtByEpic,

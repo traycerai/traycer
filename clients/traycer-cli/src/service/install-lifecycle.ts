@@ -1,3 +1,4 @@
+import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import {
   releasedHostUpdateShutdown,
   updateShutdownDeferred,
@@ -253,7 +254,7 @@ export function createServiceInstallLifecycle(
   let strictUpdate =
     !options.force && options.shutdown?.shutdownMode === "require-cooperative";
   const swapLockRecovery = swapLockRecoveryFor(label);
-  let cooperativeStop: RestartStop | null = null;
+  let restartStop: RestartStop | null = null;
   let startPreparedWindowsTask: (() => Promise<void>) | null = null;
   const lifecycle: InstallHostLifecycle = {
     get swapLockRecovery() {
@@ -311,7 +312,7 @@ export function createServiceInstallLifecycle(
               onHostAddressed,
             }),
         );
-        cooperativeStop = stopped;
+        restartStop = stopped;
         if (hostRunningBeforeStop) {
           options.onWillStopHost?.();
           stopDispatched = true;
@@ -379,20 +380,34 @@ export function createServiceInstallLifecycle(
         process.platform === "darwin"
       ) {
         try {
-          await withServiceMutationAuthority(verifyMutationCapability, () => {
-            // Fired before a cooperative stop a busy host may still DENY;
-            // that denial is `HOST_BUSY`, which every caller routes to the
-            // park arm - the one exit that never reads the boundary.
-            if (options.onWillStopHost !== null) options.onWillStopHost();
-            stopDispatched = true;
-            // `externally-managed` says nothing about a process, so the
-            // route's own read is the only word on whether a host is being
-            // taken down here; see `onHostAddressed`.
-            return controller.stop(label, {
-              force: options.force,
-              onHostAddressed,
-            });
-          });
+          await withServiceMutationAuthority(
+            verifyMutationCapability,
+            async () => {
+              // Fired before a cooperative stop a busy host may still DENY;
+              // that denial is `HOST_BUSY`, which every caller routes to the
+              // park arm - the one exit that never reads the boundary.
+              if (options.onWillStopHost !== null) options.onWillStopHost();
+              stopDispatched = true;
+              // `externally-managed` says nothing about a process, so the
+              // route's own read is the only word on whether a host is being
+              // taken down here; see `onHostAddressed`.
+              if (options.command === "host update" && options.force) {
+                // Even if stop confirmation is lost, a new supervisor may
+                // already serve the old install. Abort recovery must spare it.
+                restartStop = { forcedRecycle: false };
+                restartStop = await controller.stopForRestart(label, {
+                  restartForUpdate: true,
+                  force: true,
+                  onHostAddressed,
+                });
+              } else {
+                await controller.stop(label, {
+                  force: options.force,
+                  onHostAddressed,
+                });
+              }
+            },
+          );
           state.stoppedBeforeSwap = true;
         } catch (cause) {
           if (isServiceMutationAuthorityError(cause)) throw cause;
@@ -415,19 +430,9 @@ export function createServiceInstallLifecycle(
      * Put back the host `beforeSwap` stopped, for a swap that was abandoned
      * between the two.
      *
-     * The SAME recycle route `afterSwap` takes after a resolved stop, not a
-     * plain start. An earlier version of this used `controller.start` on the
-     * reasoning that nothing was replaced so no new generation needs forcing
-     * onto the job. That reasoning was about the wrong thing: on macOS
-     * `stopService` waits on the HOST pid from `pid.json`, while the launchd
-     * job is the SUPERVISOR, which outlives its child by the whole post-mortem
-     * - so there is a window where the host is gone, the stop has returned,
-     * and launchd still considers the job running. A plain kickstart against a
-     * running job is a silent no-op (see `relaunchServiceAfterRestart` in
-     * `platforms/macos.ts`, which names this hazard). The recovery would then
-     * report success and leave the machine HOSTLESS on the old, untouched
-     * install - the worst outcome available to a refusal whose whole promise
-     * is that it changed nothing.
+     * Use the stop route's relaunch policy. A stop that suppressed launchd's
+     * restart needs a recycle while the old supervisor drains. A managed
+     * update that owes a restart may already have a healthy successor.
      *
      * Gated on TWO things, because `stoppedBeforeSwap` alone is not the
      * question. It is set whenever `controller.stop` was issued - and on
@@ -447,9 +452,8 @@ export function createServiceInstallLifecycle(
      * the claim committed on the host but its acknowledgement was lost, so the
      * route reported `unreachable` or `hung` - leaves that flag false while the
      * host goes on to finish the shutdown it already committed to. A committed
-     * claim cannot be released, the supervisor's clean-exit arm does not
-     * relaunch without a restart intent, and `withStopIntent` recorded reason
-     * `stop`, so no manager owes a comeback either. Gating the restore on
+     * claim cannot be released. An ordinary install's stop intent also tells
+     * the supervisor to stay down. Gating the restore on
      * success would therefore skip it in exactly the case where the host is
      * about to disappear and nothing else will bring it back.
      *
@@ -469,7 +473,7 @@ export function createServiceInstallLifecycle(
           async () =>
             controller.relaunchAfterRestart(
               label,
-              cooperativeStop ?? { forcedRecycle: true },
+              restartStop ?? { forcedRecycle: true },
             ),
         ),
       ).catch((cause: unknown) => {
@@ -482,7 +486,7 @@ export function createServiceInstallLifecycle(
       // state, `externally-managed` included - which does NOT mean nothing
       // starts there. That branch declines to re-register Desktop's
       // SMAppService label, but on darwin it still kickstarts it below
-      // (`relaunchAfterRestart` with `forcedRecycle` after a resolved stop,
+      // (`relaunchAfterRestart` with the stop policy after a resolved stop,
       // `controller.start` after a degraded one) and records
       // `postSwapAction: "start"`. A caller marking "restarting" here is
       // therefore naming a CLI-requested relaunch in the ordinary case; the
@@ -506,7 +510,7 @@ export function createServiceInstallLifecycle(
       // one of them has to stay reachable with a hook failure pending.
       const runPostSwapActuators = async (): Promise<void> => {
         if (strictUpdate) {
-          const stopped = cooperativeStop;
+          const stopped = restartStop;
           if (stopped === null) return;
           try {
             await withServiceMutationAuthority(verifyMutationCapability, () =>
@@ -624,22 +628,11 @@ export function createServiceInstallLifecycle(
             // with a completed install, a printed "starting service", and no
             // host until someone ran `host restart` by hand.
             //
-            // Which kickstart depends on what the stop PROVED, and the split
-            // is `stoppedBeforeSwap` exactly:
-            //   - the stop RESOLVED: the host child is proven gone, but its
-            //     supervisor can outlive it through the whole post-mortem
-            //     (stderr drain; crash-report scan after a forced kill), and
-            //     a plain kickstart against a job launchd still considers
-            //     running is a silent no-op - the machine would stay
-            //     hostless. Recycle (`kickstart -k`) instead: it starts a
-            //     stopped job and replaces a winding-down supervisor, and
-            //     the only thing it can kill is a supervisor whose child is
-            //     already dead (same reasoning as `stopServiceForRestart`).
-            //   - the stop THREW (degraded): a host MAY still be live and
-            //     was never asked/consented to die, so recycling would kill
-            //     live work. Plain kickstart: starts a genuinely stopped
-            //     job, silent no-op on a live one, which then picks the new
-            //     bytes up at its next restart.
+            // A resolved restart-owed stop can already have a healthy
+            // successor. Use the policy it returned. An ordinary stop
+            // suppressed the supervisor's comeback and needs a recycle
+            // while it drains. A degraded stop may have left live work,
+            // so only ask launchd to start the job if it is down.
             //
             // A failure must not abort the completed install - record it and
             // steer to doctor like every other post-swap error.
@@ -652,10 +645,11 @@ export function createServiceInstallLifecycle(
                     label,
                     async () =>
                       state.stoppedBeforeSwap
-                        ? controller.relaunchAfterRestart(label, {
-                            forcedRecycle: true,
-                          })
-                        : controller.start(label),
+                        ? controller.relaunchAfterRestart(
+                            label,
+                            restartStop ?? { forcedRecycle: true },
+                          )
+                        : controller.start(label, traycerDataRoot()),
                   );
                 })(),
               );
@@ -921,7 +915,7 @@ export function createBytesOnlyInstallLifecycle(
           publishHostStartAdoption,
           controller,
           label,
-          () => controller.start(label),
+          () => controller.start(label, traycerDataRoot()),
         ),
       ).catch((cause: unknown) => {
         throw reportRelaunchRefusedAfterInstallStop(label, cause);

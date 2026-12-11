@@ -10,6 +10,7 @@ import {
 } from "@tiptap/pm/model";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
+import { COMPOSER_PASTE_META } from "@/lib/composer/composer-authored-edit";
 import { readComposerContentFromClipboardData } from "@/lib/composer/composer-clipboard";
 import { normalizeComposerContent } from "@/lib/composer/composer-content-normalizer";
 import { sanitizeMarkdownHtml } from "@/lib/composer/markdown-paste";
@@ -69,7 +70,7 @@ export interface ChatPasteHandlerDeps {
   /**
    * Landing-only: validate a paste's inline-base64 images synchronously (decode,
    * MIME/5MB, budget), mint fresh ids for accepted ones, and START their
-   * background hash+`putImage`+rewrite-by-id jobs. Returns a verdict per image so
+   * background hash+`LandingImageWrite.put`+rewrite-by-id jobs. Returns a verdict per image so
    * the handler can insert the FULL content in document order — accepted images
    * kept in place as pending b64 nodes (fresh id), rejected ones dropped.
    * `null` on chat / new-conversation, where base64 nodes are inserted verbatim.
@@ -157,7 +158,7 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
       ): boolean => {
         const dispatchSlice = (sliceToDispatch: Slice): boolean => {
           const tr = view.state.tr.replaceSelection(sliceToDispatch);
-          view.dispatch(tr.scrollIntoView());
+          view.dispatch(tr.setMeta(COMPOSER_PASTE_META, true).scrollIntoView());
           return true;
         };
         // Landing only: native editor HTML (a plain Cmd+C of an image atom) also
@@ -256,7 +257,9 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
                 const tr = view.state.tr.insertText(
                   codeText.replace(/\r\n?/g, "\n"),
                 );
-                view.dispatch(tr.scrollIntoView());
+                view.dispatch(
+                  tr.setMeta(COMPOSER_PASTE_META, true).scrollIntoView(),
+                );
                 return true;
               }
 
@@ -289,6 +292,7 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
                 view.dispatch(
                   view.state.tr
                     .insertText(text.replace(/\r\n?/g, "\n"))
+                    .setMeta(COMPOSER_PASTE_META, true)
                     .scrollIntoView(),
                 );
                 return true;
@@ -306,7 +310,9 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
               );
               if (slashSlice !== null) {
                 const tr = view.state.tr.replaceSelection(slashSlice);
-                view.dispatch(tr.scrollIntoView());
+                view.dispatch(
+                  tr.setMeta(COMPOSER_PASTE_META, true).scrollIntoView(),
+                );
                 return true;
               }
               const existingSlashPaste = existingLeadingSlashCommandPaste(
@@ -319,7 +325,9 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
                   existingSlashPaste.text,
                   existingSlashPaste.pos,
                 );
-                view.dispatch(tr.scrollIntoView());
+                view.dispatch(
+                  tr.setMeta(COMPOSER_PASTE_META, true).scrollIntoView(),
+                );
                 return true;
               }
 
@@ -332,7 +340,9 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
               const tr = view.state.tr.replaceSelection(
                 normalizeSliceSoftBreaks(slice, view.state.schema),
               );
-              view.dispatch(tr.scrollIntoView());
+              view.dispatch(
+                tr.setMeta(COMPOSER_PASTE_META, true).scrollIntoView(),
+              );
               return true;
             },
             // Mirrors the `handlePaste` file-ownership guard above: a
@@ -488,7 +498,7 @@ function pasteComposerContent(view: EditorView, content: JsonContent): boolean {
   const tr = view.state.tr.replaceSelection(
     normalizeSliceSoftBreaks(slice, view.state.schema),
   );
-  view.dispatch(tr.scrollIntoView());
+  view.dispatch(tr.setMeta(COMPOSER_PASTE_META, true).scrollIntoView());
   return true;
 }
 
@@ -793,7 +803,7 @@ function showUnavailablePastedImageToast(removedCount: number): void {
       title: "Pasted image unavailable",
       message: null,
       code: null,
-      source: "Chat composer",
+      source: "Composer",
     },
   );
 }

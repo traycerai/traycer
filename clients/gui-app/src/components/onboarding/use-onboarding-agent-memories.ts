@@ -1,4 +1,3 @@
-import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import {
@@ -19,11 +18,25 @@ import {
   traycerStanding,
   type MemorySaveIo,
   type SaveEvidence,
+  type TraycerWriteEvidence,
 } from "@/components/onboarding/onboarding-memory-save";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
-import { useSettingsSave } from "@/hooks/environment/use-settings-save";
-import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
+import {
+  useEnvironmentCloud,
+  useEnvironmentCloudOperation,
+} from "@/hooks/environment/use-environment-cloud";
+import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  useEnvironmentStatusRead,
+  type EnvironmentRead,
+} from "@/hooks/environment/use-environment-reads";
+import {
+  personalHostStateOf,
+  personalSaveRefusedHere,
+} from "@/components/settings/personal/personal-page-status";
+import type { EnvironmentStatusResponse } from "@traycer/protocol/host/environment-schemas";
 import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mutation";
 import {
   useHostMethodSchemaVersion,
@@ -34,12 +47,11 @@ import { trackSettingChanged } from "@/lib/analytics";
 import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 import { providersListReportsNativeMemory } from "@/lib/providers/provider-native-memory";
-import { configMutationKeys, providersMutationKeys } from "@/lib/query-keys";
+import { providersMutationKeys } from "@/lib/query-keys";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 
 const AGENT_MEMORIES_GET = "config.agentMemories.get";
 const AGENT_MEMORIES_SET = "config.agentMemories.set";
-const SAVED_KINDS = ["agent_memory"] as const;
 /** The act's own cache entries, apart from every other reader of the same methods. */
 const ACT_IDENTITY = ["onboarding-agent-memories"];
 
@@ -102,8 +114,9 @@ export function useOnboardingAgentMemories(input: {
   readonly pickedHostId: string | null;
 }): OnboardingAgentMemories {
   const client = useOptionalHostClient();
-  const prepareSave = useSettingsSave(client, SAVED_KINDS);
   const cloudSource = useEnvironmentCloud();
+  const beginCloud = useEnvironmentCloudOperation();
+  const queryClient = useQueryClient();
   // The host the tour's binding addresses, read off the same client every
   // read and write below goes through.
   const readiness = useReactiveHostReadiness(client);
@@ -117,10 +130,15 @@ export function useOnboardingAgentMemories(input: {
   const nativeReadable = providersListReportsNativeMemory(
     useHostMethodSchemaVersion(hostId, "providers.list"),
   );
+  const hostUsable = input.hostUsable && readiness.canExecute;
+  // Settings' rule for the person's own settings: a computer too old for them,
+  // or one running a team's, takes no choice here.
+  const hostStatus = useEnvironmentStatusRead(client, hostId, hostUsable);
   const availability = memoryAvailability({
-    hostUsable: input.hostUsable && readiness.canExecute,
+    hostUsable,
     getSupported,
     setSupported,
+    hostStatus,
   });
   const ready = availability === "ready";
 
@@ -171,25 +189,6 @@ export function useOnboardingAgentMemories(input: {
   const providersQuery = useProvidersListForClient(client, {
     enabled: ready,
     subscribed: input.active,
-  });
-  const setTraycerMemories = useHostScopedMutationForClient(client, {
-    method: AGENT_MEMORIES_SET,
-    followSettingsSave: {
-      source: cloudSource,
-      follow: (request, sentOn, pressedOn) =>
-        prepareSave(
-          { method: AGENT_MEMORIES_SET, request },
-          sentOn.getActiveHostId(),
-          pressedOn,
-        ),
-      proposes: (answer) => answer.state !== "local_only",
-    },
-    mutationKey: configMutationKeys.agentMemoriesSet(),
-    // Reported on the act, beside the change it is about.
-    errorMessage: null,
-    // Every entry of the method on that host once the write settles: an
-    // answer from before it is out of date.
-    invalidateMethods: [AGENT_MEMORIES_GET],
   });
   // One observer for every provider. Each provider's write is its own request
   // and a provider is never written twice at once here (`save` does not
@@ -267,18 +266,7 @@ export function useOnboardingAgentMemories(input: {
         return reread.status === "success" ? reread.data : null;
       },
       lookUp: async () => (await statusRead.refetch()).data ?? null,
-      set: async () => {
-        try {
-          const answer = await setTraycerMemories.mutateAsync({
-            enabled: true,
-          });
-          if (answer.state !== "queued")
-            trackSettingChanged("agent-memories", "useTraycerMemories");
-          return answer;
-        } catch (error) {
-          return reportedSaveFailure(error) === null ? "unsent" : null;
-        }
-      },
+      set: (environmentId) => turnOnInConfiguration(target, environmentId),
       writeProvider: (row) => writeProvider(target, row),
       evidence: () =>
         evidenceRef.current.get(target.hostId) ?? NO_SAVE_EVIDENCE,
@@ -288,6 +276,52 @@ export function useOnboardingAgentMemories(input: {
         setEvidence(all);
       },
     };
+  }
+
+  /**
+   * Traycer memories on in `environmentId`, at the revision of the row read
+   * just before, on the person's own sign-in; the tour's computer is told to
+   * read it at once and every other learns it from the configuration. Unsent
+   * when the act's host changes during that read.
+   */
+  async function turnOnInConfiguration(
+    target: SaveTarget,
+    environmentId: string,
+  ): Promise<Exclude<TraycerWriteEvidence, { kind: "held" }> | "unsent"> {
+    if (cloudSource === null) return "unsent";
+    const send = beginCloud();
+    let outcome: Exclude<TraycerWriteEvidence, { kind: "held" }>;
+    try {
+      const { items } = await send("environment.configuration.items", {
+        environmentId,
+      });
+      if (!sendsTo(target)) return "unsent";
+      const row = items.find(
+        (item) => item.kind === "agent_memory" && item.key === "memory",
+      );
+      const answer = await send("environment.configuration.items.put", {
+        environmentId,
+        kind: "agent_memory",
+        key: "memory",
+        os: null,
+        value: { enabled: true },
+        revision: row?.revision ?? null,
+        from: null,
+      });
+      outcome =
+        answer.outcome === "saved"
+          ? { kind: "written", revision: answer.revision }
+          : { kind: "refused" };
+    } catch {
+      outcome = { kind: "failed" };
+    }
+    // A write whose answer was lost may still have landed.
+    invalidateConfigurationReads(queryClient, environmentId, [
+      "environment.configuration.items",
+    ]);
+    if (outcome.kind === "written")
+      trackSettingChanged("agent-memories", "useTraycerMemories");
+    return outcome;
   }
 
   async function writeProvider(
@@ -373,13 +407,26 @@ function memoryAvailability(input: {
   readonly hostUsable: boolean;
   readonly getSupported: boolean | null;
   readonly setSupported: boolean | null;
+  readonly hostStatus: EnvironmentRead<EnvironmentStatusResponse>;
 }): OnboardingMemoryAvailability {
   if (!input.hostUsable) return "host-unavailable";
-  // Both, because they negotiate independently: a host that can read the
-  // setting but not write it would take a choice and save nothing.
-  if (input.getSupported === false || input.setSupported === false)
+  const { hostStatus } = input;
+  // Both methods, because they negotiate independently: a host that can read
+  // the setting but not write it would take a choice and save nothing. And
+  // Settings' rule: no choice on a computer too old for these settings or
+  // running a team's.
+  if (
+    input.getSupported === false ||
+    input.setSupported === false ||
+    personalSaveRefusedHere(personalHostStateOf(hostStatus))
+  )
     return "unsupported";
-  if (input.getSupported === null || input.setSupported === null)
+  if (
+    input.getSupported === null ||
+    input.setSupported === null ||
+    hostStatus.supported === null ||
+    (hostStatus.supported && hostStatus.data === null && !hostStatus.isError)
+  )
     return "checking";
   return "ready";
 }

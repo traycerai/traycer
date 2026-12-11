@@ -14,13 +14,16 @@ import {
   providersAwaitLoginRequestSchema,
   providersAwaitLoginResponseSchema,
   providersAwaitLoginResponseSchemaV24,
+  providersAwaitLoginResponseSchemaV26,
   providersStartLoginRequestSchemaV15,
   providersStartLoginResponseSchemaV15,
+  providersStartLoginResponseSchemaV17,
   type ProvidersAwaitLoginRequest,
   type ProvidersAwaitLoginResponse,
   type ProviderLoginSignInRequest,
   type ProvidersStartLoginRequestV15,
   type ProvidersStartLoginResponseV15,
+  type ProvidersStartLoginResponseV17,
 } from "@traycer/protocol/host/provider-schemas";
 import {
   decodeResponsePayload,
@@ -31,6 +34,7 @@ const startRegistry = hostRpcRegistry["providers.startLogin"];
 const awaitRegistry = hostRpcRegistry["providers.awaitLogin"];
 const startV15 = { major: 1, minor: 5 } as const;
 const startV16 = { major: 1, minor: 6 } as const;
+const startV18 = { major: 1, minor: 8 } as const;
 const awaitV24 = { major: 2, minor: 4 } as const;
 const awaitV25 = { major: 2, minor: 5 } as const;
 const awaitV10 = { major: 1, minor: 0 } as const;
@@ -848,8 +852,8 @@ const awaitResponseV10DownCases = [
 }>;
 
 describe("provider login targets and outcomes", () => {
-  it("advertises start 1.6 and upgrades older ordinary starts unchanged", () => {
-    expect(startRegistry[1].latestMinor).toBe(6);
+  it("advertises start 1.8 and upgrades older ordinary starts to the default sign-in method", () => {
+    expect(startRegistry[1].latestMinor).toBe(8);
     const ordinary = providersStartLoginRequestSchemaV15.parse({
       providerId: "codex",
       profileId: "listed-profile",
@@ -859,6 +863,35 @@ describe("provider login targets and outcomes", () => {
     expect(
       upgradeRequestToVersion(startRegistry, startV15, startV16, ordinary),
     ).toEqual(ordinary);
+    expect(
+      upgradeRequestToVersion(startRegistry, startV15, startV18, ordinary),
+    ).toEqual({ ...ordinary, antigravityMethod: null });
+  });
+
+  it("keeps the attempt capability through 1.7 and safely bridges 1.6", () => {
+    const current = { major: 1, minor: 7 } as const;
+    for (const acceptsCode of [true, false, null]) {
+      const currentBody = providersStartLoginResponseSchemaV17.parse({
+        ...startV15Projection,
+        acceptsCode,
+      });
+      expect(currentBody.acceptsCode).toBe(acceptsCode);
+      const older = providersStartLoginResponseSchemaV15.parse(currentBody);
+      expect(older).not.toHaveProperty("acceptsCode");
+      const upgraded = decodeResponsePayload<ProvidersStartLoginResponseV17>(
+        startRegistry,
+        current,
+        startV16,
+        older,
+        "response-fixture",
+        "providers.startLogin",
+      );
+      expect(upgraded.acceptsCode).toBeNull();
+    }
+    expect(
+      providersStartLoginResponseSchemaV17.safeParse(startV15Projection)
+        .success,
+    ).toBe(false);
   });
 
   it("validates detached target, refusal, outcome, and default cases", () => {
@@ -953,8 +986,10 @@ describe("provider login targets and outcomes", () => {
       { kind: "target-refused", reason: "target-unavailable" },
       { kind: "target-refused", reason: "target-removed" },
       { kind: "target-refused", reason: "offer-refused" },
+      { kind: "target-refused", reason: "profile-sign-out-in-progress" },
       { kind: "staged-for-leave", profileId: "folder-alias" },
       { kind: "signed-in", profileId: "local-profile" },
+      { kind: "signed-in", profileId: "local-profile", restoredExisting: true },
       { kind: "already-signed-in", profileId: "destination-profile" },
     ] as const;
     for (const outcome of outcomes) {
@@ -988,6 +1023,58 @@ describe("provider login targets and outcomes", () => {
     });
     expect(malformedOutcome.profileOutcome).toBeNull();
     expect(malformedOutcome.state).toBeNull();
+  });
+
+  it("keeps restoration evidence in 2.7 while 2.6 ignores it", () => {
+    const answer = {
+      state: null,
+      profileOutcome: {
+        kind: "signed-in",
+        profileId: "record",
+        restoredExisting: true,
+      },
+      profileOutcomeEnvironmentId: "environment",
+    };
+    expect(
+      providersAwaitLoginResponseSchema.parse(answer).profileOutcome,
+    ).toEqual(answer.profileOutcome);
+    expect(
+      providersAwaitLoginResponseSchemaV26.parse(answer).profileOutcome,
+    ).toEqual({ kind: "signed-in", profileId: "record" });
+    for (const minor of [6, 7] as const) {
+      const decoded = decodeResponsePayload<ProvidersAwaitLoginResponse>(
+        awaitRegistry,
+        { major: 2, minor: 7 },
+        { major: 2, minor },
+        answer,
+        "response-fixture",
+        "providers.awaitLogin",
+      );
+      expect(decoded.profileOutcome).toEqual(
+        minor === 7
+          ? answer.profileOutcome
+          : { kind: "signed-in", profileId: "record" },
+      );
+    }
+    expect(
+      providersAwaitLoginResponseSchema.parse({
+        state: null,
+        profileOutcome: { kind: "signed-in", profileId: "record" },
+      }).profileOutcome,
+    ).toEqual({ kind: "signed-in", profileId: "record" });
+    const blocked = {
+      state: null,
+      profileOutcome: {
+        kind: "target-refused",
+        reason: "profile-sign-out-in-progress",
+      },
+    };
+    expect(
+      providersAwaitLoginResponseSchema.parse(blocked).profileOutcome,
+    ).toEqual(blocked.profileOutcome);
+    expect(
+      providersAwaitLoginResponseSchemaV26.parse(blocked).profileOutcome,
+    ).toBeNull();
   });
 
   it.each(startRequestDownCases)("$name", (testCase) => {

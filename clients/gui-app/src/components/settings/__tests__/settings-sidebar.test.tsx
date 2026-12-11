@@ -1,3 +1,5 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactElement, ReactNode } from "react";
 import {
   SettingsSidebar,
   type SettingsSidebarVariant,
@@ -31,11 +33,23 @@ import {
   act,
   cleanup,
   fireEvent,
-  render,
+  render as testingRender,
   screen,
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+function render(ui: ReactElement) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  function Wrapper({ children }: { readonly children: ReactNode }) {
+    return (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+  }
+  return testingRender(ui, { wrapper: Wrapper });
+}
 
 // The sidebar's host group is headed by the one host switcher, which composes
 // several host-runtime hooks. This suite is about NAVIGATION, so it mocks at
@@ -95,7 +109,7 @@ vi.mock(
     }),
   }),
 );
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({ data: undefined }),
 }));
 vi.mock("@/components/settings/move-sheet", () => ({
@@ -128,18 +142,14 @@ vi.mock("@/components/settings/host-scope/add-host-dialog", () => ({
 
 // The sidebar now opts into the liveness poll directly (see
 // `useRegisteredHostsPollLiveness` in `settings-sidebar.tsx`). This suite
-// mocks `useHostScope` wholesale and renders no `QueryClientProvider`, so the
-// real hook — which calls `useQuery` unconditionally — would throw for want
-// of a query client. It is also irrelevant to navigation, which is what this
-// suite is about.
+// mocks `useHostScope` wholesale; the liveness poll is irrelevant to navigation.
 vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
   useRegisteredHostsPollLiveness: () => undefined,
 }));
 
 // Same reasoning, one hook later: the picker now resolves each row's update
 // badge through `useFleetUpdateViews`, which owns a `useQuery` for the fleet
-// sweep and therefore needs a query client this navigation suite deliberately
-// does not mount. Stubbed to the "nothing observed" answer — which is also the
+// sweep. Stubbed to the "nothing observed" answer — which is also the
 // honest production answer for a fleet with no borrowable sessions, so the
 // rows this suite asserts on render exactly as they would there.
 //
@@ -154,9 +164,8 @@ vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
 // `UNKNOWN_FLEET_UPDATE_VIEW` is that no caller, test or otherwise, writes one
 // of these by hand.
 // The environment label resolver is a per-host query hook (Tracy Bots);
-// mocked here for the same reason the fleet views are: this suite mounts no
-// QueryClient and the label is not what it tests.
-vi.mock("@/hooks/bots/use-host-environment-labels", () => ({
+// mocked here because the label is not what this suite tests.
+vi.mock("@/hooks/environment/use-host-environment-labels", () => ({
   useHostEnvironmentLabelResolver: () => () => null,
 }));
 vi.mock("@/hooks/host/use-fleet-update-views", async () => {

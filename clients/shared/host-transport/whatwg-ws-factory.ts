@@ -36,7 +36,7 @@ class WhatwgWebSocket implements WebSocketLike {
   onerror: ((event: WebSocketErrorEvent) => void) | null = null;
   onclose: ((event: WebSocketCloseEvent) => void) | null = null;
 
-  private readonly nativeCtor: typeof WebSocket;
+  private readonly makeSocket: (url: string) => WebSocket;
   private readonly url: string;
   private readonly ticket: DialTicket;
   readonly dialStarted: Promise<void>;
@@ -44,11 +44,16 @@ class WhatwgWebSocket implements WebSocketLike {
   /** Guards against emitting a second close for a socket already given up on. */
   private closeRequested = false;
 
-  constructor(url: string, priority: DialPriority) {
+  constructor(
+    url: string,
+    priority: DialPriority,
+    makeSocket: (url: string) => WebSocket,
+  ) {
     // Resolved BEFORE queueing, so a runtime with no WebSocket global still
     // fails synchronously out of `create()` exactly as it did before the gate
     // existed - rather than throwing later, inside a microtask nobody awaits.
-    this.nativeCtor = resolveNativeWebSocketCtor();
+    resolveNativeWebSocketCtor();
+    this.makeSocket = makeSocket;
     this.url = url;
     this.ticket = hostDialGate.acquire(priority, () => {
       this.dial();
@@ -59,7 +64,7 @@ class WhatwgWebSocket implements WebSocketLike {
   private dial(): void {
     let native: WebSocket;
     try {
-      native = new this.nativeCtor(this.url);
+      native = this.makeSocket(this.url);
     } catch (cause) {
       // A URL the platform rejects. Before the gate this threw synchronously
       // out of `create()`; there is no caller frame left to throw into now, so
@@ -136,7 +141,22 @@ class WhatwgWebSocket implements WebSocketLike {
 export function createWhatwgWebSocketFactory(): IWebSocketFactory {
   return {
     create(url: string, priority: DialPriority): WebSocketLike {
-      return new WhatwgWebSocket(url, priority);
+      const NativeWebSocket = resolveNativeWebSocketCtor();
+      return new WhatwgWebSocket(
+        url,
+        priority,
+        (address) => new NativeWebSocket(address),
+      );
+    },
+  };
+}
+
+export function createWhatwgWebSocketFactoryWith(
+  makeSocket: (url: string) => WebSocket,
+): IWebSocketFactory {
+  return {
+    create(url: string, priority: DialPriority): WebSocketLike {
+      return new WhatwgWebSocket(url, priority, makeSocket);
     },
   };
 }

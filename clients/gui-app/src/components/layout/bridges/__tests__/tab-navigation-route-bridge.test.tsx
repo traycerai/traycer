@@ -14,10 +14,6 @@ import {
   tabNavigationController,
 } from "@/lib/tab-navigation";
 import { STARTUP_NAVIGATION_INTENT_KEY } from "@/lib/host/startup-navigation-intent";
-import {
-  historyEntryIdentity,
-  takeTracyPlaceStep,
-} from "@/lib/bots/tracy-place-traversal";
 import { withOverlayCleared } from "@/lib/system-tab-overlay-search";
 import { useTabsStore } from "@/stores/tabs/store";
 import * as DesktopTabsPersistence from "@/stores/tabs/desktop-tabs-persistence";
@@ -76,6 +72,9 @@ const testState = vi.hoisted(() => ({
 }));
 
 vi.mock("@tanstack/react-router", () => ({
+  useRouterState: (options: {
+    select: (state: { location: typeof testState.routerLocation }) => string;
+  }) => options.select({ location: testState.routerLocation }),
   useRouter: () => ({
     navigate: testState.navigate,
     options: { parseSearch: testState.parseSearch },
@@ -332,48 +331,6 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
       useTabsStore.getState().systemTabs.settings?.lastPath,
       "the extra menu marker must not change which path the settings tab opens to",
     ).toBe("/settings/host");
-  });
-
-  it("declares the restored Tracy route a landing the surface takes once", () => {
-    seedRestoredRoute("/bot/bot-a?view=activity");
-
-    render(<TabNavigationRouteBridge />);
-
-    const identity = historyEntryIdentity(testState.historyLocation);
-    expect(takeTracyPlaceStep(identity)).toBe(true);
-    expect(takeTracyPlaceStep(identity)).toBe(false);
-  });
-
-  it("declares nothing when the restored route is not Tracy's", () => {
-    seedRestoredRoute("/restored?tab=1");
-
-    render(<TabNavigationRouteBridge />);
-
-    expect(
-      takeTracyPlaceStep(historyEntryIdentity(testState.historyLocation)),
-    ).toBe(false);
-  });
-
-  it("restores nothing, and declares no landing, under an explicit startup navigation intent", () => {
-    testState.hydrated = false;
-    seedRestoredRoute("/bot/bot-a?view=activity");
-    const { rerender } = render(<TabNavigationRouteBridge />);
-    testState.routerLocation = {
-      pathname: "/settings/host",
-      search: {},
-      searchStr: "",
-      state: { [STARTUP_NAVIGATION_INTENT_KEY]: true },
-    };
-
-    act(() => {
-      testState.hydrated = true;
-      rerender(<TabNavigationRouteBridge />);
-    });
-
-    expect(testState.replaceCalls).toEqual([]);
-    expect(
-      takeTracyPlaceStep(historyEntryIdentity(testState.historyLocation)),
-    ).toBe(false);
   });
 
   it("still restores the desktop route when a cold launch redirects itself to / before hydration", () => {

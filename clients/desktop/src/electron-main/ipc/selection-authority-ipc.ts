@@ -21,6 +21,7 @@ import { MutableBearerLease } from "@traycer-clients/shared/auth/bearer-source";
  */
 import { app } from "electron";
 import {
+  fleetConfirmsHostAbsent,
   parseSelectionAttachRequest,
   parseSelectionAttachSeq,
   parseSelectionEvidenceReport,
@@ -62,6 +63,9 @@ import {
 import { onHostControllerStatusBroadcast } from "./host-controller-status-broadcast";
 import type { RunnerIpcBridge } from "./runner-ipc-bridge";
 import type { FleetRefreshOutcome } from "@traycer-clients/shared/platform/runner-host";
+
+const PRUNE_RETRY_BASE_MS = 1_000;
+const PRUNE_RETRY_MAX_MS = 30_000;
 
 const authorityLog: AuthorityLog = {
   debug: (message, detail) => {
@@ -111,6 +115,18 @@ export function registerSelectionAuthorityIpc(bridge: RunnerIpcBridge): void {
     readStatus: () => bridge.options.hostController.getStatus(),
     log: authorityLog,
   });
+  const desktopState = bridge.options.desktopState;
+  const preferredHostRetirementCutoff = (accountId: string): number | null =>
+    identity.current().identityKey === accountId
+      ? desktopState === undefined
+        ? 0
+        : desktopState.accountChoiceRetirementCutoff(accountId)
+      : null;
+  const preferredStore = new DesktopPreferredHostStore(
+    resolvePreferredHostFilePath(),
+    log,
+  );
+  preferredStore.fenceByRetirement(preferredHostRetirementCutoff);
   const engine = new SelectionAuthorityEngineImpl({
     fleet,
     identity,
@@ -118,10 +134,9 @@ export function registerSelectionAuthorityIpc(bridge: RunnerIpcBridge): void {
       bridge.options.hostController,
     ),
     localOutage,
-    preferredStore: new DesktopPreferredHostStore(
-      resolvePreferredHostFilePath(),
-      authorityLog,
-    ),
+    preferredStore,
+    preferenceRetiredByCredentials: true,
+    preferredHostRetirementCutoff,
     clock: systemAuthorityClock,
     newIncarnationId: createIncrementingIncarnationIds(),
     log: authorityLog,
@@ -129,6 +144,49 @@ export function registerSelectionAuthorityIpc(bridge: RunnerIpcBridge): void {
     poolConfigured: config.poolBaseUrl.length > 0,
   });
 
+  if (desktopState !== undefined) {
+    // Every account, not just the current one: a sign-out deletes the
+    // account's choice from the file, not only from what is served. A prune
+    // the file refused is tried again, each time against the live record.
+    let pruneRetry: NodeJS.Timeout | null = null;
+    let pruneAttempt = 0;
+    const pruneRetiredChoices = (): void => {
+      if (pruneRetry !== null) clearTimeout(pruneRetry);
+      pruneRetry = null;
+      if (
+        preferredStore.pruneRetired((accountId) =>
+          desktopState.accountChoiceRetirementCutoff(accountId),
+        )
+      ) {
+        pruneAttempt = 0;
+        return;
+      }
+      const delay = Math.min(
+        PRUNE_RETRY_MAX_MS,
+        PRUNE_RETRY_BASE_MS * 2 ** Math.min(pruneAttempt, 5),
+      );
+      pruneAttempt += 1;
+      pruneRetry = setTimeout(pruneRetiredChoices, delay);
+    };
+    pruneRetiredChoices();
+    bridge.disposeFns.push(
+      () => {
+        if (pruneRetry !== null) clearTimeout(pruneRetry);
+      },
+      desktopState.onRetirementLifetimeChanged(() => {
+        pruneRetiredChoices();
+        engine.reloadPreferredHost();
+      }),
+      desktopState.onChange((change) => {
+        if (change.kind === "ledger-ready") engine.reloadPreferredHost();
+      }),
+    );
+  }
+
+  bridge.pinHostAbsentFromCompleteFleet = (hostId) =>
+    fleetConfirmsHostAbsent(engine.snapshot().fleetMembership, hostId);
+  bridge.selectionSnapshot = () => engine.snapshot();
+  bridge.notifySelectionPlacementChanged();
   registerAttachSeqSync(bridge, engine);
   registerInvokes(bridge, engine);
   registerFleetRefresh(bridge, fleet);
@@ -354,9 +412,11 @@ function registerFanOut(
 ): void {
   const subscriptions = [
     engine.onSelectionChanged((event) => {
+      bridge.notifySelectionPlacementChanged();
       bridge.fanOut(SelectionAuthorityChannels.event.selectionChanged, event);
     }),
     engine.onLeasesChanged((event) => {
+      bridge.notifySelectionPlacementChanged();
       bridge.fanOut(SelectionAuthorityChannels.event.leasesChanged, event);
     }),
     engine.onReattachRequired((event) => {

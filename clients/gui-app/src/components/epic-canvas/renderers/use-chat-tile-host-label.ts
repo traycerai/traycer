@@ -5,8 +5,8 @@ import {
   UNNAMED_HOST_LABEL,
   type HostReachability,
 } from "@/hooks/agent/use-host-reachability";
-import { useEnvironmentHostLists } from "@/hooks/bots/use-environment-host-lists-query";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import {
   authorizesCloudCapability,
   useAuthStore,

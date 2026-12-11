@@ -10,8 +10,10 @@
  * NOT persisted — it is a transient reading mode, not a layout preference.
  */
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 /** Wide enough for the list + a word-wrapped markdown diff side by side. */
 export const DEFAULT_ARTIFACT_VERSION_HISTORY_PANEL_WIDTH_PX = 560;
@@ -39,7 +41,7 @@ const PERSIST_KEY = persistKey(STORE_KEYS.artifactVersionHistoryPanel);
 
 export const useArtifactVersionHistoryPanelStore =
   create<ArtifactVersionHistoryPanelStore>()(
-    persist(
+    persistRouted(
       (set) => ({
         panelWidthPx: DEFAULT_ARTIFACT_VERSION_HISTORY_PANEL_WIDTH_PX,
 
@@ -52,7 +54,7 @@ export const useArtifactVersionHistoryPanelStore =
       }),
       {
         ...basePersistOptions(PERSIST_KEY),
-        storage: createJSONStorage(() => window.localStorage),
+        storage: createJSONStorage(() => preferenceStorage),
         partialize: (state) => ({ panelWidthPx: state.panelWidthPx }),
         merge: (persisted, current) => {
           const widthPx =

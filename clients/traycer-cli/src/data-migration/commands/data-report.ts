@@ -1,3 +1,4 @@
+import { lstatSync, opendirSync } from "node:fs";
 import {
   phaseHoldsStartupBarrier,
   phaseIsPostActivation,
@@ -91,7 +92,7 @@ export function impactLines(presentation: SessionImpactPresentation): string[] {
     `  ${String(continuing.length)} expected to continue (${String(withFallback.length)} of them fall back to a new provider session if continuing fails)`,
     `  ${String(fresh.length)} continue in a new provider session rebuilt from their visible history`,
     `  ${String(unknown.length)} are held at first use until you start a new agent for them`,
-    "A new provider session keeps the chat history Traycer shows but loses provider-only state (todos, permissions, background tasks). Provider files are copied unchanged.",
+    "A new provider session keeps the conversation history Traycer shows but loses provider-only state (todos, permissions, background tasks). Provider files are copied unchanged.",
   ];
   const affected = sessions.filter(
     (session) =>
@@ -120,6 +121,27 @@ export function impactLines(presentation: SessionImpactPresentation): string[] {
  * never becomes authoritative again.
  */
 export function nextStepLines(journal: MigrationJournal): string[] {
+  return stepsFor(journal, rolledBackCopyPresent(journal));
+}
+
+function rolledBackCopyPresent(journal: MigrationJournal): boolean {
+  if (journal.phase !== "rolled-back" || journal.copyManifest === null)
+    return false;
+  const path = journal.destination.path;
+  try {
+    if (!lstatSync(path).isDirectory()) return false;
+    const dir = opendirSync(path);
+    try {
+      return dir.readSync() !== null;
+    } finally {
+      dir.closeSync();
+    }
+  } catch {
+    return false;
+  }
+}
+
+function stepsFor(journal: MigrationJournal, hasCopy: boolean): string[] {
   const id = journal.id;
   if (journal.phase === "planned") {
     return [
@@ -159,7 +181,7 @@ export function nextStepLines(journal: MigrationJournal): string[] {
       `  traycer data cleanup ${id}   after checking Traycer works, permanently delete the old folder ${journal.source.path}`,
     ];
   }
-  if (journal.phase === "rolled-back") {
+  if (journal.phase === "rolled-back" && hasCopy) {
     return [
       `  traycer data cleanup ${id}   delete the unused copy in ${journal.destination.path} (your data stays in ${journal.source.path})`,
     ];
@@ -167,10 +189,30 @@ export function nextStepLines(journal: MigrationJournal): string[] {
   return [];
 }
 
+export const DISCARD_LEFTOVERS =
+  "The planned move was discarded, but Traycer could not remove what it left in Windows:";
+export const FINISH_DISCARD =
+  "Run `traycer data recover` to finish the discard.";
+
 /** What a stopped engine run means for the user, with the actions valid now. */
 export function stoppedOutcome(
   result: Extract<EngineResult, { kind: "stopped" }>,
   prefix: readonly string[],
+): DataCommandOutcome {
+  return reportStoppedOutcome(result, prefix, null);
+}
+
+export function stoppedCleanupOutcome(
+  result: Extract<EngineResult, { kind: "stopped" }>,
+  prefix: readonly string[],
+): DataCommandOutcome {
+  return reportStoppedOutcome(result, prefix, "Cleanup stopped.");
+}
+
+function reportStoppedOutcome(
+  result: Extract<EngineResult, { kind: "stopped" }>,
+  prefix: readonly string[],
+  headline: string | null,
 ): DataCommandOutcome {
   const lines = [...prefix];
   if (result.blockers.length > 0) {
@@ -178,7 +220,17 @@ export function stoppedOutcome(
     lines.push(...blockerLines(result.blockers));
   }
   const journal = result.journal;
+  const discardRemovalFailed =
+    journal?.phase === "rolled-back" &&
+    journal.rollbackFromPhase === null &&
+    result.blockers.some(
+      (blocker) =>
+        blocker.code === "move-task-delete-failed" ||
+        blocker.code === "move-task-unrecognized",
+    );
+  if (discardRemovalFailed) lines.push(FINISH_DISCARD);
   if (journal !== null) {
+    const hasCopy = rolledBackCopyPresent(journal);
     // A changed source never matches the frozen inventory again, so
     // continuing would stop the same way: rollback is the only way out.
     const sourceChanged =
@@ -190,6 +242,15 @@ export function stoppedOutcome(
           ? "Traycer stays stopped until this move is rolled back."
           : "Traycer stays stopped until this move is continued or rolled back.",
       );
+    } else if (
+      journal.phase === "rolled-back" &&
+      journal.rollbackFromPhase !== null
+    ) {
+      lines.push(
+        hasCopy
+          ? "Choose an empty folder for the next move, or clean up the unused copy first."
+          : "Run the move again when you're ready.",
+      );
     } else if (phaseIsPostActivation(journal.phase)) {
       lines.push(`Traycer uses ${journal.destination.path}.`);
     }
@@ -197,17 +258,43 @@ export function stoppedOutcome(
       ? [
           `  traycer data recover --rollback   put everything back in ${journal.source.path}`,
         ]
-      : nextStepLines(journal);
+      : stepsFor(journal, hasCopy);
     if (next.length > 0) lines.push("Next:", ...next);
   }
-  const message =
-    result.reason === "damaged"
-      ? "a Traycer data record is damaged; see `traycer data status`"
-      : result.reason === "conflict"
-        ? "something changed outside Traycer; nothing was overwritten"
-        : result.reason === "failed"
-          ? "the operation stopped before finishing; run `traycer data status`"
-          : "the operation cannot continue yet";
+  let message: string;
+  if (headline !== null) {
+    message = headline;
+  } else if (discardRemovalFailed) {
+    message = DISCARD_LEFTOVERS;
+  } else if (
+    journal?.phase === "rolled-back" &&
+    journal.rollbackFromPhase !== null
+  ) {
+    message =
+      result.hostRunning === true
+        ? `The move was undone. Traycer is running from ${journal.source.path}.`
+        : `The move was undone. Traycer's data is in ${journal.source.path}.`;
+  } else if (result.blockers.some((blocker) => blocker.code === "cancelled")) {
+    message = "The move was cancelled.";
+  } else {
+    switch (result.reason) {
+      case "session-impact-changed":
+        message = "the affected sessions changed during the move";
+        break;
+      case "damaged":
+        message = "a Traycer data record is damaged; see `traycer data status`";
+        break;
+      case "conflict":
+        message = "something changed outside Traycer; nothing was overwritten";
+        break;
+      case "failed":
+        message =
+          "the operation stopped before finishing; run `traycer data status`";
+        break;
+      default:
+        message = "the operation cannot continue yet";
+    }
+  }
   return failed(
     CLI_ERROR_CODES.DATA_MIGRATION_BLOCKED,
     message,

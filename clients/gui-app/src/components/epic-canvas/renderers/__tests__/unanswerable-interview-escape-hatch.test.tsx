@@ -47,6 +47,7 @@ import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state"
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
+import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 
 const EMPTY_BACKGROUND_STOP_TASK_IDS: ReadonlySet<string> = new Set();
 
@@ -86,6 +87,7 @@ function render(ui: ReactElement) {
         <LazyMotion features={domAnimation}>{ui}</LazyMotion>
       </TooltipProvider>
     </TabHostProvider>,
+    { wrapper: WithTestQueryClient },
   );
 }
 
@@ -101,9 +103,11 @@ function props(
     runtime: { snapshotLoaded: true },
     access: {
       isViewer: false,
+      sandboxesReadOnly: false,
       isCopy: false,
       canAct,
       readOnlyNotice: null,
+      messageInput: true,
     },
     turn: {
       activeTurnStatus: null,
@@ -169,7 +173,6 @@ function props(
       workspaceAvailability: WORKSPACE_COMPOSER_READY,
       onClone: () => undefined,
       onContinueOnTeamHosts: () => undefined,
-      suggestedPrompt: undefined,
     },
     todo: null,
     restoreContext: RESTORE_CONTEXT,
@@ -344,5 +347,60 @@ describe("unanswerable interview escape hatch", () => {
       screen.queryByTestId("unanswerable-interview-notice"),
     ).not.toBeNull();
     expect(dismissButton().disabled).toBe(true);
+  });
+
+  // The chat's host refuses a Skip to a chat it keeps read-only for a person,
+  // so Dismiss follows the same answer as the chat's message box.
+  it("cannot dismiss while the chat's message box is closed, and sends nothing", async () => {
+    const user = userEvent.setup();
+    const onSkip = vi.fn<(blockId: string, reason: string) => string | null>(
+      () => "action-1",
+    );
+    const closed = props(
+      interviewState({
+        unanswerable: [{ blockId: "settled-block", requestedAt: 10 }],
+        onSkip,
+      }),
+      true,
+    );
+    render(
+      <ChatLowerInteractionSurfaces
+        {...closed}
+        access={{ ...closed.access, messageInput: false }}
+      />,
+    );
+
+    expect(
+      screen.queryByTestId("unanswerable-interview-notice"),
+    ).not.toBeNull();
+    expect(dismissButton().disabled).toBe(true);
+    await user.click(dismissButton());
+    expect(onSkip).not.toHaveBeenCalled();
+  });
+
+  it("dismisses as before once the chat's message box is open", async () => {
+    const user = userEvent.setup();
+    const onSkip = vi.fn<(blockId: string, reason: string) => string | null>(
+      () => "action-1",
+    );
+    const open = props(
+      interviewState({
+        unanswerable: [{ blockId: "settled-block", requestedAt: 10 }],
+        onSkip,
+      }),
+      true,
+    );
+    render(
+      <ChatLowerInteractionSurfaces
+        {...open}
+        access={{ ...open.access, messageInput: true }}
+      />,
+    );
+
+    expect(dismissButton().disabled).toBe(false);
+    await user.click(dismissButton());
+    expect(onSkip.mock.calls).toEqual([
+      ["settled-block", UNANSWERABLE_INTERVIEW_DISMISS_REASON, undefined],
+    ]);
   });
 });

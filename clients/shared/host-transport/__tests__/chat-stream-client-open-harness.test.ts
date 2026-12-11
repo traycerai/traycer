@@ -90,6 +90,7 @@ function noopCallbacks(
     onWorktreeStateChanged: () => undefined,
     onManagedCommandsChanged: () => undefined,
     onHeldUpdatesChanged: () => undefined,
+    onPersonWriteChanged: () => undefined,
     onPortForwardsChanged: () => undefined,
     onThinkingTokens: () => undefined,
     onConnectionStatus: () => undefined,
@@ -147,6 +148,9 @@ describe("chat.subscribe open harness ids on messageAccepted", () => {
         wsStreamClient,
         epicId: "epic-1",
         chatId: "chat-1",
+        expected: null,
+        expectationChecked: false,
+        onExpectationChecked: () => undefined,
         callbacks: noopCallbacks({
           onMessageAccepted: (frame) => {
             if (frame.message.sender.type === "agent") {
@@ -274,6 +278,9 @@ describe("chat.subscribe errored-compaction outcome on the live windowed consume
         wsStreamClient,
         epicId: "epic-1",
         chatId: "chat-1",
+        expected: null,
+        expectationChecked: false,
+        onExpectationChecked: () => undefined,
         callbacks: noopCallbacks({
           onRange: (frame) => {
             const row = frame.range.messages[0];
@@ -303,6 +310,9 @@ describe("chat.subscribe errored-compaction outcome on the live windowed consume
       wsStreamClient,
       epicId: "epic-1",
       chatId: "chat-1",
+      expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
       callbacks: noopCallbacks({
         onBlockDelta: (frame) => {
           heard.push(frame.event);

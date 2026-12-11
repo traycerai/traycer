@@ -1,3 +1,4 @@
+import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import {
   advanceParkSequenceWithCapability,
   attemptIdentityOf,
@@ -674,7 +675,7 @@ export async function startHostServiceWithAttempt(
             contenderOptions,
           );
           if (onAcknowledged === undefined) {
-            await controller.start(label);
+            await controller.start(label, traycerDataRoot());
           } else if (controller.startForWindowsRecovery !== undefined) {
             await controller.startForWindowsRecovery(
               label,
@@ -1046,7 +1047,7 @@ export async function startHostServiceLegacy(
   controller: Pick<ServiceController, "start">,
   label: ServiceLabel,
 ): Promise<void> {
-  await controller.start(label);
+  await controller.start(label, traycerDataRoot());
 }
 
 const NATIVE_DEREGISTRATION_REASONS = new Set([

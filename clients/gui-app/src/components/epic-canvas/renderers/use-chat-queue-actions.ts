@@ -1,4 +1,8 @@
-import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
+import {
+  chatDraftKey,
+  type ChatDraftAddress,
+} from "@/lib/drafts/chat-draft-address";
+import { occupyComposerDraft } from "@/lib/persist/draft-take-source";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { v4 as uuidv4 } from "uuid";
@@ -120,6 +124,13 @@ export interface ChatQueueActionsInput {
    * with its sentence before the composer's notice.
    */
   readonly onEditedRowLeftQueue: (queueItemId: string) => void;
+  /**
+   * Why no person may write to this chat now (an agent's), read when the
+   * restart question is confirmed; `null` while one may. A confirm it
+   * refuses sends nothing and says why. (Every steer is also refused at
+   * dispatch by the tile's `refusingPersonWrites`.)
+   */
+  readonly personWriteRefusal: () => string | null;
 }
 
 export interface ChatQueueActionsResult {
@@ -173,6 +184,7 @@ export function useChatQueueActions(
     setEpicRunSettings,
     persistChatRunSettings,
     onEditedRowLeftQueue,
+    personWriteRefusal,
   } = input;
   // The draft row is this chat's in this task.
   const draftAddress = useMemo(
@@ -392,6 +404,10 @@ export function useChatQueueActions(
         queuedEditRestoreDraftRef.current = { ...current, loaded };
       }
       inheritQueuedItemImageCustody(item.message.content);
+      occupyComposerDraft({
+        kind: "chat-composer",
+        key: chatDraftKey(draftAddress),
+      });
       replaceDraftContent(draftAddress, item.message.content, null);
       dispatchUi({
         type: "beginQueueEdit",
@@ -583,6 +599,13 @@ export function useChatQueueActions(
 
   const confirmSteerRestart = useCallback((): void => {
     if (steerRestartPrompt === null) return;
+    // Labelled an agent's chat while the dialog was open: nothing is sent,
+    // the question stays, and the person is told why.
+    const refusal = personWriteRefusal();
+    if (refusal !== null) {
+      toast(refusal);
+      return;
+    }
     const { queueItemId, newSettings, refusedTurnId, editSettings } =
       steerRestartPrompt;
     // The host asked about the turn running when it refused. Once another has
@@ -603,6 +626,7 @@ export function useChatQueueActions(
   }, [
     chatActions,
     handle.store,
+    personWriteRefusal,
     settleSteerRestart,
     steerRestartPrompt,
     tileInstanceId,

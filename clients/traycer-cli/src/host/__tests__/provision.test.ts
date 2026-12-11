@@ -1,6 +1,18 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+} from "vitest";
 import type { RuntimeContext } from "../../runner/runtime";
 import { noopLogger } from "../../logger";
+import {
+  assertWindowsEnsureCanMutate,
+  withWindowsEnsureUntilMutate,
+} from "../windows-host-stop-handoff";
 
 // Finding 1 (ticket-2 review round 1): a lock-free fast read can predict
 // "no install needed" (register/start only) and skip staging; if the
@@ -241,6 +253,7 @@ function makeOpts(
     adoption: undefined,
     lifecycleOrigin: "terminal",
     beforeMutate: null,
+    beforeLifecycleMutation: null,
     supervisorRelaunchWait: null,
     ...overrides,
   };
@@ -278,6 +291,7 @@ function sampleStaged(version: string): StagedHostInstallSource {
     stagingDir: "/tmp/staging-dir",
     archivePath: "/tmp/staging-dir/archive.tar.gz",
     archiveIsTemporary: true,
+    acquiredFromLocalSource: false,
     executablePath: "/tmp/staging-dir/traycer-host",
     version,
     runtimeVersion: null,
@@ -1076,6 +1090,64 @@ describe("provisionHost - beforeMutate gate", () => {
     ]);
   });
 
+  it.each([
+    { name: "install", record: null, state: "not-installed", force: false },
+    {
+      name: "register",
+      record: sampleRecord("2.0.0"),
+      state: "not-installed",
+      force: false,
+    },
+    {
+      name: "start",
+      record: sampleRecord("2.0.0"),
+      state: "stopped",
+      force: false,
+    },
+    {
+      name: "forced replacement",
+      record: sampleRecord("2.0.0"),
+      state: "running",
+      force: true,
+    },
+  ] as const)(
+    "refuses $name before staging, lock, or service mutation in an input-bound ensure",
+    async ({ record, state, force }) => {
+      const install = vi.fn();
+      const start = vi.fn();
+      createServiceControllerMock.mockReturnValue({
+        status: async () => ({
+          state,
+          version: "2.0.0",
+          listenUrl: null,
+          pid: null,
+        }),
+        install,
+        start,
+        hostStartAdoptionLabel: vi.fn(
+          async (label: { id: string }) => label.id,
+        ),
+      });
+      readHostInstallRecordMock.mockResolvedValue(record);
+      await expect(
+        withWindowsEnsureUntilMutate(() =>
+          provisionHost(
+            makeOpts({
+              force,
+              beforeMutate: async () => assertWindowsEnsureCanMutate(),
+            }),
+          ),
+        ),
+      ).rejects.toMatchObject({
+        message: expect.stringContaining("needs input"),
+      });
+      expect(mocks.lockAcquisitions).toBe(0);
+      expect(stageHostInstallSourceMock).not.toHaveBeenCalled();
+      expect(install).not.toHaveBeenCalled();
+      expect(start).not.toHaveBeenCalled();
+    },
+  );
+
   it("beforeMutate: null does not crash a mutating run", async () => {
     createServiceControllerMock.mockReturnValue({
       status: async () => ({
@@ -1099,6 +1171,101 @@ describe("provisionHost - beforeMutate gate", () => {
     const result = await provisionHost(makeOpts({ beforeMutate: null }));
 
     expect(result.action).toBe("installed");
+  });
+
+  describe("beforeLifecycleMutation", () => {
+    const notInstalledController = (): {
+      readonly install: Mock;
+      readonly start: Mock;
+    } => {
+      const controller = {
+        status: async () => ({
+          state: "not-installed" as const,
+          version: null,
+          listenUrl: null,
+          pid: null,
+        }),
+        install: vi.fn(),
+        start: vi.fn(),
+        hostStartAdoptionLabel: vi.fn(
+          async (label: { id: string }) => label.id,
+        ),
+      };
+      createServiceControllerMock.mockReturnValue(controller);
+      readHostInstallRecordMock.mockResolvedValue(null);
+      stageHostInstallSourceMock.mockResolvedValue(sampleStaged("2.0.0"));
+      commitHostInstallSourceMock.mockResolvedValue({
+        record: sampleRecord("2.0.0"),
+        previous: null,
+        installGeneration: "id:install-2.0.0",
+      });
+      return controller;
+    };
+
+    it("runs under the lock after staging and before the commit", async () => {
+      notInstalledController();
+
+      const result = await provisionHost(
+        makeOpts({
+          beforeLifecycleMutation: () => {
+            mocks.callOrder.push("before-lifecycle-mutation");
+          },
+        }),
+      );
+
+      expect(result.action).toBe("installed");
+      expect(mocks.callOrder).toEqual([
+        "stage",
+        "lock-enter",
+        "before-lifecycle-mutation",
+        "commit",
+        "lock-exit",
+      ]);
+    });
+
+    it("is not called on a no-op run", async () => {
+      createServiceControllerMock.mockReturnValue({
+        status: async () => ({
+          state: "running",
+          version: "host",
+          listenUrl: "ws://127.0.0.1:7100/rpc",
+          pid: 4242,
+        }),
+        install: vi.fn(),
+        start: vi.fn(),
+        hostStartAdoptionLabel: vi.fn(
+          async (label: { id: string }) => label.id,
+        ),
+      });
+      readHostInstallRecordMock.mockResolvedValue(sampleRecord("2.0.0"));
+      const hook = vi.fn();
+
+      const result = await provisionHost(
+        makeOpts({ beforeLifecycleMutation: hook }),
+      );
+
+      expect(result.action).toBe("noop");
+      expect(hook).not.toHaveBeenCalled();
+    });
+
+    it("ends the call with the hook's error before any commit, install or start", async () => {
+      const controller = notInstalledController();
+      const refusal = new Error("cancelled before the commit");
+
+      await expect(
+        provisionHost(
+          makeOpts({
+            beforeLifecycleMutation: () => {
+              throw refusal;
+            },
+          }),
+        ),
+      ).rejects.toBe(refusal);
+
+      expect(commitHostInstallSourceMock).not.toHaveBeenCalled();
+      expect(controller.install).not.toHaveBeenCalled();
+      expect(controller.start).not.toHaveBeenCalled();
+    });
   });
 });
 

@@ -16,7 +16,12 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { LandingPlacementTarget } from "@/lib/composer/landing-placement";
 import { notifyEffectiveHostChanged } from "@/stores/host/surface-host-selection-store";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
-import type { WorktreeStagingKey } from "@/stores/worktree/worktree-intent-staging-store";
+import {
+  readStagedWorktreeIntent,
+  stagedWorktreeIntentRevision,
+  useWorktreeIntentStagingStore,
+  type WorktreeStagingKey,
+} from "@/stores/worktree/worktree-intent-staging-store";
 import { LandingComposer } from "@/components/home/composer/landing-composer";
 
 /**
@@ -62,6 +67,12 @@ const STAGED_INTENT: WorktreeIntent = {
       isPrimary: true,
     },
   ],
+};
+
+const PREVIOUS_HOST_SLOT: WorktreeStagingKey = {
+  surface: "landing",
+  hostId: "host-a",
+  draftId: null,
 };
 
 // The composer's mutable READ target, for the §54-notice suite below: the
@@ -133,35 +144,12 @@ const testState = vi.hoisted(() => ({
   } | null,
 }));
 
-// `.clear`/`.migrateKeyForAllHosts` are the only members the G4 effect and
-// the create path touch (`.getState()` only, never the reactive hook), so a
-// bare `getState()` stub is a complete fixture for this module.
-// `readStagedWorktreeIntent` is a plain named export (not read off
-// `.getState()`), so it is mocked as its own top-level export here - the
-// component imports it directly to decide whether the G4 move actually reset
-// anything before it toasts.
-const stagingStoreMocks = vi.hoisted(() => ({
-  clear: vi.fn(),
-  migrateKeyForAllHosts: vi.fn(),
-  readStagedWorktreeIntent: vi.fn<
-    (key: WorktreeStagingKey) => WorktreeIntent | null
-  >(() => null),
-}));
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   const { hostOptionsFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
   const options = hostOptionsFixture({ hosts: [] });
   return { useHostOptions: () => options };
 });
-vi.mock("@/stores/worktree/worktree-intent-staging-store", () => ({
-  useWorktreeIntentStagingStore: {
-    getState: () => ({
-      clear: stagingStoreMocks.clear,
-      migrateKeyForAllHosts: stagingStoreMocks.migrateKeyForAllHosts,
-    }),
-  },
-  readStagedWorktreeIntent: stagingStoreMocks.readStagedWorktreeIntent,
-}));
 
 // The G4 toast, mocked so these tests assert the composer's decision to fire
 // it (and with what label) rather than sonner's internals.
@@ -229,6 +217,7 @@ vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
     testState.actionsTarget = target;
     return {
       submit: () => testState.submitRefusal,
+      admitIntroDraft: () => null,
       attachmentUpload: null,
     };
   },
@@ -266,6 +255,8 @@ vi.mock("@/stores/home/landing-draft-store", () => {
     useLandingDraftStore,
     // No draft in this suite was opened for a host.
     useLandingDraftNamedHostId: () => testState.namedDraftHostId,
+    // Off desktop no draft holds an account-scoped run selection.
+    useLandingDraftRunSelection: () => null,
   };
 });
 
@@ -623,10 +614,7 @@ afterEach(() => {
     },
   });
   landingTarget = READ_TARGET;
-  stagingStoreMocks.clear.mockReset();
-  stagingStoreMocks.migrateKeyForAllHosts.mockReset();
-  stagingStoreMocks.readStagedWorktreeIntent.mockReset();
-  stagingStoreMocks.readStagedWorktreeIntent.mockReturnValue(null);
+  useWorktreeIntentStagingStore.getState().resetForTests();
   toastMocks.toastRepointedStagingReset.mockReset();
 });
 
@@ -643,6 +631,8 @@ function editorHandle(): ComposerPromptEditorHandle {
     clear: () => undefined,
     setContent: () => undefined,
     syncContent: () => undefined,
+    projectHostDraft: () => true,
+    resetContent: () => undefined,
     insertFileAttachment: () => false,
     settleFileAttachment: () => false,
     insertImageAttachments: () => undefined,
@@ -774,7 +764,10 @@ describe("landing composer G4 re-point", () => {
     // following and a derivation move DOES re-point it. Gating G4 on
     // `isPinned` instead of `followsEffective` would wrongly suppress this.
     testState.composerFollowsEffective = true;
-    stagingStoreMocks.readStagedWorktreeIntent.mockReturnValue(STAGED_INTENT);
+    const nextHostSlot = { ...PREVIOUS_HOST_SLOT, hostId: "host-b" };
+    const staging = useWorktreeIntentStagingStore.getState();
+    staging.setIntent(PREVIOUS_HOST_SLOT, STAGED_INTENT);
+    staging.setIntent(nextHostSlot, STAGED_INTENT);
     render(
       <LandingComposer
         draftId={null}
@@ -788,11 +781,8 @@ describe("landing composer G4 re-point", () => {
       notifyEffectiveHostChanged("host-a", "host-b");
     });
 
-    expect(stagingStoreMocks.clear).toHaveBeenCalledWith({
-      surface: "landing",
-      hostId: "host-a",
-      draftId: null,
-    });
+    expect(readStagedWorktreeIntent(PREVIOUS_HOST_SLOT)).toBeNull();
+    expect(readStagedWorktreeIntent(nextHostSlot)).toEqual(STAGED_INTENT);
     expect(toastMocks.toastRepointedStagingReset).toHaveBeenCalledTimes(1);
     expect(toastMocks.toastRepointedStagingReset).toHaveBeenCalledWith(
       "Studio Mac",
@@ -801,9 +791,9 @@ describe("landing composer G4 re-point", () => {
     expect(screen.queryByTestId("composer-host-notice")).toBeNull();
   });
 
-  it("clears staged intent but does not toast for a DEPOSED pin when nothing was staged", () => {
+  it("leaves an empty staging slot untouched and stays silent on a host change", () => {
     testState.composerFollowsEffective = true;
-    stagingStoreMocks.readStagedWorktreeIntent.mockReturnValue(null);
+    const revision = stagedWorktreeIntentRevision(PREVIOUS_HOST_SLOT);
     render(
       <LandingComposer
         draftId={null}
@@ -817,17 +807,16 @@ describe("landing composer G4 re-point", () => {
       notifyEffectiveHostChanged("host-a", "host-b");
     });
 
-    expect(stagingStoreMocks.clear).toHaveBeenCalledWith({
-      surface: "landing",
-      hostId: "host-a",
-      draftId: null,
-    });
+    expect(stagedWorktreeIntentRevision(PREVIOUS_HOST_SLOT)).toBe(revision);
     expect(toastMocks.toastRepointedStagingReset).not.toHaveBeenCalled();
     expect(screen.queryByTestId("composer-host-notice")).toBeNull();
   });
 
   it("does not clear staged intent or toast for a composer resting on its own pin", () => {
     testState.composerFollowsEffective = false;
+    useWorktreeIntentStagingStore
+      .getState()
+      .setIntent(PREVIOUS_HOST_SLOT, STAGED_INTENT);
     render(
       <LandingComposer
         draftId={null}
@@ -842,7 +831,7 @@ describe("landing composer G4 re-point", () => {
     });
 
     expect(screen.queryByTestId("composer-host-notice")).toBeNull();
-    expect(stagingStoreMocks.clear).not.toHaveBeenCalled();
+    expect(readStagedWorktreeIntent(PREVIOUS_HOST_SLOT)).toEqual(STAGED_INTENT);
     expect(toastMocks.toastRepointedStagingReset).not.toHaveBeenCalled();
   });
 });

@@ -1,3 +1,4 @@
+import type { MigrationId } from "@traycer/protocol/config/data-migration-contracts";
 import {
   SERVICE_TASK_OWNER_UNCONFIRMED_LEFT_IN_PLACE_MESSAGE,
   SERVICE_TASK_OWNER_UNCONFIRMED_MESSAGE,
@@ -9,11 +10,7 @@ import { isServiceMutationAuthorityError } from "../mutation-authority";
 import { unescapeXml } from "../escape-xml";
 import { windowsTaskName, type ServiceLabel } from "../label";
 import { taskDefinitionWithoutComments } from "./windows-task-definition";
-import type {
-  EndedStdinRunOptions,
-  RunOptions,
-  RunResult,
-} from "../process-runner";
+import type { RunOptions, RunResult } from "../process-runner";
 import {
   WINDOWS_TASK_CREATE_BUDGET_MS,
   WINDOWS_TASK_OWNERSHIP_READ_BOUND_MS,
@@ -155,6 +152,50 @@ export interface WindowsTaskOwnershipDeps {
   readonly taskHiddenFromCaller: (taskName: string) => Promise<boolean>;
 }
 
+export interface WindowsMoveTaskTarget {
+  readonly migrationId: MigrationId;
+  readonly recognizesAction: NonNullable<
+    WindowsTaskOwnershipDeps["recognizesAction"]
+  >;
+}
+
+export interface WindowsHandoffTaskTarget {
+  readonly handoffId: string;
+  readonly recognizesAction: NonNullable<
+    WindowsTaskOwnershipDeps["recognizesAction"]
+  >;
+}
+
+type WindowsTaskTarget =
+  | ServiceLabel
+  | WindowsMoveTaskTarget
+  | WindowsHandoffTaskTarget;
+
+function taskNameOf(target: WindowsTaskTarget): string {
+  if ("handoffId" in target) return windowsHandoffTaskName(target.handoffId);
+  return "migrationId" in target
+    ? `\\Traycer\\Move-${target.migrationId}`
+    : windowsTaskName(target);
+}
+
+export function windowsHandoffTaskName(id: string): string {
+  return `\\Traycer\\Handoff-${id}`;
+}
+
+function readTargetOwnership(
+  target: WindowsTaskTarget,
+  deps: WindowsTaskOwnershipDeps,
+): Promise<WindowsTaskOwnership> {
+  const name = taskNameOf(target);
+  return "recognizesAction" in target
+    ? readTaskOwnership(
+        name,
+        { ...deps, recognizesAction: target.recognizesAction },
+        false,
+      )
+    : readWindowsTaskOwnership(name, deps);
+}
+
 /**
  * The refusal every write on another account's task throws. Written for the
  * person reading it: the desktop shows it verbatim, including a desktop too
@@ -211,14 +252,14 @@ export function isServiceRegistrationKeptChangingError(
 }
 
 export function serviceTaskNotOwnedError(
-  label: ServiceLabel,
+  label: WindowsTaskTarget,
   verb: WindowsTaskVerb,
   reason: WindowsTaskNotOwnedReason,
 ): CliError {
   return cliError({
     code: CLI_ERROR_CODES.SERVICE_TASK_NOT_OWNED,
     message: serviceTaskNotOwnedMessage(reason),
-    details: { task: windowsTaskName(label), verb, reason },
+    details: { task: taskNameOf(label), verb, reason },
     exitCode: 1,
   });
 }
@@ -304,14 +345,45 @@ export function taskUsesInteractiveLogon(xml: string): boolean {
   );
 }
 
+export function windowsAuxiliaryTaskPrincipal(xml: string): {
+  readonly userId: string;
+  readonly startsAtBoot: boolean;
+  readonly runLevel: "HighestAvailable" | "LeastPrivilege";
+} | null {
+  const definition = taskDefinitionWithoutComments(xml) ?? "";
+  const userId = parseTaskPrincipalUserId(xml);
+  const startsAtBoot =
+    /<BootTrigger(?=[\s>])/u.test(definition) &&
+    /<LogonType>\s*S4U\s*<\/LogonType>/u.test(definition);
+  const startsAtLogon =
+    /<LogonTrigger(?=[\s>])/u.test(definition) &&
+    taskUsesInteractiveLogon(definition);
+  if (userId === null || (!startsAtBoot && !startsAtLogon)) return null;
+  return {
+    userId,
+    startsAtBoot,
+    runLevel: /<RunLevel>\s*HighestAvailable\s*<\/RunLevel>/u.test(definition)
+      ? "HighestAvailable"
+      : "LeastPrivilege",
+  };
+}
+
 /**
  * THE decision: is the task named `taskName` the caller's, right now? One
  * read-only definition read; an account-name principal (a task written from a
  * name rather than a SID) costs one OS name lookup. Never cached.
  */
-export async function readWindowsTaskOwnership(
+export function readWindowsTaskOwnership(
   taskName: string,
   deps: WindowsTaskOwnershipDeps,
+): Promise<WindowsTaskOwnership> {
+  return readTaskOwnership(taskName, deps, true);
+}
+
+async function readTaskOwnership(
+  taskName: string,
+  deps: WindowsTaskOwnershipDeps,
+  allowLegacyLogonAction: boolean,
 ): Promise<WindowsTaskOwnership> {
   const query = await deps.queryTaskXml(taskName);
   // Task Scheduler hides a task, and the folder it lives in, from an account
@@ -387,7 +459,8 @@ export async function readWindowsTaskOwnership(
   if (principalSid.toUpperCase() === caller.toUpperCase()) {
     // Released CLIs attributed logon tasks by SID alone. Their direct
     // action can still refer to the CLI from before a re-anchor.
-    return actionRefusal !== null && !taskUsesInteractiveLogon(query.xml)
+    return actionRefusal !== null &&
+      !(allowLegacyLogonAction && taskUsesInteractiveLogon(query.xml))
       ? actionRefusal
       : { kind: "caller", xml: query.xml };
   }
@@ -506,12 +579,12 @@ export type WindowsTaskVerbGate<V extends GatedWindowsTaskVerb> =
  * skips or throws.
  */
 export async function gateWindowsTaskVerb<V extends GatedWindowsTaskVerb>(
-  label: ServiceLabel,
+  label: V extends "create" | "delete" ? WindowsTaskTarget : ServiceLabel,
   verb: V,
   deps: WindowsTaskOwnershipDeps,
 ): Promise<WindowsTaskVerbGate<V>> {
-  const taskName = windowsTaskName(label);
-  const ownership = await readWindowsTaskOwnership(taskName, deps);
+  const taskName = taskNameOf(label);
+  const ownership = await readTargetOwnership(label, deps);
   if (ownership.kind === "not-owned") {
     return {
       kind: "not-owned",
@@ -599,17 +672,18 @@ export type WindowsTaskRunGate =
  * with other unconfirmed ownership evidence can start.
  */
 export async function gateWindowsTaskRun(
-  label: ServiceLabel,
+  label: WindowsTaskTarget,
   deps: WindowsTaskOwnershipDeps,
 ): Promise<WindowsTaskRunGate> {
-  const taskName = windowsTaskName(label);
-  const ownership = await readWindowsTaskOwnership(taskName, deps);
+  const taskName = taskNameOf(label);
+  const ownership = await readTargetOwnership(label, deps);
   const exec: WindowsTaskRunExecutor = (run, options) =>
     run("schtasks", ["/Run", "/TN", taskName], options);
   if (ownership.kind !== "not-owned") {
     return { kind: "permitted", task: ownership, exec };
   }
   if (
+    "recognizesAction" in label ||
     ownership.reason === "other-owner" ||
     ownership.probe === "unrecognized-action"
   ) {
@@ -636,7 +710,7 @@ export async function gateWindowsTaskRun(
  * every verdict here is.
  */
 export function refuseNotOwned(
-  label: ServiceLabel,
+  label: WindowsTaskTarget,
   verb: WindowsTaskVerb,
   ownership: Extract<WindowsTaskOwnership, { kind: "not-owned" }>,
 ): CliError {
@@ -651,7 +725,7 @@ export function refuseNotOwned(
       code: CLI_ERROR_CODES.SERVICE_TASK_NOT_OWNED,
       message:
         "The Windows task at the host label does not launch this Traycer host.",
-      details: { reason: ownership.reason, task: windowsTaskName(label), verb },
+      details: { reason: ownership.reason, task: taskNameOf(label), verb },
       exitCode: 1,
     });
   }
@@ -673,12 +747,14 @@ export function refuseNotOwned(
  * DEBUG.
  */
 function logNotOwnedVerdict(
-  label: ServiceLabel,
+  label: WindowsTaskTarget,
   verb: WindowsTaskVerb,
   ownership: Extract<WindowsTaskOwnership, { kind: "not-owned" }>,
   decision: string,
 ): void {
-  const taskName = windowsTaskName(label);
+  // A move must not write a CLI log to the folder it is moving or keeping as a backup.
+  if ("recognizesAction" in label) return;
+  const taskName = taskNameOf(label);
   const logger = createCliLogger(label.environment);
   logger.info(decision, {
     task: taskName,
@@ -730,14 +806,14 @@ function logNotOwnedVerdict(
  * (`WINDOWS_INSTALL_SPAWN_EDGE_BOUND_MS`), however often the task changes.
  */
 async function createGatedTask(
-  label: ServiceLabel,
+  label: WindowsTaskTarget,
   deps: WindowsTaskOwnershipDeps,
   first: PermittedWindowsTask,
   run: WindowsTaskVerbRunner,
   stage: WindowsTaskCreateStager,
   options: RunOptions,
 ): Promise<PermittedWindowsTask> {
-  const taskName = windowsTaskName(label);
+  const taskName = taskNameOf(label);
   const deadlineMs = performance.now() + WINDOWS_TASK_CREATE_BUDGET_MS;
   let staged: PermittedWindowsTask = first;
   let stagings = 1;
@@ -752,7 +828,7 @@ async function createGatedTask(
   };
   const confirmRead = (): Promise<WindowsTaskOwnership> => {
     requireBudget(WINDOWS_TASK_OWNERSHIP_READ_BOUND_MS);
-    return readWindowsTaskOwnership(taskName, deps);
+    return readTargetOwnership(label, deps);
   };
   const restage = async (task: PermittedWindowsTask): Promise<void> => {
     if (stagings >= CREATE_STAGING_PASSES) {
@@ -780,16 +856,11 @@ async function createGatedTask(
       );
       return confirmed;
     }
-    const createOnlyIfAbsent: EndedStdinRunOptions = {
-      ...options,
-      endStdin: true,
-    };
     try {
-      await run(
-        "schtasks",
-        ["/Create", "/TN", taskName, "/XML", xmlPath],
-        createOnlyIfAbsent,
-      );
+      await run("schtasks", ["/Create", "/TN", taskName, "/XML", xmlPath], {
+        ...options,
+        stdin: "",
+      });
       return confirmed;
     } catch (cause) {
       if (isServiceMutationAuthorityError(cause)) throw cause;
@@ -817,14 +888,14 @@ function samePermittedTask(
  * or the create could not finish inside B.
  */
 function registrationKeptChanging(
-  label: ServiceLabel,
+  label: WindowsTaskTarget,
   reason: "stagings" | "budget",
   stagings: number,
 ): CliError {
   return cliError({
     code: CLI_ERROR_CODES.SERVICE_INSTALL_FAILED,
     message: SERVICE_REGISTRATION_KEPT_CHANGING_MESSAGE,
-    details: { task: windowsTaskName(label), reason, stagings },
+    details: { task: taskNameOf(label), reason, stagings },
     exitCode: 1,
   });
 }

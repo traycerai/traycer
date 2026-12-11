@@ -23,7 +23,7 @@ Select a provider to open its tabs.
 
 The switch in the provider's header reads **Enabled** or **Disabled**. Only enabled providers appear in the composer's model picker.
 
-- Claude Code and Codex are enabled in a new install.
+- Claude Code, Codex, and Antigravity are enabled in a new install.
 - Other providers, except Traycer Inference, can turn on automatically when the host starts and verifies their credentials. If verification fails, a later host start can try again. Signing in during a session does not turn a provider on by itself.
 - Once a provider has an enabled or disabled setting, host startup preserves it. You can change it with the switch.
 - **Traycer Inference** is opt-in. It uses Traycer credits, so only you can turn it on.
@@ -46,7 +46,7 @@ Tabs depend on the provider. A provider opens on its first tab.
 | --------------------- | ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
 | **Account**           | The provider's [API key](#account).                                                                    | Cursor, Kiro, Droid, OpenRouter, Hugging Face, Amp                            |
 | **Profiles & Limits** | [Managed profiles](#managed-profiles) and their usage limits.                                          | Claude Code, Codex, Grok                                                      |
-| **Profiles**          | [Managed profiles](#managed-profiles).                                                                | Antigravity                                                                  |
+| **Profiles**          | [Managed profiles](#managed-profiles) and their usage limits.                                                                | Antigravity                                                                  |
 | **Usage limits**      | The provider's usage limits, or your Traycer subscription for Traycer Inference.                       | OpenCode, Traycer Inference, Cursor, OpenRouter, Kilo Code, Hugging Face, Kimi |
 | **CLI & Args**        | The [CLI binary and its versions](#cli-binary) and [native subagents](#native-subagents). | Every provider                                                                |
 | **Env**               | [Environment variables](#environment-variables) for that provider.                                     | Every provider                                                                |
@@ -146,7 +146,7 @@ Traycer does not manage the Amp, Hermes Agent, or Command Code CLIs; install the
 
 In **Providers → OpenCode → CLI & Args**, choose **Managed 2.x** to use OpenCode 2, or **Managed 1.x** to use OpenCode 1. The same OpenCode binary choice is shared by Traycer Inference, OpenRouter, and Hugging Face.
 
-Your choice also applies to existing chats from their next message, not to a turn already running. A chat keeps its current version while background work is running, the selected binary is not ready, or the other version cannot run that message with its selected model, attachments, or commands. The composer explains why it has stayed on its current version.
+Your choice also applies to existing agents from their next message, not to a turn already running. An agent keeps its current version while background work is running, the selected binary is not ready, or the other version cannot run that message with its selected model, attachments, or commands. The composer explains why it has stayed on its current version.
 
 ### Native Subagents
 
@@ -168,7 +168,7 @@ A change applies from the next model list the host reads, and a model list that 
 
 The **Env** tab sets environment variables for one provider. Each row has a name and either **Set** with a value, or **Unset** to drop a variable inherited from your shell. They apply when Traycer starts that provider.
 
-For Cursor, these variables reach only its configuration commands, such as MCP setup, and not chat turns.
+For Cursor, these variables reach only its configuration commands, such as MCP setup, and not agent turns.
 
 Shell-wide host environment variables live in [Shell](/settings/shell).
 

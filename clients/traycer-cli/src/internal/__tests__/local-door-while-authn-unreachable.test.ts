@@ -170,15 +170,19 @@ vi.mock(
   },
 );
 
-vi.mock("../../../../shared/host-transport/whatwg-ws-factory", () => ({
-  createWhatwgWebSocketFactory: () => ({
+vi.mock("../../../../shared/host-transport/whatwg-ws-factory", () => {
+  const factory = () => ({
     create: () => {
       const socket = new harness.ScriptSocket();
       harness.sockets.push(socket);
       return socket;
     },
-  }),
-}));
+  });
+  return {
+    createWhatwgWebSocketFactory: factory,
+    createWhatwgWebSocketFactoryWith: () => factory(),
+  };
+});
 
 // The person the mocked sign-in resolves to, set per case.
 const mockedPerson = vi.hoisted(() => ({ userId: "" }));

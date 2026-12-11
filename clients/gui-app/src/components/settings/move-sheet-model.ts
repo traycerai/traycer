@@ -8,6 +8,7 @@ import {
   itemPageName,
   moveRowLabel,
 } from "@/components/settings/personal/personal-page-status";
+import { AGENT_MEMORIES } from "@/components/settings/panels/agent-memories.definitions";
 import { ownValue } from "@/lib/own-value";
 
 export type MovePlan = EnvironmentMovePlanResponseV20;
@@ -170,7 +171,7 @@ const SUMMARY_WORDS: Readonly<
   profile: { one: "profile", many: "profiles" },
   mcp_server: { one: "MCP server", many: "MCP servers" },
   skill: { one: "skill", many: "skills" },
-  agent_definition: { one: "agent definition", many: "agent definitions" },
+  setup_script: { one: "setup script", many: "setup scripts" },
   pack_policy: { one: "permission pack", many: "permission packs" },
 };
 
@@ -193,6 +194,8 @@ function summaryLabel(group: string, count: number): string {
   }
   const pageName = itemPageName(group);
   if (pageName !== null) return pageName;
+  // The memory switch is one per configuration, named by its page as its Details row is.
+  if (group === "agent_memory") return AGENT_MEMORIES.page.label;
   const words = ownValue(SUMMARY_WORDS, group) ?? {
     one: "item",
     many: "items",

@@ -1,4 +1,10 @@
-import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import {
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
@@ -66,7 +72,12 @@ import {
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
 import {
+  captureCloudBulkClearScope,
   cloudNotificationFeedId,
+  hasConfirmedCloudEntryReadOverlay,
+  isCloudEntryClearedInOverlay,
+  type CloudBulkClearScope,
+  type CloudNotificationsState,
   useCloudNotificationsStore,
 } from "@/stores/notifications/cloud-notifications-store";
 import {
@@ -84,6 +95,7 @@ import {
   type OtherOriginPlane,
 } from "@/stores/notifications/host-copy-delta";
 import { requestCloudEntityRead } from "@/lib/notifications/cloud-entity-read-driver";
+import { NotificationCloudFeedPeerContext } from "@/lib/notifications/notification-feed-mode-context";
 import { noteNotificationFeedConfirmedWrite } from "@/lib/view-replica/notification-feed-replica";
 import {
   NOTIFICATIONS_PARTITIONED_CLEAR_ALL_MINOR,
@@ -111,8 +123,6 @@ import {
 import { useCountedNotificationSeverities } from "@/stores/notifications/counted-notification-severities-store";
 import {
   formatHostNotificationPresentation,
-  isBotConversationAttention,
-  isBotThreadVerdictNotification,
   parseKnownHostNotificationPayloadForKind,
   type HostNotificationChatStoppedPayload,
   type HostNotificationKnownPayload,
@@ -120,7 +130,7 @@ import {
   type HostNotificationSeverity,
   type HostNotificationsAttentionCursor,
   type HostNotificationsChronologicalCursor,
-  type HostNotificationsCloudFeedRowV18,
+  type HostNotificationsCloudFeedRowV19,
   type HostNotificationsCloudFeedEntryRequest,
   type HostNotificationsEntityRef,
   HOST_NOTIFICATIONS_HOME_ORDER,
@@ -131,7 +141,10 @@ import {
   secretsNotificationDetail,
   type SecretsNotificationDetail,
 } from "@/lib/notifications/secrets-notification-detail";
-import { isDroppedNotification } from "@/lib/notifications/dropped-notification-kinds";
+import {
+  isBotNotification,
+  isDroppedNotification,
+} from "@/lib/notifications/dropped-notification-kinds";
 
 export type MergedNotificationSource =
   | "host"
@@ -156,13 +169,6 @@ export interface MergedNotificationRow {
    * expiry), read from its typed payload. Absent or `null` on every other
    * row, and on a secrets row whose payload this build cannot read. */
   readonly secrets?: SecretsNotificationDetail | null;
-  /** A bot's answer to the person, a reply in a thread they follow or a
-   * row that mentions them: Attention's last class while unread. Absent or
-   * `false` on every other row. */
-  readonly botAnswer?: boolean;
-  /** The member who wrote the bot conversation row this notice is about.
-   * Absent or `null` on the bot's own rows and on every other row. */
-  readonly botAuthorUserId?: string | null;
   readonly hostKind: HostNotificationFeedEntry["kind"] | null;
   readonly appLocalKind: AppLocalNotificationEntry["kind"] | null;
   readonly globalEntry: NotificationEntry | null;
@@ -255,9 +261,7 @@ interface HostNotificationMutationContext {
 interface CloudFeedMutationContext {
   readonly hostId: string | null;
   readonly sessionEpoch: number;
-  /** The lane's serving stretch the write went out in; see
-   * `servingSameStretch`. */
-  readonly servingGeneration: number;
+  readonly overlayEpoch: number;
   /**
    * The account the write was made as: feed versions are per account, so a
    * result that resolves after a switch is not the new account's.
@@ -285,6 +289,14 @@ interface CloudFeedBulkVariables {
   readonly observedVersion: number;
   readonly feed: NotificationFeedDispatchContext;
   readonly mutationContext: CloudFeedMutationScope;
+}
+
+interface CloudFeedMarkAllReadVariables extends CloudFeedBulkVariables {
+  readonly readAt: number;
+}
+
+interface CloudFeedClearAllVariables extends CloudFeedBulkVariables {
+  readonly bulkClearScope: CloudBulkClearScope;
 }
 
 interface HostFeedBulkVariables {
@@ -346,7 +358,43 @@ function captureOtherOriginContext(hostId: string): OtherOriginMutationContext {
   };
 }
 
+let cloudEntryReadOverlayTokenSequence = 0;
+
+function nextCloudEntryReadOverlayToken(): string {
+  cloudEntryReadOverlayTokenSequence += 1;
+  return `cloud-entry-read-${cloudEntryReadOverlayTokenSequence}`;
+}
+
+function selectFallbackCloudUnreadEntryIds(
+  cloudState: Pick<
+    CloudNotificationsState,
+    "rawSnapshot" | "rows" | "mutationOverlay"
+  >,
+): ReadonlyArray<string> {
+  const authoritativeRows =
+    cloudState.rawSnapshot !== null
+      ? cloudState.rawSnapshot.rowList
+      : Object.values(cloudState.rows);
+  return authoritativeRows
+    .filter(
+      (row): row is HostNotificationsCloudFeedRowV19 =>
+        row !== undefined &&
+        row.entry.readAt === null &&
+        !isCloudEntryClearedInOverlay(
+          row.entryId,
+          cloudState.mutationOverlay,
+        ) &&
+        !hasConfirmedCloudEntryReadOverlay(
+          row.entryId,
+          cloudState.mutationOverlay,
+        ),
+    )
+    .map((row) => row.entryId);
+}
+
 interface CloudMarkReadVariables extends CloudFeedEntryVariables {
+  readonly readAt: number;
+  readonly overlayToken: string;
   /** Null for a single-entry gesture; expansions retain the feed they began on. */
   readonly bulkFeed: NotificationFeedDispatchContext | null;
   /**
@@ -465,12 +513,14 @@ export function useMergedNotificationRows(): ReadonlyArray<MergedNotificationRow
               hostFeedId(id),
             ),
           ),
-        ...plane.otherOrigins.flatMap(otherOriginListedRows),
+        ...plane.otherOrigins.flatMap((origin) =>
+          otherOriginListedRows(origin),
+        ),
         ...appLocalIds.map((id) => rowFromAppLocalEntry(appLocalById[id])),
         ...orderedGlobalEntries.map((entry) => rowFromGlobalEntry(entry)),
         ...Object.values(plane.copyRows)
           .filter(
-            (row): row is HostNotificationsCloudFeedRowV18 => row !== undefined,
+            (row): row is HostNotificationsCloudFeedRowV19 => row !== undefined,
           )
           .filter((row) => !isAutomaticAgentRecovery(row.entry))
           .map(rowFromCloudFeedRow),
@@ -709,7 +759,7 @@ function otherOriginListedRows(
 ): ReadonlyArray<MergedNotificationRow> {
   if (origin.reading !== "delta") return [];
   return Object.values(origin.byId)
-    .filter(isShownHostEntry)
+    .filter((entry) => isShownHostEntry(entry))
     .map((entry) =>
       rowFromHostEntryForOrigin(
         entry,
@@ -731,7 +781,7 @@ function otherOriginsContribution(
     if (origin.reading !== "delta") continue;
     const slice = entriesContribution(
       Object.values(origin.byId),
-      isShownHostEntry,
+      isCountedHostEntry,
       counted,
     );
     unread += slice.unread;
@@ -742,7 +792,7 @@ function otherOriginsContribution(
 
 function rowFromCloudFeedId(input: {
   readonly feedMode: "local" | "cloud" | "upgrade-required";
-  readonly cloudRow: HostNotificationsCloudFeedRowV18 | undefined;
+  readonly cloudRow: HostNotificationsCloudFeedRowV19 | undefined;
 }): MergedNotificationRow | null {
   if (
     input.feedMode !== "cloud" ||
@@ -759,6 +809,12 @@ function isShownHostEntry(entry: HostNotificationFeedEntry): boolean {
   return (
     !isAutomaticAgentRecovery(entry) && !isDroppedNotification(entry, null)
   );
+}
+
+/** A host row the merged list shows and counts: a bot's row is listed
+ * uncounted. */
+function isCountedHostEntry(entry: HostNotificationFeedEntry): boolean {
+  return isShownHostEntry(entry) && !isBotNotification(entry);
 }
 
 /**
@@ -790,7 +846,7 @@ function cloudModeContribution(input: {
     copyBase: input.cloudSummary ?? { unread: 0, attention: 0 },
     delta: plane.appliedJoin,
     deltaEntries: [],
-    keep: () => true,
+    keep: (entry) => !isBotNotification(entry),
     counted,
   });
   const others = otherOriginsContribution(plane.otherOrigins, counted);
@@ -812,7 +868,7 @@ function hostPlaneContribution(
   if (plane.reading === "released" && hostSummary !== null) return hostSummary;
   return entriesContribution(
     Object.values(plane.hostById),
-    (entry) => isShownHostEntry(entry) && hostRowsInMergedSet(plane.reading),
+    (entry) => isCountedHostEntry(entry) && hostRowsInMergedSet(plane.reading),
     counted,
   );
 }
@@ -905,15 +961,18 @@ export function useListedNotificationUnreadCounts(): ListedNotificationUnreadCou
   }, [rows]);
 }
 
-/** What the host summary counts for held rows the merged list drops, among
- * the kinds `counted` admits. */
-function droppedHostSummaryContribution(
+/**
+ * What the host summary counts for held rows the bell does not count, among
+ * the kinds `counted` admits: the rows the merged list drops, and the bot rows
+ * it lists uncounted.
+ */
+function uncountedHostSummaryContribution(
   hostById: Readonly<Record<string, HostNotificationFeedEntry>>,
   counted: CountedNotificationSeverities,
 ): NotificationContribution {
   return entriesContribution(
     Object.values(hostById),
-    (entry) => isDroppedNotification(entry, null),
+    (entry) => isDroppedNotification(entry, null) || isBotNotification(entry),
     counted,
   );
 }
@@ -1081,11 +1140,11 @@ function useOtherOriginListedEntry(
 }
 
 /**
- * The host summary less the held rows the merged list drops: the one adjusted
- * host summary behind the bell, the unread count and the Mark-all gate. A
- * host whose protocol hides those kinds already leaves them out of its
- * summary, so nothing is subtracted there; this is the fallback for an older
- * host.
+ * The host summary less the held rows the bell does not count: the one
+ * adjusted host summary behind the bell, the unread count and the Mark-all
+ * gate. A host whose protocol hides the dropped kinds already leaves them out
+ * of its summary, so nothing is subtracted for them there; that part is the
+ * fallback for an older host.
  *
  * With a kind switched off, it is the summary's counts for the kinds
  * `counted` admits (`bySeverity`). A host whose summary has no per-kind
@@ -1102,7 +1161,7 @@ function useShownHostNotificationSummary(
     if (rawHostSummary === null) return null;
     const bySeverity = rawHostSummary.bySeverity;
     if (bySeverity === undefined || !narrowsSeverities(counted)) {
-      const dropped = droppedHostSummaryContribution(
+      const dropped = uncountedHostSummaryContribution(
         hostById,
         EVERY_SEVERITY_COUNTED,
       );
@@ -1121,7 +1180,7 @@ function useShownHostNotificationSummary(
       unread += bySeverity[severity].unread;
       attention += bySeverity[severity].attention;
     }
-    const dropped = droppedHostSummaryContribution(hostById, counted);
+    const dropped = uncountedHostSummaryContribution(hostById, counted);
     return {
       unread: Math.max(0, unread - dropped.unread),
       attention: Math.max(0, attention - dropped.attention),
@@ -1147,7 +1206,7 @@ export function useMergedNotificationUnreadCount(): number {
     () =>
       entriesContribution(
         Object.values(hostById),
-        isShownHostEntry,
+        isCountedHostEntry,
         EVERY_SEVERITY_COUNTED,
       ).unread,
     [hostById],
@@ -1194,8 +1253,8 @@ export type NotificationBellState =
  *
  * Only the kinds switched on in Settings → Alerts on this device count
  * (`useCountedNotificationSeverities`), in every term: a row of a kind that
- * is off is still listed, unread, and lights nothing. A bot's answer follows
- * the switch of its own severity.
+ * is off is still listed, unread, and lights nothing. A bot's row is listed
+ * and never counts.
  */
 export function useNotificationBellState(): NotificationBellState {
   const feedMode = useNotificationFeedMode();
@@ -1408,20 +1467,22 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
   const notificationHost = useNotificationResolveHost();
   const notificationHostId = notificationHost.hostId;
   const client = notificationHost.client;
-  // The cloud feed's own mutations are account-wide: dispatch sends each to
-  // the peer that answers it whichever requester carries it. While the pool
-  // serves the app with no computer serving the notifications there is no
-  // host requester, so they ride the pool's; otherwise the host's, as before.
+  // Cloud mutations address the peer that owns the open cloud stream.
   const hostBinding = useHostBinding();
-  const cloudFeedClient = useMemo(
-    () =>
+  const cloudFeedPeerHostId = useContext(NotificationCloudFeedPeerContext);
+  const cloudFeedClient = useMemo(() => {
+    if (cloudFeedPeerHostId !== undefined) {
+      if (cloudFeedPeerHostId === null) return null;
+      return resolveNamedHostClient(hostBinding, cloudFeedPeerHostId);
+    }
+    if (
       client !== null ||
       hostBinding === null ||
       readProcessHostRpcTierPlan().pool === null
-        ? client
-        : resolvePoolTierHostClient(hostBinding.hostClient),
-    [client, hostBinding],
-  );
+    )
+      return client;
+    return resolvePoolTierHostClient(hostBinding.hostClient);
+  }, [client, cloudFeedPeerHostId, hostBinding]);
   const queryClient = useQueryClient();
   const globalMarkAsRead = useNotificationsStore((state) => state.markAsRead);
   const globalMarkAllAsRead = useNotificationsStore(
@@ -1501,26 +1562,11 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     [isCurrentFeed],
   );
 
-  const markCloudUnavailable = (): void => {
-    useCloudNotificationsStore.getState().setConnectionState("unavailable");
-  };
-  /**
-   * Whether the lane still serves the stretch a write went out in. A refusal
-   * or error answered after the lane went down and served again describes
-   * the old stretch, so it must not take down the recovered one.
-   */
-  const servingSameStretch = (
-    context: CloudFeedMutationContext | null,
-  ): boolean =>
-    context !== null &&
-    useCloudNotificationsStore.getState().servingGeneration ===
-      context.servingGeneration;
   const captureCloudMutationContext = useCallback(
     (): CloudFeedMutationContext => ({
       hostId: cloudFeedClient?.getActiveHostId() ?? null,
       sessionEpoch: useCloudNotificationsStore.getState().sessionEpoch,
-      servingGeneration:
-        useCloudNotificationsStore.getState().servingGeneration,
+      overlayEpoch: useCloudNotificationsStore.getState().overlayEpoch,
       accountId: useAuthStore.getState().contextMetadata?.userId ?? null,
     }),
     [cloudFeedClient],
@@ -1538,26 +1584,17 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     [cloudFeedClient],
   );
   /**
-   * Settles a cloud write's answer. A refusal takes the lane down only while
-   * the write still describes it (`isCurrentCloudMutation` and the same
-   * serving stretch). A confirmed write records its account's confirmed-write
-   * floor whatever session or relay answered it, while that account is still
-   * the live, authorized one: the floor is account-wide and versioned, so a
-   * cached feed from before the write is not shown on the next cold open.
+   * Records a confirmed cloud write's feed version as the account's floor so a
+   * cached replica from before the write is not shown on the next cold open.
+   * Write refusals (`unavailable`) never degrade the read stream's
+   * `connectionState`: mutations are stateless and the stream owns its own
+   * connectivity state.
    */
-  const handleCloudMutationResult = (
-    data: {
-      readonly status: "applied" | "unavailable";
-      readonly version: number | null;
-    },
-    context: CloudFeedMutationContext,
+  const recordCloudConfirmedWrite = (
+    version: number,
+    context: CloudFeedMutationContext | null,
   ): void => {
-    if (data.status === "unavailable") {
-      if (isCurrentCloudMutation(context) && servingSameStretch(context)) {
-        markCloudUnavailable();
-      }
-      return;
-    }
+    if (context === null) return;
     const liveAccountId =
       useAuthStore.getState().contextMetadata?.userId ?? null;
     if (
@@ -1565,7 +1602,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
       context.accountId === liveAccountId &&
       cloudAuthorizedNow()
     ) {
-      noteNotificationFeedConfirmedWrite(context.accountId, data.version);
+      noteNotificationFeedConfirmedWrite(context.accountId, version);
     }
   };
   const cloudMarkRead = useHostMutation<
@@ -1600,20 +1637,45 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     options: {
       mutationKey: notificationsMutationKeys.cloudMarkRead(),
       onMutate: (variables) => variables.mutationContext,
-      onSuccess: (data, _variables, context) => {
-        if (context.current !== null) {
-          handleCloudMutationResult(data, context.current);
+      onSuccess: (data, variables, context) => {
+        const accountId =
+          context.current?.accountId ??
+          variables.mutationContext.originatingAccountId;
+        const overlayEpoch =
+          context.current?.overlayEpoch ??
+          useCloudNotificationsStore.getState().overlayEpoch;
+        if (data.status === "applied" && data.version !== null) {
+          useCloudNotificationsStore.getState().confirmEntryReadOverlay({
+            entryId: variables.entryId,
+            version: data.version,
+            readAt: variables.readAt,
+            token: variables.overlayToken,
+            accountId,
+            overlayEpoch,
+          });
+          recordCloudConfirmedWrite(data.version, context.current);
+          return;
         }
+        useCloudNotificationsStore.getState().dropEntryReadOverlay({
+          entryId: variables.entryId,
+          token: variables.overlayToken,
+          accountId,
+          overlayEpoch,
+        });
       },
-      onError: (error, _variables, context) => {
-        if (error instanceof NotificationFeedChangedError) return;
-        if (
-          context !== undefined &&
-          isCurrentCloudMutation(context.current) &&
-          servingSameStretch(context.current)
-        ) {
-          markCloudUnavailable();
-        }
+      onError: (_error, variables, context) => {
+        const accountId =
+          context?.current?.accountId ??
+          variables.mutationContext.originatingAccountId;
+        const overlayEpoch =
+          context?.current?.overlayEpoch ??
+          useCloudNotificationsStore.getState().overlayEpoch;
+        useCloudNotificationsStore.getState().dropEntryReadOverlay({
+          entryId: variables.entryId,
+          token: variables.overlayToken,
+          accountId,
+          overlayEpoch,
+        });
       },
     },
   });
@@ -1621,7 +1683,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     HostRpcRegistry,
     "host.notifications.cloudFeed.markAllRead",
     CloudFeedMutationScope,
-    CloudFeedBulkVariables
+    CloudFeedMarkAllReadVariables
   >({
     client: cloudFeedClient,
     method: "host.notifications.cloudFeed.markAllRead",
@@ -1642,32 +1704,41 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     options: {
       mutationKey: notificationsMutationKeys.cloudMarkAllRead(),
       onMutate: (variables) => variables.mutationContext,
-      onSuccess: (data, _variables, context) => {
-        if (context.current === null) return;
-        if (data.status === "applied") {
-          handleCloudMutationResult(
-            { status: "applied", version: data.version },
-            context.current,
-          );
-        } else if (data.status === "unavailable") {
-          handleCloudMutationResult(
-            { status: "unavailable", version: null },
-            context.current,
-          );
+      onSuccess: (data, variables, context) => {
+        const accountId =
+          context.current?.accountId ??
+          variables.mutationContext.originatingAccountId;
+        const overlayEpoch =
+          context.current?.overlayEpoch ??
+          useCloudNotificationsStore.getState().overlayEpoch;
+        if (data.status === "applied" && data.version !== null) {
+          useCloudNotificationsStore.getState().confirmBulkReadOverlay({
+            version: data.version,
+            readAt: variables.readAt,
+            accountId,
+            overlayEpoch,
+          });
+          recordCloudConfirmedWrite(data.version, context.current);
+          return;
         }
+        useCloudNotificationsStore.getState().dropBulkReadOverlay({
+          readAt: variables.readAt,
+          accountId,
+          overlayEpoch,
+        });
       },
-      onError: (error, _variables, context) => {
-        if (error instanceof NotificationFeedChangedError) return;
-        // This is an optional RPC. Older cloud relays still support the
-        // established per-entry write used by the compatibility fallback.
-        if (isHostUnsupportedError(error)) return;
-        if (
-          context !== undefined &&
-          isCurrentCloudMutation(context.current) &&
-          servingSameStretch(context.current)
-        ) {
-          markCloudUnavailable();
-        }
+      onError: (_error, variables, context) => {
+        const accountId =
+          context?.current?.accountId ??
+          variables.mutationContext.originatingAccountId;
+        const overlayEpoch =
+          context?.current?.overlayEpoch ??
+          useCloudNotificationsStore.getState().overlayEpoch;
+        useCloudNotificationsStore.getState().dropBulkReadOverlay({
+          readAt: variables.readAt,
+          accountId,
+          overlayEpoch,
+        });
       },
     },
   });
@@ -1696,20 +1767,21 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     options: {
       mutationKey: notificationsMutationKeys.cloudClear(),
       onMutate: (variables) => variables.mutationContext,
-      onSuccess: (data, _variables, context) => {
-        if (context.current !== null) {
-          handleCloudMutationResult(data, context.current);
-        }
-      },
-      onError: (error, _variables, context) => {
-        if (error instanceof NotificationFeedChangedError) return;
-        if (
-          context !== undefined &&
-          isCurrentCloudMutation(context.current) &&
-          servingSameStretch(context.current)
-        ) {
-          markCloudUnavailable();
-        }
+      onSuccess: (data, variables, context) => {
+        if (data.status !== "applied" || data.version === null) return;
+        const accountId =
+          context.current?.accountId ??
+          variables.mutationContext.originatingAccountId;
+        const overlayEpoch =
+          context.current?.overlayEpoch ??
+          useCloudNotificationsStore.getState().overlayEpoch;
+        useCloudNotificationsStore.getState().confirmEntryClearOverlay({
+          entryId: variables.entryId,
+          version: data.version,
+          accountId,
+          overlayEpoch,
+        });
+        recordCloudConfirmedWrite(data.version, context.current);
       },
     },
   });
@@ -1717,7 +1789,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     HostRpcRegistry,
     "host.notifications.cloudFeed.clearAll",
     CloudFeedMutationScope,
-    CloudFeedBulkVariables
+    CloudFeedClearAllVariables
   >({
     client: cloudFeedClient,
     method: "host.notifications.cloudFeed.clearAll",
@@ -1738,20 +1810,21 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
     options: {
       mutationKey: notificationsMutationKeys.cloudClearAll(),
       onMutate: (variables) => variables.mutationContext,
-      onSuccess: (data, _variables, context) => {
-        if (context.current !== null) {
-          handleCloudMutationResult(data, context.current);
-        }
-      },
-      onError: (error, _variables, context) => {
-        if (error instanceof NotificationFeedChangedError) return;
-        if (
-          context !== undefined &&
-          isCurrentCloudMutation(context.current) &&
-          servingSameStretch(context.current)
-        ) {
-          markCloudUnavailable();
-        }
+      onSuccess: (data, variables, context) => {
+        if (data.status !== "applied" || data.version === null) return;
+        const accountId =
+          context.current?.accountId ??
+          variables.mutationContext.originatingAccountId;
+        const overlayEpoch =
+          context.current?.overlayEpoch ??
+          useCloudNotificationsStore.getState().overlayEpoch;
+        useCloudNotificationsStore.getState().confirmBulkClearOverlay({
+          scope: variables.bulkClearScope,
+          version: data.version,
+          accountId,
+          overlayEpoch,
+        });
+        recordCloudConfirmedWrite(data.version, context.current);
       },
     },
   });
@@ -2341,11 +2414,21 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
             !canMutateCloudEntry(parsed.sourceId, originatingAccountId)
           )
             return;
-          useCloudNotificationsStore
-            .getState()
-            .markReadLocally(target.sourceId, Date.now());
+          const readAt = Date.now();
+          const overlayToken = nextCloudEntryReadOverlayToken();
+          const cloudStore = useCloudNotificationsStore.getState();
+          cloudStore.markReadLocally(target.sourceId, readAt);
+          cloudStore.beginEntryReadOverlay({
+            entryId: target.sourceId,
+            readAt,
+            token: overlayToken,
+            accountId: originatingAccountId,
+            overlayEpoch: cloudStore.overlayEpoch,
+          });
           cloudMarkRead.mutate({
             entryId: target.sourceId,
+            readAt,
+            overlayToken,
             bulkFeed: null,
             byOccurrence: false,
             mutationContext: { originatingAccountId, current: null },
@@ -2377,12 +2460,22 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
         ) {
           return "failed";
         }
-        useCloudNotificationsStore
-          .getState()
-          .markReadLocally(entryId, Date.now());
+        const readAt = Date.now();
+        const overlayToken = nextCloudEntryReadOverlayToken();
+        const cloudStore = useCloudNotificationsStore.getState();
+        cloudStore.markReadLocally(entryId, readAt);
+        cloudStore.beginEntryReadOverlay({
+          entryId,
+          readAt,
+          token: overlayToken,
+          accountId: clickAccountId,
+          overlayEpoch: cloudStore.overlayEpoch,
+        });
         try {
           const result = await cloudMarkRead.mutateAsync({
             entryId,
+            readAt,
+            overlayToken,
             bulkFeed: null,
             byOccurrence: true,
             mutationContext: {
@@ -2439,14 +2532,11 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           // deliberately leave unread.
           const cloudState = useCloudNotificationsStore.getState();
           if (cloudState.version !== cloudVersion) return;
-          const fallbackEntryIds = Object.values(cloudState.rows)
-            .filter(
-              (row): row is HostNotificationsCloudFeedRowV18 =>
-                row !== undefined && row.entry.readAt === null,
-            )
-            .map((row) => row.entryId);
+          const fallbackEntryIds =
+            selectFallbackCloudUnreadEntryIds(cloudState);
+          const readAt = Date.now();
           const fallbackContext = captureCloudMutationContext();
-          cloudState.markAllReadLocally(Date.now());
+          cloudState.markAllReadLocally(readAt);
           const fallBackToEntryMutations = async (): Promise<void> => {
             // An older cloud server cannot atomically include rows it did not
             // render, but it can preserve the released per-entry behavior for
@@ -2455,10 +2545,22 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
               if (!isCurrentCloudMutation(fallbackContext)) return;
               // Re-read per entry: this loop outlives the click by one
               // round-trip per row, which is longer than a demotion takes.
-              if (!canMutateCloudEntry(entryId, originatingAccountId)) return;
+              if (!cloudFeedAuthorizedNow(originatingAccountId)) return;
+              if (!canMutateCloudEntry(entryId, originatingAccountId)) continue;
+              const overlayToken = nextCloudEntryReadOverlayToken();
+              const currentStore = useCloudNotificationsStore.getState();
+              currentStore.beginEntryReadOverlay({
+                entryId,
+                readAt,
+                token: overlayToken,
+                accountId: originatingAccountId,
+                overlayEpoch: currentStore.overlayEpoch,
+              });
               try {
                 await cloudMarkRead.mutateAsync({
                   entryId,
+                  readAt,
+                  overlayToken,
                   bulkFeed: renderedFeed,
                   byOccurrence: false,
                   mutationContext: { originatingAccountId, current: null },
@@ -2474,6 +2576,7 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
           void cloudMarkAllRead
             .mutateAsync({
               observedVersion: cloudVersion,
+              readAt,
               feed: renderedFeed,
               mutationContext: { originatingAccountId, current: null },
             })
@@ -2539,8 +2642,20 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
             if (!canMutateCloudEntry(entryId, originatingAccountId)) {
               throw new Error("cloud feed entry unavailable");
             }
+            const readAt = Date.now();
+            const overlayToken = nextCloudEntryReadOverlayToken();
+            const currentStore = useCloudNotificationsStore.getState();
+            currentStore.beginEntryReadOverlay({
+              entryId,
+              readAt,
+              token: overlayToken,
+              accountId: originatingAccountId,
+              overlayEpoch: currentStore.overlayEpoch,
+            });
             const result = await cloudMarkRead.mutateAsync({
               entryId,
+              readAt,
+              overlayToken,
               bulkFeed: consumptionFeed,
               byOccurrence: false,
               mutationContext: { originatingAccountId, current: null },
@@ -2640,13 +2755,17 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
         }
         if (feedMode !== "cloud" || cloudVersion === null) return;
         if (!cloudFeedAuthorizedNow(originatingAccountId)) return;
+        const cloudState = useCloudNotificationsStore.getState();
+        if (cloudState.version !== cloudVersion) return;
         // Send the version of the snapshot the user is LOOKING AT, not
         // whatever the cloud head has reached by the time this lands. The
         // fan-out then covers exactly the rows on screen, and an entry that
         // arrives in between survives however many times a lost-response
         // retry replays this call.
+        const bulkClearScope = captureCloudBulkClearScope(cloudState);
         cloudClearAll.mutate({
           observedVersion: cloudVersion,
+          bulkClearScope,
           feed: renderedFeed,
           mutationContext: { originatingAccountId, current: null },
         });
@@ -2826,8 +2945,6 @@ function rowFromHostEntryForOrigin(
     payload: payloadFromHostEntry(entry),
     agentSurface: agentSurfaceFromHostEntry(entry),
     secrets: secretsNotificationDetail(entry.kind, entry.payload),
-    botAnswer: isBotAttention(entry),
-    botAuthorUserId: botConversationAuthorUserId(entry),
     hostKind: entry.kind,
     appLocalKind: null,
     globalEntry: null,
@@ -2897,7 +3014,7 @@ export function rowFromGlobalEntry(
 }
 
 export function rowFromCloudFeedRow(
-  row: HostNotificationsCloudFeedRowV18,
+  row: HostNotificationsCloudFeedRowV19,
 ): MergedNotificationRow {
   const fallback = formatHostNotificationPresentation(row.entry);
   const title =
@@ -2916,8 +3033,6 @@ export function rowFromCloudFeedRow(
     payload: payloadFromHostEntry(row.entry),
     agentSurface: agentSurfaceFromHostEntry(row.entry),
     secrets: secretsNotificationDetail(row.entry.kind, row.entry.payload),
-    botAnswer: isBotAttention(row.entry),
-    botAuthorUserId: botConversationAuthorUserId(row.entry),
     hostKind: row.entry.kind,
     appLocalKind: null,
     globalEntry: null,
@@ -3090,7 +3205,7 @@ function agentSurfaceFromHostEntry(
 /**
  * Payload kinds whose row is complete on itself: a rotation, the team rows
  * and the environment rows name secrets, hosts and people, never a chat to
- * open.
+ * open. A bot's rows name a conversation nothing in the app opens.
  */
 const ROW_COMPLETE_PAYLOAD_KINDS = [
   "secret_rotated",
@@ -3108,6 +3223,8 @@ const ROW_COMPLETE_PAYLOAD_KINDS = [
   "team_host_returned",
   "secret_removed",
   "sandbox_notice",
+  "bot_thread_verdict",
+  "bot_conversation",
 ] as const satisfies readonly HostNotificationKnownPayload["kind"][];
 
 type RowCompletePayload = Extract<
@@ -3152,14 +3269,13 @@ function navigationPayloadFromKnown(
   known: HostNotificationKnownPayload,
 ): NotificationPayload | null {
   if (isRowCompletePayload(known) || isUnshownPayload(known)) return null;
-  // A bot's row opens the bot's tab on it, as its push does.
-  if (isBotRowPayload(known)) return navigationPayloadForBotRow(known);
+  if (isCollabRowPayload(known)) return navigationPayloadForCollabRow(known);
   switch (known.kind) {
     case "chat":
       return navigationPayloadForChatStopped(known);
     case "agent_stalled":
-      return { kind: "chat", epicId: known.epicId, chatId: known.chatId };
     case "workspace_operation_failed":
+    case "managed_command_delivery_parked":
       return { kind: "chat", epicId: known.epicId, chatId: known.chatId };
     case "epic":
       // Old terminal-agent-stopped rows use the persisted `epic` payload
@@ -3200,15 +3316,10 @@ function navigationPayloadFromKnown(
         sessionId: known.sessionId,
         tabId: known.tabId,
       };
-    // The chat's queue is paused and its remedy lives in that chat.
-    case "managed_command_delivery_parked":
-      return { kind: "chat", epicId: known.epicId, chatId: known.chatId };
     // A chat's recovery opens that chat. A row naming no chat opens its task:
     // the detached folder is a fact about the task's workspace.
     case "workspace_recovery":
-      return known.chatId === null
-        ? { kind: "epic", epicId: known.epicId }
-        : { kind: "chat", epicId: known.epicId, chatId: known.chatId };
+      return navigationPayloadForWorkspaceRecovery(known.epicId, known.chatId);
     // A grant request is about a sandbox agent's chat when the host could name
     // one, and about nothing navigable otherwise: the decision is complete on
     // the row itself.
@@ -3217,31 +3328,59 @@ function navigationPayloadFromKnown(
   }
 }
 
-type BotRowPayload = Extract<
+const COLLAB_ROW_PAYLOAD_KINDS = [
+  "collab_invited",
+  "collab_role_changed",
+  "collab_revoked",
+  "collab_thread_created",
+  "collab_comment_added",
+  "collab_thread_resolved",
+  "collab_thread_deleted",
+] as const satisfies readonly HostNotificationKnownPayload["kind"][];
+
+type CollabRowPayload = Extract<
   HostNotificationKnownPayload,
-  { readonly kind: "bot_thread_verdict" | "bot_conversation" }
+  { readonly kind: (typeof COLLAB_ROW_PAYLOAD_KINDS)[number] }
 >;
 
-function isBotRowPayload(
+const COLLAB_ROW_PAYLOAD_KIND_SET: ReadonlySet<
+  HostNotificationKnownPayload["kind"]
+> = new Set(COLLAB_ROW_PAYLOAD_KINDS);
+
+function isCollabRowPayload(
   known: HostNotificationKnownPayload,
-): known is BotRowPayload {
-  return (
-    known.kind === "bot_thread_verdict" || known.kind === "bot_conversation"
-  );
+): known is CollabRowPayload {
+  return COLLAB_ROW_PAYLOAD_KIND_SET.has(known.kind);
 }
 
-function navigationPayloadForBotRow(known: BotRowPayload): NotificationPayload {
-  const verdict = known.kind === "bot_thread_verdict";
-  return {
-    kind: "chat",
-    epicId: known.botId,
-    chatId: verdict ? known.threadId : (known.threadId ?? known.conversationId),
-    bot: {
-      botId: known.botId,
-      threadId: known.threadId,
-      messageId: verdict ? known.replyMessageId : known.messageId,
-    },
-  };
+function navigationPayloadForWorkspaceRecovery(
+  epicId: string,
+  chatId: string | null,
+): NotificationPayload {
+  return chatId === null
+    ? { kind: "epic", epicId }
+    : { kind: "chat", epicId, chatId };
+}
+
+function navigationPayloadForCollabRow(
+  known: CollabRowPayload,
+): NotificationPayload {
+  switch (known.kind) {
+    case "collab_invited":
+    case "collab_role_changed":
+    case "collab_revoked":
+      return { kind: "epic", epicId: known.epicId };
+    case "collab_thread_created":
+    case "collab_comment_added":
+    case "collab_thread_resolved":
+    case "collab_thread_deleted":
+      return {
+        kind: "artifact",
+        epicId: known.epicId,
+        artifactId: known.artifactId,
+        threadId: known.threadId,
+      };
+  }
 }
 
 function navigationPayloadForSecretsRow(
@@ -3273,29 +3412,4 @@ function navigationPayloadForChatStopped(
   };
 }
 
-function botConversationAuthorUserId(entry: {
-  readonly kind: HostNotificationFeedEntry["kind"];
-  readonly payload: HostNotificationFeedEntry["payload"];
-}): string | null {
-  const known = parseKnownHostNotificationPayloadForKind(
-    entry.kind,
-    entry.payload,
-  );
-  return known?.kind === "bot_conversation" ? known.authorUserId : null;
-}
-
 const HOST_PAGE_LIMIT = 50;
-
-/**
- * Whether a row is one of a bot's that needs the person: its answer, a reply
- * in a thread they follow, or a row that mentions them, as the hosts'
- * summaries count them.
- */
-function isBotAttention(entry: {
-  readonly kind: string;
-  readonly payload: unknown;
-}): boolean {
-  return (
-    isBotThreadVerdictNotification(entry) || isBotConversationAttention(entry)
-  );
-}

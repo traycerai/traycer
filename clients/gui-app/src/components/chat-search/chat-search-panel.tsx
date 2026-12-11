@@ -281,8 +281,8 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
           maxLength={CHAT_SEARCH_MAX_QUERY_CHARS}
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={onInputKeyDown}
-          placeholder="Search chats…"
-          aria-label="Search chats"
+          placeholder="Search agents…"
+          aria-label="Search agents"
           className="h-8 min-w-0 flex-1 bg-transparent text-ui-sm outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50"
         />
         {status.kind === "loading" ? (
@@ -364,8 +364,8 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
       <div ref={resultsRef} className="min-h-0 flex-1 overflow-y-auto">
         {unsupported ? (
           <p className="px-3 py-6 text-center text-ui-sm text-muted-foreground">
-            Chat search isn&apos;t available on this host. Update Traycer Host
-            to search your chats.
+            Agent search isn&apos;t available on this host. Update Traycer Host
+            to search your agents.
           </p>
         ) : null}
         {awaitingHost ? (
@@ -412,14 +412,14 @@ function resultCountLabel(
   status: ChatSearchStatus,
   messagesSearched: boolean,
 ): string {
-  if (status.kind === "loading") return "Searching chats…";
+  if (status.kind === "loading") return "Searching agents…";
   if (status.kind !== "ready") return "";
   const { chatMatches, chatNextCursor, messageMatches, messageNextCursor } =
     status.results;
   const chats = `${chatMatches.length}${chatNextCursor === null ? "" : "+"}`;
-  const chatNoun = chats === "1" ? "chat" : "chats";
+  const chatNoun = chats === "1" ? "agent" : "agents";
   if (!messagesSearched) return `${chats} ${chatNoun} by title`;
   const messages = `${messageMatches.length}${messageNextCursor === null ? "" : "+"}`;
-  const messageNoun = messages === "1" ? "chat" : "chats";
+  const messageNoun = messages === "1" ? "agent" : "agents";
   return `${chats} ${chatNoun} by title · ${messages} ${messageNoun} with message matches`;
 }

@@ -31,6 +31,7 @@ import {
   hostRow,
   TASK_CLOUD_EMAIL,
   taskCloud,
+  taskCloudWithState,
 } from "./task-cloud-test-support";
 
 vi.mock("../host-rpc", async (importOriginal) => {
@@ -49,7 +50,10 @@ vi.mock(
       await importOriginal<
         typeof import("../../../../shared/host-client/remote-fetcher")
       >();
-    return { ...actual, fetchRegisteredHostsViaHttp: vi.fn() };
+    return {
+      ...actual,
+      fetchRegisteredHostsViaHttp: vi.fn(),
+    };
   },
 );
 
@@ -165,20 +169,26 @@ describe("readTaskHosts", () => {
     expect(hostsMock).toHaveBeenCalledWith("https://authn.test", "tok");
   });
 
-  it("maps an unauthorized directory read to a sign-in error", async () => {
-    hostsMock.mockResolvedValue({ kind: "unauthorized" });
-    const error = await rejection(() =>
-      readTaskHosts(taskCloud(TASK_CLOUD_EMAIL)),
-    );
-    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_REJECTED);
-  });
-
   it("maps a network directory read to AUTH_NETWORK", async () => {
     hostsMock.mockResolvedValue({ kind: "network-error" });
     const error = await rejection(() =>
       readTaskHosts(taskCloud(TASK_CLOUD_EMAIL)),
     );
     expect(error.code).toBe(CLI_ERROR_CODES.AUTH_NETWORK);
+  });
+
+  it("stops at a lost sign-in before reading the directory", async () => {
+    const cloud = taskCloudWithState(
+      TASK_CLOUD_EMAIL,
+      () => "must-not-be-read",
+      async () => "lost",
+      () => undefined,
+      undefined,
+    );
+
+    const error = await rejection(() => readTaskHosts(cloud));
+    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_REJECTED);
+    expect(hostsMock).not.toHaveBeenCalled();
   });
 });
 

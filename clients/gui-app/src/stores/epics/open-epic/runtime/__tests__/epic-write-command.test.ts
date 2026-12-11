@@ -26,6 +26,7 @@ import { StaleHostBindingAuthorityError } from "@traycer-clients/shared/host-cli
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { poolHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import {
   isTargetAnswer,
@@ -116,7 +117,7 @@ function requesterThatNeverSends(): HostRequester<typeof hostRpcRegistry> {
     getActiveHost: () => null,
     getActiveHostId: () => POOL_HOST_ID,
     getRequestContext: () => null,
-    getRequestContextUserId: () => null,
+    getRequestContextUserId: () => AUTHENTICATED_USER_FIXTURE_ID,
     onChange: () => () => undefined,
     request: rejectRequest,
     requestWithIdempotencyKey: rejectRequest,
@@ -196,7 +197,11 @@ describe("classifyEpicWriteCommandFailure", () => {
       },
       send: async (command) => {
         const result = await dispatchEpicWriteCommand(
-          { epicId: "epic-pool-wire-unknown", requester: () => requester },
+          {
+            epicId: "epic-pool-wire-unknown",
+            requester: () => requester,
+            owner: AUTHENTICATED_USER_FIXTURE_ID,
+          },
           command.commandId,
           command.intent,
         );
@@ -276,6 +281,7 @@ describe("classifyEpicWriteCommandFailure", () => {
         {
           epicId: "epic-pool-legacy-error",
           requester: () => requester,
+          owner: AUTHENTICATED_USER_FIXTURE_ID,
         },
         "legacy-pool-command",
         { kind: "update-epic-title", title: "target-a", updatedAt: 100 },
@@ -427,6 +433,7 @@ describe("classifyEpicWriteCommandFailure", () => {
           {
             epicId: "epic-pool-queue-not-sent",
             requester: requesterThatNeverSends,
+            owner: AUTHENTICATED_USER_FIXTURE_ID,
           },
           command.commandId,
           command.intent,
@@ -745,6 +752,108 @@ describe("classifyEpicWriteCommandFailure", () => {
         reason: "host refused",
         retryable: false,
       },
+    });
+  });
+});
+
+describe("dispatchEpicWriteCommand sends only as the account that queued the write", () => {
+  const OWNER = AUTHENTICATED_USER_FIXTURE_ID;
+  const OTHER = "user-other";
+  const TITLE_INTENT: EpicWriteCommandIntent = {
+    kind: "update-epic-title",
+    title: "Queued title",
+    updatedAt: 100,
+  };
+  const LOCAL_HOST_ID = "local-host";
+
+  function contextFor(userId: string) {
+    return createRequestContextFixture({
+      origin: "renderer",
+      bearerToken: `token-${userId}`,
+      identity: { userId, username: userId, providerHandle: null },
+    });
+  }
+
+  function openRig(hostId: string) {
+    const messenger = new MockHostMessenger<typeof hostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => "owner-title-request",
+      handlers: { "epic.updateTitle": () => ({ updated: true }) },
+    });
+    const queryClient = new QueryClient();
+    const localEntry = {
+      hostId: LOCAL_HOST_ID,
+      label: LOCAL_HOST_ID,
+      kind: "local",
+      websocketUrl: "ws://127.0.0.1:0",
+      version: "1.5.0",
+      transportDialability: "dialable",
+    } as const;
+    const spine = new HostClient<typeof hostRpcRegistry>({
+      registry: hostRpcRegistry,
+      invalidator: createHostQueryInvalidator(queryClient),
+      findHostById: (id) => {
+        if (id === POOL_HOST_ID) return POOL_ENTRY;
+        return id === LOCAL_HOST_ID ? localEntry : null;
+      },
+      messenger,
+    });
+    const requester =
+      hostId === POOL_HOST_ID
+        ? spine.createRequesterForHostId(POOL_HOST_ID)
+        : spine.createRequester(localEntry);
+    const send = (commandId: string) =>
+      dispatchEpicWriteCommand(
+        { epicId: "epic-owner", requester: () => requester, owner: OWNER },
+        commandId,
+        TITLE_INTENT,
+      );
+    return {
+      messenger,
+      send,
+      signInAs: (userId: string) => spine.setRequestContext(contextFor(userId)),
+      dispose: () => {
+        spine.dispose();
+        queryClient.clear();
+      },
+    };
+  }
+
+  describe.each([
+    ["a non-pool host", LOCAL_HOST_ID],
+    ["the pool host", POOL_HOST_ID],
+  ])("on %s", (_label, hostId) => {
+    it("holds the write as queued under another account, on the first send and on the retry, and sends it once the owner signs back in", async () => {
+      const rig = openRig(hostId);
+      try {
+        rig.signInAs(OTHER);
+
+        for (const commandId of ["owner-first", "owner-retry"]) {
+          const failure = await rig.send(commandId).then(
+            () => null,
+            (error: unknown) => error,
+          );
+          expect(failure).toBeInstanceOf(
+            EpicWriteCommandTransportUnavailableError,
+          );
+          expect(classifyEpicWriteCommandFailure(failure)).toMatchObject({
+            kind: "queued",
+          });
+        }
+        expect(rig.messenger.calls).toHaveLength(0);
+
+        rig.signInAs(OWNER);
+        await expect(rig.send("owner-retry")).resolves.toMatchObject({
+          hostId,
+        });
+        expect(rig.messenger.calls).toHaveLength(1);
+        expect(rig.messenger.calls[0]).toMatchObject({
+          method: "epic.updateTitle",
+          idempotencyKey: "owner-retry",
+        });
+      } finally {
+        rig.dispose();
+      }
     });
   });
 });

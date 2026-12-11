@@ -25,7 +25,7 @@ describe("onboardingStepsFor", () => {
       "Tasks, agents, browsers and artifacts, side by side.",
       "Keep your accounts, skills and plugins.",
       "Keep useful facts and preferences across tasks, whichever provider you use.",
-      "Bring your Claude Code, Codex and OpenCode chats.",
+      "Bring your Claude Code, Codex, Antigravity and OpenCode sessions.",
     ]);
   });
 

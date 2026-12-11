@@ -25,7 +25,7 @@ function resetThemeState(): void {
 describe("theme applier", () => {
   beforeEach(resetThemeState);
 
-  it("increments synchronously when a saved theme keeps the same id", () => {
+  it("increments when a saved theme keeps the same id", async () => {
     const first = {
       ...createThemeFromPreset("neutral", "light"),
       id: "same-theme-id",
@@ -34,7 +34,7 @@ describe("theme applier", () => {
         primary: "#123456",
       },
     };
-    expect(useThemeLibraryStore.getState().saveTheme(first)).toBe(true);
+    expect(await useThemeLibraryStore.getState().saveTheme(first)).toBe(true);
     expect(getActiveThemeDefinition()?.id).toBe(first.id);
     expect(document.documentElement.style.getPropertyValue("--primary")).toBe(
       "#123456ff",
@@ -45,7 +45,7 @@ describe("theme applier", () => {
       ...first,
       colors: { ...first.colors, primary: "#abcdef" },
     };
-    expect(useThemeLibraryStore.getState().saveTheme(second)).toBe(true);
+    expect(await useThemeLibraryStore.getState().saveTheme(second)).toBe(true);
 
     expect(getThemeRevision()).toBeGreaterThan(before);
     expect(document.documentElement.style.getPropertyValue("--primary")).toBe(
@@ -56,7 +56,7 @@ describe("theme applier", () => {
   // The reasoning slider's max accent is a role like any other: a custom theme
   // that names it parses, the applier writes it to the root, and clearing the
   // selection puts the built-in violet back.
-  it("applies and resets a custom reasoning max accent", () => {
+  it("applies and resets a custom reasoning max accent", async () => {
     const root = document.documentElement;
     const parsed = themeDefinitionSchema.safeParse({
       ...createThemeFromPreset("neutral", "dark"),
@@ -70,18 +70,20 @@ describe("theme applier", () => {
     if (!parsed.success) return;
     useSettingsStore.setState({ theme: "dark", themePreset: "neutral" });
 
-    expect(useThemeLibraryStore.getState().saveTheme(parsed.data)).toBe(true);
+    expect(await useThemeLibraryStore.getState().saveTheme(parsed.data)).toBe(
+      true,
+    );
     expect(root.style.getPropertyValue("--reasoning-max-accent")).toBe(
       "#ff8800ff",
     );
 
-    expect(useThemeLibraryStore.getState().clearSelection()).toBe(true);
+    expect(await useThemeLibraryStore.getState().clearSelection()).toBe(true);
     expect(root.style.getPropertyValue("--reasoning-max-accent")).toBe(
       getBuiltinThemeColors("neutral", "dark")["reasoning-max-accent"],
     );
   });
 
-  it("restores built-in values after removing a custom selection", () => {
+  it("restores built-in values after removing a custom selection", async () => {
     const custom = {
       ...createThemeFromPreset("neutral", "light"),
       id: "custom-theme-id",
@@ -91,12 +93,12 @@ describe("theme applier", () => {
         "term-ansi-red": "#654321",
       },
     };
-    expect(useThemeLibraryStore.getState().saveTheme(custom)).toBe(true);
+    expect(await useThemeLibraryStore.getState().saveTheme(custom)).toBe(true);
     expect(
       document.documentElement.style.getPropertyValue("--term-ansi-red"),
     ).toBe("#654321ff");
 
-    expect(useThemeLibraryStore.getState().clearSelection()).toBe(true);
+    expect(await useThemeLibraryStore.getState().clearSelection()).toBe(true);
     const builtins = getBuiltinThemeColors("neutral", "light");
     expect(document.documentElement.getAttribute("data-theme-id")).toBe(
       "neutral",
@@ -109,7 +111,7 @@ describe("theme applier", () => {
     ).toBe(builtins["term-ansi-red"]);
   });
 
-  it("adjusts contrast against solid surface tokens", () => {
+  it("adjusts contrast against solid surface tokens", async () => {
     const root = document.documentElement;
     useSettingsStore.setState({ theme: "dark", themePreset: "amoled" });
     const builtins = getBuiltinThemeColors("amoled", "dark");
@@ -122,7 +124,9 @@ describe("theme applier", () => {
       root.style.getPropertyValue("--card-foreground");
 
     expect(
-      useThemeLibraryStore.getState().setAppearancePreference({ contrast: 70 }),
+      await useThemeLibraryStore
+        .getState()
+        .setAppearancePreference({ contrast: 70 }),
     ).toBe(true);
     expect(root.style.getPropertyValue("--popover-foreground")).toBe(
       root.style.getPropertyValue("--card-foreground"),
@@ -135,7 +139,7 @@ describe("theme applier", () => {
     );
 
     expect(
-      useThemeLibraryStore
+      await useThemeLibraryStore
         .getState()
         .setAppearancePreference({ contrast: 100 }),
     ).toBe(true);

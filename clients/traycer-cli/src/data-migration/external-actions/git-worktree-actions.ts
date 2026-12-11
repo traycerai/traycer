@@ -21,6 +21,12 @@ import {
   type DataRootPlatform,
 } from "@traycer/protocol/config/data-root";
 import { readRegularFileBytesNoFollow } from "@traycer/protocol/config/host-update-attempt-fs";
+import { destinationLinkTarget } from "../engine/content-link";
+import type { ContentLinkEntry } from "../engine/content-inventory";
+import {
+  assertMutationPath,
+  assertNoInRootLink,
+} from "../engine/semantic-path";
 import { isErrnoException } from "../../runner/errors";
 import { runCommand, type RunResult } from "../../service/process-runner";
 import {
@@ -202,7 +208,28 @@ function parsePathLine(bytes: Buffer): string | null {
   return text.length === 0 || /[\r\n]/u.test(text) ? null : text;
 }
 
-async function readOptional(path: string): Promise<Buffer | null> {
+async function guardGitPath(
+  roots: DataRootPair | null,
+  path: string,
+): Promise<void> {
+  if (roots === null) return;
+  for (const root of [roots.sourceRoot, roots.destinationRoot])
+    await assertNoInRootLink(root, path, "git-worktree-is-link");
+}
+
+// A managed worktree is always <data root>/worktrees/<group>/<slug>.
+function worktreeRoots(forward: Forward): DataRootPair {
+  return {
+    sourceRoot: dirname(dirname(dirname(forward.sourceWorktree))),
+    destinationRoot: dirname(dirname(dirname(forward.destinationWorktree))),
+  };
+}
+
+async function readOptional(
+  roots: DataRootPair | null,
+  path: string,
+): Promise<Buffer | null> {
+  await guardGitPath(roots, path);
   try {
     return await readFileImage(path);
   } catch (cause) {
@@ -216,7 +243,11 @@ async function readOptional(path: string): Promise<Buffer | null> {
  * real paths - a temp folder behind a symlink, a Windows short name), the
  * lexical one otherwise; folded for comparison.
  */
-async function canonicalLocation(path: string): Promise<string> {
+async function canonicalLocation(
+  roots: DataRootPair | null,
+  path: string,
+): Promise<string> {
+  await guardGitPath(roots, path);
   try {
     return comparable(await realpath(path));
   } catch {
@@ -238,7 +269,10 @@ function digestOf(bytes: Buffer | null): string | null {
  * `.git`, the admin entry's `gitdir` and `commondir`, and the digest of every
  * sibling link plus the common config.
  */
-async function observeProjection(forward: Forward): Promise<{
+async function observeProjection(
+  forward: Forward,
+  roots: DataRootPair | null,
+): Promise<{
   readonly dotGit: string | null;
   readonly gitdir: string | null;
   readonly commondir: string | null;
@@ -246,13 +280,19 @@ async function observeProjection(forward: Forward): Promise<{
 }> {
   return {
     dotGit: digestOf(
-      await readOptional(join(forward.destinationWorktree, ".git")),
+      await readOptional(roots, join(forward.destinationWorktree, ".git")),
     ),
-    gitdir: digestOf(await readOptional(join(forward.adminDir, "gitdir"))),
+    gitdir: digestOf(
+      await readOptional(roots, join(forward.adminDir, "gitdir")),
+    ),
     commondir: digestOf(
-      await readOptional(join(forward.adminDir, "commondir")),
+      await readOptional(roots, join(forward.adminDir, "commondir")),
     ),
-    siblings: await siblingsDigest(forward.commonDir, forward.migratedAdmins),
+    siblings: await siblingsDigest(
+      roots,
+      forward.commonDir,
+      forward.migratedAdmins,
+    ),
   };
 }
 
@@ -260,21 +300,29 @@ export async function observeGitWorktree(
   action: ExternalAction,
 ): Promise<ObjectFingerprint> {
   const forward = gitWorktreeForwardSchema.parse(action.forward);
-  return presentFingerprint(await observeProjection(forward));
+  return presentFingerprint(await observeProjection(forward, null));
 }
 
 // ---- Sibling guard -------------------------------------------------------------
 
-async function isSameEntry(left: string, right: string): Promise<boolean> {
-  return (await canonicalLocation(left)) === (await canonicalLocation(right));
+async function isSameEntry(
+  roots: DataRootPair | null,
+  left: string,
+  right: string,
+): Promise<boolean> {
+  return (
+    (await canonicalLocation(roots, left)) ===
+    (await canonicalLocation(roots, right))
+  );
 }
 
 async function isMigrated(
+  roots: DataRootPair | null,
   admin: string,
   migratedAdmins: readonly string[],
 ): Promise<boolean> {
   for (const migrated of migratedAdmins) {
-    if (await isSameEntry(admin, migrated)) return true;
+    if (await isSameEntry(roots, admin, migrated)) return true;
   }
   return false;
 }
@@ -286,21 +334,22 @@ async function isMigrated(
  * of the common directory.
  */
 async function siblingsDigest(
+  roots: DataRootPair | null,
   commonDir: string,
   migratedAdmins: readonly string[],
 ): Promise<string> {
   const entries: Record<string, string | null> = {
-    config: digestOf(await readOptional(join(commonDir, "config"))),
+    config: digestOf(await readOptional(roots, join(commonDir, "config"))),
   };
-  for (const admin of await listAdminEntries(commonDir)) {
-    if (await isMigrated(admin, migratedAdmins)) continue;
+  for (const admin of await listAdminEntries(roots, commonDir)) {
+    if (await isMigrated(roots, admin, migratedAdmins)) continue;
     const name = basename(admin);
-    const gitdir = await readOptional(join(admin, "gitdir"));
+    const gitdir = await readOptional(roots, join(admin, "gitdir"));
     entries[`${name}/gitdir`] = digestOf(gitdir);
     const target = gitdir === null ? null : parsePathLine(gitdir);
     if (target !== null) {
       entries[`${name}/.git`] = digestOf(
-        await readOptional(resolve(admin, target)),
+        await readOptional(roots, resolve(admin, target)),
       );
     }
   }
@@ -313,21 +362,22 @@ async function siblingsDigest(
  * skips a sibling whose worktree is gone).
  */
 async function siblingsSafeForRepair(
+  roots: DataRootPair,
   commonDir: string,
   adminDir: string,
 ): Promise<boolean> {
-  for (const sibling of await listAdminEntries(commonDir)) {
-    if (await isSameEntry(sibling, adminDir)) continue;
-    const gitdir = await readOptional(join(sibling, "gitdir"));
+  for (const sibling of await listAdminEntries(roots, commonDir)) {
+    if (await isSameEntry(roots, sibling, adminDir)) continue;
+    const gitdir = await readOptional(roots, join(sibling, "gitdir"));
     const target = gitdir === null ? null : parsePathLine(gitdir);
     if (target === null || !isAbsolute(target)) return false;
-    if (!(await exists(dirname(resolve(sibling, target))))) continue;
-    const dotGit = await readOptional(resolve(sibling, target));
+    if (!(await exists(roots, dirname(resolve(sibling, target))))) continue;
+    const dotGit = await readOptional(roots, resolve(sibling, target));
     const back = dotGit === null ? null : parseGitdirFile(dotGit);
     if (
       back === null ||
       !isAbsolute(back) ||
-      !(await isSameEntry(back, sibling))
+      !(await isSameEntry(roots, back, sibling))
     ) {
       return false;
     }
@@ -335,8 +385,12 @@ async function siblingsSafeForRepair(
   return true;
 }
 
-async function listAdminEntries(commonDir: string): Promise<string[]> {
+async function listAdminEntries(
+  roots: DataRootPair | null,
+  commonDir: string,
+): Promise<string[]> {
   const root = join(commonDir, "worktrees");
+  await guardGitPath(roots, root);
   try {
     const names = await readdir(root, { withFileTypes: true });
     return names
@@ -361,33 +415,45 @@ function sameBytes(left: Buffer | null, right: Buffer | null): boolean {
  * that no sibling has become one repair would rewrite. Any difference refuses
  * before the command runs.
  */
-export async function applyGitWorktree(action: ExternalAction): Promise<void> {
+export async function applyGitWorktree(
+  action: ExternalAction,
+  dataRoots: readonly string[],
+): Promise<void> {
   const forward = gitWorktreeForwardSchema.parse(action.forward);
+  const roots = worktreeRoots(forward);
   const inverse = gitWorktreeInverseSchema.parse(action.inverse);
   const refuse = (message: string): never => {
     throw new ExternalActionConflictError(forward.adminDir, message);
   };
-  const dotGit = await readOptional(join(forward.destinationWorktree, ".git"));
+  const dotGit = await readOptional(
+    roots,
+    join(forward.destinationWorktree, ".git"),
+  );
   if (!sameBytes(dotGit, decodeImage(forward.dotGit))) {
     refuse(
       "the destination worktree's .git link changed since the migration recorded it",
     );
   }
-  const gitdir = await readOptional(join(forward.adminDir, "gitdir"));
+  const gitdir = await readOptional(roots, join(forward.adminDir, "gitdir"));
   if (!sameBytes(gitdir, decodeImage(inverse.gitdir))) {
     refuse(
       "the repository's link to this worktree changed since the migration recorded it",
     );
   }
   if (
-    (await siblingsDigest(forward.commonDir, forward.migratedAdmins)) !==
+    (await siblingsDigest(roots, forward.commonDir, forward.migratedAdmins)) !==
       forward.siblings ||
-    !(await siblingsSafeForRepair(forward.commonDir, forward.adminDir))
+    !(await siblingsSafeForRepair(roots, forward.commonDir, forward.adminDir))
   ) {
     refuse(
       "another worktree of this repository or its config changed since the migration recorded it",
     );
   }
+  for (const path of [
+    join(forward.destinationWorktree, ".git"),
+    join(forward.adminDir, "gitdir"),
+  ])
+    await assertMutationPath(dataRoots, path, "file", "git-worktree-is-link");
   await git()(
     [
       "-c",
@@ -407,13 +473,19 @@ export async function applyGitWorktree(action: ExternalAction): Promise<void> {
  * is there now. The other recorded files are byte-identical in both images,
  * so there is nothing else to write back.
  */
-export async function invertGitWorktree(action: ExternalAction): Promise<void> {
+export async function invertGitWorktree(
+  action: ExternalAction,
+  dataRoots: readonly string[],
+): Promise<void> {
   const forward = gitWorktreeForwardSchema.parse(action.forward);
   const inverse = gitWorktreeInverseSchema.parse(action.inverse);
+  const gitdir = join(forward.adminDir, "gitdir");
   await compareAndSetFileImage(
-    join(forward.adminDir, "gitdir"),
+    gitdir,
     decodeImage(forward.gitdirAfter),
     decodeImage(inverse.gitdir),
+    (path) =>
+      assertMutationPath(dataRoots, path, "file", "git-worktree-is-link"),
   );
 }
 
@@ -452,38 +524,75 @@ async function statusOf(worktree: string): Promise<string> {
   return result.stdout;
 }
 
+function porcelainV2Path(record: string): string | null {
+  // A rename/copy's original pathname is in a separate NUL record.
+  const fields = { "1": 8, "2": 9, u: 10, "?": 1, "!": 1 };
+  const kind = record[0];
+  if (
+    kind !== "1" &&
+    kind !== "2" &&
+    kind !== "u" &&
+    kind !== "?" &&
+    kind !== "!"
+  )
+    return null;
+  return record.split(" ").slice(fields[kind]).join(" ");
+}
+
 /** The worktree-relative paths a `--porcelain=v2 -z` status names. */
 export function porcelainV2Paths(status: string): string[] {
   const records = status.split("\0");
   const paths: string[] = [];
   for (let index = 0; index < records.length; index += 1) {
     const record = records[index] ?? "";
-    if (record.length === 0) continue;
-    const kind = record[0];
-    // Field counts before the path: ordinary 8, rename/copy 9 (its original
-    // path follows as the next record), unmerged 10, untracked/ignored 1.
-    const fields =
-      kind === "1"
-        ? 8
-        : kind === "2"
-          ? 9
-          : kind === "u"
-            ? 10
-            : kind === "?" || kind === "!"
-              ? 1
-              : -1;
-    if (fields < 0) continue;
-    const parts = record.split(" ");
-    paths.push(parts.slice(fields).join(" "));
-    if (kind === "2") index += 1;
+    const path = porcelainV2Path(record);
+    if (path !== null) paths.push(path);
+    if (record.startsWith("2 ")) index += 1;
   }
   return paths;
 }
 
-async function contentDigest(path: string): Promise<string | null> {
+const REBASED_LINK_DIGEST = "rebased-link:";
+
+/** Check index and mode changes as usual; link target bytes have their own proof. */
+function statusForRebasedLinks(
+  status: string,
+  rebased: ReadonlySet<string>,
+): string {
+  if (rebased.size === 0) return status;
+  const records = status.split("\0");
+  const normalized: string[] = [];
+  for (let index = 0; index < records.length; index += 1) {
+    const record = records[index] ?? "";
+    const path = porcelainV2Path(record);
+    const kind = record[0];
+    const rename = kind === "2" ? records[++index] : undefined;
+    let next = record;
+    if (path !== null && rebased.has(path) && (kind === "1" || kind === "2")) {
+      const fields = record.split(" ");
+      const xy = fields[1];
+      if (fields[5] === "120000" && xy?.[1] === "M") {
+        if (kind === "1" && xy[0] === ".") continue;
+        fields[1] = xy.slice(0, 1) + ".";
+        next = fields.join(" ");
+      }
+    }
+    normalized.push(next);
+    if (rename !== undefined) normalized.push(rename);
+  }
+  return normalized.join("\0");
+}
+
+async function contentDigest(
+  worktree: string,
+  relative: string,
+): Promise<string | null> {
+  const path = join(worktree, ...relative.split("/"));
+  await assertNoInRootLink(worktree, dirname(path), "git-worktree-is-link");
   try {
     const info = await lstat(path);
-    if (info.isSymbolicLink()) return `link:${sha256Hex(await readlink(path))}`;
+    if (info.isSymbolicLink())
+      return `link:${sha256Hex(await readlink(path, { encoding: "buffer" }))}`;
     if (!info.isFile()) return "other";
   } catch (cause) {
     if (isErrnoException(cause) && cause.code === "ENOENT") return null;
@@ -496,17 +605,32 @@ async function contentDigest(path: string): Promise<string | null> {
 
 async function snapshotWorktree(
   worktree: string,
+  roots: DataRootPair,
+  links: readonly ContentLinkEntry[],
 ): Promise<GitWorktreeSnapshot> {
   const status = await statusOf(worktree);
   const files: Record<string, string | null> = {};
   for (const relative of porcelainV2Paths(status)) {
-    files[relative] = await contentDigest(
-      join(worktree, ...relative.split("/")),
+    files[relative] = await contentDigest(worktree, relative);
+  }
+  const rebased = new Set<string>();
+  for (const link of links) {
+    const path = join(roots.sourceRoot, ...link.path.split("/"));
+    const relative = pathInsideRoot(path, worktree, platform());
+    if (relative === null || relative === "") continue;
+    const target = destinationLinkTarget(
+      link,
+      roots.sourceRoot,
+      roots.destinationRoot,
     );
+    if (target.toString("base64") === link.target) continue;
+    const name = relative.split(pathApi().sep).join("/");
+    rebased.add(name);
+    files[name] = REBASED_LINK_DIGEST + sha256Hex(target);
   }
   return {
     head: await headOf(worktree),
-    statusDigest: `sha256:${sha256Hex(status)}`,
+    statusDigest: `sha256:${sha256Hex(statusForRebasedLinks(status, rebased))}`,
     files,
   };
 }
@@ -526,16 +650,25 @@ export async function verifyGitWorktreeCopy(
   action: ExternalAction,
 ): Promise<GitWorktreeVerification> {
   const forward = gitWorktreeForwardSchema.parse(action.forward);
+  const roots = worktreeRoots(forward);
   const { destinationWorktree: dest, snapshot } = forward;
   const mismatches: string[] = [];
   if ((await headOf(dest)) !== snapshot.head) mismatches.push("HEAD differs");
-  const status = await statusOf(dest);
+  const rebased = new Set(
+    Object.keys(snapshot.files).filter((path) =>
+      snapshot.files[path]?.startsWith(REBASED_LINK_DIGEST),
+    ),
+  );
+  const status = statusForRebasedLinks(await statusOf(dest), rebased);
   if (`sha256:${sha256Hex(status)}` !== snapshot.statusDigest) {
     mismatches.push("git status differs");
   }
   for (const [relative, digest] of Object.entries(snapshot.files)) {
-    const actual = await contentDigest(join(dest, ...relative.split("/")));
-    if (actual !== digest) mismatches.push(`content differs: ${relative}`);
+    const actual = await contentDigest(dest, relative);
+    const expected = digest?.startsWith(REBASED_LINK_DIGEST)
+      ? "link:" + digest.slice(REBASED_LINK_DIGEST.length)
+      : digest;
+    if (actual !== expected) mismatches.push(`content differs: ${relative}`);
   }
   const list = await git()(
     [
@@ -553,10 +686,10 @@ export async function verifyGitWorktreeCopy(
     .split("\0")
     .filter((line) => line.startsWith("worktree "))
     .map((line) => comparable(line.slice("worktree ".length)));
-  if (!listed.includes(await canonicalLocation(dest))) {
+  if (!listed.includes(await canonicalLocation(roots, dest))) {
     mismatches.push("the worktree list does not name the destination");
   }
-  if (listed.includes(await canonicalLocation(forward.sourceWorktree))) {
+  if (listed.includes(await canonicalLocation(roots, forward.sourceWorktree))) {
     mismatches.push("the worktree list still names the source");
   }
   return mismatches.length === 0 ? { ok: true } : { ok: false, mismatches };
@@ -578,7 +711,11 @@ async function gitSupportsRepair(): Promise<boolean> {
   return major > 2 || (major === 2 && minor >= 29);
 }
 
-async function isDirectory(path: string): Promise<boolean> {
+async function isDirectory(
+  roots: DataRootPair,
+  path: string,
+): Promise<boolean> {
+  await guardGitPath(roots, path);
   try {
     return (await lstat(path)).isDirectory();
   } catch {
@@ -586,7 +723,8 @@ async function isDirectory(path: string): Promise<boolean> {
   }
 }
 
-async function exists(path: string): Promise<boolean> {
+async function exists(roots: DataRootPair, path: string): Promise<boolean> {
+  await guardGitPath(roots, dirname(path));
   try {
     await lstat(path);
     return true;
@@ -597,9 +735,13 @@ async function exists(path: string): Promise<boolean> {
 }
 
 /** Whether any `.git` entry exists below `worktree` other than its own. */
-async function hasNestedGit(worktree: string): Promise<boolean> {
+async function hasNestedGit(
+  roots: DataRootPair,
+  worktree: string,
+): Promise<boolean> {
   const stack = [worktree];
   for (let dir = stack.pop(); dir !== undefined; dir = stack.pop()) {
+    await guardGitPath(roots, dir);
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       const isGit =
         platform() === "win32"
@@ -615,12 +757,16 @@ async function hasNestedGit(worktree: string): Promise<boolean> {
   return false;
 }
 
-async function listSubdirectories(dir: string): Promise<{
+async function listSubdirectories(
+  root: string,
+  dir: string,
+): Promise<{
   readonly directories: string[];
   readonly links: string[];
 }> {
   const directories: string[] = [];
   const links: string[] = [];
+  await assertNoInRootLink(root, dir, "git-worktree-is-link");
   let entries: Dirent[];
   try {
     entries = await readdir(dir, { withFileTypes: true });
@@ -669,25 +815,25 @@ async function classifyWorktree(
       return { kind: "none" };
     throw cause;
   }
-  if (await exists(join(worktree, ".gitmodules"))) {
+  if (await exists(roots, join(worktree, ".gitmodules"))) {
     return blocked("git-submodules", "the worktree has submodules");
   }
-  if (await hasNestedGit(worktree)) {
+  if (await hasNestedGit(roots, worktree)) {
     return blocked(
       "git-nested-repository",
       "a Git repository or worktree is nested inside this worktree",
     );
   }
   if (info.isDirectory()) {
-    if ((await listAdminEntries(dotGit)).length > 0) {
+    if ((await listAdminEntries(roots, dotGit)).length > 0) {
       return blocked(
         "git-main-worktree",
         "this repository has linked worktrees of its own",
       );
     }
     if (
-      (await exists(join(dotGit, "objects", "info", "alternates"))) ||
-      (await exists(join(dotGit, "modules")))
+      (await exists(roots, join(dotGit, "objects", "info", "alternates"))) ||
+      (await exists(roots, join(dotGit, "modules")))
     ) {
       return blocked(
         "git-external-objects",
@@ -717,13 +863,13 @@ async function classifyWorktree(
     );
   }
   const adminDir = resolve(target);
-  if (!(await isDirectory(adminDir))) {
+  if (!(await isDirectory(roots, adminDir))) {
     return blocked(
       "git-missing-common-dir",
       "the worktree's Git admin entry is missing",
     );
   }
-  const commondirBytes = await readOptional(join(adminDir, "commondir"));
+  const commondirBytes = await readOptional(roots, join(adminDir, "commondir"));
   const commonTarget =
     commondirBytes === null ? null : parsePathLine(commondirBytes);
   if (commonTarget === null) {
@@ -733,7 +879,7 @@ async function classifyWorktree(
     );
   }
   const commonDir = resolve(adminDir, commonTarget);
-  if (!(await isDirectory(commonDir))) {
+  if (!(await isDirectory(roots, commonDir))) {
     return blocked(
       "git-missing-common-dir",
       "the worktree's common Git directory is missing",
@@ -747,27 +893,27 @@ async function classifyWorktree(
       );
     }
   }
-  const gitdirBytes = await readOptional(join(adminDir, "gitdir"));
+  const gitdirBytes = await readOptional(roots, join(adminDir, "gitdir"));
   const backLink = gitdirBytes === null ? null : parsePathLine(gitdirBytes);
   if (
     backLink === null ||
-    (await canonicalLocation(resolve(adminDir, backLink))) !==
-      (await canonicalLocation(dotGit))
+    (await canonicalLocation(roots, resolve(adminDir, backLink))) !==
+      (await canonicalLocation(roots, dotGit))
   ) {
     return blocked(
       "git-stale-link",
       "the repository's admin entry does not name this worktree",
     );
   }
-  if (await exists(join(adminDir, "locked"))) {
+  if (await exists(roots, join(adminDir, "locked"))) {
     return blocked("git-locked-worktree", "the worktree is locked");
   }
-  if (await exists(join(adminDir, "modules"))) {
+  if (await exists(roots, join(adminDir, "modules"))) {
     return blocked("git-submodules", "the worktree has submodules");
   }
   // `repair` also visits every sibling entry: one it would rewrite is a write
   // outside this action, so refuse it here (and again right before the effect).
-  if (!(await siblingsSafeForRepair(commonDir, adminDir))) {
+  if (!(await siblingsSafeForRepair(roots, commonDir, adminDir))) {
     return blocked(
       "git-sibling-needs-repair",
       "another worktree of this repository has a link git worktree repair would rewrite",
@@ -793,16 +939,17 @@ async function classifyWorktree(
  */
 export async function planGitWorktreeRelocation(input: {
   readonly roots: DataRootPair;
+  readonly links: readonly ContentLinkEntry[];
 }): Promise<ExternalActionPlan> {
   const { roots } = input;
   const actions: ExternalAction[] = [];
   const blockers: ExternalActionBlocker[] = [];
   const managed = join(roots.sourceRoot, MANAGED_WORKTREES_DIRNAME);
-  const groups = await listSubdirectories(managed);
+  const groups = await listSubdirectories(roots.sourceRoot, managed);
   const worktrees: string[] = [];
   const links = [...groups.links];
   for (const group of groups.directories) {
-    const slugs = await listSubdirectories(group);
+    const slugs = await listSubdirectories(roots.sourceRoot, group);
     worktrees.push(...slugs.directories);
     links.push(...slugs.links);
   }
@@ -822,6 +969,11 @@ export async function planGitWorktreeRelocation(input: {
   }[] = [];
   let gitChecked: boolean | null = null;
   for (const worktree of worktrees) {
+    await assertNoInRootLink(
+      roots.sourceRoot,
+      worktree,
+      "git-worktree-is-link",
+    );
     const classified = await classifyWorktree(worktree, roots);
     if (classified.kind === "none") continue;
     if (classified.kind === "blocked") {
@@ -847,11 +999,17 @@ export async function planGitWorktreeRelocation(input: {
       roots.destinationRoot,
       platform(),
     );
-    const sourceDotGit = await readFile(join(worktree, ".git"));
+    const sourceDotGitPath = join(worktree, ".git");
+    await assertNoInRootLink(
+      roots.sourceRoot,
+      sourceDotGitPath,
+      "git-worktree-is-link",
+    );
+    const sourceDotGit = await readFile(sourceDotGitPath);
     const copiedDotGit =
       destination === null
         ? null
-        : await readOptional(join(destination, ".git"));
+        : await readOptional(roots, join(destination, ".git"));
     if (destination === null || copiedDotGit === null) {
       blockers.push({
         code: "git-copy-missing",
@@ -879,7 +1037,7 @@ export async function planGitWorktreeRelocation(input: {
   // `repair` writes nothing to them.
   const migratedByRepository = new Map<string, string[]>();
   for (const candidate of candidates) {
-    const key = await canonicalLocation(candidate.classified.commonDir);
+    const key = await canonicalLocation(roots, candidate.classified.commonDir);
     const admins = migratedByRepository.get(key) ?? [];
     admins.push(candidate.classified.adminDir);
     migratedByRepository.set(key, admins);
@@ -891,11 +1049,14 @@ export async function planGitWorktreeRelocation(input: {
     copiedDotGit,
   } of candidates) {
     const migratedAdmins = migratedByRepository.get(
-      await canonicalLocation(classified.commonDir),
+      await canonicalLocation(roots, classified.commonDir),
     ) ?? [classified.adminDir];
-    const gitdirBefore = await readFile(join(classified.adminDir, "gitdir"));
+    const gitdirPath = join(classified.adminDir, "gitdir");
+    const gitdirBefore = await readFile(gitdirPath);
+    const copiedGitPath = join(destination, ".git");
+    await guardGitPath(roots, copiedGitPath);
     const gitdirAfter = Buffer.from(
-      `${gitPath(await realpath(join(destination, ".git")))}\n`,
+      `${gitPath(await realpath(copiedGitPath))}\n`,
       "utf8",
     );
     const forward: Forward = {
@@ -909,10 +1070,14 @@ export async function planGitWorktreeRelocation(input: {
       dotGit: copiedDotGit.toString("base64"),
       gitdirAfter: gitdirAfter.toString("base64"),
       migratedAdmins,
-      siblings: await siblingsDigest(classified.commonDir, migratedAdmins),
-      snapshot: await snapshotWorktree(worktree),
+      siblings: await siblingsDigest(
+        roots,
+        classified.commonDir,
+        migratedAdmins,
+      ),
+      snapshot: await snapshotWorktree(worktree, roots, input.links),
     };
-    const before = await observeProjection(forward);
+    const before = await observeProjection(forward, roots);
     if (before.siblings !== forward.siblings) {
       blockers.push({
         code: "git-repository-changing",

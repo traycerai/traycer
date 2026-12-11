@@ -1,3 +1,4 @@
+import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 /**
  * Per-runtime, content-addressed image store for the landing / new-epic
  * composer.
@@ -8,8 +9,24 @@
  * also powers flash-free same-session render.
  *
  * Browser-safe: in a browser / non-desktop runtime the partition collapses to
- * `"default"`; on desktop each window gets its own partition so per-window
- * enumeration and wipe match by DB-name prefix.
+ * `"default"`. On desktop the bytes live in the main process's store
+ * (`draft-images-bridge.ts`), shared by every window and outside Chromium's
+ * storage, so they survive it the way the drafts naming them do. Only main
+ * deletes them there (`landing-image-gc.ts`); the IndexedDB partitions an
+ * earlier build kept are imported once (`landing-image-legacy-import.ts`).
+ *
+ * Caller rule, on both: whoever holds bytes and will write their hash later
+ * registers a holder (pending ingest, a live runtime) before its first await,
+ * and whoever puts them ends its write once the hash is rooted or given up.
+ * Only the live roots, the session, an open write and a put or read in flight
+ * protect a hash.
+ *
+ * Desktop clears: "Clear local app state" removes every draft and its images
+ * in every window. A write carries the clear revision its operation began
+ * under (`startImageWrite`, taken before the operation's first await); main
+ * refuses it once a clear has overtaken it, and so does this window once it
+ * has adopted that clear. A read or list answered under another revision
+ * returns and publishes nothing.
  *
  * This module is intentionally consumer-free (no React, no paste/render/submit
  * wiring) — store ops, GC, and submit all run OUTSIDE React render, so the
@@ -26,8 +43,18 @@ import {
   type UseStore,
 } from "idb-keyval";
 
+import type { DraftImagesBridge } from "@traycer-clients/shared/platform/draft-images";
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
+import { desktopDraftImages } from "@/lib/composer/draft-images-bridge";
+import { desktopLegacyImport } from "@/lib/persist/legacy-import-bridge";
+import { importLegacyLandingImages } from "@/lib/composer/landing-image-legacy-import";
+import { appLogger } from "@/lib/logger";
 import { PERSIST_PREFIX } from "@/lib/persist/keys";
+import {
+  appliedClearCount,
+  appliedClearRevision as preferencesAppliedClear,
+  subscribeAppliedClear,
+} from "@/lib/persist/preference-storage";
 
 /**
  * Session entry for a hash seen this session. Holds the bytes (so submit can
@@ -44,7 +71,7 @@ const session = new Map<string, SessionEntry>();
 
 /**
  * Every hash whose bytes this window has seen in its partition's CURRENT
- * database: written there (`putImage`), read from it (`getImageBytes`, which the
+ * database: written there (`LandingImageWrite.put`), read from it (`getImageBytes`, which the
  * restored-draft fetcher drives when an image renders) or listed in it
  * (`imageHashKeys`). A deletion of that database empties it, and a reclaim or a
  * delete of the bytes takes the hash out. With the bytes held in memory it backs
@@ -54,6 +81,12 @@ const session = new Map<string, SessionEntry>();
  * copy→paste of that image is not falsely stripped.
  */
 const durableHashes = new Set<string>();
+
+/**
+ * Hashes a collection is deciding on: none is present, whatever a read or
+ * list reports, until the collection settles.
+ */
+const withheldHashes = new Set<string>();
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -200,7 +233,9 @@ function observedDurable(
   since: number,
 ): boolean {
   if (since !== deletions) return false;
-  durableHashes.add(hash);
+  // A reply to a read or list sent before a collection asked about this hash
+  // must not make it present again while that collection decides.
+  if (!withheldHashes.has(hash)) durableHashes.add(hash);
   rememberMeasuredSize(hash, byteLength);
   return true;
 }
@@ -242,6 +277,8 @@ const measuredSizes = new Map<string, number>();
 function rememberMeasuredSize(hash: string, byteLength: number): void {
   if (measuredSizes.get(hash) === byteLength) return;
   measuredSizes.set(hash, byteLength);
+  // Main lists sizes with the hashes on desktop.
+  if (desktopDraftImages() !== null) return;
   void set(hash, byteLength, imageSizeStore()).catch(() => undefined);
 }
 
@@ -261,7 +298,7 @@ export function measuredLandingImageSize(hash: string): number | null {
  * The content address every hash in this partition is derived from. Exported
  * because a caller that has to MINT a hash node before storing the bytes -
  * `unrecorded-prompt-handoff.ts`, materializing an inline `b64content` image -
- * must arrive at the same digest `putImage` would, or the node it writes names
+ * must arrive at the same digest `LandingImageWrite.put` would, or the node it writes names
  * a hash the store never holds.
  */
 export async function sha256Hex(bytes: ImageBytes): Promise<string> {
@@ -272,54 +309,264 @@ export async function sha256Hex(bytes: ImageBytes): Promise<string> {
 }
 
 /**
- * Store `bytes` under their SHA-256 hash and seed the session cache. Dedupes:
- * the IndexedDB write is skipped when the hash is already persisted, and the
- * session entry (bytes + a synchronously created object-URL) is created once.
- * Returns the content hash to embed in the image node.
+ * Desktop: the clear revision this window's drafts live under, adopted only
+ * once every draft store has emptied for it. `null` until the preferences
+ * open. A new paste starts under revision zero until main can prove a Clear.
  */
-// Single-flight writes per content hash. Concurrent callers with byte-identical
-// images (which hash equal) JOIN one in-flight write instead of each running
-// their own optimistic seed + rollback. That makes the rollback ownership
-// unambiguous: exactly one flight owns the seeding it added, so a failed durable
-// write can't revoke session/known entries a concurrent sibling is relying on.
+let appliedClearRevision: number | null = null;
+const clearRevisionWaiters: Array<() => void> = [];
+
+/** The clear revision once this window knows it. */
+function desktopClearRevisionKnown(): Promise<number> {
+  return new Promise((resolve) => {
+    const check = (): void => {
+      if (appliedClearRevision !== null) resolve(appliedClearRevision);
+      else clearRevisionWaiters.push(check);
+    };
+    check();
+  });
+}
+
+/** Settles at the next clear this window adopts. */
+let nextAdoption = Promise.withResolvers<void>();
+
+/** The preferences' {@link appliedClearCount} this window has adopted. */
+let adoptedClears = 0;
+
+/**
+ * This window lives under `revision` from now on. Where `clears` moved, a
+ * clear came rather than the preferences opening: every draft in every window
+ * was cleared, and the images this window holds or has seen belonged to them.
+ * Nothing it began before is published again, and no deletion listener
+ * re-stores what it held.
+ */
+function adoptDraftImageClear(revision: number, clears: number): void {
+  const previous = appliedClearRevision;
+  if (previous !== null && revision <= previous) return;
+  appliedClearRevision = revision;
+  if (clears !== adoptedClears) {
+    adoptedClears = clears;
+    nextAdoption.resolve();
+    nextAdoption = Promise.withResolvers<void>();
+    deletions += 1;
+    // The clear retired the import: a read that misses from here on waits
+    // for nothing.
+    legacyImport = null;
+    for (const hash of [...session.keys()]) releaseSession(hash);
+    durableHashes.clear();
+    withheldHashes.clear();
+    measuredSizes.clear();
+    inFlightPuts.clear();
+  }
+  for (const waiter of clearRevisionWaiters.splice(0)) waiter();
+}
+
+/** The write began before a clear that has since removed every draft. */
+export class LandingImageWriteSuperseded extends Error {
+  constructor() {
+    super("draft image write began before a clear");
+    this.name = "LandingImageWriteSuperseded";
+  }
+}
+
+/** The lifetime a desktop write began under; `null` on the web and the phone. */
+type WriteLifetime = {
+  readonly desktop: DraftImagesBridge;
+  readonly revision: number | null;
+} | null;
+
+function lifetimeCurrent(lifetime: WriteLifetime): boolean {
+  return (
+    lifetime === null ||
+    (lifetime.revision !== null &&
+      lifetime.revision === (appliedClearRevision ?? 0))
+  );
+}
+
+/**
+ * A write its operation began: it stores only within that operation's
+ * lifetime, and holds what it stored until the operation ends.
+ */
+export interface LandingImageWrite {
+  /**
+   * Store `bytes` under their hash, seeding the session; answers the hash.
+   * The hash is held from before the bytes are stored until {@link end}.
+   */
+  put(bytes: ImageBytes): Promise<string>;
+  /**
+   * The operation has put what this write stored into something that roots
+   * it, or given it up: stop holding it. Call it on every exit, inserted,
+   * abandoned, failed or aborted; a put that settles after it holds nothing.
+   */
+  end(): void;
+}
+
+/**
+ * An operation that stores its images more than once: each time opens a write
+ * of its own, under the lifetime the operation began with.
+ */
+export interface LandingImageWrites {
+  /** A write under that lifetime, holding what it stores until its own `end`. */
+  open(): LandingImageWrite;
+}
+
+/**
+ * A restore its operation began: it stores bytes a document already names by
+ * hash, only within that operation's lifetime, and holds what it stored until
+ * the operation ends, as a write does.
+ */
+export interface LandingImageRestore {
+  /** Store already-hashed bytes; `false`, writing nothing, on a digest mismatch. */
+  putAtHash(hash: string, bytes: ImageBytes): Promise<boolean>;
+  /** As {@link LandingImageWrite.end}: once the document is installed or given up. */
+  end(): void;
+}
+
+/** The lifetime an operation beginning now writes under. */
+function beginLifetime(allowDefault: boolean): WriteLifetime {
+  const desktop = desktopDraftImages();
+  return desktop === null
+    ? null
+    : { desktop, revision: appliedClearRevision ?? (allowDefault ? 0 : null) };
+}
+
+/**
+ * Begin a write of new bytes. Call it where the operation begins, before its
+ * first await: a clear adopted after that refuses the write
+ * (`LandingImageWriteSuperseded`).
+ */
+export function startImageWrite(): LandingImageWrite {
+  return openWrite(beginLifetime(true));
+}
+
+/**
+ * Begin an operation that may store its images again later, as
+ * `startImageWrite` begins a write: a clear adopted after this refuses every
+ * write it opens.
+ */
+export function startImageWrites(): LandingImageWrites {
+  const lifetime = beginLifetime(true);
+  return { open: () => openWrite(lifetime) };
+}
+
+/**
+ * Begin a write under the clear revision `revision`, which an operation that
+ * spans several writes was admitted under: once this window adopts a later
+ * clear, or main has accepted one, every put is refused.
+ */
+export function startImageWriteUnder(revision: number): LandingImageWrite {
+  const desktop = desktopDraftImages();
+  const lifetime: WriteLifetime =
+    desktop === null ? null : { desktop, revision };
+  return openWrite(lifetime);
+}
+
+/**
+ * The hashes each open write or restore holds. Between a put seeding the
+ * session and its caller inserting the image, nothing else roots the hash: a
+ * reconcile releases a session entry no live root names, and the caller can
+ * still be waiting on a sibling put or on its own next step when main polls.
+ * An operation joins this set at its first put and leaves it at `end`, so one
+ * that never puts costs nothing.
+ */
+const writeHolds = new Set<ReadonlySet<string>>();
+
+/** One operation's holds: `hold` takes a hash until `end`, and nothing after. */
+function openWriteHold(): {
+  readonly hold: (hash: string) => void;
+  readonly end: () => void;
+} {
+  const held = new Set<string>();
+  let ended = false;
+  return {
+    hold: (hash) => {
+      if (ended) return;
+      held.add(hash);
+      writeHolds.add(held);
+    },
+    end: () => {
+      ended = true;
+      writeHolds.delete(held);
+    },
+  };
+}
+
+function openWrite(lifetime: WriteLifetime): LandingImageWrite {
+  const { hold, end } = openWriteHold();
+  return { put: (bytes) => putUnder(lifetime, bytes, hold), end };
+}
+
+/** Hashes an open write or restore holds (`LandingImageWrite.end`). */
+export function writeHeldHashKeys(): string[] {
+  const hashes = new Set<string>();
+  for (const held of writeHolds) {
+    for (const hash of held) hashes.add(hash);
+  }
+  return [...hashes];
+}
+
+/**
+ * Begin a restore of bytes fetched for a hash a document names, as
+ * `startImageWrite` begins a write.
+ */
+export function startImageRestore(): LandingImageRestore {
+  const lifetime = beginLifetime(false);
+  const { hold, end } = openWriteHold();
+  return {
+    putAtHash: async (hash, bytes) => {
+      if ((await sha256Hex(bytes)) !== hash) return false;
+      hold(hash);
+      await writeImageUnderHash(hash, bytes, lifetime);
+      return true;
+    },
+    end,
+  };
+}
+
+// Single-flight writes per content hash and lifetime. Concurrent callers with
+// byte-identical images (which hash equal) JOIN one in-flight write instead of
+// each running their own optimistic seed + rollback. That makes the rollback
+// ownership unambiguous: exactly one flight owns the seeding it added, so a
+// failed durable write can't revoke session/known entries a concurrent sibling
+// is relying on. A write from before a clear never joins one from after it.
 const inFlightPuts = new Map<string, Promise<string>>();
 
 /**
- * Store already-hashed bytes under `hash`. Refuses a digest mismatch
- * (never writes). Used by `drafts.readBlob` so the local partition
- * remains the render/GC tier after a host fetch.
+ * Store `bytes` under their SHA-256 hash and seed the session cache. Dedupes:
+ * the durable write is skipped when the hash is already persisted, and the
+ * session entry (bytes + a synchronously created object-URL) is created once.
+ * Returns the content hash to embed in the image node. `hold` takes the hash in
+ * the tick that seeds the session or joins the flight that seeded it.
  */
-export async function putImageBytesAtHash(
-  hash: string,
+async function putUnder(
+  lifetime: WriteLifetime,
   bytes: ImageBytes,
-): Promise<boolean> {
-  const actual = await sha256Hex(bytes);
-  if (actual !== hash) return false;
-  await writeImageUnderHash(hash, bytes);
-  return true;
-}
-
-export async function putImage(bytes: ImageBytes): Promise<string> {
+  hold: (hash: string) => void,
+): Promise<string> {
   const hash = await sha256Hex(bytes);
-  const existing = inFlightPuts.get(hash);
+  hold(hash);
+  const key = lifetime === null ? hash : `${lifetime.revision}:${hash}`;
+  const existing = inFlightPuts.get(key);
   if (existing !== undefined) return existing;
-  const flight = writeImageUnderHash(hash, bytes);
-  inFlightPuts.set(hash, flight);
+  const flight = writeImageUnderHash(hash, bytes, lifetime);
+  inFlightPuts.set(key, flight);
   try {
     return await flight;
   } finally {
-    inFlightPuts.delete(hash);
+    if (inFlightPuts.get(key) === flight) inFlightPuts.delete(key);
   }
 }
 
 async function writeImageUnderHash(
   hash: string,
   bytes: ImageBytes,
+  lifetime: WriteLifetime,
 ): Promise<string> {
-  // Seed the session cache BEFORE the IndexedDB write so the invariant "bytes in
-  // IndexedDB ⟹ hash present in the session cache" always holds. GC reconcile
+  if (!lifetimeCurrent(lifetime)) throw new LandingImageWriteSuperseded();
+  // Seed the session cache BEFORE the durable write so the invariant "bytes
+  // stored ⟹ hash present in the session cache" always holds. GC reconcile
   // treats the session set as a delete-root; if the write landed first, a
-  // reconcile that observed the new IDB key without the matching session entry
+  // reconcile that observed the new key without the matching session entry
   // could reap freshly pasted bytes.
   const seededSession = !session.has(hash);
   if (seededSession) {
@@ -329,14 +576,15 @@ async function writeImageUnderHash(
     });
   }
   try {
-    await writeUntilDurable(hash, bytes);
+    await writeUntilDurable(hash, bytes, lifetime);
   } catch (error) {
     // The durable write failed: roll back the session seed THIS call added (a
     // dedupe hit that found the hash already cached is left intact), and the
     // presence it gave. Without this, `hasLandingImageBytes` would report
     // present with no durable bytes, so a later paste of that hash would pass
-    // validation into a blank preview.
-    if (seededSession) releaseSession(hash);
+    // validation into a blank preview. A clear adopted meanwhile already let
+    // it go, and a seed made since belongs to a later write.
+    if (seededSession && lifetimeCurrent(lifetime)) releaseSession(hash);
     throw error;
   }
   return hash;
@@ -353,13 +601,33 @@ async function writeImageUnderHash(
  * lands. Either way the new database does not have the bytes, so the write
  * goes again into it, with the bytes in hand. Only a deletion makes it go
  * again, and it ends at the first write no deletion overtook: whoever awaits
- * `putImage`, a joiner of its flight included, gets a hash whose bytes are in
+ * the write, a joiner of its flight included, gets a hash whose bytes are in
  * the current database.
+ *
+ * On desktop main dedupes and acknowledges once the bytes are durable, and
+ * refuses a write a clear overtook; so does this window once it adopted one.
  */
 async function writeUntilDurable(
   hash: string,
   bytes: ImageBytes,
+  lifetime: WriteLifetime,
 ): Promise<void> {
+  if (lifetime !== null) {
+    if (lifetime.revision === null) throw new LandingImageWriteSuperseded();
+    const since = deletions;
+    const outcome = await lifetime.desktop.put(hash, bytes, lifetime.revision);
+    if (outcome.kind === "fenced" || !lifetimeCurrent(lifetime)) {
+      throw new LandingImageWriteSuperseded();
+    }
+    if (outcome.kind === "stored") {
+      observedDurable(hash, bytes.byteLength, since);
+    } else if (since === deletions) {
+      // Pending ingest roots can charge the acknowledged bytes before the
+      // image becomes a final file or a document declares its size.
+      rememberMeasuredSize(hash, bytes.byteLength);
+    }
+    return;
+  }
   let since: number;
   do {
     since = deletions;
@@ -393,6 +661,33 @@ export async function getImageBytes(
   // THROWS and a reader that consults custody afterwards never gets there.
   const retained = reclaimCustody.get(hash);
   if (retained !== undefined) return retained;
+  const desktop = desktopDraftImages();
+  if (desktop !== null) {
+    const revision = appliedClearRevision ?? 0;
+    const since = deletions;
+    let read = await desktop.get(hash);
+    // Bytes an earlier build kept in IndexedDB arrive with the import.
+    if (
+      read.bytes === null &&
+      read.revision === revision &&
+      (await legacyImportCompleted()) &&
+      (appliedClearRevision ?? 0) === revision
+    ) {
+      read = await desktop.get(hash);
+    }
+    // Read under another clear than the one this window lives under: what it
+    // found is not this window's to show.
+    if (
+      read.bytes === null ||
+      read.revision !== revision ||
+      (appliedClearRevision ?? 0) !== revision
+    ) {
+      return undefined;
+    }
+    const bytes = new Uint8Array(read.bytes);
+    if (!read.buffered) observedDurable(hash, bytes.byteLength, since);
+    return bytes;
+  }
   const since = deletions;
   const stored = await get<ImageBytes>(hash, imageStore());
   if (stored !== undefined) observedDurable(hash, stored.byteLength, since);
@@ -464,6 +759,8 @@ export function reclaimImageBytes(
   // A joiner takes the first flight's answer. Both are asking the same
   // question - "is anything still referencing this?" - and the answer that
   // matters is the one read at the commit point, which is the flight's own.
+  // Only main deletes desktop draft images, against every window's roots.
+  if (desktopDraftImages() !== null) return Promise.resolve("kept");
   const existing = reclaimFlights.get(hash);
   if (existing !== undefined) return existing;
   const flight = runImageReclaim(hash, isRooted).finally(() => {
@@ -612,8 +909,29 @@ function stillRooted(hash: string, isRooted: ImageRootProbe): boolean {
   }
 }
 
+/**
+ * Every hash main holds, with its size measured, folded into presence; `null`
+ * when the list answers another clear revision than this window's.
+ */
+async function listDesktopImages(
+  desktop: DraftImagesBridge,
+): Promise<string[] | null> {
+  const revision = await desktopClearRevisionKnown();
+  const since = deletions;
+  const listed = await desktop.list();
+  if (listed.revision !== revision || appliedClearRevision !== revision) {
+    return null;
+  }
+  for (const { hash, size } of listed.images) {
+    observedDurable(hash, size, since);
+  }
+  return listed.images.map(({ hash }) => hash);
+}
+
 /** Every hash with bytes persisted in this runtime's partition. */
 export async function imageHashKeys(): Promise<string[]> {
+  const desktop = desktopDraftImages();
+  if (desktop !== null) return (await listDesktopImages(desktop)) ?? [];
   const since = deletions;
   const keysList = await keys<string>(imageStore());
   // Enumerating durable keys is the source of truth for presence, so fold them
@@ -642,7 +960,7 @@ export function sessionObjectUrl(hash: string): string | null {
  *
  * Reflects durable IndexedDB bytes regardless of how the image was rendered:
  * `durableHashes` is seeded from the partition's stored keys at init (and on
- * every `imageHashKeys` enumeration), plus by `putImage`/`getImageBytes`. So a
+ * every `imageHashKeys` enumeration), plus by `LandingImageWrite.put`/`getImageBytes`. So a
  * restored image whose chip reused an app-wide blob-cache URL (never calling the
  * per-surface fetcher) still reports present, and a same-window copy→paste of it
  * is not a false negative.
@@ -651,7 +969,9 @@ export function sessionObjectUrl(hash: string): string | null {
  * last copy was in memory stops being present when that copy goes.
  */
 export function hasLandingImageBytes(hash: string): boolean {
-  return heldInMemory(hash) || durableHashes.has(hash);
+  return (
+    heldInMemory(hash) || (durableHashes.has(hash) && !withheldHashes.has(hash))
+  );
 }
 
 /**
@@ -693,6 +1013,13 @@ export function releaseSession(hash: string): void {
  * `getImageBytes` records the size it reads, so the measurement is the read.
  */
 async function hydrateMeasuredImageSizes(): Promise<void> {
+  const desktop = desktopDraftImages();
+  if (desktop !== null) {
+    if ((await listDesktopImages(desktop)) === null) {
+      throw new Error("landing image store cleared during hydration");
+    }
+    return;
+  }
   const since = deletions;
   // The ENUMERATION first, because it is the one that decides what "this
   // partition does not hold that hash" is allowed to mean. Until it has run,
@@ -768,6 +1095,53 @@ export function ensureMeasuredImageSizes(): Promise<void> {
   return attempt;
 }
 
+/**
+ * The one-time import of an earlier build's IndexedDB partitions on desktop,
+ * while it runs. A read that misses meanwhile waits for it and reads again.
+ */
+let legacyImport: Promise<boolean> | null = null;
+
+/**
+ * Whether an import was running, once it has finished, or `false` at the next
+ * clear this window adopts: a clear retires the import, and a partition
+ * another window holds open can keep it from ever finishing.
+ */
+function legacyImportCompleted(): Promise<boolean> {
+  if (legacyImport === null) return Promise.resolve(false);
+  return Promise.race([legacyImport, nextAdoption.promise.then(() => false)]);
+}
+
+const desktopAtLoad = desktopDraftImages();
+const legacyAtLoad = desktopLegacyImport();
+if (desktopAtLoad !== null) {
+  const adoptApplied = (): void => {
+    const revision = preferencesAppliedClear();
+    if (revision !== null) adoptDraftImageClear(revision, appliedClearCount());
+  };
+  subscribeAppliedClear(adoptApplied);
+  adoptApplied();
+  const importing: Promise<boolean> = (
+    legacyAtLoad === null
+      ? Promise.resolve()
+      : importLegacyLandingImages(desktopAtLoad, legacyAtLoad)
+  )
+    .then(async () => {
+      // A clear retired it: what it found is not this window's to publish.
+      if (legacyImport === importing) await imageHashKeys();
+    })
+    .catch((error: unknown) => {
+      appLogger.warn("[landing-image-store] legacy image import failed", {
+        error: loggableDesktopStateIpcError(error),
+      });
+    })
+    .then(() => {
+      if (legacyImport !== importing) return false;
+      legacyImport = null;
+      return true;
+    });
+  legacyImport = importing;
+}
+
 const measuredSizesHydration: Promise<void> = ensureMeasuredImageSizes();
 
 /**
@@ -802,4 +1176,60 @@ export function setLandingImageSizesHydratedForTests(value: boolean): void {
 
 export function __resetMeasuredLandingImageSizesForTests(): void {
   measuredSizes.clear();
+}
+
+/** What one collection withheld, and the store generation it withheld it in. */
+export interface LandingImageWithhold {
+  readonly hashes: ReadonlyArray<string>;
+  readonly since: number;
+}
+
+/**
+ * A collection is about to decide on `candidates`: stop reporting the ones
+ * nothing here roots as present, so from now until it settles a paste naming
+ * one is stripped rather than adopted.
+ */
+export function withholdLandingImagePresence(
+  candidates: ReadonlyArray<string>,
+  rooted: ReadonlySet<string>,
+): LandingImageWithhold {
+  const hashes: string[] = [];
+  for (const hash of candidates) {
+    if (rooted.has(hash) || heldInMemory(hash)) continue;
+    withheldHashes.add(hash);
+    durableHashes.delete(hash);
+    hashes.push(hash);
+  }
+  return { hashes, since: deletions };
+}
+
+/**
+ * Whether a collection in flight may delete `hash`. A paste surface that
+ * admits hashes it cannot check (its other byte source not loaded yet) still
+ * strips these.
+ */
+export function landingImageWithheld(hash: string): boolean {
+  return withheldHashes.has(hash);
+}
+
+/**
+ * A collection settled: `collected` is gone, and the rest of what it withheld
+ * is still in main, unless a clear has deleted everything since.
+ */
+export function settleLandingImagePresence(
+  withhold: LandingImageWithhold | null,
+  collected: ReadonlyArray<string>,
+): void {
+  const gone = new Set(collected);
+  for (const hash of gone) {
+    durableHashes.delete(hash);
+    if (!heldInMemory(hash)) measuredSizes.delete(hash);
+  }
+  if (withhold === null) return;
+  for (const hash of withhold.hashes) {
+    withheldHashes.delete(hash);
+    if (!gone.has(hash) && withhold.since === deletions) {
+      durableHashes.add(hash);
+    }
+  }
 }

@@ -21,12 +21,6 @@ import {
   TERMINAL_FAILURE_TONE,
 } from "@/components/notifications/notification-indicator-tones";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import {
-  NotificationRowAuthorAvatar,
-  NotificationRowBotAvatar,
-} from "@/components/notifications/notification-bots";
-import { useStandaloneBotName } from "@/hooks/bots/use-standalone-bot-name";
-import { notificationRowBotId } from "@/lib/notifications/notification-row-bot-id";
 import { FeedbackDraftSendControl } from "@/components/notifications/feedback-draft-send-control";
 import { SecretGrantRequestCard } from "@/components/notifications/secret-grant-request-card";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -252,10 +246,7 @@ export function NotificationRow(props: NotificationRowProps): ReactNode {
         aria-hidden
         className="flex size-6 shrink-0 items-center justify-center"
       >
-        <NotificationRowPicture
-          row={row}
-          fallback={<Icon className={cn("size-4", glyph.colorClassName)} />}
-        />
+        <Icon className={cn("size-4", glyph.colorClassName)} />
       </span>
       <NotificationRowWithInlineControls
         row={row}
@@ -279,26 +270,6 @@ export function NotificationRow(props: NotificationRowProps): ReactNode {
         />
       </div>
     </m.li>
-  );
-}
-
-function NotificationRowPicture(props: {
-  readonly row: MergedNotificationRow;
-  readonly fallback: ReactNode;
-}): ReactNode {
-  const { row, fallback } = props;
-  const authorUserId = row.botAuthorUserId ?? null;
-  if (authorUserId === null) {
-    return (
-      <NotificationRowBotAvatar payload={row.payload} fallback={fallback} />
-    );
-  }
-  return (
-    <NotificationRowAuthorAvatar
-      authorUserId={authorUserId}
-      payload={row.payload}
-      fallback={fallback}
-    />
   );
 }
 
@@ -366,13 +337,9 @@ function NotificationRowMain(props: {
   readonly originUnavailability: HostUnavailability | null;
   readonly onActivate: (row: MergedNotificationRow) => void;
 }): ReactNode {
-  const title = useStandaloneBotName(
-    notificationRowBotId(props.row),
-    props.row.title,
-  );
   const body = (
     <NotificationRowBody
-      title={title}
+      title={props.row.title}
       body={props.row.body}
       isRead={props.isRead}
     />
@@ -615,6 +582,25 @@ const HOST_KIND_GLYPHS: Record<
   // the task-sharing role change it mirrors.
   "team.role.changed": { icon: Shield, colorClassName: INVITE_COLOR },
   "access.readonly.retired": { icon: Shield, colorClassName: NEUTRAL_COLOR },
+  "collab.invited": { icon: UserPlus, colorClassName: INVITE_COLOR },
+  "collab.role.changed": { icon: Shield, colorClassName: INVITE_COLOR },
+  "collab.revoked": { icon: UserMinus, colorClassName: FAILURE_COLOR },
+  "collab.thread.created": {
+    icon: MessageSquarePlus,
+    colorClassName: NEUTRAL_COLOR,
+  },
+  "collab.comment.added": {
+    icon: MessageCircle,
+    colorClassName: NEUTRAL_COLOR,
+  },
+  "collab.thread.resolved": {
+    icon: CheckCircle2,
+    colorClassName: SUCCESS_COLOR,
+  },
+  "collab.thread.deleted": {
+    icon: MessageSquareX,
+    colorClassName: FAILURE_COLOR,
+  },
   // Never rendered: the merged rows drop the kind.
   "secret.export.minted": NEUTRAL_BELL,
   "secret.rotated": NEUTRAL_BELL,

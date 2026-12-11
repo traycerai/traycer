@@ -1,6 +1,7 @@
 import {
   openLinkMock,
   PROFILE_ID,
+  UNREADABLE,
   MINTED_PROFILE_ID,
   PROFILE_RECORD_URL,
   profileNameTransport,
@@ -26,6 +27,7 @@ import {
 } from "@testing-library/react";
 import { SIGN_IN_TEXT } from "@/components/providers/profile-sync-copy";
 import { describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import { PROVIDER_PROFILE_ACCENT_COLORS } from "@traycer/protocol/host/provider-schemas";
 import { useProviderProfileAddFlowStore } from "@/stores/settings/provider-profile-add-flow-store";
@@ -173,6 +175,91 @@ describe("Add a profile around one sign-in", () => {
       expect(methodCount(harness.messenger.calls, "providers.awaitLogin")).toBe(
         1,
       );
+    },
+  );
+
+  it.each([
+    {
+      label: "CLI on a new host",
+      startMinor: 7,
+      acceptsCode: true,
+      codePaste: false,
+      visible: true,
+    },
+    {
+      label: "server on a new host",
+      startMinor: 7,
+      acceptsCode: false,
+      codePaste: true,
+      visible: false,
+    },
+    {
+      label: "unknown attempt on a new host",
+      startMinor: 7,
+      acceptsCode: null,
+      codePaste: true,
+      visible: false,
+    },
+    {
+      label: "older host",
+      startMinor: 5,
+      acceptsCode: null,
+      codePaste: true,
+      visible: true,
+    },
+  ] as const)(
+    "uses the attempted route for $label",
+    async ({ startMinor, acceptsCode, codePaste, visible }) => {
+      renderAddFlow({
+        ...ADD_FLOW_DEFAULTS,
+        harness: "antigravity",
+        offers: true,
+        profilesBefore: [],
+        profilesAfter: [],
+        outcome: null,
+        codePaste,
+        startMinor,
+        acceptsCode,
+        holdAwait: true,
+      });
+      await pressAccount();
+      await screen.findByText("Approve sign-in in your browser");
+      expect(screen.queryByRole("textbox", { name: /code/i }) !== null).toBe(
+        visible,
+      );
+    },
+  );
+
+  it.each([
+    ["a plain Google code", "4/0AbCdEf-gh_IjKl"],
+    [
+      "the full callback URL",
+      "http://localhost:51121/oauth-callback?state=s1&code=4/0AbCd-ef&scope=email%20profile",
+    ],
+  ])(
+    "sends %s unchanged from the real Antigravity Add dialog",
+    async (_name, value) => {
+      const harness = renderAddFlow({
+        ...ADD_FLOW_DEFAULTS,
+        harness: "antigravity",
+        offers: true,
+        profilesBefore: [],
+        profilesAfter: [],
+        outcome: null,
+        codePaste: true,
+        holdAwait: true,
+      });
+      await pressAccount();
+      fireEvent.paste(await screen.findByRole("textbox", { name: /code/i }), {
+        clipboardData: { getData: () => value },
+      });
+      await waitFor(() => {
+        expect(
+          harness.messenger.calls
+            .filter((call) => call.method === "providers.submitLoginCode")
+            .map((call) => call.params),
+        ).toMatchObject([{ providerId: "antigravity", code: value }]);
+      });
     },
   );
 
@@ -349,6 +436,90 @@ describe("Add a profile around one sign-in", () => {
     expect(methodCount(harness.messenger.calls, "providers.cancelLogin")).toBe(
       0,
     );
+    expect(methodCount(harness.calls, "providers.setEnabled")).toBe(0);
+  });
+
+  it("selects a restored existing profile without changing its color", async () => {
+    const signedIn = { ...workProfile(), aliases: ["broker-record"] };
+    const signedOut = {
+      ...signedIn,
+      auth: { ...signedIn.auth, status: "unauthenticated" as const },
+    };
+    const success = vi.spyOn(toast, "success");
+    try {
+      const harness = renderAddFlow({
+        ...ADD_FLOW_DEFAULTS,
+        harness: "antigravity",
+        offers: true,
+        profilesBefore: [signedOut],
+        profilesAfter: [signedIn],
+        outcome: {
+          kind: "signed-in",
+          profileId: "broker-record",
+          restoredExisting: true,
+        },
+        seedCache: true,
+        failRecolor: true,
+      });
+      await pressAccount();
+      await waitFor(() => {
+        expect(harness.created).toHaveBeenCalledWith(PROFILE_ID);
+        expect(screen.queryByRole("dialog")).toBeNull();
+      });
+      expect(success).toHaveBeenCalledWith("Signed in to Work");
+      expect(methodCount(harness.calls, "providers.setEnabled")).toBe(0);
+      expect(screen.queryByText(/profile color could not be saved/)).toBeNull();
+    } finally {
+      success.mockRestore();
+    }
+  });
+
+  it("waits for the restored row before selecting or reporting it", async () => {
+    const row = { ...workProfile(), aliases: ["broker-record"] };
+    const harness = renderAddFlow({
+      ...ADD_FLOW_DEFAULTS,
+      harness: "antigravity",
+      offers: true,
+      profilesBefore: [],
+      profilesAfter: [],
+      outcome: {
+        kind: "signed-in",
+        profileId: "broker-record",
+        restoredExisting: true,
+      },
+    });
+    await pressAccount();
+    expect(await screen.findByText(UNREADABLE)).toBeTruthy();
+    expect(harness.created).not.toHaveBeenCalled();
+    harness.listProfiles([row]);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(harness.created).toHaveBeenCalledWith(PROFILE_ID),
+    );
+    expect(methodCount(harness.calls, "providers.setEnabled")).toBe(0);
+  });
+
+  it("explains that sign-out must finish before retrying", async () => {
+    const harness = renderAddFlow({
+      ...ADD_FLOW_DEFAULTS,
+      harness: "antigravity",
+      offers: true,
+      profilesBefore: [],
+      profilesAfter: [],
+      outcome: {
+        kind: "target-refused",
+        reason: "profile-sign-out-in-progress",
+      },
+    });
+    await pressAccount();
+    expect(
+      await screen.findByText(
+        "This account is still signing out. Try again in a moment.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByText(/profile color could not be saved/)).toBeNull();
+    expect(harness.created).not.toHaveBeenCalled();
     expect(methodCount(harness.calls, "providers.setEnabled")).toBe(0);
   });
 

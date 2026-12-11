@@ -1,10 +1,7 @@
 /**
  * The hash-only paste adapter (`useComposerHashPasteAdapter`/
- * `useComposerHashPaste`), the sibling of `useComposerPasteAdapter` that
- * stores a pasted/dropped/picked image content-addressed and inserts a
- * `{ hash }` node, instead of inline base64. `useComposerPasteAdapter` itself
- * is untouched and stays covered by `use-composer-paste.test.tsx`; this file
- * is its hash-only twin.
+ * `useComposerHashPaste`), which stores a pasted/dropped/picked image
+ * content-addressed and inserts a `{ hash }` node instead of inline base64.
  */
 import {
   act,
@@ -23,7 +20,10 @@ import {
   type ComposerFilePathIngestArgs,
 } from "@/hooks/composer/use-composer-paste";
 import type { ImageAttachmentAttrs } from "@/components/chat/composer/editor/extensions/image-attachment-extension";
-import { getImageBytes, putImage } from "@/lib/composer/landing-image-store";
+import {
+  getImageBytes,
+  startImageWrite,
+} from "@/lib/composer/landing-image-store";
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import { resetLandingImageBudgetReservationsForTesting } from "@/lib/composer/landing-image-budget";
 import { reconcile } from "@/lib/composer/landing-image-gc";
@@ -31,21 +31,33 @@ import { pendingIngestImageHashRoots } from "@/lib/composer/pending-ingest-image
 import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 
-// F1 needs to gate ONE file's `putImage` mid-batch while its sibling's has
+// F1 needs to gate ONE file's `LandingImageWrite.put` mid-batch while its sibling's has
 // already resolved, so the GC sweep can be driven while the batch is still
 // waiting on the slow file. Every other test in this file calls through to
 // the real, content-addressed store.
 const landingImageStoreMocks = vi.hoisted(() => ({
-  putImage: vi.fn<(bytes: ImageBytes) => Promise<string>>(),
-  actualPutImage: null as ((bytes: ImageBytes) => Promise<string>) | null,
+  put: vi.fn<(bytes: ImageBytes) => Promise<string>>(),
+  actualPut: null as ((bytes: ImageBytes) => Promise<string>) | null,
 }));
 
 vi.mock("@/lib/composer/landing-image-store", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/composer/landing-image-store")>();
-  landingImageStoreMocks.actualPutImage = actual.putImage;
-  landingImageStoreMocks.putImage.mockImplementation(actual.putImage);
-  return { ...actual, putImage: landingImageStoreMocks.putImage };
+  const actualPut = (bytes: ImageBytes): Promise<string> => {
+    const write = actual.startImageWrite();
+    return write.put(bytes).finally(() => {
+      write.end();
+    });
+  };
+  landingImageStoreMocks.actualPut = actualPut;
+  landingImageStoreMocks.put.mockImplementation(actualPut);
+  return {
+    ...actual,
+    startImageWrite: () => ({
+      put: landingImageStoreMocks.put,
+      end: () => undefined,
+    }),
+  };
 });
 
 async function sha256Hex(bytes: ImageBytes): Promise<string> {
@@ -165,7 +177,7 @@ afterEach(() => {
   // use-composer-pending-image-ingest.test.tsx for why: reset would wipe the
   // call-through implementation the `vi.mock` factory installed at module
   // load (it runs once).
-  landingImageStoreMocks.putImage.mockClear();
+  landingImageStoreMocks.put.mockClear();
 });
 
 describe("useComposerHashPasteAdapter - real file paste", () => {
@@ -279,9 +291,9 @@ describe("useComposerHashPasteAdapter - format fallback", () => {
 });
 
 describe("useComposerHashPasteAdapter - F1: a completed hash survives while a batch sibling is still slow", () => {
-  it("holds a fast file's stored bytes rooted through a real GC sweep while its slow sibling's putImage is still in flight", async () => {
+  it("holds a fast file's stored bytes rooted through a real GC sweep while its slow sibling's image write is still in flight", async () => {
     // Pre-fix (e1bdceff5): `holdPendingIngestImageHash` was not called, so
-    // once the fast file's `putImage` resolved its hash sat referenced by
+    // once the fast file's `LandingImageWrite.put` resolved its hash sat referenced by
     // NOTHING - not the document (the batch waits for every sibling before
     // inserting any of them), not the budget ledger (accounting, not a root),
     // and the session cache is a root that THIS SWEEP releases the moment it
@@ -298,12 +310,12 @@ describe("useComposerHashPasteAdapter - F1: a completed hash survives while a ba
       releaseSlow = resolve;
     });
     let fastPutResolved = false;
-    landingImageStoreMocks.putImage.mockImplementation(async (bytes) => {
+    landingImageStoreMocks.put.mockImplementation(async (bytes) => {
       const isSlowFile = bytesEqual(bytes, SLOW_BYTES);
       if (isSlowFile) await gate;
-      const actual = landingImageStoreMocks.actualPutImage;
+      const actual = landingImageStoreMocks.actualPut;
       if (actual === null) {
-        throw new Error("actual putImage was never captured");
+        throw new Error("the real put was never captured");
       }
       const hash = await actual(bytes);
       if (bytesEqual(bytes, FAST_BYTES)) fastPutResolved = true;
@@ -315,7 +327,9 @@ describe("useComposerHashPasteAdapter - F1: a completed hash survives while a ba
     // batch, not in any draft/live editor). If a sweep runs and finds nothing
     // to delete, that proves nothing - this hash proves the sweep actually
     // executed its deleting branch during the window under test.
-    const orphanHash = await putImage(new Uint8Array([99, 99, 99]));
+    const orphanHash = await startImageWrite().put(
+      new Uint8Array([99, 99, 99]),
+    );
 
     const fast = pngFile("fast.png", FAST_BYTES);
     const slow = pngFile("slow.png", SLOW_BYTES);
@@ -323,10 +337,10 @@ describe("useComposerHashPasteAdapter - F1: a completed hash survives while a ba
       clipboardData: makeFileTransfer([fast, slow]),
     });
 
-    // Wait until the fast file's `putImage` has actually resolved (its bytes
+    // Wait until the fast file's `LandingImageWrite.put` has actually resolved (its bytes
     // are durably stored) and the adapter has taken its pending-ingest hold,
     // while the slow sibling is still gated - the exact window F1 exists to
-    // cover. Readable bytes alone are too early: `putImage` seeds the session
+    // cover. Readable bytes alone are too early: `LandingImageWrite.put` seeds the session
     // cache before its durable write, so a sweep driven then raced both the
     // write and the hold. The batch itself has NOT inserted anything yet (it
     // waits for both files), so nothing but that hold can be keeping the fast
@@ -356,7 +370,7 @@ describe("useComposerHashPasteAdapter - F1: a completed hash survives while a ba
 describe("useComposerHashPasteAdapter - F5(c): a late completion after abort must discard, never insert or root", () => {
   it("a slow file's real store write completing AFTER the surface aborted is discarded - not inserted, not rooted", async () => {
     // Pre-fix (e1bdceff5): the per-file conversion had no abort-responsive
-    // wrapper around `putImage` - only a `signal.throwIfAborted()` that runs
+    // wrapper around `LandingImageWrite.put` - only a `signal.throwIfAborted()` that runs
     // once the promise settles. So a paste abandoned mid-flight (the surface
     // unmounted, or the user navigated away) would just keep waiting for the
     // real, uncancellable write; once it finally resolved - however late -
@@ -388,15 +402,15 @@ describe("useComposerHashPasteAdapter - F5(c): a late completion after abort mus
     const slowRealWriteCaptured = new Promise<Promise<string>>((resolve) => {
       resolveSlowRealWrite = resolve;
     });
-    landingImageStoreMocks.putImage.mockImplementation(async (bytes) => {
+    landingImageStoreMocks.put.mockImplementation(async (bytes) => {
       const isSlowFile = bytesEqual(bytes, SLOW_BYTES);
       if (isSlowFile) {
         slowEntered();
         await slowGate;
       }
-      const actual = landingImageStoreMocks.actualPutImage;
+      const actual = landingImageStoreMocks.actualPut;
       if (actual === null) {
-        throw new Error("actual putImage was never captured");
+        throw new Error("the real put was never captured");
       }
       const write = actual(bytes);
       if (isSlowFile) resolveSlowRealWrite(write);
@@ -411,7 +425,7 @@ describe("useComposerHashPasteAdapter - F5(c): a late completion after abort mus
       clipboardData: makeFileTransfer([fast, slow]),
     });
 
-    // Arrival signal: wait until the slow file's `putImage` has actually been
+    // Arrival signal: wait until the slow file's `LandingImageWrite.put` has actually been
     // entered (and is now parked on `slowGate`) before abandoning the surface.
     await slowEnteredSignal;
 
@@ -452,23 +466,23 @@ describe("useComposerHashPasteAdapter - F5(c): a late completion after abort mus
 });
 
 describe("useComposerHashPasteAdapter - T4: abort between the file read completing and the store starting", () => {
-  it("aborting in that exact window calls putImage zero times and produces no unhandled rejection", async () => {
+  it("aborting in that exact window makes no image write and produces no unhandled rejection", async () => {
     // Pre-fix: `hashImageAttrsFromFiles` had no `signal.throwIfAborted()`
     // between the awaited `file.arrayBuffer()` and constructing the
-    // `putImage(bytes)` call. There is no `await` between them, so the only
+    // `startImageWrite().put(bytes)` call. There is no `await` between them, so the only
     // way to land an abort strictly AFTER the read settles but BEFORE
-    // `putImage` is called is to abort from INSIDE the read's own
+    // `LandingImageWrite.put` is called is to abort from INSIDE the read's own
     // resolution - a plain `Promise` cannot do this (resolving it only
     // SCHEDULES its `.then` callback as a later microtask, well after
     // `withAbortableDeadline`'s wrapper has already resolved and its own
-    // `await` continuation - the one that calls `putImage` - has already run,
+    // `await` continuation - the one that calls `LandingImageWrite.put` - has already run,
     // as this test proved empirically before landing). A custom thenable
     // whose own `then()` calls back into the caller SYNCHRONOUSLY is the only
     // way to interpose exactly there: it runs the abort in the same
     // synchronous stretch that resolved `withAbortableDeadline`'s wrapper,
     // strictly before that wrapper's pending `await` continuation gets its
     // own turn on the microtask queue. Without the guard, this test's
-    // `putImage` assertion fails (it is called once) - confirmed by
+    // `LandingImageWrite.put` assertion fails (it is called once) - confirmed by
     // temporarily removing the guard and re-running this exact test.
     const rejections: unknown[] = [];
     const onRejection = (reason: unknown): void => {
@@ -505,7 +519,7 @@ describe("useComposerHashPasteAdapter - T4: abort between the file read completi
       });
 
       expect(inserted).toHaveLength(0);
-      expect(landingImageStoreMocks.putImage).not.toHaveBeenCalled();
+      expect(landingImageStoreMocks.put).not.toHaveBeenCalled();
       expect(rejections).toHaveLength(0);
 
       // Positive control: prove this listener actually observes an unhandled

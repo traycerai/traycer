@@ -1,3 +1,7 @@
+import {
+  SettingsDefaultHost,
+  useOpenSettingsHost,
+} from "@/components/settings/settings-default-host";
 import type { ReactNode } from "react";
 import { ArtifactProofRoute } from "@/routes/settings-dev-artifact-proof-route-components";
 import { CanvasProofRoute } from "@/routes/settings-dev-canvas-proof-route-components";
@@ -6,7 +10,7 @@ import { SettingsDensityContext } from "@/providers/settings-density-context";
 import { SettingsSidebar } from "@/components/settings/settings-sidebar";
 import {
   isSettingsSectionVisible,
-  RETIRED_SECTION_REPLACEMENTS,
+  shownSettingsSection,
   type SettingsSectionId,
 } from "@/lib/settings-sections";
 import { BrowserSettingsPanel } from "@/components/settings/panels/browser-settings-panel";
@@ -31,7 +35,6 @@ import {
   ProvidersSettingsPanel,
   SkillsSettingsPanel,
 } from "@/components/settings/panels/providers-settings-panel";
-import { MachineSetupSettingsPanel } from "@/components/settings/panels/machine-setup-settings-panel";
 import { AgentsSettingsPanel } from "@/components/settings/panels/agents-settings-panel";
 import { AgentMemoriesSettingsPanel } from "@/components/settings/panels/agent-memories-settings-panel";
 import { PermissionsSettingsPanel } from "@/components/settings/panels/permissions-settings-panel";
@@ -43,7 +46,9 @@ import { EnvironmentPickUpkeep } from "@/components/settings/environment-picker"
 import { LocalMovePageOr } from "@/components/settings/environment/local-move-page";
 import { StorageSettingsPanel } from "@/components/settings/environment/storage-settings-panel";
 import { MembersSettingsPanel } from "@/components/settings/environment/members-settings-panel";
+import { useSandboxesPageStore } from "@/stores/sandboxes/sandboxes-page-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
+import { useApplyRequestedSandboxesConfiguration } from "@/hooks/sandboxes/use-apply-requested-sandboxes-configuration";
 import { useSettingsAnchorReveal } from "@/components/settings/use-settings-anchor-reveal";
 import { SettingsSectionContext } from "@/components/settings/settings-section-context";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
@@ -67,11 +72,12 @@ export function SettingsModalContent(
   props: SettingsModalContentProps,
 ): ReactNode {
   const { setSection } = useSystemTabModalActions();
-  const requested: SettingsSectionId = props.section ?? "general";
-  const section: SettingsSectionId = isSettingsSectionVisible(requested)
-    ? requested
-    : (RETIRED_SECTION_REPLACEMENTS[requested] ?? "general");
-  return (
+  const shown = shownSettingsSection(props.section ?? "general");
+  const section: SettingsSectionId = isSettingsSectionVisible(shown)
+    ? shown
+    : "general";
+  const held = useOpenSettingsHost();
+  const content = (
     <SettingsDensityContext.Provider value="compact">
       <div className="flex min-h-0 min-w-0 flex-1">
         <SettingsSidebar
@@ -94,6 +100,7 @@ export function SettingsModalContent(
       </div>
     </SettingsDensityContext.Provider>
   );
+  return <SettingsDefaultHost value={held}>{content}</SettingsDefaultHost>;
 }
 
 /**
@@ -107,8 +114,8 @@ const SETTINGS_PANELS = {
   "getting-started": GettingStartedSettingsPanel,
   general: GeneralSettingsPanel,
   browser: BrowserSettingsPanel,
-  // Retired: `SettingsModalContent` opens their replacement instead
-  // (`RETIRED_SECTION_REPLACEMENTS`), as their routes redirect there.
+  // Retired: `SettingsPanelForSection` shows their replacement instead
+  // (`shownSettingsSection`), as their routes redirect there.
   "browser-agent-access": PermissionsSettingsPanel,
   appearance: AppearanceSettingsPanel,
   layout: LayoutSettingsPanel,
@@ -120,7 +127,7 @@ const SETTINGS_PANELS = {
   "mcp-servers": McpServersSettingsPanel,
   skills: SkillsSettingsPanel,
   "agent-definitions": AgentsSettingsPanel,
-  "machine-setup": MachineSetupSettingsPanel,
+  "machine-setup": SandboxesSettingsPanel,
   // Retired with notification hooks; opens Alerts like its route.
   notifications: AlertsSettingsPanel,
   permissions: PermissionsSettingsPanel,
@@ -146,16 +153,22 @@ const SETTINGS_PANELS = {
 export function SettingsPanelForSection(props: {
   readonly section: SettingsSectionId;
 }): ReactNode {
-  const { section } = props;
+  // Resolved before anything reads it: a tab can remember a retired section's
+  // path without its route's redirect ever running.
+  const section = shownSettingsSection(props.section);
   // The one mount point for the settings-search reveal watcher, and the reason
   // it sits here rather than in either surface: both the modal and the routed
   // tab render their panel THROUGH this function, so one watcher covers both
   // and there is no arrangement of surfaces that gets two of them.
   useSettingsAnchorReveal(section);
   const Panel = SETTINGS_PANELS[section];
+  const pendingSandboxRequest = useSandboxesPageStore(
+    (state) => section === "sandboxes" && state.requestedConfiguration !== null,
+  );
   return (
     <SettingsSectionContext value={section}>
       <EnvironmentPickUpkeep />
+      {pendingSandboxRequest ? <ApplySandboxesPageRequest /> : null}
       {/* Outside the frame: a Local pick's offer page reads no configuration. */}
       <LocalMovePageOr section={section}>
         <PersonalPageFrame section={section}>
@@ -164,4 +177,10 @@ export function SettingsPanelForSection(props: {
       </LocalMovePageOr>
     </SettingsSectionContext>
   );
+}
+
+// Resolve the destination even when the current Local pick has no Sandboxes page.
+function ApplySandboxesPageRequest(): null {
+  useApplyRequestedSandboxesConfiguration();
+  return null;
 }

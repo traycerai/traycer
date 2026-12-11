@@ -1,6 +1,20 @@
 import "./chat-tile-queue-edit-stubs";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+} from "vitest";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import type { ChatSubscribeClientFrame } from "@traycer/protocol/host/agent/gui/subscribe";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { pendingSend } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
@@ -23,6 +37,9 @@ import {
   LOCAL_PICK,
   hostState,
   resetQueueEditTileTest,
+  chatIsClassic,
+  renderPausedRowInBotChat,
+  LOCAL_FOLDER,
   cleanUpQueueEditTileTest,
   renderChatTile,
   waitForChatTileLoaded,
@@ -38,7 +55,12 @@ function unrelatedCreateChatError(): HostRpcError {
   });
 }
 
-beforeEach(resetQueueEditTileTest);
+beforeEach(() => {
+  resetQueueEditTileTest();
+  // A queued message is a row of the queue panel, with Edit, in a chat that is
+  // not a bot's or a thread's; a bot's chat draws it as a sent message.
+  chatIsClassic(true);
+});
 afterEach(cleanUpQueueEditTileTest);
 
 /**
@@ -241,6 +263,53 @@ describe("chat-tile queue edit save-and-steer routing (decision 14)", () => {
 });
 
 /**
+ * In a bot's or a thread's chat the one queue row a person can still edit is
+ * her own parked one (Stop, a sign-out or a restart parks it), and saving it is
+ * only a save: the composer hands the tile a plain "auto" send from Enter and
+ * from Cmd/Ctrl+Enter alike (`use-chat-composer-submit`), never a steer and
+ * never the restart question. This is the tile's half, with the real tile.
+ */
+describe("chat-tile queue edit in a bot's chat", () => {
+  it("saves a parked row's edit as a queueEdit alone, with no steer and no restart dialog", async () => {
+    await renderPausedRowInBotChat(LOCAL_FOLDER, null, []);
+    expect(
+      screen
+        .queryByRole("button", { name: "Steer queued message now" })
+        ?.hasAttribute("disabled") ?? true,
+    ).toBe(true);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Edit queued message" }),
+    );
+    await waitFor(() => {
+      expect(submitCapture.onSubmitMessage).not.toBeNull();
+    });
+    const onSubmitMessage = submitCapture.onSubmitMessage;
+    if (onSubmitMessage === null) {
+      throw new Error("expected ChatTile to wire onSubmitMessage");
+    }
+
+    act(() => {
+      const accepted = onSubmitMessage({
+        content: QUEUED_CONTENT,
+        contentText: "edited queue item",
+        attachments: [],
+        settings: QUEUED_SETTINGS,
+        deliveryPolicy: "auto",
+        restore: { content: QUEUED_CONTENT, browserAnnotations: [] },
+        restartConfirmed: false,
+      });
+      expect(accepted).toBe(true);
+    });
+
+    const kinds = chatHarness.sent.map((frame) => frame.kind);
+    expect(kinds).toContain("queueEdit");
+    expect(kinds).not.toContain("queueSteerNow");
+    expect(screen.queryByTestId("steer-conflict-dialog")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
+
+/**
  * `startSideChatFromComposer` (chat-tile.tsx): `/btw` from a queue-row edit
  * must release the edit it started - the "Editing" pill clears SYNCHRONOUSLY
  * on accept (matching the composer's own immediate draft clear), and the
@@ -291,11 +360,13 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
       false,
     );
 
-    act(() => {
-      createChatCapture.calls[0].callbacks.onSuccess({
+    await act(async () => {
+      const { reply } = createChatCapture.calls[0];
+      reply.resolve({
         chatId: "side-chat-1",
         initialTurnStarted: false,
       });
+      await reply.promise;
     });
 
     expect(chatHarness.sent).toContainEqual(
@@ -334,11 +405,13 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
 
     expect(createChatCapture.calls).toHaveLength(1);
 
-    act(() => {
-      createChatCapture.calls[0].callbacks.onSuccess({
+    await act(async () => {
+      const { reply } = createChatCapture.calls[0];
+      reply.resolve({
         chatId: "side-chat-2",
         initialTurnStarted: false,
       });
+      await reply.promise;
     });
 
     expect(chatHarness.sent.some((frame) => frame.kind === "queueCancel")).toBe(
@@ -385,8 +458,10 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
     expect(screen.queryByTestId("queue-edit-draft-pill")).toBeNull();
 
     expect(createChatCapture.calls).toHaveLength(1);
-    act(() => {
-      createChatCapture.calls[0].callbacks.onError(unrelatedCreateChatError());
+    await act(async () => {
+      const { reply } = createChatCapture.calls[0];
+      reply.reject(unrelatedCreateChatError());
+      await reply.promise.catch(() => undefined);
     });
 
     expect(chatHarness.sent.some((frame) => frame.kind === "queueCancel")).toBe(
@@ -443,11 +518,13 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
       expect(editingPillQueueItemId()).toBe("queue-b");
     });
 
-    act(() => {
-      createChatCapture.calls[0].callbacks.onSuccess({
+    await act(async () => {
+      const { reply } = createChatCapture.calls[0];
+      reply.resolve({
         chatId: "side-chat-a",
         initialTurnStarted: false,
       });
+      await reply.promise;
     });
 
     // Only the CAPTURED item (A) is cancelled - B, the live edit, is untouched.
@@ -587,10 +664,25 @@ describe("chat-tile composer folders while a queued message is edited", () => {
   it("keeps the inline edit of a sent message looking up slash commands in the chat's next-send folders", async () => {
     // A sent message can be edited only while no turn runs.
     hostState.turnRunning = false;
+    // Editing a sent message is the Detailed view's: the bubble view's More
+    // menu only copies.
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    onTestFinished(() => setCourierDetailedView(CHAT_ARTIFACT.id, false));
     await renderEditingLocalMessage();
     const lookupsBeforeInlineEdit = tileSlashLookups.length;
 
-    fireEvent.click(screen.getByRole("button", { name: "Edit message" }));
+    // Radix's DropdownMenuTrigger opens on pointerdown, not the click event.
+    const row = document.querySelector<HTMLElement>(
+      '[data-message-id="message-1"]',
+    );
+    if (row === null) throw new Error("Expected the row of message-1");
+    fireEvent.pointerDown(
+      within(row).getByRole("button", { name: "Message actions" }),
+      { button: 0 },
+    );
+    fireEvent.keyDown(screen.getByRole("menuitem", { name: "Edit" }), {
+      key: "Enter",
+    });
     await waitFor(() => {
       expect(screen.getAllByRole("textbox")).toHaveLength(2);
     });

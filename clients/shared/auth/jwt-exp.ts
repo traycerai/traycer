@@ -82,6 +82,17 @@ export function readAccessTokenFamilyId(token: string): string | null {
   return typeof familyId === "string" && familyId.length > 0 ? familyId : null;
 }
 
+/** Compare sign-in identity across credential refreshes. */
+export function sameSignInSession(
+  expected: string | null,
+  actual: string | null,
+): boolean {
+  if (expected === actual) return true;
+  if (expected === null || actual === null) return false;
+  const familyId = readAccessTokenFamilyId(expected);
+  return familyId !== null && familyId === readAccessTokenFamilyId(actual);
+}
+
 /**
  * Whether the host-only `token` was issued for a computer a team owned (its
  * `team` claim, read without verifying it). `false` for one that is not a

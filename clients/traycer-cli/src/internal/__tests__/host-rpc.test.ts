@@ -79,7 +79,7 @@ import { worktreeListAllForHostResponseSchemaV16 } from "@traycer/protocol/host"
 import { listTerminalsResponseSchemaV23 } from "@traycer/protocol/host/terminal/unary-schemas";
 import { worktreeDeleteByPathServerFrameSchemaV13 } from "@traycer/protocol/host/worktree-delete-stream";
 import {
-  hostNotificationsCloudFeedSubscribeServerFrameSchemaV18,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV19,
   hostNotificationsSubscribeServerFrameSchemaV110,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import {
@@ -417,6 +417,7 @@ const fakeStore: CredentialsMutationStore = {
   signIn: vi.fn(),
   signOut: vi.fn(),
   signOutIfToken: vi.fn(),
+  signOutIfAccount: vi.fn(),
   drainQuarantine: vi.fn(),
   updateProfile: vi.fn(),
   guardedSignIn: vi.fn(),
@@ -1445,13 +1446,78 @@ describe("callHostRpc", () => {
     },
   );
 
-  const unknownProfileCodes: ReadonlyArray<"RPC_ERROR" | "removed-by-person"> =
-    ["RPC_ERROR", "removed-by-person"];
-  it.each(unknownProfileCodes)(
-    "maps the unknown-profile refusal under %s to INVALID_ARGUMENT",
-    async (wire) => {
-      const message =
-        'No profile "work" is registered for provider "claude-code".';
+  it("maps an older host's unknown-profile refusal under RPC_ERROR to INVALID_ARGUMENT", async () => {
+    const message =
+      'No profile "work" is registered for provider "claude-code".';
+    const mapped = await toAgentCliError(
+      Promise.reject(
+        new HostRpcError({
+          code: "RPC_ERROR",
+          message,
+          requestId: "r1",
+          method: "agent.sendMessage",
+          fatalDetails: null,
+        }),
+      ),
+    ).catch((error: unknown) => error);
+
+    expect(mapped).toMatchObject({
+      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+      message: `traycer: ${message}`,
+      details: null,
+      exitCode: 1,
+    });
+  });
+
+  // The host names the removed account's id in its sentence; the CLI prints
+  // the missing-profile sentence instead, whatever the host said.
+  it.each([
+    'No profile "work" is registered for provider "claude-code".',
+    "The provider request was refused for another reason.",
+  ])(
+    "maps removed-by-person to the missing-profile sentence (%s)",
+    async (message) => {
+      const mapped = await toAgentCliError(
+        Promise.reject(
+          new HostRpcError({
+            code: "removed-by-person",
+            message,
+            requestId: "r1",
+            method: "agent.sendMessage",
+            fatalDetails: null,
+          }),
+        ),
+      ).catch((error: unknown) => error);
+
+      expect(mapped).toMatchObject({
+        code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+        message: "traycer: That profile no longer exists. Choose a profile.",
+        details: null,
+        exitCode: 1,
+      });
+    },
+  );
+
+  // A person's own sign-in sends a message to a chat closed to people: the
+  // host answers the chat stream's own codes and sentences, and the CLI shows
+  // the sentence as an expected refusal (exit 1), not as a CLI defect.
+  it.each([
+    {
+      wire: "AGENT_CHAT_READ_ONLY" as const,
+      message:
+        "Agents take their work from their bot. Message the bot instead.",
+    },
+    {
+      wire: "CHAT_BEING_UPDATED" as const,
+      message: "This chat is read-only until its update finishes.",
+    },
+    {
+      wire: "CHAT_NOT_CHECKED" as const,
+      message: "We couldn't finish checking this chat. It's read-only for now.",
+    },
+  ])(
+    "maps the host's $wire refusal of a person's message to E_CHAT_READ_ONLY with its sentence",
+    async ({ wire, message }) => {
       const mapped = await toAgentCliError(
         Promise.reject(
           new HostRpcError({
@@ -1465,20 +1531,24 @@ describe("callHostRpc", () => {
       ).catch((error: unknown) => error);
 
       expect(mapped).toMatchObject({
-        code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+        code: CLI_ERROR_CODES.CHAT_READ_ONLY,
         message: `traycer: ${message}`,
         details: null,
         exitCode: 1,
       });
+      expect(CLI_ERROR_CODES.CHAT_READ_ONLY).toBe("E_CHAT_READ_ONLY");
+      expect(EXPECTED_CLI_ERROR_CODES.has(CLI_ERROR_CODES.CHAT_READ_ONLY)).toBe(
+        true,
+      );
     },
   );
 
-  it("keeps an unrelated removed-by-person refusal unexpected", async () => {
-    const message = "The provider request was refused for another reason.";
+  it("keeps the sentence of the same refusal narrowed to RPC_ERROR by an older client, as an unexpected error with no stack", async () => {
+    const message = "This chat is read-only until its update finishes.";
     const mapped = await toAgentCliError(
       Promise.reject(
         new HostRpcError({
-          code: "removed-by-person",
+          code: "RPC_ERROR",
           message,
           requestId: "r1",
           method: "agent.sendMessage",
@@ -1493,6 +1563,7 @@ describe("callHostRpc", () => {
       details: null,
       exitCode: 1,
     });
+    expect(Object.keys(mapped as object)).not.toContain("stack");
   });
 
   // Control: an RPC_ERROR whose message is not a profile-selection refusal
@@ -1922,7 +1993,7 @@ describe("callHostRpc", () => {
     ).rejects.toMatchObject({
       code: CLI_ERROR_CODES.FORBIDDEN,
       message:
-        "traycer: access denied for this epic - check TRAYCER_EPIC_ID and that you're signed in to the account that owns it. An earlier attempt may have gone through. Check before repeating it.",
+        "traycer: access denied for this task - check TRAYCER_EPIC_ID and that you're signed in to the account that owns it. An earlier attempt may have gone through. Check before repeating it.",
       details: null,
     });
   });
@@ -2748,11 +2819,11 @@ describe("canonical stream frame pairing (notification feeds)", () => {
     ).toBe(hostNotificationsSubscribeServerFrameSchemaV110);
   });
 
-  it("hostNotificationsCloudFeedSubscribeServerFrameSchemaV18 is the canonical serverFrameSchema for host.notifications.cloudFeed.subscribe", () => {
+  it("hostNotificationsCloudFeedSubscribeServerFrameSchemaV19 is the canonical serverFrameSchema for host.notifications.cloudFeed.subscribe", () => {
     expect(
       latestStreamServerFrameSchema(
         hostStreamRpcRegistry["host.notifications.cloudFeed.subscribe"],
       ),
-    ).toBe(hostNotificationsCloudFeedSubscribeServerFrameSchemaV18);
+    ).toBe(hostNotificationsCloudFeedSubscribeServerFrameSchemaV19);
   });
 });

@@ -63,6 +63,20 @@ export class RemoteStreamClient<
     return this.session.subscribeWithParamsProvider(method, paramsProvider);
   }
 
+  subscribeWithParamsProviderAtVersion<
+    Method extends keyof StreamRegistry & string,
+  >(
+    method: Method,
+    schemaVersion: SchemaVersion,
+    paramsProvider: StreamParamsProvider<StreamRegistry, Method>,
+  ): IStreamSession {
+    return this.session.subscribeWithParamsProviderAtVersion(
+      method,
+      schemaVersion,
+      paramsProvider,
+    );
+  }
+
   /** Pushes a rotated bearer in place (no reconnect) if the host supports it. */
   notifyBearerRotated(): void {
     this.session.notifyBearerRotated();

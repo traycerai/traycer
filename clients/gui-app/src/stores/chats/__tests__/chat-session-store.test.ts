@@ -79,6 +79,7 @@ import {
 } from "@/stores/worktree/worktree-intent-staging-store";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
 import { interviewDraftKey } from "@/lib/persist";
+import { captureAccountWriteLifetime } from "@/lib/persist/preference-storage";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
@@ -489,6 +490,9 @@ function createProtocolChainHarness(
         wsStreamClient: mockWs,
         epicId,
         chatId,
+        expected: null,
+        expectationChecked: false,
+        onExpectationChecked: () => undefined,
         callbacks: nextCallbacks,
       });
       created.client = client;
@@ -5395,6 +5399,7 @@ describe("createChatSessionStore", () => {
     const callbacks = harness.callbacks();
     emitSnapshot(callbacks, "owner");
 
+    const sendLifetime = captureAccountWriteLifetime();
     sendTestMessage(
       harness.handle.store,
       CONTENT,
@@ -5414,6 +5419,7 @@ describe("createChatSessionStore", () => {
       messageId: frame.messageId,
       content: CONTENT,
       browserAnnotations: [],
+      lifetime: sendLifetime,
       reason: "Message was not confirmed after reconnect.",
       displacedReason: "Message was not confirmed after reconnect.",
       worktreeIntent: null,
@@ -5433,6 +5439,7 @@ describe("createChatSessionStore", () => {
     const callbacks = harness.callbacks();
     emitSnapshot(callbacks, "owner");
 
+    const sendLifetime = captureAccountWriteLifetime();
     sendTestMessage(
       harness.handle.store,
       CONTENT,
@@ -5468,6 +5475,7 @@ describe("createChatSessionStore", () => {
       messageId: first.messageId,
       content: CONTENT,
       browserAnnotations: [],
+      lifetime: sendLifetime,
       reason: "Message was not confirmed after reconnect.",
       displacedReason: "Message was not confirmed after reconnect.",
       worktreeIntent: null,
@@ -13196,6 +13204,45 @@ describe("in-flight block finalization on stop / steer", () => {
   });
 });
 
+describe("approval decisions", () => {
+  function decidedApprovalIds(harness: Harness): string[] {
+    return harness.sent.flatMap((frame) =>
+      frame.kind === "approvalDecision" ? [frame.approvalId] : [],
+    );
+  }
+
+  it("sends one decision per approval until the host refuses it", () => {
+    const harness = createHarness();
+    emitSnapshot(harness.callbacks(), "owner");
+    const store = harness.handle.store;
+
+    const allowed = store
+      .getState()
+      .approvalDecision("approval-1", { approved: true });
+    expect(allowed).not.toBeNull();
+    // A second click, or Deny while Allow once is on its way, sends nothing.
+    expect(
+      store.getState().approvalDecision("approval-1", { approved: false }),
+    ).toBe(allowed);
+    // Accepted, the approval still takes no second decision.
+    acceptLastAction(harness);
+    expect(
+      store.getState().approvalDecision("approval-1", { approved: true }),
+    ).toBe(allowed);
+
+    // Another approval is decided on its own, and once refused, again.
+    store.getState().approvalDecision("approval-2", { approved: true });
+    rejectLastAction(harness, "The approval request is no longer pending.");
+    store.getState().approvalDecision("approval-2", { approved: false });
+
+    expect(decidedApprovalIds(harness)).toEqual([
+      "approval-1",
+      "approval-2",
+      "approval-2",
+    ]);
+  });
+});
+
 // Non-message pendings (stop / approvalDecision / restoreCheckpoint /
 // background stops) are cleared only by their actionAck - which dies with a
 // dropped connection. The authoritative post-reconnect snapshot must settle
@@ -13616,6 +13663,7 @@ describe("turn-settled stranded-send reconciliation", () => {
     const callbacks = harness.callbacks();
     emitSnapshot(callbacks, "owner");
 
+    const sendLifetime = captureAccountWriteLifetime();
     sendTestMessage(
       harness.handle.store,
       CONTENT,
@@ -13661,6 +13709,7 @@ describe("turn-settled stranded-send reconciliation", () => {
       messageId: frame.messageId,
       content: CONTENT,
       browserAnnotations: [],
+      lifetime: sendLifetime,
       reason: "The message was not recorded before the turn stopped.",
       displacedReason: "The message was not recorded before the turn stopped.",
       worktreeIntent: null,
@@ -13735,6 +13784,7 @@ describe("turn-settled stranded-send reconciliation", () => {
     const callbacks = harness.callbacks();
     emitSnapshot(callbacks, "owner");
 
+    const sendLifetime = captureAccountWriteLifetime();
     sendTestMessage(
       harness.handle.store,
       CONTENT,
@@ -13765,6 +13815,7 @@ describe("turn-settled stranded-send reconciliation", () => {
       messageId: frame.messageId,
       content: CONTENT,
       browserAnnotations: [],
+      lifetime: sendLifetime,
       reason: "The message was not recorded before the turn stopped.",
       displacedReason: "The message was not recorded before the turn stopped.",
       worktreeIntent: null,

@@ -4,6 +4,7 @@ import type { DataRootPlatform } from "@traycer/protocol/config/data-root";
 import { isErrnoException } from "../../runner/errors";
 import { pathInsideRoot } from "../external-actions/ledger";
 import { EngineStop, engineBlocker } from "./engine-types";
+import { assertNoInRootLink } from "./semantic-path";
 
 /**
  * The managed provider-profile folders inside a source root: the folders
@@ -24,6 +25,7 @@ import { EngineStop, engineBlocker } from "./engine-types";
  */
 
 async function children(path: string): Promise<string[]> {
+  if (await isLink(path)) return [];
   try {
     return (await readdir(path)).sort();
   } catch (error) {
@@ -34,6 +36,10 @@ async function children(path: string): Promise<string[]> {
       return [];
     throw error;
   }
+}
+
+async function isLink(path: string): Promise<boolean> {
+  return (await lstat(path).catch(() => null))?.isSymbolicLink() === true;
 }
 
 async function isDirectory(path: string): Promise<boolean> {
@@ -54,11 +60,14 @@ export async function hostSlotHomes(
   sourceRoot: string,
 ): Promise<readonly string[]> {
   const host = join(sourceRoot, "host");
+  if (await isLink(host)) return [];
   const candidates = [host, join(host, "staging"), join(host, "dev")];
   for (const slot of await children(join(host, "dev-runs")))
     candidates.push(join(host, "dev-runs", slot));
-  for (const name of await children(join(host, "dev", "identities")))
-    candidates.push(join(host, "dev", "identities", name));
+  if (!(await isLink(join(host, "dev")))) {
+    for (const name of await children(join(host, "dev", "identities")))
+      candidates.push(join(host, "dev", "identities", name));
+  }
   const slots: string[] = [];
   for (const candidate of candidates)
     if (await isDirectory(candidate)) slots.push(candidate);
@@ -77,6 +86,7 @@ function toRelative(
 
 async function recordedManagedDirs(slot: string): Promise<readonly string[]> {
   const recordPath = join(slot, "config", "provider-accounts.json");
+  await assertNoInRootLink(slot, recordPath, "provider-accounts-unreadable");
   let raw: string;
   try {
     raw = await readFile(recordPath, "utf8");

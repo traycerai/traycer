@@ -1,8 +1,15 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  isTransientHostRpcFailure,
+  type HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
+import { SandboxUsageSummary } from "@/components/usage-analytics/sandbox-usage-summary";
+import { useSandboxUsageSummary } from "@/hooks/usage-analytics/use-sandbox-usage-summary-query";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useUsageImageExport } from "@/hooks/usage-analytics/use-usage-image-export";
 import { UsageExportImageActions } from "@/components/usage-analytics/usage-export-image-actions";
@@ -62,6 +69,14 @@ import {
   resolveUsageHostName,
 } from "@/lib/usage-analytics/usage-host-split";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
+import type { UsageOwnerScope } from "@traycer/protocol/host/usage-analytics/schemas";
+import type { UsageOwnerControl } from "@/hooks/usage-analytics/use-usage-owner-control";
+import { UsageOwnerPicker } from "@/components/usage-analytics/usage-owner-picker";
+import {
+  resolveUsageOwner,
+  USAGE_NO_ENVIRONMENT_OWNER,
+  usageOwnerValue,
+} from "@/lib/usage-analytics/usage-owner-scope";
 
 export interface UsageSummaryPanelProps {
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -95,6 +110,12 @@ export interface UsageSummaryPanelProps {
    * this placement-agnostic surface.
    */
   readonly plane: "local-only" | null;
+  /**
+   * Whose usage every read names: the "Usage for" picker's entries and
+   * default, or one fixed owner on a host that predates the owner scope. Set
+   * by the caller, which knows the host's negotiated version.
+   */
+  readonly ownerControl: UsageOwnerControl;
 }
 
 type UsageSummaryQueryResult = UseQueryResult<
@@ -123,16 +144,38 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
   // 2026-08-10). Kept in this component rather than in the request memo so
   // switching hosts is a normal query-key change, not a remount.
   const [hostId, setHostId] = useState<string | null>(null);
+  // The person's "Usage for" pick; `null` follows the control's default.
+  const [pickedOwner, setPickedOwner] = useState<UsageOwnerScope | null>(null);
+  const { ownerControl } = props;
+  const resolvedOwner =
+    ownerControl.kind === "fixed"
+      ? ownerControl.owner
+      : resolveUsageOwner({
+          picked: pickedOwner,
+          defaultOwner: ownerControl.defaultOwner,
+          options: ownerControl.options,
+        });
+  const ownerReady = resolvedOwner !== null;
+  // Until the default resolves the reads are disabled; this stand-in only
+  // gives them a request to hold, and is never sent.
+  const owner = resolvedOwner ?? USAGE_NO_ENVIRONMENT_OWNER;
 
   const plane = props.plane;
   const request = useMemo(
-    () => buildUsageSummaryRequest({ windowDays, epicId: null, hostId, plane }),
-    [windowDays, hostId, plane],
+    () =>
+      buildUsageSummaryRequest({
+        windowDays,
+        epicId: null,
+        hostId,
+        plane,
+        owner,
+      }),
+    [windowDays, hostId, plane, owner],
   );
   // The activity heatmap's own fixed-year read - independent of
   // the 7/30/90 picker (an activity calendar over one month is all padding)
-  // but scoped by the same host filter, so narrowing to a machine narrows
-  // the calendar too.
+  // but scoped by the same host filter and owner, so narrowing to a machine
+  // narrows the calendar too.
   const activityRequest = useMemo(
     () =>
       buildUsageSummaryRequest({
@@ -140,12 +183,13 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
         epicId: null,
         hostId,
         plane,
+        owner,
       }),
-    [hostId, plane],
+    [hostId, plane, owner],
   );
-  // Enabled unconditionally: this panel only mounts once its caller has
-  // already confirmed `host.usage.summary` is supported AND settled the
-  // reader question - either the session holds a cloud verdict, or the host
+  // Gated only on the owner: this panel mounts once its caller has already
+  // confirmed `host.usage.summary` is supported AND settled the reader
+  // question - either the session holds a cloud verdict, or the host
   // negotiated `@2.0` and `props.plane` is `"local-only"` (see
   // `UsageSettingsPanelBody`'s early returns). Until `@2.0` the host alone
   // picked the reader and there was no third answer, so a verdict-less
@@ -153,11 +197,16 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
   // polling here - unlike the ambient epic cost badge, this is an
   // actively-viewed screen with its own refetch triggers (window/metric
   // change, manual Retry).
-  const query = useUsageSummaryForClient(props.client, request, true, false);
+  const query = useUsageSummaryForClient(
+    props.client,
+    request,
+    ownerReady,
+    false,
+  );
   const activityQuery = useUsageSummaryForClient(
     props.client,
     activityRequest,
-    true,
+    ownerReady,
     false,
   );
   // Hosts update independently of the app: an older release
@@ -172,13 +221,14 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
         epicId: null,
         hostId,
         plane,
+        owner,
       }),
-    [hostId, plane],
+    [hostId, plane, owner],
   );
   const activityFallbackQuery = useUsageSummaryForClient(
     props.client,
     activityFallbackRequest,
-    isWindowTooWideError(activityQuery.error),
+    ownerReady && isWindowTooWideError(activityQuery.error),
     false,
   );
   const days = useMemo(() => daysForResponse(query.data), [query.data]);
@@ -265,9 +315,13 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
   // yields a PNG with the Activity section silently missing rather than one
   // that looks unfinished. Both lanes must be at rest first - a displayed
   // error card inside the image is honest, an absent section is not.
+  //
+  // `ownerReady` too: while the default owner resolves, the disabled reads
+  // can still answer from a cached stand-in key, but the body shows only its
+  // loading placeholder, so there is no region to capture.
   const exportReady =
-    query.data !== undefined &&
-    usageActivityLaneSettled(activityQuery, activityFallbackQuery);
+    ownerReady &&
+    usageExportLanesSettled(query, activityQuery, activityFallbackQuery);
   const { pendingAction, copyImage, shareImage, downloadImage } =
     useUsageImageExport({
       getExportNode: () =>
@@ -281,7 +335,11 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
       // so a tokens-mode capture is a page of magnitudes with nothing naming
       // what they measure - a reader would take them for dollars. The date
       // range alone describes only half the scope of what the image shows.
-      subheading: `${dateRangeLabel} · ${USAGE_METRIC_LABELS[metric]}`,
+      // The owner picker sits outside the capture region too.
+      subheading: usageExportSubheading(
+        usageExportOwnerName(ownerControl, resolvedOwner),
+        `${dateRangeLabel} · ${USAGE_METRIC_LABELS[metric]}`,
+      ),
       errorSource: "Usage settings",
       analyticsSource: "settings",
     });
@@ -289,6 +347,13 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
     <div ref={panelRef} className="flex w-full max-w-4xl flex-col gap-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
+          {ownerControl.kind === "picker" ? (
+            <UsageOwnerPicker
+              options={ownerControl.options}
+              owner={resolvedOwner}
+              onChange={setPickedOwner}
+            />
+          ) : null}
           <UsageWindowPicker
             windowDays={windowDays}
             onChange={setWindowDays}
@@ -321,7 +386,16 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
           />
         </div>
       </div>
+      <AccountSandboxUsage
+        client={props.client}
+        owner={resolvedOwner}
+        windowDays={windowDays}
+        hostId={hostId}
+        plane={plane}
+        model={query.isError ? null : (query.data ?? null)}
+      />
       <UsageSummaryPanelBody
+        ownerReady={ownerReady}
         query={query}
         activityQuery={activityQuery}
         activityFallbackQuery={activityFallbackQuery}
@@ -338,6 +412,91 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
         }
       />
     </div>
+  );
+}
+
+function AccountSandboxUsage(props: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly owner: UsageOwnerScope | null;
+  readonly windowDays: number;
+  readonly hostId: string | null;
+  readonly plane: "local-only" | null;
+  readonly model: UsageSummaryResponse | null;
+}): ReactNode {
+  const enabled =
+    props.owner !== null && props.hostId === null && props.plane === null;
+  const query = useSandboxUsageSummary({
+    client: props.client,
+    epicId: null,
+    owner: props.owner,
+    windowDays: props.windowDays,
+    enabled,
+    membershipKey: null,
+  });
+  const viewerId = useCloudChatViewerId();
+  const targetHostId = props.client?.getActiveHostId() ?? null;
+  const ownerScope = JSON.stringify(props.owner);
+  const scope = useMemo(
+    () => ({
+      client: props.client,
+      viewerId,
+      targetHostId,
+      ownerScope,
+      windowDays: props.windowDays,
+      timezone: query.timezone,
+    }),
+    [
+      props.client,
+      viewerId,
+      targetHostId,
+      ownerScope,
+      props.windowDays,
+      query.timezone,
+    ],
+  );
+  const [pending, setPending] = useState<typeof scope | null>(null);
+  const retrying = query.isFetching && pending === scope;
+  const error = query.error;
+  const transportError = error !== null && isTransientHostRpcFailure(error);
+  const retryable =
+    transportError ||
+    (error?.code === "RPC_ERROR" &&
+      error.message === "Sandbox usage is unavailable");
+  return (
+    <>
+      <SandboxUsageSummary
+        summary={!query.isError ? (query.data ?? null) : null}
+        model={props.model}
+        onSelect={null}
+      />
+      {query.isEnabled && (retryable || retrying) ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-label="Retry sandbox usage"
+          disabled={query.isFetching}
+          aria-busy={query.isFetching}
+          onClick={() => {
+            if (transportError && targetHostId !== null)
+              redialHostForRetry(targetHostId);
+            setPending(scope);
+            void query.refetch({ cancelRefetch: false }).finally(() => {
+              setPending((current) => (current === scope ? null : current));
+            });
+          }}
+        >
+          {query.isFetching ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+            />
+          ) : null}
+          Retry
+        </Button>
+      ) : null}
+    </>
   );
 }
 
@@ -405,6 +564,8 @@ function daysForResponse(
 }
 
 function UsageSummaryPanelBody(props: {
+  /** False while the owner's default resolves: the reads have not started. */
+  readonly ownerReady: boolean;
   readonly query: UsageSummaryQueryResult;
   /**
    * The fixed-year activity read. The WHOLE result, not just its data: the
@@ -429,6 +590,7 @@ function UsageSummaryPanelBody(props: {
   readonly hostScopeName: string | null;
 }): ReactNode {
   const {
+    ownerReady,
     query,
     activityQuery,
     activityFallbackQuery,
@@ -443,7 +605,7 @@ function UsageSummaryPanelBody(props: {
     hostScopeName,
   } = props;
 
-  if (query.isLoading) {
+  if (!ownerReady || query.isLoading) {
     return (
       <div className="flex items-center gap-2 py-8 text-ui-sm text-muted-foreground">
         <AgentSpinningDots
@@ -520,6 +682,7 @@ function UsageSummaryPanelBody(props: {
         data-testid="usage-export-region"
       >
         <div className="flex flex-col gap-3">
+          <span className="text-ui-xs text-muted-foreground">Models</span>
           <UsageCostFigure
             totals={summary.totals}
             coverage={coverage}
@@ -702,4 +865,39 @@ function usageActivityLaneSettled(
     (query.data ?? fallbackQuery.data) !== undefined ||
     usageActivityDisplayedError(query, fallbackQuery) !== null
   );
+}
+
+/** The primary read answered and the activity lane is at rest. */
+function usageExportLanesSettled(
+  query: UsageSummaryQueryResult,
+  activityQuery: UsageSummaryQueryResult,
+  activityFallbackQuery: UsageSummaryQueryResult,
+): boolean {
+  return (
+    query.data !== undefined &&
+    usageActivityLaneSettled(activityQuery, activityFallbackQuery)
+  );
+}
+
+/**
+ * What the exported image calls the owner it shows. A fixed control (a host
+ * below `host.usage.summary@3.0`) reads the person's own usage with no owner
+ * to name, so its image names none.
+ */
+function usageExportOwnerName(
+  control: UsageOwnerControl,
+  owner: UsageOwnerScope | null,
+): string | null {
+  if (control.kind !== "picker" || owner === null) return null;
+  const value = usageOwnerValue(owner);
+  return (
+    control.options.find((option) => option.value === value)?.exportName ?? null
+  );
+}
+
+function usageExportSubheading(
+  ownerName: string | null,
+  scope: string,
+): string {
+  return ownerName === null ? scope : `${ownerName} · ${scope}`;
 }

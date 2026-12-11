@@ -227,6 +227,16 @@ export class ChatSessionRegistry {
     return this.sessions.peek(chatSessionKey(epicId, chat, hostId));
   }
 
+  /** The scope the held session for this address was built under, without touching it. */
+  peekScopeKey(
+    epicId: string,
+    chat: ChatSessionAddress,
+    hostId: string,
+  ): string | null {
+    const entry = this.sessions.peekEntry(chatSessionKey(epicId, chat, hostId));
+    return entry === null ? null : entry.scopeKey;
+  }
+
   /** Live session handles, for aggregate reads (e.g. agent-activity). */
   listHandles(): ChatSessionStoreHandle[] {
     return Array.from(this.sessions.list());
@@ -368,6 +378,31 @@ export class ChatSessionRegistry {
 
   forceRelease(epicId: string, chatId: string, hostId: string): void {
     this.sessions.forceRelease(chatSessionKey(epicId, chatId, hostId));
+  }
+
+  /**
+   * End now every session of one epic whose chat `ends` names, by the chat,
+   * the host the session reads it from and the session: leased, warm, or kept
+   * for one tile.
+   */
+  forceReleaseWhere(
+    epicId: string,
+    ends: (
+      chatId: string,
+      hostId: string,
+      handle: ChatSessionStoreHandle,
+    ) => boolean,
+  ): void {
+    this.sessions.transact(() => {
+      for (const entry of this.sessions.entries()) {
+        const handle = entry.session;
+        if (handle.epicId !== epicId) continue;
+        if (!ends(handle.chatId, chatSessionKeyHostId(entry.key), handle)) {
+          continue;
+        }
+        this.sessions.discard(entry.key, "released");
+      }
+    });
   }
 
   /** Byte pressure uses the same active-work hold as the count cap. */

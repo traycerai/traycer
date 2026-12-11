@@ -35,6 +35,9 @@ import type { HostScopeOption } from "@/components/settings/host-scope/host-scop
 import type { ActivationOutcome } from "@/components/settings/host-scope/use-host-scope";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import { harnessRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { HostRuntimeContext } from "@/lib/host/runtime";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 
 export const HOST_ID = "host-test";
 export const WORK_PROFILE = "work-profile";
@@ -80,10 +83,12 @@ interface RecordedHostRequest {
 const host = vi.hoisted(() => ({
   toolbar: null as ComposerToolbarStore | null,
   editContent: null as ComposerBodyProps["onDocumentChange"] | null,
+  /** What the editor holds when it is not the default text; `null` is `TYPED`. */
+  content: null as JsonContent | null,
   installEditor: null as (() => void) | null,
+  noteAuthoredEdit: null as (() => void) | null,
   codexAvailable: false,
   hostlessSource: false,
-  sandboxOfferedAgents: ["claude"] as ReadonlyArray<string>,
   providers: undefined as ReadonlyArray<ProviderCliState> | undefined,
   providerStatus: "success" as "pending" | "error" | "success",
   providerFetching: false,
@@ -102,6 +107,12 @@ const host = vi.hoisted(() => ({
   placementHostId: "host-test",
   poolControlsEnabled: false,
   poolUser: null as AuthenticatedUser | null,
+  authUserRefetch: vi.fn<
+    () => Promise<{
+      readonly data: AuthenticatedUser | null;
+      readonly isError: boolean;
+    }>
+  >(() => Promise.resolve({ data: null, isError: true })),
   poolCatalogue: null as SandboxCatalogue | null,
   poolDirectoryEntry: null as HostDirectoryEntry | null,
   poolDirectoryListeners: new Set<() => void>(),
@@ -180,10 +191,6 @@ export function setComposerPlacementHostless(hostless: boolean): void {
   host.hostlessSource = hostless;
 }
 
-export function setSandboxOfferedAgents(agents: ReadonlyArray<string>): void {
-  host.sandboxOfferedAgents = agents;
-}
-
 let releaseCreate = (): void => undefined;
 
 function modelOption(harnessId: GuiHarnessId, slug: string): ModelOption {
@@ -242,11 +249,13 @@ function editorHandle(): ComposerPromptEditorHandle {
     hasFocus: () => false,
     focus: () => undefined,
     focusAtEnd: () => undefined,
-    getJSON: () => TYPED,
+    getJSON: () => host.content ?? TYPED,
     isEmpty: () => false,
     clear: () => undefined,
     setContent: () => undefined,
     syncContent: () => undefined,
+    projectHostDraft: () => true,
+    resetContent: () => undefined,
     insertFileAttachment: () => false,
     settleFileAttachment: () => false,
     insertImageAttachments: () => undefined,
@@ -341,6 +350,7 @@ vi.mock("@/components/home/composer/composer-body", async () => {
     ComposerBody: (props: ComposerBodyProps) => {
       host.toolbar = props.toolbarStore;
       host.editContent = props.onDocumentChange;
+      host.noteAuthoredEdit = props.onAuthoredDocumentChange ?? null;
       host.sendDisabledHint = props.workspaceDisabledHint;
       host.installEditor = () => {
         props.editorRef.current = editorHandle();
@@ -519,7 +529,7 @@ vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
   useAuthUser: () => ({
     data: host.poolUser,
-    refetch: () => Promise.resolve({ data: null, isError: false }),
+    refetch: () => host.authUserRefetch(),
   }),
 }));
 vi.mock(
@@ -531,7 +541,6 @@ vi.mock(
     useSandboxCatalogue: () => ({
       data: host.poolCatalogue ?? {
         providers: [],
-        offeredAgents: host.sandboxOfferedAgents,
       },
       isFetching: false,
       isError: false,
@@ -651,14 +660,17 @@ vi.mock("@/hooks/host/use-host-client-for", async (importOriginal) => ({
   >()),
   buildDialableHostClient: () => host.originClient,
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/bots/use-environment-list-query")
-  >()),
-  useEnvironmentListQuery: () => ({
-    data: { environments: host.environments },
+vi.mock(
+  "@/hooks/environment/use-environment-list-query",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/environment/use-environment-list-query")
+    >()),
+    useEnvironmentListQuery: () => ({
+      data: { environments: host.environments },
+    }),
   }),
-}));
+);
 vi.mock(
   "@/components/chat/composer/use-profile-rate-limit-switch-prompt",
   () => ({
@@ -868,9 +880,10 @@ export function payloadProfileId(
   throw new Error(`epic.create payload ${path.join(".")} is not a profile id`);
 }
 
-export function mountComposer(
+function renderComposer(
   draftId: string | null,
   companion: ReactNode | null,
+  binding: HostRuntimeBinding<HostRpcRegistry> | null,
 ): RenderResult {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -888,9 +901,28 @@ export function mountComposer(
   );
   return render(ui, {
     wrapper: ({ children }) => (
-      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      <QueryClientProvider client={queryClient}>
+        <HostRuntimeContext.Provider value={binding}>
+          {children}
+        </HostRuntimeContext.Provider>
+      </QueryClientProvider>
     ),
   });
+}
+
+export function mountComposer(
+  draftId: string | null,
+  companion: ReactNode | null,
+): RenderResult {
+  return renderComposer(draftId, companion, null);
+}
+
+export function mountComposerWithHostBinding(
+  draftId: string | null,
+  companion: ReactNode | null,
+  binding: HostRuntimeBinding<HostRpcRegistry>,
+): RenderResult {
+  return renderComposer(draftId, companion, binding);
 }
 
 export function typeComposerContent(): void {
@@ -907,14 +939,39 @@ export function typeComposerContent(): void {
   });
 }
 
+/** The person changes what the box holds to `content`, after it was typed. */
+export function editComposerContent(content: JsonContent): void {
+  const editContent = host.editContent;
+  if (editContent === null) throw new Error("the composer did not mount");
+  host.content = content;
+  act(() => {
+    editContent(content, { from: 1, to: 1 });
+  });
+}
+
+/** The person types: the editor reports the document and that the edit is theirs. */
+export function authorComposerContent(): void {
+  typeComposerContent();
+  const noteAuthoredEdit = host.noteAuthoredEdit;
+  if (noteAuthoredEdit === null) throw new Error("the composer did not mount");
+  act(() => {
+    noteAuthoredEdit();
+  });
+}
+
 export async function prepareComposerContent(): Promise<void> {
   typeComposerContent();
-  await waitFor(() => {
-    const button = screen.getByRole<HTMLButtonElement>("button", {
-      name: "Submit landing",
-    });
-    expect(button.disabled).toBe(false);
-  });
+  // Waits for the condition, not for a time: a loaded machine takes longer
+  // than the default second to enable Send.
+  await waitFor(
+    () => {
+      const button = screen.getByRole<HTMLButtonElement>("button", {
+        name: "Submit landing",
+      });
+      expect(button.disabled).toBe(false);
+    },
+    { timeout: 15_000 },
+  );
 }
 
 export async function clickComposerSend(): Promise<void> {
@@ -955,10 +1012,11 @@ beforeEach(() => {
   useSelectionAuthorityStore.getState().reset();
   useSurfaceHostSelectionStore.setState({ selections: {} });
   host.hostlessSource = false;
-  host.sandboxOfferedAgents = ["claude"];
   host.toolbar = null;
   host.editContent = null;
+  host.content = null;
   host.installEditor = null;
+  host.noteAuthoredEdit = null;
   host.codexAvailable = false;
   host.providers = [signedOutClaude()];
   host.providerStatus = "success";
@@ -974,6 +1032,8 @@ beforeEach(() => {
   host.placementHostId = HOST_ID;
   host.poolControlsEnabled = false;
   host.poolUser = null;
+  host.authUserRefetch.mockReset();
+  host.authUserRefetch.mockResolvedValue({ data: null, isError: true });
   host.poolCatalogue = null;
   host.poolDirectoryEntry = null;
   host.poolDirectoryListeners.clear();

@@ -8,7 +8,6 @@ import { SwitcherListHeader, SwitcherListRow } from "./switcher-list-row";
 import { SwitcherSearchField } from "./switcher-search-field";
 import { useSwitcherActivate } from "./use-switcher-activate";
 import { browserTabDriverNames } from "@/components/epic-canvas/sidebar/browser-driver-coalescing";
-import { browserTabOrigin } from "@/lib/browser-view/browser-tab-display";
 import { BrowserOfflineFilter } from "@/components/epic-canvas/sidebar/epic-browser-sidebar-header";
 import { BrowserCreatePicker } from "@/components/epic-canvas/sidebar/browser-create-picker";
 import { BrowserDeviceGroup } from "@/components/epic-canvas/sidebar/browser-device-group";
@@ -78,11 +77,8 @@ export function SwitcherBrowsersList(props: SwitcherListProps) {
       <div className="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain will-change-transform p-1 pb-safe-bottom">
         <BrowserListFeedback
           model={model}
-          epicId={epicId}
-          tabId={tabId}
           query={searchQuery}
           onClearSearch={() => setSearchQuery("")}
-          onOpened={onClose}
         />
         <div className="min-w-0 space-y-1">
           {model.groups.map((group) => (
@@ -167,16 +163,6 @@ function SwitcherBrowserRow(props: {
     <SwitcherListRow
       icon={
         <BrowserFavicon
-          // The settled identity survives a transient status, so mid-navigation
-          // it still holds the PREVIOUS document's favicon. Showing it beside
-          // the new URL would label the row with the site it just left, so the
-          // icon is withheld until the origins agree again - the same guard the
-          // desktop row applies.
-          faviconUrl={
-            browserTabOrigin(tab.url) === browserTabOrigin(identity.url)
-              ? identity.faviconUrl
-              : null
-          }
           isolated={session.profile === "isolated"}
           className="size-4"
         />
@@ -362,7 +348,7 @@ function SwitcherBrowserDriverButton(props: {
       type="button"
       variant="info-ghost"
       size="icon-sm"
-      aria-label={`Open driving chat: ${names.join(", ")}`}
+      aria-label={`Open driving agent: ${names.join(", ")}`}
       data-testid={`switcher-browser-driver-${row.tab.tabId}`}
       className="shrink-0"
       onClick={onSelect}

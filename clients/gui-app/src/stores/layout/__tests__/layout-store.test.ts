@@ -1,6 +1,10 @@
+import { rateLimitCapableProviderIdSchema } from "@traycer/protocol/host/rate-limit";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CONTEXT_USAGE_ROW_KEYS } from "@/lib/context-usage-rows";
-import { DEFAULT_ARRANGEMENT } from "@/lib/layout/layout-arrangement";
+import {
+  DEFAULT_ARRANGEMENT,
+  USAGE_PROVIDER_IDS,
+} from "@/lib/layout/layout-arrangement";
 import {
   BROWSERS_SIMULATORS_STACK_ID,
   GIT_DIFF_PULL_REQUESTS_STACK_ID,
@@ -26,7 +30,7 @@ const LAYOUT_KEY = persistKey(STORE_KEYS.layout);
 const SETTINGS_KEY = persistKey(STORE_KEYS.settings);
 const LEFT_PANEL_KEY = persistKey(STORE_KEYS.leftPanel);
 /** The version this build writes (`LAYOUT_PERSIST_VERSION` in `layout-store.ts`). */
-const LAYOUT_VERSION = 9;
+const LAYOUT_VERSION = 10;
 
 /**
  * What an install from before File Tree went off by default carries: the panel
@@ -456,12 +460,41 @@ describe("useLayoutStore", () => {
         "changedFiles",
         "runningAgents",
         "background",
+        "sandboxes",
       ]);
       const values = effectiveLayoutValues(
         snapshot.basePreset,
         snapshot.overrides,
       );
       expect(values.todo).toEqual({ shown: "hidden", size: "chip" });
+    });
+
+    it("keeps every stored pick of a record written before Sandboxes", async () => {
+      const overrides = {
+        todo: { shown: "hidden", size: "chip" },
+        background: { size: "full" },
+      };
+      const arrangement = {
+        ...DEFAULT_ARRANGEMENT,
+        dock: ["background", "todo", "changedFiles", "runningAgents"],
+        usageHost: "header",
+        minimapSide: "left",
+      };
+      await rehydrateFrom({ basePreset: "compact", overrides, arrangement });
+
+      const snapshot = getLayoutSnapshot();
+      expect(snapshot.basePreset).toBe("compact");
+      expect(snapshot.overrides).toEqual(overrides);
+      expect(snapshot.arrangement).toEqual({
+        ...arrangement,
+        dock: [
+          "background",
+          "sandboxes",
+          "todo",
+          "changedFiles",
+          "runningAgents",
+        ],
+      });
     });
 
     it("falls back to the defaults on a record it cannot read", async () => {
@@ -758,7 +791,6 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
               cursor: { automatic: true, limitKeys: ["5h"] },
               // Automatic with no keys: no entry at all.
               grok: { automatic: true, limitKeys: [] },
-              antigravity: { automatic: false, limitKeys: ["weekly"] },
             },
             shownProfiles: { "host-1": { codex: ["profile-a", null] } },
             percentMode: "remaining",
@@ -888,12 +920,12 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
     ]);
   }
 
-  it("carries every preservable v1 field into the version-9 snapshot, one-shot", async () => {
+  it("carries every preservable v1 field into the version-10 snapshot, one-shot", async () => {
     seedFullV1Records();
 
     const first = await relaunchStore();
     expectFullyCarried(first.state());
-    expect(storedLayoutVersion()).toBe(9);
+    expect(storedLayoutVersion()).toBe(10);
 
     // Simulate the settings store's own module load rewriting its record
     // through today's `partialize`, which no longer carries these fields
@@ -901,11 +933,11 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
     writeSettingsRecord({});
 
     const second = await relaunchStore();
-    // Version 9 now equals the current version, so zustand's `persist` skips
+    // Version 10 now equals the current version, so zustand's `persist` skips
     // `migrate` entirely and the legacy records are never consulted again -
     // proving the carry is one-shot and its result is what persists.
     expect(second.state()).toEqual(first.state());
-    expect(storedLayoutVersion()).toBe(9);
+    expect(storedLayoutVersion()).toBe(10);
   });
 
   it("takes both Shown switches from the strip's own slice when the readings lived in the strip", async () => {
@@ -1138,12 +1170,12 @@ describe("migrating an unrecognized version resets to the defaults", () => {
       },
     },
   ])(
-    "resets a version-$version record to the defaults without throwing, and rewrites it at version 9",
+    "resets a version-$version record to the defaults without throwing, and rewrites it at version 10",
     async ({ version, state }) => {
       await rehydrateFromVersion(state, version);
 
       expect(getLayoutSnapshot()).toEqual(DEFAULT_LAYOUT_SNAPSHOT);
-      expect(storedLayoutVersion()).toBe(9);
+      expect(storedLayoutVersion()).toBe(10);
     },
   );
 });
@@ -1222,7 +1254,7 @@ describe("the defaults that changed for a new install only", () => {
     expect(state().arrangement).toMatchObject({
       tabStripPlacement: "left",
       minimapSide: "right",
-      sidebarSide: "right",
+      sidebarSide: "left",
       sidebarStartCollapsed: false,
       sideStripView: "activity",
     });
@@ -1232,7 +1264,19 @@ describe("the defaults that changed for a new install only", () => {
       { kind: "stack", id: "stack:railGitDiff+railPullRequests" },
     ]);
     expect(fileTreeShown(state())).toBe("hidden");
-    expect(storedLayoutVersion()).toBe(9);
+    expect(storedLayoutVersion()).toBe(10);
+  });
+
+  it("keeps the right-hand panel a version-9 record holds, whether picked or written while it was the default", async () => {
+    writeLayoutRecord({
+      basePreset: "default",
+      overrides: {},
+      arrangement: { ...DEFAULT_ARRANGEMENT, sidebarSide: "right" },
+    });
+
+    const { state } = await relaunchStore();
+
+    expect(state().arrangement.sidebarSide).toBe("right");
   });
 
   it.each([
@@ -1262,7 +1306,7 @@ describe("the defaults that changed for a new install only", () => {
       const { state } = await relaunchStore();
 
       expectEarlierInstall(state());
-      expect(storedLayoutVersion()).toBe(9);
+      expect(storedLayoutVersion()).toBe(10);
     },
   );
 
@@ -1342,7 +1386,7 @@ describe("the defaults that changed for a new install only", () => {
       ...EARLIER_INSTALL_FIELDS,
       minimapSide: "left",
     });
-    expect(storedLayoutVersion()).toBe(9);
+    expect(storedLayoutVersion()).toBe(10);
   });
 
   it("keeps a version-8 record's own arrangement and gives it File Tree shown", async () => {
@@ -1369,7 +1413,7 @@ describe("the defaults that changed for a new install only", () => {
       { kind: "stack", id: "stack:railAgents+railArtifacts" },
     ]);
     expect(state().overrides).toEqual(FILE_TREE_SHOWN);
-    expect(storedLayoutVersion()).toBe(9);
+    expect(storedLayoutVersion()).toBe(10);
   });
 
   it.each([7, 8])(
@@ -1440,5 +1484,97 @@ describe("the defaults that changed for a new install only", () => {
     });
 
     expect(getLayoutSnapshot().arrangement.sidebarStartCollapsed).toBe(true);
+  });
+
+  it("migrates a former schema-order usageProviders list saved alongside an unrelated edit on upgrade, while preserving custom orders", async () => {
+    const legacySchemaOrder = rateLimitCapableProviderIdSchema.options;
+    writeLayoutRecordAtVersion(
+      {
+        basePreset: "default",
+        overrides: {},
+        arrangement: {
+          ...DEFAULT_ARRANGEMENT,
+          sidebarSide: "left",
+          usageProviders: legacySchemaOrder,
+        },
+      },
+      9,
+    );
+
+    const upgraded = await relaunchStore();
+    expect(upgraded.state().arrangement.usageProviders).toEqual(
+      USAGE_PROVIDER_IDS,
+    );
+    expect(upgraded.state().arrangement.sidebarSide).toBe("left");
+    expect(fileTreeShown(upgraded.state())).toBe("hidden");
+    expect(storedLayoutVersion()).toBe(10);
+
+    // Earlier shorter prefix without antigravity/kimi also migrates to canonical order.
+    reset();
+    writeLayoutRecordAtVersion(
+      {
+        basePreset: "default",
+        overrides: {},
+        arrangement: {
+          ...DEFAULT_ARRANGEMENT,
+          usageProviders: legacySchemaOrder.filter(
+            (id) => id !== "antigravity" && id !== "kimi",
+          ),
+        },
+      },
+      8,
+    );
+    const upgradedShort = await relaunchStore();
+    expect(upgradedShort.state().arrangement.usageProviders).toEqual(
+      USAGE_PROVIDER_IDS,
+    );
+
+    // A genuinely customized v9 order (e.g., opencode moved ahead of openrouter) survives.
+    const customOrder = [
+      "codex",
+      "claude-code",
+      "opencode",
+      "openrouter",
+      "kilocode",
+      "grok",
+      "huggingface",
+      "cursor",
+      "antigravity",
+      "kimi",
+    ] as const;
+    reset();
+    writeLayoutRecordAtVersion(
+      {
+        basePreset: "default",
+        overrides: {},
+        arrangement: {
+          ...DEFAULT_ARRANGEMENT,
+          usageProviders: customOrder,
+        },
+      },
+      9,
+    );
+    const upgradedCustom = await relaunchStore();
+    expect(upgradedCustom.state().arrangement.usageProviders).toEqual(
+      customOrder,
+    );
+
+    // An explicit v10 record saved in the old schema order stays as saved.
+    reset();
+    writeLayoutRecordAtVersion(
+      {
+        basePreset: "default",
+        overrides: {},
+        arrangement: {
+          ...DEFAULT_ARRANGEMENT,
+          usageProviders: legacySchemaOrder,
+        },
+      },
+      10,
+    );
+    const currentSchemaOrder = await relaunchStore();
+    expect(currentSchemaOrder.state().arrangement.usageProviders).toEqual(
+      legacySchemaOrder,
+    );
   });
 });

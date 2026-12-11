@@ -25,7 +25,7 @@ import { type MarkdownArtifactKind } from "@traycer/protocol/common/registry";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { cn } from "@/lib/utils";
-import { PersonAvatar } from "@/components/bots/bot-avatars";
+import { PersonAvatar } from "@/components/identity/person-avatar";
 import { usePersonIdentity } from "@/hooks/identity/use-person-identity";
 import { usePanePortalContainer } from "@/components/epic-tabs/pane-visibility-context";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -37,6 +37,8 @@ import { CommentContent } from "./comment-content-renderer";
 const HOVER_DELAY_MS = 300;
 
 export interface ThreadAnchorHoverPopoverProps {
+  readonly canInteract?: () => boolean;
+  readonly blocked?: boolean;
   readonly epicId: string;
   /** The TILE's client, handed down by `collab-tile-body.tsx`. It must be the
    *  same one the tile's own threads query used or this cache-only read
@@ -111,6 +113,7 @@ export function ThreadAnchorHoverPopover(props: ThreadAnchorHoverPopoverProps) {
     editor,
     resolvedThreadIds,
     onActivateThread,
+    canInteract,
   } = props;
 
   const setHoverThread = useCommentThreadsStore((s) => s.setHoverThread);
@@ -185,6 +188,7 @@ export function ThreadAnchorHoverPopover(props: ThreadAnchorHoverPopoverProps) {
       const attachment = editorOverlayAttachment(editor);
       if (attachment === null) return;
       showTimerRef.current = window.setTimeout(() => {
+        if (canInteract?.() === false) return;
         if (attachment.read((view) => view.dom.contains(anchor)) !== true)
           return;
         hoverOwners.set(epicId, hoverOwner);
@@ -194,7 +198,7 @@ export function ThreadAnchorHoverPopover(props: ThreadAnchorHoverPopoverProps) {
         setHoverThread(epicId, threadId);
       }, HOVER_DELAY_MS);
     },
-    [cancelTimers, editor, epicId, hoverOwner, setHoverThread],
+    [cancelTimers, editor, epicId, hoverOwner, setHoverThread, canInteract],
   );
 
   const scheduleHide = useCallback(() => {
@@ -203,10 +207,12 @@ export function ThreadAnchorHoverPopover(props: ThreadAnchorHoverPopoverProps) {
   }, [cancelTimers, clearHover]);
 
   const handlePointerDown = useEffectEvent((event: PointerEvent) => {
+    if (canInteract?.() === false) return;
     lastPointerTypeRef.current = event.pointerType;
   });
 
   const handlePointerOver = useEffectEvent((event: PointerEvent) => {
+    if (props.canInteract?.() === false) return;
     if (!isHoverCapablePointer(event.pointerType)) return;
     const anchor = findThreadAnchor(event.target);
     if (anchor === null) return;
@@ -217,6 +223,7 @@ export function ThreadAnchorHoverPopover(props: ThreadAnchorHoverPopoverProps) {
   });
 
   const handlePointerOut = useEffectEvent((event: PointerEvent) => {
+    if (props.canInteract?.() === false) return;
     const from = findThreadAnchor(event.target);
     const to = findThreadAnchor(event.relatedTarget);
     if (from !== null && from === to) return;
@@ -224,6 +231,7 @@ export function ThreadAnchorHoverPopover(props: ThreadAnchorHoverPopoverProps) {
   });
 
   const handleClick = useEffectEvent((event: MouseEvent) => {
+    if (props.canInteract?.() === false) return;
     if (isHoverCapablePointer(lastPointerTypeRef.current)) return;
     // A thread anchor may sit ON a link: the `threadAnchor` mark sets
     // `excludes: ""`, so it deliberately overlaps other marks, and the artifact
@@ -317,12 +325,18 @@ export function ThreadAnchorHoverPopover(props: ThreadAnchorHoverPopoverProps) {
     >
       <button
         ref={floatingRef}
+        inert={props.blocked}
         type="button"
         aria-label="Open thread"
         data-slot="thread-hover-popover"
-        onPointerEnter={cancelTimers}
-        onPointerLeave={scheduleHide}
+        onPointerEnter={() => {
+          if (canInteract?.() !== false) cancelTimers();
+        }}
+        onPointerLeave={() => {
+          if (canInteract?.() !== false) scheduleHide();
+        }}
         onClick={() => {
+          if (props.canInteract?.() === false) return;
           if (hoverRef.current !== hover) return;
           cancelTimers();
           clearHover();

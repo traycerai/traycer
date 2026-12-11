@@ -1,5 +1,6 @@
 import { chmod, rename } from "node:fs/promises";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as windowsHandoff from "../../../service/windows-host-stop";
 import type {
   MigrationId,
   SessionImpact,
@@ -14,14 +15,16 @@ import {
 import {
   assertDone,
   assertStopped,
-  CrashError,
   crashAtCheckpoint,
   expectCompleted,
+  expectCrash,
   expectRolledBack,
   factTree,
   FakeProcessProbe,
+  FakeMoveTask,
   freshContextImpact,
   harnessScope,
+  hostStartAt,
   NOTES_FILE,
   pathExists,
   readActiveJournal,
@@ -98,7 +101,11 @@ function okOf(
   return outcome;
 }
 
-const RECOVER = { restoreRecord: false, acceptSessionImpact: null };
+const RECOVER = {
+  automatic: null,
+  restoreRecord: false,
+  acceptSessionImpact: null,
+};
 
 describe.skipIf(process.platform === "win32")(
   "traycer data recover and cleanup",
@@ -114,13 +121,15 @@ describe.skipIf(process.platform === "win32")(
         occurrence: 1,
         normalize: harness.normalizeCheckpoint,
       });
-      await expect(
+      await expectCrash(
+        harness,
         startMigration(harness.makeDeps({ checkpoint: crash.checkpoint }), {
           destination: harness.destinationRoot,
           acceptedSessionImpactDigest: null,
           reviewImpact: false,
         }),
-      ).rejects.toBeInstanceOf(CrashError);
+        crash,
+      );
       expect(readActiveJournal(harness.bootstrapDir).phase).toBe(phase);
       return harness;
     }
@@ -143,6 +152,36 @@ describe.skipIf(process.platform === "win32")(
           : harness.makeDeps({}),
       );
     }
+
+    describe("automatic recovery hand-off cleanup", () => {
+      it("sweeps after the real recovery has rolled the journal back", async () => {
+        const harness = await haltedAfter("copying");
+        const id = readActiveJournal(harness.bootstrapDir).id;
+        let phaseAtSweep = "";
+        const sweep = vi
+          .spyOn(windowsHandoff, "sweepWindowsHandoffsAfterRecovery")
+          .mockImplementation(() => {
+            phaseAtSweep = readActiveJournal(harness.bootstrapDir).phase;
+            return Promise.resolve();
+          });
+        try {
+          const deps = depsFor(harness, new ScriptedIo(false, []), () =>
+            harness.makeDeps({ moveTask: new FakeMoveTask(harness.services) }),
+          );
+          const outcome = await dataRecover(deps, {
+            ...RECOVER,
+            automatic: id,
+            rollback: false,
+            yes: false,
+          });
+          expect(outcome.status).toBe("ok");
+          expect(phaseAtSweep).toBe("rolled-back");
+          expect(sweep).toHaveBeenCalledExactlyOnceWith(harness.home);
+        } finally {
+          sweep.mockRestore();
+        }
+      });
+    });
 
     describe("dataRecover", () => {
       it("--rollback --yes at a barrier phase puts everything back", async () => {
@@ -193,18 +232,122 @@ describe.skipIf(process.platform === "win32")(
         );
       });
 
-      it("without --yes and without a prompt changes nothing", async () => {
+      it.each([
+        { name: "with no prompt available", interactive: false },
+        { name: "on a terminal", interactive: true },
+      ])(
+        "finishes a move stopped behind the barrier without --yes and asks nothing, $name",
+        async ({ interactive }) => {
+          const harness = await haltedAfter("copying");
+          const io = new ScriptedIo(interactive, []);
+          const outcome = okOf(
+            await dataRecover(recoverDeps(harness, io), {
+              ...RECOVER,
+              rollback: false,
+              yes: false,
+            }),
+          );
+          expect(outcome.data.phase).toBe("complete");
+          expect(io.questions).toEqual([]);
+          await expectCompleted(
+            harness,
+            readActiveJournal(harness.bootstrapDir),
+            harness.initial,
+          );
+        },
+      );
+
+      it("rolls back a stopped move without --yes, a prompt or a question", async () => {
         const harness = await haltedAfter("copying");
-        const outcome = errorOf(
-          await dataRecover(recoverDeps(harness, new ScriptedIo(false, [])), {
+        const io = new ScriptedIo(true, []);
+        const outcome = okOf(
+          await dataRecover(recoverDeps(harness, io), {
             ...RECOVER,
-            rollback: false,
+            rollback: true,
             yes: false,
           }),
         );
-        expect(outcome.code).toBe(CLI_ERROR_CODES.INVALID_ARGUMENT);
-        expect(readActiveJournal(harness.bootstrapDir).phase).toBe("copying");
+        expect(outcome.data.phase).toBe("rolled-back");
+        expect(io.questions).toEqual([]);
+        await expectRolledBack(
+          harness,
+          readActiveJournal(harness.bootstrapDir),
+          harness.initial,
+        );
+        expect(harness.services.starts).toEqual([
+          hostStartAt(harness.sourceRoot),
+        ]);
       });
+
+      it.each([
+        { start: "confirmed", confirmsRunning: true, running: true },
+        { start: "unconfirmed", confirmsRunning: false, running: false },
+      ])(
+        "says everything is back, and claims a running host only when the start was $start",
+        async ({ confirmsRunning, running }) => {
+          const harness = await haltedAfter("copying");
+          harness.services.confirmsRunning = confirmsRunning;
+
+          const outcome = okOf(
+            await dataRecover(recoverDeps(harness, new ScriptedIo(false, [])), {
+              ...RECOVER,
+              rollback: true,
+              yes: false,
+            }),
+          );
+
+          const back = `Everything is back in ${harness.sourceRoot}.`;
+          const { id } = readActiveJournal(harness.bootstrapDir);
+          expect(outcome.text).toEqual([
+            running ? `${back} Traycer is running from it.` : back,
+            "Next:",
+            `  traycer data cleanup ${id}   delete the unused copy in ${harness.destinationRoot} (your data stays in ${harness.sourceRoot})`,
+          ]);
+        },
+      );
+
+      it.each([
+        {
+          flags: "--rollback",
+          input: { rollback: true, yes: false, restoreRecord: false },
+          message:
+            "Use `traycer data recover --rollback` on its own to undo a move.",
+        },
+        {
+          flags: "--yes",
+          input: { rollback: false, yes: true, restoreRecord: false },
+          message: "Remove `--automatic` to run recovery with other options.",
+        },
+        {
+          flags: "--restore-record",
+          input: { rollback: false, yes: false, restoreRecord: true },
+          message: "Remove `--automatic` to run recovery with other options.",
+        },
+        {
+          flags: "no other flag, where there is no move task",
+          input: { rollback: false, yes: false, restoreRecord: false },
+          message:
+            "`--automatic` is for Windows only. Run `traycer data recover`.",
+        },
+      ])(
+        "refuses --automatic with $flags and changes nothing",
+        async ({ input, message }) => {
+          const harness = await haltedAfter("copying");
+          const before = readActiveJournal(harness.bootstrapDir);
+
+          const outcome = errorOf(
+            await dataRecover(recoverDeps(harness, new ScriptedIo(false, [])), {
+              ...input,
+              automatic: before.id,
+              acceptSessionImpact: null,
+            }),
+          );
+
+          expect(outcome.code).toBe(CLI_ERROR_CODES.INVALID_ARGUMENT);
+          expect(outcome.message).toBe(message);
+          expect(readActiveJournal(harness.bootstrapDir)).toEqual(before);
+        },
+      );
 
       describe("rolling back a planned move", () => {
         async function plannedHarness(): Promise<EngineHarness> {
@@ -225,6 +368,22 @@ describe.skipIf(process.platform === "win32")(
           return harness;
         }
 
+        it("still needs --yes without a prompt while Traycer has not stopped", async () => {
+          const harness = await plannedHarness();
+
+          const outcome = errorOf(
+            await dataRecover(recoverDeps(harness, new ScriptedIo(false, [])), {
+              ...RECOVER,
+              rollback: false,
+              yes: false,
+            }),
+          );
+
+          expect(outcome.code).toBe(CLI_ERROR_CODES.INVALID_ARGUMENT);
+          expect(readActiveJournal(harness.bootstrapDir).phase).toBe("planned");
+          expect(harness.services.stopCalls).toBe(0);
+        });
+
         it("describes it as nothing copied, and reports it rolled back before anything was copied", async () => {
           const harness = await plannedHarness();
           const io = new ScriptedIo(false, []);
@@ -237,9 +396,9 @@ describe.skipIf(process.platform === "win32")(
             }),
           );
 
-          const notes = io.notes.join("\n");
-          expect(notes).toContain("Nothing has been copied");
-          expect(notes.toLowerCase()).not.toContain("nothing has been changed");
+          expect(io.notes.join("\n")).toContain(
+            `Discard the planned move to ${harness.destinationRoot}.`,
+          );
           const text = outcome.text.join("\n");
           expect(text).toContain("rolled back before anything was copied");
           expect(text).not.toContain("Everything is back");
@@ -325,6 +484,46 @@ describe.skipIf(process.platform === "win32")(
         });
         expect(second.text.join("\n")).toContain("was already deleted");
         expect(first.data).toMatchObject({ alreadyDeleted: false });
+
+        const third = await dataCleanup(
+          {
+            ...cleanupDeps(harness, new ScriptedIo(false, []), true),
+            engine: () => {
+              throw new Error("nothing is left for an engine to do");
+            },
+          },
+          { migrationId: journal.id, yes: true },
+        );
+        expect(third).toEqual(second);
+      });
+
+      it("a cancelled cleanup of the old folder is headed as a stopped cleanup, not a move", async () => {
+        const harness = await scope.create();
+        const journal = await runToCompletion(harness);
+        const controller = new AbortController();
+        const deps = depsFor(harness, new ScriptedIo(false, []), () =>
+          harness.makeDestinationDeps({
+            signal: controller.signal,
+            checkpoint: (point) => {
+              if (point === "after-journal:cleaning") controller.abort();
+              return Promise.resolve();
+            },
+          }),
+        );
+
+        const outcome = errorOf(
+          await dataCleanup(deps, { migrationId: journal.id, yes: true }),
+        );
+
+        expect(outcome.message).toBe("Cleanup stopped.");
+        expect(outcome.text).toEqual([
+          `Cleanup of ${harness.sourceRoot} stopped. What it already deleted is recorded; \`traycer data cleanup ${journal.id}\` continues from there once the problem below is resolved.`,
+          "Stopped:",
+          "  - cleanup was cancelled; run it again to continue [cancelled]",
+          `Traycer uses ${harness.destinationRoot}.`,
+          "Next:",
+          `  traycer data cleanup ${journal.id}   finish deleting the old folder ${harness.sourceRoot}`,
+        ]);
       });
 
       it("after a rollback from copying discards the unused destination and says the source is untouched", async () => {
@@ -445,6 +644,8 @@ describe.skipIf(process.platform === "win32")(
         if (outcome.status !== "error")
           throw new Error("expected the discard to stop with kept files");
         expect(outcome.code).toBe(CLI_ERROR_CODES.DATA_MIGRATION_BLOCKED);
+        expect(outcome.message).toBe("Cleanup stopped.");
+        expect(outcome.text.join("\n")).not.toContain("The move was");
         const blockers = (outcome.details?.blockers ?? []) as readonly {
           readonly code: string;
         }[];

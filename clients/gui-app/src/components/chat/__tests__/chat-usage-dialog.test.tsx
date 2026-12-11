@@ -8,10 +8,19 @@ import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
+import type {
+  RequestOfMethod,
+  ResponseOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { ChatUsageDialog } from "@/components/chat/chat-usage-dialog";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import {
+  openStoreForTest,
+  type OpenedStoreForTest,
+} from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { useChatUsageDialogStore } from "@/stores/chats/chat-usage-dialog-store";
 
 type UsageSummaryResponse = ResponseOfMethod<
@@ -20,6 +29,10 @@ type UsageSummaryResponse = ResponseOfMethod<
 >;
 
 const usageSummaryCallCount = { current: 0 };
+const usageSummaryRequests: RequestOfMethod<
+  HostRpcRegistry,
+  "host.usage.summary"
+>[] = [];
 
 const liveHostClientSpine = new HostClient<HostRpcRegistry>({
   registry: hostRpcRegistry,
@@ -31,8 +44,9 @@ const liveHostClientSpine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     requestId: () => `req-${Math.random().toString(36).slice(2, 8)}`,
     handlers: {
-      "host.usage.summary": () => {
+      "host.usage.summary": (params) => {
         usageSummaryCallCount.current += 1;
+        usageSummaryRequests.push(params);
         return handlerHolder.current();
       },
     },
@@ -171,6 +185,11 @@ describe("<ChatUsageDialog />", () => {
     });
     await screen.findByTestId("usage-cost-figure");
     expect(usageSummaryCallCount.current).toBeGreaterThan(0);
+    // A chat read is not scoped to an owner: the request says so explicitly.
+    expect(usageSummaryRequests.at(0)).toMatchObject({
+      chatId: "chat-1",
+      owner: null,
+    });
   });
 
   it("shows the layout skeleton, not a spinner, while the summary loads", async () => {
@@ -304,5 +323,126 @@ describe("<ChatUsageDialog />", () => {
     await waitFor(() => {
       expect(useChatUsageDialogStore.getState().target).toBeNull();
     });
+  });
+});
+
+describe("<ChatUsageDialog /> names the chat by its kind", () => {
+  const CHAT_ROW: ChatProjection = {
+    id: "chat-1",
+    title: "",
+    parentId: null,
+    createdAt: 0,
+    updatedAt: 0,
+    userId: null,
+    ownedByViewer: true,
+    hostId: "host-a",
+    isTitleEditedByUser: false,
+    docResident: false,
+    pendingMove: false,
+    archivedAt: null,
+    settings: null,
+  };
+  const opened: OpenedStoreForTest[] = [];
+
+  afterEach(() => {
+    for (const handle of opened) handle.dispose();
+    opened.length = 0;
+  });
+
+  function emptyUsage(): void {
+    handlerHolder.current = () => {
+      const base = usageSummaryResponse();
+      return {
+        ...base,
+        summary: {
+          ...base.summary,
+          totals: { ...base.summary.totals, factCount: 0, knownCostUsd: 0 },
+          buckets: [],
+          chatBuckets: [],
+          turnRows: [],
+        },
+      };
+    };
+  }
+
+  function renderInTask(chat: ChatProjection | null): void {
+    const handle = openStoreForTest({
+      epicId: "epic-usage-kind",
+      userId: null,
+      factories: {
+        streamClientFactory: () => ({
+          applyUpdate: () => undefined,
+          awareness: () => undefined,
+          applyArtifactRoomUpdate: () => undefined,
+          artifactRoomAwareness: () => undefined,
+          retryMigration: () => undefined,
+          close: () => undefined,
+        }),
+        laneSelection: null,
+      },
+      writeCommand: null,
+    });
+    opened.push(handle);
+    if (chat !== null) {
+      handle.store.setState({
+        chats: { allIds: [chat.id], byId: { [chat.id]: chat } },
+      });
+    }
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    render(
+      <EpicSessionContext.Provider value={handle}>
+        <QueryClientProvider client={queryClient}>
+          <ChatUsageDialog />
+        </QueryClientProvider>
+      </EpicSessionContext.Provider>,
+    );
+    act(() => {
+      useChatUsageDialogStore.getState().open({
+        hostId: mockLocalHostEntry.hostId,
+        chatId: "chat-1",
+        chatTitle: "Fix the flaky test",
+      });
+    });
+  }
+
+  it("says 'this bot' in the description and the empty hint for a root chat of the task", async () => {
+    emptyUsage();
+    renderInTask(CHAT_ROW);
+    const empty = await screen.findByTestId("usage-dialog-empty");
+    expect(empty.textContent).toContain(
+      "Turns in this bot haven't reported any usage yet.",
+    );
+    expect(screen.getByTestId("chat-usage-dialog").textContent).toContain(
+      "Cost and token usage for this bot's full history.",
+    );
+  });
+
+  it("says 'this thread' for a thread of the task", async () => {
+    emptyUsage();
+    renderInTask({ ...CHAT_ROW, chatKind: "thread" });
+    const empty = await screen.findByTestId("usage-dialog-empty");
+    expect(empty.textContent).toContain(
+      "Turns in this thread haven't reported any usage yet.",
+    );
+    expect(screen.getByTestId("chat-usage-dialog").textContent).toContain(
+      "Cost and token usage for this thread's full history.",
+    );
+  });
+
+  it("keeps 'this agent' for a chat the task does not hold", async () => {
+    emptyUsage();
+    renderInTask(null);
+    const empty = await screen.findByTestId("usage-dialog-empty");
+    expect(empty.textContent).toContain(
+      "Turns in this agent haven't reported any usage yet.",
+    );
+    expect(screen.getByTestId("chat-usage-dialog").textContent).toContain(
+      "Cost and token usage for this agent's full history.",
+    );
   });
 });

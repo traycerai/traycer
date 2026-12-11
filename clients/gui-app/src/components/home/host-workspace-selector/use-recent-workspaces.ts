@@ -9,6 +9,11 @@ import { useWorkspaceListRecentWorkspaces } from "@/hooks/workspace/use-workspac
 import { useWorkspaceRecordRecentWorkspace } from "@/hooks/workspace/use-workspace-record-recent-workspace-mutation";
 import { useWorkspaceFolderActionsForClient } from "@/hooks/workspace/use-workspace-folder-actions";
 import { workspaceMappingQueryPredicate } from "@/hooks/workspace/use-resolved-workspace-folders-query";
+import {
+  accountWriteLifetimeCurrent,
+  captureAccountWriteLifetime,
+  type AccountWriteLifetime,
+} from "@/lib/persist/preference-storage";
 import type { HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
@@ -68,6 +73,7 @@ export function useRecentWorkspaces(args: {
   readonly activatePreparedFolders: (
     folders: ReadonlyArray<PreparedWorkspaceFolder>,
     hostId: string,
+    lifetime: AccountWriteLifetime,
   ) => Promise<ReadonlyArray<string>>;
   readonly disabled: boolean;
   readonly surface: WorktreeStagingKey["surface"];
@@ -248,6 +254,7 @@ export function useRecentWorkspaces(args: {
         failedPaths: withoutPath(current.failedPaths, workspacePath),
         pendingPath: workspacePath,
       }));
+      const lifetime = captureAccountWriteLifetime();
       const response = await prepareRecent(workspacePath).catch(() => null);
       const activatedPaths =
         response !== null &&
@@ -256,6 +263,7 @@ export function useRecentWorkspaces(args: {
           ? await activatePreparedFolders(
               response.folders,
               dispatchHostId,
+              lifetime,
             ).catch(() => [])
           : [];
       const succeeded =
@@ -326,6 +334,7 @@ export function useRecentWorkspaces(args: {
 
   const locate = useCallback(
     async (workspacePath: string): Promise<boolean> => {
+      const lifetime = captureAccountWriteLifetime();
       const result = await pickAndPrepareFolders(false).catch(() => null);
       if (result === null || activeHostIdRef.current !== result.hostId) {
         return false;
@@ -333,6 +342,7 @@ export function useRecentWorkspaces(args: {
       const activatedPaths = await activatePreparedFolders(
         result.folders,
         result.hostId,
+        lifetime,
       ).catch((): ReadonlyArray<string> => []);
       if (activatedPaths.length === 0) return false;
       for (const path of activatedPaths) {
@@ -382,6 +392,7 @@ export function useRecentWorkspaces(args: {
       const dispatchHostId = activeHostIdRef.current;
       if (dispatchHostId === null) return false;
       const moving = { hostId: dispatchHostId, path: workspacePath };
+      const lifetime = captureAccountWriteLifetime();
       updateState((current) => ({ ...current, movingWorkspace: moving }));
       let moved = false;
       try {
@@ -390,7 +401,10 @@ export function useRecentWorkspaces(args: {
           bumpRecency: false,
           failureFeedback: "move_warning",
         });
-        if (activeHostIdRef.current === moving.hostId) {
+        if (
+          activeHostIdRef.current === moving.hostId &&
+          accountWriteLifetimeCurrent(lifetime)
+        ) {
           // The host refuses a path it does not have. The folder still leaves
           // the active list; it is a removal, not a move.
           const recorded = result.validation?.ok !== false;

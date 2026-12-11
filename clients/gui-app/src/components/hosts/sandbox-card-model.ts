@@ -11,9 +11,11 @@ import {
   type SandboxMember,
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
+import { sandboxWakeCapacityRefusalMessage } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { HostHealthState } from "@/components/settings/host-scope/host-health";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
 import {
+  SANDBOX_DEFAULT_IDLE_MINUTES,
   formatSandboxDate,
   formatSandboxUtcDay,
   sandboxFailedToStart,
@@ -281,6 +283,8 @@ const CHAT_STORE_NEWER_CODE = "chat-store-newer";
 
 /** Why a stopped sandbox's last start did not complete, in the person's terms. */
 function stoppedFailureLine(failureCode: string): string {
+  const roomRefusal = sandboxWakeCapacityRefusalMessage(failureCode);
+  if (roomRefusal !== null) return roomRefusal;
   if (failureCode === CHAT_STORE_NEWER_CODE) {
     return "This sandbox's data was saved by a newer version of Traycer, so it can't start yet. Start it again after the next Traycer update.";
   }
@@ -370,9 +374,6 @@ export function sandboxBilledPriceField(
       return null;
   }
 }
-
-/** The idle period the control plane applies when a row sets none. */
-export const SANDBOX_DEFAULT_IDLE_MINUTES = 30;
 
 function formatMinutes(minutes: number): string {
   if (minutes < 60) return `${minutes} min`;

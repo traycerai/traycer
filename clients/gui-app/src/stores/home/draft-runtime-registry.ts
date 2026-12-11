@@ -1,9 +1,13 @@
+import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { v4 as uuidv4 } from "uuid";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
-import { EMPTY_LANDING_DRAFT_CONTENT } from "./landing-draft-content";
+import {
+  EMPTY_LANDING_DRAFT_CONTENT,
+  sameDraftHostContent,
+} from "./landing-draft-content";
 
 const DRAFT_CONTENT_DEBOUNCE_MS = 300;
 
@@ -61,6 +65,7 @@ export interface DraftRuntimeState {
   readonly content: JsonContent;
   readonly selection: DraftSelection | null;
   readonly contentRevision: number;
+  readonly recoveryRevision?: number;
   readonly attachmentRoots: ReadonlySet<string>;
   readonly isSubmitting: boolean;
 }
@@ -98,12 +103,19 @@ type PendingDraftWrite =
       readonly selection: DraftSelection | null;
     };
 
+interface PendingHostProjection {
+  readonly bodyChanged: boolean;
+}
+
 export class DraftRuntime {
   readonly store: StoreApi<DraftRuntimeState>;
   private pending: PendingDraftWrite | null = null;
   private timer: number | null = null;
   private attempt: DraftSubmissionAttempt | null = null;
   private attachmentCount = 0;
+  private confirmRecovery: (() => void) | null = null;
+  private applyingHostDocument = false;
+  private hostProjection: PendingHostProjection | null = null;
   private closed = false;
 
   constructor(
@@ -128,6 +140,8 @@ export class DraftRuntime {
   detach(): void {
     this.flush();
     this.attachmentCount = Math.max(0, this.attachmentCount - 1);
+    if (!this.attached())
+      this.confirmRecoveryUpgrade(this.store.getState().contentRevision);
   }
 
   attached(): boolean {
@@ -144,6 +158,8 @@ export class DraftRuntime {
    */
   setSnapshot(content: JsonContent, selection: DraftSelection | null): void {
     const current = this.store.getState();
+    this.confirmRecovery = null;
+    this.hostProjection = null;
     this.pending = { kind: "document", content, selection };
     this.scheduleFlush();
     this.store.setState({
@@ -166,12 +182,137 @@ export class DraftRuntime {
   setSelection(selection: DraftSelection | null): void {
     const current = this.store.getState();
     if (sameSelection(current.selection, selection)) return;
+    this.hostProjection = null;
     this.pending =
       this.pending?.kind === "document"
         ? { ...this.pending, selection }
         : { kind: "selection", selection };
     this.scheduleFlush();
     this.store.setState({ selection });
+  }
+
+  /** Drain a real local edit before deciding whether a host body may land. */
+  prepareHostDocument(): void {
+    const pending = this.pending;
+    if (pending?.kind !== "document") return;
+    try {
+      this.flush();
+    } catch (error: unknown) {
+      if (!this.closed) {
+        if (this.pending === null) this.pending = pending;
+        else if (this.pending.kind === "selection")
+          this.pending = { ...pending, selection: this.pending.selection };
+        if (this.timer === null) this.scheduleFlush();
+      }
+      throw error;
+    }
+  }
+
+  /** Retire stale transient state before a committed close can detach us. */
+  prepareHostClose(content: JsonContent, takesHostSelection: boolean): void {
+    if (this.pending?.kind === "document") return;
+    this.hostProjection = null;
+    const sameBody = sameDraftHostContent(
+      this.store.getState().content,
+      content,
+    );
+    if (!sameBody) this.confirmRecovery = null;
+    if (!sameBody || takesHostSelection) {
+      if (this.timer !== null) clearTimeout(this.timer);
+      this.timer = null;
+      this.pending = null;
+    }
+  }
+
+  isApplyingHostDocument(): boolean {
+    return this.applyingHostDocument;
+  }
+
+  pendingHostProjection(): PendingHostProjection | null {
+    return this.hostProjection;
+  }
+
+  queueHostProjection(bodyChanged: boolean): void {
+    this.hostProjection = {
+      bodyChanged: this.hostProjection?.bodyChanged === true || bodyChanged,
+    };
+  }
+
+  consumeHostProjection(projection: PendingHostProjection): boolean {
+    if (this.hostProjection !== projection) return false;
+    this.hostProjection = null;
+    return true;
+  }
+
+  /** Refresh the editor from the row the host actually installed. */
+  applyHostDocument(
+    content: JsonContent,
+    selection: DraftSelection | null,
+    takesHostSelection: boolean,
+  ): void {
+    if (this.pending?.kind === "document") {
+      this.prepareHostDocument();
+      return;
+    }
+    const current = this.store.getState();
+    const sameBody = sameDraftHostContent(current.content, content);
+    if (!takesHostSelection && sameBody) return;
+    if (!sameBody) this.confirmRecovery = null;
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
+    this.pending = null;
+    this.queueHostProjection(!sameBody);
+    const wasApplyingHostDocument = this.applyingHostDocument;
+    this.applyingHostDocument = true;
+    try {
+      this.store.setState(
+        sameBody
+          ? { selection }
+          : {
+              content,
+              selection,
+              contentRevision: current.contentRevision + 1,
+              attachmentRoots: imageHashes(content),
+            },
+      );
+    } finally {
+      this.applyingHostDocument = wasApplyingHostDocument;
+    }
+  }
+
+  hasPendingRecovery(): boolean {
+    return this.confirmRecovery !== null;
+  }
+
+  applyRecoveryUpgrade(
+    previousFingerprint: string,
+    content: JsonContent,
+    onApplied: () => void,
+  ): boolean {
+    const current = this.store.getState();
+    if (
+      this.pending?.kind === "document" ||
+      landingDraftContentFingerprint(current.content) !== previousFingerprint
+    )
+      return false;
+    const revision = current.contentRevision + 1;
+    this.confirmRecovery = onApplied;
+    this.hostProjection = null;
+    this.store.setState({
+      content,
+      contentRevision: revision,
+      recoveryRevision: revision,
+      attachmentRoots: imageHashes(content),
+    });
+    if (!this.attached()) this.confirmRecoveryUpgrade(revision);
+    return true;
+  }
+
+  confirmRecoveryUpgrade(revision: number): void {
+    if (this.store.getState().contentRevision !== revision) return;
+    const confirm = this.confirmRecovery;
+    this.confirmRecovery = null;
+    confirm?.();
   }
 
   private scheduleFlush(): void {
@@ -269,6 +410,7 @@ export class DraftRuntime {
 
   close(): void {
     this.flush();
+    this.hostProjection = null;
     this.closed = true;
     if (this.attempt !== null) {
       this.attempt.abortController.abort();
@@ -289,6 +431,22 @@ export class DraftRuntime {
 
   canDispose(): boolean {
     return !this.attached() && this.attempt === null;
+  }
+
+  /**
+   * Ends this runtime for a clear that removed its draft: the write it was
+   * waiting to make is dropped, not made, and a send that had not begun
+   * creating is ended as `close()` ends one. Answers whether a send that
+   * began creating still holds it, until that send settles.
+   */
+  clearedAway(): boolean {
+    if (this.timer !== null) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    this.pending = null;
+    this.close();
+    return this.attempt !== null;
   }
 
   roots(): ReadonlySet<string> {
@@ -363,11 +521,60 @@ export class DraftRuntimeRegistry {
     this.runtimes.get(draftId)?.flush();
   }
 
+  prepareHostDocument(draftId: string): void {
+    this.runtimes.get(draftId)?.prepareHostDocument();
+  }
+
+  prepareHostClose(
+    draftId: string,
+    content: JsonContent,
+    takesHostSelection: boolean,
+  ): void {
+    this.runtimes.get(draftId)?.prepareHostClose(content, takesHostSelection);
+  }
+
+  hasRuntime(draftId: string): boolean {
+    return this.runtimes.has(draftId);
+  }
+
+  applyHostDocument(
+    draftId: string,
+    content: JsonContent,
+    selection: DraftSelection | null,
+    takesHostSelection: boolean,
+  ): void {
+    this.runtimes
+      .get(draftId)
+      ?.applyHostDocument(content, selection, takesHostSelection);
+  }
+
   close(draftId: string): void {
     const runtime = this.runtimes.get(draftId);
     if (runtime === undefined) return;
     runtime.close();
     if (runtime.canDispose()) this.runtimes.delete(draftId);
+  }
+
+  /** Writes every draft's debounced edit now, as a close does for its own. */
+  flushAll(): void {
+    for (const runtime of this.runtimes.values()) runtime.flush();
+  }
+
+  applyRecoveryUpgrade(
+    draftId: string,
+    previousFingerprint: string,
+    content: JsonContent,
+    onApplied: () => void,
+  ): boolean {
+    const runtime = this.runtimes.get(draftId);
+    if (runtime !== undefined)
+      return runtime.applyRecoveryUpgrade(
+        previousFingerprint,
+        content,
+        onApplied,
+      );
+    onApplied();
+    return true;
   }
 
   reopen(draftId: string): void {
@@ -403,6 +610,22 @@ export class DraftRuntimeRegistry {
         candidate.ownsAttempt(attempt),
       ) ?? null
     );
+  }
+
+  /**
+   * A clear in any window removed every landing draft: each runtime goes with
+   * its draft, writing nothing it held, so the next mount reads the emptied
+   * store afresh and no image it held stays a live root. Only a send already
+   * creating is kept, retired, until it settles. Called where the landing
+   * store empties for a clear, once per clear, whether its projection or its
+   * notice reaches the window first.
+   */
+  clearAll(): void {
+    this.generation += 1;
+    for (const runtime of this.runtimes.values()) {
+      if (runtime.clearedAway()) this.retiredRuntimes.add(runtime);
+    }
+    this.runtimes.clear();
   }
 
   teardown(): void {
@@ -443,6 +666,19 @@ export class DraftRuntimeRegistry {
 }
 
 export const draftRuntimeRegistry = new DraftRuntimeRegistry();
+
+// A reload or a closing window inside the write debounce keeps the last typed
+// text: every draft's pending edit is written before the page goes, as closing
+// its tab writes it. Installed with the registry, so it runs before the
+// persistence flushes the window installs later (the desktop projection, the
+// draft mirror), which then carry what it wrote.
+if (typeof window !== "undefined") {
+  const drain = (): void => {
+    draftRuntimeRegistry.flushAll();
+  };
+  window.addEventListener("pagehide", drain);
+  window.addEventListener("beforeunload", drain);
+}
 
 export function imageHashes(content: JsonContent): Set<string> {
   const hashes = new Set<string>();

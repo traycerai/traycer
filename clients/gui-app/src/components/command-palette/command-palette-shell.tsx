@@ -16,8 +16,12 @@
  * (`>`, `#`, `@`, `?`). The input shows the raw query with the prefix visible;
  * a custom cmdk filter strips the prefix before substring matching.
  */
+import { toast } from "sonner";
+import { LIST_FULL } from "@/lib/persist/device-preference-lists";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 import {
   useCallback,
+  useEffect,
   useMemo,
   type ComponentType,
   type KeyboardEvent,
@@ -63,7 +67,13 @@ import type {
   CommandScope,
 } from "@/lib/commands/types";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
-import { useCommandPaletteStore } from "@/stores/command-palette/command-palette-store";
+import {
+  COMMAND_PALETTE_LIMITS,
+  COMMAND_PALETTE_PERSIST_KEY,
+  useCommandPaletteStore,
+} from "@/stores/command-palette/command-palette-store";
+
+const PIN_LIMIT_MESSAGE = `Not pinned: ${COMMAND_PALETTE_LIMITS.pinned} commands are already pinned.`;
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 
 const PLACEHOLDER_HINT = "Search commands…";
@@ -105,7 +115,31 @@ export function CommandPaletteShell(props: CommandPaletteShellProps) {
   const setOpen = useCommandPaletteStore((state) => state.setOpen);
   const setQuery = useCommandPaletteStore((state) => state.setQuery);
   const recordUse = useCommandPaletteStore((state) => state.recordUse);
-  const togglePin = useCommandPaletteStore((state) => state.togglePin);
+  const togglePinInStore = useCommandPaletteStore((state) => state.togglePin);
+  const togglePin = useCallback(
+    (id: string): boolean => {
+      const toggled = togglePinInStore(id);
+      if (!toggled) toast(PIN_LIMIT_MESSAGE);
+      return toggled;
+    },
+    [togglePinInStore],
+  );
+  // Another window took the last pin slot first: main refused this one.
+  useEffect(
+    () =>
+      preferenceStorage.subscribeRefusals(
+        COMMAND_PALETTE_PERSIST_KEY,
+        (operation, reason) => {
+          if (
+            reason === LIST_FULL &&
+            operation.kind === "list-add" &&
+            operation.list === "palette-pins"
+          )
+            toast(PIN_LIMIT_MESSAGE);
+        },
+      ),
+    [],
+  );
 
   const parsedPrefix = parseScopePrefix(query);
   const effectiveScope: CommandScope | null = parsedPrefix?.scope ?? null;

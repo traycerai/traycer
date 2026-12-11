@@ -69,6 +69,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-control-unavailable-reason", () => ({
 }));
 
 import { useLiveChatSandboxState } from "@/hooks/sandboxes/use-live-chat-sandbox-state";
+import { useSandboxPresence } from "@/hooks/sandboxes/use-sandbox-presence";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { resolveChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
 import { sandboxQueryKeys } from "@/lib/query-keys";
@@ -270,7 +271,9 @@ describe("a live chat's sandbox lifecycle reconciliation", () => {
 
     expect(result.current.view).toMatchObject({
       composer: { kind: "line" },
-      line: { text: "test-box isn't available — this chat stays readable." },
+      line: {
+        text: "test-box isn't available — this conversation stays readable.",
+      },
     });
     await waitFor(() =>
       expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2),
@@ -367,6 +370,77 @@ describe("a live chat's sandbox lifecycle reconciliation", () => {
     });
     await waitFor(() => expect(result.current.listedState).toBe("stopped"));
   });
+
+  it.each([
+    { cards: "one stamped card", ids: ["stamped-single"] },
+    { cards: "two stamped cards", ids: ["stamped-first", "stamped-second"] },
+  ])(
+    "refreshes the list once after attaching $cards to an older empty read",
+    async ({ ids }) => {
+      const now = vi.spyOn(Date, "now").mockReturnValue(100);
+      try {
+        const live = setup({ sandboxes: [] });
+        const listKey = sandboxQueryKeys.list(live.binding.auth, VIEWER);
+        await waitFor(() =>
+          expect(live.queryClient.getQueryData(listKey)).toEqual({
+            sandboxes: [],
+          }),
+        );
+        now.mockReturnValue(200);
+        const older = deferredAnswer();
+        const fresh = deferredAnswer();
+        live.binding.auth.listSandboxes
+          .mockReturnValueOnce(older.promise)
+          .mockReturnValueOnce(fresh.promise);
+        void live.queryClient.invalidateQueries({
+          queryKey: listKey,
+          exact: true,
+        });
+        await waitFor(() =>
+          expect(live.binding.auth.listSandboxes).toHaveBeenCalledTimes(2),
+        );
+
+        now.mockReturnValue(300);
+        const cards = ids.map((sandboxId) =>
+          renderHook(() => useSandboxPresence({ sandboxId, hostId: HOST }), {
+            wrapper: live.wrapper,
+          }),
+        );
+        expect(cards.map(({ result }) => result.current.kind)).toEqual(
+          ids.map(() => "unknown"),
+        );
+        expect(live.binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
+        await act(async () => {
+          older.answer({ sandboxes: [] });
+          await older.promise;
+        });
+        await waitFor(() =>
+          expect(live.binding.auth.listSandboxes).toHaveBeenCalledTimes(3),
+        );
+
+        const sandboxes = ids.map((id) =>
+          sandboxSummaryFixture({
+            id,
+            hostId: HOST,
+            environmentId: PERSONAL_ENVIRONMENT_ID,
+            state: "awake",
+          }),
+        );
+        await act(async () => {
+          fresh.answer({ sandboxes });
+          await fresh.promise;
+        });
+        await waitFor(() =>
+          expect(cards.map(({ result }) => result.current)).toEqual(
+            sandboxes.map((summary) => ({ kind: "present", summary })),
+          ),
+        );
+        expect(live.binding.auth.listSandboxes).toHaveBeenCalledTimes(3);
+      } finally {
+        now.mockRestore();
+      }
+    },
+  );
 
   it("does not reconcile an ordinary host when its stream disconnects", async () => {
     const { result, rerender, binding } = setup({ sandboxes: [] });

@@ -16,7 +16,7 @@
 export type ToolbarRegionId = "attachImage" | "access" | "model" | "mic";
 
 /**
- * The four rows above the message box, which share one order.
+ * The five rows above the message box, which share one order.
  *
  * Each obeys ONE rule - Full row, Chip or Hidden, reorderable in the dock, a
  * pill in the compact strip. The Message queue is deliberately NOT one of them
@@ -28,6 +28,7 @@ export type DockRegionId =
   | "runningAgents"
   | "changedFiles"
   | "background"
+  | "sandboxes"
   | "todo";
 
 /**

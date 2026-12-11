@@ -1,7 +1,7 @@
-import { everyAnswerProposes } from "@/lib/environment/settings-save-follow";
 import type { ReactNode } from "react";
 import { Switch } from "@/components/ui/switch";
 import { BROWSER_AGENT_ACCESS } from "@/components/settings/panels/browser-agent-access.definitions";
+import { PersonalReadOnlyRegion } from "@/components/settings/personal/personal-page-frame";
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
@@ -66,7 +66,9 @@ export function BrowserAgentAccessGroup(): ReactNode {
       {source.kind === "pool" ? (
         <TeamBrowserAccessRow />
       ) : (
-        <HostBrowserAccessRow supported={supported} />
+        <PersonalReadOnlyRegion>
+          <HostBrowserAccessRow supported={supported} />
+        </PersonalReadOnlyRegion>
       )}
     </SettingsGroup>
   );
@@ -124,7 +126,8 @@ function AgentBrowserAccessRow(): ReactNode {
           sentOn.getActiveHostId(),
           pressedOn,
         ),
-      proposes: everyAnswerProposes,
+      answerSaved: ({ request }) =>
+        Promise.resolve({ agentAccess: request.agentAccess }),
     },
   });
 
@@ -183,6 +186,7 @@ function TeamBrowserAccessRow(): ReactNode {
             os: null,
             value: { enabled },
             revision: query.data.revision,
+            from: null,
           });
         }}
       />

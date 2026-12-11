@@ -1,3 +1,4 @@
+import { loggableIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { appLogger } from "@/lib/logger";
 import type { DesktopWindowsBridge } from "@/lib/windows/types";
 import {
@@ -43,7 +44,7 @@ export function installDesktopBackgroundRendering(
       if (lastSent === required) lastSent = null;
       appLogger.warn("[browser-view] could not set background rendering", {
         required,
-        cause: cause instanceof Error ? cause.message : String(cause),
+        cause: loggableIpcError(cause),
       });
     });
   };

@@ -1,4 +1,4 @@
-import { ipcRenderer } from "electron";
+import { invokeRunnerHost } from "./runner-host-invoke";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
@@ -66,7 +66,7 @@ export function buildWindowsBridge(windowId: string): WindowsBridgeSurface {
     windows: {
       windowId,
       list: () =>
-        ipcRenderer.invoke(RunnerHostInvoke.windowsList) as Promise<
+        invokeRunnerHost(RunnerHostInvoke.windowsList) as Promise<
           readonly WindowSummary[]
         >,
       onChange: (handler) =>
@@ -75,38 +75,38 @@ export function buildWindowsBridge(windowId: string): WindowsBridgeSurface {
           handler,
         ),
       requestNew: (initialRoute) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.windowsRequestNew,
           initialRoute,
         ) as Promise<void>,
       requestFocus: (targetWindowId) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.windowsRequestFocus,
           targetWindowId,
         ) as Promise<void>,
       requestClose: (targetWindowId) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.windowsRequestClose,
           targetWindowId,
         ) as Promise<void>,
       requestOpenEpicInNewWindow: (epicId, title, tabId) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.windowsRequestOpenEpicInNewWindow,
           epicId,
           title,
           tabId,
         ) as Promise<OpenEpicInNewWindowResult>,
       requestOpenDraftInNewWindow: (draftId) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost<OpenDraftInNewWindowResult>(
           RunnerHostInvoke.windowsRequestOpenDraftInNewWindow,
           draftId,
-        ) as Promise<OpenDraftInNewWindowResult>,
+        ),
       ownership: buildOwnershipBridge(),
       epicVisibility: buildEpicVisibilityBridge(),
       windowVisibility: buildWindowVisibilityBridge(),
       backgroundRendering: {
         setRequired: async (required) => {
-          await ipcRenderer.invoke(
+          await invokeRunnerHost(
             RunnerHostInvoke.backgroundRenderingSet,
             required,
           );

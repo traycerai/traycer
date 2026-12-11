@@ -3,6 +3,7 @@ import { hostRpcRegistry } from "@traycer/protocol/host";
 import type {
   HostNotificationsCloudFeedRow,
   HostNotificationsCloudFeedRowV17,
+  HostNotificationsCloudFeedRowV19,
   HostNotificationsIndicatorState,
   HostNotificationsIndicatorStateResponse,
 } from "@traycer/protocol/host/notifications/contracts";
@@ -13,9 +14,12 @@ import {
   selectCloudNotificationIndicatorProjection,
   selectCloudNotificationIndicators,
   selectNotificationIndicatorState,
+  selectUnreadLocalChatFailures,
+  selectUnreadLocalFailures,
   type NotificationIndicatorRecords,
   type RequestedIndicatorIds,
 } from "@/stores/notifications/notification-indicator-state";
+import type { AppLocalNotificationEntry } from "@/stores/notifications/app-local-notifications-store";
 
 /** An entity whose unread rows light no glyph: they are counted and nothing
  * else. `null` is a host that does not count. */
@@ -345,6 +349,66 @@ describe("cloud notification indicator derivation", () => {
 
     expect(result.chats).toEqual({ "chat-1": counted(1) });
     expect(result.epics).toEqual({ "epic-1": counted(1) });
+  });
+
+  it("excludes unread collab.invited cloud rows from epic unread counts and approval glyphs", () => {
+    const inviteRow: HostNotificationsCloudFeedRowV19 = {
+      entryId: "collab-invite-1",
+      originHostId: "00000000-0000-0000-0000-000000000000",
+      coalesceKey: "collab:access:epic-1",
+      entry: {
+        id: "collab-invite-1",
+        updatedAt: 1,
+        readAt: null,
+        kind: "collab.invited",
+        sourceRef: null,
+        severity: "needs_action",
+        outcome: "completed",
+        epicId: "epic-1",
+        chatId: null,
+        payload: {
+          kind: "collab_invited",
+          epicId: "epic-1",
+          actorName: "Alice",
+        },
+      },
+      presentation: { epicTitle: "Roadmap", chatTitle: null },
+    };
+    const countedRow: HostNotificationsCloudFeedRowV19 = {
+      entryId: "browser-2",
+      originHostId: "host-b",
+      coalesceKey: "browser.human.needed:chat-2",
+      entry: {
+        id: "browser-2",
+        updatedAt: 2,
+        readAt: null,
+        kind: "browser.human.needed",
+        sourceRef: null,
+        severity: "needs_action",
+        outcome: null,
+        resolvedAt: null,
+        epicId: "epic-2",
+        chatId: "chat-2",
+        payload: {
+          kind: "browser_human_needed",
+          epicId: "epic-2",
+          chatId: "chat-2",
+          sessionId: "session-2",
+          tabId: "tab-2",
+          reason: "sign in",
+        },
+      },
+      presentation: { epicTitle: null, chatTitle: null },
+    };
+
+    const result = selectCloudNotificationIndicators(
+      { "collab-invite-1": inviteRow, "browser-2": countedRow },
+      ["epic-1", "epic-2"],
+      [],
+    );
+
+    expect(result.epics).toEqual({ "epic-2": counted(1) });
+    expect(result.chats).toEqual({});
   });
 
   it("uses the origin's durable terminal ordering cursor", () => {
@@ -1384,5 +1448,126 @@ describe("cloud notification indicator authority", () => {
     expect(merged.byOriginHostId?.["host-b"].chats).toEqual({
       "chat-1": expected,
     });
+  });
+});
+
+describe("selectUnreadLocalChatFailures", () => {
+  function notice(input: {
+    readonly id: string;
+    readonly originHostId: string | null;
+    readonly readAt: number | null;
+    readonly kind: AppLocalNotificationEntry["kind"];
+    readonly epicId: string;
+    readonly chatId: string | null;
+  }): AppLocalNotificationEntry {
+    return {
+      id: input.id,
+      originHostId: input.originHostId,
+      updatedAt: 1,
+      readAt: input.readAt,
+      kind: input.kind,
+      sourceRef: null,
+      payload:
+        input.chatId === null
+          ? { kind: "epic", epicId: input.epicId }
+          : { kind: "chat", epicId: input.epicId, chatId: input.chatId },
+      message: "Failed",
+      detail: null,
+      displayedUpdatedAt: 1,
+    };
+  }
+
+  it("answers each chat under its host as the per-chat selector does, from one pass", () => {
+    const notices = [
+      notice({
+        id: "a1",
+        originHostId: "host-a",
+        readAt: null,
+        kind: "stream.transport.error",
+        epicId: "epic-1",
+        chatId: "chat-1",
+      }),
+      notice({
+        id: "a1-read",
+        originHostId: "host-a",
+        readAt: 5,
+        kind: "terminal.crashed",
+        epicId: "epic-1",
+        chatId: "chat-1",
+      }),
+      notice({
+        id: "b1",
+        originHostId: "host-b",
+        readAt: null,
+        kind: "terminal.closed",
+        epicId: "epic-1",
+        chatId: "chat-1",
+      }),
+      notice({
+        id: "b1-also",
+        originHostId: "host-b",
+        readAt: null,
+        kind: "host.error",
+        epicId: "epic-1",
+        chatId: "chat-1",
+      }),
+      notice({
+        id: "a-task",
+        originHostId: "host-a",
+        readAt: null,
+        kind: "host.error",
+        epicId: "epic-1",
+        chatId: null,
+      }),
+      notice({
+        id: "no-host",
+        originHostId: null,
+        readAt: null,
+        kind: "host.error",
+        epicId: "epic-1",
+        chatId: "chat-2",
+      }),
+      notice({
+        id: "other-task",
+        originHostId: "host-a",
+        readAt: null,
+        kind: "host.error",
+        epicId: "epic-2",
+        chatId: "chat-3",
+      }),
+    ];
+    const state = {
+      byId: Object.fromEntries(notices.map((entry) => [entry.id, entry])),
+    };
+    const entities = [
+      { epicId: "epic-1", chatId: "chat-1", originHostId: "host-a" },
+      { epicId: "epic-1", chatId: "chat-1", originHostId: "host-b" },
+      { epicId: "epic-1", chatId: "chat-2", originHostId: "host-a" },
+      { epicId: "epic-2", chatId: "chat-1", originHostId: "host-a" },
+      { epicId: "epic-2", chatId: "chat-3", originHostId: "host-a" },
+    ];
+
+    const indexed = selectUnreadLocalChatFailures(state, entities);
+
+    expect(indexed).toHaveLength(entities.length);
+    entities.forEach((entity, index) => {
+      // The same shared answer, so a shallow compare of the list holds.
+      expect(indexed[index]).toBe(
+        selectUnreadLocalFailures(
+          state,
+          { epicId: entity.epicId, chatId: entity.chatId },
+          entity.originHostId,
+        ),
+      );
+    });
+    expect(
+      indexed.map((answer) => [answer.terminal, answer.nonTerminal]),
+    ).toEqual([
+      [false, true],
+      [true, true],
+      [false, false],
+      [false, false],
+      [false, true],
+    ]);
   });
 });

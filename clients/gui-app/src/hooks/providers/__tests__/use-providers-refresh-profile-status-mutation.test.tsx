@@ -18,6 +18,7 @@ import type {
 } from "@/lib/rate-limits/rate-limit-envelope";
 import { NO_EPISODE } from "@/lib/rate-limits/rate-limit-envelope";
 import { useProvidersRefreshProfileStatusForClient } from "@/hooks/providers/use-providers-refresh-profile-status-mutation";
+import { retireProfileUsage } from "@/lib/rate-limits/retire-profile-usage";
 
 type RefreshRequest = RequestOfMethod<
   HostRpcRegistry,
@@ -30,7 +31,9 @@ type RefreshResponse = ResponseOfMethod<
 type CapturedOptions = {
   readonly method: string;
   readonly mapVariables: (variables: RefreshRequest) => RefreshRequest;
-  readonly onMutate?: () => { readonly hostId: string | null };
+  readonly onMutate?: (variables: RefreshRequest) => {
+    readonly hostId: string | null;
+  };
   readonly onSuccess?: (
     data: RefreshResponse,
     variables: RefreshRequest,
@@ -193,8 +196,12 @@ describe("useProvidersRefreshProfileStatusForClient", () => {
     ).toEqual({ providerId: "codex", profileId: "work-profile" });
 
     const captured = testState.captured;
-    const context = captured?.onMutate?.();
-    expect(context).toEqual({ hostId: "host-a" });
+    const variables: RefreshRequest = {
+      providerId: "codex",
+      profileId: "work-profile",
+    };
+    const context = captured?.onMutate?.(variables);
+    expect(context).toMatchObject({ hostId: "host-a", usageGeneration: 0 });
     if (context === undefined || captured?.onSuccess === undefined) {
       throw new Error("refresh profile status callbacks were not captured");
     }
@@ -203,7 +210,7 @@ describe("useProvidersRefreshProfileStatusForClient", () => {
     await act(async () => {
       await captured.onSuccess?.(
         { providerRateLimits: codexRateLimits(34) },
-        { providerId: "codex", profileId: "work-profile" },
+        variables,
         context,
       );
     });
@@ -223,5 +230,49 @@ describe("useProvidersRefreshProfileStatusForClient", () => {
       queryKey: listKeyB,
       exact: true,
     });
+  });
+
+  it("does not restore a profile usage envelope when retirement intervenes", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    const host = { ...mockLocalHostEntry, hostId: "host-a" };
+    const client = makeClient(host);
+    const key = hostQueryKeys.method<HostRpcRegistry, "host.getRateLimitUsage">(
+      "host-a",
+      "host.getRateLimitUsage",
+      {
+        accountContext: { type: "PERSONAL" },
+        providerId: "codex",
+        profileId: "work-profile",
+      },
+    );
+    queryClient.setQueryData(key, rateLimitEnvelope(codexRateLimits(12)));
+    renderHook(() => useProvidersRefreshProfileStatusForClient(client), {
+      wrapper: wrapperFor(queryClient),
+    });
+    const captured = testState.captured;
+    const variables: RefreshRequest = {
+      providerId: "codex",
+      profileId: "work-profile",
+    };
+    const context = captured?.onMutate?.(variables);
+    if (captured?.onSuccess === undefined || context === undefined) {
+      throw new Error("refresh profile status callbacks were not captured");
+    }
+
+    retireProfileUsage(queryClient, "host-a", "codex", "work-profile");
+    await act(async () => {
+      await captured.onSuccess?.(
+        { providerRateLimits: codexRateLimits(34) },
+        variables,
+        context,
+      );
+    });
+
+    expect(queryClient.getQueryData(key)).toBeUndefined();
   });
 });

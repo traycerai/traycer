@@ -42,7 +42,7 @@ vi.mock("@/hooks/host/use-requester-host-id", () => ({
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostMethodSupport: () => route.bindingSupport,
 }));
-vi.mock("@/hooks/bots/use-environment-host-read-query", () => ({
+vi.mock("@/hooks/environment/use-environment-host-read-query", () => ({
   useEnvironmentHostReadQuery: (
     _client: null,
     _hostId: string,
@@ -227,6 +227,11 @@ describe("useSkillEnvironmentRoute", () => {
     [{ outcome: "not_served", reason: null }, /isn't running Acme/],
     [{ outcome: "refused", reason: "read_only" }, /review-pr/],
     [{ outcome: "refused", reason: "too_large" }, /Couldn't add/],
+    [{ outcome: "refused", reason: "no_skill_md" }, /Couldn't add/],
+    [
+      { outcome: "refused", reason: "not_ready" },
+      /isn't ready to change these settings yet/,
+    ],
     [{ outcome: "forbidden", reason: null }, /Only Acme's editors/],
   ])("words the refusal %j", async (answer, words) => {
     route.binding = TEAM_BINDING;

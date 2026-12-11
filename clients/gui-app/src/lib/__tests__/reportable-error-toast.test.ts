@@ -1,3 +1,5 @@
+import { HOST_LOGIN_ITEM_APPROVAL_REQUIRED } from "@traycer-clients/shared/platform/runner-host";
+import { RunnerHostError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
@@ -27,6 +29,11 @@ import {
   reportableWarningToast,
 } from "@/lib/reportable-error-toast";
 import { toastFromRunnerError } from "@/lib/runner-error-toast";
+import {
+  describeLogError,
+  describeLogErrorSummary,
+  sanitizeLogValue,
+} from "@/lib/logger";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 
 const SAFE_CONTEXT = {
@@ -220,6 +227,35 @@ describe("shared error helpers", () => {
       message: null,
       code: null,
       source: "Desktop",
+    });
+  });
+
+  it("restores login item approval instructions from the desktop fault code", () => {
+    toastFromRunnerError(
+      new Error(
+        `Runner host fault: Error (${HOST_LOGIN_ITEM_APPROVAL_REQUIRED.code})`,
+      ),
+      "Couldn't restart host",
+    );
+    expect(readToastOptions().description).toBe(
+      HOST_LOGIN_ITEM_APPROVAL_REQUIRED.message,
+    );
+  });
+
+  it("shows the desktop failure message while logging only its code and class", () => {
+    const fault = { code: "EACCES", name: "Error" };
+    const displayMessage = "Could not read the local path. Check file access.";
+    const reply = { runnerHostFault: fault, displayMessage };
+    const error = new RunnerHostError(reply);
+
+    toastFromRunnerError(error, "Couldn't read desktop state");
+
+    expect(readToastOptions().description).toBe(displayMessage);
+    expect(describeLogError(error)).toEqual(fault);
+    expect(describeLogErrorSummary(error)).toEqual(fault);
+    expect(sanitizeLogValue({ error, reply }, 0)).toEqual({
+      error: fault,
+      reply: fault,
     });
   });
 

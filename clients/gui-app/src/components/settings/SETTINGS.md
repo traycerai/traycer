@@ -102,7 +102,7 @@ is on screen (`settings-master-detail-area.ts`):
   keywords name only what that first area holds.
 - **A link from outside Settings** to something that is not in the first area
   arms the same reveal a search result does, with the group's anchor (the
-  start page's "Customize start page" button).
+  rate-limit popover's link to the status bar row).
 
 ## Getting started
 
@@ -122,7 +122,7 @@ moves into a control, the coachmark does not take it back. Text fields and picke
 keep their own keys.
 Escape closes the guide and returns focus to its target, and it works from anywhere on the surface rather than only from the card or its target - unless a picker, menu or dialog is open, which answers its own Escape first.
 
-`onboarding-store` also keeps local setup progress, which the sidebar's progress ring and the start page's reminder count: -1 means not started, and a guide's length in `stores/onboarding/setup-guides.ts` means complete.
+`onboarding-store` also keeps local setup progress, which the sidebar's progress ring and the Getting started reminder count: -1 means not started, and a guide's length in `stores/onboarding/setup-guides.ts` means complete.
 That file is React-free and holds only what the stored format and those counts need: each guide's length and whether this shell can offer it.
 A guide gated out (`requiresBrowserView` on a build with no browser bridge) drops out of the numerator and the denominator alike.
 
@@ -147,7 +147,7 @@ Anchoring inside the drawer is what `guide-overlays.ts` is for: a modal surface 
 
 Getting started leads the sidebar in its own unlabeled Guide group, above
 Application. It uses the first settings leader digit; General uses the second.
-The start page offers the checklist through a persistent, dismissible toast once
+A new task offers the checklist through a persistent, dismissible toast once
 the first-task guide ends. Dismissing it is remembered locally across reloads;
 the checklist remains available in Settings. Completed checklists hide the toast.
 While this computer runs its own settings, the move's own invitation stands
@@ -410,7 +410,7 @@ different answers:
   A subgroup IS indexed, anchored on its inset card, so a result for one of
   its rows lands on the switch that reveals the row.
 - **Gated on DATA** ("Detected dev origins" and its Browser card, which render
-  only once a terminal has printed a local URL; the start page's Wallpaper
+  only once a terminal has printed a local URL; the Wallpaper group's Wallpaper
   effect, Effect strength and Tint rows, which render only once a wallpaper is
   chosen, and Tint only for the effect it adjusts; Layout's per-provider rows,
   which exist only for providers the watched host has reported) —
@@ -607,7 +607,7 @@ to join.
   browser tile only views a host's browser and carries none of the user's
   sign-ins, so "In Traycer" vs "In default browser" would decide nothing. The
   modifier legend under the page goes with it. Tile placement stays.
-- **Layout rows the desktop layout alone draws** - the Tabs card's Placement, Tab overflow and Side tab view, the Sidebar's Side, Collapsed in new tasks and Readings on agent rows, Chat's Reading width and Wide column width, a reading's Location, Model's Style and the Minimap (`isDesktopLayoutRowAvailable = !mobileApp`).
+- **Layout rows the desktop layout alone draws** - the Tabs card's Placement and Side tab view, the Sidebar's Side, Collapsed in new tasks and Readings on agent rows, Chat's Reading width and Wide column width, a reading's Location, Model's Style and the Minimap (`isDesktopLayoutRowAvailable = !mobileApp`).
   The installed mobile app is the phone layout at every width, so nothing can make them apply there.
   A narrow BROWSER tab keeps them, live, with the note "Applies on wider windows." (the Minimap's: "Shows on wider windows with a mouse."), because widening the window is the way back - the layout form's shell rule (Layout, below).
 - **The exception: Layout's "Status bar on small screens" ROW is keyed on the phone LAYOUT, not the build** (`isMobileFooterRowAvailable = phoneLayout`, L-51, U1).
@@ -847,19 +847,16 @@ route returns. Unresolved picks ignore Personal membership results, including
 cached hosts.
 
 The Environment dropdown uses `useEnvironmentPick()`, and `PersonalPageFrame`
-decides each Environment page's source, one rule per pick. A team reads the
-cloud. A Local row reads that computer's own host pages. Personal reads the
-cloud unless the window's host runs Personal by the dropdown's own rule
-(`hostRunsPersonal`: it reports Personal and has no Local row), when that
-host's pages stay; while that host's status is unknown the page shows
-loading. A cloud-read page mounts `ConfigurationSourceBoundary` before it,
+decides each Environment page's source, one rule per pick. A team and
+Personal read and write the cloud. A Local row reads that computer's own host
+pages. A cloud-read page mounts `ConfigurationSourceBoundary` before it,
 resolves its descriptor through `environment.list@1.1` (the team's row, or
 the `ownerKind: "user"` row for Personal), and provides
 `ConfigurationSourceContext` with the environment id, room id, provider
 handle and effective role. An unresolved or unavailable configuration never
 mounts a page with the host source. The boundary is keyed by team id so
 unsent edits and secret input do not cross team selections, and every
-configuration editor with a draft (Selection guide, Definitions,
+configuration editor with a draft (Selection guide,
 Permissions, Model routing, Variables and shells, a provider's Env, MCP
 servers and their dialog, Skills, Add a secret) is keyed by
 `useConfigurationKey()` (the environment id read from the cloud, else the
@@ -867,8 +864,8 @@ host's id), so a draft or a write's conflict never shows in another
 configuration whose names and revisions match.
 
 Team hooks live under `hooks/environment/team/`. Variables, provider env
-overrides, shell, managed profiles, pack policies, MCP tool toggles, agent
-definitions, browser access and model routing read revisioned configuration
+overrides, shell, managed profiles, pack policies, MCP tool toggles,
+browser access and model routing read revisioned configuration
 items through the configuration's serving tier on the viewer's session.
 Pool-only methods use the pool requester when configured, including when no
 computer is selected; without a pool they retain the surface host. Capability
@@ -941,15 +938,17 @@ Account; the rest is the app itself.
   the row; **Sign out everywhere** is on the list.
 - **Environment** (group id `personal`) - Providers, MCP servers, Skills,
   Permissions, Memories (id `agent-memories`), Agents (id `agents`:
-  tabs Selection guide and Definitions), Model routing, Variables & shells
+  the selection guide), Model routing, Variables & shells
   (id `shell`), Secrets, Sandboxes, Storage, and Members on a team; a Local
   row shows only Providers, Permissions, Agents,
   Model routing, Variables & shells and Secrets. Browser agent access is the
   Browser tab of Permissions (a region below the policy on a team, whose page
   has no tabs). `agent-definitions`,
   `browser-agent-access` and `machine-setup` are retired
-  (`RETIRED_SETTINGS_SECTION_IDS`): the first two redirect to Agents and
-  Permissions (`RETIRED_SECTION_REPLACEMENTS`, and their routes). These pages
+  (`RETIRED_SETTINGS_SECTION_IDS`): they redirect to Agents, Permissions and
+  Sandboxes (`RETIRED_SECTION_REPLACEMENTS`, and their routes). Machine
+  setup's per-OS script runs only on a sandbox without the newer sandbox
+  setup, which Sandboxes edits. These pages
   read through the window's own host (`usePersonalHostScope()`), never
   through the picker.
   - **Memories** is one switch, "Let agents use and update common memory":
@@ -1010,7 +1009,8 @@ Section ids are a compatibility surface and did not change when Providers,
 Model routing, Variables and shells, Agent selection, Permissions and
 Notifications left the Host group; only their group did. Browser agent access
 moved out of Browser into its own section, `browser-agent-access`, and then
-into Permissions; agent definitions became the Agents page's Definitions tab.
+into Permissions; agent definitions, once the Agents page's Definitions tab,
+are no longer carried and their route redirects to Agents.
 Notifications (`notifications`) is retired with notification hooks, the last
 thing it held: its route, a remembered section and a host's "hooks removed"
 row all open Alerts (`RETIRED_SECTION_REPLACEMENTS`), and it has no search
@@ -1061,9 +1061,8 @@ their work is pending.
 
 Folder groups in the fork, terminal, file-tree, Git Diff and History pickers are
 **Folders**, including accessible names, search and empty states, and the
-sentences that name the pick: **Select folder**, **Choose a bound folder**,
-**Choose a folder**, **No git folders available**, **Add folders to the agent to
-get started**, and **the folder you pick here**. The stacked fork chooser heads
+sentences that name the pick: **Select folder**, **Choose a folder**, **Add a
+folder to see changes**, and **the folder you pick here**. The stacked fork chooser heads
 the host list **Host** and the folder section **Folders**. While a sandbox is
 staged, the workspace summary reads **Empty sandbox**. Every fork says **Makes
 a second chat there. This one stays where it is.** under the harness and above
@@ -1096,12 +1095,12 @@ paragraph says so and names the team. While that reader list is loading the
 notice is withheld.
 
 MCP servers (`mcp-servers`) and Skills (`skills`) are pages of the
-configuration, read from the cloud on Personal and on a team alike, whatever the
-window's host runs (`CLOUD_ONLY_SECTIONS` in `PersonalPageFrame`). In a pool
+configuration, read from the cloud on Personal and on a team alike, as every
+Personal and team page is (`PersonalPageFrame`). In a pool
 build, configuration read families use the pool requester's readiness,
 capabilities and cache identity even with no selected computer. This includes
 running computers, items, MCP servers, plans, secrets and member dialogs;
-host-owned status, local values and held-item reviews retain their target host.
+host-owned status, local values and retrospective evidence retain their target host.
 The MCP servers page (`environment-mcp-servers.tsx`) lists every server once
 from `environment.configuration.mcpServers.list`. The list is headed **Connected
 servers**, with **Add a server** at the end of that heading, including on the
@@ -1147,8 +1146,8 @@ Local row they are the computer's own tabs, whole. The page's words live in
 `mcp-skills-copy.ts`.
 
 On a Local row's host tabs, a Personal entry the host passes on only Remove and an MCP server's tool
-switches; everything else is changed in the dashboard, so the MCP server switch
-and a skill's edit and update are held off with "Change this in the dashboard."
+switches; everything else is changed in Settings ▸ Personal, so the MCP server switch
+and a skill's edit and update are held off with "Change this in Settings ▸ Personal."
 (`usePersonalEntryApplied`, `PERSONAL_ENTRY_LOCKED_TEXT`). Remove there is the
 item's delete, so its confirmation asks "Remove “<name>” from every provider on
 every host?" (`personalRemoveText`); a local entry's keeps its own config or disk
@@ -1156,8 +1155,11 @@ text.
 
 Variables and shells, on Personal and on a team (`team-text-items.tsx`),
 keeps a saved row as the name, the value, and Remove. The value is labelled
-"Value for {name}" and commits on blur. A saved name does not rename: a change
-to it snaps back to the stored name. **Add a variable** reveals a row whose
+"Value for {name}" and commits on blur. Typing a new name and saving renames
+the variable in one step, keeping its value: one save that names the old row
+(`from`), refused with nothing written when the old row moved or the new name
+is taken at that OS; a name that is not a variable name snaps back. **Add a
+variable** reveals a row whose
 value is labelled "New variable value", with Apply and Discard. A Local host's
 own variables (`EnvOverrideEditor`) stay the name, Set or Unset, the value, and
 a trash control. Shell path and arguments stay editable
@@ -1166,13 +1168,12 @@ viewing host, offers the host switch when available, and lists its shell and all
 applied variable values. Applied values are not repeated beside each editor. OS
 selection, role gates and accepted/refused write handling remain.
 
-Agents shows the page description "How agents are picked, and the agents each
-coding agent can start." under the title. The Selection guide tab shows one
-caption, "The guide agents read when they pick a coding agent, model and effort
+Agents shows the page description "How agents are picked." under the title,
+then one caption, "The guide agents read when they pick a coding agent, model and effort
 for work they hand off.", and the editor heading "Agent selection guide". That
 caption is not repeated inside the editor. The room-backed and legacy editors
 share the heading and the full-height editor, which scrolls inside its own
-frame. The Definitions tab scrolls inside the panel.
+frame.
 
 Secret rows name every address they are sent to: "Set · sent to api.stripe.com",
 or several addresses joined with commas, and the line wraps. Details holds
@@ -1275,7 +1276,7 @@ help line ("Returns {host} to its own settings: it stops receiving Personal
 and reporting to it. Shows what Personal manages here first. Nothing in
 Personal is deleted.") while any plane is not `stopped` and not fully
 `local`. `Details` opens the
-retrospective sheet (`environment.review@1.1` evidence and held rows); Got it
+retrospective sheet (`environment.review@1.1` evidence); Got it
 records acknowledgement (`environment.review.record`) and Escape does not. A
 Local picker row's subtitle (`its own settings, not in Personal yet`,
 `partly in Personal`, `stopped using Personal`) and `Move to Personal` /
@@ -1283,56 +1284,39 @@ Local picker row's subtitle (`its own settings, not in Personal yet`,
 badge reads "Settings on this computer only" on hover. A computer that runs a
 team's settings (`principal.kind === "team"`) has no Local row whatever its
 planes read, and the retrospective sheet lists what is still on it without
-`Move to Personal`. The Secrets page's
-`N commands from {host} are on hold until you choose · Review them` line
-(`1 command … is on hold until you choose · Review it`) opens the same sheet
-for that host's held rows, where Approve and Discard answer one row through
-the app's own call to authn on the person's sign-in. Stop using Personal opens the preview
+`Move to Personal`. The sheet tells an upload as one nobody asked for only
+while that host's planes read `shared_unrecorded`, dated by that host's own
+record of it. Stop using Personal opens the preview
 (`environment.move.stopPreview`) and confirm (`environment.move.stop`) after
-every needs-choice row has Keep locally, Remove from this computer, or
-Resolve.
+every needs-choice row has Keep on this computer or Remove from this computer.
 
-**Team ▸ Review** (`move/team-environment-review-session.tsx`).
-The named team's page lists held changes for the page's item kinds; Secrets
-can open the complete review. Review addresses that environment on the
-person's sign-in, even with no computer connected. Admins and Editors may
-Approve or Discard; Viewers may read, and an unknown or failed role grants no
-verbs. Apply sends the hold and displayed live revisions; Discard sends the
-hold revision. The list displays both the proposed and current validated,
-masked value, and a removal when the current item is absent. A conflict
-requires a successful reread and a fresh explicit press before applying the
-newer revision. No shown value is sent back as a write. Personal's host-owned
-evidence, historical upload sheet and actions are unchanged. Skills, the guide
-and shared notes have no review workflow. Mount, window focus and this app's
-own settlement refresh review; no new poll or proposal push is promised.
-
-**Personal ▸ Notices and "needs you"** (`personal/personal-page-notices.tsx`).
+**Personal ▸ Notices** (`personal/personal-page-notices.tsx`).
 In a Personal page's header, for the item kinds the
-page edits: each convergence notice from `environment.notices`
+page edits (Memories edits `agent_memory`): each convergence notice from `environment.notices`
 ("LOG_LEVEL from dev-box now applies everywhere.", or "from the dashboard")
-with Undo (`environment.undo`, with the grant) while `undoAvailable`, and each
-"needs you" row from `environment.review` ("LOG_LEVEL is waiting for you:
-runs a command / was changed without your confirmation.") with Review, which
-opens Secrets. A variable is saved as typed, whatever its name or value, on
+with Undo (`environment.undo`, with the grant) while `undoAvailable`. A variable
+is saved as typed, whatever its name or value, on
 Variables and on a provider's Env tab, on every host a sandbox included,
-whether or not a secret declares the same name. A value
-already saved that looks like a key (`classifyCredential`) shows as dots with
-Remove, never in a field, on every Variables and Env list (Personal, a team, a
-Local row). On the host a variable or
-provider-variable notice came from, "Keep dev-box's value on dev-box" writes
-the value that host has now as its own (`config.env.localOverride.set`, the
-value read as the page reads it: `config.env.list` or `providers.list`) and
-then undoes the change everywhere; an undo that is refused leaves the kept
-value, equal to the current one, and the row says why. A Variables or
-provider-variable row this host keeps its own value for shows the shared
-value with "dev-box uses: error · Use everywhere" beneath (dots for a value
-that looks like a key), and its Set and Remove change
-the shared value only. Use everywhere saves the host's value as the shared one
-and then clears the host's own (`config.env.localOverride.clear`); the host's
-own value is otherwise changed under Access and setup ▸ This host's own
-values. A team's host shows no
+whether or not a secret declares the same name. A saved value is shown in its
+field and can be edited, whatever it looks like, on every Variables and Env
+list (Personal, a team, a Local row), desktop and phone. A value whose saved
+text or draft has a line break (CR or LF) is edited in a multi-line field, where
+Enter is a new line and leaving the field saves; in the single-line field Enter
+saves. A paste with a line break into the single-line field switches that row to
+the multi-line field with the pasted text. A row keeps the multi-line field once
+shown, even when its last line break is removed. The multi-line field reads every line break as LF, so an
+edited value is saved with LF; a value left untouched is never written. No
+computer keeps a value of its own: every computer uses the environment's, so a
+notice offers only Undo, and a Variables or Env row's only note is Pending.
+The exception is a host whose version still layers own values: one it already
+holds stays in effect there until the host updates, and the app neither shows
+nor clears it. A team's host shows no
 notices: its Personal pages are read-only (`inert`) under the team line,
-like a host whose version predates these settings.
+like a host whose version predates these settings. That covers every page that
+saves an item kind through the computer, Memories included, and on Permissions
+the Browser tab alone (`PersonalReadOnlyRegion`): the rest of that page saves no
+item kind. Such a host would save the change to the environment it serves,
+which on a team's computer is the team's.
 
 **Two sections are both called "Diagnostics"**, one per group, and the group
 heading above each is what distinguishes them - the same way the rail already
@@ -1481,7 +1465,18 @@ non-persisted `settings-host-scope-store`. `useHostScope()` filters the global
 host options through `useHostsRunningConfiguration` membership (or the one
 Local host), defaulting to the first member only when no selection exists.
 An explicit selection that leaves membership stays vanished, with its picked
-name and a Forget control; loading or failed membership selects nothing.
+name and a Forget control; loading or failed membership selects nothing. On a
+team it is never vanished and never replaced by another member while
+unconfirmed: the page holds ("connecting", or the lists-failed notice with
+Retry when the team's list cannot be read) until the team's list, asked again,
+answers. Only the content of a successful answer given after the page asked
+decides: one without it drops the selection, live or restored after a reload,
+and the page shows the team's first member, or none; one with it shows it
+again. A cached answer, a read in flight from before, a failure and a refusal
+of the person's access leave the selection as it is (`EnvironmentPickUpkeep`,
+`leavesWithConfiguration`). A
+selection the account's host lists no longer name is dropped on every
+configuration.
 Named entry points share `carryViewedHostIntoSettingsScope`: hold the target
 pending, resolve its Local row or confirm Personal/team membership, then set
 the environment pick and its host selection. This never activates a host.
@@ -1643,8 +1638,7 @@ refusal streak short of `CONFIRMED_DEATH_REFUSAL_STREAK`, so the lease rests at
 `connecting`); "Connecting to it now." would be false for the resting case
 instead, and that one is the common one, since every registered host holds a
 `connecting` lease until something reports. What carries "not verified from
-here" is the label, the idle tone and the absent dot - the reason this state
-exists at all.
+here" is the label and the idle tone - the reason this state exists at all.
 
 The precedence across the two is one chain, and each step outranks the next for
 a stated reason: **local process read** (a direct read of the service on this
@@ -2044,7 +2038,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   Existing store keys and their legacy migrations remain unchanged.
 - `Appearance` (`panels/appearance-settings-panel.tsx`): seven areas in the
   master-detail card Providers and Layout use (`settings-master-detail.tsx`):
-  **Themes**, **Start page**, **Interface**, **Fonts and text**,
+  **Themes**, **Wallpaper**, **Interface**, **Fonts and text**,
   **Terminal**, **Diff viewer** and **Tasks**. It was one scroll of nine
   titled groups; at thirty rows it is the long page of the Application group,
   which is what the rail is for (see "Page shapes").
@@ -2083,9 +2077,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     Modal backdrops use shadcn Radix Nova's default blur without a setting;
     reduced-transparency preferences disable the filter. Theme mode and the
     light/dark selectors retain their settings search anchors.
-  - **Start page** (`start-page-settings-section.tsx`): the personal landing
-    backdrop. Plain rows only, like every other group here - the start page
-    itself is the preview. Its body scrolls when the composer and expanded
+  - **Wallpaper** (`start-page-settings-section.tsx`): the personal backdrop
+    behind a new task's greeting. Plain rows only, like every other group
+    here - that surface itself is the preview. Its body scrolls when the composer and expanded
     sandbox setup status exceed the available height. Rows: Wallpaper (56x34 thumbnail + "Choose
     image..." + Remove; secondary text is the stored file name, "Custom image"
     when the image has no stored name, or "None" when no image is loaded),
@@ -2095,8 +2089,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     Strong endpoints, for every effect: it sets the neutral veil behind the
     composer, and for dot pattern and film grain the texture as well), Tint wallpaper
     with theme accent color (`Switch`, dot pattern only; off dithers each RGB channel on its
-    own so the image keeps its own colours), Greeting and
-    Recent tasks (`showGreeting` / `showRecentHistory` switches). The style,
+    own so the image keeps its own colours). The style,
     intensity, tint, the chosen file's `name` and the `curatedId` all live in
     the settings store (`startPageWallpaper`); the bytes live only in the
     appearance blob store.
@@ -2105,9 +2098,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     `removeStartPageWallpaper`), and each
     writes BOTH stores - that is what keeps a name from outliving the bytes it
     describes, and is why the name can be an ordinary settings field rather
-    than a `File` subclass smuggled through IndexedDB. The start
-    page's own `Paintbrush` button opens this panel - there is no separate
-    appearance editor.
+    than a `File` subclass smuggled through IndexedDB. There is no
+    separate appearance editor.
     - **Curated wallpapers.** A small set we host, catalogued by a remote
       manifest (`lib/appearance/curated-wallpapers.ts`) so adding one needs no
       app release.
@@ -2381,9 +2373,11 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     without a hand-written entry is still findable.
   - **Surface rows.**
     Some rows belong to a SURFACE rather than to a region, because what they place is not a region; `regions/area-rows.ts` lists them in order with what each depends on, and `inspector/rows/surface-placement-rows.tsx` draws them.
-    The Tabs card opens with **`Placement`** (`arrangement.tabStripPlacement`: Top, Left or Right; keywords "vertical tabs" and "side tabs"), and under it **`Tab overflow`** (`taskTabLayout`) then **`Side tab view`** (`arrangement.sideStripView`: Tabs only or Tabs and agents), in that order whatever Placement is (T1).
+    The Tabs card opens with **`Placement`** (`arrangement.tabStripPlacement`: Top, Left or Right; keywords "vertical tabs" and "side tabs"), and under it **`Side tab view`** (`arrangement.sideStripView`: Tabs only or Tabs and agents) whatever Placement is (T1).
+    `Tab overflow` (`taskTabLayout`) is offered nowhere, in the form or in search (`neverOffered`): no shell draws tabs across the top, since the desktop draws a stored Top as the task list. Its stored value is kept, so an older layout still loads, and it no longer marks the Tabs card changed.
     `Side tab view` picks between two pictures of the strip drawn from the real rows and the sample agents, one with the open task's live agents under its tab and one without.
-    It is disabled while the tabs are at the top - "Set Placement to Left or Right to use this.", which the canvas chip says too - and `Tab overflow` is disabled while they sit at a side - "Set Placement to Top to use this."; each stored value is kept.
+    It is disabled while the tabs are at the top - "Set Placement to Left or Right to use this.", which the canvas chip says too; its stored value is kept.
+    The desktop's expanded task list draws neither view: only the collapsed rail and the phone layout's strip draw the Activity view's sections.
     In the editor its canvas part is the live agents list under the sample tab: hovering or pressing the row lights or rings that list (ghosted while the value is Tabs only), a press on the list selects the row, and with no room for the list the canvas chip on the strip says why.
     The Sidebar card opens with **`Side`** (`arrangement.sidebarSide`: Left or Right), then **`Collapsed in new tasks`** (`arrangement.sidebarStartCollapsed`, off by default: what a task tab with no collapse record of its own opens with; a tab the user has collapsed or expanded keeps its own `mainCollapsedByTabId` entry, so the switch never moves a tab already arranged), and ends with **`Readings on agent rows`**.
     Chat opens with **`Reading width`** and, under it, **`Wide column width`**, which stays in place while Comfortable, disabled with "Set Reading width to Wide to use this." (C5); the column is never wider than the pane it is in.
@@ -2393,7 +2387,8 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     The page's filter and the dock's filter both match these rows by their own label and keywords, so "vertical tabs" finds `Placement` there as it does in Settings search.
     The installed mobile app withholds every desktop-layout row; a narrow browser tab keeps them with "Applies on wider windows.".
     The Tabs card was called "Top bar"; its id is still `topBar`, and search still finds it by "top bar" and "title bar".
-    Wherever a label names the place, it is the tab strip: "Tab strip - left of the tabs", a reading's `Position` of Status bar or Tab strip, and "Tab strip, left" in the index.
+    Wherever a label names the place, it is the tab strip: a reading's `Position` of Status bar or Tab strip, and "Tab strip, left" in the index.
+    No strip draws Home, so its row says "When no task is open": Shown decides where closing the last task lands, whether the Home command opens Home, and what shows with no task open.
   - **Composer, Chat and Sidebar details.**
     The phone layout's toolbar lists are what it draws, unordered: Attach on the left, Model (Reasoning control; Style applies on wider windows) and the Microphone on the right; a list with no member is not drawn.
     Model's Style and Reasoning control say they matter only for models with several effort levels; the Compact conversation button says it shows only for harnesses that can compact.
@@ -3168,12 +3163,21 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   candidates - the host-bundled binary, the binary auto-detected on PATH
   (shown by its real absolute path), and any custom paths the user added
   (deletable). The radio picks the active binary; "Add custom path" reveals an
-  inline input with a live `--version` probe. For Antigravity that button is
-  HELD (disabled, the reason as its tooltip): its agent runs as the ACP server
-  its managed pack ships with a companion, and the `agy` CLI users reach for is
-  a different program. `providerSupportsCustomCliPath` mirrors the host's id
-  check of the same name, which refuses the write and reads a path saved
-  earlier as absent. The rail + config area fills the
+  inline input with a live `--version` probe (`providers.detectVersion@1.1`
+  names the provider: for Antigravity the host runs the save's own `agy`
+  identity check, and a path the save would refuse previews that refusal,
+  never a "Detected" version; the picker's floors below do not include
+  `providers.detectVersion@1.1`, and a host that answers only `@1.0` returns
+  no refusal, so its preview is the plain probe and the refusal arrives at the
+  save). A refused save toasts the host's reason after
+  "Couldn't add custom CLI path.". For Antigravity, personal hosts
+  satisfying `ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS` (`providers.list@10.17`,
+  `providers.setSelection@2.4`, `providers.addCustomPath@2.2`,
+  `providers.removeCustomPath@2.2`, `providers.ensurePack@1.1`) manage the `agy`
+  CLI (`antigravity-cli` pack, PATH `agy`, and verified custom `agy >= 1.5.23`
+  paths stored under `antigravityCli` without affecting `agy_acp_server`), and
+  retry targets only `antigravity-cli`; on older hosts or team computers that
+  button stays HELD (disabled, the reason as its tooltip). The rail + config area fills the
   settings scroll container's height (via the shell's `fillHeight`, capped by
   `bodyClassName` max-height) so switching providers never resizes it; the
   config pane - not the outer overlay - owns the scroll, and the height follows
@@ -3183,7 +3187,9 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   example Codex/Claude email and subscription label). The selected managed profile
   exposes Details, conditional Sign in and Manage profile inline; the tool's own
   login exposes its applicable Sign in, Retry or Sign in to use everywhere
-  inline. Backed by the host
+  inline. Every profile's on/off switch, the tool's own login included, shows
+  wherever the host takes `providers.setProfileEnabled`; the provider's own
+  switch waits on an enabled profile only beside a managed one. Backed by the host
   `providers.*` RPC (`providers.list` / `providers.setSelection` /
   `providers.addCustomPath` / `providers.removeCustomPath` /
   `providers.setEnabled` / `providers.detectVersion` /
@@ -3296,7 +3302,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       object, silently taking MCP/Plugins/Skills with it. `general` displays
       as **"CLI & Args"**. `usage` displays as **"Profiles & Limits"**
       (`PROVIDER_TAB_LABELS`). Antigravity uses the same `usage` ID with the
-      label **"Profiles"** because `isProviderUsageAllowed` excludes it.
+      label **"Profiles"** and shows usage when the host supports it.
     - **`account` is CLIENT-ONLY and deliberately not in the wire enum.** It is
       derived from `state.apiKey.supported` alone. The API key and the
       profile/limits surfaces answer different questions ("how does this
@@ -3374,7 +3380,8 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     where the provider's CLI or SDK has a switch for it (Claude, Codex,
     OpenCode and its derivatives, Kilo, Copilot, Cursor, Droid, Grok, Qwen,
     Antigravity) and, for every provider, tells the agent in its system prompt
-    to delegate through Traycer agents instead. Persisted as `nativeSubagents`
+    to delegate through Traycer agents instead. For Antigravity, turning this
+    off applies only to accounts added in Traycer. Persisted as `nativeSubagents`
     in `provider-overrides.json` via `providers.setNativeSubagents`
     (`useProvidersSetNativeSubagents`, invalidates only `providers.list`),
     read back as the row's `nativeSubagents` from `providers.list@10.5`. Drawn
@@ -3458,8 +3465,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     in flight and settles on `set`'s echo. A change applies from the chat's
     next message: the deny list and settings are part of the options
     signature, so the next turn restarts the kept-alive query.
-  - **Chats started by agents** (Claude Code only). Use memories in chats
-    started by agents defaults off and applies when provider memories are on.
+  - **Agents started by another agent** (Claude Code only). The memory switch defaults off and applies when provider memories are on.
     Use a shorter skill list defaults on and shows fewer skill descriptions
     and turns off Slack and document skills. Both apply when the session
     next starts. The controls are available on hosts that support them.
@@ -3616,7 +3622,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   - **API-key providers (Cursor).** Cursor authenticates with an API key rather
     than a CLI login, so it renders an `ApiKeySection` (masked input +
     Save/Clear) when `state.apiKey.supported` — **as the body of Account**
-    (`ProviderApiKeySection` inside `CredentialsManagedInAccountOr`). Cursor
+    (`ProviderApiKeySection`). Cursor
     also has a usage tab; that tab does not hold the key. The key used to sit ABOVE the tab
     bar as its own pre-tab region, which put a provider's only real setting
     outside the tabs that were supposed to hold its settings. Nothing renders
@@ -4462,11 +4468,19 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   `permissions-settings.definitions.ts`: one group per tab, which anchors on
   that tab's TRIGGER, plus contributor groups for everything inside a tab (see
   § Search, "Gated on the SELECTED HOST").
+  A selected environment uses the same tab layout: a Team's Rules contains its
+  versioned approval policy and Browser reads the selected configuration item. Judge
+  appears only while this device's reachable physical computer is proved to run that
+  environment. Local retains the computer's account Rules and Activity; a
+  matching Personal computer retains those existing account-scoped paths. With
+  no matching Personal computer, the empty Rules tab is hidden.
+  Personal stays read-only when that physical computer's ownership is unknown,
+  including when an unenrolled desktop is absent from the registry.
   - **The page is laid out for the scope rule.** Modes is application-scoped and
     renders with no host at all. Browser is the configuration's switch, read
     through the ambient binding `EnvironmentHostBinding` re-provides, and its
     group answers for itself when the host cannot, so it is not gated either.
-    Judge, Rules and Activity are per machine, and
+    On a Local pick, Judge, Rules and Activity are per machine, and
     `HostScopeGate` wraps each of their BODIES, never the page, so the tab bar
     is always drawn (see "Scope: the organising idea"). Inside the gate, each
     body sits behind `AutoModeHostGate` (`permissions/auto-mode-host-gate.tsx`),
@@ -5116,15 +5130,11 @@ min`): "The judge didn't finish in time, so it's asking you instead."
   - **Browser** (`panels/browser-agent-access-group.tsx`, anchor
     `permissions-tab-browser`) holds the one switch **Let agents use the
     in-app browser**, read and written through `config.browser.get` /
-    `config.browser.set` on a host pick and through the configuration item
-    `browser_agent_access` on a team. Its words - "browser agent access",
+    `config.browser.set` on a Local pick and through the selected environment's
+    configuration item `browser_agent_access` otherwise. Its words - "browser agent access",
     "playwright", "mcp" - live on the tab trigger, because the switch's own
     section (`browser-agent-access.definitions.ts`) is retired and never
-    offered. A team's Permissions has no tabs, so there the same group is a
-    region below the policy (`TeamPermissions`' children), and the tab's
-    anchor sits on that region instead, so a search result still scrolls to
-    the switch. The host page never renders that wrapper: its trigger stays
-    the anchor's one target.
+    offered. The Browser tab's trigger carries the search anchor on every pick.
 
 - `Agents` (section id `agents`, route `/settings/agents` - both kept as
   compatibility identifiers), tabs Selection guide and Definitions. Selection
@@ -5135,9 +5145,8 @@ min`): "The judge didn't finish in time, so it's asking you instead."
   provider-native subagents, which follow the provider's configuration and have
   no separate Traycer agent IDs. OpenCode's native task uses the named agent's
   configured model, or inherits the parent model when none is configured. The
-  page description is "How agents are picked, and the agents each coding agent
-  can start." The Selection guide tab captions what the guide is for, and the
-  editor is headed "Agent selection guide". The native-subagent distinction
+  page description is "How agents are picked." A caption says what the guide
+  is for, and the editor is headed "Agent selection guide". The native-subagent distinction
   stays in the shared guide output and the host prompt; it is not a second page
   description. The host prompt also describes the existing
   `traycer_list_harness_models` → `traycer_create_agent` (explicit `harnessId`
@@ -6682,14 +6691,11 @@ set-state-in-effect` forbids the effect form, and an effect would also
   show Not billing.
   Installation omits the other rate during transitions.
 
-  The header offers one primary action and one More menu. A sandbox's existing
-  lifecycle verbs move here from the former sandbox card: Suspend while awake,
-  Resume while suspended, Start while stopped, or Repair setup when settings
-  did not apply. Other verbs, including Destroy, live in More alongside host
-  maintenance. An out-of-credits sandbox keeps only Destroy. Ordinary hosts
-  offer Update now when due or Make active; maintenance remains in More.
-  Update now uses the same installation gates and callback as the Updates body
-  formerly did and appears exactly once. CLI-floor remedies remain in Updates.
+  The header offers Update now when due and Active or Activate where the host
+  can be selected. A sandbox also offers its lifecycle action: Suspend while
+  awake, Resume while suspended, Start while stopped, or Repair setup when
+  settings did not apply. Other lifecycle and maintenance actions are in More.
+  CLI-floor remedies stay on Updates.
 
   Exceptions sit below the state: offline, update required, settings failure,
   out of credits with whose credits ran out and the removal date, withdrawal and update progress.
@@ -6708,8 +6714,7 @@ set-state-in-effect` forbids the effect form, and an effect would also
   Out of credits sits beside a frozen sandbox's lifecycle state. The separate
   Runs line is gone.
 
-  Tabs follow immediately: **Installation · Updates · Access and setup ·
-  Data · Ports**, then **Secrets** and **Costs** only when the host is a
+  Tabs follow immediately: **Installation · Updates · Data · Ports**, then **Secrets** and **Costs** only when the host is a
   sandbox, then **Mobile simulators**. A sandbox
   host's Installation opens with a titled **Sandbox** group (size, region
   when known, the other rate — awake rate while resting, storage rate
@@ -6771,61 +6776,6 @@ set-state-in-effect` forbids the effect form, and an effect would also
     rule), so a half-typed retention limit survives a look at Updates; an
     unvisited one is never mounted, and visited tabs reset when the page
     closes or the host changes.
-  - **Access and setup** (`host-overview-access-tab.tsx`, tab id `access`).
-    The picked host's own access and setup, read
-    through that host (`environment.status`, re-read every 5 s while open, and
-    on the move's own pace while a move into Personal is still running). A
-    host without the method shows only "Update this host to use your
-    settings."; an unreachable one says its values need a connection. Top to
-    bottom, each only while it applies:
-    1. **"Your settings moved to Personal. Review what changed."** once setup
-       is done and a notice came from the move (`source: "migration"`), with
-       Review (opens Secrets) and Dismiss. Dismissed
-       per host on this desktop (`useHostAccessPromptsStore`).
-    2. **Finishing setup** from `environment.status.setup {stage, state}`:
-       Registering this host, Moving this host's settings to Personal,
-       Applying your settings, each marked done, running or waiting, with
-       "Step 2 of 3". Stalled or failed reads "Setup stopped while <step>."
-       (a failed move: "Moving this host's settings to Personal failed.")
-       with Retry (`environment.setup.retry`). Gone once done, and absent
-       while the state is `awaiting_consent`: the computer runs its own
-       settings until the person moves it, with no deadline, so nothing is
-       being set up.
-    3. **Remote access** (`host-scope/remote-access-section.tsx`): On ("Other
-       devices and agents signed in to your account can reach this
-       computer."), Off ("Other devices and agents can't reach this computer.
-       Your settings still reach it."), and Turning off ("Other devices and
-       agents are being disconnected.") with a spinner. Turn on (and the
-       question's On) is the app's own call to authn on the person's sign-in
-       (`PUT /api/v3/hosts/:hostId/remote-access`), then one
-       `host.status.refresh` to that computer, whose failure is silent; the
-       section then reads `environment.status`. Turn off is
-       `host.remoteAccess.set@2.0` to that computer; once it is taken, the
-       section says Turning off until the host's status reports `off`
-       (`shownRemoteAccess`), even when a status read still says `on`. On a team's computer the wording names team members and agents.
-       Its switch is outside the otherwise read-only team sections and is
-       offered only when the bound team's current role is admin or editor,
-       using the host's binding and the environment list, not the selected
-       settings page. A Viewer, an unknown role or a failed role read offers
-       no switch. A
-       refused change is shown inline and does not mark the question answered
-       or change the displayed state.
-    4. **Terminal account**, one row per provider with an ambient profile,
-       visibly labelled by provider name with Terminal account beneath it, with
-       its switch named
-       "<Provider> terminal account" for screen readers,
-       under "This computer's own sign-in, which stays on this computer. Sign
-       in on Providers to use one everywhere." for this computer, or the named
-       computer form otherwise, on both personal and team computers, with a switch over
-       `providers.setProfileEnabled` (`profileId: "ambient"`). No rename: no
-       wire method renames a profile.
-    5. **This host's own values** (`environment.localOverrides`): each value
-       kept on this host only, with Edit (`config.env.localOverride.set`, with
-       the executable-write grant) and Clear, under "Agents started after a
-       change use the new value; restart the host for the host itself to
-       pick it up."
-       On a team's host these sections remain read-only (`inert`) under "These
-       settings belong to <team>." Remote access is the separate exception above.
   - **The notices strip, top to bottom, drawing only what applies**
     (`host-overview-notices.tsx`, between the header and the tab bar; its
     decisions are in `host-overview-status-model.ts`, and the panel resolves
@@ -6878,19 +6828,18 @@ set-state-in-effect` forbids the effect form, and an effect would also
        says it with Force update…, and while the host can't be reached,
        because it names live work. Its confirm and its refusal when the work
        changes under the open dialog are unchanged.
-       The unanswered Remote access question lives in Access and setup's Remote
-       access row only on a person's computer with remote access off: Allow other
-       devices and agents on your account to reach this computer?, with On and
-       Not now. A computer already on never asks, and a team's computer never
-       asks. Once answered, the same row shows On, Off or Turning off. The answer
-       is remembered for this computer on this desktop across transfer to a team
-       and return: it records the person's earlier answer, not permission to
-       change the team's switch. It no longer occupies the header.
        `HostEnvironmentSection` mounts the standard Settings row described above.
        The settings source (`panels/host-overview-settings-card.tsx`) uses the
        existing personal/local choices, move sheet and stop-sharing confirmation.
        Progress replaces the description while a move runs or has stopped, with
-       the select disabled. Details retains dates and the sharing history. A team
+       the select disabled. A give to a team does the same in every window
+       that shows the computer: "Giving this computer to <team>", from
+       `status.move`'s target and the environment list's name for it. One that
+       stopped leaves the row as it was, with "Giving this computer to <team>
+       was not finished." under it until the status shows another attempt. A
+       give dialog open in a window that did not start the give is replaced by
+       `GiveUnderWayDialog`, which closes by itself once an owner read names
+       the team. Details retains dates and the sharing history. A team
        source stays visible in the disabled select and the row says "Runs <label>", the same label the select shows, as "Runs Personal" does. Transfer choices appear only
        when a host supports them. A sandbox retains its known source in the same
        disabled control while its host is unreachable, with "Runs <label>" when the source is a team.
@@ -7846,10 +7795,9 @@ set-state-in-effect` forbids the effect form, and an effect would also
   - **Danger zone** (`host-scope/host-danger-zone.tsx`) contains only removal:
     Remove Traycer (local CLI bridge, local host only, never gated on
     reachability), or **Remove from account** (an account write, remote +
-    registered only). A sandbox host is never removed here: one short line
-    points to More in the header to destroy it. Its membership follows the
-    sandbox's lifecycle and the account refuses account removal. Without a
-    removal action or sandbox instruction, the group is absent.
+    registered only), or **Destroy** (the sandbox lifecycle action, with its
+    typed-name confirmation). The group is absent when no removal action is
+    available.
     The account removal action is NEVER called "deregister" in copy - this app
     already uses that word for OS-SERVICE deregistration on the same tab,
     and two destructive controls sharing a verb is how someone reaches for the
@@ -8072,6 +8020,24 @@ level`, `Host log level` and the host's log tails described the selected host.
     owner of the presentation across the dashboard AND both ticket-12 scoped
     dialogs (epic + chat) - see that file's own doc comment for the current
     rule, not this one, so the rule can't fragment across two descriptions.
+  - **Usage belongs to an environment** (`host.usage.summary@3.0`'s `owner`).
+    Every member of an environment reads its usage; usage from a computer in
+    no environment is the person's alone. The dashboard's read is
+    account-wide, which must name one owner, so it carries a **"Usage for"
+    picker** (`usage-owner-picker.tsx`) beside the window and host controls:
+    each environment from the app's `environment.list` read (Personal, then
+    teams by name), then "No environment". There is no "all" entry. It opens
+    on the environment the active host is in now, read the way
+    `useHostOwnEnvironment` reads it (`use-usage-owner-control.ts`). The
+    reads wait only while one of those reads is in flight. A host in no
+    environment, or a read that failed, was refused or cannot run, opens it
+    on "No environment" rather than holding the dashboard on an answer that
+    is not coming. Against a host below `@3.0` the picker
+    is hidden and the reads send `{ kind: "none" }`, because the downgrade
+    refuses an environment owner. The epic and chat dialogs send a `null`
+    owner: every owner the viewer can read in that task or chat. An exported
+    image names the owner's kind in its subheading ("Personal", "Team" or
+    "No environment"), never a team's own name; a hidden picker names none.
 
 - `Delete account` (`panels/delete-account-settings-panel.tsx`,
   `/settings/delete-account`, last in the **Account** group) **Installed mobile
@@ -8349,6 +8315,15 @@ construction, not by assumption:
 The settings surface is a real local settings shell; every row is wired into
 runtime behavior. The previously-inert Language, Speed, Show in menu bar, and
 Default workspace mode rows were removed.
+
+- **Antigravity per-account native tabs (`antigravity-account-scope-bar.tsx`)**:
+  Local Antigravity `MCP`, `Plugins`, and `Skills` tabs carry an explicit
+  account selector (`{ kind: "terminal" }` vs `{ kind: "managed", profileId }`)
+  synchronized with `ProviderDetail`'s `selectedProfileId`, disclose shared
+  `~/.gemini` writes when the Terminal account is selected, render `Skills`
+  read-only when the selected account uses the legacy server runtime, and gate
+  tab visibility + pre-send dispatch on `providers.list@10.16` and
+  `providers.nativeMutate@1.6`.
 
 ## Maintenance Note
 

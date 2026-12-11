@@ -64,7 +64,7 @@ describe("cloud-chat visibility mutations are optional, not floor", () => {
   );
 
   it.each(VISIBILITY_METHODS)(
-    "%s advertises on the optional manifest at 1.0, not the floor manifest",
+    "%s advertises its current minor on the optional manifest, not the floor manifest",
     (method) => {
       const split = splitConnectionManifest(
         hostRpcRegistry,
@@ -73,7 +73,7 @@ describe("cloud-chat visibility mutations are optional, not floor", () => {
       );
       expect(split.optionalManifest[method]).toEqual({
         major: 1,
-        minor: 0,
+        minor: method === "epic.setCloudChatVisibility" ? 1 : 0,
       });
       expect(split.manifest[method]).toBeUndefined();
     },

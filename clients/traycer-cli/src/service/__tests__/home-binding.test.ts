@@ -1,3 +1,4 @@
+import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -354,7 +355,11 @@ describe("withServiceHomeBinding for another home", () => {
   it("refuses start before recording or invoking the backend", async () => {
     const { backend, calls } = recordingBackend();
     await expectRefusal(
-      () => withServiceHomeBinding(backend, () => false).start(label),
+      () =>
+        withServiceHomeBinding(backend, () => false).start(
+          label,
+          traycerDataRoot(),
+        ),
       "service start",
     );
     expect(calls).toEqual([]);
@@ -479,7 +484,7 @@ it("passes every service method unchanged when the manager runs this home", asyn
   await controller.takeoverDesktopRegistration(label);
   await controller.retireCompetingRegistration(label);
   await controller.uninstall(uninstallOptions());
-  await controller.start(label);
+  await controller.start(label, traycerDataRoot());
   await controller.restart(label);
   await controller.stopForRestart(label, { force: false });
   await controller.relaunchAfterRestart(label, { forcedRecycle: false });

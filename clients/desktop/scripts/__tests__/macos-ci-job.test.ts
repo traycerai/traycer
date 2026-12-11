@@ -56,7 +56,7 @@ const sharedFile = path.join(
 function filterKeeps(paths: ReadonlyArray<string>): ReadonlyArray<string> {
   const { status, stdout } = spawnSync(
     "awk",
-    [firstGroup(/\| awk '([\s\S]*?)'/)],
+    [firstGroup(/macos-packaging-changes:[\s\S]*?\| awk '([\s\S]*?)'/)],
     { input: `${paths.join("\n")}\n`, encoding: "utf8" },
   );
   expect(status).toBe(0);
@@ -180,6 +180,9 @@ describe("the macOS job's filter", () => {
         "clients/mobile/package.json",
         "clients/traycer-cli/src/index.ts",
         "protocol/src/host/rpc/registry.ts",
+        "protocol/src/common/artifact-path.ts",
+        "protocol/src/persistence/chat-transcript/read-range.ts",
+        "protocol/src/host/agent/gui/browser-tools.ts",
         "protocol/src/config/__tests__/adversarial-store-fuzz.test.ts",
         "patches/@tiptap%2Fcore@3.30.1.patch",
         "nx.json",

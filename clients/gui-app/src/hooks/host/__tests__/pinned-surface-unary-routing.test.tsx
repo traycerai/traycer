@@ -1,3 +1,4 @@
+import { stableTestHostRequester } from "@/lib/host/test-support/stable-host-requester";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement, type ReactNode } from "react";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
@@ -61,7 +62,7 @@ vi.mock("@/lib/host/runtime", () => ({
   // The AMBIENT client, pinned to host A. Any hook still reading this instead
   // of its own `hostId` lands on A, which is the whole point of the fixture.
   useHostClient: () =>
-    getSpine().createRequesterForHostId(mockLocalHostEntry.hostId),
+    stableTestHostRequester(getSpine(), mockLocalHostEntry.hostId),
 }));
 
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({

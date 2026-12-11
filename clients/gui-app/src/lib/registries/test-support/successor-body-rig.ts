@@ -35,14 +35,17 @@ import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { registerRecordingBodyEditorHandoff } from "@/lib/registries/test-support/recording-body-editor-handoff";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { __setEpicRuntimeWorkerFactoryForTests } from "@/lib/registries/epic-runtime-worker-factory-slot";
 import {
   defaultTestEpicSessionEnvironment,
   installTestEpicSessionEnvironment,
   openTestEpicTab,
+  type TestEpicSessionEnvironment,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { RETURN_TO_TARGET_STABILITY_MS } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import { fakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
 import {
   assertTestFixture,
@@ -88,6 +91,7 @@ export interface ProofBodyLane {
     extras: {
       readonly publishedSeq?: number;
       readonly seedCoverage?: ArtifactSeedCoverage;
+      readonly readOnly?: true;
     },
   ): void;
   docUpdate(
@@ -101,6 +105,7 @@ export interface ProofBodyLane {
     doc: Y.Doc,
     extras: { readonly publishedSeq?: number },
   ): void;
+  refuseNotFound(): void;
   /** The stream loses its connection, or gets it back. */
   setStatus(status: ConnectionStatus): void;
 }
@@ -116,6 +121,7 @@ export interface ProofTaskSession {
 export interface ProofSpy {
   readonly sessions: ProofTaskSession[];
   readonly workers: InProcessEpicRuntimeWorker[];
+  readonly workerFaults: Array<(message: string) => void>;
 }
 
 type FrameSender = (
@@ -199,7 +205,7 @@ function scriptedStreams(
  * session at that index.
  */
 function installProofSpy(minorOf: (sessionIndex: number) => number): ProofSpy {
-  const spy: ProofSpy = { sessions: [], workers: [] };
+  const spy: ProofSpy = { sessions: [], workers: [], workerFaults: [] };
   __setEpicRuntimeWorkerFactoryForTests(() => {
     const own: { current: ProofTaskSession | null } = { current: null };
     const ensureSession = (): ProofTaskSession => {
@@ -257,6 +263,9 @@ function installProofSpy(minorOf: (sessionIndex: number) => number): ProofSpy {
                 docGuid,
                 stateVectorBase64: encodeDocStateVectorBase64(doc),
                 ...published(extras.publishedSeq),
+                ...(extras.readOnly === true
+                  ? { readOnly: true as const }
+                  : {}),
                 ...(extras.seedCoverage === undefined
                   ? {}
                   : { seedCoverage: extras.seedCoverage }),
@@ -281,6 +290,17 @@ function installProofSpy(minorOf: (sessionIndex: number) => number): ProofSpy {
                 docGuid,
                 coverageStateVectorBase64: encodeDocStateVectorBase64(doc),
                 ...published(extras.publishedSeq),
+              },
+              null,
+            ),
+          refuseNotFound: () =>
+            send(
+              {
+                kind: "unavailable",
+                ...base,
+                code: "artifactNotFound",
+                reason: "The artifact is not in the task",
+                terminal: true,
               },
               null,
             ),
@@ -317,7 +337,12 @@ function installProofSpy(minorOf: (sessionIndex: number) => number): ProofSpy {
     };
     const worker = createInProcessEpicRuntimeWorker(factories);
     spy.workers.push(worker);
-    return worker.createWorker();
+    return {
+      ...worker.createWorker(),
+      onWorkerFault: (listener) => {
+        spy.workerFaults.push(listener);
+      },
+    };
   });
   return spy;
 }
@@ -328,12 +353,17 @@ function installProofSpy(minorOf: (sessionIndex: number) => number): ProofSpy {
  */
 function installProofTransports(
   minorOfOpening: (hostId: string, opening: number) => number,
+  resolveHostClient:
+    | TestEpicSessionEnvironment["resolveHostClient"]
+    | undefined,
 ): Map<string, number> {
   // What each host agreed on its current connection.
   const hostMinors = new Map<string, number>();
   const openings = new Map<string, number>();
+  const environment = defaultTestEpicSessionEnvironment();
   installTestEpicSessionEnvironment({
-    ...defaultTestEpicSessionEnvironment(),
+    ...environment,
+    resolveHostClient: resolveHostClient ?? environment.resolveHostClient,
     openTransport: (hostId) => {
       const transport = fakeDurableStreamTransports().opener(hostId);
       const opening = openings.get(hostId) ?? 0;
@@ -477,6 +507,9 @@ function stateSnapshot(authorityEpoch: string, artifactId: string) {
 export interface ProofServer {
   readonly hostId: string;
   readonly minor: number;
+  readonly authorityEpoch: string;
+  readonly stateLane: EpicStateStreamCallbacks;
+  readonly statusLane: EpicStatusStreamCallbacks;
   /** The document guid its stream serves. */
   readonly guid: string;
   /** The server's own copy of the document. */
@@ -517,6 +550,7 @@ export type OpenedCopy = {
   /** The position it states on its answers; none by default. */
   readonly answerPosition?: number;
   readonly answers?: boolean;
+  readonly retainDocumentIdentity?: true;
 } & (
   | {
       readonly paragraphs: readonly string[];
@@ -535,6 +569,10 @@ export interface ProofScenarioOptions {
    */
   readonly openedByApp: ReadonlyMap<number, OpenedCopy>;
   readonly hosts: readonly ProofHost[];
+  /** Scripted unary requester for each server, published by the controller. */
+  readonly resolveHostClient?: TestEpicSessionEnvironment["resolveHostClient"];
+  /** Advertise a cloud-backed task in the status lane for comment-room tests. */
+  readonly cloudDurability?: boolean;
   /** Paragraphs of the first server's seed. */
   readonly seed: readonly string[];
   /** The position the first server states on its seed, or none. */
@@ -545,6 +583,10 @@ export interface MoveOptions {
   /** The server's copy: its seed once the app opens a stream. */
   readonly seed: Y.Doc;
   readonly seedPosition: number | undefined;
+  /** A loaded state snapshot with neither the artifact record nor its tombstone. */
+  readonly omitArtifactRecord?: boolean;
+  /** Leave a successor document request unanswered while its metadata is absent. */
+  readonly deferBodySeed?: boolean;
   /** A server that comes back keeps its document guid and its epoch. */
   readonly sameAs?: ProofServer;
   /** The seed carries a receipt: a snapshot of this server's copy as it is now. */
@@ -596,6 +638,7 @@ export interface ProofScenario {
   reconnect(server: ProofServer): void;
   /** The server's task status fails for good: its status lane closes with a fatal that is not retryable. */
   fail(server: ProofServer): void;
+  retryAfterWorkerFault(server: ProofServer): void;
   /**
    * A server that lost its connection is back on the same session, maybe at
    * another minor and with another copy: the connection and the streams open
@@ -613,6 +656,12 @@ export async function openProofScenario(
   options: ProofScenarioOptions,
 ): Promise<ProofScenario> {
   const { name, hosts } = options;
+  const statusSnapshot = (epoch: string) => {
+    const frame = poolStatusLaneSnapshot(epoch);
+    return options.cloudDurability === true
+      ? { ...frame, durability: "cloud" as const }
+      : frame;
+  };
   const first = hosts.at(0);
   assertTestFixture(first, "expected a first host");
   const epicId = `epic-${name}`;
@@ -633,7 +682,7 @@ export async function openProofScenario(
   const hostMinors = installProofTransports((hostId, opening) => {
     const appearances = hosts.filter((host) => host.hostId === hostId);
     return (appearances.at(opening) ?? appearances.at(-1) ?? first).minor;
-  });
+  }, options.resolveHostClient);
   const computers = [
     ...new Set(
       hosts.map((host) => host.hostId).filter((id) => id !== POOL_HOST_ID),
@@ -648,6 +697,7 @@ export async function openProofScenario(
     })),
     savedPick: computers.at(0) ?? null,
     readyComputers: first.hostId === POOL_HOST_ID ? [] : [first.hostId],
+    authenticatedSessions: true,
   });
   openTestEpicTab(tabId, epicId, "Proof task");
   getEpicSessionController().attachSurface(epicId, tabId);
@@ -658,7 +708,11 @@ export async function openProofScenario(
     handle: OpenEpicStoreHandle | null;
     release: () => void;
     closed: boolean;
-  } = { handle: null, release: () => undefined, closed: false };
+  } = {
+    handle: null,
+    release: () => undefined,
+    closed: false,
+  };
   const followTile = (): void => {
     if (tile.closed) return;
     const current = registry.peek(epicId);
@@ -670,6 +724,34 @@ export async function openProofScenario(
       .getState()
       .acquireArtifactBodyLease(artifactId);
     const unmount = shownBy.observeMountedBody?.(artifactId);
+    let unregisterHandoff: (() => void) | null = null;
+    let unsubscribeForBody: (() => void) | null = null;
+    let registering = false;
+    const ensureHandoff = (): boolean => {
+      if (unregisterHandoff !== null) return true;
+      if (registering) return false;
+      if (shownBy.store.getState().getArtifactFragment(artifactId) === null)
+        return false;
+      registering = true;
+      try {
+        const registration = registerRecordingBodyEditorHandoff(
+          shownBy,
+          artifactId,
+          () => true,
+        );
+        unregisterHandoff = () => registration.unregister();
+        unsubscribeForBody?.();
+        unsubscribeForBody = null;
+        return true;
+      } finally {
+        registering = false;
+      }
+    };
+    if (!ensureHandoff()) {
+      const subscribe = shownBy.store.subscribe;
+      unsubscribeForBody = subscribe.call(shownBy.store, ensureHandoff);
+      ensureHandoff();
+    }
     const stopWriter = shownBy.registerBodyWriter?.(
       artifactId,
       () => undefined,
@@ -677,10 +759,13 @@ export async function openProofScenario(
     tile.handle = shownBy;
     tile.release = () => {
       stopWriter?.();
+      unsubscribeForBody?.();
+      unregisterHandoff?.();
       unmount?.();
       releaseLease();
     };
     releasePrevious();
+    ensureHandoff();
   };
   onTestFinished(() => tile.release());
   const shownTexts = (): string[] | null => {
@@ -698,6 +783,8 @@ export async function openProofScenario(
     readonly seedPosition: number | undefined;
     readonly sameAs: ProofServer | undefined;
     readonly receiptFrom: Pick<ProofServer, "guid" | "doc"> | undefined;
+    readonly omitArtifactRecord?: boolean;
+    readonly deferBodySeed?: boolean;
   }
   interface ServerRecord {
     readonly server: ProofServer;
@@ -707,6 +794,7 @@ export async function openProofScenario(
     doc: Y.Doc;
     seedPosition: number | undefined;
     readonly seedCoverage: ArtifactSeedCoverage | undefined;
+    readonly deferBodySeed: boolean;
     seeded: boolean;
     taken: number;
   }
@@ -732,7 +820,7 @@ export async function openProofScenario(
     for (const record of records) {
       const { server } = record;
       const lane = streamOf(record);
-      if (lane === null) continue;
+      if (lane === null || record.deferBodySeed) continue;
       if (!seededLanes.has(lane)) lane.setStatus("open");
       if (!record.seeded || !seededLanes.has(lane)) {
         record.seeded = true;
@@ -783,9 +871,12 @@ export async function openProofScenario(
           ? copy.paragraphs
           : textOf(previous.doc, artifactId);
       const { server } = await openSession(index, {
-        seed: bodyDoc(artifactId, paragraphs, 6700 + index),
+        seed:
+          copy.retainDocumentIdentity === true
+            ? previous.doc
+            : bodyDoc(artifactId, paragraphs, 6700 + index),
         seedPosition: copy.seedPosition,
-        sameAs: undefined,
+        sameAs: copy.retainDocumentIdentity === true ? previous : undefined,
         receiptFrom: "savedByPrevious" in copy ? previous : copy.receiptFrom,
       });
       server.answerPosition = copy.answerPosition;
@@ -827,12 +918,21 @@ export async function openProofScenario(
     seedPosition: move.seedPosition,
     sameAs: move.sameAs,
     receiptFrom: move.receiptFrom,
+    omitArtifactRecord: move.omitArtifactRecord === true,
+    deferBodySeed: move.deferBodySeed === true,
   });
 
   // The session for the next server is open and has had its snapshots.
   const openSession = async (
     index: number,
-    { seed, seedPosition, sameAs, receiptFrom }: SessionSeed,
+    {
+      seed,
+      seedPosition,
+      sameAs,
+      receiptFrom,
+      omitArtifactRecord,
+      deferBodySeed,
+    }: SessionSeed,
   ): Promise<ServerRecord> => {
     const host = hosts[index];
     assertTestFixture(host, "expected a host for this server");
@@ -851,8 +951,13 @@ export async function openProofScenario(
     act(() => {
       status.onConnectionStatus("open", null, null, null);
       state.onConnectionStatus("open", null, null, null);
-      status.onSnapshot(poolStatusLaneSnapshot(epoch), true);
-      state.onSnapshot(stateSnapshot(epoch, artifactId));
+      status.onSnapshot(statusSnapshot(epoch), true);
+      const snapshot = stateSnapshot(epoch, artifactId);
+      state.onSnapshot(
+        omitArtifactRecord === true
+          ? { ...snapshot, artifactRecords: [] }
+          : snapshot,
+      );
     });
     const doc = new Y.Doc();
     doc.clientID = 6002 + index * 10;
@@ -868,10 +973,14 @@ export async function openProofScenario(
         receiptFrom === undefined
           ? undefined
           : snapshotCoverage(receiptFrom.guid, receiptFrom.doc),
+      deferBodySeed: deferBodySeed === true,
       seeded: false,
       taken: 0,
       server: {
         hostId: host.hostId,
+        authorityEpoch: epoch,
+        stateLane: state,
+        statusLane: status,
         get minor() {
           return session.minor;
         },
@@ -978,7 +1087,9 @@ export async function openProofScenario(
         if (previous.hostId === target.hostId)
           authority.loseSession(target.hostId);
         authority.connectComputer(target.hostId);
-        authority.finishReturnDamping();
+        if (hosts.slice(0, index).some((host) => host.hostId === target.hostId))
+          authority.advance(RETURN_TO_TARGET_STABILITY_MS);
+        else authority.finishReturnDamping();
       }
       return (await openSession(index, seedOf(move))).server;
     },
@@ -991,10 +1102,7 @@ export async function openProofScenario(
       const { status } = session;
       act(() => {
         status.onConnectionStatus("open", null, null, null);
-        status.onSnapshot(
-          poolStatusLaneSnapshot(`${record.epoch}-replaced`),
-          true,
-        );
+        status.onSnapshot(statusSnapshot(`${record.epoch}-replaced`), true);
       });
     },
     restart: (server, restart) => {
@@ -1019,7 +1127,7 @@ export async function openProofScenario(
       act(() => {
         status.onConnectionStatus("open", null, null, null);
         state.onConnectionStatus("open", null, null, null);
-        status.onSnapshot(poolStatusLaneSnapshot(record.epoch), true);
+        status.onSnapshot(statusSnapshot(record.epoch), true);
         state.onSnapshot(stateSnapshot(record.epoch, artifactId));
         for (const lane of session.bodyLanes) lane.setStatus("open");
       });
@@ -1047,10 +1155,18 @@ export async function openProofScenario(
       act(() => {
         status.onConnectionStatus("open", null, null, null);
         state.onConnectionStatus("open", null, null, null);
-        status.onSnapshot(poolStatusLaneSnapshot(record.epoch), true);
+        status.onSnapshot(statusSnapshot(record.epoch), true);
         state.onSnapshot(stateSnapshot(record.epoch, artifactId));
         for (const lane of session.bodyLanes) lane.setStatus("open");
       });
+    },
+    retryAfterWorkerFault: (server) => {
+      const record = records.find((entry) => entry.server === server);
+      assertTestFixture(record, "expected a server of this scenario");
+      const fault = spy.workerFaults.at(record.sessionIndex);
+      assertTestFixture(fault, "expected the live runtime fault listener");
+      act(() => fault("test runtime worker exited"));
+      act(() => getEpicSessionController().retry(epicId));
     },
     fail: (server) => {
       const record = records.find((entry) => entry.server === server);

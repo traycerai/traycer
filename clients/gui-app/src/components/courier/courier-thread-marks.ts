@@ -1,0 +1,317 @@
+import { courierSegmentTime } from "@/components/courier/courier-transcript-projection";
+import {
+  courierClockLabel,
+  courierDayLabel,
+} from "@/components/courier/courier-time-label";
+import type { CourierUnseen } from "@/components/courier/use-courier-chat";
+import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
+import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
+
+/**
+ * How a bot's chat groups its conversation, read by the rows it marks. Every
+ * map and set is keyed by what a row already holds (its list key, its message
+ * id, its segment ids), so a row reads its marks without the row model
+ * carrying them.
+ *
+ * A run is consecutive messages of one side on one local day. Each of the
+ * bot's bubbles has a time; a run shows one at its end, under its last bubble
+ * when it ends on one, and under any bubble the next one in the run follows by
+ * more than {@link RUN_BREAK_MS}. The rest show it while hovered. The person's
+ * messages show no time.
+ */
+export interface CourierThreadMarks {
+  /** List key of each message's first item that opens a day, with its label. */
+  readonly dayBefore: ReadonlyMap<string, string>;
+  /** Each bot bubble's time, by {@link courierSegmentKey}. */
+  readonly botBubbleTime: ReadonlyMap<string, CourierBubbleTime>;
+  /** List key of the item each run ends on. */
+  readonly runEnd: ReadonlySet<string>;
+  /**
+   * Of those, a run that ends on a card rather than a bubble, with its time
+   * under that card. A run that ends on the running turn has none until it
+   * ends.
+   */
+  readonly cardRunTime: ReadonlyMap<string, string>;
+  /**
+   * List key of the bot turn holding the first bubble the person had not
+   * seen, which the New divider stands above; `null` for none.
+   */
+  readonly unreadFrom: string | null;
+}
+
+/** What the marks read beside the rows. */
+export interface CourierMarksContext {
+  /** Today's midnight, which the day labels count from. */
+  readonly now: number;
+  /** The bubbles the person had not seen; `null` marks none. */
+  readonly unseen: CourierUnseen | null;
+  /** The bot turns whose pull request cards are drawn after the turn. */
+  readonly endCards: ReadonlySet<string>;
+  /** When the greeting drawn above the first message was sent; `null` for none. */
+  readonly greetedAt: number | null;
+}
+
+/** A bubble's clock time, and whether it shows without a hover. */
+export interface CourierBubbleTime {
+  readonly label: string;
+  readonly shown: boolean;
+}
+
+/** A gap in a run longer than this shows the time of the bubble before it. */
+const RUN_BREAK_MS = 5 * 60 * 1000;
+
+type Side = "you" | "bot";
+
+/** A bubble placed in a run, with the map its time is written to. */
+interface PlacedBubble {
+  readonly times: Map<string, CourierBubbleTime>;
+  readonly key: string;
+  readonly at: number;
+}
+
+interface OpenRun {
+  readonly side: Side;
+  /** List key of the run's last item so far. */
+  anchor: string;
+  time: number;
+  running: boolean;
+  /** The message whose later items move the anchor. */
+  messageId: string;
+  lastBubble: PlacedBubble | null;
+  /** Whether nothing is drawn after its last bubble. */
+  endsOnBubble: boolean;
+}
+
+interface MutableMarks {
+  readonly dayBefore: Map<string, string>;
+  readonly botBubbleTime: Map<string, CourierBubbleTime>;
+  readonly runEnd: Set<string>;
+  readonly cardRunTime: Map<string, string>;
+  unreadFrom: string | null;
+}
+
+export function courierSegmentKey(
+  messageId: string,
+  segmentId: string,
+): string {
+  return `${messageId}:${segmentId}`;
+}
+
+/** The text blocks a bot's turn draws as bubbles. */
+function isBubble(segment: MessageSegment): boolean {
+  return segment.kind === "text" && segment.browserSession === undefined;
+}
+
+function showTime(bubble: PlacedBubble): void {
+  const time = bubble.times.get(bubble.key);
+  if (time !== undefined)
+    bubble.times.set(bubble.key, { ...time, shown: true });
+}
+
+function placeBubble(run: OpenRun, bubble: PlacedBubble): void {
+  const previous = run.lastBubble;
+  if (previous !== null && bubble.at - previous.at > RUN_BREAK_MS) {
+    showTime(previous);
+  }
+  if (Number.isFinite(bubble.at)) {
+    bubble.times.set(bubble.key, {
+      label: courierClockLabel(bubble.at),
+      shown: false,
+    });
+  }
+  run.lastBubble = bubble;
+}
+
+function closeRun(run: OpenRun | null, marks: MutableMarks): void {
+  if (run === null) return;
+  marks.runEnd.add(run.anchor);
+  if (run.side === "you") return;
+  if (run.lastBubble !== null && run.endsOnBubble) {
+    showTime(run.lastBubble);
+    return;
+  }
+  if (run.running || !Number.isFinite(run.time)) return;
+  marks.cardRunTime.set(run.anchor, courierClockLabel(run.time));
+}
+
+function localDayOf(at: number): number {
+  const day = new Date(at);
+  day.setHours(0, 0, 0, 0);
+  return day.getTime();
+}
+
+function openRun(
+  side: Side,
+  anchor: string,
+  at: number,
+  messageId: string,
+): OpenRun {
+  return {
+    side,
+    anchor,
+    time: at,
+    running: false,
+    messageId,
+    lastBubble: null,
+    endsOnBubble: false,
+  };
+}
+
+/** The open run and the latest time shown so far, in render order. */
+interface Walk {
+  run: OpenRun | null;
+  floor: number;
+  /** The bubbles the person had not seen; `null` marks none. */
+  readonly unseen: CourierUnseen | null;
+  /** The bot turns that end on pull request cards drawn after them. */
+  readonly endCards: ReadonlySet<string>;
+}
+
+function rowTime(message: ChatMessage): number {
+  return message.sentAt ?? message.createdAt;
+}
+
+/** The later of two times, either of which may be missing. */
+function later(a: number, b: number): number {
+  if (!Number.isFinite(a)) return b;
+  if (!Number.isFinite(b)) return a;
+  return Math.max(a, b);
+}
+
+/**
+ * When a segment of a bot turn was sent or decided, never earlier than what
+ * the transcript shows before it: a segment the data gives no time takes the
+ * time before it.
+ */
+function segmentTime(segment: MessageSegment, floor: number): number {
+  return later(courierSegmentTime(segment) ?? floor, floor);
+}
+
+/** When a row's first item appears, for the day it opens. */
+function firstItemTime(message: ChatMessage, floor: number): number {
+  if (message.role !== "assistant") return rowTime(message);
+  const start = later(rowTime(message), floor);
+  const first = message.segments.at(0);
+  return first === undefined ? start : segmentTime(first, start);
+}
+
+/**
+ * Walks one bot turn's segments in order, in the bot's run. Each shown message
+ * is its own send, so each bubble takes its own time.
+ */
+function walkTurn(
+  walk: Walk,
+  rowKey: string,
+  message: ChatMessage,
+  marks: MutableMarks,
+): void {
+  walk.floor = later(rowTime(message), walk.floor);
+  if (walk.run === null || walk.run.side !== "bot") {
+    closeRun(walk.run, marks);
+    walk.run = openRun("bot", rowKey, walk.floor, message.id);
+  }
+  const run = walk.run;
+  for (const segment of message.segments) {
+    const at = segmentTime(segment, walk.floor);
+    walk.floor = at;
+    run.time = at;
+    run.endsOnBubble = isBubble(segment);
+    if (isBubble(segment)) {
+      placeBubble(run, {
+        times: marks.botBubbleTime,
+        key: courierSegmentKey(message.id, segment.id),
+        at,
+      });
+      const unseen = walk.unseen;
+      if (
+        marks.unreadFrom === null &&
+        unseen !== null &&
+        at > unseen.after &&
+        at <= unseen.upTo
+      ) {
+        marks.unreadFrom = rowKey;
+      }
+    }
+  }
+  if (walk.endCards.has(message.id)) run.endsOnBubble = false;
+  run.messageId = message.id;
+  run.running = message.runState !== null;
+  run.anchor = rowKey;
+}
+
+/**
+ * Runs and day separators over the rows as the list draws them, in render
+ * order. A system row or a placeholder closes a run. A day separator compares
+ * a message's day with the previous hydrated message's, so a placeholder does
+ * not open a day. A long turn drawn as several items is one message: its
+ * separator goes on its first item and its run's end on its last. A greeting
+ * drawn above the first message already shows its day, so a first message on
+ * that day opens none.
+ */
+export function courierThreadMarks(
+  rows: ReadonlyArray<TranscriptListRow>,
+  context: CourierMarksContext,
+): CourierThreadMarks {
+  const marks: MutableMarks = {
+    dayBefore: new Map(),
+    botBubbleTime: new Map(),
+    runEnd: new Set(),
+    cardRunTime: new Map(),
+    unreadFrom: null,
+  };
+  const walk: Walk = {
+    run: null,
+    floor: Number.NEGATIVE_INFINITY,
+    unseen: context.unseen,
+    endCards: context.endCards,
+  };
+  const now = context.now;
+  let previousMessageId: string | null = null;
+  let previousDay: number | null =
+    context.greetedAt === null ? null : localDayOf(context.greetedAt);
+
+  for (const row of rows) {
+    if (row.kind !== "hydrated") {
+      closeRun(walk.run, marks);
+      walk.run = null;
+      previousMessageId = null;
+      continue;
+    }
+    const message = row.model;
+    if (message.id === previousMessageId) {
+      // A later part of the message the previous item started.
+      if (walk.run?.messageId === message.id) walk.run.anchor = row.key;
+      continue;
+    }
+    previousMessageId = message.id;
+    const first = firstItemTime(message, walk.floor);
+    const day = Number.isFinite(first) ? localDayOf(first) : null;
+    if (day !== null && day !== previousDay) {
+      marks.dayBefore.set(row.key, courierDayLabel(first, now));
+      previousDay = day;
+      closeRun(walk.run, marks);
+      walk.run = null;
+    }
+
+    if (message.role === "assistant") {
+      walkTurn(walk, row.key, message, marks);
+      continue;
+    }
+    const at = rowTime(message);
+    walk.floor = later(at, walk.floor);
+    if (message.role !== "user") {
+      closeRun(walk.run, marks);
+      walk.run = null;
+      continue;
+    }
+    if (walk.run === null || walk.run.side !== "you") {
+      closeRun(walk.run, marks);
+      walk.run = openRun("you", row.key, at, message.id);
+    }
+    const run = walk.run;
+    run.anchor = row.key;
+    run.messageId = message.id;
+  }
+  closeRun(walk.run, marks);
+  return marks;
+}

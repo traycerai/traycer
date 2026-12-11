@@ -119,6 +119,9 @@ export interface RemoteSessionIdentity {
 }
 
 interface CacheEntry {
+  parkRetained: boolean;
+  endParkObservation: (() => void) | null;
+  closeAfterPark: (() => void) | null;
   readonly session: IRemoteSession<
     VersionedRpcRegistry,
     VersionedStreamRpcRegistry
@@ -279,6 +282,45 @@ const KEY_SEPARATOR = "\u0000";
 
 const entriesByKey = new Map<string, CacheEntry>();
 
+/** Only extends the ordinary linger of a matching, already parked socket. */
+export function refreshReturnParks(
+  classify: (identity: RemoteSessionIdentity) => "departed" | "serving" | null,
+): void {
+  for (const entry of entriesByKey.values()) {
+    const use =
+      entry.superseded || entry.identity.authRecovery !== "revalidate"
+        ? null
+        : classify(entry.identity);
+    const release = (): void => {
+      entry.endParkObservation?.();
+      entry.endParkObservation = null;
+      entry.parkRetained = false;
+      const close = entry.closeAfterPark;
+      entry.closeAfterPark = null;
+      close?.();
+    };
+    if (use === "departed") {
+      entry.endParkObservation ??=
+        entry.session.observeRelayPark?.((parked) => {
+          entry.parkRetained = parked;
+          if (!parked) entry.closeAfterPark?.();
+        }) ?? null;
+    } else if (entry.endParkObservation !== null) {
+      // The return event precedes React acquiring the newly serving stream.
+      // Keep retry guarded during that handoff, even after ordinary linger.
+      if (
+        use === "serving" &&
+        entry.closeAfterPark !== null &&
+        entry.session.isReady()
+      ) {
+        entry.lingerTimer ??= setTimeout(release, REMOTE_SESSION_LINGER_MS);
+      } else {
+        release();
+      }
+    }
+  }
+}
+
 /**
  * The map key, and nothing else: every consumer that needs an identity FIELD
  * back reads `CacheEntry.identity` instead of parsing this string, so fields
@@ -329,7 +371,9 @@ export function acquireRemoteSession<
 >(
   identity: RemoteSessionIdentity,
   policy: RemoteSessionAcquirePolicy,
-  createSession: () => IRemoteSession<RpcRegistry, StreamRegistry>,
+  createSession: (
+    hasObserver: () => boolean,
+  ) => IRemoteSession<RpcRegistry, StreamRegistry>,
 ): IRemoteSession<RpcRegistry, StreamRegistry> {
   const key = remoteSessionCacheKey(identity);
   let entry = entriesByKey.get(key);
@@ -363,8 +407,13 @@ export function acquireRemoteSession<
     notifyReadinessChanged();
   }
   if (entry === undefined) {
-    const session = createSession();
+    const session = createSession(
+      () => entry !== undefined && !entry.superseded && entry.refCount > 0,
+    );
     const created: CacheEntry = {
+      parkRetained: false,
+      endParkObservation: null,
+      closeAfterPark: null,
       session,
       identity,
       proactiveWakeEligible: policy.proactiveWakeEligible,
@@ -383,7 +432,10 @@ export function acquireRemoteSession<
     const offRecovered = session.subscribeAvailabilityRecovered(
       notifyReadinessChanged,
     );
-    const offClosed = session.onClosed(notifyReadinessChanged);
+    const offClosed = session.onClosed(() => {
+      created.closeAfterPark?.();
+      notifyReadinessChanged();
+    });
     // The DOWN edge, and the reason this trio is not a pair. Both wirings
     // above point UP - a session becoming ready, and a session dying - so a
     // relay `host_detached` or a drop into `reconnecting` flipped
@@ -422,6 +474,7 @@ export function acquireRemoteSession<
     clearTimeout(entry.lingerTimer);
     entry.lingerTimer = null;
   }
+  entry.closeAfterPark = null;
   entry.refCount += 1;
   if (entry.refCount === 1) {
     // BORROWABILITY changed (0 -> 1 consumers, and any linger just cancelled):
@@ -503,8 +556,7 @@ export function acquireRemoteSession<
     // outstanding status-poll borrow (`borrowCount`) is deliberately not
     // consulted. The teardown clock therefore starts when the last real
     // consumer let go, never when a poller did.
-    entry.lingerTimer = setTimeout(() => {
-      entry.lingerTimer = null;
+    const closeIdle = (): void => {
       // Superseded (evicted after a fatal, then re-created) or re-acquired
       // entries are not this timer's to tear down.
       if (entriesByKey.get(key) !== entry || entry.refCount > 0) {
@@ -514,6 +566,11 @@ export function acquireRemoteSession<
       entry.disposeReadinessWiring();
       entry.session.close();
       notifyReadinessChanged();
+    };
+    entry.lingerTimer = setTimeout(() => {
+      entry.lingerTimer = null;
+      if (!entry.parkRetained || entry.session.isClosed()) closeIdle();
+      else entry.closeAfterPark = closeIdle;
     }, REMOTE_SESSION_LINGER_MS);
     // BORROWABILITY changed (1 -> 0 consumers, linger now armed): this entry
     // has just become a zero-consumer lingering session, which
@@ -564,6 +621,16 @@ export function acquireRemoteSession<
       session.subscribeAtVersion(method, schemaVersion, params),
     subscribeWithParamsProvider: (method, paramsProvider) =>
       session.subscribeWithParamsProvider(method, paramsProvider),
+    subscribeWithParamsProviderAtVersion: (
+      method,
+      schemaVersion,
+      paramsProvider,
+    ) =>
+      session.subscribeWithParamsProviderAtVersion(
+        method,
+        schemaVersion,
+        paramsProvider,
+      ),
     notifyBearerRotated: () => session.notifyBearerRotated(),
     notifyCloudVerdictChanged: () => session.notifyCloudVerdictChanged(),
     wake: (reason, probe) => {
@@ -601,6 +668,9 @@ export function acquireRemoteSession<
       session.subscribeAvailabilityRecovered(listener),
     subscribeReadinessLost: (listener) =>
       session.subscribeReadinessLost(listener),
+    isHostAttached: () => session.isHostAttached(),
+    subscribeHostAttached: (listener) =>
+      session.subscribeHostAttached(listener),
     getMethodSupport: (method) => session.getMethodSupport(method),
     getMethodSchemaVersion: (method) => session.getMethodSchemaVersion(method),
     getReadyPoolStreamHandshake: () =>
@@ -778,24 +848,54 @@ function closeSupersededIdentities(
  */
 export function retireAllRemoteSessions(): void {
   for (const [key, entry] of [...entriesByKey]) {
-    // Marked as well as closed. The per-consumer view captured THIS entry
-    // object, and its `wake()` guard reads `entry.superseded` - so the mark is
-    // what refuses an accelerated redial from a holder that has not noticed
-    // the close yet.
-    entry.superseded = true;
-    if (entry.lingerTimer !== null) {
-      clearTimeout(entry.lingerTimer);
-      entry.lingerTimer = null;
-    }
-    // Delete BEFORE closing, exactly as `closeSupersededIdentities` does:
-    // `close()` fires `onClosed` listeners synchronously, and a listener that
-    // re-enters `acquireRemoteSession` for this key must take a clean miss
-    // rather than adopt the corpse this loop is in the middle of retiring.
-    entriesByKey.delete(key);
-    entry.disposeReadinessWiring();
-    entry.session.close();
-    notifyReadinessChanged();
+    retireEntry(key, entry);
   }
+}
+
+/**
+ * {@link retireAllRemoteSessions} for one authorization boundary in a process
+ * that holds sessions for one account at a time: every entry NOT opened for
+ * `userId` is retired - held or lingering in its keep-warm - and `userId`'s
+ * own are left alone. `null` retires them all.
+ *
+ * The keep-warm linger is the reason a process needs this at sign-out even
+ * when every consumer has already let go: a released entry stays connected
+ * for {@link REMOTE_SESSION_LINGER_MS}, so a departed account's relay socket
+ * would outlive the sign-out by that window.
+ *
+ * Returns the host ids retired, one per entry, for a log line that names no
+ * account.
+ */
+export function retireRemoteSessionsExcept(
+  userId: string | null,
+): readonly string[] {
+  const retiredHostIds: string[] = [];
+  for (const [key, entry] of [...entriesByKey]) {
+    if (userId !== null && entry.identity.userId === userId) continue;
+    retiredHostIds.push(entry.identity.hostId);
+    retireEntry(key, entry);
+  }
+  return retiredHostIds;
+}
+
+function retireEntry(key: string, entry: CacheEntry): void {
+  // Marked as well as closed. The per-consumer view captured THIS entry
+  // object, and its `wake()` guard reads `entry.superseded` - so the mark is
+  // what refuses an accelerated redial from a holder that has not noticed
+  // the close yet.
+  entry.superseded = true;
+  if (entry.lingerTimer !== null) {
+    clearTimeout(entry.lingerTimer);
+    entry.lingerTimer = null;
+  }
+  // Delete BEFORE closing, exactly as `closeSupersededIdentities` does:
+  // `close()` fires `onClosed` listeners synchronously, and a listener that
+  // re-enters `acquireRemoteSession` for this key must take a clean miss
+  // rather than adopt the corpse this loop is in the middle of retiring.
+  entriesByKey.delete(key);
+  entry.disposeReadinessWiring();
+  entry.session.close();
+  notifyReadinessChanged();
 }
 
 /**

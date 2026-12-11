@@ -263,7 +263,7 @@ describe("replacing a composer sandbox choice", () => {
     await dispatched.promise;
     const key = pendingSendSurfaceKey("adopted");
 
-    store.adopt(surfaceKey, key);
+    store.adopt(surfaceKey, key, null);
     await store.pick(surfaceKey, RESTING, RESTING.hostId);
     response.resolve(created);
     await running;
@@ -1454,6 +1454,40 @@ describe("runStagedSandbox settling", () => {
     expect(stageOf().phase).toBe("handoff");
   });
 
+  it("hands off a Windows create beyond six minutes when the catalogue is unavailable", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, {
+      kind: "new",
+      configuration: { kind: "personal" },
+      shape: { ...SHAPE, os: "windows" },
+      name: "",
+      wakeString: null,
+    });
+    const creating = row({
+      state: "creating",
+      os: "windows",
+      provider: "gce-windows",
+    });
+    const { auth, deps, clock } = harness({}, true);
+    vi.spyOn(auth, "getSandboxCatalogue").mockResolvedValue({
+      kind: "network-error",
+      detail: "offline",
+    });
+    vi.spyOn(auth, "listSandboxes").mockImplementation(() =>
+      Promise.resolve(
+        listOf(
+          clock.now >= 1_000_000 + 12 * 60_000
+            ? { ...creating, state: "awake", guestConfigured: true }
+            : creating,
+        ),
+      ),
+    );
+
+    await run(false, deps);
+
+    expect(clock.now - 1_000_000).toBeGreaterThanOrEqual(12 * 60_000);
+    expect(stageOf().phase).toBe("handoff");
+  });
+
   it("waits beyond the legacy deadline for a fresh 480 second provider create budget", async () => {
     useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
     const { auth, deps, clock } = harness(
@@ -2080,7 +2114,7 @@ describe("runStagedSandbox for a pending send that holds a durable Stop", () => 
       onTestFinished(() => catalogue.resolve(catalogueAnswer));
       const { auth, deps } = harness({}, true);
       const generation = vi
-        .spyOn(auth, "getSandboxSessionGeneration")
+        .spyOn(auth, "getAccountGeneration")
         .mockReturnValue(1);
       vi.spyOn(auth, "getSandboxCatalogue").mockImplementationOnce(() => {
         preflight.resolve();

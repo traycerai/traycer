@@ -1,5 +1,5 @@
+import { invokeRunnerHost } from "./runner-host-invoke";
 import type { WindowCaptureRect } from "../ipc-contracts/window-capture-types";
-import { ipcRenderer } from "electron";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
@@ -159,85 +159,81 @@ export function buildPlatformBridge(): PlatformBridgeSurface {
   return {
     crashTelemetry: {
       persist: (input) =>
-        ipcRenderer.invoke(RunnerHostInvoke.rendererCrashPersist, input),
+        invokeRunnerHost(RunnerHostInvoke.rendererCrashPersist, input),
     },
     clipboard: {
       writeImage: (input) =>
-        ipcRenderer.invoke(RunnerHostInvoke.clipboardWriteImage, input),
+        invokeRunnerHost(RunnerHostInvoke.clipboardWriteImage, input),
     },
     recentDocuments: {
-      add: (path) =>
-        ipcRenderer.invoke(RunnerHostInvoke.recentDocumentAdd, path),
+      add: (path) => invokeRunnerHost(RunnerHostInvoke.recentDocumentAdd, path),
     },
     window: {
       captureRegion: (rect) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.windowCaptureRegion,
           rect,
         ) as Promise<ArrayBuffer | null>,
       flashFrame: (shouldFlash) =>
-        ipcRenderer.invoke(RunnerHostInvoke.windowFlashFrame, shouldFlash),
+        invokeRunnerHost(RunnerHostInvoke.windowFlashFrame, shouldFlash),
       setProgressBar: (value) =>
-        ipcRenderer.invoke(RunnerHostInvoke.windowSetProgressBar, value),
+        invokeRunnerHost(RunnerHostInvoke.windowSetProgressBar, value),
       setRepresentedFilename: (path) =>
-        ipcRenderer.invoke(RunnerHostInvoke.windowSetRepresentedFilename, path),
+        invokeRunnerHost(RunnerHostInvoke.windowSetRepresentedFilename, path),
       setDocumentEdited: (edited) =>
-        ipcRenderer.invoke(RunnerHostInvoke.windowSetDocumentEdited, edited),
+        invokeRunnerHost(RunnerHostInvoke.windowSetDocumentEdited, edited),
       setContentProtection: (enabled) =>
-        ipcRenderer.invoke(
-          RunnerHostInvoke.windowSetContentProtection,
-          enabled,
-        ),
+        invokeRunnerHost(RunnerHostInvoke.windowSetContentProtection, enabled),
       setVibrancy: (vibrancy) =>
-        ipcRenderer.invoke(RunnerHostInvoke.windowSetVibrancy, vibrancy),
+        invokeRunnerHost(RunnerHostInvoke.windowSetVibrancy, vibrancy),
       setBackgroundMaterial: (material) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.windowSetBackgroundMaterial,
           material,
         ),
       setVisibleOnAllWorkspaces: (visible) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.windowSetVisibleOnAllWorkspaces,
           visible,
         ),
     },
     app: {
       setAppBadgeCount: (count) =>
-        ipcRenderer.invoke(RunnerHostInvoke.appSetBadgeCount, count),
+        invokeRunnerHost(RunnerHostInvoke.appSetBadgeCount, count),
     },
     diagnostics: {
       getMetrics: () =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.diagnosticsGetMetrics,
         ) as Promise<ProcessMetricsSnapshot>,
       takeHeapSnapshot: () =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.diagnosticsTakeHeapSnapshot,
         ) as Promise<string | null>,
       measureJsHeaps: () =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.diagnosticsMeasureJsHeaps,
         ) as Promise<RendererJsHeapBreakdown | null>,
       traceStart: () =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.diagnosticsTraceStart,
         ) as Promise<boolean>,
       traceStop: () =>
-        ipcRenderer.invoke(RunnerHostInvoke.diagnosticsTraceStop) as Promise<
+        invokeRunnerHost(RunnerHostInvoke.diagnosticsTraceStop) as Promise<
           string | null
         >,
     },
     systemPreferences: {
       getAccentColor: () =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.systemPreferencesAccentColor,
         ) as Promise<string | null>,
       getAppearance: () =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.systemPreferencesAppearance,
         ) as Promise<"dark" | "light" | null>,
       getAccessibilityTheme: () =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.systemPreferencesAccessibilityTheme,
         ) as Promise<AccessibilityThemeSnapshot>,
       onAccessibilityThemeChange: (handler) =>
@@ -248,22 +244,20 @@ export function buildPlatformBridge(): PlatformBridgeSurface {
     },
     touchId: {
       isAvailable: () =>
-        ipcRenderer.invoke(
-          RunnerHostInvoke.touchIdAvailable,
-        ) as Promise<boolean>,
+        invokeRunnerHost(RunnerHostInvoke.touchIdAvailable) as Promise<boolean>,
       prompt: (reason) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.touchIdPrompt,
           reason,
         ) as Promise<boolean>,
     },
     proxyAuth: {
       list: () =>
-        ipcRenderer.invoke(RunnerHostInvoke.proxyAuthList) as Promise<
+        invokeRunnerHost(RunnerHostInvoke.proxyAuthList) as Promise<
           ReadonlyArray<{ readonly key: string; readonly username: string }>
         >,
       save: (host, realm, username, password) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.proxyAuthSave,
           host,
           realm,
@@ -271,7 +265,7 @@ export function buildPlatformBridge(): PlatformBridgeSurface {
           password,
         ) as Promise<boolean>,
       clear: (host, realm) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.proxyAuthClear,
           host,
           realm,
@@ -279,45 +273,38 @@ export function buildPlatformBridge(): PlatformBridgeSurface {
     },
     proxy: {
       setConfig: (config) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.proxySetConfig,
           config,
         ) as Promise<void>,
       resolve: (url) =>
-        ipcRenderer.invoke(
-          RunnerHostInvoke.proxyResolve,
-          url,
-        ) as Promise<string>,
+        invokeRunnerHost(RunnerHostInvoke.proxyResolve, url) as Promise<string>,
     },
     certTrust: {
       list: () =>
-        ipcRenderer.invoke(RunnerHostInvoke.certTrustList) as Promise<
+        invokeRunnerHost(RunnerHostInvoke.certTrustList) as Promise<
           ReadonlyArray<TrustedCertificateEntry>
         >,
       trust: (hostname, certificate) =>
-        ipcRenderer.invoke(
-          RunnerHostInvoke.certTrustAdd,
-          hostname,
-          certificate,
-        ),
+        invokeRunnerHost(RunnerHostInvoke.certTrustAdd, hostname, certificate),
       untrust: (scope, fingerprint, hostname) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.certTrustRemove,
           scope,
           fingerprint,
           hostname,
         ) as Promise<void>,
       listPending: () =>
-        ipcRenderer.invoke(RunnerHostInvoke.certTrustListPending) as Promise<
+        invokeRunnerHost(RunnerHostInvoke.certTrustListPending) as Promise<
           ReadonlyArray<PendingCertificateError>
         >,
       dismissPending: (id) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.certTrustDismissPending,
           id,
         ) as Promise<void>,
       showSystemDialog: (certificate, message) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.certTrustSystemDialog,
           certificate,
           message,
@@ -331,7 +318,7 @@ export function buildPlatformBridge(): PlatformBridgeSurface {
     },
     display: {
       list: () =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.displayList,
         ) as Promise<DisplayTopology>,
       onTopologyChange: (handler) =>
@@ -339,57 +326,57 @@ export function buildPlatformBridge(): PlatformBridgeSurface {
     },
     gpu: {
       getAccelerationEnabled: () =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.gpuAccelerationGet,
         ) as Promise<boolean>,
       setAccelerationEnabled: (enabled) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.gpuAccelerationSet,
           enabled,
         ) as Promise<boolean>,
     },
     logLevels: {
       get: () =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.logLevelsGet,
         ) as Promise<LogLevelsSnapshot>,
       set: (scope, level) =>
-        ipcRenderer.invoke(RunnerHostInvoke.logLevelsSet, {
+        invokeRunnerHost(RunnerHostInvoke.logLevelsSet, {
           scope,
           level,
         }) as Promise<LogLevelsSnapshot>,
     },
     featureSettings: {
       get: () =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.featureSettingsGet,
         ) as Promise<FeatureSettingsSnapshot>,
       setAgentRolesEnabled: (enabled) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.agentRolesEnabledSet,
           enabled,
         ) as Promise<FeatureSettingsSnapshot>,
       setAgentFeedbackEnabled: (enabled) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.agentFeedbackEnabledSet,
           enabled,
         ) as Promise<FeatureSettingsSnapshot>,
     },
     fonts: {
       list: () =>
-        ipcRenderer.invoke(RunnerHostInvoke.fontsList) as Promise<
+        invokeRunnerHost(RunnerHostInvoke.fontsList) as Promise<
           readonly InstalledFont[]
         >,
     },
     windowEx: {
       setOverlayIcon: (image, description) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.windowSetOverlayIcon,
           image,
           description,
         ) as Promise<void>,
       setTitleBarOverlay: (color, symbolColor, themeSource) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.windowSetTitleBarOverlay,
           color,
           symbolColor,

@@ -15,7 +15,7 @@ import { useLiveAgentsInStrip } from "./strip-agents-mode";
 import type { SideTabLiveAgents } from "./agent-meter";
 import { useSideTabLiveAgents } from "./side-tab-live-agents";
 import { railBadgeOf, type RailBadgeKind } from "./rail-badge-kind";
-import type { DropIndicator } from "./side-strip-item-input";
+import { sideTabSessionOf, type DropIndicator } from "./side-strip-item-input";
 import { SIDE_TAB_TITLE_INPUT_CLASS } from "./side-strip-tokens";
 import { RailSectionCard } from "./strip-section-detail";
 import {
@@ -106,7 +106,7 @@ export function SideStripTabRow(props: {
     agents,
   });
   return (
-    <StripTabContextMenu item={item} input={input}>
+    <StripTabContextMenu item={item} input={input} leadingItems={null}>
       <div className="contents">
         <SideTabRow
           frame={{
@@ -126,7 +126,7 @@ export function SideStripTabRow(props: {
           variant={props.variant}
           shape={props.shape}
           active={isActive}
-          session={sessionOf(tab, isActive)}
+          session={sideTabSessionOf(tab, isActive)}
           tint={item.appearance?.color ?? null}
           inBlock={props.inBlock}
           titleIcon={sideTabTitleIconOf({
@@ -255,13 +255,4 @@ function fullCardOf(input: {
       agents={input.agents}
     />
   );
-}
-
-/** The layout session's own tab (L-163): filled while active, capped at rest. */
-function sessionOf(
-  tab: HeaderTab,
-  isActive: boolean,
-): "active" | "rest" | null {
-  if (tab.kind !== "sample-workspace") return null;
-  return isActive ? "active" : "rest";
 }

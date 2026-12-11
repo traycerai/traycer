@@ -58,6 +58,8 @@ vi.mock("@/components/sandbox/sandbox-frame", () => ({
 vi.mock("sonner", () => ({ toast: frames.toast }));
 
 import { ArtifactExpansion } from "@/components/artifacts/artifact-expansion";
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import {
   ArtifactPagesFrame,
   type ProvenPage,
@@ -138,15 +140,29 @@ function renderPages(overrides: Partial<PagesOptions>) {
       />
     </ArtifactExpansion>
   );
-  render(
-    options.openArtifactLink === null ? (
-      frame
+  const wrap = (paneVisible: boolean, tabSelected: boolean) => {
+    const withVisibility = (
+      <PaneVisibilityContext value={paneVisible}>
+        <TabBodySelectedContext value={tabSelected}>
+          {frame}
+        </TabBodySelectedContext>
+      </PaneVisibilityContext>
+    );
+    return options.openArtifactLink === null ? (
+      withVisibility
     ) : (
       <HtmlArtifactLinkContext value={options.openArtifactLink}>
-        {frame}
+        {withVisibility}
       </HtmlArtifactLinkContext>
-    ),
-  );
+    );
+  };
+  const rendered = render(wrap(true, true));
+  const setVisibility = (next: {
+    readonly paneVisible: boolean;
+    readonly tabSelected: boolean;
+  }): void => {
+    rendered.rerender(wrap(next.paneVisible, next.tabSelected));
+  };
   const navigation = (): NonNullable<SandboxFrameProps["pageNavigation"]> => {
     const value = frames.latest?.pageNavigation ?? null;
     if (value === null) throw new Error("expected a page navigation");
@@ -160,7 +176,7 @@ function renderPages(overrides: Partial<PagesOptions>) {
   ): void => {
     act(() => what(navigation()));
   };
-  return { navigation, report };
+  return { navigation, report, setVisibility };
 }
 
 const UNREACHABLE = "Couldn't load this page from its host.";
@@ -408,7 +424,9 @@ describe("the reader's place across a reload", () => {
 
     load(report, "index.html");
 
-    expect(restore).toHaveBeenCalledExactlyOnceWith(PLACE);
+    expect(restore).toHaveBeenCalledExactlyOnceWith(PLACE, {
+      onlyIfAtTop: false,
+    });
   });
 
   it("opens a page the reader left and came back to at its top", () => {
@@ -423,6 +441,85 @@ describe("the reader's place across a reload", () => {
     load(report, "index.html");
 
     expect(restore).not.toHaveBeenCalled();
+  });
+
+  it("restores scroll with onlyIfAtTop when pane visibility returns", () => {
+    const { report, setVisibility } = renderPages({ pages: TWO_PAGES });
+    const bridge = realBridge();
+    const restore = vi.spyOn(bridge, "restoreHtmlScroll");
+    act(() => frameProps().onBridge?.(bridge));
+    load(report, "index.html");
+    act(() => frameProps().onHtmlScroll?.(PLACE));
+
+    setVisibility({ paneVisible: false, tabSelected: true });
+    // A zero-scroll report while the pane is hidden must not overwrite the saved place.
+    act(() => frameProps().onHtmlScroll?.({ top: 0, left: 0, anchor: null }));
+    expect(restore).not.toHaveBeenCalled();
+
+    setVisibility({ paneVisible: true, tabSelected: true });
+    expect(restore).toHaveBeenCalledExactlyOnceWith(PLACE, {
+      onlyIfAtTop: true,
+    });
+  });
+
+  it("restores scroll with onlyIfAtTop when tab selection returns", () => {
+    const { report, setVisibility } = renderPages({ pages: TWO_PAGES });
+    const bridge = realBridge();
+    const restore = vi.spyOn(bridge, "restoreHtmlScroll");
+    act(() => frameProps().onBridge?.(bridge));
+    load(report, "index.html");
+    act(() => frameProps().onHtmlScroll?.(PLACE));
+
+    setVisibility({ paneVisible: true, tabSelected: false });
+    expect(restore).not.toHaveBeenCalled();
+
+    setVisibility({ paneVisible: true, tabSelected: true });
+    expect(restore).toHaveBeenCalledExactlyOnceWith(PLACE, {
+      onlyIfAtTop: true,
+    });
+  });
+
+  it("defers a reload scroll restore while hidden and applies it unconditionally on return", () => {
+    const { report, setVisibility } = renderPages({ pages: TWO_PAGES });
+    const bridge = realBridge();
+    const restore = vi.spyOn(bridge, "restoreHtmlScroll");
+    act(() => frameProps().onBridge?.(bridge));
+    load(report, "index.html");
+    act(() => frameProps().onHtmlScroll?.(PLACE));
+
+    setVisibility({ paneVisible: false, tabSelected: true });
+    load(report, "index.html");
+    expect(restore).not.toHaveBeenCalled();
+
+    setVisibility({ paneVisible: true, tabSelected: true });
+    expect(restore).toHaveBeenCalledExactlyOnceWith(PLACE, {
+      onlyIfAtTop: false,
+    });
+  });
+
+  it("keeps the pre-reload position across an unselected tab reload while still accepting trailing reports before reload", () => {
+    const { report, setVisibility } = renderPages({ pages: TWO_PAGES });
+    const bridge = realBridge();
+    const restore = vi.spyOn(bridge, "restoreHtmlScroll");
+    act(() => frameProps().onBridge?.(bridge));
+    load(report, "index.html");
+    act(() => frameProps().onHtmlScroll?.(PLACE));
+
+    // Switch away within the same pane (paneVisible stays true).
+    setVisibility({ paneVisible: true, tabSelected: false });
+    const trailing = { top: 1450, left: 0, anchor: PLACE.anchor };
+    act(() => frameProps().onHtmlScroll?.(trailing));
+
+    // A reload completes while unselected and the replacement document emits a
+    // scroll report (e.g. from zoom adjustment) before the deferred restore.
+    load(report, "index.html");
+    act(() => frameProps().onHtmlScroll?.({ top: 60, left: 0, anchor: null }));
+    expect(restore).not.toHaveBeenCalled();
+
+    setVisibility({ paneVisible: true, tabSelected: true });
+    expect(restore).toHaveBeenCalledExactlyOnceWith(trailing, {
+      onlyIfAtTop: false,
+    });
   });
 });
 
@@ -544,6 +641,16 @@ describe("the room a filling page keeps for the controls", () => {
     layout.growTo(66);
 
     expect(frameProps().pageInsetTop).toBe(74);
+  });
+
+  it("keeps the last measured inset when the chip collapses to zero height under display:none", () => {
+    const layout = layOutControlsChip();
+    renderPages({});
+    expect(frameProps().pageInsetTop).toBe(38);
+
+    layout.growTo(0);
+
+    expect(frameProps().pageInsetTop).toBe(38);
   });
 
   it("is none in the chat, where the toolbar has its own row above the page", () => {

@@ -1,3 +1,4 @@
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createStore, get as idbGet, set as idbSet } from "idb-keyval";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -11,7 +12,7 @@ import {
 import {
   deleteImageBytesUnchecked,
   getImageBytes,
-  putImage,
+  startImageWrite,
   releaseSession,
 } from "@/lib/composer/landing-image-store";
 import { PERSIST_PREFIX } from "@/lib/persist/keys";
@@ -141,7 +142,7 @@ describe("landing-image-move", () => {
   describe("stageDraftImageHandoff", () => {
     it("copies a locally-reachable hash's bytes into the draft's handoff store", async () => {
       const bytes = new Uint8Array([1, 2, 3, 4]);
-      const hash = await putImage(bytes);
+      const hash = await putAndEnd(startImageWrite(), bytes);
       const draftId = "draft-stage-copy";
 
       await stageDraftImageHandoff(draftId, [hash]);
@@ -176,7 +177,7 @@ describe("landing-image-move", () => {
   describe("adoptDraftImageHandoff", () => {
     it("imports a staged hash that is missing locally, then deletes the handoff", async () => {
       const bytes = new Uint8Array([7, 7, 7, 7, 7]);
-      const hash = await putImage(bytes);
+      const hash = await putAndEnd(startImageWrite(), bytes);
       const draftId = "draft-adopt-import";
       // The production sequence: the source stages, then the bytes go missing
       // from THIS partition (in production it is a different window's
@@ -199,7 +200,7 @@ describe("landing-image-move", () => {
 
     it("no-ops without touching the handoff store when every hash is already locally reachable", async () => {
       const bytes = new Uint8Array([9, 9, 9]);
-      const hash = await putImage(bytes);
+      const hash = await putAndEnd(startImageWrite(), bytes);
       const draftId = "draft-adopt-noop";
       // Pre-seed the handoff store with an unrelated entry. If the no-op
       // path opened (and, per its own doc comment, deleted) the handoff DB
@@ -226,7 +227,7 @@ describe("landing-image-move", () => {
 
     it("resolves after a real stage - the refused-move cleanup path", async () => {
       const bytes = new Uint8Array([3, 1, 4, 1, 5]);
-      const hash = await putImage(bytes);
+      const hash = await putAndEnd(startImageWrite(), bytes);
       const draftId = "draft-discard-staged";
       await stageDraftImageHandoff(draftId, [hash]);
 

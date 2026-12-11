@@ -72,7 +72,6 @@ import {
   environmentMembersSetRoleV10,
   environmentMembersV10,
   environmentPreviewLocalFactsV10,
-  environmentSetMainBotV10,
   type EnvironmentMembersResponseV11,
 } from "@traycer/protocol/host/environment/contracts";
 import {
@@ -448,48 +447,6 @@ describe("environment.members protocol contract", () => {
         false,
       );
     }
-  });
-});
-
-describe("environment.setMainBot protocol contract", () => {
-  const BOT_ID = "bot_01ARZ3NDEKTSV4RRFFQ69G5FAV";
-
-  it("round-trips a request and the response naming the main bot", () => {
-    const request = { environmentId: TEAM.environmentId, botId: BOT_ID };
-    expect(environmentSetMainBotV10.requestSchema.parse(request)).toEqual(
-      request,
-    );
-    const response = { environmentId: TEAM.environmentId, mainBotId: BOT_ID };
-    expect(environmentSetMainBotV10.responseSchema.parse(response)).toEqual(
-      response,
-    );
-  });
-
-  it("rejects an environment id over 36 characters, an empty one, and a bot id of the wrong shape", () => {
-    for (const bad of [
-      { environmentId: "e".repeat(37), botId: BOT_ID },
-      { environmentId: "", botId: BOT_ID },
-      { environmentId: TEAM.environmentId, botId: "not-a-bot" },
-      { botId: BOT_ID },
-    ]) {
-      expect(
-        environmentSetMainBotV10.requestSchema.safeParse(bad).success,
-      ).toBe(false);
-    }
-    expect(
-      environmentSetMainBotV10.requestSchema.safeParse({
-        environmentId: "e".repeat(36),
-        botId: BOT_ID,
-      }).success,
-    ).toBe(true);
-  });
-
-  it("registers off the released floor with unsupported degrade", () => {
-    expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain("environment.setMainBot");
-    const entry = hostRpcRegistry["environment.setMainBot"];
-    expect(entry.degrade).toEqual({ kind: "unsupported" });
-    expect(entry[1].latestMinor).toBe(0);
-    expect(entry[1].versions[0].contract).toBe(environmentSetMainBotV10);
   });
 });
 
@@ -1553,10 +1510,10 @@ describe("the environments redesign's new @1.0 methods", () => {
         wire.method === "environment.move.plan" ? ["1", "2"] : ["1"],
       );
       expect(entry[1].latestMinor).toBe(
-        wire.method === "environment.move.stopPreview"
+        wire.method === "environment.move.stopPreview" ||
+          wire.method === "environment.move.stop"
           ? 3
-          : wire.method === "environment.move.plan" ||
-              wire.method === "environment.move.stop"
+          : wire.method === "environment.move.plan"
             ? 2
             : wire.method === "environment.configuration.mcpServers.put" ||
                 wire.method === "environment.configuration.guide.get" ||
@@ -1697,11 +1654,7 @@ describe("the environments redesign's new @1.0 methods", () => {
     expect(REDESIGN_WIRE_CASES.map((wire) => wire.method).sort()).toEqual(
       Object.keys(ENVIRONMENT_REDESIGN_RPC_METHODS)
         .sort()
-        .filter(
-          (method) =>
-            method !== "environment.review.heldApply" &&
-            method !== "environment.review.record",
-        ),
+        .filter((method) => method !== "environment.review.record"),
     );
   });
 

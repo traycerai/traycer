@@ -2,7 +2,7 @@
  * What the module stubs of the `chat-tile-queue-edit-*` suites recorded
  * (`chat-tile-queue-edit-stubs.tsx`). Reset before each case by the harness.
  */
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
   ChatComposerSideChatInput,
   ChatComposerSubmitInput,
@@ -38,23 +38,9 @@ export const submitCapture: {
   runWorkingDirectory: null,
 };
 
-/**
- * `startSideChatFromComposer` (chat-tile.tsx) bridges `startSideChat`'s
- * `createChat` seam onto `useEpicCreateChatForHost().mutate` - capturing calls
- * here, instead of a bare `vi.fn()`, is what lets the tests below drive
- * success/failure by hand and assert what happens in between (decision 14
- * refinement: the queue's edit pill clears synchronously on accept; the
- * captured queue item is cancelled only from a successful create).
- */
-export interface CreateChatCallbacksCapture {
-  readonly onSuccess: (result: {
-    chatId: string;
-    initialTurnStarted?: boolean;
-  }) => void;
-  readonly onError: (error: HostRpcError) => void;
-}
+/** The test can keep a create pending while the user starts a newer edit. */
 interface CreateChatCall {
   readonly request: CreateChatMutationInput;
-  readonly callbacks: CreateChatCallbacksCapture;
+  readonly reply: PromiseWithResolvers<CreateChatResponseV12>;
 }
 export const createChatCapture: { calls: CreateChatCall[] } = { calls: [] };

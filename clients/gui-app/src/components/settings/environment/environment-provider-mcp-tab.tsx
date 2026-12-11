@@ -128,6 +128,7 @@ function ProviderServerRow(props: {
   const harness = providerIdToGuiHarnessId(props.providerId);
   const item = server.item;
   const uses = item !== null && !item.offFor.includes(harness);
+  const supportsToolToggles = props.providerId !== "antigravity";
   const label = providerDisplayName(props.providerId);
   return (
     <li className="flex flex-col gap-2">
@@ -145,7 +146,7 @@ function ProviderServerRow(props: {
           </TeamViewingHostBinding>
         </div>
         <div className="flex items-center gap-2">
-          {uses ? (
+          {uses && supportsToolToggles ? (
             <Button
               type="button"
               variant="ghost"
@@ -173,6 +174,7 @@ function ProviderServerRow(props: {
                   os: null,
                   value: mcpItemValue(server, item.toolToggles, offFor),
                   revision: item.revision,
+                  from: null,
                 },
                 {
                   onSuccess: (result) =>
@@ -183,7 +185,7 @@ function ProviderServerRow(props: {
           />
         </div>
       </div>
-      {toolsOpen && uses ? (
+      {toolsOpen && uses && supportsToolToggles ? (
         <TeamViewingHostBinding unavailable={null}>
           <McpServerTools
             server={server}
@@ -207,7 +209,7 @@ function ProviderServerLine(props: {
     providerId: props.providerId,
     scope: "global",
     workspaceRoot: null,
-    enabled: props.server.item !== null,
+    enabled: props.server.item !== null && props.providerId !== "antigravity",
     pollWhilePending: false,
   });
   const reported = list.data?.servers.find((row) => row.name === key);

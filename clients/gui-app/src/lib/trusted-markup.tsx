@@ -71,7 +71,9 @@ const SVG_SANITIZE_CONFIG = {
 /**
  * Converts generated markup from trusted libraries into React elements while
  * stripping active content. Use only for markup we generate locally, such as
- * Shiki-highlighted code, Mermaid SVG, and bundled icon SVG.
+ * Mermaid SVG and bundled icon SVG. Code blocks are drawn from Shiki's tree
+ * (`markdown/shiki-hast-to-react.ts`); the `"html"` path stays as what that
+ * drawing is proved identical to.
  */
 export function trustedMarkupToReactNodes(
   markup: string,

@@ -10,10 +10,11 @@ const PAGE_ITEM_KINDS: Readonly<
   providers: new Set(["managed_profile", "env_override", "pack_policy"]),
   fallback: new Set(["fallback_policy"]),
   shell: new Set(["variable", "shell"]),
-  agents: new Set(["agent_selection_guide", "agent_definition"]),
+  agents: new Set(["agent_selection_guide"]),
   "mcp-servers": new Set(["mcp_server"]),
   skills: new Set(["skill"]),
   "machine-setup": new Set(["setup_script"]),
+  "agent-memories": new Set(["agent_memory"]),
 };
 
 /** The item kinds `section` edits, or `null` for a page with none. */
@@ -22,6 +23,11 @@ export function personalPageItemKinds(
 ): ReadonlySet<string> | null {
   return PAGE_ITEM_KINDS[section] ?? null;
 }
+
+/** Browser agent access is the Browser tab of Permissions, which edits no other item. */
+export const PERMISSIONS_ITEM_KINDS: ReadonlySet<string> = new Set([
+  "browser_agent_access",
+]);
 
 /**
  * The window host as a Personal page sees it:
@@ -37,6 +43,30 @@ export type PersonalHostState =
   | { readonly kind: "unknown" }
   | { readonly kind: "not-set-up" }
   | { readonly kind: "ready"; readonly status: EnvironmentStatusResponse };
+
+/** A host's `environment.status` read, as {@link PersonalHostState}. */
+export function personalHostStateOf(read: {
+  readonly supported: boolean | null;
+  readonly data: EnvironmentStatusResponse | null;
+}): PersonalHostState {
+  if (read.supported === false) return { kind: "unsupported" };
+  if (read.data === null) return { kind: "unknown" };
+  return read.data.principal === null
+    ? { kind: "not-set-up" }
+    : { kind: "ready", status: read.data };
+}
+
+/**
+ * An editor of the person's own settings takes no edit through this host: one
+ * too old for these settings keeps the save to itself, and one running a
+ * team's settings sends it to the team.
+ */
+export function personalSaveRefusedHere(state: PersonalHostState): boolean {
+  return (
+    state.kind === "unsupported" ||
+    (state.kind === "ready" && state.status.principal?.kind === "team")
+  );
+}
 
 export const UPDATE_HOST_TEXT =
   "Update this host to use your settings. Until then this page is read-only.";

@@ -207,7 +207,6 @@ function AddHostDialogBody(): ReactNode {
               <span className="flex min-w-0 items-center gap-1.5 text-ui-xs text-muted-foreground">
                 <HostPresenceDot
                   tone={arrived.health.tone}
-                  animate={arrived.health.live}
                   className={undefined}
                 />
                 <span className="truncate">

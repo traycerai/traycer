@@ -17,6 +17,7 @@ import {
   resourcesSubscribeServerFrameSchemaV14,
   resourcesSubscribeServerFrameSchemaV15,
   resourcesSubscribeServerFrameSchemaV16,
+  resourcesSubscribeServerFrameSchemaV17,
   resourcesSubscribeV10,
   resourcesSubscribeV11,
   resourcesSubscribeV12,
@@ -24,6 +25,7 @@ import {
   resourcesSubscribeV14,
   resourcesSubscribeV15,
   resourcesSubscribeV16,
+  resourcesSubscribeV17,
 } from "@traycer/protocol/host/resources/subscribe";
 
 /**
@@ -316,7 +318,7 @@ describe("resources.subscribe@1.0 registry membership", () => {
   it("is registered on the stream registry at major 1 / minor 0", () => {
     const entry = hostStreamRpcRegistry["resources.subscribe"];
     expect(entry).toBeDefined();
-    expect(entry[1].latestMinor).toBe(6);
+    expect(entry[1].latestMinor).toBe(7);
     expect(entry[1].versions[0].contract).toBe(resourcesSubscribeV10);
     expect(entry[1].versions[1].contract).toBe(resourcesSubscribeV11);
     expect(entry[1].versions[2].contract).toBe(resourcesSubscribeV12);
@@ -324,6 +326,7 @@ describe("resources.subscribe@1.0 registry membership", () => {
     expect(entry[1].versions[4].contract).toBe(resourcesSubscribeV14);
     expect(entry[1].versions[5].contract).toBe(resourcesSubscribeV15);
     expect(entry[1].versions[6].contract).toBe(resourcesSubscribeV16);
+    expect(entry[1].versions[7].contract).toBe(resourcesSubscribeV17);
     expect(resourcesSubscribeV10.schemaVersion).toEqual({ major: 1, minor: 0 });
     expect(resourcesSubscribeV11.schemaVersion).toEqual({ major: 1, minor: 1 });
     expect(resourcesSubscribeV12.schemaVersion).toEqual({ major: 1, minor: 2 });
@@ -517,7 +520,7 @@ describe("resources.subscribe@1.4 managed-command owners", () => {
 
   it("keeps @1.4 registered after later minors become latest", () => {
     const entry = hostStreamRpcRegistry["resources.subscribe"];
-    expect(entry[1].latestMinor).toBe(6);
+    expect(entry[1].latestMinor).toBe(7);
     expect(entry[1].versions[4].contract).toBe(resourcesSubscribeV14);
     expect(resourcesSubscribeV14.schemaVersion).toEqual({ major: 1, minor: 4 });
   });
@@ -838,5 +841,79 @@ describe("resources.subscribe@1.6 host CPU count", () => {
     expect(resourcesSubscribeServerFrameSchemaV15.parse(v16Frame)).toEqual(
       v15Frame,
     );
+  });
+});
+
+describe("resources.subscribe@1.7 guest readings", () => {
+  const base = {
+    epicId: "epic-1",
+    sampledAt: 1000,
+    app: null,
+    owners: [],
+    epic: null,
+    hostTree: null,
+    other: null,
+    restricted: null,
+    hasBinaryPayload: false as const,
+  };
+  const guest = {
+    sampledAt: 1000,
+    cpuPercent: 75.5,
+    memoryUsedBytes: 4096,
+    memoryTotalBytes: 8192,
+  };
+
+  it.each(["snapshot", "update"] as const)(
+    "round-trips an authorized optional guest sample in %s",
+    (kind) => {
+      const frame = { kind, ...base, guest };
+      expect(resourcesSubscribeServerFrameSchemaV17.parse(frame)).toEqual(
+        frame,
+      );
+      expect(
+        resourcesSubscribeServerFrameSchemaV17.parse({
+          ...frame,
+          guest: {
+            sampledAt: 1000,
+            cpuPercent: null,
+            memoryUsedBytes: null,
+            memoryTotalBytes: null,
+          },
+        }),
+      ).toMatchObject({
+        guest: {
+          cpuPercent: null,
+          memoryUsedBytes: null,
+          memoryTotalBytes: null,
+        },
+      });
+    },
+  );
+
+  it("accepts absent guest without inventing a measurement and older decoders omit it", () => {
+    const frame = { kind: "snapshot" as const, ...base };
+    expect(resourcesSubscribeServerFrameSchemaV17.parse(frame)).toEqual(frame);
+    expect(
+      resourcesSubscribeServerFrameSchemaV16.parse({ ...frame, guest }),
+    ).toEqual(frame);
+  });
+
+  it.each([
+    { cpuPercent: -0.1 },
+    { cpuPercent: 100.1 },
+    { memoryUsedBytes: -1 },
+    { memoryUsedBytes: 1.5 },
+    { memoryTotalBytes: 0 },
+    { memoryTotalBytes: -1 },
+    { memoryTotalBytes: 1.5 },
+    { sampledAt: -1 },
+  ])("rejects invalid guest readings: %o", (invalid) => {
+    expect(
+      resourcesSubscribeServerFrameSchemaV17.safeParse({
+        kind: "snapshot",
+        ...base,
+        guest: { ...guest, ...invalid },
+      }).success,
+    ).toBe(false);
   });
 });

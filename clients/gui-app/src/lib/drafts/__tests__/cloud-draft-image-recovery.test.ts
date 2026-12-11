@@ -46,13 +46,12 @@ vi.mock("@/lib/composer/landing-image-gc", async (importOriginal) => {
   };
 });
 
-// Passthrough by default; one test below wraps `putImageBytesAtHash` so an
+// Passthrough by default; one test below wraps `LandingImageRestore.putAtHash` so an
 // account switch can land INSIDE the write, which is the only way to reach the
 // post-write identity fence. Same shape the pending-ingest suite uses.
 const landingImageStoreMocks = vi.hoisted(() => ({
-  putImageBytesAtHash:
-    vi.fn<(hash: string, bytes: ImageBytes) => Promise<boolean>>(),
-  actualPutImageBytesAtHash: null as
+  putAtHash: vi.fn<(hash: string, bytes: ImageBytes) => Promise<boolean>>(),
+  actualPutAtHash: null as
     | ((hash: string, bytes: ImageBytes) => Promise<boolean>)
     | null,
 }));
@@ -60,13 +59,23 @@ const landingImageStoreMocks = vi.hoisted(() => ({
 vi.mock("@/lib/composer/landing-image-store", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/composer/landing-image-store")>();
-  landingImageStoreMocks.actualPutImageBytesAtHash = actual.putImageBytesAtHash;
-  landingImageStoreMocks.putImageBytesAtHash.mockImplementation(
-    actual.putImageBytesAtHash,
-  );
+  const actualPutAtHash = (
+    hash: string,
+    bytes: ImageBytes,
+  ): Promise<boolean> => {
+    const restore = actual.startImageRestore();
+    return restore.putAtHash(hash, bytes).finally(() => {
+      restore.end();
+    });
+  };
+  landingImageStoreMocks.actualPutAtHash = actualPutAtHash;
+  landingImageStoreMocks.putAtHash.mockImplementation(actualPutAtHash);
   return {
     ...actual,
-    putImageBytesAtHash: landingImageStoreMocks.putImageBytesAtHash,
+    startImageRestore: () => ({
+      putAtHash: landingImageStoreMocks.putAtHash,
+      end: () => undefined,
+    }),
   };
 });
 
@@ -1140,7 +1149,7 @@ describe("cloud-draft-image-recovery", () => {
     expect(good.calls).toHaveLength(1);
   });
   it("an identity change DURING the write retires the bytes (DRIVE RED)", async () => {
-    // `putImageBytesAtHash` is itself async - a SHA-256 digest, then IndexedDB -
+    // `LandingImageRestore.putAtHash` is itself async - a SHA-256 digest, then IndexedDB -
     // and it seeds the window-global session cache on the way. A check before
     // it is not the commit point, so a switch landing inside those awaits put
     // account A's bytes into the partition account B is now using, and rooted
@@ -1161,9 +1170,9 @@ describe("cloud-draft-image-recovery", () => {
       hashes: [hash],
     });
 
-    const passthrough = landingImageStoreMocks.actualPutImageBytesAtHash;
+    const passthrough = landingImageStoreMocks.actualPutAtHash;
     if (passthrough === null) throw new Error("no passthrough captured");
-    landingImageStoreMocks.putImageBytesAtHash.mockImplementationOnce(
+    landingImageStoreMocks.putAtHash.mockImplementationOnce(
       async (writtenHash, writtenBytes) => {
         const stored = await passthrough(writtenHash, writtenBytes);
         // The switch lands after the bytes are durable and before the caller
@@ -1207,9 +1216,9 @@ describe("cloud-draft-image-recovery", () => {
       hashes: [hash],
     });
 
-    const passthrough = landingImageStoreMocks.actualPutImageBytesAtHash;
+    const passthrough = landingImageStoreMocks.actualPutAtHash;
     if (passthrough === null) throw new Error("no passthrough captured");
-    landingImageStoreMocks.putImageBytesAtHash.mockImplementationOnce(
+    landingImageStoreMocks.putAtHash.mockImplementationOnce(
       async (writtenHash, writtenBytes) => {
         const stored = await passthrough(writtenHash, writtenBytes);
         useAuthStore.setState({

@@ -55,7 +55,7 @@ import {
   type CanvasAnnotationScope,
 } from "./canvas-annotation-action";
 import { CanvasBoardPanel } from "./canvas-board-panel";
-import type { CanvasLayoutStore } from "./canvas-layout-store";
+import type { CanvasLayoutStorePort } from "./canvas-layout-store";
 import { frameLocator } from "./canvas-structure-identity";
 
 /**
@@ -769,7 +769,7 @@ export function CanvasSelectionProvider(
 function CanvasSelectionPanel(props: {
   readonly owner: symbol;
   readonly artifactId: string;
-  readonly store: CanvasLayoutStore;
+  readonly store: CanvasLayoutStorePort;
   readonly registry: CanvasFrameRegistry;
   readonly onClose: () => void;
 }) {

@@ -3,6 +3,9 @@ import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/e
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import type { HostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
 import type { HostTokensBridgeSurface } from "../ipc-contracts/host-token-types";
+import type { DesktopStateBridge } from "../electron-preload/desktop-state-bridge";
+import type { UndeliveredSendsBridge } from "../electron-preload/undelivered-sends-bridge";
+import type { LandingSendsBridge } from "../electron-preload/landing-sends-bridge";
 import { createDesktopHostTokenSource } from "./desktop-host-tokens";
 import type { TeamComputersResult } from "@traycer-clients/shared/host-client/team-computers";
 import type { TeamComputerInstallTokenResult } from "@traycer-clients/shared/host-client/team-computer-install";
@@ -103,6 +106,7 @@ import type {
   TraycerShellConfig,
   TraycerShellConfigSetInput,
   TraycerShellProbeResult,
+  VisibleScreen,
 } from "@traycer-clients/shared/platform/runner-host";
 import type {
   HostGetInstallationInfoResponse,
@@ -178,6 +182,7 @@ import type {
   TraycerModelsFetchResult,
   SandboxCostsFetchResult,
   SandboxCostFetchResult,
+  SandboxFetchResult,
   SandboxLifecycleVerbFetchResult,
   SandboxVerbFetchResult,
   SandboxVersionPolicyFetchResult,
@@ -199,25 +204,6 @@ import type {
   SecretRequestDecideFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-secrets";
 import type { SecretRequestDecision } from "@traycer/protocol/host/sandbox-secrets";
-import type {
-  SlackAppInstallUrlResult,
-  SlackAppManifestResult,
-  SlackAppReadResult,
-  SlackAppWriteResult,
-} from "@traycer-clients/shared/host-client/slack-app";
-import type {
-  SlackAppDmsRequest,
-  SlackAppRegisterRequest,
-} from "@traycer/protocol/host/slack-app";
-import type {
-  BotDeleteResult,
-  BotSetupWriteResult,
-} from "@traycer-clients/shared/host-client/bot-setup";
-import type {
-  BotDeleteRequest,
-  BotUpdateReplyModeRequest,
-  BotUpdateRunSettingsRequest,
-} from "@traycer/protocol/host/bot/schemas";
 import type {
   SandboxAutomationOpenTarget,
   SandboxCreateRequest,
@@ -326,6 +312,10 @@ export interface DesktopPreloadBridge {
     bearerToken: string,
     sandboxId: string,
   ): Promise<SandboxCostFetchResult>;
+  getSandbox(
+    bearerToken: string,
+    sandboxId: string,
+  ): Promise<SandboxFetchResult>;
   getSandboxCatalogue(
     bearerToken: string,
     context: SandboxCatalogueReadinessRequest | null,
@@ -382,39 +372,6 @@ export interface DesktopPreloadBridge {
     bearerToken: string,
     target: SandboxAutomationOpenTarget | null,
   ): Promise<SandboxAutomationOpenFetchResult>;
-  readSlackApp(bearerToken: string, botId: string): Promise<SlackAppReadResult>;
-  getSlackAppManifest(
-    bearerToken: string,
-    botId: string,
-  ): Promise<SlackAppManifestResult>;
-  registerSlackApp(
-    bearerToken: string,
-    request: SlackAppRegisterRequest,
-  ): Promise<SlackAppWriteResult>;
-  mintSlackAppInstallUrl(
-    bearerToken: string,
-    botId: string,
-  ): Promise<SlackAppInstallUrlResult>;
-  disconnectSlackApp(
-    bearerToken: string,
-    botId: string,
-  ): Promise<SlackAppWriteResult>;
-  setSlackAppDms(
-    bearerToken: string,
-    request: SlackAppDmsRequest,
-  ): Promise<SlackAppWriteResult>;
-  updateBotRunSettings(
-    bearerToken: string,
-    request: BotUpdateRunSettingsRequest,
-  ): Promise<BotSetupWriteResult>;
-  updateBotReplyMode(
-    bearerToken: string,
-    request: BotUpdateReplyModeRequest,
-  ): Promise<BotSetupWriteResult>;
-  deleteBot(
-    bearerToken: string,
-    request: BotDeleteRequest,
-  ): Promise<BotDeleteResult>;
   getSandboxGrants(
     bearerToken: string,
     environmentId: string | null,
@@ -530,6 +487,12 @@ export interface DesktopPreloadBridge {
   menu: DesktopMenuBridge;
   appUpdates: DesktopAppUpdatesBridge;
   globalShortcuts: DesktopGlobalShortcutsBridge;
+  /** Read by `main.tsx` before the app loads; nothing in the host uses it. */
+  desktopState: DesktopStateBridge;
+  /** Read by `main.tsx` before the app loads; nothing in the host uses it. */
+  undeliveredSends: UndeliveredSendsBridge;
+  /** Read by `main.tsx` before the app loads; nothing in the host uses it. */
+  landingSends: LandingSendsBridge;
   support: DesktopSupportBridge;
   windows: DesktopWindowsBridge;
   service: DesktopServiceBridge;
@@ -1517,6 +1480,13 @@ export class DesktopRunnerHost implements IRunnerHost {
     return this.bridge.getSandboxCost(bearerToken, sandboxId);
   }
 
+  getSandbox(
+    bearerToken: string,
+    sandboxId: string,
+  ): Promise<SandboxFetchResult> {
+    return this.bridge.getSandbox(bearerToken, sandboxId);
+  }
+
   getSandboxCatalogue(
     bearerToken: string,
     context: SandboxCatalogueReadinessRequest | null,
@@ -1550,6 +1520,11 @@ export class DesktopRunnerHost implements IRunnerHost {
 
   setVoiceSessionIndicator(indicator: VoiceSessionIndicator): Promise<void> {
     return this.bridge.setVoiceSessionIndicator(indicator);
+  }
+
+  reportVisibleScreen(screen: VisibleScreen): void {
+    // The desktop's reports are unchanged: it names no screen.
+    void screen;
   }
 
   getTraycerModels(bearerToken: string): Promise<TraycerModelsFetchResult> {
@@ -1626,69 +1601,6 @@ export class DesktopRunnerHost implements IRunnerHost {
     target: SandboxAutomationOpenTarget | null,
   ): Promise<SandboxAutomationOpenFetchResult> {
     return this.bridge.openSandboxAutomation(bearerToken, target);
-  }
-
-  readSlackApp(
-    bearerToken: string,
-    botId: string,
-  ): Promise<SlackAppReadResult> {
-    return this.bridge.readSlackApp(bearerToken, botId);
-  }
-
-  getSlackAppManifest(
-    bearerToken: string,
-    botId: string,
-  ): Promise<SlackAppManifestResult> {
-    return this.bridge.getSlackAppManifest(bearerToken, botId);
-  }
-
-  registerSlackApp(
-    bearerToken: string,
-    request: SlackAppRegisterRequest,
-  ): Promise<SlackAppWriteResult> {
-    return this.bridge.registerSlackApp(bearerToken, request);
-  }
-
-  mintSlackAppInstallUrl(
-    bearerToken: string,
-    botId: string,
-  ): Promise<SlackAppInstallUrlResult> {
-    return this.bridge.mintSlackAppInstallUrl(bearerToken, botId);
-  }
-
-  disconnectSlackApp(
-    bearerToken: string,
-    botId: string,
-  ): Promise<SlackAppWriteResult> {
-    return this.bridge.disconnectSlackApp(bearerToken, botId);
-  }
-
-  setSlackAppDms(
-    bearerToken: string,
-    request: SlackAppDmsRequest,
-  ): Promise<SlackAppWriteResult> {
-    return this.bridge.setSlackAppDms(bearerToken, request);
-  }
-
-  updateBotRunSettings(
-    bearerToken: string,
-    request: BotUpdateRunSettingsRequest,
-  ): Promise<BotSetupWriteResult> {
-    return this.bridge.updateBotRunSettings(bearerToken, request);
-  }
-
-  updateBotReplyMode(
-    bearerToken: string,
-    request: BotUpdateReplyModeRequest,
-  ): Promise<BotSetupWriteResult> {
-    return this.bridge.updateBotReplyMode(bearerToken, request);
-  }
-
-  deleteBot(
-    bearerToken: string,
-    request: BotDeleteRequest,
-  ): Promise<BotDeleteResult> {
-    return this.bridge.deleteBot(bearerToken, request);
   }
 
   getSandboxGrants(

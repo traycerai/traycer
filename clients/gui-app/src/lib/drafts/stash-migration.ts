@@ -1,3 +1,4 @@
+import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 /**
  * Client-side conversion of the retired prompt stash into closed start-page
  * drafts. Two entry points share one converted map and one install
@@ -14,6 +15,7 @@
  * only drops the database once the SHARED map accounts for every entry,
  * including the ones window B converted.
  */
+import { z } from "zod";
 import { PERSIST_PREFIX, persistKey } from "@/lib/persist/keys";
 
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -26,15 +28,28 @@ import {
 import { readComposerHostIdSnapshot } from "@/lib/composer/composer-host-snapshot";
 import type { LandingImageBudgetReservation } from "@/lib/composer/landing-image-budget";
 import { landingDraftsReady } from "@/lib/composer/landing-image-gc";
-import { importImagesIntoLanding } from "@/lib/composer/landing-image-import";
+import {
+  importImagesIntoLanding,
+  importImagesUnder,
+} from "@/lib/composer/landing-image-import";
 import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
-import { mintDraftId } from "@/lib/drafts/draft-ids";
+import { stashDraftId } from "@/lib/drafts/draft-ids";
+import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import { flushActiveDesktopPerWindowProjection } from "@/lib/windows/per-window-projection-debounce";
+import {
+  startImageWriteUnder,
+  type LandingImageWrite,
+} from "@/lib/composer/landing-image-store";
+import {
+  desktopLegacyImport,
+  type LegacyImportBridge,
+} from "@/lib/persist/legacy-import-bridge";
 import { isJsonContent, isRecord } from "@/lib/editor/prosemirror-json";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import {
   emptyLandingDraftWorkspaceSnapshot,
+  legacyStashLandingRow,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 
@@ -92,21 +107,36 @@ function requestToPromise<T>(request: IDBRequest): Promise<T> {
  * database that is not there (or predates the v2 schema) reaches
  * `upgradeneeded` with no `entries` store: the upgrade transaction is
  * aborted and the empty shell deleted, so a fresh install never grows a
- * stash database just by looking for one. `null` means "nothing to migrate".
+ * stash database just by looking for one. `absent` means "nothing to
+ * migrate"; `blocked`, that a database is there and cannot be read now;
+ * `unsupported`, that there is no IndexedDB to look in.
  */
-function openStashDb(): Promise<IDBDatabase | null> {
+type StashDbOpen =
+  | { readonly kind: "open"; readonly db: IDBDatabase }
+  | { readonly kind: "absent" }
+  | { readonly kind: "blocked" }
+  | { readonly kind: "unsupported" };
+
+function openStashDb(): Promise<StashDbOpen> {
   const factory = rawIndexedDBFactory();
-  if (factory === undefined) return Promise.resolve(null);
+  if (factory === undefined) return Promise.resolve({ kind: "unsupported" });
   return new Promise((resolve, reject) => {
     const request = factory.open(STASH_DB_NAME, STASH_DB_VERSION);
     let absent = false;
+    let abandoned = false;
     request.onupgradeneeded = () => {
       if (request.result.objectStoreNames.contains(ENTRIES_STORE)) return;
       absent = true;
       request.transaction?.abort();
     };
     request.onsuccess = () => {
-      resolve(request.result);
+      // An open this pass gave up on still succeeds once the older connection
+      // goes; nobody holds the result, so it is closed rather than kept.
+      if (abandoned) {
+        request.result.close();
+        return;
+      }
+      resolve({ kind: "open", db: request.result });
     };
     request.onerror = () => {
       if (absent) {
@@ -114,7 +144,7 @@ function openStashDb(): Promise<IDBDatabase | null> {
         // still linger; delete it outright so the enumeration a wipe or a
         // later launch runs sees nothing.
         factory.deleteDatabase(STASH_DB_NAME);
-        resolve(null);
+        resolve({ kind: "absent" });
         return;
       }
       reject(request.error ?? new Error("Could not open the stash database."));
@@ -122,7 +152,8 @@ function openStashDb(): Promise<IDBDatabase | null> {
     request.onblocked = () => {
       // Another window holds an older version open; leave the database for
       // the next launch rather than hanging this one.
-      resolve(null);
+      abandoned = true;
+      resolve({ kind: "blocked" });
     };
   });
 }
@@ -176,6 +207,29 @@ async function readStashBlob(
   if (!isImageBytes(record.bytes)) return null;
   if (typeof record.mimeType !== "string") return null;
   return { bytes: record.bytes, mimeType: record.mimeType };
+}
+
+/**
+ * The converted map, or `null` when it is there and cannot be read: a
+ * conversion it records is unknown, so nothing may be offered over it.
+ */
+function readConvertedMapStrictly(): Record<string, string> | null {
+  try {
+    const raw = window.localStorage.getItem(CONVERTED_MAP_KEY);
+    if (raw === null) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed)) return null;
+    const converted: Record<string, string> = {};
+    for (const [stashId, draftId] of Object.entries(parsed)) {
+      if (typeof draftId === "string") converted[stashId] = draftId;
+    }
+    return converted;
+  } catch (error: unknown) {
+    appLogger.warn("[stash-migration] converted map unreadable", {
+      error: describeLogError(error),
+    });
+    return null;
+  }
 }
 
 function readConvertedMap(): Record<string, string> {
@@ -332,11 +386,11 @@ async function runStashConversion(
     const raced = convertedDraftIdFor(input.stashId);
     if (raced !== null) return { status: "already-converted", draftId: raced };
     // SYNCHRONOUS with the install below, with no await between them. Every
-    // await above this line - the blob reads, the `putImage` writes, and this
+    // await above this line - the blob reads, the `LandingImageWrite.put` writes, and this
     // function's own suspension for an entry with no images at all - is a
     // window in which the account could have changed.
     if (!input.stillCurrent()) return { status: "abandoned" };
-    const draftId = mintDraftId();
+    const draftId = allocateLandingDraftId();
     useLandingDraftStore.getState().installLandingDraft({
       id: draftId,
       content,
@@ -353,15 +407,15 @@ async function runStashConversion(
       durability: "saved",
     });
     // `installLandingDraft` only reaches the store. On desktop the row is
-    // persisted by the per-window projection, which debounces 100ms and is
-    // the ONLY writer there (localStorage persistence is off while the
-    // bridge is installed), so recording the receipt before that write lands
-    // would let a renderer exit leave the map saying "done" with nothing on
-    // disk. Browser mode has no bridge and resolves immediately.
+    // persisted by the per-window projection, which main writes in a batch of
+    // up to 100ms and is the ONLY writer there (localStorage persistence is
+    // off while the bridge is installed), so recording the receipt before that
+    // write lands would let a renderer exit leave the map saying "done" with
+    // nothing on disk. Browser mode has no bridge and resolves immediately.
     //
     // A rejected flush throws out of here with the map unwritten and the
-    // source untouched: the in-memory row still rides the next projection,
-    // and the worst case is one duplicate on the next launch, never a loss.
+    // source untouched: main keeps the row and retries its write, and the
+    // worst case is one duplicate on the next launch, never a loss.
     await flushActiveDesktopPerWindowProjection();
     rememberConverted(input.stashId, draftId);
     return { status: "converted", draftId };
@@ -401,8 +455,14 @@ export async function landingDraftsAreReady(): Promise<boolean> {
 export async function migrateLocalStash(): Promise<void> {
   try {
     if (!(await landingDraftsAreReady())) return;
-    const db = await openStashDb();
-    if (db === null) return;
+    const legacy = desktopLegacyImport();
+    if (legacy !== null) {
+      await migrateLocalStashToMain(legacy);
+      return;
+    }
+    const opened = await openStashDb();
+    if (opened.kind !== "open") return;
+    const { db } = opened;
     try {
       const entries = (await readStashEntries(db))
         .map(parseStashEntry)
@@ -452,9 +512,173 @@ export async function migrateLocalStash(): Promise<void> {
     }
   } catch (error: unknown) {
     appLogger.warn("[stash-migration] local stash migration failed", {
-      error: describeLogError(error),
+      error: loggableDesktopStateIpcError(error),
     });
   }
+}
+
+/**
+ * The desktop's pass: the stash is taken in once, through main's legacy
+ * import (`stash` family). Main answers first whether the family is decided;
+ * once it is (taken in, or retired by a clear), the database is deleted
+ * unread. Otherwise every entry no earlier conversion recorded in the
+ * converted map becomes a closed start-page draft under an id derived from
+ * its stash id, its images put under the clear revision main answered. Main
+ * installs the rows into this window's saved landing drafts, with the
+ * window file's receipt, and answers `done`; only then is the database
+ * deleted. A database that cannot be read decides nothing.
+ */
+async function migrateLocalStashToMain(
+  legacy: LegacyImportBridge,
+): Promise<void> {
+  const status = await legacy.importLegacy({
+    family: "stash",
+    scan: { kind: "status" },
+  });
+  if (status.kind === "done") {
+    await deleteStashDb();
+    return;
+  }
+  // Nothing is copied or deleted until main's ledger is proven.
+  if (status.kind === "unsettled") return;
+  const windowId = desktopWindowId();
+  if (windowId === null) return;
+  let db: IDBDatabase;
+  let entries: StashEntryRecord[];
+  // An empty source tells main no draft id it held can come back.
+  const scanEmpty = (): Promise<unknown> =>
+    legacy.importLegacy({
+      family: "stash",
+      scan: { kind: "complete", batch: { windowId, rows: [] } },
+    });
+  try {
+    const opened = await openStashDb();
+    // Without IndexedDB nothing is known of the source.
+    if (opened.kind === "unsupported") return;
+    if (opened.kind === "absent") {
+      await scanEmpty();
+      return;
+    }
+    // A database another window holds at an older version is there, unread.
+    if (opened.kind === "blocked")
+      throw new Error("the stash database is blocked");
+    db = opened.db;
+    try {
+      entries = (await readStashEntries(db))
+        .map(parseStashEntry)
+        .filter((entry): entry is StashEntryRecord => entry !== null)
+        .toSorted((left, right) => right.createdAt - left.createdAt);
+    } catch (error: unknown) {
+      db.close();
+      throw error;
+    }
+  } catch (error: unknown) {
+    appLogger.warn("[stash-migration] local stash unreadable", {
+      error: loggableDesktopStateIpcError(error),
+    });
+    await legacy.importLegacy({
+      family: "stash",
+      scan: { kind: "unavailable" },
+    });
+    return;
+  }
+  const source = db;
+  const reservations: LandingImageBudgetReservation[] = [];
+  const write = startImageWriteUnder(status.revision);
+  try {
+    // An entry an earlier build converted is that build's draft already;
+    // with the record of those unreadable, none is offered.
+    const converted = readConvertedMapStrictly();
+    if (converted === null) {
+      await legacy.importLegacy({
+        family: "stash",
+        scan: { kind: "unavailable" },
+      });
+      return;
+    }
+    const pending = entries.filter(
+      (entry) => !Object.hasOwn(converted, entry.id),
+    );
+    if (pending.length === 0) {
+      await scanEmpty();
+      return;
+    }
+    const owner = currentDraftBlobOwnerId();
+    const migrationStart = Date.now();
+    const rows = [];
+    for (const [rank, entry] of pending.entries()) {
+      rows.push(
+        legacyStashLandingRow({
+          id: stashDraftId(entry.id),
+          content: await stashEntryContent(source, entry, write, reservations),
+          lastTouchedAt: migrationStart - rank,
+        }),
+      );
+    }
+    // The rows land in this window, which serves whichever account is signed
+    // in: a pass that outlived its account leaves the stash for the next.
+    if (currentDraftBlobOwnerId() !== owner) return;
+    const answer = await legacy.importLegacy({
+      family: "stash",
+      scan: {
+        kind: "complete",
+        batch: {
+          windowId,
+          rows: z.array(z.json()).parse(JSON.parse(JSON.stringify(rows))),
+        },
+      },
+    });
+    if (answer.kind !== "done") return;
+    source.close();
+    await deleteStashDb();
+  } finally {
+    for (const reservation of reservations) reservation.release();
+    // Main has installed the rows naming what it stored, or never will.
+    write.end();
+    source.close();
+  }
+}
+
+/**
+ * `entry`'s content with its images put under `write`, each one's budget
+ * held in `reservations`; an image whose bytes are missing or corrupt stays
+ * as the stash had it.
+ */
+async function stashEntryContent(
+  source: IDBDatabase,
+  entry: StashEntryRecord,
+  write: LandingImageWrite,
+  reservations: LandingImageBudgetReservation[],
+): Promise<JsonContent> {
+  try {
+    const imported = await importImagesUnder(
+      {
+        content: entry.content,
+        blobHashes: entry.blobHashes,
+        readBlob: (hash) => readStashBlob(source, hash),
+        draftId: null,
+      },
+      write,
+    );
+    if (imported === null) return entry.content;
+    reservations.push(imported.reservation);
+    return imported.content;
+  } catch (error: unknown) {
+    if (
+      error instanceof ImageBlobMissingError ||
+      error instanceof ImageBlobCorruptError
+    )
+      return entry.content;
+    throw error;
+  }
+}
+
+/** The id main handed this window, or `null` outside a desktop window. */
+function desktopWindowId(): string | null {
+  const runnerHost: unknown = Reflect.get(globalThis, "runnerHost");
+  if (!isRecord(runnerHost) || !isRecord(runnerHost.windows)) return null;
+  const windowId = runnerHost.windows.windowId;
+  return typeof windowId === "string" && windowId.length > 0 ? windowId : null;
 }
 
 let started = false;

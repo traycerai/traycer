@@ -1,6 +1,8 @@
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
 import { useMemo, type ReactNode } from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
+import { useDialogSurfaceRef } from "@/components/ui/dialog-surfaces";
+import { useOverlayFocusReturn } from "@/components/ui/overlay-focus-return";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -24,6 +26,11 @@ const MIGRATION_PROGRESS_LABEL = "Migrating tasks";
  * migration first, then a failure nobody has acknowledged.
  */
 export function MigrationBlockingModalHost(): ReactNode {
+  const surfaceRef = useDialogSurfaceRef<HTMLDivElement>(null);
+  // A migration opens this, never a trigger, so a modal Radix dialog would
+  // leave focus on the body when it ends.
+  const { ref: focusReturnRef, onCloseAutoFocus: returnFocusOnClose } =
+    useOverlayFocusReturn(surfaceRef, undefined);
   const signOutQuestionOpen = useSignOutConfirmStore((state) => state.open);
   const runs = useMigrationRunStore((s) => s.runs);
   const remoteRunning = useMigrationRunStore((s) => s.remoteRunning);
@@ -50,6 +57,7 @@ export function MigrationBlockingModalHost(): ReactNode {
           <BackdropDimSource strength="40" />
         </DialogPrimitive.Overlay>
         <DialogPrimitive.Content
+          ref={focusReturnRef}
           data-slot="dialog-content"
           data-testid="migration-blocking-modal"
           aria-describedby={undefined}
@@ -62,6 +70,7 @@ export function MigrationBlockingModalHost(): ReactNode {
           onInteractOutside={(event) => {
             if (isRunning) event.preventDefault();
           }}
+          onCloseAutoFocus={returnFocusOnClose}
           // Safe centre on both axes, not the viewport's halfway marks: this
           // frame is portalled and `fixed`, so it centres over the status-bar
           // strip and the landscape sensor housing too unless it is told where
@@ -111,7 +120,7 @@ function RunningBody(props: RunningBodyProps): ReactNode {
       <p className="text-sm text-muted-foreground">
         {isRemote
           ? "A migration is running in another window. Please wait - it will finish shortly."
-          : "Moving your local tasks and epics to the cloud. Please don't close the app."}
+          : "Moving your local tasks to the cloud. Please don't close the app."}
       </p>
       <div className="flex items-center gap-3 rounded-md border border-border/60 bg-muted/40 px-3 py-2">
         <AgentSpinningDots
@@ -177,5 +186,5 @@ function progressLabel(
   if (totals === null) {
     return "Counting items…";
   }
-  return `tasks ${taskChainsSeen(counts)}/${totals.totalTaskChains}, epics ${epicsSeen(counts)}/${totals.totalLocalEpics}`;
+  return `Legacy task chains ${taskChainsSeen(counts)}/${totals.totalTaskChains}, tasks ${epicsSeen(counts)}/${totals.totalLocalEpics}`;
 }

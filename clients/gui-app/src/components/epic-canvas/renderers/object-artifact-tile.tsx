@@ -27,7 +27,10 @@ import {
   useEpicArtifactBodyLease,
 } from "@/lib/epic-selectors";
 import { EPIC_NODE_LABELS } from "@/lib/artifacts/node-display";
-import { artifactSourcePathsFor } from "@/lib/artifacts/artifact-object-paths";
+import {
+  artifactFileName,
+  artifactSourcePathsFor,
+} from "@/lib/artifacts/artifact-object-paths";
 import { useStableOutsideReferenceResolver } from "@/lib/artifacts/use-stable-outside-reference-resolver";
 import { createHostObjectReader } from "@/lib/sandbox/artifact-serving/host-object-reader";
 import { NO_OUTSIDE_REFERENCE } from "@/lib/sandbox/artifact-serving";
@@ -111,7 +114,7 @@ export function ObjectArtifactTile(props: {
         key={`${artifact.id}:${fileVersion.object.sha256}`}
         epicId={props.epicId}
         hostId={hostId}
-        name={artifact.folderName}
+        name={artifactFileName(artifact)}
         object={fileVersion.object}
         readSpan={readSpan}
         toolbarControls={<FileArtifactVersionPicker version={fileVersion} />}

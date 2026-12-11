@@ -491,6 +491,7 @@ const EXPECTED_PUBLIC_SURFACE: readonly ExpectedSurfaceEntry[] = [
     options: [
       { flags: "--accept-store-format-loss", mandatory: false },
       { flags: "--allow-self-invocation", mandatory: false },
+      { flags: "--bundled <path>", mandatory: false },
       { flags: "--force", mandatory: false },
       { flags: "--from <path>", mandatory: false },
       { flags: "--json", mandatory: false },
@@ -522,6 +523,15 @@ const EXPECTED_PUBLIC_SURFACE: readonly ExpectedSurfaceEntry[] = [
       { flags: "--quiet", mandatory: false },
       { flags: "--release <version>", mandatory: false },
       { flags: "--team <slug>", mandatory: false },
+    ],
+    args: [],
+  },
+  {
+    path: "host remove-previous",
+    options: [
+      { flags: "--json", mandatory: false },
+      { flags: "--no-progress", mandatory: false },
+      { flags: "--quiet", mandatory: false },
     ],
     args: [],
   },
@@ -1161,64 +1171,6 @@ const EXPECTED_PUBLIC_SURFACE: readonly ExpectedSurfaceEntry[] = [
     ],
     args: [],
   },
-  { path: "bot", options: [], args: [] },
-  {
-    path: "bot list",
-    options: [
-      { flags: "--json", mandatory: false },
-      { flags: "--no-progress", mandatory: false },
-      { flags: "--quiet", mandatory: false },
-    ],
-    args: [],
-  },
-  {
-    path: "bot post",
-    options: [
-      { flags: "--json", mandatory: false },
-      { flags: "--no-progress", mandatory: false },
-      { flags: "--quiet", mandatory: false },
-      { flags: "--wait <duration>", mandatory: false },
-    ],
-    args: [
-      { name: "bot", required: true, variadic: false },
-      { name: "text", required: true, variadic: false },
-    ],
-  },
-  {
-    path: "bot threads",
-    options: [
-      { flags: "--cursor <cursor>", mandatory: false },
-      { flags: "--json", mandatory: false },
-      { flags: "--limit <count>", mandatory: false },
-      { flags: "--no-progress", mandatory: false },
-      { flags: "--quiet", mandatory: false },
-    ],
-    args: [{ name: "bot", required: true, variadic: false }],
-  },
-  {
-    path: "bot reply",
-    options: [
-      { flags: "--json", mandatory: false },
-      { flags: "--no-progress", mandatory: false },
-      { flags: "--quiet", mandatory: false },
-      { flags: "--wait <duration>", mandatory: false },
-    ],
-    args: [
-      { name: "bot", required: true, variadic: false },
-      { name: "thread", required: true, variadic: false },
-      { name: "text", required: true, variadic: false },
-    ],
-  },
-  {
-    path: "bot checkins",
-    options: [
-      { flags: "--json", mandatory: false },
-      { flags: "--no-progress", mandatory: false },
-      { flags: "--quiet", mandatory: false },
-      { flags: "--task <id>", mandatory: false },
-    ],
-    args: [{ name: "bot", required: true, variadic: false }],
-  },
 ];
 
 // The Agent worktrees setting hides `worktree create` (and the pointers to it)
@@ -1693,6 +1645,7 @@ describe("rendered root/parent/leaf --help (CLI command audit regression suite)"
         "traycer host restart --expect-host-start-identity",
         "traycer host service install --expect-host-pid",
         "traycer host service install --expect-host-start-identity",
+        "traycer host service install --only-if-host-down",
       ].sort(),
     );
   });

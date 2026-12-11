@@ -1,13 +1,13 @@
 ---
 title: "Skills"
-description: "Import or write skills, choose which providers can use them, and invoke them from chat."
+description: "Import or write skills, choose which providers can use them, and invoke them from the composer."
 ---
 
 import { FeatureVideo } from "/snippets/feature-video.jsx";
 
 <FeatureVideo src="https://assets.traycer.ai/docs/videos/skills-setup.mp4" label="Create a skill with Markdown instructions" />
 
-A skill is a folder with a `SKILL.md` inside it: a name, a description of when to use it, and Markdown instructions. The agent loads a skill on its own when the work matches, or you can invoke it by name in chat.
+A skill is a folder with a `SKILL.md` inside it: a name, a description of when to use it, and Markdown instructions. The agent loads a skill on its own when the work matches, or you can invoke it by name in the composer.
 
 Open **Settings → Providers**, select a provider, and open **Skills**. Hermes Agent, Oh My Pi, Devin, Pi, Reasonix, Antigravity, and Command Code have no **Skills** tab.
 
@@ -33,7 +33,7 @@ Click **Add skill**. The dialog starts with an import step.
 
 In the **Add skill** dialog, choose "or write one from scratch".
 
-1. Enter a **Name**. Use lowercase letters, digits, and hyphens, for example `review-pr`. The name becomes the folder name and the command you type in chat.
+1. Enter a **Name**. Use lowercase letters, digits, and hyphens, for example `review-pr`. The name becomes the folder name and the command you type in the composer.
 2. Enter a **Description**. The agent reads it to decide when to use the skill.
 3. Write the Markdown **Instructions**.
 4. Choose who can use it under **Available to**:
@@ -58,7 +58,9 @@ Open a skill to see its **Name**, **When to use**, **Source**, and **Instruction
 
 A **Shared** skill can't be edited or removed here: manage it with whatever put it there. Choose **Add to Personal** to put a copy there, which reaches every provider on every host of yours. On a host that runs your team's settings, the button names your team, and the copy reaches every member's hosts.
 
-## Use A Skill In Chat
+<a id="use-a-skill-in-chat" />
+
+## Use a Skill in a Message
 
 Type `/` or `$` in the composer to open the same picker.
 

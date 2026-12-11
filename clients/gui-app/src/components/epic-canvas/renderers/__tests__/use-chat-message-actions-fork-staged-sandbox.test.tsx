@@ -103,6 +103,7 @@ function inputFor(
     slashCatalog: null,
     mentionRoots: [],
     fallbackToGlobalMentionRoots: false,
+    isActive: true,
     currentEpicId: "epic-1",
     node: { id: "chat-1", instanceId: "instance-1", name: "Chat" },
     chatTitle: null,
@@ -118,6 +119,8 @@ function inputFor(
     setForkTarget,
     worktreeBinding: null,
     revertOnEditOpen: false,
+    revertOnEditRevertArtifacts: true,
+    messageInput: true,
     queuedCount: 0,
     getDraftBlobBridgeSupported: () => true,
   };

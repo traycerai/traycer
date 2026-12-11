@@ -6,6 +6,7 @@ import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
 import {
@@ -20,11 +21,20 @@ import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { isMobileApp } from "@/lib/mobile-app";
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
+import {
+  recordDesktopDraftDeliveries,
+  trackDesktopChatDraftSend,
+  settleDesktopChatDraftSend,
+  type DesktopDraftDelivery,
+} from "@/lib/persist/landing-sends-port";
 import type { CreateChatMutationInput } from "@/hooks/epic/use-epic-chat-mutations";
 import { paneTabRefs } from "@/stores/epics/canvas/actions";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
-import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
+import {
+  registerInitialChatHandoff,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
 
 import {
   openCreatedChatWhenProjected,
@@ -79,6 +89,7 @@ export interface StartSideChatArgs {
   /** The prompt with the command stripped; empty for a bare `/btw`. */
   readonly content: JsonContent;
   readonly settings: ChatRunSettings;
+  readonly draftDeliveries?: readonly DesktopDraftDelivery[];
   readonly accountContext: CreateChatInitialMessageV14["accountContext"];
   /** The source chat's visible workspace, so the fork works in the same place. */
   readonly worktreeIntent: WorktreeIntent | null;
@@ -88,7 +99,11 @@ export interface StartSideChatArgs {
   readonly onHistoryUnavailable: (reason: RecoverableForkFailure) => void;
 }
 
-export function startSideChat(args: StartSideChatArgs): CancelFn {
+/**
+ * Starts the side chat, or answers `null` when its message could not be
+ * saved: nothing is created then, and the composer keeps its draft.
+ */
+export function startSideChat(args: StartSideChatArgs): CancelFn | null {
   const chatId = uuidv4();
   const messageId = uuidv4();
   const clientActionId = uuidv4();
@@ -104,18 +119,42 @@ export function startSideChat(args: StartSideChatArgs): CancelFn {
     userId: args.userId,
     epicId: args.epicId,
   };
+  const draftScope = {
+    hostId: args.hostId,
+    accountId: args.userId,
+    epicId: args.epicId,
+    chatId,
+  };
   if (hasMessage) {
-    useInitialChatHandoffStore.getState().register({
+    const saved = registerInitialChatHandoff({
       ...scope,
       chatId,
       content: args.content,
+      accountContext: args.accountContext,
       settings: args.settings,
       worktreeIntent: args.worktreeIntent,
       placement: args.placement,
+      opensNewTask: false,
       messageId,
       clientActionId,
       createdAt: now,
+      ...(args.draftDeliveries === undefined
+        ? {}
+        : { draftDeliveries: args.draftDeliveries }),
     });
+    if (!saved) return null;
+    if (
+      !trackDesktopChatDraftSend(draftScope, messageId, args.draftDeliveries, {
+        clientActionId,
+        content: args.content,
+        accountContext: args.accountContext,
+        settings: args.settings,
+        worktreeIntent: args.worktreeIntent,
+      })
+    ) {
+      useInitialChatHandoffStore.getState().consume(scope);
+      return null;
+    }
   }
   const initialMessage: CreateChatInitialMessageV14 | null = hasMessage
     ? {
@@ -153,6 +192,21 @@ export function startSideChat(args: StartSideChatArgs): CancelFn {
       },
       {
         onSuccess: (result) => {
+          if ("refusal" in result && result.refusal !== undefined) {
+            if (args.draftDeliveries !== undefined)
+              settleDesktopChatDraftSend(draftScope, messageId, false);
+            if (hasMessage) {
+              useInitialChatHandoffStore
+                .getState()
+                .markFailedByAction(
+                  scope,
+                  chatId,
+                  clientActionId,
+                  "Couldn't start the side conversation.",
+                );
+            }
+            return;
+          }
           Analytics.getInstance().track(AnalyticsEvent.ChatForked, {
             source: "direct_ui",
             include_history: forkSource !== null,
@@ -162,12 +216,15 @@ export function startSideChat(args: StartSideChatArgs): CancelFn {
             // the host already started the turn from `initialMessage`, so the
             // tile's driver must not send it again.
             if (result.initialTurnStarted === true) {
+              if (args.draftDeliveries !== undefined)
+                settleDesktopChatDraftSend(draftScope, messageId, true);
               useInitialChatHandoffStore
                 .getState()
                 .markInitialTurnStarted(scope, chatId);
             }
             return;
           }
+          recordDesktopDraftDeliveries(args.draftDeliveries);
           if (cancelled) return;
           projectionCancel = openCreatedChatWhenProjected(
             openIntentForPlacement(args, result.chatId),
@@ -187,13 +244,15 @@ export function startSideChat(args: StartSideChatArgs): CancelFn {
           // replaced the entry; fail only the handoff still carrying these ids.
           // The toast (with the host's reason) is the shared create hook's.
           if (hasMessage) {
+            if (hostWriteFailureOutcome(error, args.hostId) !== "unknown")
+              settleDesktopChatDraftSend(draftScope, messageId, false);
             useInitialChatHandoffStore
               .getState()
               .markFailedByAction(
                 scope,
                 chatId,
                 clientActionId,
-                "Couldn't start the side chat.",
+                "Couldn't start the side conversation.",
               );
           }
         },
@@ -227,7 +286,7 @@ export function startSideChat(args: StartSideChatArgs): CancelFn {
           scope,
           chatId,
           clientActionId,
-          "The side chat was cancelled.",
+          "The side conversation was cancelled.",
         );
     }
   };

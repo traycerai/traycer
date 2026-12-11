@@ -1,7 +1,11 @@
 import { useCallback } from "react";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
-import { useEnvironmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
+import { useQueryClient } from "@tanstack/react-query";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
+import { useConfigurationHostListQuery } from "@/hooks/environment/use-configuration-host-list-query";
+import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { localPickerRow } from "@/components/settings/environment/environment-picker-model";
 import {
   hostsRunningConfiguration,
@@ -28,9 +32,8 @@ function firsthandHost(host: HostScopeOption): FirsthandHost {
 
 /**
  * THE hosts running a configuration: its host list, the app's own read of
- * authn (`environment.host.list`) on the viewer's session. Presence never decides membership: a
- * computer with remote access off reports only when its revision moves, so
- * the cloud calls it offline minutes later while it still runs the
+ * authn (`environment.host.list`) on the viewer's session. Presence never
+ * decides membership: a computer the cloud calls offline still runs the
  * configuration. For Personal, a host with a Local row is left out, by its
  * own status, by what it last reported, or because it never reported; this
  * computer is named only once its own status has answered; and a computer
@@ -50,15 +53,42 @@ export function useHostsRunningConfiguration(
     | { readonly kind: "team"; readonly environmentId: string },
   enabled: boolean,
 ): HostsRunningConfiguration {
+  return useHostsRunningConfigurationRead(target, enabled).membership;
+}
+
+/** A configuration's members, with the host list read they come from. */
+export interface HostsRunningConfigurationRead {
+  readonly membership: HostsRunningConfiguration;
+  /**
+   * The host list's query entry (its `queryHash`), or `null` while no
+   * environment is known to read. A reader that must act only on an answer
+   * given after it asked watches this entry's successes.
+   */
+  readonly listEntryHash: string | null;
+  /**
+   * `listEntryHash` while the list can be read: the entry counts its refusals
+   * on that one entry, and starts over when it changes.
+   */
+  readonly refusalIdentity: string | null;
+  /** Authority refusals the read has recorded; the entry ends a wait on a new one. */
+  readonly refusalCount: number;
+}
+
+/** {@link useHostsRunningConfiguration}, with the read behind it. */
+export function useHostsRunningConfigurationRead(
+  target:
+    | { readonly kind: "personal" }
+    | { readonly kind: "team"; readonly environmentId: string },
+  enabled: boolean,
+): HostsRunningConfigurationRead {
   const personalTarget = target.kind === "personal";
   const personal = usePersonalEnvironment(personalTarget);
   const environmentId =
     target.kind === "team" ? target.environmentId : personal.environmentId;
-  const list = useEnvironmentCloudQuery({
-    method: "environment.host.list",
-    params: { environmentId: environmentId ?? "" },
-    cacheKeyIdentity: [],
-    mapResponse: (response) => response,
+  const viewerId = useCloudChatViewerId();
+  const queryClient = useQueryClient();
+  const list = useConfigurationHostListQuery({
+    environmentId: environmentId ?? "",
     enabled: enabled && environmentId !== null,
     poll: true,
   });
@@ -112,12 +142,52 @@ export function useHostsRunningConfiguration(
     (personalTarget && personal.resolved && environmentId === null)
   )
     state = "failed";
+  // Hashed by the client, as the cache files it: the app replaces
+  // TanStack's `queryKeyHashFn`.
+  const listEntryHash =
+    environmentId === null
+      ? null
+      : queryClient.defaultQueryOptions({
+          queryKey: environmentCloudQuery(
+            "environment.host.list",
+            { environmentId },
+            viewerId,
+            [],
+          ).queryKey,
+        }).queryHash;
   return {
-    hosts: model.hosts,
-    thisComputerUnread: unreadHostIds.size > 0,
-    collisions: model.collisions,
-    state,
-    retry,
+    membership: {
+      hosts: model.hosts,
+      thisComputerUnread: unreadHostIds.size > 0,
+      collisions: model.collisions,
+      state,
+      readFailed: list.isError && !list.isFetching,
+      retry,
+    },
+    listEntryHash,
+    ...listRefusals(list, listEntryHash),
+  };
+}
+
+/**
+ * Only a read the query can make answers: with its cloud gate closed, a
+ * cached refusal is not a new one.
+ */
+function listRefusals(
+  list: {
+    readonly isEnabled: boolean;
+    readonly error: HostRpcError | null;
+    readonly errorUpdateCount: number;
+  },
+  listEntryHash: string | null,
+): Pick<HostsRunningConfigurationRead, "refusalIdentity" | "refusalCount"> {
+  if (!list.isEnabled) return { refusalIdentity: null, refusalCount: 0 };
+  const refused =
+    list.error !== null &&
+    environmentReadData({ data: true, error: list.error }) === undefined;
+  return {
+    refusalIdentity: listEntryHash,
+    refusalCount: refused ? list.errorUpdateCount : 0,
   };
 }
 

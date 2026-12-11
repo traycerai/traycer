@@ -7,7 +7,6 @@ import {
 } from "react";
 import { useAnsweringHostClient } from "@/hooks/host/use-pool-tier";
 import {
-  hashKey,
   queryOptions,
   useMutation,
   useQuery,
@@ -64,6 +63,7 @@ import {
   type LocalFirstRevalidationLease,
 } from "@/lib/cloud-epic-tasks-query/local-first-revalidation-coordinator";
 import { queryKeys, uiQueryKeys } from "@/lib/query-keys";
+import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
 import { useHistoryReplicaPage } from "@/lib/view-replica/history-replica";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
@@ -142,6 +142,11 @@ export interface CloudEpicTasksQueryResult {
   /** `query.error`, except while the cached page is shown in its place. */
   readonly firstPageError: Error | null;
   readonly fetchNextPage: () => void;
+  /**
+   * The cursor {@link fetchNextPage} requests. It stays the same after a page
+   * fails, so a caller that loads on its own can tell a retry from progress.
+   */
+  readonly nextCursor: string | null;
   /** Fetch every remaining cursor page for an explicit bulk-selection action. */
   readonly fetchAllPages: (
     signal: AbortSignal,
@@ -938,6 +943,7 @@ export function useCloudEpicTasksQueryForClient(
     firstPagePending,
     firstPageError,
     fetchNextPage,
+    nextCursor: lastNextCursor,
     fetchAllPages,
     hasNextPage,
     hasUnloadedItems: lastPage?.hasMore === true,
@@ -1023,20 +1029,17 @@ function useFetchingPendingLocalFirstPage(
     readonly request: ListCloudTasksRequest;
   },
 ): boolean {
-  const hash =
+  const queryKey =
     leg.dispatchable && leg.hostId !== null && leg.userId !== null
-      ? hashKey(cloudEpicTasksQueryKey(leg.hostId, leg.userId, leg.request))
+      ? cloudEpicTasksQueryKey(leg.hostId, leg.userId, leg.request)
       : null;
-  const subscribe = useCallback(
-    (onChange: () => void) => queryClient.getQueryCache().subscribe(onChange),
-    [queryClient],
-  );
+  const subscribe = useQueryEntrySubscribe(queryKey);
   const read = (): boolean => {
-    if (hash === null) return false;
-    const cached = queryClient.getQueryCache().get<ListTasksResponse>(hash);
+    if (queryKey === null) return false;
+    const cached = queryClient.getQueryState<ListTasksResponse>(queryKey);
     return (
-      cached?.state.fetchStatus === "fetching" &&
-      isPendingLocalFirstResponse(cached.state.data)
+      cached?.fetchStatus === "fetching" &&
+      isPendingLocalFirstResponse(cached.data)
     );
   };
   return useSyncExternalStore(subscribe, read, read);

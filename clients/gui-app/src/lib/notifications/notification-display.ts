@@ -23,8 +23,8 @@ import {
 } from "@/stores/notifications/merged-notifications";
 import type { AppLocalNotificationEntry } from "@/stores/notifications/app-local-notifications-store";
 import type {
-  HostNotificationCloudEntryV28,
-  HostNotificationsCloudFeedRowV18,
+  HostNotificationCloudEntryV29,
+  HostNotificationsCloudFeedRowV19,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   notificationEntityFromHostEntry,
@@ -32,7 +32,6 @@ import {
   notificationEntityMatchesPresence,
 } from "@/lib/notifications/notification-entity";
 import { occurrenceKeyForNotification } from "@/lib/notifications/notification-occurrence";
-import { notificationRowBotId } from "@/lib/notifications/notification-row-bot-id";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
 import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
 import {
@@ -52,8 +51,6 @@ import {
   type NotificationChimeEventType,
 } from "@/lib/notifications/notification-chime";
 import { useSettingsStore } from "@/stores/settings/settings-store";
-import { standaloneBotName } from "@/lib/home-bots/standalone-bot-name";
-import { useStandaloneBotsStore } from "@/stores/bots/standalone-bots-store";
 
 export interface NotificationDisplayTarget {
   readonly showNotification: NotificationShow;
@@ -86,7 +83,7 @@ export function resetNotificationFeedDisplayReceiptsForTests(): void {
 function feedOccurrenceKey(
   originHostId: string | null,
   coalesceKey: string,
-  entry: HostNotificationCloudEntryV28,
+  entry: HostNotificationCloudEntryV29,
 ): string {
   return JSON.stringify([
     "feed-occurrence-v1",
@@ -505,7 +502,7 @@ function activationRoute(
 
 /** Keep host batching while sharing occurrence receipts with cloud arrivals. */
 export async function displayHostChannelEmission(
-  entries: ReadonlyArray<HostNotificationCloudEntryV28>,
+  entries: ReadonlyArray<HostNotificationCloudEntryV29>,
   target: NotificationDisplayTarget,
   originHostId: string | null,
 ): Promise<void> {
@@ -513,7 +510,7 @@ export async function displayHostChannelEmission(
   const rows: MergedNotificationRow[] = [];
   const kept: {
     readonly key: string;
-    readonly entry: HostNotificationCloudEntryV28;
+    readonly entry: HostNotificationCloudEntryV29;
   }[] = [];
   for (const entry of entries) {
     if (!isLiveAnnouncedNotification(entry, null)) continue;
@@ -535,28 +532,28 @@ export async function displayHostChannelEmission(
     rows.push(row);
     kept.push({ key, entry });
   }
-  await displayOnceBotNamesSettle(
+  const userId = currentAccountId();
+  await displayFeedOccurrences(
     rows,
-    (userId) =>
-      rows.map((row, index) =>
-        feedOccurrenceDisplay({
-          row,
-          key: kept[index].key,
-          userId,
-          originHostId,
-          feedSource: "host",
-          entry: kept[index].entry,
-        }),
-      ),
+    rows.map((row, index) =>
+      feedOccurrenceDisplay({
+        row,
+        key: kept[index].key,
+        userId,
+        originHostId,
+        feedSource: "host",
+        entry: kept[index].entry,
+      }),
+    ),
     target,
   );
 }
 
 /**
  * Whether this device refuses the row's kind, settling the occurrence if so.
- * Decided on arrival, before anything waits: a batch with a bot's row waits
- * for the bot directory, and a kind turned on during that wait must not
- * replay an occurrence that arrived while it was off. `displayFeedOccurrences`
+ * Decided on arrival, before anything waits: a batch waits on a concurrent
+ * copy's delivery, and a kind turned on during that wait must not replay an
+ * occurrence that arrived while it was off. `displayFeedOccurrences`
  * asks again after the wait, for a kind turned off during it.
  */
 function settledAsRefused(
@@ -569,49 +566,9 @@ function settledAsRefused(
   return true;
 }
 
-/**
- * Resolves once the directory is an answer, or `userId` is no longer the
- * signed-in account and the arrival waiting on it is not theirs to see.
- */
-function botNamesSettledOrAccountLeft(userId: string | null): Promise<void> {
-  const ended = (): boolean =>
-    useStandaloneBotsStore.getState().settled || currentAccountId() !== userId;
-  if (ended()) return Promise.resolve();
-  return new Promise((resolve) => {
-    const listener = (): void => {
-      if (!ended()) return;
-      leaveDirectory();
-      leaveAuth();
-      resolve();
-    };
-    const leaveDirectory = useStandaloneBotsStore.subscribe(listener);
-    const leaveAuth = useAuthStore.subscribe(listener);
-  });
-}
-
-/**
- * The first accepted occurrence's title is the one the native banner keeps, so
- * a bot's row is not named until the directory has answered; any other row
- * goes straight on. The occurrence keeps the account the arrival came to, so
- * one whose account left during the wait fails the account fence below it.
- */
-async function displayOnceBotNamesSettle(
-  rows: ReadonlyArray<MergedNotificationRow>,
-  occurrences: (
-    userId: string | null,
-  ) => ReadonlyArray<NotificationFeedOccurrence>,
-  target: NotificationDisplayTarget,
-): Promise<void> {
-  const userId = currentAccountId();
-  if (rows.some((row) => notificationRowBotId(row) !== null)) {
-    await botNamesSettledOrAccountLeft(userId);
-  }
-  await displayFeedOccurrences(rows, occurrences(userId), target);
-}
-
 /** Cloud copies use the origin's semantic key, never their replica row id. */
 export async function displayCloudSnapshotArrivals(
-  entries: ReadonlyArray<HostNotificationsCloudFeedRowV18>,
+  entries: ReadonlyArray<HostNotificationsCloudFeedRowV19>,
   target: NotificationDisplayTarget,
 ): Promise<void> {
   const focused = readFocusedHostNotificationPresence();
@@ -643,13 +600,13 @@ export async function displayCloudSnapshotArrivals(
     const row = rowFromCloudFeedRow(entry);
     if (settledAsRefused(row, key, target)) continue;
     deliveries.push(
-      displayOnceBotNamesSettle(
+      displayFeedOccurrences(
         [row],
-        (userId) => [
+        [
           feedOccurrenceDisplay({
             row,
             key,
-            userId,
+            userId: currentAccountId(),
             originHostId: entry.originHostId,
             feedSource: "cloud",
             entry: entry.entry,
@@ -675,7 +632,7 @@ function feedOccurrenceDisplay({
   readonly userId: string | null;
   readonly originHostId: string | null;
   readonly feedSource: "host" | "cloud";
-  readonly entry: HostNotificationCloudEntryV28;
+  readonly entry: HostNotificationCloudEntryV29;
 }): NotificationFeedOccurrence {
   const content = buildNotificationToastContent([row]);
   return {
@@ -879,11 +836,7 @@ function buildNotificationToastContent(
   const chimeEventType = chimeEventTypeForRows(rows);
   if (rows.length === 1) {
     return {
-      title: standaloneBotName(
-        useStandaloneBotsStore.getState().directory,
-        notificationRowBotId(first),
-        first.title,
-      ),
+      title: first.title,
       body: first.body,
       row: first,
       payload: first.payload,

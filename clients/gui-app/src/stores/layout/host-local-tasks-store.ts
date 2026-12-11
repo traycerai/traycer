@@ -1,0 +1,198 @@
+import { create } from "zustand";
+import {
+  NO_HOST_TASK_READS,
+  type HostTaskReads,
+} from "@/lib/epics/host-task-reads";
+
+/** Each host's word on the tasks it serves, by host id. */
+export type HostTaskReadsByHost = Readonly<Record<string, HostTaskReads>>;
+
+/** Task ids, as a set that is plain state. */
+export type TaskIdSet = Readonly<Record<string, true>>;
+
+export const NO_HOST_TASK_READS_BY_HOST: HostTaskReadsByHost = {};
+export const NO_TASK_IDS: TaskIdSet = {};
+
+interface HostLocalTasksState {
+  /** The account everything below is for; anything said to another is dropped. */
+  readonly accountId: string | null;
+  /**
+   * Each host's latest answer about the open tasks it serves, as its probe
+   * shows it (`useHostTaskListRead`), replaced whole by the next one. A
+   * host's goes when its last probe does; all of it goes when another
+   * account's arrives.
+   */
+  readonly byHost: HostTaskReadsByHost;
+  /**
+   * Tasks kept in the cloud, by what may say so: a listing's
+   * `home: "cloud"`, or the task's own serving host finding it and not
+   * keeping it only on itself. For the window's life: a cloud home never goes
+   * back to one computer (the host's home store is one-way, local to cloud:
+   * traycer-host/src/persistence/local-room-store/owner/epic-homes-dispatcher.ts,
+   * whose upsert keeps `home = 'cloud'` and whose only update sets it).
+   */
+  readonly cloudTaskIds: TaskIdSet;
+  /** What each mounted task list files computer-only tasks under, by list. */
+  readonly localGroupHostIdsByList: Readonly<
+    Record<string, ReadonlyArray<string>>
+  >;
+  /**
+   * The hosts a mounted task list has a group of computer-only tasks for,
+   * sorted: what the environment switcher lists beside Personal and the
+   * teams. Empty once no list is mounted.
+   */
+  readonly localGroupHostIds: ReadonlyArray<string>;
+  /** Host `hostId`'s latest answer to `userId`, as its probe shows it. */
+  readonly report: (
+    userId: string,
+    hostId: string,
+    reads: HostTaskReads,
+  ) => void;
+  /** Host `hostId`'s last probe is gone. */
+  readonly forgetHost: (userId: string, hostId: string) => void;
+  /** Something that may say so said `taskIds` are kept in the cloud. */
+  readonly markCloud: (userId: string, taskIds: ReadonlyArray<string>) => void;
+  /** List `listId` files computer-only tasks under `hostIds`. */
+  readonly reportLocalGroupHosts: (
+    listId: string,
+    hostIds: ReadonlyArray<string>,
+  ) => void;
+  /** List `listId` is gone. */
+  readonly forgetLocalGroupHosts: (listId: string) => void;
+}
+
+/** The state for `userId`: as held, or afresh when it is held for another. */
+function forAccount(
+  state: HostLocalTasksState,
+  userId: string,
+): Pick<HostLocalTasksState, "accountId" | "byHost" | "cloudTaskIds"> {
+  if (state.accountId === userId) return state;
+  return {
+    accountId: userId,
+    byHost: NO_HOST_TASK_READS_BY_HOST,
+    cloudTaskIds: NO_TASK_IDS,
+  };
+}
+
+export const useHostLocalTasksStore = create<HostLocalTasksState>()((set) => ({
+  accountId: null,
+  byHost: NO_HOST_TASK_READS_BY_HOST,
+  cloudTaskIds: NO_TASK_IDS,
+  localGroupHostIdsByList: {},
+  localGroupHostIds: [],
+  report: (userId, hostId, reads) => {
+    set((state) => {
+      const account = forAccount(state, userId);
+      if (account === state && readsOfHost(state.byHost, hostId) === reads) {
+        return state;
+      }
+      return { ...account, byHost: { ...account.byHost, [hostId]: reads } };
+    });
+  },
+  forgetHost: (userId, hostId) => {
+    set((state) => {
+      if (state.accountId !== userId || !Object.hasOwn(state.byHost, hostId)) {
+        return state;
+      }
+      return {
+        byHost: Object.fromEntries(
+          Object.entries(state.byHost).filter(([id]) => id !== hostId),
+        ),
+      };
+    });
+  },
+  markCloud: (userId, taskIds) => {
+    set((state) => {
+      const account = forAccount(state, userId);
+      const cloudTaskIds = withTaskIds(account.cloudTaskIds, taskIds);
+      if (account === state && cloudTaskIds === state.cloudTaskIds) {
+        return state;
+      }
+      return { ...account, cloudTaskIds };
+    });
+  },
+  reportLocalGroupHosts: (listId, hostIds) => {
+    set((state) =>
+      withLocalGroupHosts(state, {
+        ...state.localGroupHostIdsByList,
+        [listId]: [...hostIds],
+      }),
+    );
+  },
+  forgetLocalGroupHosts: (listId) => {
+    set((state) =>
+      Object.hasOwn(state.localGroupHostIdsByList, listId)
+        ? withLocalGroupHosts(
+            state,
+            Object.fromEntries(
+              Object.entries(state.localGroupHostIdsByList).filter(
+                ([id]) => id !== listId,
+              ),
+            ),
+          )
+        : state,
+    );
+  },
+}));
+
+/** What each host said to `userId`; nothing while the store is another account's. */
+export function readsForAccount(
+  state: Pick<HostLocalTasksState, "accountId" | "byHost">,
+  userId: string | null,
+): HostTaskReadsByHost {
+  return userId !== null && state.accountId === userId
+    ? state.byHost
+    : NO_HOST_TASK_READS_BY_HOST;
+}
+
+/** The cloud tasks `userId` was told of; none while the store is another account's. */
+export function cloudTaskIdsForAccount(
+  state: Pick<HostLocalTasksState, "accountId" | "cloudTaskIds">,
+  userId: string | null,
+): TaskIdSet {
+  return userId !== null && state.accountId === userId
+    ? state.cloudTaskIds
+    : NO_TASK_IDS;
+}
+
+export function readsOfHost(
+  byHost: HostTaskReadsByHost,
+  hostId: string | null,
+): HostTaskReads {
+  if (hostId === null || !Object.hasOwn(byHost, hostId)) {
+    return NO_HOST_TASK_READS;
+  }
+  return byHost[hostId];
+}
+
+/** `held` with `taskIds` added; `held` itself when it has them all. */
+function withTaskIds(
+  held: TaskIdSet,
+  taskIds: ReadonlyArray<string>,
+): TaskIdSet {
+  const added = taskIds.filter((taskId) => !Object.hasOwn(held, taskId));
+  if (added.length === 0) return held;
+  return {
+    ...held,
+    ...Object.fromEntries(added.map((taskId) => [taskId, true as const])),
+  };
+}
+
+/**
+ * `byList` as the new reports, and the union of its hosts, keeping the held
+ * union while it is unchanged so its readers do not re-render.
+ */
+function withLocalGroupHosts(
+  state: HostLocalTasksState,
+  byList: Readonly<Record<string, ReadonlyArray<string>>>,
+): Partial<HostLocalTasksState> {
+  const union = [...new Set(Object.values(byList).flat())].sort();
+  const held = state.localGroupHostIds;
+  const same =
+    held.length === union.length &&
+    held.every((id, index) => union.at(index) === id);
+  return {
+    localGroupHostIdsByList: byList,
+    localGroupHostIds: same ? held : union,
+  };
+}

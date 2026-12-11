@@ -32,6 +32,7 @@ function mountProperties(note: CanvasNote): Mock<UpdateNote> {
     updateNote,
     editingNote: null,
     setEditingNote: () => undefined,
+    growNoteHeight: () => undefined,
     fitBoardHeight: () => undefined,
     fullscreen: () => undefined,
   };

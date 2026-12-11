@@ -190,6 +190,72 @@ describe("runDataControlEntry when the stdout reader closed first", () => {
     expect(stderrText).not.toContain("unexpected failure");
   });
 
+  /** Runs a data command and presses Ctrl+C while it is in flight. */
+  async function interrupted(command: readonly string[]): Promise<void> {
+    captureStdout();
+    const earlier = process.listeners("SIGINT");
+
+    const run = runDataControlEntry(["node", "traycer", "data", ...command]);
+    // Invoked directly: a real signal would also reach the test runner.
+    const added = process
+      .listeners("SIGINT")
+      .filter((listener) => !earlier.includes(listener));
+    for (const listener of added) listener("SIGINT");
+    await run;
+
+    expect(added).toHaveLength(1);
+  }
+
+  const MOVE_NOTE =
+    "Stopping. If the move hasn't taken effect yet, Traycer puts everything back and starts again from the old folder.";
+
+  it("says only that it is stopping on Ctrl+C during a command that changes nothing", async () => {
+    await interrupted(["status"]);
+
+    expect(stderrText).toBe("Stopping.\n");
+  });
+
+  it.each([
+    {
+      command: "cleanup",
+      argv: ["cleanup", "m-00000000-0000-4000-8000-0000000000aa", "--yes"],
+      note: "Stopping cleanup. Files already deleted stay deleted. Run `traycer data cleanup` again with the same move ID to continue.",
+    },
+    {
+      command: "migrate",
+      argv: ["migrate", "--to", "unused-destination", "--dry-run"],
+      note: MOVE_NOTE,
+    },
+    { command: "recover", argv: ["recover"], note: MOVE_NOTE },
+  ])("says what Ctrl+C does during data $command", async ({ argv, note }) => {
+    await interrupted(argv);
+
+    expect(stderrText.split("\n")[0]).toBe(note);
+  });
+
+  it("reports a failure through the fatal handler as unexpected, never as cancelled", async () => {
+    captureStdout();
+    const earlier = process.listeners("uncaughtException");
+
+    const run = runDataControlEntry(["node", "traycer", "data", "status"]);
+    const added = process
+      .listeners("uncaughtException")
+      .filter((listener) => !earlier.includes(listener));
+    const lost = Object.assign(new Error("lost /private/path"), {
+      code: "EIO",
+    });
+    for (const listener of added) listener(lost, "uncaughtException");
+    await run;
+
+    expect(added).toHaveLength(1);
+    expect(stderrText).toContain(
+      "unexpected failure (EIO); run `traycer data status`",
+    );
+    expect(stderrText).not.toContain("cancel");
+    expect(stderrText).not.toContain("/private/path");
+    expect(exitMock.codes).toContain(1);
+  });
+
   it("resolves the image location from the supplied Windows profile", async () => {
     const useNativeWindows = process.platform === "win32";
     const paths = imageLocationPaths(home, useNativeWindows);

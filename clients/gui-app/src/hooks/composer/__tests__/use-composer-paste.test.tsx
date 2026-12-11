@@ -24,6 +24,10 @@ import {
   useComposerHashPaste,
   type ComposerPasteEditorHandle,
 } from "@/hooks/composer/use-composer-paste";
+import {
+  HostReadinessControllerContext,
+  useHostReadinessController,
+} from "@/components/layout/host-readiness-controller-context";
 import type { PendingImageIngestEditorHandle } from "@/hooks/composer/use-composer-pending-image-ingest";
 import type { ImageAttachmentAttrs } from "@/components/chat/composer/editor/extensions/image-attachment-extension";
 import type { IFileDropHost } from "@traycer-clients/shared/platform/runner-host";
@@ -44,14 +48,17 @@ vi.mock("@/lib/composer/landing-image-store", async (importOriginal) => {
     await importOriginal<typeof import("@/lib/composer/landing-image-store")>();
   return {
     ...actual,
-    putImage: vi.fn(() => Promise.resolve("paste-core-hash")),
+    startImageWrite: () => ({
+      put: vi.fn(() => Promise.resolve("paste-core-hash")),
+      end: () => undefined,
+    }),
   };
 });
 
 vi.mock("sonner", () => ({
-  toast: {
+  toast: Object.assign(vi.fn(), {
     error: vi.fn(),
-  },
+  }),
 }));
 
 const EMPTY_EDITOR_DOC = { type: "doc", content: [] };
@@ -66,7 +73,7 @@ const EMPTY_EDITOR_DOC = { type: "doc", content: [] };
  * identical under any ingest. This fixture lets a case drive that base with its
  * own callbacks while the real hook runs underneath.
  *
- * `putImage` is doubled: these are not image-store pins, and the hash the job
+ * `LandingImageWrite.put` is doubled: these are not image-store pins, and the hash the job
  * lands is never asserted.
  */
 function useAdapterUnderTest(
@@ -139,6 +146,7 @@ const NOOP_FILE_PATHS: ComposerFilePathIngestArgs = {
 
 afterEach(() => {
   cleanup();
+  vi.mocked(toast).mockClear();
   vi.mocked(toast.error).mockClear();
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -563,6 +571,32 @@ describe("composer paste core - onPaste", () => {
     expect(insertPaths).toHaveBeenCalledWith(["notes.txt"]);
     expect(inserted).toHaveLength(0);
     expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("ingests a chat composer's non-image file while the Start page is still waiting for its host", async () => {
+    const insertPaths = vi.fn((_paths: ReadonlyArray<string>) => undefined);
+    const filePaths: ComposerFilePathIngestArgs = {
+      pathsReachTarget: true,
+      fileDrops: makeFileDrops({ "notes.txt": ["/repo/notes.txt"] }, {}),
+      mentionRoots: ["/repo"],
+      beginPathInsertion: () => (paths) => {
+        if (paths.length > 0) insertPaths(paths);
+        return true;
+      },
+    };
+    render(<PasteHarness inserted={[]} filePaths={filePaths} />, {
+      wrapper: StartPageAwaitingHost,
+    });
+    const txt = new File(["notes"], "notes.txt", { type: "text/plain" });
+
+    fireEvent.paste(screen.getByTestId("paste-zone"), {
+      clipboardData: makeFileTransfer([txt]),
+    });
+
+    await waitFor(() =>
+      expect(insertPaths).toHaveBeenCalledExactlyOnceWith(["notes.txt"]),
+    );
+    expect(toast).not.toHaveBeenCalled();
   });
 
   it("mixes a pasted image and non-image file: the image attaches, the file becomes a path, nothing is dropped", async () => {
@@ -1253,6 +1287,17 @@ function delayedImageFile(name: string): DelayedImageFile {
     resolve: (byteLength) => takePending().resolve(new ArrayBuffer(byteLength)),
     reject: () => takePending().reject(new Error("file read failed")),
   };
+}
+
+function StartPageAwaitingHost(props: { readonly children: ReactNode }) {
+  const base = useHostReadinessController();
+  return (
+    <HostReadinessControllerContext.Provider
+      value={{ ...base, startPageAwaitingHost: true }}
+    >
+      {props.children}
+    </HostReadinessControllerContext.Provider>
+  );
 }
 
 function renderHarness(

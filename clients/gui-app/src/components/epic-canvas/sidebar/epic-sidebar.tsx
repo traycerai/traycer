@@ -1,9 +1,12 @@
+import { applyAccountWrite } from "@/lib/persist/preference-storage";
 import {
   useSelectionAuthorityStore,
   type SelectionAuthorityStoreState,
 } from "@/stores/host/selection-authority-store";
 import { isCommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
 import { pruneRecoveryTiles } from "@/lib/tab-recovery/history";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 /**
  * This is the main orchestrator that composes extracted sub-components:
  * - epic-sidebar-header.tsx: header with collapse/drag
@@ -281,6 +284,7 @@ import {
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   BrowsersPanelActions,
+  BrowsersPanelAdd,
   BrowsersPanelBody,
 } from "@/components/epic-canvas/sidebar/epic-browser-sidebar";
 import {
@@ -480,14 +484,24 @@ function useFileTreeRevealRouting(args: {
     });
     switch (step.kind) {
       case "pin-host":
-        setSelection(step.hostId);
+        if (
+          !applyAccountWrite(request.lifetime, () => setSelection(step.hostId))
+        ) {
+          clearFileTreeRevealRequest(tabId, request.nonce);
+        }
         return;
       case "drop":
         clearFileTreeRevealRequest(tabId, request.nonce);
         return;
       case "select-workspace":
-        latchOnFirstUse();
-        setSelectedWorkspacePath(step.workspacePath);
+        if (
+          !applyAccountWrite(request.lifetime, () => {
+            latchOnFirstUse();
+            setSelectedWorkspacePath(step.workspacePath);
+          })
+        ) {
+          clearFileTreeRevealRequest(tabId, request.nonce);
+        }
         return;
       case "wait":
       case "ready":
@@ -519,13 +533,16 @@ export interface LeftPanelHeaderSlotProps extends LeftPanelSlotProps {
 
 export interface LeftPanelDefinition extends LeftPanelMetadataDefinition {
   readonly Body: ComponentType<LeftPanelSlotProps>;
+  /** The header's add control, which a heading puts right after its title. */
+  readonly Add: ComponentType<LeftPanelHeaderSlotProps> | null;
+  /** The header's other controls, at its far end. */
   readonly Actions: ComponentType<LeftPanelHeaderSlotProps> | null;
   readonly Subtitle: ComponentType<LeftPanelSlotProps> | null;
 }
 
 type LeftPanelSlots = Pick<
   LeftPanelDefinition,
-  "Body" | "Actions" | "Subtitle"
+  "Body" | "Add" | "Actions" | "Subtitle"
 >;
 
 interface LeftPanelModeSlots {
@@ -537,6 +554,7 @@ const emptyLoadingSlots = (
   Body: ComponentType<LeftPanelSlotProps>,
 ): LeftPanelSlots => ({
   Body,
+  Add: null,
   Actions: null,
   Subtitle: null,
 });
@@ -545,6 +563,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   chats: {
     live: {
       Body: ChatsPanelBody,
+      Add: null,
       Actions: ChatsPanelActions,
       Subtitle: null,
     },
@@ -553,7 +572,8 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   terminals: {
     live: {
       Body: TerminalsPanelBody,
-      Actions: TerminalsPanelActions,
+      Add: TerminalsPanelActions,
+      Actions: null,
       Subtitle: null,
     },
     loading: emptyLoadingSlots(TerminalsLoadingPanelBody),
@@ -561,6 +581,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   browsers: {
     live: {
       Body: BrowsersPanelBody,
+      Add: BrowsersPanelAdd,
       Actions: BrowsersPanelActions,
       Subtitle: null,
     },
@@ -569,7 +590,8 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   simulators: {
     live: {
       Body: SimulatorsPanelBody,
-      Actions: SimulatorsPanelActions,
+      Add: SimulatorsPanelActions,
+      Actions: null,
       Subtitle: null,
     },
     loading: emptyLoadingSlots(GenericLoadingPanelBody),
@@ -577,6 +599,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   artifacts: {
     live: {
       Body: ArtifactsPanelBody,
+      Add: null,
       Actions: ArtifactsPanelActions,
       Subtitle: null,
     },
@@ -585,6 +608,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   "git-diff": {
     live: {
       Body: GitDiffPanelBody,
+      Add: null,
       Actions: GitDiffPanelActions,
       Subtitle: null,
     },
@@ -593,6 +617,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   "pull-requests": {
     live: {
       Body: PrPanelBody,
+      Add: null,
       Actions: null,
       Subtitle: null,
     },
@@ -601,6 +626,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   "file-tree": {
     live: {
       Body: FileTreePanelBody,
+      Add: null,
       Actions: null,
       Subtitle: null,
     },
@@ -609,6 +635,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   sharing: {
     live: {
       Body: SharingPanelBody,
+      Add: null,
       Actions: null,
       Subtitle: null,
     },
@@ -617,6 +644,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   comments: {
     live: {
       Body: CommentsPanelBody,
+      Add: null,
       Actions: CommentsPanelActions,
       Subtitle: CommentsPanelSubtitle,
     },
@@ -656,6 +684,16 @@ function getLeftPanelDefinition(
     throw new Error(`No definition registered for left panel "${panelId}"`);
   }
   return definition;
+}
+
+/** Hands a panel's live title, body and header slots to a surface that lays them out without the rail. */
+export function EpicLeftPanelSlots(props: {
+  readonly panelId: LeftPanelId;
+  readonly children: (panel: LeftPanelDefinition) => ReactNode;
+}): ReactNode {
+  return props.children(
+    getLeftPanelDefinition(EPIC_LEFT_PANEL_DEFINITIONS_BY_ID, props.panelId),
+  );
 }
 
 /**
@@ -1514,23 +1552,25 @@ function SharingPanelBody(props: LeftPanelBodyProps) {
   return <SharingPanel epicId={props.epicId} />;
 }
 
-// Display title for a projection: artifacts carry a `kind`; an Agent
-// projection falls back to "Untitled agent" - the durable Agent identity -
-// when its stored title is empty, never "Untitled chat".
+// Display title for a projection: artifacts carry a `kind`; a chat falls back
+// to its kind's untitled name ("New bot", "New thread", "Untitled agent") when
+// its stored title is empty.
 function epicArtifactRecordDisplayTitle(
   record: EpicArtifactProjection | EpicChatProjection,
+  chatKind: ChatTitleKind,
 ): string {
   if ("kind" in record) return displayTitle(record.title, record.kind);
-  return displayTitle(record.title, "agent");
+  return displayTitle(record.title, chatKind);
 }
 
 function CommentsPanelSubtitle(props: LeftPanelSlotProps) {
   const activeArtifactId = useActiveEpicArtifactId(props.tabId);
   const artifactRecord = useEpicArtifact(activeArtifactId);
+  const chatKind = useChatTitleKind(artifactRecord?.id ?? null);
   if (artifactRecord === null) return null;
   return (
     <p className="truncate text-overline text-muted-foreground">
-      {epicArtifactRecordDisplayTitle(artifactRecord)}
+      {epicArtifactRecordDisplayTitle(artifactRecord, chatKind)}
     </p>
   );
 }
@@ -2127,11 +2167,14 @@ class ProjectedOpenCancelRegistry {
     this.cancels.delete(cancel);
   }
 
-  cancelAll(): void {
+  /** Whether any wait was still running. */
+  cancelAll(): boolean {
+    const pending = this.cancels.size > 0;
     for (const cancel of this.cancels) {
       cancel();
     }
     this.cancels.clear();
+    return pending;
   }
 }
 
@@ -2154,7 +2197,7 @@ function useCollapseAllPanelAction(
   }, [collapseAll, expandedIds, panelId, tabId]);
 }
 
-function TreePanelActions(props: TreePanelActionsProps) {
+export function TreePanelActions(props: TreePanelActionsProps) {
   const permissionRole = useEpicPermissionRole();
   const connectionStatus = useEpicConnectionStatus();
   const isDisconnected = connectionStatus === "closed";
@@ -2186,11 +2229,20 @@ function TreePanelActions(props: TreePanelActionsProps) {
     () => new ProjectedOpenCancelRegistry(),
     [],
   );
+  // A cancelled wait never reaches `onOpened` or `onUnavailable`, so the
+  // acknowledged create it was holding is released here.
   useEffect(() => {
     return () => {
-      projectedOpenCancels.cancelAll();
+      if (projectedOpenCancels.cancelAll()) {
+        clearAcknowledgedRootCreatePending(props.epicId, props.panelId);
+      }
     };
-  }, [projectedOpenCancels]);
+  }, [
+    clearAcknowledgedRootCreatePending,
+    projectedOpenCancels,
+    props.epicId,
+    props.panelId,
+  ]);
   const openRootWhenProjected = useCallback(
     (nodeId: string, onBeforeOpen: ((node: EpicNodeRef) => void) | null) => {
       const cancel = openProjectedSidebarNodeInTabWhenAvailable({
@@ -2260,15 +2312,18 @@ function TreePanelActions(props: TreePanelActionsProps) {
       }
       const pendingName = DEFAULT_EPIC_NODE_NAMES[type];
       setLocalRootCreatePending(props.epicId, props.panelId, pendingName);
-      createArtifact.mutate(
-        {
+      // Settled on the returned promise rather than per-call callbacks, which
+      // stop firing once this control unmounts (a task panel tab switch) and
+      // would leave the pending flag holding Add disabled.
+      void createArtifact
+        .mutateAsync({
           epicId: props.epicId,
           parentId: null,
           artifactType: type,
           title: DEFAULT_EPIC_NODE_NAMES[type],
-        },
-        {
-          onSuccess: (result) => {
+        })
+        .then(
+          (result) => {
             clearLocalRootCreatePending(props.epicId, props.panelId);
             setAcknowledgedRootCreatePending(
               props.epicId,
@@ -2282,11 +2337,10 @@ function TreePanelActions(props: TreePanelActionsProps) {
                 requestArtifactEditorFocus(node.id, node.instanceId);
             });
           },
-          onError: () => {
+          () => {
             clearLocalRootCreatePending(props.epicId, props.panelId);
           },
-        },
-      );
+        );
     },
     [
       canMutate,

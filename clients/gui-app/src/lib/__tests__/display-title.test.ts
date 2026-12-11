@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   chatDisplayTitle,
+  chatNoun,
   displayTitle,
   epicDisplayTitle,
   UNTITLED_EPIC_TITLE,
@@ -13,7 +14,7 @@ describe("displayTitle", () => {
 
   it("falls back to the per-kind label when empty", () => {
     expect(displayTitle("", "epic")).toBe("Untitled task");
-    expect(displayTitle("", "chat")).toBe("Untitled chat");
+    expect(displayTitle("", "chat")).toBe("Untitled agent");
     expect(displayTitle("", "agent")).toBe("Untitled agent");
   });
 
@@ -75,12 +76,24 @@ describe("chatDisplayTitle", () => {
     ).toBe("How do I do X?");
   });
 
-  it("falls back to 'Untitled chat' when no first message is available", () => {
+  it("falls back to 'Untitled agent' when no first message is available", () => {
     expect(chatDisplayTitle({ title: "", firstUserMessage: null })).toBe(
-      "Untitled chat",
+      "Untitled agent",
     );
     expect(chatDisplayTitle({ title: "", firstUserMessage: "" })).toBe(
-      "Untitled chat",
+      "Untitled agent",
     );
+  });
+});
+
+describe("chatNoun", () => {
+  it("names a bot, a thread and an agent by their own word", () => {
+    expect(chatNoun("bot")).toBe("bot");
+    expect(chatNoun("thread")).toBe("thread");
+    expect(chatNoun("agent")).toBe("agent");
+  });
+
+  it("reads a chat of unsettled kind as an agent", () => {
+    expect(chatNoun("chat")).toBe("agent");
   });
 });

@@ -1,6 +1,6 @@
 ---
 title: "Agents"
-description: "Create, organize, and work with agents in a Task. Formerly the Chats panel."
+description: "Create, organize, and work with agents in a Task."
 ---
 
 import { FeatureVideo } from "/snippets/feature-video.jsx";
@@ -8,11 +8,6 @@ import { FeatureVideo } from "/snippets/feature-video.jsx";
 An **agent** is a durable coding-agent session inside a Task. The **Agents** panel is where agents are listed and organized.
 
 A plain **Terminal** is a different thing: it is a shell session and lives under [Terminals](/panels/terminals).
-
-<Info>
-  The Agents panel was previously called **Chats**. Existing agents, links, and
-  history are unchanged.
-</Info>
 
 ## What Agents Keep
 
@@ -35,7 +30,7 @@ The composer is the prompt area for an agent. See [Composer](/panels/agents/comp
 | **Permissions**          | Decide what the agent can do before asking. See [Permissions](#permissions).                             |
 | **Thinking effort**      | Choose reasoning depth when the selected model supports it.                                              |
 | **Fast mode**            | Use a faster service tier when the selected model offers one.                                            |
-| **Ultracode**            | Request Claude Code's multi-agent mode for this chat, where offered. See [Ultracode](#ultracode). |
+| **Ultracode**            | Request Claude Code's multi-agent mode for this agent, where offered. See [Ultracode](#ultracode). |
 | **Attach**               | Attach images and files. Add files and folders with `@` mentions, drag and drop, or paste. See [Attachments and voice](#attachments-and-voice). |
 | **Skills and commands**  | Type `/` or `$` to use the coding agent's commands and skills. See [Artifact workflow](/concepts/artifact-workflow) for Traycer's planning skills. |
 | **Voice**                | Dictate a prompt instead of typing.                                                                      |
@@ -104,11 +99,11 @@ Both live in the footer of the model picker: drag the **Thinking effort** slider
 
 ### Ultracode
 
-For a Claude Code chat, open the model picker and turn on **Ultracode** at the bottom. It requests Claude Code's multi-agent mode and uses more of your Claude usage limits. It is separate from fast mode and thinking effort.
+For a Claude Code agent using the Message interface, open the model picker and turn on **Ultracode** at the bottom. It requests Claude Code's multi-agent mode and uses more of your Claude usage limits. It is separate from fast mode and thinking effort.
 
-The switch is enabled only when the selected model offers Ultracode and the chat's host supports it. It needs Claude Code 2.1.284 or later. If the model does not offer it, the picker says **Not offered for** that model.
+The switch is enabled only when the selected model offers Ultracode and the agent's host supports it. It needs Claude Code 2.1.284 or later. If the model does not offer it, the picker says **Not offered for** that model.
 
-The choice belongs to this chat, not to every new chat. Changes apply from the next turn, not to a turn already running. The chat shows whether Claude Code accepted the request; if it refuses or cannot confirm, that turn may run without Ultracode. Likewise, if turning it off is not confirmed, it may still be on.
+The choice belongs to this agent, not to every new agent. Changes apply from the next turn, not to a turn already running. The agent shows whether Claude Code accepted the request; if it refuses or cannot confirm, that turn may run without Ultracode. Likewise, if turning it off is not confirmed, it may still be on.
 
 ## Attachments And Voice
 
@@ -140,9 +135,9 @@ Answer structured questions inline or compare an alternative answer in a fork. S
 
 ## Interactive Pages
 
-Agents can show an [HTML artifact](/panels/artifacts/html) inline in chat. Use **Expand** to open the preview in its own panel, or **Download ZIP** to save its files. A current preview opens on **Latest** and follows later saves; an older preview opens its captured version. The saved artifact also appears in **Artifacts**, where you can open the latest version and request further changes.
+Agents can show an [HTML artifact](/panels/artifacts/html) inline in the conversation. Use **Expand** to open the preview in its own panel, or **Download ZIP** to save its files. A current preview opens on **Latest** and follows later saves; an older preview opens its captured version. The saved artifact also appears in **Artifacts**, where you can open the latest version and request further changes.
 
-Connected MCP servers can also return interactive apps in chat; use **Open full screen** for more room.
+Connected MCP servers can also return interactive apps in the conversation; use **Open full screen** for more room.
 
 ## Message Actions
 
@@ -168,7 +163,7 @@ Either way, the messages after the edited one are cleared and the edited message
 
 Use the speaker button below a reply, next to **Copy**, to **Read reply aloud**. Press **Stop reading** to stop playback. Playback uses only voices installed on your device; reply text is not sent to a speech service. The button is hidden if your device has no supported speech engine or on-device voice. It is not available in the Android app.
 
-Reading skips code blocks and diagrams. Only one reply plays at a time; starting another stops the first. Playback also stops when you switch away from or close the chat, a new reply arrives in it, or the voice becomes unavailable.
+Reading skips code blocks and diagrams. Only one reply plays at a time; starting another stops the first. Playback also stops when you switch away from or close the conversation, a new reply arrives in it, or the voice becomes unavailable.
 
 ## Forking
 
@@ -184,15 +179,17 @@ Click **Fork**, or press ⌘Enter / Ctrl+Enter. Where the new tile opens follows
 
 A fork on another host gets a copy of the transcript. Folder paths and uncommitted changes stay on the original machine, so pick that host's workspace for the fork.
 
-Question cards have their own fork actions, **Cross Question** and **A/B Fork**. See [Agent questions](/panels/agents/agent-questions#compare-answers-in-a-fork). To ask a quick side question without forking by hand, use `/btw`. See [Side chats](/panels/agents/composer#side-chats).
+Question cards have their own fork actions, **Cross Question** and **A/B Fork**. See [Agent questions](/panels/agents/agent-questions#compare-answers-in-a-fork). To ask a quick side question without forking by hand, use `/btw`. See [Side conversations](/panels/agents/composer#side-conversations).
 
-## Continue A Subagent As A Chat
+<a id="continue-a-subagent-as-a-chat" />
 
-When a coding agent delegates work to a native subagent, its activity appears in a subagent card inside the conversation. Hover the card's **Open as chat** icon to identify it, then click it to read the subagent's conversation. This view is read-only. **Back to chat** returns to the parent conversation.
+## Continue a Subagent as an Agent
 
-For a **Claude Code** or **Codex** subagent in your own chat, click **Continue as chat** in the subagent view to carry on its work yourself. The button is disabled while the subagent is still running. The chat's host must support this action. To create the independent chat for the first time, it must still be able to read the provider's record of the subagent.
+When a coding agent delegates work to a native subagent, its activity appears in a subagent card inside the conversation. Hover the card's **Open as an agent** icon to identify it, then click it to read the subagent's conversation. This view is read-only. **Back to agent** returns to the parent conversation.
 
-Traycer opens an independent chat with the subagent's conversation, nested beneath the parent in the same Task. It runs on the same host and shares the parent's workspace, including any worktree; it does not create a separate worktree. Messages you send there do not go to the original subagent or its parent. Choosing **Continue as chat** again opens the chat already created for that subagent.
+For a **Claude Code** or **Codex** subagent in your own conversation, click **Continue as an agent** in the subagent view to carry on its work yourself. The button is disabled while the subagent is still running. The agent's host must support this action. To create the independent agent for the first time, it must still be able to read the provider's record of the subagent.
+
+Traycer opens an independent agent with the subagent's conversation, nested beneath the parent in the same Task. It runs on the same host and shares the parent's workspace, including any worktree; it does not create a separate worktree. Messages you send there do not go to the original subagent or its parent. Choosing **Continue as an agent** again opens the agent already created for that subagent.
 
 ## Undo A Turn
 
@@ -263,7 +260,7 @@ The ⋯ menu in the panel header offers:
 | **Collapse all**  | Collapses every branch of the tree.                                                                                                             |
 | **Select agents** | Select several agents to archive or delete them together.                                                                                       |
 
-To search chat titles and messages across Tasks, use **Search chats** (⌘⇧F / Ctrl+Shift+F). See [Search and navigation](/concepts/search-and-navigation).
+To search agent titles and messages across Tasks, use **Search agents** (⌘⇧F / Ctrl+Shift+F). See [Search and navigation](/concepts/search-and-navigation).
 
 ### Filter Agents
 
@@ -272,7 +269,7 @@ The **Filter agents** menu controls what the tree shows and in what order.
 | Section       | Options                                                                              |
 | ------------- | ------------------------------------------------------------------------------------ |
 | **Ordering**  | **Last updated** (default), **Date created**, or **Name**; **Descending** or **Ascending**. |
-| **Show**      | **Unarchived only** (default), **Archived only**, or **All chats**.                  |
+| **Show**      | **Unarchived only** (default), **Archived only**, or **All agents**.                  |
 | **Ownership** | **All**, **Mine**, or **Others**.                                                    |
 
 **Reset view** appears once anything differs from the defaults.
@@ -302,7 +299,7 @@ Archive an agent to hide it and the agents nested under it. Use **Archive** in t
 
 - You can't archive an agent while it is working or has background work running.
 - Nested agents that are open, working, or unread stay visible.
-- To see archived agents, set **Show** to **Archived only** or **All chats** in **Filter agents**, then choose **Unarchive** to bring one back.
+- To see archived agents, set **Show** to **Archived only** or **All agents** in **Filter agents**, then choose **Unarchive** to bring one back.
 
 ### Row Status
 
@@ -310,6 +307,6 @@ An icon at the start of a row shows when the agent is running, has background wo
 
 ## Claude Scheduled Jobs
 
-When Claude Code schedules a job in a chat, open the chat’s **Background** panel to see its schedule and prompt. **Next run** appears when a future run time is available.
+When Claude Code schedules a job in an agent, open the agent’s **Background** panel to see its schedule and prompt. **Next run** appears when a future run time is available.
 
 Ask Claude to cancel a scheduled job; it has no individual Stop button in the panel. Scheduled jobs last only as long as their session; they do not survive the session ending.

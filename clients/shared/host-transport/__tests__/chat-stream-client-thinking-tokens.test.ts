@@ -97,6 +97,7 @@ function recordingCallbacks(readings: Reading[]): ChatStreamCallbacks {
     onWorktreeStateChanged: () => undefined,
     onManagedCommandsChanged: () => undefined,
     onHeldUpdatesChanged: () => undefined,
+    onPersonWriteChanged: () => undefined,
     onPortForwardsChanged: () => undefined,
     onThinkingTokens: (frame) => {
       readings.push({ turnId: frame.turnId, estimate: frame.estimate });
@@ -131,6 +132,9 @@ describe("ChatStreamClient thinkingTokens frame", () => {
       wsStreamClient,
       epicId: "epic-1",
       chatId: "chat-1",
+      expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
       callbacks: recordingCallbacks(readings),
     });
 
@@ -154,6 +158,9 @@ describe("ChatStreamClient thinkingTokens frame", () => {
       wsStreamClient,
       epicId: "epic-1",
       chatId: "chat-1",
+      expected: null,
+      expectationChecked: false,
+      onExpectationChecked: () => undefined,
       callbacks: recordingCallbacks(readings),
     });
 

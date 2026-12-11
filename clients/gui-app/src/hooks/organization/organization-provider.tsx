@@ -5,6 +5,7 @@ import {
   taskOrganization,
   useOrganizationTasks,
   organizationPreflight,
+  type OrganizationCommandAction,
 } from "./organization-context";
 import {
   OrganizationDialogHost,
@@ -78,6 +79,18 @@ interface OrganizationIdentityScope {
   readonly userId: string | null;
   // `null` means no account-wide view has arrived; older hosts omit the token.
   historyInvalidation: string | undefined | null;
+}
+
+function mayMountOrganizationStreams(
+  authorized: boolean,
+  ownAccount: boolean,
+  hostSupport: boolean | null,
+): boolean {
+  return (
+    authorized &&
+    ownAccount &&
+    (readProcessHostRpcTierPlan().pool !== null || hostSupport === true)
+  );
 }
 
 /** One host-owned projection. React only subscribes and sends commands; it never queues edits. */
@@ -197,6 +210,11 @@ export function OrganizationProvider({
   // whose request context belongs to someone else must never be drawn.
   const ownAccount = userId !== null && userId === accountUserId;
   const supported = hostSupport === true && authorized && ownAccount;
+  const streamAdmitted = mayMountOrganizationStreams(
+    authorized,
+    ownAccount,
+    hostSupport,
+  );
   const key = useMemo(
     () => organizationKeys.view(viewHostId, userId),
     [viewHostId, userId],
@@ -363,14 +381,18 @@ export function OrganizationProvider({
     },
     [mutateAsync, client, userId, hostId],
   );
-  const appearance = useAppearanceEdits({ scope, view: query.data, send });
+  const appearance = useAppearanceEdits({
+    scope,
+    view: query.data,
+    send,
+    sender: client,
+  });
   const { edit: editAppearance } = appearance;
   const command = useCallback(
-    async (action: OrganizationAction): Promise<void> => {
-      if (action.kind === "appearance") return editAppearance(action);
+    async (action: OrganizationCommandAction): Promise<void> => {
       await send(action);
     },
-    [editAppearance, send],
+    [send],
   );
   // How many times this provider has tried each tab's draft group intent,
   // and which of those sends has not come back - owned by one scope, and
@@ -517,6 +539,7 @@ export function OrganizationProvider({
       subscribeView: viewSource.subscribeView,
       register,
       command,
+      editAppearance,
       refresh,
       openDialog,
     }),
@@ -528,6 +551,7 @@ export function OrganizationProvider({
       viewSource,
       register,
       command,
+      editAppearance,
       refresh,
       openDialog,
     ],
@@ -537,7 +561,7 @@ export function OrganizationProvider({
       {openIds.map((taskId) => (
         <OrganizationOpenTask key={taskId} taskId={taskId} />
       ))}
-      {supported
+      {streamAdmitted
         ? chunks.map((ids) => (
             <OrganizationSubscription
               key={ids.join(",")}
@@ -584,6 +608,8 @@ function OrganizationSubscription(props: {
     },
   );
   const poolBuild = readProcessHostRpcTierPlan().pool !== null;
+  const { hostId } = useReactiveHostReadiness(client);
+  const refreshSupported = useHostMethodSupport(hostId, "organization.refresh");
   const legacyClient = poolBuild ? null : client;
   const legacyAccept = poolBuild ? null : accept;
   const refresh = useHostQuery({
@@ -596,7 +622,11 @@ function OrganizationSubscription(props: {
       props.userId,
       "organization.refresh",
     ),
-    options: { staleTime: Infinity, refetchOnMount: "always" },
+    options: {
+      enabled: !poolBuild || refreshSupported === true,
+      staleTime: Infinity,
+      refetchOnMount: "always",
+    },
   });
   // Only this mount's own successful answer is accepted. A task set that was
   // subscribed before keeps its earlier answer in the query cache, and a
@@ -806,7 +836,7 @@ const DRAFT_INTENT_MAX_ATTEMPTS = 3;
  */
 function consumeDraftGroupIntents(
   view: OrganizationView,
-  command: (action: OrganizationAction) => Promise<void>,
+  command: (action: OrganizationCommandAction) => Promise<void>,
   context: {
     readonly tracking: DraftIntentTracking;
     readonly recoveries: { current: number };

@@ -178,8 +178,9 @@ function placeToolSwitches(
   const beforeRows = new Map<string, SandboxSetupToolSwitch[]>();
   let next = 0;
   for (const row of rows) {
-    const createdAt =
-      row.kind === "hydrated" ? row.model.createdAt : row.entry?.createdAt;
+    let createdAt: number | undefined;
+    if (row.kind === "hydrated") createdAt = row.model.createdAt;
+    else if (row.kind === "placeholder") createdAt = row.entry?.createdAt;
     if (createdAt === undefined) continue;
     const start = next;
     while (next < pending.length && pending[next].createdAt <= createdAt)

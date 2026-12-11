@@ -18,6 +18,8 @@ export function StripTabContextMenu(props: {
     | "setTaskPinned"
   >;
   readonly input: StripTabItemInput;
+  /** Items the surface adds for its own rows, above the tab's; `null` for none. */
+  readonly leadingItems: ReactNode;
   readonly children: ReactElement;
 }): ReactNode {
   const { item, input } = props;
@@ -62,6 +64,7 @@ export function StripTabContextMenu(props: {
         onEditTitle={item.titleBusy ? null : item.rename.startEditing}
         onSetTaskPinned={(pinned) => item.setTaskPinned(pinned, null)}
         onSetAddressedTaskPinned={item.setTaskPinned}
+        leadingItems={props.leadingItems}
       />
     </ContextMenu>
   );
@@ -80,7 +83,7 @@ export function StripTabTitleInput(props: {
   return (
     <input
       {...props.item.rename.inputProps}
-      aria-label="Edit epic title"
+      aria-label="Edit task title"
       data-testid={`tab-title-input-${props.tab.kind}-${props.tab.id}`}
       className={props.className}
     />

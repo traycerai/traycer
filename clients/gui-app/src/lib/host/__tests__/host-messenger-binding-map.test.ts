@@ -79,6 +79,9 @@ function countingSession(label: string): CountingSession {
     subscribeWithParamsProvider: vi.fn(() => {
       throw new Error("not exercised by this test");
     }),
+    subscribeWithParamsProviderAtVersion: vi.fn(() => {
+      throw new Error("not exercised by this test");
+    }),
     notifyBearerRotated: vi.fn(),
     notifyCloudVerdictChanged: vi.fn(),
     wake: vi.fn(),
@@ -87,6 +90,8 @@ function countingSession(label: string): CountingSession {
     onClosed: () => () => undefined,
     subscribeAvailabilityRecovered: () => () => undefined,
     subscribeReadinessLost: () => () => undefined,
+    isHostAttached: () => true,
+    subscribeHostAttached: () => () => undefined,
     getMethodSupport: () => "unknown",
     getMethodSchemaVersion: () => null,
     subscribeMethodSupport: () => () => undefined,

@@ -35,9 +35,9 @@ function textContent(text: string): JsonContent {
 }
 
 describe("draftTabModule.build name", () => {
-  it("falls back to 'Start Page' for empty content", () => {
+  it("falls back to 'New task' for empty content", () => {
     expect(draftTabModule.build(draft(EMPTY_LANDING_DRAFT_CONTENT)).name).toBe(
-      "Start Page",
+      "New task",
     );
   });
 
@@ -58,7 +58,7 @@ describe("draftTabModule.build name", () => {
     );
   });
 
-  it("falls back to 'Start Page' for image-only content (no derived text)", () => {
+  it("falls back to 'New task' for image-only content (no derived text)", () => {
     const content: JsonContent = {
       type: "doc",
       content: [
@@ -79,7 +79,7 @@ describe("draftTabModule.build name", () => {
         },
       ],
     };
-    expect(draftTabModule.build(draft(content)).name).toBe("Start Page");
+    expect(draftTabModule.build(draft(content)).name).toBe("New task");
   });
 });
 
@@ -134,8 +134,14 @@ function buildInertBridge(): DesktopWindowsBridge {
     },
     authSession: {
       get: () =>
-        Promise.resolve({ status: "signed-out", token: null, profile: null }),
-      set: () => Promise.resolve({ outcome: "accepted" as const }),
+        Promise.resolve({
+          status: "signed-out",
+          token: null,
+          profile: null,
+          credentialVersion: 0,
+        }),
+      set: () =>
+        Promise.resolve({ outcome: "accepted" as const, credentialVersion: 0 }),
       onChange: () => ({ dispose: () => undefined }),
     },
   };

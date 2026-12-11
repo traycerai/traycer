@@ -3,6 +3,32 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
+it.each([false, true])(
+  "returns a departed computer with or without instance identity: %s",
+  (authenticatedSessions) => {
+    const hostId = "computer-a";
+    const authority = mountTestSelectionAuthority({
+      hosts: [{ hostId, kind: "remote", teamOwned: false, route: "relay" }],
+      readyComputers: [hostId],
+      authenticatedSessions,
+    });
+    expect(authority.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId,
+    });
+    authority.goCold(hostId);
+    expect(authority.snapshot().servingPeer).toEqual({ kind: "pool" });
+    authority.connectComputer(hostId);
+    authority.advance(5_000);
+    expect(authority.snapshot().servingPeer).toEqual({ kind: "pool" });
+    authority.advance(15_000);
+    expect(authority.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId,
+    });
+  },
+);
+
 it("waits for an explicit discovery answer before serving an empty fleet from the pool", () => {
   const authority = mountTestSelectionAuthority({
     hosts: [],

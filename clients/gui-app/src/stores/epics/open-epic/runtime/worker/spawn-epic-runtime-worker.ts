@@ -64,6 +64,10 @@ import {
   takeBytesForTransfer,
 } from "@traycer-clients/shared/replica-runtime/worker/transferable-bytes";
 import { createMainAccountingBridge } from "./main-accounting-bridge";
+import {
+  enrollWorkerForErrorReports,
+  reportRuntimeWorkerFatal,
+} from "./worker-error-reports";
 import type { EpicRuntimeAccountingPort } from "../epic-runtime-accounting-port";
 
 /** The part of `Worker` this module uses. */
@@ -564,6 +568,10 @@ export function spawnEpicRuntimeWorker<TProjection>(
         return;
       case "fatal":
         surfaceFatal(event.message, event.stack);
+        // After the teardown, and here rather than in the relay: only this
+        // path is a throw the worker caught, and a worker fault already
+        // reaches the page's `onerror`.
+        reportRuntimeWorkerFatal(event.message, event.stack);
         return;
       default:
         assertNever(event);
@@ -740,9 +748,7 @@ export function spawnEpicRuntimeWorker<TProjection>(
     // A never-settled `ready` outlives the handle otherwise, and its awaiter
     // hangs on a worker that no longer exists. A no-op when a fatal already
     // rejected it with the real cause.
-    failReady?.(
-      new Error("The epic runtime worker was disposed before it was ready"),
-    );
+    failReady?.(new Error("The task closed before it finished loading."));
   }
 
   // Everything `disposeHandle` touches now exists, so the deferral above can
@@ -812,6 +818,10 @@ export function createEpicRuntimeWorker(): RuntimeWorkerLike {
       name: "traycer-epic-runtime",
     },
   );
+  // Before anything else listens or is posted: on a shell that reports worker
+  // failures this opts the worker in, and claims its reports before the
+  // bridge sees them.
+  enrollWorkerForErrorReports(worker);
   // Forwarded rather than returned directly, and this is the ONE place the
   // DOM-event shape of a worker fault is known. Both events land on the same
   // listener because both mean the same thing to the spawner - no further
@@ -841,12 +851,12 @@ export function createEpicRuntimeWorker(): RuntimeWorkerLike {
       worker.addEventListener("error", (event) => {
         listener(
           event.message === ""
-            ? "the epic runtime worker module failed to load"
+            ? "The task could not finish loading."
             : event.message,
         );
       });
       worker.addEventListener("messageerror", () => {
-        listener("the epic runtime worker sent an undeserializable message");
+        listener("The task could not read an update.");
       });
     },
   };

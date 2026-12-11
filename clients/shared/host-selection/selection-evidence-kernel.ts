@@ -58,6 +58,7 @@ import {
   type SelectionAttachResult,
   type SelectionAuthorityClient,
   type SelectionAuthoritySnapshot,
+  type SelectionFleetMembership,
   type SelectionChange,
   type SelectionFinalStopEvidence,
   type SelectionIncompatibility,
@@ -77,6 +78,8 @@ import { type TransportEvidenceReporter } from "./transport-evidence";
  * view of its sockets.
  */
 export interface SelectionKernelSnapshot {
+  readonly departedHostIds?: readonly string[];
+  readonly fleetMembership?: SelectionFleetMembership;
   readonly attached: boolean;
   readonly preferredHostId: string | null;
   /**
@@ -727,6 +730,12 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
     this.appliedSelectionRevision = revision;
     this.publish({
       attached: true,
+      ...(change.departedHostIds === undefined
+        ? {}
+        : { departedHostIds: change.departedHostIds }),
+      ...(change.fleetMembership === undefined
+        ? {}
+        : { fleetMembership: change.fleetMembership }),
       preferredHostId: change.preferredHostId,
       targetHostId: change.targetHostId,
       effectiveHostId: change.effectiveHostId,
@@ -762,8 +771,16 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
     const leasesAreFresher = this.appliedLeasesRevision < snapshot.revision;
     if (selectionIsFresher) this.appliedSelectionRevision = snapshot.revision;
     if (leasesAreFresher) this.appliedLeasesRevision = snapshot.revision;
+    const departedHostIds = selectionIsFresher
+      ? snapshot.departedHostIds
+      : this.current.departedHostIds;
+    const fleetMembership = selectionIsFresher
+      ? snapshot.fleetMembership
+      : this.current.fleetMembership;
     this.publish({
       attached: true,
+      ...(departedHostIds === undefined ? {} : { departedHostIds }),
+      ...(fleetMembership === undefined ? {} : { fleetMembership }),
       preferredHostId: selectionIsFresher
         ? snapshot.preferredHostId
         : this.current.preferredHostId,

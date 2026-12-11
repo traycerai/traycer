@@ -5,6 +5,7 @@ import { StatusBarProviderSegment } from "@/components/layout/status-bar/status-
 import {
   STATUS_BAR_TRANSIENT_LABEL,
   STATUS_BAR_TRANSIENT_RUNNING_LABEL,
+  statusBarUsageTriggerName,
   type StatusBarUsageDisplay,
 } from "@/components/layout/status-bar/status-bar-usage-display";
 import type {
@@ -640,6 +641,43 @@ describe("<StatusBarProviderSegment /> states", () => {
     ).not.toBeNull();
   });
 
+  it("says Sign in to see usage in the tooltip of an Antigravity account that is not signed in", async () => {
+    renderSegment(
+      segmentFixture({
+        providerId: "antigravity",
+        state: "unavailable",
+        reason: "not_signed_in",
+      }),
+      DISPLAY,
+    );
+
+    fireEvent.focus(screen.getByTestId("status-bar-provider-tooltip-target"));
+    expect((await screen.findByRole("tooltip")).textContent).toContain(
+      "Sign in to see usage",
+    );
+  });
+
+  it("names Sign in to see usage in the trigger's accessible name for a not-signed-in Antigravity account", () => {
+    const name = statusBarUsageTriggerName(
+      {
+        kind: "segments",
+        segments: [
+          segmentFixture({
+            providerId: "antigravity",
+            state: "unavailable",
+            reason: "not_signed_in",
+          }),
+          singleWindowSegment("healthy", 41, null),
+        ],
+      },
+      "used",
+    );
+
+    expect(name).toBe(
+      "Usage limits: Antigravity · Sign in to see usage, Codex 41% used",
+    );
+  });
+
   it("names the chat credential in the tooltip of an unavailable claude-code segment, not the reason", async () => {
     renderSegment(
       segmentFixture({
@@ -655,9 +693,27 @@ describe("<StatusBarProviderSegment /> states", () => {
 
     const text = (await screen.findByRole("tooltip")).textContent;
     expect(text).toContain(
-      "Chats here are billed to ANTHROPIC_API_KEY, not your Claude plan, so there are no plan limits to show.",
+      "Agents here are billed to ANTHROPIC_API_KEY, not your Claude plan, so there are no plan limits to show.",
     );
     expect(text).not.toContain("not available for this account");
+  });
+
+  it("names the Antigravity plan in the tooltip of an Antigravity segment whose chats use GEMINI_API_KEY", async () => {
+    renderSegment(
+      segmentFixture({
+        providerId: "antigravity",
+        state: "unavailable",
+        reason: "rate_limits_not_available",
+        chatCredential: { kind: "api-key", source: "GEMINI_API_KEY" },
+      }),
+      DISPLAY,
+    );
+
+    fireEvent.focus(screen.getByTestId("status-bar-provider-tooltip-target"));
+
+    expect((await screen.findByRole("tooltip")).textContent).toContain(
+      "Antigravity · Agents here are billed to GEMINI_API_KEY, not your Antigravity plan, so there are no plan limits to show.",
+    );
   });
 
   it("transient says it could not load, and underlines that only while a click would read again", () => {

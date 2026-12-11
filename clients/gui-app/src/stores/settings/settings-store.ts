@@ -3,16 +3,18 @@ import {
   type BrowserSearchEngine,
 } from "@/lib/browser-view/browser-search";
 import { create } from "zustand";
-// Imported for its module-load side effect, and for that reason only: the
-// layout store's shipped-key carry (L-49, L-61) reads THIS store's record raw,
-// and zustand's `persist` rewrites that record through the current
-// `partialize` - which no longer carries the minimap side, the pinned
-// breakdown or the resource-monitor switch - the moment `create()` runs below.
-// Capturing it first has to be strictly earlier than this module's body, which
-// an import is and a bootstrap call is not.
-import "@/lib/layout/legacy-layout-records";
+import { retainLegacyLayoutFields } from "@/lib/layout/legacy-layout-records";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
-import { persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
+import {
+  preferenceStorage,
+  withPreferenceOperation,
+} from "@/lib/persist/preference-storage";
+import {
+  addToDeviceList,
+  removeFromDeviceList,
+} from "@/lib/persist/device-preference-lists";
 import {
   basePersistOptions,
   installCrossWindowRehydrate,
@@ -78,7 +80,6 @@ import {
   type RecordingLimitId,
   type RecordingQuality,
 } from "@/lib/soundtrack/recording";
-import { isVoiceName } from "@traycer-clients/shared/host-client/voice-sessions";
 import type { DefaultOpenTarget } from "@/lib/editor/editor-menu-catalog";
 import type { TilePlacementCategory } from "@/lib/canvas/tile-open/intent";
 export type ThemeMode = "system" | "light" | "dark";
@@ -228,17 +229,7 @@ export interface StartPageWallpaper {
 }
 export interface SettingsState {
   startPageWallpaper: StartPageWallpaper | null;
-  showGreeting: boolean;
-  showRecentHistory: boolean;
-  /**
-   * Whether the personal Tracy bot keeps its fixed place in the tab strip,
-   * beside Home. Off, Tracy opens in an ordinary tab from the bots list.
-   */
-  showTracy: boolean;
   setStartPageWallpaper: (wallpaper: StartPageWallpaper | null) => void;
-  setShowGreeting: (visible: boolean) => void;
-  setShowRecentHistory: (visible: boolean) => void;
-  setShowTracy: (visible: boolean) => void;
   theme: ThemeMode;
   themePreset: ThemePreset;
   defaultSelection: HarnessModelSelection;
@@ -299,14 +290,6 @@ export interface SettingsState {
   voiceInputEnabled: boolean;
   /** BCP-47-ish dictation language hint, or "auto". */
   voiceLanguage: string;
-  /**
-   * The voice calls speak in on this device, as the provider names it, or
-   * `null` for the deployment's default. One choice for every bot, and
-   * device-local like the rest of this store: it is how the person hears
-   * calls here, not a fact about a bot or the account. A name the deployment
-   * no longer offers stays saved (`resolveCallVoice`).
-   */
-  callVoice: string | null;
   /**
    * Prefix prepended verbatim to the branch name pre-filled when creating a
    * new worktree (no separator is auto-appended - the user types it, e.g.
@@ -434,7 +417,6 @@ export interface SettingsState {
   setDefaultEditor: (id: DefaultOpenTarget | null) => void;
   setVoiceInputEnabled: (value: boolean) => void;
   setVoiceLanguage: (value: string) => void;
-  setCallVoice: (value: string | null) => void;
   setWorktreeBranchPrefix: (value: string) => void;
   setQuoteReplyEnabled: (value: boolean) => void;
   setMobileSwipeHistory: (value: boolean) => void;
@@ -469,9 +451,6 @@ export interface SettingsState {
 type PersistedSettingsState = Pick<
   SettingsState,
   | "startPageWallpaper"
-  | "showGreeting"
-  | "showRecentHistory"
-  | "showTracy"
   | "theme"
   | "themePreset"
   | "defaultSelection"
@@ -495,7 +474,6 @@ type PersistedSettingsState = Pick<
   | "defaultEditor"
   | "voiceInputEnabled"
   | "voiceLanguage"
-  | "callVoice"
   | "worktreeBranchPrefix"
   | "quoteReplyEnabled"
   | "mobileSwipeHistory"
@@ -559,10 +537,8 @@ function clampSoundtrackVolume(value: number): number {
 
 function partializeSettingsState(state: SettingsState): PersistedSettingsState {
   return {
+    ...retainLegacyLayoutFields("settings"),
     startPageWallpaper: state.startPageWallpaper,
-    showGreeting: state.showGreeting,
-    showRecentHistory: state.showRecentHistory,
-    showTracy: state.showTracy,
     theme: state.theme,
     themePreset: state.themePreset,
     defaultSelection: state.defaultSelection,
@@ -586,7 +562,6 @@ function partializeSettingsState(state: SettingsState): PersistedSettingsState {
     defaultEditor: state.defaultEditor,
     voiceInputEnabled: state.voiceInputEnabled,
     voiceLanguage: state.voiceLanguage,
-    callVoice: state.callVoice,
     worktreeBranchPrefix: state.worktreeBranchPrefix,
     quoteReplyEnabled: state.quoteReplyEnabled,
     mobileSwipeHistory: state.mobileSwipeHistory,
@@ -612,16 +587,10 @@ function partializeSettingsState(state: SettingsState): PersistedSettingsState {
 }
 
 export const useSettingsStore = create<SettingsState>()(
-  persist(
+  persistRouted(
     (set) => ({
       startPageWallpaper: null,
-      showGreeting: true,
-      showRecentHistory: true,
-      showTracy: true,
       setStartPageWallpaper: makeSetter(set, "startPageWallpaper"),
-      setShowGreeting: makeSetter(set, "showGreeting"),
-      setShowRecentHistory: makeSetter(set, "showRecentHistory"),
-      setShowTracy: makeSetter(set, "showTracy"),
       theme: "system",
       themePreset: DEFAULT_THEME_PRESET,
       defaultSelection: DEFAULT_SELECTION,
@@ -645,7 +614,6 @@ export const useSettingsStore = create<SettingsState>()(
       defaultEditor: "vscode",
       voiceInputEnabled: false,
       voiceLanguage: "auto",
-      callVoice: null,
       worktreeBranchPrefix: DEFAULT_WORKTREE_BRANCH_PREFIX,
       quoteReplyEnabled: true,
       mobileSwipeHistory: false,
@@ -669,8 +637,12 @@ export const useSettingsStore = create<SettingsState>()(
       soundtrackPaused: false,
       setTheme: makeSetter(set, "theme"),
       setThemePreset: (themePreset) => {
-        if (useThemeLibraryStore.getState().clearSelection())
-          set({ themePreset });
+        void useThemeLibraryStore
+          .getState()
+          .clearSelection()
+          .then((cleared) => {
+            if (cleared) set({ themePreset });
+          });
       },
       setDefaultPermission: makeSetter(set, "defaultPermission"),
       setPreventSleepWhileRunning: makeSetter(set, "preventSleepWhileRunning"),
@@ -737,7 +709,6 @@ export const useSettingsStore = create<SettingsState>()(
       },
       setVoiceInputEnabled: makeSetter(set, "voiceInputEnabled"),
       setVoiceLanguage: makeSetter(set, "voiceLanguage"),
-      setCallVoice: makeSetter(set, "callVoice"),
       setWorktreeBranchPrefix: makeSetter(set, "worktreeBranchPrefix"),
       setQuoteReplyEnabled: makeSetter(set, "quoteReplyEnabled"),
       setMobileSwipeHistory: makeSetter(set, "mobileSwipeHistory"),
@@ -747,22 +718,37 @@ export const useSettingsStore = create<SettingsState>()(
         set((s) => ({ linkOpen: { ...s.linkOpen, ...patch } }));
       },
       addBrowserDevOrigin: (origin) => {
-        set((s) => {
-          if (s.browserDevOrigins.includes(origin)) return s;
-          return {
-            browserDevOrigins: [...s.browserDevOrigins, origin].slice(-50),
-          };
-        });
+        withPreferenceOperation(
+          { kind: "list-add", list: "browser-dev-origins", item: origin },
+          () => {
+            set((s) => {
+              const added = addToDeviceList(
+                s.browserDevOrigins,
+                origin,
+                "browser-dev-origins",
+              );
+              return added.kind === "applied"
+                ? { browserDevOrigins: added.list }
+                : s;
+            });
+          },
+        );
       },
       removeBrowserDevOrigin: (origin) => {
-        set((s) => {
-          const browserDevOrigins = s.browserDevOrigins.filter(
-            (candidate) => candidate !== origin,
-          );
-          return browserDevOrigins.length === s.browserDevOrigins.length
-            ? s
-            : { browserDevOrigins };
-        });
+        withPreferenceOperation(
+          { kind: "list-remove", list: "browser-dev-origins", item: origin },
+          () => {
+            set((s) => {
+              const browserDevOrigins = removeFromDeviceList(
+                s.browserDevOrigins,
+                origin,
+              );
+              return browserDevOrigins === s.browserDevOrigins
+                ? s
+                : { browserDevOrigins };
+            });
+          },
+        );
       },
       setTilePlacement: (patch) => {
         set((s) => ({ tilePlacement: { ...s.tilePlacement, ...patch } }));
@@ -842,6 +828,7 @@ export const useSettingsStore = create<SettingsState>()(
     }),
     {
       ...basePersistOptions(persistKey(STORE_KEYS.settings)),
+      storage: createJSONStorage(() => preferenceStorage),
       partialize: partializeSettingsState,
       // Defensive re-derivation of `worktreeBranchPrefix` on every rehydration
       // (mirrors `workspace-folders-store.ts`'s `merge`): a hand-edited or
@@ -866,10 +853,8 @@ export const useSettingsStore = create<SettingsState>()(
       // `resolvePersistedDefaultSelection`). `artifactIconColors` is
       // re-derived because a blob saved before a node kind existed (html,
       // canvas, file) has no colour for it, and that kind's glyph would render
-      // untinted forever while every other kind is coloured. `callVoice` is
-      // re-derived because only a provider voice name can be a choice:
-      // anything else comes back as none. Every other field keeps the
-      // default shallow merge behavior.
+      // untinted forever while every other kind is coloured. Every other field
+      // keeps the default shallow merge behavior.
       merge: (persistedState, currentState) => {
         const persisted: Record<string, unknown> = isRecord(persistedState)
           ? persistedState
@@ -887,17 +872,6 @@ export const useSettingsStore = create<SettingsState>()(
           artifactIconColors: normalizeEpicNodeIconColors(
             persisted.artifactIconColors,
           ),
-          showGreeting:
-            typeof persisted.showGreeting === "boolean"
-              ? persisted.showGreeting
-              : true,
-          showRecentHistory:
-            typeof persisted.showRecentHistory === "boolean"
-              ? persisted.showRecentHistory
-              : true,
-          callVoice: isVoiceName(persisted.callVoice)
-            ? persisted.callVoice
-            : null,
           worktreeBranchPrefix:
             typeof merged.worktreeBranchPrefix === "string" &&
             worktreeBranchPrefixError(merged.worktreeBranchPrefix) === null

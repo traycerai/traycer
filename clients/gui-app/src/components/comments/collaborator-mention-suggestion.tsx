@@ -21,7 +21,7 @@ import {
   shift,
 } from "@floating-ui/dom";
 import type { MentionCollaborator } from "@/hooks/comments/use-mention-collaborators";
-import { PersonAvatar } from "@/components/bots/bot-avatars";
+import { PersonAvatar } from "@/components/identity/person-avatar";
 import { usePersonIdentityResolver } from "@/hooks/identity/use-person-identity";
 import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
 import { cn } from "@/lib/utils";
@@ -47,8 +47,12 @@ export interface MentionSuggestionListProps {
 
 export function CommentMentionPortal({
   editor,
+  inert,
   ...list
-}: MentionSuggestionListProps & { readonly editor: Editor | null }) {
+}: MentionSuggestionListProps & {
+  readonly editor: Editor | null;
+  readonly inert?: boolean;
+}) {
   const paneContainer = usePanePortalContainer();
   const commentContainer = useContext(FrameCommentPortalContext);
   const fullscreenContainer = useContext(FrameFullscreenContext);
@@ -63,7 +67,9 @@ export function CommentMentionPortal({
         document.body
       }
     >
-      <MentionSuggestionList {...list} />
+      <div inert={inert}>
+        <MentionSuggestionList {...list} />
+      </div>
     </EditorOverlayPortal>
   );
 }

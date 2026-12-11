@@ -4,17 +4,13 @@ import type {
   SessionImpactReport,
   Sha256Digest,
 } from "@traycer/protocol/config/data-migration-contracts";
+import type { WindowsHostStopHandoff } from "../../service/platforms/windows-handoff";
 
 /**
  * Shared vocabulary of the data-root migration engine (issue 718, ticket 6).
  *
- * The engine never throws for an OPERATIONAL refusal: a blocker, a third
- * party's change, an I/O failure or a damaged record comes back as a
- * `stopped` result naming the phase it stopped in. The journal then still
- * holds that phase (and, from `quiescing` until `activated`, the startup
- * barrier), so `recoverMigration` can resume it or, before activation, roll
- * it back. Throws are reserved for programming errors and for failures that
- * decided nothing.
+ * A stopped result reports the durable phase after the coordinator's
+ * recovery attempt, and the reason it could not finish the requested work.
  *
  * Messages carry no paths or account identifiers; `object` names the exact
  * affected object for the user's own diagnostics only, never for INFO+ logs
@@ -33,6 +29,7 @@ export type EngineStopReason =
   | "blocked"
   /** The session impact report must be (re)accepted before mutation continues. */
   | "acceptance-required"
+  | "session-impact-changed"
   /** A third party changed an object or the pointer; never overwritten. */
   | "conflict"
   /** An I/O failure, mismatch or cancellation; the source stays authoritative. */
@@ -40,10 +37,11 @@ export type EngineStopReason =
   /** A bootstrap record is damaged; only explicit record recovery can proceed. */
   | "damaged";
 
-export type EngineResult =
+export type EngineResult = (
   | {
       readonly kind: "done";
       readonly journal: MigrationJournal;
+      readonly handoff?: WindowsHostStopHandoff;
     }
   | {
       readonly kind: "stopped";
@@ -53,7 +51,14 @@ export type EngineResult =
       readonly blockers: readonly EngineBlocker[];
       /** Present when the stop concerns the session impact report. */
       readonly impact: SessionImpactReport | null;
-    };
+    }
+) & { readonly hostRunning?: true };
+
+export class UnexpectedDataAbort extends Error {
+  constructor(cause: unknown) {
+    super("Unexpected data command failure", { cause });
+  }
+}
 
 export function engineBlocker(
   code: string,
@@ -121,6 +126,8 @@ export type EngineCheckpoint =
   | "before-receipt-mirror"
   | "after-receipt-mirror"
   | "after-copy-file"
+  | "before-copy-link"
+  | "after-copy-link"
   | "before-cleanup-delete"
   | "after-cleanup-delete";
 

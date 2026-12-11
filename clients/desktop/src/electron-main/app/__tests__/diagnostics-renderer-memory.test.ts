@@ -1,13 +1,54 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+/**
+ * The slice of a web contents the sampler touches: liveness and the one
+ * `destroyed` listener. `live` is what `webContents.getAllWebContents()`
+ * answers; `createdListeners` are the `web-contents-created` handlers.
+ */
+interface FakeContents {
+  isDestroyed(): boolean;
+  once(event: string, listener: () => void): void;
+}
+
+const electronState = vi.hoisted(() => {
+  const live: FakeContents[] = [];
+  const createdListeners: Array<
+    (event: unknown, contents: FakeContents) => void
+  > = [];
+  const destroyedListeners = new Map<FakeContents, () => void>();
+  function makeContents(): FakeContents {
+    const contents: FakeContents = {
+      isDestroyed: () => false,
+      once: (_event, listener) => {
+        destroyedListeners.set(contents, listener);
+      },
+    };
+    return contents;
+  }
+  return { live, createdListeners, destroyedListeners, makeContents };
+});
+
 vi.mock("electron", () => ({
   BrowserWindow: { fromWebContents: vi.fn(() => null) },
   app: {
     getAppMetrics: vi.fn((): ReadonlyArray<Electron.ProcessMetric> => []),
+    on: vi.fn(
+      (
+        event: string,
+        listener: (event: unknown, contents: FakeContents) => void,
+      ) => {
+        if (event === "web-contents-created") {
+          electronState.createdListeners.push(listener);
+        }
+      },
+    ),
   },
   contentTracing: {
     startRecording: vi.fn(() => Promise.resolve()),
     stopRecording: vi.fn(() => Promise.resolve("")),
+  },
+  webContents: {
+    getAllWebContents: vi.fn(() => electronState.live),
   },
 }));
 
@@ -60,6 +101,10 @@ describe("startRendererMemorySampler", () => {
     markSentryEnabled();
     vi.useFakeTimers();
     vi.mocked(app.getAppMetrics).mockReturnValue([]);
+    electronState.live.length = 0;
+    electronState.live.push(electronState.makeContents());
+    electronState.createdListeners.length = 0;
+    electronState.destroyedListeners.clear();
   });
 
   afterEach(() => {
@@ -143,5 +188,65 @@ describe("startRendererMemorySampler", () => {
 
     expect(vi.mocked(captureMessage)).not.toHaveBeenCalled();
     expect(vi.mocked(addBreadcrumb)).not.toHaveBeenCalled();
+  });
+
+  it("does not sample while no web contents exists", () => {
+    electronState.live.length = 0;
+    vi.mocked(app.getAppMetrics).mockReturnValue([
+      rendererMetric(606, OVER_THRESHOLD_KB),
+    ]);
+    startRendererMemorySampler();
+
+    vi.advanceTimersByTime(SAMPLE_INTERVAL_MS * 3);
+
+    expect(vi.mocked(app.getAppMetrics)).not.toHaveBeenCalled();
+    expect(vi.mocked(captureMessage)).not.toHaveBeenCalled();
+  });
+
+  it("starts sampling once a web contents is created", () => {
+    electronState.live.length = 0;
+    vi.mocked(app.getAppMetrics).mockReturnValue([
+      rendererMetric(707, OVER_THRESHOLD_KB),
+    ]);
+    startRendererMemorySampler();
+    vi.advanceTimersByTime(SAMPLE_INTERVAL_MS);
+    expect(vi.mocked(captureMessage)).not.toHaveBeenCalled();
+
+    for (const listener of electronState.createdListeners) {
+      listener({}, electronState.makeContents());
+    }
+    vi.advanceTimersByTime(SAMPLE_INTERVAL_MS);
+
+    expect(vi.mocked(captureMessage)).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops sampling once the last web contents is destroyed", () => {
+    vi.mocked(app.getAppMetrics).mockReturnValue([
+      rendererMetric(808, OVER_THRESHOLD_KB),
+    ]);
+    startRendererMemorySampler();
+    vi.advanceTimersByTime(SAMPLE_INTERVAL_MS);
+    expect(vi.mocked(captureMessage)).toHaveBeenCalledTimes(1);
+
+    for (const onDestroyed of electronState.destroyedListeners.values()) {
+      onDestroyed();
+    }
+    vi.mocked(app.getAppMetrics).mockClear();
+    vi.advanceTimersByTime(THROTTLE_MS * 2);
+
+    expect(vi.mocked(app.getAppMetrics)).not.toHaveBeenCalled();
+    expect(vi.mocked(captureMessage)).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps sampling while another web contents is still alive", () => {
+    electronState.live.push(electronState.makeContents());
+    vi.mocked(app.getAppMetrics).mockReturnValue([]);
+    startRendererMemorySampler();
+    const [firstDestroyed] = [...electronState.destroyedListeners.values()];
+    firstDestroyed!();
+
+    vi.advanceTimersByTime(SAMPLE_INTERVAL_MS);
+
+    expect(vi.mocked(app.getAppMetrics)).toHaveBeenCalledTimes(1);
   });
 });

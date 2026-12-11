@@ -1,7 +1,9 @@
+import { restoreRunnerHostErrors } from "../../../renderer-shell/restore-runner-host-errors";
 import { EventEmitter } from "node:events";
 import { GUEST_PROMPT_RELAYED_CHANNEL } from "../../../ipc-contracts/guest-prompt-channel";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { DesktopStateStore } from "../../windows/desktop-state-store";
 import { join } from "node:path";
 import log from "electron-log";
 import { ipcRenderer } from "electron";
@@ -19,7 +21,18 @@ import {
   RunnerHostInvoke,
   RunnerHostSync,
 } from "../../../ipc-contracts/ipc-channels";
-import { buildAuthBridge } from "../../../electron-preload/auth-bridge";
+import {
+  buildAuthBridge,
+  buildAuthTokenStoreBridge,
+} from "../../../electron-preload/auth-bridge";
+import {
+  HOST_LOGIN_ITEM_APPROVAL_REQUIRED,
+  HOST_MAINTENANCE_TARGET_CHANGED,
+  runnerHostRecoveryGuidance,
+} from "@traycer-clients/shared/platform/runner-host";
+import { buildHostManagementBridge } from "../../../electron-preload/host-management-bridge";
+import { FakeAuthTokenStore } from "./fake-auth-token-store";
+import { buildPerWindowStateBridge } from "../../../electron-preload/per-window-state-bridge";
 import type {
   DesktopPublishedHostSnapshot,
   LocalHostUnresponsive,
@@ -30,10 +43,13 @@ import type { UnsyncedEditsSnapshotEntry } from "../../../ipc-contracts/app-life
 import type {
   IpcHostLifecycle,
   IpcManagedWindow,
-  IpcPerWindowState,
   IpcWindowRecord,
   IpcWindowRegistry,
 } from "../runner-ipc-bridge";
+import {
+  parseReattachRequired,
+  parseRevisionedSelectionChange,
+} from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { DesktopAuthSession } from "../../auth/desktop-auth-session";
 import {
   createHostTokenSource,
@@ -42,14 +58,12 @@ import {
 import { EpicWindowOwnership } from "../../windows/epic-window-ownership";
 import {
   createEmptyPerWindowSnapshot,
-  PER_WINDOW_STATE_CAPABILITIES,
   PerWindowState,
   type PerWindowStateChange,
 } from "../../windows/per-window-state";
 import type {
   DesktopAuthSessionSnapshot,
-  PerWindowSnapshot,
-  PerWindowStateCapabilities,
+  PerWindowLandingDraft,
   PerWindowStateUpdateAcknowledgement,
   WindowSummary,
 } from "../../../ipc-contracts/window-types";
@@ -61,6 +75,7 @@ import type {
   fetchTraycerModelsViaHttp,
   fetchSandboxCostsViaHttp,
   fetchSandboxCostViaHttp,
+  fetchSandboxViaHttp,
   getSandboxAutomationViaHttp,
   keepSandboxViaHttp,
   listSandboxesViaHttp,
@@ -68,25 +83,6 @@ import type {
   patchSandboxViaHttp,
   runSandboxVerbViaHttp,
 } from "@traycer-clients/shared/host-client/sandbox-control";
-import type {
-  disconnectSlackAppViaHttp,
-  fetchSlackAppManifestViaHttp,
-  mintSlackAppInstallUrlViaHttp,
-  readSlackAppViaHttp,
-  registerSlackAppViaHttp,
-  setSlackAppDmsViaHttp,
-} from "@traycer-clients/shared/host-client/slack-app";
-import type {
-  deleteBotViaHttp,
-  updateBotReplyModeViaHttp,
-  updateBotRunSettingsViaHttp,
-} from "@traycer-clients/shared/host-client/bot-setup";
-import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
-import {
-  parseBotDeleteRequest,
-  parseBotUpdateReplyModeRequest,
-  parseBotUpdateRunSettingsRequest,
-} from "../ipc-parsers";
 import type {
   decideSecretRequestViaHttp,
   fetchEnvironmentProvidersViaHttp,
@@ -148,6 +144,9 @@ const fetchSandboxCostsViaHttpMock = vi.hoisted(() =>
 const fetchSandboxCostViaHttpMock = vi.hoisted(() =>
   vi.fn<typeof fetchSandboxCostViaHttp>(async () => NETWORK_ERROR),
 );
+const fetchSandboxViaHttpMock = vi.hoisted(() =>
+  vi.fn<typeof fetchSandboxViaHttp>(async () => NETWORK_ERROR),
+);
 const fetchSandboxCatalogueViaHttpMock = vi.hoisted(() =>
   vi.fn<typeof fetchSandboxCatalogueViaHttp>(async () => NETWORK_ERROR),
 );
@@ -177,55 +176,6 @@ const openSandboxAutomationViaHttpMock = vi.hoisted(() =>
   vi.fn<typeof openSandboxAutomationViaHttp>(async () => ({
     kind: "network-error",
     detail: "unscripted",
-  })),
-);
-/** A bot's Slack app calls, observed. */
-const readSlackAppViaHttpMock = vi.hoisted(() =>
-  vi.fn<typeof readSlackAppViaHttp>(async () => ({ kind: "ok", app: null })),
-);
-const fetchSlackAppManifestViaHttpMock = vi.hoisted(() =>
-  vi.fn<typeof fetchSlackAppManifestViaHttp>(async () => ({
-    kind: "ok",
-    manifest: "{}",
-  })),
-);
-const registerSlackAppViaHttpMock = vi.hoisted(() =>
-  vi.fn<typeof registerSlackAppViaHttp>(async () => ({
-    kind: "network-error",
-    detail: "unscripted",
-  })),
-);
-const mintSlackAppInstallUrlViaHttpMock = vi.hoisted(() =>
-  vi.fn<typeof mintSlackAppInstallUrlViaHttp>(async () => ({
-    kind: "network-error",
-    detail: "unscripted",
-  })),
-);
-const disconnectSlackAppViaHttpMock = vi.hoisted(() =>
-  vi.fn<typeof disconnectSlackAppViaHttp>(async () => ({
-    kind: "network-error",
-    detail: "unscripted",
-  })),
-);
-const setSlackAppDmsViaHttpMock = vi.hoisted(() =>
-  vi.fn<typeof setSlackAppDmsViaHttp>(async () => ({
-    kind: "network-error",
-    detail: "unscripted",
-  })),
-);
-const updateBotRunSettingsViaHttpMock = vi.hoisted(() =>
-  vi.fn<typeof updateBotRunSettingsViaHttp>(async () => ({
-    kind: "no_response",
-  })),
-);
-const updateBotReplyModeViaHttpMock = vi.hoisted(() =>
-  vi.fn<typeof updateBotReplyModeViaHttp>(async () => ({
-    kind: "no_response",
-  })),
-);
-const deleteBotViaHttpMock = vi.hoisted(() =>
-  vi.fn<typeof deleteBotViaHttp>(async () => ({
-    kind: "no_response",
   })),
 );
 /** The secrets broker's grants read and decide the two handlers make, observed. */
@@ -264,6 +214,7 @@ vi.mock(
     listSandboxesViaHttp: listSandboxesViaHttpMock,
     fetchSandboxCostsViaHttp: fetchSandboxCostsViaHttpMock,
     fetchSandboxCostViaHttp: fetchSandboxCostViaHttpMock,
+    fetchSandboxViaHttp: fetchSandboxViaHttpMock,
     fetchSandboxCatalogueViaHttp: fetchSandboxCatalogueViaHttpMock,
     fetchTraycerModelsViaHttp: fetchTraycerModelsViaHttpMock,
     createSandboxViaHttp: createSandboxViaHttpMock,
@@ -275,19 +226,6 @@ vi.mock(
     openSandboxAutomationViaHttp: openSandboxAutomationViaHttpMock,
   }),
 );
-vi.mock("@traycer-clients/shared/host-client/slack-app", () => ({
-  readSlackAppViaHttp: readSlackAppViaHttpMock,
-  fetchSlackAppManifestViaHttp: fetchSlackAppManifestViaHttpMock,
-  registerSlackAppViaHttp: registerSlackAppViaHttpMock,
-  mintSlackAppInstallUrlViaHttp: mintSlackAppInstallUrlViaHttpMock,
-  disconnectSlackAppViaHttp: disconnectSlackAppViaHttpMock,
-  setSlackAppDmsViaHttp: setSlackAppDmsViaHttpMock,
-}));
-vi.mock("@traycer-clients/shared/host-client/bot-setup", () => ({
-  updateBotRunSettingsViaHttp: updateBotRunSettingsViaHttpMock,
-  updateBotReplyModeViaHttp: updateBotReplyModeViaHttpMock,
-  deleteBotViaHttp: deleteBotViaHttpMock,
-}));
 vi.mock(
   "@traycer-clients/shared/host-client/sandbox-secrets",
   async (importOriginal) => ({
@@ -351,6 +289,8 @@ type SyncHandler = (
   event: { returnValue: unknown },
   ...args: unknown[]
 ) => void;
+
+const INVOKE_FAILURE = { runnerHostFault: { code: null, name: "Error" } };
 
 const ipcMainState = {
   handlers: new Map<string, InvokeHandler>(),
@@ -608,9 +548,9 @@ class FakeWindowRegistry implements IpcWindowRegistry {
 
   forceCloseById(
     windowId: string,
-    beforeDestroy: (() => void) | undefined,
+    authorizeDestroy: (() => boolean) | undefined,
   ): Promise<void> {
-    beforeDestroy?.();
+    if (authorizeDestroy?.() === false) return Promise.resolve();
     this.forceCloseRequests.push(windowId);
     const record = this.recordsByWindowId.get(windowId);
     if (record === undefined) {
@@ -736,11 +676,25 @@ function sender(webContentsId: number): {
   // this double has to support `.on`/`.removeListener` too, not just carry
   // an `id`. Every existing call site still gets exactly the `{id}` shape
   // it type-checked against before - this only adds capability.
-  readonly sender: EventEmitter & { readonly id: number };
+  readonly sender: EventEmitter & {
+    readonly id: number;
+    isDestroyed(): boolean;
+    destroy(): void;
+  };
   readonly senderFrame: { readonly parent: null };
 } {
+  let destroyed = false;
+  const emitter = new EventEmitter();
+  const eventSender = Object.assign(emitter, {
+    id: webContentsId,
+    isDestroyed: () => destroyed,
+    destroy: (): void => {
+      destroyed = true;
+      emitter.emit("destroyed");
+    },
+  });
   return {
-    sender: Object.assign(new EventEmitter(), { id: webContentsId }),
+    sender: eventSender,
     // The bridge's IPC trust check rejects requests without a top-frame
     // `senderFrame`. Real Electron events always populate this; tests
     // must too so the same code path runs unmodified across dev / prod
@@ -950,6 +904,8 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.authTokenStoreRotate,
           RunnerHostInvoke.authTokenStoreDelete,
           RunnerHostInvoke.authTokenStoreDeleteIfToken,
+          RunnerHostInvoke.authTokenStoreDeleteIfAccount,
+          RunnerHostInvoke.authTokenStoreCancelPendingSignIn,
           RunnerHostInvoke.authTokenStoreMigrateLegacy,
           // Remote Host Support: host-registry read (§7) and version-policy
           // write (§13, T16) run in main for the renderer-origin CORS reason.
@@ -964,6 +920,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.attachTaskEnvironment,
           RunnerHostInvoke.getSandboxCosts,
           RunnerHostInvoke.getSandboxCost,
+          RunnerHostInvoke.getSandbox,
           RunnerHostInvoke.getSandboxCatalogue,
           RunnerHostInvoke.getTraycerModels,
           RunnerHostInvoke.getTeamChatAutoArchive,
@@ -981,16 +938,6 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.endVoiceSession,
           RunnerHostInvoke.setVoiceSessionLive,
           RunnerHostInvoke.setVoiceSessionIndicator,
-          // A bot's Slack app, on traycer-server too.
-          RunnerHostInvoke.readSlackApp,
-          RunnerHostInvoke.getSlackAppManifest,
-          RunnerHostInvoke.registerSlackApp,
-          RunnerHostInvoke.mintSlackAppInstallUrl,
-          RunnerHostInvoke.disconnectSlackApp,
-          RunnerHostInvoke.setSlackAppDms,
-          RunnerHostInvoke.updateBotRunSettings,
-          RunnerHostInvoke.updateBotReplyMode,
-          RunnerHostInvoke.deleteBot,
           RunnerHostInvoke.readHostOwnership,
           RunnerHostInvoke.listTeamComputers,
           RunnerHostInvoke.releaseTeamComputer,
@@ -1217,6 +1164,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.browserViewGuestFrameRehideResult,
           RunnerHostInvoke.browserViewGuestHeldInputReport,
           RunnerHostInvoke.browserViewPagePromptAnswer,
+          RunnerHostInvoke.browserViewPasskeyPickerAnswer,
           RunnerHostInvoke.browserViewAgentFocusReport,
           RunnerHostInvoke.browserViewAttachSurface,
           RunnerHostInvoke.browserViewDetachSurface,
@@ -1231,6 +1179,8 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.browserViewCancelAnnotation,
           RunnerHostInvoke.browserViewSetAnnotationTargetChatLabel,
           RunnerHostInvoke.browserViewAnnotationAttachResult,
+          // Real tabs: closes one task's real tabs in the calling window.
+          RunnerHostInvoke.browserViewCloseRealTabsOfTask,
           // Keychain refactor tickets 07 and 08: the tile-menu clear-site and
           // the whole-jar forget. The host-driven eviction of one site went with
           // the `primaryProfileEvict` frame (universal-sign-in ticket 08).
@@ -1266,6 +1216,240 @@ describe("RunnerIpcBridge", () => {
     },
   );
 
+  it("device-flow presentation follows the active attempt owner", async () => {
+    let authorizationCount = 0;
+    let holdAuthorize = false;
+    const delayedAuthorization = Promise.withResolvers<Response>();
+    let pollAuthorized = false;
+    vi.stubGlobal(
+      "fetch",
+      async (input: RequestInfo | URL): Promise<Response> => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        if (url.endsWith("/api/v3/auth/device/authorize")) {
+          authorizationCount += 1;
+          const response = jsonResponse(200, {
+            device_code: `device-code-${String(authorizationCount)}`,
+            user_code: `USER-${String(authorizationCount)}`,
+            verification_uri: "https://traycer.test/device",
+            verification_uri_complete:
+              "https://traycer.test/device?user_code=USER",
+            expires_in: 600,
+            interval: 60,
+          });
+          return holdAuthorize ? delayedAuthorization.promise : response;
+        }
+        if (url.endsWith("/api/v3/auth/device/token")) {
+          return pollAuthorized
+            ? jsonResponse(200, {
+                token: "device-access-token",
+                refreshToken: "device-refresh-token",
+              })
+            : jsonResponse(428, { error: "authorization_pending" });
+        }
+        throw new Error(`unexpected device-flow request: ${url}`);
+      },
+    );
+
+    const mod = await import("../register-runner-ipc");
+    const registry = new FakeWindowRegistry();
+    const windowA = buildWindow();
+    const windowB = buildWindow();
+    registry.add("window-a", 101, windowA);
+    registry.add("window-b", 202, windowB);
+    const bridge = new mod.RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController: new FakeHostController(),
+      authnBaseUrl: "http://localhost:5005",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      windowRegistry: registry,
+      ownership: new EpicWindowOwnership(null),
+      perWindowState: new PerWindowState(null),
+      authSession: new DesktopAuthSession(),
+      quitState: undefined,
+    });
+    bridge.install();
+
+    const start = ipcMainState.handlers.get(RunnerHostInvoke.deviceFlowStart);
+    const cancel = ipcMainState.handlers.get(RunnerHostInvoke.deviceFlowCancel);
+    const pollNow = ipcMainState.handlers.get(
+      RunnerHostInvoke.deviceFlowPollNow,
+    );
+    if (start === undefined || cancel === undefined || pollNow === undefined) {
+      bridge.dispose();
+      throw new Error("device-flow handlers were not registered");
+    }
+    const presentationPayloads = (window: CapturingWindow): unknown[] =>
+      window.sentMessages
+        .filter(
+          (message) => message.channel === RunnerHostEvent.authPresentation,
+        )
+        .map((message) => message.payload);
+    const latestPresentation = (window: CapturingWindow): unknown =>
+      presentationPayloads(window).at(-1);
+    const field = (value: unknown, key: string): unknown => {
+      if (typeof value !== "object" || value === null) return null;
+      return Object.getOwnPropertyDescriptor(value, key)?.value ?? null;
+    };
+    const attemptIdOf = (outcome: unknown): string => {
+      const ok = field(outcome, "ok");
+      const attemptId = field(outcome, "attemptId");
+      if (ok !== true || typeof attemptId !== "string") {
+        throw new Error("device-flow start did not return an attempt id");
+      }
+      return attemptId;
+    };
+    const attemptIdFromPresentation = (presentation: unknown): string => {
+      const attemptId = field(presentation, "attemptId");
+      if (typeof attemptId !== "string") {
+        throw new Error("main presentation did not name its attempt");
+      }
+      return attemptId;
+    };
+
+    try {
+      const eventA = sender(101);
+      const startedA = await start(eventA);
+      const attemptA = attemptIdOf(startedA);
+      expect(latestPresentation(windowA)).toMatchObject({
+        kind: "signing-in",
+        ownerWindowId: "window-a",
+        attemptId: attemptA,
+      });
+      expect(latestPresentation(windowB)).toMatchObject({
+        kind: "signing-in",
+        ownerWindowId: "window-a",
+        attemptId: attemptA,
+      });
+
+      windowB.setDestroyed(true);
+      sender(202).sender.destroy();
+      expect(latestPresentation(windowA)).toMatchObject({
+        kind: "signing-in",
+        ownerWindowId: "window-a",
+        attemptId: attemptA,
+      });
+      windowB.setDestroyed(false);
+
+      const eventB = sender(202);
+      const startedB = await start(eventB);
+      const attemptB = attemptIdOf(startedB);
+      expect(latestPresentation(windowA)).toMatchObject({
+        kind: "signing-in",
+        ownerWindowId: "window-b",
+        attemptId: attemptB,
+      });
+      const beforeStaleEnd = presentationPayloads(windowA).length;
+
+      // A's superseded attempt cannot end B's newer presentation.
+      await cancel(eventA, attemptA);
+      expect(presentationPayloads(windowA)).toHaveLength(beforeStaleEnd);
+      expect(latestPresentation(windowB)).toMatchObject({
+        kind: "signing-in",
+        ownerWindowId: "window-b",
+        attemptId: attemptB,
+      });
+
+      const beforeNonOwnerEnd = presentationPayloads(windowA).length;
+
+      // A cannot cancel B's active attempt from A's still-live window.
+      await cancel(eventA, attemptB);
+      expect(presentationPayloads(windowA)).toHaveLength(beforeNonOwnerEnd);
+      expect(latestPresentation(windowB)).toMatchObject({
+        kind: "signing-in",
+        ownerWindowId: "window-b",
+        attemptId: attemptB,
+      });
+
+      await cancel(eventB, attemptB);
+      await vi.waitFor(() => {
+        expect(latestPresentation(windowB)).toMatchObject({
+          kind: "idle",
+          ownerWindowId: "window-b",
+          attemptId: attemptB,
+        });
+      });
+
+      windowA.setDestroyed(false);
+      pollAuthorized = false;
+      const eventC = sender(101);
+      const startedC = await start(eventC);
+      const attemptC = attemptIdOf(startedC);
+      pollAuthorized = true;
+      await pollNow(eventC, attemptC);
+      await vi.waitFor(() => {
+        expect(
+          windowA.sentMessages.some(
+            (message) => message.channel === RunnerHostEvent.deviceFlowResult,
+          ),
+        ).toBe(true);
+        expect(latestPresentation(windowA)).toMatchObject({
+          kind: "idle",
+          ownerWindowId: "window-a",
+          attemptId: attemptC,
+        });
+      });
+
+      pollAuthorized = false;
+      const eventD = sender(101);
+      const attemptD = attemptIdOf(await start(eventD));
+      windowA.setDestroyed(true);
+      eventD.sender.destroy();
+      await vi.waitFor(() => {
+        expect(latestPresentation(windowB)).toMatchObject({
+          kind: "idle",
+          ownerWindowId: "window-a",
+          attemptId: attemptD,
+        });
+      });
+
+      windowA.setDestroyed(false);
+      holdAuthorize = true;
+      const eventE = sender(101);
+      const startedDuringAuthorize = start(eventE);
+      await vi.waitFor(() => {
+        expect(authorizationCount).toBe(5);
+        expect(latestPresentation(windowB)).toMatchObject({
+          kind: "signing-in",
+          ownerWindowId: "window-a",
+        });
+      });
+      const attemptE = attemptIdFromPresentation(latestPresentation(windowB));
+      windowA.setDestroyed(true);
+      eventE.sender.destroy();
+      const outcomeE = await startedDuringAuthorize;
+      expect(field(outcomeE, "ok")).toBe(false);
+      holdAuthorize = false;
+      delayedAuthorization.resolve(
+        jsonResponse(200, {
+          device_code: "device-code-5",
+          user_code: "USER-5",
+          verification_uri: "https://traycer.test/device",
+          verification_uri_complete:
+            "https://traycer.test/device?user_code=USER-5",
+          expires_in: 600,
+          interval: 60,
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(latestPresentation(windowB)).toMatchObject({
+          kind: "idle",
+          ownerWindowId: "window-a",
+          attemptId: attemptE,
+        });
+      });
+    } finally {
+      bridge.dispose();
+    }
+  });
+
   it("runs sandbox setup build calls through the registered IPC handlers", async () => {
     const mod = await import("../register-runner-ipc");
     const bridge = new mod.RunnerIpcBridge({
@@ -1288,6 +1472,7 @@ describe("RunnerIpcBridge", () => {
           userName: "test",
           email: "test@example.invalid",
         },
+        credentialVersion: 0,
       },
       bridge.authSession.beginSet(),
     );
@@ -1499,6 +1684,7 @@ describe("RunnerIpcBridge", () => {
         userName: "User A",
         email: "a@example.invalid",
       },
+      credentialVersion: 0,
     });
 
     await expect(pending).resolves.toEqual({
@@ -1576,8 +1762,8 @@ describe("RunnerIpcBridge", () => {
       agentRoles: true,
       agentFeedback: true,
     });
-    await expect(setHandler(bareEvent(), "yes")).rejects.toThrow(
-      "featureSettings:agentRoles:set requires a boolean",
+    await expect(setHandler(bareEvent(), "yes")).resolves.toMatchObject(
+      INVOKE_FAILURE,
     );
     expect(setAgentRolesEnabledMock).toHaveBeenCalledTimes(1);
     bridge.dispose();
@@ -1609,8 +1795,8 @@ describe("RunnerIpcBridge", () => {
       agentFeedback: false,
     });
     expect(setAgentFeedbackEnabledMock).toHaveBeenCalledWith(false);
-    await expect(setHandler(bareEvent(), "no")).rejects.toThrow(
-      "featureSettings:agentFeedback:set requires a boolean",
+    await expect(setHandler(bareEvent(), "no")).resolves.toMatchObject(
+      INVOKE_FAILURE,
     );
     expect(setAgentFeedbackEnabledMock).toHaveBeenCalledTimes(1);
     bridge.dispose();
@@ -1658,19 +1844,19 @@ describe("RunnerIpcBridge", () => {
     for (const bad of ["119000", null, undefined, {}]) {
       await expect(
         handler(bareEvent(), "bearer-1", "sbx_1", "resume", null, bad),
-      ).rejects.toThrow("runSandboxVerb.timeoutMs");
+      ).resolves.toMatchObject(INVOKE_FAILURE);
     }
     // The old four-argument call, from a renderer that predates the field.
     await expect(
       handler(bareEvent(), "bearer-1", "sbx_1", "resume"),
-    ).rejects.toThrow("runSandboxVerb.timeoutMs");
+    ).resolves.toMatchObject(INVOKE_FAILURE);
     // The previous five-argument call: its timeout lands in the gesture slot.
     await expect(
       handler(bareEvent(), "bearer-1", "sbx_1", "resume", 119_000),
-    ).rejects.toThrow("runSandboxVerb.timeoutMs");
+    ).resolves.toMatchObject(INVOKE_FAILURE);
     await expect(
       handler(bareEvent(), "bearer-1", "sbx_1", "resume", "dance", 119_000),
-    ).rejects.toThrow("runSandboxVerb.gesture");
+    ).resolves.toMatchObject(INVOKE_FAILURE);
     expect(runSandboxVerbViaHttpMock).toHaveBeenCalledTimes(1);
     bridge.dispose();
   });
@@ -1705,6 +1891,7 @@ describe("RunnerIpcBridge", () => {
           userName: "test",
           email: "test@example.invalid",
         },
+        credentialVersion: 0,
       },
       bridge.authSession.beginSet(),
     );
@@ -1733,6 +1920,7 @@ describe("RunnerIpcBridge", () => {
       [RunnerHostInvoke.listSandboxes, listSandboxesViaHttpMock, []],
       [RunnerHostInvoke.getSandboxCosts, fetchSandboxCostsViaHttpMock, []],
       [RunnerHostInvoke.getSandboxCost, fetchSandboxCostViaHttpMock, ["sbx_1"]],
+      [RunnerHostInvoke.getSandbox, fetchSandboxViaHttpMock, ["sbx_1"]],
       [
         RunnerHostInvoke.getSandboxCatalogue,
         fetchSandboxCatalogueViaHttpMock,
@@ -1770,40 +1958,6 @@ describe("RunnerIpcBridge", () => {
         openSandboxAutomationViaHttpMock,
         [null],
       ],
-      [RunnerHostInvoke.readSlackApp, readSlackAppViaHttpMock, ["bot-1"]],
-      [
-        RunnerHostInvoke.getSlackAppManifest,
-        fetchSlackAppManifestViaHttpMock,
-        ["bot-1"],
-      ],
-      [
-        RunnerHostInvoke.registerSlackApp,
-        registerSlackAppViaHttpMock,
-        [
-          {
-            botId: "bot-1",
-            appId: "A07K2M9QX4T",
-            clientId: "123.456",
-            clientSecret: "client-secret",
-            signingSecret: "signing-secret",
-          },
-        ],
-      ],
-      [
-        RunnerHostInvoke.mintSlackAppInstallUrl,
-        mintSlackAppInstallUrlViaHttpMock,
-        ["bot-1"],
-      ],
-      [
-        RunnerHostInvoke.disconnectSlackApp,
-        disconnectSlackAppViaHttpMock,
-        ["bot-1"],
-      ],
-      [
-        RunnerHostInvoke.setSlackAppDms,
-        setSlackAppDmsViaHttpMock,
-        [{ botId: "bot-1", dmsEnabled: false }],
-      ],
     ];
     for (const [channel, mock, args] of calls) {
       const handler = ipcMainState.handlers.get(channel);
@@ -1816,132 +1970,6 @@ describe("RunnerIpcBridge", () => {
         IAP_PROXY_TOKEN,
       ]);
     }
-    bridge.dispose();
-  });
-
-  it("forwards the parsed DM setting request and rejects one without its boolean", async () => {
-    const mod = await import("../register-runner-ipc");
-    const bridge = new mod.RunnerIpcBridge({
-      host: new FakeHost(),
-      hostController: new FakeHostController(),
-      authnBaseUrl: "http://localhost:5005",
-      authRedirectUri: null,
-      tray: null,
-      zoomController: undefined,
-      authTokenStore: undefined,
-      window: buildWindow(),
-    });
-    bridge.install();
-    const handler = ipcMainState.handlers.get(RunnerHostInvoke.setSlackAppDms);
-    if (handler === undefined)
-      throw new Error("setSlackAppDms handler missing");
-
-    await handler(bareEvent(), "bearer-1", {
-      botId: "bot-1",
-      dmsEnabled: false,
-    });
-    expect(setSlackAppDmsViaHttpMock).toHaveBeenCalledWith(
-      config.serverBaseUrl,
-      "bearer-1",
-      IAP_PROXY_TOKEN,
-      { botId: "bot-1", dmsEnabled: false },
-    );
-    await expect(
-      handler(bareEvent(), "bearer-1", { botId: "bot-1" }),
-    ).rejects.toThrow();
-    expect(setSlackAppDmsViaHttpMock).toHaveBeenCalledTimes(1);
-    bridge.dispose();
-  });
-
-  it("sends the three bot writes through the HTTP transport and reports parser paths without values", async () => {
-    const mod = await import("../register-runner-ipc");
-    const bridge = new mod.RunnerIpcBridge({
-      host: new FakeHost(),
-      hostController: new FakeHostController(),
-      authnBaseUrl: "http://localhost:5005",
-      authRedirectUri: null,
-      tray: null,
-      zoomController: undefined,
-      authTokenStore: undefined,
-      window: buildWindow(),
-    });
-    bridge.install();
-    const runSettings = {
-      botId: "bot_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-      harness: "claude",
-      model: "model-1",
-      effort: null,
-      profile: null,
-    };
-    const replyMode = {
-      botId: "bot_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-      replyMode: "direct",
-    };
-    const deletion = { botId: "bot_01ARZ3NDEKTSV4RRFFQ69G5FAV" };
-
-    const runHandler = ipcMainState.handlers.get(
-      RunnerHostInvoke.updateBotRunSettings,
-    );
-    const replyHandler = ipcMainState.handlers.get(
-      RunnerHostInvoke.updateBotReplyMode,
-    );
-    const deleteHandler = ipcMainState.handlers.get(RunnerHostInvoke.deleteBot);
-    if (
-      runHandler === undefined ||
-      replyHandler === undefined ||
-      deleteHandler === undefined
-    ) {
-      throw new Error("bot setup handler missing");
-    }
-    await runHandler(bareEvent(), "bearer-1", runSettings);
-    await replyHandler(bareEvent(), "bearer-1", replyMode);
-    await deleteHandler(bareEvent(), "bearer-1", deletion);
-
-    expect(updateBotRunSettingsViaHttpMock).toHaveBeenCalledWith(
-      config.serverBaseUrl,
-      "bearer-1",
-      IAP_PROXY_TOKEN,
-      fetchEnvironmentTransport,
-      runSettings,
-    );
-    expect(updateBotReplyModeViaHttpMock).toHaveBeenCalledWith(
-      config.serverBaseUrl,
-      "bearer-1",
-      IAP_PROXY_TOKEN,
-      fetchEnvironmentTransport,
-      replyMode,
-    );
-    expect(deleteBotViaHttpMock).toHaveBeenCalledWith(
-      config.serverBaseUrl,
-      "bearer-1",
-      IAP_PROXY_TOKEN,
-      fetchEnvironmentTransport,
-      deletion,
-    );
-
-    const runError = (() => {
-      try {
-        parseBotUpdateRunSettingsRequest({ ...runSettings, model: "" });
-      } catch (error) {
-        return error;
-      }
-      throw new Error("invalid run settings were accepted");
-    })();
-    expect(String(runError)).toContain("updateBotRunSettings.request.model");
-    expect(String(runError)).not.toContain('""');
-    expect(() =>
-      parseBotUpdateReplyModeRequest({ ...replyMode, replyMode: "sideways" }),
-    ).toThrow("updateBotReplyMode.request.replyMode");
-    const deleteError = (() => {
-      try {
-        parseBotDeleteRequest({ botId: "private-invalid-id" });
-      } catch (error) {
-        return error;
-      }
-      throw new Error("invalid bot id was accepted");
-    })();
-    expect(String(deleteError)).toContain("deleteBot.request.botId");
-    expect(String(deleteError)).not.toContain("private-invalid-id");
     bridge.dispose();
   });
 
@@ -2011,21 +2039,21 @@ describe("RunnerIpcBridge", () => {
     );
 
     for (const bad of [null, undefined, 7, {}]) {
-      await expect(read(bareEvent(), bad, null)).rejects.toThrow(
-        "getSandboxAutomation.bearerToken",
+      await expect(read(bareEvent(), bad, null)).resolves.toMatchObject(
+        INVOKE_FAILURE,
       );
-      await expect(open(bareEvent(), bad, null)).rejects.toThrow(
-        "openSandboxAutomation.bearerToken",
+      await expect(open(bareEvent(), bad, null)).resolves.toMatchObject(
+        INVOKE_FAILURE,
       );
     }
     for (const bad of ["", undefined, 7, {}]) {
-      await expect(read(bareEvent(), "bearer-1", bad)).rejects.toThrow(
-        "getSandboxAutomation.environmentId",
+      await expect(read(bareEvent(), "bearer-1", bad)).resolves.toMatchObject(
+        INVOKE_FAILURE,
       );
     }
     for (const bad of [undefined, 7, "env-team", { ordinal: 1 }]) {
-      await expect(open(bareEvent(), "bearer-2", bad)).rejects.toThrow(
-        "openSandboxAutomation.target",
+      await expect(open(bareEvent(), "bearer-2", bad)).resolves.toMatchObject(
+        INVOKE_FAILURE,
       );
     }
     expect(getSandboxAutomationViaHttpMock).toHaveBeenCalledTimes(2);
@@ -2096,33 +2124,33 @@ describe("RunnerIpcBridge", () => {
     );
 
     for (const bad of [null, undefined, 7, {}]) {
-      await expect(grants(bareEvent(), bad, "env-1", "host-1")).rejects.toThrow(
-        "getSandboxGrants.bearerToken",
-      );
+      await expect(
+        grants(bareEvent(), bad, "env-1", "host-1"),
+      ).resolves.toMatchObject(INVOKE_FAILURE);
       await expect(
         grants(bareEvent(), "bearer-1", "env-1", bad),
-      ).rejects.toThrow("getSandboxGrants.hostId");
+      ).resolves.toMatchObject(INVOKE_FAILURE);
       await expect(
         decide(bareEvent(), bad, "env-1", "request-1", "approve"),
-      ).rejects.toThrow("decideSecretRequest.bearerToken");
+      ).resolves.toMatchObject(INVOKE_FAILURE);
       await expect(
         decide(bareEvent(), "bearer-2", "env-1", bad, "approve"),
-      ).rejects.toThrow("decideSecretRequest.requestId");
+      ).resolves.toMatchObject(INVOKE_FAILURE);
     }
     // An environment that is neither a string nor null is refused in the
     // main process, before any request.
     for (const bad of [undefined, 7, {}, true]) {
       await expect(
         grants(bareEvent(), "bearer-1", bad, "host-1"),
-      ).rejects.toThrow("getSandboxGrants.environmentId");
+      ).resolves.toMatchObject(INVOKE_FAILURE);
       await expect(
         decide(bareEvent(), "bearer-2", bad, "request-1", "approve"),
-      ).rejects.toThrow("decideSecretRequest.environmentId");
+      ).resolves.toMatchObject(INVOKE_FAILURE);
     }
     // A decision outside the three is refused in the main process.
     await expect(
       decide(bareEvent(), "bearer-2", "env-1", "request-1", "approve_once"),
-    ).rejects.toThrow();
+    ).resolves.toMatchObject(INVOKE_FAILURE);
     expect(fetchSandboxGrantsViaHttpMock).toHaveBeenCalledTimes(2);
     expect(decideSecretRequestViaHttpMock).toHaveBeenCalledTimes(2);
     bridge.dispose();
@@ -2179,18 +2207,18 @@ describe("RunnerIpcBridge", () => {
     for (const bad of [null, undefined, 7, {}]) {
       await expect(
         teamEnvironment(bareEvent(), bad, "team-acme"),
-      ).rejects.toThrow("getTeamEnvironment.bearerToken");
-      await expect(providers(bareEvent(), bad, "env-acme")).rejects.toThrow(
-        "getEnvironmentProviders.bearerToken",
-      );
+      ).resolves.toMatchObject(INVOKE_FAILURE);
+      await expect(
+        providers(bareEvent(), bad, "env-acme"),
+      ).resolves.toMatchObject(INVOKE_FAILURE);
     }
     for (const bad of ["", null, undefined, 7, {}]) {
       await expect(
         teamEnvironment(bareEvent(), "bearer-1", bad),
-      ).rejects.toThrow("getTeamEnvironment.teamId");
-      await expect(providers(bareEvent(), "bearer-1", bad)).rejects.toThrow(
-        "getEnvironmentProviders.environmentId",
-      );
+      ).resolves.toMatchObject(INVOKE_FAILURE);
+      await expect(
+        providers(bareEvent(), "bearer-1", bad),
+      ).resolves.toMatchObject(INVOKE_FAILURE);
     }
     expect(fetchTeamEnvironmentViaHttpMock).toHaveBeenCalledTimes(1);
     expect(fetchEnvironmentProvidersViaHttpMock).toHaveBeenCalledTimes(1);
@@ -2213,6 +2241,7 @@ describe("RunnerIpcBridge", () => {
       profileId: "profile-1",
       harnessId: "claude",
       key: apiKey,
+      expectedHostId: null,
     };
     const httpRequestBody = JSON.stringify({
       kind: "api_key",
@@ -2534,6 +2563,125 @@ describe("RunnerIpcBridge", () => {
     bridge.dispose();
   });
 
+  it.skipIf(process.platform === "win32")(
+    "keeps known CLI config reasons and omits raw child output from failure replies",
+    async () => {
+      const { RunnerIpcBridge } = await import("../register-runner-ipc");
+      const discovery = await import("../../cli/cli-discovery");
+      const dir = await mkdtemp(join(tmpdir(), "traycer-env-command-"));
+      const command = join(dir, "traycer");
+      const value = "synthetic-private-override";
+      const discover = vi.spyOn(discovery, "discoverCli").mockResolvedValue({
+        kind: "bundled",
+        binaryPath: command,
+      });
+      const bridge = new RunnerIpcBridge({
+        host: new FakeHost(),
+        hostController: new FakeHostController(),
+        authnBaseUrl: "http://localhost:5005",
+        authRedirectUri: null,
+        tray: null,
+        zoomController: undefined,
+        authTokenStore: undefined,
+        window: buildWindow(),
+      });
+      try {
+        await writeFile(
+          command,
+          `#!/bin/sh
+case "$2:$3" in
+  env:set)
+    [ "$7" = '${value}' ] || exit 24
+    if [ "$5" = "INVALID-KEY" ]; then
+      printf "error: config env set: invalid key '%s'. Keys must match /^[A-Za-z_][A-Za-z0-9_]*$/ [code=E_CONFIG_INVALID_VALUE]\\n" "$5" >&2
+      exit 1
+    fi
+    printf 'error: Could not store: %s [code=E_CONFIG_INVALID_VALUE]\\n' "$7" >&2
+    exit 23
+    ;;
+  env:delete)
+    printf 'error: (no override for %s) [code=E_CONFIG_MISSING_KEY]\\n' "$5" >&2
+    ;;
+  shell:add)
+    case "$5" in
+      */missing) reason="does not exist on this machine" ;;
+      *) reason="exists but is not executable" ;;
+    esac
+    printf "error: config shell add: '%s' %s [code=E_CONFIG_INVALID_VALUE]\\n" "$5" "$reason" >&2
+    ;;
+esac
+exit 1
+`,
+          { mode: 0o700 },
+        );
+        bridge.install();
+        const set = ipcMainState.handlers.get(
+          RunnerHostInvoke.traycerConfigEnvSet,
+        );
+        const deleteOverride = ipcMainState.handlers.get(
+          RunnerHostInvoke.traycerConfigEnvDelete,
+        );
+        const addShell = ipcMainState.handlers.get(
+          RunnerHostInvoke.traycerConfigShellAdd,
+        );
+        if (
+          set === undefined ||
+          deleteOverride === undefined ||
+          addShell === undefined
+        )
+          throw new Error("CLI config handler missing");
+        await expect(
+          set(bareEvent(), { key: "FIXTURE_KEY", value }),
+        ).resolves.toEqual({
+          ...INVOKE_FAILURE,
+          displayMessage: "The Traycer CLI exited with status 23.",
+        });
+        await expect(
+          set(bareEvent(), { key: "FIXTURE_KEY", value: `${value}\0` }),
+        ).resolves.toEqual({
+          runnerHostFault: { code: "ERR_INVALID_ARG_VALUE", name: "TypeError" },
+          displayMessage:
+            "The Traycer CLI could not complete the command (ERR_INVALID_ARG_VALUE).",
+        });
+        const invalidValue = {
+          code: "E_CONFIG_INVALID_VALUE",
+          name: "ConfigCliDisplayError",
+        };
+        await expect(
+          set(bareEvent(), { key: "INVALID-KEY", value }),
+        ).resolves.toEqual({
+          runnerHostFault: invalidValue,
+          displayMessage:
+            "config env set: invalid key 'INVALID-KEY'. Keys must match /^[A-Za-z_][A-Za-z0-9_]*$/",
+        });
+        await expect(
+          deleteOverride(bareEvent(), { key: "FIXTURE_KEY" }),
+        ).resolves.toEqual({
+          runnerHostFault: {
+            code: "E_CONFIG_MISSING_KEY",
+            name: "ConfigCliDisplayError",
+          },
+          displayMessage: "(no override for FIXTURE_KEY)",
+        });
+        for (const [filename, reason] of [
+          ["missing", "does not exist on this machine"],
+          ["non-executable", "exists but is not executable"],
+        ]) {
+          await expect(
+            addShell(bareEvent(), { path: join(dir, filename) }),
+          ).resolves.toEqual({
+            runnerHostFault: invalidValue,
+            displayMessage: `config shell add: 'the local path' ${reason}`,
+          });
+        }
+      } finally {
+        discover.mockRestore();
+        bridge.dispose();
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("opens only files the native save dialog wrote, and surfaces OS open failures", async () => {
     const mod = await import("../register-runner-ipc");
     const electron = await import("electron");
@@ -2565,12 +2713,10 @@ describe("RunnerIpcBridge", () => {
 
     // A path nothing saved is refused without touching the OS - the
     // renderer cannot turn this channel into "open any file".
-    await expect(open(bareEvent(), target)).rejects.toThrow(
-      "path was not saved by this session",
+    await expect(open(bareEvent(), target)).resolves.toMatchObject(
+      INVOKE_FAILURE,
     );
-    await expect(open(bareEvent(), 42)).rejects.toThrow(
-      "path was not saved by this session",
-    );
+    await expect(open(bareEvent(), 42)).resolves.toMatchObject(INVOKE_FAILURE);
     expect(openPath).not.toHaveBeenCalled();
 
     await save(bareEvent(), {
@@ -2582,10 +2728,13 @@ describe("RunnerIpcBridge", () => {
     expect(openPath).toHaveBeenCalledWith(target);
 
     // `shell.openPath` reports failure as a non-empty string, not a throw.
-    openPath.mockResolvedValueOnce("No application knows how to open it");
-    await expect(open(bareEvent(), target)).rejects.toThrow(
-      "No application knows how to open it",
+    openPath.mockResolvedValueOnce(
+      `No application knows how to open '${target}'`,
     );
+    await expect(open(bareEvent(), target)).resolves.toEqual({
+      ...INVOKE_FAILURE,
+      displayMessage: "No application knows how to open 'the local path'",
+    });
 
     await rm(dir, { recursive: true, force: true });
     bridge.dispose();
@@ -2784,10 +2933,11 @@ describe("RunnerIpcBridge", () => {
     ];
 
     for (const malformed of malformedReports) {
-      // The negative arm: the invoke rejects (the zod `.parse` throws
-      // synchronously inside the handler, which `handleInvoke` rethrows
-      // synchronously to the caller).
-      expect(() => reportHandler(sender(101), malformed)).toThrow();
+      await expect(
+        reportHandler(sender(101), malformed),
+      ).resolves.toMatchObject({
+        runnerHostFault: { code: null },
+      });
       // The arm that matters: window-a's PREVIOUS row still stands. The old
       // filter-and-keep behaviour would have replaced it with the surviving
       // (possibly empty) subset, which deletes the row and reads as hidden.
@@ -2942,11 +3092,11 @@ describe("RunnerIpcBridge", () => {
     expect(webContents.setCalls).toBe(2);
 
     // Anything but a boolean is refused without touching the window.
-    await expect(async () => handler(askingEvent, "true")).rejects.toThrow(
-      "expects a boolean",
+    await expect(handler(askingEvent, "true")).resolves.toMatchObject(
+      INVOKE_FAILURE,
     );
-    await expect(async () => handler(askingEvent, undefined)).rejects.toThrow(
-      "expects a boolean",
+    await expect(handler(askingEvent, undefined)).resolves.toMatchObject(
+      INVOKE_FAILURE,
     );
     expect(webContents.setCalls).toBe(2);
     expect(webContents.throttling).toBe(true);
@@ -3541,7 +3691,7 @@ describe("RunnerIpcBridge", () => {
 
     await expect(
       Promise.resolve(openHandler(sender(101), "epic-a", "Ignored", "tab-a")),
-    ).rejects.toThrow("load failed");
+    ).resolves.toMatchObject(INVOKE_FAILURE);
 
     expect(registry.closeRequests).toEqual([]);
     expect(registry.forceCloseRequests).toEqual(["created-1"]);
@@ -4539,6 +4689,10 @@ describe("RunnerIpcBridge", () => {
     const windowB = buildWindow();
     registry.add("window-a", 101, windowA);
     registry.add("window-b", 202, windowB);
+    const dir = await mkdtemp(join(tmpdir(), "traycer-window-restore-"));
+    const filePath = join(dir, "desktop-windows.json");
+    const logger = { warn: vi.fn(), error: vi.fn() };
+    const store = new DesktopStateStore({ filePath, logger });
     const bridge = new mod.RunnerIpcBridge({
       host: new FakeHost(),
       hostController: new FakeHostController(),
@@ -4549,7 +4703,7 @@ describe("RunnerIpcBridge", () => {
       authTokenStore: undefined,
       windowRegistry: registry,
       ownership: new EpicWindowOwnership(null),
-      perWindowState: new PerWindowState(null),
+      perWindowState: new PerWindowState(store),
       authSession: new DesktopAuthSession(),
       quitState: undefined,
     });
@@ -4625,16 +4779,13 @@ describe("RunnerIpcBridge", () => {
     expect(windowA.sentMessages).toEqual([]);
     expect(windowB.sentMessages).toEqual([]);
 
-    // clear by sender: removes window-a's snapshot but does NOT forward the empty
-    // snapshot to any renderer. A `clear` is a window-teardown wipe; pushing its
-    // empty snapshot could clobber a still-alive window that transiently dropped
-    // from the registry (reload / re-registration), and the "Clear local app
-    // state" path reloads the window rather than relying on the echo. Window-b is
-    // likewise untouched.
+    // Clear local app state leaves both native windows restorable even if the
+    // process exits before the initiating renderer reloads.
+    await updateHandler(sender(202), { activeRoute: "/sibling" });
     windowA.sentMessages.length = 0;
     windowB.sentMessages.length = 0;
     const empty = {
-      revision: 0,
+      revision: 2,
       epicTabs: [],
       activeTabId: null,
       canvasByTabId: {},
@@ -4644,6 +4795,18 @@ describe("RunnerIpcBridge", () => {
       activeRoute: null,
     };
     await clearHandler(sender(101));
+    try {
+      await store.flush();
+      const reopened = new DesktopStateStore({ filePath, logger });
+      await reopened.load();
+      expect(reopened.getRestorableWindowEntries()).toMatchObject([
+        { windowId: "window-a", snapshot: empty },
+        { windowId: "window-b", snapshot: { activeRoute: "/sibling" } },
+      ]);
+    } finally {
+      await store.flush();
+      await rm(dir, { recursive: true, force: true });
+    }
     expect(await getHandler(sender(101))).toEqual(empty);
     expect(windowA.sentMessages).toEqual([]);
     expect(windowB.sentMessages).toEqual([]);
@@ -4765,29 +4928,60 @@ describe("RunnerIpcBridge", () => {
         userName: "Test User",
         email: "test@example.com",
       },
+      credentialVersion: 0,
     };
     await expect(setHandler(sender(101), signedIn)).resolves.toEqual({
       outcome: "accepted",
+      credentialVersion: 1,
     });
 
     // `verified` is main's own finding about the bearer, not a field the
     // renderer sent - it is what a consumer speaking for the account asserts.
-    const adopted = { ...signedIn, verified: true };
-    expect(await getHandler(sender(202))).toEqual(adopted);
+    // Main assigns the credential version; the renderer's 0 is not stored.
+    const adopted = { ...signedIn, credentialVersion: 1, verified: true };
+    expect(await getHandler(sender(202))).toEqual({
+      ...adopted,
+      established: true,
+      attempt: null,
+    });
     expect(authSession.get()).toEqual(adopted);
-    // Signing in is an IDENTITY TRANSITION for the selection authority (null
-    // -> userId), so every window is also told to re-attach: the transition
-    // voids every incarnation, and `reattachRequired` is the mandatory
-    // trigger that guarantees a post-transition attach.
     const expectedFanOut = [
       { channel: RunnerHostEvent.authSessionChange, payload: adopted },
       {
+        channel: RunnerHostEvent.selectionChanged,
+        payload: {
+          revision: expect.any(Number),
+          change: {
+            cause: "fleet-shift",
+            preferredHostId: null,
+            targetHostId: null,
+            effectiveHostId: null,
+            previousEffectiveHostId: null,
+            servingPeer: null,
+            noPeerPresentation: null,
+            fleetMembership: {
+              accountId: signedIn.profile?.userId,
+              complete: false,
+              hostIds: [],
+            },
+          },
+        },
+      },
+      {
         channel: RunnerHostEvent.selectionReattachRequired,
-        payload: { revision: 1 },
+        payload: { revision: expect.any(Number) },
       },
     ];
     expect(windowA.sentMessages).toEqual(expectedFanOut);
-    expect(windowB.sentMessages).toEqual(expectedFanOut);
+    expect(windowB.sentMessages).toEqual(windowA.sentMessages);
+    const selection = parseRevisionedSelectionChange(
+      windowA.sentMessages[1]?.payload,
+    );
+    const reattach = parseReattachRequired(windowA.sentMessages[2]?.payload);
+    if (selection === null || reattach === null) {
+      throw new Error("selection transition fan-out is missing");
+    }
+    expect(reattach.revision).toBeGreaterThan(selection.revision);
     bridge.dispose();
   });
 
@@ -4837,6 +5031,7 @@ describe("RunnerIpcBridge", () => {
         userName: "Owner",
         email: "owner@example.com",
       },
+      credentialVersion: 0,
     };
     await setHandler(sender(101), owner);
     window.sentMessages.length = 0;
@@ -4851,6 +5046,7 @@ describe("RunnerIpcBridge", () => {
         userName: "Attacker",
         email: "attacker@example.com",
       },
+      credentialVersion: 0,
     };
     await expect(setHandler(sender(101), forged)).resolves.toEqual({
       outcome: "refused",
@@ -4866,13 +5062,18 @@ describe("RunnerIpcBridge", () => {
         userName: "Attacker",
         email: "attacker@example.com",
       },
+      credentialVersion: 0,
     };
     await expect(setHandler(sender(101), otherAccount)).resolves.toEqual({
       outcome: "refused",
       reason: "subject-mismatch",
     });
 
-    expect(authSession.get()).toEqual({ ...owner, verified: true });
+    expect(authSession.get()).toEqual({
+      ...owner,
+      credentialVersion: 1,
+      verified: true,
+    });
     expect(window.sentMessages).toEqual([]);
     bridge.dispose();
   });
@@ -5696,7 +5897,7 @@ describe("RunnerIpcBridge", () => {
     const hostController = new FakeHostController();
     hostController.respawn = async () => ({
       kind: "failed",
-      message: "Traycer needs approval in System Settings.",
+      message: HOST_LOGIN_ITEM_APPROVAL_REQUIRED.message,
       errorCode: null,
     });
     const bridge = new mod.RunnerIpcBridge({
@@ -5717,9 +5918,12 @@ describe("RunnerIpcBridge", () => {
     if (respawnHandler === undefined) {
       throw new Error("requestHostRespawn handler missing");
     }
-    await expect(respawnHandler(bareEvent())).rejects.toThrow(
-      "Traycer needs approval in System Settings.",
-    );
+    await expect(respawnHandler(bareEvent())).resolves.toMatchObject({
+      runnerHostFault: {
+        code: HOST_LOGIN_ITEM_APPROVAL_REQUIRED.code,
+        name: "Error",
+      },
+    });
     bridge.dispose();
   });
 
@@ -6371,6 +6575,7 @@ describe("RunnerIpcBridge", () => {
         userName: "Test User",
         email: "test@example.com",
       },
+      credentialVersion: 0,
     });
     const bridge = new mod.RunnerIpcBridge({
       host: new FakeHost(),
@@ -6439,8 +6644,11 @@ describe("RunnerIpcBridge", () => {
             userName: "Test User",
             email: "test@example.com",
           },
-          // Seeded directly onto the store, not through the verifying IPC.
+          credentialVersion: 1,
+          // Seeded through `set`, which assigns the version and stays unverified.
           verified: false,
+          established: true,
+          attempt: null,
         },
       },
       {
@@ -6463,6 +6671,60 @@ describe("RunnerIpcBridge", () => {
       },
       { channel: RunnerHostEvent.zoomChange, payload: 100 },
     ]);
+    bridge.dispose();
+  });
+
+  it("replays to a window no landing draft while main cannot read its retired drafts", async () => {
+    const mod = await import("../register-runner-ipc");
+    const registry = new FakeWindowRegistry();
+    const windowA = buildWindow();
+    registry.add("window-a", 101, windowA);
+    const perWindowState = new PerWindowState(null);
+    perWindowState.bindDeliveredLandingDrafts({
+      retiredState: () => "unknown",
+      sentFingerprints: () => new Set(),
+      latestSendSequence: () => null,
+      retirementReady: () => false,
+      deliveryRevision: () => 0,
+      removalsWritten: () => undefined,
+      onRetirementChange: () => () => undefined,
+    });
+    const row = (id: string): PerWindowLandingDraft => ({
+      id,
+      content: { type: "doc" },
+      selection: null,
+      lastTouchedAt: 0,
+      settings: null,
+      workspace: null,
+      closed: null,
+    });
+    await perWindowState.update("window-a", {
+      landingDrafts: [row("stash-a"), row("draft-b")],
+      activeLandingDraftId: "stash-a",
+    });
+    const bridge = new mod.RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController: new FakeHostController(),
+      authnBaseUrl: "https://authn.example.invalid",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      windowRegistry: registry,
+      ownership: new EpicWindowOwnership(null),
+      perWindowState,
+      authSession: new DesktopAuthSession(),
+      quitState: undefined,
+    });
+    bridge.install();
+    windowA.sentMessages.length = 0;
+
+    invokeSyncWithSender(RunnerHostSync.windowId, 101);
+    expect(
+      windowA.sentMessages.find(
+        ({ channel }) => channel === RunnerHostEvent.perWindowStateChange,
+      )?.payload,
+    ).toMatchObject({ landingDrafts: [], activeLandingDraftId: null });
     bridge.dispose();
   });
 
@@ -6682,31 +6944,35 @@ describe("RunnerIpcBridge", () => {
     });
 
     // Malformed batches are rejected.
-    await expect(show([])).rejects.toThrow();
-    await expect(show("nope")).rejects.toThrow();
-    await expect(show([{ ...occurrence("ipc-D"), key: "" }])).rejects.toThrow();
+    await expect(show([])).resolves.toMatchObject(INVOKE_FAILURE);
+    await expect(show("nope")).resolves.toMatchObject(INVOKE_FAILURE);
+    await expect(
+      show([{ ...occurrence("ipc-D"), key: "" }]),
+    ).resolves.toMatchObject(INVOKE_FAILURE);
     await expect(
       show([{ ...occurrence("ipc-D"), feedSource: "app-local" }]),
-    ).rejects.toThrow();
-    await expect(show([{ key: "ipc-D" }])).rejects.toThrow();
+    ).resolves.toMatchObject(INVOKE_FAILURE);
+    await expect(show([{ key: "ipc-D" }])).resolves.toMatchObject(
+      INVOKE_FAILURE,
+    );
     await expect(
       show([{ ...occurrence("ipc-D"), originHostId: 1 }]),
-    ).rejects.toThrow();
+    ).resolves.toMatchObject(INVOKE_FAILURE);
     await expect(
       show([{ ...occurrence("ipc-D"), chatId: undefined }]),
-    ).rejects.toThrow();
+    ).resolves.toMatchObject(INVOKE_FAILURE);
     await expect(
       show([{ ...occurrence("ipc-D"), userId: 7 }]),
-    ).rejects.toThrow();
+    ).resolves.toMatchObject(INVOKE_FAILURE);
     await expect(
       show([{ ...occurrence("ipc-D"), userId: undefined }]),
-    ).rejects.toThrow();
+    ).resolves.toMatchObject(INVOKE_FAILURE);
     await expect(
       show([{ ...occurrence("ipc-D"), chimeEventType: "loud" }]),
-    ).rejects.toThrow();
+    ).resolves.toMatchObject(INVOKE_FAILURE);
     await expect(
       show([{ ...occurrence("ipc-D"), chimeEventType: undefined }]),
-    ).rejects.toThrow();
+    ).resolves.toMatchObject(INVOKE_FAILURE);
     // Feed batches cannot be mixed with app-local delivery metadata.
     await expect(
       handler(
@@ -6720,7 +6986,7 @@ describe("RunnerIpcBridge", () => {
         { userId: "u", entry: { id: "x", updatedAt: 1 } },
         [occurrence("ipc-E")],
       ),
-    ).rejects.toThrow();
+    ).resolves.toMatchObject(INVOKE_FAILURE);
 
     // Old callers omit the argument (undefined) or pass null: legacy path.
     expect(await showLegacy()).toBe("undeliverable");
@@ -6816,9 +7082,7 @@ describe("RunnerIpcBridge", () => {
       async (_name, context) => {
         const { bridge, foregroundDisplays, show } = await installBridge();
 
-        await expect(show(context)).rejects.toThrow(
-          "notifications.show requires foreground app-local context or null",
-        );
+        await expect(show(context)).resolves.toMatchObject(INVOKE_FAILURE);
 
         expect(foregroundDisplays()).toEqual([]);
         bridge.dispose();
@@ -7402,13 +7666,203 @@ describe("RunnerIpcBridge", () => {
     ).toEqual([]);
     bridge.dispose();
   });
-  it("propagates a failed durable write out of the update handler and still releases echo suppression", async () => {
-    // `perWindowStateUpdate` is `async` and awaits the durable write, so a
-    // rejection has to reach `handleInvoke` rather than being swallowed into a
-    // silent success - the renderer's projection queue decides whether to
-    // retry on exactly that signal. The release matters just as much: it lives
-    // in a `finally`, so a failed write must not leave the window permanently
-    // suppressed and deaf to every later main-initiated change.
+  it("scrubs diagnostics in resolved host convergence and status invokes", async () => {
+    const { RunnerIpcBridge } = await import("../register-runner-ipc");
+    const hostController = new FakeHostController();
+    const base = await hostController.getStatus();
+    const failure = {
+      code: "EACCES",
+      message: "cannot read /projects/private folder/settings.json",
+    };
+    hostController.getStatus = async () => ({
+      ...base,
+      lastEnsureFailure: failure,
+      download: {
+        version: "1.0.0",
+        progress: null,
+        lastError: failure.message,
+      },
+    });
+    hostController.convergeReady = async () => ({
+      kind: "failed",
+      message: failure.message,
+      errorCode: failure.code,
+    });
+    const bridge = new RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController,
+      authnBaseUrl: "http://localhost:5005",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      window: buildWindow(),
+    });
+    bridge.install();
+    const status = ipcMainState.handlers.get(
+      RunnerHostInvoke.traycerHostControllerStatusGet,
+    );
+    const converge = ipcMainState.handlers.get(
+      RunnerHostInvoke.traycerHostConvergeReady,
+    );
+    if (status === undefined || converge === undefined)
+      throw new Error("host handlers missing");
+    const safe = { code: "EACCES", message: "cannot read <path-1>" };
+    const projected = {
+      lastEnsureFailure: safe,
+      download: { lastError: safe.message },
+    };
+    try {
+      await expect(status(bareEvent())).resolves.toMatchObject(projected);
+      await expect(converge(bareEvent(), {})).resolves.toEqual({
+        kind: "failed",
+        errorCode: safe.code,
+        message: safe.message,
+      });
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it("keeps a replaced host's Doctor recovery instruction through main and preload", async () => {
+    const { RunnerIpcBridge } = await import("../register-runner-ipc");
+    const dir = await mkdtemp(join(tmpdir(), "doctor-identity-"));
+    const host = new FakeHost();
+    host.identityEnrollmentFile = join(dir, "enrollment.json");
+    host.pidMetadataFile = join(dir, "pid.json");
+    await writeFile(
+      host.identityEnrollmentFile,
+      JSON.stringify({ hostId: "replacement" }),
+    );
+    const bridge = new RunnerIpcBridge({
+      host,
+      hostController: new FakeHostController(),
+      authnBaseUrl: "http://localhost:5005",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      window: buildWindow(),
+    });
+    bridge.install();
+    const channel = RunnerHostInvoke.traycerMaintenanceDoctor;
+    const handler = ipcMainState.handlers.get(channel);
+    if (handler === undefined) throw new Error("Doctor handler missing");
+    const request = { expectedHostId: "original" };
+    const transport = vi
+      .spyOn(ipcRenderer, "invoke")
+      .mockImplementation((_channel, payload) =>
+        Promise.resolve(handler(bareEvent(), payload)),
+      );
+    try {
+      await expect(handler(bareEvent(), request)).resolves.toMatchObject({
+        runnerHostFault: {
+          code: HOST_MAINTENANCE_TARGET_CHANGED.code,
+          name: "Error",
+        },
+      });
+      const guidance = buildHostManagementBridge()
+        .maintenanceDoctor(request)
+        .catch(runnerHostRecoveryGuidance);
+      await expect(guidance).resolves.toBe(
+        "This computer's host changed while that was open. Reopen Settings and try again.",
+      );
+      expect(transport).toHaveBeenCalledWith(channel, request);
+    } finally {
+      transport.mockRestore();
+      bridge.dispose();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("resolves credentials read faults on the wire and bounds warnings until the store is readable", async () => {
+    const { RunnerIpcBridge } = await import("../register-runner-ipc");
+    const path = "/home/test-user/.traycer/cli/staging/credentials";
+    const fault = Object.assign(
+      new Error(`EACCES: permission denied, open '${path}'`),
+      {
+        code: "EACCES",
+        path,
+        stack: `Error: at /opt/Traycer/resources/app.asar/main.js`,
+      },
+    );
+    let readable = false;
+    const authTokenStore = new FakeAuthTokenStore(async () => {
+      if (!readable) throw fault;
+      return null;
+    });
+    const bridge = new RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController: new FakeHostController(),
+      authnBaseUrl: "http://localhost:5005",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore,
+      window: buildWindow(),
+    });
+    bridge.install();
+    const channel = RunnerHostInvoke.authTokenStoreGet;
+    const handler = ipcMainState.handlers.get(channel);
+    if (handler === undefined) throw new Error("token store handler missing");
+
+    const transport = vi
+      .spyOn(ipcRenderer, "invoke")
+      .mockImplementation((_channel) => Promise.resolve(handler(bareEvent())));
+    const consumer = restoreRunnerHostErrors(buildAuthTokenStoreBridge());
+    const displayMessage = "EACCES: permission denied, open 'the local path'";
+    const error = { code: "EACCES", name: "Error" };
+    try {
+      await expect(handler(bareEvent())).resolves.toEqual({
+        runnerHostFault: error,
+        displayMessage,
+      });
+      for (let retry = 1; retry <= 20; retry += 1) {
+        await expect(consumer.get()).rejects.toMatchObject({
+          message: displayMessage,
+          failure: { runnerHostFault: error },
+        });
+      }
+      readable = true;
+      await expect(consumer.get()).resolves.toBeNull();
+      expect(transport).toHaveBeenCalledWith(channel);
+      expect(
+        recordedMainLoggerCalls.entries.filter(
+          ({ values }) =>
+            typeof values[0] === "string" &&
+            values[0].startsWith("[runner-ipc] invoke"),
+        ),
+      ).toEqual([
+        {
+          level: "warn",
+          values: ["[runner-ipc] invoke handler failed", { channel, error }],
+        },
+        {
+          level: "warn",
+          values: [
+            "[runner-ipc] invoke still failing",
+            { channel, error, retries: 10 },
+          ],
+        },
+        {
+          level: "warn",
+          values: [
+            "[runner-ipc] invoke still failing",
+            { channel, error, retries: 20 },
+          ],
+        },
+        {
+          level: "info",
+          values: ["[runner-ipc] invoke available again", { channel }],
+        },
+      ]);
+    } finally {
+      transport.mockRestore();
+      bridge.dispose();
+    }
+  });
+
+  it("rejects the preload update with a sanitized durable-write fault and releases echo suppression", async () => {
     const mod = await import("../register-runner-ipc");
     const registry = new FakeWindowRegistry();
     const windowA = buildWindow();
@@ -7438,11 +7892,28 @@ describe("RunnerIpcBridge", () => {
       throw new Error("perWindowStateUpdate handler missing");
     }
 
-    const invoked = Promise.resolve(
-      updateHandler(sender(101), { activeTabId: "tab-a" }),
+    const transport = vi
+      .spyOn(ipcRenderer, "invoke")
+      .mockImplementationOnce((_channel, patch) =>
+        Promise.resolve(updateHandler(sender(101), patch)),
+      );
+    const invoked = restoreRunnerHostErrors(buildPerWindowStateBridge()).update(
+      {
+        activeTabId: "tab-a",
+      },
     );
-    perWindowState.failNext(new Error("disk write rejected"));
-    await expect(invoked).rejects.toThrow("disk write rejected");
+    perWindowState.failNext(
+      Object.assign(new Error("write failed at /private/account.json"), {
+        code: "EIO",
+      }),
+    );
+    try {
+      await expect(invoked).rejects.toThrow(
+        /^Desktop state fault: Error \(EIO\)$/,
+      );
+    } finally {
+      transport.mockRestore();
+    }
 
     perWindowState.emitChange("window-a");
     expect(
@@ -7568,22 +8039,20 @@ describe("RunnerIpcBridge", () => {
  * before resolving, mirroring the real store: the durable write lands, the
  * change is announced, then the acknowledgement returns.
  */
-class DeferredPerWindowState implements IpcPerWindowState {
-  private readonly events = new EventEmitter();
+class DeferredPerWindowState extends PerWindowState {
+  private readonly signals = new EventEmitter();
   private readonly pending: Array<{
     readonly settle: () => void;
     readonly fail: (error: Error) => void;
   }> = [];
 
-  get(): PerWindowSnapshot {
-    return createEmptyPerWindowSnapshot();
+  constructor() {
+    super(null);
   }
 
-  capabilities(): PerWindowStateCapabilities {
-    return PER_WINDOW_STATE_CAPABILITIES;
-  }
-
-  update(windowId: string): Promise<PerWindowStateUpdateAcknowledgement> {
+  override update(
+    windowId: string,
+  ): Promise<PerWindowStateUpdateAcknowledgement> {
     return new Promise((resolve, reject) => {
       this.pending.push({
         settle: () => {
@@ -7619,7 +8088,7 @@ class DeferredPerWindowState implements IpcPerWindowState {
    * an ordinary update here, so a future test asserting "a clear is never
    * forwarded" would pass against a double that cannot express a clear.
    */
-  clear(windowId: string): void {
+  override clear(windowId: string): void {
     this.announce(windowId, "clear");
   }
 
@@ -7632,15 +8101,21 @@ class DeferredPerWindowState implements IpcPerWindowState {
       snapshot: createEmptyPerWindowSnapshot(),
       origin,
     };
-    this.events.emit("change", change);
+    this.signals.emit("change", change);
   }
 
-  on(event: "change", listener: (change: PerWindowStateChange) => void): void {
-    this.events.on(event, listener);
+  override on(
+    event: "change",
+    listener: (change: PerWindowStateChange) => void,
+  ): void {
+    this.signals.on(event, listener);
   }
 
-  off(event: "change", listener: (change: PerWindowStateChange) => void): void {
-    this.events.off(event, listener);
+  override off(
+    event: "change",
+    listener: (change: PerWindowStateChange) => void,
+  ): void {
+    this.signals.off(event, listener);
   }
 }
 
@@ -7878,14 +8353,15 @@ describe("RunnerIpcBridge: sandbox artifact IPC", () => {
       // the top frame `isTrustedIpcSender` requires.
       senderFrame: { parent: {} },
     };
-    expect(() => register(subframeEvent, "mount1")).toThrow(
-      "IPC sender not trusted for channel " +
-        RunnerHostInvoke.sandboxArtifactRegister,
-    );
-    expect(() => respond(subframeEvent, { requestId: "x" })).toThrow(
-      "IPC sender not trusted for channel " +
-        RunnerHostInvoke.sandboxArtifactRespond,
-    );
+    const runnerHostFault = { code: null, name: "IpcSenderNotTrustedError" };
+    await expect(register(subframeEvent, "mount1")).resolves.toEqual({
+      runnerHostFault,
+      displayMessage: `IPC sender not trusted for channel ${RunnerHostInvoke.sandboxArtifactRegister}`,
+    });
+    await expect(respond(subframeEvent, { requestId: "x" })).resolves.toEqual({
+      runnerHostFault,
+      displayMessage: `IPC sender not trusted for channel ${RunnerHostInvoke.sandboxArtifactRespond}`,
+    });
     bridge.dispose();
   });
 

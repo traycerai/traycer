@@ -1,68 +1,296 @@
 import { describe, expect, it } from "vitest";
-import { createDebouncedDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
+import {
+  createDesktopPerWindowProjectionBridge,
+  drainActiveDesktopPerWindowProjection,
+  setActiveDesktopPerWindowProjectionBridge,
+} from "@/lib/windows/per-window-projection-debounce";
 import type { DesktopPerWindowStatePatch } from "@/lib/windows/types";
 
 /**
- * The debounce interval is parked far past the test so only the explicit
- * `flush()` calls drive the write chain; each test disposes the bridge to drop
- * the trailing timer.
+ * Main's per-window state as `PerWindowState.update` keeps it: a patch is
+ * applied before its write, so a failed write rejects an applied patch, and
+ * an unknown window answers nothing and applies nothing.
  */
-const NEVER_FIRES_MS = 60_000;
-
-function failingOnceTarget(): {
+function mainWindowState(): {
+  readonly state: Record<string, unknown>;
+  readonly sent: DesktopPerWindowStatePatch[];
+  ignoreNext: boolean;
+  failWrites: number;
   readonly update: (patch: DesktopPerWindowStatePatch) => Promise<unknown>;
-  readonly attempts: readonly DesktopPerWindowStatePatch[];
 } {
-  const attempts: DesktopPerWindowStatePatch[] = [];
-  let failNext = true;
-  return {
-    attempts,
-    update: (patch) => {
-      attempts.push(patch);
-      if (!failNext) return Promise.resolve();
-      failNext = false;
-      return Promise.reject(new Error("projection failed"));
+  const target = {
+    state: {} as Record<string, unknown>,
+    sent: [] as DesktopPerWindowStatePatch[],
+    ignoreNext: false,
+    failWrites: 0,
+    update: (patch: DesktopPerWindowStatePatch): Promise<unknown> => {
+      target.sent.push(patch);
+      if (target.ignoreNext) {
+        target.ignoreNext = false;
+        return Promise.resolve(undefined);
+      }
+      for (const [key, value] of Object.entries(patch)) {
+        if (key === "canvasByTabId") {
+          target.state.canvasByTabId = {
+            ...(target.state.canvasByTabId as Record<string, unknown>),
+            ...(value as Record<string, unknown>),
+          };
+        } else {
+          target.state[key] = value;
+        }
+      }
+      if (target.failWrites > 0) {
+        target.failWrites -= 1;
+        return Promise.reject(new Error("write failed"));
+      }
+      return Promise.resolve({ revision: target.sent.length });
     },
   };
+  return target;
 }
 
-describe("createDebouncedDesktopPerWindowProjectionBridge", () => {
-  it("keeps projecting after a failed write instead of wedging the queue", async () => {
-    const target = failingOnceTarget();
-    const bridge = createDebouncedDesktopPerWindowProjectionBridge(
-      target,
-      NEVER_FIRES_MS,
-    );
+describe("createDesktopPerWindowProjectionBridge", () => {
+  it("sends a patch when the task that made it ends, with no timer", async () => {
+    const main = mainWindowState();
+    const bridge = createDesktopPerWindowProjectionBridge(main);
 
-    await bridge.update({ activeTabId: "tab-a" });
-    await expect(bridge.flush()).rejects.toThrow("projection failed");
+    const first = bridge.update({ activeLandingDraftId: "draft-a" });
+    const second = bridge.update({ activeTabId: "tab-a" });
+    expect(main.sent).toEqual([]);
+    await Promise.resolve();
 
-    // Without recovering the chain the rejected promise is what the next patch
-    // chains off, so `target.update` is never reached again for the rest of the
-    // session and the window silently stops persisting.
-    await bridge.update({ activeTabId: "tab-b" });
-    await expect(bridge.flush()).resolves.toBeUndefined();
-
-    expect(target.attempts).toEqual([
-      { activeTabId: "tab-a" },
-      { activeTabId: "tab-b" },
+    expect(main.sent).toEqual([
+      { activeTabId: "tab-a", activeLandingDraftId: "draft-a" },
+    ]);
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      undefined,
+      undefined,
     ]);
     bridge.dispose();
   });
 
-  it("reports the failure to the caller that flushed it", async () => {
-    const target = failingOnceTarget();
-    const bridge = createDebouncedDesktopPerWindowProjectionBridge(
-      target,
-      NEVER_FIRES_MS,
-    );
+  it("keeps draft operations ordered across coalescing and unapplied sends", async () => {
+    const main = mainWindowState();
+    const bridge = createDesktopPerWindowProjectionBridge(main);
 
-    await bridge.update({ activeTabId: "tab-a" });
-    await expect(bridge.flush()).rejects.toThrow("projection failed");
+    const remove = {
+      kind: "remove",
+      draftId: "draft-a",
+      ownershipEpoch: null,
+    } as const;
+    const observe = { kind: "observe-delete", draftId: "draft-a" } as const;
+    const link = {
+      kind: "link",
+      draftId: "draft-b",
+      predecessor: "draft-a",
+    } as const;
+    main.ignoreNext = true;
+    await expect(
+      Promise.all([
+        bridge.update({
+          landingDraftEdits: [remove],
+          landingLineageEdits: [observe],
+        }),
+        bridge.update({ landingLineageEdits: [link] }),
+      ]),
+    ).rejects.toThrow("main did not apply");
+    await bridge.flush();
+    await bridge.flush();
 
-    // A flush with nothing pending settles on the recovered chain rather than
-    // re-raising an already-reported failure.
-    await expect(bridge.flush()).resolves.toBeUndefined();
+    expect(main.sent).toEqual([
+      { landingDraftEdits: [remove], landingLineageEdits: [observe, link] },
+      { landingDraftEdits: [remove], landingLineageEdits: [observe, link] },
+    ]);
     bridge.dispose();
+  });
+
+  it("does not resend a value main applied but could not write; flush answers with main's next write", async () => {
+    const main = mainWindowState();
+    const bridge = createDesktopPerWindowProjectionBridge(main);
+
+    main.failWrites = 1;
+    await expect(
+      bridge.update({ activeLandingDraftId: "draft-b" }),
+    ).rejects.toThrow("write failed");
+    // Main moves draft-b to another window and points this one elsewhere.
+    main.state.activeLandingDraftId = "draft-a";
+
+    main.failWrites = 1;
+    await expect(bridge.flush()).rejects.toThrow("write failed");
+    await expect(bridge.flush()).resolves.toBeUndefined();
+
+    expect(main.state.activeLandingDraftId).toBe("draft-a");
+    expect(main.sent.slice(1)).toEqual([{}, {}]);
+    await bridge.flush();
+    expect(main.sent).toHaveLength(3);
+    bridge.dispose();
+  });
+
+  it("keeps only recovery confirmation owed after a rejected mixed patch", async () => {
+    const sent: DesktopPerWindowStatePatch[] = [];
+    const bridge = createDesktopPerWindowProjectionBridge({
+      update: (patch) => {
+        sent.push(patch);
+        return sent.length <= 2
+          ? Promise.reject(new Error("main did not receive the confirmation"))
+          : Promise.resolve({ revision: 1 });
+      },
+    });
+    const confirm = {
+      kind: "confirm-recovery",
+      draftId: "draft-a",
+      token: "token-a",
+      clearRevision: 0,
+    } as const;
+    const remove = {
+      kind: "remove",
+      draftId: "draft-a",
+      ownershipEpoch: null,
+    } as const;
+    const original = { landingDraftEdits: [confirm, remove] };
+    await expect(bridge.update(original)).rejects.toThrow(
+      "main did not receive the confirmation",
+    );
+    await expect(bridge.flush()).rejects.toThrow(
+      "main did not receive the confirmation",
+    );
+    await bridge.flush();
+    await bridge.flush();
+    expect(sent).toEqual([
+      original,
+      { landingDraftEdits: [confirm] },
+      { landingDraftEdits: [confirm] },
+    ]);
+    bridge.dispose();
+  });
+
+  it.each([false, true])(
+    "blocks Clear only if ordinary changes remain unapplied (%s)",
+    async (withOrdinaryChange) => {
+      const bridge = createDesktopPerWindowProjectionBridge({
+        update: () => Promise.resolve(undefined),
+      });
+      setActiveDesktopPerWindowProjectionBridge(bridge);
+      try {
+        await expect(
+          bridge.update({
+            ...(withOrdinaryChange ? { activeTabId: "tab-a" } : {}),
+            landingDraftEdits: [
+              {
+                kind: "confirm-recovery",
+                draftId: "draft-a",
+                token: "token-a",
+                clearRevision: 0,
+              },
+            ],
+          }),
+        ).rejects.toThrow("main did not apply the projection");
+        await expect(bridge.flush()).rejects.toThrow(
+          "main did not apply the projection",
+        );
+        if (withOrdinaryChange)
+          await expect(drainActiveDesktopPerWindowProjection()).rejects.toThrow(
+            "main did not apply the projection",
+          );
+        else
+          await expect(
+            drainActiveDesktopPerWindowProjection(),
+          ).resolves.toBeUndefined();
+      } finally {
+        setActiveDesktopPerWindowProjectionBridge(null);
+        bridge.dispose();
+      }
+    },
+  );
+
+  it("resends a value main did not apply, and only its latest version", async () => {
+    const main = mainWindowState();
+    const bridge = createDesktopPerWindowProjectionBridge(main);
+    await bridge.update({
+      landingDrafts: [],
+      canvasByTabId: { "tab-a": { layout: "acknowledged" } },
+    });
+    main.state.landingDrafts = ["pruned-by-main"];
+    const sentBefore = main.sent.length;
+
+    // Main refuses each version separately before the next one is sent.
+    main.ignoreNext = true;
+    await expect(
+      bridge.update({ canvasByTabId: { "tab-b": { layout: "older" } } }),
+    ).rejects.toThrow("main did not apply");
+    main.ignoreNext = true;
+    await expect(
+      bridge.update({ canvasByTabId: { "tab-b": { layout: "latest" } } }),
+    ).rejects.toThrow("main did not apply");
+    expect(main.sent.slice(sentBefore)).toEqual([
+      { canvasByTabId: { "tab-b": { layout: "older" } } },
+      { canvasByTabId: { "tab-b": { layout: "latest" } } },
+    ]);
+    await bridge.flush();
+
+    expect(main.state.landingDrafts).toEqual(["pruned-by-main"]);
+    expect(main.state.canvasByTabId).toEqual({
+      "tab-a": { layout: "acknowledged" },
+      "tab-b": { layout: "latest" },
+    });
+    expect(main.sent.slice(sentBefore)).toEqual([
+      { canvasByTabId: { "tab-b": { layout: "older" } } },
+      { canvasByTabId: { "tab-b": { layout: "latest" } } },
+      { canvasByTabId: { "tab-b": { layout: "latest" } } },
+    ]);
+    bridge.dispose();
+  });
+
+  it("coalesces canvas changes in one task and keeps explicit deletions", async () => {
+    const main = mainWindowState();
+    const bridge = createDesktopPerWindowProjectionBridge(main);
+    try {
+      const first = bridge.update({
+        activeTabId: "tab-a",
+        canvasByTabId: { one: { tiles: ["A"] } },
+      });
+      const second = bridge.update({
+        activeTabId: "tab-b",
+        canvasByTabId: { two: null },
+      });
+      await Promise.all([first, second]);
+      expect(main.sent).toEqual([
+        {
+          activeTabId: "tab-b",
+          canvasByTabId: { one: { tiles: ["A"] }, two: null },
+        },
+      ]);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it("keeps a newer explicit deletion when an earlier acknowledgement arrives last", async () => {
+    const main = mainWindowState();
+    const ack = Promise.withResolvers<void>();
+    const bridge = createDesktopPerWindowProjectionBridge({
+      update: async (patch) => {
+        const result = await main.update(patch);
+        if (main.sent.length === 1) await ack.promise;
+        return result;
+      },
+    });
+    try {
+      const first = bridge.update({ canvasByTabId: { tab: { tile: "C" } } });
+      await Promise.resolve();
+      await bridge.update({
+        canvasByTabId: { tab: null, other: { tile: "D" } },
+      });
+      ack.resolve();
+      await first;
+      await bridge.flush();
+      expect(main.sent).toEqual([
+        { canvasByTabId: { tab: { tile: "C" } } },
+        { canvasByTabId: { tab: null, other: { tile: "D" } } },
+      ]);
+    } finally {
+      ack.resolve();
+      bridge.dispose();
+    }
   });
 });

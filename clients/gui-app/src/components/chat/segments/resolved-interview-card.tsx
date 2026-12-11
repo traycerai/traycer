@@ -31,6 +31,8 @@ import {
   StaticInterviewOptions,
 } from "@/components/chat/segments/interview-visuals";
 import { cn } from "@/lib/utils";
+import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
+import { chatNoun } from "@/lib/display-title";
 
 // A note is the user's aside on an answer: quieter than the answer itself. The
 // prose body colour is a Typography variable, so the muted tone has to be set
@@ -253,10 +255,11 @@ function ResolvedInterviewContent(props: {
 }
 
 function CarriedNotice() {
+  const chatKind = useTileChatTitleKind();
   return (
     <div className="text-ui-xs text-muted-foreground">
-      This question was carried from the original agent and was not answered in
-      this chat.
+      This question was carried from the original and was not answered in this{" "}
+      {chatNoun(chatKind)}.
     </div>
   );
 }

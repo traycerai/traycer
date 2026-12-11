@@ -15,11 +15,8 @@ import {
   ProfileDropdown,
   type ProfileDropdownShortcutHint,
 } from "@/components/providers/profile-dropdown";
-import {
-  providerHostBlockLabel,
-  providerSignInUnavailableReason,
-} from "@/components/providers/provider-signin-availability";
 import { cn } from "@/lib/utils";
+import { profileControlsHold } from "./provider-profile-controls-hold";
 import { ProviderOnHostOnlyLine } from "./provider-on-host-only-line";
 import { EmbeddedProviderRateLimitForProvider } from "./provider-rate-limit-section";
 import { ProfileSummaryActions } from "./profile-summary-actions";
@@ -31,13 +28,15 @@ import type { FailedProviderProfileAttempt } from "./add-provider-profile-dialog
 import {
   duplicateProfileLabel,
   listOffersSignIns,
+  profileAuthStatusText,
   profileEligibilityToggleDisabledReason,
   profileInventorySummary,
   profileInventoryAttributes,
   profileCommitId,
   profileDisplayLabel,
   profileOtherNames,
-  profilePersonNoticeText,
+  profileSignInReconnects,
+  profileSignInWithheld,
   profileTerminalAccountLine,
   removedProfilesForProvider,
   resolveProfilePin,
@@ -46,10 +45,7 @@ import {
 } from "@/components/providers/provider-profile-model";
 import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
 import { ProfileOtherNames } from "./provider-profile-other-names";
-import {
-  NOT_ON_THIS_COMPUTER_YET_TEXT,
-  SIGN_IN_TO_USE_EVERYWHERE_TEXT,
-} from "@/components/providers/profile-sync-copy";
+import { SIGN_IN_TO_USE_EVERYWHERE_TEXT } from "@/components/providers/profile-sync-copy";
 import { isProviderAmbientSignedOut } from "@/lib/providers/provider-ambient-auth";
 import {
   isRateLimitProfileFetchEligible,
@@ -80,12 +76,6 @@ interface ProviderProfileScopedSectionProps {
    *  only when it is not, or when the child printed a device code. */
   readonly isSelectedHostLocal: boolean;
   readonly canAddProfile: boolean;
-  /**
-   * Why no credential may go to this host (a sandbox), or `null`. Already
-   * folded into `canAddProfile`; here it is the reason the sign-in controls
-   * show, ahead of any CLI reason.
-   */
-  readonly credentialRefusal: string | null;
   readonly onOpenCliSettings: () => void;
   readonly startInReauth: boolean;
   readonly failedAttempt: FailedProviderProfileAttempt | null;
@@ -136,6 +126,34 @@ function settingsProfileSelection(
     : { pin: { kind: "unknown" }, profile: profiles[0] };
 }
 
+/**
+ * One open of the profile dialog, on the row the section showed when it
+ * opened. A list that drops that row never hands the dialog another one.
+ */
+interface ProfileEditSession {
+  readonly id: number;
+  readonly intent: "manage" | "sign-in";
+  readonly open: boolean;
+  readonly opened: ProviderProfile;
+}
+
+/**
+ * The account an edit addresses: its own row or the one row that lists its id
+ * as an alias, else the row as it was opened, never another row.
+ */
+function editedProfile(
+  profiles: readonly ProviderProfile[],
+  removedProfiles: readonly RemovedProviderProfile[],
+  opened: ProviderProfile,
+): ProviderProfile {
+  const pin = resolveProfilePin(
+    profiles,
+    removedProfiles,
+    profileCommitId(opened),
+  );
+  return pin.kind === "row" ? pin.profile : opened;
+}
+
 /** The Terminal login's row is drawn under its own-login name, so a pin on it carries that name. */
 function labelledPin(
   pin: ProfilePinResolution,
@@ -145,57 +163,12 @@ function labelledPin(
   return { kind: "row", profile: { ...pin.profile, label: ownLogin } };
 }
 
-/**
- * What holds this section's controls, read once for all of them.
- *
- * `signInUnavailableHint` is why a sign-in (Add profile, Sign in, Switch
- * account, Retry) cannot start, or null. `cliSetupNeeded` says the reason is
- * a CLI that is missing, not the selected one, still being looked for, or
- * still downloading, which the CLI & Args tab is where to fix; a provider
- * that is off is turned on by the switch in the header instead, so that
- * reason does not link.
- *
- * `managementHeldReason` holds every profile control while the provider is
- * off, whether or not the host could run its CLI: the sign-in controls fold
- * it into `canAddProfile`, and the ones that need no CLI (Manage profile,
- * usage) hold on this alone.
- */
-function profileControlsHold(
-  state: ProviderCliState,
-  isSelectedHostLocal: boolean,
-  credentialRefusal: string | null,
-): {
-  readonly signInUnavailableHint: string | null;
-  readonly cliSetupNeeded: boolean;
-  readonly managementHeldReason: string | null;
-} {
-  const providerLabel = PROVIDER_DISPLAY_NAMES[state.providerId];
-  const reason = providerSignInUnavailableReason(
-    state,
-    isSelectedHostLocal,
-    "sign-in",
-  );
-  let signInUnavailableHint: string | null = null;
-  if (credentialRefusal !== null) {
-    signInUnavailableHint = credentialRefusal;
-  } else if (reason?.kind === "host") {
-    signInUnavailableHint =
-      reason.block.kind === "pack"
-        ? "Sign-in is unavailable until CLI setup is complete."
-        : providerHostBlockLabel(reason.block, providerLabel);
-  } else if (reason !== null) {
-    signInUnavailableHint = reason.hint;
-  }
-  return {
-    signInUnavailableHint,
-    cliSetupNeeded:
-      credentialRefusal === null &&
-      reason?.kind === "host" &&
-      reason.block.kind !== "disabled",
-    managementHeldReason: state.enabled
-      ? null
-      : providerHostBlockLabel({ kind: "disabled" }, providerLabel),
-  };
+/** Display the first row for an unresolved Settings focus without selecting it. */
+function settingsTriggerFallback(
+  pin: ProfilePinResolution,
+  profiles: readonly ProviderProfile[],
+): ProviderProfile | null {
+  return pin.kind === "row" ? null : (profiles.at(0) ?? null);
 }
 
 function ProfileScopedSectionMessages(props: {
@@ -305,7 +278,6 @@ export function ProviderProfileScopedSection(
     hostId,
     isSelectedHostLocal,
     canAddProfile,
-    credentialRefusal,
     onOpenCliSettings,
     startInReauth,
     failedAttempt,
@@ -321,11 +293,6 @@ export function ProviderProfileScopedSection(
   const personalHostName = usePersonalHostName();
   // A Local row reads its own computer; Personal names the window's host.
   const hostName = pick.kind === "local" ? pick.hostName : personalHostName;
-  const [editProfileOpen, setEditProfileOpen] = useState(startInReauth);
-  const [editSessionId, setEditSessionId] = useState(0);
-  const [editIntent, setEditIntent] = useState<"manage" | "sign-in">(() =>
-    startInReauth ? "sign-in" : "manage",
-  );
   const providersList = useProvidersList({
     enabled: true,
     subscribed: true,
@@ -336,20 +303,34 @@ export function ProviderProfileScopedSection(
     providersList,
     state.providerId,
   );
+  const [edit, setEdit] = useState<ProfileEditSession | null>(() => {
+    if (!startInReauth) return null;
+    const { pin } = settingsProfileSelection(
+      profiles,
+      removedProfiles,
+      selectedProfileId,
+    );
+    return pin.kind === "row"
+      ? { id: 0, intent: "sign-in", open: true, opened: pin.profile }
+      : null;
+  });
   const offersSignIns = listOffersSignIns(providersList);
 
-  if (profiles.length === 0) return null;
+  const fallbackProfile = profiles.at(0) ?? edit?.opened;
+  if (fallbackProfile === undefined) return null;
 
-  const selection = settingsProfileSelection(
-    profiles,
-    removedProfiles,
-    selectedProfileId,
-  );
+  const selection: {
+    readonly pin: ProfilePinResolution;
+    readonly profile: ProviderProfile;
+  } =
+    profiles.length === 0
+      ? { pin: { kind: "unknown" }, profile: fallbackProfile }
+      : settingsProfileSelection(profiles, removedProfiles, selectedProfileId);
   const selectedProfile = selection.profile;
   const providerLabel = PROVIDER_DISPLAY_NAMES[state.providerId];
   const addProfileDisabled = !canAddProfile;
   const { signInUnavailableHint, cliSetupNeeded, managementHeldReason } =
-    profileControlsHold(state, isSelectedHostLocal, credentialRefusal);
+    profileControlsHold(state, isSelectedHostLocal);
   // `TooltipWrapper` degrades to a passthrough Slot for both `null` and
   // `undefined` labels; `null` here is just the plainer of the two spellings.
   const addProfileDisabledReason = addProfileDisabled
@@ -362,17 +343,24 @@ export function ProviderProfileScopedSection(
     profile.kind === "ambient" ? { ...profile, label: ownLogin } : profile,
   );
 
-  const openProfileEditor = (): void => {
-    setEditIntent("manage");
-    setEditSessionId((current) => current + 1);
-    setEditProfileOpen(true);
+  const openEdit = (intent: ProfileEditSession["intent"]): void => {
+    setEdit((current) => ({
+      id: (current?.id ?? 0) + 1,
+      intent,
+      open: true,
+      opened: selectedProfile,
+    }));
   };
-
-  const openProfileSignIn = (): void => {
-    setEditIntent("sign-in");
-    setEditSessionId((current) => current + 1);
-    setEditProfileOpen(true);
+  const setEditOpen = (open: boolean): void => {
+    setEdit((current) => (current === null ? null : { ...current, open }));
   };
+  const edited =
+    edit === null
+      ? null
+      : {
+          session: edit,
+          profile: editedProfile(profiles, removedProfiles, edit.opened),
+        };
 
   return (
     <section
@@ -380,142 +368,175 @@ export function ProviderProfileScopedSection(
       data-settings-provider-id={state.providerId}
       {...profileInventoryAttributes(selectedProfile)}
     >
-      <div className="flex flex-col gap-3 rounded-lg border border-border/60 p-3">
-        <div className="flex items-center justify-between gap-2">
-          <div className="text-ui-sm font-medium text-foreground">Profiles</div>
-          <div className="flex flex-wrap items-center gap-1">
-            <TooltipWrapper
-              label={addProfileDisabledReason}
-              side="top"
-              sideOffset={6}
-              align="start"
-            >
-              {/* Span between the tooltip and the button because a `disabled`
+      {profiles.length === 0 ? null : (
+        <div className="flex flex-col gap-3 rounded-lg border border-border/60 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-ui-sm font-medium text-foreground">
+              Profiles
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              <TooltipWrapper
+                label={addProfileDisabledReason}
+                side="top"
+                sideOffset={6}
+                align="start"
+              >
+                {/* Span between the tooltip and the button because a `disabled`
                   button emits no pointer events for Radix to hover-detect -
                   and the reason it is disabled is exactly what this says. */}
-              <span className="inline-flex">
-                <Button
-                  type="button"
-                  size="sm"
-                  className="shrink-0"
-                  disabled={addProfileDisabled}
-                  onClick={onAddProfile}
-                >
-                  <Plus className="size-3.5" />
-                  Add a profile
-                </Button>
-              </span>
-            </TooltipWrapper>
+                <span className="inline-flex">
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="shrink-0"
+                    disabled={addProfileDisabled}
+                    onClick={onAddProfile}
+                  >
+                    <Plus className="size-3.5" />
+                    Add a profile
+                  </Button>
+                </span>
+              </TooltipWrapper>
+            </div>
           </div>
-        </div>
-        <ProfileDropdown
-          providerLabel={providerLabel}
-          profiles={labelledProfiles}
-          pin={labelledPin(selection.pin, ownLogin)}
-          onSelectProfile={onSelectedProfileIdChange}
-          onCreateProfile={onAddProfile}
-          createProfileDisabled={addProfileDisabled}
-          createProfileDisabledReason={addProfileDisabledReason ?? undefined}
-          // ⌘⇧-digit isn't wired to Settings - no picker leader scope here.
-          shortcutHintForIndex={noProfileShortcutHint}
-          contentContainer={null}
-          onCloseAutoFocus={null}
-          usagePresentation={null}
-          profileEnablementPending={profileEnablementPending}
-          eligibilityControls={
-            profileEnablementAvailable
-              ? {
-                  pending: profileEnablementPending,
-                  disabledReason: (profile) =>
-                    profileEligibilityToggleDisabledReason(
-                      state.enabled,
-                      providerLabel,
-                      profile,
-                      profiles,
-                    ),
-                  onSetEnabled: onSetProfileEnabled,
-                }
-              : null
-          }
-          admissionByProfileId={null}
-          showTerminalBadge={false}
-          terminalComputerName={hostName}
-        />
-        <ProviderOnHostOnlyLine
-          providerId={state.providerId}
-          profileId={selectedProfile.profileId}
-        />
-        <SelectedProfileRow
-          state={state}
-          profile={selectedProfile}
-          computerName={hostName}
-          offersSignIns={offersSignIns}
-          canAddProfile={canAddProfile}
-          signInUnavailableHint={signInUnavailableHint}
-          managementHeldReason={managementHeldReason}
-          onSignIn={openProfileSignIn}
-          onAddProfile={onAddProfile}
-          onManage={openProfileEditor}
-        />
-        {profileOtherNames(selectedProfile).length > 0 ? (
-          <ProfileOtherNames
-            hostId={hostId}
-            providerId={state.providerId}
-            profile={selectedProfile}
-          />
-        ) : null}
-
-        <ProfileScopedSectionMessages
-          addProfileDisabled={addProfileDisabled}
-          addProfileDisabledReason={addProfileDisabledReason}
-          onOpenCliSettings={cliSetupNeeded ? onOpenCliSettings : null}
-          retryDisabled={addProfileDisabled}
-          failedAttempt={failedAttempt}
-          onAddProfile={onAddProfile}
-          onDismissFailedAttempt={onDismissFailedAttempt}
-          duplicateLabel={duplicateLabel}
-        />
-
-        <div
-          className={cn(
-            "flex flex-col",
-            managementHeldReason !== null && "pointer-events-none opacity-50",
-          )}
-          {...(managementHeldReason !== null ? { inert: true } : {})}
-        >
-          <EmbeddedProviderRateLimitForProvider
-            providerId={state.providerId}
-            profileId={profileCommitId(selectedProfile)}
-            usageUpdatedAt={selectedProfile.usageUpdatedAt}
-            fetchEligible={profileRateLimitFetchEligible(
-              state,
-              selectedProfile,
+          <ProfileDropdown
+            unresolvedTriggerProfile={settingsTriggerFallback(
+              selection.pin,
+              labelledProfiles,
             )}
+            providerLabel={providerLabel}
+            profiles={labelledProfiles}
+            pin={labelledPin(selection.pin, ownLogin)}
+            onSelectProfile={onSelectedProfileIdChange}
+            onCreateProfile={onAddProfile}
+            createProfileDisabled={addProfileDisabled}
+            createProfileDisabledReason={addProfileDisabledReason ?? undefined}
+            // ⌘⇧-digit isn't wired to Settings - no picker leader scope here.
+            shortcutHintForIndex={noProfileShortcutHint}
+            contentContainer={null}
+            onCloseAutoFocus={null}
+            usagePresentation={null}
+            profileEnablementPending={profileEnablementPending}
+            eligibilityControls={
+              profileEnablementAvailable
+                ? {
+                    pending: profileEnablementPending,
+                    disabledReason: (profile) =>
+                      profileEligibilityToggleDisabledReason(
+                        state.enabled,
+                        providerLabel,
+                        profile,
+                        profiles,
+                      ),
+                    onSetEnabled: onSetProfileEnabled,
+                  }
+                : null
+            }
+            admissionByProfileId={null}
+            showTerminalBadge={false}
+            terminalComputerName={hostName}
+            offersSignIns={offersSignIns}
+          />
+          <ProviderOnHostOnlyLine
+            providerId={state.providerId}
+            profileId={selectedProfile.profileId}
+          />
+          <SelectedProfileRow
+            state={state}
+            profile={selectedProfile}
+            computerName={hostName}
+            offersSignIns={offersSignIns}
+            canAddProfile={canAddProfile}
+            signInUnavailableHint={signInUnavailableHint}
+            managementHeldReason={managementHeldReason}
+            onSignIn={() => openEdit("sign-in")}
+            onAddProfile={onAddProfile}
+            onManage={() => openEdit("manage")}
+          />
+          {profileOtherNames(selectedProfile).length > 0 ? (
+            <ProfileOtherNames
+              hostId={hostId}
+              providerId={state.providerId}
+              profile={selectedProfile}
+            />
+          ) : null}
+
+          <ProfileScopedSectionMessages
+            addProfileDisabled={addProfileDisabled}
+            addProfileDisabledReason={addProfileDisabledReason}
+            onOpenCliSettings={cliSetupNeeded ? onOpenCliSettings : null}
+            retryDisabled={addProfileDisabled}
+            failedAttempt={failedAttempt}
+            onAddProfile={onAddProfile}
+            onDismissFailedAttempt={onDismissFailedAttempt}
+            duplicateLabel={duplicateLabel}
+          />
+
+          <SelectedProfileUsage
+            state={state}
+            profile={selectedProfile}
+            held={managementHeldReason !== null}
+            canSignIn={
+              canAddProfile ? !profileSignInWithheld(selectedProfile) : false
+            }
+            onSignIn={() => openEdit("sign-in")}
           />
         </div>
-      </div>
+      )}
 
-      <ProfileEditDialog
-        key={`${hostId}:${profileRecordsEnvironmentId}:${state.providerId}:${selectedProfile.profileId}:${editSessionId}`}
-        state={state}
-        profileRecordsEnvironmentId={profileRecordsEnvironmentId}
-        profile={selectedProfile}
-        profiles={profiles}
-        canOauth={canAddProfile}
-        oauthUnavailableHint={signInUnavailableHint}
-        startInReauth={editIntent === "sign-in"}
-        isLocalHost={isSelectedHostLocal}
-        open={editProfileOpen}
-        onOpenChange={setEditProfileOpen}
-        remainingProfilesAfterRemoval={profiles.filter(
-          (candidate) => candidate.profileId !== selectedProfile.profileId,
-        )}
-        onSelectedProfileIdChange={onSelectedProfileIdChange}
-        profileEnablementAvailable={profileEnablementAvailable}
-        profileEnablementPending={profileEnablementPending}
-        onSetProfileEnabled={onSetProfileEnabled}
-      />
+      {edited === null ? null : (
+        <ProfileEditDialog
+          key={`${hostId}:${profileRecordsEnvironmentId}:${state.providerId}:${edited.session.id}`}
+          state={state}
+          profileRecordsEnvironmentId={profileRecordsEnvironmentId}
+          profile={edited.profile}
+          profiles={profiles}
+          canOauth={canAddProfile}
+          oauthUnavailableHint={signInUnavailableHint}
+          startInReauth={edited.session.intent === "sign-in"}
+          isLocalHost={isSelectedHostLocal}
+          open={edited.session.open}
+          onOpenChange={setEditOpen}
+          remainingProfilesAfterRemoval={profiles.filter(
+            (candidate) => candidate.profileId !== edited.profile.profileId,
+          )}
+          onSelectedProfileIdChange={onSelectedProfileIdChange}
+          profileEnablementAvailable={profileEnablementAvailable}
+          profileEnablementPending={profileEnablementPending}
+          onSetProfileEnabled={onSetProfileEnabled}
+        />
+      )}
     </section>
+  );
+}
+
+/** The selected profile's usage, held with the other profile controls. */
+function SelectedProfileUsage(props: {
+  readonly state: ProviderCliState;
+  readonly profile: ProviderProfile;
+  readonly held: boolean;
+  readonly canSignIn: boolean;
+  readonly onSignIn: () => void;
+}): ReactNode {
+  return (
+    <div
+      className={cn(
+        "flex flex-col",
+        props.held && "pointer-events-none opacity-50",
+      )}
+      {...(props.held ? { inert: true } : {})}
+    >
+      <EmbeddedProviderRateLimitForProvider
+        providerId={props.state.providerId}
+        onSignIn={props.canSignIn ? props.onSignIn : null}
+        profileId={profileCommitId(props.profile)}
+        usageUpdatedAt={props.profile.usageUpdatedAt}
+        fetchEligible={profileRateLimitFetchEligible(
+          props.state,
+          props.profile,
+        )}
+      />
+    </div>
   );
 }
 
@@ -608,9 +629,9 @@ function profileOffersSignIn(
   state: ProviderCliState,
   profile: ProviderProfile,
 ): boolean {
+  if (profileSignInWithheld(profile)) return false;
   return (
-    profilePersonNoticeText(profile) !== null ||
-    profileReadsSignedOut(state, profile)
+    profileSignInReconnects(profile) || profileReadsSignedOut(state, profile)
   );
 }
 
@@ -688,7 +709,13 @@ function ProfileSummary({
   const tier = profile.identity?.tier;
   const planText =
     tier === null || tier === undefined || tier.length === 0 ? null : tier;
-  const inventory = profileInventorySummary(profile);
+  const inventory = profileInventorySummary(
+    profile,
+    offersSignIns,
+    profileReadsSignedOut(state, profile)
+      ? "Signed out"
+      : profileAuthStatusText(profile),
+  );
   const terminalLine = profileTerminalAccountLine(profile, computerName);
 
   return (
@@ -704,12 +731,8 @@ function ProfileSummary({
           hold everything, and the email truncates only once it has a line
           largely to itself. */}
         <ProfileIdentity profile={profile} />
-        <Badge variant="outline" size="xs" className="shrink-0">
-          {profile.kind === "ambient" &&
-          isProviderAmbientSignedOut(state) &&
-          profilePersonNoticeText(profile) === null
-            ? "Signed out"
-            : inventory.badge}
+        <Badge variant="outline" size="xs" wrap className="shrink-0">
+          {inventory.badge}
         </Badge>
         {planText !== null ? (
           <TooltipWrapper
@@ -734,13 +757,6 @@ function ProfileSummary({
             {terminalLine}
           </p>
         )}
-        {profile.presence?.kind === "no-home" ? (
-          <p className="min-w-0 whitespace-normal break-words">
-            {offersSignIns
-              ? NOT_ON_THIS_COMPUTER_YET_TEXT
-              : "Not on this device yet"}
-          </p>
-        ) : null}
         {profile.presence?.kind === "placeholder-only" ? (
           <p className="min-w-0 whitespace-normal break-words">
             Used from the environment. Nothing is kept on this sandbox.

@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import {
   DEFAULT_HISTORY_SEARCH,
@@ -8,6 +9,7 @@ import {
   type HistorySearchPatch,
   type HistorySearchState,
 } from "@/lib/history-search";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 /**
  * Search / filter / sort state for the *ambient* history surfaces - the
@@ -32,7 +34,7 @@ interface HistorySearchStoreState {
 const HISTORY_SEARCH_PERSIST_KEY = persistKey(STORE_KEYS.historySearch);
 
 export const useHistorySearchStore = create<HistorySearchStoreState>()(
-  persist(
+  persistRouted(
     (set, get) => ({
       search: DEFAULT_HISTORY_SEARCH,
       update: (patch) => {
@@ -45,7 +47,7 @@ export const useHistorySearchStore = create<HistorySearchStoreState>()(
     }),
     {
       ...basePersistOptions(HISTORY_SEARCH_PERSIST_KEY),
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       // Persist only the data; the actions come from the initializer on rehydrate.
       partialize: (state) => ({ search: state.search }),
       // The default shallow merge takes the persisted `search` verbatim, so a

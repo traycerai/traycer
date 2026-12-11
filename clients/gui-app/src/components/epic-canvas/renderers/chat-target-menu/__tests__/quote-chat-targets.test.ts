@@ -15,11 +15,14 @@ function chat(fields: {
   title: string;
   archivedAt: number | null;
   hostId?: string | null;
+  parentId?: string | null;
+  chatKind?: ChatProjection["chatKind"];
 }): ChatProjection {
   return {
     id: fields.id,
     title: fields.title,
-    parentId: null,
+    parentId: fields.parentId ?? null,
+    ...(fields.chatKind === undefined ? {} : { chatKind: fields.chatKind }),
     createdAt: 0,
     updatedAt: 0,
     userId: null,
@@ -88,7 +91,7 @@ describe("resolveQuoteChatTargets", () => {
     expect(targets.map((target) => target.chatId)).toEqual(SIDEBAR_ORDER);
   });
 
-  it("excludes archived chats, which the sidebar already hides", () => {
+  it("excludes archived agents, which the sidebar already hides", () => {
     const withArchived = chatsSlice([
       chat({ id: "chat-live", title: "Kickoff", archivedAt: null }),
       chat({ id: "chat-gone", title: "Old", archivedAt: 5 }),
@@ -199,5 +202,28 @@ describe("resolveQuoteChatTargets", () => {
         sourceHostId: null,
       }),
     ).toEqual([]);
+  });
+
+  it("names an untitled chat by its kind", () => {
+    const chats = chatsSlice([
+      chat({ id: "u-bot", title: "", archivedAt: null }),
+      chat({ id: "u-thread", title: "", archivedAt: null, chatKind: "thread" }),
+      chat({ id: "u-agent", title: "", archivedAt: null, parentId: "u-bot" }),
+      chat({ id: "titled", title: "Kickoff", archivedAt: null }),
+    ]);
+    const targets = resolveQuoteChatTargets({
+      orderedChatIds: ["u-bot", "u-thread", "u-agent", "titled"],
+      chats,
+      openChatIds: new Set(),
+      lastFocusedChatId: null,
+      sourceHostId: SOURCE_HOST,
+    });
+
+    expect(targets.map((target) => target.title)).toEqual([
+      "New bot",
+      "New thread",
+      "Untitled agent",
+      "Kickoff",
+    ]);
   });
 });

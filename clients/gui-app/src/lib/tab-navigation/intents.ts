@@ -16,18 +16,14 @@ import type { TileOpenGesture } from "@/lib/canvas/tile-open/intent";
 export interface EpicRouteFocus {
   readonly focusedAt: number | undefined;
   readonly focusArtifactId: string | undefined;
+  /**
+   * An agent named by its public id, which the task asks about on arrival and
+   * opens by the address it is told. Never the address itself: the owner key
+   * must not reach a URL.
+   */
+  readonly focusAgentPublicId: string | undefined;
   readonly focusThreadId: string | undefined;
   readonly migrationSource: "phase" | undefined;
-}
-
-/**
- * A task opened by a link in a Tracy transcript: the bot whose channel, thread
- * or session the link was read in, taken when it was clicked. It is the only
- * opening that leaves the task a way back to Tracy; every other opener
- * carries `null`.
- */
-export interface TracyTranscriptOrigin {
-  readonly botId: string;
 }
 
 export type EpicPostResolvePreparation =
@@ -65,13 +61,6 @@ export type TabNavigationIntent =
       readonly nestedFocus: NestedFocusTarget | null;
     }
   | { readonly kind: "draft"; readonly draftId: string }
-  /**
-   * The Tracy surface (decision 150) on a channel, or on none (`null`). The
-   * host it is bound to is NOT on the intent: the surface store carries it,
-   * and an intent that named one would be a second place for a binding that
-   * has exactly one.
-   */
-  | { readonly kind: "tracy"; readonly botId: string | null }
   | { readonly kind: "history" }
   | { readonly kind: "settings"; readonly section: SettingsSectionId }
   | { readonly kind: "home" }
@@ -113,8 +102,6 @@ export type TabActivationIntent =
       /** Canvas work that needs the exact resolved tab id. */
       readonly preparation: EpicPostResolvePreparation | null;
       readonly includeNestedFocus: boolean;
-      /** Set only through {@link fromTracyTranscript}. */
-      readonly tracyOrigin: TracyTranscriptOrigin | null;
     }
   | {
       readonly kind: "open-phase-migration";
@@ -131,6 +118,7 @@ export type TabActivationIntent =
 const DEFAULT_EPIC_FOCUS: EpicRouteFocus = {
   focusedAt: undefined,
   focusArtifactId: undefined,
+  focusAgentPublicId: undefined,
   focusThreadId: undefined,
   migrationSource: undefined,
 };
@@ -198,7 +186,6 @@ export function openEpicTabIntent(input: {
     replaceEmptyDraftId: null,
     preparation: null,
     includeNestedFocus: false,
-    tracyOrigin: null,
   };
 }
 
@@ -223,7 +210,6 @@ export function openEpicFromListIntent(input: {
     replaceEmptyDraftId: input.replaceEmptyDraftId,
     preparation: null,
     includeNestedFocus: false,
-    tracyOrigin: null,
   };
 }
 
@@ -244,7 +230,6 @@ export function resourceEpicTabIntent(input: {
     replaceEmptyDraftId: null,
     preparation: input.preparation,
     includeNestedFocus: input.includeNestedFocus,
-    tracyOrigin: null,
   };
 }
 
@@ -263,20 +248,7 @@ export function openExactEpicTabIntent(input: {
     replaceEmptyDraftId: null,
     preparation: null,
     includeNestedFocus: false,
-    tracyOrigin: null,
   };
-}
-
-/**
- * A task opening made by a link in a Tracy transcript. The link reads its
- * `origin` where it is drawn (`useTracyTranscriptOrigin`); `null`, a link
- * drawn anywhere else, leaves the opening as it was.
- */
-export function fromTracyTranscript(
-  intent: Extract<TabActivationIntent, { kind: "open-epic" }>,
-  origin: TracyTranscriptOrigin | null,
-): Extract<TabActivationIntent, { kind: "open-epic" }> {
-  return origin === null ? intent : { ...intent, tracyOrigin: origin };
 }
 
 export function openPhaseMigrationIntent(input: {
@@ -314,13 +286,6 @@ export function historyTabIntent(): Extract<
   { kind: "history" }
 > {
   return { kind: "history" };
-}
-
-/** The Tracy surface on `botId`'s channel. */
-export function botTabIntent(
-  botId: string,
-): Extract<TabNavigationIntent, { kind: "tracy" }> {
-  return { kind: "tracy", botId };
 }
 
 export function homeTabIntent(): Extract<

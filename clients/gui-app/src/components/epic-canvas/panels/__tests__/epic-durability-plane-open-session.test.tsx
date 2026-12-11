@@ -1,3 +1,4 @@
+import { RETURN_TO_TARGET_STABILITY_MS } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import type { ReactNode } from "react";
 import * as Y from "yjs";
 import "../../../../../__tests__/test-browser-apis";
@@ -306,6 +307,7 @@ function hostMessengerFactory(args: {
           sessions: null,
           updatesExternallyManaged: null,
           previousExit: null,
+          recordsHub: false,
         }),
     },
   });
@@ -845,6 +847,235 @@ describe("open-session durability status in the connection pill", () => {
       handle.dispose();
     }
   });
+
+  it("keeps a served pool body editable while its sync state gates the task pill", async () => {
+    const { handle, artifactLanes } = await openStatusRig(
+      POOL_HOST_ID,
+      POOL_SNAPSHOT,
+      null,
+      BODY_ARTIFACT_ID,
+    );
+    const registry = registerCloseGate(handle);
+    const releaseBody = handle.store
+      .getState()
+      .acquireArtifactBodyLease(BODY_ARTIFACT_ID);
+    const seed = new Y.Doc();
+    try {
+      renderStatus(handle, undefined);
+      await waitFor(() => expect(artifactLanes).toHaveLength(1));
+      const lane = artifactLanes.at(0);
+      if (lane === undefined) throw new Error("missing artifact lane");
+      const frame = (state: "syncing" | "synced") => {
+        const parsed = artifactSubscribeServerFrameSchemaV13.parse({
+          kind: "bodySync",
+          hasBinaryPayload: false,
+          authorityEpoch: lane.authorityEpoch,
+          artifactId: BODY_ARTIFACT_ID,
+          state,
+        });
+        if (parsed.kind !== "bodySync") throw new Error("expected body sync");
+        return parsed;
+      };
+      const document = artifactSubscribeServerFrameSchemaV13.parse({
+        kind: "doc",
+        hasBinaryPayload: true,
+        authorityEpoch: lane.authorityEpoch,
+        artifactId: BODY_ARTIFACT_ID,
+        docGuid: "pool-body-doc-guid",
+        stateVectorBase64: encodeDocStateVectorBase64(seed),
+      });
+      if (document.kind !== "doc") throw new Error("expected body seed");
+      await act(async () => {
+        lane.callbacks.onBodySync(frame("syncing"));
+        await drain(handle);
+      });
+      await act(async () => {
+        lane.callbacks.onDoc(document, Y.encodeStateAsUpdate(seed));
+        await handle.flush();
+      });
+      await waitFor(() => {
+        expect(
+          handle.store.getState().getArtifactBodyAvailability(BODY_ARTIFACT_ID),
+        ).toBe("ready");
+      });
+      // The pool restates syncing after the seed. Withhold that frame here.
+      expect(pill().getAttribute("aria-label")).not.toBe("All changes synced");
+      await act(async () => {
+        lane.callbacks.onBodySync(frame("syncing"));
+        await drain(handle);
+      });
+      expect(pill().getAttribute("aria-label")).not.toBe("All changes synced");
+      const update = artifactSubscribeServerFrameSchemaV13.parse({
+        kind: "docUpdate",
+        hasBinaryPayload: true,
+        authorityEpoch: lane.authorityEpoch,
+        artifactId: BODY_ARTIFACT_ID,
+        docGuid: "pool-body-doc-guid",
+      });
+      if (update.kind !== "docUpdate") throw new Error("expected body update");
+      seed.getMap("fixture").set("newer", true);
+      await act(async () => {
+        lane.callbacks.onDocUpdate(update, Y.encodeStateAsUpdate(seed));
+        await drain(handle);
+      });
+      expect(pill().getAttribute("aria-label")).not.toBe("All changes synced");
+      await act(async () => {
+        lane.callbacks.onBodySync(frame("synced"));
+        await drain(handle);
+      });
+      await waitFor(() =>
+        expect(pill().getAttribute("aria-label")).toBe("All changes synced"),
+      );
+      const fragment = handle.store
+        .getState()
+        .getArtifactFragment(BODY_ARTIFACT_ID);
+      expect(fragment).not.toBeNull();
+      await act(async () => {
+        lane.callbacks.onBodySync(frame("syncing"));
+        await drain(handle);
+      });
+      expect(pill().getAttribute("aria-label")).toBe("Saving changes");
+      expect(
+        handle.store.getState().getArtifactFragment(BODY_ARTIFACT_ID),
+      ).toBe(fragment);
+      expect(
+        handle.store.getState().artifactRooms.readOnlyByArtifactId?.[
+          BODY_ARTIFACT_ID
+        ],
+      ).not.toBe(true);
+      // Check the replacement seed before the next sync statement.
+      seed.getMap("fixture").set("reseeded", true);
+      await act(async () => {
+        lane.callbacks.onDoc(
+          { ...document, stateVectorBase64: encodeDocStateVectorBase64(seed) },
+          Y.encodeStateAsUpdate(seed),
+        );
+        await handle.flush();
+      });
+      await waitFor(() => {
+        const reseeded = handle.store
+          .getState()
+          .getArtifactFragment(BODY_ARTIFACT_ID);
+        expect(reseeded?.doc?.getMap("fixture").get("reseeded")).toBe(true);
+      });
+      expect(pill().getAttribute("aria-label")).not.toBe("All changes synced");
+      await act(async () => {
+        lane.callbacks.onBodySync(frame("synced"));
+        await drain(handle);
+      });
+      await waitFor(() =>
+        expect(pill().getAttribute("aria-label")).toBe("All changes synced"),
+      );
+    } finally {
+      seed.destroy();
+      releaseBody();
+      registry.disposeAll();
+      handle.dispose();
+    }
+  });
+
+  it("keeps the computer's task pill unchanged when a body is syncing", async () => {
+    const { handle, artifactLanes } = await openStatusRig(
+      COMPUTER_HOST_ID,
+      statusSnapshotForComputerWithArmedProtection(),
+      null,
+      BODY_ARTIFACT_ID,
+    );
+    const releaseBody = handle.store
+      .getState()
+      .acquireArtifactBodyLease(BODY_ARTIFACT_ID);
+    const seed = new Y.Doc();
+    try {
+      renderStatus(handle, undefined);
+      await waitFor(() => expect(artifactLanes).toHaveLength(1));
+      const lane = artifactLanes.at(0);
+      if (lane === undefined) throw new Error("missing artifact lane");
+      const doc = artifactSubscribeServerFrameSchemaV13.parse({
+        kind: "doc",
+        hasBinaryPayload: true,
+        authorityEpoch: lane.authorityEpoch,
+        artifactId: BODY_ARTIFACT_ID,
+        docGuid: "computer-doc",
+        stateVectorBase64: encodeDocStateVectorBase64(seed),
+      });
+      const syncing = artifactSubscribeServerFrameSchemaV13.parse({
+        kind: "bodySync",
+        hasBinaryPayload: false,
+        authorityEpoch: lane.authorityEpoch,
+        artifactId: BODY_ARTIFACT_ID,
+        state: "syncing",
+      });
+      if (doc.kind !== "doc" || syncing.kind !== "bodySync")
+        throw new Error("unexpected frame");
+      await act(async () => {
+        lane.callbacks.onDoc(doc, Y.encodeStateAsUpdate(seed));
+        await drain(handle);
+      });
+      await waitFor(() =>
+        expect(pill().getAttribute("aria-label")).toBe("All changes synced"),
+      );
+      await act(async () => {
+        lane.callbacks.onBodySync(syncing);
+        await drain(handle);
+      });
+      expect(pill().getAttribute("aria-label")).toBe("All changes synced");
+    } finally {
+      seed.destroy();
+      releaseBody();
+      handle.dispose();
+    }
+  });
+
+  it.each(["released", "disconnected"] as const)(
+    "clears an early body-sync state when the unseeded lane is %s",
+    async (reason) => {
+      const { handle, artifactLanes } = await openStatusRig(
+        POOL_HOST_ID,
+        POOL_SNAPSHOT,
+        null,
+        BODY_ARTIFACT_ID,
+      );
+      const releaseBody = handle.store
+        .getState()
+        .acquireArtifactBodyLease(BODY_ARTIFACT_ID);
+      try {
+        await waitFor(() => expect(artifactLanes).toHaveLength(1));
+        const lane = artifactLanes.at(0);
+        if (lane === undefined) throw new Error("missing artifact lane");
+        const syncing = artifactSubscribeServerFrameSchemaV13.parse({
+          kind: "bodySync",
+          hasBinaryPayload: false,
+          authorityEpoch: lane.authorityEpoch,
+          artifactId: BODY_ARTIFACT_ID,
+          state: "syncing",
+        });
+        if (syncing.kind !== "bodySync") throw new Error("expected body sync");
+        await act(async () => {
+          lane.callbacks.onBodySync(syncing);
+          await drain(handle);
+        });
+        expect(
+          handle.store.getState().artifactRooms.bodySyncingByArtifactId[
+            BODY_ARTIFACT_ID
+          ],
+        ).toBe(true);
+        await act(async () => {
+          if (reason === "released") releaseBody();
+          else
+            lane.callbacks.onConnectionStatus("reconnecting", null, null, null);
+          await drain(handle);
+        });
+        expect(
+          handle.store.getState().artifactRooms.bodySyncingByArtifactId[
+            BODY_ARTIFACT_ID
+          ],
+        ).toBeUndefined();
+      } finally {
+        if (reason !== "released") releaseBody();
+        handle.dispose();
+      }
+    },
+  );
 
   it.each([
     { order: "reflected update before coverage", coverageFirst: false },
@@ -1550,6 +1781,7 @@ describe("open-session durability status in the connection pill", () => {
     });
     const authority = mountTestSelectionAuthority({
       hosts: [fleetHost(COMPUTER_HOST_ID, "remote")],
+      authenticatedSessions: true,
       savedPick: COMPUTER_HOST_ID,
       readyComputers: [COMPUTER_HOST_ID],
     });
@@ -1626,7 +1858,9 @@ describe("open-session durability status in the connection pill", () => {
         expect(authority.connectComputer(COMPUTER_HOST_ID).servingPeer).toEqual(
           { kind: "pool" },
         );
-        expect(authority.finishReturnDamping().servingPeer).toEqual({
+        expect(
+          authority.advance(RETURN_TO_TARGET_STABILITY_MS).servingPeer,
+        ).toEqual({
           kind: "computer",
           hostId: COMPUTER_HOST_ID,
         });

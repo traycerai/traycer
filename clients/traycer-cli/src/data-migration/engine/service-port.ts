@@ -1,22 +1,43 @@
-import { lstat, readdir } from "node:fs/promises";
+import { lstat } from "node:fs/promises";
 import { join } from "node:path";
+import { cliConfigPath } from "@traycer/protocol/config/paths";
 import type { ExternalAction } from "@traycer/protocol/config/data-migration-contracts";
+import {
+  updateAttemptLockPath,
+  updateAttemptRecordPath,
+} from "@traycer/protocol/config/host-update-attempt-paths";
 import {
   withCliUpdateContender,
   type WithCliUpdateContenderOptions,
 } from "../../host/update-contender";
-import { removeAbandonedSupervisorLock } from "../../host/supervisor-lock";
-import { stopHostServiceWithAttempt } from "../../host/update-mutation";
-import { isErrnoException } from "../../runner/errors";
-import { createServiceController, type ServiceController } from "../../service";
 import {
-  devServiceLabelForSlot,
+  removeAbandonedSupervisorLock,
+  supervisorLockPath,
+} from "../../host/supervisor-lock";
+import { stopHostServiceWithAttempt } from "../../host/update-mutation";
+import {
+  CLI_ERROR_CODES,
+  CliError,
+  isErrnoException,
+} from "../../runner/errors";
+import {
+  createServiceController,
+  startRelocatedHost,
+  type ServiceController,
+} from "../../service";
+import {
   serviceLabelFor,
   serviceManifestPath,
   type ServiceLabel,
 } from "../../service/label";
+import { isServiceMutationAuthorityError } from "../../service/mutation-authority";
 import { DEV_DESKTOP_SLOT_ENV } from "../../store/dev-desktop-slot";
-import { hostHomeDir } from "../../store/paths";
+import {
+  cliLockPath,
+  hostHomeDir,
+  hostPidMetadataPath,
+  hostStopIntentPath,
+} from "../../store/paths";
 import type {
   ExternalActionBlocker,
   ExternalActionPlan,
@@ -25,9 +46,15 @@ import type { DataRootPair } from "../external-actions/windows-task-actions";
 import {
   planWindowsTaskQuiesce,
   planWindowsTaskRelocation,
+  windowsTaskForwardSchema,
 } from "../external-actions/windows-task-actions";
 import { planWindowsUserPathRelocation } from "../external-actions/windows-user-path-action";
-import { engineBlocker, type EngineBlocker } from "./engine-types";
+import { EngineStop, engineBlocker, type EngineBlocker } from "./engine-types";
+import { assertNoInRootLink } from "./semantic-path";
+import {
+  labelHostHomeUnder,
+  migrationServiceLabels,
+} from "./service-participants";
 
 /**
  * Everything outside the copied data root that names it and that the
@@ -56,29 +83,12 @@ export interface ServiceRelocationPort {
    * stopped; the admitted-process survey decides whether anything still runs.
    */
   stopRunningHosts(roots: DataRootPair): Promise<readonly EngineBlocker[]>;
-}
-
-/** Every label whose registration could name the source root. */
-export async function migrationServiceLabels(
-  sourceRoot: string,
-): Promise<readonly ServiceLabel[]> {
-  const labels: ServiceLabel[] = [
-    serviceLabelFor("production"),
-    serviceLabelFor("staging"),
-    devServiceLabelForSlot(null),
-  ];
-  let slots: string[] = [];
-  try {
-    slots = (await readdir(join(sourceRoot, "host", "dev-runs"))).sort();
-  } catch (error) {
-    if (
-      !isErrnoException(error) ||
-      (error.code !== "ENOENT" && error.code !== "ENOTDIR")
-    )
-      throw error;
-  }
-  for (const slot of slots) labels.push(devServiceLabelForSlot(slot));
-  return labels;
+  startHosts(
+    root: string,
+    actions: readonly ExternalAction[],
+    verify: () => void,
+    confirmRunning: () => void,
+  ): Promise<readonly EngineBlocker[]>;
 }
 
 function mergePlans(plans: readonly ExternalActionPlan[]): ExternalActionPlan {
@@ -97,13 +107,6 @@ export function labelHostHomeDir(label: ServiceLabel): string {
   return labelHostHomeUnder(hostHomeDir(undefined), label);
 }
 
-function labelHostHomeUnder(hostRoot: string, label: ServiceLabel): string {
-  if (label.devSlot !== null) return join(hostRoot, "dev-runs", label.devSlot);
-  return label.environment === "production"
-    ? hostRoot
-    : join(hostRoot, label.environment);
-}
-
 /**
  * Remove the supervisor lock a killed supervisor left in any host home of
  * `sourceRoot`, so it is not copied to the new data root. Called once the
@@ -113,9 +116,13 @@ export async function removeAbandonedSupervisorLocks(
   sourceRoot: string,
 ): Promise<void> {
   for (const label of await migrationServiceLabels(sourceRoot)) {
-    await removeAbandonedSupervisorLock(
-      labelHostHomeUnder(join(sourceRoot, "host"), label),
+    const home = labelHostHomeUnder(join(sourceRoot, "host"), label);
+    await assertNoInRootLink(
+      sourceRoot,
+      supervisorLockPath(home),
+      "participant-alias",
     );
+    await removeAbandonedSupervisorLock(home);
   }
 }
 
@@ -167,14 +174,30 @@ function stopContenderOptions(
 async function stopHosts(
   controller: ServiceController,
   labels: readonly ServiceLabel[],
+  sourceRoot: string,
 ): Promise<readonly EngineBlocker[]> {
   const blockers: EngineBlocker[] = [];
   for (const label of labels) {
     try {
       await asLabelSlot(label, async () => {
+        for (const path of [
+          hostPidMetadataPath(label.environment),
+          cliConfigPath(),
+        ]) {
+          await assertNoInRootLink(sourceRoot, path, "service-path-alias");
+        }
         const status = await controller.status(label);
         if (status.state !== "running") return;
         const contenderOptions = stopContenderOptions(label);
+        const home = labelHostHomeDir(label);
+        for (const path of [
+          cliLockPath(label.environment),
+          hostStopIntentPath(label.environment),
+          updateAttemptLockPath(home),
+          updateAttemptRecordPath(home),
+        ]) {
+          await assertNoInRootLink(sourceRoot, path, "service-path-alias");
+        }
         await withCliUpdateContender(contenderOptions, (capability) =>
           stopHostServiceWithAttempt(
             capability,
@@ -187,11 +210,17 @@ async function stopHosts(
         );
       });
     } catch (error) {
+      if (error instanceof EngineStop) {
+        blockers.push(...error.blockers);
+        continue;
+      }
       blockers.push(
         engineBlocker(
           "host-stop-refused",
           label.id,
-          `a running Traycer host could not be stopped (${error instanceof Error ? error.message : String(error)}); finish or stop its work, then retry`,
+          error instanceof CliError && error.code === CLI_ERROR_CODES.HOST_BUSY
+            ? "The host has work in progress. Finish or stop that work, then run the move again."
+            : `a running Traycer host could not be stopped (${error instanceof Error ? error.message : String(error)}); finish or stop its work, then retry`,
         ),
       );
     }
@@ -199,8 +228,44 @@ async function stopHosts(
   return blockers;
 }
 
+async function startHosts(
+  root: string,
+  actions: readonly ExternalAction[],
+  verify: () => void,
+  confirmRunning: () => void,
+): Promise<readonly EngineBlocker[]> {
+  const blockers: EngineBlocker[] = [];
+  const labels = actions.flatMap((action) => {
+    const task = windowsTaskForwardSchema.safeParse(action.forward);
+    return task.success && task.data.stage === "quiesce"
+      ? [task.data.label]
+      : [];
+  });
+  let running = 0;
+  for (const label of labels) {
+    try {
+      if (
+        await asLabelSlot(label, () => startRelocatedHost(label, root, verify))
+      )
+        running += 1;
+    } catch (error) {
+      if (isServiceMutationAuthorityError(error)) throw error;
+      blockers.push(
+        engineBlocker(
+          "host-start-failed",
+          label.id,
+          "Traycer could not confirm the host started. Run `traycer host service start` to try again.",
+        ),
+      );
+    }
+  }
+  if (running > 0 && running === labels.length) confirmRunning();
+  return blockers;
+}
+
 export function windowsServiceRelocationPort(): ServiceRelocationPort {
   return {
+    startHosts,
     planQuiesce: async (roots) =>
       planWindowsTaskQuiesce({
         labels: await migrationServiceLabels(roots.sourceRoot),
@@ -216,6 +281,7 @@ export function windowsServiceRelocationPort(): ServiceRelocationPort {
       stopHosts(
         createServiceController(),
         await migrationServiceLabels(roots.sourceRoot),
+        roots.sourceRoot,
       ),
   };
 }
@@ -225,6 +291,7 @@ export function posixServiceRelocationPort(input: {
   readonly manifestPathFor: (label: ServiceLabel) => string;
 }): ServiceRelocationPort {
   return {
+    startHosts: () => Promise.resolve([]),
     planQuiesce: async (roots) => {
       const blockers: ExternalActionBlocker[] = [];
       for (const label of await migrationServiceLabels(roots.sourceRoot)) {
@@ -255,6 +322,7 @@ export function posixServiceRelocationPort(input: {
         : stopHosts(
             input.controller,
             await migrationServiceLabels(roots.sourceRoot),
+            roots.sourceRoot,
           ),
   };
 }

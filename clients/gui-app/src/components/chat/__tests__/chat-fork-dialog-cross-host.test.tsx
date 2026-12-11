@@ -8,6 +8,7 @@ import {
   waitFor,
   type RenderResult,
 } from "@testing-library/react";
+import { useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -130,6 +131,10 @@ const dialogMocks = vi.hoisted(() => ({
   /** Last `boundaryMessageId` the mocked `epic.chatPublicationState` read was
    *  issued with; `undefined` until a read has fired. */
   publicationQueryLastBoundaryMessageId: undefined as string | null | undefined,
+  /** What the mocked query's subscribers hear, as a real query's observers
+   *  do: a change to the result re-renders the dialog on its own. */
+  publicationQueryVersion: 0,
+  publicationQueryListeners: new Set<() => void>(),
   selectById: vi.fn<(hostId: string) => void>(),
   clientsByHostId: new Map<string, unknown>(),
   directoryHosts: [] as HostDirectoryEntry[],
@@ -193,6 +198,28 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   },
 }));
 
+function subscribePublicationQuery(listener: () => void): () => void {
+  dialogMocks.publicationQueryListeners.add(listener);
+  return () => {
+    dialogMocks.publicationQueryListeners.delete(listener);
+  };
+}
+
+function getPublicationVersion(): number {
+  return dialogMocks.publicationQueryVersion;
+}
+
+/** Changes the mocked query's result and re-renders its subscribers. */
+function changePublicationQuery(update: () => void): void {
+  act(() => {
+    update();
+    dialogMocks.publicationQueryVersion += 1;
+    for (const listener of [...dialogMocks.publicationQueryListeners]) {
+      listener();
+    }
+  });
+}
+
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
   return {
@@ -250,6 +277,9 @@ vi.mock("@/hooks/host/use-host-query", () => ({
       | { readonly boundaryMessageId: string | null | undefined }
       | undefined;
   }) => {
+    // Every call subscribes, so a change to the publication result re-renders
+    // the dialog as a real query's observer does.
+    useSyncExternalStore(subscribePublicationQuery, getPublicationVersion);
     if (args.method === "host.status") {
       const enabled = args.options?.enabled ?? false;
       // Reverse the client back to its host so the set says WHICH rows are
@@ -754,6 +784,7 @@ describe("ChatForkDialog cross-host routing", () => {
     dialogMocks.publicationQueryIsError = false;
     dialogMocks.publicationQueryIsFetching = false;
     dialogMocks.publicationQueryLastBoundaryMessageId = undefined;
+    dialogMocks.publicationQueryListeners.clear();
     dialogMocks.lastWorkspace = null;
     dialogMocks.cloneOwnerCalls = [];
     dialogMocks.cloneOwnerReturn = null;
@@ -909,7 +940,7 @@ describe("ChatForkDialog cross-host routing", () => {
     renderDialog(abForkTarget(), ignoreOpenChange);
 
     const secondChat = screen.getByText(
-      "Makes a second chat there. This one stays where it is.",
+      "Creates a second bot there. This one stays where it is.",
     );
     expect(secondChat.tagName).toBe("P");
     expect(secondChat.nextElementSibling).toBe(
@@ -1333,7 +1364,7 @@ describe("ChatForkDialog cross-host routing", () => {
     const notices = screen.getAllByTestId("chat-fork-publication-notice");
     expect(notices).toHaveLength(1);
     expect(notices[0].textContent).toContain(
-      "This chat hasn't been backed up yet, so another computer can't read its history.",
+      "This agent hasn't been backed up yet, so another computer can't read its history.",
     );
 
     // Ablation: the class-level inertness is NOT a per-row refusal. If the
@@ -1501,7 +1532,7 @@ describe("ChatForkDialog cross-host routing", () => {
     const notices = screen.getAllByTestId("chat-fork-publication-notice");
     expect(notices).toHaveLength(1);
     expect(notices[0].textContent).toContain(
-      "This chat hasn't been backed up yet, so another computer can't read its history.",
+      "This agent hasn't been backed up yet, so another computer can't read its history.",
     );
     expect(selectedUnselectableExceptHostId()).toBe(TAB_HOST_ID);
     expect(selectedRefusalWord(OTHER_HOST_ID)).toBeUndefined();
@@ -1563,14 +1594,13 @@ describe("ChatForkDialog cross-host routing", () => {
       },
     };
     const target = forkTarget({});
-    const view = renderDialog(target, ignoreOpenChange);
+    renderDialog(target, ignoreOpenChange);
     expect(screen.getByTestId("chat-fork-publication-notice")).not.toBeNull();
     expect(selectedUnselectableExceptHostId()).toBe(TAB_HOST_ID);
 
-    dialogMocks.publicationQueryIsError = true;
-    view.rerender(
-      <ChatForkDialog {...dialogProps(target, ignoreOpenChange, true)} />,
-    );
+    changePublicationQuery(() => {
+      dialogMocks.publicationQueryIsError = true;
+    });
 
     expect(dialogMocks.publicationQuery.data?.published).toBe(false);
     expect(screen.queryByTestId("chat-fork-publication-notice")).toBeNull();
@@ -1584,22 +1614,21 @@ describe("ChatForkDialog cross-host routing", () => {
   it("selecting a remote then learning unpublished disables Fork", () => {
     advertiseSourcePublication();
     const target = forkTarget({});
-    const view = renderDialog(target, ignoreOpenChange);
+    renderDialog(target, ignoreOpenChange);
 
     fireEvent.click(screen.getByTestId(`fork-host-${OTHER_HOST_ID}`));
     fillTitle();
     expect(forkButton().disabled).toBe(false);
 
-    dialogMocks.publicationQuery = {
-      data: {
-        published: false,
-        boundaryCovered: null,
-        publishedThroughTs: null,
-      },
-    };
-    view.rerender(
-      <ChatForkDialog {...dialogProps(target, ignoreOpenChange, true)} />,
-    );
+    changePublicationQuery(() => {
+      dialogMocks.publicationQuery = {
+        data: {
+          published: false,
+          boundaryCovered: null,
+          publishedThroughTs: null,
+        },
+      };
+    });
 
     expect(forkButton().disabled).toBe(true);
     const scope = dialogMocks.lastWorkspace?.hostScope;

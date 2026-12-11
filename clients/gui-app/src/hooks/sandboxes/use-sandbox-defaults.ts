@@ -19,18 +19,18 @@ import {
   configurationRoleOf,
   type ConfigurationRole,
 } from "@/components/settings/environment/configuration-source";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
-  environmentCloudQueryKey,
+  environmentCloudQuery,
   beginEnvironmentCloudOperation,
   useEnvironmentCloud,
+  useEnvironmentHandOver,
 } from "@/hooks/environment/use-environment-cloud";
 import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
-import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 
 const METHOD = "environment.configuration.items";
 
@@ -54,6 +54,7 @@ export function useSandboxDefaults(
     authorizesCloudCapability(state.status),
   );
   const cloud = useEnvironmentCloud();
+  const handOver = useEnvironmentHandOver();
   const idsKey = environmentIds.join("\n");
   const ids = useMemo(
     () => idsKey.split("\n").filter((id) => id.length > 0),
@@ -95,17 +96,11 @@ export function useSandboxDefaults(
       // would refetch on its identity alone.
       // eslint-disable-next-line @tanstack/query/exhaustive-deps
       queryOptions<ConfigurationSandboxDefaults, HostRpcError>({
-        queryKey: environmentCloudQueryKey(
-          METHOD,
-          { environmentId },
-          viewerId,
-          [],
-        ),
-        meta: signInReadMeta(viewerId, null),
+        ...environmentCloudQuery(METHOD, { environmentId }, viewerId, []),
         queryFn: async (): Promise<ConfigurationSandboxDefaults> =>
           sandboxDefaultsOf(
             (
-              await beginEnvironmentCloudOperation(cloud)(METHOD, {
+              await beginEnvironmentCloudOperation(cloud, handOver)(METHOD, {
                 environmentId,
               })
             ).items,

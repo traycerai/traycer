@@ -774,7 +774,7 @@ describe("<SandboxesSettingsPanel />", () => {
         "Shape · Linux · 2 vCPU · 4 GB · from $0.12/h · Suspend keeps memory",
       );
       expect(screen.getByTestId("sandboxes-defaults-idle").textContent).toBe(
-        "Idle · 30 minutes",
+        "Idle · 10 minutes",
       );
       expect(screen.getByTestId("sandboxes-defaults-resting").textContent).toBe(
         "Destruction · removed after 7 days suspended or stopped",
@@ -800,7 +800,7 @@ describe("<SandboxesSettingsPanel />", () => {
       ).toBeTruthy();
       expect(
         screen.getByTestId("sandboxes-defaults-idle-input"),
-      ).toHaveProperty("value", "30");
+      ).toHaveProperty("value", "10");
       const shape = screen.getByRole("combobox", { name: "Shape" });
       const shapeLine =
         "Linux · 2 vCPU · 4 GB · from $0.12/h · Suspend keeps memory";
@@ -936,6 +936,7 @@ describe("<SandboxesSettingsPanel />", () => {
             os: null,
             value: { ...SANDBOX_DEFAULTS_VALUE, idleMinutes: 2 },
             revision: 3,
+            from: null,
           },
         ]);
       });
@@ -1079,6 +1080,7 @@ describe("<SandboxesSettingsPanel />", () => {
             os: null,
             value: { ...personal, idleMinutes: 91 },
             revision: 3,
+            from: null,
           },
         ]);
       });
@@ -1742,7 +1744,7 @@ describe("<SandboxesSettingsPanel />", () => {
           .textContent,
       ).toBe("idle-aidle-b");
       expect(dialog.textContent).toContain(
-        "Files on these sandboxes cannot be recovered; published chats stay readable.",
+        "Files on these sandboxes cannot be recovered; published conversations stay readable.",
       );
       const expanded = [
         first,
@@ -2528,6 +2530,7 @@ describe("<SandboxesSettingsPanel />", () => {
             todayMillicredits: rowTodayMc,
             todayAwakeMs: null,
             history: [],
+            keptFilesMillicredits: null,
           },
         ],
         awakeBurnMillicreditsPerHour: 120,

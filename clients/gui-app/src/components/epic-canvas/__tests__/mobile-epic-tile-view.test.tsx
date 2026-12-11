@@ -15,6 +15,7 @@ import {
   type SurfaceSyncEntry,
 } from "@/stores/sync/surface-sync-store";
 import { selectMobileTile } from "@/components/epic-canvas/mobile/mobile-tile-selection";
+import { useEngagedMobileTileStore } from "@/stores/engaged-mobile-tile-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { tileIntent, type TileOpenIntent } from "@/lib/canvas/tile-open/intent";
@@ -84,7 +85,10 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   useEpicTitle: () => "Epic 1",
   useEpicChatRecordListAuthoritative: () => true,
   useEpicChatRetraction: () => null,
-  useEpicTabDisplayTitle: (node: { readonly name: string }) => node.name,
+  useEpicTabDisplayTitle: (node: { readonly name: string }) => ({
+    display: node.name,
+    saveable: node.name,
+  }),
   useEpicLiveArtifactTitleGenerating: () => false,
   useEpicPermissionRole: () => "owner",
   useEpicSnapshotLoaded: () => epicSession.value.snapshotLoaded,
@@ -229,6 +233,14 @@ vi.mock("@/hooks/agent/use-host-reachability", () => ({
     r.status === "checking" ? null : r.hostLabel,
 }));
 
+// The owner of a tab opened by address is a host query, off for every tab here.
+vi.mock("@/hooks/agent/use-agent-reference-query", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/agent/use-agent-reference-query")
+  >()),
+  useReconfirmedAddressOwner: () => null,
+}));
+
 // The canvas reads the chat host's directory row (the serving witness), which
 // needs a host runtime this suite does not mount; no row is the answer for a
 // host with no runtime.
@@ -298,10 +310,23 @@ vi.mock("@/components/epic-canvas/renderers/tile-render", async () => {
 });
 
 // A bound Epic session, so the published wake has something real to reach.
-const epicHandleMock = vi.hoisted(() => ({
-  hostId: "host-A",
-  wakeTransport: vi.fn(),
-}));
+const epicHandleMock = vi.hoisted(() => {
+  // An empty task store: a tab's name and a chat's sentences read the chat's
+  // kind from it, and this suite holds no chat there.
+  const state = {
+    chats: { allIds: [], byId: {} },
+    artifacts: { allIds: [], byId: {} },
+    deletedArtifacts: { allIds: [], byId: {} },
+  };
+  return {
+    hostId: "host-A",
+    wakeTransport: vi.fn(),
+    store: {
+      getState: () => state,
+      subscribe: () => () => undefined,
+    },
+  };
+});
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
   useMaybeOpenEpicHandle: () => epicHandleMock,
@@ -487,6 +512,7 @@ describe("<MobileEpicTileView />", () => {
   afterEach(() => {
     cleanup();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    useEngagedMobileTileStore.setState({ byTabId: new Map() });
     epicSession.value = { transportStatus: "open", snapshotLoaded: true };
     useSurfaceSyncStore.setState({ entries: {} });
     epicHandleMock.wakeTransport.mockClear();
@@ -522,7 +548,7 @@ describe("<MobileEpicTileView />", () => {
       expect(screen.queryByTestId("tile-spec-1")).not.toBeNull();
     });
 
-    it("carries the Epic session's OWN wake, so Retry reaches this Epic's socket", () => {
+    it("carries the Epic session's OWN wake, so Retry reaches this task's socket", () => {
       // A null handle publishes a null wake, which renders no Retry at all -
       // so the wired path needs a bound session to be worth anything.
       epicSession.value = {
@@ -754,6 +780,25 @@ describe("<MobileEpicTileView />", () => {
       expect(owned()).toBe("false");
       act(() => within(primaryPane()).getByTestId("entry-terminal-1").focus());
       expect(owned()).toBe("true");
+    });
+
+    it("publishes the tile in use, and removes it when the view unmounts", () => {
+      seed(twoPaneCanvas("pane-A"));
+      showSecond("inst-3", false);
+      const view = renderView();
+      expect(
+        useEngagedMobileTileStore.getState().byTabId.get(VIEW_TAB_ID)?.id,
+      ).toBe("spec-1");
+
+      fireEvent.pointerDown(screen.getByTestId("mobile-epic-second-tile"));
+      expect(
+        useEngagedMobileTileStore.getState().byTabId.get(VIEW_TAB_ID)?.id,
+      ).toBe("spec-3");
+
+      view.unmount();
+      expect(
+        useEngagedMobileTileStore.getState().byTabId.has(VIEW_TAB_ID),
+      ).toBe(false);
     });
 
     it("mounts two tiles, each under its own header, with no Split to offer", () => {

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -6,6 +7,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommandContext } from "../../runner/runner";
@@ -38,6 +41,7 @@ import type { HostInstallRecord } from "../../manifest/host-install";
 
 const mocks = vi.hoisted(() => ({
   readHostPidMetadataMock: vi.fn(),
+  matchLiveIdentityMock: vi.fn(() => "same"),
   readBootstrapMarkersMock: vi.fn(),
   readBootstrapLogTailMock: vi.fn(),
   isProcessAliveMock: vi.fn(),
@@ -45,9 +49,19 @@ const mocks = vi.hoisted(() => ({
   createServiceControllerMock: vi.fn(),
   readHostLifecycleSnapshotMock: vi.fn(),
   readUpdateAttemptRecordMock: vi.fn(),
+  readHandoffFailureMock: vi.fn(),
   hostHome: "",
   hostInstallRecordPathValue: "",
 }));
+
+vi.mock("../../store/process-identity", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../store/process-identity")>();
+  return {
+    ...actual,
+    matchLiveProcessStartIdentity: mocks.matchLiveIdentityMock,
+  };
+});
 
 vi.mock("../../host/pid-metadata", async () => {
   // Only the read is stubbed; `publishedHostProcessGone` stays real so
@@ -111,6 +125,11 @@ vi.mock("../../host/provision", () => ({
 
 vi.mock("../../service", () => ({
   createServiceController: mocks.createServiceControllerMock,
+}));
+
+// The receipt a handed-off command leaves when it did not finish.
+vi.mock("../../service/windows-host-stop", () => ({
+  readWindowsHostHandoffFailure: mocks.readHandoffFailureMock,
 }));
 
 // Only `readUpdateAttemptRecord` is stubbed - everything else (types,
@@ -301,6 +320,7 @@ beforeEach(() => {
   mocks.readBootstrapLogTailMock.mockResolvedValue("");
   mocks.isProcessAliveMock.mockReturnValue(false);
   mocks.readHostLifecycleSnapshotMock.mockResolvedValue(lifecycleSnapshot);
+  mocks.readHandoffFailureMock.mockResolvedValue(null);
   // No update attempt record by default - most of these tests are about the
   // pre-existing payload shape and must not gain a hidden dependency on it.
   mocks.readUpdateAttemptRecordMock.mockResolvedValue({ kind: "absent" });
@@ -339,6 +359,7 @@ describe("hostStatusCommand - observational (CLI-001)", () => {
 
     expect(result.data).toEqual({
       running: true,
+      servingState: null,
       pidMetadata: runningPidMetadata,
       bootstrapMarkers,
       bootstrapLogPath: "/tmp/test-bootstrap.log",
@@ -355,6 +376,60 @@ describe("hostStatusCommand - observational (CLI-001)", () => {
       true,
     );
     expect(result.exitCode).toBe(0);
+  });
+
+  describe("the last handed-off command", () => {
+    const FAILED = {
+      command: "host restart",
+      message: "The host has work in progress.",
+    };
+
+    it("shows one line, and carries the receipt in the payload, when it did not finish", async () => {
+      mocks.readHandoffFailureMock.mockResolvedValue(FAILED);
+
+      const result = await hostStatusCommand(makeCtx(makeRuntime({})));
+
+      expect(result.data).toMatchObject({ lastHandoffFailure: FAILED });
+      const lines = (result.human ?? "")
+        .split("\n")
+        .filter((line) => line.includes("did not finish"));
+      expect(lines).toEqual([
+        "The last `traycer host restart` did not finish: The host has work in progress.",
+      ]);
+    });
+
+    it("reports a completed command that did not relaunch without calling it unfinished", async () => {
+      const receipt = {
+        kind: "no-relaunch",
+        command: "host restart",
+        message: "host is now down pending activation",
+      };
+      mocks.readHandoffFailureMock.mockResolvedValue(receipt);
+      const result = await hostStatusCommand(makeCtx(makeRuntime({})));
+      expect(result.data).toMatchObject({ lastHandoffFailure: receipt });
+      expect(result.human).toContain(
+        "finished without relaunching: host is now down pending activation",
+      );
+      expect(result.human).not.toContain("did not finish");
+    });
+
+    it("shows nothing, in the text or the payload, when the last one ran or none was handed off", async () => {
+      const result = await hostStatusCommand(makeCtx(makeRuntime({})));
+
+      expect(result.human).not.toContain("did not finish");
+      expect(result.data).not.toHaveProperty("lastHandoffFailure");
+    });
+
+    it("is cleared by the next successful hand-off, which removes the receipt", async () => {
+      mocks.readHandoffFailureMock.mockResolvedValueOnce(FAILED);
+      const before = await hostStatusCommand(makeCtx(makeRuntime({})));
+      mocks.readHandoffFailureMock.mockResolvedValueOnce(null);
+
+      const after = await hostStatusCommand(makeCtx(makeRuntime({})));
+
+      expect(before.human).toContain("did not finish");
+      expect(after.human).not.toContain("did not finish");
+    });
   });
 
   it("completes with exit 0 even when nothing is installed (pidMetadata null, not running)", async () => {
@@ -445,7 +520,7 @@ describe("hostStatusCommand - observational (CLI-001)", () => {
     } as const;
     const write = (
       attempt: Omit<HostUpdateLastAttempt, "recordedAt">,
-    ): Promise<void> =>
+    ): Promise<boolean> =>
       writeHostUpdateLastAttempt(hostHomeDir("production"), attempt, {
         info: vi.fn(),
       });
@@ -842,4 +917,382 @@ describe("hostStatusCommand - observational (CLI-001)", () => {
       expect(result.human).toContain("'traycer host ensure' to start the host");
     });
   });
+});
+
+describe("serving state", () => {
+  it("reports an owner-confirmation hold from the running host", async () => {
+    const metadata = {
+      ...runningPidMetadata,
+      processStartIdentity: "linux:test 123",
+      processStartIdentityRead: "present" as const,
+    };
+    mocks.readHostPidMetadataMock.mockResolvedValue(metadata);
+    mocks.isProcessAliveMock.mockReturnValue(true);
+    mkdirSync(mocks.hostHome, { recursive: true });
+    writeFileSync(
+      join(
+        mocks.hostHome,
+        `serving-state.${metadata.pid}.${createHash("sha256")
+          .update(metadata.processStartIdentity ?? "")
+          .digest("hex")}.json`,
+      ),
+      JSON.stringify({
+        version: 1,
+        pid: metadata.pid,
+        processStartIdentity: metadata.processStartIdentity,
+        state: "not_serving",
+        reason: "owner_unconfirmed",
+        since: "2026-08-01T00:00:00.000Z",
+      }),
+    );
+    const result = await hostStatusCommand(makeCtx(makeRuntime({})));
+    expect(result.human).toContain("Traycer host is running but not serving");
+    expect(result.human).toContain("because its owner could not be confirmed.");
+  });
+});
+
+describe("host serving record states", () => {
+  it("reports the running host when an older process writes last", async () => {
+    mkdirSync(mocks.hostHome, { recursive: true });
+    const script = `const {writeFileSync}=require('node:fs'); const {join}=require('node:path'); const [dir, reason]=process.argv.slice(1); process.on('message', () => { writeFileSync(join(dir, 'serving-state.' + process.pid + '.' + require('node:crypto').createHash('sha256').update('linux:test 123').digest('hex') + '.json'), JSON.stringify({version:1,pid:process.pid,processStartIdentity:'linux:test 123',state:'not_serving',reason,since:'2026-08-01T00:00:00.000Z'})); process.send('written'); }); process.send('ready');`;
+    const old = spawn(
+      process.execPath,
+      ["-e", script, mocks.hostHome, "owner_change"],
+      { stdio: ["ignore", "ignore", "ignore", "ipc"] },
+    );
+    const current = spawn(
+      process.execPath,
+      ["-e", script, mocks.hostHome, "owner_unconfirmed"],
+      { stdio: ["ignore", "ignore", "ignore", "ipc"] },
+    );
+    try {
+      await Promise.all([once(old, "message"), once(current, "message")]);
+      const currentWritten = once(current, "message");
+      current.send("write");
+      await currentWritten;
+      const oldWritten = once(old, "message");
+      old.send("write");
+      await oldWritten;
+      if (current.pid === undefined) throw new Error("fake host did not start");
+      mocks.readHostPidMetadataMock.mockResolvedValue({
+        ...runningPidMetadata,
+        pid: current.pid,
+        processStartIdentity: "linux:test 123",
+        processStartIdentityRead: "present",
+      });
+      mocks.isProcessAliveMock.mockReturnValue(true);
+      const result = await hostStatusCommand(makeCtx(makeRuntime({})));
+      expect(result.human).toContain(
+        "because its owner could not be confirmed",
+      );
+      expect(result.human).not.toContain("while it changes owners");
+    } finally {
+      old.kill();
+      current.kill();
+    }
+  });
+  it.each([
+    ["owner_change", "while it changes owners. Check again shortly."],
+    ["owner_unconfirmed", "because its owner could not be confirmed."],
+    ["restarting", "because it is restarting. Check again shortly."],
+    [
+      "previous_account_settings",
+      "because the previous account's settings are still here. Remove them in the app, or run `traycer host remove-previous`.",
+    ],
+  ])("shows %s", async (reason, message) => {
+    const metadata = {
+      ...runningPidMetadata,
+      processStartIdentity: "linux:test 123",
+      processStartIdentityRead: "present" as const,
+    };
+    mocks.readHostPidMetadataMock.mockResolvedValue(metadata);
+    mocks.isProcessAliveMock.mockReturnValue(true);
+    mkdirSync(mocks.hostHome, { recursive: true });
+    writeFileSync(
+      join(
+        mocks.hostHome,
+        `serving-state.${metadata.pid}.${createHash("sha256")
+          .update(metadata.processStartIdentity ?? "")
+          .digest("hex")}.json`,
+      ),
+      JSON.stringify({
+        version: 1,
+        pid: metadata.pid,
+        processStartIdentity: metadata.processStartIdentity,
+        state: "not_serving",
+        reason,
+        since: "2026-08-01T00:00:00.000Z",
+      }),
+    );
+    const result = await hostStatusCommand(makeCtx(makeRuntime({})));
+    expect(result.human).toContain("Traycer host is running but not serving");
+    expect(result.human).toContain(message);
+  });
+  it("reports unknown when the record belongs to a different process", async () => {
+    const metadata = {
+      ...runningPidMetadata,
+      processStartIdentity: "linux:test 123",
+      processStartIdentityRead: "present" as const,
+    };
+    mocks.readHostPidMetadataMock.mockResolvedValue(metadata);
+    mocks.isProcessAliveMock.mockReturnValue(true);
+    mkdirSync(mocks.hostHome, { recursive: true });
+    writeFileSync(
+      join(
+        mocks.hostHome,
+        `serving-state.${metadata.pid}.${createHash("sha256")
+          .update(metadata.processStartIdentity ?? "")
+          .digest("hex")}.json`,
+      ),
+      JSON.stringify({
+        version: 1,
+        pid: metadata.pid,
+        processStartIdentity: "linux:other 999",
+        state: "not_serving",
+        reason: "owner_change",
+        since: "2026-08-01T00:00:00.000Z",
+      }),
+    );
+    const result = await hostStatusCommand(makeCtx(makeRuntime({})));
+    expect(result.human).toContain("whether it is serving is unknown");
+  });
+});
+
+function servingRecordPath(metadata: HostPidMetadata): string {
+  return join(
+    mocks.hostHome,
+    `serving-state.${metadata.pid}.${createHash("sha256")
+      .update(metadata.processStartIdentity ?? "")
+      .digest("hex")}.json`,
+  );
+}
+
+const UNKNOWN_SERVING_SENTENCE =
+  "This computer is running, but whether it is serving is unknown. Run `traycer host doctor`.";
+
+describe("a record the running host published that cannot be trusted", () => {
+  it.each([
+    "malformed",
+    "version",
+    "shape",
+    "other-pid",
+    "unreadable",
+    "identity-unavailable",
+    "unknown-reason",
+  ])("says serving is unknown for %s", async (variant) => {
+    const metadata = {
+      ...runningPidMetadata,
+      processStartIdentity: "linux:test 123",
+      processStartIdentityRead: "present" as const,
+    };
+    mocks.readHostPidMetadataMock.mockResolvedValue(metadata);
+    mocks.isProcessAliveMock.mockReturnValue(true);
+    mocks.matchLiveIdentityMock.mockReturnValue(
+      variant === "identity-unavailable" ? "unknown" : "same",
+    );
+    mkdirSync(mocks.hostHome, { recursive: true });
+    if (variant === "unreadable")
+      // A directory at the record's path: a real errno (EISDIR) that is not
+      // absence, with no permission bits a root CI run would ignore.
+      mkdirSync(servingRecordPath(metadata));
+    else
+      writeFileSync(
+        servingRecordPath(metadata),
+        variant === "malformed"
+          ? "{"
+          : JSON.stringify({
+              version: variant === "version" ? 2 : 1,
+              pid: variant === "other-pid" ? metadata.pid + 1 : metadata.pid,
+              processStartIdentity: metadata.processStartIdentity,
+              state: variant === "shape" ? "paused" : "not_serving",
+              // A word from a later host is one this reader cannot trust.
+              reason:
+                variant === "unknown-reason"
+                  ? "a_later_reason"
+                  : "owner_change",
+              since: "2026-08-01T00:00:00.000Z",
+            }),
+      );
+    try {
+      const result = await hostStatusCommand(makeCtx(makeRuntime({})));
+      expect(result.human?.split("\n").slice(0, 3)).toEqual([
+        "● Traycer host is running",
+        UNKNOWN_SERVING_SENTENCE,
+        "",
+      ]);
+      expect(result.data).toMatchObject({
+        running: true,
+        servingState: { state: "unknown" },
+      });
+    } finally {
+      mocks.matchLiveIdentityMock.mockReturnValue("same");
+    }
+  });
+});
+
+// Every host older than the serving record publishes none. Beside such a
+// host `host status` must read exactly as it did before the record existed.
+describe("a running host that published no serving record", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // The text `host status` printed for this fixture before the serving record
+  // existed, captured from that code with the clock held at the same instant.
+  const STATUS_BEFORE_THE_RECORD = [
+    "● Traycer host is running",
+    "",
+    "  PID        4242",
+    "  Version    1.7.2",
+    "  WebSocket  ws://127.0.0.1:9876",
+    "  Started    2026-08-01 00:00:00Z (5 min ago)",
+    "  Host ID    host-1",
+    "  Log        /tmp/test-bootstrap.log",
+    "",
+    "Lifecycle",
+    "  Lifecycle mode    background (default; no policy file)",
+    "  Desktop presence  none",
+    "  Supervisor        no lifecycle record (not running, or predates the lifecycle policy)",
+    "  Run origin        unknown",
+    "  Owner             unknown",
+    "",
+    "Run with --json for the full structured payload.",
+  ].join("\n");
+
+  it.each(["identity-published", "identity-unavailable", "no-identity"])(
+    "prints what it printed before the record existed (%s)",
+    async (variant) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2026-08-01T00:05:00.000Z"));
+      mocks.readHostPidMetadataMock.mockResolvedValue(
+        variant === "no-identity"
+          ? runningPidMetadata
+          : {
+              ...runningPidMetadata,
+              processStartIdentity: "linux:test 123",
+              processStartIdentityRead: "present" as const,
+            },
+      );
+      mocks.isProcessAliveMock.mockReturnValue(true);
+      mocks.matchLiveIdentityMock.mockReturnValue(
+        variant === "identity-unavailable" ? "unknown" : "same",
+      );
+      // The host home exists and holds no record for this process; another
+      // process's record beside it is not this host's.
+      mkdirSync(mocks.hostHome, { recursive: true });
+      writeFileSync(
+        join(mocks.hostHome, `serving-state.1.${"0".repeat(64)}.json`),
+        JSON.stringify({
+          version: 1,
+          pid: 1,
+          processStartIdentity: "linux:other 999",
+          state: "not_serving",
+          reason: "owner_change",
+          since: "2026-08-01T00:00:00.000Z",
+        }),
+      );
+      try {
+        const result = await hostStatusCommand(makeCtx(makeRuntime({})));
+        expect(result.human).toBe(STATUS_BEFORE_THE_RECORD);
+        expect(result.data).toMatchObject({
+          running: true,
+          servingState: null,
+        });
+      } finally {
+        mocks.matchLiveIdentityMock.mockReturnValue("same");
+      }
+    },
+  );
+});
+
+it("keeps the status headline when team authorization is refused", async () => {
+  const metadata = {
+    ...runningPidMetadata,
+    processStartIdentity: "linux:test 123",
+    processStartIdentityRead: "present" as const,
+  };
+  mocks.readHostPidMetadataMock.mockResolvedValue(metadata);
+  mocks.isProcessAliveMock.mockReturnValue(true);
+  mkdirSync(mocks.hostHome, { recursive: true });
+  writeFileSync(
+    join(
+      mocks.hostHome,
+      `serving-state.${metadata.pid}.${createHash("sha256")
+        .update(metadata.processStartIdentity ?? "")
+        .digest("hex")}.json`,
+    ),
+    JSON.stringify({
+      version: 1,
+      pid: metadata.pid,
+      processStartIdentity: metadata.processStartIdentity,
+      state: "serving",
+      reason: "team_authorization_refused",
+      validUntil: "2100-01-01T00:00:00.000Z",
+      since: "2026-08-01T00:00:00.000Z",
+    }),
+  );
+  const result = await hostStatusCommand(makeCtx(makeRuntime({})));
+  expect(result.human).toContain("Traycer host is running");
+  expect(result.human).not.toContain("not serving");
+});
+
+it("treats an expired refusal record as unknown", async () => {
+  const metadata = {
+    ...runningPidMetadata,
+    processStartIdentity: "linux:test 123",
+    processStartIdentityRead: "present" as const,
+  };
+  mocks.readHostPidMetadataMock.mockResolvedValue(metadata);
+  mocks.isProcessAliveMock.mockReturnValue(true);
+  mkdirSync(mocks.hostHome, { recursive: true });
+  writeFileSync(
+    join(
+      mocks.hostHome,
+      `serving-state.${metadata.pid}.${createHash("sha256")
+        .update(metadata.processStartIdentity ?? "")
+        .digest("hex")}.json`,
+    ),
+    JSON.stringify({
+      version: 1,
+      pid: metadata.pid,
+      processStartIdentity: metadata.processStartIdentity,
+      state: "serving",
+      reason: "team_authorization_refused",
+      since: "2026-08-01T00:00:00.000Z",
+      validUntil: "2001-01-01T00:00:00.000Z",
+    }),
+  );
+  const result = await hostStatusCommand(makeCtx(makeRuntime({})));
+  expect(result.human).toContain("whether it is serving is unknown");
+});
+
+it("keeps an enrolled personal bearer current until its expiry", async () => {
+  const metadata = {
+    ...runningPidMetadata,
+    processStartIdentity: "linux:test 123",
+    processStartIdentityRead: "present" as const,
+  };
+  mocks.readHostPidMetadataMock.mockResolvedValue(metadata);
+  mocks.isProcessAliveMock.mockReturnValue(true);
+  mkdirSync(mocks.hostHome, { recursive: true });
+  writeFileSync(
+    join(
+      mocks.hostHome,
+      `serving-state.${metadata.pid}.${createHash("sha256")
+        .update(metadata.processStartIdentity ?? "")
+        .digest("hex")}.json`,
+    ),
+    JSON.stringify({
+      version: 1,
+      pid: metadata.pid,
+      processStartIdentity: metadata.processStartIdentity,
+      state: "serving",
+      reason: "personal_authorization_refused",
+      since: "2026-08-01T00:00:00.000Z",
+      validUntil: new Date(Date.now() + 5_000).toISOString(),
+    }),
+  );
+  const result = await hostStatusCommand(makeCtx(makeRuntime({})));
+  expect(result.human).toContain("Traycer host is running");
+  expect(result.human).not.toContain("whether it is serving is unknown");
 });

@@ -3,12 +3,16 @@ import {
   mkdir,
   readdir,
   readFile,
+  readlink,
+  rename,
+  rmdir,
   stat,
+  symlink,
   unlink,
   utimes,
   writeFile,
 } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type {
   MigrationId,
@@ -20,7 +24,11 @@ import {
   ownedTempNonces,
   recordOwnedTempNonce,
 } from "../byte-evidence";
-import { migrationEvidenceDir, underRoot } from "../content-inventory";
+import {
+  contentInventoryPath,
+  migrationEvidenceDir,
+  underRoot,
+} from "../content-inventory";
 import { copyTempPath } from "../copy-engine";
 import { rollbackMigration, startMigration } from "../migration-engine";
 import { cleanupSource, discardRolledBackDestination } from "../source-cleanup";
@@ -31,6 +39,7 @@ import {
   contentTree,
   CrashError,
   crashAtCheckpoint,
+  expectCrash,
   expectRolledBack,
   factTree,
   harnessScope,
@@ -71,6 +80,32 @@ describe.skipIf(process.platform === "win32")(
     }
 
     describe("cleanupSource", () => {
+      it("refuses a directory replaced by a link after the initial cleanup comparison", async () => {
+        const harness = await scope.create();
+        const relative = "aaa-empty";
+        const directory = join(harness.sourceRoot, relative);
+        await mkdir(directory);
+        const journal = await runToCompletion(harness);
+        let replaced = false;
+        const result = assertStopped(
+          await cleanupSource(
+            harness.makeDestinationDeps({
+              checkpoint: async (point) => {
+                if (point !== "before-cleanup-delete" || replaced) return;
+                replaced = true;
+                await rmdir(directory);
+                await symlink(harness.externalDir, directory, "dir");
+              },
+            }),
+            { migrationId: journal.id },
+          ),
+        );
+        expect(result.blockers).toMatchObject([
+          { code: "source-type-changed", object: relative },
+        ]);
+        expect(await readlink(directory)).toBe(harness.externalDir);
+      });
+
       it("removes the source root, finishes the journal and leaves the destination and bootstrap records alone", async () => {
         const { harness, journal } = await completed();
         const destinationBefore = await contentTree(
@@ -162,13 +197,15 @@ describe.skipIf(process.platform === "win32")(
             occurrence: 1,
             normalize: harness.normalizeCheckpoint,
           });
-          await expect(
+          await expectCrash(
+            harness,
             startMigration(harness.makeDeps({ checkpoint: crash.checkpoint }), {
               destination: harness.destinationRoot,
               acceptedSessionImpactDigest: null,
               reviewImpact: false,
             }),
-          ).rejects.toBeInstanceOf(CrashError);
+            crash,
+          );
           const journal = readActiveJournal(harness.bootstrapDir);
           const early = assertStopped(
             await cleanupSource(harness.makeDestinationDeps({}), {
@@ -466,13 +503,15 @@ describe.skipIf(process.platform === "win32")(
           occurrence: 1,
           normalize: harness.normalizeCheckpoint,
         });
-        await expect(
+        await expectCrash(
+          harness,
           startMigration(harness.makeDeps({ checkpoint: crash.checkpoint }), {
             destination: harness.destinationRoot,
             acceptedSessionImpactDigest: null,
             reviewImpact: false,
           }),
-        ).rejects.toBeInstanceOf(CrashError);
+          crash,
+        );
         const journal = assertDone(
           await rollbackMigration(harness.makeDeps({})),
         );
@@ -491,13 +530,15 @@ describe.skipIf(process.platform === "win32")(
           occurrence: 2,
           normalize: harness.normalizeCheckpoint,
         });
-        await expect(
+        await expectCrash(
+          harness,
           startMigration(harness.makeDeps({ checkpoint: crash.checkpoint }), {
             destination: harness.destinationRoot,
             acceptedSessionImpactDigest: null,
             reviewImpact: false,
           }),
-        ).rejects.toBeInstanceOf(CrashError);
+          crash,
+        );
         const journal = assertDone(
           await rollbackMigration(harness.makeDeps({})),
         );
@@ -545,6 +586,65 @@ describe.skipIf(process.platform === "win32")(
         );
         expect(readActiveJournal(harness.bootstrapDir)).toEqual(journal);
         expect(harness.gate()).toEqual({ kind: "open", generation: null });
+      });
+
+      it("retains an inventory file replaced by a link to the original bytes before discard", async () => {
+        const { harness, journal } = await rolledBackFromCopying();
+        const inventory = contentInventoryPath(
+          harness.destinationRoot,
+          journal.id,
+        );
+        const original = join(harness.externalDir, "original-inventory");
+        await rename(inventory, original);
+        await symlink(original, inventory);
+
+        const result = await discard(harness, journal);
+        expect(result.blockers).toMatchObject([
+          { code: "discard-evidence-unknown" },
+        ]);
+        expect(await readlink(inventory)).toBe(original);
+      });
+
+      it("discards a proved link after rollback and retains a changed one", async () => {
+        const harness = await scope.create();
+        const external = join(harness.externalDir, "external-target");
+        await writeFile(external, "owned outside the destination");
+        const proved = "untouched-link";
+        const changed = "changed-link";
+        for (const path of [proved, changed])
+          await symlink(external, join(harness.sourceRoot, path));
+        const crash = crashAtCheckpoint({
+          target: "after-journal:repairing",
+          occurrence: 1,
+          normalize: harness.normalizeCheckpoint,
+        });
+        await expectCrash(
+          harness,
+          startMigration(harness.makeDeps({ checkpoint: crash.checkpoint }), {
+            destination: harness.destinationRoot,
+            acceptedSessionImpactDigest: null,
+            reviewImpact: false,
+          }),
+          crash,
+        );
+        const journal = assertDone(
+          await rollbackMigration(harness.makeDeps({})),
+        );
+        const changedCopy = join(harness.destinationRoot, changed);
+        await unlink(changedCopy);
+        await symlink("different-target", changedCopy);
+
+        const result = await discard(harness, journal);
+        expect(result.blockers).toMatchObject([
+          { code: "discard-modified", object: changed },
+        ]);
+        expect(await pathExists(join(harness.destinationRoot, proved))).toBe(
+          false,
+        );
+        expect(await readlink(changedCopy)).toBe("different-target");
+        expect(await readFile(external, "utf8")).toBe(
+          "owned outside the destination",
+        );
       });
 
       it("rolled back from repairing: removes the plain copies but RETAINS the repaired store, stopped/blocked", async () => {
@@ -724,6 +824,34 @@ describe.skipIf(process.platform === "win32")(
         expect(await pathExists(harness.destinationRoot)).toBe(false);
       });
 
+      it("proves a temp against the destination final file when the rolled-back source parent is a link", async () => {
+        const { harness, journal } = await rolledBackFromCopying();
+        const [nonce] = await ownedTempNonces(
+          migrationEvidenceDir(harness.destinationRoot, journal.id),
+        );
+        const [target] = await copiedPaths(harness);
+        if (nonce === undefined || target === undefined)
+          throw new Error("expected a recorded nonce and a copied file");
+        const final = underRoot(harness.destinationRoot, target);
+        const temp = copyTempPath(final, journal.id, nonce);
+        await writeFile(temp, (await readFile(final)).subarray(0, 3));
+        const sourceParent = dirname(underRoot(harness.sourceRoot, target));
+        await rename(
+          sourceParent,
+          join(harness.externalDir, "original-parent"),
+        );
+        await symlink(harness.externalDir, sourceParent, "dir");
+
+        assertDone(
+          await discardRolledBackDestination(harness.makeDeps({}), {
+            migrationId: journal.id,
+          }),
+        );
+
+        expect(await pathExists(harness.destinationRoot)).toBe(false);
+        expect(await readlink(sourceParent)).toBe(harness.externalDir);
+      });
+
       it("a recorded-nonce temp with bytes that are not a prefix is retained, and so are two temps sharing one nonce", async () => {
         const { harness, journal } = await rolledBackFromCopying();
         const [nonce] = [
@@ -802,13 +930,15 @@ describe.skipIf(process.platform === "win32")(
           occurrence: 1,
           normalize: harness.normalizeCheckpoint,
         });
-        await expect(
+        await expectCrash(
+          harness,
           startMigration(harness.makeDeps({ checkpoint: crash.checkpoint }), {
             destination: harness.destinationRoot,
             acceptedSessionImpactDigest: null,
             reviewImpact: false,
           }),
-        ).rejects.toBeInstanceOf(CrashError);
+          crash,
+        );
         const journal = assertDone(
           await rollbackMigration(harness.makeDeps({})),
         );
@@ -926,13 +1056,15 @@ describe.skipIf(process.platform === "win32")(
           occurrence: 2,
           normalize: harness.normalizeCheckpoint,
         });
-        await expect(
+        await expectCrash(
+          harness,
           startMigration(harness.makeDeps({ checkpoint: crash.checkpoint }), {
             destination: harness.destinationRoot,
             acceptedSessionImpactDigest: null,
             reviewImpact: false,
           }),
-        ).rejects.toBeInstanceOf(CrashError);
+          crash,
+        );
         const journal = assertDone(
           await rollbackMigration(harness.makeDeps({})),
         );

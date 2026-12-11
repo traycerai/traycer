@@ -1,3 +1,4 @@
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -40,7 +41,7 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
-import { putImage } from "@/lib/composer/landing-image-store";
+import { startImageWrite } from "@/lib/composer/landing-image-store";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import {
@@ -579,7 +580,10 @@ describe("a missing-attachment-bytes refusal retries once under the same idempot
   });
 
   it("uploads exactly once and retries once under the same idempotency key, and onSuccess never sees the first refusal", async () => {
-    const hash = await putImage(new Uint8Array([1, 2, 3, 4]));
+    const hash = await putAndEnd(
+      startImageWrite(),
+      new Uint8Array([1, 2, 3, 4]),
+    );
     const acceptedTask = null;
     const fixture = createRetryFixture([
       { roomInfo: null, task: acceptedTask, refusal: MISSING_BYTES_REFUSAL },
@@ -613,7 +617,10 @@ describe("a missing-attachment-bytes refusal retries once under the same idempot
   });
 
   it("a SECOND missing-attachment-bytes refusal ends in a plain toast, never opening the repair dialog", async () => {
-    const hash = await putImage(new Uint8Array([5, 6, 7, 8]));
+    const hash = await putAndEnd(
+      startImageWrite(),
+      new Uint8Array([5, 6, 7, 8]),
+    );
     const fixture = createRetryFixture([
       { roomInfo: null, task: null, refusal: MISSING_BYTES_REFUSAL },
       { roomInfo: null, task: null, refusal: MISSING_BYTES_REFUSAL },
@@ -660,7 +667,10 @@ describe("a missing-attachment-bytes refusal retries once under the same idempot
   // describe "missing-attachment-bytes refusal retry survives the seed
   // (B3-7)".
   it("never clears a pre-existing seed entry of its own accord, refusal-then-retry included", async () => {
-    const hash = await putImage(new Uint8Array([9, 9, 9, 9]));
+    const hash = await putAndEnd(
+      startImageWrite(),
+      new Uint8Array([9, 9, 9, 9]),
+    );
     const fixture = createRetryFixture([
       { roomInfo: null, task: null, refusal: MISSING_BYTES_REFUSAL },
       { roomInfo: null, task: null, initialTurnStarted: true },

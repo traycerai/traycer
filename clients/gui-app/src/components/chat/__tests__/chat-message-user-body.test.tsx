@@ -11,25 +11,9 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock, MockInstance } from "vitest";
 import { useState, type ReactNode } from "react";
-import {
-  drawsRobotGlyph,
-  mascotPathsAt,
-  renderedMascotPaths,
-} from "@/components/bots/__tests__/mascot-drawing";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import { deriveA2AReceivedCollapsibleKey } from "@/components/chat/chat-collapsible-key";
-import type { AgentMessagePeer } from "@traycer/protocol/host/agent/message-peer";
-import { ChatContainerContext } from "@/components/chat/chat-container-context";
-import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
-import {
-  EMPTY_DIRECTORY_STATE,
-  ONE_TEAM_MAIN_BOT_DIRECTORY,
-  TEAM_MAIN_BOT_ID,
-  TWO_MAIN_BOTS_DIRECTORY,
-} from "@/lib/home-bots/__tests__/standalone-bots-fixtures";
-import type { StandaloneBotsDirectory } from "@/lib/home-bots/standalone-bot-name";
-import { useStandaloneBotsStore } from "@/stores/bots/standalone-bots-store";
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
 import {
   useComposerDropScope,
@@ -39,9 +23,13 @@ import { CHAT_TIMELINE_SCROLLER_MOVED_EVENT } from "@/components/chat/chat-timel
 import type { SetupWorkspaceState } from "@/components/chat/segments/setup-card-segment";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { createStore } from "zustand/vanilla";
+import {
+  CourierChatScopeContext,
+  type CourierChatScope,
+} from "@/components/courier/courier-chat-scope";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import type { TabNavigationIntent } from "@/lib/tab-navigation/intents";
-import { useBotTabLandingStore } from "@/stores/bots/bot-tab-landing-store";
-import { useTracySurfaceStore } from "@/stores/bots/tracy-surface-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
   buildComposerClipboardHtml,
@@ -79,9 +67,17 @@ import { resetLandingImageBudgetReservationsForTesting } from "@/lib/composer/la
 import { formatFullTimestamp, formatMessageTime } from "@/lib/relative-time";
 import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import { unacceptedLocalSend } from "@/stores/chats/__tests__/unaccepted-local-send";
+import { PaneFocusProbeContext } from "@/components/epic-tabs/pane-visibility-context";
+import {
+  focusRegisteredActiveComposer,
+  registerComposerFocus,
+} from "@/lib/composer/composer-focus-registry";
+import type { ComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
+import { resetPrimaryFocusCoordinatorForTests } from "@/lib/focus/primary-focus-coordinator";
 
 // The inline edit composer now runs `reingestPendingImages` on mount and
-// a real file paste through `putImage` - both write to the window's image
+// a real file paste through `LandingImageWrite.put` - both write to the window's image
 // partition (IndexedDB), which this environment has none of by default.
 // Every test in this file that touches the edit composer needs one, the same
 // way the landing paste suites already do. The budget reservation ledger is
@@ -116,7 +112,9 @@ const attachmentMocks = vi.hoisted(() => {
   };
 });
 const composerPickerMocks = vi.hoisted(() => ({
-  useComposerPickerItems: vi.fn(),
+  useComposerPickerItems: vi.fn(
+    (_input: { readonly pickerStore: ComposerPickerStore }) => undefined,
+  ),
 }));
 const reportableErrorToastMock = vi.hoisted(() => vi.fn());
 const fileDropMocks = vi.hoisted(() => ({
@@ -179,12 +177,18 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
 
 const TAB_HOST_ID = "host-1";
 
-function render(ui: ReactNode) {
-  return rtlRender(
+function TestProviders({ children }: { readonly children: ReactNode }) {
+  return (
     <ChatExpansionTestProviders tileInstanceId="user-body-test-tile">
-      <TabHostProvider hostId={TAB_HOST_ID}>{ui}</TabHostProvider>
-    </ChatExpansionTestProviders>,
+      <TabHostProvider hostId={TAB_HOST_ID}>{children}</TabHostProvider>
+    </ChatExpansionTestProviders>
   );
+}
+
+// A wrapper option, not an inline tree, so `rerender` keeps the providers and
+// updates the row in place.
+function render(ui: ReactNode) {
+  return rtlRender(ui, { wrapper: TestProviders });
 }
 
 // Cross-task opens go through the top-level task navigation seam
@@ -242,23 +246,8 @@ function expectCrossTaskActivation(node: {
   expect(tileNavigationMocks.openTile).not.toHaveBeenCalled();
 }
 
-// The one host read the real `useA2AMessagePeer` makes for a cross-task sender.
-const peerRpc = vi.hoisted(() => ({
-  peer: null as AgentMessagePeer | null,
-}));
-
 vi.mock("@/hooks/host/use-host-query", () => ({
-  useHostQuery: (input: {
-    readonly method: string;
-    readonly options: { readonly enabled: boolean };
-  }) => ({
-    data:
-      input.method === "agent.resolveMessagePeer" &&
-      input.options.enabled &&
-      peerRpc.peer !== null
-        ? { peer: peerRpc.peer }
-        : undefined,
-  }),
+  useHostQuery: () => ({ data: undefined }),
 }));
 
 vi.mock("@/lib/epic-selectors", () => ({
@@ -1083,7 +1072,14 @@ describe("<UserMessageBody /> agent messages", () => {
       // The fixture lays out no scroll range, so the target clamps to it. The
       // reveal writes the offset, so it announces `cause: "offset"`.
       expect(moves).toEqual([
-        { from: 300, fromEnd: 0, to: 436, intended: 0, cause: "offset" },
+        {
+          from: 300,
+          fromEnd: 0,
+          to: 436,
+          intended: 0,
+          cause: "offset",
+          source: "app",
+        },
       ]);
       expect(scrollTo).not.toHaveBeenCalledWith(
         expect.objectContaining({ top: 620 - 500 + 16 }),
@@ -1200,7 +1196,7 @@ describe("<UserMessageBody /> agent messages", () => {
     ]);
   });
 
-  // A storable PNG paste reads `file.arrayBuffer()` and `putImage`s the
+  // A storable PNG paste reads `file.arrayBuffer()` and `LandingImageWrite.put`s the
   // bytes; `FileReader` is not involved on any paste path any more. The
   // "blocked until it finishes" contract still holds; only the mechanism under
   // it changed, so the delay is injected at `arrayBuffer()`.
@@ -1231,7 +1227,7 @@ describe("<UserMessageBody /> agent messages", () => {
     // updates - and asserting the second synchronously after awaiting the
     // first raced the gap. That gap is real and correct: the button must stay
     // disabled until ingest has genuinely settled, which includes the
-    // `putImage` write, not just the byte read.
+    // `LandingImageWrite.put` write, not just the byte read.
     const readySend = await screen.findByRole("button", { name: "Send edit" });
     await waitFor(() => {
       expect(readySend.getAttribute("disabled")).toBeNull();
@@ -1505,26 +1501,13 @@ describe("<UserMessageBody /> agent messages", () => {
     const CROSS_ID = "agent-sender-cross";
 
     beforeEach(() => {
-      // The controller acknowledges a Tracy intent and commits its channel.
-      navigationMocks.activateTabIntent.mockImplementation((_nav, intent) => {
-        if (intent.kind === "tracy") {
-          useTracySurfaceStore.getState().selectChannel(intent.botId);
-        }
-        return true;
-      });
+      navigationMocks.activateTabIntent.mockImplementation(() => true);
       useSelectionAuthorityStore.setState({ effectiveHostId: TAB_HOST_ID });
     });
 
     afterEach(() => {
       navigationMocks.activateTabIntent.mockReset();
       navigationMocks.navigateToTabIntent.mockClear();
-      useTracySurfaceStore.setState({
-        open: false,
-        hostId: null,
-        botId: null,
-        visitedBotIds: [],
-      });
-      useBotTabLandingStore.setState({ byBotId: {} });
       peerMocks.byId = {};
       peerMocks.origins = [];
     });
@@ -1582,52 +1565,6 @@ describe("<UserMessageBody /> agent messages", () => {
       ).toEqual({ kind: "receipt", messageId: message.id });
     });
 
-    describe("a bot sender resolved by the host", () => {
-      afterEach(() => {
-        peerRpc.peer = null;
-        useStandaloneBotsStore.setState(EMPTY_DIRECTORY_STATE);
-      });
-
-      function renderTeamBotSender(directory: StandaloneBotsDirectory): void {
-        peerRpc.peer = {
-          epicId: TEAM_MAIN_BOT_ID,
-          agentId: CROSS_ID,
-          hostId: "host-2",
-          title: "Tracy",
-          surface: "gui",
-          bot: { botId: TEAM_MAIN_BOT_ID, title: "Tracy" },
-        };
-        useStandaloneBotsStore.setState({ directory, settled: true });
-        render(
-          <ChatContainerContext value="epic-1">
-            <ChatTranscriptProvider
-              value={{
-                chatId: "chat-1",
-                hostId: "host-1",
-                payerHostId: "host-1",
-              }}
-            >
-              <UserMessageBody actions={null} message={crossMessage(null)} />
-            </ChatTranscriptProvider>
-          </ChatContainerContext>,
-        );
-      }
-
-      it("places a team's bot by its environment when two main bots are visible", () => {
-        renderTeamBotSender(TWO_MAIN_BOTS_DIRECTORY);
-
-        expect(
-          screen.getByRole("button", { name: "Tracy · traycerai" }),
-        ).toBeTruthy();
-      });
-
-      it("keeps a team's bot to its name when it is the only main bot", () => {
-        renderTeamBotSender(ONE_TEAM_MAIN_BOT_DIRECTORY);
-
-        expect(screen.getByRole("button", { name: "Tracy" })).toBeTruthy();
-      });
-    });
-
     describe("the sender's picture in the card's header", () => {
       function senderHeader(): HTMLElement {
         const header = screen.getByText("Received message").parentElement;
@@ -1635,78 +1572,30 @@ describe("<UserMessageBody /> agent messages", () => {
         return header;
       }
 
-      function resolveSender(bot: { botId: string; title: string } | null) {
+      function resolveSender() {
         peerMocks.byId[CROSS_ID] = {
           epicId: "epic-2",
           agentId: CROSS_ID,
           hostId: "host-2",
           title: "Cross Task Sender",
           surface: "gui",
-          bot,
+          bot: null,
         };
         render(<UserMessageBody actions={null} message={crossMessage(null)} />);
       }
 
       it("is the robot glyph for an agent sender", () => {
-        resolveSender(null);
+        resolveSender();
 
         const picture = within(senderHeader()).getByTestId("a2a-peer-picture");
-        expect(picture.getAttribute("data-peer")).toBe("agent");
         expect(picture.querySelector("svg.lucide-bot")).not.toBeNull();
-        expect(renderedMascotPaths(picture)).toEqual([]);
-      });
-
-      it("is the bot's own 16px mascot for a bot sender, not the robot glyph", () => {
-        resolveSender({ botId: "bot-1", title: "Release bot" });
-
-        const picture = within(senderHeader()).getByTestId("a2a-peer-picture");
-        expect(picture.getAttribute("data-peer")).toBe("bot");
-        expect(renderedMascotPaths(picture)).toEqual(
-          mascotPathsAt("bot-1", false, 16),
-        );
-        expect(drawsRobotGlyph(picture)).toBe(false);
       });
 
       it("replaces the inbox icon the header carried", () => {
-        resolveSender(null);
+        resolveSender();
 
         expect(senderHeader().querySelector("svg.lucide-inbox")).toBeNull();
       });
-    });
-
-    it("opens a bot sender's channel on the window host, landing on the session, and parks no transcript jump", () => {
-      peerMocks.byId[CROSS_ID] = {
-        epicId: "bot-1",
-        agentId: CROSS_ID,
-        hostId: "host-2",
-        title: "Release bot",
-        surface: "gui",
-        bot: { botId: "bot-1", title: "Release bot" },
-      };
-      render(<UserMessageBody actions={null} message={crossMessage(null)} />);
-
-      fireEvent.click(screen.getByRole("button", { name: "Release bot" }));
-
-      expect(useTracySurfaceStore.getState()).toMatchObject({
-        open: true,
-        hostId: TAB_HOST_ID,
-        botId: "bot-1",
-      });
-      expect(navigationMocks.activateTabIntent).toHaveBeenCalledTimes(1);
-      expect(navigationMocks.activateTabIntent).toHaveBeenCalledWith(
-        navigationMocks.navigate,
-        { kind: "tracy", botId: "bot-1" },
-        expect.anything(),
-      );
-      expect(navigationMocks.navigateToTabIntent).not.toHaveBeenCalled();
-      expect(useBotTabLandingStore.getState().byBotId["bot-1"]).toEqual({
-        kind: "sender",
-        chatId: CROSS_ID,
-      });
-      expect(useChatTranscriptJumpStore.getState().requestsByChatId).toEqual(
-        {},
-      );
-      expect(tileNavigationMocks.openTile).not.toHaveBeenCalled();
     });
 
     it("renders the stamped title as plain text when the peer cannot be resolved", () => {
@@ -1978,7 +1867,7 @@ describe("<UserMessageBody /> agent messages", () => {
           title: "Images were not copied",
           message: null,
           code: null,
-          source: "Chat message",
+          source: "Message",
         },
       );
     } finally {
@@ -2155,6 +2044,7 @@ function editingUserActions(content: JsonContent): ChatMessageUserActions {
     enabled: true,
     confirmingDelete: false,
     editing: {
+      isActive: true,
       initialContent: content,
       currentContent: content,
       pending: false,
@@ -2164,6 +2054,7 @@ function editingUserActions(content: JsonContent): ChatMessageUserActions {
       mentionRoots: [],
       fallbackToGlobalMentionRoots: true,
       currentEpicId: "epic-1",
+      currentChatId: "chat-1",
       onSnapshot: () => undefined,
       onSubmit: () => undefined,
       onCancel: () => undefined,
@@ -2418,75 +2309,103 @@ function deliveryUserActions(
   };
 }
 
-describe("<UserMessageBody /> message delivery footer", () => {
+const NO_BACKGROUND_TOOL_BLOCK_IDS: ReadonlySet<string> = new Set();
+
+function renderUserRow(
+  message: ChatMessageModel,
+  actions: ChatMessageUserActions | null,
+): void {
+  render(
+    <ChatMessage
+      message={message}
+      actions={actions}
+      backgroundToolBlockIds={NO_BACKGROUND_TOOL_BLOCK_IDS}
+      nextStepActions={null}
+    />,
+  );
+}
+
+describe("<ChatMessage /> delivery status in the sender overline", () => {
   afterEach(() => {
     cleanup();
   });
 
-  it("pending: shows a 'Sending' status with a spinner", () => {
-    render(
-      <UserMessageBody
+  const prompt = plainUserMessage("Fix the copy button");
+
+  it("pending: the overline reads 'Sending' in place of the time", () => {
+    renderUserRow(prompt, deliveryUserActions("pending"));
+    screen.getByText("You - Sending");
+    expect(screen.queryByTestId("chat-message-timestamp")).toBeNull();
+  });
+
+  it("preparing: the overline reads 'Setting up' in place of the time", () => {
+    renderUserRow(prompt, deliveryUserActions("preparing"));
+    screen.getByText("You - Setting up");
+    expect(screen.queryByTestId("chat-message-timestamp")).toBeNull();
+  });
+
+  it("a local copy the host has also accepted shows its status once", () => {
+    renderUserRow(
+      { ...prompt, statusLabel: "Sending" },
+      deliveryUserActions("pending"),
+    );
+    screen.getByText("You - Sending");
+    // The one other "Sending" is the row's hidden announcement, not a footer.
+    expect(screen.getAllByText("Sending")).toEqual([
+      screen.getByRole("status"),
+    ]);
+  });
+
+  it("announces a change of status from the same live region", () => {
+    const { rerender } = render(
+      <ChatMessage
+        message={prompt}
         actions={deliveryUserActions("pending")}
-        message={plainUserMessage("Fix the copy button")}
+        backgroundToolBlockIds={NO_BACKGROUND_TOOL_BLOCK_IDS}
+        nextStepActions={null}
       />,
     );
-    expect(screen.getByRole("status").textContent).toContain("Sending");
-  });
+    const region = screen.getByRole("status");
+    expect(region.textContent).toBe("Sending");
 
-  it("preparing: shows a 'Setting up' status with a spinner", () => {
-    render(
-      <UserMessageBody
+    rerender(
+      <ChatMessage
+        message={prompt}
         actions={deliveryUserActions("preparing")}
-        message={plainUserMessage("Fix the copy button")}
+        backgroundToolBlockIds={NO_BACKGROUND_TOOL_BLOCK_IDS}
+        nextStepActions={null}
       />,
     );
-    expect(screen.getByRole("status").textContent).toContain("Setting up");
+    expect(screen.getByRole("status")).toBe(region);
+    expect(region.textContent).toBe("Setting up");
   });
 
-  it("renders no footer once the row has started (an ordinary, resolved actions object)", () => {
-    render(
-      <UserMessageBody
-        actions={displayUserActions({
-          onEdit: () => undefined,
-          onDeleteRequest: () => undefined,
-        })}
-        message={plainUserMessage("Fix the copy button")}
-      />,
+  it("a started row shows its time and no status", () => {
+    renderUserRow(
+      prompt,
+      displayUserActions({
+        onEdit: () => undefined,
+        onDeleteRequest: () => undefined,
+      }),
     );
-    expect(screen.queryByRole("status")).toBeNull();
-  });
-
-  it("renders no footer for a row with no delivery view at all (actions: null)", () => {
-    render(
-      <UserMessageBody
-        actions={null}
-        message={plainUserMessage("Fix the copy button")}
-      />,
-    );
-    expect(screen.queryByRole("status")).toBeNull();
+    screen.getByText("You");
+    expect(screen.getAllByTestId("chat-message-timestamp")).toHaveLength(1);
   });
 
   it("a delivering row hides Edit/Delete but keeps Copy available", () => {
-    render(
-      <UserMessageBody
-        actions={deliveryUserActions("pending")}
-        message={plainUserMessage("Fix the copy button")}
-      />,
-    );
+    renderUserRow(prompt, deliveryUserActions("pending"));
     expect(screen.queryByLabelText("Edit message")).toBeNull();
     expect(screen.queryByLabelText("Delete message")).toBeNull();
     screen.getByLabelText("Copy message");
   });
 
   it("Edit and Delete return once the row has started", () => {
-    render(
-      <UserMessageBody
-        actions={displayUserActions({
-          onEdit: () => undefined,
-          onDeleteRequest: () => undefined,
-        })}
-        message={plainUserMessage("Fix the copy button")}
-      />,
+    renderUserRow(
+      prompt,
+      displayUserActions({
+        onEdit: () => undefined,
+        onDeleteRequest: () => undefined,
+      }),
     );
     screen.getByLabelText("Edit message");
     screen.getByLabelText("Delete message");
@@ -2494,7 +2413,7 @@ describe("<UserMessageBody /> message delivery footer", () => {
   });
 });
 
-describe("<UserMessageBody /> delivery footer beside the worktree setup card", () => {
+describe("<ChatMessage /> delivery status beside the worktree setup card", () => {
   afterEach(() => {
     cleanup();
   });
@@ -2544,15 +2463,13 @@ describe("<UserMessageBody /> delivery footer beside the worktree setup card", (
     phase: ChatMessageDeliveryPhase,
     transcript: ReadonlyArray<ChatMessageModel>,
   ): void {
-    render(
-      <UserMessageBody
-        actions={deliveringUserMessageActionsFor(
-          phase,
-          transcriptShowsSetupCard(transcript),
-          transcriptShowsWorkingRow(transcript),
-        )}
-        message={openingPrompt}
-      />,
+    renderUserRow(
+      openingPrompt,
+      deliveringUserMessageActionsFor(
+        phase,
+        transcriptShowsSetupCard(transcript),
+        transcriptShowsWorkingRow(transcript),
+      ),
     );
   }
 
@@ -2561,8 +2478,8 @@ describe("<UserMessageBody /> delivery footer beside the worktree setup card", (
       setupCardRow("setting-up"),
       openingPrompt,
     ]);
-    expect(screen.queryByRole("status")).toBeNull();
-    expect(screen.queryByText("Setting up")).toBeNull();
+    screen.getByText("You");
+    expect(screen.queryByText(/Setting up/)).toBeNull();
     expect(screen.queryByLabelText("Edit message")).toBeNull();
     expect(screen.queryByLabelText("Delete message")).toBeNull();
     screen.getByLabelText("Copy message");
@@ -2570,7 +2487,7 @@ describe("<UserMessageBody /> delivery footer beside the worktree setup card", (
 
   it("pending with the setup card showing: still reads 'Sending'", () => {
     renderOpeningPrompt("pending", [setupCardRow("setting-up"), openingPrompt]);
-    expect(screen.getByRole("status").textContent).toContain("Sending");
+    screen.getByText("You - Sending");
   });
 
   // A ready card no longer spins. The pre-turn "Working…" row shows the wait
@@ -2578,27 +2495,26 @@ describe("<UserMessageBody /> delivery footer beside the worktree setup card", (
   // no status of its own.
   it("preparing beside a ready setup card: still no 'Setting up' status", () => {
     renderOpeningPrompt("preparing", [setupCardRow("ready"), openingPrompt]);
-    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByText(/Setting up/)).toBeNull();
   });
 
   it("preparing with no setup card: keeps its 'Setting up' status", () => {
     renderOpeningPrompt("preparing", [openingPrompt]);
-    expect(screen.getByRole("status").textContent).toContain("Setting up");
+    screen.getByText("You - Setting up");
   });
 
   // No card at all, only the send's own pre-turn "Working…" row under the
   // prompt: that row already shows the wait.
   it("preparing with the working row showing: no 'Setting up' status, Copy only", () => {
     renderOpeningPrompt("preparing", [openingPrompt, workingRow()]);
-    expect(screen.queryByRole("status")).toBeNull();
-    expect(screen.queryByText("Setting up")).toBeNull();
+    expect(screen.queryByText(/Setting up/)).toBeNull();
     expect(screen.queryByLabelText("Edit message")).toBeNull();
     screen.getByLabelText("Copy message");
   });
 
   it("pending with the working row showing: still reads 'Sending'", () => {
     renderOpeningPrompt("pending", [openingPrompt, workingRow()]);
-    expect(screen.getByRole("status").textContent).toContain("Sending");
+    screen.getByText("You - Sending");
   });
 });
 
@@ -2625,21 +2541,20 @@ describe("<ChatMessage /> sender overline timestamp", () => {
   });
 
   // Paired with the test above: same fixture, only `statusLabel` flipped to
-  // "Pending" - the one status label a user row ever carries
-  // (`statusLabel === null` is the exact queued gate in chat-message.tsx). A
-  // queued row has not been sent yet, so it leads with the status instead of
-  // a send time it does not have.
-  it("renders no timestamp on a queued (Pending) YOU row", () => {
+  // "Sending" - the label the local copy of an unstored send carries. It has
+  // not reached the model yet, so it leads with the status instead of a send
+  // time it does not have.
+  it("renders no timestamp on a local (Sending) YOU row", () => {
     render(
       <ChatMessage
-        message={{ ...plainUserMessage("Status?"), statusLabel: "Pending" }}
+        message={{ ...plainUserMessage("Status?"), statusLabel: "Sending" }}
         actions={null}
         backgroundToolBlockIds={EMPTY_BACKGROUND_TOOL_BLOCK_IDS}
         nextStepActions={null}
       />,
     );
 
-    screen.getByText("You - Pending");
+    screen.getByText("You - Sending");
     expect(screen.queryByTestId("chat-message-timestamp")).toBeNull();
   });
 
@@ -2789,7 +2704,7 @@ describe("<UserMessageBody /> inline edit, a file dropped from the desktop", () 
         description:
           "Files can't be added while editing. Send them in a new message.",
       },
-      expect.objectContaining({ source: "Chat composer" }),
+      expect.objectContaining({ source: "Composer" }),
     );
     expect(editor.textContent).not.toContain(REPORT_PATH);
   });
@@ -2808,5 +2723,413 @@ describe("<UserMessageBody /> inline edit, a file dropped from the desktop", () 
       expect(editor.textContent).toContain(REPORT_PATH);
     });
     expect(reportableErrorToastMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("<UserMessageBody /> in a bot's conversation, with the Detailed view off", () => {
+  const SCOPE: CourierChatScope = {
+    taskId: "task-1",
+    chatId: "bot-1",
+    hostId: TAB_HOST_ID,
+    botChatId: "bot-1",
+    botName: "Deploy bot",
+    canCreateThread: false,
+  };
+
+  beforeEach(() => {
+    openEpicHandleMocks.handle = {
+      store: createStore(() => ({
+        chats: { byId: {}, allIds: [] },
+        hasAttachmentBytes: openEpicHandleMocks.hasAttachmentBytes,
+        readAttachmentBytes: openEpicHandleMocks.readAttachmentBytes,
+      })),
+    };
+  });
+
+  afterEach(() => {
+    cleanup();
+    openEpicHandleMocks.handle = null;
+  });
+
+  /** The message in a bot's conversation, the bubble view on or off. */
+  function Conversation(props: {
+    readonly bubbles: boolean;
+    readonly children: ReactNode;
+  }): ReactNode {
+    return (
+      <CourierSkinContext value={props.bubbles}>
+        <CourierChatScopeContext value={SCOPE}>
+          {props.children}
+        </CourierChatScopeContext>
+      </CourierSkinContext>
+    );
+  }
+
+  function openMore(): void {
+    // Radix's DropdownMenuTrigger opens on pointerdown, not the click event.
+    fireEvent.pointerDown(screen.getByRole("button", { name: "More" }), {
+      button: 0,
+    });
+  }
+
+  function menuItemNames(): ReadonlyArray<string> {
+    return screen.queryAllByRole("menuitem").map((item) => item.textContent);
+  }
+
+  it("offers Copy text and no Edit or Delete under More, even while the message can be changed", () => {
+    render(
+      <Conversation bubbles>
+        <UserMessageBody
+          actions={displayUserActions({
+            onEdit: () => undefined,
+            onDeleteRequest: () => undefined,
+          })}
+          message={plainUserMessage("Investigate this failure.")}
+        />
+      </Conversation>,
+    );
+
+    expect(
+      screen.queryByRole("button", { name: "Message actions" }),
+    ).toBeNull();
+    screen.getByRole("button", { name: "Reply" });
+    openMore();
+    expect(menuItemNames()).toEqual(["Copy text"]);
+  });
+
+  it("draws no More for a message with nothing to copy", () => {
+    // Attachments only, with no text and no structured content: its copy
+    // text is empty. (A structured image is copied under its chip's label.)
+    render(
+      <Conversation bubbles>
+        <UserMessageBody
+          actions={displayUserActions({
+            onEdit: () => undefined,
+            onDeleteRequest: () => undefined,
+          })}
+          message={{
+            ...plainUserMessage(""),
+            structuredContent: null,
+            attachments: [imageAttachment("screenshot.png")],
+          }}
+        />
+      </Conversation>,
+    );
+
+    screen.getByRole("button", { name: "Reply" });
+    expect(screen.queryByRole("button", { name: "More" })).toBeNull();
+  });
+
+  it("offers a message the host has not accepted yet no Edit or Delete", () => {
+    render(
+      <Conversation bubbles>
+        <UserMessageBody
+          actions={displayUserActions({
+            onEdit: () => undefined,
+            onDeleteRequest: () => undefined,
+          })}
+          message={{
+            ...plainUserMessage("Investigate this failure."),
+            statusLabel: "Sending",
+          }}
+        />
+      </Conversation>,
+    );
+
+    screen.getByText("Sending…");
+    openMore();
+    expect(menuItemNames()).toEqual(["Copy text"]);
+  });
+
+  // The label a local send carries is whatever the transcript's producer gives
+  // it, so the row comes from `useRenderedMessages`, not from a literal here.
+  it("draws the product's own unaccepted local send as Sending…, fainter, with More only", () => {
+    const send = unacceptedLocalSend({
+      messageId: "message-sending",
+      text: "Investigate this failure.",
+      timestamp: 1,
+    });
+
+    render(
+      <Conversation bubbles>
+        <UserMessageBody actions={null} message={send} />
+      </Conversation>,
+    );
+
+    screen.getByText("Sending…");
+    expect(document.querySelector(".opacity-55")).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Reply" })).toBeNull();
+    openMore();
+    expect(menuItemNames()).toEqual(["Copy text"]);
+  });
+
+  it("draws a stored message the host is setting up as Setting up…, not fainter, and keeps Reply", () => {
+    render(
+      <Conversation bubbles>
+        <UserMessageBody
+          actions={deliveryUserActions("preparing")}
+          message={plainUserMessage("Investigate this failure.")}
+        />
+      </Conversation>,
+    );
+
+    screen.getByText("Setting up…");
+    expect(document.querySelector(".opacity-55")).toBeNull();
+    screen.getByRole("button", { name: "Reply" });
+  });
+
+  it("draws a stored message the host has not started as Sending…, not fainter, and keeps Reply", () => {
+    render(
+      <Conversation bubbles>
+        <UserMessageBody
+          actions={deliveryUserActions("pending")}
+          message={plainUserMessage("Investigate this failure.")}
+        />
+      </Conversation>,
+    );
+
+    screen.getByText("Sending…");
+    expect(document.querySelector(".opacity-55")).toBeNull();
+    screen.getByRole("button", { name: "Reply" });
+  });
+
+  it("draws an ordinary message with no status mark and not fainter", () => {
+    render(
+      <Conversation bubbles>
+        <UserMessageBody
+          actions={null}
+          message={plainUserMessage("Investigate this failure.")}
+        />
+      </Conversation>,
+    );
+
+    expect(screen.queryByText(/…$/u)).toBeNull();
+    expect(document.querySelector(".opacity-55")).toBeNull();
+    screen.getByRole("button", { name: "Reply" });
+  });
+
+  it("shows no confirm or edit for a delete the Detailed view left waiting, and the Detailed view still has it", () => {
+    const onDeleteConfirm = vi.fn();
+    const actions: ChatMessageUserActions = {
+      ...displayUserActions({
+        onEdit: () => undefined,
+        onDeleteRequest: () => undefined,
+      }),
+      confirmingDelete: true,
+      onDeleteConfirm,
+    };
+    const message = plainUserMessage("Investigate this failure.");
+    const { rerender } = render(
+      <Conversation bubbles={false}>
+        <UserMessageBody actions={actions} message={message} />
+      </Conversation>,
+    );
+    screen.getByRole("button", { name: "Confirm delete" });
+
+    const wrap = (bubbles: boolean): ReactNode => (
+      <ChatExpansionTestProviders tileInstanceId="user-body-test-tile">
+        <TabHostProvider hostId={TAB_HOST_ID}>
+          <Conversation bubbles={bubbles}>
+            <UserMessageBody actions={actions} message={message} />
+          </Conversation>
+        </TabHostProvider>
+      </ChatExpansionTestProviders>
+    );
+    rerender(wrap(true));
+    expect(screen.queryByRole("button", { name: "Confirm delete" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel delete" })).toBeNull();
+    openMore();
+    expect(menuItemNames()).toEqual(["Copy text"]);
+
+    rerender(wrap(false));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm delete" }));
+    expect(onDeleteConfirm).toHaveBeenCalledTimes(1);
+    screen.getByRole("button", { name: "Cancel delete" });
+  });
+
+  it("shows no editor for an edit in progress while the bubble view is on, and the edit is there again in the Detailed view", () => {
+    const actions = editingUserActions(STRUCTURED_USER_CONTENT);
+    const message = plainUserMessage("Investigate this failure.");
+    const wrap = (bubbles: boolean): ReactNode => (
+      <ChatExpansionTestProviders tileInstanceId="user-body-test-tile">
+        <TabHostProvider hostId={TAB_HOST_ID}>
+          <Conversation bubbles={bubbles}>
+            <UserMessageBody actions={actions} message={message} />
+          </Conversation>
+        </TabHostProvider>
+      </ChatExpansionTestProviders>
+    );
+    const { rerender } = rtlRender(wrap(false));
+    screen.getByRole("button", { name: "Send edit" });
+
+    rerender(wrap(true));
+    expect(screen.queryByRole("button", { name: "Send edit" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Edit message" })).toBeNull();
+    openMore();
+    expect(menuItemNames()).toEqual(["Copy text"]);
+
+    rerender(wrap(false));
+    screen.getByRole("button", { name: "Send edit" });
+  });
+
+  it("still offers Edit and Delete for the same message in the Detailed view", () => {
+    const onEdit = vi.fn();
+    render(
+      <Conversation bubbles={false}>
+        <UserMessageBody
+          actions={displayUserActions({
+            onEdit,
+            onDeleteRequest: () => undefined,
+          })}
+          message={plainUserMessage("Investigate this failure.")}
+        />
+      </Conversation>,
+    );
+
+    expect(screen.queryByRole("button", { name: "More" })).toBeNull();
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: "Message actions" }),
+      { button: 0 },
+    );
+    screen.getByRole("menuitem", { name: "Delete" });
+    fireEvent.keyDown(screen.getByRole("menuitem", { name: "Edit" }), {
+      key: "Enter",
+    });
+    expect(onEdit).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("<UserMessageBody /> inline edit focus activity", () => {
+  afterEach(() => {
+    cleanup();
+    resetPrimaryFocusCoordinatorForTests();
+  });
+
+  it("does not steal registered-active focus from a split partner when its tile is inactive inside a focused surface", async () => {
+    const actions = editingUserActions(INLINE_EDIT_INITIAL_CONTENT);
+    const baseEditing = actions.editing;
+    if (baseEditing === null) throw new Error("expected editing actions");
+
+    render(
+      <PaneFocusProbeContext.Provider value={() => true}>
+        <TooltipProvider>
+          <UserMessageBody
+            actions={{
+              ...actions,
+              editing: { ...baseEditing, isActive: false },
+            }}
+            message={{
+              ...plainUserMessage("Edit this message"),
+              structuredContent: INLINE_EDIT_INITIAL_CONTENT,
+            }}
+          />
+        </TooltipProvider>
+      </PaneFocusProbeContext.Provider>,
+    );
+
+    const inlineEditor = await screen.findByRole("textbox", {
+      name: "Edit message",
+    });
+
+    const activePaneComposer = document.createElement("textarea");
+    document.body.append(activePaneComposer);
+    const activePaneFocus = vi.fn();
+    const unregisterPartner = registerComposerFocus(
+      "active-split-pane-composer",
+      {
+        focus: (isCurrent) => {
+          activePaneFocus();
+          if (isCurrent()) activePaneComposer.focus();
+        },
+        containsActiveElement: (activeElement) =>
+          activeElement === activePaneComposer,
+        isEligible: () => activePaneComposer.isConnected,
+      },
+      true,
+      () => true,
+    );
+
+    try {
+      expect(focusRegisteredActiveComposer()).toBe(true);
+      expect(activePaneFocus).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(activePaneComposer);
+      expect(document.activeElement).not.toBe(inlineEditor);
+      expect(
+        composerPickerMocks.useComposerPickerItems,
+      ).toHaveBeenLastCalledWith(expect.objectContaining({ isActive: false }));
+    } finally {
+      unregisterPartner();
+      activePaneComposer.remove();
+    }
+  });
+
+  it("dismisses an active mention suggestion session when the inline editor loses tile activity", async () => {
+    const user = userEvent.setup();
+    const actions = editingUserActions(INLINE_EDIT_INITIAL_CONTENT);
+    const baseEditing = actions.editing;
+    if (baseEditing === null) throw new Error("expected editing actions");
+
+    const treeFor = (isActive: boolean) => (
+      <ChatExpansionTestProviders tileInstanceId="user-body-test-tile">
+        <TabHostProvider hostId={TAB_HOST_ID}>
+          <PaneFocusProbeContext.Provider value={() => true}>
+            <TooltipProvider>
+              <UserMessageBody
+                actions={{
+                  ...actions,
+                  editing: { ...baseEditing, isActive },
+                }}
+                message={{
+                  ...plainUserMessage("Edit this message"),
+                  structuredContent: INLINE_EDIT_INITIAL_CONTENT,
+                }}
+              />
+            </TooltipProvider>
+          </PaneFocusProbeContext.Provider>
+        </TabHostProvider>
+      </ChatExpansionTestProviders>
+    );
+
+    const view = rtlRender(treeFor(true));
+    const inlineEditor = await screen.findByRole("textbox", {
+      name: "Edit message",
+    });
+
+    const pickerCall =
+      composerPickerMocks.useComposerPickerItems.mock.calls.at(-1);
+    if (pickerCall === undefined) throw new Error("expected picker items call");
+    const pickerStore = pickerCall[0].pickerStore;
+
+    await user.click(inlineEditor);
+    await user.type(inlineEditor, " @read");
+
+    await waitFor(() => {
+      expect(pickerStore.getState().open).toBe(true);
+      expect(pickerStore.getState().query).toBe("read");
+    });
+    expect(inlineEditor.querySelector("[data-decoration-id]")).not.toBeNull();
+
+    view.rerender(treeFor(false));
+
+    await waitFor(() => {
+      expect(pickerStore.getState().open).toBe(false);
+    });
+    expect(inlineEditor.querySelector("[data-decoration-id]")).toBeNull();
+
+    view.rerender(treeFor(true));
+    await user.click(inlineEditor);
+    await user.type(inlineEditor, "me");
+
+    // The previous @read session exited cleanly, so continuing that word must
+    // not drive onUpdate against the closed picker store, and a new @ trigger
+    // opens a fresh mention session.
+    expect(pickerStore.getState().open).toBe(false);
+    expect(pickerStore.getState().query).not.toBe("readme");
+
+    await user.type(inlineEditor, " @next");
+    await waitFor(() => {
+      expect(pickerStore.getState().open).toBe(true);
+      expect(pickerStore.getState().query).toBe("next");
+    });
   });
 });

@@ -35,6 +35,8 @@ import {
 } from "@/stores/chats/chat-usage-dialog-store";
 import { cn } from "@/lib/utils";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import { chatNoun } from "@/lib/display-title";
 
 type UsageSummaryQueryResult = UseQueryResult<
   UsageSummaryResponse,
@@ -78,6 +80,8 @@ export function ChatUsageDialog(): ReactNode {
         // released "host picks the reader" behavior. Stated rather than
         // defaulted; see `buildUsageSummaryRequest`.
         plane: null,
+        // A chat's usage is every owner's the viewer can read in it.
+        owner: null,
       }),
     [target],
   );
@@ -116,15 +120,17 @@ function ChatUsageDialogBody(props: {
 }): ReactNode {
   const { target, query } = props;
   const [drilldownOpen, setDrilldownOpen] = useState(false);
+  const noun = chatNoun(useChatTitleKind(target.chatId));
 
   return (
     <UsageDialogFrame
       title={`Usage — ${target.chatTitle}`}
-      description="Cost and token usage for this chat's full history."
+      description={`Cost and token usage for this ${noun}'s full history.`}
       headerControls={null}
       footer={null}
     >
       <ChatUsageDialogContent
+        noun={noun}
         hostId={target.hostId}
         query={query}
         drilldownOpen={drilldownOpen}
@@ -135,6 +141,8 @@ function ChatUsageDialogBody(props: {
 }
 
 function ChatUsageDialogContent(props: {
+  /** What the chat is called: "bot", "thread" or "agent". */
+  readonly noun: string;
   readonly hostId: string;
   readonly query: UsageSummaryQueryResult;
   readonly drilldownOpen: boolean;
@@ -164,7 +172,7 @@ function ChatUsageDialogContent(props: {
     return (
       <UsageDialogEmpty
         headline="No usage recorded"
-        hint="Turns in this chat haven't reported any usage yet."
+        hint={`Turns in this ${props.noun} haven't reported any usage yet.`}
         // Same qualification the loaded branch's figure carries: on the local
         // plane "no usage" is a claim about this machine only.
         note={servedByScopeNote(servedBy, null)}

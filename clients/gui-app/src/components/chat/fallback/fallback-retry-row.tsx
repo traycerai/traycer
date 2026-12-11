@@ -93,6 +93,7 @@ export function FallbackRetryRow({
               <LivePulse
                 size="xs"
                 tone="active"
+                running
                 ariaLabel="Retrying"
                 className={undefined}
               />

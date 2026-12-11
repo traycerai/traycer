@@ -1,24 +1,30 @@
 import { z } from "zod";
 import type { EnvironmentMovePersonal } from "@traycer/protocol/host/environment/move-contracts";
+import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { PATH_ID_PATTERN } from "../host-client/path-id";
+import { profileRecordsSessionResponseSchema } from "../host-client/profile-record-actions";
 import { readConfigurationItems } from "./configuration-settings";
 import { listSecrets } from "./configuration-secrets";
 import {
+  errorBodyCode,
   type EnvironmentCloud,
   parseSettings,
   sendSettings,
 } from "./environment-cloud";
 
-/**
- * Whether Personal holds any secret, never a secret's declaration. The computer
- * draws the sheet from this and never reads Personal; authn decides each row.
- */
-export type PersonalForMove = NonNullable<EnvironmentMovePersonal>;
+/** The app's read for the Move sheet, including only the IDs of live provider keys. */
+export interface PersonalForMove {
+  readonly personal: NonNullable<EnvironmentMovePersonal>;
+  readonly providerKeysInUse?: ProviderId[];
+}
 
 export const PERSONAL_FOR_MOVE_MAX_ITEMS = 4096;
 
-/** `auto_policy` is a setting of the configuration, not a row a move compares. */
-const NOT_COMPARED_KINDS: ReadonlySet<string> = new Set(["auto_policy"]);
+/** Neither auto policy nor local skills are rows a move compares. */
+const NOT_COMPARED_KINDS: ReadonlySet<string> = new Set([
+  "auto_policy",
+  "skill",
+]);
 
 const environmentMeSchema = z.object({
   environmentId: z.string().regex(PATH_ID_PATTERN),
@@ -36,15 +42,33 @@ export async function readPersonalForMove(
       await sendSettings(cloud, "GET", "api/v3/environments/me", null),
       environmentMeSchema,
     );
-    const [read, secrets] = await Promise.all([
-      readConfigurationItems(cloud, environmentId),
+    const [read, secrets, records] = await Promise.all([
+      readConfigurationItems(cloud, environmentId, []),
       listSecrets(cloud, environmentId),
+      sendSettings(
+        cloud,
+        "GET",
+        `api/v3/environments/${encodeURIComponent(environmentId)}/profile-records`,
+        null,
+      ),
     ]);
     const items = read.items
       .filter((item) => !NOT_COMPARED_KINDS.has(item.kind))
       .map(({ kind, key, os, value }) => ({ kind, key, os, value }));
-    if (items.length > PERSONAL_FOR_MOVE_MAX_ITEMS) return null;
-    return { items, holdsSecrets: secrets.secrets.length > 0 };
+    if (items.length > PERSONAL_FOR_MOVE_MAX_ITEMS || !cloud.onOriginSignIn())
+      return null;
+    const personal = { items, holdsSecrets: secrets.secrets.length > 0 };
+    if (records.status === 404 && errorBodyCode(records.body) === null)
+      return { personal };
+    const list = parseSettings(records, profileRecordsSessionResponseSchema);
+    return {
+      personal,
+      providerKeysInUse: list.enabled
+        ? list.providerKeys
+            .filter((row) => row.state === "live")
+            .map((row) => row.providerId)
+        : [],
+    };
   } catch {
     return null;
   }

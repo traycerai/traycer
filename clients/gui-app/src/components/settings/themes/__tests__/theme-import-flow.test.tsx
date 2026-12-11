@@ -210,7 +210,7 @@ describe("theme import flow", () => {
     });
 
     const edited = useThemeLibraryStore.getState().themes[0];
-    useThemeLibraryStore.getState().saveTheme({
+    await useThemeLibraryStore.getState().saveTheme({
       ...edited,
       colors: { ...edited.colors, primary: "#123456ff" },
     });

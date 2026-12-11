@@ -8,16 +8,21 @@ import {
 } from "@traycer/protocol/host/registry";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
-import { readLeaseBearer } from "@traycer-clients/shared/auth/bearer-source";
+import {
+  readLeaseBearer,
+  type BearerLease,
+} from "@traycer-clients/shared/auth/bearer-source";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import {
   type RemoteHostDirectoryEntry,
   fetchRegisteredHostsViaHttp,
+  fetchRegisteredHostsViaHttpWithSignal,
   hostListItemToDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import {
-  HostRequestAbortedError,
+  HostTransportFailureError,
+  mayHaveReachedHost,
   type HostTransportEndpoint,
   type RequestOfMethod,
   type ResponseOfMethod,
@@ -26,23 +31,29 @@ import {
   createRemoteHostTransport,
   retireAllRemoteSessions,
 } from "@traycer-clients/shared/host-transport/remote/index";
+import type { RelayPassMintOutcome } from "@traycer-clients/shared/host-transport/remote/grant-client";
 import { opensReleasedWay } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { confirmRowWithin } from "@traycer-clients/shared/host-transport/row-confirmation";
-import { createWhatwgStreamWebSocketFactory } from "@traycer-clients/shared/host-transport/whatwg-stream-ws-factory";
+import { createCliStreamWebSocketFactory } from "./cli-websocket";
 import { CLI_CLIENT_IDENTITY } from "../cli-version";
 import { config } from "../config";
 import { CliError, cliError, CLI_ERROR_CODES } from "../runner/errors";
-import { createCliEnvironmentCloud } from "./cli-environment-cloud";
+import {
+  createTaskEnvironmentCloud,
+  type TaskBearerSender,
+} from "./cli-environment-cloud";
 import { acquireCliSignIn } from "./cli-host-tokens";
 import type { HostAuth } from "./host-auth";
 import {
   callHostRpcAtResolvedEndpoint,
   hostRpcToCliError,
+  hostRpcWroteNoRequest,
   isTransportFailureWithoutRefusal,
+  markWroteNoRequest,
   resolveEndpoint,
   type HostRpcDispatch,
 } from "./host-rpc";
-import { storedSignInAsAuthnTakesIt } from "./sign-in-environments";
+import { storedTaskSignInAsAuthnTakesIt } from "./sign-in-environments";
 
 export const HOST_CONNECT_WAIT_MS = 45_000;
 const HOST_POLL_MS = 1_000;
@@ -51,16 +62,34 @@ export interface TaskCloud {
   readonly authnBaseUrl: string;
   readonly user: AuthenticatedUser;
   readonly environment: EnvironmentCloud;
+  readonly sendTask: TaskBearerSender;
   bearer(): string;
+  synchronize(): Promise<"valid" | "transient" | "lost">;
+  bindLease(lease: BearerLease): void;
 }
 
 export async function readTaskCloud(auth: HostAuth): Promise<TaskCloud> {
-  const signed = await storedSignInAsAuthnTakesIt(auth, signInChanged);
-  const { cloud } = createCliEnvironmentCloud(signed.auth);
+  const initial = createTaskEnvironmentCloud(auth, auth.token);
+  const state = await initial.synchronize();
+  if (state === "lost") throw signInChanged();
+  if (state === "transient") throw signInUnavailable();
+  const token = initial.cloud.bearer.getBearerToken();
+  if (token === null || token.length === 0) throw signInChanged();
+  const signed = await storedTaskSignInAsAuthnTakesIt(
+    { ...auth, token },
+    signInChanged,
+    auth.token,
+  );
+  if (signed.user.user.id !== auth.userId) throw signInChanged();
+  const { cloud, synchronize, bindLease, sendTask } =
+    createTaskEnvironmentCloud(signed.auth, auth.token);
   return {
     authnBaseUrl: signed.auth.authnBaseUrl,
     user: signed.user,
     environment: cloud,
+    sendTask,
+    synchronize,
+    bindLease,
     bearer: () => {
       if (!cloud.onOriginSignIn()) throw signInChanged();
       const token = cloud.bearer.getBearerToken();
@@ -68,6 +97,22 @@ export async function readTaskCloud(auth: HostAuth): Promise<TaskCloud> {
       return token;
     },
   };
+}
+
+export async function checkedTaskBearer(cloud: TaskCloud): Promise<string> {
+  const state = await cloud.synchronize();
+  if (state === "lost") throw signInChanged();
+  if (state === "transient") throw signInUnavailable();
+  return cloud.bearer();
+}
+
+function signInUnavailable() {
+  return cliError({
+    code: CLI_ERROR_CODES.AUTH_NETWORK,
+    message: "traycer: couldn't read your computers. Try again.",
+    details: null,
+    exitCode: 1,
+  });
 }
 
 function signInChanged() {
@@ -82,12 +127,45 @@ function signInChanged() {
 export async function readTaskHosts(
   cloud: TaskCloud,
 ): Promise<readonly HostListItem[]> {
-  const answer = await fetchRegisteredHostsViaHttp(
-    cloud.authnBaseUrl,
-    cloud.bearer(),
-  );
-  cloud.bearer();
-  if (answer.kind === "unauthorized") throw signInChanged();
+  return readTaskHostsWithin(cloud, null);
+}
+
+class TaskDirectoryRefusal extends CliError {
+  constructor() {
+    const failure = signInChanged();
+    super({
+      code: failure.code,
+      message: failure.message,
+      details: failure.details,
+      exitCode: failure.exitCode,
+    });
+  }
+}
+
+async function readTaskHostsWithin(
+  cloud: TaskCloud,
+  signal: AbortSignal | null,
+): Promise<readonly HostListItem[]> {
+  const fetchHosts = (token: string) =>
+    signal === null
+      ? fetchRegisteredHostsViaHttp(cloud.authnBaseUrl, token)
+      : fetchRegisteredHostsViaHttpWithSignal(
+          cloud.authnBaseUrl,
+          token,
+          signal,
+        );
+  const answer = await cloud.sendTask({
+    signal,
+    bearer: null,
+    send: fetchHosts,
+    isUnauthorized: (result) =>
+      result.kind === "unauthorized" && result.status === 401,
+  });
+  await checkedTaskBearer(cloud);
+  if (answer.kind === "unauthorized") {
+    if (answer.status === 403) throw new TaskDirectoryRefusal();
+    throw signInChanged();
+  }
   if (answer.kind === "network-error") {
     throw cliError({
       code: CLI_ERROR_CODES.AUTH_NETWORK,
@@ -130,9 +208,10 @@ export async function waitForTaskHost(
   hostId: string,
 ): Promise<HostListItem> {
   const deadline = Date.now() + HOST_CONNECT_WAIT_MS;
+  const signal = AbortSignal.timeout(HOST_CONNECT_WAIT_MS);
   while (Date.now() < deadline) {
     try {
-      const row = (await readTaskHosts(cloud)).find(
+      const row = (await readTaskHostsWithin(cloud, signal)).find(
         (host) => host.hostId === hostId,
       );
       if (row?.status.connectivity === "connectable") return row;
@@ -217,7 +296,7 @@ export async function openTaskPlacement(
   const auth = {
     authnBaseUrl: cloud.authnBaseUrl,
     userId,
-    token: cloud.bearer(),
+    token: await checkedTaskBearer(cloud),
   };
   const local = await resolveEndpoint().catch(() => null);
   const createdBy =
@@ -230,12 +309,20 @@ export async function openTaskPlacement(
   const entry = hostListItemToDirectoryEntry(row, config.relayBaseUrl);
   const lifetime = new AbortController();
   const signIn = await acquireCliSignIn(auth, lifetime.signal);
+  try {
+    cloud.bindLease(signIn.lease);
+    await checkedTaskBearer(cloud);
+  } catch (error) {
+    lifetime.abort();
+    signIn.dispose();
+    throw error;
+  }
+  let signInLost = false;
   const hasSignIn = (): boolean => {
-    try {
-      return cloud.bearer() === readLeaseBearer(signIn.lease);
-    } catch {
-      return false;
-    }
+    const present =
+      !lifetime.signal.aborted && readLeaseBearer(signIn.lease) !== null;
+    if (!present) lifetime.abort();
+    return present;
   };
   let liveEntry: RemoteHostDirectoryEntry | null = entry;
   const transport = createRemoteHostTransport({
@@ -244,16 +331,86 @@ export async function openTaskPlacement(
     relayAttachUrl: config.relayBaseUrl,
     authnBaseUrl: auth.authnBaseUrl,
     hostPublicKey: entry.publicKey,
+    mintSignal: lifetime.signal,
+    sendGrant: async (token, send, sequence, stillAsked) => {
+      try {
+        return await cloud.sendTask<RelayPassMintOutcome>({
+          signal: lifetime.signal,
+          bearer: token,
+          send,
+          isUnauthorized: (outcome) => outcome.kind === "sign-in-rejected",
+          stillCurrent: stillAsked,
+          recovery: async (run) => {
+            const result = await sequence.spend(async (stillWanted) => {
+              const outcome = await run(stillWanted);
+              if (outcome === "refreshed") return "rotated";
+              if (outcome === "adopted") return "adopted";
+              if (outcome === "rejected") return "rejected";
+              return "network-error";
+            }, stillAsked);
+            if (result === "rotated") return "refreshed";
+            if (result === "adopted") return "adopted";
+            if (result === "rejected") return "rejected";
+            if (result === "spent") return "spent";
+            return "unreachable";
+          },
+        });
+      } catch (error) {
+        if (
+          error instanceof CliError &&
+          error.code === CLI_ERROR_CODES.AUTH_REJECTED
+        ) {
+          signInLost = true;
+          lifetime.abort();
+        }
+        return {
+          kind: "unreachable",
+          provision: {
+            kind: "unavailable",
+            detail: "the relay grant could not be obtained",
+            context: "",
+          },
+        };
+      }
+    },
     bearer: () => (hasSignIn() ? signIn.lease : null),
     cloudAuthorized: hasSignIn,
+    beforeGrant: async (stillAsked) => {
+      if (!stillAsked() || lifetime.signal.aborted) return false;
+      const state = await cloud.synchronize();
+      if (!stillAsked() || lifetime.signal.aborted) return false;
+      if (state === "lost") {
+        signInLost = true;
+        lifetime.abort();
+        return false;
+      }
+      if (state === "transient") return false;
+      return hasSignIn();
+    },
     hostTokens: signIn.tokens.remoteSource,
     opensReleasedWay: () =>
       liveEntry !== null && opensReleasedWay(liveEntry, userId),
     confirmRowBeforeSignIn: (attach) =>
-      confirmRowWithin(async (stillWaiting) => {
-        const current = (await readTaskHosts(cloud)).find(
-          (host) => host.hostId === row.hostId,
-        );
+      confirmRowWithin(async (stillWaiting, ended) => {
+        const confirmation = new AbortController();
+        void ended.then(() => confirmation.abort());
+        const signal = AbortSignal.any([lifetime.signal, confirmation.signal]);
+        let hosts: readonly HostListItem[];
+        try {
+          hosts = await readTaskHostsWithin(cloud, signal);
+        } catch (error) {
+          if (
+            stillWaiting() &&
+            error instanceof CliError &&
+            !(error instanceof TaskDirectoryRefusal) &&
+            error.code === CLI_ERROR_CODES.AUTH_REJECTED
+          ) {
+            signInLost = true;
+            lifetime.abort();
+          }
+          throw error;
+        }
+        const current = hosts.find((host) => host.hostId === row.hostId);
         if (!stillWaiting()) return;
         liveEntry =
           current === undefined
@@ -267,13 +424,14 @@ export async function openTaskPlacement(
     clock: null,
     rpcRegistry: hostRpcRegistry,
     streamRegistry: hostStreamRpcRegistry,
-    webSocketFactory: createWhatwgStreamWebSocketFactory(),
+    webSocketFactory: createCliStreamWebSocketFactory(),
     requestId: randomUUID,
     evidence: NO_TRANSPORT_EVIDENCE,
     clientIdentity: CLI_CLIENT_IDENTITY,
     proactiveWakeEligible: false,
   });
   if (transport === null) {
+    lifetime.abort();
     signIn.dispose();
     throw unreachableTaskHost();
   }
@@ -283,16 +441,12 @@ export async function openTaskPlacement(
     sentFromHostId: local?.hostId ?? null,
     teamId,
     createdBy,
-    request: (method, params, dispatch) => {
-      if (!hasSignIn()) {
-        return Promise.reject(
-          new HostRequestAbortedError({
-            method,
-            message: "The sign-in changed before the request was sent.",
-            requestId: randomUUID(),
-            mayHaveDispatched: false,
-          }),
-        );
+    request: async (method, params, dispatch) => {
+      const state = await cloud.synchronize();
+      if (state === "transient") throw markWroteNoRequest(signInUnavailable());
+      if (state === "lost" || !hasSignIn()) {
+        lifetime.abort();
+        throw markWroteNoRequest(signInChanged());
       }
       const abortSignal = AbortSignal.any([
         lifetime.signal,
@@ -304,14 +458,28 @@ export async function openTaskPlacement(
         replayMustBeKeyed: false,
         requiredHostMethodVersion: dispatch.requiredHostMethodVersion,
       };
-      return dispatch.responseTimeoutMs === null
-        ? transport.messenger.request(method, params, options)
-        : transport.messenger.requestWithResponseTimeout(
-            method,
-            params,
-            dispatch.responseTimeoutMs,
-            options,
-          );
+      try {
+        return await (dispatch.responseTimeoutMs === null
+          ? transport.messenger.request(method, params, options)
+          : transport.messenger.requestWithResponseTimeout(
+              method,
+              params,
+              dispatch.responseTimeoutMs,
+              options,
+            ));
+      } catch (error) {
+        if (signInLost) {
+          const changed = signInChanged();
+          if (
+            hostRpcWroteNoRequest(error) ||
+            (error instanceof HostTransportFailureError &&
+              !mayHaveReachedHost(error))
+          )
+            throw markWroteNoRequest(changed);
+          throw changed;
+        }
+        throw error;
+      }
     },
     close: () => {
       lifetime.abort();

@@ -4,7 +4,12 @@ import { HiddenTabsMenu } from "./hidden-tabs-menu";
 import { useHiddenHeaderTabs } from "./use-hidden-header-tabs";
 import { TabGroupChip } from "./tab-group-chip";
 import { TabGroupChipFrame } from "./tab-group-chip-frame";
-import { stripRowsOf, taskPinReadOf } from "./tab-strip-rows";
+import {
+  stripItemPinPropsEqual,
+  stripRowsOf,
+  taskPinReadOf,
+  type StripItemPinProps,
+} from "./tab-strip-rows";
 import { stripDropLine, tabDropSide } from "./strip-drop-line";
 import {
   memo,
@@ -29,7 +34,6 @@ import { TabItem } from "@/components/layout/tabs/tab-strip-item";
 import { SplitTabItem } from "@/components/layout/tabs/split-tab-item";
 import { TabStripNewButton } from "@/components/layout/tabs/tab-strip-new-button";
 import { HomeStripSlot } from "@/components/layout/tabs/tab-strip-home-item";
-import { TracyStripSlot } from "@/components/layout/tabs/tracy-strip-entry";
 import { useHomeTabDrawn } from "@/components/layout/tabs/use-home-tab-drawn";
 import {
   useTabStripController,
@@ -206,18 +210,14 @@ function TabStripBody() {
         data-join-glow={joinGlowing ? "" : undefined}
         className="group/strip relative flex min-w-0 flex-1 items-end"
       >
-        {/* Outside the scrollable list and before it: Home and the Tracy
-            entry are fixed, so they must not scroll away with the task tabs,
-            and no drop lands among them. */}
+        {/* Outside the scrollable list and before it: Home is fixed, so it
+            must not scroll away with the task tabs, and no drop lands on it. */}
         {controller.homeTabDrawn ? (
           <HomeStripSlot
             isActive={controller.homeIsActive}
             onActivate={controller.onHomeTab}
           />
         ) : null}
-        {controller.tracy === null ? null : (
-          <TracyStripSlot entry={controller.tracy} />
-        )}
         <div className="relative flex min-w-0 max-w-full flex-[0_1_auto] items-end">
           {hasOverflow ? (
             <HiddenTabsMenu
@@ -449,7 +449,7 @@ const HeaderStripItemRenderer = memo(function HeaderStripItemRenderer(
   );
 });
 
-const HeaderStripTabItem = memo(function HeaderStripTabItem(props: {
+interface HeaderStripTabItemProps extends StripItemPinProps {
   readonly itemId: string;
   readonly tab: HeaderTab;
   readonly index: number;
@@ -466,12 +466,17 @@ const HeaderStripTabItem = memo(function HeaderStripTabItem(props: {
   readonly onOpenInNewWindow: (tab: HeaderTab) => void;
   readonly canOpenInNewWindow: boolean;
   readonly onSplitCommand: (id: TabSplitCommandId, tab: HeaderTab) => void;
-  readonly taskPinnedStates: ReadonlyMap<string, TaskPinnedState>;
-  readonly pendingSetPinnedEpicIds: ReadonlySet<string>;
   readonly onSetTaskPinned: TaskPinDispatch;
   /** See `useRetryUnansweredTaskPinReading`: re-asks when a tab's menu opens. */
   readonly onTaskPinMenuOpen: (epicId: string) => void;
-}): ReactNode {
+}
+
+const headerStripTabItemPropsEqual =
+  stripItemPinPropsEqual<HeaderStripTabItemProps>((props) => [props.tab]);
+
+const HeaderStripTabItem = memo(function HeaderStripTabItem(
+  props: HeaderStripTabItemProps,
+): ReactNode {
   const pinRead = taskPinReadOf(
     props.tab,
     props.taskPinnedStates,
@@ -510,4 +515,4 @@ const HeaderStripTabItem = memo(function HeaderStripTabItem(props: {
       onTaskPinMenuOpen={props.onTaskPinMenuOpen}
     />
   );
-});
+}, headerStripTabItemPropsEqual);

@@ -1,3 +1,8 @@
+import { invokeRunnerHost } from "./runner-host-invoke";
+import type {
+  RendererAccountRetirement,
+  RendererAccountRetirementStatus,
+} from "@traycer-clients/shared/auth/account-retirement";
 import {
   type SandboxSetupBuildCalls,
   type SandboxSetupBuildReturn,
@@ -17,15 +22,6 @@ import type {
   TaskEnvironmentAttachmentResult,
 } from "@traycer-clients/shared/host-client/task-environment-attachment";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
-import type {
-  BotDeleteResult,
-  BotSetupWriteResult,
-} from "@traycer-clients/shared/host-client/bot-setup";
-import type {
-  BotDeleteRequest,
-  BotUpdateReplyModeRequest,
-  BotUpdateRunSettingsRequest,
-} from "@traycer/protocol/host/bot/schemas";
 import type { SandboxCatalogueReadinessRequest } from "@traycer/protocol/host/sandbox-control";
 import { ipcRenderer } from "electron";
 import {
@@ -45,16 +41,11 @@ import type {
   RevokeUserSessionFetchResult,
   StepUpChallengeFetchResult,
   SandboxAutomationFetchResult,
-  SlackAppInstallUrlResult,
-  SlackAppManifestResult,
-  SlackAppReadResult,
-  SlackAppDmsRequest,
-  SlackAppRegisterRequest,
-  SlackAppWriteResult,
   SandboxAutomationOpenFetchResult,
   SandboxCatalogueFetchResult,
   SandboxCostsFetchResult,
   SandboxCostFetchResult,
+  SandboxFetchResult,
   SandboxCreateFetchResult,
   TraycerModelsFetchResult,
   SandboxAutomationOpenTarget,
@@ -82,6 +73,7 @@ import type {
   VoiceSessionMintRequest,
 } from "../ipc-contracts/host-types";
 import type {
+  AccountCredentialDeletion,
   CredentialsMigrationOutcome,
   StoredAuthTokens,
   StoredCredentials,
@@ -92,8 +84,12 @@ import type {
 } from "../ipc-contracts/auth-types";
 import type {
   DesktopAuthSessionSetResult,
+  DesktopAccountRetirement,
+  DesktopAuthPresentation,
+  DesktopAuthProjection,
   DesktopAuthSessionSnapshot,
   DesktopAuthVerificationRevoked,
+  DesktopLocalAuthSessionExpected,
   DesktopLocalAuthSessionRestoreResult,
 } from "../ipc-contracts/window-types";
 import type { SoundtrackSetReadResult } from "../ipc-contracts/soundtrack-types";
@@ -226,6 +222,10 @@ export interface AuthBridgeSurface {
     bearerToken: string,
     sandboxId: string,
   ): Promise<SandboxCostFetchResult>;
+  getSandbox(
+    bearerToken: string,
+    sandboxId: string,
+  ): Promise<SandboxFetchResult>;
   getSandboxCatalogue(
     bearerToken: string,
     context: SandboxCatalogueReadinessRequest | null,
@@ -282,39 +282,6 @@ export interface AuthBridgeSurface {
     bearerToken: string,
     target: SandboxAutomationOpenTarget | null,
   ): Promise<SandboxAutomationOpenFetchResult>;
-  readSlackApp(bearerToken: string, botId: string): Promise<SlackAppReadResult>;
-  getSlackAppManifest(
-    bearerToken: string,
-    botId: string,
-  ): Promise<SlackAppManifestResult>;
-  registerSlackApp(
-    bearerToken: string,
-    request: SlackAppRegisterRequest,
-  ): Promise<SlackAppWriteResult>;
-  mintSlackAppInstallUrl(
-    bearerToken: string,
-    botId: string,
-  ): Promise<SlackAppInstallUrlResult>;
-  disconnectSlackApp(
-    bearerToken: string,
-    botId: string,
-  ): Promise<SlackAppWriteResult>;
-  setSlackAppDms(
-    bearerToken: string,
-    request: SlackAppDmsRequest,
-  ): Promise<SlackAppWriteResult>;
-  updateBotRunSettings(
-    bearerToken: string,
-    request: BotUpdateRunSettingsRequest,
-  ): Promise<BotSetupWriteResult>;
-  updateBotReplyMode(
-    bearerToken: string,
-    request: BotUpdateReplyModeRequest,
-  ): Promise<BotSetupWriteResult>;
-  deleteBot(
-    bearerToken: string,
-    request: BotDeleteRequest,
-  ): Promise<BotDeleteResult>;
   getSandboxGrants(
     bearerToken: string,
     environmentId: string | null,
@@ -360,25 +327,25 @@ export interface AuthBridgeSurface {
 export function buildAuthBridge(): AuthBridgeSurface {
   return {
     validateAuthTokenIdentity: (token) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.validateAuthTokenIdentity,
         token,
       ) as Promise<AuthIdentityValidationResult>,
 
     listRegisteredHosts: (bearerToken) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.listRegisteredHosts,
         bearerToken,
       ) as Promise<HostListFetchResult>,
 
     listUserSessions: (bearerToken) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.listUserSessions,
         bearerToken,
       ) as Promise<ListUserSessionsFetchResult>,
 
     revokeUserSession: (bearerToken, familyId, useStepUpCredential) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.revokeUserSession,
         bearerToken,
         familyId,
@@ -386,33 +353,33 @@ export function buildAuthBridge(): AuthBridgeSurface {
       ) as Promise<RevokeUserSessionFetchResult>,
 
     revokeAllSessions: (bearerToken) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.revokeAllSessions,
         bearerToken,
       ) as Promise<RevokeAllSessionsFetchResult>,
 
     mintHostCredential: (bearerToken, request) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.mintHostCredential,
         bearerToken,
         request,
       ) as Promise<MintHostCredentialFetchResult>,
 
     requestStepUpChallenge: (bearerToken) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.requestStepUpChallenge,
         bearerToken,
       ) as Promise<StepUpChallengeFetchResult>,
 
     verifyStepUpChallenge: (bearerToken, code) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.verifyStepUpChallenge,
         bearerToken,
         code,
       ) as Promise<RetainedStepUpVerifyFetchResult>,
 
     updateHostVersionPolicy: (bearerToken, hostId, input) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.updateHostVersionPolicy,
         bearerToken,
         hostId,
@@ -420,25 +387,25 @@ export function buildAuthBridge(): AuthBridgeSurface {
       ) as Promise<UpdateHostVersionPolicyFetchResult>,
 
     readHostOwnership: (bearer, hostId) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.readHostOwnership,
         bearer,
         hostId,
       ) as Promise<HostOwnershipResult>,
     listTeamComputers: (bearer, environmentId) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.listTeamComputers,
         bearer,
         environmentId,
       ) as Promise<TeamComputersResult>,
     mintTeamComputerInstallToken: (bearerToken, environmentId) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.mintTeamComputerInstallToken,
         bearerToken,
         environmentId,
       ) as Promise<TeamComputerInstallTokenResult>,
     releaseTeamComputer: (bearer, hostId, environmentId) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.releaseTeamComputer,
         bearer,
         hostId,
@@ -446,26 +413,26 @@ export function buildAuthBridge(): AuthBridgeSurface {
       ) as Promise<TeamComputerReleaseResult>,
 
     deregisterHostFromAccount: (bearerToken, hostId) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.deregisterHostFromAccount,
         bearerToken,
         hostId,
       ) as Promise<DeregisterHostFetchResult>,
 
     readSoundtrackSet: () =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.readSoundtrackSet,
       ) as Promise<SoundtrackSetReadResult>,
 
     listSandboxSetupBuilds: (bearer, environmentId) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.listSandboxSetupBuilds,
         bearer,
         environmentId,
       ) as SandboxSetupBuildReturn<"listSandboxSetupBuilds">,
 
     readSandboxSetupBuildLog: (bearer, environmentId, buildId, before) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.readSandboxSetupBuildLog,
         bearer,
         environmentId,
@@ -474,7 +441,7 @@ export function buildAuthBridge(): AuthBridgeSurface {
       ) as SandboxSetupBuildReturn<"readSandboxSetupBuildLog">,
 
     rebuildSandboxSetup: (bearer, environmentId, approval) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.rebuildSandboxSetup,
         bearer,
         environmentId,
@@ -482,7 +449,7 @@ export function buildAuthBridge(): AuthBridgeSurface {
       ) as SandboxSetupBuildReturn<"rebuildSandboxSetup">,
 
     useSandboxSetupBuild: (bearer, environmentId, buildId, turnOnCount) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.useSandboxSetupBuild,
         bearer,
         environmentId,
@@ -491,98 +458,105 @@ export function buildAuthBridge(): AuthBridgeSurface {
       ) as SandboxSetupBuildReturn<"useSandboxSetupBuild">,
 
     listSandboxes: (bearerToken) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.listSandboxes,
         bearerToken,
       ) as Promise<SandboxListFetchResult>,
 
     listEnvironments: (bearerToken) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.listEnvironments,
         bearerToken,
       ) as Promise<EnvironmentDirectoryResult>,
 
     saveAutoPolicy: (bearerToken, body) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.saveAutoPolicy,
         bearerToken,
         body,
       ) as Promise<AutoPolicySaveResult>,
 
     attachTaskEnvironment: (bearerToken, request) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.attachTaskEnvironment,
         bearerToken,
         request,
       ) as Promise<TaskEnvironmentAttachmentResult>,
 
     getSandboxCosts: (bearerToken) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.getSandboxCosts,
         bearerToken,
       ) as Promise<SandboxCostsFetchResult>,
 
     getSandboxCost: (bearerToken, sandboxId) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.getSandboxCost,
         bearerToken,
         sandboxId,
       ) as Promise<SandboxCostFetchResult>,
 
+    getSandbox: (bearerToken, sandboxId) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.getSandbox,
+        bearerToken,
+        sandboxId,
+      ) as Promise<SandboxFetchResult>,
+
     getSandboxCatalogue: (bearerToken, context) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.getSandboxCatalogue,
         bearerToken,
         context,
       ) as Promise<SandboxCatalogueFetchResult>,
 
     getVoiceAvailability: (bearerToken) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.getVoiceAvailability,
         bearerToken,
       ) as Promise<VoiceAvailabilityFetchResult>,
 
     mintVoiceSession: (bearerToken, request) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.mintVoiceSession,
         bearerToken,
         request,
       ) as Promise<VoiceSessionMintFetchResult>,
 
     endVoiceSession: (bearerToken, voiceSessionId) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.endVoiceSession,
         bearerToken,
         voiceSessionId,
       ) as Promise<VoiceSessionEndFetchResult>,
 
     setVoiceSessionLive: (live) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.setVoiceSessionLive,
         live,
       ) as Promise<void>,
 
     setVoiceSessionIndicator: (indicator) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.setVoiceSessionIndicator,
         indicator,
       ) as Promise<void>,
 
     getTraycerModels: (bearerToken) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.getTraycerModels,
         bearerToken,
       ) as Promise<TraycerModelsFetchResult>,
 
     createSandbox: (bearerToken, request) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.createSandbox,
         bearerToken,
         request,
       ) as Promise<SandboxCreateFetchResult>,
 
     destroySandbox: (bearerToken, sandboxId, onlyIfIdle) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.destroySandbox,
         bearerToken,
         sandboxId,
@@ -590,7 +564,7 @@ export function buildAuthBridge(): AuthBridgeSurface {
       ) as Promise<SandboxVerbFetchResult>,
 
     patchSandbox: (bearerToken, sandboxId, request) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.patchSandbox,
         bearerToken,
         sandboxId,
@@ -598,7 +572,7 @@ export function buildAuthBridge(): AuthBridgeSurface {
       ) as Promise<SandboxVerbFetchResult>,
 
     updateSandboxVersionPolicy: (bearerToken, sandboxId, input) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.updateSandboxVersionPolicy,
         bearerToken,
         sandboxId,
@@ -606,14 +580,14 @@ export function buildAuthBridge(): AuthBridgeSurface {
       ) as Promise<SandboxVersionPolicyFetchResult>,
 
     keepSandbox: (bearerToken, sandboxId) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.keepSandbox,
         bearerToken,
         sandboxId,
       ) as Promise<SandboxVerbFetchResult>,
 
     runSandboxVerb: (bearerToken, sandboxId, verb, gesture, timeoutMs) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.runSandboxVerb,
         bearerToken,
         sandboxId,
@@ -623,84 +597,21 @@ export function buildAuthBridge(): AuthBridgeSurface {
       ) as Promise<SandboxLifecycleVerbFetchResult>,
 
     getSandboxAutomation: (bearerToken, environmentId) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.getSandboxAutomation,
         bearerToken,
         environmentId,
       ) as Promise<SandboxAutomationFetchResult>,
 
     openSandboxAutomation: (bearerToken, target) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.openSandboxAutomation,
         bearerToken,
         target,
       ) as Promise<SandboxAutomationOpenFetchResult>,
 
-    readSlackApp: (bearerToken, botId) =>
-      ipcRenderer.invoke(
-        RunnerHostInvoke.readSlackApp,
-        bearerToken,
-        botId,
-      ) as Promise<SlackAppReadResult>,
-
-    getSlackAppManifest: (bearerToken, botId) =>
-      ipcRenderer.invoke(
-        RunnerHostInvoke.getSlackAppManifest,
-        bearerToken,
-        botId,
-      ) as Promise<SlackAppManifestResult>,
-
-    registerSlackApp: (bearerToken, request) =>
-      ipcRenderer.invoke(
-        RunnerHostInvoke.registerSlackApp,
-        bearerToken,
-        request,
-      ) as Promise<SlackAppWriteResult>,
-
-    mintSlackAppInstallUrl: (bearerToken, botId) =>
-      ipcRenderer.invoke(
-        RunnerHostInvoke.mintSlackAppInstallUrl,
-        bearerToken,
-        botId,
-      ) as Promise<SlackAppInstallUrlResult>,
-
-    disconnectSlackApp: (bearerToken, botId) =>
-      ipcRenderer.invoke(
-        RunnerHostInvoke.disconnectSlackApp,
-        bearerToken,
-        botId,
-      ) as Promise<SlackAppWriteResult>,
-
-    setSlackAppDms: (bearerToken, request) =>
-      ipcRenderer.invoke(
-        RunnerHostInvoke.setSlackAppDms,
-        bearerToken,
-        request,
-      ) as Promise<SlackAppWriteResult>,
-
-    updateBotRunSettings: (bearerToken, request) =>
-      ipcRenderer.invoke(
-        RunnerHostInvoke.updateBotRunSettings,
-        bearerToken,
-        request,
-      ) as Promise<BotSetupWriteResult>,
-
-    updateBotReplyMode: (bearerToken, request) =>
-      ipcRenderer.invoke(
-        RunnerHostInvoke.updateBotReplyMode,
-        bearerToken,
-        request,
-      ) as Promise<BotSetupWriteResult>,
-
-    deleteBot: (bearerToken, request) =>
-      ipcRenderer.invoke(
-        RunnerHostInvoke.deleteBot,
-        bearerToken,
-        request,
-      ) as Promise<BotDeleteResult>,
-
     getSandboxGrants: (bearerToken, environmentId, hostId) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.getSandboxGrants,
         bearerToken,
         environmentId,
@@ -708,28 +619,28 @@ export function buildAuthBridge(): AuthBridgeSurface {
       ) as Promise<SandboxGrantsFetchResult>,
 
     getTeamEnvironment: (bearerToken, teamId) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.getTeamEnvironment,
         bearerToken,
         teamId,
       ) as Promise<TeamEnvironmentFetchResult>,
 
     replaceEnvironmentApiKey: (bearerToken, request) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.replaceEnvironmentApiKey,
         bearerToken,
         request,
       ) as Promise<EnvironmentApiKeyReplaceResult>,
 
     getEnvironmentProviders: (bearerToken, environmentId) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.getEnvironmentProviders,
         bearerToken,
         environmentId,
       ) as Promise<EnvironmentProvidersFetchResult>,
 
     decideSecretRequest: (bearerToken, environmentId, requestId, decision) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.decideSecretRequest,
         bearerToken,
         environmentId,
@@ -744,13 +655,13 @@ export function buildAuthBridge(): AuthBridgeSurface {
 
     onAuthCallback: (handler) => subscribeAuthCallback(handler),
     getTeamChatAutoArchive: (bearerToken, teamId) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.getTeamChatAutoArchive,
         bearerToken,
         teamId,
       ) as Promise<TeamChatAutoArchiveReadResult>,
     setTeamChatAutoArchive: (bearerToken, teamId, request) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.setTeamChatAutoArchive,
         bearerToken,
         teamId,
@@ -766,6 +677,7 @@ export function buildAuthBridge(): AuthBridgeSurface {
  * §4). The renderer wraps this exactly as its `ITokenStore` implementation.
  */
 export interface AuthTokenStoreBridgeSurface {
+  readonly retiresAccountsInMain?: true;
   get(): Promise<StoredCredentials | null>;
   getSignInStorageLow(): Promise<boolean>;
   subscribeSignInStorageLow(handler: Listener<boolean>): Disposable;
@@ -779,6 +691,14 @@ export interface AuthTokenStoreBridgeSurface {
   }): Promise<TokenRotateResult>;
   delete(expectedToken: string | null | undefined): Promise<"kept" | void>;
   deleteIfToken(expectedToken: string): Promise<"deleted" | "kept">;
+  deleteIfAccount(
+    accountId: string,
+    expectedToken: string | null | undefined,
+  ): Promise<AccountCredentialDeletion>;
+  cancelPendingSignIn?(
+    accountId: string,
+    pendingToken: string,
+  ): Promise<AccountCredentialDeletion>;
   subscribe(handler: Listener<TokenStoreChange>): Disposable;
   migrateLegacyCredentials(
     legacy: StoredAuthTokens,
@@ -787,47 +707,60 @@ export interface AuthTokenStoreBridgeSurface {
 
 export function buildAuthTokenStoreBridge(): AuthTokenStoreBridgeSurface {
   return {
+    retiresAccountsInMain: true,
     subscribeSignInStorageLow: (handler) =>
       subscribe<{ readonly low: boolean }>(
         RunnerHostEvent.authSignInStorageLowChanged,
         (change) => handler(change.low),
       ),
     getSignInStorageLow: () =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.authTokenStoreGetSignInStorageLow,
       ) as Promise<boolean>,
     get: () =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.authTokenStoreGet,
       ) as Promise<StoredCredentials | null>,
     signIn: (tokens, identity) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.authTokenStoreSignIn,
         tokens,
         identity,
       ) as Promise<SignInSaveResult>,
     rotate: (expected) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.authTokenStoreRotate,
         expected,
       ) as Promise<TokenRotateResult>,
     delete: (expectedToken) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.authTokenStoreDelete,
         expectedToken,
       ) as Promise<"kept" | void>,
     deleteIfToken: (expectedToken) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.authTokenStoreDeleteIfToken,
         expectedToken,
       ) as Promise<"deleted" | "kept">,
+    deleteIfAccount: (accountId, expectedToken) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.authTokenStoreDeleteIfAccount,
+        accountId,
+        expectedToken,
+      ) as Promise<AccountCredentialDeletion>,
+    cancelPendingSignIn: (accountId, pendingToken) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.authTokenStoreCancelPendingSignIn,
+        accountId,
+        pendingToken,
+      ) as Promise<AccountCredentialDeletion>,
     subscribe: (handler) =>
       subscribe<TokenStoreChange>(
         RunnerHostEvent.authTokenStoreChange,
         handler,
       ),
     migrateLegacyCredentials: (legacy) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.authTokenStoreMigrateLegacy,
         legacy,
       ) as Promise<CredentialsMigrationOutcome>,
@@ -847,7 +780,7 @@ export function buildHostTokensBridge(): HostTokensBridgeSurface {
     signInEndsAt: (userId) =>
       readSyncNullableNumberFor(RunnerHostSync.hostTokensSignInEndsAt, userId),
     obtain: (userId, hostId, fresh, expectedEra, owner, replaces) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.hostTokensObtain,
         userId,
         hostId,
@@ -857,14 +790,14 @@ export function buildHostTokensBridge(): HostTokensBridgeSurface {
         replaces,
       ) as Promise<HostTokenObtainReply>,
     renew: (userId, hostIds, expectedEra) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.hostTokensRenew,
         userId,
         hostIds,
         expectedEra,
       ) as Promise<HostTokenRenewReply>,
     adopt: (userId, hostId, token, expectedEra, owner) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.hostTokensAdopt,
         userId,
         hostId,
@@ -873,12 +806,12 @@ export function buildHostTokensBridge(): HostTokensBridgeSurface {
         owner,
       ) as Promise<HostTokenAdoptReply>,
     forgetUser: (userId) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.hostTokensForgetUser,
         userId,
       ) as Promise<HostTokenEraReply>,
     snapshot: () =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.hostTokensSnapshot,
       ) as Promise<HostTokenSnapshotReply>,
     subscribe: (handler) =>
@@ -890,11 +823,10 @@ export function buildHostTokensBridge(): HostTokensBridgeSurface {
 }
 
 export interface AuthSessionBridgeSurface {
-  get(): Promise<DesktopAuthSessionSnapshot>;
-  restoreLocal(expected: {
-    readonly userId: string;
-    readonly token: string;
-  }): Promise<DesktopLocalAuthSessionRestoreResult>;
+  get(): Promise<DesktopAuthProjection>;
+  restoreLocal(
+    expected: DesktopLocalAuthSessionExpected,
+  ): Promise<DesktopLocalAuthSessionRestoreResult>;
   /**
    * Main verifies the bearer before adopting it, so a set can be REFUSED -
    * the renderer is told why rather than silently believing it landed.
@@ -922,26 +854,43 @@ export interface AuthSessionBridgeSurface {
   onVerificationRevoked(
     handler: (rejectedToken: string, revocation: "user-epoch" | null) => void,
   ): Disposable;
+  onPresentation(handler: Listener<DesktopAuthPresentation>): Disposable;
+  onAccountRetired(handler: Listener<DesktopAccountRetirement>): Disposable;
+  readAccountRetirements(): Promise<
+    readonly RendererAccountRetirementStatus[] | null
+  >;
+  acknowledgeAccountRetirements(
+    receipts: readonly RendererAccountRetirement[],
+  ): Promise<void>;
 }
 
 export function buildAuthSessionBridge(): AuthSessionBridgeSurface {
   return {
+    readAccountRetirements: () =>
+      invokeRunnerHost<readonly RendererAccountRetirementStatus[] | null>(
+        RunnerHostInvoke.authSessionReadAccountRetirements,
+      ),
+    acknowledgeAccountRetirements: (receipts) =>
+      invokeRunnerHost<void>(
+        RunnerHostInvoke.authSessionAcknowledgeAccountRetirements,
+        receipts,
+      ),
     restoreLocal: (expected) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.authSessionRestoreLocal,
         expected,
       ) as Promise<DesktopLocalAuthSessionRestoreResult>,
     get: () =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.authSessionGet,
-      ) as Promise<DesktopAuthSessionSnapshot>,
+      ) as Promise<DesktopAuthProjection>,
     set: (snapshot) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.authSessionSet,
         snapshot,
       ) as Promise<DesktopAuthSessionSetResult>,
     revoke: (rejectedToken, revocation) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.authSessionRevoke,
         rejectedToken,
         revocation,
@@ -957,6 +906,16 @@ export function buildAuthSessionBridge(): AuthSessionBridgeSurface {
         (revoked) => {
           handler(revoked.token, revoked.revocation);
         },
+      ),
+    onPresentation: (handler) =>
+      subscribe<DesktopAuthPresentation>(
+        RunnerHostEvent.authPresentation,
+        handler,
+      ),
+    onAccountRetired: (handler) =>
+      subscribe<DesktopAccountRetirement>(
+        RunnerHostEvent.authAccountRetired,
+        handler,
       ),
   };
 }

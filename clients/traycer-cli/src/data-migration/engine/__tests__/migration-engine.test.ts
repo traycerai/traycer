@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import {
   appendFile,
@@ -6,34 +7,58 @@ import {
   mkdir,
   readdir,
   readFile,
+  readlink,
   rm,
   stat,
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { acquireMigrationCoordinatorLock } from "@traycer/protocol/config/data-migration-admission";
+import {
+  acquireMigrationCoordinatorLock,
+  type MigrationCoordinatorLock,
+  MIGRATION_COORDINATOR_LOCK_FILENAME,
+} from "@traycer/protocol/config/data-migration-admission";
 import {
   sessionImpactDigest,
   storeManifestDigest,
   type MaintenanceOperation,
+  type MigrationId,
+  type MigrationPhase,
   type SessionImpact,
   type Sha256Digest,
 } from "@traycer/protocol/config/data-migration-contracts";
-import { loadContentInventory, underRoot } from "../content-inventory";
+import {
+  diffSourceAgainstInventory,
+  loadContentInventory,
+  underRoot,
+} from "../content-inventory";
+import { verifyCopiedLinks } from "../copy-engine";
 import type { MigrationEngineDeps } from "../engine-deps";
 import {
   diagnoseMigration,
   inspectMigrationReadonly,
   pointerState,
   presentImpact,
+  recoverAutomatic,
   resumeMigration,
   rollbackMigration,
   startMigration,
 } from "../migration-engine";
-import type { EngineResult } from "../engine-types";
-import { removeAbandonedSupervisorLocks } from "../service-port";
+import {
+  stopWith,
+  UnexpectedDataAbort,
+  type EngineResult,
+} from "../engine-types";
+import { JournalSession } from "../journal-session";
+import { readMoveReason } from "../move-reason";
+import type { RootUserCensusResult } from "../root-user-census";
+import { cleanupSource, discardRolledBackDestination } from "../source-cleanup";
+import {
+  posixServiceRelocationPort,
+  removeAbandonedSupervisorLocks,
+} from "../service-port";
 import {
   killSupervisorLockHolder,
   spawnSupervisorLockHolder,
@@ -43,23 +68,31 @@ import {
   assertStopped,
   blockerCodes,
   contentTree,
-  CrashError,
   crashAtCheckpoint,
+  CrashError,
+  expectCrash,
   DEFAULT_STORES,
+  definitionFor,
   expectCompleted,
+  expectLandedOnSource,
+  expectNextMoveCompletes,
   expectRolledBack,
   factTree,
+  FakeMoveTask,
   freshContextImpact,
   harnessScope,
+  hostStartAt,
   nativeFallbackImpact,
   PROVIDER_FILE,
   readActiveJournal,
   readLocation,
   recordingCheckpoint,
+  RetryClock,
   snapshotIfPresent,
   STATE_DISABLED,
   STATE_ENABLED,
   type EngineHarness,
+  type StoppedResult,
 } from "./engine-fixtures";
 
 const PARTICIPANT_PID = 424242;
@@ -114,6 +147,47 @@ const NATIVE_HOLD = (sessionId: string): SessionImpact => ({
   ...freshContextImpact(sessionId),
   route: { primary: "native-resume", onFailure: "hold" },
 });
+
+/** A move whose coordinator died as soon as `phase` was recorded. */
+async function haltAt(harness: EngineHarness, phase: string): Promise<void> {
+  const crash = crashAtCheckpoint({
+    target: `after-journal:${phase}`,
+    occurrence: 1,
+    normalize: harness.normalizeCheckpoint,
+  });
+  await expectCrash(
+    harness,
+    start(harness, { checkpoint: crash.checkpoint }),
+    crash,
+  );
+  expect(readActiveJournal(harness.bootstrapDir).phase).toBe(phase);
+}
+
+/** Under a recovering coordinator's lock, records `digest` as seen and not accepted. */
+async function recordUnacceptedImpact(
+  harness: EngineHarness,
+  digest: Sha256Digest,
+): Promise<void> {
+  const held = await acquireMigrationCoordinatorLock({
+    bootstrapDir: harness.bootstrapDir,
+    probe: harness.probe,
+  });
+  if (!held.acquired)
+    throw new Error("the test could not take the coordinator lock");
+  const deps = harness.makeDeps({});
+  await JournalSession.resume({
+    bootstrapDir: harness.bootstrapDir,
+    lock: held.lock,
+    probe: deps.probe,
+    checkpoint: deps.checkpoint,
+    now: deps.now,
+    journal: readActiveJournal(harness.bootstrapDir),
+  }).advance({
+    sessionImpactDigest: digest,
+    acceptedSessionImpactDigest: null,
+  });
+  await held.lock.release();
+}
 
 function digestOf(
   impact: SessionImpact[] | null,
@@ -230,6 +304,18 @@ describe.skipIf(process.platform === "win32")(
         }
       });
 
+      it("moves an ordinary directory named supervisor.lock when no host is running", async () => {
+        const h = await scope.create();
+        const relative = "host/supervisor.lock";
+        await mkdir(underRoot(h.sourceRoot, relative));
+
+        const journal = assertDone(await start(h, {}));
+        expect(journal.phase).toBe("complete");
+        expect(await readdir(underRoot(h.destinationRoot, relative))).toEqual(
+          [],
+        );
+      });
+
       it("walks the phases in order and drives the ledger's quiesce, prepare and activate actions in that order", async () => {
         const h = await scope.create();
         const recording = recordingCheckpoint(h.normalizeCheckpoint);
@@ -343,9 +429,7 @@ describe.skipIf(process.platform === "win32")(
           occurrence: 1,
           normalize: h.normalizeCheckpoint,
         });
-        await expect(
-          start(h, { checkpoint: crash.checkpoint }),
-        ).rejects.toBeInstanceOf(CrashError);
+        await expectCrash(h, start(h, { checkpoint: crash.checkpoint }), crash);
         const rolledBack = assertDone(await rollbackMigration(h.makeDeps({})));
         expect(rolledBack.phase).toBe("rolled-back");
         expect(rolledBack.nextGeneration).toBe(1);
@@ -452,7 +536,7 @@ describe.skipIf(process.platform === "win32")(
         await expectCompleted(h, journal, h.initial);
       });
 
-      it("asks again, copying nothing, when the impact changes between planned and quiesced", async () => {
+      it("rolls back without asking again when the impact changes after quiescence", async () => {
         const h = await scope.create();
         const planned = [freshContextImpact("s1")];
         const quiesced = [freshContextImpact("s1"), nativeFallbackImpact("s2")];
@@ -460,34 +544,31 @@ describe.skipIf(process.platform === "win32")(
           phase === "planned" ? planned : quiesced;
         const digestA = digestOf(planned, h);
         const digestB = digestOf(quiesced, h);
-        expect(digestB).not.toBe(digestA);
+        const moveTask = new FakeMoveTask(h.services);
 
-        expect(assertStopped(await start(h, {})).reason).toBe(
+        expect(assertStopped(await start(h, { moveTask })).reason).toBe(
           "acceptance-required",
         );
+        expect(h.services.starts).toEqual([]);
+        expect(moveTask.armed.size).toBe(0);
 
-        const second = assertStopped(await resume(h, digestA, {}));
-        expect(second.reason).toBe("acceptance-required");
-        expect(blockerCodes(second)).toEqual(["session-impact-changed"]);
-        expect(
-          second.impact?.sessions.map((session) => session.sessionId),
-        ).toEqual(["s1", "s2"]);
-        expect(second.journal?.phase).toBe("quiescing");
-        expect(second.journal?.sessionImpactDigest).toBe(digestB);
-        expect(second.journal?.acceptedSessionImpactDigest).toBeNull();
-        // No source file was copied: the destination is still empty.
+        const result = assertStopped(await resume(h, digestA, { moveTask }));
+        expect(result.reason).toBe("session-impact-changed");
+        expect(result.blockers).toEqual([
+          expect.objectContaining({
+            code: "session-impact-changed",
+            object: digestB,
+          }),
+        ]);
+        await expectLandedOnSource(h, result, "quiescing", {
+          code: "session-impact-changed",
+          digest: digestB,
+        });
         expect(await readdir(h.destinationRoot)).toEqual([]);
-        expect(h.gate().kind).toBe("blocked");
-
-        // The first acknowledgement does not cover the new report.
-        expect(assertStopped(await resume(h, digestA, {})).reason).toBe(
-          "acceptance-required",
-        );
-        expect(await readdir(h.destinationRoot)).toEqual([]);
-
-        const journal = assertDone(await resume(h, digestB, {}));
-        expect(journal.acceptedSessionImpactDigest).toBe(digestB);
-        await expectCompleted(h, journal, h.initial);
+        expect(moveTask.removals).toEqual([
+          { id: result.journal?.id, startsBefore: 1 },
+        ]);
+        expect(moveTask.armed.size).toBe(0);
       });
     });
 
@@ -535,7 +616,7 @@ describe.skipIf(process.platform === "win32")(
         expect(first.journal?.phase).toBe("planned");
       });
 
-      it("a review accepted at planned still stops session-impact-changed at quiescing when the impact changes, copying nothing", async () => {
+      it("a review accepted at planned rolls back when the impact changes at quiescing, copying nothing", async () => {
         const h = await scope.create();
         const planned = [NATIVE_HOLD("s2")];
         const quiesced = [NATIVE_HOLD("s2"), NATIVE_HOLD("s3")];
@@ -543,29 +624,30 @@ describe.skipIf(process.platform === "win32")(
           phase === "planned" ? planned : quiesced;
         const digestA = digestOf(planned, h);
         const digestB = digestOf(quiesced, h);
-        expect(digestB).not.toBe(digestA);
 
         assertStopped(await startReviewed(h, {}));
         const changed = assertStopped(await resumeReviewed(h, digestA, {}));
-        expect(changed.reason).toBe("acceptance-required");
+        expect(changed.reason).toBe("session-impact-changed");
         expect(blockerCodes(changed)).toEqual(["session-impact-changed"]);
-        expect(changed.blockers[0]?.object).toBe(digestB);
-        expect(changed.journal?.phase).toBe("quiescing");
+        await expectLandedOnSource(h, changed, "quiescing", {
+          code: "session-impact-changed",
+          digest: digestB,
+        });
         expect(await readdir(h.destinationRoot)).toEqual([]);
-
-        const journal = assertDone(await resumeReviewed(h, digestB, {}));
-        expect(journal.acceptedSessionImpactDigest).toBe(digestB);
-        await expectCompleted(h, journal, h.initial);
       });
 
-      it("with reviewImpact false a changed no-acceptance impact proceeds without a stop", async () => {
+      it("rolls back a changed impact that needs no acceptance and nobody asked to review", async () => {
         const h = await scope.create();
         const planned = [NATIVE_HOLD("s2")];
         const quiesced = [NATIVE_HOLD("s2"), NATIVE_HOLD("s3")];
         h.maintenance.impacts = ({ phase }) =>
           phase === "planned" ? planned : quiesced;
-        const journal = assertDone(await start(h, {}));
-        await expectCompleted(h, journal, h.initial);
+        const result = assertStopped(await start(h, {}));
+        expect(result.reason).toBe("session-impact-changed");
+        await expectLandedOnSource(h, result, "quiescing", {
+          code: "session-impact-changed",
+          digest: digestOf(quiesced, h),
+        });
       });
 
       it("a review request is durable: a non-interactive resume cannot bypass it, and the exact digest completes", async () => {
@@ -600,9 +682,11 @@ describe.skipIf(process.platform === "win32")(
           occurrence: 1,
           normalize: h.normalizeCheckpoint,
         });
-        await expect(
+        await expectCrash(
+          h,
           startReviewed(h, { checkpoint: crash.checkpoint }),
-        ).rejects.toBeInstanceOf(CrashError);
+          crash,
+        );
         expect(readActiveJournal(h.bootstrapDir).impactReviewRequested).toBe(
           true,
         );
@@ -613,27 +697,36 @@ describe.skipIf(process.platform === "win32")(
         expect(await readdir(h.destinationRoot)).toEqual([]);
       });
 
-      it("a review accepted then changed at quiescing still stops session-impact-changed when resumed non-interactively", async () => {
+      it("rolls back a recovered quiescing journal holding an unaccepted review, even when handed its digest", async () => {
         const h = await scope.create();
         const planned = [NATIVE_HOLD("s2")];
         const quiesced = [NATIVE_HOLD("s2"), NATIVE_HOLD("s3")];
-        h.maintenance.impacts = ({ phase }) =>
-          phase === "planned" ? planned : quiesced;
-        const digestA = digestOf(planned, h);
+        h.maintenance.impacts = () => planned;
         const digestB = digestOf(quiesced, h);
-
         assertStopped(await startReviewed(h, {}));
-        const changed = assertStopped(await resumeReviewed(h, digestA, {}));
-        expect(blockerCodes(changed)).toEqual(["session-impact-changed"]);
-        expect(changed.journal?.phase).toBe("quiescing");
+        const crash = crashAtCheckpoint({
+          target: "after-journal:quiescing",
+          occurrence: 1,
+          normalize: h.normalizeCheckpoint,
+        });
+        await expectCrash(
+          h,
+          resumeReviewed(h, digestOf(planned, h), {
+            checkpoint: crash.checkpoint,
+          }),
+          crash,
+        );
+        // A CLI that asked again after the stop records the new, unaccepted report.
+        await recordUnacceptedImpact(h, digestB);
+        h.maintenance.impacts = () => quiesced;
 
-        const again = assertStopped(await resume(h, null, {}));
-        expect(blockerCodes(again)).toEqual(["session-impact-changed"]);
+        const result = assertStopped(await resume(h, digestB, {}));
+        expect(result.reason).toBe("session-impact-changed");
+        await expectLandedOnSource(h, result, "quiescing", {
+          code: "session-impact-changed",
+          digest: digestB,
+        });
         expect(await readdir(h.destinationRoot)).toEqual([]);
-
-        const journal = assertDone(await resume(h, digestB, {}));
-        expect(journal.acceptedSessionImpactDigest).toBe(digestB);
-        await expectCompleted(h, journal, h.initial);
       });
 
       it("the non-interactive path never sets impactReviewRequested, in any journal revision", async () => {
@@ -723,6 +816,35 @@ describe.skipIf(process.platform === "win32")(
     });
 
     describe("readonly advisory (inspectMigrationReadonly)", () => {
+      it("dry-runs and moves plain files at optional discovery directories", async () => {
+        const h = await scope.create();
+        const paths = ["host/dev-runs", "cli/bin"];
+        for (const relative of paths) {
+          const path = underRoot(h.sourceRoot, relative);
+          await mkdir(dirname(path), { recursive: true });
+          await writeFile(path, relative);
+        }
+        const services = posixServiceRelocationPort({
+          controller: null,
+          manifestPathFor: (label) => join(h.externalDir, label.id),
+        });
+        const advisory = await inspectMigrationReadonly(
+          h.makeDeps({ services }),
+          {
+            destination: h.destinationRoot,
+          },
+        );
+        expect(advisory.blockers).toEqual([]);
+        expect(existsSync(h.destinationRoot)).toBe(false);
+
+        const journal = assertDone(await start(h, { services }));
+        expect(journal.phase).toBe("complete");
+        for (const relative of paths)
+          expect(
+            await readFile(underRoot(h.destinationRoot, relative), "utf8"),
+          ).toBe(relative);
+      });
+
       it("refuses a missing data folder with source-absent and points at data init, writing nothing", async () => {
         const h = await scope.create();
         await rm(h.sourceRoot, { recursive: true, force: true });
@@ -787,10 +909,7 @@ describe.skipIf(process.platform === "win32")(
 
       it("lists every reason it would refuse: free space, service blockers and unsupported entries", async () => {
         const h = await scope.create();
-        await symlink(
-          join(h.sourceRoot, "notes"),
-          join(h.sourceRoot, "a-link"),
-        );
+        execFileSync("mkfifo", [join(h.sourceRoot, "pipe")]);
         h.services.quiesceBlockers = [
           {
             code: "service-registration-unsupported",
@@ -834,12 +953,7 @@ describe.skipIf(process.platform === "win32")(
 
       it("refuses while another migration is in progress (migration-active)", async () => {
         const h = await scope.create();
-        h.probe.alive.add(PARTICIPANT_PID);
-        await h.writeAdmissionEntry({
-          pid: PARTICIPANT_PID,
-          dataMigrationProtocol: 1,
-        });
-        assertStopped(await start(h, {}));
+        await haltAt(h, "quiescing");
         const before = await snapshotIfPresent(h.bootstrapDir);
         const advisory = await inspectMigrationReadonly(h.makeDeps({}), {
           destination: join(h.destinationParent, "other"),
@@ -953,7 +1067,7 @@ describe.skipIf(process.platform === "win32")(
         ).toEqual(["inventory@planned", "verify-quiesced-source@quiescing"]);
       });
 
-      it("still refuses (blocked, phase quiescing) when the quiesced verification reports running-source", async () => {
+      it("rolls back and restarts the old host when the quiesced verification still reports running-source", async () => {
         const h = await scope.create();
         h.maintenance.blockers = {
           inventory: running,
@@ -962,7 +1076,10 @@ describe.skipIf(process.platform === "win32")(
         const result = assertStopped(await start(h, {}));
         expect(result.reason).toBe("blocked");
         expect(blockerCodes(result)).toEqual(["running-source"]);
-        expect(result.journal?.phase).toBe("quiescing");
+        await expectLandedOnSource(h, result, "quiescing", {
+          code: "running-source",
+          digest: null,
+        });
         expect(h.progressEvents).toContainEqual({
           kind: "deferred-to-quiescence",
           running: 1,
@@ -1026,15 +1143,13 @@ describe.skipIf(process.platform === "win32")(
 
       it("resume, rollback and diagnose refuse the same way and change nothing", async () => {
         const h = await scope.create();
-        h.probe.alive.add(PARTICIPANT_PID);
-        await h.writeAdmissionEntry({
-          pid: PARTICIPANT_PID,
-          dataMigrationProtocol: 1,
-        });
-        assertStopped(await start(h, {}));
+        await haltAt(h, "quiescing");
         const journalBefore = readActiveJournal(h.bootstrapDir);
         await h.admitThisProcess();
-        const bootstrapBefore = await contentTree(h.bootstrapDir, () => false);
+        // Each refused command takes over and releases the dead coordinator's lock.
+        const isLock = (name: string): boolean =>
+          name === MIGRATION_COORDINATOR_LOCK_FILENAME;
+        const bootstrapBefore = await contentTree(h.bootstrapDir, isLock);
         const stateBefore = await h.readTaskState();
 
         const resumed = assertStopped(await resume(h, null, {}));
@@ -1050,7 +1165,7 @@ describe.skipIf(process.platform === "win32")(
         ).toEqual(["coordinator-admitted"]);
 
         expect(readActiveJournal(h.bootstrapDir)).toEqual(journalBefore);
-        expect(await contentTree(h.bootstrapDir, () => false)).toEqual(
+        expect(await contentTree(h.bootstrapDir, isLock)).toEqual(
           bootstrapBefore,
         );
         expect(await h.readTaskState()).toBe(stateBefore);
@@ -1081,7 +1196,7 @@ describe.skipIf(process.platform === "win32")(
         expect(result.blockers[0]?.object).toBe(
           `traycer pid ${String(process.pid)} (handle)`,
         );
-        expect(result.journal?.phase).toBe("quiescing");
+        expect(result.journal?.phase).toBe("rolled-back");
         expect(await readdir(h.destinationRoot)).toEqual([]);
       });
 
@@ -1107,7 +1222,7 @@ describe.skipIf(process.platform === "win32")(
     });
 
     describe("participants that still run", () => {
-      it("stops blocked in quiescing, names the process, keeps the barrier up and copies nothing", async () => {
+      it("E0: a host that refuses the stop as busy is left to the old folder, and the busy reason is kept", async () => {
         const h = await scope.create();
         h.probe.alive.add(PARTICIPANT_PID);
         await h.writeAdmissionEntry({
@@ -1128,29 +1243,47 @@ describe.skipIf(process.platform === "win32")(
           "host-stop-refused",
           "participant-running",
         ]);
-        expect(result.blockers[1]?.object).toBe(
-          `desktop pid ${String(PARTICIPANT_PID)}`,
-        );
-        expect(result.journal?.phase).toBe("quiescing");
-        expect(h.gate()).toMatchObject({
-          kind: "blocked",
-          code: "migration-in-progress",
+        await expectLandedOnSource(h, result, "quiescing", {
+          code: "host-stop-refused",
+          digest: null,
         });
         expect(h.census.calls).toHaveLength(0);
         expect(h.services.stopCalls).toBe(1);
         expect(await readdir(h.destinationRoot)).toEqual([]);
-        expect(await h.readTaskState()).toBe(STATE_DISABLED);
-        expect(await factTree(h.sourceRoot)).toEqual(h.initial.facts);
       });
 
-      it("refuses a second migration while one is blocked, then lets the blocked one be rolled back", async () => {
+      it("E1: names a participant that does not quit, rolls back, and the next move reaps it once it exited", async () => {
         const h = await scope.create();
         h.probe.alive.add(PARTICIPANT_PID);
         await h.writeAdmissionEntry({
           pid: PARTICIPANT_PID,
           dataMigrationProtocol: 1,
         });
-        assertStopped(await start(h, {}));
+
+        const result = assertStopped(await start(h, {}));
+        expect(result.reason).toBe("blocked");
+        expect(blockerCodes(result)).toEqual(["participant-running"]);
+        expect(result.blockers[0]?.object).toBe(
+          `desktop pid ${String(PARTICIPANT_PID)}`,
+        );
+        await expectLandedOnSource(h, result, "quiescing", {
+          code: "participant-running",
+          digest: null,
+        });
+        expect(await readdir(h.destinationRoot)).toEqual([]);
+
+        h.probe.alive.delete(PARTICIPANT_PID);
+        await expectNextMoveCompletes(h);
+        expect(
+          (await readdir(h.bootstrapDir)).filter((name) =>
+            name.startsWith("admission-"),
+          ),
+        ).toEqual([]);
+      });
+
+      it("refuses a second migration while one is unfinished, then lets that one be rolled back", async () => {
+        const h = await scope.create();
+        await haltAt(h, "quiescing");
 
         const second = assertStopped(await start(h, {}));
         expect(second.reason).toBe("blocked");
@@ -1158,25 +1291,7 @@ describe.skipIf(process.platform === "win32")(
 
         const journal = assertDone(await rollbackMigration(h.makeDeps({})));
         await expectRolledBack(h, journal, h.initial);
-      });
-
-      it("completes on resume once the participant has exited, and reaps its entry", async () => {
-        const h = await scope.create();
-        h.probe.alive.add(PARTICIPANT_PID);
-        await h.writeAdmissionEntry({
-          pid: PARTICIPANT_PID,
-          dataMigrationProtocol: 1,
-        });
-        assertStopped(await start(h, {}));
-        h.probe.alive.delete(PARTICIPANT_PID);
-
-        const journal = assertDone(await resume(h, null, {}));
-        await expectCompleted(h, journal, h.initial);
-        expect(
-          (await readdir(h.bootstrapDir)).filter((name) =>
-            name.startsWith("admission-"),
-          ),
-        ).toEqual([]);
+        expect(h.services.starts).toEqual([hostStartAt(h.sourceRoot)]);
       });
 
       it("reaps the entry of a process proven gone without waiting", async () => {
@@ -1236,92 +1351,121 @@ describe.skipIf(process.platform === "win32")(
     });
 
     describe("processes using the data folder", () => {
-      it("blocks on a process whose working directory or handle is inside, naming it, then completes once it is gone", async () => {
+      it.each<{
+        readonly name: string;
+        readonly census: RootUserCensusResult;
+        readonly code: string;
+        readonly object: string;
+      }>([
+        {
+          name: "a process whose working directory is inside",
+          census: {
+            kind: "users",
+            users: [{ pid: 555, name: "zsh", evidence: "cwd" }],
+          },
+          code: "process-using-data-folder",
+          object: "zsh pid 555 (cwd)",
+        },
+        {
+          name: "a census that cannot rule processes out",
+          census: {
+            kind: "unprovable",
+            reason: "lsof could not list open files",
+          },
+          code: "process-census-unprovable",
+          object: "source",
+        },
+      ])(
+        "E2: rolls back for $name, then the next move completes once it is clear",
+        async ({ census, code, object }) => {
+          const h = await scope.create();
+          h.census.result = census;
+          const result = assertStopped(await start(h, {}));
+          expect(result.reason).toBe("blocked");
+          expect(blockerCodes(result)).toEqual([code]);
+          expect(result.blockers[0]?.object).toBe(
+            object === "source" ? h.sourceRoot : object,
+          );
+          await expectLandedOnSource(h, result, "quiescing", {
+            code,
+            digest: null,
+          });
+          expect(await readdir(h.destinationRoot)).toEqual([]);
+
+          h.census.result = { kind: "clear" };
+          await expectNextMoveCompletes(h);
+        },
+      );
+    });
+
+    describe("host maintenance refusals", () => {
+      it("stops blocked in planned for a busy store at the first inventory, leaving the host alone, then converges", async () => {
         const h = await scope.create();
-        h.census.result = {
-          kind: "users",
-          users: [{ pid: 555, name: "zsh", evidence: "cwd" }],
+        h.maintenance.blockers = {
+          inventory: [
+            { code: "busy-source", storeKey: "host/db", message: "refused" },
+          ],
         };
+
         const result = assertStopped(await start(h, {}));
         expect(result.reason).toBe("blocked");
-        expect(blockerCodes(result)).toEqual(["process-using-data-folder"]);
-        expect(result.blockers[0]?.object).toBe("zsh pid 555 (cwd)");
-        expect(result.journal?.phase).toBe("quiescing");
-        expect(await readdir(h.destinationRoot)).toEqual([]);
-        expect(h.gate().kind).toBe("blocked");
+        expect(blockerCodes(result)).toEqual(["busy-source"]);
+        expect(result.blockers[0]?.object).toBe("host/db");
+        expect(result.journal?.phase).toBe("planned");
+        expect(h.services.starts).toEqual([]);
 
-        h.census.result = { kind: "clear" };
+        h.maintenance.blockers = {};
         const journal = assertDone(await resume(h, null, {}));
         await expectCompleted(h, journal, h.initial);
       });
 
-      it("blocks when the census cannot rule processes out", async () => {
-        const h = await scope.create();
-        h.census.result = {
-          kind: "unprovable",
-          reason: "lsof could not list open files",
-        };
-        const result = assertStopped(await start(h, {}));
-        expect(result.reason).toBe("blocked");
-        expect(blockerCodes(result)).toEqual(["process-census-unprovable"]);
-      });
-    });
-
-    describe("host maintenance refusals", () => {
       const rows: readonly {
         readonly name: string;
         readonly operation: MaintenanceOperation;
         readonly code: "busy-source" | "integrity-mismatch" | "unauthorized";
         readonly reason: "blocked" | "conflict" | "failed";
-        readonly phase: string;
+        readonly from: MigrationPhase;
       }[] = [
         {
-          name: "a busy store at the first inventory",
-          operation: "inventory",
-          code: "busy-source",
-          reason: "blocked",
-          phase: "planned",
-        },
-        {
-          name: "a busy store after quiescence",
+          name: "E3: a busy store after quiescence",
           operation: "verify-quiesced-source",
           code: "busy-source",
           reason: "blocked",
-          phase: "quiescing",
+          from: "quiescing",
         },
         {
-          name: "an integrity mismatch after quiescence",
+          name: "E3: an integrity mismatch after quiescence",
           operation: "verify-quiesced-source",
           code: "integrity-mismatch",
           reason: "conflict",
-          phase: "quiescing",
+          from: "quiescing",
         },
         {
-          name: "an unauthorized request",
+          name: "E3: an unauthorized request",
           operation: "verify-quiesced-source",
           code: "unauthorized",
           reason: "failed",
-          phase: "quiescing",
+          from: "quiescing",
         },
         {
-          name: "a refused repair",
+          name: "E5: a refused repair",
           operation: "repair-copy",
           code: "busy-source",
           reason: "blocked",
-          phase: "repairing",
+          from: "repairing",
         },
         {
-          name: "a copy that fails verification",
+          name: "E5: a copy that fails verification",
           operation: "verify-copy",
           code: "integrity-mismatch",
           reason: "conflict",
-          phase: "repairing",
+          from: "repairing",
         },
       ];
 
       it.each(rows)(
-        "stops $reason in $phase for $name, then converges once the host agrees",
-        async ({ operation, code, reason, phase }) => {
+        "$name rolls back from $from as $reason, then the next move converges once the host agrees",
+        async ({ operation, code, reason, from }) => {
           const h = await scope.create();
           h.maintenance.blockers = {
             [operation]: [{ code, storeKey: "host/db", message: "refused" }],
@@ -1331,41 +1475,252 @@ describe.skipIf(process.platform === "win32")(
           expect(result.reason).toBe(reason);
           expect(blockerCodes(result)).toEqual([code]);
           expect(result.blockers[0]?.object).toBe("host/db");
-          expect(result.journal?.phase).toBe(phase);
+          await expectLandedOnSource(h, result, from, { code, digest: null });
 
           h.maintenance.blockers = {};
-          const journal = assertDone(await resume(h, null, {}));
-          await expectCompleted(h, journal, h.initial);
+          await expectNextMoveCompletes(h);
         },
       );
     });
 
     describe("other preconditions", () => {
-      it("blocks on too little free space on the destination drive, then completes once there is enough", async () => {
+      it("rolls back on too little free space on the destination drive, then the next move completes", async () => {
         const h = await scope.create();
         const result = assertStopped(
           await start(h, { freeBytes: () => Promise.resolve(1024) }),
         );
         expect(result.reason).toBe("blocked");
         expect(blockerCodes(result)).toEqual(["destination-capacity"]);
-        expect(result.journal?.phase).toBe("quiescing");
+        await expectLandedOnSource(h, result, "quiescing", {
+          code: "destination-capacity",
+          digest: null,
+        });
         expect(await readdir(h.destinationRoot)).toEqual([]);
 
-        const journal = assertDone(await resume(h, null, {}));
-        await expectCompleted(h, journal, h.initial);
+        await expectNextMoveCompletes(h);
       });
 
-      it("blocks on a symbolic link in the source, which is neither followed nor omitted", async () => {
+      it("copies links, verifies the copy again, and cleans up only the source tree", async () => {
         const h = await scope.create();
-        await symlink(
-          join(h.sourceRoot, "notes"),
-          join(h.sourceRoot, "a-link"),
+        const external = join(h.externalDir, "kept");
+        await mkdir(external);
+        await writeFile(join(external, "original"), "outside the move");
+        const distinctRoot = h.sourceRoot + "-sibling";
+        await mkdir(distinctRoot);
+        const outsideThroughDotDot =
+          h.sourceRoot + "/../" + basename(distinctRoot);
+        const invalidUtf8 = Buffer.from([0x6e, 0xff]);
+        const shortcut = join(h.externalDir, "shortcut");
+        await symlink(dirname(h.sourceRoot), shortcut, "dir");
+        const alternate = join(dirname(h.sourceRoot), ".TRAYCER", "notes");
+        const throughShortcut = join(shortcut, basename(h.sourceRoot), "notes");
+        const cases = [
+          [
+            "linked-dir",
+            join(h.sourceRoot, "notes"),
+            join(h.destinationRoot, "notes"),
+          ],
+          [
+            "linked-file",
+            "notes/readme with space.txt",
+            "notes/readme with space.txt",
+          ],
+          [
+            "through-link",
+            join(h.sourceRoot, "linked-dir", "readme with space.txt"),
+            join(h.destinationRoot, "linked-dir", "readme with space.txt"),
+          ],
+          ["external", external, external],
+          ["different-case", alternate, alternate],
+          ["through-shortcut", throughShortcut, throughShortcut],
+          [
+            "double-separator",
+            h.sourceRoot + "//notes",
+            h.sourceRoot + "//notes",
+          ],
+          [
+            "trailing-separator",
+            join(h.sourceRoot, "notes") + "/",
+            join(h.destinationRoot, "notes") + "/",
+          ],
+          [
+            "different-prefix",
+            join(distinctRoot, "notes"),
+            join(distinctRoot, "notes"),
+          ],
+          ["dot-dot", outsideThroughDotDot, outsideThroughDotDot],
+          [
+            "missing",
+            join(h.sourceRoot, "missing-target"),
+            join(h.destinationRoot, "missing-target"),
+          ],
+          ["relative-missing", invalidUtf8, invalidUtf8],
+        ] satisfies readonly (readonly [
+          string,
+          string | Buffer,
+          string | Buffer,
+        ])[];
+        for (const [path, target] of cases) {
+          await symlink(target, join(h.sourceRoot, path));
+        }
+
+        const journal = assertDone(await start(h, {}));
+        const inventory = await loadContentInventory({
+          destinationRoot: h.destinationRoot,
+          migrationId: journal.id,
+          digest: journal.copyManifest?.digest ?? WRONG_DIGEST,
+        });
+        expect(journal.copyManifest?.entryCount).toBe(
+          h.tree.fileCount + inventory.header.dirCount + cases.length,
         );
+        for (const [path, , expected] of cases) {
+          const dest = join(h.destinationRoot, path);
+          expect((await lstat(dest)).isSymbolicLink()).toBe(true);
+          expect(await readlink(dest, { encoding: "buffer" })).toEqual(
+            Buffer.from(expected),
+          );
+        }
+        await verifyCopiedLinks({
+          sourceRoot: h.sourceRoot,
+          destinationRoot: h.destinationRoot,
+          inventory,
+        });
+        expect(
+          await diffSourceAgainstInventory({
+            sourceRoot: h.sourceRoot,
+            inventory,
+            limit: 20,
+            signal: new AbortController().signal,
+          }),
+        ).toEqual([]);
+        const clean = assertDone(
+          await cleanupSource(h.makeDestinationDeps({}), {
+            migrationId: journal.id,
+          }),
+        );
+        expect(clean.cleanupProgress?.removedEntries).toBe(
+          journal.copyManifest?.entryCount,
+        );
+        expect(existsSync(h.sourceRoot)).toBe(false);
+        expect(await readFile(join(external, "original"), "utf8")).toBe(
+          "outside the move",
+        );
+      });
+
+      it.each([
+        ["worktrees", "git-worktree-is-link"],
+        ["Worktrees", "git-worktree-is-link"],
+        ["host/dev-runs", "participant-alias"],
+      ])(
+        "refuses an alias at %s before using it for engine work",
+        async (relative, code) => {
+          const h = await scope.create();
+          const external = join(h.externalDir, "alias-target");
+          await mkdir(join(external, "group", "slot"), { recursive: true });
+          await writeFile(
+            join(external, "group", "slot", ".git"),
+            "invalid git control file",
+          );
+          const path = underRoot(h.sourceRoot, relative);
+          await rm(path, { recursive: true, force: true });
+          await symlink(external, path, "dir");
+
+          const result = assertStopped(await start(h, {}));
+          expect(result.blockers).toMatchObject([{ code, object: path }]);
+          expect(await readlink(path)).toBe(external);
+          if (relative === "host/dev-runs") {
+            expect(h.maintenance.calls).toEqual([]);
+          } else {
+            expect(result.journal?.phase).toBe("rolled-back");
+            expect(result.journal?.rollbackFromPhase).toBe("quiescing");
+            expect(h.services.starts).toEqual([hostStartAt(h.sourceRoot)]);
+            expect(await readdir(h.destinationRoot)).toEqual([]);
+          }
+        },
+      );
+
+      it("refuses a Git admin path below an alias before opening Git control data", async () => {
+        const h = await scope.create();
+        const admin = join(h.externalDir, "admin");
+        await mkdir(admin);
+        await writeFile(join(admin, "commondir"), "must not be read");
+        const alias = join(h.sourceRoot, "admin-alias");
+        await symlink(h.externalDir, alias, "dir");
+        await writeFile(
+          underRoot(h.sourceRoot, "worktrees/g/dirty-like/.git"),
+          `gitdir: ${join(alias, "admin")}\n`,
+        );
+
         const result = assertStopped(await start(h, {}));
-        expect(result.reason).toBe("blocked");
-        expect(blockerCodes(result)).toEqual(["unsupported-entry"]);
-        expect(result.blockers[0]?.object).toBe("a-link");
-        expect(result.journal?.phase).toBe("quiescing");
+        expect(result.blockers).toMatchObject([
+          { code: "git-worktree-is-link", object: alias },
+        ]);
+      });
+
+      it("leaves a replacement link in place when copy readback does not match", async () => {
+        const h = await scope.create();
+        const relative = "copy-link";
+        await symlink("source-target", join(h.sourceRoot, relative));
+        const destination = join(h.destinationRoot, relative);
+        const result = assertStopped(
+          await start(h, {
+            checkpoint: async (point) => {
+              if (point !== "after-copy-link") return;
+              await rm(destination);
+              await symlink("replacement-target", destination);
+            },
+          }),
+        );
+        expect(result.blockers).toMatchObject([
+          { code: "destination-modified", object: relative },
+        ]);
+        expect(await readlink(destination)).toBe("replacement-target");
+      });
+
+      it("refuses a source link changed after the initial comparison during file copy", async () => {
+        const h = await scope.create();
+        const relative = "z-link";
+        const path = join(h.sourceRoot, relative);
+        await writeFile(join(h.sourceRoot, "a-copy-trigger"), "first file");
+        await symlink("first-target", path);
+        let replaced = false;
+        const result = assertStopped(
+          await start(h, {
+            checkpoint: async (point) => {
+              if (point !== "after-copy-file" || replaced) return;
+              replaced = true;
+              await rm(path);
+              await symlink("second-target", path);
+            },
+          }),
+        );
+        expect(result.blockers).toMatchObject([
+          { code: "source-modified", object: relative },
+        ]);
+        expect(result.journal?.rollbackFromPhase).toBe("copying");
+        expect(h.services.starts).toEqual([hostStartAt(h.sourceRoot)]);
+        expect(await readlink(path)).toBe("second-target");
+        expect(await readdir(h.destinationRoot)).not.toContain(relative);
+      });
+
+      it("stops when a frozen source file is replaced with a link before copying", async () => {
+        const h = await scope.create();
+        const path = "notes/readme with space.txt";
+        const file = join(h.sourceRoot, path);
+        const result = assertStopped(
+          await start(h, {
+            checkpoint: async (point) => {
+              if (point !== "after-journal:copying") return;
+              await rm(file);
+              await symlink(join(h.sourceRoot, "host", "host-id"), file);
+            },
+          }),
+        );
+        expect(result.reason).toBe("conflict");
+        expect(result.blockers).toMatchObject([
+          { code: "source-type-changed", object: path },
+        ]);
+        expect(existsSync(join(h.destinationRoot, path))).toBe(false);
       });
 
       it("blocks when a managed provider-accounts record cannot be read", async () => {
@@ -1466,31 +1821,43 @@ describe.skipIf(process.platform === "win32")(
     });
 
     describe("cancellation and a source that changes", () => {
-      it("never rolls back on cancellation: stops failed in copying, and the next run finishes", async () => {
-        const h = await scope.create();
-        const controller = new AbortController();
-        let copied = 0;
-        const result = assertStopped(
-          await start(h, {
-            signal: controller.signal,
-            checkpoint: (point) => {
-              if (point === "after-copy-file") {
+      it.each([
+        {
+          name: "cancellation",
+          code: "cancelled",
+          interrupt: (controller: AbortController): void => controller.abort(),
+        },
+        {
+          name: "an I/O error",
+          code: "move-failed",
+          interrupt: (): void => {
+            throw new Error("the disk stopped answering");
+          },
+        },
+      ])(
+        "E4: $name during the copy rolls back, keeps the reason and starts the old host",
+        async ({ code, interrupt }) => {
+          const h = await scope.create();
+          const controller = new AbortController();
+          let copied = 0;
+          const result = assertStopped(
+            await start(h, {
+              signal: controller.signal,
+              checkpoint: async (point) => {
+                if (point !== "after-copy-file") return;
                 copied += 1;
-                if (copied === 2) controller.abort();
-              }
-              return Promise.resolve();
-            },
-          }),
-        );
-        expect(result.reason).toBe("failed");
-        expect(blockerCodes(result)).toEqual(["cancelled"]);
-        expect(result.journal?.phase).toBe("copying");
-        expect(h.gate().kind).toBe("blocked");
-        expect(readLocation(h.bootstrapDir)).toBeNull();
-
-        const journal = assertDone(await resume(h, null, {}));
-        await expectCompleted(h, journal, h.initial);
-      });
+                if (copied === 2) interrupt(controller);
+              },
+            }),
+          );
+          expect(result.reason).toBe("failed");
+          expect(blockerCodes(result)).toEqual([code]);
+          await expectLandedOnSource(h, result, "copying", {
+            code,
+            digest: null,
+          });
+        },
+      );
 
       it("stops failed/cancelled before anything is planned when the signal is already aborted", async () => {
         const h = await scope.create();
@@ -1505,16 +1872,18 @@ describe.skipIf(process.platform === "win32")(
         expect(h.gate().kind).toBe("open");
       });
 
-      it("stops conflict, overwriting nothing, when a source file changes after the freeze", async () => {
+      it("rolls back as a conflict, overwriting nothing, when a source file changes after the freeze", async () => {
         const h = await scope.create();
         const halted = crashAtCheckpoint({
           target: "after-journal:copying",
           occurrence: 1,
           normalize: h.normalizeCheckpoint,
         });
-        await expect(
+        await expectCrash(
+          h,
           start(h, { checkpoint: halted.checkpoint }),
-        ).rejects.toBeInstanceOf(CrashError);
+          halted,
+        );
         await appendFile(
           underRoot(h.sourceRoot, PROVIDER_FILE),
           '{"turn":3}\n',
@@ -1524,7 +1893,8 @@ describe.skipIf(process.platform === "win32")(
         expect(result.reason).toBe("conflict");
         expect(blockerCodes(result)).toEqual(["source-modified"]);
         expect(result.blockers[0]?.object).toBe(PROVIDER_FILE);
-        expect(result.journal?.phase).toBe("copying");
+        expect(result.journal?.rollbackFromPhase).toBe("copying");
+        expect(h.services.starts).toEqual([hostStartAt(h.sourceRoot)]);
         expect(await h.destinationContent()).toEqual(new Map());
         expect(readLocation(h.bootstrapDir)).toBeNull();
       });
@@ -1542,12 +1912,7 @@ describe.skipIf(process.platform === "win32")(
           resumable: false,
         });
 
-        h.probe.alive.add(PARTICIPANT_PID);
-        await h.writeAdmissionEntry({
-          pid: PARTICIPANT_PID,
-          dataMigrationProtocol: 1,
-        });
-        assertStopped(await start(h, {}));
+        await haltAt(h, "quiescing");
         const blocked = await diagnoseMigration(h.makeDeps({}));
         if (blocked.kind !== "diagnosis")
           throw new Error("expected a diagnosis");
@@ -1558,7 +1923,6 @@ describe.skipIf(process.platform === "win32")(
         });
         expect(blocked.diagnosis.journal?.phase).toBe("quiescing");
 
-        h.probe.alive.delete(PARTICIPANT_PID);
         assertDone(await resume(h, null, {}));
         const settled = await diagnoseMigration(h.makeDeps({}));
         if (settled.kind !== "diagnosis")
@@ -1568,6 +1932,778 @@ describe.skipIf(process.platform === "win32")(
           rollbackAllowed: false,
           resumable: false,
         });
+      });
+    });
+
+    describe("endings after the host stopped", () => {
+      it("E6: a refusal after the task was retargeted restores its definition, enables it and starts the old host", async () => {
+        const h = await scope.create();
+        const retargeted: string[] = [];
+        const result = assertStopped(
+          await start(h, {
+            checkpoint: async (point) => {
+              // The rollback reaches the same checkpoint when it undoes the action.
+              if (
+                retargeted.length > 0 ||
+                h.normalizeCheckpoint(point) !==
+                  "after-action:prepare:definition"
+              )
+                return;
+              retargeted.push(
+                await h.readTaskState(),
+                await h.readTaskDefinition(),
+              );
+              h.maintenance.blockers = {
+                "verify-copy": [
+                  {
+                    code: "integrity-mismatch",
+                    storeKey: "host/db",
+                    message: "refused",
+                  },
+                ],
+              };
+            },
+          }),
+        );
+        expect(retargeted).toEqual([
+          STATE_DISABLED,
+          definitionFor(h.destinationRoot),
+        ]);
+        expect(result.reason).toBe("conflict");
+        expect(blockerCodes(result)).toEqual(["integrity-mismatch"]);
+        await expectLandedOnSource(h, result, "preparing-external", {
+          code: "integrity-mismatch",
+          digest: null,
+        });
+      });
+
+      it("E7: a failure right after the pointer switch restores the old pointer and starts the old host", async () => {
+        const h = await scope.create();
+        const roots: (string | undefined)[] = [];
+        const result = assertStopped(
+          await start(h, {
+            checkpoint: (point) => {
+              if (point !== "after-pointer-switch") return Promise.resolve();
+              roots.push(readLocation(h.bootstrapDir)?.root);
+              return Promise.reject(new Error("the switch was not confirmed"));
+            },
+          }),
+        );
+        expect(roots).toEqual([h.destinationRoot]);
+        expect(result.reason).toBe("failed");
+        expect(blockerCodes(result)).toEqual(["move-failed"]);
+        await expectLandedOnSource(h, result, "switching", {
+          code: "move-failed",
+          digest: null,
+        });
+      });
+
+      it("E7: a recovery run from the destination still starts the host from the folder the restored pointer selects", async () => {
+        const h = await scope.create();
+        const crash = crashAtCheckpoint({
+          target: "after-journal:switched",
+          occurrence: 1,
+          normalize: h.normalizeCheckpoint,
+        });
+        await expectCrash(h, start(h, { checkpoint: crash.checkpoint }), crash);
+        h.maintenance.blockers = {
+          "verify-copy": [
+            {
+              code: "integrity-mismatch",
+              storeKey: "host/db",
+              message: "refused",
+            },
+          ],
+        };
+
+        const result = assertStopped(
+          await resumeMigration(h.makeDestinationDeps({}), {
+            acceptedSessionImpactDigest: null,
+            reviewImpact: false,
+          }),
+        );
+        expect(blockerCodes(result)).toEqual(["integrity-mismatch"]);
+        await expectLandedOnSource(h, result, "switched", {
+          code: "integrity-mismatch",
+          digest: null,
+        });
+      });
+
+      it("E8: replays an activation that failed after its effect, waits once and starts the new host", async () => {
+        const h = await scope.create();
+        const moveTask = new FakeMoveTask(h.services);
+        const clock = new RetryClock();
+        const atFailure: string[] = [];
+        let attempts = 0;
+        const journal = assertDone(
+          await start(h, {
+            moveTask,
+            now: clock.now,
+            waitForRetry: clock.waitForRetry,
+            checkpoint: async (point) => {
+              if (
+                h.normalizeCheckpoint(point) !== "after-action:activate:state"
+              )
+                return;
+              attempts += 1;
+              if (attempts > 1) return;
+              atFailure.push(await h.readTaskState());
+              throw new Error("the task was enabled but not confirmed");
+            },
+          }),
+        );
+        expect(atFailure).toEqual([STATE_ENABLED]);
+        expect(attempts).toBe(2);
+        expect(clock.waits).toEqual([2_000]);
+        await expectCompleted(h, journal, h.initial);
+        expect(h.services.starts).toEqual([hostStartAt(h.destinationRoot)]);
+        expect(readMoveReason(h.bootstrapDir, journal.id)).toBeNull();
+        expect(moveTask.removals).toEqual([
+          { id: journal.id, startsBefore: 1 },
+        ]);
+      });
+
+      it("E8: an externally replaced task stays closed without a retry: activated, reason kept, recovery task kept, nothing started or undone", async () => {
+        const h = await scope.create();
+        const moveTask = new FakeMoveTask(h.services);
+        const clock = new RetryClock();
+        const theirs = "replaced by someone else\n";
+        let attempts = 0;
+        const result = assertStopped(
+          await start(h, {
+            moveTask,
+            now: clock.now,
+            waitForRetry: clock.waitForRetry,
+            checkpoint: async (point) => {
+              const name = h.normalizeCheckpoint(point);
+              if (name === "after-journal:activated")
+                await writeFile(h.services.statePath, theirs);
+              if (name === "before-action:activate:state") attempts += 1;
+            },
+          }),
+        );
+        expect(attempts).toBe(1);
+        expect(clock.waits).toEqual([]);
+        expect(result.reason).toBe("conflict");
+        expect(blockerCodes(result)).toEqual(["external-conflict"]);
+        const journal = readActiveJournal(h.bootstrapDir);
+        expect(result.journal).toEqual(journal);
+        expect(journal.phase).toBe("activated");
+        expect(journal.rollbackFromPhase).toBeNull();
+        expect(readLocation(h.bootstrapDir)?.root).toBe(h.destinationRoot);
+        expect(await h.readTaskState()).toBe(theirs);
+        expect(await h.readTaskDefinition()).toBe(
+          definitionFor(h.destinationRoot),
+        );
+        expect(h.services.starts).toEqual([]);
+        const reason = {
+          code: "external-conflict",
+          message: result.blockers[0]?.message,
+          digest: null,
+        };
+        expect(readMoveReason(h.bootstrapDir, journal.id)).toEqual(reason);
+        expect([...moveTask.armed]).toEqual([journal.id]);
+
+        // The task's next run is refused the same way and keeps saying why.
+        assertStopped(
+          await recoverAutomatic(h.makeDeps({ moveTask }), journal.id),
+        );
+        expect(readMoveReason(h.bootstrapDir, journal.id)).toEqual(reason);
+        expect([...moveTask.armed]).toEqual([journal.id]);
+        expect(h.services.starts).toEqual([]);
+      });
+
+      it("E9: a finished move starts the new host and only then removes its recovery task", async () => {
+        const h = await scope.create();
+        const moveTask = new FakeMoveTask(h.services);
+        const journal = assertDone(await start(h, { moveTask }));
+        await expectCompleted(h, journal, h.initial);
+        expect(h.services.starts).toEqual([hostStartAt(h.destinationRoot)]);
+        expect(readMoveReason(h.bootstrapDir, journal.id)).toBeNull();
+        expect(moveTask.removals).toEqual([
+          { id: journal.id, startsBefore: 1 },
+        ]);
+      });
+
+      it("a rollback refused by a real inverse conflict stays closed: reason kept, recovery task kept, nothing started", async () => {
+        const h = await scope.create();
+        const moveTask = new FakeMoveTask(h.services);
+        const theirs = "someone else rewrote this task definition\n";
+        const result = assertStopped(
+          await start(h, {
+            moveTask,
+            checkpoint: async (point) => {
+              if (point === "after-journal:ready")
+                await writeFile(h.services.definitionPath, theirs);
+            },
+          }),
+        );
+        expect(result.reason).toBe("conflict");
+        expect(blockerCodes(result)).toEqual([
+          "external-state-mismatch",
+          "external-conflict",
+        ]);
+        const journal = readActiveJournal(h.bootstrapDir);
+        expect(result.journal).toEqual(journal);
+        expect(journal.phase).toBe("rollback-requested");
+        expect(journal.rollbackFromPhase).toBe("ready");
+        expect(readLocation(h.bootstrapDir)).toBeNull();
+        expect(await h.readTaskDefinition()).toBe(theirs);
+        expect(await h.readTaskState()).toBe(STATE_DISABLED);
+        expect(h.gate().kind).toBe("blocked");
+        expect(h.services.starts).toEqual([]);
+        const reason = {
+          code: "external-conflict",
+          message: result.blockers[1]?.message,
+          digest: null,
+        };
+        expect(readMoveReason(h.bootstrapDir, journal.id)).toEqual(reason);
+        expect([...moveTask.armed]).toEqual([journal.id]);
+
+        // The task's next run is refused the same way and keeps saying why.
+        assertStopped(
+          await recoverAutomatic(h.makeDeps({ moveTask }), journal.id),
+        );
+        expect(readMoveReason(h.bootstrapDir, journal.id)).toEqual(reason);
+        expect([...moveTask.armed]).toEqual([journal.id]);
+        expect(h.services.starts).toEqual([]);
+      });
+    });
+
+    describe("a landing whose host is left parked", () => {
+      it.each([
+        { landing: "a finished move", rolledBack: false },
+        { landing: "a rollback", rolledBack: true },
+      ])(
+        "removes the move's task after $landing, claiming no running host",
+        async ({ rolledBack }) => {
+          const h = await scope.create();
+          h.services.confirmsRunning = false;
+          const moveTask = new FakeMoveTask(h.services);
+
+          const result = await start(h, {
+            moveTask,
+            checkpoint: (point) =>
+              rolledBack && point === "after-journal:copying"
+                ? Promise.reject(new Error("the copy could not begin"))
+                : Promise.resolve(),
+          });
+
+          const journal = readActiveJournal(h.bootstrapDir);
+          expect(journal.phase).toBe(rolledBack ? "rolled-back" : "complete");
+          expect(result.kind).toBe(rolledBack ? "stopped" : "done");
+          expect(result.hostRunning).toBeUndefined();
+          expect(moveTask.removals).toEqual([
+            { id: journal.id, startsBefore: 1 },
+          ]);
+          expect([...moveTask.armed]).toEqual([]);
+        },
+      );
+    });
+
+    describe("a fatal abort against a cancel", () => {
+      /** What forward I/O throws once the signal is aborted. */
+      const ioCancelled = (): Error =>
+        stopWith("failed", "cancelled", null, "the copy was cancelled");
+
+      it.each([
+        {
+          when: "a fatal abort while forward I/O reports cancellation",
+          reason: new UnexpectedDataAbort(
+            Object.assign(new Error("lost"), { code: "EIO" }),
+          ),
+          thrown: ioCancelled(),
+          blocker: {
+            code: "move-failed",
+            object: null,
+            message: "The move hit an unexpected error (EIO) and was stopped.",
+          },
+        },
+        {
+          when: "an AbortError nobody asked for",
+          reason: null,
+          thrown: Object.assign(new Error("a socket closed"), {
+            name: "AbortError",
+          }),
+          blocker: {
+            code: "move-failed",
+            object: null,
+            message:
+              "The move hit an unexpected error (AbortError) and was stopped.",
+          },
+        },
+        {
+          when: "an AbortError after the user cancelled",
+          reason: "user",
+          thrown: Object.assign(new Error("a socket closed"), {
+            name: "AbortError",
+          }),
+          blocker: {
+            code: "cancelled",
+            object: null,
+            message: "The move was cancelled.",
+          },
+        },
+      ])(
+        "lands $when with its own reason",
+        async ({ reason, thrown, blocker }) => {
+          const h = await scope.create();
+          const controller = new AbortController();
+
+          const result = assertStopped(
+            await start(h, {
+              signal: controller.signal,
+              checkpoint: (point) => {
+                if (point !== "after-journal:copying") return Promise.resolve();
+                if (reason === "user") controller.abort();
+                else if (reason !== null) controller.abort(reason);
+                return Promise.reject(thrown);
+              },
+            }),
+          );
+
+          expect(result.blockers).toEqual([blocker]);
+          await expectLandedOnSource(h, result, "copying", {
+            code: blocker.code,
+            digest: null,
+          });
+        },
+      );
+    });
+
+    describe("retrying a landing that failed without a conflict", () => {
+      const paths: readonly {
+        readonly path: string;
+        /** The checkpoint every attempt at this landing reaches once. */
+        readonly point: string;
+        readonly stuckAt: MigrationPhase;
+        readonly landedDefinition: (h: EngineHarness) => string;
+        readonly landedRoot: (h: EngineHarness) => string;
+        readonly prepare: (h: EngineHarness) => Promise<void>;
+        readonly run: (
+          h: EngineHarness,
+          overrides: Partial<MigrationEngineDeps>,
+        ) => Promise<EngineResult>;
+      }[] = [
+        {
+          path: "activation",
+          point: "before-action:activate:state",
+          stuckAt: "activated",
+          landedDefinition: (h) => definitionFor(h.destinationRoot),
+          landedRoot: (h) => h.destinationRoot,
+          prepare: () => Promise.resolve(),
+          run: start,
+        },
+        {
+          path: "rollback",
+          point: "before-action:quiesce:state",
+          stuckAt: "rollback-requested",
+          landedDefinition: (h) => definitionFor(h.sourceRoot),
+          landedRoot: (h) => h.sourceRoot,
+          prepare: (h) => haltAt(h, "ready"),
+          run: (h, overrides) => rollbackMigration(h.makeDeps(overrides)),
+        },
+      ];
+
+      describe.each(paths)(
+        "$path",
+        ({ point, stuckAt, landedDefinition, landedRoot, prepare, run }) => {
+          async function landing(failures: number) {
+            const h = await scope.create();
+            await prepare(h);
+            const clock = new RetryClock();
+            const moveTask = new FakeMoveTask(h.services);
+            const seen = {
+              attempts: 0,
+              onAttempt: (): void => undefined,
+              atFailure: new Array<string>(),
+            };
+            const overrides: Partial<MigrationEngineDeps> = {
+              moveTask,
+              now: clock.now,
+              waitForRetry: clock.waitForRetry,
+              checkpoint: async (reached) => {
+                if (h.normalizeCheckpoint(reached) !== point) return;
+                seen.attempts += 1;
+                seen.onAttempt();
+                if (seen.attempts > failures) return;
+                seen.atFailure = [
+                  await h.readTaskState(),
+                  await h.readTaskDefinition(),
+                ];
+                throw new Error("the task could not be written");
+              },
+            };
+            return {
+              h,
+              clock,
+              moveTask,
+              seen,
+              run: () => run(h, overrides),
+            };
+          }
+
+          function expectStuck(
+            h: EngineHarness,
+            result: StoppedResult,
+            code: string,
+          ): void {
+            const journal = readActiveJournal(h.bootstrapDir);
+            expect(journal.phase).toBe(stuckAt);
+            expect(result.journal).toEqual(journal);
+            expect(h.services.starts).toEqual([]);
+            expect(readMoveReason(h.bootstrapDir, journal.id)).toEqual({
+              code,
+              message: result.blockers.at(-1)?.message,
+              digest: null,
+            });
+          }
+
+          it("succeeds on the first retry over the progress already made, then starts the host", async () => {
+            const { h, clock, seen, run: land } = await landing(1);
+            assertDone(await land());
+            expect(seen.atFailure).toEqual([
+              STATE_DISABLED,
+              landedDefinition(h),
+            ]);
+            expect(seen.attempts).toBe(2);
+            expect(clock.waits).toEqual([2_000]);
+            expect(h.services.starts).toEqual([hostStartAt(landedRoot(h))]);
+          });
+
+          it("gives up after five attempts, keeping the progress, the reason and nothing started", async () => {
+            const {
+              h,
+              clock,
+              seen,
+              run: land,
+            } = await landing(Number.POSITIVE_INFINITY);
+            const result = assertStopped(await land());
+            expect(seen.attempts).toBe(5);
+            expect(clock.waits).toEqual([2_000, 4_000, 8_000, 16_000]);
+            expect(result.reason).toBe("failed");
+            expect(result.blockers.at(-1)).toEqual({
+              code: "move-failed",
+              object: null,
+              message:
+                "The move hit an unexpected error (Error) and was stopped.",
+            });
+            expectStuck(h, result, "move-failed");
+            expect(await h.readTaskDefinition()).toBe(landedDefinition(h));
+          });
+
+          it("skips the remaining waits once a later attempt finds a conflict", async () => {
+            const { h, clock, run: land } = await landing(1);
+            clock.onWait = () =>
+              writeFile(h.services.statePath, "replaced by someone else\n");
+            const result = assertStopped(await land());
+            expect(clock.waits).toEqual([2_000]);
+            expect(result.reason).toBe("conflict");
+            expectStuck(h, result, "external-conflict");
+          });
+
+          it("attempts nothing once a wait ran past the deadline", async () => {
+            const {
+              h,
+              clock,
+              seen,
+              run: land,
+            } = await landing(Number.POSITIVE_INFINITY);
+            clock.onWait = () => {
+              clock.advance(60_000);
+              return Promise.resolve();
+            };
+            const result = assertStopped(await land());
+            expect(seen.attempts).toBe(1);
+            expect(clock.waits).toEqual([2_000]);
+            expectStuck(h, result, "move-failed");
+          });
+
+          it("does not even wait when the next attempt would begin past the deadline", async () => {
+            const {
+              h,
+              clock,
+              seen,
+              run: land,
+            } = await landing(Number.POSITIVE_INFINITY);
+            // The second attempt itself uses up the time the next wait would need.
+            seen.onAttempt = () => {
+              if (seen.attempts === 2) clock.advance(55_000);
+            };
+            const result = assertStopped(await land());
+            expect(seen.attempts).toBe(2);
+            expect(clock.waits).toEqual([2_000]);
+            expectStuck(h, result, "move-failed");
+          });
+        },
+      );
+    });
+
+    describe("the kept reason", () => {
+      /** A move refused after quiescence and put back; the cause is cleared afterwards. */
+      async function refusedByCensus(h: EngineHarness): Promise<MigrationId> {
+        h.census.result = {
+          kind: "users",
+          users: [{ pid: 555, name: "zsh", evidence: "cwd" }],
+        };
+        assertStopped(await start(h, {}));
+        h.census.result = { kind: "clear" };
+        return readActiveJournal(h.bootstrapDir).id;
+      }
+
+      const INTERRUPTED = {
+        code: "interrupted",
+        message: "The move was interrupted.",
+        digest: null,
+      };
+
+      it("keeps the changed sessions and their digest when the task's run finishes the rollback", async () => {
+        const h = await scope.create();
+        const quiesced = [NATIVE_HOLD("s3")];
+        h.maintenance.impacts = ({ phase }) =>
+          phase === "planned" ? [] : quiesced;
+        const crash = crashAtCheckpoint({
+          target: "after-journal:rollback-requested",
+          occurrence: 1,
+          normalize: h.normalizeCheckpoint,
+        });
+        await expectCrash(h, start(h, { checkpoint: crash.checkpoint }), crash);
+        const { id } = readActiveJournal(h.bootstrapDir);
+        const changed = {
+          code: "session-impact-changed",
+          message:
+            "The sessions affected by the move changed while Traycer was stopping.",
+          digest: digestOf(quiesced, h),
+        };
+        expect(readMoveReason(h.bootstrapDir, id)).toEqual(changed);
+
+        const journal = assertDone(await recoverAutomatic(h.makeDeps({}), id));
+        expect(journal.phase).toBe("rolled-back");
+        expect(readMoveReason(h.bootstrapDir, id)).toEqual(changed);
+      });
+
+      it.each([
+        {
+          landing: "an activation",
+          phase: "activated",
+          edited: (h: EngineHarness) => h.services.statePath,
+        },
+        {
+          landing: "a rollback",
+          phase: "ready",
+          edited: (h: EngineHarness) => h.services.definitionPath,
+        },
+      ])(
+        "replaces 'interrupted' with the refusal of $landing",
+        async ({ phase, edited }) => {
+          const h = await scope.create();
+          await haltAt(h, phase);
+          const { id } = readActiveJournal(h.bootstrapDir);
+          await writeFile(edited(h), "someone else wrote this\n");
+          const whileLanding: unknown[] = [];
+
+          const result = assertStopped(
+            await recoverAutomatic(
+              h.makeDeps({
+                checkpoint: (point) => {
+                  if (point.startsWith("before-action:"))
+                    whileLanding.push(readMoveReason(h.bootstrapDir, id));
+                  return Promise.resolve();
+                },
+              }),
+              id,
+            ),
+          );
+
+          expect(whileLanding[0]).toEqual(INTERRUPTED);
+          expect(blockerCodes(result)).toEqual(["external-conflict"]);
+          expect(readMoveReason(h.bootstrapDir, id)).toEqual({
+            code: "external-conflict",
+            message: result.blockers[0]?.message,
+            digest: null,
+          });
+        },
+      );
+
+      it("stays while a later plan is unaccepted, and is removed once that plan is accepted and armed", async () => {
+        const h = await scope.create();
+        const earlier = await refusedByCensus(h);
+        const kept = readMoveReason(h.bootstrapDir, earlier);
+        expect(kept?.code).toBe("process-using-data-folder");
+        h.maintenance.impacts = () => [freshContextImpact("s1")];
+
+        const unaccepted = assertStopped(
+          await startMigration(h.makeDeps({}), {
+            destination: join(h.destinationParent, "second"),
+            acceptedSessionImpactDigest: null,
+            reviewImpact: false,
+          }),
+        );
+        expect(unaccepted.reason).toBe("acceptance-required");
+        expect(readMoveReason(h.bootstrapDir, earlier)).toEqual(kept);
+
+        assertDone(
+          await resume(h, unaccepted.journal?.sessionImpactDigest ?? null, {}),
+        );
+        expect(readMoveReason(h.bootstrapDir, earlier)).toBeNull();
+      });
+
+      it("stays when arming the later plan is refused", async () => {
+        const h = await scope.create();
+        const earlier = await refusedByCensus(h);
+        const kept = readMoveReason(h.bootstrapDir, earlier);
+        class RefusingMoveTask extends FakeMoveTask {
+          override arm(): Promise<void> {
+            return Promise.reject(
+              stopWith("blocked", "move-task-arm-failed", null, "refused"),
+            );
+          }
+        }
+
+        const result = assertStopped(
+          await startMigration(
+            h.makeDeps({ moveTask: new RefusingMoveTask(h.services) }),
+            {
+              destination: join(h.destinationParent, "second"),
+              acceptedSessionImpactDigest: null,
+              reviewImpact: false,
+            },
+          ),
+        );
+        expect(blockerCodes(result)).toEqual(["move-task-arm-failed"]);
+        expect(readMoveReason(h.bootstrapDir, earlier)).toEqual(kept);
+      });
+
+      const REMOVAL_REFUSED = {
+        code: "move-task-delete-failed",
+        object: null,
+        message: "the task stayed",
+      };
+
+      class UndeletableMoveTask extends FakeMoveTask {
+        override remove(): Promise<void> {
+          return Promise.reject(
+            stopWith(
+              "blocked",
+              REMOVAL_REFUSED.code,
+              REMOVAL_REFUSED.object,
+              REMOVAL_REFUSED.message,
+            ),
+          );
+        }
+      }
+
+      it("records a refused task removal as the reason of a finished move that has none", async () => {
+        const h = await scope.create();
+        const result = assertStopped(
+          await start(h, { moveTask: new UndeletableMoveTask(h.services) }),
+        );
+        const journal = readActiveJournal(h.bootstrapDir);
+        expect(journal.phase).toBe("complete");
+        expect(result.blockers).toEqual([REMOVAL_REFUSED]);
+        expect(result.hostRunning).toBe(true);
+        expect(readMoveReason(h.bootstrapDir, journal.id)).toEqual({
+          code: REMOVAL_REFUSED.code,
+          message: REMOVAL_REFUSED.message,
+          digest: null,
+        });
+      });
+
+      it("keeps the changed sessions and their digest as the reason when the task removal is refused too", async () => {
+        const h = await scope.create();
+        const quiesced = [NATIVE_HOLD("s3")];
+        h.maintenance.impacts = ({ phase }) =>
+          phase === "planned" ? [] : quiesced;
+
+        const result = assertStopped(
+          await start(h, { moveTask: new UndeletableMoveTask(h.services) }),
+        );
+        const journal = readActiveJournal(h.bootstrapDir);
+        expect(journal.phase).toBe("rolled-back");
+        expect(blockerCodes(result)).toEqual([
+          "session-impact-changed",
+          REMOVAL_REFUSED.code,
+        ]);
+        expect(readMoveReason(h.bootstrapDir, journal.id)).toEqual({
+          code: "session-impact-changed",
+          message:
+            "The sessions affected by the move changed while Traycer was stopping.",
+          digest: digestOf(quiesced, h),
+        });
+      });
+
+      it.each([
+        { side: "the old folder after a finished move", finished: true },
+        { side: "the unused copy after a rollback", finished: false },
+      ])("stays when cleanup deletes $side", async ({ finished }) => {
+        const h = await scope.create();
+        const moveTask = new UndeletableMoveTask(h.services);
+        assertStopped(
+          await start(h, {
+            moveTask: finished ? moveTask : null,
+            checkpoint: (point) =>
+              !finished && point === "after-journal:repairing"
+                ? Promise.reject(new Error("the repair could not begin"))
+                : Promise.resolve(),
+          }),
+        );
+        const { id } = readActiveJournal(h.bootstrapDir);
+        const kept = readMoveReason(h.bootstrapDir, id);
+        expect(kept?.code).toBe(
+          finished ? REMOVAL_REFUSED.code : "move-failed",
+        );
+
+        assertDone(
+          finished
+            ? await cleanupSource(h.makeDestinationDeps({}), {
+                migrationId: id,
+              })
+            : await discardRolledBackDestination(h.makeDeps({}), {
+                migrationId: id,
+              }),
+        );
+        expect(existsSync(finished ? h.sourceRoot : h.destinationRoot)).toBe(
+          false,
+        );
+        expect(readMoveReason(h.bootstrapDir, id)).toEqual(kept);
+      });
+
+      it("removes the move's task before a resumed cleanup that finds the old folder gone completes", async () => {
+        const h = await scope.create();
+        const { id } = assertDone(await start(h, {}));
+        const crash = crashAtCheckpoint({
+          target: "after-journal:cleaning",
+          occurrence: 1,
+          normalize: h.normalizeCheckpoint,
+        });
+        await expect(
+          cleanupSource(
+            h.makeDestinationDeps({ checkpoint: crash.checkpoint }),
+            { migrationId: id },
+          ),
+        ).rejects.toBeInstanceOf(CrashError);
+        await rm(h.sourceRoot, { recursive: true });
+        const phaseAtRemoval: MigrationPhase[] = [];
+        class RecordingMoveTask extends FakeMoveTask {
+          override remove(
+            lock: MigrationCoordinatorLock,
+            removed: MigrationId,
+          ): Promise<void> {
+            phaseAtRemoval.push(readActiveJournal(h.bootstrapDir).phase);
+            return super.remove(lock, removed);
+          }
+        }
+        const moveTask = new RecordingMoveTask(h.services);
+        moveTask.armed.add(id);
+
+        const journal = assertDone(
+          await cleanupSource(h.makeDestinationDeps({ moveTask }), {
+            migrationId: id,
+          }),
+        );
+        expect(journal.phase).toBe("complete");
+        expect(phaseAtRemoval).toEqual(["cleaning"]);
+        expect([...moveTask.armed]).toEqual([]);
       });
     });
 
@@ -1589,9 +2725,11 @@ describe.skipIf(process.platform === "win32")(
             occurrence: 1,
             normalize: h.normalizeCheckpoint,
           });
-          await expect(
+          await expectCrash(
+            h,
             start(h, { checkpoint: halted.checkpoint }),
-          ).rejects.toBeInstanceOf(CrashError);
+            halted,
+          );
           expect(readActiveJournal(h.bootstrapDir).phase).toBe(phase);
           expect(h.gate(), `gate in ${phase}`).toMatchObject({
             kind: "blocked",
@@ -1605,9 +2743,11 @@ describe.skipIf(process.platform === "win32")(
             occurrence: 1,
             normalize: h.normalizeCheckpoint,
           });
-          await expect(
+          await expectCrash(
+            h,
             start(h, { checkpoint: halted.checkpoint }),
-          ).rejects.toBeInstanceOf(CrashError);
+            halted,
+          );
           expect(readActiveJournal(h.bootstrapDir).phase).toBe(phase);
           expect(h.gate().kind, `gate in ${phase}`).toBe("open");
         }

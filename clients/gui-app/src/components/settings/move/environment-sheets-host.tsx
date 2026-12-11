@@ -1,6 +1,8 @@
 import { useEffect, type ReactNode } from "react";
 import { MoveSheet } from "@/components/settings/move-sheet";
 import { MoveProgressDialog } from "@/components/settings/move/move-progress-dialog";
+import { HandedGiveEndings } from "@/components/settings/move/handed-give-endings";
+import { StopNotes } from "@/components/settings/move/stop-notes";
 import { RetrospectiveSession } from "@/components/settings/move/retrospective-session";
 import { statusPlanesSupported } from "@/components/settings/move/status-planes-supported";
 import { planesHaveSharedUnrecorded } from "@/components/settings/move/status-planes";
@@ -13,14 +15,15 @@ import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id
 import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
 import { useRetrospectiveSheetStore } from "@/stores/settings/retrospective-sheet-store";
 import type { RetrospectiveSheetTarget } from "@/stores/settings/retrospective-sheet-store";
-import { TeamEnvironmentReviewSession } from "@/components/settings/move/team-environment-review-session";
 
 /**
  * The environment sheets, mounted once for the whole app rather than inside
  * Settings: the retrospective sheet has to open by itself on the first launch
  * after the update, whatever the window shows, and the move sheet is opened
  * from outside Settings too (the Start toast's move invitation, the
- * retrospective sheet's `Move to Personal`).
+ * retrospective sheet's `Move to Personal`). A give whose card went away
+ * before its ending was known is said from here too, and so are the sign-ins
+ * a Stop whose answer was lost could not keep.
  */
 export function EnvironmentSheetsHost(): ReactNode {
   return (
@@ -29,6 +32,8 @@ export function EnvironmentSheetsHost(): ReactNode {
       <RetrospectiveSheetFromStore />
       <MoveSheet />
       <MoveProgressDialog />
+      <HandedGiveEndings />
+      <StopNotes />
     </>
   );
 }
@@ -91,16 +96,6 @@ function RetrospectiveSheetFromStore(): ReactNode {
   const onOpenChange = (next: boolean): void => {
     if (!next) closeSheet();
   };
-  if ("environmentId" in target) {
-    return (
-      <TeamEnvironmentReviewSession
-        key={target.opening}
-        target={target}
-        open={open}
-        onOpenChange={onOpenChange}
-      />
-    );
-  }
   return (
     <HostRetrospectiveSheet
       target={target}
@@ -123,12 +118,9 @@ function HostRetrospectiveSheet(props: {
     <RetrospectiveSession
       key={target.hostId}
       client={client}
-      reviewHostId={target.hostId}
-      stopClient={client}
-      stopHostId={target.hostId}
+      hostId={target.hostId}
       hostName={target.hostName}
       open={props.open}
-      held={null}
       onOpenChange={props.onOpenChange}
     />
   );

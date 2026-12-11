@@ -1,4 +1,5 @@
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import type { ReactNode } from "react";
 import {
   afterEach,
   beforeEach,
@@ -21,6 +22,10 @@ import {
   type PaletteRootListProps,
 } from "@/components/command-palette/command-palette-shell";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  HostReadinessControllerContext,
+  useHostReadinessController,
+} from "@/components/layout/host-readiness-controller-context";
 import { MobileStripFormScope } from "@/components/layout/tabs/mobile-strip-form-scope";
 import { actionsSource } from "@/lib/commands/sources/actions.source";
 import { useLandingNewTabAvailability } from "@/components/home/terminal-panel/landing-new-tab-availability";
@@ -35,6 +40,7 @@ import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
+import { useTabsStore } from "@/stores/tabs/store";
 
 function ctx(): CommandContext {
   return {
@@ -106,6 +112,7 @@ describe("actionsSource", () => {
     useLayoutStore.getState().setRegionValues("homeTab", { shown: "hidden" });
     useSelectionAuthorityStore.getState().reset();
     useLandingNewTabAvailability.setState(null);
+    useTabsStore.setState(useTabsStore.getInitialState(), true);
   });
 
   afterEach(() => {
@@ -123,6 +130,7 @@ describe("actionsSource", () => {
     useLayoutStore.getState().setRegionValues("homeTab", { shown: "hidden" });
     useSelectionAuthorityStore.getState().reset();
     useLandingNewTabAvailability.setState(null);
+    useTabsStore.setState(useTabsStore.getInitialState(), true);
   });
 
   it.each([
@@ -193,6 +201,88 @@ describe("actionsSource", () => {
     expect(terminalAction()?.disabled).toBe(true);
   });
 
+  it("disables app.terminal.new and app.browser.new (including readDisabled) only on the Start page while startPageAwaitingHost is true", () => {
+    mountTestSelectionAuthority({
+      hosts: [
+        { hostId: "h1", kind: "local", teamOwned: false, route: "relay" },
+      ],
+      savedPick: "h1",
+      readyComputers: ["h1"],
+    });
+    useLandingNewTabAvailability.setState({
+      terminalDisabled: false,
+      browserDisabled: false,
+    });
+    let captured: ReadonlyArray<CommandItem> = [];
+
+    function ActionsHostLatches(props: {
+      readonly startPageAwaitingHost: boolean;
+      readonly children: ReactNode;
+    }): ReactNode {
+      const base = useHostReadinessController();
+      return (
+        <HostReadinessControllerContext.Provider
+          value={{
+            ...base,
+            startPageAwaitingHost: props.startPageAwaitingHost,
+            hasBeenDefaultHostReady: !props.startPageAwaitingHost,
+          }}
+        >
+          {props.children}
+        </HostReadinessControllerContext.Provider>
+      );
+    }
+
+    function PaletteItems(): ReactNode {
+      captured = actionsSource.useItems(ctx());
+      return null;
+    }
+
+    const view = render(
+      <ActionsHostLatches startPageAwaitingHost>
+        <PaletteItems />
+      </ActionsHostLatches>,
+    );
+
+    const terminalItem = () =>
+      captured.find((item) => item.id === "action:app.terminal.new");
+    const browserItem = () =>
+      captured.find((item) => item.id === "action:app.browser.new");
+    const newTabStates = () =>
+      [terminalItem(), browserItem()].map((item) => ({
+        disabled: item?.disabled,
+        read: item?.readDisabled?.(),
+      }));
+    const blocked = { disabled: true, read: true };
+    const offered = { disabled: undefined, read: false };
+
+    expect(newTabStates()).toStrictEqual([blocked, blocked]);
+
+    const epicTab = { kind: "epic", id: "epic-tab-1" } as const;
+    act(() => {
+      useTabsStore.getState().ensurePresent(epicTab);
+      useTabsStore.getState().focusRef(epicTab);
+    });
+
+    expect(newTabStates()).toStrictEqual([offered, offered]);
+
+    const draftTab = { kind: "draft", id: "draft-tab-1" } as const;
+    act(() => {
+      useTabsStore.getState().ensurePresent(draftTab);
+      useTabsStore.getState().focusRef(draftTab);
+    });
+
+    expect(newTabStates()).toStrictEqual([blocked, blocked]);
+
+    view.rerender(
+      <ActionsHostLatches startPageAwaitingHost={false}>
+        <PaletteItems />
+      </ActionsHostLatches>,
+    );
+
+    expect(newTabStates()).toStrictEqual([offered, offered]);
+  });
+
   it("emits one item per chord-kind action and skips digit-kind ones", () => {
     const items = captureItems();
     for (const item of items) {
@@ -215,11 +305,6 @@ describe("actionsSource", () => {
   it("skips composer.drafts (owned by the context-gated composer source)", () => {
     const ids = captureItems().map((item) => item.id);
     expect(ids).not.toContain("action:composer.drafts");
-  });
-
-  it("skips composer.suggestion.accept (matched by the composer's own editor)", () => {
-    const ids = captureItems().map((item) => item.id);
-    expect(ids).not.toContain("action:composer.suggestion.accept");
   });
 
   it("lists the desktop-only status-bar toggle on desktop", () => {
@@ -337,7 +422,7 @@ describe("actionsSource", () => {
           (row) => row.id === "action:app.tabs.vertical.collapse",
         );
         expect(item).toBeDefined();
-        expect(item?.label).toBe("Collapse vertical tabs");
+        expect(item?.label).toBe("Collapse the task list");
       },
     );
 

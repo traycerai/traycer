@@ -25,7 +25,7 @@ Steering sends a message into the turn that is already running, instead of waiti
 - Type in the composer and press **⌘Enter / Ctrl+Enter**. The message jumps the queue and goes into the running turn. Plain **Enter** still queues it.
 - Or click the steer button on a queued row to send that message now.
 
-Turn the shortcut on or off with **Steer with ⌘+Enter** (**Steer with Ctrl+Enter** on Windows and Linux) in [General settings](/settings/general), under **Chat & composer**. It is on by default.
+Turn the shortcut on or off with **Steer with ⌘+Enter** (**Steer with Ctrl+Enter** on Windows and Linux) in [General settings](/settings/general), under **Messages & composer**. It is on by default.
 
 | Row label             | Meaning                                                                                                                  |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------ |
@@ -40,17 +40,23 @@ Turn the shortcut on or off with **Steer with ⌘+Enter** (**Steer with Ctrl+Ent
 | **Paused**            | The message is held until you resume the queue.                                                                          |
 | **Paused after an error** | The last turn failed, so the queue is holding this message. Resume the queue to send it; retrying or switching the failed turn doesn't send it. See [Usage limits and model routing](/agents-and-models/usage-limits-and-routing#when-a-turn-fails). |
 
-If **Delivery not confirmed** appears beside the composer, click **Check delivery** to check with the host. This does not send the message again. While the chat is reconnecting to the host, sending is paused.
+If **Delivery not confirmed** appears beside the composer, click **Check delivery** to check with the host. This does not send the message again. While the agent is reconnecting to the host, sending is paused.
 
 ### Coding Agents That Can't Steer
 
-Cursor, Droid, Kimi, Kilo Code, Amp, Antigravity, and Command Code can't take a message in the middle of a turn. With these agents, the steer shortcut queues the message as **After turn**. The row's steer button still works, but it ends the current turn and restarts it with your message, so the row shows **Restart pending**.
+Cursor, Droid, Kimi, Kilo Code, Amp, and Command Code can't take a message in the middle of a turn. With these agents, the steer shortcut queues the message as **After turn**. The row's steer button still works, but it ends the current turn and restarts it with your message, so the row shows **Restart pending**.
 
 ### Steering Devin
 
 Devin can take a text follow-up during a running turn when its installed version supports it. Images cannot be steered into the running turn. When you try to steer a queued image, hosts that support restart confirmation ask how to proceed; older hosts restart the turn without that dialog. Slash commands and messages sent while Devin is running a slash command wait for a follow-up turn instead. Older versions also queue the message for a follow-up turn.
 
 Traycer can show that the message was sent, but Devin does not confirm when it has processed it.
+
+### Steering Antigravity
+
+Antigravity can take a text follow-up during a running turn when running through the Antigravity CLI. Images cannot be steered into the running turn: **⌘Enter / Ctrl+Enter** queues them for a follow-up turn, while the row steer button restarts the turn (hosts that support restart confirmation ask how to proceed; older hosts restart without that dialog). Accounts connected through the legacy Antigravity server, slash commands, and messages sent while Antigravity is running a slash command wait for a follow-up turn instead.
+
+Traycer can show that the message was sent, but Antigravity does not confirm when it has processed it.
 
 ### Steering After Changing Settings
 

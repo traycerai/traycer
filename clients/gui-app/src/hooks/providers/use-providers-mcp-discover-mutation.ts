@@ -1,8 +1,10 @@
 import type { UseMutationResult } from "@tanstack/react-query";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION } from "@traycer/protocol/host";
 import type {
   ProviderMcpServer,
+  ProviderNativeAccountSelector,
   ProviderNativeScope,
 } from "@traycer/protocol/host/provider-native-schemas";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
@@ -24,6 +26,7 @@ export type McpDiscoverVariables = {
   readonly providerId: ProviderId;
   readonly scope: ProviderNativeScope;
   readonly workspaceRoot: string | null;
+  readonly account?: ProviderNativeAccountSelector | null;
   readonly serverName: string;
   readonly forceRefresh: boolean;
 };
@@ -35,6 +38,7 @@ interface McpDiscoverContext {
     readonly providerId: ProviderId;
     readonly scope: ProviderNativeScope;
     readonly workspaceRoot: string | null;
+    readonly account?: ProviderNativeAccountSelector | null;
   };
 }
 
@@ -59,10 +63,17 @@ export function useProvidersMcpDiscover(): UseMutationResult<
   >({
     mutationKey: providersMutationKeys.mcpDiscover(),
     mutationFn: async (variables) => {
-      const response = await client.request(
-        "providers.list",
-        nativeMcpDiscoverParams(variables),
-      );
+      const params = nativeMcpDiscoverParams(variables);
+      const response =
+        (variables.account !== undefined && variables.account !== null) ||
+        variables.providerId === "antigravity"
+          ? await client.requestWithSignalRequiringHostMethodVersion(
+              "providers.list",
+              params,
+              undefined,
+              ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
+            )
+          : await client.request("providers.list", params);
       return mapProvidersListToMcpDiscover({ response });
     },
     onMutate: (variables) => {
@@ -71,6 +82,7 @@ export function useProvidersMcpDiscover(): UseMutationResult<
         providerId: variables.providerId,
         scope: variables.scope,
         workspaceRoot: variables.workspaceRoot,
+        account: variables.account,
       };
       const list = queryClient.getQueryData<McpListData>(
         providersNativeQueryKeys.mcpList(hostId, listParams),

@@ -13,6 +13,15 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  DesktopStateTestAuthSession,
+  DesktopStateTestMain,
+} from "@/lib/persist/__tests__/desktop-state-test-bridge";
+import {
+  openDesktopPreferences,
+  preferenceStorage,
+} from "@/lib/persist/preference-storage";
+import { nodeDesktopStateFs } from "../../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 
@@ -119,6 +128,7 @@ vi.mock(
 vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
   useLandingComposerActions: () => ({
     resolveOwnerForCreate: (owner: LandingOwnerTeam | null) => owner,
+    admitIntroDraft: () => null,
     submit: vi.fn(),
     startTaskOnStagedSandbox: vi.fn(),
     placementAdmitsTask: () => true,
@@ -272,6 +282,8 @@ vi.mock(
   }),
 );
 
+import { deleteLandingDraftRow } from "@/lib/drafts/draft-inventory-actions";
+import { PressLegs } from "@/hooks/use-write-press";
 import { LandingComposer } from "../landing-composer";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
@@ -283,7 +295,11 @@ import {
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
-import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-store";
+import {
+  selectWorkspaceFoldersBucket,
+  useWorkspaceFoldersStore,
+  WORKSPACE_FOLDERS_KEY,
+} from "@/stores/workspace/workspace-folders-store";
 
 const REMEMBERING_HOST = "host-remembering";
 const ALSO_REMEMBERING_HOST = "host-also-remembering";
@@ -310,10 +326,11 @@ const FOLDER = {
 
 /** What the Start Page does: the composer's seed is the draft row's settings. */
 function ComposerOnStartPage() {
-  const { settings } = useLandingDraftShell(DRAFT_ID);
+  const draftId = useLandingDraftStore((state) => state.activeDraftId);
+  const { settings } = useLandingDraftShell(draftId);
   return (
     <LandingComposer
-      draftId={DRAFT_ID}
+      draftId={draftId}
       pendingCreateId={null}
       initialSettings={settings}
       workspaceControls={() => null}
@@ -468,6 +485,96 @@ describe("a landing composer over a draft minted before its host resolved", () =
     },
   );
 
+  it.each([
+    { edited: false, undo: false },
+    { edited: true, undo: false },
+    { edited: false, undo: true },
+    { edited: true, undo: true },
+  ])(
+    "uses a late saved folder only while the draft follows folder memory (edited: $edited, undo: $undo)",
+    async ({ edited, undo }) => {
+      const resolveHost = mountComposer();
+      resolveHost(BLANK_HOST);
+      act(() =>
+        useLandingDraftStore.getState().setDraftSettings(DRAFT_ID, MANAGED_RUN),
+      );
+      const draft = useLandingDraftStore.getState();
+      if (edited) {
+        act(() => {
+          draft.addDraftResolvedFolders(DRAFT_ID, [
+            { ...FOLDER, path: "/chosen", hostId: BLANK_HOST },
+          ]);
+          draft.removeDraftFolder(DRAFT_ID, "/chosen");
+        });
+      }
+      const folders = useWorkspaceFoldersStore;
+      const key = folders.persist.getOptions().name;
+      if (key === undefined) throw new Error("missing folders storage key");
+      const loadHeld = Promise.withResolvers<void>();
+      const loaded = loadHeld.promise.then(() => folders.persist.rehydrate());
+      localStorage.setItem(
+        key,
+        JSON.stringify({
+          version: 2,
+          state: {
+            byHost: {
+              [BLANK_HOST]: {
+                folders: [FOLDER.path],
+                folderInfoByPath: {
+                  [FOLDER.path]: { ...FOLDER, hostId: BLANK_HOST },
+                },
+                primaryPath: FOLDER.path,
+              },
+            },
+          },
+        }),
+      );
+      if (undo) {
+        act(() => {
+          draft.setDraftContent(
+            DRAFT_ID,
+            {
+              type: "doc",
+              content: [
+                {
+                  type: "paragraph",
+                  content: [{ type: "text", text: "draft text" }],
+                },
+              ],
+            },
+            null,
+          );
+          const deleted = deleteLandingDraftRow(draftRow(DRAFT_ID), null, null);
+          if (
+            !deleted.deleted ||
+            deleted.undo === null ||
+            !deleted.undo({
+              signIn: null,
+              notice: { shows: () => false, hold: () => undefined },
+              legs: new PressLegs(),
+            })
+          )
+            throw new Error("Undo did not restore the draft");
+          const restored = useLandingDraftStore.getState().drafts[0];
+          expect(restored.id).not.toBe(DRAFT_ID);
+          draft.openDraft(restored.id);
+        });
+      }
+      const draftId = useLandingDraftStore.getState().activeDraftId;
+      if (draftId === null) throw new Error("The restored draft is not open");
+      expect(draftRow(draftId).workspace.folders).toEqual([]);
+      await act(async () => {
+        loadHeld.resolve();
+        await loaded;
+      });
+
+      expect(draftRow(draftId).workspace.folders).toEqual(
+        edited ? [] : [FOLDER.path],
+      );
+      expect(draftRow(draftId).settings).toEqual(MANAGED_RUN);
+    },
+  );
+
   it("forks a replica rather than writing another host's row", () => {
     useLandingDraftStore.setState((state) => ({
       drafts: state.drafts.map((draft) =>
@@ -487,4 +594,80 @@ describe("a landing composer over a draft minted before its host resolved", () =
     expect(fork?.workspace.folders).toEqual([FOLDER.path]);
     expect(fork?.origin).toBeNull();
   });
+});
+
+it("fills a mounted draft when desktop folder replay finishes", async () => {
+  const earlier = await DesktopStateTestMain.create();
+  const picked = { ...FOLDER, hostId: BLANK_HOST };
+  await earlier.service.open({
+    requestId: "seed-open",
+    importReport: { kind: "complete", values: {} },
+  });
+  await earlier.service.setItem({
+    requestId: "seed-folders",
+    id: { key: WORKSPACE_FOLDERS_KEY, accountId: null },
+    value: {
+      version: 2,
+      state: {
+        byHost: {
+          [BLANK_HOST]: {
+            folders: [picked.path],
+            folderInfoByPath: { [picked.path]: picked },
+            primaryPath: picked.path,
+          },
+        },
+      },
+    },
+  });
+  await earlier.quit();
+  localStorage.clear();
+
+  let readable = false;
+  const main = await DesktopStateTestMain.createIn(
+    earlier.directory,
+    new DesktopStateTestAuthSession(),
+    {
+      ...nodeDesktopStateFs,
+      readFile: (path) =>
+        !readable && path.endsWith("/import.json")
+          ? Promise.reject(
+              Object.assign(new Error("unreadable index"), { code: "EACCES" }),
+            )
+          : nodeDesktopStateFs.readFile(path),
+    },
+  );
+  try {
+    const bridge = main.openWindow("w0");
+    const ready = Promise.withResolvers<() => void>();
+    const onChange = bridge.onChange.bind(bridge);
+    bridge.onChange = (listen) =>
+      onChange((change) => {
+        if (change.kind === "ledger-ready") ready.resolve(() => listen(change));
+        else listen(change);
+      });
+    await openDesktopPreferences(bridge);
+    const resolveHost = mountComposer();
+    resolveHost(BLANK_HOST);
+
+    await act(async () => {
+      readable = true;
+      await main.flush();
+    });
+    const folders = selectWorkspaceFoldersBucket(
+      useWorkspaceFoldersStore.getState(),
+      BLANK_HOST,
+    );
+    expect(folders.folders).toEqual([picked.path]);
+    expect(draftRow(DRAFT_ID).workspace.folders).toEqual([]);
+
+    const release = await ready.promise;
+    await act(async () => {
+      release();
+      await preferenceStorage.whenServed(WORKSPACE_FOLDERS_KEY);
+    });
+    expect(draftRow(DRAFT_ID).workspace.folders).toEqual([picked.path]);
+  } finally {
+    cleanup();
+    await main.close();
+  }
 });

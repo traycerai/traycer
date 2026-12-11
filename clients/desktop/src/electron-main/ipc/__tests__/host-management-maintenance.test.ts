@@ -719,10 +719,16 @@ function realShapedDoctorPayload(): unknown {
         code: "SERVICE_STOPPED",
         severity: "warning",
         title: "Host service is stopped",
-        message: "The launch agent is not loaded.",
+        message:
+          "Unable to open file:///projects/private folder/service.plist.",
         fixAction: "host-service-register",
-        terminalCommand: "traycer host service install",
-        details: null,
+        terminalCommand:
+          "traycer host service install --root /projects/chosen-root",
+        details: {
+          nested: {
+            "/projects/private": "at /Volumes/team share/private/host.log",
+          },
+        },
       },
     ],
   };
@@ -732,7 +738,96 @@ describe("maintenanceDoctor IPC", () => {
   beforeEach(beginSandbox);
   afterEach(endSandbox);
 
-  it("parses a real-shaped doctor report on the ok arm", async () => {
+  it.each([
+    RunnerHostInvoke.traycerHostDoctor,
+    RunnerHostInvoke.traycerMaintenanceDoctor,
+  ])(
+    "preserves the lifecycle policy explanation and guidance on %s",
+    async (channel) => {
+      const path = "/Volumes/customer legal files/host-lifecycle.json";
+      const explanation =
+        "is unreadable, so the host runs in Background mode: it starts at login and keeps running after the app quits, whatever mode was chosen. Choose the mode again in Traycer's settings, or with 'traycer host lifecycle set <mode>'.";
+      const command = "traycer host lifecycle set background";
+      installFakeCli(
+        resolveWith({
+          issues: [
+            {
+              code: "HOST_LIFECYCLE_POLICY_UNREADABLE",
+              severity: "warning",
+              title: "Host lifecycle policy file cannot be read",
+              message: `${path} ${explanation}`,
+              details: { path, pid: 42, port: 8765 },
+              fixAction: null,
+              terminalCommand: command,
+            },
+          ],
+        }),
+      );
+      const mgmt = await import("../host-management-ipc");
+      mgmt.setActiveEnvironment("production");
+      const bridge = makeBridge();
+      mgmt.registerHostManagementIpc(bridge as never);
+      const handler = bridge.handlers.get(channel);
+      if (handler === undefined) throw new Error("expected Doctor handler");
+      await expect(handler(null, null)).resolves.toMatchObject({
+        issues: [
+          {
+            code: "HOST_LIFECYCLE_POLICY_UNREADABLE",
+            title: "Host lifecycle policy file cannot be read",
+            message: `<path-1> ${explanation}`,
+            details: { path: "<path-1>", pid: 42, port: 8765 },
+            terminalCommand: command,
+          },
+        ],
+      });
+    },
+  );
+
+  it.each([
+    RunnerHostInvoke.traycerHostDoctor,
+    RunnerHostInvoke.traycerMaintenanceDoctor,
+  ])(
+    "preserves the Windows credentials ACL guidance on %s",
+    async (channel) => {
+      const credentialsPath = String.raw`C:\Users\desktop-user\.traycer\cli\credentials`;
+      const guidance =
+        "grants access to principals beyond the file owner / SYSTEM. On a shared or VDI machine those principals can read the bearer token. Use icacls to remove the unexpected grants, or move the file to a per-user profile location.";
+      installFakeCli(
+        resolveWith({
+          issues: [
+            {
+              code: "WINDOWS_CREDENTIALS_ACL_PERMISSIVE",
+              severity: "warning",
+              title: "Credentials file has non-owner read access (Windows)",
+              message: `${credentialsPath} ${guidance}`,
+              details: { credentialsPath, permissivePrincipals: [] },
+              fixAction: null,
+              terminalCommand: null,
+            },
+          ],
+        }),
+      );
+      const mgmt = await import("../host-management-ipc");
+      mgmt.setActiveEnvironment("production");
+      const bridge = makeBridge();
+      mgmt.registerHostManagementIpc(bridge as never);
+      const handler = bridge.handlers.get(channel);
+      if (handler === undefined) throw new Error("expected Doctor handler");
+      await expect(handler(null, null)).resolves.toMatchObject({
+        issues: [
+          {
+            code: "WINDOWS_CREDENTIALS_ACL_PERMISSIVE",
+            message: `<path-1> ${guidance}`,
+            details: { credentialsPath: "<redacted>" },
+            fixAction: null,
+            terminalCommand: null,
+          },
+        ],
+      });
+    },
+  );
+
+  it("scrubs diagnostic paths on the strict Doctor route while preserving the command", async () => {
     installFakeCli(resolveWith(realShapedDoctorPayload()));
     const mgmt = await import("../host-management-ipc");
     mgmt.setActiveEnvironment("production");
@@ -753,10 +848,11 @@ describe("maintenanceDoctor IPC", () => {
           code: "SERVICE_STOPPED",
           severity: "warning",
           title: "Host service is stopped",
-          message: "The launch agent is not loaded.",
+          message: "Unable to open <path-1>",
           fixAction: "host-service-register",
-          terminalCommand: "traycer host service install",
-          details: null,
+          terminalCommand:
+            "traycer host service install --root /projects/chosen-root",
+          details: { nested: { "<path-1>": "at <path-2>" } },
         },
       ],
     });

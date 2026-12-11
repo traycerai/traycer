@@ -163,8 +163,7 @@ function legacyEntityMentionAttachment(path: string): MentionAttachment | null {
   // loses its tail here same as it already does for `@agent:`/`@terminal:`).
   // `tabId` is genuinely unrecoverable from text alone when the attachments
   // array is missing, so this degrades to a reference-only chip that carries
-  // no live identity - the composer/sent-message favicon branches already
-  // treat an empty `tabId` as "not resolvable" and fall back to the globe icon.
+  // no live identity.
   const browserTabMatch = path.match(/^browser-tab:([^/\s]+)$/u);
   if (browserTabMatch !== null) {
     const title = browserTabMatch[1];

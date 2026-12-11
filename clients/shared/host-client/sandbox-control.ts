@@ -6,6 +6,8 @@ import {
   SANDBOX_REFUSAL_CODE_PROVIDER_UNAVAILABLE,
   SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED,
   SANDBOX_REFUSAL_CODE_PROVIDER_FAILED,
+  SANDBOX_START_SLOT_UNAVAILABLE,
+  SANDBOX_RESUME_SLOT_UNAVAILABLE,
   SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
   SANDBOX_REFUSAL_CODE_VERB_NOT_AVAILABLE,
   sandboxAutomationOpenResponseSchema,
@@ -69,6 +71,9 @@ export const SANDBOX_CONTROL_FETCH_TIMEOUT_MS = 10_000;
  */
 const SANDBOX_CREATE_FETCH_TIMEOUT_MS = 370_000;
 
+/** Windows provider Create plus guest boot when the server allowance is missing or old. */
+export const WINDOWS_SANDBOX_CREATE_READY_TIMEOUT_MS = 18 * 60_000;
+
 /** A destroy runs on the server's 180 s `part-verify` tier; same margin. */
 const SANDBOX_DESTROY_FETCH_TIMEOUT_MS = 190_000;
 
@@ -94,7 +99,7 @@ export const SANDBOX_VERB_FETCH_TIMEOUT_MS = 370_000;
  *                      server body.
  */
 export type SandboxControlFailure =
-  | { readonly kind: "unauthorized" }
+  | { readonly kind: "unauthorized"; readonly status?: 401 | 403 }
   | {
       readonly kind: "refused";
       readonly status: number;
@@ -143,6 +148,10 @@ export type SandboxCostsFetchResult =
 
 export type SandboxCostFetchResult =
   | { readonly kind: "ok"; readonly cost: SandboxCost }
+  | SandboxControlFailure;
+
+export type SandboxFetchResult =
+  | { readonly kind: "ok"; readonly sandbox: SandboxSummary }
   | SandboxControlFailure;
 
 export type SandboxCreateFetchResult =
@@ -237,6 +246,7 @@ interface CallInit {
   readonly method: string;
   readonly body: string | null;
   readonly timeoutMs: number;
+  readonly signal?: AbortSignal | null;
 }
 
 /**
@@ -254,7 +264,7 @@ async function call(
   // Not `AbortSignal.timeout`, which the iOS WebView floor does not have; see
   // `request-abort.ts`. Cleared once the body is read, which the timeout also
   // bounds.
-  const abort = composeRequestAbort(null, init.timeoutMs);
+  const abort = composeRequestAbort(init.signal ?? null, init.timeoutMs);
   // A request without a payload must not leave its content type to the
   // platform: on the Android phone such a request is refused with 415 before
   // the route runs.
@@ -343,7 +353,7 @@ function neverCompleted(error: unknown): RawCall {
 /** Classifies a non-2xx answer. */
 function failureOf(status: number, body: unknown): SandboxControlFailure {
   if (status === 401) {
-    return { kind: "unauthorized" };
+    return { kind: "unauthorized", status: 401 };
   }
   const refusal = sandboxRefusalBodySchema.safeParse(body);
   if (
@@ -386,9 +396,28 @@ export async function listSandboxesViaHttp(
   bearerToken: string,
   proxyToken: string | null,
 ): Promise<SandboxListFetchResult> {
+  return listSandboxesViaHttpWithSignal(
+    serverBaseUrl,
+    bearerToken,
+    proxyToken,
+    null,
+  );
+}
+
+export async function listSandboxesViaHttpWithSignal(
+  serverBaseUrl: string,
+  bearerToken: string,
+  proxyToken: string | null,
+  signal: AbortSignal | null,
+): Promise<SandboxListFetchResult> {
   const raw = await call(
     sandboxesUrl(serverBaseUrl, ""),
-    { method: "GET", body: null, timeoutMs: SANDBOX_CONTROL_FETCH_TIMEOUT_MS },
+    {
+      method: "GET",
+      body: null,
+      timeoutMs: SANDBOX_CONTROL_FETCH_TIMEOUT_MS,
+      signal,
+    },
     bearerToken,
     proxyToken,
   );
@@ -607,6 +636,38 @@ export async function fetchSandboxCostViaHttp(
     };
   }
   return { kind: "ok", cost: parsed.data };
+}
+
+/**
+ * `GET /api/sandboxes/:id`: one row. The server keeps a destroyed row and
+ * answers it here with its ending operation, where the list has dropped it.
+ * `404 sandbox_not_found` for a row the caller cannot reach, the same as for
+ * one that never existed.
+ */
+export async function fetchSandboxViaHttp(
+  serverBaseUrl: string,
+  bearerToken: string,
+  proxyToken: string | null,
+  sandboxId: string,
+): Promise<SandboxFetchResult> {
+  if (!SANDBOX_ID_PATTERN.test(sandboxId)) return INVALID_SANDBOX_ID;
+  const raw = await call(
+    sandboxesUrl(serverBaseUrl, `/${sandboxId}`),
+    { method: "GET", body: null, timeoutMs: SANDBOX_CONTROL_FETCH_TIMEOUT_MS },
+    bearerToken,
+    proxyToken,
+  );
+  if (raw.kind === "network-error") return raw;
+  if (!isSuccess(raw.status)) return failureOf(raw.status, raw.body);
+  // The verbs answer the same `{ sandbox }` body.
+  const parsed = sandboxLifecycleVerbResponseSchema.safeParse(raw.body);
+  if (!parsed.success) {
+    return {
+      kind: "network-error",
+      detail: "the sandbox did not match the contract",
+    };
+  }
+  return { kind: "ok", sandbox: parsed.data.sandbox };
 }
 
 /** An Automations read from a server that serves no Automations route. */
@@ -932,12 +993,35 @@ export async function runSandboxVerbViaHttp(
   gesture: SandboxVerbGesture | null,
   timeoutMs: number,
 ): Promise<SandboxLifecycleVerbFetchResult> {
+  return runSandboxVerbViaHttpWithSignal(
+    serverBaseUrl,
+    bearerToken,
+    proxyToken,
+    sandboxId,
+    verb,
+    gesture,
+    timeoutMs,
+    null,
+  );
+}
+
+export async function runSandboxVerbViaHttpWithSignal(
+  serverBaseUrl: string,
+  bearerToken: string,
+  proxyToken: string | null,
+  sandboxId: string,
+  verb: SandboxLifecycleVerb,
+  gesture: SandboxVerbGesture | null,
+  timeoutMs: number,
+  signal: AbortSignal | null,
+): Promise<SandboxLifecycleVerbFetchResult> {
   if (!SANDBOX_ID_PATTERN.test(sandboxId)) return INVALID_SANDBOX_ID;
   const raw = await call(
     sandboxesUrl(serverBaseUrl, `/${sandboxId}/${verb}`),
     {
       method: "POST",
       body: gesture === null ? null : JSON.stringify({ gesture }),
+      signal,
       timeoutMs: Math.min(
         Math.max(timeoutMs, 0),
         SANDBOX_VERB_FETCH_TIMEOUT_MS,
@@ -1009,7 +1093,8 @@ export interface SandboxDialFacts {
  *  - `wake-not-available` — this control plane does not serve the lifecycle
  *                           verbs yet (`501 verb_not_available`).
  *  - `not-wakeable`       — the sandbox is destroyed or failed.
- *  - `failed`             — anything else, with a stable `detail`.
+ *  - `failed`             — anything else, with a stable `detail` and the
+ *                           provider's failure code when supplied.
  */
 export type SandboxWakeOutcome =
   | { readonly kind: "awake" }
@@ -1026,7 +1111,11 @@ export type SandboxWakeOutcome =
     }
   | { readonly kind: "wake-not-available" }
   | { readonly kind: "not-wakeable"; readonly state: HostSandboxState | null }
-  | { readonly kind: "failed"; readonly detail: string };
+  | {
+      readonly kind: "failed";
+      readonly detail: string;
+      readonly failureCode?: string;
+    };
 
 export interface EnsureSandboxAwakeDeps {
   /** The facts the caller dialed from (its host list row joined to the sandbox id). */
@@ -1103,6 +1192,15 @@ export const SANDBOX_FROZEN_MESSAGE =
 
 /** Said with no remedy, where the reader cannot buy credits or the sandbox may not be theirs. */
 export const SANDBOX_OUT_OF_CREDITS = "This sandbox is out of credits.";
+
+export function sandboxWakeCapacityRefusalMessage(
+  failureCode: string | null | undefined,
+): string | null {
+  return failureCode === SANDBOX_START_SLOT_UNAVAILABLE ||
+    failureCode === SANDBOX_RESUME_SLOT_UNAVAILABLE
+    ? "No room to start this sandbox right now. Try again in a few minutes."
+    : null;
+}
 
 /**
  * Wakes a sandbox before a tab dials it: resume a suspended (or suspending)
@@ -1250,5 +1348,9 @@ function outcomeOfWakeFailure(
   return {
     kind: "failed",
     detail: `the control plane refused the wake (${failure.code})`,
+    ...(failure.code === SANDBOX_REFUSAL_CODE_PROVIDER_FAILED &&
+    typeof failure.failureCode === "string"
+      ? { failureCode: failure.failureCode }
+      : {}),
   };
 }

@@ -588,6 +588,7 @@ async function renderRestartableComputers(
 
 function publishedAuth(): {
   applyExternalSession: (session: ExternalSession) => void;
+  signOut: () => Promise<boolean>;
 } {
   const binding = getHostBindingSnapshot();
   if (binding === null) {
@@ -1424,7 +1425,9 @@ describe("Report issue dialog — other computers' log tails", () => {
     expect(await screen.findByText(tailLine)).not.toBeNull();
 
     const auth = publishedAuth();
-    auth.applyExternalSession({ status: "signed-out" });
+    await act(async () => {
+      await auth.signOut();
+    });
     expect(useAuthStore.getState().contextMetadata).toBeNull();
     await waitFor(() => {
       expect(screen.queryByText("Other computers' log tails")).toBeNull();

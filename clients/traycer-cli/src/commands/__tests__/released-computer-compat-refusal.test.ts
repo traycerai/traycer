@@ -11,6 +11,12 @@ import {
 import type { ConnectionManifest } from "@traycer/protocol/framework/ws-protocol";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
+import {
+  encodeManagedCliOpen,
+  MANAGED_CLI_AUTH_PATH,
+  MANAGED_CLI_HOST_HEADER,
+  readManagedCliOpen,
+} from "@traycer/protocol/host/managed-cli-auth";
 import { releasedCliFloorManifests } from "../../../../../protocol/src/host/__tests__/__fixtures__/released-cli-floor-manifests";
 import {
   ANSWERS_AT_ONCE,
@@ -33,17 +39,29 @@ import { createCliCredentialsStore } from "../../store/credentials-store";
 import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
 import { buildAgentListCommand } from "../agent-list";
 import { requireCooperativeShutdown } from "../../service/platforms/required-cooperative-stop";
-import { requestStrictCooperativeShutdown } from "../../service/platforms/desktop-agent-shutdown";
+import {
+  requestCooperativeShutdown,
+  requestStrictCooperativeShutdown,
+} from "../../service/platforms/desktop-agent-shutdown";
+import {
+  GUARDED_HOST_STOP_CAPABILITY,
+  withGuardedHostStop,
+} from "../../service/guarded-host-stop";
 import { runHostUpdate, type HostUpdateRunArgs } from "../../host/update-run";
 import {
   hostHomeDir,
   hostInstallDir,
   hostPidMetadataPath,
+  hostStagedDir,
 } from "../../store/paths";
 import {
   writeHostInstallRecord,
   type HostInstallRecord,
 } from "../../manifest/host-install";
+import {
+  HOST_STAGED_RECORD_SCHEMA_VERSION,
+  writeHostStagedRecordAt,
+} from "../../manifest/host-staged";
 import {
   currentInstallArch,
   currentInstallPlatform,
@@ -51,6 +69,8 @@ import {
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import { readUpdateAttemptRecord } from "@traycer-clients/shared/host-update";
 import { readHostPidMetadata } from "../../host/pid-metadata";
+import { config } from "../../config";
+import type { Environment } from "../../runner/environment";
 
 const home = vi.hoisted((): HomeRef => ({ path: null }));
 const computer = vi.hoisted(() => ({
@@ -77,7 +97,14 @@ vi.mock("../../store/paths", async (importOriginal) => {
 
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
-  return { ...actual, homedir: () => home.path ?? actual.homedir() };
+  return {
+    ...actual,
+    homedir: () => home.path ?? actual.homedir(),
+    userInfo: () => {
+      const info = actual.userInfo();
+      return { ...info, homedir: home.path ?? info.homedir };
+    },
+  };
 });
 vi.mock(
   "@traycer-clients/shared/auth/host-token-file",
@@ -118,6 +145,8 @@ vi.mock("../../host/pid-metadata", async (importOriginal) => {
 });
 vi.mock("../../store/process-identity", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../store/process-identity")>()),
+  verifyProcessIdentityAsync: async ({ pid }: { readonly pid: number }) =>
+    pid === process.pid && computer.live ? "alive-same" : "dead",
   getPublishedProcessIdentityVerdict: async (
     pid: number,
     stamp: string | null,
@@ -131,6 +160,7 @@ vi.mock("../../store/process-identity", async (importOriginal) => ({
 vi.mock("../../service", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../service")>()),
   createServiceController: () => ({
+    status: async () => ({ state: "running" }),
     relaunchRegistration: async () => ({ kind: "registered" }),
     hostStartAdoptionLabel: async (label: { readonly id: string }) => label.id,
     stopForRestart: async (
@@ -159,6 +189,14 @@ vi.mock("../../host/update-service-unstartable", async (importOriginal) => ({
     typeof import("../../host/update-service-unstartable")
   >()),
   refuseUpdateOverUnstartableService: async () => null,
+}));
+vi.mock("../../host/update-origin-binding", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../../host/update-origin-binding")
+  >()),
+  // The fixture owns the service registration. The strict stop still checks
+  // the published process before the exchange and again before commit.
+  checkUpdateOrigin: async () => "eligible",
 }));
 vi.mock(
   "@traycer-clients/shared/host-client/host-activity-probe",
@@ -230,6 +268,7 @@ const RELEASED_SHUTDOWN_METHODS: ConnectionManifest = {
 class ComputerDoor extends UnaryDoor {
   readonly signInManifests: ConnectionManifest[] = [];
   optionalManifest: ConnectionManifest | null = null;
+  managedGuardedDispatch = false;
 
   constructor(
     mint: ConstructorParameters<typeof UnaryDoor>[0],
@@ -241,6 +280,30 @@ class ComputerDoor extends UnaryDoor {
 
   override heard(...args: Parameters<UnaryDoor["heard"]>): void {
     const [socket, frame] = args;
+    if (
+      frame.kind === "open" &&
+      typeof frame.token === "string" &&
+      readManagedCliOpen(frame.token) !== null
+    ) {
+      this.opens[socket.index] = {
+        index: socket.index,
+        token: frame.token,
+        mintStillOut: false,
+      };
+      queueMicrotask(() => {
+        socket.fireMessage({
+          kind: "openAck",
+          manifest: this.servedManifest(
+            connectionManifestSchema.parse(frame.manifest),
+          ),
+          optionalManifest: frame.optionalManifest,
+          capabilities: this.managedGuardedDispatch
+            ? [GUARDED_HOST_STOP_CAPABILITY]
+            : [],
+        });
+      });
+      return;
+    }
     if (frame.kind === "open" && frame.token === STORED_SIGN_IN) {
       const manifest = connectionManifestSchema.parse(frame.manifest);
       this.signInManifests.push(manifest);
@@ -300,7 +363,10 @@ beforeEach(async () => {
   computer.relaunch.mockReset();
 });
 
-function serveUpdateCalls(peer: ComputerDoor): void {
+function serveUpdateCalls(
+  peer: ComputerDoor,
+  intent: "restart" | "shutdown",
+): void {
   peer.serve = (method, params) => {
     switch (method) {
       case "host.status":
@@ -321,9 +387,10 @@ function serveUpdateCalls(peer: ComputerDoor): void {
           sessions: null,
           updatesExternallyManaged: false,
           previousExit: null,
+          recordsHub: false,
         };
       case "lifecycle.claimShutdown":
-        expect(params).toMatchObject({ intent: "restart" });
+        expect(params).toMatchObject({ intent });
         return computer.busy
           ? { denied: "busy" }
           : { granted: { token: "claim-token" } };
@@ -344,18 +411,20 @@ function releasedUpdatePeer(): ComputerDoor {
   computerAt(COMPUTER_1_5_4);
   door.optionalManifest = RELEASED_SHUTDOWN_METHODS;
   world.mint.respond("unavailable");
-  serveUpdateCalls(door);
+  serveUpdateCalls(door, "restart");
   return door;
 }
 
-async function publishComputer(): Promise<void> {
-  const environment = world.ctx.runtime.environment;
+async function publishComputer(environment: Environment): Promise<void> {
   const metadata = await readHostPidMetadata(environment);
   await writeFile(hostPidMetadataPath(environment), JSON.stringify(metadata));
 }
 
-async function installedUpdate(): Promise<HostUpdateRunArgs> {
-  const { environment, logger } = world.ctx.runtime;
+async function installedUpdate(
+  environment: Environment,
+  activateInstalled: boolean,
+): Promise<HostUpdateRunArgs> {
+  const { logger } = world.ctx.runtime;
   const installDir = hostInstallDir(environment);
   if (!installDir.startsWith(hostHomeDir(environment) + sep)) {
     throw new Error(
@@ -382,12 +451,12 @@ async function installedUpdate(): Promise<HostUpdateRunArgs> {
     executableSha256: createHash("sha256").update(executable).digest("hex"),
   };
   await writeHostInstallRecord(environment, installed);
-  await publishComputer();
+  await publishComputer(environment);
   computer.relaunch.mockImplementation(async () => {
     computerAt(TODAYS_LIST);
     computer.live = true;
-    serveUpdateCalls(door);
-    await publishComputer();
+    serveUpdateCalls(door, "restart");
+    await publishComputer(environment);
   });
   return {
     environment,
@@ -396,11 +465,15 @@ async function installedUpdate(): Promise<HostUpdateRunArgs> {
     onUpdateLockWait: () => undefined,
     lockWaitMs: null,
     versionRequest: installed.version,
-    desktopActivation: {
-      installGeneration: encodeInstallGeneration(installed),
-      hostCurrent: async () => computer.live,
-      onParked: () => undefined,
-    },
+    ...(activateInstalled
+      ? {
+          desktopActivation: {
+            installGeneration: encodeInstallGeneration(installed),
+            hostCurrent: async () => computer.live,
+            onParked: () => undefined,
+          },
+        }
+      : {}),
     allowDowngrade: false,
     force: false,
     acceptStoreFormatLoss: false,
@@ -418,7 +491,7 @@ async function installedUpdate(): Promise<HostUpdateRunArgs> {
 describe("cooperative update of a running 1.5.4 computer", () => {
   it("activates the installed 2.0.0 update after the released host grants and commits the claim", async () => {
     const released = releasedUpdatePeer();
-    const args = await installedUpdate();
+    const args = await installedUpdate(world.ctx.runtime.environment, true);
 
     await expect(runHostUpdate(args, {})).resolves.toMatchObject({
       legacy: {
@@ -443,7 +516,7 @@ describe("cooperative update of a running 1.5.4 computer", () => {
 
   it("defers on the released host's busy answer and resumes the parked update once idle", async () => {
     const released = releasedUpdatePeer();
-    const args = await installedUpdate();
+    const args = await installedUpdate(world.ctx.runtime.environment, true);
     computer.busy = true;
 
     await expect(runHostUpdate(args, {})).rejects.toMatchObject({
@@ -509,7 +582,7 @@ describe("cooperative update of a running 1.5.4 computer", () => {
       computerAt(TODAYS_LIST);
       computer.version = version;
       world.mint.respond("unavailable");
-      serveUpdateCalls(door);
+      serveUpdateCalls(door, "restart");
       await expect(
         callHostUpdateRpcAtEndpoint(
           "host.status",
@@ -521,6 +594,168 @@ describe("cooperative update of a running 1.5.4 computer", () => {
       expect(door.signInManifests).toEqual([TODAYS_LIST]);
     },
   );
+});
+
+async function installManagedAuth(hostHome: string): Promise<string> {
+  await mkdir(hostHome, { recursive: true });
+  await writeFile(join(hostHome, "cli-auth-mode"), "managed\n");
+  const identity = join(hostHome, "identity");
+  await mkdir(identity);
+  const payload = Buffer.from(
+    JSON.stringify({
+      aud: "host",
+      hostId: world.hostId,
+      id: world.userId,
+      exp: Math.floor(Date.now() / 1_000) + 60,
+    }),
+  ).toString("base64url");
+  const bearer = `fixture.${payload}.signature`;
+  await writeFile(
+    join(identity, "device-credentials.json"),
+    JSON.stringify({ token: bearer, refreshToken: null }),
+  );
+  vi.stubGlobal("fetch", async (input: URL, init: RequestInit) => {
+    if (input.pathname !== MANAGED_CLI_AUTH_PATH || init.method !== "HEAD")
+      throw new Error("expected local managed door discovery");
+    return new Response(null, {
+      status: 204,
+      headers: { [MANAGED_CLI_HOST_HEADER]: world.hostId },
+    });
+  });
+  return encodeManagedCliOpen({ token: bearer, taskCapability: null });
+}
+
+it("requires guarded dispatch proof on the managed claim for an unforced stop", async () => {
+  computerAt(TODAYS_LIST);
+  const incumbent = door;
+  serveUpdateCalls(incumbent, "shutdown");
+  await installManagedAuth(hostHomeDir(config.environment));
+  await publishComputer(config.environment);
+  const metadata = await readHostPidMetadata(config.environment);
+  if (metadata === null) throw new Error("expected the test host publication");
+  const refuse = (): Error => new Error("guarded dispatch proof required");
+  const stop = () =>
+    withGuardedHostStop(
+      config.environment,
+      metadata,
+      refuse,
+      async () => {},
+      false,
+      () => requestCooperativeShutdown(config.environment, "stop", "shutdown"),
+    );
+
+  await expect(stop()).rejects.toThrow("guarded dispatch proof required");
+  expect(incumbent.requests).toEqual([]);
+
+  incumbent.managedGuardedDispatch = true;
+  await expect(stop()).resolves.toMatchObject({ kind: "stopped" });
+  expect(incumbent.requests.map(({ method }) => method)).toEqual([
+    "lifecycle.claimShutdown",
+    "lifecycle.commitShutdown",
+  ]);
+});
+
+it("resumes a managed machine's staged update through cooperative stop", async () => {
+  computerAt(TODAYS_LIST);
+  const incumbent = door;
+  serveUpdateCalls(incumbent, "restart");
+  const base = await installedUpdate(config.environment, false);
+  const { environment } = base;
+  const hostHome = hostHomeDir(environment);
+  const stage = hostStagedDir(environment);
+  const target = "2.1.0";
+  const executable = "verified staged bytes";
+  await mkdir(stage, { recursive: true });
+  await writeFile(join(stage, "traycer-host"), executable, { mode: 0o755 });
+  await writeHostStagedRecordAt(stage, {
+    schemaVersion: HOST_STAGED_RECORD_SCHEMA_VERSION,
+    stageId: "managed-update-stage",
+    version: target,
+    runtimeVersion: target,
+    platform: currentInstallPlatform(),
+    arch: currentInstallArch(),
+    source: { kind: "registry", value: target },
+    signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
+    signatureKeyId: "fixture-key",
+    archiveSha256: "b".repeat(64),
+    sizeBytes: executable.length,
+    executablePath: "traycer-host",
+    executableSha256: createHash("sha256").update(executable).digest("hex"),
+  });
+  const managedOpen = await installManagedAuth(hostHome);
+  computer.relaunch.mockImplementation(async () => {
+    computerAt(TODAYS_LIST);
+    computer.version = target;
+    computer.live = true;
+    serveUpdateCalls(door, "restart");
+    await publishComputer(environment);
+  });
+  const unexpectedTransfer = async (): Promise<never> => {
+    throw new Error("the staged update should need no transfer");
+  };
+  const args: HostUpdateRunArgs = {
+    ...base,
+    versionRequest: target,
+    registryClient: {
+      fetchManifest: async () => ({
+        schemaVersion: 1,
+        generatedAt: "2026-01-01T00:00:00.000Z",
+        latest: target,
+        versions: [],
+      }),
+      resolveAsset: unexpectedTransfer,
+      downloadAndVerify: unexpectedTransfer,
+    },
+  };
+  const env = { TRAYCER_HOST_UPDATE_TRIGGER: "automatic" };
+  computer.busy = true;
+  await expect(runHostUpdate(args, env)).rejects.toMatchObject({
+    code: CLI_ERROR_CODES.HOST_BUSY,
+  });
+  const parked = await readUpdateAttemptRecord(hostHome);
+  if (parked.kind !== "valid" || parked.value.phase !== "waiting-for-work") {
+    throw new Error("expected the staged update to park for work");
+  }
+  const priorRequests = incumbent.requests.length;
+  computer.busy = false;
+  await expect(
+    runHostUpdate(
+      {
+        ...args,
+        intent: "continue",
+        expectAttempt: parked.value.attemptId,
+        expectGeneration: String(parked.value.generation),
+        expectSequence: String(parked.value.sequence),
+        originBindingArgs: {
+          pid: String(process.pid),
+          startIdentity: computer.startIdentity,
+        },
+      },
+      env,
+    ),
+  ).resolves.toMatchObject({
+    legacy: { version: target, serviceLifecycle: { postSwapAction: "start" } },
+  });
+  expect(
+    incumbent.requests
+      .slice(priorRequests)
+      .filter(({ method }) => method.startsWith("lifecycle."))
+      .map(({ method, index }) => ({
+        method,
+        managed: incumbent.opens[index]?.token === managedOpen,
+      })),
+  ).toEqual([
+    { method: "lifecycle.claimShutdown", managed: true },
+    { method: "lifecycle.commitShutdown", managed: true },
+  ]);
+  await expect(readUpdateAttemptRecord(hostHome)).resolves.toMatchObject({
+    kind: "valid",
+    value: {
+      attemptId: parked.value.attemptId,
+      phase: "complete",
+      targetVersion: target,
+    },
+  });
 });
 
 afterEach(async () => {

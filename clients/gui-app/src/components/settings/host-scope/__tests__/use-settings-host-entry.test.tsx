@@ -75,15 +75,8 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
 });
 vi.mock(
   "@/components/settings/environment/use-hosts-running-configuration",
-  () => ({
-    useHostsRunningPersonal: () => ({
-      hosts: [],
-      state: "ready" as const,
-      thisComputerUnread: false,
-      collisions: [],
-      retry: () => undefined,
-    }),
-    useHostsRunningConfiguration: (
+  () => {
+    const membership = (
       target:
         | { readonly kind: "personal" }
         | { readonly kind: "team"; readonly environmentId: string },
@@ -96,8 +89,25 @@ vi.mock(
       collisions: [],
       retry: () => undefined,
       thisComputerUnread: false,
-    }),
-  }),
+      readFailed: false,
+    });
+    return {
+      useHostsRunningPersonal: () => ({
+        hosts: [],
+        state: "ready" as const,
+        thisComputerUnread: false,
+        readFailed: false,
+        collisions: [],
+        retry: () => undefined,
+      }),
+      useHostsRunningConfiguration: membership,
+      useHostsRunningConfigurationRead: (
+        target:
+          | { readonly kind: "personal" }
+          | { readonly kind: "team"; readonly environmentId: string },
+      ) => ({ membership: membership(target), refusalCount: 0 }),
+    };
+  },
 );
 vi.mock(
   "@/components/settings/environment/use-environment-status-model",
@@ -116,7 +126,7 @@ vi.mock(
     }),
   }),
 );
-vi.mock("@/hooks/bots/use-host-environment-bindings-query", () => ({
+vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
   useHostEnvironmentBindings: (hostIds: readonly string[]) => {
     harness.bindingRequests.push(...hostIds);
     return {
@@ -177,14 +187,42 @@ vi.mock("@/hooks/host/use-host-client-for", () => ({
   useHostClientFor: () => entryClient,
 }));
 const redialRemoteSessionsFor = vi.hoisted(() => vi.fn());
+// A case that drives a relay session's readiness on its own sets `driven`;
+// every other case reads the real session registry.
+const sessionReadiness = vi.hoisted(() => ({
+  driven: false,
+  ready: new Set<string>(),
+  listeners: new Set<() => void>(),
+  set(hostId: string, ready: boolean): void {
+    if (ready) this.ready.add(hostId);
+    else this.ready.delete(hostId);
+    for (const listener of [...this.listeners]) listener();
+  },
+}));
 vi.mock(
   "@traycer-clients/shared/host-transport/remote/active-remote-sessions",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@traycer-clients/shared/host-transport/remote/active-remote-sessions")
-    >()),
-    redialRemoteSessionsFor,
-  }),
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/host-transport/remote/active-remote-sessions")
+      >();
+    return {
+      ...actual,
+      redialRemoteSessionsFor,
+      hasReadyRemoteSession: (hostId: string) =>
+        sessionReadiness.driven
+          ? sessionReadiness.ready.has(hostId)
+          : actual.hasReadyRemoteSession(hostId),
+      subscribeRemoteSessionReadiness: (listener: () => void) => {
+        if (!sessionReadiness.driven)
+          return actual.subscribeRemoteSessionReadiness(listener);
+        sessionReadiness.listeners.add(listener);
+        return () => {
+          sessionReadiness.listeners.delete(listener);
+        };
+      },
+    };
+  },
 );
 vi.mock("@/hooks/environment/use-environment-invitations", () => ({
   useEnvironmentInvitationsQuery: () => ({
@@ -199,7 +237,7 @@ vi.mock("@/hooks/environment/use-environment-invitations", () => ({
     mutate: () => undefined,
   }),
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
     data: { environments: [] },
     isError: false,
@@ -248,7 +286,10 @@ import {
   clearHostDoorState,
   noteHostDoorState,
 } from "@/stores/host/host-door-state-store";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRpcError,
+  RetryableTransportError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
@@ -385,6 +426,9 @@ async function neverReadOfflineOutcome(
 
 afterEach(() => {
   cleanup();
+  sessionReadiness.driven = false;
+  sessionReadiness.ready.clear();
+  sessionReadiness.listeners.clear();
   resetNegotiatedManifests();
   useSelectionAuthorityStore.getState().reset();
   useSettingsHostScopeStore.getState().reset();
@@ -1282,6 +1326,217 @@ describe("Settings entry host resolution", () => {
     expect(rendered.result.current.retryEntryStatus).not.toBeNull();
   });
 
+  describe("a failed status read when the computer comes back", () => {
+    /** The named computer's status read, failing with `error` until `answer` is set. */
+    const TRANSPORT_LOST = new RetryableTransportError({
+      replaySafetyFromKey: false,
+      code: "RPC_ERROR",
+      message: "The relay did not answer.",
+      requestId: "req-returning",
+      method: "environment.status",
+      fatalDetails: null,
+    });
+
+    /**
+     * The named computer's status read. Each read fails with `error`, or
+     * waits on `reads.hold` when one is set, until `reads.answer` is set.
+     */
+    async function failedEntry(error: Error) {
+      entryClient = makeClient();
+      const target = targetOption("returning-computer", "remote");
+      const authority = mountTestSelectionAuthority({
+        hosts: [
+          {
+            hostId: target.hostId,
+            kind: "remote",
+            teamOwned: false,
+            route: "relay",
+          },
+        ],
+        readyComputers: [target.hostId],
+      });
+      recordNegotiatedHostManifest(target.hostId, {
+        "environment.status": { major: 1, minor: 2 },
+      });
+      const { rendered, queryClient } = requestEntry(target);
+      const reads = {
+        count: 0,
+        answer: null as EnvironmentStatusResponseV13 | null,
+        hold: null as Promise<void> | null,
+      };
+      const read = (): Promise<EnvironmentStatusResponseV13> =>
+        queryClient.fetchQuery(
+          queryOptions({
+            queryKey: queryKeys.hostMethod<
+              HostRpcRegistry,
+              "environment.status"
+            >(target.hostId, "environment.status", {}),
+            // Each read's outcome is decided when it is sent.
+            queryFn: async () => {
+              reads.count += 1;
+              const { answer, hold } = reads;
+              if (hold !== null) await hold;
+              if (answer === null) throw error;
+              return answer;
+            },
+            staleTime: 0,
+          }),
+        );
+      await act(async () => {
+        await read().catch(() => undefined);
+      });
+      expect(rendered.result.current.retryEntryStatus).not.toBeNull();
+      reads.answer = environmentStatusFixture({});
+      const reconnect = (): void => {
+        act(() => {
+          harness.hosts = [{ ...target, connectable: false }];
+          rendered.rerender();
+        });
+        act(() => {
+          harness.hosts = [target];
+          rendered.rerender();
+        });
+      };
+      return {
+        rendered,
+        reads,
+        reconnect,
+        read,
+        hostId: target.hostId,
+        authority,
+      };
+    }
+
+    it("reads a connection-lost status again once when the connection recovers while the computer stays dialable", async () => {
+      const entry = await failedEntry(TRANSPORT_LOST);
+      act(() => {
+        entry.authority.loseSession(entry.hostId);
+      });
+      expect(
+        entry.authority
+          .snapshot()
+          .leases.find((lease) => lease.hostId === entry.hostId)?.status,
+      ).toBe("connecting");
+
+      act(() => {
+        entry.authority.connectComputer(entry.hostId);
+      });
+      expect(
+        entry.authority
+          .snapshot()
+          .leases.find((lease) => lease.hostId === entry.hostId)?.status,
+      ).toBe("ready");
+
+      await waitFor(() => expect(entry.reads.count).toBe(2));
+      await waitFor(() =>
+        expect(entry.rendered.result.current.retryEntryStatus).toBeNull(),
+      );
+    });
+
+    it("reads again once when the lost read fails only after the connection recovered", async () => {
+      const entry = await failedEntry(TRANSPORT_LOST);
+      act(() => {
+        entry.authority.loseSession(entry.hostId);
+      });
+      expect(
+        entry.authority
+          .snapshot()
+          .leases.find((lease) => lease.hostId === entry.hostId)?.status,
+      ).toBe("connecting");
+      entry.reads.answer = null;
+      let release: () => void = () => undefined;
+      entry.reads.hold = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const hanging = entry.read().catch(() => undefined);
+
+      act(() => {
+        entry.authority.connectComputer(entry.hostId);
+      });
+      expect(
+        entry.authority
+          .snapshot()
+          .leases.find((lease) => lease.hostId === entry.hostId)?.status,
+      ).toBe("ready");
+      entry.reads.hold = null;
+      entry.reads.answer = environmentStatusFixture({});
+      await act(async () => {
+        release();
+        await hanging;
+      });
+
+      await waitFor(() => expect(entry.reads.count).toBe(3));
+      await waitFor(() =>
+        expect(entry.rendered.result.current.retryEntryStatus).toBeNull(),
+      );
+    });
+
+    it("reads a status lost to a relay host detach again once when the session re-attaches while the lease stays ready", async () => {
+      sessionReadiness.driven = true;
+      sessionReadiness.ready.add("returning-computer");
+      const entry = await failedEntry(
+        new RetryableTransportError({
+          replaySafetyFromKey: false,
+          code: "RPC_ERROR",
+          message: "Remote host is detached from the relay",
+          requestId: "req-detached",
+          method: "environment.status",
+          fatalDetails: null,
+        }),
+      );
+      const leaseStatus = (): string | undefined =>
+        entry.authority
+          .snapshot()
+          .leases.find((lease) => lease.hostId === entry.hostId)?.status;
+
+      act(() => sessionReadiness.set(entry.hostId, false));
+      expect(leaseStatus()).toBe("ready");
+      expect(entry.reads.count).toBe(1);
+
+      act(() => sessionReadiness.set(entry.hostId, true));
+      expect(leaseStatus()).toBe("ready");
+
+      await waitFor(() => expect(entry.reads.count).toBe(2));
+      await waitFor(() =>
+        expect(entry.rendered.result.current.retryEntryStatus).toBeNull(),
+      );
+    });
+
+    it("reads a connection-lost status again once, by itself, when the computer is back", async () => {
+      const entry = await failedEntry(TRANSPORT_LOST);
+      expect(entry.reads.count).toBe(1);
+
+      entry.reconnect();
+
+      await waitFor(() => expect(entry.reads.count).toBe(2));
+      await waitFor(() =>
+        expect(entry.rendered.result.current.retryEntryStatus).toBeNull(),
+      );
+      act(() => entry.rendered.rerender());
+      expect(entry.reads.count).toBe(2);
+    });
+
+    it("leaves a refused status for Try again when the computer is back", async () => {
+      const entry = await failedEntry(
+        new HostRpcError({
+          code: "UNAUTHORIZED",
+          message: "refused",
+          requestId: "req-refused",
+          method: "environment.status",
+          fatalDetails: null,
+        }),
+      );
+
+      entry.reconnect();
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(entry.reads.count).toBe(1);
+      expect(entry.rendered.result.current.retryEntryStatus).not.toBeNull();
+    });
+  });
+
   it("redials the remote computer whose failed status read a person retries", async () => {
     entryClient = makeClient();
     const target = targetOption("retried-status", "remote");
@@ -1649,5 +1904,53 @@ describe("Settings entry host resolution after a later pick in the sidebar", () 
       expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
     });
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(sparePick);
+  });
+});
+
+describe("Settings entry host resolution after a later pick of the same configuration", () => {
+  it("leaves the page's computer alone when a named entry resolves after a later pick", async () => {
+    entryClient = makeClient();
+    const target = targetOption("late-entry", "remote");
+    harness.membershipState = "loading";
+    harness.resolvedBindingHostIds = [target.hostId];
+    harness.personalMembershipHostIds = [target.hostId];
+    const { rendered } = requestEntry({ ...target, connectable: false });
+    expect(useSettingsHostScopeStore.getState().pendingHostId).toBe(
+      target.hostId,
+    );
+
+    act(() => {
+      useSettingsEnvironmentPickStore.getState().setPick(PERSONAL_PICK);
+    });
+    harness.membershipState = "ready";
+    act(() => rendered.rerender());
+
+    await waitFor(() =>
+      expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull(),
+    );
+    expect(
+      useSettingsHostScopeStore.getState().hostByEnvironment.personal,
+    ).toBeUndefined();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+      PERSONAL_PICK,
+    );
+  });
+
+  it("retires an entry whose answer never comes as soon as the person picks", () => {
+    entryClient = makeClient();
+    const target = targetOption("hung-entry", "remote");
+    harness.membershipState = "loading";
+    harness.resolvedBindingHostIds = [target.hostId];
+    harness.personalMembershipHostIds = [target.hostId];
+    requestEntry({ ...target, connectable: false });
+    expect(useSettingsHostScopeStore.getState().pendingHostId).toBe(
+      target.hostId,
+    );
+
+    act(() => {
+      useSettingsEnvironmentPickStore.getState().setPick(PERSONAL_PICK);
+    });
+
+    expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
   });
 });

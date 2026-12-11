@@ -202,7 +202,6 @@ function hostOptions(): readonly HostScopeOption[] {
         label: "Offline",
         detail: null,
         tone: "idle",
-        live: false,
       },
     }),
   ];

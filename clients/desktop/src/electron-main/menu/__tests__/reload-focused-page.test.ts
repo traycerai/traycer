@@ -41,6 +41,7 @@ import {
 } from "../reload-focused-page";
 
 interface FakeContents {
+  readonly id: number;
   readonly hostWebContents: FakeContents | null;
   focusedFrame: object | null;
   readonly devToolsWebContents: FakeContents | null;
@@ -63,6 +64,8 @@ interface FakeContents {
   once(event: string, listener: () => void): void;
 }
 
+let nextContentsId = 0;
+
 function fakeContents(options: {
   focusedFrame?: object | null;
   destroyed?: boolean;
@@ -73,7 +76,9 @@ function fakeContents(options: {
   let destroyed = options.destroyed === true;
   let beforeMouseEvent: FakeContents["beforeMouseEvent"] = null;
   const destroyedListeners = new Set<() => void>();
+  nextContentsId += 1;
   return {
+    id: nextContentsId,
     hostWebContents: options.guestOf ?? null,
     focusedFrame: options.focusedFrame ?? null,
     devToolsWebContents: options.inspector ?? null,
@@ -112,16 +117,13 @@ function windowWith(host: FakeContents): BrowserWindow {
   return buildWindow(host, false);
 }
 
-type ReloadWithWindowRequest = (
+function reloadWithWindowRequest(
   window: BaseWindow | undefined,
   ignoreCache: boolean,
   requestWindowReload: (owner: BrowserWindow, ignoreCache: boolean) => void,
-) => void;
-
-// The third argument is the proposed released seam. Keeping this test-only
-// signature lets the witness fail against the current two-argument production
-// implementation before the implementation adds the seam.
-const reloadWithWindowRequest = reloadFocusedPage as ReloadWithWindowRequest;
+): void {
+  reloadFocusedPage(window, ignoreCache, requestWindowReload, () => false);
+}
 
 function expectNoReload(...all: readonly FakeContents[]): void {
   for (const contents of all) {
@@ -158,7 +160,7 @@ describe("reloadFocusedPage", () => {
       host.focusedFrame = null;
       reportMenuReloadSession(owner.webContents, "open", "mouse");
       const target = takeMenuReloadTarget(owner.webContents);
-      reloadMenuPage(owner, ignoreCache, undefined, target);
+      reloadMenuPage(owner, ignoreCache, undefined, () => false, target);
 
       expect(
         ignoreCache ? guest.reloadIgnoringCache : guest.reload,
@@ -183,10 +185,10 @@ describe("reloadFocusedPage", () => {
       reportMenuReloadSession(owner.webContents, "open", "mouse");
       if (path === "keyboard") {
         takeMenuReloadTarget(owner.webContents);
-        reloadFocusedPage(owner, false, undefined);
+        reloadFocusedPage(owner, false, undefined, () => false);
       } else {
         reportMenuReloadSession(owner.webContents, "close", "mouse");
-        reloadFocusedPage(owner, false, undefined);
+        reloadFocusedPage(owner, false, undefined, () => false);
       }
 
       expect(host.reload).toHaveBeenCalledTimes(1);
@@ -208,7 +210,7 @@ describe("reloadFocusedPage", () => {
     host.focusedFrame = null;
     reportMenuReloadSession(owner.webContents, "open", "mouse");
     const target = takeMenuReloadTarget(owner.webContents);
-    reloadMenuPage(owner, true, undefined, target);
+    reloadMenuPage(owner, true, undefined, () => false, target);
 
     expect(host.reloadIgnoringCache).toHaveBeenCalledTimes(1);
     expectNoReload(guest);
@@ -237,35 +239,63 @@ describe("reloadFocusedPage", () => {
     dispose();
   });
 
+  it.each([false, true])(
+    "leaves a browser tab's reload to the tab (ignoreCache %s)",
+    (ignoreCache) => {
+      const host = fakeContents({ focusedFrame: {} });
+      const guest = fakeContents({ guestOf: host });
+      fromFrame.mockReturnValue(guest);
+      const reloadBrowserTab = vi.fn(() => true);
+
+      reloadMenuPage(
+        windowWith(host),
+        ignoreCache,
+        undefined,
+        reloadBrowserTab,
+        undefined,
+      );
+
+      expect(reloadBrowserTab).toHaveBeenCalledExactlyOnceWith(
+        guest.id,
+        ignoreCache,
+      );
+      expectNoReload(guest, host);
+    },
+  );
+
   it("is a no-op without a window", () => {
-    expect(() => reloadFocusedPage(undefined, false, undefined)).not.toThrow();
+    expect(() =>
+      reloadFocusedPage(undefined, false, undefined, () => false),
+    ).not.toThrow();
     expect(fromFrame).not.toHaveBeenCalled();
   });
 
   it("stays a no-op without a window when no BrowserWindow is focused", () => {
     getFocusedWindow.mockReturnValue(null);
-    expect(() => reloadFocusedPage(undefined, false, undefined)).not.toThrow();
+    expect(() =>
+      reloadFocusedPage(undefined, false, undefined, () => false),
+    ).not.toThrow();
     expect(fromFrame).not.toHaveBeenCalled();
     expect(getAllWebContents).not.toHaveBeenCalled();
   });
 
   it("ignores a BaseWindow that is not a BrowserWindow", () => {
     expect(() =>
-      reloadFocusedPage(new BaseWindow(), false, undefined),
+      reloadFocusedPage(new BaseWindow(), false, undefined, () => false),
     ).not.toThrow();
     expect(fromFrame).not.toHaveBeenCalled();
   });
 
   it("does nothing when the window itself is destroyed", () => {
     const host = fakeContents({ focusedFrame: {} });
-    reloadFocusedPage(buildWindow(host, true), false, undefined);
+    reloadFocusedPage(buildWindow(host, true), false, undefined, () => false);
     expect(fromFrame).not.toHaveBeenCalled();
     expectNoReload(host);
   });
 
   it("does nothing when the window's host is destroyed", () => {
     const host = fakeContents({ focusedFrame: {}, destroyed: true });
-    reloadFocusedPage(windowWith(host), false, undefined);
+    reloadFocusedPage(windowWith(host), false, undefined, () => false);
     expect(fromFrame).not.toHaveBeenCalled();
     expectNoReload(host);
   });
@@ -278,7 +308,7 @@ describe("reloadFocusedPage", () => {
     });
 
     expect(() =>
-      reloadFocusedPage(windowWith(host), false, undefined),
+      reloadFocusedPage(windowWith(host), false, undefined, () => false),
     ).not.toThrow();
     expect(logWarn).toHaveBeenCalledWith(
       "[menu] reloadFocusedPage failed",
@@ -292,7 +322,7 @@ describe("reloadFocusedPage", () => {
     const host = fakeContents({ focusedFrame: frame });
     fromFrame.mockReturnValue(guest);
 
-    reloadFocusedPage(windowWith(host), false, undefined);
+    reloadFocusedPage(windowWith(host), false, undefined, () => false);
 
     expect(fromFrame).toHaveBeenCalledWith(frame);
     expect(guest.reload).toHaveBeenCalledTimes(1);
@@ -330,7 +360,7 @@ describe("reloadFocusedPage", () => {
     const host = fakeContents({ focusedFrame: frame });
     fromFrame.mockReturnValue(host);
 
-    reloadFocusedPage(windowWith(host), false, undefined);
+    reloadFocusedPage(windowWith(host), false, undefined, () => false);
 
     expect(host.reload).toHaveBeenCalledTimes(1);
   });
@@ -430,7 +460,7 @@ describe("reloadFocusedPage", () => {
     const host = fakeContents({ focusedFrame: null });
     fromFrame.mockReturnValue(undefined);
 
-    reloadFocusedPage(windowWith(host), false, undefined);
+    reloadFocusedPage(windowWith(host), false, undefined, () => false);
 
     expect(host.reload).toHaveBeenCalledTimes(1);
   });
@@ -439,7 +469,7 @@ describe("reloadFocusedPage", () => {
     const host = fakeContents({ focusedFrame: {} });
     fromFrame.mockReturnValue(undefined);
 
-    reloadFocusedPage(windowWith(host), false, undefined);
+    reloadFocusedPage(windowWith(host), false, undefined, () => false);
 
     expect(host.reload).toHaveBeenCalledTimes(1);
   });
@@ -449,7 +479,7 @@ describe("reloadFocusedPage", () => {
     const host = fakeContents({ focusedFrame: {} });
     fromFrame.mockReturnValue(guest);
 
-    reloadFocusedPage(windowWith(host), false, undefined);
+    reloadFocusedPage(windowWith(host), false, undefined, () => false);
 
     expectNoReload(guest, host);
   });
@@ -459,7 +489,7 @@ describe("reloadFocusedPage", () => {
     const host = fakeContents({ focusedFrame: {} });
     fromFrame.mockReturnValue(guest);
 
-    reloadFocusedPage(windowWith(host), true, undefined);
+    reloadFocusedPage(windowWith(host), true, undefined, () => false);
 
     expect(guest.reloadIgnoringCache).toHaveBeenCalledTimes(1);
     expect(guest.reload).not.toHaveBeenCalled();
@@ -469,7 +499,7 @@ describe("reloadFocusedPage", () => {
   it("force reload on the host uses reloadIgnoringCache too", () => {
     const host = fakeContents({ focusedFrame: null });
 
-    reloadFocusedPage(windowWith(host), true, undefined);
+    reloadFocusedPage(windowWith(host), true, undefined, () => false);
 
     expect(host.reloadIgnoringCache).toHaveBeenCalledTimes(1);
     expect(host.reload).not.toHaveBeenCalled();
@@ -485,7 +515,7 @@ describe("reloadFocusedPage", () => {
       fromFrame.mockReturnValue(inspector);
       getAllWebContents.mockReturnValue([other, host, guest]);
 
-      reloadFocusedPage(windowWith(host), ignoreCache, undefined);
+      reloadFocusedPage(windowWith(host), ignoreCache, undefined, () => false);
 
       const reloaded = ignoreCache ? "reloadIgnoringCache" : "reload";
       const untouched = ignoreCache ? "reload" : "reloadIgnoringCache";
@@ -504,7 +534,7 @@ describe("reloadFocusedPage", () => {
       fromFrame.mockReturnValue(inspector);
       getAllWebContents.mockReturnValue([guest, host]);
 
-      reloadFocusedPage(windowWith(host), ignoreCache, undefined);
+      reloadFocusedPage(windowWith(host), ignoreCache, undefined, () => false);
 
       const reloaded = ignoreCache ? "reloadIgnoringCache" : "reload";
       expect(host[reloaded]).toHaveBeenCalledTimes(1);
@@ -519,7 +549,7 @@ describe("reloadFocusedPage", () => {
     fromFrame.mockReturnValue(inspector);
     getAllWebContents.mockReturnValue([guest, host]);
 
-    reloadFocusedPage(windowWith(host), false, undefined);
+    reloadFocusedPage(windowWith(host), false, undefined, () => false);
 
     expectNoReload(inspector, guest, host);
   });
@@ -532,7 +562,7 @@ describe("reloadFocusedPage", () => {
       fromFrame.mockReturnValue(guest);
       getAllWebContents.mockReturnValue([guest, host]);
 
-      reloadFocusedPage(windowWith(host), ignoreCache, undefined);
+      reloadFocusedPage(windowWith(host), ignoreCache, undefined, () => false);
 
       const reloaded = ignoreCache ? "reloadIgnoringCache" : "reload";
       expect(host[reloaded]).toHaveBeenCalledTimes(1);
@@ -547,7 +577,7 @@ describe("reloadFocusedPage", () => {
     getAllWebContents.mockReturnValue([guest, host]);
     getFocusedWindow.mockReturnValue(windowWith(host));
 
-    reloadFocusedPage(undefined, false, undefined);
+    reloadFocusedPage(undefined, false, undefined, () => false);
 
     expect(host.reload).toHaveBeenCalledTimes(1);
     expectNoReload(guest);

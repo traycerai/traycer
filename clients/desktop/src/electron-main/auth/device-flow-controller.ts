@@ -68,6 +68,8 @@ export type DeviceFlowStartOutcome =
   | { readonly ok: false };
 
 export interface DeviceFlowStartHandlers {
+  readonly attemptId?: string;
+  readonly signal?: AbortSignal;
   /**
    * Delivers the terminal outcome to the renderer that started the attempt.
    * Called at most once per attempt and never for an aborted/cancelled one.
@@ -150,10 +152,10 @@ export class DeviceFlowController {
         clientId: "desktop",
         hostLabel: deviceHostLabel(),
       },
-      // No per-attempt abort exists until the attempt id is minted below; a
-      // bounded timeout still guarantees `/device/authorize` can't hang the
-      // invoke forever.
-      { signal: undefined, timeoutMs: DEFAULT_DEVICE_REQUEST_TIMEOUT_MS },
+      {
+        signal: handlers.signal,
+        timeoutMs: DEFAULT_DEVICE_REQUEST_TIMEOUT_MS,
+      },
     );
     if (authorization.kind !== "started") {
       // The renderer only learns "could not start sign-in"; this line is the
@@ -164,7 +166,8 @@ export class DeviceFlowController {
       );
       return { ok: false };
     }
-    const attemptId = randomUUID();
+    if (handlers.signal?.aborted === true) return { ok: false };
+    const attemptId = handlers.attemptId ?? randomUUID();
     const handle: AttemptHandle = {
       abortController: new AbortController(),
       waker: new PollWaker(),

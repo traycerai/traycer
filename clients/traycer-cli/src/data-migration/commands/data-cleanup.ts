@@ -18,7 +18,7 @@ import {
   type DataCommandOutcome,
 } from "./data-command-types";
 import { engineProgressReporter, pathPresence } from "./data-migrate";
-import { formatBytes, stoppedOutcome } from "./data-report";
+import { formatBytes, stoppedCleanupOutcome } from "./data-report";
 
 /**
  * `traycer data cleanup <migration-id>`: permanently delete the copy of the
@@ -124,7 +124,7 @@ export async function dataCleanup(
       : await discardRolledBackDestination(engine, { migrationId: id });
   if (result.kind === "stopped") {
     if (plan.side === "source") {
-      return stoppedOutcome(result, [
+      return stoppedCleanupOutcome(result, [
         `Cleanup of ${plan.path} stopped. What it already deleted is recorded; \`traycer data cleanup ${id}\` continues from there once the problem below is resolved.`,
       ]);
     }
@@ -135,7 +135,7 @@ export async function dataCleanup(
         blocker.code.startsWith("discard-") &&
         !DISCARD_REFUSALS.has(blocker.code),
     );
-    return stoppedOutcome(result, [
+    return stoppedCleanupOutcome(result, [
       onlyKeptFiles
         ? `Cleanup of ${plan.path} deleted what it could prove is the move's own copy and kept the files below. Traycer does not use ${plan.path}; once you have checked them, you can delete that folder yourself.`
         : `Cleanup of ${plan.path} stopped.`,

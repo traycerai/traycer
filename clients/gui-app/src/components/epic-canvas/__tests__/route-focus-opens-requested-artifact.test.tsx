@@ -1,6 +1,14 @@
 import { useSyncExternalStore } from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  onTestFinished,
+} from "vitest";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import {
   createMemoryHistory,
@@ -37,6 +45,12 @@ import {
 import { TILE_KIND_BROWSER_SESSION } from "@/stores/epics/canvas/tile-kinds";
 import { useCloseCanvasTileWithNestedFocus } from "@/components/epic-canvas/renderers/use-close-canvas-tile-with-nested-focus";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import {
+  MANUAL_TILE_OPEN,
+  openTileReportingPlacement,
+} from "@/lib/canvas/tile-open/open-tile";
+import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import type { ChatPlacementAuthority } from "@/lib/chats/chat-placement-authority";
 import {
   type NotificationPayload,
   routeNotificationForHost,
@@ -98,6 +112,15 @@ const recordsStore = vi.hoisted(() => {
 const openEpicHandleState = vi.hoisted(() => ({
   setLastFocusedArtifactId: vi.fn(),
   setLastFocusedThreadId: vi.fn(),
+  chats: { byId: {}, allIds: [] },
+  chatMigration: {
+    generation: null,
+    seq: null,
+    result: null,
+    lastFinished: null,
+  },
+  artifacts: { byId: {}, allIds: [] },
+  deletedArtifacts: { byId: {}, allIds: [] },
 }));
 
 // Controllable so the supersession cases can cover both nested-history
@@ -204,11 +227,13 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => {
   };
 });
 
-vi.mock("@/lib/epic-selectors", () => ({
+vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
   epicNodeRecency: () => ({}),
   useEpicArtifactRecords: (): ReadonlyArray<TestRecord> =>
     useSyncExternalStore(recordsStore.subscribe, recordsStore.get),
   useEpicChatRecordListAuthoritative: () => true,
+  useEpicChatRecordListFailed: () => false,
   useEpicLastFocusedArtifactId: () => null,
   useEpicSnapshotLoaded: () => snapshotLoadedState.loaded,
 }));
@@ -359,6 +384,7 @@ function baseIntent(over: Partial<EpicRouteFocusIntent>): EpicRouteFocusIntent {
     tabId: TAB_ID,
     focusedAt: 1,
     focusArtifactId: undefined,
+    focusAgentPublicId: undefined,
     focusThreadId: undefined,
     focusPaneId: undefined,
     focusTileInstanceId: undefined,
@@ -860,6 +886,125 @@ describe("route focus opens the requested artifact", () => {
     expect(activeArtifactId(TAB_ID)).toBe(PENDING_ID);
   });
 
+  describe("a by-address chat open from a middle click while the route waits for an artifact", () => {
+    const PENDING_ID = "artifact-pending-by-address";
+    const BACKGROUND_CHAT_ID = "chat-opened-in-background";
+    const ADDRESS = {
+      epicId: EPIC_ID,
+      chatId: BACKGROUND_CHAT_ID,
+      hostId: HOST_ID,
+    } as const;
+
+    /** The user's middle click: a background by-address open of a chat, through the real executor. */
+    function middleClickChat(authority: ChatPlacementAuthority) {
+      return openTileReportingPlacement(
+        {
+          ...tileIntent(
+            makeOpenableNodeRef({
+              id: BACKGROUND_CHAT_ID,
+              instanceId: "inst-background-chat",
+              type: "chat",
+              name: "Background chat",
+              hostId: HOST_ID,
+            }),
+            { tabId: TAB_ID },
+            "explicit",
+            "direct_ui",
+          ),
+          modifiers: { shift: false, alt: false, middle: true },
+          addressAuthority: authority,
+        },
+        (epicId, tabId, prepare, provenance) =>
+          navigateNestedFocus(
+            makeNestedFocusRouter(fakeNavigate(), true),
+            { epicId, tabId },
+            prepare,
+            provenance,
+          ),
+        { ...MANUAL_TILE_OPEN, provenance: "user" },
+      );
+    }
+
+    function authorityOver(
+      token: string | null,
+      isCurrent: () => boolean,
+    ): ChatPlacementAuthority {
+      return {
+        address: ADDRESS,
+        token,
+        isCurrent,
+        allows: () => true,
+      };
+    }
+
+    it("retires the waiting artifact: the middle click's background create is the person acting, and the artifact never opens when its record arrives", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      useEpicCanvasStore.getState().openTileInTab(
+        TAB_ID,
+        makeOpenableNodeRef({
+          id: "artifact-bystander-by-address",
+          instanceId: "inst-bystander-by-address",
+          type: "spec",
+          name: "Bystander",
+          hostId: HOST_ID,
+        }),
+      );
+      recordsStore.set([]);
+      mountHook(baseIntent({ focusArtifactId: PENDING_ID, focusedAt: 1700 }));
+
+      const { placement, target } = middleClickChat(
+        authorityOver(null, () => true),
+      );
+
+      expect(placement.kind).toBe("created");
+      expect(target).toBeNull();
+      expect(openArtifactIds(TAB_ID)).toContain(BACKGROUND_CHAT_ID);
+
+      act(() => {
+        recordsStore.set([
+          record({ id: PENDING_ID, type: "spec", name: "Pending" }),
+        ]);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+
+      expect(openArtifactIds(TAB_ID)).not.toContain(PENDING_ID);
+      expect(activeArtifactId(TAB_ID)).not.toBe(PENDING_ID);
+    });
+
+    it("leaves the waiting artifact pending when the guarded write refuses a stale authority: no gesture is stamped, and the delayed artifact opens", async () => {
+      recordsStore.set([]);
+      mountHook(baseIntent({ focusArtifactId: PENDING_ID, focusedAt: 1710 }));
+
+      // Current when the open starts, stale when the guarded reducer runs.
+      let reads = 0;
+      const { placement } = middleClickChat(
+        authorityOver("a-token-that-went", () => {
+          reads += 1;
+          return reads <= 1;
+        }),
+      );
+
+      expect(placement.kind).toBe("authority-refused");
+      expect(openArtifactIds(TAB_ID)).not.toContain(BACKGROUND_CHAT_ID);
+
+      act(() => {
+        recordsStore.set([
+          record({ id: PENDING_ID, type: "spec", name: "Pending" }),
+        ]);
+      });
+
+      await waitFor(() => {
+        expect(activeArtifactId(TAB_ID)).toBe(PENDING_ID);
+      });
+      expect(openArtifactIds(TAB_ID)).toContain(PENDING_ID);
+    });
+  });
+
   it("a boundary action during cold load still supersedes a pending request once the snapshot loads", async () => {
     snapshotLoadedState.loaded = false;
     const PENDING_ID = "artifact-pending-case4";
@@ -1187,6 +1332,7 @@ describe("route focus opens the requested artifact", () => {
       hook.rerender(
         baseIntent({
           focusArtifactId: REQUESTED_ID,
+          focusAgentPublicId: undefined,
           focusedAt: FOCUSED_AT,
           focusPaneId: nested.focusPaneId,
           focusTileInstanceId: nested.focusTileInstanceId,
@@ -1241,6 +1387,7 @@ describe("route focus opens the requested artifact", () => {
     hook.rerender(
       baseIntent({
         focusArtifactId: REQUESTED_ID,
+        focusAgentPublicId: undefined,
         focusedAt: FOCUSED_AT,
         focusPaneId: nested.focusPaneId,
         focusTileInstanceId: nested.focusTileInstanceId,
@@ -1286,6 +1433,7 @@ describe("route focus opens the requested artifact", () => {
     mountHook(
       baseIntent({
         focusArtifactId: REQUESTED_ID,
+        focusAgentPublicId: undefined,
         focusedAt: 1800,
         focusPaneId: target.paneId,
         focusTileInstanceId: target.tileInstanceId,
@@ -1430,6 +1578,7 @@ describe("route focus opens the requested artifact", () => {
     hook.rerender(
       baseIntent({
         focusArtifactId: PENDING_ID,
+        focusAgentPublicId: undefined,
         focusedAt: FOCUSED_AT,
         focusPaneId: yPaneId,
         focusTileInstanceId: yTileId,
@@ -1447,6 +1596,7 @@ describe("route focus opens the requested artifact", () => {
     hook.rerender(
       baseIntent({
         focusArtifactId: PENDING_ID,
+        focusAgentPublicId: undefined,
         focusedAt: FOCUSED_AT,
         focusPaneId: zPaneId,
         focusTileInstanceId: zTileId,
@@ -1481,6 +1631,7 @@ describe("route focus opens the requested artifact", () => {
     hook.rerender(
       baseIntent({
         focusArtifactId: PENDING_ID,
+        focusAgentPublicId: undefined,
         focusedAt: FOCUSED_AT,
         focusPaneId: yTarget.paneId,
         focusTileInstanceId: yTarget.tileInstanceId,

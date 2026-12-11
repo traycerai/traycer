@@ -1,41 +1,71 @@
 import {
+  setupLandingComposerActions,
+  landingMocks,
+  pollMocks,
+  SUBMITTED_PROMPT,
+  WORKSPACE_PATH,
+  TEST_HOST_ID,
+  useTestPlacementTarget,
+  deferred,
+  epicIdFromCreateEpicPayload,
+  queryClientWrapper,
+  defaultToolbar,
+  editorHandleForPrompt,
+  createdEpicIdFromRequests,
+  imageStoreMocks,
+  fixFileMocks,
+  composerLiveImageRoots,
+  useNamedTestPlacementTarget,
+  foldedChatIdFromCreateEpicPayload,
+  deferWorktreeProvisioningFromCreateEpicPayload,
+  DRAFT_WORKSPACE_PATH,
+  GLOBAL_WORKSPACE_PATH,
+  UNKNOWN_WORKSPACE_PATH,
+  setGlobalWorkspaceFolders,
+  jsonContentForPrompt,
+} from "./use-landing-composer-actions.fixture";
+
+import {
+  clearLandedInitialChats,
+  useInitialChatLanded,
+} from "@/lib/epics/landed-initial-chats";
+import {
   useLandingComposerActions,
+  type LandingComposerActions,
   type LandingPlacementRefusal,
 } from "@/components/home/hooks/use-landing-composer-actions";
-import type { LandingPlacementTarget } from "@/lib/composer/landing-placement";
+import type { LandingOwnerTeam } from "@/components/home/composer/landing-owner-model";
 // Type-only, so it is erased before `vi.hoisted` runs and cannot re-enter the
 // module this file mocks.
-import type { ImageReclaimOutcome } from "@/lib/composer/landing-image-store";
-import { useHostClient, type HostRpcRegistry } from "@/lib/host";
+import { type HostRpcRegistry } from "@/lib/host";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
-import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import { epicDisplayTitle } from "@/lib/display-title";
 import { createEpicName } from "@/lib/epic-name";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   LANDING_IMAGE_BUDGET_BYTES,
-  registerExtraImageRootSource,
-  resetLandingImageBudgetReservationsForTesting,
   tryReserveLandingImageBudget,
 } from "@/lib/composer/landing-image-budget";
-import {
-  recordNegotiatedHostManifest,
-  resetNegotiatedManifests,
-} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   selectHasActiveInitialChatHandoffForEpic,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
-import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import {
+  LANDING_DRAFT_PERSIST_KEY,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
+import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
+import { useIntroDraftOwner } from "@/components/task-bots/intro-drafts";
+import { readChatGreeting } from "@/stores/task-bots/chat-greeting-store";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { useTabsStore } from "@/stores/tabs/store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { tabItemId, type SplitStripItem } from "@/stores/tabs/layout";
-import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   selectWorkspaceFoldersBucket,
   useWorkspaceFoldersStore,
@@ -45,18 +75,16 @@ import {
   worktreeStagingKeyString,
   type WorktreeStagingKey,
 } from "@/stores/worktree/worktree-intent-staging-store";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { ReactNode } from "react";
 import { toast } from "sonner";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
-import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
-import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import {
   sessionCreatedEpicHostId,
+  wasEpicCreatedThisSession,
   wasEpicCreatedRecentlyThisSession,
 } from "@/lib/epics/session-created-epics";
 import {
@@ -64,7 +92,6 @@ import {
   EPIC_CREATE_SEED_HOLD_TIMEOUT_MS,
   readEpicCreateSeed,
 } from "@/lib/worktree/pending-epic-create-seeds";
-import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
 import {
   recordCloudDraftImageSources,
   resetCloudDraftImageRecoveryForTests,
@@ -72,492 +99,49 @@ import {
 import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { createOutcomeIsDecidable } from "@/lib/epics/epic-existence-poll";
 
-interface CapturedNavigation {
-  readonly search?: (
-    previous: Readonly<Record<string, unknown>>,
-  ) => Readonly<Record<string, unknown>>;
-}
-
-const landingMocks = vi.hoisted(() => ({
-  request: vi.fn<(method: string, payload: unknown) => Promise<unknown>>(),
-  ambientRequests: new Array<{
-    readonly hostId: string;
-    readonly method: string;
-  }>(),
-  namedRequests: new Array<{
-    readonly hostId: string;
-    readonly method: string;
-  }>(),
-  namedTargetHostId: null as string | null,
-  namedTargetHost: null as {
-    readonly hostId: string;
-    readonly label: string;
-    readonly kind: "local";
-    readonly websocketUrl: string;
-    readonly version: string;
-    readonly transportDialability: "dialable";
-  } | null,
-  navigate: vi.fn<(options: CapturedNavigation) => void>(),
-  getActiveHostId: vi.fn(() => "host-landing"),
-  getRequestContextUserId: vi.fn<() => string | null>(() => "user-landing"),
-  // The directory's LOCAL host id - the machine the user is typing on,
-  // deliberately distinct from `getActiveHostId` (the target the chat is
-  // created on) so a suite that reads both from the same constant can't
-  // pass by coincidence.
-  getLocalHostId: vi.fn<() => string | null>(() => "host-local-typing"),
-  namedHostDead: false,
-  floorsRequested: new Array<unknown>(),
-  dispatchOptions: new Array<{
-    readonly method: string;
-    readonly options: unknown;
-  }>(),
-  getActiveHost: vi.fn(() => ({
-    hostId: "host-landing",
-    label: "Local",
-    kind: "local",
-    websocketUrl: "ws://127.0.0.1:4917/rpc",
-    version: "0.0.0-test",
-    transportDialability: "dialable",
-  })),
-}));
-
-// Only a draft carrying `sandboxSetupFixFile` reaches the preparation, so every
-// other case in this file never calls it.
-const fixFileMocks = vi.hoisted(() => ({
-  prepare: vi.fn<(...args: readonly unknown[]) => Promise<void>>(),
-}));
-
-vi.mock("@/hooks/sandbox-setup/use-setup-fix-file-preparation", () => ({
-  useSetupFixFilePreparation: () => fixFileMocks.prepare,
-}));
-
-vi.mock("@tanstack/react-router", () => ({
-  useNavigate: () => landingMocks.navigate,
-  useRouter: () => ({ state: { location: { pathname: "/" } } }),
-}));
-
-vi.mock("@/lib/host", () => ({
-  useHostBinding: () => null,
-  useHostClient: () => {
-    const createRequester = (
-      readHostId: () => string,
-      requests: Array<{ readonly hostId: string; readonly method: string }>,
-    ) => {
-      const requestFromClient = (
-        method: string,
-        payload: unknown,
-      ): Promise<unknown> => {
-        requests.push({ hostId: readHostId(), method });
-        return landingMocks.request(method, payload);
-      };
-      return {
-        request: requestFromClient,
-        requestWithSignalRequiringHostMethodVersion: (
-          method: string,
-          payload: unknown,
-          _signal: AbortSignal | undefined,
-          requiredHostMethodVersion: unknown,
-        ): Promise<unknown> => {
-          landingMocks.floorsRequested.push(requiredHostMethodVersion);
-          return requestFromClient(method, payload);
-        },
-        requestWithOptions: (
-          method: string,
-          payload: unknown,
-          options: {
-            readonly idempotencyKey: string | null;
-            readonly requiredHostMethodVersion: unknown;
-          },
-        ): Promise<unknown> => {
-          landingMocks.dispatchOptions.push({ method, options });
-          if (options.requiredHostMethodVersion !== null) {
-            landingMocks.floorsRequested.push(
-              options.requiredHostMethodVersion,
-            );
-          }
-          return requestFromClient(method, payload);
-        },
-        getActiveHostId: readHostId,
-        getActiveHost: () => {
-          const hostId = readHostId();
-          if (hostId === landingMocks.namedTargetHostId) {
-            return landingMocks.namedTargetHost;
-          }
-          if (hostId === landingMocks.getActiveHostId()) {
-            return landingMocks.getActiveHost();
-          }
-          return null;
-        },
-        getRequestContextUserId: landingMocks.getRequestContextUserId,
-        createRequesterForHostId: (namedHostId: string) =>
-          createRequester(() => namedHostId, landingMocks.namedRequests),
-      };
-    };
-    return createRequester(
-      landingMocks.getActiveHostId,
-      landingMocks.ambientRequests,
-    );
-  },
-}));
-
-vi.mock("@/lib/host/runtime", () => ({
-  getHostBindingSnapshot: () => ({
-    hostClient: { getActiveHostId: landingMocks.getActiveHostId },
-    // The create stamps `sentFromHostId` from the directory's local host at
-    // submit - see `landingMocks.getLocalHostId` for the default and the
-    // sender-host-placement cases below for the assertions.
-    directory: { getLocalHostId: landingMocks.getLocalHostId },
-  }),
-}));
-
-/**
- * The composer's resolved placement. These tests exercise the
- * READY arm - `resolveLandingPlacement`'s own refusals have their own unit
- * suite - so the target names the same host the mocked client addresses.
- */
-function useTestPlacementTarget(): LandingPlacementTarget {
-  return useTestPlacementTargetFor(undefined);
-}
-
-function useNamedTestPlacementTarget(
-  namedHostId: string,
-): LandingPlacementTarget {
-  return useTestPlacementTargetFor(namedHostId);
-}
-
-function useTestPlacementTargetFor(
-  namedHostId: string | undefined,
-): LandingPlacementTarget {
-  const ambientClient = useHostClient();
-  return {
-    resolvedHostId: namedHostId ?? ambientClient.getActiveHostId(),
-    client:
-      namedHostId === undefined
-        ? ambientClient
-        : ambientClient.createRequesterForHostId(namedHostId),
-    hostLabel: "Local",
-    isPinned: false,
-    namedHostDead: landingMocks.namedHostDead,
-  };
-}
-
-vi.mock("sonner", () => ({
-  toast: {
-    error: vi.fn(),
-    info: vi.fn(),
-  },
-}));
-
-// Every other rejection settles immediately through `settleUnlandedLandingEpic`
-// (a plain `Error` is not even `instanceof HostRpcError`, so it never reaches
-// this seam) - only the ambiguous-drop/keyReuseConflict arm calls
-// `pollEpicExistence`, and only the by-hash cases below drive that arm.
-// `createOutcomeIsDecidable` stays REAL (via `importOriginal`) so a case that
-// exercises it is pinning the actual classifier, not a stub of it.
-const pollMocks = vi.hoisted(() => ({
-  pollEpicExistence:
-    vi.fn<(input: unknown) => Promise<"exists" | "absent" | "unknown">>(),
-}));
-vi.mock("@/lib/epics/epic-existence-poll", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("@/lib/epics/epic-existence-poll")>();
-  return { ...actual, pollEpicExistence: pollMocks.pollEpicExistence };
-});
-
-const imageStoreMocks = vi.hoisted(() => ({
-  sessionImageBytes: vi.fn<(hash: string) => Uint8Array | null>(() => null),
-  getImageBytes: vi.fn<(hash: string) => Promise<Uint8Array | undefined>>(() =>
-    Promise.resolve(undefined),
-  ),
-  imageHashKeys: vi.fn<() => Promise<string[]>>(() => Promise.resolve([])),
-  sessionHashKeys: vi.fn<() => ReadonlySet<string>>(() => new Set<string>()),
-  deleteImageBytesUnchecked: vi.fn<() => Promise<void>>(() =>
-    Promise.resolve(),
-  ),
-  releaseSession: vi.fn(),
-  // The partition is EMPTY AND ALREADY ENUMERATED, which is one stand-in, not
-  // five: `imageHashKeys` answering `[]` is only coherent alongside a hydration
-  // that has finished and a presence set that agrees with it.
-  //
-  // `landingImageSizesHydrated` answers `true` for that reason and not because
-  // a case here depends on it - no assertion in this file moves when it is
-  // flipped, which was checked. A from-scratch factory never runs the startup
-  // pass, so `false` would not model "not yet measured"; it would model a
-  // partition whose contents are unknown while `imageHashKeys` beside it claims
-  // to know they are none, and `rootByteCost` prices those two answers very
-  // differently.
-  ensureMeasuredImageSizes: vi.fn<() => Promise<void>>(() => Promise.resolve()),
-  landingImageSizesHydrated: vi.fn<() => boolean>(() => true),
-  measuredLandingImageSize: vi.fn<(hash: string) => number | null>(() => null),
-  hasLandingImageBytes: vi.fn<(hash: string) => boolean>(() => false),
-  flushReclaimCustody: vi.fn<() => Promise<number>>(() => Promise.resolve(0)),
-  // Unreachable with an empty partition - the sweep only reclaims a hash it
-  // enumerated - so this answers the one outcome that matches that emptiness
-  // rather than pretending a delete happened.
-  reclaimImageBytes: vi.fn<
-    (hash: string, isRooted: () => boolean) => Promise<ImageReclaimOutcome>
-  >(() => Promise.resolve("absent")),
-}));
-
-// Every export the module graph under test actually reads, not only the ones
-// this file calls: `landing-image-gc` and `landing-image-budget` import from
-// here too, and a from-scratch factory that omits one makes vitest warn and the
-// importer read `undefined` at call time.
-vi.mock("@/lib/composer/landing-image-store", () => ({
-  onLandingImagesDeleted: vi.fn(),
-  // The real digest: recovery verifies a fetched reply against the requested
-  // hash before it consults the residency budget.
-  sha256Hex: async (bytes: ImageBytes): Promise<string> => {
-    const digest = await crypto.subtle.digest("SHA-256", bytes);
-    return Array.from(new Uint8Array(digest), (byte) =>
-      byte.toString(16).padStart(2, "0"),
-    ).join("");
-  },
-  sessionImageBytes: imageStoreMocks.sessionImageBytes,
-  getImageBytes: imageStoreMocks.getImageBytes,
-  imageHashKeys: imageStoreMocks.imageHashKeys,
-  sessionHashKeys: imageStoreMocks.sessionHashKeys,
-  deleteImageBytesUnchecked: imageStoreMocks.deleteImageBytesUnchecked,
-  releaseSession: imageStoreMocks.releaseSession,
-  ensureMeasuredImageSizes: imageStoreMocks.ensureMeasuredImageSizes,
-  landingImageSizesHydrated: imageStoreMocks.landingImageSizesHydrated,
-  measuredLandingImageSize: imageStoreMocks.measuredLandingImageSize,
-  hasLandingImageBytes: imageStoreMocks.hasLandingImageBytes,
-  flushReclaimCustody: imageStoreMocks.flushReclaimCustody,
-  reclaimImageBytes: imageStoreMocks.reclaimImageBytes,
-}));
-
-// A hash the composer is about to send is only ever a resident candidate when
-// something names it as a live root - real drafts do this through
-// `useLandingDraftStore`, which the full-budget send case below deliberately
-// leaves empty so it can root the one hash under test directly instead.
-const composerLiveImageRoots = new Set<string>();
-registerExtraImageRootSource({ hashes: () => [...composerLiveImageRoots] });
-
-const SUBMITTED_PROMPT = "Plan the host chat bootstrap";
-
-// The recorded RPC payload is `unknown` at this boundary, so the folded chat's
-// id is narrowed structurally rather than asserted through a cast.
-function foldedChatIdFromCreateEpicPayload(payload: unknown): string | null {
-  if (typeof payload !== "object" || payload === null) return null;
-  if (!("chat" in payload)) return null;
-  const chat = payload.chat;
-  if (typeof chat !== "object" || chat === null) return null;
-  if (!("chatId" in chat)) return null;
-  const chatId = chat.chatId;
-  return typeof chatId === "string" ? chatId : null;
-}
-
-// Same structural-narrowing shape as the chat-id reader above, for the
-// epic's own id on the `epic.create` payload.
-function deferWorktreeProvisioningFromCreateEpicPayload(
-  payload: unknown,
-): boolean | "absent" {
-  if (typeof payload !== "object" || payload === null) return "absent";
-  if (!("chat" in payload)) return "absent";
-  const chat = payload.chat;
-  if (typeof chat !== "object" || chat === null) return "absent";
-  if (!("deferWorktreeProvisioning" in chat)) return "absent";
-  return chat.deferWorktreeProvisioning === true;
-}
-
-function epicIdFromCreateEpicPayload(payload: unknown): string | null {
-  if (typeof payload !== "object" || payload === null) return null;
-  if (!("epic" in payload)) return null;
-  const epic = payload.epic;
-  if (typeof epic !== "object" || epic === null) return null;
-  if (!("id" in epic)) return null;
-  const id = epic.id;
-  return typeof id === "string" ? id : null;
-}
-const WORKSPACE_PATH = "/tmp/traycer";
-const DRAFT_WORKSPACE_PATH = "/tmp/draft-workspace";
-const GLOBAL_WORKSPACE_PATH = "/tmp/global-workspace";
-const UNKNOWN_WORKSPACE_PATH = "/tmp/unknown-workspace";
-
-function deferred<T>(): {
-  readonly promise: Promise<T>;
-  readonly resolve: (value: T) => void;
-  readonly reject: (reason: Error) => void;
+/** The epic and chat ids the folded `epic.create` carried. */
+function foldedCreateIds(): {
+  readonly epicId: string;
+  readonly chatId: string;
 } {
-  let resolve: (value: T) => void = () => undefined;
-  let reject: (reason: Error) => void = () => undefined;
-  const promise = new Promise<T>((next, fail) => {
-    resolve = next;
-    reject = fail;
-  });
-  return { promise, resolve, reject };
+  const payload = landingMocks.request.mock.calls.find(
+    (c) => c[0] === "epic.create",
+  )?.[1];
+  const epicId = epicIdFromCreateEpicPayload(payload);
+  const chatId = foldedChatIdFromCreateEpicPayload(payload);
+  if (epicId === null || chatId === null) {
+    throw new Error("expected the folded epic and chat ids");
+  }
+  return { epicId, chatId };
 }
 
-// Every workspace-folder / run-settings bucket in this suite is keyed by
-// this host id, matching `landingMocks.getActiveHostId()`'s default return
-// value - the same id `client.getActiveHostId()` resolves to via the mocked
-// `@/lib/host` client.
-const TEST_HOST_ID = "host-landing";
-
-function setGlobalWorkspaceFolders(input: {
-  readonly folders: ReadonlyArray<string>;
-  readonly folderInfoByPath: Readonly<
-    Record<
-      string,
-      {
-        readonly path: string;
-        readonly name: string;
-        readonly repoIdentifier: { owner: string; repo: string } | null;
-        readonly hostId: string | null;
-      }
-    >
-  >;
-  readonly primaryPath?: string | null;
-}): void {
-  useWorkspaceFoldersStore.setState({
-    byHost: {
-      [TEST_HOST_ID]: {
-        folders: input.folders,
-        folderInfoByPath: input.folderInfoByPath,
-        primaryPath: input.primaryPath ?? null,
-      },
-    },
+/** Resolves once `settled()` holds, on a store's own change notification. */
+function whenStoreSettles(
+  subscribe: (listener: () => void) => () => void,
+  settled: () => boolean,
+): Promise<void> {
+  return new Promise<void>((resolve) => {
+    if (settled()) {
+      resolve();
+      return;
+    }
+    const unsubscribe = subscribe(() => {
+      if (!settled()) return;
+      unsubscribe();
+      resolve();
+    });
   });
+}
+
+/** Whether the folded create's chat is marked landed on the test host. */
+function foldedChatMarkedLanded(): boolean {
+  const { epicId, chatId } = foldedCreateIds();
+  return renderHook(() => useInitialChatLanded(TEST_HOST_ID, epicId, chatId))
+    .result.current;
 }
 
 describe("useLandingComposerActions", () => {
-  beforeEach(() => {
-    __resetTabNavigationControllerForTesting();
-    draftRuntimeRegistry.resetForTesting();
-    window.localStorage.clear();
-    // Creation is admitted for a session holding a cloud verdict; the
-    // unverified admission has its own case below.
-    useAuthStore
-      .getState()
-      .setSignedIn(
-        { userId: "user-landing", userName: "U", email: "u@example.com" },
-        { userId: "user-landing", username: "U" },
-        [],
-      );
-    fixFileMocks.prepare.mockReset();
-    landingMocks.request.mockReset();
-    landingMocks.ambientRequests.length = 0;
-    landingMocks.namedRequests.length = 0;
-    landingMocks.namedTargetHostId = null;
-    landingMocks.namedTargetHost = null;
-    landingMocks.namedHostDead = false;
-    landingMocks.navigate.mockReset();
-    // Beside its siblings, for the same reason as the popover's recorder: this
-    // one lives in the SAME object as the mocks reset here and was the single
-    // member skipped, which is how a recorder drifts out of the reset
-    // discipline the rest of the fixture already follows.
-    //
-    // No false pass was measured here, and the assertion this feeds is an
-    // exact-array `toEqual`, which is already empty-refusing and already pins
-    // the count - so unlike the popover's, that assertion needs no change.
-    //
-    // Its untreated hazard was still the mirror image of the popover's, and
-    // runs in the direction execution does: an EARLIER sibling dispatching a
-    // floored create leaves a record this case then reads, so its exact-array
-    // `toEqual` sees two elements and reddens - a false FAILURE pointing at
-    // innocent code, rather than the popover's false pass. (The same residue
-    // the other way is this case contaminating a LATER sibling that grows its
-    // own exact-array assertion.) A later case cannot reach back and change an
-    // assertion that has already run; only what precedes it can.
-    landingMocks.floorsRequested.length = 0;
-    // Same residue risk as `floorsRequested` just above: an earlier test's
-    // `drafts.putBlob` dispatch would otherwise still be sitting here when a
-    // later by-hash case asserts "no putBlob went out", reading as a false
-    // failure that has nothing to do with that later case's own behavior.
-    landingMocks.dispatchOptions.length = 0;
-    landingMocks.request.mockResolvedValue({ roomInfo: null });
-    landingMocks.getActiveHostId.mockReset();
-    landingMocks.getActiveHostId.mockReturnValue("host-landing");
-    landingMocks.getLocalHostId.mockReset();
-    landingMocks.getLocalHostId.mockReturnValue("host-local-typing");
-    landingMocks.getActiveHost.mockReset();
-    landingMocks.getActiveHost.mockReturnValue({
-      hostId: "host-landing",
-      label: "Local",
-      kind: "local",
-      websocketUrl: "ws://127.0.0.1:4917/rpc",
-      version: "0.0.0-test",
-      transportDialability: "dialable",
-    });
-    vi.mocked(toast.error).mockClear();
-    vi.mocked(toast.info).mockClear();
-    imageStoreMocks.sessionImageBytes.mockReset();
-    imageStoreMocks.sessionImageBytes.mockReturnValue(null);
-    imageStoreMocks.getImageBytes.mockReset();
-    imageStoreMocks.getImageBytes.mockResolvedValue(undefined);
-    pollMocks.pollEpicExistence.mockReset();
-    pollMocks.pollEpicExistence.mockResolvedValue("unknown");
-    resetDraftBlobTransportForTests();
-    resetCloudDraftImageRecoveryForTests();
-    resetLandingImageBudgetReservationsForTesting();
-    composerLiveImageRoots.clear();
-    useInitialChatHandoffStore.getState().resetForTests();
-    useComposerRunSettingsStore.getState().resetForTests();
-    useWorkspaceFoldersStore.setState({ byHost: {} });
-    useWorktreeIntentStagingStore.getState().resetForTests();
-    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
-    useTabsStore.setState({
-      items: [],
-      activeItemId: null,
-      systemTabs: { history: null, settings: null },
-      stripOrder: [],
-    });
-    useEpicCanvasStore.setState({
-      tabsById: {},
-      openTabOrder: [],
-      activeTabId: null,
-      mostRecentTabIdByEpicId: {},
-    });
-    useSettingsStore.setState({
-      defaultSelection: { harnessId: "codex", modelSlug: "", profileId: null },
-      defaultPermission: "supervised",
-      defaultReasoning: "high",
-    });
-    // Pre-created drafts read the real composer host snapshot. Match the
-    // mocked client's host so they inherit the workspace/settings fixtures.
-    mountTestSelectionAuthority({
-      hosts: [
-        {
-          hostId: TEST_HOST_ID,
-          kind: "remote",
-          teamOwned: false,
-          route: "relay" as const,
-        },
-      ],
-      readyComputers: [TEST_HOST_ID],
-      pool: "disabled",
-    });
-  });
-
-  afterEach(() => {
-    setSystemTabModalApi(null);
-    __resetTabNavigationControllerForTesting();
-    draftRuntimeRegistry.resetForTesting();
-    cleanup();
-    useAuthStore.getState().setSignedOut();
-    resetNegotiatedManifests();
-    resetCloudDraftImageRecoveryForTests();
-    resetLandingImageBudgetReservationsForTesting();
-    composerLiveImageRoots.clear();
-    useInitialChatHandoffStore.getState().resetForTests();
-    useComposerRunSettingsStore.getState().resetForTests();
-    useWorkspaceFoldersStore.setState({ byHost: {} });
-    useWorktreeIntentStagingStore.getState().resetForTests();
-    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
-    useTabsStore.setState({
-      items: [],
-      activeItemId: null,
-      systemTabs: { history: null, settings: null },
-      stripOrder: [],
-    });
-    useEpicCanvasStore.setState({
-      tabsById: {},
-      openTabOrder: [],
-      activeTabId: null,
-      mostRecentTabIdByEpicId: {},
-    });
-  });
+  setupLandingComposerActions();
 
   // Regression: consuming the landing session was gated on the SUBMITTING
   // host having an intent, so staging on host A and then submitting from a
@@ -595,7 +179,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -642,7 +225,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -698,7 +280,6 @@ describe("useLandingComposerActions", () => {
       editor: editorHandleForPrompt(SUBMITTED_PROMPT),
       slashCatalog: null,
       owner: null,
-      teamSandboxHarnessBlocked: false,
       settled: null,
       toolbar: defaultToolbar(),
     } as const;
@@ -762,7 +343,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -812,7 +392,6 @@ describe("useLandingComposerActions", () => {
           editor: editorHandleForPrompt(SUBMITTED_PROMPT),
           slashCatalog: null,
           owner: null,
-          teamSandboxHarnessBlocked: false,
           settled: null,
           toolbar: {
             ...defaultToolbar(),
@@ -862,7 +441,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -908,7 +486,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -947,7 +524,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -974,6 +550,99 @@ describe("useLandingComposerActions", () => {
     ).at(0);
     expect(foldedChatId).not.toBeNull();
     expect(handoff?.chatId).toBe(foldedChatId);
+
+    queryClient.clear();
+  });
+
+  it("marks the folded chat landed on its host once the create is accepted", async () => {
+    clearLandedInitialChats();
+    setSingleWorkspace();
+    landingMocks.request.mockImplementation((method) =>
+      method === "epic.create"
+        ? Promise.resolve({ roomInfo: null })
+        : Promise.resolve({}),
+    );
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+    act(() => {
+      result.current.submit({
+        draftId: null,
+        editor: editorHandleForPrompt(SUBMITTED_PROMPT),
+        slashCatalog: null,
+        owner: null,
+        settled: null,
+        toolbar: defaultToolbar(),
+      });
+    });
+    await whenStoreSettles(
+      useEpicCanvasStore.subscribe,
+      () => useEpicCanvasStore.getState().openTabOrder.length === 1,
+    );
+    const { epicId, chatId } = foldedCreateIds();
+
+    const onCreateHost = renderHook(() =>
+      useInitialChatLanded(TEST_HOST_ID, epicId, chatId),
+    );
+    const onOtherHost = renderHook(() =>
+      useInitialChatLanded("host-elsewhere", epicId, chatId),
+    );
+    expect(onCreateHost.result.current).toBe(true);
+    expect(onOtherHost.result.current).toBe(false);
+
+    clearLandedInitialChats();
+    queryClient.clear();
+  });
+
+  it("leaves no landed marker when the create resolves after an identity switch", async () => {
+    clearLandedInitialChats();
+    setSingleWorkspace();
+    const createGate = deferred<unknown>();
+    landingMocks.request.mockImplementation((method) =>
+      method === "epic.create" ? createGate.promise : Promise.resolve({}),
+    );
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+    act(() => {
+      result.current.submit({
+        draftId: null,
+        editor: editorHandleForPrompt(SUBMITTED_PROMPT),
+        slashCatalog: null,
+        owner: null,
+        settled: null,
+        toolbar: defaultToolbar(),
+      });
+    });
+    await waitFor(() => {
+      expect(
+        landingMocks.request.mock.calls.some((c) => c[0] === "epic.create"),
+      ).toBe(true);
+    });
+    const { epicId, chatId } = foldedCreateIds();
+    expect(wasEpicCreatedThisSession(epicId)).toBe(true);
+
+    draftRuntimeRegistry.teardown();
+    createGate.resolve({ roomInfo: null });
+    // The retired arm clears the chat's pending-title mark: its completion.
+    await whenStoreSettles(
+      useEpicCanvasStore.subscribe,
+      () =>
+        !Object.hasOwn(useEpicCanvasStore.getState().pendingChatTitles, chatId),
+    );
+
+    const landed = renderHook(() =>
+      useInitialChatLanded(TEST_HOST_ID, epicId, chatId),
+    );
+    expect(landed.result.current).toBe(false);
 
     queryClient.clear();
   });
@@ -1021,7 +690,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -1069,7 +737,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -1088,7 +755,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -1125,7 +791,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: {
           ...defaultToolbar(),
@@ -1182,7 +847,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: {
           ...defaultToolbar(),
@@ -1229,7 +893,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -1311,7 +974,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: {
           ...defaultToolbar(),
@@ -1372,7 +1034,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForHashImage("hash-same-session", "look here"),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -1439,7 +1100,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForHashImage("hash-restored", "restored draft"),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -1461,7 +1121,7 @@ describe("useLandingComposerActions", () => {
       expect(toast.error).toHaveBeenCalled();
     });
     expect(toast.error).not.toHaveBeenCalledWith(
-      "Couldn't create epic.",
+      "Couldn't create task.",
       expect.objectContaining({
         description:
           "The active device changed while this was being prepared. Try again.",
@@ -1492,7 +1152,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForHashImage("hash-restored", "restored draft"),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -1546,7 +1205,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForHashImage("hash-missing", "wiped image"),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -1594,7 +1252,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForHashImage("hash-restored", "restored draft"),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled,
         toolbar: defaultToolbar(),
       });
@@ -1643,7 +1300,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForHashImage("hash-missing", "wiped image"),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled,
         toolbar: defaultToolbar(),
       });
@@ -1714,7 +1370,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForHashImage(HELLO_HASH, "full budget"),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -1730,6 +1385,7 @@ describe("useLandingComposerActions", () => {
     expect(toast.error).not.toHaveBeenCalled();
     const sentAttrs = imageAttrsFromEpicCreate();
     expect(sentAttrs.b64content).toBe(HELLO_BASE64);
+    expect(imageStoreMocks.putAtHash).not.toHaveBeenCalled();
 
     filler.release();
     resetCloudDraftImageRecoveryForTests();
@@ -1758,7 +1414,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForHashImage("hash-error", "unreadable image"),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -1816,7 +1471,6 @@ describe("useLandingComposerActions", () => {
         editor,
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -1825,7 +1479,6 @@ describe("useLandingComposerActions", () => {
         editor,
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -1888,7 +1541,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -1981,7 +1633,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -2089,7 +1740,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -2187,7 +1837,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -2271,7 +1920,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -2332,7 +1980,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -2357,7 +2004,7 @@ describe("useLandingComposerActions", () => {
         .getState()
         .drafts.some((draft) => draft.id === draftId),
     ).toBe(false);
-    expect(toast.info).toHaveBeenCalledWith("Epic created in the background.");
+    expect(toast.info).toHaveBeenCalledWith("Task created in the background.");
     queryClient.clear();
   });
 
@@ -2391,7 +2038,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -2407,7 +2053,7 @@ describe("useLandingComposerActions", () => {
 
     await waitFor(() => {
       expect(toast.info).toHaveBeenCalledWith(
-        "Epic created in the background.",
+        "Task created in the background.",
       );
     });
     expect(
@@ -2449,7 +2095,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -2510,7 +2155,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -2594,7 +2238,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -2651,7 +2294,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -2722,7 +2364,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -2784,7 +2425,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt("first request"),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -2813,7 +2453,7 @@ describe("useLandingComposerActions", () => {
     ).toEqual(newerContent);
     expect(useTabsStore.getState().stripOrder).toEqual([draftRef]);
     expect(landingMocks.navigate).not.toHaveBeenCalled();
-    expect(toast.info).toHaveBeenCalledWith("Epic created in the background.");
+    expect(toast.info).toHaveBeenCalledWith("Task created in the background.");
     queryClient.clear();
   });
 
@@ -2861,7 +2501,6 @@ describe("useLandingComposerActions", () => {
           editor: editorHandleForPrompt("fix the build"),
           slashCatalog: null,
           owner: null,
-          teamSandboxHarnessBlocked: false,
           settled: null,
           toolbar: defaultToolbar(),
         });
@@ -2941,7 +2580,6 @@ describe("useLandingComposerActions", () => {
         },
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -2970,7 +2608,7 @@ describe("useLandingComposerActions", () => {
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
     expect(landingMocks.navigate).toHaveBeenCalledTimes(1);
     expect(toast.info).not.toHaveBeenCalledWith(
-      "Epic created in the background.",
+      "Task created in the background.",
     );
     queryClient.clear();
   });
@@ -3010,7 +2648,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -3090,7 +2727,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt(SUBMITTED_PROMPT),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -3167,7 +2803,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt("submit A"),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -3185,7 +2820,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt("submit B"),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -3237,7 +2871,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForHashImage("retry-image", "retry"),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -3293,7 +2926,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt("retry create"),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -3369,7 +3001,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt("refused create"),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -3420,13 +3051,15 @@ describe("useLandingComposerActions", () => {
       useInitialChatHandoffStore.getState().handoffs,
     )[0];
     expect(handoffAfterRefusal.status).toBe("failed");
-    expect(handoffAfterRefusal.failureReason).toBe("Couldn't create the epic.");
+    expect(handoffAfterRefusal.failureReason).toBe("Couldn't create the task.");
     expect(
       selectHasActiveInitialChatHandoffForEpic(
         useInitialChatHandoffStore.getState(),
         refusedEpicId,
       ),
     ).toBe(false);
+    // A refused create never landed, so its chat is not marked landed.
+    expect(foldedChatMarkedLanded()).toBe(false);
     queryClient.clear();
   });
 
@@ -3465,7 +3098,6 @@ describe("useLandingComposerActions", () => {
         editor: editorHandleForPrompt("accepted create"),
         slashCatalog: null,
         owner: null,
-        teamSandboxHarnessBlocked: false,
         settled: null,
         toolbar: defaultToolbar(),
       });
@@ -3503,6 +3135,361 @@ describe("useLandingComposerActions", () => {
    * `isPending`), so a regression back to a second, uncalled observer would
    * fail this.
    */
+  describe("the list's New task and New factory draft", () => {
+    const FACTORY_INTRO: LandingDraftIntro = {
+      kind: "factory",
+      environment: {
+        id: "personal",
+        bucket: "personal",
+        ownerId: null,
+        hostId: null,
+      },
+      badgeColor: "green",
+      openedAt: 7,
+      accountId: "user-landing",
+      hostId: TEST_HOST_ID,
+    };
+    const TASK_INTRO: LandingDraftIntro = {
+      ...FACTORY_INTRO,
+      kind: "task",
+      badgeColor: null,
+    };
+    /** What the composer itself would send were the draft not marked. */
+    const COMPOSER_TEAM = { teamId: "team-acme", slug: "acme" };
+
+    function markedDraft(
+      id: string,
+      intro: LandingDraftIntro,
+      prompt: string,
+    ): string {
+      const draftId = useLandingDraftStore
+        .getState()
+        .createDraftWithId(id, null);
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(draftId, jsonContentForPrompt(prompt), null);
+      useLandingDraftStore.getState().setDraftIntro(draftId, intro);
+      return draftId;
+    }
+
+    function introOf(draftId: string): LandingDraftIntro | undefined {
+      return useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === draftId)?.intro;
+    }
+
+    function hasDraft(draftId: string): boolean {
+      return useLandingDraftStore
+        .getState()
+        .drafts.some((draft) => draft.id === draftId);
+    }
+
+    /** A new window reads the drafts this one stored, under both their keys. */
+    async function reloadDrafts(): Promise<void> {
+      const keys = [
+        LANDING_DRAFT_PERSIST_KEY,
+        `${LANDING_DRAFT_PERSIST_KEY}:device-only`,
+      ];
+      const stored = keys.flatMap((key) => {
+        const value = window.localStorage.getItem(key);
+        return value === null ? [] : [[key, value] as const];
+      });
+      draftRuntimeRegistry.resetForTesting();
+      useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+      for (const [key, value] of stored)
+        window.localStorage.setItem(key, value);
+      await useLandingDraftStore.persist.rehydrate();
+    }
+
+    function renderActions(draftId: string, queryClient: QueryClient) {
+      return renderHook(
+        () => ({
+          actions: useLandingComposerActions(useTestPlacementTarget()),
+          owner: useIntroDraftOwner(draftId, COMPOSER_TEAM),
+        }),
+        { wrapper: queryClientWrapper(queryClient) },
+      );
+    }
+
+    function submitDraft(
+      current: {
+        readonly actions: LandingComposerActions;
+        readonly owner: LandingOwnerTeam | null;
+      },
+      draftId: string,
+      prompt: string,
+    ): void {
+      act(() => {
+        current.actions.submit({
+          draftId,
+          editor: editorHandleForPrompt(prompt),
+          slashCatalog: null,
+          owner: current.owner,
+          settled: null,
+          toolbar: defaultToolbar(),
+        });
+      });
+    }
+
+    function createPayload(): unknown {
+      return landingMocks.request.mock.calls.find(
+        (call) => call[0] === "epic.create",
+      )?.[1];
+    }
+
+    function persistedFactoryColor(epicId: string): unknown {
+      const raw = window.localStorage.getItem(
+        persistKey(STORE_KEYS.factoryLandings),
+      );
+      const stored: unknown = raw === null ? null : JSON.parse(raw);
+      if (!isRecord(stored) || !isRecord(stored.state)) return null;
+      const byEpicId = stored.state.byEpicId;
+      if (!isRecord(byEpicId)) return null;
+      const landing = byEpicId[epicId];
+      if (!isRecord(landing) || !isRecord(landing.appearance)) return null;
+      return landing.appearance.color;
+    }
+
+    const ambiguousDrop = (): HostTransportFailureError =>
+      new HostTransportFailureError({
+        code: "RPC_ERROR",
+        message: "WebSocket closed before next frame",
+        requestId: "req-drop",
+        method: "epic.create",
+        fatalDetails: null,
+      });
+
+    afterEach(() => {
+      pollMocks.pollEpicExistence.mockReset();
+      pollMocks.pollEpicExistence.mockResolvedValue("unknown");
+    });
+
+    it("sends a factory draft closed and restored by a reload as it was opened: under Personal, a factory, in its colour", async () => {
+      const draftId = markedDraft(
+        "draft-factory",
+        FACTORY_INTRO,
+        "Build the release factory",
+      );
+      useLandingDraftStore.getState().closeDraft(draftId);
+      await reloadDrafts();
+      expect(introOf(draftId)).toEqual(FACTORY_INTRO);
+      useLandingDraftStore.getState().openDraft(draftId);
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderActions(draftId, queryClient);
+
+      submitDraft(result.current, draftId, "Build the release factory");
+
+      await waitFor(() => {
+        expect(createPayload()).toBeDefined();
+      });
+      const payload = createPayload();
+      // Personal, whatever owner the composer itself holds.
+      expect(isRecord(payload) ? payload.owner : "absent").toBeNull();
+      const epicId = epicIdFromCreateEpicPayload(payload);
+      const chatId = foldedChatIdFromCreateEpicPayload(payload);
+      if (epicId === null || chatId === null) {
+        throw new Error("expected epic and chat ids");
+      }
+      await waitFor(() => {
+        expect(readChatGreeting(chatId)).toMatchObject({
+          taskId: epicId,
+          script: "factory",
+          at: FACTORY_INTRO.openedAt,
+        });
+      });
+      expect(persistedFactoryColor(epicId)).toBe("green");
+      queryClient.clear();
+    });
+
+    it("lands a create as the draft was marked when sent, though it is marked a factory before the reply, and keeps the draft with that newer marker", async () => {
+      const draftId = markedDraft("draft-remarked", TASK_INTRO, "Plan it");
+      const createGate = deferred<unknown>();
+      landingMocks.request.mockImplementation((method) =>
+        method === "epic.create" ? createGate.promise : Promise.resolve({}),
+      );
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderActions(draftId, queryClient);
+      submitDraft(result.current, draftId, "Plan it");
+      await waitFor(() => {
+        expect(createPayload()).toBeDefined();
+      });
+      const payload = createPayload();
+      const epicId = epicIdFromCreateEpicPayload(payload);
+      const chatId = foldedChatIdFromCreateEpicPayload(payload);
+      if (epicId === null || chatId === null) {
+        throw new Error("expected epic and chat ids");
+      }
+
+      useLandingDraftStore.getState().setDraftIntro(draftId, FACTORY_INTRO);
+      createGate.resolve({ roomInfo: null });
+
+      await waitFor(() => {
+        expect(readChatGreeting(chatId)?.script).toBe("task");
+      });
+      expect(persistedFactoryColor(epicId)).toBeNull();
+      // Its text is the one sent, but it is a new factory now: it stays.
+      expect(hasDraft(draftId)).toBe(true);
+      expect(introOf(draftId)).toEqual(FACTORY_INTRO);
+      queryClient.clear();
+    });
+
+    it("lands a create sent and still marked as sent, and the draft goes with its marker", async () => {
+      const draftId = markedDraft("draft-as-sent", TASK_INTRO, "Plan it");
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderActions(draftId, queryClient);
+      submitDraft(result.current, draftId, "Plan it");
+      await waitFor(() => {
+        expect(createPayload()).toBeDefined();
+      });
+      const chatId = foldedChatIdFromCreateEpicPayload(createPayload());
+      if (chatId === null) throw new Error("expected a chat id");
+
+      await waitFor(() => {
+        expect(readChatGreeting(chatId)?.script).toBe("task");
+      });
+      expect(hasDraft(draftId)).toBe(false);
+      queryClient.clear();
+    });
+
+    it("never stores a landed draft, or its text, among the shared drafts", async () => {
+      const prompt = "Plan the private launch";
+      const draftId = markedDraft("draft-private-landing", TASK_INTRO, prompt);
+      const sharedWrites: string[] = [];
+      const setItem = Storage.prototype.setItem.bind(window.localStorage);
+      const spy = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation((key, value) => {
+          if (key === LANDING_DRAFT_PERSIST_KEY) sharedWrites.push(value);
+          setItem(key, value);
+        });
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      try {
+        const { result } = renderActions(draftId, queryClient);
+        submitDraft(result.current, draftId, prompt);
+        await waitFor(() => {
+          expect(createPayload()).toBeDefined();
+        });
+        await waitFor(() => {
+          expect(hasDraft(draftId)).toBe(false);
+        });
+      } finally {
+        spy.mockRestore();
+        queryClient.clear();
+      }
+
+      // The row went, so the shared key was written at least that once.
+      expect(sharedWrites.length).toBeGreaterThan(0);
+      for (const written of sharedWrites) {
+        const stored: unknown = JSON.parse(written);
+        const rows: unknown =
+          isRecord(stored) && isRecord(stored.state) ? stored.state.drafts : [];
+        expect(
+          Array.isArray(rows)
+            ? rows.map((row: unknown) => (isRecord(row) ? row.id : null))
+            : [],
+        ).not.toContain(draftId);
+        expect(written).not.toContain(prompt);
+      }
+    });
+
+    it("keeps the draft and its marker when the create is refused", async () => {
+      const draftId = markedDraft("draft-refused", TASK_INTRO, "Plan it");
+      landingMocks.request.mockImplementation((method) =>
+        method === "epic.create"
+          ? Promise.resolve({
+              roomInfo: null,
+              refusal: {
+                kind: "local-store-unavailable",
+                message: "Traycer can't open this device's local store.",
+                remedy: "Quit the other Traycer on this machine, then rebind.",
+              },
+            })
+          : Promise.resolve({}),
+      );
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderActions(draftId, queryClient);
+
+      submitDraft(result.current, draftId, "Plan it");
+
+      await waitFor(() => {
+        expect(createPayload()).toBeDefined();
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+      expect(hasDraft(draftId)).toBe(true);
+      expect(introOf(draftId)).toEqual(TASK_INTRO);
+      const chatId = foldedChatIdFromCreateEpicPayload(createPayload());
+      expect(chatId === null ? null : readChatGreeting(chatId)).toBeNull();
+      queryClient.clear();
+    });
+
+    it("lands a create whose reply was lost through the existence poll, and the marker goes", async () => {
+      const draftId = markedDraft("draft-lost", TASK_INTRO, "Plan it");
+      landingMocks.request.mockImplementation((method) =>
+        method === "epic.create"
+          ? Promise.reject(ambiguousDrop())
+          : Promise.resolve({}),
+      );
+      pollMocks.pollEpicExistence.mockResolvedValue("exists");
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+      });
+      const { result } = renderActions(draftId, queryClient);
+
+      submitDraft(result.current, draftId, "Plan it");
+
+      await waitFor(() => {
+        expect(createPayload()).toBeDefined();
+      });
+      const chatId = foldedChatIdFromCreateEpicPayload(createPayload());
+      if (chatId === null) throw new Error("expected a chat id");
+      await waitFor(() => {
+        expect(readChatGreeting(chatId)?.script).toBe("task");
+      });
+      expect(introOf(draftId)).toBeUndefined();
+      queryClient.clear();
+    });
+
+    it("still has the draft, with its marker, after a lost reply and a reload: the stated cost", async () => {
+      const draftId = markedDraft("draft-lost-reload", TASK_INTRO, "Plan it");
+      landingMocks.request.mockImplementation((method) =>
+        method === "epic.create"
+          ? Promise.reject(ambiguousDrop())
+          : Promise.resolve({}),
+      );
+      // The window goes before the poll can say.
+      pollMocks.pollEpicExistence.mockImplementation(
+        () => new Promise(() => undefined),
+      );
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderActions(draftId, queryClient);
+      submitDraft(result.current, draftId, "Plan it");
+      await waitFor(() => {
+        expect(createPayload()).toBeDefined();
+      });
+      cleanup();
+
+      await reloadDrafts();
+
+      expect(hasDraft(draftId)).toBe(true);
+      expect(introOf(draftId)).toEqual(TASK_INTRO);
+      queryClient.clear();
+    });
+  });
+
   describe("isPending", () => {
     it("is false before any submit", () => {
       const queryClient = new QueryClient({
@@ -3537,7 +3524,6 @@ describe("useLandingComposerActions", () => {
           editor: editorHandleForPrompt(SUBMITTED_PROMPT),
           slashCatalog: null,
           owner: null,
-          teamSandboxHarnessBlocked: false,
           settled: null,
           toolbar: defaultToolbar(),
         });
@@ -3581,7 +3567,6 @@ describe("useLandingComposerActions", () => {
           editor: editorHandleForPrompt(SUBMITTED_PROMPT),
           slashCatalog: null,
           owner: null,
-          teamSandboxHarnessBlocked: false,
           settled: null,
           toolbar: defaultToolbar(),
         });
@@ -3636,7 +3621,6 @@ describe("useLandingComposerActions", () => {
           editor: editorHandleForPrompt(SUBMITTED_PROMPT),
           slashCatalog: null,
           owner: null,
-          teamSandboxHarnessBlocked: false,
           settled: null,
           toolbar: defaultToolbar(),
         });
@@ -3700,7 +3684,6 @@ describe("useLandingComposerActions", () => {
           editor: editorHandleForPrompt(SUBMITTED_PROMPT),
           slashCatalog: null,
           owner: null,
-          teamSandboxHarnessBlocked: false,
           settled: null,
           toolbar: defaultToolbar(),
         });
@@ -3774,7 +3757,6 @@ describe("useLandingComposerActions", () => {
           editor: editorHandleForPrompt(SUBMITTED_PROMPT),
           slashCatalog: null,
           owner: null,
-          teamSandboxHarnessBlocked: false,
           settled: null,
           toolbar: defaultToolbar(),
         });
@@ -3845,7 +3827,6 @@ describe("useLandingComposerActions", () => {
           editor: editorHandleForPrompt(SUBMITTED_PROMPT),
           slashCatalog: null,
           owner: null,
-          teamSandboxHarnessBlocked: false,
           settled: null,
           toolbar: defaultToolbar(),
         });
@@ -3933,7 +3914,6 @@ describe("useLandingComposerActions", () => {
           editor: editorHandleForPrompt("recovered success"),
           slashCatalog: null,
           owner: null,
-          teamSandboxHarnessBlocked: false,
           settled: null,
           toolbar: defaultToolbar(),
         });
@@ -3967,6 +3947,8 @@ describe("useLandingComposerActions", () => {
       if (epicId === null || chatId === null) {
         throw new Error("expected epic and chat ids");
       }
+      // The poll proves only that the task exists, not that the chat does.
+      expect(foldedChatMarkedLanded()).toBe(false);
 
       // (a) the entry is back, and matches the submit-time entry -
       // `heldForDeferredCreate` especially: a recovery that re-registered
@@ -4076,7 +4058,6 @@ describe("useLandingComposerActions", () => {
           editor: editorHandleForByHashImage(hash, "retry past a refusal"),
           slashCatalog: null,
           owner: null,
-          teamSandboxHarnessBlocked: false,
           settled: null,
           toolbar: defaultToolbar(),
         });
@@ -4162,7 +4143,6 @@ describe("useLandingComposerActions", () => {
           editor: editorHandleForByHashImage("hash-eligible-1", "by hash"),
           slashCatalog: null,
           owner: null,
-          teamSandboxHarnessBlocked: false,
           settled: null,
           toolbar: defaultToolbar(),
         });
@@ -4213,7 +4193,6 @@ describe("useLandingComposerActions", () => {
           editor: editorHandleForByHashImage("hash-old-host", "inline please"),
           slashCatalog: null,
           owner: null,
-          teamSandboxHarnessBlocked: false,
           settled: null,
           toolbar: defaultToolbar(),
         });
@@ -4259,7 +4238,6 @@ describe("useLandingComposerActions", () => {
           ),
           slashCatalog: null,
           owner: null,
-          teamSandboxHarnessBlocked: false,
           settled: null,
           toolbar: defaultToolbar(),
         });
@@ -4315,7 +4293,6 @@ describe("useLandingComposerActions", () => {
           ),
           slashCatalog: null,
           owner: null,
-          teamSandboxHarnessBlocked: false,
           settled: null,
           toolbar: defaultToolbar(),
         });
@@ -4369,7 +4346,6 @@ describe("useLandingComposerActions", () => {
           editor: editorHandleForManyByHashImages(33),
           slashCatalog: null,
           owner: null,
-          teamSandboxHarnessBlocked: false,
           settled: null,
           toolbar: defaultToolbar(),
         });
@@ -4418,7 +4394,6 @@ describe("useLandingComposerActions", () => {
           editor: editorHandleForByHashImage("hash-pending", "pending"),
           slashCatalog: null,
           owner: null,
-          teamSandboxHarnessBlocked: false,
           settled: null,
           toolbar: defaultToolbar(),
         });
@@ -4450,78 +4425,6 @@ describe("useLandingComposerActions", () => {
   });
 });
 
-function queryClientWrapper(
-  queryClient: QueryClient,
-): (props: { readonly children: ReactNode }) => ReactNode {
-  return function QueryClientWrapper(props: { readonly children: ReactNode }) {
-    return (
-      <QueryClientProvider client={queryClient}>
-        {props.children}
-      </QueryClientProvider>
-    );
-  };
-}
-
-function defaultToolbar() {
-  return {
-    ultracode: false,
-    selection: {
-      harnessId: "codex" as const,
-      modelSlug: "gpt-5-codex",
-      profileId: null,
-    },
-    reasoning: "high" as const,
-    serviceTier: "" as const,
-    permission: "supervised" as const,
-    accountChosen: false,
-    profileIdForHistory: undefined,
-  };
-}
-
-function editorHandleForPrompt(prompt: string): ComposerPromptEditorHandle {
-  const content = jsonContentForPrompt(prompt);
-  const editorIncarnation = createComposerEditorIncarnation();
-  return {
-    isReady: () => true,
-    getEditorIncarnation: () => editorIncarnation,
-    hasFocus: () => false,
-    focus: () => undefined,
-    focusAtEnd: () => undefined,
-    getJSON: () => content,
-    isEmpty: () => prompt.length === 0,
-    clear: () => undefined,
-    setContent: () => undefined,
-    syncContent: () => undefined,
-    insertFileAttachment: () => false,
-    settleFileAttachment: () => false,
-    insertImageAttachments: () => undefined,
-    insertMentionAttachment: () => false,
-    beginPathInsertion: () => null,
-    rewriteImageAttachmentHashById: () => false,
-    removeImageAttachmentById: () => undefined,
-    insertDictatedText: () => undefined,
-    draftGeneration: () => 0,
-    dismissActiveSuggestion: () => false,
-  };
-}
-
-function jsonContentForPrompt(prompt: string): JsonContent {
-  if (prompt.length === 0) {
-    return { type: "doc", content: [{ type: "paragraph" }] };
-  }
-  return {
-    type: "doc",
-    content: [
-      {
-        type: "paragraph",
-        content: [{ type: "text", text: prompt }],
-      },
-    ],
-  };
-}
-
-// A hash-only image draft (an `imageAttachment` node carrying a `hash`, never
-// `b64content`) plus a line of text — the shape the live landing editor produces.
 function editorHandleForHashImage(
   hash: string,
   prompt: string,
@@ -4835,16 +4738,6 @@ function splitItem(
     routeBackingSide: focusedSide,
     leftRatio: 0.5,
   };
-}
-
-function createdEpicIdFromRequests(): string {
-  const call = landingMocks.request.mock.calls.find(
-    (entry) => entry[0] === "epic.create",
-  );
-  const epicId =
-    call === undefined ? null : epicIdFromCreateEpicPayload(call[1]);
-  if (epicId === null) throw new Error("no epic.create request was sent");
-  return epicId;
 }
 
 function worktreeIntentFor(workspacePath: string, branchName: string) {

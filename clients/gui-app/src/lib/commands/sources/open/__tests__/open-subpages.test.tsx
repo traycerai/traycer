@@ -24,10 +24,15 @@ import type {
 } from "@traycer/protocol/host/worktree-schemas";
 import type { BrowserSessionInfo } from "@traycer/protocol/host/browser/contracts";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  hostListItemToDirectoryEntry,
+  type RemoteHostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { BrowserSessionsLifecycle } from "@traycer-clients/shared/platform/browser-view";
 import {
   fakePrepareOpenTab,
@@ -46,6 +51,8 @@ import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
 import type { OpenTileIntoTargetGroupArgs } from "@/lib/commands/actions/open-into-target";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
+import type { RetainingChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import {
   EMPTY_PROJECTED_SLICES,
   type ArtifactProjection,
@@ -165,6 +172,13 @@ function browserSessionsStateFor(hostId: string | null): BrowserSessionsState {
     lifecycle: browserLifecycleMock.current,
     inventoryReady: browserInventoryReadyMock.current,
     canMaterializeElectron: false,
+    remoteDesktopAcceptance: null,
+    remoteDesktopPlacementPending: false,
+    reopenTabHere: null,
+    openTabOnWindow: () => Promise.reject(new Error("not used")),
+    prepareOpenTabOnWindow: () => {
+      throw new Error("not used");
+    },
     connectionGeneration: 1,
     items: browserItemsMock.current,
     errorMessage: null,
@@ -482,7 +496,9 @@ function cloudChat(args: {
   readonly ownerHostId: string;
   readonly title: string | null;
   readonly publishedAt: number | null;
-}): CloudChatSummary {
+  readonly creatorUserId?: string | null;
+  readonly chatKind?: ChatKind;
+}): CloudChatSummaryV13 {
   return {
     identity: {
       taskId: "epic-1",
@@ -502,6 +518,8 @@ function cloudChat(args: {
     publishedAt: args.publishedAt,
     throughRecordSeq: null,
     isOwnedByViewer: args.ownerUserId === "user-test",
+    creatorUserId: args.creatorUserId ?? null,
+    ...(args.chatKind === undefined ? {} : { chatKind: args.chatKind }),
   };
 }
 vi.mock("@/lib/commands/sources/open/use-active-epic-projection", () => ({
@@ -671,8 +689,10 @@ vi.mock("@/lib/host", () => ({
   }),
 }));
 vi.mock("@/hooks/worktree/use-latest-conversation-workspace-seed", () => ({
-  useLatestConversationWorkspaceSeed: () =>
-    latestConversationWorkspaceSeedMock.seed,
+  useLatestConversationWorkspaceSeed: () => ({
+    seed: latestConversationWorkspaceSeedMock.seed,
+    pending: false,
+  }),
 }));
 // chats-subpage resolves a mismatched chat's hostId to a friendly label; a
 // host id absent from this list (e.g. an unlisted/offline host) falls back to
@@ -927,6 +947,28 @@ function renderItems(
     .current;
 }
 
+const poolServingWitness: RetainingChatServingWitness = {
+  verdictFor: () => "unknown",
+  endedUnservedFor: () => false,
+  subscribe: () => () => undefined,
+  retain: () => () => undefined,
+  reopen: () => undefined,
+  servingFor: () => null,
+};
+
+function renderItemsWithPoolServingWitness(
+  hook: (ctx: CommandContext) => ReadonlyArray<CommandItem>,
+): ReadonlyArray<CommandItem> {
+  return renderHook(() => hook(CTX), {
+    wrapper: ({ children }) =>
+      createElement(
+        ChatServingWitnessContext.Provider,
+        { value: poolServingWitness },
+        children,
+      ),
+  }).result.current;
+}
+
 function renderBrowserItems(
   items: ReadonlyArray<BrowserSessionInfo>,
 ): ReadonlyArray<CommandItem> {
@@ -1046,10 +1088,70 @@ describe("Agents opener sub-page", () => {
     });
   });
 
+  it("names an untitled chat of the task by its kind", () => {
+    activeEpicProjectionMock.current = {
+      ...EMPTY_PROJECTED_SLICES,
+      chats: {
+        allIds: ["u-bot", "u-thread", "u-agent", "titled"],
+        byId: {
+          "u-bot": chat("u-bot", "", "default-host", null),
+          "u-thread": {
+            ...chat("u-thread", "", "default-host", null),
+            chatKind: "thread",
+          },
+          "u-agent": chat("u-agent", "", "default-host", "u-bot"),
+          titled: chat("titled", "Kickoff", "default-host", null),
+        },
+      },
+    };
+    const items = renderItems(useAgentsOpenerItems);
+    const labelOf = (id: string) =>
+      items.find((item) => item.id === `open:chats:${id}`)?.label;
+    expect(labelOf("u-bot")).toBe("New bot");
+    expect(labelOf("u-thread")).toBe("New thread");
+    expect(labelOf("u-agent")).toBe("Untitled agent");
+    expect(labelOf("titled")).toBe("Kickoff");
+  });
+
+  it("names an untitled cloud-only chat by the kind its owner states", () => {
+    cloudChatsMock.current = [
+      cloudChat({
+        chatId: "remote-bot",
+        ownerUserId: "user-test",
+        ownerHostId: "default-host",
+        title: null,
+        publishedAt: 10,
+        chatKind: "bot",
+      }),
+      cloudChat({
+        chatId: "remote-thread",
+        ownerUserId: "user-test",
+        ownerHostId: "default-host",
+        title: "",
+        publishedAt: 9,
+        chatKind: "thread",
+      }),
+      cloudChat({
+        chatId: "remote-unstated",
+        ownerUserId: "user-test",
+        ownerHostId: "default-host",
+        title: null,
+        publishedAt: 8,
+      }),
+    ];
+    const items = renderItems(useAgentsOpenerItems);
+    const labelOf = (id: string) =>
+      items.find((item) => item.id === `open:chats:cloud:user-test:${id}`)
+        ?.label;
+    expect(labelOf("remote-bot")).toBe("New bot");
+    expect(labelOf("remote-thread")).toBe("New thread");
+    expect(labelOf("remote-unstated")).toBe("Untitled agent");
+  });
+
   it("leads with creation leaves, then follows the canonical nested Agent tree", () => {
     const items = renderItems(useAgentsOpenerItems);
     expect(items[0]?.id).toBe("open:chats:new");
-    expect(items[0]?.label).toBe("New agent (Chat)");
+    expect(items[0]?.label).toBe("New agent (messages)");
     expect(items[0]?.subpage).toBeNull();
     const ids = items.map((i) => i.id);
     expect(ids).toContain("open:chats:c1");
@@ -1140,6 +1242,56 @@ describe("Agents opener sub-page", () => {
       id: "older-remote",
       type: "chat",
       hostId: "chat-host",
+    });
+  });
+
+  it("opens the creator's environment-owned cloud summary on its sleeping team sandbox with the owner key", () => {
+    const owner: RemoteHostDirectoryEntry = {
+      hostId: "team-sandbox",
+      label: "Team sandbox",
+      kind: "remote",
+      websocketUrl: null,
+      version: null,
+      transportDialability: "not-dialable",
+      owner: null,
+      publicKey: "team-key",
+      relayFuseGrace: false,
+      remoteStatus: {
+        connectivity: "offline",
+        viewerReachability: "ok",
+        clientCloud: "ok",
+        updateState: "current",
+        appVersion: null,
+        lastSeenAt: null,
+      },
+      sandbox: {
+        state: "suspended",
+        frozen: false,
+        profile: null,
+        ownerTeamName: "Platform",
+        ownerTeamId: "team-1",
+      },
+    };
+    directoryRowsMock.current[owner.hostId] = owner;
+    cloudChatsMock.current = [
+      cloudChat({
+        chatId: "creator-sandbox-chat",
+        ownerUserId: "env_team",
+        creatorUserId: "user-test",
+        ownerHostId: owner.hostId,
+        title: "Creator chat",
+        publishedAt: 10,
+      }),
+    ];
+    const items = renderItemsWithPoolServingWitness(useAgentsOpenerItems);
+
+    runById(items, "open:chats:cloud:env_team:creator-sandbox-chat");
+
+    expect(lastTileOpen().ref).toMatchObject({
+      id: "creator-sandbox-chat",
+      type: "chat",
+      hostId: owner.hostId,
+      ownerUserId: "env_team",
     });
   });
 
@@ -2391,57 +2543,22 @@ describe("Browser opener sub-page", () => {
       return hostListItemToDirectoryEntry(item, "wss://relay.example.test");
     }
 
-    it("is not sent to a sandbox's browser, and the refusal is toasted", () => {
-      hostEntryOverride.current = remoteEntry("sandbox");
-      const items = renderBrowserItemsWithQuery([], CREDENTIALED);
-
-      act(() => runById(items, "open:browser:url"));
-
-      expect(spies.openBrowserTab).not.toHaveBeenCalled();
-      expect(spies.openTileIntoTargetGroup).not.toHaveBeenCalled();
-      expect(spies.toastWarning).toHaveBeenCalledTimes(1);
-      expect(spies.toastWarning.mock.lastCall).toMatchObject([
-        "Sandboxes don't take sign-ins",
-        { description: "Remove the sign-in from this URL to open it here." },
-      ]);
-    });
-
-    it("still opens a plain URL on a sandbox's browser", async () => {
-      hostEntryOverride.current = remoteEntry("sandbox");
-      spies.openBrowserTab.mockResolvedValueOnce({
-        sessionId: "session-plain",
-        tabId: "tab-plain",
-      });
-      const items = renderBrowserItemsWithQuery([], "https://example.com/docs");
-
-      act(() => runById(items, "open:browser:url"));
-
-      expect(spies.openBrowserTab).toHaveBeenCalledWith(
-        null,
-        "https://example.com/docs",
-      );
-      await waitFor(() => {
-        expect(spies.openTileIntoTargetGroup).toHaveBeenCalledOnce();
-      });
-      expect(spies.toastWarning).not.toHaveBeenCalled();
-    });
-
-    it("is sent to a personal host's browser", async () => {
-      hostEntryOverride.current = remoteEntry("personal");
-      spies.openBrowserTab.mockResolvedValueOnce({
-        sessionId: "session-personal",
-        tabId: "tab-personal",
-      });
-      const items = renderBrowserItemsWithQuery([], CREDENTIALED);
-
-      act(() => runById(items, "open:browser:url"));
-
-      expect(spies.openBrowserTab).toHaveBeenCalledWith(null, CREDENTIALED);
-      await waitFor(() => {
-        expect(spies.openTileIntoTargetGroup).toHaveBeenCalledOnce();
-      });
-      expect(spies.toastWarning).not.toHaveBeenCalled();
-    });
+    it.each(["personal", "sandbox"] as const)(
+      "opens the sign-in URL on a %s host",
+      async (kind) => {
+        hostEntryOverride.current = remoteEntry(kind);
+        spies.openBrowserTab.mockResolvedValueOnce({
+          sessionId: "session-url",
+          tabId: "tab-url",
+        });
+        const items = renderBrowserItemsWithQuery([], CREDENTIALED);
+        act(() => runById(items, "open:browser:url"));
+        expect(spies.openBrowserTab).toHaveBeenCalledWith(null, CREDENTIALED);
+        await waitFor(() =>
+          expect(spies.openTileIntoTargetGroup).toHaveBeenCalledOnce(),
+        );
+      },
+    );
   });
 
   it("does not grow a URL row for a query without an explicit http(s) scheme", () => {

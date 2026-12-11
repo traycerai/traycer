@@ -4,6 +4,7 @@
  * release, and measured-byte capacity math. Real draft store + runtime registry;
  * only sonner is mocked for toast side effects.
  */
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
@@ -21,7 +22,7 @@ import {
   awaitLandingImageSizes,
   imageHashKeys,
   imageStore,
-  putImage,
+  startImageWrite,
   setLandingImageSizesHydratedForTests,
   __resetMeasuredLandingImageSizesForTests,
 } from "@/lib/composer/landing-image-store";
@@ -117,7 +118,7 @@ describe("reserveLandingImageBudget", () => {
     installFreshIndexedDb();
     await awaitLandingImageSizes();
     const bytes = new Uint8Array(512).fill(7);
-    extraRoots.push(await putImage(bytes));
+    extraRoots.push(await putAndEnd(startImageWrite(), bytes));
 
     // Exactly the cap once those 512 bytes are counted.
     const exact = reserveLandingImageBudget(null, [
@@ -194,7 +195,7 @@ describe("reserveLandingImageBudget", () => {
     installFreshIndexedDb();
     await awaitLandingImageSizes();
     const bytes = new Uint8Array(512).fill(3);
-    const hash = await putImage(bytes);
+    const hash = await putAndEnd(startImageWrite(), bytes);
     extraRoots.push(hash);
 
     // Reserving the SAME hash that is now rooted costs nothing new, and must
@@ -226,7 +227,7 @@ describe("reserveLandingImageBudget", () => {
     expect(batch).not.toBeNull();
 
     const bytes = new Uint8Array(512).fill(9);
-    const hash = await putImage(bytes);
+    const hash = await putAndEnd(startImageWrite(), bytes);
     extraRoots.push(hash);
     batch?.settleStored(0, hash);
 
@@ -249,7 +250,7 @@ describe("reserveLandingImageBudget", () => {
     installFreshIndexedDb();
     await awaitLandingImageSizes();
     const duplicate = new Uint8Array(1024).fill(4);
-    const duplicateHash = await putImage(duplicate);
+    const duplicateHash = await putAndEnd(startImageWrite(), duplicate);
     extraRoots.push(duplicateHash);
 
     const batch = reserveLandingImageBudget(null, [
@@ -904,9 +905,11 @@ describe("image byte budget: an unmeasured root on a cold start", () => {
     await awaitLandingImageSizes();
     // Bytes present, size not yet measured, hydration pass not finished: the
     // "unknown because we have not looked yet" case. The measured map is
-    // cleared AFTER the write, because `putImage` records the size it just
+    // cleared AFTER the write, because `LandingImageWrite.put` records the size it just
     // wrote and a measured root never reaches the hydration branch at all.
-    coldStartRoots.push(await putImage(new Uint8Array([1, 2, 3])));
+    coldStartRoots.push(
+      await putAndEnd(startImageWrite(), new Uint8Array([1, 2, 3])),
+    );
     __resetMeasuredLandingImageSizesForTests();
     setLandingImageSizesHydratedForTests(false);
 

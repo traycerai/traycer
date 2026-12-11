@@ -1,12 +1,36 @@
+import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { protocol, net } from "electron";
+import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
-import { isAbsolute, join, normalize, relative, resolve } from "node:path";
+import {
+  extname,
+  isAbsolute,
+  join,
+  normalize,
+  relative,
+  resolve,
+} from "node:path";
 import { isDevBuild } from "../../config";
 import { log } from "./logger";
 import { SANDBOX_SCHEME_PRIVILEGES } from "./sandbox-protocol";
 
 export const APP_SCHEME = "app";
 const APP_HOST = "renderer";
+
+/**
+ * The renderer's own code and markup, answered from one whole-file read.
+ * Its first paint waits on several hundred of these, and a `net.fetch`
+ * body streamed back through `protocol.handle` costs this main thread a
+ * task per chunk, so serving them that way queued the paint behind the
+ * main thread. Everything else (media, fonts, images, source maps) still
+ * goes through `net.fetch`, which keeps its range and type handling.
+ */
+const WHOLE_FILE_TYPES: Readonly<Record<string, string>> = {
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".html": "text/html; charset=utf-8",
+};
 
 /**
  * Pre-`whenReady` registration of the `app://` scheme as privileged. Must
@@ -18,6 +42,12 @@ const APP_HOST = "renderer";
  * blocking. `supportFetchAPI` and `corsEnabled` keep fetch/import paths
  * inside the renderer working. `stream: true` enables ReadableStream
  * responses (required for large assets to stream).
+ *
+ * No `codeCache`: it would keep the renderer's compiled scripts in the
+ * user-writable profile, and nothing authenticates an entry there - Blink
+ * checks only that it names the SHA-256 of the script's source, and V8 only
+ * build constants and the source length - so any program running as the user
+ * could plant compiled code that the signed app then runs.
  *
  * The sandbox scheme rides the same call because Electron keeps only the
  * last raw registration (see `runPreReady`).
@@ -68,7 +98,7 @@ export function installAppProtocolHandler(): void {
       return new Response("bad request", { status: 400 });
     }
     if (url.host !== APP_HOST) {
-      log.warn("[app-protocol] unknown host", { url: request.url });
+      log.warn("[app-protocol] unknown host");
       return new Response("not found", { status: 404 });
     }
     const requestedPath = decodeURIComponent(url.pathname);
@@ -80,9 +110,7 @@ export function installAppProtocolHandler(): void {
     // which prefix-match the renderer root string without being inside it.
     const rel = relative(rendererRoot, resolved);
     if (rel.startsWith("..") || isAbsolute(rel)) {
-      log.warn("[app-protocol] path traversal blocked", {
-        requestedPath,
-      });
+      log.warn("[app-protocol] path traversal blocked");
       return new Response("forbidden", { status: 403 });
     }
     // Do not serve index.html for arbitrary paths. Desktop app routes travel
@@ -92,14 +120,26 @@ export function installAppProtocolHandler(): void {
       normalized === "" || normalized === "/"
         ? resolve(rendererRoot, "index.html")
         : resolved;
+    const wholeFileType = WHOLE_FILE_TYPES[extname(finalPath)];
+    if (wholeFileType !== undefined) {
+      try {
+        const body = await readFile(finalPath);
+        return new Response(body, {
+          headers: { "content-type": wholeFileType },
+        });
+      } catch (err) {
+        log.warn("[app-protocol] read failed", { error: loggableError(err) });
+        return new Response("not found", { status: 404 });
+      }
+    }
     try {
       return await net.fetch(pathToFileURL(finalPath).toString());
     } catch (err) {
-      log.warn("[app-protocol] fetch failed", { finalPath, err });
+      log.warn("[app-protocol] fetch failed", { error: loggableError(err) });
       return new Response("not found", { status: 404 });
     }
   });
-  log.debug("[app-protocol] handler installed", { rendererRoot });
+  log.debug("[app-protocol] handler installed");
 }
 
 export function buildAppUrl(): string {

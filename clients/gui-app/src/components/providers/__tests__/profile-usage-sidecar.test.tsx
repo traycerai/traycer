@@ -1,4 +1,11 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import type { ProfileDropdownUsageEntry } from "../profile-dropdown-usage";
@@ -171,8 +178,8 @@ describe("ProfileUsageSidecar states", () => {
             severity: "unknown",
             reason: "rate_limits_not_available",
             chatCredential: {
-              kind: "token",
-              source: "CLAUDE_CODE_OAUTH_TOKEN",
+              provider: "claude-code",
+              credential: { kind: "token", source: "CLAUDE_CODE_OAUTH_TOKEN" },
             },
             compactWindow: null,
             windows: [],
@@ -185,7 +192,37 @@ describe("ProfileUsageSidecar states", () => {
     expect(await screen.findByText("Usage unavailable")).toBeDefined();
     expect(
       screen.getByText(
-        "Chats here sign in with CLAUDE_CODE_OAUTH_TOKEN instead of your Claude login.",
+        "Agents here sign in with CLAUDE_CODE_OAUTH_TOKEN instead of your Claude login.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("names the Antigravity plan when an Antigravity profile's chats use GEMINI_API_KEY", async () => {
+    render(
+      <ProfileUsageSidecar
+        anchor={anchor}
+        profile={PROFILE}
+        entry={entry({
+          refreshStatus: "idle",
+          projection: {
+            kind: "unavailable",
+            severity: "unknown",
+            reason: "rate_limits_not_available",
+            chatCredential: {
+              provider: "antigravity",
+              credential: { kind: "api-key", source: "GEMINI_API_KEY" },
+            },
+            compactWindow: null,
+            windows: [],
+            checkedAt: NOW,
+          },
+        })}
+        isHostReady
+      />,
+    );
+    expect(
+      await screen.findByText(
+        "Agents here are billed to GEMINI_API_KEY, not your Antigravity plan, so there are no plan limits to show.",
       ),
     ).toBeDefined();
   });
@@ -246,6 +283,113 @@ describe("ProfileUsageSidecar states", () => {
           .dataset.visible,
       ).toBe("true"),
     );
+  });
+});
+
+describe("ProfileUsageSidecar Antigravity usage", () => {
+  let anchor: HTMLButtonElement;
+
+  beforeEach(() => {
+    anchor = document.createElement("button");
+    document.body.append(anchor);
+  });
+
+  afterEach(() => {
+    cleanup();
+    anchor.remove();
+  });
+
+  function antigravityWindow(
+    id: string,
+    name: string,
+    durationMinutes: number,
+  ) {
+    return {
+      id,
+      role: "extra" as const,
+      name,
+      severity: "healthy" as const,
+      window: { usedPercent: 25, resetsAt: NOW + 60_000, durationMinutes },
+    };
+  }
+
+  it("labels every meter with its model group, Gemini included", () => {
+    const windows = [
+      antigravityWindow("bucket:gemini-5h", "Gemini", 300),
+      antigravityWindow("bucket:3p-weekly", "Claude/GPT", 10_080),
+    ];
+    render(
+      <ProfileUsageSidecar
+        anchor={anchor}
+        profile={PROFILE}
+        entry={entry({
+          refreshStatus: "idle",
+          projection: {
+            kind: "detail",
+            severity: "healthy",
+            compactWindow: windows[0],
+            windows,
+            checkedAt: NOW,
+            unavailableReason: null,
+          },
+        })}
+        isHostReady
+      />,
+    );
+    expect(screen.getByText("Gemini · Current session")).toBeDefined();
+    expect(screen.getByText("Claude/GPT · Weekly")).toBeDefined();
+  });
+
+  function signedOutEntry(
+    extra: Pick<ProfileDropdownUsageEntry, "onSignIn">,
+  ): ProfileDropdownUsageEntry {
+    return {
+      ...entry({
+        refreshStatus: "idle",
+        projection: {
+          kind: "unavailable",
+          severity: "unknown",
+          reason: "not_signed_in",
+          chatCredential: null,
+          compactWindow: null,
+          windows: [],
+          checkedAt: null,
+        },
+      }),
+      requiresSignIn: true,
+      fetchEligible: false,
+      ...extra,
+    };
+  }
+
+  it("makes Sign in to see usage the sign-in action for a not-signed-in account", () => {
+    const onSignIn = vi.fn();
+    render(
+      <ProfileUsageSidecar
+        anchor={anchor}
+        profile={PROFILE}
+        entry={signedOutEntry({ onSignIn })}
+        isHostReady
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Sign in to see usage" }),
+    );
+    expect(onSignIn).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("Couldn't refresh usage")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Retry usage/ })).toBeNull();
+  });
+
+  it("shows the same line disabled when no sign-in action is available", () => {
+    render(
+      <ProfileUsageSidecar
+        anchor={anchor}
+        profile={PROFILE}
+        entry={signedOutEntry({ onSignIn: undefined })}
+        isHostReady
+      />,
+    );
+    expectDisabledButton("Sign in to see usage");
   });
 });
 

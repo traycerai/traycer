@@ -184,7 +184,6 @@ export function Fixture() {
           onDragOver={() => undefined}
           onDrop={() => undefined}
           onKeyDown={undefined}
-          interceptKeyDown={null}
           onFocus={() => undefined}
           onBlur={() => undefined}
           onEditorReady={null}
@@ -363,19 +362,6 @@ const PRESETS: Record<
   },
   promptSlash: {
     prompt: doc([paragraph([slash("review")])]),
-    sent: null,
-    reply: null,
-    second: null,
-  },
-  promptBot: {
-    prompt: doc([
-      paragraph([
-        {
-          type: "mention",
-          attrs: { contextType: "bot-token", id: "bot-1", label: "Ada" },
-        },
-      ]),
-    ]),
     sent: null,
     reply: null,
     second: null,

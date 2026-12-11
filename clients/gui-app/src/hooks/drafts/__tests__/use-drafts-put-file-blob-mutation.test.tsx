@@ -73,6 +73,7 @@ describe("useDraftsPutFileBlob", () => {
       },
       responseTimeoutMs: 120_000,
       signal: controller.signal,
+      dispatchSignal: controller.signal,
     });
     // The body is up to 22 MB of base64: nothing may keep it once answered.
     await waitFor(() => {

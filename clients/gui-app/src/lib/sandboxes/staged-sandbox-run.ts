@@ -1,3 +1,8 @@
+import {
+  applyAccountWrite,
+  captureAccountWriteLifetime,
+  type AccountWriteLifetime,
+} from "@/lib/persist/preference-storage";
 import { stagedSandboxCreateRequest } from "@traycer-clients/shared/sandboxes/staged-sandbox-request";
 import { stagedSandboxName } from "@/lib/sandboxes/staged-sandbox-name";
 import { stageProviderForShape } from "@/lib/sandboxes/sandbox-stage-model";
@@ -9,10 +14,12 @@ import {
 import {
   SANDBOX_VERB_FETCH_TIMEOUT_MS,
   createAnswerNeedsFreshKey,
+  sandboxWakeCapacityRefusalMessage,
   type SandboxControlFailure,
   type SandboxLifecycleVerbFetchResult,
   type SandboxWakeOutcome,
   type SandboxCreateFetchResult,
+  WINDOWS_SANDBOX_CREATE_READY_TIMEOUT_MS,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
   SANDBOX_REFUSAL_CODE_ENVIRONMENT_NOT_FOUND,
@@ -90,6 +97,10 @@ import {
  * then covers the settle that follows it.
  */
 export const STAGED_CREATE_BUDGET_MS = 360_000;
+const STAGED_CREATE_FALLBACK_MS = {
+  linux: STAGED_CREATE_BUDGET_MS,
+  windows: WINDOWS_SANDBOX_CREATE_READY_TIMEOUT_MS,
+};
 /** Past this the line reads "taking longer than usual". */
 export const STAGED_TAKING_LONGER_MS = 90_000;
 const POLL_INTERVAL_MS = 2_000;
@@ -104,7 +115,7 @@ export interface StagedSandboxRunDeps {
     AuthService,
     | "createSandbox"
     | "getSandboxCatalogue"
-    | "getSandboxSessionGeneration"
+    | "getAccountGeneration"
     | "getTeamEnvironment"
     | "listSandboxes"
     | "runSandboxVerb"
@@ -144,18 +155,49 @@ export interface StagedSandboxRunDeps {
  */
 const running = new Map<string, string>();
 
+/**
+ * The no-room sentence for an attempt's own refused wake, while its sandbox
+ * still rests with that refusal's code. A code the row kept from an earlier
+ * attempt does not speak for this one.
+ */
+export function wakeRefusalMessage(
+  attemptFailureCode: string | undefined,
+  row: SandboxSummary | null | undefined,
+): string | null {
+  if (
+    attemptFailureCode === undefined ||
+    (row?.state !== "stopped" && row?.state !== "suspended") ||
+    row.failureCode !== attemptFailureCode
+  ) {
+    return null;
+  }
+  return sandboxWakeCapacityRefusalMessage(attemptFailureCode);
+}
+
+export function stagedWakeRefusalMessage(
+  stage: StagedSandbox | null,
+  row: SandboxSummary | null | undefined,
+): string | null {
+  const failure = stage?.failure;
+  return wakeRefusalMessage(
+    failure?.kind === "failed" ? failure.failureCode : undefined,
+    row,
+  );
+}
+
 interface SandboxSession {
   readonly userId: string | null;
   readonly sessionGeneration: number;
+  readonly lifetime: AccountWriteLifetime;
 }
 
 function sandboxSessionCurrent(
   session: SandboxSession,
-  auth: Pick<AuthService, "getSandboxSessionGeneration">,
+  auth: Pick<AuthService, "getAccountGeneration">,
 ): boolean {
   return (
     settledForStartingAccount(session) &&
-    auth.getSandboxSessionGeneration() === session.sessionGeneration
+    auth.getAccountGeneration() === session.sessionGeneration
   );
 }
 
@@ -211,7 +253,8 @@ export async function runStagedSandbox(
   }
   const session: SandboxSession = {
     userId: signedInUserId(),
-    sessionGeneration: deps.auth.getSandboxSessionGeneration(),
+    lifetime: captureAccountWriteLifetime(),
+    sessionGeneration: deps.auth.getAccountGeneration(),
   };
   const clientRequestId = useStagedSandboxStore
     .getState()
@@ -273,7 +316,13 @@ async function drivePreparedRun(
     });
   }
   await settle(
-    { surfaceKey, clientRequestId, started, deps },
+    {
+      surfaceKey,
+      clientRequestId,
+      started,
+      deps,
+      lifetime: run.session.lifetime,
+    },
     stage.target.kind === "existing" ? deps.now() : budgetFrom,
     prepared.budgetMs,
   );
@@ -302,12 +351,18 @@ async function prepareRun(
     };
   }
   const attempt = fresh ? null : (stage.createAttempt ?? null);
+  const fallbackBudgetMs = STAGED_CREATE_FALLBACK_MS[stage.target.shape.os];
   const prepared =
     sandboxAlreadyMade(stage, fresh, run.resume) === null
-      ? await prepareCreate(stage.target, deps, attempt?.budgetMs ?? null)
+      ? await prepareCreate(
+          stage.target,
+          deps,
+          attempt?.budgetMs ?? null,
+          fallbackBudgetMs,
+        )
       : {
           environmentId: null,
-          budgetMs: attempt?.budgetMs ?? STAGED_CREATE_BUDGET_MS,
+          budgetMs: attempt?.budgetMs ?? fallbackBudgetMs,
         };
   if (
     prepared === null ||
@@ -328,6 +383,7 @@ async function prepareCreate(
   target: Extract<StagedSandboxTarget, { kind: "new" }>,
   deps: StagedSandboxRunDeps,
   retainedBudgetMs: number | null,
+  fallbackBudgetMs: number,
 ): Promise<PreparedCreate | null> {
   const environmentId = await environmentIdFor(target, deps);
   if (environmentId === undefined) return null;
@@ -358,7 +414,7 @@ async function prepareCreate(
     catalogue === null ? null : stageProviderForShape(catalogue, target.shape);
   return {
     environmentId,
-    budgetMs: Math.max(STAGED_CREATE_BUDGET_MS, entry?.createBudgetMs ?? 0),
+    budgetMs: Math.max(fallbackBudgetMs, entry?.createBudgetMs ?? 0),
   };
 }
 
@@ -447,6 +503,13 @@ function stagedWakeFailure(
       };
     if (answered.kind === "refused")
       return { kind: "credits", shortfallMc: null };
+    if (answered.kind === "failed" && answered.failureCode !== undefined)
+      return {
+        kind: "failed",
+        code: "wake",
+        step: "booting",
+        failureCode: answered.failureCode,
+      };
   }
   return { kind: "failed", code: "wake", step: "booting" };
 }
@@ -795,6 +858,7 @@ export function createErrorNeedsFreshKey(error: Error): boolean {
 }
 
 interface SandboxSettlement {
+  readonly lifetime: AccountWriteLifetime;
   readonly surfaceKey: string;
   readonly clientRequestId: string;
   readonly started: StartedSandbox;
@@ -918,7 +982,7 @@ async function settleSettings(
   )
     return "waiting";
   report(surfaceKey, "delivering", deps.now());
-  handOff(surfaceKey, started.hostId, deps.windowSurfaceKey());
+  handOff(surfaceKey, started.hostId, deps.windowSurfaceKey(), input.lifetime);
   return "finished";
 }
 
@@ -1031,10 +1095,13 @@ function handOff(
   surfaceKey: string,
   hostId: string,
   windowSurfaceKey: string,
+  lifetime: AccountWriteLifetime,
 ): void {
   const pinKey = stagedSandboxPinSurfaceKey(surfaceKey, windowSurfaceKey);
   markStagedSandboxInUse(surfaceKey, hostId);
-  useSurfaceHostSelectionStore.getState().setSelection(pinKey, hostId);
+  applyAccountWrite(lifetime, () => {
+    useSurfaceHostSelectionStore.getState().setSelection(pinKey, hostId);
+  });
   const stage = readStagedSandbox(surfaceKey);
   if (
     stage !== null &&
@@ -1151,7 +1218,7 @@ function stopOrphan(
 ): Promise<void> {
   const context = {
     userId: signedInUserId(),
-    sessionGeneration: deps.auth.getSandboxSessionGeneration(),
+    sessionGeneration: deps.auth.getAccountGeneration(),
   };
   const send = () =>
     deps.auth.runSandboxVerb(
@@ -1176,7 +1243,7 @@ function stopOrphan(
     onSettled: () => {
       if (
         settledForStartingAccount(context) &&
-        deps.auth.getSandboxSessionGeneration() === context.sessionGeneration
+        deps.auth.getAccountGeneration() === context.sessionGeneration
       )
         refreshAfterStopSettled(deps);
     },

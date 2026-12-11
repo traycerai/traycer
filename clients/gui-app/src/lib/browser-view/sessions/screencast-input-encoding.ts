@@ -89,6 +89,11 @@ export type ScreencastKeyboardInput = Omit<
   "armEpoch" | "seq" | "hasBinaryPayload"
 >;
 
+export type ScreencastCompositionInput = Omit<
+  Extract<BrowserScreencastClientFrame, { readonly kind: "composition" }>,
+  "armEpoch" | "seq" | "hasBinaryPayload"
+>;
+
 type ScreencastInsertTextInput = Omit<
   Extract<BrowserScreencastClientFrame, { readonly kind: "insertText" }>,
   "armEpoch" | "seq" | "hasBinaryPayload"
@@ -110,6 +115,7 @@ export type ScreencastNavInput = StripInputEnvelope<
 export type ScreencastInputFrame =
   | ScreencastPointerInput
   | ScreencastKeyboardInput
+  | ScreencastCompositionInput
   | ScreencastInsertTextInput
   | ScreencastNavInput;
 
@@ -273,8 +279,12 @@ function pointerFrame(
   };
 }
 
-/** How far a press may land from the last one and still continue its clicks. */
-const POINTER_CLICK_SLOP_PX = 4;
+/**
+ * How far a cursor may move and still hold still: a press that lands this
+ * close to the last one continues its clicks, and a release this close to
+ * its press is a click rather than a drag.
+ */
+export const POINTER_CLICK_SLOP_PX = 4;
 
 /**
  * Multi-click accumulation. A press continues the previous one only while it

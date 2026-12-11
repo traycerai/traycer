@@ -626,15 +626,15 @@ describe("OnboardingPage", () => {
     });
   });
 
-  it("consumes the login import announcement when first-run onboarding mounts", () => {
+  it("consumes the login import announcement when first-run onboarding mounts", async () => {
     renderPage();
 
     expect(
       useFeatureAnnouncementsStore.getState().consumed["login-import"],
     ).toEqual(expect.any(Number));
-    expect(useFeatureAnnouncementsStore.getState().claim("login-import")).toBe(
-      false,
-    );
+    expect(
+      await useFeatureAnnouncementsStore.getState().claim("login-import"),
+    ).toBe(false);
   });
 
   it("spends the import announcement only once the import act is on screen", async () => {
@@ -711,36 +711,13 @@ describe("OnboardingPage", () => {
     ).toBe("host-b can't import sessions");
   });
 
-  it("moves a tour that opens on a sandbox to the first connectable personal host, and shows its stages there", async () => {
-    // The window's host is a sandbox: the tour's stages sign providers in and
-    // import onto their host, and a sandbox takes neither.
+  it("keeps the provider and import stages on the window's sandbox", async () => {
     hostsMock.ids = ["sbx-1", "host-a", "host-b"];
     hostsMock.sandboxIds = ["sbx-1"];
     renderPage();
     await advanceToStep("providers");
 
-    await waitFor(() => {
-      expect(
-        screen
-          .getByTestId("onboarding-host-picker-bar")
-          .getAttribute("data-host-id"),
-      ).toBe("host-a");
-    });
-    expect(
-      screen.getByTestId("detected-agents-stub").getAttribute("data-host-id"),
-    ).toBe("host-a");
-    expect(screen.queryByTestId("host-unavailable")).toBeNull();
-  });
-
-  it("holds the provider and import stages on the notice when the only host is a sandbox", async () => {
-    hostsMock.ids = ["sbx-1"];
-    hostsMock.sandboxIds = ["sbx-1"];
-    renderPage();
-    await advanceToStep("providers");
-
-    expect(screen.getByTestId("host-unavailable")).toBeTruthy();
-    expect(screen.queryByTestId("detected-agents-stub")).toBeNull();
-    // Nothing to move to: the scope stays on the sandbox.
+    expect(screen.getByTestId("detected-agents-stub")).toBeTruthy();
     expect(
       screen
         .getByTestId("onboarding-host-picker-bar")
@@ -748,8 +725,7 @@ describe("OnboardingPage", () => {
     ).toBe("sbx-1");
 
     await advanceToStep("session-import");
-    expect(screen.queryByTestId("session-import-wizard")).toBeNull();
-    expect(screen.getByTestId("host-unavailable")).toBeTruthy();
+    expect(screen.getByTestId("session-import-wizard")).toBeTruthy();
   });
 
   it("does not move a tour that is already on a personal host", async () => {

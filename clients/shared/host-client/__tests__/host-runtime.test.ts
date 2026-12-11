@@ -800,12 +800,17 @@ describe("HostRuntime host-token era lifecycle", () => {
       subscribeWithParamsProvider: vi.fn(() => {
         throw new Error("not exercised");
       }),
+      subscribeWithParamsProviderAtVersion: vi.fn(() => {
+        throw new Error("not exercised");
+      }),
       notifyBearerRotated: vi.fn(),
       notifyCloudVerdictChanged: vi.fn(),
       wake: vi.fn(),
       onClosed: () => () => undefined,
       subscribeAvailabilityRecovered: () => () => undefined,
       subscribeReadinessLost: () => () => undefined,
+      isHostAttached: () => true,
+      subscribeHostAttached: () => () => undefined,
       getMethodSupport: () => "supported",
       getMethodSchemaVersion: () => ({ major: 1, minor: 0 }),
       subscribeMethodSupport: () => () => undefined,

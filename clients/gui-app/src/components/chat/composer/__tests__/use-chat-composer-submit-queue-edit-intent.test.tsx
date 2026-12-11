@@ -96,6 +96,11 @@ function mutableFakeEditor(initial: JsonContent): {
       },
       setContent: () => undefined,
       syncContent: () => undefined,
+      projectHostDraft: (nextContent: JsonContent) => {
+        content = nextContent;
+        return true;
+      },
+      resetContent: () => undefined,
       insertFileAttachment: () => false,
       settleFileAttachment: () => false,
       insertImageAttachments: () => undefined,

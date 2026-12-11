@@ -14,6 +14,11 @@ import type {
   SandboxPriceOffer,
 } from "@traycer/protocol/host/sandbox-control";
 import { SANDBOX_OUT_OF_CREDITS } from "@traycer-clients/shared/host-client/sandbox-control";
+import type { GuiHarnessId } from "@traycer/protocol/host/index";
+import {
+  guiHarnessIdToProviderId,
+  providerDisplayName,
+} from "@/lib/provider-ordering";
 import {
   formatCredits,
   formatCreditsRequired,
@@ -63,6 +68,22 @@ export function formatSandboxCost(mc: number): string {
 /** `$1.20`, rounded up: an amount the person is told to add. */
 function formatSandboxDollarsRequired(mc: number): string {
   return `$${formatCreditsRequired(mc)}`;
+}
+
+/**
+ * `$12.34`: a charge still to be taken, rounded up to the cent at every size,
+ * so the figure shown is never below what is taken.
+ */
+export function formatSandboxChargeRoundedUp(mc: number): string {
+  return `$${(Math.ceil(mc / MC_PER_CENT) / 100).toFixed(2)}`;
+}
+
+/** The Costs row with a frozen sandbox's storage, taken at the next top-up. */
+export const SANDBOX_KEPT_FILES_LABEL = "Kept files";
+
+/** `Kept files $1.23.`: the frozen tile's line between its cause and removal date. */
+export function sandboxKeptFilesLine(mc: number): string {
+  return `${SANDBOX_KEPT_FILES_LABEL} ${formatSandboxChargeRoundedUp(mc)}.`;
 }
 
 /** `Linux` / `Windows`. */
@@ -342,8 +363,8 @@ export function audienceClause(
   configuration: SandboxConfigurationCopy,
 ): string {
   return configuration.kind === "personal"
-    ? "Chats and files in this task are visible to everyone in the task."
-    : "Chats and files in this task are visible to everyone in the task, who may be outside the team.";
+    ? "Agents and files in this task are visible to everyone in the task."
+    : "Agents and files in this task are visible to everyone in the task, who may be outside the team.";
 }
 
 /**
@@ -351,7 +372,7 @@ export function audienceClause(
  * the reader may not learn it ({@link REACH_UNNAMED_HOSTS}).
  */
 export function reachSentence(host: string): string {
-  return `Agents here cannot work with the agents on ${host}; the task still shares its files and chats.`;
+  return `Agents here cannot work with the agents on ${host}; the task still shares its files and agents.`;
 }
 export const REACH_UNNAMED_HOSTS = "your hosts";
 
@@ -405,7 +426,7 @@ export function wakeString(suspendFidelity: string): string | null {
   }
 }
 
-/** `Suspends after 30 idle min · destroyed after 7 days suspended or stopped`. */
+/** `Suspends after 10 idle min · destroyed after 7 days suspended or stopped`. */
 export function idleAndRestingLine(
   idleMinutes: number,
   destroyAfterRestingMinutes: number | null,
@@ -418,7 +439,7 @@ export function idleAndRestingLine(
 }
 
 /**
- * `Suspends after 30 idle min`: the idle half alone, for a row whose resting
+ * `Suspends after 10 idle min`: the idle half alone, for a row whose resting
  * policy says nothing about how long it is kept, as a withdrawn row's does
  * not. The two share this clause so they cannot drift apart.
  */
@@ -617,17 +638,7 @@ export function shapeNotOfferedLine(region: string, shape: string): string {
 
 export const SANDBOXES_UNAVAILABLE = "Sandboxes are unavailable right now.";
 
-/** Held while the catalogue says which agents sandboxes run. */
-export const CHECKING_SANDBOX_AGENTS =
-  "Checking which agents run on sandboxes.";
-
-/** The catalogue could not be read, so Send is held until Retry reads it. */
-export const COULDNT_CHECK_SANDBOX_AGENTS =
-  "Couldn't check which agents run on sandboxes.";
-
-export function agentNotOfferedOnSandboxesLine(agent: string): string {
-  return `${agent} doesn't run on sandboxes. Choose a Traycer model to run agents here.`;
-}
+export const CHECKING_SANDBOX_MODELS = "Loading models…";
 
 /** A Traycer model this sandbox's catalog does not list. */
 export function modelNotOnSandboxLine(model: string): string {
@@ -639,12 +650,20 @@ export function modelNotOnSandboxLine(model: string): string {
  * sandbox passes its name; a composer on that sandbox passes `null`.
  */
 export function traycerOffOnSandboxLine(name: string | null): string {
-  return `Traycer Inference is off on ${name ?? "this sandbox"}, so agents can't run on it.`;
+  return `Traycer Inference is off on ${name ?? "this sandbox"}.`;
 }
 
-/** The sandbox is up, and no agent the send asked for can run on it. */
-export function agentsCantRunOnSandboxLine(name: string | null): string {
-  return `Agents can't run on ${name ?? "this sandbox"}.`;
+export function sandboxAgentUnavailableLine(
+  harnessId: GuiHarnessId | null,
+  name: string | null,
+): string {
+  const provider =
+    harnessId === null ? null : guiHarnessIdToProviderId(harnessId);
+  const agent =
+    provider === null
+      ? (harnessId ?? "The selected agent")
+      : providerDisplayName(provider);
+  return `${agent} can't run on ${name ?? "this sandbox"}.`;
 }
 
 /**
@@ -806,18 +825,18 @@ export function agentSandboxCreatedByLine(agent: string): string {
   return `${AGENT_SANDBOX} · created by ${agent}`;
 }
 
-/** `destroys itself after 30 idle minutes · files on it are lost then`. */
+/** `destroys itself after 10 idle minutes · files on it are lost then`. */
 export function burstIdleLine(idleMinutes: number): string {
   return `destroys itself after ${idleMinutes} idle minutes · files on it are lost then`;
 }
 
-/** The shorter picker form: `destroys itself after 30 idle min`. */
+/** The shorter picker form: `destroys itself after 10 idle min`. */
 export function burstIdleShortLine(idleMinutes: number): string {
   return `destroys itself after ${idleMinutes} idle min`;
 }
 
 export const FILES_NOT_RECOVERABLE =
-  "Files on this sandbox cannot be recovered; published chats stay readable.";
+  "Files on this sandbox cannot be recovered; published conversations stay readable.";
 
 /** Keep's preview before it acts. */
 const KEEP_STOPS_DELETING = "Stops deleting itself when idle.";

@@ -27,12 +27,13 @@ import type { SelectionChangeCause } from "@traycer-clients/shared/host-selectio
 export function toastSelectionSwitched(input: {
   readonly cause: SelectionChangeCause;
   readonly previousEffectiveHostId: string | null;
+  readonly returnedToDepartedHost?: true;
   readonly hostLabel: string;
 }): void {
   if (input.cause !== "failover" && input.cause !== "recovery") {
     return;
   }
-  if (input.previousEffectiveHostId === null) {
+  if (input.previousEffectiveHostId === null && !input.returnedToDepartedHost) {
     return;
   }
   toast.info(`Switched to ${input.hostLabel}`);

@@ -1,4 +1,5 @@
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
+import { isUntoldSaveFailure } from "@/lib/environment/settings-save-follow";
 import type { SyntheticEvent } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Mail, RefreshCcw, ShieldCheck } from "lucide-react";
@@ -28,38 +29,52 @@ import {
   type StepUpPromptRequest,
 } from "@/lib/auth/step-up-prompt";
 
-function dialogCopy(request: StepUpPromptRequest): {
-  readonly title: string;
-  readonly description: string;
-} {
-  if (request.purpose === "global-revoke") {
-    return {
-      title: "Verify sign out everywhere",
-      description:
-        "Enter the code sent to your email before signing out every session.",
-    };
+function dialogTitle(request: StepUpPromptRequest): string {
+  return request.purpose === "global-revoke"
+    ? "Verify sign out everywhere"
+    : "Verify session sign-out";
+}
+
+function sentCodeDescription(request: StepUpPromptRequest): string {
+  return request.purpose === "global-revoke"
+    ? "Enter the code sent to your email before signing out every session."
+    : "Enter the code sent to your email to continue signing out sessions.";
+}
+
+/** A code is described as sent only once the request for it has succeeded. */
+function codeDescription(
+  request: StepUpPromptRequest,
+  challenge: ChallengeStatus,
+): string {
+  switch (challenge) {
+    case "sent":
+      return sentCodeDescription(request);
+    case "sending":
+      return "Sending code";
+    case "unsent":
+      return "Couldn't send a code.";
   }
-  if (request.purpose === "host-provision") {
-    const machine = request.subjectLabel ?? "this computer";
-    return {
-      title: "Authorize background work",
-      description: `Enter the code sent to your email so ${machine} can keep running your work after you disconnect.`,
-    };
-  }
-  return {
-    title: "Verify session sign-out",
-    description:
-      "Enter the code sent to your email to continue signing out sessions.",
-  };
 }
 
 export function StepUpChallengeDialog(props: {
   readonly request: StepUpPromptRequest | null;
+  /** Without a saved address no code can be sent; the account signs in again. */
+  readonly hasSavedEmail: boolean;
   readonly onVerified: (credential: StepUpCredential) => void;
   readonly onCancel: () => void;
+  readonly onSignInAgain: () => void;
 }) {
   if (props.request === null) {
     return null;
+  }
+  if (!props.hasSavedEmail) {
+    return (
+      <StepUpSignInAgainDialog
+        request={props.request}
+        onCancel={props.onCancel}
+        onSignInAgain={props.onSignInAgain}
+      />
+    );
   }
   return (
     <StepUpChallengeDialogActive
@@ -68,6 +83,45 @@ export function StepUpChallengeDialog(props: {
       onVerified={props.onVerified}
       onCancel={props.onCancel}
     />
+  );
+}
+
+function StepUpSignInAgainDialog(props: {
+  readonly request: StepUpPromptRequest;
+  readonly onCancel: () => void;
+  readonly onSignInAgain: () => void;
+}) {
+  return (
+    <Dialog
+      open
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) {
+          props.onCancel();
+        }
+      }}
+    >
+      <DialogContent
+        className="w-[min(92vw,26rem)] sm:max-w-md"
+        aria-describedby={undefined}
+      >
+        <DialogHeader>
+          <DialogTitle>{dialogTitle(props.request)}</DialogTitle>
+        </DialogHeader>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={props.onCancel}
+          >
+            Cancel
+          </Button>
+          <Button type="button" size="sm" onClick={props.onSignInAgain}>
+            Sign in again
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -107,7 +161,7 @@ function StepUpChallengeDialogActive(props: {
   const mountedRef = useRef(true);
   const autoSentRef = useRef(false);
   const sendAttemptRef = useRef(0);
-  const { title, description } = dialogCopy(props.request);
+  const description = codeDescription(props.request, challenge);
 
   // Set on every effect RUN, not only at declaration: StrictMode's cleanup
   // between its two setups would otherwise leave this false for the life of
@@ -136,7 +190,8 @@ function StepUpChallengeDialogActive(props: {
       (caught: unknown) => {
         if (!current()) return;
         setChallenge("unsent");
-        setError(messageFromError(caught));
+        // A press whose sign-in ended says so only to the account that made it.
+        if (!isUntoldSaveFailure(caught)) setError(messageFromError(caught));
       },
     );
   }, [requestChallengeMutateAsync]);
@@ -179,7 +234,7 @@ function StepUpChallengeDialogActive(props: {
         }
       })
       .catch((caught: unknown) => {
-        setError(messageFromError(caught));
+        if (!isUntoldSaveFailure(caught)) setError(messageFromError(caught));
       });
   };
 
@@ -201,7 +256,7 @@ function StepUpChallengeDialogActive(props: {
         className="w-[min(92vw,26rem)] sm:max-w-md"
       >
         <DialogHeader>
-          <DialogTitle>{title}</DialogTitle>
+          <DialogTitle>{dialogTitle(props.request)}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
         <form className="space-y-4" onSubmit={handleSubmit}>
@@ -227,21 +282,23 @@ function StepUpChallengeDialogActive(props: {
                 }}
               />
             </div>
-            {challenge === "sending" ? (
-              <p className="flex items-center gap-2 text-ui-xs text-muted-foreground">
+            {/* One status element from sending to sent, so the change is
+                announced. Empty only beside an error, which speaks for itself. */}
+            <div
+              role="status"
+              className="flex items-center gap-2 text-ui-xs text-muted-foreground empty:hidden"
+            >
+              {challenge === "sending" ? (
                 <AgentSpinningDots
                   className={undefined}
                   testId={undefined}
                   variant="orbit"
                 />
-                Sending code
-              </p>
-            ) : null}
-            {challengeSent && error === null ? (
-              <p className="text-ui-xs text-muted-foreground">
-                Check your email for the verification code.
-              </p>
-            ) : null}
+              ) : null}
+              {challengeSent && error === null
+                ? "Check your email for the verification code."
+                : null}
+            </div>
             {error === null ? null : (
               <p className="text-ui-xs text-destructive" role="alert">
                 {error}

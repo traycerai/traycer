@@ -193,6 +193,9 @@ function controllableSession(): ControllableSession {
     subscribeWithParamsProvider: vi.fn(() => {
       throw new Error("not exercised by this test");
     }),
+    subscribeWithParamsProviderAtVersion: vi.fn(() => {
+      throw new Error("not exercised by this test");
+    }),
     notifyBearerRotated: vi.fn(),
     notifyCloudVerdictChanged: vi.fn(),
     wake: vi.fn(),
@@ -216,6 +219,8 @@ function controllableSession(): ControllableSession {
       return () => availability.delete(listener);
     },
     subscribeReadinessLost: () => () => undefined,
+    isHostAttached: () => session.ready,
+    subscribeHostAttached: () => () => undefined,
     getMethodSupport: () => methodSupport,
     getMethodSchemaVersion: () => methodSchemaVersion,
     subscribeMethodSupport: (listener) => {
@@ -287,6 +292,7 @@ const hostStatusResponse = {
   sessions: null,
   updatesExternallyManaged: null,
   previousExit: null,
+  recordsHub: false,
 } satisfies ResponseOfMethod<HostRpcRegistry, "host.status">;
 
 let hostTokensForHarness = inertHostTokenSource();

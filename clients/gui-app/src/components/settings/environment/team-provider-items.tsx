@@ -72,6 +72,7 @@ export function TeamPackItem(props: {
                 os: null,
                 value: { pinnedVersion: version.trim() || null, autoDownload },
                 revision: props.item?.revision ?? null,
+                from: null,
               },
               { onSuccess: props.onOutcome },
             );

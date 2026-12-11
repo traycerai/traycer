@@ -1712,6 +1712,45 @@ export const CHAT_SUBSCRIBE_BOT_SEND_RECEIPT_MINOR = 40;
 /** Older peers receive accumulated changes without new-kind artifact tags. */
 export const CHAT_SUBSCRIBE_CHECKPOINT_ARTIFACT_KINDS_MINOR = 33;
 
+/**
+ * Older peers receive a send to the person without the message of theirs it
+ * answers (`tool_call.quotedPersonMessage`), on rows and on
+ * `tool_call.completed`; the host deletes the key below it.
+ *
+ * 1.52 is unreleased: no release tag speaks it. It was 1.50 until `main`
+ * took 1.50 for the sandbox card, and 1.51 until `main` took 1.51 for shells
+ * on another host; if `main` reaches its own 1.52 first, this line is
+ * renumbered above main's at the merge, and this threshold moves with it.
+ * Once a released host speaks 1.52, a new field needs a new minor, a strip
+ * below it and a `COMPATIBILITY.md` entry.
+ */
+export const CHAT_SUBSCRIBE_QUOTED_PERSON_MESSAGE_MINOR = 52;
+
+/**
+ * Older peers receive no `personWriteChanged` frame (dropped, never a floor)
+ * and a snapshot without `chatKind` and `personWriteRefusal`: the chat's own
+ * host's answer to a person's write. A reader takes the keys' absence as
+ * unknown, never as open.
+ *
+ * Rides the same unreleased 1.52 as
+ * {@link CHAT_SUBSCRIBE_QUOTED_PERSON_MESSAGE_MINOR}, under its rule: if
+ * `main` reaches its own 1.52 first, this line is renumbered above main's at
+ * the merge and this threshold moves with it; once a released host speaks
+ * 1.52, a new field needs a new minor, a strip below it and a
+ * `COMPATIBILITY.md` entry.
+ */
+export const CHAT_SUBSCRIBE_PERSON_WRITE_MINOR = 52;
+
+export function chatSubscribeSupportsPersonWrite(
+  negotiated: SchemaVersion | null,
+): boolean {
+  return (
+    negotiated !== null &&
+    negotiated.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_PERSON_WRITE_MINOR
+  );
+}
+
 export const CHAT_SUBSCRIBE_ULTRACODE_MINOR = 41;
 
 export function chatLineCarriesUltracode(
@@ -2096,7 +2135,13 @@ export function projectChatServerFrameForVersion(
       projectFeedbackDraftFrame(
         projectProviderSelectionFrame(
           projectQueuedWorktreeIntentFrame(
-            projectSandboxSetupProposalFrame(frame, negotiated),
+            projectSandboxSetupProposalFrame(
+              projectSandboxFrame(
+                projectRemoteShellsFrame(frame, negotiated),
+                negotiated,
+              ),
+              negotiated,
+            ),
             negotiated,
           ),
           negotiated,
@@ -2151,13 +2196,32 @@ function dropSandboxSetupProposalBlocks(row: unknown): unknown {
   return blocks.length === original.length ? row : { ...row, blocks };
 }
 
-function dropSandboxSetupProposalContainer(value: unknown): unknown {
-  if (!isRecord(value) || !Array.isArray(value.messages)) return value;
-  const original = value.messages;
-  const messages = original.map(dropSandboxSetupProposalBlocks);
-  return messages.every((row, index) => row === original[index])
-    ? value
-    : { ...value, messages };
+/** Applies a message-row projection to a range's and a snapshot's transcript. */
+function projectTranscriptRows(
+  frame: ProjectedChatSubscribeServerFrame,
+  projectRow: (row: unknown) => unknown,
+): ProjectedChatSubscribeServerFrame {
+  const projectContainer = (value: unknown): unknown => {
+    if (!isRecord(value) || !Array.isArray(value.messages)) return value;
+    const original = value.messages;
+    const messages = original.map(projectRow);
+    return messages.every((row, index) => row === original[index])
+      ? value
+      : { ...value, messages };
+  };
+  if (frame.kind === "range") {
+    const range = projectContainer(frame.range);
+    return range === frame.range ? frame : { ...frame, range };
+  }
+  if (frame.kind !== "snapshot" || !isRecord(frame.snapshot)) return frame;
+  const original = frame.snapshot;
+  const chat = projectContainer(original.chat);
+  const tail = projectContainer(original.tail);
+  if (chat === original.chat && tail === original.tail) return frame;
+  const snapshot = { ...original };
+  if (chat !== original.chat) snapshot.chat = chat;
+  if (tail !== original.tail) snapshot.tail = tail;
+  return { ...frame, snapshot };
 }
 
 function projectSandboxSetupProposalFrame(
@@ -2181,17 +2245,203 @@ function projectSandboxSetupProposalFrame(
     const { sandboxSetupProposal: _stamp, ...event } = frame.event;
     return { ...frame, event };
   }
+  return projectTranscriptRows(frame, dropSandboxSetupProposalBlocks);
+}
+
+export const CHAT_SUBSCRIBE_SANDBOX_CREATED_MINOR = 50;
+
+// A created sandbox's card is a block the host writes itself, so a peer that
+// cannot draw it is sent none of it: stripped of its stamp it would draw as a
+// stray tool row. Every other stored tool block carries `sandbox: null`, a
+// key such a peer does not know.
+function projectSandboxBlocks(row: unknown): unknown {
+  if (!isRecord(row) || row.role !== "assistant" || !Array.isArray(row.blocks))
+    return row;
+  const original = row.blocks;
+  const blocks = original.flatMap((block: unknown) => {
+    if (!isRecord(block) || block.type !== "tool_call" || !("sandbox" in block))
+      return [block];
+    const { sandbox, ...rest } = block;
+    return isRecord(sandbox) ? [] : [rest];
+  });
+  return blocks.length === original.length &&
+    blocks.every((block, index) => block === original[index])
+    ? row
+    : { ...row, blocks };
+}
+
+function projectSandboxFrame(
+  frame: ProjectedChatSubscribeServerFrame,
+  negotiated: SchemaVersion | null,
+): ProjectedChatSubscribeServerFrame {
+  if (
+    negotiated?.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_SANDBOX_CREATED_MINOR
+  )
+    return frame;
+  // The host drops a stamped completion for such a peer before this
+  // projection (it cannot return no frame); this only keeps an unknown key
+  // off the wire if one gets here.
+  if (
+    frame.kind === "blockDelta" &&
+    isRecord(frame.event) &&
+    "sandbox" in frame.event
+  ) {
+    const { sandbox: _sandbox, ...event } = frame.event;
+    return { ...frame, event };
+  }
+  return projectTranscriptRows(frame, projectSandboxBlocks);
+}
+
+/** The first `chat.subscribe` minor that carries a shell on another host. */
+export const CHAT_SUBSCRIBE_REMOTE_SHELLS_MINOR = 51;
+
+function stripRemoteShellFieldsFromManagedCommandCard(value: unknown): unknown {
+  if (!isRecord(value)) return value;
+  const hasHostId = "hostId" in value;
+  const hasLastStatus = "lastStatus" in value;
+  const hasDeleted = "deleted" in value;
+  if (!hasHostId && !hasLastStatus && !hasDeleted) return value;
+  const {
+    hostId: _hostId,
+    lastStatus: _lastStatus,
+    deleted: _deleted,
+    ...rest
+  } = value;
+  return rest;
+}
+
+function stripRemoteShellFieldsFromToolBlock(block: unknown): unknown {
+  if (!isRecord(block) || block.type !== "tool_call") return block;
+  if (!("managedCommand" in block) || block.managedCommand === null) {
+    return block;
+  }
+  const managedCommand = stripRemoteShellFieldsFromManagedCommandCard(
+    block.managedCommand,
+  );
+  return managedCommand === block.managedCommand
+    ? block
+    : { ...block, managedCommand };
+}
+
+function stripRemoteShellFieldsFromRow(row: unknown): unknown {
+  if (
+    !isRecord(row) ||
+    row.role !== "assistant" ||
+    !Array.isArray(row.blocks)
+  ) {
+    return row;
+  }
+  const original = row.blocks;
+  const blocks = original.map(stripRemoteShellFieldsFromToolBlock);
+  return blocks.every((block, index) => block === original[index])
+    ? row
+    : { ...row, blocks };
+}
+
+function stripRemoteShellFieldsFromContainer(value: unknown): unknown {
+  if (!isRecord(value) || !Array.isArray(value.messages)) return value;
+  const original = value.messages;
+  const messages = original.map(stripRemoteShellFieldsFromRow);
+  return messages.every((row, index) => row === original[index])
+    ? value
+    : { ...value, messages };
+}
+
+function projectManagedCommandsBeforeRemoteShells(value: unknown): unknown {
+  if (!Array.isArray(value)) return value;
+  let changed = false;
+  const projected: unknown[] = [];
+  for (const item of value) {
+    if (!isRecord(item)) {
+      projected.push(item);
+      continue;
+    }
+    // A row names a host only when its shell runs on another one, and an
+    // older app would send that shell's id to the chat's host.
+    if (typeof item.hostId === "string" && item.hostId.length > 0) {
+      changed = true;
+      continue;
+    }
+    const hasNewFields =
+      "hostId" in item ||
+      "stopPending" in item ||
+      "starting" in item ||
+      "statusUnknown" in item;
+    if (!hasNewFields) {
+      projected.push(item);
+      continue;
+    }
+    changed = true;
+    const {
+      hostId: _hostId,
+      stopPending: _stopPending,
+      starting: _starting,
+      statusUnknown: _statusUnknown,
+      ...rest
+    } = item;
+    projected.push(rest);
+  }
+  return changed ? projected : value;
+}
+
+function projectRemoteShellsFrame(
+  frame: ProjectedChatSubscribeServerFrame,
+  negotiated: SchemaVersion | null,
+): ProjectedChatSubscribeServerFrame {
+  if (
+    negotiated !== null &&
+    negotiated.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_REMOTE_SHELLS_MINOR
+  ) {
+    return frame;
+  }
+  if (frame.kind === "managedCommandsChanged") {
+    const managedCommands = projectManagedCommandsBeforeRemoteShells(
+      frame.managedCommands,
+    );
+    return managedCommands === frame.managedCommands
+      ? frame
+      : { ...frame, managedCommands };
+  }
+  if (
+    frame.kind === "blockDelta" &&
+    isRecord(frame.event) &&
+    frame.event.type === "tool_call.completed" &&
+    "managedCommand" in frame.event &&
+    frame.event.managedCommand !== null
+  ) {
+    const managedCommand = stripRemoteShellFieldsFromManagedCommandCard(
+      frame.event.managedCommand,
+    );
+    return managedCommand === frame.event.managedCommand
+      ? frame
+      : { ...frame, event: { ...frame.event, managedCommand } };
+  }
   if (frame.kind === "range") {
-    const range = dropSandboxSetupProposalContainer(frame.range);
+    const range = stripRemoteShellFieldsFromContainer(frame.range);
     return range === frame.range ? frame : { ...frame, range };
   }
   if (frame.kind !== "snapshot" || !isRecord(frame.snapshot)) return frame;
   const original = frame.snapshot;
-  const chat = dropSandboxSetupProposalContainer(original.chat);
-  const tail = dropSandboxSetupProposalContainer(original.tail);
-  if (chat === original.chat && tail === original.tail) return frame;
+  const chat = stripRemoteShellFieldsFromContainer(original.chat);
+  const tail = stripRemoteShellFieldsFromContainer(original.tail);
+  const managedCommands =
+    "managedCommands" in original
+      ? projectManagedCommandsBeforeRemoteShells(original.managedCommands)
+      : original.managedCommands;
+  if (
+    chat === original.chat &&
+    tail === original.tail &&
+    managedCommands === original.managedCommands
+  ) {
+    return frame;
+  }
   const snapshot = { ...original };
   if (chat !== original.chat) snapshot.chat = chat;
   if (tail !== original.tail) snapshot.tail = tail;
+  if (managedCommands !== original.managedCommands) {
+    snapshot.managedCommands = managedCommands;
+  }
   return { ...frame, snapshot };
 }

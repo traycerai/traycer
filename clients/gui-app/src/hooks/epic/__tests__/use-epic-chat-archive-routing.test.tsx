@@ -1,3 +1,4 @@
+import { stableTestHostRequester } from "@/lib/host/test-support/stable-host-requester";
 /**
  * Archive and delete must address the chat's owning host, not the viewing
  * epic session. A local epic list can include foreign replicas; writing those
@@ -25,7 +26,7 @@ import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV18 } from "@traycer/protocol/host/epic/chat-records";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type {
@@ -94,7 +95,7 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
 }));
 
 vi.mock("@/lib/host/use-worktree-delete-stream-transport", () => ({
-  useWorktreeDeleteStreamTransportFactory: () => () => null,
+  useWorktreeDeleteStreamTransportFactory: () => () => () => null,
 }));
 
 import { toast } from "sonner";
@@ -153,7 +154,9 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
       : { hostClient: spineRef.value, hostId: null },
   useHostRuntimeClient: () => spineRef.value,
   useHostClient: () =>
-    spineRef.value?.createRequesterForHostId(LOCAL.hostId) ?? null,
+    spineRef.value === null
+      ? null
+      : stableTestHostRequester(spineRef.value, LOCAL.hostId),
 }));
 
 vi.mock("@/lib/host", async (importOriginal) => ({
@@ -164,7 +167,9 @@ vi.mock("@/lib/host", async (importOriginal) => ({
       : { hostClient: spineRef.value, hostId: null },
   useHostRuntimeClient: () => spineRef.value,
   useHostClient: () =>
-    spineRef.value?.createRequesterForHostId(LOCAL.hostId) ?? null,
+    spineRef.value === null
+      ? null
+      : stableTestHostRequester(spineRef.value, LOCAL.hostId),
 }));
 
 interface MutationCall {
@@ -180,11 +185,11 @@ interface RoutingFixture {
   readonly queryClient: QueryClient;
   readonly handle: OpenedStoreForTest;
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
-  readonly localRecords: ChatRecordSummaryV17[];
-  readonly remoteRecords: ChatRecordSummaryV17[];
+  readonly localRecords: ChatRecordSummaryV18[];
+  readonly remoteRecords: ChatRecordSummaryV18[];
   /** The records OTHER holds; it enacts a write on these and only these. */
-  readonly otherRecords: ChatRecordSummaryV17[];
-  readonly viewerForeign: ChatRecordSummaryV17[];
+  readonly otherRecords: ChatRecordSummaryV18[];
+  readonly viewerForeign: ChatRecordSummaryV18[];
   readonly archiveCalls: MutationCall[];
   readonly deleteCalls: MutationCall[];
   readonly listCallsByHost: Record<string, number>;
@@ -199,8 +204,8 @@ interface RoutingFixture {
 }
 
 function record(
-  overrides: Partial<ChatRecordSummaryV17>,
-): ChatRecordSummaryV17 {
+  overrides: Partial<ChatRecordSummaryV18>,
+): ChatRecordSummaryV18 {
   return {
     chatId: "chat-1",
     ownerUserId: VIEWER_ID,
@@ -218,6 +223,7 @@ function record(
     origin: "own",
     docResident: false,
     evicted: false,
+    publicId: null,
     pendingMove: false,
     ...overrides,
   };
@@ -299,7 +305,7 @@ function withHostId(
   };
 }
 
-function staleViewerReplica(): ChatRecordSummaryV17 {
+function staleViewerReplica(): ChatRecordSummaryV18 {
   return record({
     chatId: REMOTE_CHAT_ID,
     originHostId: REMOTE.hostId,
@@ -310,7 +316,7 @@ function staleViewerReplica(): ChatRecordSummaryV17 {
 
 function deliverStaleList(
   handle: OpenedStoreForTest,
-  rows: readonly ChatRecordSummaryV17[],
+  rows: readonly ChatRecordSummaryV18[],
 ): void {
   const issuedAtSeq = handle.store.getState().peekChatIngestSeq();
   handle.store.getState().applyChatRecords(rows, issuedAtSeq);
@@ -363,7 +369,7 @@ function lastCallHost(messenger: MockHostMessenger<HostRpcRegistry>): string {
 }
 
 function bumpArchived(
-  rows: ChatRecordSummaryV17[],
+  rows: ChatRecordSummaryV18[],
   chatId: string,
   archived: boolean,
 ): void {
@@ -384,10 +390,10 @@ function createRoutingFixture(): RoutingFixture {
       mutations: { retry: false },
     },
   });
-  const localRecords: ChatRecordSummaryV17[] = [];
-  const remoteRecords: ChatRecordSummaryV17[] = [];
-  const otherRecords: ChatRecordSummaryV17[] = [];
-  const viewerForeign: ChatRecordSummaryV17[] = [];
+  const localRecords: ChatRecordSummaryV18[] = [];
+  const remoteRecords: ChatRecordSummaryV18[] = [];
+  const otherRecords: ChatRecordSummaryV18[] = [];
+  const viewerForeign: ChatRecordSummaryV18[] = [];
   const archiveCalls: MutationCall[] = [];
   const deleteCalls: MutationCall[] = [];
   const listCallsByHost: Record<string, number> = {};

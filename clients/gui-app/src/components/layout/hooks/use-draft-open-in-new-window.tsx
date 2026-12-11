@@ -1,3 +1,4 @@
+import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
   prepareLandingDraftSandboxMove,
   type LandingDraftSandboxMove,
@@ -6,7 +7,7 @@ import { withoutTabRecovery } from "@/lib/tab-recovery/history";
 import { useCallback, useMemo } from "react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { LANDING_ROUTE, draftPathname } from "@/lib/routes";
-import { appLogger, describeLogError } from "@/lib/logger";
+import { appLogger } from "@/lib/logger";
 import {
   discardDraftImageHandoff,
   draftHasIngestingImages,
@@ -16,7 +17,12 @@ import {
 import { flushActiveDesktopPerWindowProjection } from "@/lib/windows/per-window-projection-debounce";
 import type { DesktopWindowsBridge } from "@/lib/windows/types";
 import { isRefGroupedInLayout } from "@/components/layout/hooks/use-epic-open-in-new-window";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { sameJsonContent } from "@/stores/home/landing-draft-content";
+import { sameLandingDraftIntro } from "@/stores/home/landing-draft-intro";
+import {
+  useLandingDraftStore,
+  type LandingDraftTab,
+} from "@/stores/home/landing-draft-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
   flushDesktopTabsPersistence,
@@ -36,7 +42,7 @@ export interface DraftNewWindowFlow {
 
 /**
  * A pasted image reaches the store as a hash roughly a debounce after
- * `putImage` settles, so the barrier is bounded by that plus the write itself,
+ * `LandingImageWrite.put` settles, so the barrier is bounded by that plus the write itself,
  * not by anything a user waits on. The cap only exists so a node that never
  * resolves (a store failure whose reclaim already dropped it) cannot wedge the
  * gesture forever.
@@ -70,6 +76,24 @@ function whenDraftImagesSettled(draftId: string): Promise<boolean> {
       resolve(true);
     });
   });
+}
+
+/**
+ * Whether draft `draftId` is a device-only one (New task, New factory) that
+ * still holds exactly what `moved` held: its text and its marker.
+ */
+function stillHoldsMovedDeviceOnlyDraft(
+  draftId: string,
+  moved: LandingDraftTab | undefined,
+): boolean {
+  const draft = useLandingDraftStore
+    .getState()
+    .drafts.find((candidate) => candidate.id === draftId);
+  if (draft?.intro === undefined || moved?.intro === undefined) return false;
+  return (
+    sameJsonContent(draft.content, moved.content) &&
+    sameLandingDraftIntro(draft.intro, moved.intro)
+  );
 }
 
 /**
@@ -140,6 +164,11 @@ export function useDraftOpenInNewWindowFlow(
         sandboxMove = preparation;
         const hashes = draftImageHashes(draft.content);
         await stageDraftImageHandoff(draftId, hashes);
+        // What the new window gets: the row as the flush below projects it,
+        // which the main process hands over when the move IPC arrives.
+        const moved = useLandingDraftStore
+          .getState()
+          .drafts.find((candidate) => candidate.id === draftId);
         const projected = await flushActiveDesktopPerWindowProjection().then(
           () => true,
           () => false,
@@ -179,9 +208,22 @@ export function useDraftOpenInNewWindowFlow(
         // than leaving them where they are.
         const wasActive =
           router.state.location.pathname === draftPathname(draftId);
+        // A device-only draft (New task, New factory) has no mirror row
+        // tying the two windows' copies together: the destination's is the
+        // draft now. A close keeps typed text as a closed draft, which here
+        // would be a second, sendable copy, so it goes, but only while it
+        // holds exactly what was moved. Typed into since (the window can be
+        // slow to open), it is kept closed, as a close keeps it, and nothing
+        // typed is lost, though that leaves two drafts. What the editor still
+        // holds is written to the row first, so it is counted.
+        draftRuntimeRegistry.flush(draftId);
+        const onlyWhatMoved = stillHoldsMovedDeviceOnlyDraft(draftId, moved);
         withoutTabRecovery(() =>
           tabCommandCoordinator.removeMovedDraftAfterConfirmed(draftId),
         );
+        if (onlyWhatMoved) {
+          useLandingDraftStore.getState().deleteDraft(draftId);
+        }
         if (wasActive) {
           void navigate(LANDING_ROUTE);
         }
@@ -192,7 +234,7 @@ export function useDraftOpenInNewWindowFlow(
         .catch((error: unknown) => {
           appLogger.warn("[windows] open draft in new window failed", {
             draftId,
-            error: describeLogError(error),
+            error: loggableDesktopStateIpcError(error),
           });
           // The refusal returns above each clean up their own staging; a THROW
           // is the one path that would otherwise strand the staged bytes in a
@@ -202,7 +244,7 @@ export function useDraftOpenInNewWindowFlow(
             (cleanupError: unknown) => {
               appLogger.warn("[windows] draft-move handoff cleanup failed", {
                 draftId,
-                error: describeLogError(cleanupError),
+                error: loggableDesktopStateIpcError(cleanupError),
               });
             },
           );

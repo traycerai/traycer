@@ -115,12 +115,17 @@ function readyRemoteSession(): FakeRemoteSession {
     subscribeWithParamsProvider: vi.fn(() => {
       throw new Error("refresh must not open a stream subscription");
     }),
+    subscribeWithParamsProviderAtVersion: vi.fn(() => {
+      throw new Error("refresh must not open a stream subscription");
+    }),
     notifyBearerRotated: vi.fn(),
     notifyCloudVerdictChanged: vi.fn(),
     wake: vi.fn(),
     onClosed: () => () => undefined,
     subscribeAvailabilityRecovered: () => () => undefined,
     subscribeReadinessLost: () => () => undefined,
+    isHostAttached: () => !closed,
+    subscribeHostAttached: () => () => undefined,
     getMethodSupport: () => "supported",
     getMethodSchemaVersion: () => ({ major: 1, minor: 0 }),
     subscribeMethodSupport: () => () => undefined,

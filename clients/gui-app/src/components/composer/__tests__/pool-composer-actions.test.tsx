@@ -56,6 +56,7 @@ import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { sandboxQueryKeys } from "@/lib/query-keys";
+import { bindAccountPreferences } from "@/lib/persist/preference-storage";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { createInertSelectionAuthorityClient } from "@traycer-clients/shared/test-fixtures/selection-authority";
@@ -147,6 +148,7 @@ const harness = vi.hoisted(() => {
         ) => Promise<SandboxLifecycleVerbFetchResult>
       >(),
     refreshWakeDirectory: vi.fn(),
+    refreshCreateDirectory: vi.fn(),
     runnerHost: null as IRunnerHost | null,
     toastError: vi.fn(),
     toastWarning: vi.fn(),
@@ -183,7 +185,7 @@ vi.mock("@/lib/host", () => {
   const directory = {
     knownHostIds: () => [],
     getLocalEntry: () => null,
-    refresh: vi.fn(),
+    refresh: harness.refreshCreateDirectory,
     findById: (hostId: string) =>
       harness.entry?.hostId === hostId ? harness.entry : null,
     onChange: (listener: () => void) => {
@@ -243,6 +245,15 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
       sandboxControlUnavailableReason: () => harness.controlUnavailable,
       listSandboxes: harness.listSandboxes,
       runSandboxVerb: harness.runSandboxVerb,
+      chosenSignIn: () => ({
+        identityGeneration: harness.originGeneration,
+        accountGeneration: 0,
+        sessionFamily: null,
+        userId: "viewer",
+      }),
+      signInCurrent: (chosen: { readonly identityGeneration: number }) =>
+        harness.originCurrent &&
+        chosen.identityGeneration === harness.originGeneration,
     },
     directory: {
       findById: (hostId: string) =>
@@ -490,6 +501,7 @@ beforeEach(() => {
     state: null,
   });
   harness.refreshWakeDirectory.mockReset();
+  harness.refreshCreateDirectory.mockReset();
   harness.toastError.mockReset();
   harness.toastWarning.mockReset();
   harness.attachmentMutation = null;
@@ -547,6 +559,12 @@ function teamCreditRefusal(): Extract<
     currentAwakeBurnMcPerHour: null,
     message: null,
   };
+}
+
+/** A Clear in a sibling ends the window's preferences as a rebind does here. */
+function endPreferenceLifetime(): void {
+  bindAccountPreferences({ accountId: "rebound-account", legacyEmail: null });
+  bindAccountPreferences(null);
 }
 
 function publishSandbox(entry: HostDirectoryEntry): void {
@@ -1424,6 +1442,69 @@ describe("PoolComposerActions", () => {
       kind: "computer",
       hostId: "other-computer",
     });
+  });
+
+  it("saves no team pin once the preferences of the click have ended", async () => {
+    acceptCreate(undefined);
+    publishSandbox(sandboxHostEntry(NEW_HOST_ID, { id: "team", name: "Acme" }));
+    renderActions("epic-team");
+    await pressTeam();
+    await waitFor(() =>
+      expect(harness.openTeam).toHaveBeenCalledExactlyOnceWith(NEW_HOST_ID),
+    );
+
+    await changeFixture(endPreferenceLifetime);
+    await changeFixture(() => teamSandboxReady(true));
+
+    expect(harness.place).not.toHaveBeenCalled();
+    expect(harness.closeTeam).toHaveBeenCalledTimes(1);
+    expect(
+      screen
+        .getByRole("button", { name: "Start a sandbox" })
+        .matches(":disabled"),
+    ).toBe(false);
+  });
+
+  it("still lists a sandbox whose create answers after a Clear", async () => {
+    const create = Promise.withResolvers<SandboxCreateFetchResult>();
+    harness.createSandbox.mockReturnValueOnce(create.promise);
+    renderActions("epic-personal");
+    await pressStart();
+
+    await changeFixture(endPreferenceLifetime);
+    await changeFixture(() =>
+      create.resolve({
+        kind: "ok",
+        accepted: {
+          sandboxId: SANDBOX_ID,
+          hostId: NEW_HOST_ID,
+          sandbox: sandboxSummaryFixture({
+            id: SANDBOX_ID,
+            hostId: NEW_HOST_ID,
+            state: "creating",
+          }),
+        },
+      }),
+    );
+
+    expect(harness.refreshCreateDirectory).toHaveBeenCalledOnce();
+    expect(harness.activate).not.toHaveBeenCalled();
+  });
+
+  it("activates no Personal sandbox once the preferences of the click have ended", async () => {
+    vi.useFakeTimers();
+    acceptCreate(undefined);
+    renderActions("epic-personal");
+    await pressStart();
+
+    await changeFixture(endPreferenceLifetime);
+    await changeFixture(() =>
+      publishSandbox(sandboxHostEntry(NEW_HOST_ID, null)),
+    );
+    await advanceClock(0);
+
+    expect(harness.activate).not.toHaveBeenCalled();
+    expect(harness.toastError).not.toHaveBeenCalled();
   });
 
   it("keeps a Team start pending through modal close and reopen, then pins its ready host once", async () => {

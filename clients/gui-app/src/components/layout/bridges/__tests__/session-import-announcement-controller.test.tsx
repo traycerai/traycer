@@ -110,6 +110,7 @@ function readinessController(
     // narrator-owned kind (loading-host) suppresses the toast behind its
     // dead-pointer-events overlay rather than blocking the app from mounting.
     hasBeenDefaultHostReady: true,
+    startPageAwaitingHost: false,
   };
 }
 
@@ -143,7 +144,11 @@ function resetStores(): void {
   window.localStorage.clear();
 }
 
-function lastToastContent(): ReactElement {
+/** The announcement's content, once the claim is won and the toast shows. */
+async function lastToastContent(): Promise<ReactElement> {
+  await waitFor(() => {
+    expect(toastMock).toHaveBeenCalled();
+  });
   const [messageNode] = toastMock.mock.lastCall ?? [];
   if (messageNode === undefined) {
     throw new Error("expected the announcement toast content");
@@ -167,10 +172,12 @@ describe("<SessionImportAnnouncementController />", () => {
     resetStores();
   });
 
-  it("shows once and consumes, so a second mount shows nothing", () => {
+  it("shows once and consumes, so a second mount shows nothing", async () => {
     const { unmount } = render(<SessionImportAnnouncementController />);
 
-    expect(toastMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(toastMock).toHaveBeenCalledTimes(1);
+    });
     expect(
       useFeatureAnnouncementsStore.getState().consumed["session-import"],
     ).toBeDefined();
@@ -196,13 +203,15 @@ describe("<SessionImportAnnouncementController />", () => {
     expect(toastMock).not.toHaveBeenCalled();
   });
 
-  it("shows for a user who finished onboarding before the feature existed", () => {
+  it("shows for a user who finished onboarding before the feature existed", async () => {
     // The whole point of the toast: an older install has a completion
     // stamp and no `session-import` record, since the id did not exist.
     useOnboardingStore.setState({ completedAt: 1, step: 0 });
     render(<SessionImportAnnouncementController />);
 
-    expect(toastMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(toastMock).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("does not show once the wizard has been met on another surface", () => {
@@ -212,7 +221,7 @@ describe("<SessionImportAnnouncementController />", () => {
     expect(toastMock).not.toHaveBeenCalled();
   });
 
-  it("holds while the tour is open, then shows when it closes", () => {
+  it("holds while the tour is open, then shows when it closes", async () => {
     useOnboardingTourOpenStore.getState().setOpen(true);
     render(<SessionImportAnnouncementController />);
 
@@ -222,10 +231,12 @@ describe("<SessionImportAnnouncementController />", () => {
       useOnboardingTourOpenStore.getState().setOpen(false);
     });
 
-    expect(toastMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(toastMock).toHaveBeenCalledTimes(1);
+    });
   });
 
-  it("does not claim while the move ask holds, then shows and claims on release", () => {
+  it("does not claim while the move ask holds, then shows and claims on release", async () => {
     moveAskHoldMock.value = true;
     const { rerender } = render(<SessionImportAnnouncementController />);
 
@@ -237,16 +248,20 @@ describe("<SessionImportAnnouncementController />", () => {
     moveAskHoldMock.value = false;
     rerender(<SessionImportAnnouncementController />);
 
-    expect(toastMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(toastMock).toHaveBeenCalledTimes(1);
+    });
     expect(
       useFeatureAnnouncementsStore.getState().consumed["session-import"],
     ).toBeDefined();
   });
 
-  it("keeps a shown announcement up when the move ask begins", () => {
+  it("keeps a shown announcement up when the move ask begins", async () => {
     const { rerender } = render(<SessionImportAnnouncementController />);
 
-    expect(toastMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(toastMock).toHaveBeenCalledTimes(1);
+    });
     moveAskHoldMock.value = true;
     rerender(<SessionImportAnnouncementController />);
 
@@ -255,7 +270,7 @@ describe("<SessionImportAnnouncementController />", () => {
     );
   });
 
-  it("holds while the first-task guide is active, then shows when it ends", () => {
+  it("holds while the first-task guide is active, then shows when it ends", async () => {
     useFirstTaskGuideStore.getState().activate();
     render(<SessionImportAnnouncementController />);
 
@@ -265,13 +280,17 @@ describe("<SessionImportAnnouncementController />", () => {
       useFirstTaskGuideStore.getState().dismiss();
     });
 
-    expect(toastMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(toastMock).toHaveBeenCalledTimes(1);
+    });
   });
 
-  it("takes the toast down if the first-task guide activates under it", () => {
+  it("takes the toast down if the first-task guide activates under it", async () => {
     render(<SessionImportAnnouncementController />);
 
-    expect(toastMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(toastMock).toHaveBeenCalledTimes(1);
+    });
 
     act(() => {
       useFirstTaskGuideStore.getState().activate();
@@ -282,12 +301,12 @@ describe("<SessionImportAnnouncementController />", () => {
     );
   });
 
-  it("titles the announcement by what it does", () => {
+  it("titles the announcement by what it does", async () => {
     render(<SessionImportAnnouncementController />);
-    render(<>{lastToastContent()}</>);
+    render(<>{await lastToastContent()}</>);
 
     expect(
-      screen.getByText("Import chats from other coding agents"),
+      screen.getByText("Import sessions from other coding agents"),
     ).toBeTruthy();
     expect(screen.queryByText("Bring your work with you")).toBeNull();
   });
@@ -314,7 +333,7 @@ describe("<SessionImportAnnouncementController />", () => {
     });
   });
 
-  it("holds while no stream client is live, then shows once one is, without claiming early", () => {
+  it("holds while no stream client is live, then shows once one is, without claiming early", async () => {
     streamLiveMock.value = false;
     const { rerender } = render(<SessionImportAnnouncementController />);
 
@@ -326,10 +345,12 @@ describe("<SessionImportAnnouncementController />", () => {
     streamLiveMock.value = true;
     rerender(<SessionImportAnnouncementController />);
 
-    expect(toastMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(toastMock).toHaveBeenCalledTimes(1);
+    });
   });
 
-  it("holds while support is still unknown, then shows once negotiated, without claiming early", () => {
+  it("holds while support is still unknown, then shows once negotiated, without claiming early", async () => {
     // Before the handshake `available` already reads true (unknown is not
     // unsupported), which is exactly the window a permanent claim must not
     // fire in: against an older host the toast would be dismissed a render
@@ -345,18 +366,22 @@ describe("<SessionImportAnnouncementController />", () => {
     scanSupportMock.value = "supported";
     rerender(<SessionImportAnnouncementController />);
 
-    expect(toastMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(toastMock).toHaveBeenCalledTimes(1);
+    });
   });
 
-  it("the primary action opens the import dialog in place and dismisses the toast", () => {
+  it("the primary action opens the import dialog in place and dismisses the toast", async () => {
     render(<SessionImportAnnouncementController />);
-    expect(toastMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(toastMock).toHaveBeenCalledTimes(1);
+    });
     expect(screen.queryByTestId("session-import-dialog")).toBeNull();
 
     // The toast body renders outside the controller's tree (sonner owns
     // it), so it is mounted beside the controller here; its button reaches
     // the controller through the closure it was created with.
-    render(<>{lastToastContent()}</>);
+    render(<>{await lastToastContent()}</>);
     fireEvent.click(screen.getByRole("button", { name: "Import work…" }));
 
     expect(toastMock.dismiss).toHaveBeenCalledWith(
@@ -368,7 +393,7 @@ describe("<SessionImportAnnouncementController />", () => {
     expect(screen.queryByTestId("session-import-dialog")).toBeNull();
   });
 
-  it("does not show when another window already claimed the announcement", () => {
+  it("does not show when another window already claimed the announcement", async () => {
     // Written straight into localStorage, as another renderer's own
     // claim()/consume() would have - never through THIS window's store.
     window.localStorage.setItem(
@@ -382,15 +407,19 @@ describe("<SessionImportAnnouncementController />", () => {
 
     render(<SessionImportAnnouncementController />);
 
+    // The claim is decided against the stored record and lost; its answer
+    // adopts the other window's record, and nothing shows.
+    await waitFor(() => {
+      expect(
+        useFeatureAnnouncementsStore.getState().consumed["session-import"],
+      ).toBe(123);
+    });
     expect(toastMock).not.toHaveBeenCalled();
-    expect(
-      useFeatureAnnouncementsStore.getState().consumed["session-import"],
-    ).toBe(123);
   });
 
-  it("Later dismisses and the announcement stays consumed", () => {
+  it("Later dismisses and the announcement stays consumed", async () => {
     render(<SessionImportAnnouncementController />);
-    const { unmount } = render(<>{lastToastContent()}</>);
+    const { unmount } = render(<>{await lastToastContent()}</>);
 
     fireEvent.click(screen.getByRole("button", { name: "Later" }));
     expect(toastMock.dismiss).toHaveBeenCalledWith(
@@ -403,9 +432,11 @@ describe("<SessionImportAnnouncementController />", () => {
     expect(toastMock).not.toHaveBeenCalled();
   });
 
-  it("dismisses the toast once the tour opens after it showed", () => {
+  it("dismisses the toast once the tour opens after it showed", async () => {
     render(<SessionImportAnnouncementController />);
-    expect(toastMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(toastMock).toHaveBeenCalledTimes(1);
+    });
 
     act(() => {
       useOnboardingTourOpenStore.getState().setOpen(true);
@@ -416,9 +447,11 @@ describe("<SessionImportAnnouncementController />", () => {
     );
   });
 
-  it("dismisses the toast once availability flips to false after it showed", () => {
+  it("dismisses the toast once availability flips to false after it showed", async () => {
     const { rerender } = render(<SessionImportAnnouncementController />);
-    expect(toastMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(toastMock).toHaveBeenCalledTimes(1);
+    });
 
     sessionImportAvailableMock.value = false;
     rerender(<SessionImportAnnouncementController />);
@@ -428,12 +461,14 @@ describe("<SessionImportAnnouncementController />", () => {
     );
   });
 
-  it("does NOT dismiss the toast when only a transient gate closes over it", () => {
+  it("does NOT dismiss the toast when only a transient gate closes over it", async () => {
     const harness = renderWithReadiness(
       <SessionImportAnnouncementController />,
       READY_READINESS,
     );
-    expect(toastMock).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(toastMock).toHaveBeenCalledTimes(1);
+    });
 
     // The narrator and a stream drop are transient - a toast under a dialog
     // is inert rather than wrong, and a reconnect brings the host back. They

@@ -1,4 +1,12 @@
-import { HOST_RESTARTING_FATAL_CODE } from "@traycer/protocol/framework/ws-protocol";
+import { mintLocalSessionGrant } from "./create-local-open-auth";
+import {
+  guardHostDispatch,
+  hostDispatchIsCurrent,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
+import {
+  CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1,
+  HOST_RESTARTING_FATAL_CODE,
+} from "@traycer/protocol/framework/ws-protocol";
 import {
   localShutdownRefusalSource,
   localShutdownResponseRefusal,
@@ -9,6 +17,7 @@ import {
   SESSION_GRANT_REQUIRED,
   isLocalAdmissionFatal,
   teamMembershipUnavailable,
+  type LocalSessionGrantProvision,
 } from "./local-open-auth";
 import type {
   MethodVersionRegistry,
@@ -46,6 +55,7 @@ import {
   markReleasedSignInRefusal,
   signInMayBeWritten,
   type HostInstance,
+  type InvitationMark,
   type SignInAuthority,
   type SignInRecovery,
   type SignInRefusal,
@@ -98,6 +108,7 @@ import type {
 import { whenDialStarted } from "@traycer/protocol/host-transport/websocket";
 import {
   CLIENT_CAPABILITY_EPIC_WRITE_PATH_V1,
+  CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1,
   checkCompatibility,
   hostFrameSchema,
   toClientHandshakeIdentity,
@@ -197,6 +208,7 @@ const SUSPENSION_OVERSHOOT_TOLERANCE_MS = 1_000;
  */
 const LOCAL_UNARY_OPEN_CAPABILITIES: readonly string[] = [
   CLIENT_CAPABILITY_EPIC_WRITE_PATH_V1,
+  CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1,
   UNARY_CAPABILITY_PERSISTENT_SESSION,
   UNARY_CAPABILITY_SHUTDOWN_REFUSAL,
   UNARY_CAPABILITY_GRACEFUL_SHUTDOWN,
@@ -210,6 +222,7 @@ const LOCAL_UNARY_OPEN_CAPABILITIES: readonly string[] = [
  */
 const LOCAL_UNARY_ONE_SHOT_CAPABILITIES: readonly string[] = [
   CLIENT_CAPABILITY_EPIC_WRITE_PATH_V1,
+  CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1,
   UNARY_CAPABILITY_SHUTDOWN_REFUSAL,
   UNARY_CAPABILITY_GRACEFUL_SHUTDOWN,
 ];
@@ -286,6 +299,8 @@ export interface WsRpcClientOptions<Registry extends VersionedRpcRegistry> {
    * it is a construction dependency rather than something resolved per call.
    */
   readonly clientIdentity: FirstPartyClientIdentity;
+  readonly previousAccountAuth?: PreviousAccountAuth | undefined;
+  readonly showsLocalRecordStalled?: boolean;
   /** An update call to a released peer can advertise its frozen floor on a one-shot open. */
   readonly oneShotOpenManifest?: ConnectionManifest;
   readonly localOpenAuth?: LocalOpenAuth;
@@ -411,6 +426,19 @@ const lostToReplacedProcess = new WeakSet<HostRpcError>();
  */
 class SignInWithdrawnError extends Error {}
 
+type PreviousAccountAuth = (authority: HostRequestAuthority) => {
+  readonly authnBaseUrl: string;
+  readonly bearer: OpenFrameBearerSource;
+} | null;
+
+type PreviousAccountOpen =
+  | { readonly kind: "probe" }
+  | {
+      readonly kind: "invited";
+      readonly invitation: InvitationMark;
+      readonly token: string | null;
+    };
+
 interface FreshSocketRequest<
   Registry extends VersionedRpcRegistry,
   Method extends keyof Registry & string,
@@ -418,6 +446,7 @@ interface FreshSocketRequest<
   readonly kind: "request";
   readonly method: Method;
   readonly params: RequestOfMethod<Registry, Method>;
+  readonly previousAccountOpen?: PreviousAccountOpen;
 }
 
 interface FreshSocketCapabilityCheck {
@@ -517,6 +546,8 @@ export class WsRpcClient<
   private readonly clientIdentity: ClientHandshakeIdentity;
   private readonly oneShotOpenManifest: ConnectionManifest | undefined;
   private readonly sessions = new LocalUnarySessionDirectory<Registry>();
+  private readonly previousAccountAuth: PreviousAccountAuth | undefined;
+  private readonly showsLocalRecordStalled: boolean;
   private readonly localOpenAuth: LocalOpenAuth | undefined;
   /** The only door this client answers to: an answer from a host instance that is no longer current reaches none. */
   private readonly door: InstanceDoor | null;
@@ -578,6 +609,8 @@ export class WsRpcClient<
   private readonly heldHostBearerFor: WsRpcClientOptions<Registry>["heldHostBearerFor"];
 
   constructor(options: WsRpcClientOptions<Registry>) {
+    this.previousAccountAuth = options.previousAccountAuth;
+    this.showsLocalRecordStalled = options.showsLocalRecordStalled === true;
     this.localOpenAuth = options.localOpenAuth;
     this.hostBearerFor = options.hostBearerFor;
     this.runningHostMintFor = options.runningHostMintFor;
@@ -717,6 +750,18 @@ export class WsRpcClient<
     responseTimeoutMs: number,
     options: HostRequestOptions,
   ): Promise<ResponseOfMethod<Registry, Method>> {
+    if (method === "host.previousAccount.remove")
+      options = { ...options, idempotencyKey: null };
+    if (
+      isPreviousAccountMethod(method) &&
+      (this.previousAccountAuth?.(options.authority) ?? null) !== null
+    )
+      return this.requestPreviousAccount(
+        method,
+        params,
+        responseTimeoutMs,
+        options,
+      );
     const registrationDeadline = Date.now() + responseTimeoutMs;
     const registration: { abort: ComposedRequestAbort | null } = {
       abort: null,
@@ -732,6 +777,10 @@ export class WsRpcClient<
           registration.abort = composeRequestAbort(
             options.authority.abortSignal,
             remaining,
+          );
+          // The retries dispatch under this signal, so it carries the caller's check.
+          guardHostDispatch(registration.abort.signal, () =>
+            hostDispatchIsCurrent(options.authority.abortSignal),
           );
           this.registrationDeadlineSignals.set(registration.abort.signal, {
             caller: options.authority.abortSignal,
@@ -1186,6 +1235,112 @@ export class WsRpcClient<
     }
   }
 
+  private async requestPreviousAccount<Method extends keyof Registry & string>(
+    method: Method,
+    params: RequestOfMethod<Registry, Method>,
+    responseTimeoutMs: number,
+    options: HostRequestOptions,
+  ): Promise<ResponseOfMethod<Registry, Method>> {
+    const { authority } = options;
+    const requestId = this.requestIdProvider();
+    const open = (previousAccountOpen: PreviousAccountOpen) =>
+      this.requestOnFreshSocket(
+        { kind: "request", method, params, previousAccountOpen },
+        responseTimeoutMs,
+        { ...options, idempotencyKey: null },
+        requestId,
+        null,
+        "",
+      );
+
+    try {
+      return await open({ kind: "probe" });
+    } catch (cause) {
+      if (!(cause instanceof HostRpcError) || cause.fatalDetails === null)
+        throw cause;
+      const instance = this.refusedBy.get(cause);
+      const auth = this.previousAccountAuth?.(authority) ?? null;
+      if (
+        instance === undefined ||
+        !this.releasedHosts.isCurrent(instance) ||
+        auth === null
+      )
+        throw cause;
+
+      // A ready team computer refuses the tokenless maintenance probe; its ordinary read uses a host token.
+      if (
+        method === "host.previousAccount.read" &&
+        cause.fatalDetails.doorReason === "not_admitted" &&
+        !mayHaveReachedHost(cause) &&
+        this.hostBearerFor !== undefined
+      ) {
+        const bearer = await raceRequestAbort(
+          this.hostBearerFor(
+            authority.endpoint.hostId,
+            authority.bearer,
+            true,
+            authority.abortSignal,
+          ),
+          authority.abortSignal,
+        );
+        if (bearer === null || !this.releasedHosts.isCurrent(instance))
+          throw cause;
+        return this.requestOnFreshSocket(
+          { kind: "request", method, params },
+          responseTimeoutMs,
+          { ...options, authority: { ...authority, bearer } },
+          requestId,
+          null,
+          "",
+        );
+      }
+
+      const invitation = this.releasedHosts.invitationHeard(instance);
+      let token: string | null = null;
+      if (cause.fatalDetails.code === SESSION_GRANT_REQUIRED) {
+        const signal = authority.abortSignal;
+        // A transport that drops the signal would still send an aborted mint.
+        if (signal.aborted) throw signal.reason;
+        const mint = await raceRequestAbort(
+          mintLocalSessionGrant(
+            {
+              authnBaseUrl: auth.authnBaseUrl,
+              cloudAuthorized: () => authority.cloudAuthorized?.() ?? true,
+            },
+            authority.endpoint.hostId,
+            auth.bearer,
+            signal,
+          ),
+          signal,
+        ).catch((error: unknown): LocalSessionGrantProvision => {
+          if (signal.aborted) throw error;
+          return { kind: "unavailable" };
+        });
+        if (mint.kind === "ok" && mint.token.length > 0) {
+          token = mint.token;
+        } else {
+          throw hostFatalError(
+            {
+              kind: "fatalError",
+              details:
+                mint.kind === "refused"
+                  ? mint.fatal
+                  : ((mint.kind === "unavailable"
+                      ? mint.retryCause
+                      : undefined) ?? teamMembershipUnavailable()),
+            },
+            requestId,
+            method,
+            "beforeRequest",
+          );
+        }
+      } else if (cause.fatalDetails.doorReason !== "owner_sign_in") {
+        throw cause;
+      }
+      return open({ kind: "invited", invitation, token });
+    }
+  }
+
   private async withHostBearer(
     hostBearerFor: NonNullable<WsRpcClientOptions<Registry>["hostBearerFor"]>,
     options: HostRequestOptions,
@@ -1572,6 +1727,8 @@ export class WsRpcClient<
     sessionKey: string,
   ): Promise<ResponseOfMethod<Registry, Method> | void> {
     const method = operation.kind === "request" ? operation.method : "open";
+    const previousAccount =
+      operation.kind === "request" ? operation.previousAccountOpen : undefined;
     const { idempotencyKey, authority } = options;
     const selected = authority.endpoint;
     const admissionRevision =
@@ -1607,6 +1764,7 @@ export class WsRpcClient<
       requestId,
       method,
       settleUnpublished,
+      previousAccount !== undefined,
     );
 
     let session: Session | null = null;
@@ -1641,13 +1799,15 @@ export class WsRpcClient<
       const openManifest = this.oneShotOpenManifest ?? clientManifest.manifest;
       const probe = this.probeAuthorities.has(authority);
       const usesSessionGrant =
+        previousAccount === undefined &&
         !(
           probe &&
           this.releasedHosts
             .currentInstance(selected.hostId)
             .registrationFor?.(authority.bearer.identity.userId)?.pending ===
             true
-        ) && this.localOpenAuth?.requiresSessionGrant(selected.hostId) === true;
+        ) &&
+        this.localOpenAuth?.requiresSessionGrant(selected.hostId) === true;
       let sessionGrant: string | null = null;
       if (usesSessionGrant && this.localOpenAuth !== undefined) {
         const readiness = await this.localOpenAuth.ensureMemberReady(
@@ -1743,26 +1903,45 @@ export class WsRpcClient<
         throw new SignInWithdrawnError();
       // A queued dial must still belong to its bearer lease at OPEN, even
       // when the wire token is the grant minted before socket construction.
-      const liveBearer = extractBearerOrThrowRpcError(
-        authority.bearer,
-        requestId,
-        method,
-      );
-      const token = sessionGrant ?? liveBearer;
+      const heldAuth =
+        previousAccount?.kind === "invited"
+          ? (this.previousAccountAuth?.(authority) ?? null)
+          : null;
+      if (
+        previousAccount?.kind === "invited" &&
+        (heldAuth === null ||
+          this.releasedHosts.invitationWithdrawn(previousAccount.invitation))
+      )
+        throw noHostTokenError(requestId, method);
+      const liveBearer =
+        previousAccount?.kind === "probe"
+          ? NO_HOST_TOKEN_PROBE
+          : extractBearerOrThrowRpcError(
+              heldAuth?.bearer ?? authority.bearer,
+              requestId,
+              method,
+            );
+      const token =
+        (previousAccount?.kind === "invited" ? previousAccount.token : null) ??
+        sessionGrant ??
+        liveBearer;
+      const openCapabilities =
+        publish === null
+          ? LOCAL_UNARY_ONE_SHOT_CAPABILITIES
+          : LOCAL_UNARY_OPEN_CAPABILITIES;
 
       session.send({
         kind: "open",
         // Read again after the dial, which may have waited for a slot
         // (`ws-dial-gate.ts`) with no bound of its own: the bearer can rotate
         // or expire meanwhile. `prepareDiscoveryOpen` still reads it first,
-        // so a call with no bearer fails before it dials.
+        // so an ordinary call with no bearer fails before it dials.
         token,
         manifest: openManifest,
         optionalManifest: clientManifest.optionalManifest,
-        capabilities:
-          publish === null
-            ? LOCAL_UNARY_ONE_SHOT_CAPABILITIES
-            : LOCAL_UNARY_OPEN_CAPABILITIES,
+        capabilities: this.showsLocalRecordStalled
+          ? [...openCapabilities, CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1]
+          : openCapabilities,
         clientIdentity: this.clientIdentity,
         // Additive and needs no negotiation to send: an older host's copy of
         // the open-frame schema strips the key (zod objects are non-strict) and
@@ -1787,6 +1966,13 @@ export class WsRpcClient<
       }
 
       if (ackFrame.kind === "fatalError") {
+        if (previousAccount !== undefined) {
+          const error = openingFatalError(ackFrame, requestId, method);
+          this.refusedBy.set(error, instance);
+          if (ackFrame.details.code === HOST_RESTARTING_FATAL_CODE)
+            this.door?.refused(ackFrame.details, instance);
+          throw error;
+        }
         // A refusal from a process instance this host has since left marks
         // nothing, plans nothing and reports nothing: the call fails with it.
         // The memory and the door drop it themselves; `live` gates what this
@@ -1817,7 +2003,7 @@ export class WsRpcClient<
           live &&
           isReleasedHostTokenRefusal(ackFrame.details) &&
           this.signInAuthorities.has(authority);
-        const named = reason !== "absent";
+        const named = reason !== "absent" && reason !== "local_record_stalled";
         if (named)
           this.releasedHosts.refusedNamingReason(
             instance,
@@ -1851,12 +2037,13 @@ export class WsRpcClient<
         // Reported once the sign-in, or its refresh, cannot answer it; never
         // for the probe, which carried no credential of the person's.
         if (
-          !releasedWay &&
-          !signInRefused &&
-          !probe &&
-          !ownerSignInRefused &&
-          !invitedSignInRefusedBare &&
-          !heldRefused
+          ackFrame.details.code === HOST_RESTARTING_FATAL_CODE ||
+          (!releasedWay &&
+            !signInRefused &&
+            !probe &&
+            !ownerSignInRefused &&
+            !invitedSignInRefusedBare &&
+            !heldRefused)
         )
           this.door?.refused(ackFrame.details, instance);
         if (
@@ -1898,6 +2085,8 @@ export class WsRpcClient<
         }
         throw error;
       }
+      if (previousAccount?.kind === "probe")
+        throw noHostTokenError(requestId, method);
       if (ackFrame.kind !== "openAck") {
         throw new HostRpcError({
           code: "RPC_ERROR",
@@ -1922,13 +2111,17 @@ export class WsRpcClient<
         });
       }
       if (
+        previousAccount === undefined &&
         !this.signInAuthorities.has(authority) &&
         !this.probeAuthorities.has(authority) &&
         !this.ownerSignInAuthorities.has(authority)
       )
         this.releasedHosts.hostTokenAdmitted(instance);
-      else instance.registrationSettled?.();
-      const release = this.door?.admitted(instance);
+      else if (previousAccount === undefined) instance.registrationSettled?.();
+      const release =
+        previousAccount === undefined
+          ? this.door?.admitted(instance)
+          : undefined;
       if (release !== undefined) session.whenEnded(release);
       if (usesSessionGrant)
         this.localOpenAuth?.noteAdmitted(selected.hostId, authority.bearer);
@@ -2153,6 +2346,7 @@ export class WsRpcClient<
         });
       }
 
+      throwIfAuthorityAborted(authority, requestId, method);
       const methodRegistry = this.registry[method] as MethodVersionRegistry;
       if (hostCanonical === undefined) {
         return await executeUnavailableMethodDegrade(
@@ -2969,14 +3163,20 @@ function openSession(options: SessionOptions): Session {
   let opened = false;
   let closed = false;
   /**
-   * Set by `onerror` when it fires before the socket ever opened. Under Blink
-   * a pre-open `error` event is followed by the awaiting caller's `finally`
-   * closing this session (setting `closed = true`) in the microtask
-   * checkpoint, and only THEN does `close` fire - so by the time `onclose`
-   * reads `closed` for `selfInitiated`, it is true even though the caller's
-   * teardown was itself downstream of a genuine refusal, not the cause of it.
-   * Without this flag that refusal is reported as `indeterminate` and
-   * silently dropped from death detection.
+   * Set by `onerror` when it fires before the socket ever opened AND before
+   * this client closed it. Under Blink a pre-open `error` event is followed by
+   * the awaiting caller's `finally` closing this session (setting
+   * `closed = true`) in the microtask checkpoint, and only THEN does `close`
+   * fire - so by the time `onclose` reads `closed` for `selfInitiated`, it is
+   * true even though the caller's teardown was itself downstream of a genuine
+   * refusal, not the cause of it. Without this flag that refusal is reported
+   * as `indeterminate` and silently dropped from death detection.
+   *
+   * The reverse order is never a refusal: closing a socket whose handshake is
+   * still pending makes the platform fail it, which fires `error` and then
+   * `close` (Blink, and the Node `ws` client alike). That error is the echo of
+   * our own `close()`/`abort()`, so an error arriving once `closed` is set
+   * says nothing about the host.
    */
   let erroredBeforeOpen = false;
   /**
@@ -3449,7 +3649,7 @@ function openSession(options: SessionOptions): Session {
   };
 
   socket.onerror = (event: WebSocketErrorEvent) => {
-    if (!opened) {
+    if (!opened && !closed) {
       erroredBeforeOpen = true;
     }
     if (multiplex !== null) {
@@ -3493,10 +3693,11 @@ function openSession(options: SessionOptions): Session {
     }
     if (!opened) {
       // `erroredBeforeOpen` overrides `selfInitiated`: an `error` event ahead
-      // of `close` is itself the refusal, and the caller's `finally`-driven
-      // `close()` that intervenes before this handler runs is a downstream
-      // reaction to it, not an independent teardown - see the flag's comment
-      // above the declaration.
+      // of our own close is itself the refusal, and the caller's
+      // `finally`-driven `close()` that intervenes before this handler runs is
+      // a downstream reaction to it, not an independent teardown. An error
+      // that followed our close never sets it - see the flag's comment above
+      // the declaration.
       reportDialOutcome(
         erroredBeforeOpen || !selfInitiated ? "refusal" : "indeterminate",
       );
@@ -3854,11 +4055,19 @@ function answersWrittenRequest(frame: HostFrame, requestId: string): boolean {
   );
 }
 
+export function isPreviousAccountMethod(method: string): boolean {
+  return (
+    method === "host.previousAccount.read" ||
+    method === "host.previousAccount.remove"
+  );
+}
+
 function prepareDiscoveryOpen(
   authority: HostRequestAuthority,
   requestId: string,
   method: string,
   settleUnpublished: (cause: unknown) => void,
+  previousAccount: boolean,
 ): { readonly websocketUrl: string } {
   try {
     throwIfAuthorityAborted(authority, requestId, method);
@@ -3872,7 +4081,8 @@ function prepareDiscoveryOpen(
         fatalDetails: null,
       });
     }
-    extractBearerOrThrowRpcError(authority.bearer, requestId, method);
+    if (!previousAccount)
+      extractBearerOrThrowRpcError(authority.bearer, requestId, method);
     return { websocketUrl };
   } catch (cause) {
     settleUnpublished(cause);
@@ -3885,7 +4095,10 @@ function throwIfAuthorityAborted(
   requestId: string,
   method: string,
 ): void {
-  if (!authority.abortSignal.aborted) {
+  if (
+    !authority.abortSignal.aborted &&
+    hostDispatchIsCurrent(authority.abortSignal)
+  ) {
     return;
   }
   throw new HostRequestAbortedError({

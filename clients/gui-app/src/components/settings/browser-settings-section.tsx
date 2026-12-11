@@ -1,3 +1,4 @@
+import { loggableIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
   useEffect,
   useId,
@@ -352,7 +353,7 @@ async function confirmedByMain(
 ): Promise<boolean> {
   return request.catch((cause: unknown) => {
     appLogger.warn(failureMessage, {
-      cause: cause instanceof Error ? cause.message : String(cause),
+      cause: loggableIpcError(cause),
     });
     return false;
   });
@@ -435,7 +436,7 @@ function SavedWebsiteSessionsRow(props: {
     return (
       <SavedWebsiteSessionsState
         status="Locked"
-        message="Connect this desktop to unlock saved website sessions. If this computer has no system keyring, Traycer cannot encrypt them here, so they stay locked and nothing new is saved."
+        message="Connect this desktop to unlock saved website sessions."
         onRetry={null}
         onRemoveAll={removeAll}
       />

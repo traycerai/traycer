@@ -4,6 +4,9 @@ import {
   browserScreencastV20,
   browserScreencastV21,
   browserScreencastV22,
+  browserScreencastV23,
+  browserScreencastV24,
+  browserScreencastV25,
   browserSessionsClientFrameSchema,
   browserSessionsOpenRequestSchema,
   browserSessionsServerFrameSchema,
@@ -11,6 +14,10 @@ import {
   browserSessionsV21,
   browserSessionsV22,
   browserSessionsV23,
+  browserSessionsV24,
+  browserSessionsV25,
+  browserSessionsV26,
+  browserSessionsV27,
 } from "@traycer/protocol/host/browser/contracts";
 import {
   browserScreencastOpenRequestSchemaV10,
@@ -81,15 +88,72 @@ describe("browser stream majors", () => {
     expect(Object.keys(screencast).sort()).toEqual(["1", "2"]);
     expect(sessions[1].versions[0]?.contract).toBe(browserSessionsV10);
     expect(sessions[2].versions[0]?.contract).toBe(browserSessionsV20);
-    expect(sessions[2].latestMinor).toBe(3);
+    expect(sessions[2].latestMinor).toBe(7);
     expect(sessions[2].versions[1]?.contract).toBe(browserSessionsV21);
     expect(sessions[2].versions[2]?.contract).toBe(browserSessionsV22);
     expect(sessions[2].versions[3]?.contract).toBe(browserSessionsV23);
+    expect(sessions[2].versions[4]?.contract).toBe(browserSessionsV24);
+    expect(sessions[2].versions[5]?.contract).toBe(browserSessionsV25);
+    expect(sessions[2].versions[6]?.contract).toBe(browserSessionsV26);
+    expect(sessions[2].versions[7]?.contract).toBe(browserSessionsV27);
     expect(screencast[1].versions[0]?.contract).toBe(browserScreencastV10);
     expect(screencast[2].versions[0]?.contract).toBe(browserScreencastV20);
-    expect(screencast[2].latestMinor).toBe(2);
+    expect(screencast[2].latestMinor).toBe(5);
     expect(screencast[2].versions[1]?.contract).toBe(browserScreencastV21);
     expect(screencast[2].versions[2]?.contract).toBe(browserScreencastV22);
+    expect(screencast[2].versions[3]?.contract).toBe(browserScreencastV23);
+    expect(screencast[2].versions[4]?.contract).toBe(browserScreencastV24);
+    expect(screencast[2].versions[5]?.contract).toBe(browserScreencastV25);
+  });
+
+  it("keeps text-focus frames at screencast 2.4", () => {
+    const frames = [
+      {
+        kind: "textFocusReady",
+        hasBinaryPayload: false,
+        supported: true,
+      },
+      {
+        kind: "textFocus",
+        hasBinaryPayload: false,
+        armEpoch: 1,
+        documentRevision: 2,
+        settledTapId: 3,
+        editable: true,
+      },
+    ];
+    for (const frame of frames) {
+      expect(
+        browserScreencastV24.serverFrameSchema.safeParse(frame).success,
+      ).toBe(true);
+      expect(
+        browserScreencastV23.serverFrameSchema.safeParse(frame).success,
+      ).toBe(false);
+    }
+    const taggedRelease = {
+      kind: "pointer",
+      hasBinaryPayload: false,
+      armEpoch: 1,
+      seq: 2,
+      type: "up",
+      castSequence: 4,
+      viewportEpoch: null,
+      normalizedX: 0.5,
+      normalizedY: 0.5,
+      button: "left",
+      buttons: 0,
+      modifiers: 0,
+      clickCount: 1,
+      deltaX: 0,
+      deltaY: 0,
+      focusTapId: 9,
+    };
+    expect(
+      browserScreencastV24.clientFrameSchema.safeParse(taggedRelease).success,
+    ).toBe(true);
+    expect(
+      browserScreencastV23.clientFrameSchema.safeParse(taggedRelease).success,
+    ).toBe(false);
   });
 
   it("addresses the sessions open by epicId at 1.0 and by scope at 2.0", () => {

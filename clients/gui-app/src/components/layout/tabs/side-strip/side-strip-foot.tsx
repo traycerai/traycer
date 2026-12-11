@@ -1,8 +1,6 @@
 import { useState, type ComponentPropsWithRef, type ReactNode } from "react";
 import { ChevronsUpDown, LogIn } from "lucide-react";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import type { HostLeaseStatus } from "@traycer-clients/shared/host-selection/selection-authority-contract";
-import type { HostStatusCrossHostMessaging } from "@traycer/protocol/host/status/contracts";
 import { UserMenu, UserMenuAvatar } from "@/components/auth/user-menu";
 import { AppUpdateHeaderButton } from "@/components/layout/header/app-update-button";
 import {
@@ -30,10 +28,15 @@ import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import { cn } from "@/lib/utils";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import { showsAccountMenu, useAuthStore } from "@/stores/auth/auth-store";
 import { useHostDoorState } from "@/stores/host/host-door-state-store";
 import type { SideTabRowVariant } from "./side-tab-row";
 import { NavRowButton } from "./side-strip-nav-rows";
+import {
+  HOST_HEALTH_WORD,
+  hostHealthOf,
+  type HostHealth,
+} from "./side-strip-host-health";
 import {
   SIDE_STRIP_ACCOUNT_ROW_CLASS,
   SIDE_STRIP_FOOT_CLASS,
@@ -157,12 +160,12 @@ function useRegionDrawn(regionId: "usageLimits" | "resourceMonitor"): boolean {
   return shown || ghost;
 }
 
-function SideStripAccount(props: {
+export function SideStripAccount(props: {
   readonly variant: SideTabRowVariant;
 }): ReactNode {
   const profile = useAuthStore((state) => state.profile);
-  const isSignedIn = useAuthStore((state) => state.status === "signed-in");
-  if (!isSignedIn || profile === null) {
+  const showAccount = useAuthStore(showsAccountMenu);
+  if (!showAccount || profile === null) {
     return props.variant === "collapsed" ? (
       <RailSignIn />
     ) : (
@@ -185,6 +188,31 @@ function SideStripAccount(props: {
         />
       }
     />
+  );
+}
+
+/**
+ * The line under the account in the phone's drawer: the host the app works
+ * on, and whether the window reaches it. Nothing while there is no host.
+ */
+export function SideStripHostStatus(): ReactNode {
+  const host = useAccountHostReading();
+  if (host.hostName === null) return null;
+  return (
+    <div
+      data-testid="side-strip-host-status"
+      className="flex min-w-0 items-center gap-2.5 border-t border-border px-2 pt-1.5 text-ui-xs text-muted-foreground"
+    >
+      <span className="min-w-0 truncate">{host.hostName}</span>
+      <span aria-hidden className="min-w-0 flex-1" />
+      <span className="flex shrink-0 items-center gap-1.5">
+        <span
+          aria-hidden
+          className={cn("size-1.5 rounded-full", HOST_HEALTH_FILL[host.health])}
+        />
+        {HOST_HEALTH_WORD[host.health]}
+      </span>
+    </div>
   );
 }
 
@@ -329,8 +357,6 @@ function AccountHostLine(props: {
   );
 }
 
-type HostHealth = "ready" | "degraded" | "pending" | "down" | "unknown";
-
 const HOST_DEGRADED_LINE = "Degraded: cross-host messages paused";
 
 const HOST_HEALTH_FILL: Readonly<Record<HostHealth, string>> = {
@@ -348,24 +374,6 @@ const HOST_HEALTH_LABEL: Readonly<Record<HostHealth, string>> = {
   down: "Host unavailable",
   unknown: "No host",
 };
-
-function hostHealthOf(
-  status: HostLeaseStatus | null,
-  messaging: HostStatusCrossHostMessaging | null,
-): HostHealth {
-  switch (status) {
-    case "ready":
-      return messaging?.state === "paused" ? "degraded" : "ready";
-    case "connecting":
-    case "degraded":
-    case "restarting-expected":
-      return "pending";
-    case "dead":
-      return "down";
-    case null:
-      return "unknown";
-  }
-}
 
 /** The app-wide host's health and name, for the account row. */
 function useAccountHostReading(): {

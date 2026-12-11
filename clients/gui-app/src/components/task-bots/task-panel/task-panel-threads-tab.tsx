@@ -1,0 +1,253 @@
+import { useId, type ReactNode } from "react";
+import { Lock } from "lucide-react";
+import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
+import {
+  CHAT_POWERS_ROW_LINE,
+  SET_ASIDE_REPORT_CONTEXT,
+  type ChatPowers,
+} from "@/lib/bots-in-tasks/chat-powers";
+import { useChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
+import { Button } from "@/components/ui/button";
+import { openThread, threadTitleFromText } from "@/lib/bots-in-tasks";
+import { displayTitle } from "@/lib/display-title";
+import { useSampledNow } from "@/lib/relative-time";
+import {
+  useTaskPanelStore,
+  useTaskThreadFilter,
+  type TaskThreadFilter,
+} from "@/stores/task-bots/task-panel-store";
+import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
+import {
+  useCourierThreadSummary,
+  type CourierThreadNewest,
+} from "@/stores/courier/courier-thread-summary-store";
+import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import type { TaskBotSummary, TaskThreadSummary } from "./task-bots-model";
+import {
+  PanelEmpty,
+  PanelGroupHeading,
+  PanelNeedsYouDot,
+  PanelRow,
+} from "./task-panel-parts";
+import {
+  inMyThreads,
+  panelTimeLabel,
+  threadUnread,
+  unreadFirst,
+} from "./task-thread-state";
+import { usePanelNodeReveal } from "./use-panel-node-reveal";
+import { useTaskPanelChatDrag } from "./use-task-panel-chat-drag";
+import { TeammateThreadGroups } from "./task-panel-teammate-rows";
+import { useTeammateThreadsListed } from "./use-teammate-task-bots";
+import { useInFrontOnCanvas } from "./use-task-bots";
+import { useThreadDisplayTitle } from "./use-thread-display-title";
+
+const FILTER_LABELS: Readonly<Record<TaskThreadFilter, string>> = {
+  mine: "My threads",
+  all: "All threads",
+};
+
+/** The task's threads, grouped by the bot each branched from. */
+export function TaskPanelThreadsTab(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly bots: ReadonlyArray<TaskBotSummary>;
+}): ReactNode {
+  const filter = useTaskThreadFilter(props.tabId);
+  const setThreadFilter = useTaskPanelStore((state) => state.setThreadFilter);
+  const byChatId = useThreadReadStore((state) => state.byChatId);
+  const readState = { byChatId };
+  const now = useSampledNow();
+  const groups = props.bots
+    .map((bot) => ({
+      bot,
+      threads: unreadFirst(
+        readState,
+        filter === "mine"
+          ? bot.threads.filter((thread) => inMyThreads(readState, thread))
+          : bot.threads,
+      ),
+    }))
+    .filter((group) => group.threads.length > 0);
+  const region = usePanelNodeReveal<HTMLDivElement>(groups);
+  const listId = useId();
+  // A teammate's threads are listed under All threads only: the person
+  // follows none of them.
+  const teammateThreads = useTeammateThreadsListed();
+  const teammateGroupsShown = filter === "all" && teammateThreads;
+  return (
+    <div
+      ref={region}
+      className="flex flex-col"
+      data-testid="task-panel-threads"
+    >
+      <div
+        role="group"
+        aria-label="Which threads"
+        className="flex gap-1.5 px-2"
+      >
+        {(["mine", "all"] as const).map((value) => (
+          <Button
+            key={value}
+            type="button"
+            variant="muted-outline"
+            size="pill"
+            aria-pressed={filter === value}
+            aria-controls={listId}
+            onClick={() => {
+              setThreadFilter(props.tabId, value);
+            }}
+          >
+            {FILTER_LABELS[value]}
+          </Button>
+        ))}
+      </div>
+      <div id={listId} className="flex flex-col">
+        {groups.length === 0 && !teammateGroupsShown ? (
+          <PanelEmpty
+            text={
+              props.bots.some((bot) => bot.threads.length > 0) ||
+              teammateThreads
+                ? "You don't follow any threads in this task. All threads shows the rest."
+                : "No threads yet. Start one with + Thread on a bot, or hover a message and choose Create thread."
+            }
+            action={null}
+          />
+        ) : (
+          groups.map(({ bot, threads }) => (
+            <div key={bot.chat.id} className="flex flex-col">
+              <PanelGroupHeading
+                label={displayTitle(bot.chat.title, "bot")}
+                count={threads.length}
+                add={null}
+                end={null}
+              />
+              {threads.map((thread) => (
+                <ThreadRow
+                  key={thread.chat.id}
+                  epicId={props.epicId}
+                  tabId={props.tabId}
+                  bot={bot}
+                  thread={thread}
+                  unread={threadUnread(readState, thread)}
+                  time={panelTimeLabel(thread.chat.updatedAt, now)}
+                />
+              ))}
+            </div>
+          ))
+        )}
+        {teammateGroupsShown ? (
+          <TeammateThreadGroups epicId={props.epicId} />
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function ThreadRow(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly bot: TaskBotSummary;
+  readonly thread: TaskThreadSummary;
+  readonly unread: boolean;
+  readonly time: string;
+}): ReactNode {
+  const { bot, thread } = props;
+  // A row that names no owner is the session's, as its conversation keys it.
+  const sessionHostId = useOpenEpicHandle().hostId;
+  const title = useThreadDisplayTitle({
+    epicId: props.epicId,
+    thread: thread.chat,
+    bot: bot.chat,
+    sessionHostId,
+  });
+  // Known only for a thread drawn in this window; nothing shows until then.
+  const newest =
+    useCourierThreadSummary({
+      hostId: thread.chat.hostId ?? sessionHostId,
+      chatId: thread.chat.id,
+    })?.newest ?? null;
+  const inFront = useInFrontOnCanvas([thread.chat.id]);
+  const powers = useChatPowers(thread.chat.id, thread.chat.hostId);
+  const drag = useTaskPanelChatDrag({
+    epicId: props.epicId,
+    viewTabId: props.tabId,
+    sessionHostId,
+    chat: thread.chat,
+    rowKind: "thread",
+    label: title,
+  });
+  // Set aside: it does not open, and Report is all it offers.
+  if (powers === "set-aside") {
+    return (
+      <div
+        data-testid="task-panel-threads-row"
+        data-chat-powers={powers}
+        className="flex w-full min-w-0 items-start gap-2.5 rounded-lg px-2 py-1.5"
+      >
+        <span className="mt-0.5 flex shrink-0 text-muted-foreground">
+          <Lock className="size-3.5" aria-hidden />
+        </span>
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="min-w-0 truncate text-ui-sm text-foreground">
+            {title}
+          </span>
+          <span className="min-w-0 truncate text-ui-xs text-muted-foreground">
+            {CHAT_POWERS_ROW_LINE[powers]}
+          </span>
+        </span>
+        <ReportIssueAction
+          context={SET_ASIDE_REPORT_CONTEXT}
+          presentation="icon"
+          variant="muted"
+          className={undefined}
+        />
+      </div>
+    );
+  }
+  const readOnly = powers !== "full";
+  return (
+    <PanelRow
+      drag={drag}
+      testId="task-panel-threads-row"
+      nodeId={thread.chat.id}
+      lead={readOnly ? <Lock className="size-3.5" aria-hidden /> : null}
+      title={title}
+      bold={props.unread}
+      subtitle={threadRowSubtitle(powers, newest, bot.chat.title)}
+      right={
+        <>
+          {thread.needsYou ? <PanelNeedsYouDot /> : null}
+          <span>{props.time}</span>
+        </>
+      }
+      active={inFront}
+      onClick={() => {
+        openThread(props.epicId, thread.chat.id);
+      }}
+    />
+  );
+}
+
+/** Why the thread is read-only while the task's chats are updated, else its newest message. */
+function threadRowSubtitle(
+  powers: ChatPowers,
+  newest: CourierThreadNewest | null,
+  botTitle: string,
+): string | null {
+  if (powers !== "full") return CHAT_POWERS_ROW_LINE[powers];
+  return newest === null ? null : newestLine(newest, botTitle);
+}
+
+/**
+ * The newest message, credited to whoever the summary knows wrote it: the
+ * person, or the bot. A teammate's message carries no name, rather than the
+ * bot's.
+ */
+function newestLine(newest: CourierThreadNewest, botTitle: string): string {
+  const text = threadTitleFromText(newest.text);
+  if (newest.author === "you") return `You: ${text}`;
+  if (newest.author === "bot")
+    return `${displayTitle(botTitle, "bot")}: ${text}`;
+  return text;
+}

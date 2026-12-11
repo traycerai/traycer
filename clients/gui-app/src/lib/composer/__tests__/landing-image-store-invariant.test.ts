@@ -13,6 +13,7 @@
  * lets every holder go and every operation end, and the invariants are read
  * then, against the database through a connection of its own.
  */
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { UseStore } from "idb-keyval";
 import {
@@ -165,7 +166,7 @@ function startStep(walk: Walk, kind: StepKind, image: number): void {
   switch (kind) {
     case "put":
       walk.pending.push(
-        window.putImage(IMAGES[image]).then(
+        putAndEnd(window.startImageWrite(), IMAGES[image]).then(
           () => {
             walk.resolvedPut[image] = {
               deletions: window.landingImageDeletions(),

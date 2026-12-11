@@ -55,6 +55,7 @@ function createHarness(chatId: string): Harness {
         sendAction: () => undefined,
         sameTurnSteeringProtocolSupported: () => false,
         draftBlobBridgeSupported: () => false,
+        managedCommandsOpenOnlyProtocolSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
         close: () => undefined,
@@ -168,6 +169,20 @@ describe("retryClosedChatSessions", () => {
 
     broken.handle.dispose();
     healthy.handle.dispose();
+  });
+
+  it("keeps the open-only shell answer of the retained snapshot when a retry cannot be built", () => {
+    const harness = createHarness(CHAT_ID);
+    harness.callbacks().onConnectionStatus("open", null, null, null);
+    expect(harness.handle.store.getState().managedCommandsOpenOnly).toBe(true);
+    driveTerminallyClosed(harness);
+    harness.failNextFactoryRun();
+
+    retryClosedChatSessions([harness.handle], "wake-resume");
+
+    expect(harness.handle.store.getState().connectionStatus).toBe("closed");
+    expect(harness.handle.store.getState().managedCommandsOpenOnly).toBe(true);
+    harness.handle.dispose();
   });
 });
 

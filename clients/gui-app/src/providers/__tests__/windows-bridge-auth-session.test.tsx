@@ -47,6 +47,7 @@ const SIGNED_IN_SNAPSHOT: AuthSessionSnapshot = {
   token: SIGNED_IN_TOKEN,
   profile: { userId: "u1", userName: "Ada", email: "ada@example.com" },
   contextMetadata: null,
+  signedOutCause: null,
 };
 
 const UNVERIFIED_SNAPSHOT: AuthSessionSnapshot = {
@@ -58,12 +59,14 @@ const SIGNED_OUT_DESKTOP_SNAPSHOT: DesktopAuthSessionSnapshot = {
   status: "signed-out",
   token: null,
   profile: null,
+  credentialVersion: 0,
 };
 
 const UNVERIFIED_DESKTOP_SNAPSHOT: DesktopAuthSessionSnapshot = {
   status: "unverified",
   token: SIGNED_IN_TOKEN,
   profile: SIGNED_IN_SNAPSHOT.profile,
+  credentialVersion: 0,
 };
 
 /** What the cross-window revoke channel says about a refusal. */
@@ -193,8 +196,12 @@ function renderWithFakes(
     getIdentityGeneration: () => 0,
     getCurrentSessionSnapshot: () => currentSession,
     revalidateCurrentContext: revalidate,
+    observeMainSession: () => undefined,
     ingestProjectedSessionSnapshot: ingest,
     ingestCloudAuthorizationRevoked: ingestRevoked,
+    acknowledgeDesktopCredential: () => undefined,
+    ingestAccountRetired: () => undefined,
+    ingestPresentation: () => undefined,
   });
 
   const revoke = vi.fn((_rejectedToken: string, _revocation: RevocationScope) =>
@@ -330,7 +337,7 @@ describe("<WindowsBridgeAuthSessionBridge />", () => {
 
   it("asks main to drop its verification on a terminal verdict loss, without projecting a session transition", async () => {
     const { emitOutbound, emitRevoked, set, revoke } = renderWithFakes(
-      { outcome: "accepted" },
+      { outcome: "accepted", credentialVersion: 0 },
       {},
     );
     await act(async () => {
@@ -356,7 +363,7 @@ describe("<WindowsBridgeAuthSessionBridge />", () => {
 
   it("passes the user-epoch revocation scope through to main, so the other windows can be told", async () => {
     const { emitOutbound, emitRevoked, set, revoke } = renderWithFakes(
-      { outcome: "accepted" },
+      { outcome: "accepted", credentialVersion: 0 },
       {},
     );
     await act(async () => {
@@ -382,7 +389,7 @@ describe("<WindowsBridgeAuthSessionBridge />", () => {
     "hands a sibling window's verdict loss to the service with its scope: $label",
     ({ revocation }) => {
       const { emitVerificationRevoked, ingestRevoked, ingest, set } =
-        renderWithFakes({ outcome: "accepted" }, {});
+        renderWithFakes({ outcome: "accepted", credentialVersion: 0 }, {});
 
       emitVerificationRevoked(SIGNED_IN_TOKEN, revocation);
 
@@ -446,7 +453,10 @@ describe("<WindowsBridgeAuthSessionBridge />", () => {
   });
 
   it("shows nothing when main accepts the pushed session", async () => {
-    const { emitOutbound } = renderWithFakes({ outcome: "accepted" }, {});
+    const { emitOutbound } = renderWithFakes(
+      { outcome: "accepted", credentialVersion: 0 },
+      {},
+    );
 
     await act(async () => {
       emitOutbound(SIGNED_IN_SNAPSHOT);
@@ -466,7 +476,7 @@ describe("<WindowsBridgeAuthSessionBridge />", () => {
       label: "after main accepts it",
       resolution: {
         kind: "resolve" as const,
-        result: { outcome: "accepted" as const },
+        result: { outcome: "accepted" as const, credentialVersion: 0 },
       },
     },
     {
@@ -487,7 +497,7 @@ describe("<WindowsBridgeAuthSessionBridge />", () => {
     "does not ingest main's default signed-out snapshot $label",
     async ({ resolution }) => {
       const harness = renderWithFakes(
-        { outcome: "accepted" },
+        { outcome: "accepted", credentialVersion: 0 },
         {
           deferSet: true,
           replayOutboundSnapshot: SIGNED_IN_SNAPSHOT,
@@ -498,6 +508,7 @@ describe("<WindowsBridgeAuthSessionBridge />", () => {
         status: "signed-in",
         token: SIGNED_IN_SNAPSHOT.token,
         profile: SIGNED_IN_SNAPSHOT.profile,
+        credentialVersion: 0,
       });
 
       await act(async () => {
@@ -517,7 +528,7 @@ describe("<WindowsBridgeAuthSessionBridge />", () => {
 
   it("keeps a synchronously accepted restored session without a startup sign-out", async () => {
     const harness = renderWithFakes(
-      { outcome: "accepted" },
+      { outcome: "accepted", credentialVersion: 0 },
       { replayOutboundSnapshot: SIGNED_IN_SNAPSHOT },
     );
 
@@ -530,7 +541,7 @@ describe("<WindowsBridgeAuthSessionBridge />", () => {
 
   it("asks main to restore this window's unverified local identity without publishing a session transition", async () => {
     const harness = renderWithFakes(
-      { outcome: "accepted" },
+      { outcome: "accepted", credentialVersion: 0 },
       { replayOutboundSnapshot: UNVERIFIED_SNAPSHOT },
     );
 
@@ -548,7 +559,10 @@ describe("<WindowsBridgeAuthSessionBridge />", () => {
   });
 
   it("publishes the same bearer again when local restoration is promoted", async () => {
-    const harness = renderWithFakes({ outcome: "accepted" }, {});
+    const harness = renderWithFakes(
+      { outcome: "accepted", credentialVersion: 0 },
+      {},
+    );
 
     await act(async () => {
       harness.emitOutbound(SIGNED_IN_SNAPSHOT);
@@ -575,11 +589,15 @@ describe("<WindowsBridgeAuthSessionBridge />", () => {
       status: "signed-in",
       token: SIGNED_IN_TOKEN,
       profile: SIGNED_IN_SNAPSHOT.profile,
+      credentialVersion: 0,
     });
   });
 
   it("ignores an inbound unverified snapshot from another window", async () => {
-    const harness = renderWithFakes({ outcome: "accepted" }, {});
+    const harness = renderWithFakes(
+      { outcome: "accepted", credentialVersion: 0 },
+      {},
+    );
 
     harness.emitInbound(UNVERIFIED_DESKTOP_SNAPSHOT);
     await act(async () => {
@@ -591,7 +609,7 @@ describe("<WindowsBridgeAuthSessionBridge />", () => {
 
   it("keeps old shells without local restore support on the existing unverified path", async () => {
     const harness = renderWithFakes(
-      { outcome: "accepted" },
+      { outcome: "accepted", credentialVersion: 0 },
       {
         replayOutboundSnapshot: UNVERIFIED_SNAPSHOT,
         omitRestoreLocal: true,
@@ -608,7 +626,7 @@ describe("<WindowsBridgeAuthSessionBridge />", () => {
 
   it("ingests a live signed-out update from a sibling window", async () => {
     const harness = renderWithFakes(
-      { outcome: "accepted" },
+      { outcome: "accepted", credentialVersion: 0 },
       {
         deferSet: true,
         replayOutboundSnapshot: SIGNED_IN_SNAPSHOT,
@@ -626,17 +644,43 @@ describe("<WindowsBridgeAuthSessionBridge />", () => {
       token: null,
       profile: null,
       contextMetadata: null,
+      signedOutCause: "retired",
     });
 
     harness.resolveSet({
       kind: "resolve",
-      result: { outcome: "accepted" },
+      result: { outcome: "accepted", credentialVersion: 0 },
+    });
+  });
+
+  it("preserves an attempt-failed cause from main when projecting a sibling sign-out", async () => {
+    const harness = renderWithFakes(
+      { outcome: "accepted", credentialVersion: 0 },
+      {},
+    );
+
+    await act(async () => {
+      harness.emitInbound({
+        status: "signed-out",
+        token: null,
+        profile: null,
+        credentialVersion: 0,
+      });
+      await Promise.resolve();
+    });
+
+    expect(harness.ingest).toHaveBeenCalledWith({
+      status: "signed-out",
+      token: null,
+      profile: null,
+      contextMetadata: null,
+      signedOutCause: "retired",
     });
   });
 
   it("suppresses an accepted write's echo and cleans up both subscriptions", async () => {
     const harness = renderWithFakes(
-      { outcome: "accepted" },
+      { outcome: "accepted", credentialVersion: 0 },
       {
         deferSet: true,
         replayOutboundSnapshot: SIGNED_IN_SNAPSHOT,
@@ -645,7 +689,7 @@ describe("<WindowsBridgeAuthSessionBridge />", () => {
 
     harness.resolveSet({
       kind: "resolve",
-      result: { outcome: "accepted" },
+      result: { outcome: "accepted", credentialVersion: 0 },
     });
     await act(async () => {
       await drainMicrotasks();
@@ -655,6 +699,7 @@ describe("<WindowsBridgeAuthSessionBridge />", () => {
       status: "signed-in",
       token: SIGNED_IN_SNAPSHOT.token,
       profile: SIGNED_IN_SNAPSHOT.profile,
+      credentialVersion: 0,
     });
     expect(harness.ingest).not.toHaveBeenCalled();
 
@@ -668,6 +713,7 @@ describe("<WindowsBridgeAuthSessionBridge />", () => {
       token: null,
       profile: null,
       contextMetadata: null,
+      signedOutCause: null,
     });
     expect(harness.ingest).not.toHaveBeenCalled();
     expect(harness.set).toHaveBeenCalledTimes(1);
@@ -678,7 +724,10 @@ const NO_KEYS: DesktopAuthSessionSetResult = {
   outcome: "refused",
   reason: "key-source-unavailable",
 };
-const ACCEPTED: DesktopAuthSessionSetResult = { outcome: "accepted" };
+const ACCEPTED: DesktopAuthSessionSetResult = {
+  outcome: "accepted",
+  credentialVersion: 0,
+};
 const refused = (
   reason: DesktopAuthSessionRefusalReason,
 ): DesktopAuthSessionSetResult => ({ outcome: "refused", reason });
@@ -721,6 +770,7 @@ const SIGNED_OUT_SNAPSHOT: AuthSessionSnapshot = {
   token: null,
   profile: null,
   contextMetadata: null,
+  signedOutCause: "retired",
 };
 
 const READ_FAILED_TOAST =
@@ -854,6 +904,7 @@ describe("<WindowsBridgeAuthSessionBridge /> when main cannot reach its signing 
       status: "signed-in",
       token: SIGNED_IN_TOKEN,
       profile: SIGNED_IN_SNAPSHOT.profile,
+      credentialVersion: 0,
     });
     expect(toast.warning).not.toHaveBeenCalled();
     await tick(RESEND_MS * 5);
@@ -888,10 +939,15 @@ describe("<WindowsBridgeAuthSessionBridge /> when main cannot reach its signing 
 
     harness.emitOutbound(SIGNED_OUT_SNAPSHOT);
     await settle();
-    expect(harness.set).toHaveBeenCalledTimes(2);
+    // A sign-out is not a session write. The hold still ends, so the timer
+    // does not hand the signed-in session over again.
+    expect(harness.set).toHaveBeenCalledTimes(1);
+    expect(harness.set).not.toHaveBeenCalledWith(
+      expect.objectContaining({ status: "signed-out" }),
+    );
     await tick(RESEND_MS * 5);
 
-    expect(harness.set).toHaveBeenCalledTimes(2);
+    expect(harness.set).toHaveBeenCalledTimes(1);
   });
 
   it("ends the hold's timer on unmount", async () => {
@@ -978,6 +1034,7 @@ describe("<WindowsBridgeAuthSessionBridge /> when main cannot reach its signing 
         status: "signed-in",
         token: FRESH_SNAPSHOT.token,
         profile: FRESH_SNAPSHOT.profile,
+        credentialVersion: 0,
       });
       const handedOver = harness.set.mock.calls.length;
       await tick(RESEND_MS * 5);
@@ -997,11 +1054,9 @@ describe("<WindowsBridgeAuthSessionBridge /> when main cannot reach its signing 
       await tick(RESEND_MS);
       await settle();
 
-      expect(harness.set).toHaveBeenLastCalledWith({
-        status: "signed-out",
-        token: null,
-        profile: null,
-      });
+      expect(harness.set).not.toHaveBeenCalledWith(
+        expect.objectContaining({ status: "signed-out" }),
+      );
       const handedOver = harness.set.mock.calls.length;
       await tick(RESEND_MS * 5);
       expect(harness.set).toHaveBeenCalledTimes(handedOver);
@@ -1030,11 +1085,9 @@ describe("<WindowsBridgeAuthSessionBridge /> when main cannot reach its signing 
 
       expect(harness.set).toHaveBeenCalledTimes(handedOver);
       expect(harness.restoreLocal).toHaveBeenCalledTimes(2);
-      expect(harness.set).not.toHaveBeenCalledWith({
-        status: "signed-out",
-        token: null,
-        profile: null,
-      });
+      expect(harness.set).not.toHaveBeenCalledWith(
+        expect.objectContaining({ status: "signed-out" }),
+      );
     });
 
     it("forms the hold from the second restore when a demotion and a new sign-in overtake the first", async () => {
@@ -1081,6 +1134,7 @@ describe("<WindowsBridgeAuthSessionBridge /> when main cannot reach its signing 
         status: "signed-in",
         token: SIGNED_IN_TOKEN,
         profile: SIGNED_IN_SNAPSHOT.profile,
+        credentialVersion: 0,
       });
       const handedOver = harness.set.mock.calls.length;
       await tick(RESEND_MS * 5);
@@ -1194,6 +1248,7 @@ describe("<WindowsBridgeAuthSessionBridge /> when main cannot reach its signing 
       status: "signed-in",
       token: FRESH_SNAPSHOT.token,
       profile: FRESH_SNAPSHOT.profile,
+      credentialVersion: 0,
     });
     expect(harness.restoreLocal).toHaveBeenCalledTimes(2);
   });

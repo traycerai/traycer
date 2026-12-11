@@ -26,18 +26,26 @@ function signIn(email: string, userId: string): void {
       status: "signed-in",
       profile: { userId, userName: email, email },
       contextMetadata: { userId, username: email },
+      signedOutCause: null,
+      namedRetirementAccountId: null,
     });
   });
 }
 
+/**
+ * A sign-out retires only the account it names; a signed-out status with no
+ * name is held and retires nothing. `setSignedOut` names the profile's account.
+ */
 function signOut(): void {
-  act(() => {
-    useAuthStore.setState({
-      status: "signed-out",
-      profile: null,
-      contextMetadata: null,
-    });
-  });
+  act(() => useAuthStore.getState().setSignedOut());
+}
+
+/**
+ * The launch default: signed out, naming no account. A case starts from it
+ * whatever the case before it did.
+ */
+function resetAuthToLaunchDefault(): void {
+  useAuthStore.getState().setSignedOutUnclassified();
 }
 
 function startSession(): void {
@@ -60,7 +68,7 @@ afterEach(() => {
   cleanup();
   useSoundtrackStore.getState().disable();
   useSettingsStore.setState({ soundtrackEnabled: false });
-  signOut();
+  resetAuthToLaunchDefault();
 });
 
 describe("the soundtrack at an identity change", () => {

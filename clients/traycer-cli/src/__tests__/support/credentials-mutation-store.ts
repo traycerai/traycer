@@ -5,8 +5,8 @@ import type { CredentialsMutationStore } from "@traycer/protocol/config/credenti
  * A `CredentialsMutationStore` double with every member stubbed, for suites
  * that exercise ONE of them.
  *
- * The interface has eleven members and a test typically cares about one or
- * two, so hand-rolling the object means restating nine irrelevant stubs — and
+ * The interface has twelve members and a test typically cares about one or
+ * two, so hand-rolling the object means restating ten irrelevant stubs — and
  * each copy is a place that stops compiling, separately, the next time the
  * interface grows a method. Overrides are spread last, so a suite names only
  * the behaviour it is actually asserting.
@@ -24,6 +24,7 @@ export function fakeCredentialsMutationStore(
     signIn: vi.fn(),
     signOut: vi.fn(),
     signOutIfToken: vi.fn(),
+    signOutIfAccount: vi.fn(),
     drainQuarantine: vi.fn(),
     updateProfile: vi.fn(),
     guardedSignIn: vi.fn(),

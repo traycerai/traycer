@@ -83,7 +83,10 @@ vi.mock("@/lib/composer/landing-image-store", async (importOriginal) => {
     await importOriginal<typeof import("@/lib/composer/landing-image-store")>();
   return {
     ...actual,
-    putImage: vi.fn(() => Promise.resolve("file-attach-image-hash")),
+    startImageWrite: () => ({
+      put: vi.fn(() => Promise.resolve("file-attach-image-hash")),
+      end: () => undefined,
+    }),
   };
 });
 
@@ -766,7 +769,7 @@ function expectRefusalToast(message: string, description: string): void {
     expect.objectContaining({
       message: null,
       code: null,
-      source: "Chat composer",
+      source: "Composer",
     }),
   );
 }
@@ -936,7 +939,7 @@ describe("paste and drop on another machine", () => {
         title: "File exceeded the size limit",
         message: null,
         code: null,
-        source: "Chat composer",
+        source: "Composer",
       },
     );
     expect(rig.insertedPaths.flat()).toEqual([]);
@@ -966,7 +969,7 @@ describe("paste and drop on another machine", () => {
         title: "File attachment count exceeded the limit",
         message: null,
         code: null,
-        source: "Chat composer",
+        source: "Composer",
       },
     );
     expect(attachedNames(rig)).toHaveLength(20);
@@ -997,7 +1000,7 @@ describe("paste and drop on another machine", () => {
         title: "No host to attach files to",
         message: null,
         code: null,
-        source: "Chat composer",
+        source: "Composer",
       },
     );
     expect(rig.insertedPaths.flat()).toEqual([]);
@@ -1025,7 +1028,7 @@ describe("paste and drop on another machine", () => {
         title: "Host does not accept file attachments",
         message: null,
         code: null,
-        source: "Chat composer",
+        source: "Composer",
       },
     );
     expect(rig.insertedPaths.flat()).toEqual([]);
@@ -1052,7 +1055,7 @@ describe("paste and drop on another machine", () => {
           title: "Could not read file attachment",
           message: null,
           code: null,
-          source: "Chat composer",
+          source: "Composer",
         },
       );
       expect(attachedNames(rig)).toEqual([]);

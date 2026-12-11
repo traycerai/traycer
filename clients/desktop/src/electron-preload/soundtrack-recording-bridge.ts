@@ -1,4 +1,4 @@
-import { ipcRenderer } from "electron";
+import { invokeRunnerHost } from "./runner-host-invoke";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
@@ -23,24 +23,24 @@ export function buildSoundtrackRecordingBridge(): SoundtrackRecordingBridge | nu
   }
   return {
     open: (quality) =>
-      ipcRenderer.invoke(RunnerHostInvoke.openSoundtrackRecording, {
+      invokeRunnerHost(RunnerHostInvoke.openSoundtrackRecording, {
         quality,
       }) as Promise<SoundtrackRecordingOpenResult>,
     append: (recordingId, file, bytes) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.appendSoundtrackRecording,
         recordingId,
         file,
         bytes,
       ) as Promise<SoundtrackRecordingWriteResult>,
     close: (recordingId, audioHeader) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.closeSoundtrackRecording,
         recordingId,
         audioHeader,
       ) as Promise<SoundtrackRecordingWriteResult>,
     reveal: (recordingId) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.revealSoundtrackRecording,
         recordingId,
       ) as Promise<boolean>,

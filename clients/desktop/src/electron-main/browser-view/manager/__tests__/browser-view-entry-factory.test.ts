@@ -126,6 +126,7 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
     agentFocus,
     emitFocus: () => undefined,
     closeEntry: () => undefined,
+    noteCrashedGuest: () => undefined,
     observeDesktopInput: (_entry, trigger) => observed.push(trigger),
     observeGuestScroll: () => observed.push("scroll"),
     isRemoteDebuggingOn,
@@ -137,6 +138,7 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
     "https://example.test",
     identity("agent"),
     "primary",
+    "persist:traycer-browser",
     contents,
   );
   return { agentFocus, contents, entry, observed, navigations, reports };
@@ -310,6 +312,7 @@ describe("BrowserViewEntryFactory", () => {
       agentFocus,
       emitFocus: () => undefined,
       closeEntry: () => undefined,
+      noteCrashedGuest: () => undefined,
       observeDesktopInput: () => undefined,
       observeGuestScroll: () => undefined,
       isRemoteDebuggingOn: () => false,
@@ -324,6 +327,7 @@ describe("BrowserViewEntryFactory", () => {
       "https://example.test",
       identity("agent"),
       "primary",
+      "persist:traycer-browser",
       contents,
     );
     const navigationEnded = vi.spyOn(annotations, "end");

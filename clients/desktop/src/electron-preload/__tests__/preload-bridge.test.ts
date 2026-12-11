@@ -1,3 +1,4 @@
+import { restoreRunnerHostErrors } from "../../renderer-shell/restore-runner-host-errors";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   RunnerHostEvent,
@@ -330,9 +331,9 @@ async function loadPreload(
     process.env.TRAYCER_DESKTOP_DEV = previousDesktopDev;
   }
   process.argv = previousArgv;
-  const bridge = fakeElectron.exposed.get("runnerHost");
+  const bridge = fakeElectron.exposed.get("runnerHostTransport");
   if (bridge === undefined) {
-    throw new Error("preload did not expose runnerHost");
+    throw new Error("preload did not expose runnerHostTransport");
   }
   return bridge as PreloadBridge;
 }
@@ -992,7 +993,12 @@ describe("preload new-capability wiring", () => {
         };
       }
       if (channel === RunnerHostInvoke.authSessionGet) {
-        return { status: "signed-out", token: null, profile: null };
+        return {
+          status: "signed-out",
+          token: null,
+          profile: null,
+          credentialVersion: 0,
+        };
       }
       if (channel === RunnerHostInvoke.authSessionRestoreLocal) {
         return "restored";
@@ -1039,6 +1045,7 @@ describe("preload new-capability wiring", () => {
       status: "signed-out",
       token: null,
       profile: null,
+      credentialVersion: 0,
     });
     await expect(
       bridge.windows.authSession.restoreLocal({
@@ -1054,6 +1061,7 @@ describe("preload new-capability wiring", () => {
         userName: "User",
         email: "user@example.com",
       },
+      credentialVersion: 0,
     });
 
     const observed: unknown[] = [];
@@ -1075,6 +1083,7 @@ describe("preload new-capability wiring", () => {
         userName: "User",
         email: "user@example.com",
       },
+      credentialVersion: 0,
     });
 
     expect(observed).toEqual([
@@ -1086,6 +1095,7 @@ describe("preload new-capability wiring", () => {
           userName: "User",
           email: "user@example.com",
         },
+        credentialVersion: 0,
       },
     ]);
     expect(ownershipObserved).toEqual([
@@ -1123,10 +1133,55 @@ describe("preload new-capability wiring", () => {
         userName: "User",
         email: "user@example.com",
       },
+      credentialVersion: 0,
     });
     expect(invokeFn).toHaveBeenCalledWith(
       RunnerHostInvoke.authSessionRestoreLocal,
       { userId: "test-user", token: "jwt" },
+    );
+  });
+
+  it.each([
+    {
+      kind: "unwritten window-state reply",
+      reply: {
+        unwritten: true,
+        reason: "Desktop state fault: DesktopStateFileUnreadableError (EACCES)",
+      },
+      message: "Desktop state fault: DesktopStateFileUnreadableError (EACCES)",
+    },
+    {
+      kind: "legacy unwritten window-state reply",
+      reply: {
+        unwritten: true,
+        reason:
+          "EACCES: permission denied, open '/home/alice/.traycer/desktop-windows.json'",
+      },
+      message: "Desktop state fault: UnknownError",
+    },
+    {
+      kind: "resolved invoke fault",
+      reply: { runnerHostFault: { code: "EIO", name: "Error" } },
+      message: "Runner host fault: Error (EIO)",
+    },
+  ])("rejects a $kind with safe details", async ({ reply, message }) => {
+    const invokeFn = vi.fn(async () => reply);
+    const bridge = await loadPreload({
+      authnApiUrl: undefined,
+      desktopDev: undefined,
+      initialRouteArg: undefined,
+      invokeFn,
+      sendSyncFn: undefined,
+    });
+
+    const consumer = restoreRunnerHostErrors(bridge);
+    await expect(
+      consumer.windows.perWindowState.update({ activeTabId: "tab-a" }),
+    ).rejects.toMatchObject({ message });
+    await expect(consumer.windows.perWindowState.clear()).rejects.toMatchObject(
+      {
+        message,
+      },
     );
   });
 

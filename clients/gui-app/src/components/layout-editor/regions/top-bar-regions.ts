@@ -15,13 +15,17 @@ import { alwaysAvailable } from "@/lib/settings/settings-availability";
 export const HOME_TAB_PHONE_HINT =
   "Adds Home to the menu and opens it when no task is open. Hidden, the app opens on a new task.";
 
-/** The Tabs surface's one customizable element. */
+/**
+ * The Tabs surface's one customizable element. No strip draws Home: it is
+ * what shows with no task open, which the Home command and closing the last
+ * task reach.
+ */
 export const HOME_TAB_REGION: LayoutRegion<"homeTab"> = {
   id: "homeTab",
   name: "Home tab",
   surface: "topBar",
   icon: House,
-  where: "Tab strip - left of the tabs",
+  where: "When no task is open",
   whereByHost: null,
   hint: null,
   keywords: ["home", "start", "page", "tab"],

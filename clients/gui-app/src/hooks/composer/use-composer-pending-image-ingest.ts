@@ -24,7 +24,7 @@
  * (every existing large draft on upgrade), an editor torn down mid-job, and a
  * navigate-away-and-back.
  *
- * Idempotent by construction: `putImage` is content-addressed and
+ * Idempotent by construction: `LandingImageWrite.put` is content-addressed and
  * single-flight, and the rewrite is by node id - so re-ingesting a node whose
  * bytes an aborted earlier job already stored just re-roots the same hash.
  *
@@ -75,7 +75,7 @@ import {
   collectImageAtoms,
   type ComposerImageAtom,
 } from "@/lib/composer/image-atoms";
-import { putImage } from "@/lib/composer/landing-image-store";
+import { startImageWrite } from "@/lib/composer/landing-image-store";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import {
   LandingImageRootsUnreadableError,
@@ -182,6 +182,8 @@ async function runPendingImageIngestJob(args: {
 }): Promise<void> {
   const { signal, id, bytes, options, editorRef, draftId, preparationSession } =
     args;
+  // The job's lifetime: a clear adopted while it prepares refuses its write.
+  const write = startImageWrite();
   let postStoreReservation: LandingImageBudgetReservation | null = null;
   // The caller's reservation is released when this job can no longer commit -
   // which on ABORT is the moment the signal fires, not whenever preparation
@@ -233,11 +235,11 @@ async function runPendingImageIngestJob(args: {
     // that withholds the whole draft indefinitely.
     // Hoisted so the WRITE is observed independently of the WAIT, exactly as
     // the paste path does. The deadline (or an abort) ends this job; it cannot
-    // cancel an IndexedDB write already issued, so a stalled `putImage` that
+    // cancel an IndexedDB write already issued, so a stalled `LandingImageWrite.put` that
     // later succeeds seeds the store with bytes no node references - and the
     // failure path's own reconcile can run BEFORE that write lands, with
     // nothing scheduling another. Repeated stalled migrations accumulate.
-    const storing = putImage(prepared.bytes);
+    const storing = write.put(prepared.bytes);
     void storing.then(
       () => {
         scheduleLandingImageReconcile();
@@ -260,7 +262,7 @@ async function runPendingImageIngestJob(args: {
       return;
     }
     if (options.reserveAfterStore) {
-      // The PREPARED length, which is what `putImage` just stored and what the
+      // The PREPARED length, which is what `LandingImageWrite.put` just stored and what the
       // node's `size` will report back to the budget's steady-state accounting
       // - charging the source length would bill capacity nothing holds.
       postStoreReservation = reserveMigratedImage(
@@ -276,7 +278,7 @@ async function runPendingImageIngestJob(args: {
         // or while storage could not say what the budget holds.
         //
         // The cost is real and bounded, and it is why this branch differs from
-        // the `putImage` rejection below. An inline node keeps the draft out of
+        // the `LandingImageWrite.put` rejection below. An inline node keeps the draft out of
         // `collectDirtyWrites` (see `containsPendingInlineImageNode`), so the
         // row does not SYNC until a later re-entry migrates it - the draft is
         // still local, still edited, still sent. A full budget is a recoverable,
@@ -314,6 +316,8 @@ async function runPendingImageIngestJob(args: {
     signal.removeEventListener("abort", releaseCallerReservation);
     postStoreReservation?.release();
     releaseCallerReservation();
+    // The node names the hash now, or never will from this job.
+    write.end();
   }
 }
 
@@ -571,7 +575,7 @@ function showImageNotAttachedToast(): void {
       title: "Could not attach image",
       message: null,
       code: null,
-      source: "Chat composer",
+      source: "Composer",
     },
   );
 }
@@ -586,7 +590,7 @@ function showPastedImageToast(corruptedCount: number): void {
       title: "Could not attach image",
       message: null,
       code: null,
-      source: "Chat composer",
+      source: "Composer",
     },
   );
 }

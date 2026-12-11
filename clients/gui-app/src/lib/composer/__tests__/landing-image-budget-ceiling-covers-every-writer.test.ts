@@ -42,7 +42,6 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { BOT_CONVERSATION_ATTACHMENT_MAX_BYTES } from "@traycer/protocol/host/bot/conversation-schemas";
 import {
   LANDING_IMAGE_MAX_BYTES_PER_IMAGE,
   LEGACY_STASH_IMAGE_MAX_BYTES,
@@ -80,23 +79,25 @@ function productionSources(): string[] {
 }
 
 /**
- * Every production module that imports the `putImage` BINDING from the store.
+ * Every production module that imports the `startImageWrite` BINDING from the
+ * store, or `startImageWrites`, which begins an operation that stores its
+ * images more than once.
  *
- * Keyed on the import rather than on the call text for two reasons. A bare
- * `putImage(` also matches `putImageBytesAtHash(` and matches the word inside a
- * comment or a doc example - a dozen files in this tree mention it without
- * calling it. And the import is what a new writer cannot avoid writing: there
- * is no way to reach the function without naming it here.
+ * Keyed on the import rather than on the call text for two reasons. A write's
+ * `.put(` is indistinguishable by text from any other `put`, and the name
+ * appears inside comments and doc examples that do not call it. And the
+ * import is what a new writer cannot avoid writing: there is no way to begin
+ * a write without naming it here.
  *
  * The `^import` anchor is what keeps a commented-out import from counting: this
  * repo writes block comments with a leading ` * `, so a statement at column
  * zero is a real one.
  *
- * ## Why `putImageBytesAtHash` callers are not in this population
+ * ## Why `startImageRestore` callers are not in this population
  *
  * They also write bytes into the partition (cloud draft recovery, the draft
  * blob transport, the stash restore, tab recovery), and they are deliberately
- * out of scope for the CEILING. That function only stores bytes whose SHA-256
+ * out of scope for the CEILING. A restore only stores bytes whose SHA-256
  * already matches a hash some document names, so it re-materializes a blob one
  * of the writers below already minted rather than minting a new one - it cannot
  * introduce a size that none of these ceilings allowed. It is the same argument
@@ -109,18 +110,18 @@ function productionSources(): string[] {
  * that mints a blob larger than every ceiling here, it is the writer that has
  * to appear below, not the re-materializer.
  */
-function actualPutImageCallers(): string[] {
-  const importsPutImage =
-    /^import\s*\{[^}]*\bputImage\b[^}]*\}\s*from\s*["'][^"']*landing-image-store["']/m;
+function actualImageWriters(): string[] {
+  const importsStartImageWrite =
+    /^import\s*\{[^}]*\bstartImageWrites?\b[^}]*\}\s*from\s*["'][^"']*landing-image-store["']/m;
   return productionSources().filter((relativePath) => {
     if (relativePath === "src/lib/composer/landing-image-store.ts")
       return false;
-    return importsPutImage.test(readSource(relativePath));
+    return importsStartImageWrite.test(readSource(relativePath));
   });
 }
 
 /**
- * Every module that calls `putImage`, with the ceiling that bounds what it can
+ * Every module that begins an image write, with the ceiling that bounds what it can
  * write. Keyed by path so the enumeration below can prove the list is complete
  * rather than merely plausible.
  */
@@ -167,16 +168,6 @@ const WRITERS = [
     bound: PREPARED_IMAGE_POLICY.byteCeiling,
     why: "re-writes bytes another writer already admitted",
   },
-  {
-    path: "src/lib/bots/bot-box-draft-storage.ts",
-    // No ceiling of its own: it stores the inline images a bot message box
-    // holds, so its bound is what the box's ingest (`use-bot-box-images.ts`)
-    // admits. A paste or drop prepares under PREPARED_IMAGE_POLICY. An image
-    // node copied in whole is not prepared, and is refused above the bot
-    // attachment cap.
-    bound: BOT_CONVERSATION_ATTACHMENT_MAX_BYTES,
-    why: "stores a bot box's inline images, which its ingest admits up to the bot attachment cap",
-  },
 ] as const;
 
 describe("the landing per-image ceiling bounds every writer", () => {
@@ -207,7 +198,7 @@ describe("the landing per-image ceiling bounds every writer", () => {
     // #1979 deleted the prompt stash, which is where the larger of the two came
     // from. It did NOT retire the bound: that change MIGRATES existing stash
     // entries into start-page drafts, and `landing-image-import.ts` writes those
-    // blobs through `putImage` verbatim. So the ceiling is still 5 MiB and still
+    // blobs through an image write verbatim. So the ceiling is still 5 MiB and still
     // earns it - but for a population that only shrinks, which is why the
     // constant is named for the legacy data rather than for a live policy.
     expect(LEGACY_STASH_IMAGE_MAX_BYTES).not.toBe(
@@ -215,7 +206,7 @@ describe("the landing per-image ceiling bounds every writer", () => {
     );
   });
 
-  it("names every putImage caller, so a new writer cannot be added silently", () => {
+  it("names every image writer, so a new writer cannot be added silently", () => {
     // A source enumeration rather than a type, because there is nothing in the
     // type system that says "this function's argument is bounded". A new
     // writer with a larger ceiling would raise the bound and nothing else in
@@ -223,17 +214,17 @@ describe("the landing per-image ceiling bounds every writer", () => {
     // ceiling named.
     //
     // The enumeration runs over the TREE, not over `WRITERS`. Asserting that
-    // each declared path calls `putImage` only proves the list contains no
+    // each declared path begins a write only proves the list contains no
     // strangers - it is satisfied by a list of one, and says nothing about the
     // writer somebody adds next week, which is the entire population this file
     // exists to bound. The set has to be built from source and compared both
     // ways.
     const store = readSource("src/lib/composer/landing-image-store.ts");
-    expect(store).toContain("export async function putImage(");
+    expect(store).toContain("export function startImageWrite(");
 
     const declared = [...new Set(WRITERS.map((writer) => writer.path))].sort();
     expect(declared.length).toBe(WRITERS.length);
-    expect(actualPutImageCallers().sort()).toEqual(declared);
+    expect(actualImageWriters().sort()).toEqual(declared);
   });
 
   it("the enumeration discriminates - it is not matching every file it reads", () => {
@@ -242,14 +233,13 @@ describe("the landing per-image ceiling bounds every writer", () => {
     // satisfy a set comparison written against whatever it returned that day.
     //
     // `cloud-draft-image-recovery.ts` is the sharpest negative available. It
-    // genuinely writes bytes into this partition, it mentions `putImage` in
-    // prose, and it imports `putImageBytesAtHash` from the very same module -
-    // so a predicate keyed on the module path, on the word, or on any prefix
-    // of the binding name would pull it in. Only one keyed on the exact
-    // `putImage` binding leaves it out.
+    // genuinely writes bytes into this partition, and it imports
+    // `startImageRestore` from the very same module - so a predicate keyed on
+    // the module path or on any prefix of the binding name would pull it in.
+    // Only one keyed on the exact write bindings leaves it out.
     const recovery = "src/lib/drafts/cloud-draft-image-recovery.ts";
-    expect(readSource(recovery)).toContain("putImage");
-    expect(actualPutImageCallers()).not.toContain(recovery);
+    expect(readSource(recovery)).toContain("startImageRestore");
+    expect(actualImageWriters()).not.toContain(recovery);
 
     // And the walk really did read the tree, rather than returning an empty set
     // that would make the comparison above vacuous.

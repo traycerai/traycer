@@ -164,7 +164,7 @@ describe("sandbox.notice presentation", () => {
     const entry = warningAt("2026-10-25T05:06:00.000Z");
     expect(await formatIn("Asia/Kolkata", entry)).toEqual({
       title: "e2e-sbx-p2-renamed is destroyed at 10:36 unless you use it",
-      body: "Files on this sandbox cannot be recovered; published chats stay readable.",
+      body: "Files on this sandbox cannot be recovered; published conversations stay readable.",
     });
     expect((await formatIn("America/Los_Angeles", entry)).title).toBe(
       "e2e-sbx-p2-renamed is destroyed at 22:06 unless you use it",
@@ -335,7 +335,7 @@ describe("a member's destroy with the confirmed destroy time", () => {
   it("keeps the current copy for a notice without the new fields", async () => {
     expect(await formatIn("Asia/Kolkata", destroyedBy("Alex", {}))).toEqual({
       title: "Alex destroyed e2e-sbx-t1",
-      body: "Files on this sandbox cannot be recovered; published chats stay readable.",
+      body: "Files on this sandbox cannot be recovered; published conversations stay readable.",
     });
   });
 

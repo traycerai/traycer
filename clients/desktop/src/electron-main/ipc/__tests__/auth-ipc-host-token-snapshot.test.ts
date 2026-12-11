@@ -1,3 +1,7 @@
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { FileTokenStore } from "../../auth/file-token-store";
 import { RECONNECT_MAX_BACKOFF_MS } from "@traycer/protocol/host-transport/remote/config";
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -42,6 +46,7 @@ import { unsignedJwt } from "@traycer-clients/shared/test-fixtures/unsigned-jwt"
 import { registerAuthIpc } from "../auth-ipc";
 import {
   RunnerIpcBridge,
+  type IpcAuthTokenStore,
   type IpcHostLifecycle,
   type IpcManagedWindow,
 } from "../runner-ipc-bridge";
@@ -79,6 +84,20 @@ const syncListeners = vi.hoisted(
       (event: { returnValue: unknown }, ...args: unknown[]) => void
     >(),
 );
+
+const pendingStorePath = vi.hoisted(() => ({ path: "" }));
+
+vi.mock("@traycer/protocol/config/paths", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@traycer/protocol/config/paths")>();
+  return {
+    ...actual,
+    cliCredentialsPath: (environment: string): string =>
+      environment === "pending-pass-fixture"
+        ? pendingStorePath.path
+        : actual.cliCredentialsPath(environment),
+  };
+});
 
 vi.mock("electron", () => ({
   app: { getVersion: (): string => "1.0.0", getPath: (): string => "/tmp" },
@@ -196,7 +215,7 @@ function registerForWindow(
 
 function registerWithStore(
   tokens: HostTokenSource,
-  authTokenStore: FakeAuthTokenStore,
+  authTokenStore: IpcAuthTokenStore,
   target: IpcManagedWindow,
 ): RunnerIpcBridge {
   const bridge = new RunnerIpcBridge({
@@ -232,6 +251,95 @@ afterEach(() => {
 });
 
 describe("the hostTokensSnapshot handler", () => {
+  it("holds saved passes while a watched sign-in can still roll back", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "desktop-pending-pass-"));
+    pendingStorePath.path = join(dir, "credentials");
+    const store = new FileTokenStore({
+      environment: "pending-pass-fixture",
+      authnBaseUrl: "https://auth.example",
+      watchImpl: undefined,
+    });
+    const userId = "user-a";
+    const oldFamily = "departing-family";
+    const newFamily = "replacement-family";
+    const original = buildStoredCredentials(userId, bearerForFamily(oldFamily));
+    const replacement = buildStoredCredentials(
+      userId,
+      bearerForFamily(newFamily),
+    );
+    const memory = createMemoryHostTokenPersistence();
+    const hostId = "computer";
+    const tokens = createHostTokenSource({
+      persistence: {
+        load: () => memory.load(),
+        update: (change) => memory.update(change),
+        writeSession: async (_userId, _familyId, change) => ({
+          table: await memory.update(change),
+          current: true,
+        }),
+      },
+      mint: () => Promise.resolve({ kind: "ok", token: TOKEN_A1 }),
+      signIn: () => original.token,
+      now: () => 0,
+    });
+    await store.signIn(original, original.user);
+    await store.acceptVerifiedSignIn(original.token, () => 1);
+    await tokens.obtain(userId, hostId, false, { signal: null, owner: null });
+    const bridge = registerWithStore(tokens, store, window);
+    const read = vi.spyOn(store, "get");
+    const passExists = async (): Promise<boolean> =>
+      (await memory.load())
+        .get(hostTokenSessionKey(userId, oldFamily))
+        ?.has(hostId) === true;
+    const flushCleanup = async (): Promise<void> => {
+      await invokeHandler(RunnerHostInvoke.hostTokensForgetUser)(
+        RENDERER,
+        userId,
+      );
+    };
+    try {
+      await flushCleanup();
+      expect(await passExists()).toBe(true);
+      const readsBeforeSave = read.mock.calls.length;
+      await store.signIn(replacement, replacement.user);
+      await vi.waitFor(() =>
+        expect(read.mock.calls.length).toBeGreaterThan(readsBeforeSave),
+      );
+      expect((await store.get())?.token === replacement.token).toBe(true);
+      await flushCleanup();
+      expect(await passExists()).toBe(true);
+
+      const cancelled = await invokeHandler(
+        RunnerHostInvoke.authTokenStoreCancelPendingSignIn,
+      )(RENDERER, userId, replacement.token);
+      expect(cancelled).toMatchObject({ kind: "kept" });
+      expect((await store.get())?.token === original.token).toBe(true);
+      expect(await passExists()).toBe(true);
+
+      await store.signIn(replacement, replacement.user);
+      await flushCleanup();
+      expect(await passExists()).toBe(true);
+      const snapshot = {
+        status: "signed-in" as const,
+        token: replacement.token,
+        profile: {
+          userId,
+          userName: replacement.user.name,
+          email: replacement.user.email,
+        },
+        credentialVersion: 0,
+      };
+      await store.acceptVerifiedSignIn(replacement.token, () => {
+        const generation = bridge.authSession.beginCredentialSet(snapshot);
+        return bridge.authSession.setVerified(snapshot, generation) ? 1 : null;
+      });
+      await vi.waitFor(async () => expect(await passExists()).toBe(false));
+    } finally {
+      bridge.dispose();
+      // The directory stays with the run's temp root: a disposed store can still finish a write into it.
+    }
+  });
+
   it("retires the captured old family and keeps the returned family's pass after a late sign-out", async () => {
     const userId = "user-a";
     const hostId = "host-1";
