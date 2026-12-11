@@ -377,6 +377,18 @@ async function readDirectoryEntryPayload(input: {
   throw new Error(`Unsupported ZIP compression method ${entry.method}`);
 }
 
+function decodeXmlBytes(raw: Uint8Array): string {
+  if (raw.byteLength >= 2) {
+    if (raw[0] === 0xff && raw[1] === 0xfe) {
+      return new TextDecoder("utf-16le").decode(raw);
+    }
+    if (raw[0] === 0xfe && raw[1] === 0xff) {
+      return new TextDecoder("utf-16be").decode(raw);
+    }
+  }
+  return new TextDecoder("utf-8").decode(raw);
+}
+
 /**
  * Opens a `.pptx` byte buffer as a bounded lazy archive. Rejects non-ZIP
  * containers (including legacy binary `.ppt` and password-protected CFB files)
@@ -396,15 +408,15 @@ export function openPptxArchive(bytes: Uint8Array): PptxArchive {
   const mediaCache = new Map<string, Uint8Array | null>();
   let totalXmlBytes = 0;
   let totalExpandedBytes = 0;
+  let readChain: Promise<void> = Promise.resolve();
 
-  async function readEntry(
-    path: string,
+  async function readEntrySerial(
+    normalized: string,
     maxPartBytes: number,
     trackXmlBudget: boolean,
     isCancelled: () => boolean,
   ): Promise<Uint8Array | null> {
-    const normalized = normalizeArchivePath(path);
-    if (normalized === null) return null;
+    if (isCancelled()) return null;
 
     const remainingGlobal = MAX_PPTX_TOTAL_EXPANDED_BYTES - totalExpandedBytes;
     const remainingBudget = trackXmlBudget
@@ -450,6 +462,33 @@ export function openPptxArchive(bytes: Uint8Array): PptxArchive {
     return inflated;
   }
 
+  async function readEntry(
+    path: string,
+    maxPartBytes: number,
+    trackXmlBudget: boolean,
+    isCancelled: () => boolean,
+  ): Promise<Uint8Array | null> {
+    const normalized = normalizeArchivePath(path);
+    if (normalized === null) return null;
+
+    let releaseTurn: () => void = () => {};
+    const previousTurn = readChain;
+    readChain = new Promise<void>((resolve) => {
+      releaseTurn = resolve;
+    });
+    await previousTurn;
+    try {
+      return await readEntrySerial(
+        normalized,
+        maxPartBytes,
+        trackXmlBudget,
+        isCancelled,
+      );
+    } finally {
+      releaseTurn();
+    }
+  }
+
   return {
     has: (path) => {
       const normalized = normalizeArchivePath(path);
@@ -472,7 +511,7 @@ export function openPptxArchive(bytes: Uint8Array): PptxArchive {
         textCache.set(normalized, null);
         return null;
       }
-      const text = new TextDecoder().decode(raw);
+      const text = decodeXmlBytes(raw);
       textCache.set(normalized, text);
       return text;
     },

@@ -1,10 +1,15 @@
 /**
  * Typed intermediate representation for a parsed `.pptx` presentation.
  *
- * Every coordinate is already converted from OOXML EMU (914400 EMU = 96 CSS px)
- * into CSS pixels relative to the slide's natural size, and every inherited
- * color, font, size, and placeholder position has been resolved before the DOM
- * renderer sees it.
+ * Top-level element coordinates are converted from OOXML EMU
+ * (914400 EMU = 96 CSS px) into CSS pixels relative to the slide's natural
+ * size, and every inherited color, font, size, and placeholder position is
+ * resolved before the DOM renderer sees it. Two coordinate-space exceptions
+ * stay in their own units for the renderer to map:
+ * - `PptxCustomPath` commands stay in each path's own `width`×`height` units.
+ * - `PptxGroupElement.children` stay in the group's child coordinate space
+ *   (`childOffsetX`/`childOffsetY`/`childExtentX`/`childExtentY`) until the
+ *   renderer applies the group transform.
  */
 
 export const EMU_PER_PIXEL = 9_525;

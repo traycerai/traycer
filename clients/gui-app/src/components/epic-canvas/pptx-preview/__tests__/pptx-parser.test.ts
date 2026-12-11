@@ -8,7 +8,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { strToU8, zipSync } from "fflate";
-import { parsePptxPresentation } from "../pptx-parser";
+import { MAX_PPTX_TOTAL_ELEMENTS, parsePptxPresentation } from "../pptx-parser";
 import { openPptxArchive } from "../pptx-zip";
 import { parseOoxmlXml } from "../pptx-xml";
 import {
@@ -16,7 +16,11 @@ import {
   resolveColorElement,
   resolveThemeColors,
 } from "../pptx-color";
-import { buildPresetPath, geometryToSvgPaths } from "../pptx-shapes";
+import {
+  buildConnectorPath,
+  buildPresetPath,
+  geometryToSvgPaths,
+} from "../pptx-shapes";
 import type {
   PptxElement,
   PptxPresentation,
@@ -28,8 +32,6 @@ import type {
 import {
   BASE_DECK,
   BASE_SLIDE,
-  SLIDE_HEIGHT_PX,
-  SLIDE_WIDTH_PX,
   buildPptx,
   paragraphXml,
   placeholderXml,
@@ -115,15 +117,84 @@ function plainParagraph(text: string): string {
 }
 
 describe("presentation structure", () => {
-  it("reads the slide size and keeps slides in presentation order with 1-based indices", async () => {
-    const presentation = await parseDeck({
-      ...BASE_DECK,
-      slides: [BASE_SLIDE, BASE_SLIDE, BASE_SLIDE],
-    });
+  const NS_DECL =
+    'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"';
 
-    expect(presentation.slideWidthPx).toBe(SLIDE_WIDTH_PX);
-    expect(presentation.slideHeightPx).toBe(SLIDE_HEIGHT_PX);
+  function slideWithText(text: string): string {
+    const sp = shapeXml({
+      id: 2,
+      box: BOX,
+      preset: "rect",
+      spPrExtra: "",
+      cNvPrChildren: "",
+      bodyPrAttrs: "",
+      paragraphs: paragraphXml("", runXml(text, "")),
+    });
+    return `<p:sld ${NS_DECL}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>${sp}</p:spTree></p:cSld></p:sld>`;
+  }
+
+  it("reads non-default slide dimensions and orders slides by sldIdLst rather than filename", async () => {
+    // 12192000 x 6858000 EMU = 1280 x 720 CSS px (distinct from 960 x 540 fallback).
+    // sldIdLst lists slide3 -> slide1 -> slide2 out of filename order.
+    const archive = openPptxArchive(
+      zipSync({
+        "ppt/presentation.xml": strToU8(
+          `<p:presentation ${NS_DECL} firstSlideNum="10"><p:sldIdLst><p:sldId id="256" r:id="rId3"/><p:sldId id="257" r:id="rId1"/><p:sldId id="258" r:id="rId2"/></p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>`,
+        ),
+        "ppt/_rels/presentation.xml.rels": strToU8(
+          `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${relationship({ id: "rId1", type: "slide", target: "slides/slide1.xml", external: false })}${relationship({ id: "rId2", type: "slide", target: "slides/slide2.xml", external: false })}${relationship({ id: "rId3", type: "slide", target: "slides/slide3.xml", external: false })}</Relationships>`,
+        ),
+        "ppt/slides/slide1.xml": strToU8(slideWithText("Second")),
+        "ppt/slides/slide2.xml": strToU8(slideWithText("Third")),
+        "ppt/slides/slide3.xml": strToU8(slideWithText("First")),
+      }),
+    );
+
+    const presentation = await parsePptxPresentation(archive, () => false);
+    if (presentation === null) throw new Error("parse was cancelled");
+
+    expect(presentation.slideWidthPx).toBe(1280);
+    expect(presentation.slideHeightPx).toBe(720);
     expect(presentation.slides.map((slide) => slide.index)).toEqual([1, 2, 3]);
+    expect(
+      presentation.slides.map((slide) => firstRunOf(shapeAt(slide, 0)).text),
+    ).toEqual(["First", "Second", "Third"]);
+  });
+
+  it("uses firstSlideNum for slidenum fields while preserving 1-based slide indices", async () => {
+    const fieldShape = shapeXml({
+      id: 2,
+      box: BOX,
+      preset: "rect",
+      spPrExtra: "",
+      cNvPrChildren: "",
+      bodyPrAttrs: "",
+      paragraphs: paragraphXml(
+        "",
+        '<a:fld id="{1}" type="slidenum"><a:t>?</a:t></a:fld>',
+      ),
+    });
+    const slideXml = `<p:sld ${NS_DECL}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>${fieldShape}</p:spTree></p:cSld></p:sld>`;
+    const archive = openPptxArchive(
+      zipSync({
+        "ppt/presentation.xml": strToU8(
+          `<p:presentation ${NS_DECL} firstSlideNum="10"><p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/></p:sldIdLst><p:sldSz cx="9144000" cy="5143500"/></p:presentation>`,
+        ),
+        "ppt/_rels/presentation.xml.rels": strToU8(
+          `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${relationship({ id: "rId1", type: "slide", target: "slides/slide1.xml", external: false })}${relationship({ id: "rId2", type: "slide", target: "slides/slide2.xml", external: false })}</Relationships>`,
+        ),
+        "ppt/slides/slide1.xml": strToU8(slideXml),
+        "ppt/slides/slide2.xml": strToU8(slideXml),
+      }),
+    );
+
+    const presentation = await parsePptxPresentation(archive, () => false);
+    if (presentation === null) throw new Error("parse was cancelled");
+
+    expect(presentation.slides.map((s) => s.index)).toEqual([1, 2]);
+    expect(
+      presentation.slides.map((s) => firstRunOf(shapeAt(s, 0)).text),
+    ).toEqual(["10", "11"]);
   });
 
   it("rejects a package without presentation.xml", async () => {
@@ -140,6 +211,46 @@ describe("presentation structure", () => {
     await expect(parseDeck({ ...BASE_DECK, slides: [] })).rejects.toThrow(
       "Presentation contains no slides",
     );
+  });
+
+  it("rejects a presentation whose manifest slides are all unreadable", async () => {
+    const archive = openPptxArchive(
+      zipSync({
+        "ppt/presentation.xml": strToU8(
+          `<p:presentation ${NS_DECL}><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>`,
+        ),
+        "ppt/_rels/presentation.xml.rels": strToU8(
+          `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${relationship({ id: "rId1", type: "slide", target: "slides/missing.xml", external: false })}</Relationships>`,
+        ),
+      }),
+    );
+
+    await expect(parsePptxPresentation(archive, () => false)).rejects.toThrow(
+      "Presentation contains no readable slides",
+    );
+  });
+
+  it("rejects a presentation whose total generated elements (including master shapes) exceed the cap", async () => {
+    const masterDecor = Array.from({ length: 205 }, (_, i) =>
+      shapeXml({
+        id: 100 + i,
+        box: BOX,
+        preset: "rect",
+        spPrExtra: '<a:solidFill><a:srgbClr val="112233"/></a:solidFill>',
+        cNvPrChildren: "",
+        bodyPrAttrs: "",
+        paragraphs: "",
+      }),
+    ).join("");
+    const slideCount = Math.ceil((MAX_PPTX_TOTAL_ELEMENTS + 1) / 205);
+
+    await expect(
+      parseDeck({
+        ...BASE_DECK,
+        masterShapes: masterDecor,
+        slides: Array.from({ length: slideCount }, () => BASE_SLIDE),
+      }),
+    ).rejects.toThrow("Presentation exceeds the maximum element count");
   });
 });
 
@@ -191,6 +302,17 @@ describe("colours", () => {
       "a scheme colour with a modifier",
       '<a:schemeClr val="accent1"><a:alpha val="25000"/></a:schemeClr>',
       "rgba(255, 0, 0, 0.25)",
+    ],
+    ["linear scrgbClr black", '<a:scrgbClr r="0" g="0" b="0"/>', "#000000"],
+    [
+      "linear scrgbClr 50% midpoint gamma-encoded to sRGB",
+      '<a:scrgbClr r="50000" g="50000" b="50000"/>',
+      "#bcbcbc",
+    ],
+    [
+      "linear scrgbClr white",
+      '<a:scrgbClr r="100000" g="100000" b="100000"/>',
+      "#ffffff",
     ],
   ])("applies %s", (_label, xml, expected) => {
     expect(colorOf(xml)).toBe(expected);
@@ -346,6 +468,141 @@ describe("placeholder inheritance (python-pptx style)", () => {
     );
 
     expect(onlySlide(presentation).elements).toEqual([]);
+  });
+
+  it("matches a slide placeholder with omitted idx to the layout's idx=0 slot even after idx=7", async () => {
+    const layoutTitle7 = placeholderXml({
+      id: 2,
+      phAttrs: 'type="title" idx="7"',
+      box: xfrmXml({ xPx: 10, yPx: 10, widthPx: 100, heightPx: 30 }),
+      paragraphs: "",
+    });
+    const layoutTitle0 = placeholderXml({
+      id: 3,
+      phAttrs: 'type="title" idx="0"',
+      box: xfrmXml({ xPx: 200, yPx: 40, widthPx: 500, heightPx: 90 }),
+      paragraphs: "",
+    });
+    const presentation = await parseDeck({
+      ...BASE_DECK,
+      layoutShapes: layoutTitle7 + layoutTitle0,
+      slides: [
+        {
+          ...BASE_SLIDE,
+          shapes: placeholderXml({
+            id: 4,
+            phAttrs: 'type="title"',
+            box: "",
+            paragraphs: plainParagraph("Matched Zero"),
+          }),
+        },
+      ],
+    });
+
+    expect(shapeAt(onlySlide(presentation), 0)).toMatchObject({
+      x: 200,
+      y: 40,
+      width: 500,
+      height: 90,
+    });
+  });
+
+  it("stops outline inheritance when a shape or connector declares explicit a:noFill", async () => {
+    const layoutOutlined = `<p:sp><p:nvSpPr><p:cNvPr id="2" name="PH"/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr>${BOX}<a:ln w="25400"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></p:spPr></p:sp>`;
+    const slideShapeNoOutline = `<p:sp><p:nvSpPr><p:cNvPr id="3" name="NoLine"/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr><a:ln><a:noFill/></a:ln></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>${paragraphXml("", runXml("Borderless", ""))}</p:txBody></p:sp>`;
+    const slideCxnNoOutline = `<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="4" name="NoLineCxn"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr><p:spPr>${BOX}<a:prstGeom prst="straightConnector1"><a:avLst/></a:prstGeom><a:ln><a:noFill/></a:ln></p:spPr><p:style><a:lnRef idx="1"><a:srgbClr val="00FF00"/></a:lnRef><a:fillRef idx="0"><a:srgbClr val="000000"/></a:fillRef><a:effectRef idx="0"><a:srgbClr val="000000"/></a:effectRef><a:fontRef idx="minor"><a:srgbClr val="000000"/></a:fontRef></p:style></p:cxnSp>`;
+
+    const presentation = await parseDeck({
+      ...BASE_DECK,
+      layoutShapes: layoutOutlined,
+      slides: [
+        {
+          ...BASE_SLIDE,
+          shapes: slideShapeNoOutline + slideCxnNoOutline,
+        },
+      ],
+    });
+    const slide = onlySlide(presentation);
+
+    expect(shapeAt(slide, 0).stroke).toBeNull();
+    expect(slide.elements[1]).toMatchObject({
+      kind: "connector",
+      stroke: null,
+    });
+  });
+
+  it("parses a selected theme blipFill directly against the theme's own relationships", async () => {
+    const NS_DECL =
+      'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"';
+    const themeXml = `<a:theme ${NS_DECL} name="Test"><a:themeElements><a:clrScheme name="Test">${themeColorsXml({})}</a:clrScheme><a:fontScheme name="Test"><a:majorFont><a:latin typeface="MajorFont"/></a:majorFont><a:minorFont><a:latin typeface="MinorFont"/></a:minorFont></a:fontScheme><a:fmtScheme name="Test"><a:fillStyleLst><a:solidFill><a:srgbClr val="112233"/></a:solidFill><a:blipFill><a:blip r:embed="rIdThemeImg"/></a:blipFill></a:fillStyleLst><a:lnStyleLst/><a:effectStyleLst/><a:bgFillStyleLst/></a:fmtScheme></a:themeElements></a:theme>`;
+    const shape1 = `<p:sp><p:nvSpPr><p:cNvPr id="2" name="SolidRef"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>${BOX}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:style><a:lnRef idx="0"><a:srgbClr val="000000"/></a:lnRef><a:fillRef idx="1"><a:srgbClr val="000000"/></a:fillRef><a:effectRef idx="0"><a:srgbClr val="000000"/></a:effectRef><a:fontRef idx="minor"><a:srgbClr val="000000"/></a:fontRef></p:style></p:sp>`;
+    const shape2 = `<p:sp><p:nvSpPr><p:cNvPr id="3" name="BlipRef"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>${BOX}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:style><a:lnRef idx="0"><a:srgbClr val="000000"/></a:lnRef><a:fillRef idx="2"><a:srgbClr val="000000"/></a:fillRef><a:effectRef idx="0"><a:srgbClr val="000000"/></a:effectRef><a:fontRef idx="minor"><a:srgbClr val="000000"/></a:fontRef></p:style></p:sp>`;
+
+    const archive = openPptxArchive(
+      zipSync({
+        "ppt/presentation.xml": strToU8(
+          `<p:presentation ${NS_DECL}><p:sldIdLst><p:sldId id="256" r:id="rIdS1"/></p:sldIdLst></p:presentation>`,
+        ),
+        "ppt/_rels/presentation.xml.rels": strToU8(
+          `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${relationship({ id: "rIdS1", type: "slide", target: "slides/slide1.xml", external: false })}${relationship({ id: "rIdTheme", type: "theme", target: "theme/theme1.xml", external: false })}</Relationships>`,
+        ),
+        "ppt/theme/theme1.xml": strToU8(themeXml),
+        "ppt/theme/_rels/theme1.xml.rels": strToU8(
+          `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${relationship({ id: "rIdThemeImg", type: "image", target: "../media/theme-tex.png", external: false })}</Relationships>`,
+        ),
+        "ppt/slides/slide1.xml": strToU8(
+          `<p:sld ${NS_DECL}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>${shape1}${shape2}</p:spTree></p:cSld></p:sld>`,
+        ),
+        "ppt/slides/_rels/slide1.xml.rels": strToU8(
+          `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${relationship({ id: "rIdThemeImg", type: "image", target: "../media/wrong-slide-img.png", external: false })}</Relationships>`,
+        ),
+      }),
+    );
+
+    const presentation = await parsePptxPresentation(archive, () => false);
+    if (presentation === null) throw new Error("parse was cancelled");
+    const slide = onlySlide(presentation);
+
+    expect(shapeAt(slide, 0).fill).toEqual({
+      kind: "solid",
+      color: "#112233",
+    });
+    expect(shapeAt(slide, 1).fill).toEqual({
+      kind: "image",
+      mediaPath: "ppt/media/theme-tex.png",
+    });
+  });
+
+  it("clamps non-finite or unsafe buAutoNum startAt values to 1 while keeping valid starts", async () => {
+    const shapes = shapeXml({
+      id: 2,
+      box: BOX,
+      preset: "rect",
+      spPrExtra: "",
+      cNvPrChildren: "",
+      bodyPrAttrs: "",
+      paragraphs:
+        paragraphXml(
+          `<a:pPr><a:buAutoNum type="alphaLcPeriod" startAt="${"9".repeat(310)}"/></a:pPr>`,
+          runXml("Clamped", ""),
+        ) +
+        paragraphXml(
+          '<a:pPr><a:buAutoNum type="alphaLcPeriod" startAt="3"/></a:pPr>',
+          runXml("Valid", ""),
+        ),
+    });
+
+    const presentation = await parseDeck(slideOf({ ...BASE_SLIDE, shapes }));
+    const paragraphs = shapeAt(onlySlide(presentation), 0).textBody?.paragraphs;
+
+    expect(paragraphs?.[0]?.bullet).toMatchObject({
+      kind: "autoNum",
+      startAt: 1,
+    });
+    expect(paragraphs?.[1]?.bullet).toMatchObject({
+      kind: "autoNum",
+      startAt: 3,
+    });
   });
 });
 
@@ -608,6 +865,37 @@ describe("geometry", () => {
         stroke: true,
       }),
     ]);
+  });
+
+  it("falls back to an open line for unsupported connector presets", () => {
+    expect(buildConnectorPath("bentConnector4", {}, 100, 50)).toBe(
+      "M 0 0 L 100 50",
+    );
+    expect(buildConnectorPath("bentConnector3", {}, 100, 50)).toBe(
+      "M 0 0 H 50 V 50 H 100",
+    );
+  });
+
+  it("splits a 360-degree arcTo into two SVG half-arcs and restores subpath start after close", async () => {
+    const custom = `<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/><a:rect l="0" t="0" r="r" b="b"/><a:pathLst><a:path w="100" h="100"><a:moveTo><a:pt x="20" y="10"/></a:moveTo><a:arcTo wR="10" hR="10" stAng="0" swAng="21600000"/></a:path><a:path w="100" h="100"><a:moveTo><a:pt x="10" y="10"/></a:moveTo><a:lnTo><a:pt x="20" y="10"/></a:lnTo><a:close/><a:arcTo wR="5" hR="5" stAng="0" swAng="5400000"/></a:path></a:pathLst></a:custGeom>`;
+    const shape = `<p:sp><p:nvSpPr><p:cNvPr id="2" name="Arcs"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>${BOX}${custom}<a:solidFill><a:srgbClr val="000000"/></a:solidFill></p:spPr></p:sp>`;
+
+    const presentation = await parseDeck(
+      slideOf({ ...BASE_SLIDE, shapes: shape }),
+    );
+    const geometry = shapeAt(onlySlide(presentation), 0).geometry;
+
+    expect(geometry).toEqual({
+      kind: "custom",
+      paths: [
+        expect.objectContaining({
+          d: "M 20 10 A 10 10 0 0 1 0.00 10.00 A 10 10 0 0 1 20.00 10.00",
+        }),
+        expect.objectContaining({
+          d: "M 10 10 L 20 10 Z A 5 5 0 0 1 5.00 15.00",
+        }),
+      ],
+    });
   });
 });
 

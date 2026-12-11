@@ -107,6 +107,21 @@ export interface ShadowDocumentViewerProps extends DocumentViewerProps {
   readonly renderer: ShadowDocumentRenderer;
 }
 
+function resolveSlideTargetPage(
+  pages: readonly HTMLElement[],
+  slideTarget: string,
+): number | null {
+  const targetIndex = Number.parseInt(slideTarget, 10);
+  if (Number.isNaN(targetIndex)) return null;
+  const matchedIdx = pages.findIndex(
+    (page) => page.getAttribute("data-slide-index") === slideTarget,
+  );
+  if (matchedIdx !== -1) return matchedIdx + 1;
+  return pages.every((page) => page.getAttribute("data-slide-index") === null)
+    ? targetIndex
+    : null;
+}
+
 export function ShadowDocumentViewer(
   props: ShadowDocumentViewerProps,
 ): ReactNode {
@@ -210,8 +225,11 @@ function ShadowDocumentInstance(props: ShadowDocumentViewerProps): ReactNode {
     event.preventDefault();
     const slideTarget = anchor.getAttribute("data-slide-target");
     if (slideTarget !== null) {
-      const targetIndex = Number.parseInt(slideTarget, 10);
-      if (!Number.isNaN(targetIndex)) goToPage(targetIndex);
+      const page = resolveSlideTargetPage(
+        renderedRef.current?.pages ?? [],
+        slideTarget,
+      );
+      if (page !== null) goToPage(page);
       return;
     }
     const href = anchor.getAttribute("href")?.trim() ?? "";
@@ -303,6 +321,7 @@ function ShadowDocumentInstance(props: ShadowDocumentViewerProps): ReactNode {
       // clears the mode).
       resizeObserver = new ResizeObserver(() => {
         if (scaleModeRef.current !== null) applyFitWidth();
+        trackCurrentPage();
       });
       resizeObserver.observe(container);
       setDocumentReady(true);

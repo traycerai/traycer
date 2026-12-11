@@ -33,7 +33,7 @@ import type {
   PptxTableElement,
   PptxTextBody,
 } from "./pptx-model";
-import { buildPresetPath, geometryToSvgPaths } from "./pptx-shapes";
+import { buildConnectorPath, geometryToSvgPaths } from "./pptx-shapes";
 import type { PptxArchive } from "./pptx-zip";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -75,6 +75,7 @@ function buildStylesheet(widthPx: number, heightPx: number): string {
 .pptx-el {
   position: absolute;
   transform-origin: center center;
+  isolation: isolate;
 }
 .pptx-shape-svg {
   position: absolute;
@@ -99,8 +100,18 @@ function buildStylesheet(widthPx: number, heightPx: number): string {
   white-space: pre-wrap;
   word-break: break-word;
 }
+.pptx-text.pptx-nowrap p {
+  white-space: pre;
+}
 .pptx-text a, .pptx-link-overlay {
   cursor: pointer;
+}
+.pptx-link-overlay {
+  z-index: 1;
+}
+.pptx-text a {
+  position: relative;
+  z-index: 2;
 }
 .pptx-text a:hover {
   text-decoration: underline;
@@ -218,7 +229,10 @@ function cssFillString(fill: PptxFill): string | null {
   }
 }
 
+const MAX_AUTO_NUMBER = 1_000_000;
+
 function toRoman(num: number): string {
+  if (!Number.isFinite(num)) return "i";
   const pairs: ReadonlyArray<readonly [number, string]> = [
     [1000, "m"],
     [900, "cm"],
@@ -234,7 +248,7 @@ function toRoman(num: number): string {
     [4, "iv"],
     [1, "i"],
   ];
-  let n = Math.max(1, Math.min(num, 3999));
+  let n = Math.max(1, Math.min(Math.trunc(num), 3999));
   let out = "";
   for (const [val, sym] of pairs) {
     while (n >= val) {
@@ -246,7 +260,8 @@ function toRoman(num: number): string {
 }
 
 function toAlpha(num: number): string {
-  let n = Math.max(1, num);
+  if (!Number.isFinite(num)) return "a";
+  let n = Math.max(1, Math.min(Math.trunc(num), MAX_AUTO_NUMBER));
   let out = "";
   while (n > 0) {
     n -= 1;
@@ -278,6 +293,52 @@ function formatAutoNumber(scheme: string, value: number): string {
       return `${toRoman(value).toUpperCase()}.`;
     default:
       return `${value}.`;
+  }
+}
+
+function appendShapePath(input: {
+  readonly svg: SVGSVGElement;
+  readonly spec: {
+    readonly d: string;
+    readonly viewBoxWidth: number;
+    readonly viewBoxHeight: number;
+    readonly fill: boolean;
+    readonly stroke: boolean;
+  };
+  readonly fillAttr: string;
+  readonly stroke: PptxStroke | null;
+  readonly wrapSubViewport: boolean;
+}): void {
+  const { svg, spec, fillAttr, stroke, wrapSubViewport } = input;
+  const pathEl = document.createElementNS(SVG_NS, "path");
+  pathEl.setAttribute("d", spec.d);
+  pathEl.setAttribute("fill", spec.fill ? fillAttr : "none");
+  if (spec.stroke && stroke !== null) {
+    pathEl.setAttribute("stroke", stroke.color);
+    pathEl.setAttribute("stroke-width", String(stroke.widthPx));
+    pathEl.setAttribute("vector-effect", "non-scaling-stroke");
+    const dash = dashArrayFor(stroke.dash, stroke.widthPx);
+    if (dash !== null) {
+      pathEl.setAttribute("stroke-dasharray", dash);
+    }
+  } else {
+    pathEl.setAttribute("stroke", "none");
+  }
+  if (wrapSubViewport) {
+    const subSvg = document.createElementNS(SVG_NS, "svg");
+    subSvg.setAttribute("x", "0");
+    subSvg.setAttribute("y", "0");
+    subSvg.setAttribute("width", "100%");
+    subSvg.setAttribute("height", "100%");
+    subSvg.setAttribute(
+      "viewBox",
+      `0 0 ${spec.viewBoxWidth} ${spec.viewBoxHeight}`,
+    );
+    subSvg.setAttribute("preserveAspectRatio", "none");
+    subSvg.append(pathEl);
+    svg.append(subSvg);
+  } else {
+    svg.append(pathEl);
   }
 }
 
@@ -378,7 +439,7 @@ function renderTextBodyDom(textBody: PptxTextBody): HTMLDivElement {
     container.style.justifyContent = "flex-start";
   }
   if (!textBody.wrap) {
-    container.style.whiteSpace = "nowrap";
+    container.classList.add("pptx-nowrap");
   }
 
   const autoNumCounters = new Map<number, number>();
@@ -407,7 +468,10 @@ function renderBulletMarker(input: {
     }
     span.textContent = bullet.char;
   } else {
-    const next = (counters.get(level) ?? bullet.startAt - 1) + 1;
+    const safeStartAt = Number.isFinite(bullet.startAt)
+      ? Math.max(1, Math.min(Math.trunc(bullet.startAt), MAX_AUTO_NUMBER))
+      : 1;
+    const next = (counters.get(level) ?? safeStartAt - 1) + 1;
     counters.set(level, next);
     span.textContent = formatAutoNumber(bullet.scheme, next);
   }
@@ -485,9 +549,16 @@ export function renderPptxToShadowDom(options: {
     const svg = document.createElementNS(SVG_NS, "svg");
     svg.setAttribute("class", "pptx-shape-svg");
     const primary = specs[0];
+    const hasMixedViewBoxes = specs.some(
+      (spec) =>
+        spec.viewBoxWidth !== primary.viewBoxWidth ||
+        spec.viewBoxHeight !== primary.viewBoxHeight,
+    );
     svg.setAttribute(
       "viewBox",
-      `0 0 ${primary.viewBoxWidth} ${primary.viewBoxHeight}`,
+      hasMixedViewBoxes
+        ? `0 0 ${Math.max(shape.width, 1)} ${Math.max(shape.height, 1)}`
+        : `0 0 ${primary.viewBoxWidth} ${primary.viewBoxHeight}`,
     );
     svg.setAttribute("preserveAspectRatio", "none");
 
@@ -559,21 +630,13 @@ export function renderPptxToShadowDom(options: {
     }
 
     for (const spec of specs) {
-      const pathEl = document.createElementNS(SVG_NS, "path");
-      pathEl.setAttribute("d", spec.d);
-      pathEl.setAttribute("fill", spec.fill ? fillAttr : "none");
-      if (spec.stroke && shape.stroke !== null) {
-        pathEl.setAttribute("stroke", shape.stroke.color);
-        pathEl.setAttribute("stroke-width", String(shape.stroke.widthPx));
-        pathEl.setAttribute("vector-effect", "non-scaling-stroke");
-        const dash = dashArrayFor(shape.stroke.dash, shape.stroke.widthPx);
-        if (dash !== null) {
-          pathEl.setAttribute("stroke-dasharray", dash);
-        }
-      } else {
-        pathEl.setAttribute("stroke", "none");
-      }
-      svg.append(pathEl);
+      appendShapePath({
+        svg,
+        spec,
+        fillAttr,
+        stroke: shape.stroke,
+        wrapSubViewport: hasMixedViewBoxes,
+      });
     }
     return svg;
   }
@@ -642,10 +705,11 @@ export function renderPptxToShadowDom(options: {
       if (pic.crop !== null) {
         const visibleW = Math.max(1 - pic.crop.left - pic.crop.right, 0.01);
         const visibleH = Math.max(1 - pic.crop.top - pic.crop.bottom, 0.01);
+        img.style.position = "absolute";
         img.style.width = `${(100 / visibleW).toFixed(2)}%`;
         img.style.height = `${(100 / visibleH).toFixed(2)}%`;
-        img.style.marginLeft = `${(-(pic.crop.left / visibleW) * 100).toFixed(2)}%`;
-        img.style.marginTop = `${(-(pic.crop.top / visibleH) * 100).toFixed(2)}%`;
+        img.style.left = `${(-(pic.crop.left / visibleW) * 100).toFixed(2)}%`;
+        img.style.top = `${(-(pic.crop.top / visibleH) * 100).toFixed(2)}%`;
       }
       frame.append(img);
 
@@ -711,7 +775,7 @@ export function renderPptxToShadowDom(options: {
     if (headId !== null || tailId !== null) svg.append(defs);
 
     const path = document.createElementNS(SVG_NS, "path");
-    path.setAttribute("d", buildPresetPath(cxn.preset, {}, w, h));
+    path.setAttribute("d", buildConnectorPath(cxn.preset, {}, w, h));
     path.setAttribute("fill", "none");
     path.setAttribute("stroke", cxn.stroke.color);
     path.setAttribute("stroke-width", String(cxn.stroke.widthPx));

@@ -17,7 +17,7 @@ import {
   type RenderResult,
   waitFor,
 } from "@testing-library/react";
-import { strToU8 } from "fflate";
+import { strToU8, zipSync } from "fflate";
 import type { DocumentViewerProps } from "@/components/epic-canvas/document-preview/lazy-document-viewer";
 import type { OpenLink } from "@/lib/links/open-link";
 
@@ -331,6 +331,131 @@ describe("<PptxPreview />", () => {
       "3",
     );
     expect(state.openLink).not.toHaveBeenCalled();
+  });
+
+  it("renders wrap=none, multi-viewBox custGeom, vertical crop offsets, unsupported connectors and alpha lists safely", async () => {
+    const noWrapAndList = shapeXml({
+      id: 2,
+      box: BOX,
+      preset: "rect",
+      spPrExtra: "",
+      cNvPrChildren: "",
+      bodyPrAttrs: 'wrap="none"',
+      paragraphs: paragraphXml(
+        '<a:pPr><a:buAutoNum type="alphaLcPeriod" startAt="3"/></a:pPr>',
+        runXml("Single line", ""),
+      ),
+    });
+    const multiPathCustom = `<p:sp><p:nvSpPr><p:cNvPr id="3" name="MultiPath"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>${BOX}<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/><a:rect l="0" t="0" r="r" b="b"/><a:pathLst><a:path w="100" h="100"><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="100" y="100"/></a:lnTo></a:path><a:path w="200" h="200"><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="200" y="200"/></a:lnTo></a:path></a:pathLst></a:custGeom><a:solidFill><a:srgbClr val="112233"/></a:solidFill></p:spPr></p:sp>`;
+    const croppedPic = `<p:pic><p:nvPicPr><p:cNvPr id="4" name="Crop" descr="Cropped"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rIdPng"/><a:srcRect t="20000"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>${BOX}</p:spPr></p:pic>`;
+    const bentCxn = `<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="5" name="Bent4"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr><p:spPr>${BOX}<a:prstGeom prst="bentConnector4"><a:avLst/></a:prstGeom><a:ln w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln></p:spPr></p:cxnSp>`;
+
+    await renderDeck(
+      {
+        ...BASE_DECK,
+        media: { "ppt/media/image1.png": pngHeader(10, 10) },
+        slides: [
+          {
+            ...BASE_SLIDE,
+            shapes: noWrapAndList + multiPathCustom + croppedPic + bentCxn,
+            rels: [
+              relationship({
+                id: "rIdPng",
+                type: "image",
+                target: "../media/image1.png",
+                external: false,
+              }),
+            ],
+          },
+        ],
+      },
+      {},
+    );
+
+    const shadow = shadowRootOf();
+    const styleText = shadow.querySelector("style")?.textContent ?? "";
+    expect(styleText).toContain(".pptx-text.pptx-nowrap p");
+    expect(styleText).toContain(".pptx-text a");
+    expect(styleText).toContain("z-index: 2");
+    expect(shadow.querySelector(".pptx-text.pptx-nowrap")).not.toBeNull();
+    expect(shadow.textContent).toContain("c.");
+
+    const nestedSvgs = Array.from(shadow.querySelectorAll("svg svg"));
+    expect(nestedSvgs.map((svg) => svg.getAttribute("viewBox"))).toEqual([
+      "0 0 100 100",
+      "0 0 200 200",
+    ]);
+
+    await waitFor(() =>
+      expect(shadow.querySelector('img[alt="Cropped"]')).not.toBeNull(),
+    );
+    const img = shadow.querySelector<HTMLImageElement>('img[alt="Cropped"]');
+    expect(img?.style.position).toBe("absolute");
+    expect(img?.style.top).toBe("-25%");
+    expect(img?.style.marginTop).toBe("");
+
+    const connectorPath = shadow.querySelector(
+      'svg:not([preserveAspectRatio]) path[fill="none"]',
+    );
+    expect(connectorPath?.getAttribute("d")).toMatch(/^M 0 0 L /);
+  });
+
+  it("maps internal slide-jump targets to the matching rendered slide when an earlier slide part is missing", async () => {
+    const NS_DECL =
+      'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"';
+    const jumpShape = shapeXml({
+      id: 2,
+      box: BOX,
+      preset: "rect",
+      spPrExtra: "",
+      cNvPrChildren: "",
+      bodyPrAttrs: "",
+      paragraphs: paragraphXml(
+        "",
+        runXml(
+          "Go to slide 3",
+          '<a:hlinkClick r:id="rIdJump3" action="ppaction://hlinksldjump"/>',
+        ),
+      ),
+    });
+    const slideDoc = (shapes: string): Uint8Array =>
+      strToU8(
+        `<p:sld ${NS_DECL}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>${shapes}</p:spTree></p:cSld></p:sld>`,
+      );
+    const bytes = zipSync({
+      "ppt/presentation.xml": strToU8(
+        `<p:presentation ${NS_DECL}><p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/><p:sldId id="258" r:id="rId3"/><p:sldId id="259" r:id="rId4"/></p:sldIdLst><p:sldSz cx="9144000" cy="5143500"/></p:presentation>`,
+      ),
+      "ppt/_rels/presentation.xml.rels": strToU8(
+        `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${relationship({ id: "rId1", type: "slide", target: "slides/slide1.xml", external: false })}${relationship({ id: "rId2", type: "slide", target: "slides/slide2.xml", external: false })}${relationship({ id: "rId3", type: "slide", target: "slides/slide3.xml", external: false })}${relationship({ id: "rId4", type: "slide", target: "slides/slide4.xml", external: false })}</Relationships>`,
+      ),
+      "ppt/slides/slide1.xml": slideDoc(jumpShape),
+      "ppt/slides/_rels/slide1.xml.rels": strToU8(
+        `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${relationship({ id: "rIdJump3", type: "slide", target: "slide3.xml", external: false })}</Relationships>`,
+      ),
+      // slide2.xml is intentionally absent so rendered pages are [slide 1, slide 3, slide 4].
+      "ppt/slides/slide3.xml": slideDoc(""),
+      "ppt/slides/slide4.xml": slideDoc(""),
+    });
+
+    stubFetchWith(bytes);
+    render(<PptxPreview {...baseProps({})} />);
+    await waitFor(() =>
+      expect(
+        shadowRootOf().querySelectorAll("section.pptx-slide"),
+      ).toHaveLength(3),
+    );
+
+    const jump = shadowRootOf().querySelector<HTMLAnchorElement>(
+      'a[data-slide-target="3"]',
+    );
+    if (jump === null) throw new Error("missing jump link to slide 3");
+    fireEvent.click(jump);
+
+    // Slide 3 is the 2nd rendered page (not the 3rd, which is slide 4).
+    expect(screen.getByLabelText<HTMLInputElement>("Slide number").value).toBe(
+      "2",
+    );
   });
 
   it.each([

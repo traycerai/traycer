@@ -486,15 +486,22 @@ function resolveSysColor(element: Element): Rgba {
     : { r: 0, g: 0, b: 0, a: 1 };
 }
 
+function linearToSrgb(linear: number): number {
+  const clamped = clamp01(linear);
+  return clamped <= 0.0031308
+    ? 12.92 * clamped
+    : 1.055 * clamped ** (1 / 2.4) - 0.055;
+}
+
 function resolveScrgbColor(element: Element): Rgba | null {
   const r = intAttr(element, "r");
   const g = intAttr(element, "g");
   const b = intAttr(element, "b");
   if (r === null || g === null || b === null) return null;
   return {
-    r: clampByte((r / 100_000) * 255),
-    g: clampByte((g / 100_000) * 255),
-    b: clampByte((b / 100_000) * 255),
+    r: clampByte(linearToSrgb(r / 100_000) * 255),
+    g: clampByte(linearToSrgb(g / 100_000) * 255),
+    b: clampByte(linearToSrgb(b / 100_000) * 255),
     a: 1,
   };
 }
@@ -582,47 +589,55 @@ export function parseColorMap(
   return result;
 }
 
+export function parseFillElement(
+  fillEl: Element,
+  ctx: ColorContext,
+  rels: RelationshipMap,
+  partPath: string,
+): PptxFill | null {
+  switch (fillEl.localName) {
+    case "noFill":
+      return { kind: "none" };
+    case "solidFill": {
+      const color = resolveColorFromParent(fillEl, ctx);
+      return color !== null ? { kind: "solid", color } : { kind: "none" };
+    }
+    case "gradFill":
+      return parseGradientFill(fillEl, ctx);
+    case "blipFill": {
+      const blip = firstChild(fillEl, "blip");
+      const embedId = blip !== null ? relAttr(blip, "embed") : null;
+      const mediaPath = resolveInternalRel(rels, embedId, partPath);
+      return mediaPath !== null
+        ? { kind: "image", mediaPath }
+        : { kind: "none" };
+    }
+    case "pattFill": {
+      const fg = firstChild(fillEl, "fgClr");
+      const color = fg !== null ? resolveColorFromParent(fg, ctx) : null;
+      return color !== null ? { kind: "solid", color } : { kind: "none" };
+    }
+    default:
+      return null;
+  }
+}
+
 export function parseFillFromParent(
   parent: Element,
   ctx: ColorContext,
   rels: RelationshipMap,
   partPath: string,
 ): PptxFill | null {
-  if (firstChild(parent, "noFill") !== null) {
-    return { kind: "none" };
-  }
-  const solid = firstChild(parent, "solidFill");
-  if (solid !== null) {
-    const color = resolveColorFromParent(solid, ctx);
-    return color !== null ? { kind: "solid", color } : { kind: "none" };
-  }
-  const grad = firstChild(parent, "gradFill");
-  if (grad !== null) {
-    return parseGradientFill(grad, ctx);
-  }
-  const blipFill = firstChild(parent, "blipFill");
-  if (blipFill !== null) {
-    const blip = firstChild(blipFill, "blip");
-    const embedId = blip !== null ? relAttr(blip, "embed") : null;
-    const mediaPath = resolveInternalRel(rels, embedId, partPath);
-    if (mediaPath !== null) {
-      return { kind: "image", mediaPath };
-    }
-    return { kind: "none" };
-  }
-  const patt = firstChild(parent, "pattFill");
-  if (patt !== null) {
-    const fg = firstChild(patt, "fgClr");
-    const color = fg !== null ? resolveColorFromParent(fg, ctx) : null;
-    return color !== null ? { kind: "solid", color } : { kind: "none" };
-  }
-  return null;
+  const fillEl =
+    firstChild(parent, "noFill") ??
+    firstChild(parent, "solidFill") ??
+    firstChild(parent, "gradFill") ??
+    firstChild(parent, "blipFill") ??
+    firstChild(parent, "pattFill");
+  return fillEl !== null ? parseFillElement(fillEl, ctx, rels, partPath) : null;
 }
 
-export function parseGradientFill(
-  gradEl: Element,
-  ctx: ColorContext,
-): PptxFill {
+function parseGradientFill(gradEl: Element, ctx: ColorContext): PptxFill {
   const gsLst = firstChild(gradEl, "gsLst");
   const stops: PptxGradientStop[] = [];
   if (gsLst !== null) {
@@ -668,12 +683,17 @@ function parseDashStyle(lnEl: Element): PptxDashStyle {
   }
 }
 
-export function parseStrokeElement(
+export type StrokeParseResult =
+  | { readonly kind: "unspecified" }
+  | { readonly kind: "none" }
+  | { readonly kind: "stroke"; readonly stroke: PptxStroke };
+
+export function parseStrokeResolution(
   lnEl: Element | null,
   ctx: ColorContext,
-): PptxStroke | null {
-  if (lnEl === null) return null;
-  if (firstChild(lnEl, "noFill") !== null) return null;
+): StrokeParseResult {
+  if (lnEl === null) return { kind: "unspecified" };
+  if (firstChild(lnEl, "noFill") !== null) return { kind: "none" };
   const solid = firstChild(lnEl, "solidFill");
   let color: string | null = null;
   if (solid !== null) {
@@ -688,12 +708,23 @@ export function parseStrokeElement(
       }
     }
   }
-  if (color === null) return null;
+  if (color === null) return { kind: "unspecified" };
   const widthEmu = intAttr(lnEl, "w") ?? 12_700; // default 1pt
   const widthPx = Math.max(widthEmu / EMU_PER_PIXEL, 0.5);
   return {
-    widthPx,
-    color,
-    dash: parseDashStyle(lnEl),
+    kind: "stroke",
+    stroke: {
+      widthPx,
+      color,
+      dash: parseDashStyle(lnEl),
+    },
   };
+}
+
+export function parseStrokeElement(
+  lnEl: Element | null,
+  ctx: ColorContext,
+): PptxStroke | null {
+  const result = parseStrokeResolution(lnEl, ctx);
+  return result.kind === "stroke" ? result.stroke : null;
 }

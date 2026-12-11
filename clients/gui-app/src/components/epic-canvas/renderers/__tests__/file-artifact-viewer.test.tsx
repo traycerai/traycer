@@ -372,6 +372,31 @@ describe("<FileArtifactViewer />", () => {
     },
   );
 
+  it("never shows a Retry button on an oversized presentation after a failed Download", async () => {
+    const failingReadSpan: ArtifactReadSpan = vi
+      .fn<ArtifactReadSpan>()
+      .mockRejectedValue(new Error("read failed"));
+    const oversized: ArtifactObjectRef = {
+      sha256: "b".repeat(64),
+      byteLength: MAX_ASSET_BYTES + 1,
+      mediaType: PPTX_MEDIA_TYPE,
+      status: "published",
+    };
+
+    renderViewer("huge.pptx", oversized, failingReadSpan);
+    expect(
+      await screen.findByText(
+        "This file is too large to preview. Save it to open it.",
+      ),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Download" }));
+
+    await waitFor(() => expect(failingReadSpan).toHaveBeenCalled());
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Download" })).toBeTruthy();
+  });
+
   it("keeps presentations out of the workspace asset gate", () => {
     expect(isPreviewableAssetPath("deck.pptx")).toBe(false);
     expect(documentAssetKindOf("deck.pptx")).toBeNull();

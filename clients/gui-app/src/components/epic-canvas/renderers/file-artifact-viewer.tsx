@@ -82,7 +82,7 @@ function FileArtifactStatusFallback(props: {
         role="status"
         className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-muted-foreground"
       >
-        {props.isError ? (
+        {props.isError && !props.tooLargeForPreview ? (
           <>
             <p>Couldn't load this file.</p>
             <Button variant="outline" size="sm" onClick={props.onRetry}>

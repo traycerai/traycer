@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { strToU8, zipSync } from "fflate";
+import { parsePptxPresentation } from "../pptx-parser";
 import {
   MAX_PPTX_ENTRIES,
   MAX_PPTX_FILE_BYTES,
@@ -154,8 +155,48 @@ describe("openPptxArchive", () => {
 
     expect(archive.has("../escape.xml")).toBe(false);
     expect(archive.has("ppt/../up.xml")).toBe(false);
+    expect(archive.has("up.xml")).toBe(false);
     expect(await archive.readText("../escape.xml", notCancelled)).toBeNull();
+    expect(await archive.readText("up.xml", notCancelled)).toBeNull();
     expect(await archive.readText("ppt/ok.xml", notCancelled)).toBe("<ok/>");
+  });
+
+  it("decodes UTF-16LE and UTF-16BE BOM XML parts through the parser", async () => {
+    const encodeUtf16 = (text: string, endian: "le" | "be"): Uint8Array => {
+      const out = new Uint8Array(2 + text.length * 2);
+      out[0] = endian === "le" ? 0xff : 0xfe;
+      out[1] = endian === "le" ? 0xfe : 0xff;
+      for (let i = 0; i < text.length; i++) {
+        const code = text.charCodeAt(i);
+        if (endian === "le") {
+          out[2 + i * 2] = code & 0xff;
+          out[3 + i * 2] = code >> 8;
+        } else {
+          out[2 + i * 2] = code >> 8;
+          out[3 + i * 2] = code & 0xff;
+        }
+      }
+      return out;
+    };
+
+    const presXml =
+      '<?xml version="1.0" encoding="UTF-16"?><p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst><p:sldSz cx="9144000" cy="5143500"/></p:presentation>';
+    const presRels =
+      '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>';
+    const slideXml =
+      '<?xml version="1.0" encoding="UTF-16"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld></p:sld>';
+
+    for (const endian of ["le", "be"] as const) {
+      const archive = openPptxArchive(
+        zipSync({
+          "ppt/presentation.xml": encodeUtf16(presXml, endian),
+          "ppt/_rels/presentation.xml.rels": strToU8(presRels),
+          "ppt/slides/slide1.xml": encodeUtf16(slideXml, endian),
+        }),
+      );
+      const parsed = await parsePptxPresentation(archive, notCancelled);
+      expect(parsed?.slides).toHaveLength(1);
+    }
   });
 
   describe("expansion caps", () => {
@@ -227,6 +268,31 @@ describe("openPptxArchive", () => {
       await expect(
         archive.readMediaBytes("ppt/media/forged.bin", notCancelled),
       ).rejects.toThrow("Presentation expands beyond the safe preview limit");
+    });
+
+    it("enforces the archive-wide expanded budget across concurrent media reads", async () => {
+      // 5 x 15 MiB = 75 MiB > 64 MiB aggregate budget, launched simultaneously.
+      const zip = zipSync({
+        "ppt/media/m1.bin": new Uint8Array(15 * MIB),
+        "ppt/media/m2.bin": new Uint8Array(15 * MIB),
+        "ppt/media/m3.bin": new Uint8Array(15 * MIB),
+        "ppt/media/m4.bin": new Uint8Array(15 * MIB),
+        "ppt/media/m5.bin": new Uint8Array(15 * MIB),
+      });
+      const archive = openPptxArchive(zip);
+
+      const results = await Promise.allSettled(
+        ["m1", "m2", "m3", "m4", "m5"].map((name) =>
+          archive.readMediaBytes(`ppt/media/${name}.bin`, notCancelled),
+        ),
+      );
+      const fulfilled = results.filter((r) => r.status === "fulfilled");
+      const rejected = results.filter((r) => r.status === "rejected");
+      expect(fulfilled).toHaveLength(4);
+      expect(rejected).toHaveLength(1);
+      expect(String(rejected[0]?.reason)).toContain(
+        "Presentation part exceeds the safe preview limit",
+      );
     });
   });
 });

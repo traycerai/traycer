@@ -102,7 +102,7 @@ export function intAttr(element: Element, name: string): number | null {
   const raw = element.getAttribute(name);
   if (raw === null) return null;
   const parsed = Number.parseInt(raw, 10);
-  return Number.isNaN(parsed) ? null : parsed;
+  return Number.isSafeInteger(parsed) ? parsed : null;
 }
 
 export function boolAttr(element: Element, name: string): boolean | null {

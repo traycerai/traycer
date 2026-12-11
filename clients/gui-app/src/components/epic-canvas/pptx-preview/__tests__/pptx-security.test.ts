@@ -311,10 +311,16 @@ describe("sniffSafeEmbeddedImage", () => {
     });
   });
 
-  it("refuses markup that is not an SVG document", () => {
+  it("refuses markup that is not an SVG document or has an unclosed comment", () => {
     expect(
       sniffSafeEmbeddedImage(
         new TextEncoder().encode("<html><svg/></html>"),
+        "ppt/media/a.svg",
+      ),
+    ).toEqual({ kind: "unsupported", label: "Unsupported image" });
+    expect(
+      sniffSafeEmbeddedImage(
+        new TextEncoder().encode("<!-- unclosed <svg/>"),
         "ppt/media/a.svg",
       ),
     ).toEqual({ kind: "unsupported", label: "Unsupported image" });

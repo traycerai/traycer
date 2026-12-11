@@ -172,12 +172,24 @@ function looksLikeSvg(bytes: Uint8Array): boolean {
   const sample = new TextDecoder("utf-8", { fatal: false }).decode(
     bytes.subarray(0, Math.min(bytes.byteLength, 2048)),
   );
-  const trimmed = sample
-    .replace(/^\uFEFF/, "")
-    .replace(/<\?xml[\s\S]*?\?>/gi, "")
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .trimStart();
-  return /^<svg(?:\s|>|\/)/i.test(trimmed);
+  let pos = sample.startsWith("\uFEFF") ? 1 : 0;
+  while (pos < sample.length) {
+    while (pos < sample.length && /\s/.test(sample.charAt(pos))) pos += 1;
+    if (sample.startsWith("<?", pos)) {
+      const end = sample.indexOf("?>", pos + 2);
+      if (end === -1) return false;
+      pos = end + 2;
+      continue;
+    }
+    if (sample.startsWith("<!--", pos)) {
+      const end = sample.indexOf("-->", pos + 4);
+      if (end === -1) return false;
+      pos = end + 3;
+      continue;
+    }
+    break;
+  }
+  return /^<svg(?:\s|>|\/)/i.test(sample.slice(pos));
 }
 
 function rasterResult(

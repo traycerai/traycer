@@ -76,6 +76,16 @@ describe("shadow-document-find", () => {
       expect(engine.search("alpha")).toBe(1);
     });
 
+    it("inserts a boundary between non-block text and a following paragraph", () => {
+      const root = document.createElement("div");
+      root.innerHTML = "<div>Chart</div><p>Revenue</p>";
+      const engine = new ShadowDocumentFindEngine(root);
+
+      expect(engine.search("ChartRevenue")).toBe(0);
+      expect(engine.search("Chart")).toBe(1);
+      expect(engine.search("Revenue")).toBe(1);
+    });
+
     it("returns 0 and paints nothing for an empty query", () => {
       const root = document.createElement("div");
       root.innerHTML = "<p>hello world</p>";

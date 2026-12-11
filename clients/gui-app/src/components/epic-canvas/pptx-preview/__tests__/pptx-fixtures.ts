@@ -77,6 +77,14 @@ export const BASE_DECK: DeckSpec = {
   media: {},
 };
 
+function escapeXmlAttr(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+}
+
 export function relationship(input: {
   readonly id: string;
   /** The last segment of the relationship type URI, e.g. `image` or `hyperlink`. */
@@ -85,7 +93,7 @@ export function relationship(input: {
   readonly external: boolean;
 }): string {
   const mode = input.external ? ' TargetMode="External"' : "";
-  return `<Relationship Id="${input.id}" Type="${R_NS}/${input.type}" Target="${input.target}"${mode}/>`;
+  return `<Relationship Id="${escapeXmlAttr(input.id)}" Type="${escapeXmlAttr(`${R_NS}/${input.type}`)}" Target="${escapeXmlAttr(input.target)}"${mode}/>`;
 }
 
 function relsXml(relationships: readonly string[]): string {

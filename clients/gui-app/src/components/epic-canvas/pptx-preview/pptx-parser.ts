@@ -7,9 +7,10 @@
 import {
   DEFAULT_COLOR_MAP,
   parseColorMap,
+  parseFillElement,
   parseFillFromParent,
-  parseGradientFill,
   parseStrokeElement,
+  parseStrokeResolution,
   resolveColorFromParent,
   resolveThemeColors,
   type ColorContext,
@@ -60,6 +61,11 @@ const DEFAULT_SLIDE_HEIGHT_PX = 540; // 16:9 fallback
 const DEFAULT_FONT_SIZE_PX = 18 * (96 / 72);
 const MAX_GROUP_DEPTH = 16;
 const YIELD_INTERVAL_MS = 8;
+export const MAX_PPTX_TOTAL_ELEMENTS = 10_000;
+
+interface ElementBudget {
+  count: number;
+}
 
 const DEFAULT_INSET_LR_PX = 91_440 / EMU_PER_PIXEL; // 0.1 in
 const DEFAULT_INSET_TB_PX = 45_720 / EMU_PER_PIXEL; // 0.05 in
@@ -78,6 +84,8 @@ interface ThemeFonts {
 }
 
 interface ParsedTheme {
+  readonly partPath: string;
+  readonly rels: RelationshipMap;
   readonly colors: PptxThemeColors;
   readonly fonts: ThemeFonts;
   readonly fillStyles: readonly Element[];
@@ -85,9 +93,15 @@ interface ParsedTheme {
   readonly bgFillStyles: readonly Element[];
 }
 
+interface PlaceholderIndex {
+  readonly byTypeAndIdx: ReadonlyMap<string, PlaceholderTemplate>;
+  readonly byIdx: ReadonlyMap<number, PlaceholderTemplate>;
+  readonly byType: ReadonlyMap<string, PlaceholderTemplate>;
+}
+
 interface PlaceholderTemplate {
   readonly type: string | null;
-  readonly idx: string | null;
+  readonly idx: number | null;
   readonly xfrm: PptxBoxTransform | null;
   readonly geometry: PptxGeometry | null;
   readonly spPr: Element | null;
@@ -109,8 +123,7 @@ interface ParsedMaster {
   readonly colorMap: ColorMap;
   readonly bgEl: Element | null;
   readonly txStyles: MasterTextStyles;
-  readonly placeholdersByIdx: ReadonlyMap<string, PlaceholderTemplate>;
-  readonly placeholdersByType: ReadonlyMap<string, PlaceholderTemplate>;
+  readonly placeholders: PlaceholderIndex;
   readonly spTree: Element | null;
 }
 
@@ -121,8 +134,7 @@ interface ParsedLayout {
   readonly colorMap: ColorMap;
   readonly bgEl: Element | null;
   readonly showMasterSp: boolean;
-  readonly placeholdersByIdx: ReadonlyMap<string, PlaceholderTemplate>;
-  readonly placeholdersByType: ReadonlyMap<string, PlaceholderTemplate>;
+  readonly placeholders: PlaceholderIndex;
   readonly spTree: Element | null;
 }
 
@@ -150,8 +162,10 @@ interface PartialParagraphStyle {
 
 interface SlideParseContext {
   readonly slideIndex: number;
+  readonly authoredSlideNumber: number;
   readonly totalSlides: number;
   readonly slidePathToNumber: ReadonlyMap<string, number>;
+  readonly elementBudget: ElementBudget;
   readonly partPath: string;
   readonly rels: RelationshipMap;
   readonly theme: ParsedTheme;
@@ -162,6 +176,8 @@ interface SlideParseContext {
 }
 
 const DEFAULT_THEME: ParsedTheme = {
+  partPath: "ppt/theme/theme1.xml",
+  rels: new Map(),
   colors: resolveThemeColors(null),
   fonts: {
     majorLatin: "Calibri, Arial, sans-serif",
@@ -205,7 +221,11 @@ function resolveThemeFont(typeface: string, fonts: ThemeFonts): string {
   }
 }
 
-function parseThemeXml(xmlText: string | null): ParsedTheme {
+function parseThemeXml(
+  xmlText: string | null,
+  partPath: string,
+  rels: RelationshipMap,
+): ParsedTheme {
   if (xmlText === null) return DEFAULT_THEME;
   const doc = parseOoxmlXml(xmlText);
   const themeElements = firstChild(doc.documentElement, "themeElements");
@@ -244,6 +264,8 @@ function parseThemeXml(xmlText: string | null): ParsedTheme {
     fmtScheme !== null ? firstChild(fmtScheme, "bgFillStyleLst") : null;
 
   return {
+    partPath,
+    rels,
     colors,
     fonts,
     fillStyles: fillStyleLst !== null ? childElements(fillStyleLst) : [],
@@ -311,9 +333,17 @@ function parseGeometry(
   return null;
 }
 
-function placeholderInfoOf(
-  shapeEl: Element,
-): { readonly type: string | null; readonly idx: string | null } | null {
+interface PlaceholderKey {
+  readonly type: string | null;
+  readonly idx: number | null;
+}
+
+function parsePlaceholderIdx(element: Element): number | null {
+  const parsed = intAttr(element, "idx");
+  return parsed !== null && parsed >= 0 ? parsed : null;
+}
+
+function placeholderInfoOf(shapeEl: Element): PlaceholderKey | null {
   const nvSpPr =
     firstChild(shapeEl, "nvSpPr") ??
     firstChild(shapeEl, "nvPicPr") ??
@@ -325,77 +355,94 @@ function placeholderInfoOf(
   if (ph === null) return null;
   return {
     type: attr(ph, "type"),
-    idx: attr(ph, "idx"),
+    idx: parsePlaceholderIdx(ph),
   };
 }
 
-function extractPlaceholders(spTree: Element | null): {
-  readonly byIdx: ReadonlyMap<string, PlaceholderTemplate>;
-  readonly byType: ReadonlyMap<string, PlaceholderTemplate>;
-} {
-  const byIdx = new Map<string, PlaceholderTemplate>();
+function buildPlaceholderTemplate(
+  sp: Element,
+  ph: PlaceholderKey,
+): PlaceholderTemplate {
+  const spPr = firstChild(sp, "spPr");
+  const xfrm = parseXfrm(spPr !== null ? firstChild(spPr, "xfrm") : null);
+  const geometry = parseGeometry(spPr, xfrm?.width ?? 100, xfrm?.height ?? 100);
+  const txBody = firstChild(sp, "txBody");
+  return {
+    type: ph.type,
+    idx: ph.idx,
+    xfrm,
+    geometry,
+    spPr,
+    styleEl: firstChild(sp, "style"),
+    bodyPr: txBody !== null ? firstChild(txBody, "bodyPr") : null,
+    lstStyle: txBody !== null ? firstChild(txBody, "lstStyle") : null,
+  };
+}
+
+function extractPlaceholders(spTree: Element | null): PlaceholderIndex {
+  const byTypeAndIdx = new Map<string, PlaceholderTemplate>();
+  const byIdx = new Map<number, PlaceholderTemplate>();
   const byType = new Map<string, PlaceholderTemplate>();
-  if (spTree === null) return { byIdx, byType };
+  if (spTree === null) return { byTypeAndIdx, byIdx, byType };
 
   for (const sp of childrenByName(spTree, "sp")) {
     const ph = placeholderInfoOf(sp);
     if (ph === null) continue;
-    const spPr = firstChild(sp, "spPr");
-    const xfrm = parseXfrm(spPr !== null ? firstChild(spPr, "xfrm") : null);
-    const geometry = parseGeometry(
-      spPr,
-      xfrm?.width ?? 100,
-      xfrm?.height ?? 100,
-    );
-    const txBody = firstChild(sp, "txBody");
-    const template: PlaceholderTemplate = {
-      type: ph.type,
-      idx: ph.idx,
-      xfrm,
-      geometry,
-      spPr,
-      styleEl: firstChild(sp, "style"),
-      bodyPr: txBody !== null ? firstChild(txBody, "bodyPr") : null,
-      lstStyle: txBody !== null ? firstChild(txBody, "lstStyle") : null,
-    };
+    const template = buildPlaceholderTemplate(sp, ph);
+    const effectiveType = ph.type ?? "body";
+    const typeIdxKey = `${effectiveType}:${ph.idx ?? 0}`;
+    if (!byTypeAndIdx.has(typeIdxKey)) {
+      byTypeAndIdx.set(typeIdxKey, template);
+    }
     if (ph.idx !== null && !byIdx.has(ph.idx)) {
       byIdx.set(ph.idx, template);
     }
-    const effectiveType = ph.type ?? "body";
     if (!byType.has(effectiveType)) {
       byType.set(effectiveType, template);
     }
   }
-  return { byIdx, byType };
+  return { byTypeAndIdx, byIdx, byType };
 }
 
-function lookupPlaceholder(
-  byIdx: ReadonlyMap<string, PlaceholderTemplate>,
-  byType: ReadonlyMap<string, PlaceholderTemplate>,
-  ph: { readonly type: string | null; readonly idx: string | null },
-  allowMasterFallback: boolean,
+function lookupLayoutPlaceholder(
+  index: PlaceholderIndex,
+  ph: PlaceholderKey,
+): PlaceholderTemplate | null {
+  const effectiveIdx = ph.idx ?? 0;
+  if (ph.type !== null) {
+    const exactTypeAndIdx = index.byTypeAndIdx.get(
+      `${ph.type}:${effectiveIdx}`,
+    );
+    if (exactTypeAndIdx !== undefined) return exactTypeAndIdx;
+    if (ph.idx !== null) {
+      const byExplicitIdx = index.byIdx.get(ph.idx);
+      if (byExplicitIdx !== undefined) return byExplicitIdx;
+    }
+    return index.byType.get(ph.type) ?? null;
+  }
+  return index.byIdx.get(effectiveIdx) ?? index.byType.get("body") ?? null;
+}
+
+function lookupMasterPlaceholder(
+  index: PlaceholderIndex,
+  ph: PlaceholderKey,
 ): PlaceholderTemplate | null {
   if (ph.idx !== null) {
-    const exact = byIdx.get(ph.idx);
+    const exact = index.byIdx.get(ph.idx);
     if (exact !== undefined) return exact;
   }
   if (ph.type !== null) {
-    const byT = byType.get(ph.type);
+    const byT = index.byType.get(ph.type);
     if (byT !== undefined) return byT;
-    if (allowMasterFallback) {
-      if (ph.type === "ctrTitle") {
-        const title = byType.get("title");
-        if (title !== undefined) return title;
-      }
-      if (ph.type === "subTitle" || ph.type === "obj") {
-        const body = byType.get("body");
-        if (body !== undefined) return body;
-      }
+    if (ph.type === "ctrTitle") {
+      return index.byType.get("title") ?? null;
     }
-  } else if (ph.idx === null) {
-    return byType.get("body") ?? null;
+    if (ph.type === "subTitle" || ph.type === "obj") {
+      return index.byType.get("body") ?? null;
+    }
+    return null;
   }
-  return null;
+  return index.byType.get("body") ?? null;
 }
 
 interface PartStyleContext {
@@ -423,24 +470,17 @@ function evaluateThemeStyleFillNode(
     colorMap: partCtx.colorMap,
     phColor: refColor,
   };
-  if (styleNode.localName === "noFill") return { kind: "none" };
-  if (styleNode.localName === "solidFill") {
-    const color = resolveColorFromParent(styleNode, ctx);
-    return color !== null ? { kind: "solid", color } : { kind: "none" };
+  const parsed = parseFillElement(
+    styleNode,
+    ctx,
+    partCtx.theme.rels,
+    partCtx.theme.partPath,
+  );
+  if (parsed === null) return null;
+  if (styleNode.localName === "gradFill" && parsed.kind === "none") {
+    return null;
   }
-  if (styleNode.localName === "gradFill") {
-    const grad = parseGradientFill(styleNode, ctx);
-    return grad.kind !== "none" ? grad : null;
-  }
-  if (styleNode.localName === "blipFill" && styleNode.parentElement !== null) {
-    return parseFillFromParent(
-      styleNode.parentElement,
-      ctx,
-      partCtx.rels,
-      partCtx.partPath,
-    );
-  }
-  return null;
+  return parsed;
 }
 
 function resolveStyleFill(
@@ -489,11 +529,12 @@ function resolveStyleStroke(
       ? { widthPx: 1, color: refColor, dash: "solid" }
       : null;
   }
-  return parseStrokeElement(lnStyle, {
+  const resolved = parseStrokeResolution(lnStyle, {
     theme: theme.colors,
     colorMap,
     phColor: refColor,
   });
+  return resolved.kind === "stroke" ? resolved.stroke : null;
 }
 
 function resolveStyleFontColor(
@@ -729,10 +770,15 @@ function parseBullet(
   }
   const buAutoNum = firstChild(pPr, "buAutoNum");
   if (buAutoNum !== null) {
+    const rawStartAt = intAttr(buAutoNum, "startAt");
+    const startAt =
+      rawStartAt !== null && rawStartAt >= 1 && rawStartAt <= 100_000
+        ? rawStartAt
+        : 1;
     return {
       kind: "autoNum",
       scheme: attr(buAutoNum, "type") ?? "arabicPeriod",
-      startAt: intAttr(buAutoNum, "startAt") ?? 1,
+      startAt,
       color,
       sizePx,
     };
@@ -955,7 +1001,7 @@ function collectParagraphRuns(
       const rawText = firstChild(child, "t")?.textContent ?? "";
       const text =
         attr(child, "type") === "slidenum"
-          ? String(env.ctx.slideIndex)
+          ? String(env.ctx.authoredSlideNumber)
           : rawText;
       if (text.length > 0) {
         runs.push(
@@ -1078,10 +1124,7 @@ function createSchemeColorStub(schemeName: string): Element {
 }
 
 interface ResolvedPlaceholders {
-  readonly ph: {
-    readonly type: string | null;
-    readonly idx: string | null;
-  } | null;
+  readonly ph: PlaceholderKey | null;
   readonly layoutPh: PlaceholderTemplate | null;
   readonly masterPh: PlaceholderTemplate | null;
 }
@@ -1094,21 +1137,11 @@ function resolvePlaceholdersFor(
   if (ph === null) return { ph: null, layoutPh: null, masterPh: null };
   const layoutPh =
     ctx.layout !== null
-      ? lookupPlaceholder(
-          ctx.layout.placeholdersByIdx,
-          ctx.layout.placeholdersByType,
-          ph,
-          false,
-        )
+      ? lookupLayoutPlaceholder(ctx.layout.placeholders, ph)
       : null;
   const masterPh =
     ctx.master !== null
-      ? lookupPlaceholder(
-          ctx.master.placeholdersByIdx,
-          ctx.master.placeholdersByType,
-          ph,
-          true,
-        )
+      ? lookupMasterPlaceholder(ctx.master.placeholders, ph)
       : null;
   return { ph, layoutPh, masterPh };
 }
@@ -1179,8 +1212,9 @@ function resolveShapeStroke(
   const spPrs = [spPr, phs.layoutPh?.spPr ?? null, phs.masterPh?.spPr ?? null];
   for (const el of spPrs) {
     if (el === null) continue;
-    const stroke = parseStrokeElement(firstChild(el, "ln"), colorCtx);
-    if (stroke !== null) return stroke;
+    const resolved = parseStrokeResolution(firstChild(el, "ln"), colorCtx);
+    if (resolved.kind === "none") return null;
+    if (resolved.kind === "stroke") return resolved.stroke;
   }
   return resolveStyleStroke(styleEl, ctx.theme, ctx.colorMap);
 }
@@ -1344,9 +1378,17 @@ function parseConnectorElement(
     phColor: null,
   };
   const ln = spPr !== null ? firstChild(spPr, "ln") : null;
-  const stroke =
-    parseStrokeElement(ln, colorCtx) ??
-    resolveStyleStroke(firstChild(cxnSp, "style"), ctx.theme, ctx.colorMap);
+  const ownStroke = parseStrokeResolution(ln, colorCtx);
+  let stroke: PptxStroke | null = null;
+  if (ownStroke.kind === "stroke") {
+    stroke = ownStroke.stroke;
+  } else if (ownStroke.kind === "unspecified") {
+    stroke = resolveStyleStroke(
+      firstChild(cxnSp, "style"),
+      ctx.theme,
+      ctx.colorMap,
+    );
+  }
   const prst = spPr !== null ? firstChild(spPr, "prstGeom") : null;
   const preset = (prst !== null ? attr(prst, "prst") : null) ?? "line";
   const headEnd = ln !== null ? firstChild(ln, "headEnd") : null;
@@ -1531,7 +1573,13 @@ function parseTreeChildren(
       default:
         break;
     }
-    if (parsed !== null) elements.push(parsed);
+    if (parsed !== null) {
+      ctx.elementBudget.count += 1;
+      if (ctx.elementBudget.count > MAX_PPTX_TOTAL_ELEMENTS) {
+        throw new Error("Presentation exceeds the maximum element count");
+      }
+      elements.push(parsed);
+    }
   }
   return elements;
 }
@@ -1607,7 +1655,13 @@ function createPartLoaders(
     if (path === null) return DEFAULT_THEME;
     const cached = themeCache.get(path);
     if (cached !== undefined) return cached;
-    const parsed = parseThemeXml(await archive.readText(path, isCancelled));
+    const xml = await archive.readText(path, isCancelled);
+    if (isCancelled()) return DEFAULT_THEME;
+    const rels = parseRelationships(
+      await archive.readText(relsPathForPart(path), isCancelled),
+    );
+    if (isCancelled()) return DEFAULT_THEME;
+    const parsed = parseThemeXml(xml, path, rels);
     themeCache.set(path, parsed);
     return parsed;
   }
@@ -1633,7 +1687,7 @@ function createPartLoaders(
     const cSld = firstChild(root, "cSld");
     const spTree = cSld !== null ? firstChild(cSld, "spTree") : null;
     const txStylesEl = firstChild(root, "txStyles");
-    const { byIdx, byType } = extractPlaceholders(spTree);
+    const placeholders = extractPlaceholders(spTree);
     const parsed: ParsedMaster = {
       partPath: path,
       rels,
@@ -1648,8 +1702,7 @@ function createPartLoaders(
         otherStyle:
           txStylesEl !== null ? firstChild(txStylesEl, "otherStyle") : null,
       },
-      placeholdersByIdx: byIdx,
-      placeholdersByType: byType,
+      placeholders,
       spTree,
     };
     masterCache.set(path, parsed);
@@ -1679,7 +1732,7 @@ function createPartLoaders(
       clrMapOvr !== null ? firstChild(clrMapOvr, "overrideClrMapping") : null;
     const cSld = firstChild(root, "cSld");
     const spTree = cSld !== null ? firstChild(cSld, "spTree") : null;
-    const { byIdx, byType } = extractPlaceholders(spTree);
+    const placeholders = extractPlaceholders(spTree);
     const parsed: ParsedLayout = {
       partPath: path,
       rels,
@@ -1687,8 +1740,7 @@ function createPartLoaders(
       colorMap: parseColorMap(overrideMapping, master.colorMap),
       bgEl: cSld !== null ? firstChild(cSld, "bg") : null,
       showMasterSp: boolAttr(root, "showMasterSp") !== false,
-      placeholdersByIdx: byIdx,
-      placeholdersByType: byType,
+      placeholders,
       spTree,
     };
     layoutCache.set(path, parsed);
@@ -1736,8 +1788,10 @@ function resolveSlideBackground(input: {
 
 function collectSlideElements(input: {
   readonly slideIndex: number;
+  readonly authoredSlideNumber: number;
   readonly totalSlides: number;
   readonly slidePathToNumber: ReadonlyMap<string, number>;
+  readonly elementBudget: ElementBudget;
   readonly slideRoot: Element;
   readonly cSld: Element | null;
   readonly slidePath: string;
@@ -1750,8 +1804,10 @@ function collectSlideElements(input: {
 }): PptxElement[] {
   const {
     slideIndex,
+    authoredSlideNumber,
     totalSlides,
     slidePathToNumber,
+    elementBudget,
     slideRoot,
     cSld,
     slidePath,
@@ -1766,8 +1822,10 @@ function collectSlideElements(input: {
   const elements: PptxElement[] = [];
   const baseCtx = {
     slideIndex,
+    authoredSlideNumber,
     totalSlides,
     slidePathToNumber,
+    elementBudget,
     theme,
     colorMap,
     master,
@@ -1825,8 +1883,10 @@ async function parseSingleSlide(input: {
   readonly defaultTextStyle: Element | null;
   readonly slidePath: string;
   readonly slideIndex: number;
+  readonly authoredSlideNumber: number;
   readonly totalSlides: number;
   readonly slidePathToNumber: ReadonlyMap<string, number>;
+  readonly elementBudget: ElementBudget;
   readonly isCancelled: () => boolean;
 }): Promise<PptxSlide | null> {
   const { archive, loaders, fallbackTheme, slidePath, isCancelled } = input;
@@ -1874,8 +1934,10 @@ async function parseSingleSlide(input: {
     }),
     elements: collectSlideElements({
       slideIndex: input.slideIndex,
+      authoredSlideNumber: input.authoredSlideNumber,
       totalSlides: input.totalSlides,
       slidePathToNumber: input.slidePathToNumber,
+      elementBudget: input.elementBudget,
       slideRoot,
       cSld,
       slidePath,
@@ -1928,7 +1990,11 @@ export async function parsePptxPresentation(
   const fallbackTheme = await loaders.loadTheme(presThemePath);
   if (isCancelled()) return null;
 
+  const firstSlideNumRaw = intAttr(presRoot, "firstSlideNum");
+  const firstSlideNum =
+    firstSlideNumRaw !== null && firstSlideNumRaw >= 0 ? firstSlideNumRaw : 1;
   const defaultTextStyle = firstChild(presRoot, "defaultTextStyle");
+  const elementBudget: ElementBudget = { count: 0 };
   const slides: PptxSlide[] = [];
   let lastYield = performance.now();
 
@@ -1945,12 +2011,18 @@ export async function parsePptxPresentation(
       defaultTextStyle,
       slidePath: slidePaths[i],
       slideIndex: i + 1,
+      authoredSlideNumber: firstSlideNum + i,
       totalSlides: slidePaths.length,
       slidePathToNumber,
+      elementBudget,
       isCancelled,
     });
     if (isCancelled()) return null;
     if (slide !== null) slides.push(slide);
+  }
+
+  if (slides.length === 0) {
+    throw new Error("Presentation contains no readable slides");
   }
 
   const { widthPx, heightPx } = readSlideDimensions(presRoot);

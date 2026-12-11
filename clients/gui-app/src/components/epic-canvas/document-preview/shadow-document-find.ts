@@ -48,15 +48,17 @@ function flattenText(root: Node): FlattenedText {
   const parts: string[] = [];
   const segments: TextSegment[] = [];
   let offset = 0;
+  let hasPreviousBlock = false;
   let previousBlock: Element | null = null;
   let node = walker.nextNode();
   while (node !== null) {
     const textNode = node as Text;
     const block = textNode.parentElement?.closest(BLOCK_SELECTOR) ?? null;
-    if (previousBlock !== null && block !== previousBlock) {
+    if (hasPreviousBlock && block !== previousBlock) {
       parts.push("\n");
       offset += 1;
     }
+    hasPreviousBlock = true;
     previousBlock = block;
     segments.push({ node: textNode, start: offset });
     parts.push(textNode.data);

@@ -429,6 +429,15 @@ const PRESET_BUILDERS: ReadonlyMap<string, PresetPathBuilder> = new Map<
   ],
 ]);
 
+const CONNECTOR_BUILDERS: ReadonlyMap<string, PresetPathBuilder> = new Map<
+  string,
+  PresetPathBuilder
+>([
+  ["line", (_adj, w, h) => `M 0 0 L ${w} ${h}`],
+  ["straightConnector1", (_adj, w, h) => `M 0 0 L ${w} ${h}`],
+  ["bentConnector3", (_adj, w, h) => `M 0 0 H ${w * 0.5} V ${h} H ${w}`],
+]);
+
 export function buildPresetPath(
   name: string,
   adjustments: Adjustments,
@@ -439,9 +448,28 @@ export function buildPresetPath(
   return builder !== undefined ? builder(adjustments, w, h) : rectPath(w, h);
 }
 
+/**
+ * Builds an open SVG path for a connector preset, falling back to a straight
+ * line between the endpoints instead of a closed rectangle for unsupported
+ * connector variants (such as `bentConnector4`).
+ */
+export function buildConnectorPath(
+  name: string,
+  adjustments: Adjustments,
+  w: number,
+  h: number,
+): string {
+  const builder = CONNECTOR_BUILDERS.get(name);
+  return builder !== undefined
+    ? builder(adjustments, w, h)
+    : `M 0 0 L ${w} ${h}`;
+}
+
 interface PathCursor {
   x: number;
   y: number;
+  subpathStartX: number;
+  subpathStartY: number;
 }
 
 type CustomCmdHandler = (
@@ -460,6 +488,10 @@ function appendMoveOrLine(
   if (pt === null) return;
   cursor.x = intAttr(pt, "x") ?? cursor.x;
   cursor.y = intAttr(pt, "y") ?? cursor.y;
+  if (letter === "M") {
+    cursor.subpathStartX = cursor.x;
+    cursor.subpathStartY = cursor.y;
+  }
   commands.push(`${letter} ${cursor.x} ${cursor.y}`);
 }
 
@@ -503,13 +535,26 @@ const CUSTOM_CMD_HANDLERS: ReadonlyMap<string, CustomCmdHandler> = new Map<
       if (rx <= 0 || ry <= 0) return;
       const stAng = ((intAttr(cmd, "stAng") ?? 0) / 60_000) * (Math.PI / 180);
       const swAng = ((intAttr(cmd, "swAng") ?? 0) / 60_000) * (Math.PI / 180);
+      if (swAng === 0) return;
       const cx = cur.x - rx * Math.cos(stAng);
       const cy = cur.y - ry * Math.sin(stAng);
+      const sweep = swAng >= 0 ? 1 : 0;
       const endAng = stAng + swAng;
+      if (Math.abs(swAng) >= 2 * Math.PI - 1e-6) {
+        const halfAng = stAng + (swAng >= 0 ? Math.PI : -Math.PI);
+        const midX = cx + rx * Math.cos(halfAng);
+        const midY = cy + ry * Math.sin(halfAng);
+        cur.x = cx + rx * Math.cos(endAng);
+        cur.y = cy + ry * Math.sin(endAng);
+        out.push(
+          `A ${rx} ${ry} 0 0 ${sweep} ${midX.toFixed(2)} ${midY.toFixed(2)}`,
+          `A ${rx} ${ry} 0 0 ${sweep} ${cur.x.toFixed(2)} ${cur.y.toFixed(2)}`,
+        );
+        return;
+      }
       cur.x = cx + rx * Math.cos(endAng);
       cur.y = cy + ry * Math.sin(endAng);
       const largeArc = Math.abs(swAng) > Math.PI ? 1 : 0;
-      const sweep = swAng >= 0 ? 1 : 0;
       out.push(
         `A ${rx} ${ry} 0 ${largeArc} ${sweep} ${cur.x.toFixed(2)} ${cur.y.toFixed(2)}`,
       );
@@ -517,7 +562,9 @@ const CUSTOM_CMD_HANDLERS: ReadonlyMap<string, CustomCmdHandler> = new Map<
   ],
   [
     "close",
-    (_cmd, _cur, out) => {
+    (_cmd, cur, out) => {
+      cur.x = cur.subpathStartX;
+      cur.y = cur.subpathStartY;
       out.push("Z");
     },
   ],
@@ -533,7 +580,7 @@ function parseCustomPathElement(
   const fillAttr = attr(pathEl, "fill");
   const strokeAttr = attr(pathEl, "stroke");
   const commands: string[] = [];
-  const cursor: PathCursor = { x: 0, y: 0 };
+  const cursor: PathCursor = { x: 0, y: 0, subpathStartX: 0, subpathStartY: 0 };
 
   for (const cmd of childElements(pathEl)) {
     const handler = CUSTOM_CMD_HANDLERS.get(cmd.localName);
