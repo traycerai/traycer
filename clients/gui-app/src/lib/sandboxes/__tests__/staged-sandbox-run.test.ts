@@ -1068,14 +1068,14 @@ describe("runStagedSandbox on a created sandbox the list has not shown yet", () 
       return Promise.resolve(awake);
     });
 
+    const running = run(false, deps);
+    await createDispatched.promise;
     const oldList = deps.queryClient.prefetchQuery(
       sandboxListQueryOptions(auth, deps.userId, true),
     );
     await oldListRequested.promise;
     const setupReads = watchListFetches(deps, auth, 1);
 
-    const running = run(false, deps);
-    await createDispatched.promise;
     createAnswer.resolve(created);
     await setupReads[0]?.promise;
     expect(listCalls).toBe(1);
