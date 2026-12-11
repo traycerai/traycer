@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import {
   personReactionContent,
   type PersonReactionEmoji,
 } from "@traycer/protocol/host/courier/person-reaction";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 import {
   NO_COURIER_REACTIONS,
@@ -12,7 +14,11 @@ import {
   sendRecordIdOf,
 } from "@/components/courier/courier-reaction-pairing";
 import { transientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
-import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
+import type {
+  ChatMessage,
+  SubagentSegment,
+  ToolSegment,
+} from "@/stores/composer/chat-store";
 
 function toolSegment(id: string, extra: Partial<ToolSegment>): ToolSegment {
   return {
@@ -78,6 +84,39 @@ function personReacts(
   return senderUserId === null ? row : { ...row, senderUserId };
 }
 
+/** An assistant row (`recordId`) holding the bot's sends to the person, one per block id. */
+function botSends(
+  index: number,
+  recordId: string,
+  blockIds: ReadonlyArray<string>,
+): ChatMessage {
+  return {
+    ...makeMessage(index, "assistant"),
+    persistentMessageId: recordId,
+    segments: blockIds.map((blockId) =>
+      toolSegment(blockId, {
+        toolName: "mcp__traycer_a2a__traycer_send_message",
+        agentMessageSend: {
+          receiverAgentId: COURIER_PERSON_RECIPIENT,
+          message: "Hello",
+          responseId: null,
+          expectReply: false,
+        },
+      }),
+    ),
+  };
+}
+
+/** The sends the people's reactions below name: a reaction counts only on one the rows hold. */
+const SENDS: ReadonlyArray<ChatMessage> = [
+  botSends(100, "record-1", ["block-1", "block-2"]),
+  botSends(101, "record-2", ["block-1"]),
+];
+
+function pairWithSends(rows: ReadonlyArray<ChatMessage>) {
+  return pairCourierReactions([...SENDS, ...rows]);
+}
+
 const ON_SEND = { onMessageId: "record-1", onBlockId: "block-1" } as const;
 const SEND_KEY = courierSendKey("record-1", "block-1");
 
@@ -140,7 +179,7 @@ describe("pairCourierReactions: the bot's reactions", () => {
 
 describe("pairCourierReactions: the people's reactions", () => {
   it("keeps a person's last row per send", () => {
-    const reactions = pairCourierReactions([
+    const reactions = pairWithSends([
       personReacts(1, { ...ON_SEND, emoji: "👍" }, "ada"),
       personReacts(2, { ...ON_SEND, emoji: "🎉" }, "ada"),
     ]);
@@ -151,7 +190,7 @@ describe("pairCourierReactions: the people's reactions", () => {
   });
 
   it("removes a person's reaction when their last row clears it", () => {
-    const reactions = pairCourierReactions([
+    const reactions = pairWithSends([
       personReacts(1, { ...ON_SEND, emoji: "👍" }, "ada"),
       personReacts(2, { ...ON_SEND, emoji: null }, "ada"),
     ]);
@@ -160,7 +199,7 @@ describe("pairCourierReactions: the people's reactions", () => {
   });
 
   it("keeps two people's reactions on the same send, each their own", () => {
-    const reactions = pairCourierReactions([
+    const reactions = pairWithSends([
       personReacts(1, { ...ON_SEND, emoji: "👍" }, "ada"),
       personReacts(2, { ...ON_SEND, emoji: "😄" }, "grace"),
       personReacts(3, { ...ON_SEND, emoji: null }, "ada"),
@@ -172,7 +211,7 @@ describe("pairCourierReactions: the people's reactions", () => {
   });
 
   it("keeps reactions on different sends apart", () => {
-    const reactions = pairCourierReactions([
+    const reactions = pairWithSends([
       personReacts(1, { ...ON_SEND, emoji: "👍" }, "ada"),
       personReacts(
         2,
@@ -190,7 +229,7 @@ describe("pairCourierReactions: the people's reactions", () => {
   });
 
   it("files a row that names no sender under the empty person id", () => {
-    const reactions = pairCourierReactions([
+    const reactions = pairWithSends([
       personReacts(1, { ...ON_SEND, emoji: "👍" }, null),
     ]);
 
@@ -205,7 +244,7 @@ describe("pairCourierReactions: the people's reactions", () => {
       statusLabel: "Sending",
     };
 
-    const reactions = pairCourierReactions([pending]);
+    const reactions = pairWithSends([pending]);
 
     expect([...(reactions.personReactionsBySend.get(SEND_KEY) ?? [])]).toEqual([
       ["ada", "❤️"],
@@ -213,7 +252,7 @@ describe("pairCourierReactions: the people's reactions", () => {
   });
 
   it("takes the bot's and the person's marks from one transcript", () => {
-    const reactions = pairCourierReactions([
+    const reactions = pairWithSends([
       botReacts(1, [["person-1", "👍"]]),
       personReacts(2, { ...ON_SEND, emoji: "🎉" }, "ada"),
     ]);
@@ -355,5 +394,227 @@ describe("sendRecordIdOf", () => {
         "block-1",
       ),
     ).toBeNull();
+  });
+});
+
+/** The reaction content as a newer client or a malformed row stores it: any short emoji string. */
+function rawReactionContent(reaction: {
+  readonly onMessageId: string;
+  readonly onBlockId: string;
+  readonly emoji: string;
+}): JsonContent {
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          {
+            type: "personReaction",
+            attrs: reaction,
+            content: [{ type: "text", text: reaction.emoji }],
+          },
+        ],
+      },
+    ],
+  };
+}
+
+const UNKNOWN_EMOJI = "🦄";
+
+describe("pairCourierReactions: an emoji outside the six", () => {
+  it("draws no mark for the bot's reaction, and it hides the bot's earlier one", () => {
+    const reactions = pairCourierReactions([
+      botReacts(1, [["person-1", "👍"]]),
+      {
+        ...makeMessage(2, "assistant"),
+        segments: [
+          toolSegment("react-unknown", {
+            personReaction: { messageId: "person-1", emoji: UNKNOWN_EMOJI },
+          }),
+        ],
+      },
+    ]);
+
+    expect(reactions).toBe(NO_COURIER_REACTIONS);
+  });
+
+  it("brings the bot's reaction back when it reacts again with one of the six", () => {
+    const reactions = pairCourierReactions([
+      {
+        ...makeMessage(1, "assistant"),
+        segments: [
+          toolSegment("react-unknown", {
+            personReaction: { messageId: "person-1", emoji: UNKNOWN_EMOJI },
+          }),
+        ],
+      },
+      botReacts(2, [["person-1", "🎉"]]),
+    ]);
+
+    expect(reactions.botReactionByMessageId.get("person-1")).toBe("🎉");
+  });
+
+  it("draws no mark for a person's reaction, and it hides their earlier one", () => {
+    const reactions = pairWithSends([
+      personReacts(1, { ...ON_SEND, emoji: "👍" }, "ada"),
+      {
+        ...makeMessage(2, "user"),
+        senderUserId: "ada",
+        structuredContent: rawReactionContent({
+          ...ON_SEND,
+          emoji: UNKNOWN_EMOJI,
+        }),
+      },
+    ]);
+
+    expect(reactions).toBe(NO_COURIER_REACTIONS);
+  });
+
+  it("leaves another person's reaction on the same send standing", () => {
+    const reactions = pairWithSends([
+      personReacts(1, { ...ON_SEND, emoji: "😄" }, "grace"),
+      {
+        ...makeMessage(2, "user"),
+        senderUserId: "ada",
+        structuredContent: rawReactionContent({
+          ...ON_SEND,
+          emoji: UNKNOWN_EMOJI,
+        }),
+      },
+    ]);
+
+    expect([...(reactions.personReactionsBySend.get(SEND_KEY) ?? [])]).toEqual([
+      ["grace", "😄"],
+    ]);
+  });
+});
+
+describe("pairCourierReactions: a person's reaction names a send to the person", () => {
+  it("drops one naming a block the record does not hold, and keeps the matching one", () => {
+    const reactions = pairWithSends([
+      personReacts(
+        1,
+        { onMessageId: "record-1", onBlockId: "block-missing", emoji: "👍" },
+        "ada",
+      ),
+      personReacts(2, { ...ON_SEND, emoji: "🎉" }, "ada"),
+    ]);
+
+    expect([...reactions.personReactionsBySend.keys()]).toEqual([SEND_KEY]);
+    expect([...(reactions.personReactionsBySend.get(SEND_KEY) ?? [])]).toEqual([
+      ["ada", "🎉"],
+    ]);
+  });
+
+  it("drops one naming a record the transcript does not hold", () => {
+    const reactions = pairWithSends([
+      personReacts(
+        1,
+        { onMessageId: "record-gone", onBlockId: "block-1", emoji: "👍" },
+        "ada",
+      ),
+    ]);
+
+    expect(reactions).toBe(NO_COURIER_REACTIONS);
+  });
+
+  it("drops one naming a tool call that is not a send to the person", () => {
+    const reactions = pairCourierReactions([
+      {
+        ...makeMessage(1, "assistant"),
+        persistentMessageId: "record-1",
+        segments: [
+          toolSegment("block-1", {
+            toolName: "mcp__traycer_a2a__traycer_send_message",
+            agentMessageSend: {
+              receiverAgentId: "another-agent",
+              message: "Hello",
+              responseId: null,
+              expectReply: false,
+            },
+          }),
+          toolSegment("block-2", {}),
+        ],
+      },
+      personReacts(2, { ...ON_SEND, emoji: "👍" }, "ada"),
+      personReacts(
+        3,
+        { onMessageId: "record-1", onBlockId: "block-2", emoji: "👍" },
+        "ada",
+      ),
+    ]);
+
+    expect(reactions).toBe(NO_COURIER_REACTIONS);
+  });
+
+  it("counts a send inside a subagent's card", () => {
+    const send = toolSegment("block-nested", {
+      toolName: "mcp__traycer_a2a__traycer_send_message",
+      agentMessageSend: {
+        receiverAgentId: COURIER_PERSON_RECIPIENT,
+        message: "Hello",
+        responseId: null,
+        expectReply: false,
+      },
+    });
+    const card: SubagentSegment = {
+      id: "card-1",
+      kind: "subagent",
+      toolImageResults: [],
+      name: null,
+      agentType: null,
+      task: null,
+      progressUpdates: [],
+      result: null,
+      isStreaming: false,
+      endState: null,
+      stopped: false,
+      startedAt: 1,
+      durationMs: null,
+      spawnToolCallId: null,
+      parentId: null,
+      workflowMeta: null,
+      children: [send],
+    };
+    const reactions = pairCourierReactions([
+      {
+        ...makeMessage(1, "assistant"),
+        persistentMessageId: "record-1",
+        segments: [card],
+      },
+      personReacts(
+        2,
+        { onMessageId: "record-1", onBlockId: "block-nested", emoji: "👍" },
+        "ada",
+      ),
+    ]);
+
+    expect(
+      reactions.personReactionsBySend.get(
+        courierSendKey("record-1", "block-nested"),
+      ),
+    ).toEqual(new Map([["ada", "👍"]]));
+  });
+});
+
+describe("a reaction-shaped row an agent sent", () => {
+  const agent = {
+    agentId: "agent-1",
+    senderTitle: "Another agent",
+    expectReply: false,
+    responseId: null,
+  } as const;
+  const fromAgent: ChatMessage = {
+    ...personReacts(2, { ...ON_SEND, emoji: "👍" }, null),
+    agentSenderInfo: agent,
+  };
+
+  it("is not a reaction", () => {
+    expect(personReactionOfRow(fromAgent)).toBeNull();
+  });
+
+  it("pairs nothing", () => {
+    expect(pairWithSends([fromAgent])).toBe(NO_COURIER_REACTIONS);
   });
 });

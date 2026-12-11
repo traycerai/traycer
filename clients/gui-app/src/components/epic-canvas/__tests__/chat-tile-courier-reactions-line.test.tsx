@@ -1,6 +1,7 @@
 import "./chat-tile-queue-edit-stubs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import { messageSchema } from "@traycer/protocol/persistence/epic/schemas";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
@@ -100,10 +101,43 @@ function publishBot(): void {
 /** A person's ❤️ under the bot's send, as the host stores it: a person send. */
 interface Reactor {
   readonly userId: string;
+  /** Any short string: a newer client's emoji is stored as it was sent. */
+  readonly emoji: string;
+  readonly onBlockId: string;
+}
+
+function reactor(userId: string, emoji: string): Reactor {
+  return { userId, emoji, onBlockId: SEND_BLOCK_ID };
+}
+
+/** A reaction's content as a newer client or a malformed row stores it. */
+function rawReactionContent(reaction: {
+  readonly onMessageId: string;
+  readonly onBlockId: string;
+  readonly emoji: string;
+}): JsonContent {
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          {
+            type: "personReaction",
+            attrs: reaction,
+            content: [{ type: "text", text: reaction.emoji }],
+          },
+        ],
+      },
+    ],
+  };
 }
 
 /** The host's snapshot with one bot reply to the person, and each of `reactors`' ❤️ under it. */
-function emitBotReply(reactors: ReadonlyArray<Reactor>): void {
+function emitBotReply(
+  reactors: ReadonlyArray<Reactor>,
+  botStamp: string | null,
+): void {
   const callbacks = chatHarness.callbacks();
   act(() => {
     emitChatSnapshot(
@@ -146,6 +180,23 @@ function emitBotReply(reactors: ReadonlyArray<Reactor>): void {
                         agentMessageReceipt: null,
                         error: null,
                       },
+                      ...(botStamp === null
+                        ? []
+                        : [
+                            {
+                              type: "tool_call",
+                              blockId: "bot-react-1",
+                              status: "completed",
+                              timestamp: 3,
+                              toolName: "mcp__traycer_a2a__traycer_react",
+                              personReaction: {
+                                messageId: "message-1",
+                                emoji: botStamp,
+                              },
+                              agentMessageReceipt: null,
+                              error: null,
+                            },
+                          ]),
                     ],
                     timestamp: 3,
                     turnId: "turn-1",
@@ -162,10 +213,10 @@ function emitBotReply(reactors: ReadonlyArray<Reactor>): void {
                       sender: { type: "user", userId: reactor.userId },
                       message: {
                         kind: "user",
-                        content: personReactionContent({
+                        content: rawReactionContent({
                           onMessageId: REPLY_MESSAGE_ID,
-                          onBlockId: SEND_BLOCK_ID,
-                          emoji: "❤️",
+                          onBlockId: reactor.onBlockId,
+                          emoji: reactor.emoji,
                         }),
                         browserAnnotations: [],
                       },
@@ -189,6 +240,7 @@ function emitBotReply(reactors: ReadonlyArray<Reactor>): void {
 async function botConversation(
   minor: number | null,
   reactors: ReadonlyArray<Reactor>,
+  botStamp: string | null,
 ): Promise<void> {
   renderChatTile();
   await screen.findByText("Host chat content");
@@ -201,8 +253,16 @@ async function botConversation(
   act(() => {
     forgetChatCreatedHere(CHAT_ARTIFACT.id);
   });
-  emitBotReply(reactors);
+  emitBotReply(reactors, botStamp);
   await screen.findByText("The bot's bubble text");
+}
+
+/** Opens the Detailed view's folded activity, where the bot's reaction call sits. */
+async function openActivity(): Promise<void> {
+  const toggle = (await screen.findByText("Used 1 tool")).closest("button");
+  if (toggle === null) throw new Error("expected the activity group's toggle");
+  // The group's open state outlives a test, so open it only when it is shut.
+  if (toggle.getAttribute("aria-expanded") !== "true") fireEvent.click(toggle);
 }
 
 function reactButton(): HTMLElement | null {
@@ -215,7 +275,7 @@ function sentKinds(): string[] {
 
 describe("a bot's bubble under the chat's stream line", () => {
   it("offers no React where the serving host negotiated chat.subscribe 1.52", async () => {
-    await botConversation(52, []);
+    await botConversation(52, [], null);
 
     expect(
       screen.queryAllByRole("button", { name: "Reply" }).length,
@@ -224,19 +284,19 @@ describe("a bot's bubble under the chat's stream line", () => {
   });
 
   it("offers React where the serving host negotiated chat.subscribe 1.53", async () => {
-    await botConversation(53, []);
+    await botConversation(53, [], null);
 
     expect(reactButton()).not.toBeNull();
   });
 
   it("offers no React before the line is negotiated", async () => {
-    await botConversation(null, []);
+    await botConversation(null, [], null);
 
     expect(reactButton()).toBeNull();
   });
 
   it("takes React away when the line drops, and offers it again when it returns", async () => {
-    await botConversation(53, []);
+    await botConversation(53, [], null);
     expect(reactButton()).not.toBeNull();
 
     negotiate(52);
@@ -251,7 +311,7 @@ describe("a bot's bubble under the chat's stream line", () => {
   });
 
   it("sends a pick at 1.53", async () => {
-    await botConversation(53, []);
+    await botConversation(53, [], null);
 
     const before = sentKinds().length;
     fireEvent.pointerDown(reactButton()!, { button: 0, ctrlKey: false });
@@ -264,7 +324,7 @@ describe("a bot's bubble under the chat's stream line", () => {
   });
 
   it("sends nothing when the line dropped to 1.52 between the offer and the pick", async () => {
-    await botConversation(53, []);
+    await botConversation(53, [], null);
     fireEvent.pointerDown(reactButton()!, { button: 0, ctrlKey: false });
     const choices = await screen.findAllByTestId("courier-reaction-choice");
 
@@ -281,7 +341,7 @@ describe("a bot's bubble under the chat's stream line", () => {
   });
 
   it("draws the person's own reaction as a button that removes it at 1.53", async () => {
-    await botConversation(53, [{ userId: "owner-1" }]);
+    await botConversation(53, [reactor("owner-1", "❤️")], null);
 
     const own = await screen.findByTestId("courier-person-reaction");
     expect(own.tagName).toBe("BUTTON");
@@ -292,7 +352,7 @@ describe("a bot's bubble under the chat's stream line", () => {
   });
 
   it("draws the person's own reaction as a picture only at 1.52", async () => {
-    await botConversation(52, [{ userId: "owner-1" }]);
+    await botConversation(52, [reactor("owner-1", "❤️")], null);
 
     const own = await screen.findByTestId("courier-person-reaction");
     expect(own.tagName).not.toBe("BUTTON");
@@ -305,7 +365,7 @@ describe("a bot's bubble under the chat's stream line", () => {
   });
 
   it("takes the reaction back with a clear when the pill is pressed at 1.53", async () => {
-    await botConversation(53, [{ userId: "owner-1" }]);
+    await botConversation(53, [reactor("owner-1", "❤️")], null);
     const before = chatHarness.sent.length;
 
     fireEvent.click(await screen.findByTestId("courier-person-reaction"));
@@ -325,10 +385,60 @@ describe("a bot's bubble under the chat's stream line", () => {
   });
 
   it("keeps another person's reaction as theirs", async () => {
-    await botConversation(53, [{ userId: "member-2" }]);
+    await botConversation(53, [reactor("member-2", "❤️")], null);
 
     const other = await screen.findByTestId("courier-other-reaction");
     expect(other.getAttribute("aria-label")).toBe("Someone reacted with heart");
     expect(screen.queryByTestId("courier-person-reaction")).toBeNull();
+  });
+
+  it("draws nothing for the person's reaction with an emoji outside the six, and names it nowhere", async () => {
+    await botConversation(53, [reactor("owner-1", "🦄")], null);
+
+    expect(screen.queryByTestId("courier-person-reaction")).toBeNull();
+    expect(screen.queryByTestId("courier-other-reaction")).toBeNull();
+    expect(document.body.textContent).not.toContain("🦄");
+    expect(
+      document.querySelector('[aria-label*="undefined"], [aria-label*="🦄"]'),
+    ).toBeNull();
+  });
+
+  it("lets a later emoji outside the six hide the person's earlier reaction", async () => {
+    await botConversation(
+      53,
+      [reactor("owner-1", "❤️"), reactor("owner-1", "🦄")],
+      null,
+    );
+
+    expect(screen.queryByTestId("courier-person-reaction")).toBeNull();
+    expect(screen.queryByTestId("courier-other-reaction")).toBeNull();
+  });
+
+  it("drops a reaction naming a block that is not a send to the person", async () => {
+    await botConversation(
+      53,
+      [{ userId: "owner-1", emoji: "❤️", onBlockId: "bot-send-missing" }],
+      null,
+    );
+
+    expect(screen.queryByTestId("courier-person-reaction")).toBeNull();
+    expect(screen.queryByTestId("courier-other-reaction")).toBeNull();
+  });
+
+  it("draws the bot's reaction in the Detailed view", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    await botConversation(53, [], "👍");
+    await openActivity();
+
+    expect(await screen.findByTestId("courier-reaction-line")).not.toBeNull();
+  });
+
+  it("draws no Detailed-view line for the bot's emoji outside the six", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    await botConversation(53, [], "🦄");
+    await openActivity();
+
+    expect(screen.queryByTestId("courier-reaction-line")).toBeNull();
+    expect(document.body.textContent).not.toContain("🦄");
   });
 });

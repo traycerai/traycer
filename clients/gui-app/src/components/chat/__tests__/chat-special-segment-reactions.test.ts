@@ -49,6 +49,20 @@ describe("rowPaintsNothing", () => {
     ).toBe(true);
   });
 
+  it("is false for a reaction-shaped row an agent sent: it is drawn as its row", () => {
+    expect(
+      rowPaintsNothing({
+        ...reactionRow(1),
+        agentSenderInfo: {
+          agentId: "agent-1",
+          senderTitle: "Another agent",
+          expectReply: false,
+          responseId: null,
+        },
+      }),
+    ).toBe(false);
+  });
+
   it("is false for a typed user row, a user row with no content and an assistant row", () => {
     expect(rowPaintsNothing(typedRow(1))).toBe(false);
     expect(rowPaintsNothing(makeMessage(2, "user"))).toBe(false);

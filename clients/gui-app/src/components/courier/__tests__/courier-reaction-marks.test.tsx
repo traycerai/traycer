@@ -2,10 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
+  CourierBotReactionCallLine,
   CourierBotReactionMark,
   CourierPersonReactionMarks,
   CourierReactionPicker,
 } from "@/components/courier/courier-reaction-marks";
+import { PERSON_REACTION_EMOJI } from "@traycer/protocol/host/courier/person-reaction";
 import { COURIER_REACTION_EMOJI } from "@/components/courier/courier-reactions";
 
 /**
@@ -35,6 +37,27 @@ describe("CourierBotReactionMark", () => {
     );
 
     expect(container.firstChild).toBeNull();
+  });
+});
+
+describe("CourierBotReactionCallLine", () => {
+  it("says what the bot reacted with, and that it took a reaction back", () => {
+    const { rerender } = render(<CourierBotReactionCallLine emoji="👍" />);
+    expect(screen.getByTestId("courier-reaction-line").textContent).toContain(
+      "Reacted to your message with",
+    );
+
+    rerender(<CourierBotReactionCallLine emoji={null} />);
+    expect(screen.getByTestId("courier-reaction-line").textContent).toBe(
+      "Took back its reaction to your message",
+    );
+  });
+
+  it("draws nothing for an emoji outside the six, and names it nowhere", () => {
+    const { container } = render(<CourierBotReactionCallLine emoji="🦄" />);
+
+    expect(container.firstChild).toBeNull();
+    expect(document.body.textContent).not.toContain("🦄");
   });
 });
 
@@ -154,6 +177,17 @@ describe("CourierReactionPicker", () => {
         screen.getByRole("menuitemradio", { name: new RegExp(name, "u") }),
       ).not.toBeNull();
     }
+  });
+
+  it("offers exactly the six a reaction is written with, in order", () => {
+    renderPicker(null, vi.fn());
+
+    expect(COURIER_REACTION_EMOJI).toEqual(PERSON_REACTION_EMOJI);
+    expect(
+      screen
+        .getAllByTestId("courier-reaction-choice")
+        .map((item) => item.querySelector("span[aria-hidden]")?.textContent),
+    ).toEqual([...PERSON_REACTION_EMOJI]);
   });
 
   it("marks none checked, and offers no Remove, with no current reaction", () => {

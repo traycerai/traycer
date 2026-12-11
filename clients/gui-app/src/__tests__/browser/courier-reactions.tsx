@@ -5,7 +5,7 @@ import * as Y from "yjs";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import {
   personReactionContent,
-  type PersonReaction,
+  type PersonReactionWrite,
   type PersonReactionEmoji,
 } from "@traycer/protocol/host/courier/person-reaction";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -60,7 +60,7 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
 interface ReactionsProbe {
   readonly ready: true;
   /** The reactions the viewer sent through the bubbles, oldest first. */
-  readonly sent: () => ReadonlyArray<PersonReaction>;
+  readonly sent: () => ReadonlyArray<PersonReactionWrite>;
   /** The bot reacts to a person's message (`null` takes it back), as a new assistant row. */
   readonly botReacts: (
     messageId: string,
@@ -182,7 +182,7 @@ function exchanges(): ChatMessage[] {
 
 function viewerReactionRow(
   index: number,
-  reaction: PersonReaction,
+  reaction: PersonReactionWrite,
 ): ChatMessage {
   return {
     ...makeMessageAt(index, "user", 10_000 + index),
@@ -256,10 +256,10 @@ const messengerFactory = createFixtureMessengerFactory({
 
 function Conversation(): ReactNode {
   const [messages, setMessages] = useState<ChatMessage[]>(exchanges);
-  const [sent, setSent] = useState<readonly PersonReaction[]>([]);
+  const [sent, setSent] = useState<readonly PersonReactionWrite[]>([]);
   const subagentDrillIn = useSubagentDrillIn(true);
 
-  const react = useCallback((reaction: PersonReaction): void => {
+  const react = useCallback((reaction: PersonReactionWrite): void => {
     setSent((before) => [...before, reaction]);
     // The session shows the send at once, as a pending user row.
     setMessages((before) => [

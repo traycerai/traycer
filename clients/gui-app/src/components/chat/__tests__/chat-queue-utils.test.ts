@@ -575,6 +575,37 @@ describe("splitWaitingPersonSends: a person's reaction", () => {
     expect(split.panel.items).toEqual([]);
   });
 
+  it("leaves a queued agent prompt with reaction content in the panel", () => {
+    // Paused, so the panel keeps it: an agent's delivery that runs is in
+    // neither list, reaction content or not.
+    const fromAgent = promptWith("reaction-from-agent", {
+      status: "paused",
+      sender: {
+        type: "agent",
+        harnessId: "claude",
+        agentId: "agent-1",
+        displayName: "Reviewer",
+        reply: { expectsReply: false },
+        inReplyTo: null,
+      },
+      message: {
+        kind: "user",
+        content: personReactionContent({
+          onMessageId: "record-1",
+          onBlockId: "block-1",
+          emoji: "👍",
+        }),
+        browserAnnotations: [],
+      },
+    });
+    const input = queue([fromAgent]);
+
+    const split = splitWaitingPersonSends(input, true);
+
+    expect(split.waiting).toEqual([]);
+    expect(split.panel).toBe(input);
+  });
+
   it("leaves a paused typed prompt in the panel, as before", () => {
     const typed = promptWith("typed-paused", { status: "paused" });
     const input = queue([typed]);
