@@ -241,6 +241,7 @@ function LiveToolbar(): ReactNode {
           }}
           dictationPreparing={null}
           settingsLocked={false}
+          settingsPending={false}
           createProfileHostId={null}
           runTargetHostId={null}
           terminalLoginSurface={null}

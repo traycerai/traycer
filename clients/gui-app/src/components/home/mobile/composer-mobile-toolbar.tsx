@@ -46,7 +46,7 @@ interface ComposerMobileToolbarProps {
   readonly dictation: ComposerDictationControl | null;
   readonly dictationPreparing: DictationPreparingStatus | null;
   readonly settingsLocked: boolean;
-  readonly settingsPending?: boolean;
+  readonly settingsPending: boolean;
   /** The host "Add a profile" creates on - see `HarnessModelPicker`. */
   readonly createProfileHostId: string | null;
   readonly runTargetHostId: string | null;
@@ -85,7 +85,7 @@ function ComposerMobileToolbarImpl(props: ComposerMobileToolbarProps) {
     dictation,
     dictationPreparing,
     settingsLocked,
-    settingsPending = false,
+    settingsPending,
     createProfileHostId,
     runTargetHostId,
     terminalLoginSurface,

@@ -12,6 +12,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GuiHarnessOption } from "@traycer/protocol/host/index";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
+import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/foundation";
 import type {
   SandboxCatalogue,
   SandboxSummary,
@@ -33,6 +34,8 @@ const answers = vi.hoisted(() => ({
   openedTiles: [] as TileOpenIntent[],
   tabHostId: "serving-host",
   submitDraft: vi.fn<() => void>(),
+  /** What the composer tells the person when its provider is signed out. */
+  signedOutToast: vi.fn<(message: string) => void>(),
   authoredEdits: [] as Array<{ epicId: string; chatId: string }>,
   submit: null as {
     readonly sendDisabled: boolean;
@@ -135,6 +138,10 @@ vi.mock("@/hooks/providers/use-resolved-seeded-profile-id", () => ({
 vi.mock("@/hooks/providers/use-providers-set-profile-enabled-mutation", () => ({
   useProvidersSetProfileEnabledForClient: () => ({ mutate: () => undefined }),
   useProviderProfileEnablementPending: () => () => false,
+}));
+
+vi.mock("@/lib/reportable-error-toast", () => ({
+  reportableErrorToast: (message: string) => answers.signedOutToast(message),
 }));
 
 vi.mock("../use-chat-composer-submit", () => ({
@@ -371,6 +378,7 @@ let noProviderFallback: FallbackModule["NO_PROVIDER_FALLBACK"];
 let TooltipProvider: TooltipModule["TooltipProvider"];
 let composerReady: ReadyModule["WORKSPACE_COMPOSER_READY"];
 let harnessRow: typeof import("@/lib/sandboxes/__tests__/pending-send-fixtures").harnessRow;
+let providerRow: typeof import("@/lib/sandboxes/__tests__/pending-send-fixtures").providerRow;
 let seen: KeyboardEvent[] = [];
 const noteKey = (event: KeyboardEvent): void => {
   seen.push(event);
@@ -402,7 +410,7 @@ beforeEach(async () => {
   ({ TooltipProvider } = await import("@/components/ui/tooltip"));
   ({ WORKSPACE_COMPOSER_READY: composerReady } =
     await import("@/lib/composer/workspace-composer-availability"));
-  ({ harnessRow } =
+  ({ harnessRow, providerRow } =
     await import("@/lib/sandboxes/__tests__/pending-send-fixtures"));
   window.localStorage.clear();
   draftStore.useComposerDraftStore.setState({
@@ -416,6 +424,8 @@ beforeEach(async () => {
   answers.cloudTraycerModels = undefined;
   answers.authoredEdits = [];
   answers.submitDraft.mockClear();
+  answers.signedOutToast.mockClear();
+  committedSettings = null;
   useAuthStore.setState({
     status: "signed-in",
     profile: { userId: USER, userName: "Alice", email: "alice@example.com" },
@@ -435,6 +445,9 @@ afterEach(() => {
   window.localStorage.clear();
   useAuthStore.setState({ status: "signed-out", profile: null });
 });
+
+/** The chat's own saved settings, once the host has answered; `null` before. */
+let committedSettings: ChatRunSettings | null = null;
 
 function surfaceProps(
   snapshotLoaded: boolean,
@@ -519,7 +532,7 @@ function surfaceProps(
       onSteerNow: () => undefined,
     },
     composer: {
-      sessionSettingsSeed: null,
+      sessionSettingsSeed: committedSettings,
       fallbackSettingsSeed: null,
       nodeId: CHAT,
       isActive: true,
@@ -798,6 +811,86 @@ describe("text typed before the chat's host answers", () => {
       } finally {
         restoreMoveBefore();
       }
+    });
+  });
+
+  describe("a signed-out default provider before the chat's own settings are confirmed", () => {
+    function settingsOf(harnessId: "claude" | "codex"): ChatRunSettings {
+      return {
+        ultracode: false,
+        harnessId,
+        model: harnessId === "claude" ? "sonnet" : "gpt-6.1-sol",
+        permissionMode: "supervised",
+        reasoningEffort: null,
+        serviceTier: null,
+        agentMode: "regular",
+        profileId: null,
+      };
+    }
+
+    function signedOutCodexAndSignedInClaude(): void {
+      answers.harnesses = [harnessRow("claude", {}), harnessRow("codex", {})];
+      answers.providers = [
+        {
+          ...providerRow("claude-code", null),
+          auth: {
+            status: "authenticated",
+            badgeText: null,
+            label: null,
+            detail: null,
+          },
+        },
+        {
+          ...providerRow("codex", null),
+          auth: {
+            status: "unauthenticated",
+            badgeText: null,
+            label: null,
+            detail: null,
+          },
+        },
+      ];
+    }
+
+    it("says nothing about the default provider while pending, nor once the chat confirms a different one", async () => {
+      signedOutCodexAndSignedInClaude();
+      const view = render(restoredPlacementUi("pending", false));
+      await screen.findByRole("textbox");
+
+      expect(answers.signedOutToast).not.toHaveBeenCalled();
+      expect(screen.queryByTestId("provider-reauth-banner")).toBeNull();
+
+      committedSettings = settingsOf("claude");
+      view.rerender(restoredPlacementUi("writable", true));
+      await screen.findByRole("textbox");
+
+      expect(answers.signedOutToast).not.toHaveBeenCalled();
+      expect(screen.queryByTestId("provider-reauth-banner")).toBeNull();
+    });
+
+    it("control: the provider the toolbar falls back to is the signed-out one", async () => {
+      signedOutCodexAndSignedInClaude();
+      render(restoredPlacementUi("pending", false));
+      await screen.findByRole("textbox");
+
+      expect(answers.submit?.toolbarStore.getState().selection.harnessId).toBe(
+        "codex",
+      );
+    });
+
+    it("control: a signed-out provider the chat itself confirmed still gets the notice and banner", async () => {
+      signedOutCodexAndSignedInClaude();
+      const view = render(restoredPlacementUi("pending", false));
+      await screen.findByRole("textbox");
+
+      committedSettings = settingsOf("codex");
+      view.rerender(restoredPlacementUi("writable", true));
+
+      expect(await screen.findByTestId("provider-reauth-banner")).toBeTruthy();
+      expect(answers.signedOutToast).toHaveBeenCalledTimes(1);
+      expect(answers.signedOutToast).toHaveBeenCalledWith(
+        "Codex is signed out",
+      );
     });
   });
 

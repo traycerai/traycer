@@ -525,6 +525,7 @@ function restoredComposerInput(options: {
     restoredDraft: pendingDraft,
     sendDisabled: true,
     onSubmitMessage: null,
+    onSideChat: null,
     onSettingsChange: null,
   };
 }

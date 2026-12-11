@@ -83,7 +83,10 @@ import { composerModelUnresolved } from "@/lib/chats/composer-send-gates";
 import { ComposerWorkspaceRow } from "@/components/home/composer/composer-workspace-mode-row";
 import type { ModelOption } from "@/components/home/data/landing-options";
 import { useComposerToolbarStore } from "@/components/home/hooks/use-composer-toolbar-store";
-import { selectedModelRejectsImageAttachments } from "@/lib/composer/chat-run-settings";
+import {
+  chatRunSettingsSeedKey,
+  selectedModelRejectsImageAttachments,
+} from "@/lib/composer/chat-run-settings";
 import {
   authoritativeOrFallbackSeedSource,
   type ComposerSeedSource,
@@ -461,6 +464,68 @@ function useAgentRunGate(input: {
   };
 }
 
+function useChatComposerProviderGates(input: {
+  readonly hostClient: HostClient<HostRpcRegistry> | null;
+  readonly hostId: string;
+  readonly harnessId: GuiHarnessId;
+  readonly profileId: string | null;
+  readonly selectedModel: ModelOption | null;
+  readonly workingDirectory: string | null;
+  readonly focused: boolean;
+  readonly settingsPending: boolean;
+  readonly seedKind: ComposerSeedSource["kind"];
+  readonly restingSandbox: RestingChatSandbox | null;
+  readonly remedies: SandboxAgentRemedies;
+}) {
+  const { hostId, harnessId, profileId, settingsPending, restingSandbox } =
+    input;
+  // During a restore the toolbar can still contain account defaults. Those
+  // defaults must not select a provider notice or start a provider read.
+  const active = input.focused && !settingsPending;
+  const client = settingsPending ? null : input.hostClient;
+  const reauthGate = useProviderReauthGate(
+    harnessId,
+    profileId,
+    active && restingSandbox === null,
+    input.seedKind,
+  );
+  const eligibility = useProfileEligibilityGate(
+    client,
+    harnessId,
+    profileId,
+    active,
+  );
+  const agentRunGate = useAgentRunGate({
+    hostClient: client,
+    hostId,
+    harnessId: settingsPending ? null : harnessId,
+    focused: active,
+    restingSandbox,
+    remedies: input.remedies,
+  });
+  // The switch prompt only advises about a limit on the selected model.
+  const rateLimitPrompt = useProfileRateLimitSwitchPrompt({
+    harnessId,
+    profileId,
+    selectedModel: input.selectedModel,
+    workingDirectory: input.workingDirectory,
+    active,
+    hostId,
+    client,
+  });
+  // Keep the providers list current when a turn reports a changed limit.
+  const refresh = focusedProviderRefreshInputs(active, harnessId, hostId);
+  useRefreshProvidersListOnTurn(refresh.harnessId, refresh.hostId);
+  return {
+    reauthGate,
+    profileEligibility: settingsPending
+      ? { ...eligibility, disabled: false }
+      : eligibility,
+    agentRunGate,
+    rateLimitPrompt,
+  };
+}
+
 /**
  * The sandbox agent gate's refusal, standing above the composer while it
  * holds, with the configuration's Providers: the disabled Send's hint
@@ -502,6 +567,7 @@ type ChatComposerToolbarInput = Pick<
   readonly hostId: string | null;
   readonly focused: boolean;
   readonly resting: boolean;
+  readonly settingsPending: boolean;
 };
 
 function prestartCatalogReady(
@@ -530,11 +596,14 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
   readonly toolbarStore: ComposerToolbarStore;
   readonly defaultAccountReady: boolean;
   readonly prestartReady: boolean;
+  readonly settingsPending: boolean;
 } {
+  const hostClient = input.settingsPending ? null : input.hostClient;
+  const focused = input.focused && !input.settingsPending;
   const seedSource = authoritativeOrFallbackSeedSource(
     input.settingsSeed,
     input.fallbackSettingsSeed,
-    input.hostClient,
+    hostClient,
   );
   const settingsWriteSupported = useUltracodeCarrierSupported(
     input.hostId,
@@ -559,11 +628,11 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
     [onSettingsChange],
   );
   const toolbarStore = useComposerToolbarStore(
-    input.focused ? "chat-tile" : null,
+    focused ? "chat-tile" : null,
     seedSource,
     onSettingsChange === null ? null : handleSettingsChange,
     {
-      hostClient: input.hostClient,
+      hostClient,
       hostId: input.hostId,
       // Auto-mode's sticky clamp needs the live session's own negotiated line.
       chatLineCarriesAutoMode: input.autoPermissionModeProtocolSupported,
@@ -576,8 +645,8 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
   );
   const defaultAccountReady = useSignedOutTerminalDefaultAccount(
     toolbarStore,
-    input.focused && input.defaultsSignedOutAccount === true,
-    input.hostClient,
+    focused && input.defaultsSignedOutAccount === true,
+    hostClient,
     input.hostId,
   );
   const confirmedSelection = useStore(toolbarStore, (state) =>
@@ -586,6 +655,12 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
       : null,
   );
   const seedKey = useStore(toolbarStore, (state) => state.seedKey);
+  // A newly confirmed seed is applied in a layout effect. Suppress notices
+  // from the previous selection even during that first live render.
+  const expectedSeedKey = chatRunSettingsSeedKey(
+    seedSource.kind === "none" ? null : seedSource.settings,
+  );
+  const settingsPending = input.settingsPending || seedKey !== expectedSeedKey;
   const previousSeedKey = useRef(seedKey);
   // The first settings edit makes a blank chat authoritative. Wait for the
   // account and its model catalog before turning a deferred edit into settings.
@@ -622,6 +697,7 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
     toolbarStore,
     defaultAccountReady,
     prestartReady: defaultAccountReady && defaultCatalogReady,
+    settingsPending,
   };
 }
 
@@ -871,19 +947,25 @@ function ChatComposerImpl(props: ChatComposerProps) {
   // Toolbar leaves own their subscriptions; this component reads only the
   // slices its editor and gates consume. The hook also returns the identical
   // seed source for reauth, so fallback defaults never become chat pins.
-  const { seedSource, toolbarStore, defaultAccountReady, prestartReady } =
-    useChatComposerToolbar({
-      settingsSeed,
-      fallbackSettingsSeed,
-      defaultsSignedOutAccount: props.defaultsSignedOutAccount,
-      onSettingsChange,
-      autoPermissionModeProtocolSupported,
-      ultracodeProtocolSupported,
-      hostClient,
-      hostId: tabHostId,
-      focused,
-      resting,
-    });
+  const {
+    seedSource,
+    toolbarStore,
+    defaultAccountReady,
+    prestartReady,
+    settingsPending,
+  } = useChatComposerToolbar({
+    settingsSeed,
+    fallbackSettingsSeed,
+    defaultsSignedOutAccount: props.defaultsSignedOutAccount,
+    onSettingsChange,
+    autoPermissionModeProtocolSupported,
+    ultracodeProtocolSupported,
+    hostClient,
+    hostId: tabHostId,
+    focused,
+    resting,
+    settingsPending: restoredDraft !== undefined,
+  });
   const prestartSupport = useHostMethodSupport(
     tabHostId,
     "chat.prestartRuntime",
@@ -968,17 +1050,8 @@ function ChatComposerImpl(props: ChatComposerProps) {
   }, [toolbarStore, draftHasText, draftHasImages, requestPrestart]);
   const harnessId = useStore(toolbarStore, (s) => s.selection.harnessId);
   const profileId = useStore(toolbarStore, (s) => s.selection.profileId);
-  const reauthGate = useProviderReauthGate(
-    harnessId,
-    profileId,
-    focused && !resting,
-    seedSource.kind,
-  );
-  const profileEligibility = useProfileEligibilityGate(
-    runHostClient,
-    harnessId,
-    profileId,
-    focused,
+  const selectedModel = useStore(toolbarStore, (s) =>
+    settingsPending ? null : s.selectedModel,
   );
   // "Cancel the message": not sent - the refusal it answered closes, and the
   // text stays in the composer, unsent.
@@ -994,14 +1067,20 @@ function ChatComposerImpl(props: ChatComposerProps) {
     restingSandbox,
     onCancelMessage: cancelMessage,
   });
-  const agentRunGate = useAgentRunGate({
-    hostClient: runHostClient,
-    hostId: tabHostId,
-    harnessId,
-    focused,
-    restingSandbox,
-    remedies: boundSandboxRemedies,
-  });
+  const { reauthGate, profileEligibility, agentRunGate, rateLimitPrompt } =
+    useChatComposerProviderGates({
+      hostClient: runHostClient,
+      hostId: tabHostId,
+      harnessId,
+      profileId,
+      selectedModel,
+      workingDirectory: runWorkingDirectory,
+      focused,
+      settingsPending,
+      seedKind: seedSource.kind,
+      restingSandbox,
+      remedies: boundSandboxRemedies,
+    });
   const { sendBlocked, sendBlockedHint } = resolveSendBlock({
     workspaceDisabledHint: workspaceAvailability.disabledHint,
     profileMissing: reauthGate.reason === "profile_missing",
@@ -1011,19 +1090,6 @@ function ChatComposerImpl(props: ChatComposerProps) {
     defaultAccountReady,
     sendDisabled,
     sendDisabledHint,
-  });
-  const selectedModel = useStore(toolbarStore, (s) => s.selectedModel);
-  // Rate-limit switch prompt: purely informational + user-confirmed, so it
-  // never blocks send the way the reauth gate does. Scoped to the selected
-  // model - a limit gating only another model family stays silent here.
-  const rateLimitPrompt = useProfileRateLimitSwitchPrompt({
-    harnessId,
-    profileId,
-    selectedModel,
-    workingDirectory: runWorkingDirectory,
-    active: focused,
-    hostId: tabHostId,
-    client: runHostClient,
   });
   // ONE value for both readers: the chain's `rateLimitVisible` below and the
   // return banner, which OUTRANKS the advisory in that chain and so absorbs
@@ -1039,19 +1105,6 @@ function ChatComposerImpl(props: ChatComposerProps) {
     prompt: rateLimitPrompt,
     signedOut: reauthGate.signedOut,
   });
-  // Keeps the switch prompt's own `providers.list` read converging with a
-  // turn's passive rate-limit capture: without this, a turn that just pushed
-  // this harness's profile into near/hard limit wouldn't surface the banner
-  // until `providers.list`'s next unrelated 15-minute refetch.
-  const providerRefreshInputs = focusedProviderRefreshInputs(
-    focused,
-    harnessId,
-    tabHostId,
-  );
-  useRefreshProvidersListOnTurn(
-    providerRefreshInputs.harnessId,
-    providerRefreshInputs.hostId,
-  );
   const onSwitchProfile = useCallback(
     (nextProfileId: string | null) => {
       commitProfileSelection(toolbarStore, nextProfileId);
@@ -1091,6 +1144,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
   useComposerPickerItems({
     pickerStore,
     hostClient,
+    settingsPending,
     harnessId,
     profileId,
     mentionRoots: resolvedMentionRoots,
@@ -1546,7 +1600,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
                       dictation={dictationControl}
                       dictationPreparing={dictationPreparing}
                       settingsLocked={false}
-                      settingsPending={restoredDraft !== undefined}
+                      settingsPending={settingsPending}
                       createProfileHostId={tabHostId}
                       runTargetHostId={tabHostId}
                       terminalLoginSurface={terminalLoginSurface}

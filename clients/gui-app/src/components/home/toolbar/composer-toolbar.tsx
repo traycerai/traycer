@@ -49,7 +49,7 @@ interface ComposerToolbarProps {
    */
   dictationPreparing: DictationPreparingStatus | null;
   settingsLocked: boolean;
-  readonly settingsPending?: boolean;
+  readonly settingsPending: boolean;
   /** The host "Add a profile" creates on - see `HarnessModelPicker`'s
    *  prop of the same name. */
   createProfileHostId: string | null;
@@ -138,7 +138,7 @@ function ComposerToolbarView(
     dictation,
     dictationPreparing,
     settingsLocked,
-    settingsPending = false,
+    settingsPending,
     createProfileHostId,
     runTargetHostId,
     terminalLoginSurface,

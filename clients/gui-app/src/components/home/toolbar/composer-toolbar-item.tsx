@@ -33,7 +33,7 @@ export interface ComposerToolbarItemsProps {
   readonly judgeBilling: AutoJudgeBilling | null;
   readonly onOpenPermissionSettings: (() => void) | null;
   readonly settingsLocked: boolean;
-  readonly settingsPending?: boolean;
+  readonly settingsPending: boolean;
   readonly store: ComposerToolbarStore;
   readonly createProfileHostId: string | null;
   readonly runTargetHostId: string | null;
@@ -66,7 +66,7 @@ export function renderToolbarItem(
         />
       );
     case "access":
-      if (props.settingsPending === true)
+      if (props.settingsPending)
         return <ToolbarLoadingButton label="Permissions" />;
       return (
         <PermissionsPicker
@@ -85,7 +85,7 @@ export function renderToolbarItem(
         />
       );
     case "model":
-      return props.settingsPending === true ? (
+      return props.settingsPending ? (
         <ToolbarLoadingButton label="Model" />
       ) : (
         <ComposerModelPicker {...props} />
