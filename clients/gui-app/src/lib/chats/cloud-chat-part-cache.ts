@@ -19,18 +19,9 @@ import {
  *
  * ## One store for every viewer on the installation, deliberately
  *
- * Chat parts are chat CONTENT, so sharing a store across signed-in users looks
- * like a leak and is not one. A digest is unguessable and unlisted: the only
- * way to learn a part's address is to resolve a head the server authorized you
- * for, and the only way to read a cached entry is to know its address. A second
- * viewer who can name a digest is a viewer the server already let read that
- * chat. Partitioning per viewer would therefore buy no confidentiality and cost
- * the whole dedup - two accounts on one machine reading the same shared task
- * would hold two copies of every shard.
- *
- * What it does NOT survive is a deliberate sign-out: {@link clearChatPartCache}
- * exists for that, because "leave the account" reasonably means "leave the
- * content", and the cost of honoring it is a cold read next time.
+ * A chat read resolves an authorized head before using the parts it names.
+ * The shared store lets accounts reuse identical parts for chats they can read.
+ * Sign-out attempts to remove the store; a failed deletion can leave it on disk.
  */
 
 /**
@@ -171,7 +162,7 @@ export function activeChatPartCache(): ChatPartCache {
 }
 
 /**
- * Drops every cached part, and the adapter holding them.
+ * Drops the adapter and attempts to delete the cached parts.
  *
  * For sign-out. Deliberately a plain function rather than a method on the cache:
  * clearing is not something a reader ever does, and putting it on the interface
@@ -185,9 +176,8 @@ export function activeChatPartCache(): ChatPartCache {
  * is the in-memory fallback, which `CacheStorage` never knew about, so the clear
  * was a no-op over the very environment the fallback exists for.
  *
- * Dropping the singleton covers both: the next read builds a fresh adapter over
- * a fresh cache. Ordered first, so an account's bytes stop being reachable even
- * if the storage delete then fails.
+ * Dropping the singleton covers both. The next read builds a fresh adapter;
+ * if deletion failed, it can reopen the existing cache.
  */
 export async function clearChatPartCache(
   storage: ChatPartCacheStorage | undefined,
