@@ -626,6 +626,7 @@ function createDirtyEpicHandle(
     retainedUnsyncedEdits: null,
     localRootEditRevision: 0,
     localBodyEditRevision: 0,
+    locallyDivergentRoomIds: [],
     dirtyWatermarkStateVectorBase64: null,
     latestHostStateVectorBase64: null,
     unsyncedQueueSize,

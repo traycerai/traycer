@@ -8,6 +8,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   type RenderResult,
@@ -16,7 +17,18 @@ import { Editor as TiptapEditor } from "@tiptap/core";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { ArtifactImagePrepareRefusal } from "@/hooks/artifacts/use-artifact-image-operations";
+import { QuitInterceptBridge } from "@/components/layout/bridges/quit-intercept-bridge";
+import { TestRouterProvider } from "@/__tests__/with-test-router";
+import { DesktopDialogHost } from "@/components/layout/dialogs/desktop-dialog-host";
+import * as desktopUpdates from "@/hooks/runner/use-desktop-app-updates";
+import { requestAppUpdateInstall } from "@/lib/app-update/request-app-update-install";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { deleteDatabaseWhenClosed } from "@/lib/composer/__tests__/fake-idb";
+import { HELD_BODY_JOURNAL_DB_NAME } from "@/lib/persist/held-body-journal";
+import { journalKeys } from "@/lib/persist/test-support/held-body-journal-reader";
 import type { ComponentProps, ReactElement } from "react";
+import type { DesktopAppUpdatesBridge } from "@/lib/windows/types";
 import {
   afterEach,
   beforeEach,
@@ -2893,6 +2905,151 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         expect(images(m.editor)).toMatchObject([
           { src: "images/shot.png", textBefore: "hello" },
         ]);
+      });
+
+      it("keeps an image cut in the exit snapshot until the real paste Finish settles", async () => {
+        const m = await mountMovable(plainSeed());
+        vi.stubGlobal("indexedDB", new IDBFactory());
+        vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+        m.holdTask.mockRestore();
+        const finish = deferred<unknown>();
+        imageOperations.commit.mockReturnValueOnce(finish.promise);
+
+        const handlers: { quit: ((request: unknown) => void) | null } = {
+          quit: null,
+        };
+        const respondToQuitRequest = vi.fn(() => Promise.resolve());
+        vi.stubGlobal("runnerHost", {
+          appLifecycle: {
+            setUnsyncedEditsSnapshot: vi.fn(() => Promise.resolve()),
+            acknowledgeQuitRequest: vi.fn(() => Promise.resolve()),
+            respondToQuitRequest,
+            onQuitRequested: (handler: (request: unknown) => void) => {
+              handlers.quit = handler;
+              return { dispose: () => undefined };
+            },
+            onQuitRequestWithdrawn: () => ({ dispose: () => undefined }),
+          },
+        });
+        const prompt = render(<QuitInterceptBridge />);
+        try {
+          m.pasteImage();
+          await waitFor(() =>
+            expect(imageOperations.commit).toHaveBeenCalledTimes(1),
+          );
+          await waitFor(() => {
+            expect(
+              m.rig.handle.readOwedBodyCuts?.(NODE_A.id).length ?? 0,
+            ).toBeGreaterThan(0);
+          });
+          await waitFor(async () =>
+            expect(await journalKeys()).toHaveLength(1),
+          );
+          expect(images(m.editor)).toHaveLength(1);
+          const snapshot = getOpenEpicRegistry().getUnsyncedExitSnapshot();
+          expect(snapshot).toEqual([
+            expect.objectContaining({ epicId: EPIC_ID, isDirty: true }),
+          ]);
+          act(() =>
+            handlers.quit?.({ requestId: "image-cut", kind: "quit", snapshot }),
+          );
+          expect(screen.getByTestId("quit-intercept-dialog")).toBeTruthy();
+
+          act(() => finish.resolve({ committed: true }));
+          await waitFor(() => {
+            expect(getOpenEpicRegistry().getUnsyncedExitSnapshot()).toEqual([]);
+            expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
+          });
+          await waitFor(() => expect(m.rig.outboundWrites).toHaveLength(1));
+          await m.rig.applyAndAcknowledgeFirstWrite(NODE_A.id);
+          await waitFor(async () => expect(await journalKeys()).toEqual([]));
+          expect(respondToQuitRequest).toHaveBeenCalledWith({
+            requestId: "image-cut",
+            decision: "proceed",
+          });
+        } finally {
+          prompt.unmount();
+          m.view.unmount();
+          await deleteDatabaseWhenClosed(HELD_BODY_JOURNAL_DB_NAME);
+          vi.unstubAllGlobals();
+        }
+      });
+
+      it("lists an outstanding image Finish for update Restart, then installs after it settles", async () => {
+        const m = await mountMovable(plainSeed());
+        vi.stubGlobal("indexedDB", new IDBFactory());
+        vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+        m.holdTask.mockRestore();
+        const finish = deferred<unknown>();
+        imageOperations.commit.mockReturnValueOnce(finish.promise);
+
+        const installUpdate = vi.fn<DesktopAppUpdatesBridge["installUpdate"]>();
+        const bridge: DesktopAppUpdatesBridge = {
+          installUpdate,
+          getSnapshot: vi.fn(),
+          checkForUpdates: vi.fn(),
+          setAllowPrerelease: vi.fn(),
+          downloadUpdate: vi.fn(),
+          resolveCompatRecovery: vi.fn(),
+          onChange: vi.fn(),
+        };
+        const idle = renderHook(desktopUpdates.useDesktopAppUpdates);
+        const updater = vi
+          .spyOn(desktopUpdates, "useDesktopAppUpdates")
+          .mockReturnValue({ ...idle.result.current, bridge });
+        idle.unmount();
+        const dialogHost = render(
+          <TestRouterProvider>
+            <DesktopDialogHost />
+          </TestRouterProvider>,
+        );
+        try {
+          m.pasteImage();
+          await waitFor(() =>
+            expect(imageOperations.commit).toHaveBeenCalled(),
+          );
+          await waitFor(() =>
+            expect(
+              m.rig.handle.readOwedBodyCuts?.(NODE_A.id).length ?? 0,
+            ).toBeGreaterThan(0),
+          );
+          await waitFor(async () =>
+            expect(await journalKeys()).toHaveLength(1),
+          );
+
+          await requestAppUpdateInstall(bridge);
+          expect(useDesktopDialogStore.getState().activeDialog).toBe(
+            "update-unsynced-confirm",
+          );
+          expect(
+            await screen.findByText(
+              "1 task has changes that are not saved. Installing restarts Traycer and discards them: Task.",
+            ),
+          ).toBeTruthy();
+          expect(
+            useDesktopDialogStore
+              .getState()
+              .updateUnsyncedEpics.map((row) => row.epicId),
+          ).toEqual([EPIC_ID]);
+          expect(installUpdate).not.toHaveBeenCalled();
+
+          act(() => finish.resolve({ committed: true }));
+          await waitFor(() =>
+            expect(getOpenEpicRegistry().getUnsyncedExitSnapshot()).toEqual([]),
+          );
+          useDesktopDialogStore.getState().close();
+          await requestAppUpdateInstall(bridge);
+          await waitFor(() => expect(installUpdate).toHaveBeenCalledTimes(1));
+          expect(useDesktopDialogStore.getState().activeDialog).toBeNull();
+          await waitFor(() => expect(m.rig.outboundWrites).toHaveLength(1));
+          await m.rig.applyAndAcknowledgeFirstWrite(NODE_A.id);
+        } finally {
+          dialogHost.unmount();
+          updater.mockRestore();
+          m.view.unmount();
+          await deleteDatabaseWhenClosed(HELD_BODY_JOURNAL_DB_NAME);
+          vi.unstubAllGlobals();
+        }
       });
 
       it("a move during preparation aborts the old operation and commits on the new server; one image", async () => {

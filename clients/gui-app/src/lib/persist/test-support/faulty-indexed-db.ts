@@ -17,6 +17,11 @@ export interface FaultyIndexedDb {
   readonly armAfterRead: (fails: (write: number) => boolean) => void;
   /** Write transactions on the store opened since `arm`. */
   readonly writes: () => number;
+  /** Park the next store write inside its transaction until released. */
+  readonly holdNextWrite: () => {
+    readonly parked: () => boolean;
+    readonly release: () => void;
+  };
   /** The next `indexedDB.open` ends with its request's error, once. */
   readonly failNextOpen: () => void;
   /**
@@ -54,6 +59,10 @@ export function installFaultyIndexedDb(store: string): FaultyIndexedDb {
   const connections = new Set<IDBDatabase>();
   const dropped = new WeakSet<IDBDatabase>();
   let openFails = false;
+  let nextWriteGate: {
+    released: boolean;
+    parked: boolean;
+  } | null = null;
 
   /** The transaction, aborting when a cursor of its store reaches its end. */
   const abortAfterRead = (transaction: IDBTransaction): IDBTransaction =>
@@ -108,6 +117,19 @@ export function installFaultyIndexedDb(store: string): FaultyIndexedDb {
                 queueMicrotask(() => transaction.abort());
               else if (failsAfterRead?.(writes) === true)
                 return abortAfterRead(transaction);
+              else if (nextWriteGate !== null) {
+                const gate = nextWriteGate;
+                nextWriteGate = null;
+                const objectStore = transaction.objectStore(store);
+                const keepAlive = (): void => {
+                  const request = objectStore.get(0);
+                  request.onsuccess = () => {
+                    gate.parked = true;
+                    if (!gate.released) keepAlive();
+                  };
+                };
+                keepAlive();
+              }
             }
             return transaction;
           };
@@ -176,6 +198,16 @@ export function installFaultyIndexedDb(store: string): FaultyIndexedDb {
       failsAfterRead = next;
     },
     writes: () => writes,
+    holdNextWrite: () => {
+      const gate = { released: false, parked: false };
+      nextWriteGate = gate;
+      return {
+        parked: () => gate.parked,
+        release: () => {
+          gate.released = true;
+        },
+      };
+    },
     failNextOpen: () => {
       openFails = true;
     },

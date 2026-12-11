@@ -623,6 +623,7 @@ export interface ArtifactRoomTier {
   demoteColdestUnpinned(overBytes: number): HotDocEvictionOutcome;
 
   /** Whether the tier holds any unsent or unacknowledged local body state. */
+  divergentRoomIds(): readonly string[] | null;
   hasDivergence(): boolean;
   holdsBody(artifactRoomId: string): boolean;
   holdsBodyWork(artifactRoomId: string): boolean;
@@ -1914,6 +1915,19 @@ export function createArtifactRoomTier(
       entry.pendingReconcileUpdate !== null ||
       entry.pendingUpdates.length > 0
     );
+  }
+
+  /** Null means the worker also holds work outside a current room watermark. */
+  function divergentRoomIds(): readonly string[] | null {
+    const ids: string[] = [];
+    for (const [id, entry] of replicas) {
+      if (entry.dirtyWatermarkStateVectorBase64 !== null) ids.push(id);
+      else if (hasLocalWork(entry)) return null;
+    }
+    for (const archives of replacedBodies.values())
+      for (const archive of archives.values())
+        if (hasArchivedWork(archive)) return null;
+    return ids;
   }
 
   function holdsBody(key: string): boolean {
@@ -3500,17 +3514,8 @@ export function createArtifactRoomTier(
       };
     },
 
-    hasDivergence(): boolean {
-      for (const entry of replicas.values()) {
-        if (hasLocalWork(entry)) return true;
-      }
-      for (const cuts of replacedBodies.values()) {
-        for (const archive of cuts.values()) {
-          if (hasArchivedWork(archive)) return true;
-        }
-      }
-      return false;
-    },
+    divergentRoomIds,
+    hasDivergence: () => divergentRoomIds()?.length !== 0,
 
     holdsBody,
     holdsBodyWork,

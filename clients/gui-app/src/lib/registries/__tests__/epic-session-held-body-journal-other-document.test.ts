@@ -13,7 +13,6 @@ import { waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { installFaultyIndexedDb } from "@/lib/persist/test-support/faulty-indexed-db";
 import { journalKeys } from "@/lib/persist/test-support/held-body-journal-reader";
-import { captureTimeouts } from "@/lib/registries/test-support/captured-timeouts";
 import {
   FIRST_ACCOUNT,
   line,
@@ -22,7 +21,6 @@ import {
   type World,
 } from "@/lib/registries/test-support/held-body-worlds";
 import {
-  RETRY_WAITS_MS,
   endProcess,
   installHeldBodyJournalSuiteHooks,
   nextName,
@@ -78,18 +76,14 @@ describe("kept words restored onto another computer's document", () => {
   it("Words typed through a return come back once, with the last key, on another computer's document that is ahead of the device copy", async () => {
     const name = nextName();
     suite.faulty = installFaultyIndexedDb("cuts");
-    const held = (suite.timeouts = captureTimeouts(
-      RETRY_WAITS_MS,
-      "persist/held-body-journal.ts",
-    ));
     const first = await startWorld({ name, userId: FIRST_ACCOUNT });
     await typeThroughAReturn(first);
 
     // The next journal write fails: the computer saves the last key, and its
     // record never lands, so the device copy is behind the server.
-    suite.faulty.arm((write) => write === 1);
+    suite.faulty.arm((write) => write <= 2);
     await first.rig.type(first.edits.append(0, WORD_4));
-    await waitFor(() => expect(held.pending(RETRY_WAITS_MS[0])).toBe(1));
+    await waitFor(() => expect(suite.faulty?.writes()).toBe(2));
     await waitFor(async () => {
       await first.rig.answerCurrentServer();
       expect(first.rig.computerSaved()).toEqual(

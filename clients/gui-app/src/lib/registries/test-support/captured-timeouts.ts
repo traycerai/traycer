@@ -9,6 +9,8 @@ export interface CapturedTimeouts {
   readonly pending: (delay: number) => number;
   /** Ends every pending wait of `delay`; answers how many ran. */
   readonly fire: (delay: number) => number;
+  /** Ends the earliest pending wait of `delay`, if any. */
+  readonly fireOne: (delay: number) => boolean;
   readonly restore: () => void;
 }
 
@@ -81,6 +83,15 @@ export function captureTimeouts(
         timer.run();
       }
       return due.length;
+    },
+    fireOne: (delay) => {
+      const due = Array.from(held.values()).find(
+        (timer) => timer.delay === delay,
+      );
+      if (due === undefined) return false;
+      held.delete(due.id);
+      due.run();
+      return true;
     },
     restore: () => {
       if (setDescriptor === undefined)

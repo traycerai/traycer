@@ -16,7 +16,7 @@ async function journalExists(): Promise<boolean> {
   return listed.some(({ name }) => name === HELD_BODY_JOURNAL_DB_NAME);
 }
 
-/** The keys of every record in the journal, in key order. */
+/** The keys of the logical batches in the journal, in key order. */
 export async function journalKeys(): Promise<readonly (readonly unknown[])[]> {
   if (!(await journalExists())) return [];
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
@@ -34,7 +34,9 @@ export async function journalKeys(): Promise<readonly (readonly unknown[])[]> {
           .getAllKeys();
         request.onsuccess = () =>
           resolve(
-            request.result.flatMap((key) => (Array.isArray(key) ? [key] : [])),
+            request.result.flatMap((key) =>
+              Array.isArray(key) && key.length === 5 ? [key] : [],
+            ),
           );
         request.onerror = () => reject(failure(request.error));
       },
@@ -45,9 +47,9 @@ export async function journalKeys(): Promise<readonly (readonly unknown[])[]> {
 }
 
 /**
- * Writes a second copy of every record in the journal under `writerId`, as a
- * crash between an instance's own record and a taken one being deleted leaves
- * the same update twice.
+ * Writes a second copy of each complete batch under `writerId`, as a crash
+ * between an instance's own record and a taken one being deleted leaves the
+ * same update twice.
  */
 export async function copyJournalRecordsTo(writerId: string): Promise<void> {
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
@@ -56,28 +58,38 @@ export async function copyJournalRecordsTo(writerId: string): Promise<void> {
     open.onerror = () => reject(failure(open.error));
   });
   try {
-    await new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction(HELD_BODY_JOURNAL_STORE, "readwrite");
-      const store = transaction.objectStore(HELD_BODY_JOURNAL_STORE);
-      const cursor = store.openCursor();
+    const source = await new Promise<
+      readonly { key: IDBValidKey; value: unknown }[]
+    >((resolve, reject) => {
+      const records: { key: IDBValidKey; value: unknown }[] = [];
+      const transaction = db.transaction(HELD_BODY_JOURNAL_STORE, "readonly");
+      const cursor = transaction
+        .objectStore(HELD_BODY_JOURNAL_STORE)
+        .openCursor();
       cursor.onsuccess = () => {
         const at = cursor.result;
         if (at === null) return;
-        const key: unknown = at.primaryKey;
-        if (
-          Array.isArray(key) &&
-          key.every((part): part is string => typeof part === "string")
-        ) {
-          const parts: string[] = key;
-          store.put(at.value, [
-            ...parts.slice(0, 3),
-            writerId,
-            `${parts[4] ?? ""}-copy`,
-          ]);
-        }
+        const key = at.primaryKey;
+        if (Array.isArray(key) && (key.length === 5 || key.length === 6))
+          records.push({ key, value: at.value });
         at.continue();
       };
       cursor.onerror = () => reject(failure(cursor.error));
+      transaction.oncomplete = () => resolve(records);
+      transaction.onerror = () => reject(failure(transaction.error));
+    });
+    await new Promise<void>((resolve, reject) => {
+      const transaction = db.transaction(HELD_BODY_JOURNAL_STORE, "readwrite");
+      const store = transaction.objectStore(HELD_BODY_JOURNAL_STORE);
+      for (const { key, value } of source) {
+        if (!Array.isArray(key) || typeof key[4] !== "string") continue;
+        store.put(value, [
+          ...key.slice(0, 3),
+          writerId,
+          key[4] + "-copy",
+          ...key.slice(5),
+        ]);
+      }
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(failure(transaction.error));
     });

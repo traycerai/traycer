@@ -702,8 +702,6 @@ function createEpicSessionController(): EpicSessionController {
    * the panes that never unmounted.
    */
   const surfaces = new Map<string, Set<string>>();
-  /** Per epic, how many owed writes hold its residency (`holdOwedWrite`). */
-  const owedWrites = new Map<string, number>();
   const listeners = new Set<() => void>();
   const deniedListeners = new Set<(epicId: string, tabId: string) => void>();
   const returnPauseLifecycle = createReturnPauseLifecycle();
@@ -737,10 +735,6 @@ function createEpicSessionController(): EpicSessionController {
 
   function surfaceCount(epicId: string): number {
     return surfaces.get(epicId)?.size ?? 0;
-  }
-
-  function owedWriteCount(epicId: string): number {
-    return owedWrites.get(epicId) ?? 0;
   }
 
   // ── Snapshots ─────────────────────────────────────────────────────────────
@@ -1159,7 +1153,7 @@ function createEpicSessionController(): EpicSessionController {
       const shown = surfaced?.has(tabId) === true;
       const holdsMetadataDemand = !entry.suspended && !tabHasRealName(tabId);
       const holdsOwedDemand =
-        !entry.suspended && owedWriteCount(entry.epicId) > 0;
+        !entry.suspended && registry.owedWrites.has(entry.epicId);
       if (shown || holdsMetadataDemand || holdsOwedDemand)
         claimTab(entry, tabId);
     }
@@ -1559,7 +1553,7 @@ function createEpicSessionController(): EpicSessionController {
     return (
       surfaceCount(entry.epicId) > 0 ||
       entry.metadataHold !== null ||
-      owedWriteCount(entry.epicId) > 0
+      registry.owedWrites.has(entry.epicId)
     );
   }
 
@@ -1673,7 +1667,7 @@ function createEpicSessionController(): EpicSessionController {
     // Keep the task out of the hidden-tab park for the life of its write.
     const holdId = crypto.randomUUID();
     setEpicDraftHeld(epicId, holdId, true);
-    owedWrites.set(epicId, owedWriteCount(epicId) + 1);
+    registry.changeOwedWriteCount(epicId, 1);
     const entry = entries.get(epicId);
     if (entry !== undefined && !isEpicParked(epicId)) {
       entry.suspended = false;
@@ -1684,9 +1678,7 @@ function createEpicSessionController(): EpicSessionController {
     return () => {
       if (released) return;
       released = true;
-      const remaining = owedWriteCount(epicId) - 1;
-      if (remaining > 0) owedWrites.set(epicId, remaining);
-      else owedWrites.delete(epicId);
+      registry.changeOwedWriteCount(epicId, -1);
       setEpicDraftHeld(epicId, holdId, false);
       requestReconcile(epicId);
     };
@@ -2382,7 +2374,7 @@ function createEpicSessionController(): EpicSessionController {
     }
     // An inserted picture can still need its successor after the last pane
     // closes. Other hidden sessions keep their warm handle until shown.
-    if (!inputs.mounted && owedWriteCount(entry.epicId) === 0) return;
+    if (!inputs.mounted && !registry.owedWrites.has(entry.epicId)) return;
     startRepoint({
       entry,
       run,
@@ -3644,7 +3636,7 @@ function createEpicSessionController(): EpicSessionController {
       }
       entries.clear();
       surfaces.clear();
-      owedWrites.clear();
+      registry.owedWrites.clear();
       pendingReconcile.clear();
       reconcileAllPending = false;
       authEpoch += 1;

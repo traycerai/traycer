@@ -167,7 +167,7 @@ function rigWithState(
     getCurrentUserId: () => "viewer",
     getDocArm: () => ({ chats: false }),
     send: () => undefined,
-    hasRoomDivergence: () => false,
+    divergentRoomIds: () => [],
     isDisposed: () => false,
     commandIdFactory: { next: () => "adoption-command" },
     onCommandReconciled: () => undefined,

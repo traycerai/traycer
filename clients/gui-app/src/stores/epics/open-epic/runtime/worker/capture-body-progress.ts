@@ -26,6 +26,7 @@ type CapturedCarryBody = CapturedBodyCarryManifest["bodies"][number];
 type SourceBindings = Map<WriteBinding, RendererBodyCutRef[]>;
 
 interface CaptureBodyProgress<Origin extends CaptureSource> {
+  readonly selectedSources?: Map<Origin, SourceBindings>;
   readonly readAcknowledged?: (
     origin: Origin,
   ) => readonly AcknowledgedBodyCarry[] | undefined;
@@ -132,7 +133,9 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
     retireCoveredSource,
     work,
   } = input;
-  const selectedSources = selectCarrySources(input);
+  const selectedSources = input.selectedSources
+    ? { kind: "sources" as const, sources: input.selectedSources }
+    : selectCarrySources(input);
   if (selectedSources.kind !== "sources") return selectedSources;
 
   const placements: OpenEpicBodyCarryPlacement[] = [];

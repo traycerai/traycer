@@ -21,6 +21,7 @@ import {
 } from "@/lib/persist/test-support/fake-web-locks";
 import type { FaultyIndexedDb } from "@/lib/persist/test-support/faulty-indexed-db";
 import { journalKeys } from "@/lib/persist/test-support/held-body-journal-reader";
+import { installSharedStorageEventBridge } from "@/lib/persist/test-support/shared-storage-events";
 import {
   captureTimeouts,
   type CapturedTimeouts,
@@ -38,10 +39,9 @@ export const MORE = "vn2c";
 
 /** The bound on how long a body's install waits for the device copy. */
 export const RESTORE_HOLD_MS = 5_000;
-/** The waits between a failed journal write and its next attempt. */
-export const RETRY_WAITS_MS = [1_000, 2_000, 4_000, 8_000] as const;
 
 let installedLocks: FakeWebLocks | null = null;
+let restoreStorageEvents: (() => void) | null = null;
 
 /** What a file's cases share; the hooks installed by `installHeldBodyJournalSuiteHooks` reset it for every case. */
 export const suite: {
@@ -66,6 +66,9 @@ export function installHeldBodyJournalSuiteHooks(): void {
   beforeEach(() => {
     installFreshIndexedDb();
     installedLocks = installFakeWebLocks();
+    restoreStorageEvents = installSharedStorageEventBridge(
+      "traycer-gui-app:held-body-journal",
+    );
   });
 
   afterEach(() => {
@@ -77,6 +80,8 @@ export function installHeldBodyJournalSuiteHooks(): void {
     suite.timeouts = null;
     suite.faulty?.restore();
     suite.faulty = null;
+    restoreStorageEvents?.();
+    restoreStorageEvents = null;
   });
 }
 

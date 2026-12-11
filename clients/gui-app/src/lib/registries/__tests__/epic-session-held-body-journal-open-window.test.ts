@@ -95,7 +95,6 @@ describe("a restore into a task already open", () => {
       [RESTORE_HOLD_MS],
       "open-epic/session-registry.ts",
     ));
-    const kept = (await journalKeys()).map((key) => key[3]);
     const gate = Promise.withResolvers<void>();
     // The first open read its records in time; its first install is still
     // waiting for the body, so its words are not placed yet.
@@ -104,10 +103,9 @@ describe("a restore into a task already open", () => {
       userId: FIRST_ACCOUNT,
       seedGate: gate.promise,
     });
-    await waitFor(async () => {
-      const writers = (await journalKeys()).map((key) => key[3]);
-      expect(writers.some((writer) => !kept.includes(writer))).toBe(true);
-    });
+    await waitFor(() =>
+      expect(held.pending(RESTORE_HOLD_MS)).toBeGreaterThan(0),
+    );
 
     // Another window has the task open with unsent words and closes it.
     const recordsBefore = (await journalKeys()).length;
@@ -117,9 +115,6 @@ describe("a restore into a task already open", () => {
       expect((await journalKeys()).length).toBe(recordsBefore + 1),
     );
     other.registry.releaseOpenEpicSession(other.epicId);
-    await waitFor(async () =>
-      expect((await journalKeys()).some((key) => key[3] === "")).toBe(false),
-    );
 
     // The hand-off's read answered, and no bound is left over its placement.
     await waitFor(() => expect(held.pending(RESTORE_HOLD_MS)).toBe(0));
@@ -152,9 +147,7 @@ describe("a restore into a task already open", () => {
     const release = suite.locks.holdQueries();
     first.registry.releaseOpenEpicSession(first.epicId);
     third.registry.releaseOpenEpicSession(third.epicId);
-    await waitFor(async () =>
-      expect((await journalKeys()).every((key) => key[3] === "")).toBe(true),
-    );
+    await waitFor(async () => expect(await journalKeys()).toHaveLength(2));
     await second.rig.drive();
     release();
     await waitFor(() => {
