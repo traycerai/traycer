@@ -15,6 +15,7 @@
     "./comments/*": "./src/comments/*.ts",
     "./common/*": "./src/common/*.ts",
     "./crypto/noise": "./src/crypto/noise/index.ts",
+    "./crypto/ml-dsa65": "./src/crypto/ml-dsa65.ts",
     "./crypto/pq": "./src/crypto/pq/index.ts",
     "./config": "./src/config/index.ts",
     "./config/*": "./src/config/*.ts",
@@ -78,6 +79,10 @@
       "./crypto/noise": {
         "types": "./dist/src/crypto/noise/index.d.ts",
         "import": "./dist/src/crypto/noise/index.js"
+      },
+      "./crypto/ml-dsa65": {
+        "types": "./dist/src/crypto/ml-dsa65.d.ts",
+        "import": "./dist/src/crypto/ml-dsa65.js"
       },
       "./crypto/pq": {
         "types": "./dist/src/crypto/pq/index.d.ts",
