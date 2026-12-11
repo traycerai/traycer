@@ -549,6 +549,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     await windows.load();
     const liveWindows = new PerWindowState(windows);
     const stop = bindDesktopAccountRetirement(state, session, {
+      undelivered,
       landing,
       windows,
       liveWindows: () => liveWindows,
@@ -580,6 +581,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           readonly sharedRecords?: true;
           readonly sharedFs?: UndeliveredSendsFs;
           readonly readAccountRetirements?: false;
+          readonly windowless?: true;
         }
       | undefined,
   ) {
@@ -642,17 +644,20 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown
     >();
     const window = { windowId: "watch-window" };
+    const windowRegistry = {
+      getRecordById: (_windowId: string) =>
+        options?.windowless === true ? null : window,
+      getRecordByWebContentsId: (_webContentsId: number) =>
+        options?.windowless === true ? null : window,
+      on: () => undefined,
+      off: () => undefined,
+    };
     registerDesktopStateIpc(
       {
         authSession: session,
         authTokenStore: store,
         disposeFns,
-        windowRegistry: {
-          getRecordById: () => window,
-          getRecordByWebContentsId: () => window,
-          on: () => undefined,
-          off: () => undefined,
-        },
+        windowRegistry,
         handleInvoke: (channel, handler) => invokes.set(channel, handler),
         handleSync: () => undefined,
         fanOut: (channel, payload) => fanOuts.push({ channel, payload }),
@@ -685,6 +690,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       state,
       fanOuts,
       admissions,
+      windowRegistry,
       shared,
       invoke(channel: string, ...payload: unknown[]) {
         const handle = invokes.get(channel);
@@ -1221,6 +1227,238 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       await current.dispose();
     }
   }, 60_000);
+
+  it(
+    "removes only delivered A sends after CLI logout with no renderer windows",
+    async () => {
+      const [initial, staged, pending] = UNDELIVERED_SEND_STORE_NAMES;
+      const token = "windowless-cli-signout";
+      const app = makeStore();
+      await app.signIn({ token, refreshToken: "windowless-refresh" }, IDENTITY);
+      const fixture = await registerAccountRetirement(app, token, {
+        seedPicks: false,
+        sharedRecords: true,
+        windowless: true,
+      });
+      if (fixture.shared === null) throw new Error("missing shared stores");
+      expect(fixture.windowRegistry.getRecordById("watch-window")).toBeNull();
+      expect(fixture.windowRegistry.getRecordByWebContentsId(1)).toBeNull();
+
+      const keys = {
+        aDelivered: undeliveredSendRecordKey(pending, "a-delivered"),
+        aPending: undeliveredSendRecordKey(pending, "a-pending"),
+        aStage: undeliveredSendRecordKey(staged, "pending-send:a-pending"),
+        aHandoff: undeliveredSendRecordKey(
+          initial,
+          `${IDENTITY.id}\u001fepic-a`,
+        ),
+        bDelivered: undeliveredSendRecordKey(pending, "b-delivered"),
+        bPending: undeliveredSendRecordKey(pending, "b-pending"),
+        bStage: undeliveredSendRecordKey(staged, "pending-send:b-pending"),
+        bHandoff: undeliveredSendRecordKey(initial, "account-b\u001fepic-b"),
+      };
+      const recoveryKeys = {
+        aDelivered: undeliveredSendRecordKey(pending, "recovery-a-delivered"),
+        aPending: undeliveredSendRecordKey(pending, "recovery-a-pending"),
+        bPending: undeliveredSendRecordKey(pending, "recovery-b-pending"),
+      };
+      const entries = [
+        [
+          keys.aDelivered,
+          JSON.stringify({
+            userId: IDENTITY.id,
+            status: "sending",
+            delivery: { chatId: "a-delivered-chat" },
+            content: "delivered A",
+          }),
+        ],
+        [
+          keys.aPending,
+          JSON.stringify({
+            userId: IDENTITY.id,
+            status: "pending",
+            content: "pending A",
+          }),
+        ],
+        [
+          keys.aStage,
+          JSON.stringify({ userId: IDENTITY.id, target: "A staged run" }),
+        ],
+        [
+          keys.aHandoff,
+          JSON.stringify({
+            userId: IDENTITY.id,
+            status: "pending",
+            content: "A first-message handoff",
+          }),
+        ],
+        [
+          keys.bDelivered,
+          JSON.stringify({
+            userId: "account-b",
+            status: "sending",
+            delivery: { chatId: "b-delivered-chat" },
+            content: "delivered B",
+          }),
+        ],
+        [
+          keys.bPending,
+          JSON.stringify({
+            userId: "account-b",
+            status: "pending",
+            content: "pending B",
+          }),
+        ],
+        [
+          keys.bStage,
+          JSON.stringify({ userId: "account-b", target: "B staged run" }),
+        ],
+        [
+          keys.bHandoff,
+          JSON.stringify({
+            userId: "account-b",
+            status: "pending",
+            content: "B first-message handoff",
+          }),
+        ],
+      ] as const;
+      const caller = { windowId: null };
+      const revision = fixture.shared.undelivered.call(
+        { kind: "get", key: pending },
+        caller,
+      ).response;
+      if (revision.kind !== "value")
+        throw new Error("undelivered store was unavailable");
+      expect(
+        fixture.shared.undelivered.call(
+          {
+            kind: "write",
+            clearRevision: revision.revision,
+            writes: entries.map(([key, value]) => ({
+              kind: "put" as const,
+              key,
+              value,
+              expected: null,
+            })),
+          },
+          caller,
+        ).response.kind,
+      ).toBe("written");
+
+      const recoveryCopyPath = join(
+        homeDir,
+        "desktop-state",
+        "undelivered-sends.unreadable-recovery.json",
+      );
+      const recoveryPendingA = JSON.stringify({
+        userId: IDENTITY.id,
+        status: "pending",
+        content: "pending A recovery copy",
+      });
+      const recoveryPendingB = JSON.stringify({
+        userId: "account-b",
+        status: "pending",
+        content: "pending B recovery copy",
+      });
+      writeFileSync(
+        recoveryCopyPath,
+        JSON.stringify({
+          formatVersion: 1,
+          generation: 0,
+          imported: true,
+          body: {
+            entries: {
+              [recoveryKeys.aDelivered]: JSON.stringify({
+                userId: IDENTITY.id,
+                status: "sending",
+                delivery: { chatId: "recovery-a-delivered-chat" },
+                content: "delivered A recovery copy",
+              }),
+              [recoveryKeys.aPending]: recoveryPendingA,
+              [recoveryKeys.bPending]: recoveryPendingB,
+            },
+          },
+        }),
+      );
+
+      const removed = Promise.withResolvers<RemovedAccountCredentials>();
+      const absent = Promise.withResolvers<TokenStoreChange>();
+      const stopRemoved = app.onCredentialRemoved(removed.resolve);
+      const stopWatch = app.subscribe((change) => {
+        if (!change.present) absent.resolve(change);
+      });
+      const { createCredentialsMutationStore } =
+        await import("@traycer/protocol/config/credentials-mutation");
+      const path = credentialsPath();
+      const cli = createCredentialsMutationStore({
+        paths: {
+          credentialsPath: path,
+          metaPath: `${path}.meta.json`,
+          lockPath: `${path}.lock`,
+        },
+        refresh: () =>
+          Promise.reject(new Error("CLI sign-out does not refresh")),
+        onDiskPressure: null,
+        lockWaitMs: 1_000,
+        lockPollIntervalMs: 10,
+        continuationRetryMs: 1_000,
+      });
+      try {
+        await expect(cli.signOut(null, undefined)).resolves.toMatchObject({
+          outcome: "deleted",
+        });
+        await expect(absent.promise).resolves.toMatchObject({
+          present: false,
+        });
+        await expect(removed.promise).resolves.toMatchObject({
+          accountId: IDENTITY.id,
+          token,
+        });
+        await vi.waitFor(
+          () => {
+            const result = fixture.shared?.undelivered.call(
+              { kind: "get", key: keys.aDelivered },
+              caller,
+            ).response;
+            expect(result).toMatchObject({ kind: "value", value: null });
+          },
+          { timeout: WATCHER_DELIVERY_TIMEOUT_MS },
+        );
+
+        const retained = Object.fromEntries(
+          [initial, staged, pending].flatMap((name) => {
+            const response = fixture.shared?.undelivered.call(
+              { kind: "list", name },
+              caller,
+            ).response;
+            if (response?.kind !== "list")
+              throw new Error(`undelivered ${name} list was unavailable`);
+            return Object.entries(response.entries);
+          }),
+        );
+        expect(retained).toEqual(
+          Object.fromEntries(
+            entries.filter(([key]) => key !== keys.aDelivered),
+          ),
+        );
+        const recoveredEntries = JSON.parse(
+          readFileSync(recoveryCopyPath, "utf8"),
+        ).body.entries;
+        expect(recoveredEntries).not.toHaveProperty(recoveryKeys.aDelivered);
+        expect(recoveredEntries).toMatchObject({
+          [recoveryKeys.aPending]: recoveryPendingA,
+          [recoveryKeys.bPending]: recoveryPendingB,
+        });
+        expect(fixture.session.get().status).toBe("signed-out");
+      } finally {
+        stopRemoved();
+        stopWatch();
+        cli.dispose();
+        await fixture.dispose();
+      }
+    },
+    WATCHER_DELIVERY_TIMEOUT_MS + TEST_TIMEOUT_BUFFER_MS,
+  );
 
   it.each(["sign-out", "restart"] as const)(
     "ends a real credential removal independently of the preference cutoff (%s)",

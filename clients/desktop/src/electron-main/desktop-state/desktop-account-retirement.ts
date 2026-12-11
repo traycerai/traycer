@@ -7,11 +7,13 @@ import type { DesktopStateStore } from "../windows/desktop-state-store";
 import type { PerWindowState } from "../windows/per-window-state";
 import type { DesktopStateService } from "./desktop-state-service";
 import type { LandingSendStore } from "./landing-send-store";
+import type { UndeliveredSendsStore } from "./undelivered-sends-store";
 
 export function bindDesktopAccountRetirement(
   service: DesktopStateService,
   session: DesktopAuthSession,
   records: {
+    readonly undelivered: UndeliveredSendsStore;
     readonly landing: LandingSendStore;
     readonly windows: DesktopStateStore;
     readonly liveWindows: () => PerWindowState | null;
@@ -34,6 +36,7 @@ export function bindDesktopAccountRetirement(
       return;
     }
     const hash = credentialAccountHash(projection.profile.userId);
+    records.undelivered.resumeAccount(hash);
     records.landing.resumeAccount(hash);
     records.windows.resumeAccount(hash);
   };
@@ -51,6 +54,9 @@ export function bindDesktopAccountRetirement(
   });
   const stop = service.onAccountRetirementCleanup(async (hash, fence) => {
     const results = await Promise.allSettled([
+      Promise.resolve().then(() =>
+        records.undelivered.retireAccount(hash, fence),
+      ),
       Promise.resolve().then(() => records.landing.retireAccount(hash, fence)),
       Promise.resolve().then(
         () =>

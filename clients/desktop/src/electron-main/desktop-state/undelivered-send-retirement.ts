@@ -7,12 +7,9 @@ import {
 } from "@traycer-clients/shared/undelivered-sends-operations";
 import { isRecord } from "../browser-view/guards";
 
-const [INITIAL, STAGED, PENDING] = UNDELIVERED_SEND_STORE_NAMES;
+const [INITIAL, , PENDING] = UNDELIVERED_SEND_STORE_NAMES;
 const INITIAL_PREFIX = undeliveredSendRecordPrefix(INITIAL);
-const STAGED_PREFIX = undeliveredSendRecordPrefix(STAGED);
-const PENDING_STAGE = "pending-send:";
 const PENDING_PREFIX = undeliveredSendRecordPrefix(PENDING);
-const RETRY = "retry-request:";
 const FAILED_HANDOFF_LIFETIME_MS = 24 * 60 * 60 * 1_000;
 
 function readSendEntry(value: string): Record<string, unknown> | null {
@@ -87,85 +84,33 @@ export function markImportedInitialChatDeadline(
   return JSON.stringify({ ...record, importedPending: true });
 }
 
-export function sendEntryOwnedBy(
+export function deliveredSendEntryOwnedBy(
   key: string,
   value: string,
   hash: string,
 ): boolean {
-  return undeliveredSendAccountHashes([[key, value]]).has(hash);
+  const send = readSendEntry(value);
+  return (
+    key.startsWith(PENDING_PREFIX) &&
+    send?.delivery !== null &&
+    send?.delivery !== undefined &&
+    sendAccountHashes(key, value).includes(hash)
+  );
 }
 
-function undeliveredSendAccountHashes(
-  entries: Iterable<readonly [string, string | null]>,
-): ReadonlySet<string> {
-  const hashes = new Set<string>();
-  for (const [key, value] of entries) {
-    for (const hash of sendAccountHashes(key, value ?? "null"))
-      hashes.add(hash);
-    const header = legacySendHeader(key, value);
-    if (header === null) continue;
-    for (const [id, record] of Object.entries(header.records)) {
-      for (const hash of sendAccountHashes(
-        undeliveredSendRecordKey(key, id),
-        JSON.stringify(record),
-      ))
-        hashes.add(hash);
-    }
-  }
-  return hashes;
-}
-
-export function accountSendKeys(
+export function accountDeliveredSendKeys(
   entries: ReadonlyMap<string, string>,
   hashes: ReadonlySet<string>,
 ): Set<string> {
   const keys = new Set<string>();
   if (hashes.size === 0) return keys;
   for (const [key, value] of entries) {
-    if (sendAccountHashes(key, value).some((hash) => hashes.has(hash)))
-      keys.add(key);
-  }
-  return keys;
-}
-
-export function addSurvivingSendParents(
-  parents: Set<string>,
-  entries: ReadonlyMap<string, string>,
-  retiring: ReadonlySet<string>,
-): void {
-  for (const [key, value] of entries) {
-    const id = decodedRecordId(key, PENDING_PREFIX);
-    if (id === null || id.startsWith(RETRY)) continue;
-    const owner = readSendEntry(value)?.userId;
+    const send = readSendEntry(value);
     if (
-      typeof owner === "string" &&
-      !retiring.has(credentialAccountHash(owner))
-    )
-      parents.add(id);
-  }
-}
-
-/** Early writers could save the pick before naming its owner on the stage. */
-export function orphanedSendKeys(
-  entries: ReadonlyMap<string, string>,
-  survivingParents: ReadonlySet<string>,
-): Set<string> {
-  const keys = new Set<string>();
-  for (const [key, value] of entries) {
-    const stageId = decodedRecordId(key, STAGED_PREFIX);
-    const pendingId = decodedRecordId(key, PENDING_PREFIX);
-    const surface = stageId?.startsWith(RETRY)
-      ? stageId.slice(RETRY.length)
-      : stageId;
-    const parent = surface?.startsWith(PENDING_STAGE)
-      ? surface.slice(PENDING_STAGE.length)
-      : pendingId?.startsWith(RETRY)
-        ? pendingId.slice(RETRY.length)
-        : null;
-    if (
-      parent !== null &&
-      !survivingParents.has(parent) &&
-      sendAccountHashes(key, value).length === 0
+      key.startsWith(PENDING_PREFIX) &&
+      send?.delivery !== null &&
+      send?.delivery !== undefined &&
+      sendAccountHashes(key, value).some((hash) => hashes.has(hash))
     )
       keys.add(key);
   }

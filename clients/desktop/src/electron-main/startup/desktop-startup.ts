@@ -830,6 +830,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     desktopStateService,
     authSession,
     {
+      undelivered: undeliveredSends,
       landing: landingSends,
       windows: desktopStateStore,
       liveWindows: () => livePerWindowState,

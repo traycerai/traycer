@@ -115,6 +115,7 @@ describe("pending sandbox sends across registered account sign-out", () => {
         pair.main.service,
         pair.session,
         {
+          undelivered: sendsMain.store,
           landing: landingMain.store,
           windows: landingMain.disk,
           liveWindows: () => landingMain.windows,
@@ -278,7 +279,7 @@ describe("pending sandbox sends across registered account sign-out", () => {
             usePendingSandboxSendStore.getState().sends[sendId]?.text,
           ).toBe("private waiting message");
         });
-        expect(sendsMain.read(deliveredKey)).toBe("null");
+        expect(sendsMain.read(deliveredKey)).toBeNull();
         expect(sendsMain.read(pendingKey)).toBe(JSON.stringify(send));
         expect(sendsMain.read(stageKey)).toBe(
           JSON.stringify(pendingSandboxStage),
@@ -416,6 +417,7 @@ describe("pending sandbox sends across registered account sign-out", () => {
             pair.main.service,
             pair.session,
             {
+              undelivered: sendsMain.store,
               landing: landingMain.store,
               windows: landingMain.disk,
               liveWindows: () => landingMain.windows,
