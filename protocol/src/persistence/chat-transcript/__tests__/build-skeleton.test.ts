@@ -11,6 +11,8 @@ import {
 import { tokenUsageSchema } from "@traycer/protocol/persistence/epic/foundation";
 import type { UserMessageSender } from "@traycer/protocol/persistence/epic/senders";
 import type { ContentBlock } from "@traycer/protocol/persistence/epic/content-blocks";
+import { extractPlainTextFromComposerJSONContent } from "@traycer/protocol/common/composer-plain-text";
+import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import {
   buildRowSkeleton,
   type TranscriptPreviewProjection,
@@ -668,6 +670,170 @@ describe("buildRowSkeleton", () => {
       false,
       false,
     ]);
+  });
+});
+
+describe("a person's reaction to one of the bot's sends", () => {
+  const REACTION = personReactionContent({
+    onMessageId: "assistant-1",
+    onBlockId: "block-1",
+    emoji: "\u{1F44D}",
+  });
+  const realPreview: TranscriptPreviewProjection =
+    extractPlainTextFromComposerJSONContent;
+
+  function userRow(messageId: string, content: JsonContent): Message {
+    return messageSchema.parse({
+      role: "user",
+      messageId,
+      sender: { type: "user", userId: "u-1" },
+      message: { kind: "user", content },
+      timestamp: 1,
+      sessionAnchor: null,
+    });
+  }
+
+  function skeletonOf(messages: Message[]): readonly RowSkeletonEntry[] {
+    return buildRowSkeleton(
+      { messages, events: [], activeTurnId: null, chatId: "chat-1" },
+      realPreview,
+      null,
+    );
+  }
+
+  it("flags a user row whose content is one reaction, and keeps the emoji as its preview", () => {
+    const [entry] = skeletonOf([userRow("m-react", REACTION)]);
+
+    if (entry === undefined) throw new Error("expected an entry");
+    expect(entry.personReaction).toBe(true);
+    expect(entry.preview).toBe("\u{1F44D}");
+    expect(rowSkeletonEntrySchema.parse(entry)).toEqual(entry);
+  });
+
+  it("flags a clear, which has no emoji to preview", () => {
+    const [entry] = skeletonOf([
+      userRow(
+        "m-clear",
+        personReactionContent({
+          onMessageId: "assistant-1",
+          onBlockId: "block-1",
+          emoji: null,
+        }),
+      ),
+    ]);
+
+    if (entry === undefined) throw new Error("expected an entry");
+    expect(entry.personReaction).toBe(true);
+  });
+
+  it("does not flag an ordinary row, and leaves the key out", () => {
+    const entries = skeletonOf([
+      userRow("m-words", {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "\u{1F44D} thanks" }],
+          },
+        ],
+      }),
+      assistantMessage({
+        messageId: "m-assistant",
+        timestamp: 2,
+        text: "ok",
+        usage: null,
+      }),
+    ]);
+
+    expect(entries).toHaveLength(2);
+    for (const entry of entries) {
+      expect("personReaction" in entry).toBe(false);
+    }
+  });
+
+  it("does not flag an agent's row whose content is shaped like a reaction", () => {
+    const a2a = messageSchema.parse({
+      role: "user",
+      messageId: "m-a2a",
+      sender: {
+        type: "agent",
+        harnessId: "claude",
+        agentId: "agent-1",
+        displayName: "Bot",
+        reply: { expectsReply: false },
+        inReplyTo: null,
+      },
+      message: {
+        kind: "agent",
+        content: REACTION,
+        fromAgentId: "agent-1",
+        senderTitle: null,
+        senderHarnessId: null,
+        reply: { expectsReply: false },
+      },
+      timestamp: 1,
+      sessionAnchor: null,
+    });
+
+    const [entry] = skeletonOf([a2a]);
+
+    if (entry === undefined) throw new Error("expected an entry");
+    expect(entry.sentByAgent).toBe(true);
+    expect("personReaction" in entry).toBe(false);
+  });
+
+  it("does not flag a row that mixes a reaction with words", () => {
+    const [entry] = skeletonOf([
+      userRow("m-mixed", {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              ...(REACTION.content?.[0]?.content ?? []),
+              { type: "text", text: " nice" },
+            ],
+          },
+        ],
+      }),
+    ]);
+
+    if (entry === undefined) throw new Error("expected an entry");
+    expect("personReaction" in entry).toBe(false);
+  });
+
+  it("flags a steer row whose steered user record is a reaction, and not one whose record is words", () => {
+    const entries = skeletonOf([
+      userRow("m-react", REACTION),
+      steeredTurn({
+        messageId: "m-turn-1",
+        timestamp: 10,
+        steeredMessageId: "m-react",
+        sender: { type: "user", userId: "u-1" },
+      }),
+      userRow("m-words", {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "go on" }] },
+        ],
+      }),
+      steeredTurn({
+        messageId: "m-turn-2",
+        timestamp: 20,
+        steeredMessageId: "m-words",
+        sender: { type: "user", userId: "u-1" },
+      }),
+    ]);
+
+    // A steer whose user record survives takes that record's id: one row for
+    // it, drawn from the record.
+    const byId = (rowId: string) =>
+      entries.filter((entry) => entry.rowId === rowId);
+    expect(byId("m-react")).toHaveLength(1);
+    expect(byId("m-words")).toHaveLength(1);
+    expect(byId("m-react")[0]?.personReaction).toBe(true);
+    expect(byId("m-react")[0]?.preview).toBe("\u{1F44D}");
+    expect("personReaction" in (byId("m-words")[0] ?? {})).toBe(false);
   });
 });
 
