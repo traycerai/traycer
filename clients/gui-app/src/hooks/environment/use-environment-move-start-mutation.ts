@@ -38,9 +38,9 @@ interface PressedMove {
 }
 
 /**
- * What Accept sends: the acceptance, and the setup scripts and agent definitions the app
- * saves into the target once the staged plan matches (`saveOwnExecutables`). A save that
- * does not land posts no acceptance.
+ * What Accept sends: the acceptance, and the setup scripts the app saves into the target
+ * once the staged plan matches, with the executables the stage answers
+ * (`saveOwnExecutables`). A save that does not land posts no acceptance.
  */
 export interface MoveStartRequest extends EnvironmentMoveAcceptance {
   readonly ownExecutables: readonly OwnExecutableRow[];
@@ -79,10 +79,11 @@ export function useEnvironmentMoveStartMutation(
             },
             operation,
             accepted,
-            () =>
+            (staged) =>
               saveOwnExecutables(
                 pressedClient,
                 {
+                  operation,
                   send: beginEnvironmentCloudOperation(
                     () => operation,
                     NO_HAND_OVER,
@@ -90,7 +91,11 @@ export function useEnvironmentMoveStartMutation(
                   handOver,
                 },
                 accepted.target.environmentId,
-                ownExecutables,
+                {
+                  rows: ownExecutables,
+                  executables:
+                    "executables" in staged ? (staged.executables ?? []) : [],
+                },
               ),
           );
         } catch (error) {

@@ -66,7 +66,7 @@ import { supportMatrix } from "./__fixtures__/support-matrix";
 import { RETIRED_SECRET_CREATE_FIELDS } from "@traycer/protocol/host/released-wire-rows";
 
 /**
- * The wire of the environment family: the 24 environment methods, the
+ * The wire of the environment family: its methods, the
  * released request bridges, the
  * `providers.list@10.5` envelope keys, `providers.nativeMutate@1.3`'s
  * `promoteToPersonal`, and the five secret shapes, field for field.
@@ -96,8 +96,6 @@ const ENVIRONMENT_METHODS_WITH_MINOR_1_2: ReadonlySet<string> = new Set([
 
 /** The family's methods that carry an `@1.1` MINOR over their `@1.0`. */
 const ENVIRONMENT_METHODS_WITH_MINOR_1_1: ReadonlySet<string> = new Set([
-  "environment.agentDefinitions.put",
-  "environment.agentDefinitions.delete",
   "environment.setup.put",
   "environment.secrets.create",
   "environment.secrets.verify",
@@ -211,9 +209,14 @@ function expectDowngradeUnsupported(thrown: unknown): void {
 // ── (a) ─────────────────────────────────────────────────────────────────────
 
 describe("new methods are off every released floor", () => {
-  it("registers exactly 24 environment methods", () => {
-    expect(ENVIRONMENT_METHOD_NAMES).toHaveLength(24);
-    expect(Object.keys(ENVIRONMENT_RPC_METHODS)).toHaveLength(24);
+  it("does not register the retired agent definition methods", () => {
+    for (const method of [
+      "environment.agentDefinitions.list",
+      "environment.agentDefinitions.put",
+      "environment.agentDefinitions.delete",
+    ]) {
+      expect(Object.keys(hostRpcRegistry)).not.toContain(method);
+    }
   });
 
   it("keeps all of them out of RELEASED_FLOOR_METHOD_NAMES", () => {
@@ -1922,69 +1925,20 @@ describe("environment.review@1.2 names what a held executable runs", () => {
   });
 });
 
-describe("environment.review.heldApply and environment.review.record", () => {
-  const heldApply =
-    hostRpcRegistry["environment.review.heldApply"][1].versions[0].contract;
+describe("environment.review.record", () => {
   const record =
     hostRpcRegistry["environment.review.record"][1].versions[0].contract;
-  it("registers both off the released floor with unsupported degrade, major 1", () => {
-    for (const method of [
-      "environment.review.heldApply",
-      "environment.review.record",
-    ] as const) {
-      expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain(method);
-      expect(releasedMethodNames).not.toContain(method);
-      expect(registryShapeOf(hostRpcRegistry[method])).toBe(
-        "degrade=unsupported majors=1 latestMinor=0 minors=0",
-      );
-    }
-  });
-
-  it("takes the held id and one of its two choices, dropping anything sent beside them", () => {
-    for (const choice of ["discard", "approve"] as const) {
-      expect(
-        heldApply.requestSchema.parse({ heldId: "held-1", choice }),
-      ).toEqual({ heldId: "held-1", choice });
-    }
-    expect(
-      heldApply.requestSchema.parse({
-        heldId: "held-1",
-        choice: "approve",
-        kind: "api_key",
-        hosts: ["api.example.com"],
-      }),
-    ).toEqual({ heldId: "held-1", choice: "approve" });
-    expect(
-      accepts(heldApply.requestSchema, { heldId: "", choice: "discard" }),
-    ).toBe(false);
-    // A choice no version of this method ever had is refused at the frame.
-    // The retired ones a released desktop can still send - `variable`,
-    // `stays` and a whole `secret` arm - PARSE here, which is all this
-    // repository can show: `released-secret-wire-rows.test.ts` holds the
-    // parsing. Their refusal happens in the host, which is not in this
-    // repository, and is held by the review resolver's own tests there.
-    expect(
-      accepts(heldApply.requestSchema, { heldId: "held-1", choice: "keep" }),
-    ).toBe(false);
-    // `secret` carries its whole binding or it is not that arm at all.
-    expect(
-      accepts(heldApply.requestSchema, { heldId: "held-1", choice: "secret" }),
-    ).toBe(false);
-  });
-
-  it("answers applied, gone or forbidden, and nothing carrying the held value", () => {
-    for (const outcome of ["applied", "gone", "forbidden"] as const) {
-      expect(heldApply.responseSchema.parse({ outcome })).toEqual({ outcome });
-    }
-    expect(
-      heldApply.responseSchema.parse({
-        outcome: "applied",
-        value: "sk-live-1",
-      }),
-    ).toEqual({ outcome: "applied" });
-    expect(accepts(heldApply.responseSchema, { outcome: "pending" })).toBe(
-      false,
+  it("registers off the released floor with unsupported degrade, major 1", () => {
+    const method = "environment.review.record";
+    expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain(method);
+    expect(releasedMethodNames).not.toContain(method);
+    expect(registryShapeOf(hostRpcRegistry[method])).toBe(
+      "degrade=unsupported majors=1 latestMinor=0 minors=0",
     );
+  });
+
+  it("registers no held-apply method: a released desktop's call is an unknown method", () => {
+    expect(hostRpcRegistry).not.toHaveProperty("environment.review.heldApply");
   });
 
   it("records a shown or acknowledged sheet, and answers recorded or not_shared", () => {

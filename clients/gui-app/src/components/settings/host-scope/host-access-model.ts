@@ -1,12 +1,8 @@
-import type {
-  ReviewHeldEntry,
-  UndoOutcome,
-} from "@traycer-clients/shared/environment/environment-review";
+import type { UndoOutcome } from "@traycer-clients/shared/environment/environment-review";
 import type {
   EnvironmentNotice,
   EnvironmentStatusResponse,
 } from "@traycer/protocol/host/environment-schemas";
-import { heldCommandLine } from "@/components/settings/move/held-from-review";
 import { itemLabel } from "@/components/settings/personal/personal-page-status";
 
 /*
@@ -131,19 +127,3 @@ export function undoRefusalText(
       return "Couldn't undo: it needs your confirmation. Sign in again and retry.";
   }
 }
-
-// ── Needs you ────────────────────────────────────────────────────────────────
-
-/**
- * A hold's row: "env-e2e-memory (MCP server) runs npx -y @mcp/memory and is on
- * hold until you choose", or without a command "env-e2e-memory (MCP server)
- * is on hold until you choose"; every other kind by its own line
- * (`heldCommandLine`). authn's holds carry no reason, so every hold reads
- * this way, whatever its kind.
- */
-export function reviewText(entry: ReviewHeldEntry): string {
-  const line = heldCommandLine(entry);
-  return `${line.name} ${line.clause}${line.acts ? " and" : ""} is on hold until you choose`;
-}
-
-export const REVIEW_LINK_LABEL = "Review in the dashboard";

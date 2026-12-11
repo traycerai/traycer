@@ -918,40 +918,7 @@ function setActiveAwayHostLists(input: {
   });
 }
 
-const DEFINITION = { name: "reviewer", text: "Review the diff.", revision: 3 };
-
 describe("Local pick naming the window's active computer, listed offline: regions that read the ambient host", () => {
-  it("Agents ▸ Definitions shows the away notice, sends nothing to that computer, and renders once the computer is back", async () => {
-    recordRegionManifests();
-    localPick();
-    setActiveAwayHostLists({ awayConnectivity: "offline", leases: [] });
-    const harness = mountWindowHost({
-      "environment.agentDefinitions.list": () => ({
-        definitions: [DEFINITION],
-      }),
-    });
-    nameAwayHostInHarnessDirectory();
-    const { rerender } = render(settingsPage(harness, "agents"));
-
-    await userEvent.click(await screen.findByTestId("agents-tab-definitions"));
-    const panel = await screen.findByRole("tabpanel");
-    await within(panel).findByTestId("host-scope-unreachable");
-    expect(within(panel).queryByTestId("agent-definitions")).toBeNull();
-    expect(within(panel).queryByText("No agent definitions yet.")).toBeNull();
-    expect(hostIdsOf(harness, "environment.agentDefinitions.list")).toEqual([]);
-
-    setActiveAwayHostLists({ awayConnectivity: "connectable", leases: [] });
-    rerender(settingsPage(harness, "agents"));
-
-    expect(await screen.findByTestId("agent-definitions")).not.toBeNull();
-    expect(screen.queryByTestId("host-scope-unreachable")).toBeNull();
-    await waitFor(() => {
-      expect(hostIdsOf(harness, "environment.agentDefinitions.list")).toContain(
-        AWAY_HOST_ID,
-      );
-    });
-  });
-
   it("Permissions ▸ Browser shows the away notice, sends nothing to that computer, and renders once the computer is back", async () => {
     recordRegionManifests();
     localPick();
