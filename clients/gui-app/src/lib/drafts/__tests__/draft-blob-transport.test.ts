@@ -676,10 +676,8 @@ describe("draft blob transport", () => {
   it("two owners do not share one upload flight (DRIVE RED)", async () => {
     // The host's blob store is owner-PARTITIONED, so an upload made under one
     // account says nothing about another's partition. Keyed by digest alone,
-    // owner B joined A's flight and was handed `true` while the confirmation
-    // was recorded only for A - and that `true` is what
-    // `rememberLandingBlobsOnHost` turns into permission to evict B's local
-    // bytes, from a partition that may not hold them.
+    // owner B could join A's flight and be told the host has a blob in a
+    // partition B never wrote to.
     const hash = await putAndEnd(startImageWrite(), pngBytes());
     const { client, calls } = countingClient(() =>
       Promise.resolve({ ok: true }),
@@ -732,11 +730,8 @@ describe("draft blob transport", () => {
     releaseFirst();
     const first = await firstCall;
 
-    // Unconfirmed for BOTH consumers. The memo is the send gate's, and the
-    // returned array is `rememberLandingBlobsOnHost`'s - which feeds
-    // `landingDraftPinsLocalImageBytes`, the check that stops a landing draft
-    // from pinning its local bytes. Counting a retired conversation's ack
-    // there let the LRU evict the draft holding the only copy.
+    // The closed session's acknowledgement is not accepted as proof that the
+    // current connection's host blob store still has this digest.
     expect(first).toEqual([]);
     expect(isDraftBlobConfirmed(HOST, hash, OWNER)).toBe(false);
 
@@ -793,10 +788,8 @@ describe("draft blob transport", () => {
   it("a null-owner upload is acknowledged but NOT reported confirmed (DRIVE RED)", async () => {
     // `currentDraftBlobOwnerId()` can be null, and both coordinator paths pass
     // it straight through. With no identity there is nothing to memoize
-    // against, so `isDraftBlobConfirmed` keeps answering false - and returning
-    // `true` here would still put the digest in `confirmedHostBlobHashes`,
-    // where it stops `landingDraftPinsLocalImageBytes` pinning the bytes. The
-    // two consumers have to agree, and the memo is the one that can be asked.
+    // against, so `isDraftBlobConfirmed` keeps answering false. The caller
+    // must not receive a confirmation that has no owner identity.
     const hash = await putAndEnd(startImageWrite(), pngBytes());
     const { client, calls } = countingClient(() =>
       Promise.resolve({ ok: true }),

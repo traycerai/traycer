@@ -46,11 +46,7 @@ import { useRpcShellConfigController } from "@/components/settings/panels/shell/
 
 const HOST_ID = mockLocalHostEntry.hostId;
 const FALLBACK_TOAST = "Couldn't rename the variable";
-const NOTHING_TO_FOLLOW: PendingSettingsSave = {
-  kind: "send",
-  answered: () => undefined,
-  failed: () => undefined,
-};
+const NOTHING_TO_FOLLOW: PendingSettingsSave = { kind: "send" };
 
 interface Harness {
   readonly signIn: RealSignInBinding;

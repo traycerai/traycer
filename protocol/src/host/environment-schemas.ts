@@ -6,16 +6,11 @@ import {
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { providerIdSchema } from "@traycer/protocol/host/provider-ids";
 import { releasedExecutableWriteGrantSchema } from "@traycer/protocol/host/released-executable-write-grant";
-import {
-  SANDBOX_ROUTE_PROTOCOLS,
-  SANDBOX_SECRET_FORM_KINDS,
-  SANDBOX_SECRET_SWAP_SITES,
-} from "@traycer/protocol/host/secret-intake-catalogue";
 
 /**
  * Wire shapes of the environment methods: the desktop Settings pages a person's
- * Personal environment drives, and the secrets, agent definitions, machine
- * setup, status, notices and review the host proxies to the environment routes.
+ * Personal environment drives, and the secrets, machine setup, status, notices
+ * and review the host proxies to the environment routes.
  * Every method is new at `@1.0`, off the released floor with
  * `degrade: unsupported` (`environment-contracts.ts`).
  *
@@ -41,7 +36,6 @@ export const ENVIRONMENT_ITEM_KINDS = [
   "shell",
   "mcp_server",
   "skill",
-  "agent_definition",
   "setup_script",
   "pack_policy",
   "fallback_policy",
@@ -647,51 +641,6 @@ export type EnvironmentReviewResponseV12 = z.infer<
 >;
 
 /**
- * `environment.review.heldApply@1.0`: the retrospective sheet's choice for one
- * held entry (`EnvironmentReviewEntry.entryId`). `approve` applies the held
- * hook, `discard` leaves it unapplied. `gone` is an entry already applied or
- * discarded.
- *
- * The `secret`, `variable` and `stays` arms answered a held credential-like
- * value, a plane this tree no longer has. They stay in the request because
- * `cli-v1.5.2` and `cli-v1.5.3` can still send them, and this is a released
- * version whose shape may not change; the review resolver refuses all three.
- * Nothing promotes a held value any more - the value never travels, because
- * it is never parked.
- */
-export const environmentReviewHeldApplyRequestSchema = lazySchema(() =>
-  z.discriminatedUnion("choice", [
-    z.object({
-      heldId: z.string().min(1),
-      choice: z.literal("secret"),
-      kind: z.enum(SANDBOX_SECRET_FORM_KINDS),
-      protocol: z.enum(SANDBOX_ROUTE_PROTOCOLS),
-      hosts: z.array(z.string().min(1).max(253)).min(1).max(16),
-      port: z.number().int().min(1).max(65_535).nullable(),
-      portOverride: z.boolean(),
-      swapSites: z.array(z.enum(SANDBOX_SECRET_SWAP_SITES)).min(1).max(3),
-      plaintextConsent: z
-        .object({ disclosureVersion: z.number().int().nonnegative() })
-        .nullable(),
-    }),
-    z.object({
-      heldId: z.string().min(1),
-      choice: z.enum(["variable", "stays", "discard", "approve"]),
-    }),
-  ]),
-);
-export type EnvironmentReviewHeldApplyRequest = z.infer<
-  typeof environmentReviewHeldApplyRequestSchema
->;
-
-export const environmentReviewHeldApplyResponseSchema = lazySchema(() =>
-  z.object({ outcome: z.enum(["applied", "gone", "forbidden"]) }),
-);
-export type EnvironmentReviewHeldApplyResponse = z.infer<
-  typeof environmentReviewHeldApplyResponseSchema
->;
-
-/**
  * `environment.review.record@1.0`: this computer's retrospective sheet was
  * `shown`, or the person `acknowledged` it (Got it); the two are recorded
  * separately and read back as `review@1.1`'s `shownAt` and `acknowledgedAt`.
@@ -728,57 +677,6 @@ export const hostStatusRefreshResponseSchema = lazySchema(() =>
 );
 export type HostStatusRefreshResponse = z.infer<
   typeof hostStatusRefreshResponseSchema
->;
-
-// ── environment.agentDefinitions.* ──────────────────────────────────────────
-
-/** An `agent_definition` item: file name and text. */
-export const agentDefinitionSchema = lazySchema(() =>
-  z.object({
-    name: z.string().min(1),
-    text: z.string(),
-    revision: z.number().int(),
-  }),
-);
-export type AgentDefinition = z.infer<typeof agentDefinitionSchema>;
-
-export const environmentAgentDefinitionsListRequestSchema = emptyRequestSchema;
-export type EnvironmentAgentDefinitionsListRequest = z.infer<
-  typeof environmentAgentDefinitionsListRequestSchema
->;
-
-export const environmentAgentDefinitionsListResponseSchema = lazySchema(() =>
-  z.object({ definitions: z.array(agentDefinitionSchema) }),
-);
-export type EnvironmentAgentDefinitionsListResponse = z.infer<
-  typeof environmentAgentDefinitionsListResponseSchema
->;
-
-/**
- * `environment.agentDefinitions.put@1.0`: a live edit, compare-and-set on
- * `expectedRevision` (`null` for a new name). As released, with the inert
- * grant field.
- */
-export const environmentAgentDefinitionsPutRequestSchema = lazySchema(() =>
-  z.object({
-    name: z.string().min(1),
-    text: z.string(),
-    expectedRevision: z.number().int().nullable(),
-    executableWriteGrant: releasedExecutableWriteGrantSchema,
-  }),
-);
-export type EnvironmentAgentDefinitionsPutRequest = z.infer<
-  typeof environmentAgentDefinitionsPutRequestSchema
->;
-
-export const environmentAgentDefinitionsDeleteRequestSchema = lazySchema(() =>
-  z.object({
-    name: z.string().min(1),
-    expectedRevision: z.number().int(),
-  }),
-);
-export type EnvironmentAgentDefinitionsDeleteRequest = z.infer<
-  typeof environmentAgentDefinitionsDeleteRequestSchema
 >;
 
 // ── environment.setup.* ─────────────────────────────────────────────────────

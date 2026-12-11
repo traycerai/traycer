@@ -550,11 +550,7 @@ describe("AgentSelectionGuideSection", () => {
   it("shows the page purpose, guide caption and editor heading with no extra click", () => {
     render(<AgentsSettingsPanel />);
 
-    expect(
-      screen.getByText(
-        "How agents are picked, and the agents each coding agent can start.",
-      ),
-    ).toBeTruthy();
+    expect(screen.getByText("How agents are picked.")).toBeTruthy();
     expect(screen.getByTestId("agents-guide-caption").textContent).toBe(
       "The guide agents read when they pick a coding agent, model and effort for work they hand off.",
     );
