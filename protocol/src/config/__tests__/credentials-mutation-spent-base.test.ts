@@ -13,7 +13,9 @@ import { isCredentialsReserveComplete } from "../credentials-reserve";
 import {
   awaitCredentialReserve,
   awaitCredentialsLockRelease,
+  awaitReserveLockUnlinkRefusal,
   gateCredentialsReserveFill,
+  resetReserveLockUnlinkRefusal,
   reserveFault,
 } from "./credentials-reserve.fixture";
 import {
@@ -798,7 +800,9 @@ describe("credentials mutation store", () => {
     try {
       makeStore(async () => ({ kind: "network-error" }));
       await awaitCredentialReserve(fixture, async () => {});
+      await awaitReserveLockUnlinkRefusal();
 
+      expect(reserveFault.lockUnlinkRefusals).toBe(0);
       expect(existsSync(fixture.lockPath)).toBe(true);
       expect(JSON.parse(readFileSync(fixture.lockPath, "utf8")).reason).toBe(
         "credentials-reserve",
@@ -807,7 +811,7 @@ describe("credentials mutation store", () => {
         true,
       );
     } finally {
-      reserveFault.lockUnlinkRefusals = 0;
+      resetReserveLockUnlinkRefusal();
       rmSync(fixture.lockPath, { force: true });
     }
   });

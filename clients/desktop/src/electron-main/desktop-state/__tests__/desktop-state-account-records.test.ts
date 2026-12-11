@@ -579,12 +579,17 @@ describe("account records", () => {
 
     cleanupAvailable = true;
     await service.clear({ requestId: "clear-covers-account-cleanup" });
-    await service.flush();
 
     expect(cleanupCalls).toBe(2);
     expect(service.stagingCutoffs()?.pendingAccounts).toBeUndefined();
     expect(service.stagingCutoffs()?.global).toBeGreaterThan(0);
     expect(service.accountChoiceRetirementCutoff(ACCOUNT_A)).not.toBeNull();
+    // Cover retires `@*` only. A scoped-delete fallback also writes this key.
+    expect(await retiredList(dir)).not.toContain(
+      emailRetireKey(RUN_KEY, EMAIL_E),
+    );
+
+    await service.flush();
   });
 
   it("unlinks a transient read-error account file on retirement, and a later write starts a new record", async () => {

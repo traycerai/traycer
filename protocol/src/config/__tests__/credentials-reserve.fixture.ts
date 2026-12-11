@@ -25,6 +25,13 @@ const reserveFault = vi.hoisted(() => ({
   reserveComplete: null as ReserveCompleteWitness | null,
   /** Unlinks of the awaited reserve's lock still to refuse, as Windows can. */
   lockUnlinkRefusals: 0,
+  /** Lock those refusals still cover after the reserve witness is cleared. */
+  lockUnlinkPath: null as string | null,
+  /** Resolved by the refusal that spends the budget, before release returns. */
+  lockUnlinkFinished: null as {
+    promise: Promise<void>;
+    resolve: () => void;
+  } | null,
   temporaryLockMetadata: new Map<string, LockMetadata>(),
   lockOwnerMetadata: new Map<string, LockMetadata>(),
   reserveFillGate: null as {
@@ -124,6 +131,11 @@ export async function awaitCredentialReserve<T>(
     },
   };
   reserveFault.reserveComplete = registration;
+  // Later release attempts still name this lock after the reserve wait returns.
+  if (reserveFault.lockUnlinkRefusals > 0) {
+    reserveFault.lockUnlinkPath = paths.lockPath;
+    reserveFault.lockUnlinkFinished = Promise.withResolvers<void>();
+  }
   try {
     const result = await write();
     // A reserve left whole takes no lock again, so no later release would look.
@@ -134,9 +146,38 @@ export async function awaitCredentialReserve<T>(
     );
     return result;
   } finally {
-    if (reserveFault.reserveComplete === registration)
+    if (
+      reserveFault.reserveComplete === registration &&
+      (reserveFault.lockUnlinkPath !== paths.lockPath ||
+        reserveFault.lockUnlinkRefusals === 0)
+    )
       reserveFault.reserveComplete = null;
   }
+}
+
+/** Resolves when the armed budget's last unlink refusal is delivered. */
+export function awaitReserveLockUnlinkRefusal(): Promise<void> {
+  const finished = reserveFault.lockUnlinkFinished;
+  if (finished === null) {
+    return Promise.reject(
+      new Error("no reserve lock unlink refusal is in progress"),
+    );
+  }
+  return waitForReserveWitness(
+    finished.promise,
+    `the credentials reserve lock at ${reserveFault.lockUnlinkPath} to exhaust its refused release`,
+  );
+}
+
+export function resetReserveLockUnlinkRefusal(): void {
+  const path = reserveFault.lockUnlinkPath;
+  reserveFault.lockUnlinkRefusals = 0;
+  reserveFault.lockUnlinkPath = null;
+  const finished = reserveFault.lockUnlinkFinished;
+  reserveFault.lockUnlinkFinished = null;
+  finished?.resolve();
+  if (path !== null && reserveFault.reserveComplete?.lockPath === path)
+    reserveFault.reserveComplete = null;
 }
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -192,9 +233,18 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         pathString === configuredComplete.lockPath
           ? configuredComplete
           : null;
+      const refusalArmed =
+        reserveFault.lockUnlinkRefusals > 0 &&
+        reserveFault.lockUnlinkPath !== null &&
+        pathString === reserveFault.lockUnlinkPath;
       try {
-        if (reserveComplete !== null && reserveFault.lockUnlinkRefusals > 0) {
+        if (refusalArmed) {
           reserveFault.lockUnlinkRefusals -= 1;
+          if (reserveFault.lockUnlinkRefusals === 0) {
+            if (reserveFault.reserveComplete?.lockPath === pathString)
+              reserveFault.reserveComplete = null;
+            reserveFault.lockUnlinkFinished?.resolve();
+          }
           throw Object.assign(new Error("lock unlink refused"), {
             code: "EPERM",
           });
