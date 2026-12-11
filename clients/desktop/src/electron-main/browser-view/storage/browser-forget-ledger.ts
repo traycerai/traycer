@@ -888,6 +888,15 @@ export async function recordForgetLedgerAck(
   await persist();
 }
 
+/**
+ * Settles once every write started so far has reached the file, and never
+ * rejects. The quit waits on it, so a per-host watermark an ack moved just
+ * before is the one the next launch reads.
+ */
+export function flushBrowserForgetLedger(): Promise<void> {
+  return store?.flush() ?? Promise.resolve();
+}
+
 /** A closed stream can ack nothing more; its gate state goes with it. */
 export function releaseBrowserForgetLedgerConnection(
   connectionId: string,
