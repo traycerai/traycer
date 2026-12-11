@@ -261,10 +261,9 @@ const providerKeysInUseSchema = lazySchema(() =>
 /**
  * Whether the app saves this computer's own MCP servers, shell, and
  * launch-sensitive variables and overrides into Personal at Accept, from the
- * stage answer's `executables`. With it the sheet lists them under Moves, and
- * the host copies the computer's own skills into Personal once it runs
- * Personal. Absent or false, they stay on this computer, as an older host
- * (which strips the field) keeps them.
+ * stage answer's `executables`. With it the sheet lists them under Moves.
+ * Absent or false, they stay on this computer, as an older host (which strips
+ * the field) keeps them.
  */
 const savesExecutablesSchema = lazySchema(() => z.boolean().optional());
 
