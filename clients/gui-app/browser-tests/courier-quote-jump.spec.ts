@@ -5,12 +5,13 @@ import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 // A reply's quote takes the reader to the message it answers (fixture
 // `src/__tests__/browser/courier-quote-jump.tsx`: the real list, bubbles and
 // strips over thirty-two exchanges, the tile's jump parked in the real store
-// and resolved by the tile's own resolvers). Late in the chat the person's
-// reply quotes an early bot message and the bot's reply quotes an early person
-// message. Pressing the strip, or Enter with it focused, brings that message
-// into view and flashes it; the reader then stays where they landed, and the
-// strip keeps its size on hover and focus. Scroll position, a flash and real
-// input, so a real browser.
+// and resolved by the tile's own resolvers). Early in the chat the bot sends
+// three messages in one turn; late in the chat the person's reply quotes the
+// MIDDLE one by its id, and the bot's reply quotes an early person message.
+// Pressing the strip, or Enter with it focused, brings that message into view
+// and flashes it, not the turn's first message; the reader then stays where
+// they landed, and the strip keeps its size on hover and focus. Scroll
+// position, a flash and real input, so a real browser.
 
 declare global {
   interface Window {
@@ -19,8 +20,7 @@ declare global {
       readonly jumps: () => ReadonlyArray<{
         readonly kind: string;
         readonly messageId?: string;
-        readonly receiverAgentId?: string;
-        readonly messageText?: string;
+        readonly blockId?: string;
       }>;
       readonly landings: () => ReadonlyArray<string>;
     };
@@ -29,11 +29,14 @@ declare global {
 
 const SCROLLER = '[data-testid="chat-messages-scroll"]';
 const STRIP = '[data-testid="courier-bubble-quote"]';
-const STRIP_NAME = "Go to the message this replies to";
-/** The person's strip quotes bot answer 2 (row `message-5`). */
+/** A strip's name starts with where it goes, then reads what it shows. */
+const STRIP_NAME = /^Go to message:/u;
+/** The person's strip quotes the middle of the bot's three sends in `message-5`. */
 const PERSON_STRIP_TEXT = "Release helper";
-const BOT_ANSWER_ROW = "message-5";
-const BOT_ANSWER_TEXT = /^Answer 2:/u;
+const BOT_TURN_ROW = "message-5";
+const MIDDLE_SEND_ID = "send-2-b";
+const FIRST_SEND_ID = "send-2-a";
+const MIDDLE_TEXT = /^Answer 2b:/u;
 /** The bot's strip quotes person question 3 (row `message-6`). */
 const BOT_STRIP_TEXT = "You";
 const PERSON_QUESTION_ROW = "message-6";
@@ -66,6 +69,11 @@ function stripOf(page: Page, author: string): Locator {
   return page
     .locator(STRIP)
     .filter({ has: page.locator(`b:text-is("${author}")`) });
+}
+
+/** One send's own bubble within a turn that holds several. */
+function blockOf(page: Page, blockId: string): Locator {
+  return page.locator(`[data-block-id="${blockId}"]`);
 }
 
 function rowOf(page: Page, messageId: string): Locator {
@@ -158,36 +166,40 @@ for (const layout of LAYOUTS) {
       const person = stripOf(page, PERSON_STRIP_TEXT);
       const bot = stripOf(page, BOT_STRIP_TEXT);
 
-      await expect(person).toHaveAttribute("aria-label", STRIP_NAME);
-      await expect(bot).toHaveAttribute("aria-label", STRIP_NAME);
       await expect(page.getByRole("button", { name: STRIP_NAME })).toHaveCount(
         2,
       );
-      await expect(person).toContainText(/^Release helperAnswer 2:/u);
-      await expect(bot).toContainText(/^YouQuestion 3:/u);
+      await expect(person).toHaveAccessibleName(
+        /^Go to message:\s*Release helper\s*Answer 2b:/u,
+      );
+      await expect(bot).toHaveAccessibleName(
+        /^Go to message:\s*You\s*Question 3:/u,
+      );
+      await expect(person).toContainText(/Release helperAnswer 2b:/u);
+      await expect(bot).toContainText(/YouQuestion 3:/u);
     });
 
-    test("pressing the person's strip brings the bot message it quotes into view, flashed, and leaves the reader there", async ({
+    test("pressing the person's strip brings the middle of the bot's three sends into view, flashed, and leaves the reader there", async ({
       page,
     }) => {
       await openFixture(page);
-      // The quoted message is far above the reader, not on screen.
-      await expect(rowOf(page, BOT_ANSWER_ROW)).toHaveCount(0);
+      // The quoted turn is far above the reader, not on screen.
+      await expect(rowOf(page, BOT_TURN_ROW)).toHaveCount(0);
 
       await press(page, stripOf(page, PERSON_STRIP_TEXT), layout.touch);
 
-      await expect(page.getByText(BOT_ANSWER_TEXT).first()).toBeVisible();
-      await expectLandedAndHeld(page, rowOf(page, BOT_ANSWER_ROW));
+      await expect(page.getByText(MIDDLE_TEXT).first()).toBeVisible();
+      await expectLandedAndHeld(page, blockOf(page, MIDDLE_SEND_ID));
+      // Not the first message of the turn it is in.
+      await expect(blockOf(page, FIRST_SEND_ID)).not.toHaveAttribute(
+        "data-navigation-highlighted",
+        "true",
+      );
       const jumps = await page.evaluate(() => window.__quoteJumpProbe?.jumps());
-      expect(jumps).toHaveLength(1);
-      expect(jumps?.[0]).toMatchObject({
-        kind: "sent-message",
-        receiverAgentId: "person",
-      });
-      expect(jumps?.[0].messageText).toMatch(/^Answer 2:/u);
+      expect(jumps).toEqual([{ kind: "block", blockId: MIDDLE_SEND_ID }]);
       expect(
         await page.evaluate(() => window.__quoteJumpProbe?.landings()),
-      ).toEqual([BOT_ANSWER_ROW]);
+      ).toEqual([BOT_TURN_ROW]);
     });
 
     test("pressing the bot's strip brings the person's message it answers into view, flashed, and leaves the reader there", async ({
@@ -214,7 +226,7 @@ for (const layout of LAYOUTS) {
 
       await page.keyboard.press("Enter");
 
-      await expectLandedAndHeld(page, rowOf(page, BOT_ANSWER_ROW));
+      await expectLandedAndHeld(page, blockOf(page, MIDDLE_SEND_ID));
     });
 
     test("Enter on the bot's focused strip lands on the person's message", async ({

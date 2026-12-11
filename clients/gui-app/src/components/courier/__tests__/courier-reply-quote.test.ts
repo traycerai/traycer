@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { buildQuoteBlockquote } from "@/components/chat/quote/append-quote-to-draft";
-import { courierReplyQuoteOf } from "@/components/courier/courier-reply-quote";
 import {
-  paragraphOf,
-  replyContent,
-  replyQuoteBlock,
-} from "@/components/courier/__tests__/courier-reply-quote-support";
+  courierReplyQuoteNode,
+  courierReplyQuoteOf,
+  replyQuoteTargetOf,
+} from "@/components/courier/courier-reply-quote";
+import type { CourierQuotedMessage } from "@/stores/courier/courier-reply-store";
 
 /**
  * The quote a person's reply leads with, read back from the message as sent:
@@ -15,6 +15,38 @@ import {
  */
 
 const QUOTED = "The deploy is green.\n\nRollback is ready if needed.";
+const SEND: CourierQuotedMessage = { kind: "block", blockId: "send-1" };
+
+function paragraphOf(text: string): JsonContent {
+  return { type: "paragraph", content: [{ type: "text", text }] };
+}
+
+function replyQuoteBlock(author: string, text: string): JsonContent {
+  return courierReplyQuoteNode({ author, text, quoted: SEND });
+}
+
+/** The doc a reply sends: the quote, then what the person typed. */
+function replyContent(input: {
+  readonly author: string;
+  readonly quoted: string;
+  readonly typed: ReadonlyArray<string>;
+}): JsonContent {
+  return {
+    type: "doc",
+    content: [
+      replyQuoteBlock(input.author, input.quoted),
+      ...input.typed.map(paragraphOf),
+    ],
+  };
+}
+
+/** A reply's quote as stored, with `attrs` in place of what the send wrote. */
+function replyWithAttrs(attrs: JsonContent["attrs"]): JsonContent {
+  return {
+    type: "doc",
+    content: [{ ...replyQuoteBlock("Release helper", "Quoted"), attrs }],
+  };
+}
 
 describe("courierReplyQuoteOf: a real reply", () => {
   it("reads the author, every line (an empty one kept) and what was typed", () => {
@@ -273,5 +305,108 @@ describe("courierReplyQuoteOf: not a reply's quote", () => {
     };
 
     expect(courierReplyQuoteOf(doc)).toBeNull();
+  });
+});
+
+describe("courierReplyQuoteOf: the message it names", () => {
+  it.each<CourierQuotedMessage>([
+    { kind: "block", blockId: "send-1" },
+    { kind: "message", messageId: "message-1" },
+  ])("reads back the $kind the reply was built with", (quoted) => {
+    const node = courierReplyQuoteNode({
+      author: "Release helper",
+      text: "Quoted",
+      quoted,
+    });
+
+    expect(
+      courierReplyQuoteOf({ type: "doc", content: [node] })?.quoted,
+    ).toEqual(quoted);
+  });
+
+  it.each<{ readonly name: string; readonly attrs: JsonContent["attrs"] }>([
+    { name: "no attrs at all", attrs: undefined },
+    { name: "a null value", attrs: { courierReplyTo: null } },
+    { name: "a string", attrs: { courierReplyTo: "send-1" } },
+    { name: "no kind", attrs: { courierReplyTo: { blockId: "send-1" } } },
+    {
+      name: "an unknown kind",
+      attrs: { courierReplyTo: { kind: "event", blockId: "send-1" } },
+    },
+    {
+      name: "a block with no id",
+      attrs: { courierReplyTo: { kind: "block" } },
+    },
+    {
+      name: "a block with a number for an id",
+      attrs: { courierReplyTo: { kind: "block", blockId: 7 } },
+    },
+    {
+      name: "a block with an empty id",
+      attrs: { courierReplyTo: { kind: "block", blockId: "" } },
+    },
+    {
+      name: "a block carrying a message id",
+      attrs: { courierReplyTo: { kind: "block", messageId: "message-1" } },
+    },
+    {
+      name: "a message with no id",
+      attrs: { courierReplyTo: { kind: "message" } },
+    },
+    {
+      name: "a message with a number for an id",
+      attrs: { courierReplyTo: { kind: "message", messageId: 7 } },
+    },
+    {
+      name: "a message with an empty id",
+      attrs: { courierReplyTo: { kind: "message", messageId: "" } },
+    },
+  ])("names none for $name, and is still a reply's quote", ({ attrs }) => {
+    const quote = courierReplyQuoteOf(replyWithAttrs(attrs));
+
+    expect(quote?.author).toBe("Release helper");
+    expect(quote?.quoted).toBeNull();
+  });
+});
+
+describe("replyQuoteTargetOf", () => {
+  it("is the message the reply names, whoever it names as the author", () => {
+    const quote = courierReplyQuoteOf({
+      type: "doc",
+      content: [
+        courierReplyQuoteNode({
+          author: "You",
+          text: "Done.",
+          quoted: { kind: "message", messageId: "message-1" },
+        }),
+      ],
+    });
+    if (quote === null) throw new Error("not read as a reply");
+
+    expect(replyQuoteTargetOf(quote, 5_000)).toEqual({
+      kind: "message",
+      messageId: "message-1",
+    });
+  });
+
+  it("finds an older reply's message by its whole text, at or before the reply", () => {
+    const quote = courierReplyQuoteOf(replyWithAttrs(undefined));
+    if (quote === null) throw new Error("not read as a reply");
+
+    expect(
+      replyQuoteTargetOf({ ...quote, lines: ["a", "", "b"] }, 5_000),
+    ).toEqual({
+      kind: "sent-text",
+      receiverAgentId: "person",
+      messageText: "a\n\nb",
+      repliedAt: 5_000,
+    });
+  });
+
+  it("names nothing for an older reply to a person's message", () => {
+    const quote = courierReplyQuoteOf(replyWithAttrs(undefined));
+    if (quote === null) throw new Error("not read as a reply");
+
+    expect(replyQuoteTargetOf({ ...quote, author: "You" }, 5_000)).toBeNull();
   });
 });

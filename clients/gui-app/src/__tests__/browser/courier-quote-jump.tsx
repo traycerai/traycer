@@ -1,10 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useState,
-} from "react";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
 import * as Y from "yjs";
@@ -17,21 +11,20 @@ import {
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import {
   ChatQuoteJumpContext,
-  type ChatQuoteJump,
+  useChatQuoteJumpValue,
 } from "@/components/chat/chat-quote-jump";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
-import { replyContent } from "@/components/courier/__tests__/courier-reply-quote-support";
+import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TileMinimapScope } from "@/components/epic-canvas/tile-minimap/tile-minimap-scope";
 import {
+  landingBlockIdForJumpTarget,
+  messageIdForBlock,
   messageIdForTranscriptTarget,
-  quoteTargetIsGone,
-  sentMessageAnchorId,
-  type QuoteJumpTarget,
 } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
 import {
   EpicSessionContext,
@@ -42,6 +35,7 @@ import {
   chatTranscriptJumpForTile,
   chatTranscriptJumpKey,
   useChatTranscriptJumpStore,
+  type ChatTranscriptJumpTarget,
 } from "@/stores/chats/chat-transcript-jump-store";
 import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
@@ -61,23 +55,24 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  *
  * The real `ChatMessages` list under the bubble view's skin, in a bot's
  * conversation (`CourierConversationScope`), over thirty-two exchanges: the
- * person's message, then the bot's reply. Late in the chat:
+ * person's message, then the bot's reply. The bot's early reply is one turn
+ * of three sends to the person. Late in the chat:
  *
- * - the person's reply quotes an EARLY bot message: its bubble leads with the
- *   quote as `replyQuote` builds it (`replyContent`), drawn by the product as
- *   the strip, a jump to that bot message;
+ * - the person's reply quotes the MIDDLE of those three sends by its block id,
+ *   as the chat sends a reply (`courierReplyQuoteNode`): the product draws it
+ *   as the strip, a jump to that send, not to the first part of the turn;
  * - the bot's reply quotes an EARLY person message (`quotedPersonMessage`): its
  *   bubble leads with the strip, a jump to that person's message.
  *
- * The fixture stands in for the one part that is the chat tile's: it
- * provides `ChatQuoteJumpContext` as the tile does - `jump` parks the request
- * in the real `useChatTranscriptJumpStore`, `isGone` is the real
- * `quoteTargetIsGone` - and consumes the parked request as the tile's effect
- * does, resolving the target through the tile's own resolvers
- * (`messageIdForTranscriptTarget`, `sentMessageAnchorId`) and handing the row
- * to the list as a `scrollRequest`. What the tile adds beyond that (the host
- * locating a row that is not loaded) needs the real `ChatTile`, and is not
- * here: this list holds every row.
+ * The fixture stands in for the one part that is the chat tile's: it provides
+ * `ChatQuoteJumpContext` from the real `useChatQuoteJumpValue` - `jump` parks
+ * the request in the real `useChatTranscriptJumpStore` - and consumes the
+ * parked request as the tile's effect does, resolving the row with the tile's
+ * own resolvers (`messageIdForBlock` for a block, as `scrollToBlock` does,
+ * `messageIdForTranscriptTarget` for a message) and handing it to the list as
+ * a `scrollRequest`. What the tile adds beyond that (the host locating a row
+ * that is not loaded) needs the real `ChatTile` and a host, and is not here:
+ * this list holds every row.
  *
  * `window.__quoteJumpProbe.jumps()` reads the targets the strips jumped to.
  */
@@ -85,7 +80,7 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
 interface QuoteJumpProbe {
   readonly ready: true;
   /** The targets the strips asked the tile to jump to, oldest first. */
-  readonly jumps: () => ReadonlyArray<QuoteJumpTarget>;
+  readonly jumps: () => ReadonlyArray<ChatTranscriptJumpTarget>;
   /** The row ids the list was asked to land on, oldest first. */
   readonly landings: () => ReadonlyArray<string>;
 }
@@ -104,12 +99,14 @@ const INSTANCE_ID = "courier-quote-jump-instance";
 const VIEWER_ID = "courier-quote-jump-viewer";
 const BOT_NAME = "Release helper";
 const EXCHANGES = 32;
-/** The early bot answer the person's late reply quotes. */
-const QUOTED_BOT_EXCHANGE = 2;
+/** The early turn of three sends, whose middle one the person's late reply quotes. */
+const MULTI_SEND_EXCHANGE = 2;
+const MULTI_SEND_IDS = ["send-2-a", "send-2-b", "send-2-c"] as const;
+const MIDDLE_SEND_ID = MULTI_SEND_IDS[1];
 /** The early person message the bot's late reply quotes. */
 const QUOTED_PERSON_EXCHANGE = 3;
-const SEND_TEXT = (exchange: number): string =>
-  `Answer ${String(exchange)}: the notes for that package are consistent with the changelog, and nothing in them needs a follow-up from you.`;
+const SEND_TEXT = (exchange: number, part: string): string =>
+  `Answer ${String(exchange)}${part}: the notes for that package are consistent with the changelog, and nothing in them needs a follow-up from you.`;
 const QUESTION_TEXT = (exchange: number): string =>
   `Question ${String(exchange)}: can you check the release notes for the ${String(exchange)}th package?`;
 
@@ -161,12 +158,16 @@ function bubbleSend(
   });
 }
 
-function botRow(index: number, at: number, send: ToolSegment): ChatMessage {
+function botRow(
+  index: number,
+  at: number,
+  sends: ReadonlyArray<ToolSegment>,
+): ChatMessage {
   return {
     ...makeMessageAt(index, "assistant", at),
     completedAt: at + 10,
     persistentMessageId: `record-${String(index)}`,
-    segments: [send],
+    segments: sends,
   };
 }
 
@@ -178,13 +179,19 @@ function conversation(): ChatMessage[] {
       ...makeMessageAt(exchange * 2, "user", at),
       content: QUESTION_TEXT(exchange),
     });
-    rows.push(
-      botRow(
-        exchange * 2 + 1,
-        at + 10,
-        bubbleSend(`send-${String(exchange)}`, SEND_TEXT(exchange), undefined),
-      ),
-    );
+    const sends =
+      exchange === MULTI_SEND_EXCHANGE
+        ? MULTI_SEND_IDS.map((id) =>
+            bubbleSend(id, SEND_TEXT(exchange, id.slice(-1)), undefined),
+          )
+        : [
+            bubbleSend(
+              `send-${String(exchange)}`,
+              SEND_TEXT(exchange, ""),
+              undefined,
+            ),
+          ];
+    rows.push(botRow(exchange * 2 + 1, at + 10, sends));
   }
   const at = 1_000 + EXCHANGES * 100;
   const typed = "Thanks, that is the one I meant.";
@@ -192,18 +199,22 @@ function conversation(): ChatMessage[] {
   rows.push({
     ...makeMessageAt(EXCHANGES * 2, "user", at),
     content: typed,
-    structuredContent: replyContent({
-      author: BOT_NAME,
-      quoted: SEND_TEXT(QUOTED_BOT_EXCHANGE),
-      typed: [typed],
-    }),
+    structuredContent: {
+      type: "doc",
+      content: [
+        courierReplyQuoteNode({
+          author: BOT_NAME,
+          text: SEND_TEXT(MULTI_SEND_EXCHANGE, "b"),
+          quoted: { kind: "block", blockId: MIDDLE_SEND_ID },
+        }),
+        { type: "paragraph", content: [{ type: "text", text: typed }] },
+      ],
+    },
     senderUserId: VIEWER_ID,
   });
   // The bot's reply, quoting an early person message.
   rows.push(
-    botRow(
-      EXCHANGES * 2 + 1,
-      at + 10,
+    botRow(EXCHANGES * 2 + 1, at + 10, [
       bubbleSend(
         "send-late",
         "Understood, here is the follow-up for that one.",
@@ -213,7 +224,7 @@ function conversation(): ChatMessage[] {
           senderUserId: VIEWER_ID,
         },
       ),
-    ),
+    ]),
   );
   return rows;
 }
@@ -285,7 +296,7 @@ function Conversation(): ReactNode {
   const [messages] = useState<ChatMessage[]>(conversation);
   const [scrollRequest, setScrollRequest] =
     useState<ChatMessageScrollRequest | null>(null);
-  const [jumps, setJumps] = useState<readonly QuoteJumpTarget[]>([]);
+  const [jumps, setJumps] = useState<readonly ChatTranscriptJumpTarget[]>([]);
   const [landings, setLandings] = useState<readonly string[]>([]);
   const subagentDrillIn = useSubagentDrillIn(true);
   const requestTileJump = useChatTranscriptJumpStore((s) => s.requestTileJump);
@@ -311,19 +322,21 @@ function Conversation(): ReactNode {
     };
   }, [jumps, landings]);
 
-  // What `chat-tile.tsx` provides in both views: the jump parks a request for
-  // this tile, and `isGone` is the real rule over the rows this tile holds.
-  const quoteJump = useMemo<ChatQuoteJump>(
-    () => ({
-      jump: (target) => {
-        setJumps((before) => [...before, target]);
-        requestTileJump(HOST_ID, CHAT_ID, INSTANCE_ID, target);
-      },
-      isGone: (target) =>
-        quoteTargetIsGone({ target, messages, transcriptWindow: null }),
-    }),
-    [messages, requestTileJump],
+  // What `chat-tile.tsx` provides: the jump parks a request for this tile,
+  // and the value reads the rows this tile holds.
+  const jump = useCallback(
+    (target: ChatTranscriptJumpTarget): void => {
+      setJumps((before) => [...before, target]);
+      requestTileJump(HOST_ID, CHAT_ID, INSTANCE_ID, target);
+    },
+    [requestTileJump],
   );
+  const quoteJump = useChatQuoteJumpValue({
+    enabled: true,
+    jump,
+    messages,
+    transcriptWindow: null,
+  });
 
   // The tile's effect on a parked request: resolve the row with the tile's own
   // resolvers, hand it to the list, and consume the request.
@@ -333,11 +346,12 @@ function Conversation(): ReactNode {
     let rowId: string | null = null;
     if (target.kind === "message") {
       rowId = messageIdForTranscriptTarget(messages, target.messageId);
-    } else if (target.kind === "sent-message") {
-      rowId = sentMessageAnchorId(messages, target);
+    } else if (target.kind === "block") {
+      rowId = messageIdForBlock(messages, target.blockId);
     }
     if (rowId === null) return;
     const landing = rowId;
+    const blockId = landingBlockIdForJumpTarget(messages, target);
     const { requestId } = parked;
     // Handed on after the effect, as the tile's own landing is, rather than
     // set while the effect runs.
@@ -346,7 +360,7 @@ function Conversation(): ReactNode {
       setScrollRequest({
         kind: "message",
         messageId: landing,
-        blockId: null,
+        blockId,
         requestId,
       });
       consumeJump(HOST_ID, CHAT_ID, requestId);

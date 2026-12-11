@@ -10,103 +10,115 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
+import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
-import {
-  ChatQuoteJumpContext,
-  type ChatQuoteJump,
-} from "@/components/chat/chat-quote-jump";
+import { BotChat } from "@/components/courier/__tests__/courier-bot-chat-harness";
+import { personSend } from "@/components/courier/__tests__/courier-person-send-fixture";
+import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
-import { replyContent } from "@/components/courier/__tests__/courier-reply-quote-support";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
-import type { QuoteJumpTarget } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { parseComposerClipboardHtml } from "@/lib/composer/composer-clipboard";
+import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 
 /**
  * A person's reply in a bot's conversation leads with a quote of the message
- * it answers (`replyQuote` in `courier-reply-send.ts`). The sent bubble draws
- * it as a strip - the author and the first line, a way to that message - and
- * the body below it is what the person wrote. Copying still copies both.
+ * it answers (`courierReplyQuoteNode`). The sent bubble draws it as a strip -
+ * the author and the first line, a way to that message - and the body below it
+ * is what the person wrote. Copying still copies both. In any other chat the
+ * quote is ordinary content.
  */
 
 afterEach(cleanup);
 
 const QUOTED = "\nThe deploy is green.\n\nRollback is ready if needed.";
 const TYPED = "Thanks, ship it.";
-const STRIP_NAME = "Go to the message this replies to";
+const STRIP_NAME = /^Go to message:.*Release helper/;
+
+function paragraphOf(text: string): JsonContent {
+  return { type: "paragraph", content: [{ type: "text", text }] };
+}
+
+function docOf(...content: JsonContent[]): JsonContent {
+  return { type: "doc", content };
+}
+
+/** The reply's quote as sent, naming the bot's send `send-1`. */
+const QUOTE_NODE = courierReplyQuoteNode({
+  author: "Release helper",
+  text: QUOTED,
+  quoted: { kind: "block", blockId: "send-1" },
+});
 
 function replyRow(overrides: Partial<ChatMessageModel>): ChatMessageModel {
-  const structuredContent = replyContent({
-    author: "Release helper",
-    quoted: QUOTED,
-    typed: [TYPED],
-  });
   return {
+    ...makeMessage(0, "user"),
     id: "reply-1",
-    role: "user",
     content: `Release helper\n${QUOTED}\n${TYPED}`,
-    segments: [],
-    structuredContent,
-    attachments: [],
-    settings: null,
+    structuredContent: docOf(QUOTE_NODE, paragraphOf(TYPED)),
     createdAt: 5_000,
-    completedAt: null,
-    stopped: null,
     persistentMessageId: "reply-1",
     senderLabel: "You",
-    assistantMeta: null,
-    statusLabel: null,
-    agentSenderInfo: null,
-    agentMessage: null,
-    runState: null,
-    sessionAnchor: null,
-    steerBadge: null,
     ...overrides,
   };
 }
 
-function plainRow(text: string): ChatMessageModel {
-  return replyRow({
-    content: text,
-    structuredContent: {
-      type: "doc",
-      content: [{ type: "paragraph", content: [{ type: "text", text }] }],
-    },
-  });
-}
-
-function quoteJumpWith(input: {
-  readonly jumped: QuoteJumpTarget[];
-  readonly gone: boolean;
-}): ChatQuoteJump {
+/** The bot's turn that sent `text`, as block `send-1`. */
+function botTurn(text: string, startedAt: number): ChatMessageModel {
   return {
-    jump: (target) => {
-      input.jumped.push(target);
-    },
-    isGone: () => input.gone,
+    ...makeMessage(1, "assistant"),
+    segments: [personSend("send-1", text, startedAt)],
   };
 }
 
-/** The sent message in a bot's conversation, the bubble view on or off. */
+const HELD: ReadonlyArray<ChatMessageModel> = [botTurn(QUOTED, 1_000)];
+
+/** A quote as replies stored it before they named their message. */
+function olderQuote(author: string, text: string): JsonContent {
+  const { attrs: _named, ...node } = courierReplyQuoteNode({
+    author,
+    text,
+    quoted: { kind: "block", blockId: "unused" },
+  });
+  return node;
+}
+
+/**
+ * The sent message, the bubble view on or off, in a bot's conversation holding
+ * `rows`, or in an ordinary chat where `rows` is `null`.
+ */
 function renderMessage(input: {
   readonly message: ChatMessageModel;
   readonly bubbles: boolean;
-  readonly quoteJump?: ChatQuoteJump | null;
-}): void {
+  readonly rows: ReadonlyArray<ChatMessageModel> | null;
+}): ChatTranscriptJumpTarget[] {
+  const jumped: ChatTranscriptJumpTarget[] = [];
+  const body = <UserMessageBody actions={null} message={input.message} />;
   rtlRender(
     <ChatExpansionTestProviders tileInstanceId="reply-quote-test-tile">
       <TabHostProvider hostId="host-1">
         <TooltipProvider>
           <CourierSkinContext value={input.bubbles}>
-            <ChatQuoteJumpContext value={input.quoteJump ?? null}>
-              <UserMessageBody actions={null} message={input.message} />
-            </ChatQuoteJumpContext>
+            {input.rows === null ? (
+              body
+            ) : (
+              <BotChat
+                jump={(target) => {
+                  jumped.push(target);
+                }}
+                messages={input.rows}
+                transcriptWindow={null}
+              >
+                {body}
+              </BotChat>
+            )}
           </CourierSkinContext>
         </TooltipProvider>
       </TabHostProvider>
     </ChatExpansionTestProviders>,
   );
+  return jumped;
 }
 
 function strip(): HTMLElement {
@@ -118,22 +130,16 @@ describe.each([
   { view: "the Detailed view", bubbles: false },
 ])("a person's reply in $view", ({ bubbles }) => {
   it("draws the quote as a strip of the author and the first non-empty line", () => {
-    renderMessage({
-      message: replyRow({}),
-      bubbles,
-      quoteJump: quoteJumpWith({ jumped: [], gone: false }),
-    });
+    renderMessage({ message: replyRow({}), bubbles, rows: HELD });
 
-    expect(strip().textContent).toBe("Release helperThe deploy is green.");
+    expect(strip().textContent).toBe(
+      "Go to message: Release helperThe deploy is green.",
+    );
     expect(within(strip()).getByText("Release helper").tagName).toBe("B");
   });
 
   it("does not repeat the quote in the body, which is what they wrote", () => {
-    renderMessage({
-      message: replyRow({}),
-      bubbles,
-      quoteJump: quoteJumpWith({ jumped: [], gone: false }),
-    });
+    renderMessage({ message: replyRow({}), bubbles, rows: HELD });
 
     expect(screen.getByText(TYPED)).not.toBeNull();
     // The strip shows one line of it; the second is not drawn anywhere.
@@ -142,69 +148,111 @@ describe.each([
     expect(screen.getAllByText("The deploy is green.")).toHaveLength(1);
   });
 
-  it("parks nothing until it is pressed, then jumps to the sent message it quotes", async () => {
-    const jumped: QuoteJumpTarget[] = [];
-    renderMessage({
+  it("jumps to the send it names when pressed, and not before", async () => {
+    const jumped = renderMessage({
       message: replyRow({}),
       bubbles,
-      quoteJump: quoteJumpWith({ jumped, gone: false }),
+      rows: HELD,
     });
     expect(jumped).toEqual([]);
 
     await userEvent.click(screen.getByRole("button", { name: STRIP_NAME }));
 
-    expect(jumped).toEqual([
-      {
-        kind: "sent-message",
-        receiverAgentId: "person",
-        messageText: "\nThe deploy is green.\n\nRollback is ready if needed.",
-        timestamp: 5_000,
-      },
-    ]);
+    expect(jumped).toEqual([{ kind: "block", blockId: "send-1" }]);
   });
 
-  it("names the send by the time the host sent the reply, when it has one", async () => {
-    const jumped: QuoteJumpTarget[] = [];
-    renderMessage({
-      message: replyRow({ sentAt: 7_000 }),
+  it("jumps to their own message when the reply answers it, not to a send of the same text", async () => {
+    const own = { ...makeMessage(2, "user"), id: "own-1" };
+    const jumped = renderMessage({
+      message: replyRow({
+        structuredContent: docOf(
+          courierReplyQuoteNode({
+            author: "You",
+            text: "Done.",
+            quoted: { kind: "message", messageId: "own-1" },
+          }),
+          paragraphOf(TYPED),
+        ),
+      }),
       bubbles,
-      quoteJump: quoteJumpWith({ jumped, gone: false }),
+      rows: [own, botTurn("Done.", 1_000)],
+    });
+
+    await userEvent.click(
+      screen.getByRole("button", { name: /^Go to message:.*You.*Done\./ }),
+    );
+
+    expect(jumped).toEqual([{ kind: "message", messageId: "own-1" }]);
+  });
+
+  it("leaves an older reply to their own message as text, though a send has the same text", () => {
+    renderMessage({
+      message: replyRow({
+        structuredContent: docOf(
+          olderQuote("You", "Done."),
+          paragraphOf(TYPED),
+        ),
+      }),
+      bubbles,
+      rows: [botTurn("Done.", 1_000)],
+    });
+
+    expect(strip().tagName).toBe("DIV");
+    expect(strip().textContent).toBe("YouDone.");
+  });
+
+  it("finds an older reply's send by the time the host sent the reply", async () => {
+    // Sent after the row was made and before the host sent the reply.
+    const jumped = renderMessage({
+      message: replyRow({
+        structuredContent: docOf(
+          olderQuote("Release helper", "Done."),
+          paragraphOf(TYPED),
+        ),
+        sentAt: 7_000,
+      }),
+      bubbles,
+      rows: [botTurn("Done.", 6_000)],
     });
 
     await userEvent.click(screen.getByRole("button", { name: STRIP_NAME }));
 
-    expect(jumped[0]).toMatchObject({ kind: "sent-message", timestamp: 7_000 });
+    expect(jumped).toEqual([{ kind: "block", blockId: "send-1" }]);
   });
 
-  it("is not a button when the message is known to be gone", async () => {
-    const jumped: QuoteJumpTarget[] = [];
-    renderMessage({
-      message: replyRow({}),
-      bubbles,
-      quoteJump: quoteJumpWith({ jumped, gone: true }),
-    });
+  it("is not a button when the message is gone from a chat held whole", () => {
+    renderMessage({ message: replyRow({}), bubbles, rows: [] });
 
-    await userEvent.click(strip());
-
-    expect(screen.queryByRole("button", { name: STRIP_NAME })).toBeNull();
     expect(strip().tagName).toBe("DIV");
     expect(strip().textContent).toBe("Release helperThe deploy is green.");
-    expect(jumped).toEqual([]);
   });
 
-  it("is not a button outside a chat tile, and still reads as a quote", () => {
-    renderMessage({ message: replyRow({}), bubbles, quoteJump: null });
+  it("keeps a quote headed in bold as ordinary content outside a bot's chat", () => {
+    renderMessage({
+      message: replyRow({
+        structuredContent: docOf(
+          olderQuote("Warning", "This drops the table."),
+          paragraphOf(TYPED),
+        ),
+      }),
+      bubbles,
+      rows: null,
+    });
 
-    expect(screen.queryByRole("button", { name: STRIP_NAME })).toBeNull();
-    expect(strip().textContent).toBe("Release helperThe deploy is green.");
+    expect(screen.queryByTestId("courier-bubble-quote")).toBeNull();
+    const quote = document.querySelector("blockquote");
+    expect(quote?.textContent).toContain("Warning");
+    expect(quote?.textContent).toContain("This drops the table.");
     expect(screen.getByText(TYPED)).not.toBeNull();
   });
 
   it("draws no strip for a message that quotes nothing", () => {
     renderMessage({
-      message: plainRow("Just a question."),
+      message: replyRow({
+        structuredContent: docOf(paragraphOf("Just a question.")),
+      }),
       bubbles,
-      quoteJump: quoteJumpWith({ jumped: [], gone: false }),
+      rows: HELD,
     });
 
     expect(screen.queryByTestId("courier-bubble-quote")).toBeNull();
@@ -212,28 +260,15 @@ describe.each([
   });
 
   it("keeps the quote a selection made as it is, with no strip", () => {
-    const selection: JsonContent = {
-      type: "doc",
-      content: [
-        {
-          type: "blockquote",
-          content: [
-            {
-              type: "paragraph",
-              content: [{ type: "text", text: "A selected line" }],
-            },
-          ],
-        },
-        {
-          type: "paragraph",
-          content: [{ type: "text", text: "My thoughts." }],
-        },
-      ],
-    };
     renderMessage({
-      message: replyRow({ structuredContent: selection }),
+      message: replyRow({
+        structuredContent: docOf(
+          { type: "blockquote", content: [paragraphOf("A selected line")] },
+          paragraphOf("My thoughts."),
+        ),
+      }),
       bubbles,
-      quoteJump: quoteJumpWith({ jumped: [], gone: false }),
+      rows: HELD,
     });
 
     expect(screen.queryByTestId("courier-bubble-quote")).toBeNull();
@@ -271,11 +306,7 @@ describe("a person's reply: copying it", () => {
     });
     try {
       const message = replyRow({});
-      renderMessage({
-        message,
-        bubbles: false,
-        quoteJump: quoteJumpWith({ jumped: [], gone: false }),
-      });
+      renderMessage({ message, bubbles: false, rows: HELD });
 
       fireEvent.pointerDown(
         screen.getByRole("button", { name: "Message actions" }),

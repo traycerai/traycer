@@ -1,0 +1,228 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildReplyQuoteIndex,
+  hostLocatorForJumpTarget,
+  replyQuoteLandingId,
+  type ReplyQuoteTarget,
+} from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
+import {
+  model,
+  skeletonEntry,
+  span,
+  windowOf,
+} from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
+import { unhydratedRowCount } from "@/stores/chats/transcript-window";
+import type { TranscriptWindow } from "@/stores/chats/transcript-window";
+import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
+import { personSend } from "@/components/courier/__tests__/courier-person-send-fixture";
+
+/**
+ * Where a press on a reply's quote lands. A message named by id is jumped to
+ * unless every row is held - the legacy line, or a window with no row left
+ * unhydrated - and none is it. A reply sent before replies named their message
+ * is matched by text, to the latest send at or before the reply.
+ */
+
+const ROWS: ReadonlyArray<ChatMessage> = [
+  { ...model("user-row-1"), role: "user", persistentMessageId: null },
+  {
+    ...model("assistant-row-1"),
+    persistentMessageId: "record-2",
+    turnMessageIds: ["record-1", "record-2"],
+    segments: [personSend("send-1", "The deploy is green.", 2_000)],
+  },
+];
+
+/** Three rows, every one hydrated. */
+function hydratedWindow(): TranscriptWindow {
+  return windowOf({
+    rowCount: 3,
+    spans: [span(0, ["row-a", "row-b", "row-c"])],
+    skeleton: [
+      skeletonEntry("row-a"),
+      skeletonEntry("row-b"),
+      skeletonEntry("row-c"),
+    ],
+    skeletonComplete: true,
+    invalidated: false,
+  });
+}
+
+/** Three rows, one still to load: the first row's body is not here. */
+function partlyHydratedWindow(): TranscriptWindow {
+  return windowOf({
+    rowCount: 3,
+    spans: [span(1, ["row-b", "row-c"])],
+    skeleton: [
+      skeletonEntry("row-a"),
+      skeletonEntry("row-b"),
+      skeletonEntry("row-c"),
+    ],
+    skeletonComplete: true,
+    invalidated: false,
+  });
+}
+
+function landing(
+  target: ReplyQuoteTarget,
+  messages: ReadonlyArray<ChatMessage>,
+  transcriptWindow: TranscriptWindow | null,
+): string | null {
+  return replyQuoteLandingId(
+    target,
+    buildReplyQuoteIndex(messages, transcriptWindow),
+  );
+}
+
+const MISSING_BLOCK: ReplyQuoteTarget = { kind: "block", blockId: "send-gone" };
+const MISSING_MESSAGE: ReplyQuoteTarget = {
+  kind: "message",
+  messageId: "message-gone",
+};
+
+describe("a message named by id", () => {
+  it("the fixtures hold the hydration they say they do", () => {
+    expect(unhydratedRowCount(hydratedWindow())).toBe(0);
+    expect(unhydratedRowCount(partlyHydratedWindow())).toBe(1);
+  });
+
+  it("lands on a held send's block", () => {
+    expect(landing({ kind: "block", blockId: "send-1" }, ROWS, null)).toBe(
+      "send-1",
+    );
+  });
+
+  it.each([
+    { name: "a rendered row's id", messageId: "user-row-1" },
+    { name: "an assistant row's durable record id", messageId: "record-2" },
+    { name: "an earlier record of a folded turn", messageId: "record-1" },
+  ])("lands on $name", ({ messageId }) => {
+    expect(landing({ kind: "message", messageId }, ROWS, null)).toBe(messageId);
+  });
+
+  it("counts a row only the skeleton names as held, in a whole window", () => {
+    expect(
+      landing({ kind: "message", messageId: "row-c" }, [], hydratedWindow()),
+    ).toBe("row-c");
+  });
+
+  it.each([
+    { name: "a block", target: MISSING_BLOCK },
+    { name: "a message", target: MISSING_MESSAGE },
+  ])("is only text for $name missing from a chat held whole", ({ target }) => {
+    expect(landing(target, ROWS, null)).toBeNull();
+    expect(landing(target, ROWS, hydratedWindow())).toBeNull();
+  });
+
+  it.each([
+    { name: "a block", target: MISSING_BLOCK, id: "send-gone" },
+    { name: "a message", target: MISSING_MESSAGE, id: "message-gone" },
+  ])(
+    "still leads to $name not held while rows are left to load",
+    ({ target, id }) => {
+      expect(landing(target, ROWS, partlyHydratedWindow())).toBe(id);
+    },
+  );
+
+  it("asks the host for the cold block a quote leads to", () => {
+    const transcriptWindow = partlyHydratedWindow();
+    const blockId = landing(MISSING_BLOCK, ROWS, transcriptWindow);
+    if (blockId === null) throw new Error("the quote is only text");
+
+    expect(
+      hostLocatorForJumpTarget({
+        target: { kind: "block", blockId },
+        transcriptWindow,
+        messages: ROWS,
+        pendingInterviewBlockId: null,
+      }),
+    ).toEqual({ kind: "block", blockId: "send-gone" });
+  });
+});
+
+/** 10:00 on one day, plus `minutes`. */
+function at(minutes: number): number {
+  return Date.UTC(2026, 11, 1, 10, minutes);
+}
+
+function turnOf(...segments: ToolSegment[]): ReadonlyArray<ChatMessage> {
+  return [{ ...model("assistant-row-1"), segments }];
+}
+
+function olderReplyAt(repliedAt: number): ReplyQuoteTarget {
+  return {
+    kind: "sent-text",
+    receiverAgentId: "person",
+    messageText: "Done.",
+    repliedAt,
+  };
+}
+
+describe("the same line sent more than once", () => {
+  const twice = turnOf(
+    personSend("send-a", "Done.", at(0)),
+    personSend("send-b", "Done.", at(31)),
+  );
+
+  it("goes to the send a reply names, though a later copy exists", () => {
+    expect(landing({ kind: "block", blockId: "send-a" }, twice, null)).toBe(
+      "send-a",
+    );
+  });
+
+  it("never takes an older reply to a copy sent after it", () => {
+    // The copy at 10:31 is after the reply at 10:30.
+    expect(landing(olderReplyAt(at(30)), twice, null)).toBe("send-a");
+  });
+
+  it("takes an older reply to the latest copy at or before it", () => {
+    const thrice = turnOf(
+      personSend("send-a", "Done.", at(0)),
+      personSend("send-b", "Done.", at(20)),
+      personSend("send-c", "Done.", at(35)),
+    );
+
+    expect(landing(olderReplyAt(at(40)), thrice, null)).toBe("send-c");
+  });
+
+  it("is only text for an older reply sent before every copy", () => {
+    expect(landing(olderReplyAt(at(-1)), twice, null)).toBeNull();
+  });
+});
+
+describe("an older reply's text match", () => {
+  it.each<{ readonly name: string; readonly send: ToolSegment }>([
+    {
+      name: "a send to someone else",
+      send: {
+        ...personSend("send-a", "Done.", at(0)),
+        agentMessageSend: {
+          receiverAgentId: "another-agent",
+          message: "Done.",
+          responseId: null,
+          expectReply: false,
+        },
+      },
+    },
+    {
+      name: "a send that was refused",
+      send: { ...personSend("send-a", "Done.", at(0)), error: "refused" },
+    },
+    {
+      name: "a send still streaming",
+      send: { ...personSend("send-a", "Done.", at(0)), status: "streaming" },
+    },
+    {
+      name: "a send of other text",
+      send: personSend("send-a", "Done. ", at(0)),
+    },
+  ])("does not match $name", ({ send }) => {
+    expect(landing(olderReplyAt(at(30)), turnOf(send), null)).toBeNull();
+  });
+
+  it("stays text while the send is not among the rows held", () => {
+    expect(
+      landing(olderReplyAt(at(30)), ROWS, partlyHydratedWindow()),
+    ).toBeNull();
+  });
+});
