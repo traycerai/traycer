@@ -7,10 +7,7 @@ import {
   seedPersistedStateFromLegacyKeys,
   STORE_KEYS,
 } from "@/lib/persist";
-import {
-  preferenceStorage,
-  withPreferenceOperation,
-} from "@/lib/persist/preference-storage";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 interface WatchHostStoreState {
   /**
@@ -97,25 +94,17 @@ export const useWatchHostStore = create<WatchHostStoreState>()(
     (set, get) => ({
       scopedHostId: null,
       scopedHostName: null,
-      // Sent as one named pick: a field-by-field save of two windows' picks
-      // could keep one machine's id under another's name.
       selectHost: (host) => {
         if (
           get().scopedHostId === host.hostId &&
           get().scopedHostName === host.name
         )
           return;
-        withPreferenceOperation(
-          { kind: "watch-host-select", hostId: host.hostId, name: host.name },
-          () => set({ scopedHostId: host.hostId, scopedHostName: host.name }),
-        );
+        set({ scopedHostId: host.hostId, scopedHostName: host.name });
       },
       setScopedHostId: (scopedHostId) => {
         if (get().scopedHostId === scopedHostId) return;
-        withPreferenceOperation(
-          { kind: "watch-host-select", hostId: scopedHostId, name: null },
-          () => set({ scopedHostId, scopedHostName: null }),
-        );
+        set({ scopedHostId, scopedHostName: null });
       },
     }),
     {
