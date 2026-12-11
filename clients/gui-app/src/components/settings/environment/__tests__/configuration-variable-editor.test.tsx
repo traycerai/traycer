@@ -342,10 +342,10 @@ describe("Variables and shells service variables", () => {
           configurationItem({
             ...linux,
             value: { value: "after" },
-            revision: 9,
+            revision: 10,
           }),
         ];
-        return authnAnswer(200, { item: null, replayed: false, revision: 9 });
+        return authnAnswer(200, { item: null, replayed: false, revision: 10 });
       },
     );
     render(
@@ -410,17 +410,48 @@ describe("Variables and shells service variables", () => {
     expect(pendingLine.textContent).toContain("NODE_ENV · Adding");
     expect(within(pendingLine).getAllByRole("status")).toHaveLength(1);
 
+    const cachedReadCount = itemReads;
+    items = [];
+    await userEvent.click(
+      screen.getByRole("combobox", { name: "Operating system" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("option", { name: "All operating systems" }),
+    );
+    await waitFor(() => {
+      const linuxRow = screen.getByText("Linux").closest("li");
+      expect(linuxRow).not.toBeNull();
+      if (linuxRow === null) throw new Error("Cached Linux row is missing");
+      expect(within(linuxRow).getByRole("status").textContent).toContain(
+        "NODE_ENV · Adding",
+      );
+    });
+    expect(itemReads).toBe(cachedReadCount);
+    expect(screen.queryByText("Linux:")).toBeNull();
+
+    await userEvent.click(
+      screen.getByRole("combobox", { name: "Operating system" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("option", { name: "Windows" }),
+    );
+    const windowsHeldLine = screen.getByText("Linux:").parentElement;
+    expect(windowsHeldLine).not.toBeNull();
+    if (windowsHeldLine === null)
+      throw new Error("Linux save status disappeared before acceptance");
+    expect(windowsHeldLine.textContent).toContain("NODE_ENV · Adding");
+
     failReadback = true;
     await act(async () => {
       writeGate.resolve();
       await waitFor(() => expect(itemReads).toBeGreaterThan(1));
     });
     await waitFor(() => {
-      expect(pendingLine.textContent).toContain(
+      expect(windowsHeldLine.textContent).toContain(
         "Saved, but latest settings haven't refreshed.",
       );
       expect(
-        within(pendingLine).getByRole("button", { name: "Retry" }),
+        within(windowsHeldLine).getByRole("button", { name: "Retry" }),
       ).toBeTruthy();
     });
 
