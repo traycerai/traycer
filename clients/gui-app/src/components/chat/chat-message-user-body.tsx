@@ -80,6 +80,7 @@ import {
   type CourierBubbleMoreEntry,
 } from "@/components/courier/courier-bubble-actions";
 import type { CourierBubbleTime } from "@/components/courier/courier-thread-marks";
+import { CourierMessageDetailsButton } from "@/components/courier/courier-message-details";
 import {
   useCourierChatScope,
   type CourierChatScope,
@@ -682,6 +683,7 @@ function UserMessageDisplayView({
         at={message.sentAt ?? message.createdAt}
         status={userRowStatusLabel(message, actions)}
         sending={sending}
+        steered={message.steerBadge?.status === "steered"}
         copyText={copyText}
         structuredContent={message.structuredContent}
       />
@@ -747,6 +749,8 @@ interface UserMessageCourierInput {
   /** Its one status until the model has it, or `null` once it is a message. */
   readonly status: string | null;
   readonly sending: boolean;
+  /** Whether it was steered into the bot's running turn. */
+  readonly steered: boolean;
   readonly copyText: string;
   readonly structuredContent: JsonContent | null;
 }
@@ -823,6 +827,16 @@ function userMessageCourierLineActions(
         text: props.copyText,
       }}
       quoted={{ kind: "message", messageId: props.messageId }}
+      details={
+        <CourierMessageDetailsButton
+          details={{
+            sentAt: props.at,
+            steered: props.steered,
+            turn: null,
+            openInDetailedView: null,
+          }}
+        />
+      }
       more={more}
     />
   );

@@ -13,6 +13,8 @@ import { BrowserSessionRow } from "./segments/browser-session-row";
 import { StampedSandboxSetupProposal } from "@/components/sandbox-setup/stamped-sandbox-setup-proposal";
 import { chatFindSegmentUnitId } from "@/components/chat/chat-find";
 import { ChatBlockNavigationAnchor } from "@/components/chat/chat-navigation-highlight";
+import { useScrollToChatBlock } from "@/components/chat/chat-scroll-to-block";
+import { AssistantMetaRow } from "@/components/chat/assistant-meta-row";
 import { useTranscriptQueuePauseReasonSupport } from "@/components/chat/use-transcript-queue-pause-reason-support";
 import { segmentsShownInTranscript } from "@/stores/chats/hidden-transcript-notices";
 import {
@@ -34,7 +36,7 @@ import type {
 } from "@/stores/composer/chat-store";
 import { backgroundEventEnding } from "@/stores/chats/background-event-fold";
 import { Check, Copy, Sparkles, Split, Square, Volume2 } from "lucide-react";
-import { use, useCallback, useMemo, useRef } from "react";
+import { use, useCallback, useMemo, useRef, type ReactNode } from "react";
 import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useReadAloud } from "@/hooks/ui/use-read-aloud";
@@ -96,6 +98,8 @@ import {
   useCopyTextEntry,
 } from "@/components/courier/courier-bubble-actions";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
+import { CourierMessageDetailsButton } from "@/components/courier/courier-message-details";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import type { ChatMessageForkAction } from "./chat-message";
 import type { InterviewDeliveryRetryAction } from "./segments/interview-delivery-retry-action";
@@ -530,6 +534,14 @@ export function AssistantMessageBody({
                 segment={item.segment}
                 nextStepActions={nextStepActions}
                 sentAt={completedAt ?? elapsedStartedAt}
+                turnDetails={
+                  <AssistantMetaTooltip
+                    meta={meta}
+                    stopped={stopped}
+                    startedAt={elapsedStartedAt}
+                    completedAt={completedAt}
+                  />
+                }
               />
             );
           }
@@ -625,6 +637,7 @@ function CourierTextItem({
   segment,
   nextStepActions,
   sentAt,
+  turnDetails,
 }: {
   readonly id: string;
   readonly messageId: string;
@@ -632,27 +645,45 @@ function CourierTextItem({
   readonly nextStepActions: NextStepActionHandler | null;
   /** The turn's time, for a bubble whose own send time is not recorded. */
   readonly sentAt: number;
+  /** The turn's details card, as the Detailed view's turn footer draws it. */
+  readonly turnDetails: ReactNode;
 }) {
   const marks = useCourierThreadMarks();
   const scope = useCourierChatScope();
+  const scrollToBlock = useScrollToChatBlock();
   const pullRequestCards = use(CourierPullRequestCardsContext);
   const key = courierSegmentKey(messageId, segment.id);
   const time = marks?.botBubbleTime.get(key) ?? null;
   const pullRequests = pullRequestCards?.byBubble.get(key) ?? [];
   const quote = courierSegmentQuote(segment);
   const copyText = useCopyTextEntry(segment.markdown);
+  const at = courierSegmentTime(segment) ?? sentAt;
   const actions =
     scope === null || segment.isStreaming ? null : (
       <CourierBubbleActions
         scope={scope}
         author={scope.botName}
         more={[copyText]}
-        anchor={{
-          messageId: segment.id,
-          at: courierSegmentTime(segment) ?? sentAt,
-          text: segment.markdown,
-        }}
+        anchor={{ messageId: segment.id, at, text: segment.markdown }}
         quoted={{ kind: "block", blockId: segment.id }}
+        details={
+          <CourierMessageDetailsButton
+            details={{
+              sentAt: at,
+              steered: false,
+              turn: turnDetails,
+              openInDetailedView:
+                scrollToBlock === null
+                  ? null
+                  : () => {
+                      // The bubble's id is the block the Detailed view draws
+                      // it from; its card has no collapsible of its own.
+                      setCourierDetailedView(scope.chatId, true);
+                      scrollToBlock(id, "plan");
+                    },
+            }}
+          />
+        }
       />
     );
   return (
@@ -1567,15 +1598,6 @@ function AssistantStoppedSection({
       </div>
       <AssistantMetaRow label="Reason" value={stopped.reason} />
     </>
-  );
-}
-
-function AssistantMetaRow({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex items-baseline justify-between gap-4">
-      <span className="text-background/65">{label}</span>
-      <span className="font-medium">{value}</span>
-    </div>
   );
 }
 
