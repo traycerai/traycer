@@ -330,6 +330,16 @@ describe("a teammate's chat its computer has not labelled yet, in the Bots list"
     expect(within(row).queryByText(LOCK_LINE)).toBeNull();
   });
 
+  it("shows the notice in a tooltip when the row takes keyboard focus", async () => {
+    renderTab("bots", [UNLABELLED]);
+
+    act(() => {
+      screen.getByTestId("task-panel-teammate-bot-row").focus();
+    });
+
+    expect((await screen.findByRole("tooltip")).textContent).toContain(NOTICE);
+  });
+
   it("shows the whole notice under the mark in the phone drawer", () => {
     renderTabIn("bots", [UNLABELLED], () => undefined);
 

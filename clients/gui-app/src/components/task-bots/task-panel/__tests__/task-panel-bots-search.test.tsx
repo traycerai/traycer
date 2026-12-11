@@ -53,6 +53,7 @@ import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import { requestSidebarNodeReveal } from "@/stores/epics/sidebar-node-reveal-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { teammateTaskBots, type TeammateTaskBot } from "../teammate-task-chats";
 import { TeammateTaskBotsContext } from "../use-teammate-task-bots";
@@ -90,6 +91,7 @@ let searchHandler: MockMethodHandler<HostRpcRegistry, "chat.search">;
 let client: HostClient<HostRpcRegistry>;
 let tabId = "";
 let teammates: ReadonlyArray<TeammateTaskBot> = [];
+let inDrawer = false;
 let sessionHostId = HOST_ID;
 
 /** What each `chat.search` request asked, in arrival order. */
@@ -157,13 +159,15 @@ function Panel(): ReactNode {
   const bots = useOpenTaskBots(EPIC_ID);
   return (
     <TeammateTaskBotsContext value={teammates}>
-      <TaskPanelBotsTab
-        epicId={EPIC_ID}
-        tabId={tabId}
-        sessionHostId={sessionHostId}
-        bots={bots}
-        frontBotId={null}
-      />
+      <TaskPanelDrawerContext value={inDrawer ? () => undefined : null}>
+        <TaskPanelBotsTab
+          epicId={EPIC_ID}
+          tabId={tabId}
+          sessionHostId={sessionHostId}
+          bots={bots}
+          frontBotId={null}
+        />
+      </TaskPanelDrawerContext>
     </TeammateTaskBotsContext>
   );
 }
@@ -287,6 +291,7 @@ beforeEach(() => {
   });
   requests = [];
   teammates = [];
+  inDrawer = false;
   sessionHostId = HOST_ID;
   navigateSpy.mockReset();
   setMessageMatches([]);
@@ -792,6 +797,20 @@ describe("TaskPanelBotsTab task search over a teammate's bots", () => {
       within(result).getByTestId("task-panel-not-updated").textContent,
     ).toBe("Not updated yet");
     expect(within(result).getByText(NOTICE).className).toContain("sr-only");
+  });
+
+  it("shows the whole notice visibly under the mark in the phone drawer", async () => {
+    teammates = teammateTaskBots([teammateRow("their-unlabelled", {})], {
+      statesKinds: true,
+      artifactIds: [],
+    });
+    inDrawer = true;
+
+    const result = await searchFor("their-unlabelled");
+
+    expect(within(result).getByText("Not updated yet")).toBeTruthy();
+    const notice = within(result).getByText(NOTICE);
+    expect(notice.className).not.toContain("sr-only");
   });
 
   it("keeps a labelled teammate bot's line and gives it no mark", async () => {
