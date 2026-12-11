@@ -32,6 +32,7 @@ import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { TaskPanelThreadsTab } from "../task-panel-threads-tab";
 import { teammateTaskBots } from "../teammate-task-chats";
+import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
 import { useOpenTaskBots } from "../use-task-bots";
 import { TeammateTaskBotsContext } from "../use-teammate-task-bots";
 
@@ -151,15 +152,15 @@ const THEIR_THREAD = cloudRow("their-thread", {
   threadOf: "their-bot",
 });
 
-function warmTask(): void {
-  warmEpic(EPIC_ID, [
-    chatProjection("my-bot", {
-      title: "My bot",
-      userId: ME,
-      hostId: HOST,
-      chatKind: "bot",
-    }),
-  ]);
+const OWN_BOT = chatProjection("my-bot", {
+  title: "My bot",
+  userId: ME,
+  hostId: HOST,
+  chatKind: "bot",
+});
+
+function warmTask(chats: Parameters<typeof warmEpic>[1]): void {
+  warmEpic(EPIC_ID, chats);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
   handleHostIds.set(handle, HOST);
@@ -188,6 +189,15 @@ function renderTab(
   tab: "bots" | "threads",
   teammates: ReadonlyArray<CloudChatSummaryV13>,
 ): void {
+  renderTabIn(tab, teammates, null);
+}
+
+/** `inDrawer` is the phone drawer's close action, which only the drawer gives. */
+function renderTabIn(
+  tab: "bots" | "threads",
+  teammates: ReadonlyArray<CloudChatSummaryV13>,
+  inDrawer: (() => void) | null,
+): void {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -197,8 +207,15 @@ function renderTab(
         <EpicSessionContext
           value={__getOpenEpicRegistryForTests().peek(EPIC_ID)}
         >
-          <TeammateTaskBotsContext value={teammateTaskBots(teammates)}>
-            <Tabs tab={tab} />
+          <TeammateTaskBotsContext
+            value={teammateTaskBots(teammates, {
+              statesKinds: true,
+              artifactIds: [],
+            })}
+          >
+            <TaskPanelDrawerContext value={inDrawer}>
+              <Tabs tab={tab} />
+            </TaskPanelDrawerContext>
           </TeammateTaskBotsContext>
         </EpicSessionContext>
       </TooltipProvider>
@@ -215,7 +232,7 @@ beforeEach(() => {
   opened.poolRef = null;
   opened.cloudRefFor = [];
   useTaskPanelStore.setState({ threadFilterByTabId: {} });
-  warmTask();
+  warmTask([OWN_BOT]);
 });
 
 afterEach(() => {
@@ -247,15 +264,14 @@ describe("a teammate's bot in the Bots list", () => {
     expect(theirs.querySelector("button")).toBeNull();
   });
 
-  it("is not counted in the Bots heading, which counts the person's own", () => {
+  it("is counted in the Bots heading, with the person's own", () => {
     renderTab("bots", [
       THEIR_BOT,
       cloudRow("their-bot-2", { chatKind: "bot" }),
     ]);
 
     const heading = screen.getByText("Bots").parentElement;
-    expect(heading?.textContent).toContain("1");
-    expect(heading?.textContent).not.toContain("3");
+    expect(heading?.textContent).toContain("3");
     expect(screen.getAllByTestId("task-panel-teammate-bot-row")).toHaveLength(
       2,
     );
@@ -294,6 +310,55 @@ describe("a teammate's bot in the Bots list", () => {
 
     expect(screen.queryByTestId("task-panel-teammate-bot-row")).toBeNull();
     expect(screen.getAllByTestId("task-panel-bot-row")).toHaveLength(1);
+  });
+});
+
+describe("a teammate's chat its computer has not labelled yet, in the Bots list", () => {
+  const UNLABELLED = cloudRow("their-unlabelled", {});
+  const NOTICE =
+    "This chat is Dana's and hasn't been updated to bots yet. Ask them to update Traycer on their computer and open this task there. Until then you can read it here.";
+
+  it("shows the mark and, for a screen reader, the notice with the collaborator's name", () => {
+    renderTab("bots", [UNLABELLED]);
+
+    const row = screen.getByTestId("task-panel-teammate-bot-row");
+
+    expect(within(row).getByTestId("task-panel-not-updated").textContent).toBe(
+      "Not updated yet",
+    );
+    expect(within(row).getByText(NOTICE).className).toContain("sr-only");
+    expect(within(row).queryByText(LOCK_LINE)).toBeNull();
+  });
+
+  it("shows the whole notice under the mark in the phone drawer", () => {
+    renderTabIn("bots", [UNLABELLED], () => undefined);
+
+    const row = screen.getByTestId("task-panel-teammate-bot-row");
+
+    expect(within(row).getByText("Not updated yet")).not.toBeNull();
+    const notice = within(row).getByText(NOTICE);
+    expect(notice.className).not.toContain("sr-only");
+  });
+
+  it("leaves a labelled bot's row with today's teammate line and no mark", () => {
+    renderTab("bots", [THEIR_BOT]);
+
+    const row = screen.getByTestId("task-panel-teammate-bot-row");
+
+    expect(within(row).getByText(LOCK_LINE)).not.toBeNull();
+    expect(within(row).queryByTestId("task-panel-not-updated")).toBeNull();
+  });
+
+  it("counts a teammate's unlabelled bot in the Bots heading when the person has none of their own", () => {
+    coolAllEpics();
+    warmTask([]);
+
+    renderTab("bots", [UNLABELLED]);
+
+    expect(screen.queryByTestId("task-panel-bot-row")).toBeNull();
+    const heading = screen.getByText("Bots").parentElement;
+    expect(heading?.textContent).toContain("1");
+    expect(screen.getAllByTestId("task-panel-not-updated")).toHaveLength(1);
   });
 });
 

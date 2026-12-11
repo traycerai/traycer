@@ -16,6 +16,14 @@ import {
   within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  BRANCH_COMPUTER_METHODS,
+  manifestOf,
+} from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type {
   HostNotificationsIndicatorState,
@@ -397,6 +405,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetNegotiatedManifests();
   disposeAllChatSessions();
   coolAllEpics();
   queryClient.clear();
@@ -804,6 +813,30 @@ describe("the agents only the cloud lists, and the ones under no listed bot", ()
     expect(
       within(mine as HTMLElement).queryByText(/not reachable from here/),
     ).toBeNull();
+  });
+
+  it("marks a teammate's agent its computer has not labelled with Not updated yet, under their unlabelled bot", () => {
+    recordNegotiatedHostManifest(
+      HOST,
+      manifestOf(BRANCH_COMPUTER_METHODS, {
+        "epic.listCloudChats": { major: 1, minor: 3 },
+      }),
+    );
+    warmWithOutsideAgents();
+    setCloudRows([
+      cloudRow("their-top", {}),
+      cloudRow("their-unlabelled-agent", { parentChatId: "their-top" }),
+    ]);
+    showAgentsTab();
+
+    const rows = screen.getAllByTestId("task-panel-cloud-agent-row");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.textContent).toContain("Title of their-unlabelled-agent");
+    expect(
+      within(rows[0] as HTMLElement).getByTestId("task-panel-not-updated")
+        .textContent,
+    ).toBe("Not updated yet");
+    expect(groupHeadings()).toContainEqual(["Title of their-top", "1"]);
   });
 
   it("leaves out a team computer's agent, an archived one, and one that states no kind", () => {
