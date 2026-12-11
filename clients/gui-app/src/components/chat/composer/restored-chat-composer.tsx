@@ -9,6 +9,8 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { shallow } from "zustand/shallow";
+import { useStore } from "zustand";
+import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import {
   ChatAttachmentScopeContext,
   type ChatAttachmentScopeValue,
@@ -440,6 +442,32 @@ export function RestoredChatComposerSnapshot(props: {
       owner.settle(verdict === "writable");
   }, [owner, tile, verdict]);
   return null;
+}
+
+export function RestoredChatLiveVerdict(props: {
+  readonly tile: StartupChatTile;
+  readonly hostId: string;
+  readonly handle: ChatSessionStoreHandle;
+  readonly isReadOnly: boolean;
+}): ReactNode {
+  const { handle, hostId, isReadOnly, tile } = props;
+  const verdict = useStore(handle.store, (state) => {
+    if (state.fatalClose !== null) return "refused";
+    if (
+      state.connectionStatus !== "open" ||
+      !state.snapshotLoaded ||
+      state.transcriptBaselineEpoch !== state.connectionEpoch
+    )
+      return "pending";
+    return !isReadOnly &&
+      handle.servingHostId === hostId &&
+      handle.readOnlyPool !== true &&
+      state.access?.role === "owner" &&
+      state.access.ownerUserId === handle.userId
+      ? "writable"
+      : "refused";
+  });
+  return <RestoredChatComposerSnapshot tile={tile} verdict={verdict} />;
 }
 
 export function ChatComposerInSlot(props: ChatComposerProps): ReactNode {

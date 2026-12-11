@@ -48,7 +48,10 @@ import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-ad
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
 import type { StartupChatTile } from "@/lib/composer/startup-keys";
-import { RestoredChatComposerSnapshot } from "@/components/chat/composer/restored-chat-composer";
+import {
+  RestoredChatComposerSnapshot,
+  RestoredChatLiveVerdict,
+} from "@/components/chat/composer/restored-chat-composer";
 import { RestoredComposerContext } from "@/components/chat/composer/restored-chat-composer-context";
 import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import {
@@ -3003,32 +3006,6 @@ function composerRuntimeForTile(input: {
 
 function showChatComposer(runtime: ChatLowerRuntimeState): boolean {
   return runtime.snapshotLoaded || Boolean(runtime.restoredDraft);
-}
-
-function RestoredChatLiveVerdict(props: {
-  readonly tile: StartupChatTile;
-  readonly hostId: string;
-  readonly handle: ChatSessionStoreHandle;
-  readonly isReadOnly: boolean;
-}): ReactNode {
-  const { handle, hostId, isReadOnly, tile } = props;
-  const verdict = useStore(handle.store, (state) => {
-    if (state.fatalClose !== null) return "refused";
-    if (
-      state.connectionStatus !== "open" ||
-      !state.snapshotLoaded ||
-      state.transcriptBaselineEpoch !== state.connectionEpoch
-    )
-      return "pending";
-    return !isReadOnly &&
-      handle.servingHostId === hostId &&
-      handle.readOnlyPool !== true &&
-      state.access?.role === "owner" &&
-      state.access.ownerUserId === handle.userId
-      ? "writable"
-      : "refused";
-  });
-  return <RestoredChatComposerSnapshot tile={tile} verdict={verdict} />;
 }
 
 function useRecordLocalDraftOwner(
