@@ -1,18 +1,38 @@
 import "../../../../../__tests__/test-browser-apis";
 import {
+  act,
   cleanup,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { FallbackPolicy } from "@traycer/protocol/host/fallback-policy";
-import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { mockLocalHostEntry, mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { providersFallbackPolicyPreviewTierGroupsRequestSchema, type FallbackPolicy } from "@traycer/protocol/host/fallback-policy";
+import { guiHarnessOptionSchema } from "@traycer/protocol/host/index";
+import type { EnvironmentHostListResponseV12, EnvironmentHostReadResponseV11, EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
 import { TeamModelRouting } from "@/components/settings/environment/team-model-routing";
+import { FallbackSettingsPanel } from "@/components/settings/panels/fallback-settings-panel";
+import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
+import { useConfigurationRoutingPreviewQuery } from "@/hooks/environment/team/use-routing-preview-query";
+import { useFallbackPolicyTestTierGroupsQuery } from "@/hooks/providers/use-fallback-policy-test-tier-groups-query";
+import { useFallbackInFlightCountQueryForClient } from "@/hooks/providers/use-fallback-in-flight-count-query";
+import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
+import { HostRuntimeContext } from "@/lib/host";
+import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
   configurationItem,
+  hostIdsOf,
   mountPersonalProvidersThroughBoundary,
   mountTeamPage,
   personalPoolSource,
@@ -20,6 +40,7 @@ import {
   requireTeamEnvironmentAuthnBinding,
   requireTeamHostClient,
   resetTeamPageHarness,
+  teamHostBoundary,
   teamProfileRecordHttpBoundary,
 } from "./team-configuration-test-support";
 import {
@@ -29,27 +50,54 @@ import {
   REMOVED_FOLDED,
 } from "./team-one-account-record-test-support";
 
-vi.mock("@/lib/host", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/host")>()),
-  useHostClient: () => requireTeamHostClient(),
-  useHostBinding: () => requireTeamEnvironmentAuthnBinding(),
+vi.mock("@/lib/host", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/host")>();
+  const { useContext } = await import("react");
+  return {
+    ...actual,
+    useHostClient: () => {
+      const binding = useContext(actual.HostRuntimeContext);
+      return binding !== null && binding.hostId !== null ? binding.hostClient : requireTeamHostClient();
+    },
+    useHostBinding: () => useContext(actual.HostRuntimeContext) ?? requireTeamEnvironmentAuthnBinding(),
+  };
+});
+interface RoutingUndoToastOptions {
+  readonly action: { readonly label: string; readonly onClick: () => void };
+}
+const routingToasts = vi.hoisted(() => ({
+  success: vi.fn<(message: string, options: RoutingUndoToastOptions) => void>(),
 }));
+vi.mock("sonner", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("sonner")>();
+  return {
+    ...actual,
+    toast: { ...actual.toast, success: routingToasts.success },
+  };
+});
+const viewer = vi.hoisted(() => ({ id: "user-me" }));
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/chats/use-cloud-chat-queries")
   >()),
-  useCloudChatViewerId: () => "user-me",
+  useCloudChatViewerId: () => viewer.id,
 }));
 // Resolving a client for the picked viewing host needs the app's host
 // directory; the eligibility logic above it stays real.
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) =>
-    hostId === null ? null : requireTeamHostClient(),
+    hostId === null
+      ? null
+      : requireTeamHostClient().createRequesterForHostId(hostId),
 }));
 
 afterEach(() => {
   cleanup();
   resetTeamPageHarness();
+  resetNegotiatedManifests();
+  viewer.id = "user-me";
+  routingToasts.success.mockClear();
+  useSelectionAuthorityStore.getState().reset();
 });
 
 function policyOf(enabled: boolean): FallbackPolicy {
@@ -83,6 +131,17 @@ const routing = (enabled: boolean, revision: number) =>
     revision,
   });
 
+async function addFirstValidTier(): Promise<void> {
+  await userEvent.click(screen.getByRole("button", { name: "Add tier" }));
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Add model or pattern" }),
+  );
+  await userEvent.click(screen.getByTestId("fallback-model-pattern-trigger"));
+  const input = screen.getByTestId("fallback-model-pattern-input");
+  await userEvent.type(input, "sonnet");
+  await userEvent.click(await screen.findByTestId("fallback-model-pattern-option"));
+}
+
 function managedProfile(key: string, name: string, enabled: boolean) {
   return configurationItem({
     kind: "managed_profile",
@@ -99,7 +158,7 @@ function managedProfile(key: string, name: string, enabled: boolean) {
 }
 
 const host: EnvironmentHostRecordV12 = {
-  hostId: "host-a",
+  hostId: mockRemoteHostEntry.hostId,
   hostLabel: "Mac mini",
   hostPlatform: "darwin",
   enrolledByUserId: "u-1",
@@ -343,7 +402,327 @@ describe("TeamModelRouting", () => {
     }
   });
 
-  it("saves an edit against the displayed revision, and a conflict rereads the current policy beside the changed-by line", async () => {
+  it("uses the matching physical computer for live counts and previews while the window follows a remote computer", async () => {
+    const localHostId = mockLocalHostEntry.hostId;
+    recordNegotiatedHostManifest(localHostId, {
+      "environment.status": { major: 1, minor: 1 },
+      "environment.host.read": { major: 1, minor: 1 },
+      "providers.fallbackPolicy.get": { major: 1, minor: 1 },
+      "providers.fallbackPolicy.previewTierGroups": { major: 1, minor: 1 },
+    });
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        { hostId: localHostId, kind: "local", teamOwned: false, route: "direct" },
+        { hostId: host.hostId, kind: "remote", teamOwned: false, route: "relay" },
+      ],
+      localHostId,
+      savedPick: host.hostId,
+      readyComputers: [localHostId, host.hostId],
+    });
+    authority.connectComputer(host.hostId);
+    expect(await authority.activate(host.hostId)).toEqual({ ok: true });
+    let physicalListed = false;
+    let statusGeneration = 1;
+    const bindingFor = (environmentId: string): EnvironmentHostReadResponseV11 => ({
+      hostId: localHostId,
+      environment: { environmentId, ownerKind: "organization", ownerId: "team-a", roomId: "room-a", label: "Acme" },
+      explicit: true,
+      enrolledByUserId: "user-me",
+      canUnbind: false,
+      sharingGeneration: null,
+    });
+    let readBinding = (): Promise<EnvironmentHostReadResponseV11> => Promise.resolve(bindingFor("env-old"));
+    let currentRouting = routing(true, 9);
+    const harness = mountTeamPage(poolSource("editor"), {
+      "environment.configuration.items": () => ({ items: [currentRouting] }),
+      "environment.configuration.items.put": () => {
+        currentRouting = routing(false, 10);
+        return {
+          outcome: "conflict",
+          current: { revision: 10, changedBy: "Grace", changedAt: 2 },
+        };
+      },
+      "environment.host.list": () => ({ hosts: physicalListed ? [{ ...host, hostId: localHostId }, host] : [host] }),
+      "environment.status": () => environmentStatusFixture({ principal: { kind: "team", teamName: "Acme" }, bindingGeneration: statusGeneration }),
+      "environment.host.read": () => readBinding(),
+      "agent.gui.listHarnesses": () => ({ harnesses: [guiHarnessOptionSchema.parse({
+        id: "claude", label: "Claude", available: true, error: null,
+        modes: ["gui"], requiresApiKey: false,
+      })] }),
+      "agent.gui.listModels": () => ({ harnessId: "claude", models: [{
+        harnessId: "claude", slug: "sonnet-1", label: "Sonnet", description: null,
+        contextWindow: null, maxOutputTokens: null, defaultReasoningEffort: null,
+        supportedReasoningEfforts: [], defaultServiceTier: null,
+        supportedServiceTiers: [], metadata: {},
+      }] }),
+      "providers.fallbackPolicy.previewTierGroups": () => ({ candidates: [] }),
+      "providers.fallbackPolicy.get": () => ({
+        policy: policyOf(false),
+        storedPolicyUnreadable: false,
+        inFlightCount: 7,
+        source: "own",
+      }),
+    });
+    teamHostBoundary.client = requireTeamHostClient().createRequesterForHostId(host.hostId);
+    const directory = teamHostBoundary.directory;
+    if (directory === null) throw new Error("Missing host directory");
+    vi.spyOn(directory, "getLocalHostId").mockReturnValue(localHostId);
+    render(<FallbackSettingsPanel />, { wrapper: harness.Wrapper });
+
+    await screen.findByRole("switch", { name: "Route automatically" });
+    await waitFor(() => {
+      const reads = harness.queryClient.getQueriesData<EnvironmentHostReadResponseV11>({
+        predicate: (query) => query.queryKey.includes("environment.host.read"),
+      });
+      expect(reads.some(([, data]) => data?.environment.environmentId === "env-old")).toBe(true);
+    });
+    expect(screen.queryByRole("button", { name: "Test a model" })).toBeNull();
+    const bindingCalls = harness.paramsOf("environment.host.read").length;
+    const nextBinding = Promise.withResolvers<EnvironmentHostReadResponseV11>();
+    readBinding = () => nextBinding.promise;
+    physicalListed = true;
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("environment.host.list"),
+      });
+    });
+    await waitFor(() => {
+      expect(harness.paramsOf("environment.host.read").length).toBeGreaterThan(bindingCalls);
+    });
+    expect(screen.queryByRole("button", { name: "Test a model" })).toBeNull();
+    await act(async () => { nextBinding.resolve(bindingFor("env-a")); await nextBinding.promise; });
+    expect(await screen.findByRole("button", { name: "Test a model" })).toBeTruthy();
+    expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(host.hostId);
+    expect(await screen.findByText("7 in progress right now.")).toBeTruthy();
+    expect(
+      screen.getByRole("switch", { name: "Route automatically" }),
+    ).toHaveProperty("ariaChecked", "true");
+    await waitFor(() => {
+      const countReaders = hostIdsOf(harness, "providers.fallbackPolicy.get");
+      expect(countReaders.length).toBeGreaterThan(0);
+      expect(countReaders.every((hostId) => hostId === localHostId)).toBe(true);
+      expect(hostIdsOf(harness, "providers.fallbackPolicy.previewTierGroups")).toContain(localHostId);
+    });
+    await userEvent.click(screen.getByRole("switch", { name: "Route automatically" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
+      {
+        environmentId: "env-a",
+        kind: "fallback_policy",
+        key: "fallback",
+        os: null,
+        value: { document: policyOf(false) },
+        revision: 9,
+        from: null,
+      },
+    ]);
+    expect(await screen.findByText("Changed by Grace a moment ago")).toBeTruthy();
+    await waitFor(() => {
+      expect(
+        screen.getByRole("switch", { name: "Route automatically" }),
+      ).toHaveProperty("ariaChecked", "false");
+    });
+    for (const method of NATIVE_ROUTING_WRITES) {
+      expect(harness.paramsOf(method)).toHaveLength(0);
+    }
+    await userEvent.click(screen.getByRole("button", { name: "Test a model" }));
+    await waitFor(() => {
+      expect(hostIdsOf(harness, "agent.gui.listModels")).toContain(localHostId);
+      const matched = harness.paramsOf("providers.fallbackPolicy.previewTierGroups").some((params) => {
+        const parsed = providersFallbackPolicyPreviewTierGroupsRequestSchema.safeParse(params);
+        return parsed.success && parsed.data.blocked?.harnessId === "claude" && parsed.data.blocked.model === "sonnet-1";
+      });
+      expect(matched).toBe(true);
+    });
+    expect(hostIdsOf(harness, "agent.gui.listModels")).not.toContain(host.hostId);
+    const openPanel = screen.getByTestId("fallback-test-model-panel");
+    const readsBeforeRefresh = harness.paramsOf("environment.host.read").length;
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("environment.status"),
+      });
+    });
+    expect(screen.getByTestId("fallback-test-model-panel")).toBe(openPanel);
+    expect(harness.paramsOf("environment.host.read")).toHaveLength(readsBeforeRefresh);
+    readBinding = () => Promise.resolve(bindingFor("env-old"));
+    statusGeneration = 2;
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("environment.status"),
+      });
+    });
+    await waitFor(() => {
+      const reads = harness.queryClient.getQueriesData<EnvironmentHostReadResponseV11>({
+        predicate: (query) => query.queryKey.includes("environment.host.read") && query.state.fetchStatus === "idle",
+      });
+      expect(reads.some(([, data]) => data?.environment.environmentId === "env-old")).toBe(true);
+      const lists = harness.queryClient.getQueriesData<EnvironmentHostListResponseV12>({
+        predicate: (query) => query.queryKey.includes("environment.host.list"),
+      });
+      expect(lists.some(([, data]) => data?.hosts.some((entry) => entry.hostId === localHostId))).toBe(true);
+      expect(screen.queryByRole("button", { name: "Test a model" })).toBeNull();
+    });
+    readBinding = () => Promise.resolve(bindingFor("env-a"));
+    statusGeneration = 3;
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("environment.status"),
+      });
+    });
+    expect(await screen.findByRole("button", { name: "Test a model" })).toBeTruthy();
+    const pendingBinding = Promise.withResolvers<EnvironmentHostReadResponseV11>();
+    readBinding = () => pendingBinding.promise;
+    const beforeCancellation = harness.paramsOf("environment.host.read").length;
+    statusGeneration = 4;
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("environment.status"),
+      });
+    });
+    await waitFor(() => expect(harness.paramsOf("environment.host.read").length).toBeGreaterThan(beforeCancellation));
+    await act(async () => {
+      await harness.queryClient.cancelQueries({
+        predicate: (query) => query.queryKey.includes("environment.host.read"),
+      });
+    });
+    expect(screen.queryByRole("button", { name: "Test a model" })).toBeNull();
+    readBinding = () => Promise.resolve(bindingFor("env-a"));
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("environment.host.read"),
+      });
+    });
+    expect(await screen.findByRole("button", { name: "Test a model" })).toBeTruthy();
+    await act(async () => { pendingBinding.resolve(bindingFor("env-old")); await pendingBinding.promise; });
+    expect(screen.getByRole("button", { name: "Test a model" })).toBeTruthy();
+    physicalListed = false;
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("environment.host.list"),
+      });
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Test a model" })).toBeNull();
+    });
+    await act(async () => {
+      recordNegotiatedHostManifest(localHostId, {
+        "environment.host.read": { major: 1, minor: 1 },
+        "providers.fallbackPolicy.previewTierGroups": { major: 1, minor: 1 },
+      });
+      physicalListed = true;
+      await harness.queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("environment.host.list"),
+      });
+    });
+    await waitFor(() => {
+      const lists = harness.queryClient.getQueriesData<EnvironmentHostListResponseV12>({
+        predicate: (query) => query.queryKey.includes("environment.host.list"),
+      });
+      expect(lists.some(([, data]) => data?.hosts.some((entry) => entry.hostId === localHostId))).toBe(true);
+      expect(screen.queryByRole("button", { name: "Test a model" })).toBeNull();
+    });
+    expect(hostIdsOf(harness, "providers.fallbackPolicy.previewTierGroups")).not.toContain(host.hostId);
+  });
+
+  it("requests fresh previews for a different environment or viewer", async () => {
+    const localHostId = mockLocalHostEntry.hostId;
+    recordNegotiatedHostManifest(localHostId, {
+      "providers.fallbackPolicy.get": { major: 1, minor: 1 },
+      "providers.fallbackPolicy.previewTierGroups": { major: 1, minor: 1 },
+    });
+    const harness = mountTeamPage(poolSource("editor"), {
+      "providers.fallbackPolicy.previewTierGroups": () => ({ candidates: [] }),
+    });
+    const client = requireTeamHostClient().createRequesterForHostId(localHostId);
+    const binding = { ...requireTeamEnvironmentAuthnBinding(), hostId: localHostId, hostClient: client };
+    const groups = policyOf(true).tierGroups;
+    function PreviewProbe() {
+      useConfigurationRoutingPreviewQuery(groups, client, localHostId);
+      useFallbackPolicyTestTierGroupsQuery({
+        groups,
+        defaultTierGroupId: "fast",
+        blocked: {
+          harnessId: "claude", model: "sonnet-1", profileId: null,
+          permissionMode: "supervised", agentMode: "regular", serviceTier: null,
+          kind: "rate_limit",
+        },
+      });
+      return null;
+    }
+    const view = (environmentId: string) => (
+      <HostRuntimeContext.Provider value={binding}>
+        <ConfigurationSourceContext.Provider value={{ kind: "pool", configuration: "team", environmentId, roomId: "room-a", providerHandle: "handle-a", effectiveRole: "editor" }}>
+          <PreviewProbe />
+        </ConfigurationSourceContext.Provider>
+      </HostRuntimeContext.Provider>
+    );
+    const { rerender } = render(view("env-a"), { wrapper: harness.Wrapper });
+    const requests = () => harness.paramsOf("providers.fallbackPolicy.previewTierGroups");
+    await waitFor(() => expect(requests()).toHaveLength(2));
+    rerender(view("env-b"));
+    await waitFor(() => expect(requests()).toHaveLength(4));
+    viewer.id = "user-other";
+    rerender(view("env-b"));
+    await waitFor(() => expect(requests()).toHaveLength(6));
+    expect(requests().filter((params) => {
+      const parsed = providersFallbackPolicyPreviewTierGroupsRequestSchema.safeParse(params);
+      return parsed.success && parsed.data.blocked !== undefined;
+    })).toHaveLength(3);
+    expect(hostIdsOf(harness, "providers.fallbackPolicy.previewTierGroups")).toEqual(
+      Array.from({ length: 6 }, () => localHostId),
+    );
+  });
+
+  it("does not show the prior viewer's in-flight count while the next count is pending", async () => {
+    const localHostId = mockLocalHostEntry.hostId;
+    recordNegotiatedHostManifest(localHostId, {
+      "providers.fallbackPolicy.get": { major: 1, minor: 1 },
+    });
+    const response = (inFlightCount: number) => ({
+      policy: policyOf(false),
+      storedPolicyUnreadable: false,
+      inFlightCount,
+      source: "own" as const,
+    });
+    const nextCount = Promise.withResolvers<ReturnType<typeof response>>();
+    let reads = 0;
+    const harness = mountTeamPage(poolSource("editor"), {
+      "providers.fallbackPolicy.get": () => {
+        reads += 1;
+        return reads === 1 ? response(7) : nextCount.promise;
+      },
+    });
+    const client = requireTeamHostClient().createRequesterForHostId(localHostId);
+    function CountProbe() {
+      const query = useFallbackInFlightCountQueryForClient(client);
+      return query.data === undefined ? null : <p>{query.data.inFlightCount}</p>;
+    }
+    const view = () => (
+      <HostRuntimeContext.Provider
+        value={{ ...requireTeamEnvironmentAuthnBinding(), hostId: localHostId, hostClient: client }}
+      >
+        <CountProbe />
+      </HostRuntimeContext.Provider>
+    );
+    const rendered = render(view(), { wrapper: harness.Wrapper });
+
+    expect(await screen.findByText("7")).toBeTruthy();
+    viewer.id = "user-other";
+    rendered.rerender(view());
+    await waitFor(() => expect(reads).toBeGreaterThan(1));
+    expect(screen.queryByText("7")).toBeNull();
+
+    await act(async () => {
+      nextCount.resolve(response(2));
+      await nextCount.promise;
+    });
+    expect(await screen.findByText("2")).toBeTruthy();
+  });
+
+  it("saves the displayed revision without previewing through a remote computer", async () => {
+    recordNegotiatedHostManifest(host.hostId, {
+      "providers.fallbackPolicy.previewTierGroups": { major: 1, minor: 1 },
+    });
     let current = routing(true, 9);
     const harness = mountTeamPage(poolSource("editor"), {
       "environment.configuration.items": () => ({ items: [current] }),
@@ -356,12 +735,24 @@ describe("TeamModelRouting", () => {
         };
       },
     });
-    render(<TeamModelRouting />, { wrapper: harness.Wrapper });
+    const viewing = renderHook(
+      () => ({ scope: useTeamViewingHost(), physicalId: useReactiveLocalHostId() }),
+      { wrapper: harness.Wrapper },
+    );
+    await waitFor(() => {
+      expect(viewing.result.current.physicalId).toBeNull();
+      expect(viewing.result.current.scope.viewingHost?.hostId).toBe(host.hostId);
+      expect(viewing.result.current.scope.client).not.toBeNull();
+      expect(viewing.result.current.scope.client?.getActiveHostId()).toBe(host.hostId);
+    });
+    render(<FallbackSettingsPanel />, { wrapper: harness.Wrapper });
 
     const toggle = await screen.findByRole("switch", {
       name: "Route automatically",
     });
     expect(toggle).toHaveProperty("ariaChecked", "true");
+    expect(screen.queryByRole("button", { name: "Test a model" })).toBeNull();
+    expect(harness.paramsOf("providers.fallbackPolicy.previewTierGroups")).toHaveLength(0);
     await userEvent.click(toggle);
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
 
@@ -389,60 +780,47 @@ describe("TeamModelRouting", () => {
     }
   });
 
-  it.each(["Reset to default", "Restore the default tiers"] as const)(
-    "%s deletes the fallback item at the displayed revision, never a native reset",
-    async (verb) => {
-      const harness = mountTeamPage(poolSource("editor"), {
-        "environment.configuration.items": () => ({
-          items: [routing(true, 9)],
-        }),
-        "environment.host.list": () => ({ hosts: [host] }),
-        "environment.configuration.items.delete": () => ({
-          outcome: "saved",
-          revision: null,
-        }),
-      });
-      render(<TeamModelRouting />, { wrapper: harness.Wrapper });
+  it("confirms resetting the saved Team policy before deleting its service row", async () => {
+    const harness = mountTeamPage(poolSource("editor"), {
+      "environment.configuration.items": () => ({
+        items: [routing(true, 9)],
+      }),
+      "environment.host.list": () => ({ hosts: [host] }),
+      "environment.configuration.items.delete": () => ({
+        outcome: "saved",
+        revision: null,
+      }),
+    });
+    render(<TeamModelRouting />, { wrapper: harness.Wrapper });
 
-      await userEvent.click(await screen.findByRole("button", { name: verb }));
-      if (verb === "Restore the default tiers") {
-        // Over a non-empty list the restore sits behind a confirm.
-        const dialog = await screen.findByRole("dialog");
-        expect(
-          within(dialog).getByText(
-            "Restore this team's model routing defaults?",
-          ),
-        ).toBeTruthy();
-        expect(
-          within(dialog).getByText(
-            "Removes the team's model routing settings. Each host uses its own defaults.",
-          ),
-        ).toBeTruthy();
-        expect(within(dialog).queryByText(/flagship/i)).toBeNull();
-        await userEvent.click(
-          within(dialog).getByRole("button", { name: "Restore" }),
-        );
-      }
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Reset model routing" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByText("Reset this team's model routing?"),
+    ).toBeTruthy();
+    expect(
+      within(dialog).getByText(
+        "Removes all of this team's model routing settings. Each computer then uses its own defaults.",
+      ),
+    ).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Reset" }));
 
-      expect(
-        harness.paramsOf("environment.configuration.items.delete"),
-      ).toEqual([
-        {
-          environmentId: "env-a",
-          kind: "fallback_policy",
-          key: "fallback",
-          os: null,
-          revision: 9,
-        },
-      ]);
-      expect(
-        harness.paramsOf("environment.configuration.items.put"),
-      ).toHaveLength(0);
-      for (const method of NATIVE_ROUTING_WRITES) {
-        expect(harness.paramsOf(method)).toHaveLength(0);
-      }
-    },
-  );
+    expect(harness.paramsOf("environment.configuration.items.delete")).toEqual([
+      {
+        environmentId: "env-a",
+        kind: "fallback_policy",
+        key: "fallback",
+        os: null,
+        revision: 9,
+      },
+    ]);
+    expect(harness.paramsOf("environment.configuration.items.put")).toHaveLength(0);
+    for (const method of NATIVE_ROUTING_WRITES) {
+      expect(harness.paramsOf(method)).toHaveLength(0);
+    }
+  });
 
   it("seeds a team with no item from the eligible host's own tiers and creates it with a null revision", async () => {
     const harness = mountTeamPage(poolSource("editor"), {
@@ -484,30 +862,121 @@ describe("TeamModelRouting", () => {
     ]);
   });
 
-  it("offers no write controls, and invents no empty tiers, when no host can seed them", async () => {
+  it("creates the selected environment's first valid routing tier without a computer", async () => {
+    const harness = mountTeamPage(poolSource("editor"), {
+      "environment.configuration.items": () => ({ items: [] }),
+      "environment.host.list": () => ({ hosts: [] }),
+      "environment.list": () => environmentList,
+      "environment.configuration.items.put": () => ({
+        outcome: "saved",
+        revision: 1,
+      }),
+    });
+    render(<FallbackSettingsPanel />, { wrapper: harness.Wrapper });
+
+    expect(await screen.findByRole("button", { name: "Add tier" })).toBeTruthy();
+    expect(screen.getByText("Each computer uses its default model tiers until you save a tier here.")).toBeTruthy();
+    expect(screen.queryByText(/Model tiers need a host running/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Test a model" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Restore the default tiers" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reset model routing" })).toBeNull();
+    expect(screen.queryByText(/No tiers yet/)).toBeNull();
+
+    await userEvent.click(screen.getByRole("switch", { name: "Route automatically" }));
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(harness.paramsOf("environment.configuration.items.put")).toHaveLength(0);
+    expect(harness.paramsOf("providers.fallbackPolicy.get")).toHaveLength(0);
+    expect(screen.queryByText(/in progress right now/)).toBeNull();
+
+    await addFirstValidTier();
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    const [request] = harness.paramsOf("environment.configuration.items.put");
+    expect(request).toMatchObject({
+      environmentId: "env-a",
+      kind: "fallback_policy",
+      key: "fallback",
+      os: null,
+      revision: null,
+      from: null,
+      value: {
+        document: {
+          enabled: true,
+          tierGroups: [
+            {
+              candidates: [
+                {
+                  harnessId: "claude",
+                  modelFamily: "*sonnet*",
+                  reasoningEffort: null,
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    expect(harness.paramsOf("providers.fallbackPolicy.previewTierGroups")).toHaveLength(0);
+    for (const method of NATIVE_ROUTING_WRITES) {
+      expect(harness.paramsOf(method)).toHaveLength(0);
+    }
+  });
+
+  it("does not let an old tier-removal Undo restore a first draft after Reset", async () => {
     const harness = mountTeamPage(poolSource("editor"), {
       "environment.configuration.items": () => ({ items: [] }),
       "environment.host.list": () => ({ hosts: [] }),
       "environment.list": () => environmentList,
     });
-    render(<TeamModelRouting />, { wrapper: harness.Wrapper });
+    render(<FallbackSettingsPanel />, { wrapper: harness.Wrapper });
 
-    const line = await screen.findByText(/Model tiers need a host running/);
-    await waitFor(() => {
-      expect(line.closest("p")?.textContent).toBe(
-        "Model tiers need a host running Acme.Start an Acme sandbox to see them.",
-      );
+    await screen.findByRole("button", { name: "Add tier" });
+    await userEvent.click(screen.getByRole("switch", { name: "Route automatically" }));
+    await addFirstValidTier();
+    await userEvent.click(screen.getByRole("button", { name: "Delete tier" }));
+
+    const deletion = routingToasts.success.mock.calls.find(([message]) =>
+      message.startsWith("Deleted "),
+    );
+    if (deletion === undefined) throw new Error("tier deletion did not offer Undo");
+
+    await userEvent.click(screen.getByRole("button", { name: "Reset to default" }));
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    await act(async () => {
+      deletion[1].action.onClick();
     });
-    expect(screen.queryByRole("switch")).toBeNull();
-    for (const verb of ["Save", "Reset to default"]) {
-      expect(screen.queryByRole("button", { name: verb })).toBeNull();
-    }
-    expect(harness.paramsOf("providers.fallbackPolicy.get")).toHaveLength(0);
-    expect(
-      harness.paramsOf("environment.configuration.items.put"),
-    ).toHaveLength(0);
-    expect(
-      within(document.body).queryByRole("button", { name: "Pick one." }),
-    ).toBeNull();
+
+    expect(screen.getByRole("button", { name: "Add tier" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Delete tier" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(harness.paramsOf("environment.configuration.items.put")).toHaveLength(0);
+  });
+
+  it("rejects a competing first routing policy create at the missing revision", async () => {
+    const harness = mountTeamPage(poolSource("editor"), {
+      "environment.configuration.items": () => ({ items: [] }),
+      "environment.host.list": () => ({ hosts: [] }),
+      "environment.list": () => environmentList,
+      "environment.configuration.items.put": () => ({
+        outcome: "conflict",
+        current: { revision: 1, changedBy: "Grace", changedAt: 2 },
+      }),
+    });
+    render(<FallbackSettingsPanel />, { wrapper: harness.Wrapper });
+
+    await screen.findByRole("button", { name: "Add tier" });
+    await addFirstValidTier();
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    const [request] = harness.paramsOf("environment.configuration.items.put");
+    expect(request).toMatchObject({
+      environmentId: "env-a",
+      kind: "fallback_policy",
+      key: "fallback",
+      revision: null,
+    });
+    expect(await screen.findByText("Changed by Grace a moment ago")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
   });
 });

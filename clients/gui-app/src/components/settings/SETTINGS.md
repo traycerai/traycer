@@ -875,6 +875,14 @@ reads its item and writes through the dedicated policy method. Editors can chang
 approval/browser policy changes require an admin. Viewers get
 read-only values, with secret names and read-access Details entries only.
 
+Model routing edits the selected Personal or Team policy and its displayed
+item revision, including when a computer is attached. With no policy, each
+computer uses its own default tiers; the first save creates a policy at a
+null revision only after a tier with a model is defined. Editing the switch
+alone does not create one. A matching physical computer supplies live preview,
+Test a model and the in-flight count; without one the environment editor works
+without those live facts. An explicit Local pick keeps its host settings.
+
 Secrets and plan sign-in requests carry the source environment id and require
 the addressing minor before dispatch. Raw secret values and sign-in codes stay
 in local component state and direct requests. Team query caches include the

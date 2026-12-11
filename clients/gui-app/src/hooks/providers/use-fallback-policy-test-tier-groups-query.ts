@@ -12,6 +12,8 @@ import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useFallbackPolicyPatternLines } from "@/hooks/providers/use-fallback-policy-pattern-lines";
 import { FALLBACK_PREVIEW_TIER_GROUPS_METHOD } from "@/hooks/providers/use-fallback-policy-preview-tier-groups-query";
+import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 
 /** The request's own empty value, so a disabled query still has a stable key. */
 const NO_GROUPS: readonly TierGroup[] = [];
@@ -56,6 +58,8 @@ export function useFallbackPolicyTestTierGroupsQuery(
 > {
   const client = useHostClient();
   const hostId = useAddressableHostId();
+  const source = useConfigurationSource();
+  const viewerId = useCloudChatViewerId();
   const supported = useHostSupportsMethod(
     hostId,
     FALLBACK_PREVIEW_TIER_GROUPS_METHOD,
@@ -65,7 +69,7 @@ export function useFallbackPolicyTestTierGroupsQuery(
     HostRpcRegistry,
     "providers.fallbackPolicy.previewTierGroups"
   >({
-    cacheKeyIdentity: undefined,
+    cacheKeyIdentity: source.kind === "pool" ? [viewerId, source.environmentId] : undefined,
     client,
     method: FALLBACK_PREVIEW_TIER_GROUPS_METHOD,
     params:

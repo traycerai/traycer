@@ -1,7 +1,8 @@
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { ProvidersFallbackPolicyGetResponse } from "@traycer/protocol/host/fallback-policy";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { useHostClient } from "@/lib/host";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 
 // Stable identities so the host-scoped query key stays referentially constant
@@ -40,12 +41,21 @@ export function useFallbackInFlightCountQuery(): UseQueryResult<
   ProvidersFallbackPolicyGetResponse,
   HostRpcError
 > {
-  const client = useHostClient();
+  return useFallbackInFlightCountQueryForClient(useHostClient(), null);
+}
+
+export function useFallbackInFlightCountQueryForClient(
+  client: HostClient<HostRpcRegistry> | null,
+  viewerId: string | null,
+): UseQueryResult<ProvidersFallbackPolicyGetResponse, HostRpcError> {
   return useHostQuery({
-    cacheKeyIdentity: IN_FLIGHT_COUNT_CACHE_IDENTITY,
+    cacheKeyIdentity:
+      viewerId === null
+        ? IN_FLIGHT_COUNT_CACHE_IDENTITY
+        : ["inFlightCount", viewerId],
     client,
     method: "providers.fallbackPolicy.get",
     params: FALLBACK_POLICY_PARAMS,
-    options: { poll: true },
+    options: { enabled: client !== null && viewerId !== "", poll: true },
   });
 }

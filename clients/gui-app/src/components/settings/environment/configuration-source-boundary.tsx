@@ -26,7 +26,10 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
 import { TeamReadFailed } from "./team-read-failed";
 import { useConfigurationRevision } from "@/hooks/environment/use-configuration-revision";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import { useWindowHostOwnership } from "@/hooks/environment/use-window-host-is-team-computer";
+import {
+  usePhysicalHostOwnership,
+  useWindowHostOwnership,
+} from "@/hooks/environment/use-window-host-is-team-computer";
 
 /** The team is gone from the person's memberships: they were removed from it. */
 function noLongerInLine(teamName: string): string {
@@ -106,7 +109,11 @@ export function ConfigurationSourceBoundary(props: {
   const viewerId = useCloudChatViewerId();
   // Until the registry answers, Personal stays read-only as on a team's
   // computer.
-  const onTeamComputer = useWindowHostOwnership() !== "not-team";
+  const windowOwnership = useWindowHostOwnership();
+  const physicalOwnership = usePhysicalHostOwnership();
+  const onTeamComputer =
+    (props.section === "fallback" ? physicalOwnership : windowOwnership) !==
+    "not-team";
   const list = useEnvironmentListQuery(true);
   const descriptor = list.data?.environments.find((entry) =>
     target.kind === "team"
