@@ -58,7 +58,8 @@ function BubbleOfBot(): React.ReactNode {
       scope={scope}
       author="Bot"
       anchor={{ messageId: "m-1", at: null, text: "hello" }}
-      more={{ kind: "none" }}
+      quoted={{ kind: "message", messageId: "m-1" }}
+      more={[]}
     />
   );
 }
@@ -142,7 +143,8 @@ function BubbleOf(props: {
       scope={scope}
       author="Bot"
       anchor={{ messageId: "m-1", at: null, text: "hello" }}
-      more={{ kind: "none" }}
+      quoted={{ kind: "message", messageId: "m-1" }}
+      more={[]}
     />
   );
 }

@@ -87,7 +87,7 @@ function quoteCodeBlockNode(text: string, language: string): JsonContent {
 // Chromium). Left alone, each becomes a real empty paragraph inside the
 // blockquote - visible blank rows the user never selected. Internal blank
 // lines (between two real lines) stay: they're deliberate paragraph spacing.
-function normalizedQuoteLines(text: string): string[] {
+export function normalizedQuoteLines(text: string): string[] {
   const lines = text
     .split(LINE_BREAK_REGEX)
     .map((line) => line.replace(/\s+$/, ""));

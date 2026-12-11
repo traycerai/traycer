@@ -6,8 +6,12 @@ import type {
   ChatApprovalState,
   ChatFileEditApprovalState,
 } from "@traycer/protocol/host/agent/gui/subscribe";
+import { normalizedQuoteLines } from "@/components/chat/quote/append-quote-to-draft";
 import { visibleComposerApprovals } from "@/components/epic-canvas/renderers/chat-approval-visibility";
-import type { TranscriptWindow } from "@/stores/chats/transcript-window";
+import {
+  unhydratedRowCount,
+  type TranscriptWindow,
+} from "@/stores/chats/transcript-window";
 import {
   segmentBlockChildren,
   segmentContainsBlockId,
@@ -463,4 +467,141 @@ export function hostLocatorForJumpTarget(input: {
     return placeable ? null : { kind: "message", messageId: target.messageId };
   }
   return null;
+}
+
+/**
+ * The message a reply's quote answers: a bot's bubble by its send's block id,
+ * a person's message by its id, or, for a reply sent before replies named
+ * their message, the bot's send to the person found again by its text among
+ * the sends at or before the reply.
+ */
+export type ReplyQuoteTarget =
+  | { readonly kind: "block"; readonly blockId: string }
+  | { readonly kind: "message"; readonly messageId: string }
+  | {
+      readonly kind: "sent-text";
+      readonly receiverAgentId: string;
+      readonly messageText: string;
+      readonly repliedAt: number;
+    };
+
+/** One walk over a chat's rows, which every reply quote in it reads. */
+export interface ReplyQuoteIndex {
+  /** Every row of the chat is held: a miss means the message is gone. */
+  readonly complete: boolean;
+  readonly blockIds: ReadonlySet<string>;
+  /** Row ids, the durable ids assistant rows keep, and the skeleton's rows. */
+  readonly messageIds: ReadonlySet<string>;
+  readonly sends: ReadonlyArray<{
+    readonly blockId: string;
+    readonly receiverAgentId: string;
+    readonly message: string;
+    readonly startedAt: number;
+  }>;
+}
+
+/**
+ * Whether every row of the chat is held: the legacy line, or a window with no
+ * row left unhydrated. Elsewhere a miss may be a row not loaded yet, which
+ * the jump asks the host for (`hostLocatorForJumpTarget`).
+ */
+function replyQuoteRowsComplete(
+  transcriptWindow: TranscriptWindow | null,
+): boolean {
+  return (
+    transcriptWindow === null || unhydratedRowCount(transcriptWindow) === 0
+  );
+}
+
+export function buildReplyQuoteIndex(
+  messages: ReadonlyArray<ChatMessageModel>,
+  transcriptWindow: TranscriptWindow | null,
+): ReplyQuoteIndex {
+  const blockIds = new Set<string>();
+  const messageIds = new Set<string>();
+  const sends: Array<ReplyQuoteIndex["sends"][number]> = [];
+  const visit = (node: SegmentBlockNode): void => {
+    blockIds.add(node.id);
+    // Only a send that reached its receiver is a message there: a refused
+    // one is drawn nowhere a quote could have been made from.
+    if (
+      "kind" in node &&
+      node.kind === "tool" &&
+      node.status === "completed" &&
+      node.error === null
+    ) {
+      const send = node.agentMessageSend;
+      if (send !== null) {
+        sends.push({
+          blockId: node.id,
+          receiverAgentId: send.receiverAgentId,
+          message: send.message,
+          startedAt: node.startedAt,
+        });
+      }
+    }
+    for (const child of segmentBlockChildren(node)) visit(child);
+  };
+  for (const message of messages) {
+    messageIds.add(message.id);
+    if (message.persistentMessageId !== null) {
+      messageIds.add(message.persistentMessageId);
+    }
+    for (const id of message.turnMessageIds ?? []) messageIds.add(id);
+    for (const segment of message.segments) visit(segment);
+  }
+  for (const entry of transcriptWindow?.skeleton ?? []) {
+    if (entry !== undefined) messageIds.add(entry.rowId);
+  }
+  return {
+    complete: replyQuoteRowsComplete(transcriptWindow),
+    blockIds,
+    messageIds,
+    sends,
+  };
+}
+
+/**
+ * The id a press on a reply's quote lands on, a block id or a message id as
+ * the target names, or `null` where the quote is only text. A message named
+ * by id is jumped to unless every row is held and none is it. A message named
+ * by text is the latest send at or before the reply among the rows held whose
+ * text, as a quote holds it, is the quote's, so a later send of the same text
+ * is never the one; while it is not among them the quote stays text.
+ */
+export function replyQuoteLandingId(
+  target: ReplyQuoteTarget,
+  index: ReplyQuoteIndex,
+): string | null {
+  switch (target.kind) {
+    case "block":
+      return !index.complete || index.blockIds.has(target.blockId)
+        ? target.blockId
+        : null;
+    case "message":
+      return !index.complete || index.messageIds.has(target.messageId)
+        ? target.messageId
+        : null;
+    case "sent-text": {
+      // Both sides as a quote holds its lines: a quote drops each line's
+      // trailing whitespace and the trailing blank lines.
+      const quoted = quotedText(target.messageText);
+      let best: ReplyQuoteIndex["sends"][number] | null = null;
+      for (const send of index.sends) {
+        if (
+          send.receiverAgentId === target.receiverAgentId &&
+          send.startedAt <= target.repliedAt &&
+          (best === null || send.startedAt > best.startedAt) &&
+          quotedText(send.message) === quoted
+        ) {
+          best = send;
+        }
+      }
+      return best?.blockId ?? null;
+    }
+  }
+}
+
+function quotedText(text: string): string {
+  return normalizedQuoteLines(text).join("\n");
 }

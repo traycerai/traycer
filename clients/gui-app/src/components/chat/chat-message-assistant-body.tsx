@@ -92,8 +92,8 @@ import {
 } from "@/components/courier/courier-transcript-projection";
 import {
   CourierBubbleActions,
-  type CourierBubbleMoreContent,
   CourierBubbleLine,
+  useCopyTextEntry,
 } from "@/components/courier/courier-bubble-actions";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
@@ -126,9 +126,6 @@ import { distinctRenderKeys } from "./segment-render-keys";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 
 const COPIED_RESET_MS = 1600;
-
-/** A bot's bubble: More copies the bubble's text. */
-const COPY_ANCHOR_TEXT: CourierBubbleMoreContent = { kind: "copy-anchor-text" };
 
 const handleCopyError = (): void => {
   reportableErrorToast("Couldn't copy to clipboard.", undefined, {
@@ -643,17 +640,19 @@ function CourierTextItem({
   const time = marks?.botBubbleTime.get(key) ?? null;
   const pullRequests = pullRequestCards?.byBubble.get(key) ?? [];
   const quote = courierSegmentQuote(segment);
+  const copyText = useCopyTextEntry(segment.markdown);
   const actions =
     scope === null || segment.isStreaming ? null : (
       <CourierBubbleActions
         scope={scope}
         author={scope.botName}
-        more={COPY_ANCHOR_TEXT}
+        more={[copyText]}
         anchor={{
           messageId: segment.id,
           at: courierSegmentTime(segment) ?? sentAt,
           text: segment.markdown,
         }}
+        quoted={{ kind: "block", blockId: segment.id }}
       />
     );
   return (

@@ -14035,21 +14035,47 @@ describe("<ChatTile />", () => {
       expect(screen.queryByText("Sending…")).toBeNull();
     });
 
-    it("keeps an agent's message in the queue, and does not say Sending for it", async () => {
+    it("draws nothing of an agent's message waiting to run: no queue row, no queue section and no Sending", async () => {
       await openWith([AGENT_PROMPT]);
 
-      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
+      expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
+      expect(screen.queryByTestId("queued-message-rows")).toBeNull();
       expect(screen.queryByText("Sending…")).toBeNull();
     });
 
-    it("splits a mixed queue: the person's waiting message is a sent message, the rest stay rows", async () => {
+    it("lists an agent's waiting message as one queue row in the Detailed view, with no Sending", async () => {
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      await openWith([AGENT_PROMPT]);
+
+      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
+      expect(screen.getByTestId("queued-message-rows")).toBeTruthy();
+      expect(screen.queryAllByText(/Sending/)).toHaveLength(0);
+    });
+
+    it("keeps an agent's paused message in the queue, with Resume, and does not say Sending for it", async () => {
+      await openWith([{ ...AGENT_PROMPT, status: "paused" }]);
+
+      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
+      expect(screen.getByRole("button", { name: /Resume/ })).toBeTruthy();
+      expect(screen.queryByText("Sending…")).toBeNull();
+    });
+
+    it("splits a mixed queue: the person's waiting messages are sent messages, the person's paused message stays a row, an agent's waiting message is drawn nowhere", async () => {
       await openWith([
         ...TWO_WAITING,
         AGENT_PROMPT,
         waitingPrompt("paused", { status: "paused", createdAt: 5 }),
       ]);
 
-      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(2);
+      const rows = screen.getAllByTestId("queued-message-row");
+      expect(rows).toHaveLength(1);
+      // The one row is the person's paused message: it names no sender, as an
+      // agent's message does, and it is the one held with Resume.
+      expect(
+        within(rows[0]).queryByTestId("queued-message-sender-badge"),
+      ).toBeNull();
+      expect(within(rows[0]).queryByText("Reviewer")).toBeNull();
+      expect(screen.getByRole("button", { name: /Resume/ })).toBeTruthy();
       expect(screen.getAllByText("Sending…")).toHaveLength(2);
     });
   });

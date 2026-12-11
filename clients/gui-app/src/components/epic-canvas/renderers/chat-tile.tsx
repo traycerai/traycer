@@ -215,6 +215,10 @@ import {
 } from "@/components/chat/chat-pinned-todos";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { withholdUnpaintedRows } from "@/components/chat/chat-special-segment";
+import {
+  ChatQuoteJumpContext,
+  useChatQuoteJumpValue,
+} from "@/components/chat/chat-quote-jump";
 import { foldBackgroundEventRows } from "@/stores/chats/background-event-fold";
 import type { ChatMessageActions } from "@/components/chat/chat-message";
 import type { NextStepActionHandler } from "@/components/chat/segments/next-steps-action-group";
@@ -294,6 +298,7 @@ import {
   chatTranscriptJumpForTile,
   chatTranscriptJumpKey,
   useChatTranscriptJumpStore,
+  type ChatTranscriptJumpTarget,
 } from "@/stores/chats/chat-transcript-jump-store";
 import { useSubagentOpenStore } from "@/stores/chats/subagent-open-store";
 import {
@@ -2746,6 +2751,24 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     [diffChatHostId, hostId, openTile, view.node.id, view.viewTabId],
   );
 
+  // In a bot's chat or thread drawn as its conversation, a reply's quote
+  // takes the reader to the message it answers through this tile's own
+  // transcript jump, keyed as the tile consumes it, so the jump lands here and
+  // nowhere else the chat is open. The Detailed view draws quotes as written.
+  const requestTileJump = useChatTranscriptJumpStore((s) => s.requestTileJump);
+  const quoteJumpTarget = useCallback(
+    (target: ChatTranscriptJumpTarget) => {
+      requestTileJump(hostId, view.node.id, view.node.instanceId, target);
+    },
+    [hostId, requestTileJump, view.node.id, view.node.instanceId],
+  );
+  const quoteJump = useChatQuoteJumpValue({
+    enabled: courierSkin,
+    jump: quoteJumpTarget,
+    messages: view.messages,
+    transcriptWindow: view.transcriptWindow,
+  });
+
   // Where text typed while the window was starting can be delivered: this
   // tile, in this view. A chat open in two tiles is two different targets.
   const startupTile = useMemo<StartupChatTile>(
@@ -2811,56 +2834,60 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                           <ChatViewerContext
                             value={view.lower.access.sandboxesReadOnly}
                           >
-                            <ChatSessionMessagesSurface
-                              oldHistory={oldHistory}
-                              snapshotLoaded={view.transcriptLoaded}
-                              messageInput={view.lower.access.messageInput}
-                              thinkingTokensSource={view.handle.store}
-                              connectionStatus={view.connectionStatus}
-                              fatalClose={view.fatalClose}
-                              preSnapshotRetries={view.preSnapshotRetries}
-                              preSnapshotReloadStartedAt={
-                                view.preSnapshotReloadStartedAt
-                              }
-                              onRetry={view.onChatRetryFromUser}
-                              preContent={view.preContent}
-                              restoreContext={view.restoreContext}
-                              node={view.node}
-                              taskTitle={view.taskTitle}
-                              epicId={view.currentEpicId}
-                              viewTabId={view.viewTabId}
-                              tabHostId={view.tabHostId}
-                              workspaceRoots={view.linkResolutionRoots}
-                              messages={view.messages}
-                              activeTurnId={view.activeTurnId}
-                              transcriptWindow={view.transcriptWindow}
-                              onVisibleOrdinalRangeChange={
-                                onVisibleOrdinalRangeChange
-                              }
-                              onFindReadOrdinalChange={onFindReadOrdinalChange}
-                              baselineEpoch={view.transcriptBaselineEpoch}
-                              layoutHandleRef={view.transcriptLayoutHandleRef}
-                              hydrationSequence={
-                                view.transcriptHydrationSequence
-                              }
-                              coldRewrittenMessageIds={
-                                view.coldRewrittenMessageIds
-                              }
-                              backgroundItems={view.lower.backgroundItems}
-                              scrollRequest={backgroundScrollRequest}
-                              onScrollRequestSettled={onScrollRequestSettled}
-                              surfaceVisible={view.surfaceVisible}
-                              systemOverlayActive={systemOverlayActive}
-                              getMessageActions={view.getMessageActions}
-                              nextStepActions={view.nextStepActions}
-                              planActions={view.planActions}
-                              composerOverlayHeight={
-                                lowerSurfacesElement === null
-                                  ? 0
-                                  : lowerSurfacesHeight
-                              }
-                              subagentDrillIn={subagentDrillIn}
-                            />
+                            <ChatQuoteJumpContext value={quoteJump}>
+                              <ChatSessionMessagesSurface
+                                oldHistory={oldHistory}
+                                snapshotLoaded={view.transcriptLoaded}
+                                messageInput={view.lower.access.messageInput}
+                                thinkingTokensSource={view.handle.store}
+                                connectionStatus={view.connectionStatus}
+                                fatalClose={view.fatalClose}
+                                preSnapshotRetries={view.preSnapshotRetries}
+                                preSnapshotReloadStartedAt={
+                                  view.preSnapshotReloadStartedAt
+                                }
+                                onRetry={view.onChatRetryFromUser}
+                                preContent={view.preContent}
+                                restoreContext={view.restoreContext}
+                                node={view.node}
+                                taskTitle={view.taskTitle}
+                                epicId={view.currentEpicId}
+                                viewTabId={view.viewTabId}
+                                tabHostId={view.tabHostId}
+                                workspaceRoots={view.linkResolutionRoots}
+                                messages={view.messages}
+                                activeTurnId={view.activeTurnId}
+                                transcriptWindow={view.transcriptWindow}
+                                onVisibleOrdinalRangeChange={
+                                  onVisibleOrdinalRangeChange
+                                }
+                                onFindReadOrdinalChange={
+                                  onFindReadOrdinalChange
+                                }
+                                baselineEpoch={view.transcriptBaselineEpoch}
+                                layoutHandleRef={view.transcriptLayoutHandleRef}
+                                hydrationSequence={
+                                  view.transcriptHydrationSequence
+                                }
+                                coldRewrittenMessageIds={
+                                  view.coldRewrittenMessageIds
+                                }
+                                backgroundItems={view.lower.backgroundItems}
+                                scrollRequest={backgroundScrollRequest}
+                                onScrollRequestSettled={onScrollRequestSettled}
+                                surfaceVisible={view.surfaceVisible}
+                                systemOverlayActive={systemOverlayActive}
+                                getMessageActions={view.getMessageActions}
+                                nextStepActions={view.nextStepActions}
+                                planActions={view.planActions}
+                                composerOverlayHeight={
+                                  lowerSurfacesElement === null
+                                    ? 0
+                                    : lowerSurfacesHeight
+                                }
+                                subagentDrillIn={subagentDrillIn}
+                              />
+                            </ChatQuoteJumpContext>
                           </ChatViewerContext>
                         </CourierWorkingContext>
                       </CourierJudgingApprovalsContext>
@@ -3587,8 +3614,10 @@ function useChatTileSessionViewModel(
     ],
   );
   // In a bot's or a thread's chat shown as its conversation, the person's
-  // waiting messages are sent messages in the transcript, not queue rows; the
-  // panel keeps the rest. The Detailed view lists them in the panel as ever.
+  // waiting messages are sent messages in the transcript, not queue rows, and
+  // an agent's message waiting to run is drawn nowhere, as the transcript drops
+  // it once it runs; the panel keeps the rest. The Detailed view lists them all
+  // in the panel as ever.
   // The same message moves between the two as the view switches: both draw
   // it from its one queue item.
   const steerByDefault = useCourierChatSkin(node.id);

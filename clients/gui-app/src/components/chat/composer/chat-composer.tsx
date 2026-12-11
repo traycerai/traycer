@@ -1497,6 +1497,14 @@ function ChatComposerImpl(props: ChatComposerProps) {
   );
 }
 
+const COMPOSER_TOP_PADDING: Readonly<
+  Record<ChatLowerSurfaceTopSpacing, string>
+> = {
+  normal: "pt-4 pb-4",
+  close: "pt-2 pb-4",
+  connected: "pb-4",
+};
+
 /** The padding around the card: 44 tall in all on the focus layout's one row. */
 function composerFrame(
   focusLayout: boolean,
@@ -1505,7 +1513,7 @@ function composerFrame(
   if (focusLayout) return { gutter: "px-2", block: "py-0.5" };
   return {
     gutter: "px-4",
-    block: topSpacing === "normal" ? "pt-4 pb-4" : "pb-4",
+    block: COMPOSER_TOP_PADDING[topSpacing],
   };
 }
 
