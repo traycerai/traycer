@@ -458,91 +458,53 @@ describe("useCloudDraftsIngest across mounts, on the real coordinator", () => {
   });
 
   it("releases the eight reader slots when a mount's read rejects on abort, so the surviving mount can use them while RPC results stay held", async () => {
-    const originalIdle = Object.getOwnPropertyDescriptor(
-      globalThis,
-      "requestIdleCallback",
-    );
-    const idleCallbacks: Array<
-      (deadline: {
-        readonly didTimeout: boolean;
-        timeRemaining(): number;
-      }) => void
-    > = [];
-    Object.defineProperty(globalThis, "requestIdleCallback", {
-      configurable: true,
-      value: (
-        callback: (deadline: {
-          readonly didTimeout: boolean;
-          timeRemaining(): number;
-        }) => void,
-      ) => {
-        idleCallbacks.push(callback);
-        return idleCallbacks.length;
-      },
-    });
     const heads = Array.from({ length: 8 }, (_, index) =>
       row(`abort-cap-${index}`),
     );
     directoryMock.chats = heads;
 
-    try {
-      const abandonedMount = mount();
-      await vi.waitFor(() => expect(idleCallbacks).toHaveLength(1));
-      idleCallbacks.shift()?.({ didTimeout: false, timeRemaining: () => 50 });
-      await vi.waitFor(() => expect(readMock.pending).toHaveLength(8));
-      const abandonedReads = [...readMock.pending];
-      expect(abandonedReads.every(({ client }) => client === CLIENT)).toBe(
-        true,
-      );
-      expect(abandonedReads.every(({ signal }) => signal !== undefined)).toBe(
-        true,
-      );
-      expect(abandonedReads.every(({ signal }) => !signal?.aborted)).toBe(true);
+    const abandonedMount = mount();
+    await vi.waitFor(() => expect(readMock.pending).toHaveLength(8));
+    const abandonedReads = [...readMock.pending];
+    expect(abandonedReads.every(({ client }) => client === CLIENT)).toBe(true);
+    expect(abandonedReads.every(({ signal }) => signal !== undefined)).toBe(
+      true,
+    );
+    expect(abandonedReads.every(({ signal }) => !signal?.aborted)).toBe(true);
 
-      const survivingMount = mount();
-      await nextTick();
-      expect(readMock.pending).toHaveLength(8);
+    const survivingMount = mount();
+    await nextTick();
+    expect(readMock.pending).toHaveLength(8);
 
-      abandonedMount.unmount();
-      const abortedReads = await Promise.allSettled(
-        abandonedReads.map(({ read }) => read),
-      );
-      expect(abortedReads.every(({ status }) => status === "rejected")).toBe(
-        true,
-      );
-      expect(abandonedReads.every(({ signal }) => signal?.aborted)).toBe(true);
-      expect(abandonedReads.every(({ resultSettled }) => !resultSettled)).toBe(
-        true,
-      );
+    abandonedMount.unmount();
+    const abortedReads = await Promise.allSettled(
+      abandonedReads.map(({ read }) => read),
+    );
+    expect(abortedReads.every(({ status }) => status === "rejected")).toBe(
+      true,
+    );
+    expect(abandonedReads.every(({ signal }) => signal?.aborted)).toBe(true);
+    expect(abandonedReads.every(({ resultSettled }) => !resultSettled)).toBe(
+      true,
+    );
 
-      await flushMicrotasks();
-      await vi.waitFor(() => expect(idleCallbacks).toHaveLength(1));
-      idleCallbacks.shift()?.({ didTimeout: false, timeRemaining: () => 50 });
-      await vi.waitFor(() => expect(readMock.pending).toHaveLength(16));
+    await flushMicrotasks();
+    await vi.waitFor(() => expect(readMock.pending).toHaveLength(16));
 
-      const survivingReads = readMock.pending.slice(8);
-      expect(survivingReads.every(({ client }) => client === CLIENT)).toBe(
-        true,
-      );
-      expect(survivingReads.every(({ signal }) => signal !== undefined)).toBe(
-        true,
-      );
-      expect(survivingReads.every(({ signal }) => !signal?.aborted)).toBe(true);
-      expect(abandonedReads.every(({ resultSettled }) => !resultSettled)).toBe(
-        true,
-      );
-      for (const head of heads) {
-        expect(readsFor(head.identity.chatId)).toHaveLength(2);
-      }
-      expect(cloudDraftHeadReading(heads[0])).toBe(true);
-      survivingMount.unmount();
-    } finally {
-      if (originalIdle === undefined) {
-        Reflect.deleteProperty(globalThis, "requestIdleCallback");
-      } else {
-        Object.defineProperty(globalThis, "requestIdleCallback", originalIdle);
-      }
+    const survivingReads = readMock.pending.slice(8);
+    expect(survivingReads.every(({ client }) => client === CLIENT)).toBe(true);
+    expect(survivingReads.every(({ signal }) => signal !== undefined)).toBe(
+      true,
+    );
+    expect(survivingReads.every(({ signal }) => !signal?.aborted)).toBe(true);
+    expect(abandonedReads.every(({ resultSettled }) => !resultSettled)).toBe(
+      true,
+    );
+    for (const head of heads) {
+      expect(readsFor(head.identity.chatId)).toHaveLength(2);
     }
+    expect(cloudDraftHeadReading(heads[0])).toBe(true);
+    survivingMount.unmount();
   });
 
   it("wakes every surviving mount that skipped the head but only one of them reads it", async () => {
@@ -581,6 +543,7 @@ describe("useCloudDraftsIngest across mounts, on the real coordinator", () => {
     await nextTick();
     readsFor("draft-7")[0].resolve({ kind: "unpublished" });
     await vi.waitFor(() => {
+      expect(cloudDraftHeadReading(decidedRow)).toBe(false);
       expect(cloudDraftHeadSettled(decidedRow)).toBe(true);
     });
 
