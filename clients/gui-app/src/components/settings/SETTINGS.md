@@ -1161,20 +1161,17 @@ item's delete, so its confirmation asks "Remove “<name>” from every provider
 every host?" (`personalRemoveText`); a local entry's keeps its own config or disk
 text.
 
-Variables and shells, on Personal and on a team (`team-text-items.tsx`),
-keeps a saved row as the name, the value, and Remove. The value is labelled
+Service-backed Variables and shells, on Personal and on a team
+(`EnvOverrideEditor`), keep a saved row as the name, the value, and Remove. The value is labelled
 "Value for {name}" and commits on blur. Typing a new name and saving renames
 the variable in one step, keeping its value: one save that names the old row
 (`from`), refused with nothing written when the old row moved or the new name
 is taken at that OS; a name that is not a variable name snaps back. **Add a
-variable** reveals a row whose
-value is labelled "New variable value", with Apply and Discard. A Local host's
-own variables (`EnvOverrideEditor`) stay the name, Set or Unset, the value, and
-a trash control. Shell path and arguments stay editable
-with Save, Reset and applicable Remove. A separate Live values card names the
-viewing host, offers the host switch when available, and lists its shell and all
-applied variable values. Applied values are not repeated beside each editor. OS
-selection, role gates and accepted/refused write handling remain.
+variable** reveals a row whose value is labelled "New variable value", with Apply
+and Discard. The computer page's variables (`EnvOverrideEditor`) show the name,
+Set or Unset, the value, and a trash control. Shell path and arguments stay
+editable with Save, Reset and applicable Remove. OS selection, role gates and
+accepted/refused write handling remain.
 
 Agents shows the page description "How agents are picked." under the title,
 then one caption, "The guide agents read when they pick a coding agent, model and effort
