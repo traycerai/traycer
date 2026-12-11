@@ -808,6 +808,11 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.grantAccess": "addressed-peer",
   // On the chat's own host: the pool holds the copy, never the records.
   "epic.hydrateChat": "target-host",
+  // Kept files are on the computer that kept them.
+  "epic.keptFiles.list": "target-host",
+  "epic.keptFiles.read": "target-host",
+  "epic.keptFiles.remove": "target-host",
+  "epic.keptFiles.restore": "target-host",
   "epic.listChatPublicationTargets": "target-host",
   "epic.listChatRecords": "addressed-peer",
   "epic.listCloudChatPayloads": "target-host",
