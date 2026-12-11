@@ -10,6 +10,7 @@ import {
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import { defineVersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
+import { MuxFrameType } from "@traycer/protocol/host-transport/mux";
 import {
   NOISE_SUITE_V1,
   NOISE_SUITE_V2,
@@ -864,54 +865,85 @@ describe("a leg already under way when its session is superseded", () => {
     expect(held.session.isClosed()).toBe(true);
   });
 
-  it("sends no open on a leg whose socket is up, and closes it", async () => {
-    const relay = new FakeRelayHost();
-    const hostId = "host-superseded-before-open";
-    const replied = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    const read = NoiseChannel.prototype.readResponderMessage;
-    vi.spyOn(NoiseChannel.prototype, "readResponderMessage").mockImplementation(
-      async function (this: NoiseChannel, message1: Uint8Array) {
-        replied.resolve();
-        await release.promise;
-        return read.call(this, message1);
+  // One hold per guard: the one before the open is read, and the one after
+  // it is sealed.
+  it.each([
+    {
+      held: "the host's handshake reply is read",
+      holdAt: (reached: () => void, release: Promise<void>) => {
+        const read = NoiseChannel.prototype.readResponderMessage;
+        vi.spyOn(
+          NoiseChannel.prototype,
+          "readResponderMessage",
+        ).mockImplementation(async function (
+          this: NoiseChannel,
+          message1: Uint8Array,
+        ) {
+          reached();
+          await release;
+          return read.call(this, message1);
+        });
       },
-    );
-    const socketCloses: Array<() => number> = [];
-    const { evidence, outcomes } = recordDialOutcomes();
-    const input: TransportInput = {
-      ...transportInput(relay, hostId, relay.hostPqPublicKeyWire),
-      evidence,
-      webSocketFactory: {
-        create: (url, priority) => {
-          const socket = relay.factory.create(url, priority);
-          const close = vi.spyOn(socket, "close");
-          socketCloses.push(() => close.mock.calls.length);
-          return socket;
+    },
+    {
+      held: "the open is sealed",
+      holdAt: (reached: () => void, release: Promise<void>) => {
+        const seal = NoiseChannel.prototype.encrypt;
+        vi.spyOn(NoiseChannel.prototype, "encrypt").mockImplementation(
+          async function (this: NoiseChannel, muxFrame: Uint8Array) {
+            if (muxFrame[1] === MuxFrameType.OPEN) {
+              reached();
+              await release;
+            }
+            return seal.call(this, muxFrame);
+          },
+        );
+      },
+    },
+  ])(
+    "sends no open on a leg superseded while $held, and closes it",
+    async ({ holdAt }) => {
+      const relay = new FakeRelayHost();
+      const hostId = "host-superseded-before-open";
+      const reached = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      holdAt(reached.resolve, release.promise);
+      const socketCloses: Array<() => number> = [];
+      const { evidence, outcomes } = recordDialOutcomes();
+      const input: TransportInput = {
+        ...transportInput(relay, hostId, relay.hostPqPublicKeyWire),
+        evidence,
+        webSocketFactory: {
+          create: (url, priority) => {
+            const socket = relay.factory.create(url, priority);
+            const close = vi.spyOn(socket, "close");
+            socketCloses.push(() => close.mock.calls.length);
+            return socket;
+          },
         },
-      },
-    };
-    const held = openTransport(input);
-    held.session.start();
-    await replied.promise;
+      };
+      const held = openTransport(input);
+      held.session.start();
+      await reached.promise;
 
-    openTransport({ ...input, relayAttachUrl: SECOND_ROUTE });
-    release.resolve();
+      openTransport({ ...input, relayAttachUrl: SECOND_ROUTE });
+      release.resolve();
 
-    // Either the open goes out, or the attach is withheld.
-    await vi.waitFor(() => {
-      expect(
-        relay.openBearers.length + withheldLines(hostId).length,
-      ).toBeGreaterThan(0);
-    }, WAIT);
-    await settleNoise();
-    expect(relay.openBearers).toEqual([]);
-    expect(withheldLines(hostId)).toHaveLength(1);
-    expect(relay.clientFrames).toEqual([]);
-    expect(socketCloses.map((count) => count())).toEqual([1]);
-    expect(outcomes).toEqual([]);
-    expect(held.session.isClosed()).toBe(false);
-  });
+      // Either the open goes out, or the attach is withheld.
+      await vi.waitFor(() => {
+        expect(
+          relay.openBearers.length + withheldLines(hostId).length,
+        ).toBeGreaterThan(0);
+      }, WAIT);
+      await settleNoise();
+      expect(relay.openBearers).toEqual([]);
+      expect(withheldLines(hostId)).toHaveLength(1);
+      expect(relay.clientFrames).toEqual([]);
+      expect(socketCloses.map((count) => count())).toEqual([1]);
+      expect(outcomes).toEqual([]);
+      expect(held.session.isClosed()).toBe(false);
+    },
+  );
 });
 
 describe("withheld attaches and the reconnect schedule", () => {
