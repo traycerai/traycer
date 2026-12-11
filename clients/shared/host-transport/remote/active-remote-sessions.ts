@@ -487,6 +487,9 @@ export function acquireRemoteSession<
       }
       entry.disposeReadinessWiring();
       entriesByKey.delete(key);
+      // No holder will release an evicted free entry, so it closes here: a
+      // sweep can mark one superseded before its own close reaches it.
+      if (entry.refCount === 0) entry.session.close();
     }
     entry = entriesByKey.get(key);
     notifyReadinessChanged();
@@ -943,14 +946,12 @@ function closeSupersededIdentities(
       !keyChanges.some(([changed]) => changed === key) &&
       !parallelToAcquirer(entry),
   );
-  // Before anything below closes: a close can free a dial slot, which the
-  // gate hands on at once, so a held leg still queued for one would dial for
-  // the identity being superseded. It is withdrawn first.
+  withdrawQueuedLegs([...superseded, ...keyChanges]);
+  // A held entry stays open for its holder, so a leg of it that has started
+  // but not been admitted is ended too: parked on the old route, it would
+  // keep reporting the host absent. An admitted session keeps its release.
   for (const [, entry] of superseded) {
-    if (entry.refCount > 0) {
-      entry.superseded = true;
-      entry.session.withdrawUndialedLeg?.();
-    }
+    if (entry.refCount > 0) entry.session.withdrawUnadmittedLeg?.();
   }
   retireEntries(keyChanges);
   for (const [key, entry] of superseded) {
@@ -974,6 +975,23 @@ function closeSupersededIdentities(
   }
 }
 
+/**
+ * Marks a batch about to be superseded or retired, held or lingering, and
+ * withdraws every leg in it still queued for a dial slot, before any of it
+ * closes: a close can free a slot, and the gate hands it on at once, so a
+ * later entry's queued socket would otherwise dial its stale grant.
+ */
+function withdrawQueuedLegs(batch: ReadonlyArray<[string, CacheEntry]>): void {
+  for (const [, entry] of batch) {
+    entry.superseded = true;
+    try {
+      entry.session.withdrawUndialedLeg?.();
+    } catch (error) {
+      console.error("[remote-session] withdrawing a queued leg failed", error);
+    }
+  }
+}
+
 function retireEntries(retired: Array<[string, CacheEntry]>): void {
   for (const [key, entry] of retired) {
     displacedEntries.delete(entry);
@@ -991,15 +1009,7 @@ function retireEntries(retired: Array<[string, CacheEntry]>): void {
     stopParkObservation?.();
     entry.disposeReadinessWiring();
   }
-  // Every queued leg is withdrawn before any session closes: a close can free
-  // a dial slot, and the gate would hand it to a leg about to be retired.
-  for (const [, entry] of retired) {
-    try {
-      entry.session.withdrawUndialedLeg?.();
-    } catch (error) {
-      console.error("[remote-session] withdrawing a retired leg failed", error);
-    }
-  }
+  withdrawQueuedLegs(retired);
   for (const [, entry] of retired) {
     try {
       entry.session.close();
@@ -1037,7 +1047,9 @@ observeHostPqKeySignals((signal) => {
  * The cache contains remote sessions only, so local host access is unaffected.
  */
 export function retireAllRemoteSessions(): void {
-  for (const [key, entry] of retirableEntries()) {
+  const retired = retirableEntries();
+  withdrawQueuedLegs(retired);
+  for (const [key, entry] of retired) {
     retireEntry(key, entry);
   }
 }
@@ -1059,13 +1071,14 @@ export function retireAllRemoteSessions(): void {
 export function retireRemoteSessionsExcept(
   userId: string | null,
 ): readonly string[] {
-  const retiredHostIds: string[] = [];
-  for (const [key, entry] of retirableEntries()) {
-    if (userId !== null && entry.identity.userId === userId) continue;
-    retiredHostIds.push(entry.identity.hostId);
+  const retired = retirableEntries().filter(
+    ([, entry]) => userId === null || entry.identity.userId !== userId,
+  );
+  withdrawQueuedLegs(retired);
+  for (const [key, entry] of retired) {
     retireEntry(key, entry);
   }
-  return retiredHostIds;
+  return retired.map(([, entry]) => entry.identity.hostId);
 }
 
 function retireEntry(key: string, entry: CacheEntry): void {
