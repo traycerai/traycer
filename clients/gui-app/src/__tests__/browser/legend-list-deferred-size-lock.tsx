@@ -102,7 +102,7 @@ declare global {
     /** The element held at the view edge, for observing hydration. */
     __edgeNode?: () => Element | null;
     __releaseLockedWiden?: () => void;
-    __armLockedWiden?: (layoutFirst: boolean) => void;
+    __armLockedWiden?: (layoutFirst: boolean, discardLock: boolean) => void;
     __lockedWidenObserved?: { id: string; live: boolean };
     __lastListLabel?: () => string | null;
     /** Sets one row's height on its element, with no React commit. */
@@ -243,6 +243,7 @@ function scrollerNode(): HTMLElement | null {
 function calculateWithoutAnchorCompensation(
   state: Record<string, unknown>,
   layoutFirst: boolean,
+  discardLock: boolean,
 ): void {
   if (!layoutFirst) return;
   const calculate = state.triggerCalculateItemsInView;
@@ -253,6 +254,12 @@ function calculateWithoutAnchorCompensation(
     forceFullItemPositions: boolean;
   }) => void;
   run({ doMVCP: false, forceFullItemPositions: true });
+  if (!discardLock) return;
+  const lock = state.mvcpAnchorLock;
+  if (!isRecord(lock) || !isRecord(lock.pendingWidthReflow)) {
+    throw new Error("missing unconsumed width transition before dropping lock");
+  }
+  state.mvcpAnchorLock = undefined;
 }
 
 function listState(node: HTMLElement): Record<string, unknown> | null {
@@ -385,6 +392,7 @@ export function Harness() {
   });
   const armLockedWiden = useRef(false);
   const layoutBeforeLockedWiden = useRef(false);
+  const discardWidthLock = useRef(false);
   const listRef = useRef<LegendListRef>(null);
   const nextId = useRef(INITIAL_ROWS.length);
   const plan = useRef<ArmPlan | null>(null);
@@ -556,7 +564,8 @@ export function Harness() {
         ? last.label
         : null;
     };
-    window.__armLockedWiden = (layoutFirst) => {
+    window.__armLockedWiden = (layoutFirst, discardLock) => {
+      discardWidthLock.current = discardLock;
       layoutBeforeLockedWiden.current = layoutFirst;
       armLockedWiden.current = true;
       delete window.__lockedWidenObserved;
@@ -743,6 +752,7 @@ export function Harness() {
           calculateWithoutAnchorCompensation(
             state,
             layoutBeforeLockedWiden.current,
+            discardWidthLock.current,
           );
         }
         const armed = plan.current;
