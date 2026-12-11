@@ -478,7 +478,7 @@ describe("GeneralSettingsPanel", () => {
     ).toBeTruthy();
     expect(
       screen.getByText(
-        `While a turn is running on a supported harness, ${chord} sends the composer text as a same-turn steering message that jumps the queue. Plain Enter keeps queueing.`,
+        `While a turn is running on a supported harness, ${chord} sends the composer text as a same-turn steering message that jumps the queue. Plain Enter keeps queueing, except in a bot's or a thread's chat outside Detailed view, where Enter steers too.`,
       ),
     ).toBeTruthy();
   });
