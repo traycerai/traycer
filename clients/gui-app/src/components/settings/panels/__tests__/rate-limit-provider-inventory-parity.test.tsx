@@ -68,14 +68,16 @@ vi.mock(
       await importOriginal<
         typeof import("@/components/settings/host-scope/use-host-scope")
       >();
+    const useFixtureScope = () => {
+      if (spyState.scope === null) {
+        throw new Error("The inventory parity fixture has no host scope.");
+      }
+      return spyState.scope;
+    };
     return {
       ...actual,
-      usePersonalHostScope: () => {
-        if (spyState.scope === null) {
-          throw new Error("The inventory parity fixture has no host scope.");
-        }
-        return spyState.scope;
-      },
+      usePersonalHostScope: useFixtureScope,
+      usePersonalComputerScope: useFixtureScope,
     };
   },
 );

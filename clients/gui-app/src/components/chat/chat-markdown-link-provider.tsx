@@ -11,6 +11,7 @@ import {
 } from "@/markdown/links/markdown-link-context";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { buildChatLinkPolicy } from "@/components/chat/build-chat-link-policy";
+import { useChatComputerOutOfReach } from "@/hooks/chats/use-chat-computer-out-of-reach";
 import { toast } from "sonner";
 
 interface ChatMarkdownLinkProviderProps {
@@ -39,6 +40,7 @@ export function ChatMarkdownLinkProvider({
   const queryClient = useQueryClient();
   const tabHostId = useTabHostId();
   const tabHostClient = useTabHostClient();
+  const computerOutOfReach = useChatComputerOutOfReach();
   const navigate = useNavigate();
   const openEpicId = useOpenEpicId();
   const epicHandle = useOpenEpicHandle();
@@ -83,6 +85,7 @@ export function ChatMarkdownLinkProvider({
       queryClient,
       client: tabHostClient,
       workspaceClient: tabHostClient,
+      computerOutOfReach,
       navigate,
       openTile,
     });
@@ -92,6 +95,7 @@ export function ChatMarkdownLinkProvider({
     openEpicId,
     openTile,
     queryClient,
+    computerOutOfReach,
     tabHostClient,
     tabHostId,
     tabId,

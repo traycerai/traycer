@@ -96,7 +96,11 @@ export function CanvasClipboardMenuItems(props: {
         Copy element
       </DropdownMenuItem>
       <DropdownMenuItem
-        disabled={clipboard.pending || props.selection.element.generated}
+        disabled={
+          clipboard.pending ||
+          clipboard.computerNeeded ||
+          props.selection.element.generated
+        }
         onSelect={(event) => {
           event.preventDefault();
           void run("paste");
@@ -145,7 +149,7 @@ export function CanvasImageControls(props: {
         <Button
           variant="outline"
           size="sm"
-          disabled={clipboard.pending}
+          disabled={clipboard.pending || clipboard.computerNeeded}
           onClick={() => input.current?.click()}
         >
           <ImagePlus />
@@ -154,7 +158,7 @@ export function CanvasImageControls(props: {
         <Button
           variant="ghost"
           size="sm"
-          disabled={clipboard.pending}
+          disabled={clipboard.pending || clipboard.computerNeeded}
           onClick={() => {
             void clipboard.pasteImage();
           }}

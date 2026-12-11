@@ -250,24 +250,39 @@ describe("receipted replay bases and acknowledged archives", () => {
         },
       ];
       write(seed, before, null);
-      const proofBefore = proveAcknowledgedArchive("spec", archive, {
-        update: Y.encodeStateAsUpdate(seed),
-        receipt: undefined,
-      });
+      const proofBefore = proveAcknowledgedArchive(
+        "spec",
+        archive,
+        {
+          update: Y.encodeStateAsUpdate(seed),
+          receipt: undefined,
+        },
+        false,
+      );
       expect(proofBefore).toBeNull();
       Y.applyUpdate(seed, archive[0].source.localUpdate);
-      const proofAfter = proveAcknowledgedArchive("spec", archive, {
-        update: Y.encodeStateAsUpdate(seed),
-        receipt: undefined,
-      });
+      const proofAfter = proveAcknowledgedArchive(
+        "spec",
+        archive,
+        {
+          update: Y.encodeStateAsUpdate(seed),
+          receipt: undefined,
+        },
+        false,
+      );
       expect(proofAfter?.cuts.get("cut-a")).toBe(true);
       const peerRevision = new Y.Doc();
       write(peerRevision, layout("Different peer revision"), null);
       expect(
-        proveAcknowledgedArchive("spec", archive, {
-          update: Y.encodeStateAsUpdate(peerRevision),
-          receipt: undefined,
-        }),
+        proveAcknowledgedArchive(
+          "spec",
+          archive,
+          {
+            update: Y.encodeStateAsUpdate(peerRevision),
+            receipt: undefined,
+          },
+          false,
+        ),
       ).toBeNull();
       peerRevision.destroy();
     } finally {
@@ -329,15 +344,25 @@ describe("receipted replay bases and acknowledged archives", () => {
       const { archive, afterBoth } = acknowledgedCuts();
       const seed = seedHolding(["tk1", "tk2", "other window"]);
       expect(
-        proveAcknowledgedArchive("spec", archive, {
-          update: seed,
-          receipt: undefined,
-        }),
+        proveAcknowledgedArchive(
+          "spec",
+          archive,
+          {
+            update: seed,
+            receipt: undefined,
+          },
+          false,
+        ),
       ).toBe(null);
-      const proof = proveAcknowledgedArchive("spec", archive, {
-        update: seed,
-        receipt: afterBoth,
-      });
+      const proof = proveAcknowledgedArchive(
+        "spec",
+        archive,
+        {
+          update: seed,
+          receipt: afterBoth,
+        },
+        false,
+      );
       expect(Object.fromEntries(proof?.cuts ?? [])).toEqual({
         "cut-a": true,
         "cut-b": true,
@@ -346,10 +371,15 @@ describe("receipted replay bases and acknowledged archives", () => {
 
     it("proves only the cuts its receipt contains, and says the rest are unproved", () => {
       const { archive, afterFirst } = acknowledgedCuts();
-      const proof = proveAcknowledgedArchive("spec", archive, {
-        update: seedHolding(["tk1", "other window"]),
-        receipt: afterFirst,
-      });
+      const proof = proveAcknowledgedArchive(
+        "spec",
+        archive,
+        {
+          update: seedHolding(["tk1", "other window"]),
+          receipt: afterFirst,
+        },
+        false,
+      );
       expect(Object.fromEntries(proof?.cuts ?? [])).toEqual({
         "cut-a": true,
         "cut-b": false,
@@ -359,20 +389,30 @@ describe("receipted replay bases and acknowledged archives", () => {
     it("proves nothing from a receipt for another document", () => {
       const { archive, afterBoth } = acknowledgedCuts();
       expect(
-        proveAcknowledgedArchive("spec", archive, {
-          update: seedHolding(["tk1", "tk2", "other window"]),
-          receipt: { ...afterBoth, docGuid: "other-guid" },
-        }),
+        proveAcknowledgedArchive(
+          "spec",
+          archive,
+          {
+            update: seedHolding(["tk1", "tk2", "other window"]),
+            receipt: { ...afterBoth, docGuid: "other-guid" },
+          },
+          false,
+        ),
       ).toBe(null);
     });
 
     it("keeps an independently recreated acknowledged paragraph owed without a receipt", () => {
       const { archive } = acknowledgedCuts();
       expect(
-        proveAcknowledgedArchive("spec", archive, {
-          update: seedHolding(["tk1"]),
-          receipt: undefined,
-        }),
+        proveAcknowledgedArchive(
+          "spec",
+          archive,
+          {
+            update: seedHolding(["tk1"]),
+            receipt: undefined,
+          },
+          false,
+        ),
       ).toBeNull();
     });
 
@@ -395,11 +435,16 @@ describe("receipted replay bases and acknowledged archives", () => {
         archive: readonly AcknowledgedBodyCarry[],
         seedPublishedSeq: number | undefined,
       ) =>
-        proveAcknowledgedArchive("spec", archive, {
-          update: seed(),
-          receipt: undefined,
-          publishedSeq: seedPublishedSeq,
-        });
+        proveAcknowledgedArchive(
+          "spec",
+          archive,
+          {
+            update: seed(),
+            receipt: undefined,
+            publishedSeq: seedPublishedSeq,
+          },
+          false,
+        );
 
       it.each([
         { seedSeq: 8, expected: { "cut-a": true, "cut-b": true } },
@@ -430,11 +475,16 @@ describe("receipted replay bases and acknowledged archives", () => {
 
       it("adds to what a receipt proves", () => {
         const { afterFirst } = acknowledgedCuts();
-        const proof = proveAcknowledgedArchive("spec", positioned(null, 8), {
-          update: seed(),
-          receipt: afterFirst,
-          publishedSeq: 8,
-        });
+        const proof = proveAcknowledgedArchive(
+          "spec",
+          positioned(null, 8),
+          {
+            update: seed(),
+            receipt: afterFirst,
+            publishedSeq: 8,
+          },
+          false,
+        );
         expect(Object.fromEntries(proof?.cuts ?? [])).toEqual({
           "cut-a": true,
           "cut-b": true,

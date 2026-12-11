@@ -16,9 +16,9 @@ import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readine
  * the slot only ever held a row `selectById` had already resolved.
  *
  * It is therefore NOT `useEffectiveHostId()`, and the difference is the whole
- * reason this hook still exists: `useEffectiveHostId()` names the host the
- * authority DERIVED (`null` there means ∅, nothing usable), while this answers
- * whether that host is addressable YET. Consumers gating on "can I talk to a
+ * reason this hook still exists: `useEffectiveHostId()` names the computer that
+ * serves (`null` there means Traycer cloud serves, or nothing does), while this
+ * answers whether that host is addressable YET. Consumers gating on "can I talk to a
  * host" want this one; consumers narrating the selection want that one. The
  * name is bind-era vocabulary and is retired by the convergence sweep.
  *

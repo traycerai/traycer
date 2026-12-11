@@ -566,8 +566,7 @@ async function readSandboxLedger(
   sandboxId: string,
 ): Promise<SandboxCost | null> {
   const { auth, queryClient } = context;
-  if (auth === null || auth.sandboxControlUnavailableReason() !== null)
-    return null;
+  if (auth === null) return null;
   try {
     return await queryClient.fetchQuery(
       sandboxCostQueryOptions(auth, userId, sandboxId),

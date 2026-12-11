@@ -27,23 +27,27 @@ export type ChatSharingMenuDecision =
  * Whether the Share / Make private row-menu entry should render, and in
  * which state.
  *
- * Hidden when the host does not advertise the RPC. An unpublished chat — no folded cloud
- * row yet — still shows the entry, disabled, because `setVisibility` needs
- * the cloud row to exist and the create-arm default already encodes the
- * user's intent.
+ * Hidden when the host does not advertise the RPC; shown disabled, with no
+ * copy, when Traycer cloud serves the task (`support: "disabled"`). An
+ * unpublished chat — no folded cloud row yet — still shows the entry,
+ * disabled, because `setVisibility` needs the cloud row to exist and the
+ * create-arm default already encodes the user's intent.
  */
 export function decideChatSharingMenuEntry(input: {
-  readonly supported: boolean;
+  readonly support: "available" | "disabled" | "hidden";
   readonly isChat: boolean;
   readonly canMutate: boolean;
   readonly visibility: "private" | "task" | null;
   readonly pending: boolean;
 }): ChatSharingMenuDecision {
-  if (!input.supported || !input.isChat) return { kind: "hidden" };
+  if (input.support === "hidden" || !input.isChat) return { kind: "hidden" };
+  const action = input.visibility === "task" ? "make-private" : "share";
+  if (input.support === "disabled")
+    return { kind: "entry", action, disabled: true, disabledTooltip: null };
   const unpublished = input.visibility === null;
   return {
     kind: "entry",
-    action: input.visibility === "task" ? "make-private" : "share",
+    action,
     disabled: !input.canMutate || unpublished || input.pending,
     // Only the unpublished arm explains itself. `!canMutate` greys out every
     // entry in the menu at once, so a per-entry tooltip there would be noise.

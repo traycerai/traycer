@@ -55,7 +55,7 @@ vi.mock("@/lib/host", () => ({
       : null,
 }));
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
-  useEffectiveHostId: () =>
+  useDerivedEffectiveHostId: () =>
     useSelectionAuthorityStore((state) =>
       hasActiveTestSelectionAuthority()
         ? state.effectiveHostId

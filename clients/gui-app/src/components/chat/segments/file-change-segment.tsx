@@ -8,6 +8,8 @@ import { cn } from "@/lib/utils";
 import { buildSnapshotUnifiedPatch } from "@/lib/diff/snapshot-diff-patch";
 import { useSnapshotDiffQuery } from "@/hooks/snapshots/use-snapshot-diff-query";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
+import { useChatComputerOutOfReach } from "@/hooks/chats/use-chat-computer-out-of-reach";
+import { SnapshotOnComputerLine } from "./snapshot-on-computer-line";
 import {
   payloadTruncationNotice,
   usePublishedChatSource,
@@ -175,6 +177,13 @@ function FileChangeInlineDiff(props: { segment: FileChangeSegmentModel }) {
 }
 
 function LiveFileChangeInlineDiff(props: { segment: FileChangeSegmentModel }) {
+  if (useChatComputerOutOfReach()) return <SnapshotOnComputerLine />;
+  return <LiveFileChangeSnapshotDiff segment={props.segment} />;
+}
+
+function LiveFileChangeSnapshotDiff(props: {
+  segment: FileChangeSegmentModel;
+}) {
   const query = useSnapshotDiffQuery({
     // The transcript only ever renders inside a chat TILE (`chat-tile.tsx` is
     // the sole mount of `<ChatMessages>`), and the snapshot blobs this row

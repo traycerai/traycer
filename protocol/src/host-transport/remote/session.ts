@@ -8,12 +8,14 @@ import {
   CLIENT_CAPABILITY_NOBODY_SIGNED_IN_V1,
   CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1,
   CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1,
+  CLIENT_CAPABILITY_TASK_UNAVAILABLE_V1,
   checkCompatibility,
   isRpcErrorCode,
   schemaVersionSchema,
   UNARY_CAPABILITY_IDEMPOTENCY_KEY,
   type ConnectionManifest,
   type FatalErrorDetails,
+  type IncompatibilityUpgradeGuidance,
   type MethodVersionRegistry,
   type SchemaVersion,
   type VersionedRpcRegistry,
@@ -39,6 +41,7 @@ import {
   buildStreamManifest,
   checkStreamMethodCompatibility,
 } from "@traycer/protocol/framework/stream-compat";
+import { isOlderVersion } from "@traycer/protocol/framework/compat-helpers";
 import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   clockSkewStreamReason,
@@ -524,6 +527,13 @@ interface SessionCommonOptions<
    */
   readonly readsProfileRefusalCodes?: boolean;
   /**
+   * Whether every OPEN lists {@link CLIENT_CAPABILITY_TASK_UNAVAILABLE_V1}:
+   * `true` only for a client that shows a task the cloud cannot open by its
+   * `taskUnavailable` reason. Absent is not listed, and a pool answers as it
+   * did before it gave reasons.
+   */
+  readonly readsTaskUnavailable?: boolean;
+  /**
    * Verdict on whether this machine's WALL CLOCK is trustworthy, from the
    * shared server-time offset tracker. The twin of
    * `WsStreamClientOptions.clock`, and it is here for the reason a remote
@@ -754,8 +764,6 @@ export interface IRemoteSession<
 > {
   start(): void;
   isClosed(): boolean;
-  /** Reports a parked relay leg and withdraws it before an ordinary retry. */
-  observeRelayPark?(listener: (parked: boolean) => void): () => void;
   isReady(): boolean;
   /** Identity and capabilities of this pool's current ready handshake. */
   getReadyPoolStreamHandshake?(): ReadonlyMap<string, SchemaVersion> | null;
@@ -995,6 +1003,15 @@ export interface IRemoteSession<
   getMethodSupport<Method extends keyof StreamRegistry & string>(
     method: Method,
   ): StreamMethodSupport;
+  /**
+   * Which side has to update before this connection can serve the stream
+   * method: the guidance `checkStreamMethodCompatibility` derives against the
+   * current `openAck`, or the terminal `INCOMPATIBLE` fatal's once the session
+   * has ended on one. `null` while the method is served or nothing is known.
+   */
+  getMethodUpgradeGuidance?<Method extends keyof StreamRegistry & string>(
+    method: Method,
+  ): IncompatibilityUpgradeGuidance | null;
   /**
    * The version a new subscription would declare against this connection's
    * current manifest, or `null` before its `openAck` settles.
@@ -1255,6 +1272,8 @@ let nextRemoteEvidenceScope = 0;
 type StreamMethodCapability = {
   readonly support: StreamMethodSupport;
   readonly schemaVersion: SchemaVersion | null;
+  /** The side to update; `null` while the method is served or nothing is known. */
+  readonly upgradeGuidance: IncompatibilityUpgradeGuidance | null;
 };
 
 // Module constants, not literals at the return sites: the verdict is read as
@@ -1263,10 +1282,12 @@ type StreamMethodCapability = {
 const UNKNOWN_STREAM_METHOD_CAPABILITY: StreamMethodCapability = {
   support: "unknown",
   schemaVersion: null,
+  upgradeGuidance: null,
 };
-const UNSUPPORTED_STREAM_METHOD_CAPABILITY: StreamMethodCapability = {
+const UNSUPPORTED_TUNNEL_STREAM_METHOD_CAPABILITY: StreamMethodCapability = {
   support: "unsupported",
   schemaVersion: null,
+  upgradeGuidance: { clientShouldUpgrade: false, hostShouldUpgrade: true },
 };
 
 interface ReadyWaiter {
@@ -1276,6 +1297,12 @@ interface ReadyWaiter {
   readonly reject: (error: HostRpcError) => void;
   /** Detaches this waiter's abort listener. Called on EVERY settle path. */
   readonly dispose: () => void;
+}
+
+interface CapacityStreak {
+  readonly count: number;
+  /** When the stream's latest SUBSCRIBE went out. */
+  subscribedAt: number;
 }
 
 export class RemoteSession<
@@ -1608,6 +1635,18 @@ export class RemoteSession<
   private readonly streamReopenTimers = new Map<number, TimerHandle>();
   private readonly streamReopenAttempts = new Map<number, number>();
   /**
+   * Consecutive retryable fatals on a stream that said the pool's memory was
+   * full (`taskUnavailable: "capacity"`), keyed and re-keyed like
+   * `streamReopenAttempts`. Unlike that count, a delivered frame does NOT
+   * end a streak: a full replica answers the re-open's snapshot and then ends
+   * the task again, and a reset on that snapshot re-opened the whole task at
+   * the first rung every time. A stream that stayed subscribed for
+   * `RECONNECT_STABLE_RESET_MS` has recovered, so its next capacity end starts
+   * a new streak. Any other retryable fatal, and the stream's end, clear it.
+   * A re-open waits on whichever of the two has climbed further.
+   */
+  private readonly streamCapacityStreaks = new Map<number, CapacityStreak>();
+  /**
    * The silence probe in flight, or `null`. Single-flight by construction: a
    * candidate raised while this is non-null is dropped, so at most one verdict
    * timer per generation is ever armed and there is no double-drop path.
@@ -1742,31 +1781,6 @@ export class RemoteSession<
     }
   }
 
-  private parkObserver: ((parked: boolean) => void) | null = null;
-
-  observeRelayPark(listener: (parked: boolean) => void): () => void {
-    this.parkObserver = listener;
-    const leg = this.connection;
-    const parked =
-      leg !== null &&
-      !leg.hostAttached &&
-      !leg.relinking &&
-      leg.socket.hasOpened();
-    if (parked) this.clearStandingTimer();
-    listener(parked);
-    return () => {
-      this.parkObserver = null;
-      if (
-        this.phase === "ready" &&
-        this.connection !== null &&
-        !this.connection.hostAttached &&
-        !this.connection.relinking &&
-        this.connection.socket.hasOpened()
-      )
-        this.armStandingTimer();
-    };
-  }
-
   isClosed(): boolean {
     return this.phase === "closed";
   }
@@ -1853,6 +1867,15 @@ export class RemoteSession<
     method: Method,
   ): SchemaVersion | null {
     return this.streamMethodCapability(method).schemaVersion;
+  }
+
+  /** See {@link IRemoteSession.getMethodUpgradeGuidance}. */
+  getMethodUpgradeGuidance<Method extends keyof StreamRegistry & string>(
+    method: Method,
+  ): IncompatibilityUpgradeGuidance | null {
+    const terminal = this.terminalFatalDetails;
+    if (terminal?.code === "INCOMPATIBLE") return terminal.upgradeGuidance;
+    return this.streamMethodCapability(method).upgradeGuidance;
   }
 
   subscribeMethodSupport(listener: () => void): () => void {
@@ -3691,6 +3714,7 @@ export class RemoteSession<
       stream.goFatal(details);
       this.subscriptions.delete(frame.streamId);
       this.restoredStreamIds.delete(frame.streamId);
+      this.clearStreamReopen(frame.streamId);
       this.stallReopenedStreamIds.delete(frame.streamId);
     }
     return true;
@@ -3780,6 +3804,9 @@ export class RemoteSession<
           : []),
         ...(this.options.readsProfileRefusalCodes === true
           ? [CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1]
+          : []),
+        ...(this.options.readsTaskUnavailable === true
+          ? [CLIENT_CAPABILITY_TASK_UNAVAILABLE_V1]
           : []),
       ],
       clientIdentity: this.clientIdentity,
@@ -3880,15 +3907,29 @@ export class RemoteSession<
         // exceeded the host's message cap mid-reassembly) must reject the
         // caller NOW, not after the 30s unary timeout (S3 of the cold
         // review).
+        const details = parsed.data.details;
+        // A retryable end of a request whose key went on the wire is the
+        // host's "ask again": it may have applied the call, and a resend with
+        // the same key is answered by its ledger. It retries as a dropped
+        // keyed request does; an unkeyed one stays an unknown outcome.
         this.rejectUnary(
           message.streamId,
-          new HostRpcError({
-            code: "RPC_ERROR",
-            message: parsed.data.details.reason,
-            requestId: pending.requestId,
-            method: pending.method,
-            fatalDetails: parsed.data.details,
-          }),
+          details.retryable === true && pending.replaySafe
+            ? new RetryableTransportError({
+                code: "RPC_ERROR",
+                message: details.reason,
+                requestId: pending.requestId,
+                method: pending.method,
+                fatalDetails: details,
+                replaySafetyFromKey: true,
+              })
+            : new HostRpcError({
+                code: "RPC_ERROR",
+                message: details.reason,
+                requestId: pending.requestId,
+                method: pending.method,
+                fatalDetails: details,
+              }),
         );
         return;
       }
@@ -3933,6 +3974,8 @@ export class RemoteSession<
         this.traffic?.end(message.streamId, true);
         const reopenAttempts = this.streamReopenAttempts.get(message.streamId);
         this.streamReopenAttempts.delete(message.streamId);
+        const capacityStreak = this.streamCapacityStreaks.get(message.streamId);
+        this.streamCapacityStreaks.delete(message.streamId);
         const freshStreamId = this.allocateStreamId();
         // The verdict answers THIS attempt; it says nothing about the next
         // one. A stall license the stream already held is the stronger prior
@@ -3949,6 +3992,18 @@ export class RemoteSession<
         this.subscriptions.set(freshStreamId, stream);
         if (reopenAttempts !== undefined) {
           this.streamReopenAttempts.set(freshStreamId, reopenAttempts);
+        }
+        if (details.taskUnavailable === "capacity") {
+          const endedAt = Date.now();
+          this.streamCapacityStreaks.set(freshStreamId, {
+            count:
+              capacityStreak !== undefined &&
+              endedAt - capacityStreak.subscribedAt < RECONNECT_STABLE_RESET_MS
+                ? capacityStreak.count + 1
+                : 1,
+            // Replaced when the re-open's SUBSCRIBE goes out.
+            subscribedAt: endedAt,
+          });
         }
         this.scheduleStreamReopen(stream, details);
         return;
@@ -4388,11 +4443,16 @@ export class RemoteSession<
     );
     const reopenAttempts = this.streamReopenAttempts.get(streamId);
     this.streamReopenAttempts.delete(streamId);
+    const capacityStreak = this.streamCapacityStreaks.get(streamId);
+    this.streamCapacityStreaks.delete(streamId);
     const freshStreamId = this.allocateStreamId();
     stream.adoptStreamIdForReopen(freshStreamId);
     this.subscriptions.set(freshStreamId, stream);
     if (reopenAttempts !== undefined) {
       this.streamReopenAttempts.set(freshStreamId, reopenAttempts);
+    }
+    if (capacityStreak !== undefined) {
+      this.streamCapacityStreaks.set(freshStreamId, capacityStreak);
     }
     // The stall provenance moves with the re-key: this is the ONE transition
     // that grants (and carries) the first-evidence deadline license.
@@ -4745,6 +4805,7 @@ export class RemoteSession<
       });
       this.traffic?.end(stream.streamId, true);
       this.subscriptions.delete(stream.streamId);
+      this.clearStreamReopen(stream.streamId);
       return;
     }
     const selectedClientManifest = selectConnectionManifestForPeer(
@@ -4796,6 +4857,7 @@ export class RemoteSession<
       stream.goFatal(details);
       this.traffic?.end(stream.streamId, true);
       this.subscriptions.delete(stream.streamId);
+      this.clearStreamReopen(stream.streamId);
       this.stallReopenedStreamIds.delete(stream.streamId);
       return;
     }
@@ -4842,6 +4904,8 @@ export class RemoteSession<
       },
       binary: null,
     });
+    const capacityStreak = this.streamCapacityStreaks.get(stream.streamId);
+    if (capacityStreak !== undefined) capacityStreak.subscribedAt = Date.now();
     // EVERY subscribe, not only the stall-reopened ones below: this deadline's
     // verdict is a session-level candidate, not a stream reopen, so an
     // event-only stream with nothing to say costs at most one probe on an
@@ -4932,7 +4996,7 @@ export class RemoteSession<
     // "unsupported" here keeps every reader of this capability (the phone's
     // "Open on this phone" gate among them) in step with that refusal.
     if (streamMethodIsTunnel(method) && !connection.tunnelStreamsSupported) {
-      return UNSUPPORTED_STREAM_METHOD_CAPABILITY;
+      return UNSUPPORTED_TUNNEL_STREAM_METHOD_CAPABILITY;
     }
     let cache = this.streamMethodCapabilityCache;
     if (cache === null || cache.hostManifest !== hostManifest) {
@@ -4959,13 +5023,8 @@ export class RemoteSession<
     );
     const clientCanonical = selectedClientManifest[method];
     const hostCanonical = hostManifest.stream[method];
-    if (
-      clientCanonical === undefined ||
-      hostCanonical === undefined ||
-      !this.poolStreamVersionSupported(method, clientCanonical, hostCanonical)
-    ) {
-      return UNSUPPORTED_STREAM_METHOD_CAPABILITY;
-    }
+    // Run before the pool floor below, because its guidance is what an
+    // absent or unbridgeable method reports as the side to update.
     const compatibility = checkStreamMethodCompatibility(
       this.options.streamRegistry,
       selectedClientManifest,
@@ -4973,8 +5032,30 @@ export class RemoteSession<
       "client",
       method,
     );
-    if (!compatibility.ok) {
-      return UNSUPPORTED_STREAM_METHOD_CAPABILITY;
+    if (
+      clientCanonical === undefined ||
+      hostCanonical === undefined ||
+      !compatibility.ok
+    ) {
+      return {
+        support: "unsupported",
+        schemaVersion: null,
+        upgradeGuidance: compatibility.ok
+          ? null
+          : compatibility.details.upgradeGuidance,
+      };
+    }
+    const poolGuidance = this.poolStreamVersionGuidance(
+      method,
+      clientCanonical,
+      hostCanonical,
+    );
+    if (poolGuidance !== null) {
+      return {
+        support: "unsupported",
+        schemaVersion: null,
+        upgradeGuidance: poolGuidance,
+      };
     }
     // `prepareStreamSubscribeRequest` declares the older same-major minor.
     // Compatibility above proved that either canonical can be selected safely;
@@ -4983,7 +5064,7 @@ export class RemoteSession<
       clientCanonical.minor <= hostCanonical.minor
         ? clientCanonical
         : hostCanonical;
-    return { support: "supported", schemaVersion };
+    return { support: "supported", schemaVersion, upgradeGuidance: null };
   }
 
   private poolStreamVersionSupported(
@@ -4991,14 +5072,33 @@ export class RemoteSession<
     clientCanonical: SchemaVersion,
     hostCanonical: SchemaVersion,
   ): boolean {
-    if (!("poolUrl" in this.options)) return true;
-    const minimum = this.options.minimumStreamVersions?.get(method);
-    if (minimum === undefined) return true;
     return (
-      clientCanonical.major === minimum.major &&
-      hostCanonical.major === minimum.major &&
-      Math.min(clientCanonical.minor, hostCanonical.minor) >= minimum.minor
+      this.poolStreamVersionGuidance(method, clientCanonical, hostCanonical) ===
+      null
     );
+  }
+
+  /**
+   * The pool's floor on a stream method, as the side to update: `null` when
+   * both canonicals meet it. Judged on the HOST's canonical, because the
+   * client's is the one selected to bridge that host and follows its major: a
+   * pool below the floor is the one to update, and any other miss - a pool on
+   * a newer major, or this client short of the floor - is this client's.
+   */
+  private poolStreamVersionGuidance(
+    method: string,
+    clientCanonical: SchemaVersion,
+    hostCanonical: SchemaVersion,
+  ): IncompatibilityUpgradeGuidance | null {
+    if (!("poolUrl" in this.options)) return null;
+    const minimum = this.options.minimumStreamVersions?.get(method);
+    if (minimum === undefined) return null;
+    const meetsFloor = (version: SchemaVersion): boolean =>
+      version.major === minimum.major && version.minor >= minimum.minor;
+    if (meetsFloor(clientCanonical) && meetsFloor(hostCanonical)) return null;
+    const hostShouldUpgrade =
+      !meetsFloor(hostCanonical) && isOlderVersion(hostCanonical, minimum);
+    return { clientShouldUpgrade: !hostShouldUpgrade, hostShouldUpgrade };
   }
 
   private notifyMethodSupportListeners(): void {
@@ -5133,14 +5233,6 @@ export class RemoteSession<
       return;
     }
     const connection = this.connection;
-    if (
-      connection !== null &&
-      !connection.relinking &&
-      this.parkObserver !== null
-    ) {
-      this.clearStandingTimer();
-      this.parkObserver(true);
-    }
     if (
       connection !== null &&
       connection.resumeNegotiated &&
@@ -6196,8 +6288,6 @@ export class RemoteSession<
     // Loss observers can synchronously start a new dial after the old work settles.
     if (cause === "peer-gone:suspended" && !this.isClosed()) {
       this.phase = "idle";
-      // The park owner may close or start new work synchronously.
-      this.parkObserver?.(false);
     }
     this.markStreamsReconnecting(retryCause);
     // The DOWN edge, from the funnel every drop passes through. `isReady()`
@@ -6874,7 +6964,6 @@ export class RemoteSession<
     this.backoffTimer = setTimeout(
       () => {
         this.backoffTimer = null;
-        this.parkObserver?.(false);
         this.beginConnectGuarded();
       },
       Math.max(0, armedAt + delayMs - now),
@@ -8291,8 +8380,12 @@ export class RemoteSession<
     if (existing !== null && existing !== undefined) {
       clearTimeout(existing);
     }
+    // The first capacity end keeps the stream's own rung; each one after it
+    // climbs past it, whatever the snapshots in between reset.
+    const capacityRung =
+      (this.streamCapacityStreaks.get(streamId)?.count ?? 0) - 1;
     const delay = jitteredBackoffFor(
-      attempt,
+      Math.max(attempt, capacityRung),
       RECONNECT_INITIAL_BACKOFF_MS,
       RECONNECT_MAX_BACKOFF_MS,
       () => this.pseudoJitter(),
@@ -8322,15 +8415,21 @@ export class RemoteSession<
   }
 
   /**
-   * Test seam: the per-stream retry state still held. The attempts map is the
-   * one that can leak - it deliberately outlives its timer (see the field doc)
-   * and is otherwise invisible from the outside, so the "every terminal path
-   * clears it" invariant is only checkable here.
+   * Test seam: the per-stream retry state still held. The attempts and
+   * capacity-streak maps are the ones that can leak - they deliberately
+   * outlive their timer (see the field docs) and are otherwise invisible from
+   * the outside, so the "every terminal path clears them" invariant is only
+   * checkable here.
    */
-  streamReopenStateForTests(): { timers: number; attempts: number } {
+  streamReopenStateForTests(): {
+    timers: number;
+    attempts: number;
+    capacityStreaks: number;
+  } {
     return {
       timers: this.streamReopenTimers.size,
       attempts: this.streamReopenAttempts.size,
+      capacityStreaks: this.streamCapacityStreaks.size,
     };
   }
 
@@ -8342,6 +8441,7 @@ export class RemoteSession<
     }
     this.streamReopenTimers.delete(streamId);
     this.streamReopenAttempts.delete(streamId);
+    this.streamCapacityStreaks.delete(streamId);
   }
 
   /** Clears every pending per-stream re-open (session teardown / re-dial). */

@@ -25,6 +25,7 @@ import {
   type ChatSearchMessageMatch,
 } from "@traycer/protocol/host/chat-search/schemas";
 import { useChatSearchHost } from "@/hooks/chats/use-chat-search-host";
+import { useComputerNeededFor } from "@/hooks/host/use-computer-needed";
 import {
   useChatSearchResults,
   type ChatSearchBaseRequest,
@@ -54,6 +55,11 @@ export type ChatSearchSurfaceScope =
  */
 export type ChatSearchMessageHitsStatus =
   | { readonly kind: "absent" }
+  /**
+   * A query was typed, and the search runs on a computer this surface cannot
+   * reach while Traycer cloud serves: the section offers one in place.
+   */
+  | { readonly kind: "computer-needed" }
   | { readonly kind: "loading" }
   | { readonly kind: "error"; readonly message: string }
   | {
@@ -76,6 +82,9 @@ export type ChatSearchMessageHitsStatus =
     };
 
 const EMPTY_CURSORS: ReadonlyArray<string> = [];
+const COMPUTER_NEEDED: ChatSearchMessageHitsStatus = {
+  kind: "computer-needed",
+};
 
 interface Paging {
   /** The request the cursors were issued for; any other request starts over. */
@@ -98,6 +107,7 @@ export function useChatSearchMessageHits(args: {
     hostId,
     client,
   );
+  const computerNeeded = useComputerNeededFor(hostId, "chat.search");
   // Capped at the protocol's limit as well: a pasted block past it would
   // otherwise make every request an invalid-argument error.
   const debouncedQuery = useDebouncedValue(
@@ -156,7 +166,10 @@ export function useChatSearchMessageHits(args: {
     if (nextCursor !== null) appendCursor(nextCursor);
   }, [appendCursor, nextCursor]);
 
+  const asked =
+    scope !== null && debouncedQuery.length >= CHAT_SEARCH_BODY_MIN_QUERY_CHARS;
   return useMemo<ChatSearchMessageHitsStatus>(() => {
+    if (computerNeeded) return asked ? COMPUTER_NEEDED : { kind: "absent" };
     switch (status.kind) {
       // No request in flight, and a host that answered `E_HOST_UNSUPPORTED` is
       // the same degrade as one the handshake already ruled out.
@@ -184,5 +197,5 @@ export function useChatSearchMessageHits(args: {
         };
       }
     }
-  }, [base, nextCursor, showMore, status]);
+  }, [asked, base, computerNeeded, nextCursor, showMore, status]);
 }

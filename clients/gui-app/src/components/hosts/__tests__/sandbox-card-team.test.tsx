@@ -65,7 +65,6 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 }));
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({ refreshHostFleet: vi.fn() }),
-  useRunnerHostOrNull: () => ({ sandboxControlUnavailableReason: null }),
 }));
 vi.mock("@/lib/host/fleet-refresh", () => ({ requestFleetRefresh: vi.fn() }));
 // The destroy dialog reads the host's running-session count; this suite has no

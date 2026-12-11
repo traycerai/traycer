@@ -320,6 +320,8 @@ const providerMocks = vi.hoisted(() => {
         | undefined,
       refetch: vi.fn(() => Promise.resolve({})),
     },
+    /** Renders of the Providers list read, which is what sends `providers.list`. */
+    listReads: 0,
     liveList: false,
     liveClient: null as HostClient<HostRpcRegistry> | null,
     useRealProfileEnablementMutation: false,
@@ -498,10 +500,12 @@ vi.mock(
       useProvidersList: (activity: {
         readonly enabled: boolean;
         readonly subscribed: boolean;
-      }) =>
-        providerMocks.liveList
+      }) => {
+        providerMocks.listReads += 1;
+        return providerMocks.liveList
           ? actual.useProvidersList(activity)
-          : providerMocks.listResult,
+          : providerMocks.listResult;
+      },
     };
   },
 );
@@ -1349,11 +1353,18 @@ vi.mock("@/components/ui/select", async () => {
  */
 type ScopeClientStub = { readonly getActiveHostId: () => string };
 
+/** Traycer cloud serving with no computer to query. */
+const cloud = vi.hoisted(() => ({ withoutComputer: false }));
+vi.mock("@/lib/host/serving-decision", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/serving-decision")>()),
+  useServedByCloud: () => cloud.withoutComputer,
+}));
+
 const hostScopeMocks: {
   status: HostScopeStatus | undefined;
   client: ScopeClientStub | null;
   hostId: string;
-  host: HostScopeOption | undefined;
+  host: HostScopeOption | null | undefined;
   /** The window's computers; `undefined` lists only `host`. */
   hosts: HostScopeOption[] | undefined;
 } = vi.hoisted(() => ({
@@ -1371,7 +1382,10 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
     await import("@/components/settings/host-scope/host-scope-fixture");
   const { useEnvironmentPick } =
     await import("@/stores/settings/settings-environment-pick-store");
-  const scopeOn = (host: HostScopeOption | undefined, hostId: string) => ({
+  const scopeOn = (
+    host: HostScopeOption | null | undefined,
+    hostId: string,
+  ) => ({
     ...hostScopeFixture({
       hostId,
       // `host: undefined` must be OMITTED, not passed: the fixture's final
@@ -1391,6 +1405,14 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
     client: hostScopeMocks.client,
   });
   const caseScope = () => scopeOn(hostScopeMocks.host, hostScopeMocks.hostId);
+  const usePersonalHostScope = () => {
+    const pick = useEnvironmentPick();
+    const picked =
+      pick.kind === "local"
+        ? hostScopeMocks.hosts?.find((host) => host.hostId === pick.hostId)
+        : undefined;
+    return picked === undefined ? caseScope() : scopeOn(picked, picked.hostId);
+  };
   return {
     useHostScope: caseScope,
     useHostScopeFor: caseScope,
@@ -1400,16 +1422,10 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
     },
     // A Local pick names the computer its page reads, so a page moves with
     // the pick to any computer the case lists.
-    usePersonalHostScope: () => {
-      const pick = useEnvironmentPick();
-      const picked =
-        pick.kind === "local"
-          ? hostScopeMocks.hosts?.find((host) => host.hostId === pick.hostId)
-          : undefined;
-      return picked === undefined
-        ? caseScope()
-        : scopeOn(picked, picked.hostId);
-    },
+    usePersonalHostScope,
+    // The per-machine view's scope; its pool default has its own suite
+    // (`use-personal-host-scope.test.tsx`), so here it is the same fixture.
+    usePersonalComputerScope: usePersonalHostScope,
   };
 });
 
@@ -3145,6 +3161,8 @@ describe("<ProvidersSettingsPanel />", () => {
     hostScopeMocks.hostId = "host-a";
     hostScopeMocks.host = undefined;
     hostScopeMocks.hosts = undefined;
+    providerMocks.listReads = 0;
+    cloud.withoutComputer = false;
     // Reset alongside the rest: a test that pins an unusable status would
     // otherwise leave every later one scoped to a host with no client.
     hostScopeMocks.status = undefined;
@@ -4630,6 +4648,27 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(screen.queryByText(/The host may need to be updated/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Report issue" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Connect a computer" }),
+    ).toBeNull();
+  });
+
+  it("shows one Connect a computer button and reads no providers when Traycer cloud has no computer to read", () => {
+    cloud.withoutComputer = true;
+    hostScopeMocks.host = null;
+
+    render(
+      <TooltipProvider>
+        <ProvidersSettingsPanel />
+      </TooltipProvider>,
+    );
+
+    expect(
+      screen.getAllByRole("button", { name: "Connect a computer" }),
+    ).toHaveLength(1);
+    expect(screen.queryByText(HOST_UNSUPPORTED_MESSAGE)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(providerMocks.listReads).toBe(0);
   });
 
   describe("Reset provider settings", () => {

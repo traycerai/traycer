@@ -1,6 +1,5 @@
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { sandboxFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
-import { useSandboxReadsEnabled } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useHostBinding } from "@/lib/host";
 import { sandboxQueryKeys } from "@/lib/query-keys";
@@ -24,7 +23,7 @@ export function useSandboxEnd(
 ): UseQueryResult<SandboxEnd | null> {
   const auth = useHostBinding()?.auth ?? null;
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
-  const readsEnabled = useSandboxReadsEnabled();
+  const readsEnabled = useAuthStore((s) => s.status === "signed-in");
   return useQuery<SandboxEnd | null>(
     auth === null
       ? {

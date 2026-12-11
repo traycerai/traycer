@@ -17,7 +17,17 @@ import {
   useUsageOwnerControl,
   type UsageOwnerControl,
 } from "@/hooks/usage-analytics/use-usage-owner-control";
-import { useHostClient, type HostRpcRegistry } from "@/lib/host";
+import {
+  POOL_HOST_ID,
+  POOL_HOST_LABEL,
+} from "@traycer-clients/shared/host-client/host-directory";
+import {
+  useHostBinding,
+  useHostClient,
+  type HostRpcRegistry,
+} from "@/lib/host";
+import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -45,8 +55,10 @@ import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
  * unable to describe the number the inner one produced.
  *
  * It still reads through a host CLIENT - every RPC does - but that transport
- * comes from the APP-WIDE active host, not from the sidebar's host-group
- * picker. The two are different questions, and conflating them was a real
+ * is the peer that SERVES THE APP, not the sidebar's host-group picker: the
+ * app-wide computer while one serves, Traycer cloud while the cloud does, so
+ * the account's usage shows with no computer at all (`host.usage.summary` is
+ * `addressed-peer`). The two are different questions, and conflating them was a real
  * defect: the picker's pick is remembered across sections, so choosing an
  * unreachable or since-removed host under the Host group left
  * `HostScopeGate` hiding this account-level dashboard behind that host's
@@ -62,8 +74,18 @@ import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
  * on.
  */
 export function UsageSettingsPanel(): ReactNode {
-  const activeHostId = useAddressableHostId();
-  const client = useHostClient();
+  const addressableHostId = useAddressableHostId();
+  const poolServes = useServingPeerHostId() === POOL_HOST_ID;
+  const activeHostId = poolServes ? POOL_HOST_ID : addressableHostId;
+  const surfaceClient = useHostClient();
+  const binding = useHostBinding();
+  const client = useMemo(
+    () =>
+      poolServes
+        ? resolveNamedHostClient(binding, POOL_HOST_ID)
+        : surfaceClient,
+    [binding, poolServes, surfaceClient],
+  );
   const scope = useAccountHostScope();
   // Names come from the scope's merged host model - the union of the runtime
   // directory and the account's registry (see SETTINGS.md's "One host
@@ -123,7 +145,9 @@ export function UsageSettingsPanel(): ReactNode {
         client={client}
         hostNames={hostNames}
         activeHostId={activeHostId}
-        activeHostLabel={scope.activeHost?.name ?? "this host"}
+        activeHostLabel={
+          poolServes ? POOL_HOST_LABEL : (scope.activeHost?.name ?? "this host")
+        }
         hostsResolving={scope.isLoading}
       />
     </SettingsPanelShell>
@@ -149,11 +173,11 @@ function UsageSettingsPanelBody(props: {
   /** The host lists are still in flight, so a null active host is not yet an answer. */
   readonly hostsResolving: boolean;
 }): ReactNode {
-  // Checked BEFORE `support`, because with no active host `support` is
-  // permanently `null` - there is no host to hand shake with, so the pending
-  // branch below could never resolve and would spin forever. This section is
-  // reachable on a fresh install, so that state is genuinely reachable and
-  // needs a terminal answer, which is what
+  // Checked BEFORE `support`, because with nothing serving `support` is
+  // permanently `null` - there is no peer to hand shake with, so the pending
+  // branch below could never resolve and would spin forever. Reached only
+  // when neither a computer nor Traycer cloud serves the app (a build with no
+  // cloud and no computer yet), which needs a terminal answer, as
   // `HostScopeGate`'s own empty branch used to provide here.
   if (props.activeHostId === null && !props.hostsResolving) {
     return (

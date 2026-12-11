@@ -11,7 +11,7 @@ import { useRunnerHostControllerStatusQuery } from "@/hooks/runner/use-runner-ho
 import { HOST_NOT_SERVICE_RUN_CODE } from "@traycer-clients/shared/platform/host-service-notices";
 import { settledEnsureFailure } from "@/lib/host/host-ensure-failure";
 import { useRegisteredHosts } from "@/hooks/auth/use-registered-hosts-query";
-import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
+import { useDerivedEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostLeases } from "@/hooks/host/use-host-lease";
 import { useSelectionAuthorityAttached } from "@/hooks/host/use-selection-authority-attached";
 import { useNowMs } from "@/components/settings/panels/host-settings-panel-hooks";
@@ -196,7 +196,7 @@ export function useHostOptions(): HostOptions {
   // of a directory round trip. That distinction is P4.2's, written at the
   // hook - narrators take this one, gates take that one - and this file is a
   // narrator in all four of its consumers.
-  const activeHostId = useEffectiveHostId();
+  const activeHostId = useDerivedEffectiveHostId();
   // A minute: this clock only feeds relative-time labels, which are allowed to
   // be up to a tick behind. Nothing here holds a gate on it.
   const nowMs = useNowMs(HOST_OPTION_LABEL_TICK_MS, true);

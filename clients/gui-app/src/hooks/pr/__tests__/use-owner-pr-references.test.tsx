@@ -23,6 +23,7 @@ const methodSupport = vi.hoisted<{
 }>(() => ({ current: "unknown" }));
 vi.mock("@/lib/host/stream-runtime-context", () => ({
   useStreamMethodSupportFor: () => methodSupport.current,
+  useStreamComputerNeededFor: () => false,
 }));
 
 const subscriptionResult = vi.hoisted(() => ({

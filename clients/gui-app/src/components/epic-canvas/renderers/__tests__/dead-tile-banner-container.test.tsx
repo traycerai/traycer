@@ -121,6 +121,7 @@ const MOCK_HOST_CLIENT = {
 };
 const MOCK_HOST_DIRECTORY = {
   onChange: () => ({ dispose() {} }),
+  getLocalHostId: () => null,
   findById: (hostId: string) => (hostId === POOL_HOST_ID ? poolEntry : null),
 };
 const WINDOW_COMPUTER = {

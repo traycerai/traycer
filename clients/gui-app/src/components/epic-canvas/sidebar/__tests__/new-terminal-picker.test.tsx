@@ -70,7 +70,6 @@ import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtu
 
 const sandboxInputs = vi.hoisted(() => ({
   catalogue: null as SandboxCatalogue | null,
-  controlUnavailable: null as string | null,
 }));
 const hostOptionsInputs = vi.hoisted(() => ({
   hosts: null as HostScopeOption[] | null,
@@ -95,9 +94,6 @@ vi.mock(
     }),
   }),
 );
-vi.mock("@/hooks/sandboxes/use-sandbox-control-unavailable-reason", () => ({
-  useSandboxControlUnavailableReason: () => sandboxInputs.controlUnavailable,
-}));
 vi.mock("@/hooks/sandboxes/use-sandbox-defaults", () => ({
   useSandboxDefaultsLookup: () => () => null,
 }));
@@ -304,13 +300,22 @@ vi.mock("@/hooks/host/use-effective-host-id", async (importOriginal) => {
       const effectiveHostId = actual.useEffectiveHostId();
       return hasActiveTestSelectionAuthority() ? effectiveHostId : "host-1";
     },
+    useDerivedEffectiveHostId: () => {
+      const effectiveHostId = actual.useEffectiveHostId();
+      return hasActiveTestSelectionAuthority() ? effectiveHostId : "host-1";
+    },
   };
 });
 
 vi.mock("@/lib/host", async () => ({
   ...(await vi.importActual<typeof import("@/lib/host")>("@/lib/host")),
   useHostBinding: () => ({
-    directory: { refresh: refreshDirectory, selectById },
+    directory: {
+      refresh: refreshDirectory,
+      selectById,
+      onChange: () => ({ dispose() {} }),
+      getLocalHostId: () => null,
+    },
   }),
 }));
 
@@ -450,7 +455,6 @@ describe("<NewTerminalPicker />", () => {
     stubLoadedBindings();
     staged.staging = null;
     sandboxInputs.catalogue = null;
-    sandboxInputs.controlUnavailable = null;
     hostOptionsInputs.hosts = null;
     sandboxWake.pick.mockReset();
     sandboxDirectoryReady = true;
@@ -549,12 +553,8 @@ describe("<NewTerminalPicker />", () => {
     expect(screen.getByTestId("new-terminal-picker-popover")).toBeDefined();
   });
 
-  it.each([
-    { name: "no stage or New rows", mobile: false },
-    { name: "staging mobile", mobile: true },
-  ])("disables New terminal on the pool with $name", ({ mobile }) => {
+  it("disables New terminal on the pool with no stage or New rows", () => {
     mountTestSelectionAuthority({ hosts: [] });
-    if (mobile) sandboxInputs.controlUnavailable = "staging-mobile";
     const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");
     renderWithClient(
       <TooltipProvider>

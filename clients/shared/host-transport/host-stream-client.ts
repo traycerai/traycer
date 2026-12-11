@@ -2,6 +2,7 @@ import type {
   SchemaVersion,
   VersionedStreamRpcRegistry,
 } from "@traycer/protocol/framework/versioned-stream-rpc";
+import type { IncompatibilityUpgradeGuidance } from "@traycer/protocol/framework/index";
 import type { IStreamClient } from "./i-stream-client";
 import type { StreamMethodSupport } from "./ws-stream-client";
 import type { AvailabilityRecoveryKind } from "./availability-recovery-kind";
@@ -157,6 +158,15 @@ export interface IHostStreamClient<
   ): StreamMethodSupport;
   /** Notified whenever any method's `getMethodSupport` result changes. */
   subscribeMethodSupport(listener: () => void): () => void;
+  /**
+   * Which side has to update before this connection can serve `method`, read
+   * off the same evidence as `getMethodSupport`. `null` while the method is
+   * served or nothing is known. Absent where the transport cannot say:
+   * `RemoteStreamClient` answers it, `WsStreamClient` does not.
+   */
+  getMethodUpgradeGuidance?<Method extends keyof Registry & string>(
+    method: Method,
+  ): IncompatibilityUpgradeGuidance | null;
   /**
    * Learned wire schema version for the connected host, keyed by stream
    * method name. `null` until a handshake or remote `openAck` supplies enough

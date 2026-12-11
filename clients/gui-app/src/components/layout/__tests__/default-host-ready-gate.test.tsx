@@ -1526,8 +1526,11 @@ describe("<HostReadyGate />", () => {
               "offline",
             );
             syncAuthorityStore(authority);
-            expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
-            expect(screen.getByTestId("window-host-modal")).toBeTruthy();
+            expect(
+              screen
+                .getByTestId("window-host-startup-card")
+                .getAttribute("data-cause"),
+            ).toBe("no-usable-host");
             expect(screen.getByText("No host is available")).toBeTruthy();
           }
 
@@ -1580,6 +1583,7 @@ describe("<HostReadyGate />", () => {
         hasBeenReady: true,
         hasLocalHost: false,
       });
+      expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
       expect(screen.queryByTestId("window-host-modal")).toBeNull();
 
       const publishLostComputer = (
@@ -1605,8 +1609,11 @@ describe("<HostReadyGate />", () => {
           .getAttribute("data-cause"),
       ).toBe("cold-start");
       publishLostComputer("offline", 3);
-      expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
-      expect(screen.getByTestId("window-host-modal")).toBeTruthy();
+      expect(
+        screen
+          .getByTestId("window-host-startup-card")
+          .getAttribute("data-cause"),
+      ).toBe("no-usable-host");
       expect(screen.getByText("No host is available")).toBeTruthy();
 
       applyAuthoritySnapshot({
@@ -1621,6 +1628,7 @@ describe("<HostReadyGate />", () => {
       });
       act(() => setReadiness({ kind: "ready" }));
 
+      expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
       expect(screen.queryByTestId("window-host-modal")).toBeNull();
       expect(screen.getByRole("main").textContent).toBe("app");
     });
@@ -1635,6 +1643,7 @@ describe("<HostReadyGate />", () => {
           hasBeenReady: true,
           hasLocalHost: false,
         });
+        expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
         expect(screen.queryByTestId("window-host-modal")).toBeNull();
 
         loseAuthorityPeer(
@@ -1835,8 +1844,11 @@ describe("<HostReadyGate />", () => {
             expect(authority.engine.snapshot().noPeerPresentation).toBe(
               "offline",
             );
-            expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
-            expect(screen.getByTestId("window-host-modal")).toBeTruthy();
+            expect(
+              screen
+                .getByTestId("window-host-startup-card")
+                .getAttribute("data-cause"),
+            ).toBe("no-usable-host");
             expect(screen.getByText("No host is available")).toBeTruthy();
           }
 
@@ -1896,6 +1908,7 @@ describe("<HostReadyGate />", () => {
         expect(authority.engine.snapshot().effectiveHostId).toBeNull();
         expect(authority.engine.snapshot().noPeerPresentation).toBeNull();
         syncAuthorityStore(authority);
+        expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
         expect(screen.queryByTestId("window-host-modal")).toBeNull();
         expect(screen.getByRole("main").textContent).toBe("app");
 
@@ -1914,6 +1927,7 @@ describe("<HostReadyGate />", () => {
           kind: "computer",
           hostId: computerHostId,
         });
+        expect(screen.queryByTestId("window-host-startup-card")).toBeNull();
         expect(screen.queryByTestId("window-host-modal")).toBeNull();
       } finally {
         authority.dispose();
@@ -2019,7 +2033,7 @@ describe("<HostReadyGate />", () => {
       expect(screen.getByTestId("local-host-removed-reinstall")).toBeTruthy();
     });
 
-    it("E: AFTER the gate latches, the modal narrates and is NOT suppressed", () => {
+    it("E: AFTER the gate latches, the window narrator draws its card and is NOT suppressed", () => {
       // THE ZERO CASE, and the reason the assertions above count narrators
       // instead of asserting two absences.
       //
@@ -2043,15 +2057,11 @@ describe("<HostReadyGate />", () => {
       expect(
         screen.queryByTestId("host-ready-gate-provisioning-error"),
       ).toBeNull();
-      // ...so the modal must be speaking, and the app stays mounted behind it.
-      expect(screen.getByTestId("window-host-modal")).toBeTruthy();
-      // By TEXT, not by `getByRole("main")`, and the reason is worth keeping:
-      // this modal is a Radix `modal` dialog, so it marks everything outside
-      // itself `aria-hidden` and the app's `<main>` stops being reachable by
-      // role. It is still mounted - which is the claim - and a role query here
-      // fails for a reason that has nothing to do with the latch. The first
-      // draft of this assertion did exactly that.
-      expect(screen.getByText("app")).toBeTruthy();
+      // ...so the narrator must be speaking, and the app stays mounted behind
+      // its card, which is not a dialog and hides nothing.
+      expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
+      expect(screen.queryByTestId("window-host-modal")).toBeNull();
+      expect(screen.getByRole("main").textContent).toBe("app");
     });
 
     /**
@@ -2100,8 +2110,8 @@ describe("<HostReadyGate />", () => {
       const info = vi.spyOn(appLogger, "info");
       info.mockClear();
       applyEmptyFleet();
-      // Case E's state: post-latch, the gate draws no card and the modal is the
-      // sole narrator. It did not stand down, so it must not claim to have.
+      // Case E's state: post-latch, the gate draws no card and the window
+      // narrator's card is the sole narrator. It did not stand down, so it must not claim to have.
       renderGateWithModal(
         { kind: "provisioning-error" },
         { ...PRESENTATION, provisioningError: new Error("bootstrap exited 1") },
@@ -2110,9 +2120,9 @@ describe("<HostReadyGate />", () => {
       );
 
       // The premise, asserted rather than assumed: this arm is only meaningful
-      // while the modal is actually on screen. If it were absent the "no log"
-      // assertion would pass for the wrong reason.
-      expect(screen.getByTestId("window-host-modal")).toBeTruthy();
+      // while the narrator's card is actually on screen. If it were absent the
+      // "no log" assertion would pass for the wrong reason.
+      expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
       expect(
         info.mock.calls.filter((call) => call[0].includes("stood down")),
       ).toEqual([]);

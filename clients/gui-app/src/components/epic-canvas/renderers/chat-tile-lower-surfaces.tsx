@@ -62,6 +62,10 @@ import {
   type ChatComposerSubmitInput,
 } from "@/components/chat/composer/chat-composer";
 import { ChatComposerBannerPortalProvider } from "@/components/chat/composer/chat-composer-banner-portal";
+import {
+  ComposerCompositionContext,
+  useChatTileComposition,
+} from "@/components/chat/composer/composer-composition";
 import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
 import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
 import { useKeyboardFocusLayoutWithin } from "@/hooks/ui/use-keyboard-focus-layout";
@@ -1219,6 +1223,21 @@ function interviewAnswerable(access: {
   return access.canAct && access.messageInput;
 }
 
+/** Keep an in-progress word in the editor before pool actions replace it. */
+function poolCompositionPolicy(
+  showPoolActions: boolean,
+  composing: boolean,
+): {
+  readonly heldForComposition: boolean;
+  readonly poolActionsReplaceComposer: boolean;
+} {
+  const heldForComposition = showPoolActions && composing;
+  return {
+    heldForComposition,
+    poolActionsReplaceComposer: showPoolActions && !heldForComposition,
+  };
+}
+
 function ComposerSurface(props: {
   readonly model: ComposerSurfaceModel;
   readonly layout: ComposerSurfaceLayout;
@@ -1231,6 +1250,8 @@ function ComposerSurface(props: {
   const footerBlocksComposer = useContext(
     ChatSandboxFooterBlocksComposerContext,
   );
+  const composition = useChatTileComposition();
+  const { composing } = composition;
   // Before the snapshot the pre-content body says the state line instead.
   const hideComposer = composerSlotHidden(
     model,
@@ -1243,12 +1264,22 @@ function ComposerSurface(props: {
     hideComposer,
     stateLine,
   );
+  // A word the keyboard is still composing reaches the draft only when it is
+  // finished, and removing the editor before then drops it: the box stays,
+  // unable to send, until the word is in.
+  const { heldForComposition, poolActionsReplaceComposer } =
+    poolCompositionPolicy(showPoolActions, composing);
   useStartupKeysDropUnlessComposer(
     model,
-    composerSlotOpen(hideComposer, stateLine, showPoolActions),
+    composerSlotOpen(hideComposer, stateLine, poolActionsReplaceComposer),
   );
   if (hideComposer) return null;
-  const standIn = composerStandIn(model, layout, stateLine, showPoolActions);
+  const standIn = composerStandIn(
+    model,
+    layout,
+    stateLine,
+    poolActionsReplaceComposer,
+  );
   if (standIn !== null) return standIn;
   // The escape hatch stacks ABOVE the card/composer rather than replacing
   // either: a stuck block can coexist with an answerable one, and the composer
@@ -1273,6 +1304,18 @@ function ComposerSurface(props: {
   // connects flush underneath.
   const belowSpacing: ChatLowerSurfaceTopSpacing =
     escapeHatch === null ? layout.topSpacing : "connected";
+  function renderComposer(topSpacing: ChatLowerSurfaceTopSpacing): ReactNode {
+    return (
+      <ComposerCompositionContext value={composition.report}>
+        <LiveChatComposer
+          model={model}
+          topSpacing={topSpacing}
+          hasPendingApprovals={model.hasPendingApprovals}
+          heldForComposition={heldForComposition}
+        />
+      </ComposerCompositionContext>
+    );
+  }
   // A bot's simple question stands above the message box, as its approvals
   // do, so the person can write to the bot instead of picking.
   if (courierQuestion !== null) {
@@ -1283,11 +1326,7 @@ function ComposerSurface(props: {
           {courierQuestion}
         </ComposerSlotShell>
         {model.access.messageInput ? (
-          <LiveChatComposer
-            model={model}
-            topSpacing="connected"
-            hasPendingApprovals={model.hasPendingApprovals}
-          />
+          renderComposer("connected")
         ) : (
           <AgentChatNotice
             topSpacing="connected"
@@ -1373,21 +1412,11 @@ function ComposerSurface(props: {
   return (
     <>
       {escapeHatch}
-      <LiveChatComposer
-        model={model}
-        topSpacing={belowSpacing}
-        hasPendingApprovals={model.hasPendingApprovals}
-      />
+      {renderComposer(belowSpacing)}
     </>
   );
 }
 
-/**
- * Text typed while the window started is for this tile's composer only: once
- * the chat has loaded, anything else in the composer's place drops it.
- * `slotOpen` is whether the slot is neither hidden nor taken by a state line
- * or pool actions; the rest of the composer's substitutes are read here.
- */
 /** The slot is neither hidden nor taken by a state line or pool actions. */
 function composerSlotOpen(
   hidden: boolean,
@@ -1397,6 +1426,7 @@ function composerSlotOpen(
   return !hidden && stateLine === null && !showPoolActions;
 }
 
+/** Drop startup keys when the loaded tile does not show its composer. */
 function useStartupKeysDropUnlessComposer(
   model: ComposerSurfaceModel,
   slotOpen: boolean,
@@ -1649,6 +1679,8 @@ function PoolChatActions(props: {
       surfaceKey={JSON.stringify([currentEpicId, ownerHostId, nodeId])}
       watchPlacement={null}
       originatingChatHostId={ownerHostId}
+      releaseNamedHostOnConnect={null}
+      afterSandboxReady={null}
       place={(hostId) => {
         const tabs = useEpicCanvasStore.getState();
         if (
@@ -1746,12 +1778,17 @@ function LiveChatComposer(props: {
   readonly model: ComposerSurfaceModel;
   readonly topSpacing: ChatLowerSurfaceTopSpacing;
   readonly hasPendingApprovals: boolean;
+  /** Kept only to finish a word while its chat's computer is unavailable. */
+  readonly heldForComposition: boolean;
 }) {
   const { model } = props;
   const tabHostId = useTabHostId();
   const sandboxSays = useContext(ChatSandboxLineContext);
   const focusLayout = useContext(ComposerFocusLayoutContext);
-  const sendGate = composerSendGate(model, useTileChatTitleKind());
+  const chatKind = useTileChatTitleKind();
+  const sendGate = props.heldForComposition
+    ? { disabled: true, hint: null }
+    : composerSendGate(model, chatKind);
   const chatId = model.composer.nodeId;
   const editingQueuedMessage = model.queue.editingItem !== null;
   const replyKey = useMemo(

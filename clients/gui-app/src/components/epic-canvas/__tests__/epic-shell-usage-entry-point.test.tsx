@@ -212,6 +212,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 const effectiveHostId = vi.hoisted(() => ({ current: "" }));
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => effectiveHostId.current,
+  useDerivedEffectiveHostId: () => effectiveHostId.current,
 }));
 
 // Threw until the stream-factory override was deleted and `EpicSessionProvider`

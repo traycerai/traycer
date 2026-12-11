@@ -178,6 +178,7 @@ vi.mock(
 
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => hostState.id,
+  useDerivedEffectiveHostId: () => hostState.id,
 }));
 
 vi.mock("@/hooks/host/use-selection-authority-attached", () => ({
@@ -2376,7 +2377,7 @@ describe("<TestEpicSessionTab />", () => {
     expect(presentations.some((p) => p?.kind === "ready")).toBe(false);
   });
 
-  it("bounds a re-point that never snapshots and returns to the original host", async () => {
+  it("fails a re-point that never snapshots at its deadline, keeps the slow candidate trying, and returns to the original host", async () => {
     vi.useFakeTimers();
     try {
       const streams: ControlledEpicStream[] = [];
@@ -2429,16 +2430,21 @@ describe("<TestEpicSessionTab />", () => {
         await vi.advanceTimersByTimeAsync(15_000);
       });
       const failed = presentations.at(-1);
-      expect(failed?.kind).toBe("failed");
-      expect(failed?.targetHostId).toBe("host-b");
-      expect(failed?.originalHostId).toBe("host-a");
+      if (failed?.kind !== "failed")
+        throw new Error("expected a failed re-point");
+      expect(failed.targetHostId).toBe("host-b");
+      expect(failed.originalHostId).toBe("host-a");
+      // Only slow, not refused: the candidate keeps trying behind the failure.
+      expect(failed.successorPending).toBe(true);
       expect(streams[0].closeCount).toBe(0);
-      expect(streams[1].closeCount).toBe(1);
+      expect(streams[1].closeCount).toBe(0);
 
       act(() => {
-        failed?.openOnOriginalHost();
+        failed.openOnOriginalHost();
       });
       expect(presentations.at(-1)?.kind).toBe("ready");
+      expect(streams[0].closeCount).toBe(0);
+      expect(streams[1].closeCount).toBe(1);
     } finally {
       vi.useRealTimers();
     }
@@ -4383,24 +4389,29 @@ describe("<TestEpicSessionTab />", () => {
 
       // Let that re-point hang past the deadline, so the user is looking at
       // a genuine `failed` presentation - naming the effective host, not the
-      // dead create host - when they press Retry again.
+      // dead create host - when they press Retry again. The slow candidate
+      // keeps trying behind it.
       await act(async () => {
         await vi.advanceTimersByTimeAsync(15_000);
       });
       const failed = presentations.at(-1);
-      expect(failed?.kind).toBe("failed");
-      expect(failed?.targetHostId).toBe("host-a");
-      expect(streams[1].closeCount).toBe(1);
+      if (failed?.kind !== "failed")
+        throw new Error("expected a failed re-point");
+      expect(failed.targetHostId).toBe("host-a");
+      expect(failed.successorPending).toBe(true);
+      expect(streams[1].closeCount).toBe(0);
       // The original create-host session is untouched by the failed re-point.
       expect(seenHandles.at(-1)).toBe(seenHandles[0]);
 
       // Second Retry, invoked from the `failed` presentation the way a user
       // would after seeing the failure. The seed is already gone, so this
-      // re-attempts the same effective host - and this time it succeeds.
+      // replaces the slow candidate with a new attempt on the same effective
+      // host - and this time it succeeds.
       act(() => {
-        failed?.retry();
+        failed.retry();
       });
       expect(streams).toHaveLength(3);
+      expect(streams[1].closeCount).toBe(1);
       act(() => {
         deliverSnapshot(streams[2], "room-a");
       });

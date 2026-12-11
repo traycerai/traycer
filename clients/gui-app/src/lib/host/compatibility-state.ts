@@ -21,7 +21,8 @@ import type { HostBusyBreakdown } from "@traycer/protocol/host/status/index";
 import { useHostQueryWithResponseMap } from "@/hooks/host/use-host-query";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
-import { useHostClient } from "@/lib/host/runtime";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { useDerivedEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { queryKeys } from "@/lib/query-keys";
 import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
 
@@ -267,7 +268,10 @@ export function useHostCompatibility(): HostCompatibility {
 }
 
 export function useHostCompatibilityProbe(): HostCompatibility {
-  const client = useHostClient();
+  // The derivation's computer, serving or not: this verdict is selection
+  // evidence about the authority's own pick (D13/C4), while the app-wide
+  // host follows only the computer that serves.
+  const client = useHostClientForHostId(useDerivedEffectiveHostId());
   // The same host id the query key is built from, read the same way
   // `useHostQuery` reads it, so the anchor can never be recorded against a
   // different host than the one whose cache slot the answer lands in.

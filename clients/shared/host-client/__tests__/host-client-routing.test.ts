@@ -85,11 +85,29 @@ interface Harness {
   hostIdsSent(): string[];
 }
 
+type RoutingHandlers = ConstructorParameters<
+  typeof MockHostMessenger<typeof registry>
+>[0]["handlers"];
+
+interface RoutingShape {
+  readonly pool: HostDirectoryEntry | null;
+  readonly servingPeer: HostDirectoryEntry | null;
+}
+
 function buildHarness(
-  handlers: ConstructorParameters<
-    typeof MockHostMessenger<typeof registry>
-  >[0]["handlers"],
+  handlers: RoutingHandlers,
   selectedHostId: string | null,
+): Harness {
+  return buildHarnessWithRouting(handlers, selectedHostId, {
+    pool: poolEntry,
+    servingPeer: null,
+  });
+}
+
+function buildHarnessWithRouting(
+  handlers: RoutingHandlers,
+  selectedHostId: string | null,
+  shape: RoutingShape,
 ): Harness {
   const messenger = new MockHostMessenger<typeof registry>({
     registry,
@@ -108,9 +126,12 @@ function buildHarness(
     requestCoordinator: null,
     findHostById: (hostId) => directory.get(hostId) ?? null,
     routing: {
-      plan: createHostRpcTierPlan(poolEntry),
+      plan: createHostRpcTierPlan(shape.pool),
       selectedHostId: () => selectedHostId,
-      serving: () => NO_SERVING_PEER_DECISION,
+      serving: () => ({
+        ...NO_SERVING_PEER_DECISION,
+        servingPeer: shape.servingPeer,
+      }),
     },
   });
   const user = createAuthenticatedUserFixture(undefined);
@@ -207,7 +228,7 @@ describe("HostClient routing", () => {
       client
         .createRequesterForHostId(poolEntry.hostId)
         .request("agent.sendMessage", {}),
-    ).rejects.toMatchObject({ code: "E_HOST_UNSUPPORTED" });
+    ).rejects.toMatchObject({ code: "E_COMPUTER_NEEDED" });
     expect(messenger.calls).toEqual([]);
   });
 
@@ -219,6 +240,28 @@ describe("HostClient routing", () => {
       code: "RPC_ERROR",
       requestId: "client-preflight",
     });
+    expect(messenger.calls).toEqual([]);
+  });
+
+  it("refuses a target-host call from a requester bound to no host, while the pool serves, as E_COMPUTER_NEEDED and sends nothing", async () => {
+    const { client, messenger } = buildHarnessWithRouting(okHandlers, null, {
+      pool: poolEntry,
+      servingPeer: poolEntry,
+    });
+    await expect(
+      client.createRequesterForHostId(null).request("agent.sendMessage", {}),
+    ).rejects.toMatchObject({ code: "E_COMPUTER_NEEDED" });
+    expect(messenger.calls).toEqual([]);
+  });
+
+  it("keeps the no-host preflight error when the build has no pool", async () => {
+    const { client, messenger } = buildHarnessWithRouting(okHandlers, null, {
+      pool: null,
+      servingPeer: poolEntry,
+    });
+    await expect(
+      client.createRequesterForHostId(null).request("agent.sendMessage", {}),
+    ).rejects.toMatchObject({ code: "RPC_ERROR" });
     expect(messenger.calls).toEqual([]);
   });
 
