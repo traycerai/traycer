@@ -33,8 +33,6 @@ interface WindowBinding {
  * they are not committed onto this session, so they change none either. A
  * window is bound to an account by loading its records under the current
  * admission, and stays bound until it loads another's or closes.
- * A WAL hold refreshes the view so records disappear and must be loaded
- * again, while the write admission survives to authorize held edits.
  *
  * - A write is accepted only when it was made under the current admission,
  *   from a window bound under it to the session's account, so a copy from a
@@ -47,7 +45,6 @@ interface WindowBinding {
 export class DesktopStateAdmissions {
   private readonly session: DesktopStateAdmissionSession;
   private admission: DesktopStateAdmission;
-  private receiptFor: ((accountId: string) => string | null) | null = null;
   private readStagingCutoffs: (() => StagingCutoffs | null) | null = null;
   private readonly bindings = new Map<string, WindowBinding>();
   private readonly listeners = new Set<
@@ -75,11 +72,7 @@ export class DesktopStateAdmissions {
     session.on("change", this.onSessionChange);
   }
 
-  trackRetirementReceipts(
-    read: (accountId: string) => string | null,
-    readStagingCutoffs: () => StagingCutoffs | null,
-  ): void {
-    this.receiptFor = read;
+  trackStagingCutoffs(readStagingCutoffs: () => StagingCutoffs | null): void {
     this.readStagingCutoffs = readStagingCutoffs;
   }
 
@@ -113,14 +106,11 @@ export class DesktopStateAdmissions {
   }
 
   private advance(fields: Omit<DesktopStateAdmission, "admissionId">): void {
-    const receipt =
-      fields.accountId === null ? null : this.receiptFor?.(fields.accountId);
     this.admission = {
       ...(this.admission.clearRevision === undefined
         ? {}
         : { clearRevision: this.admission.clearRevision }),
       ...fields,
-      ...(typeof receipt === "string" ? { retirementReceipt: receipt } : {}),
       admissionId: this.admission.admissionId + 1,
     };
     const admission = this.current();
@@ -128,23 +118,14 @@ export class DesktopStateAdmissions {
   }
 
   current(): DesktopStateAdmission {
-    const { accountId, retirementReceipt } = this.admission;
-    const receipt =
-      accountId === null || retirementReceipt !== undefined
-        ? null
-        : this.receiptFor?.(accountId);
-    const stamped =
-      typeof receipt === "string"
-        ? { ...this.admission, retirementReceipt: receipt }
-        : this.admission;
-    if (this.readStagingCutoffs === null) return stamped;
+    if (this.readStagingCutoffs === null) return this.admission;
     const cutoffs = this.readStagingCutoffs();
     return cutoffs !== null &&
       cutoffs.global === 0 &&
       Object.keys(cutoffs.accounts).length === 0 &&
       cutoffs.pendingAccounts === undefined
-      ? stamped
-      : { ...stamped, stagingCutoffs: cutoffs };
+      ? this.admission
+      : { ...this.admission, stagingCutoffs: cutoffs };
   }
 
   private writeAdmissionId(): number {

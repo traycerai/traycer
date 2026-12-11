@@ -1,7 +1,3 @@
-import {
-  EMPTY_RETIREMENT_HISTORY,
-  type CredentialRetirementHistory,
-} from "@traycer/protocol/config/credentials-wal";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -394,9 +390,6 @@ vi.mock("../../auth/file-token-store", () => ({
       if (!startupWiring.constructCredentialsStore) {
         throw new Error("stop-after-released-host-listener");
       }
-    }
-    readAccountRetirements(): Promise<CredentialRetirementHistory> {
-      return Promise.resolve(EMPTY_RETIREMENT_HISTORY);
     }
   },
 }));
