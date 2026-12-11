@@ -1059,10 +1059,10 @@ describe("useLandingComposerActions", () => {
     });
 
     it.each([
-      ["the captured pick", false],
-      ["a newer sibling pick", true],
+      ["consumes the captured pick", false],
+      ["preserves the newer sibling pick", true],
     ] as const)(
-      "consumes only %s after an ordinary desktop Send is delivered",
+      "on successful desktop Send, %s",
       async (_label, siblingChangesPick) => {
         const desktop = await openDesktopWindow();
         const accountId = "user-landing";
@@ -1076,20 +1076,34 @@ describe("useLandingComposerActions", () => {
         const capturedIntent = {
           entries: [
             {
-              kind: "local" as const,
-              workspacePath: "/tmp/landing-captured-pick",
-              repoIdentifier: null,
+              kind: "worktree" as const,
+              scripts: null,
+              workspacePath: "/repo/landing-worktree-pick",
+              repoIdentifier: { owner: "traycerai", repo: "traycer" },
               isPrimary: true,
+              branch: {
+                type: "new" as const,
+                name: "landing-captured-pick",
+                source: "main",
+                carryUncommittedChanges: false,
+              },
             },
           ],
         };
         const newerIntent = {
           entries: [
             {
-              kind: "local" as const,
-              workspacePath: "/tmp/landing-sibling-pick",
-              repoIdentifier: null,
+              kind: "worktree" as const,
+              scripts: null,
+              workspacePath: "/repo/landing-worktree-pick",
+              repoIdentifier: { owner: "traycerai", repo: "traycer" },
               isPrimary: true,
+              branch: {
+                type: "new" as const,
+                name: "landing-sibling-pick",
+                source: "main",
+                carryUncommittedChanges: false,
+              },
             },
           ],
         };

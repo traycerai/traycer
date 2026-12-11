@@ -318,7 +318,7 @@ interface WriteStreak {
 /** What an edit makes of the live record. */
 type RecordEditResult =
   | { readonly kind: "set"; readonly value: DesktopStateRecordValue }
-  | { readonly kind: "unchanged" | "acknowledged" }
+  | { readonly kind: "unchanged" }
   | { readonly kind: "refused"; readonly refusal: string };
 
 type RecordEdit = (value: DesktopStateRecordValue | null) => RecordEditResult;
@@ -4303,12 +4303,9 @@ export class DesktopStateService {
         applied = { outcome: changed ? "applied" : "unchanged" };
         break;
       }
-      case "acknowledged":
       case "unchanged":
         this.owe(unit, requestId, unit.editSeq);
-        applied = {
-          outcome: result.kind === "acknowledged" ? "applied" : "unchanged",
-        };
+        applied = { outcome: "unchanged" };
         break;
       case "refused":
         this.owe(unit, requestId, null);
