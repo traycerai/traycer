@@ -161,32 +161,31 @@ it("a handed-off forced update with no baked ML-DSA key fails before its update 
     "platform",
   );
   if (originalPlatform === undefined) throw new Error("no platform");
-  Object.defineProperty(process, "platform", {
-    ...originalPlatform,
-    value: "win32",
-  });
-  process.argv = [
-    process.execPath,
-    "traycer",
-    "--windows-host-stop-worker",
-    "77777777-7777-4777-8777-777777777777",
-  ];
-  vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-  vi.spyOn(process.stdout, "write").mockImplementation(() => true);
-
   const { config } = await import("../config");
   const originalMldsaKeys = config.hostTrustedMldsaPubkeys;
-  config.hostTrustedMldsaPubkeys = [];
-  const cgroupRelocationModule = await import("../host/cgroup-relocation");
-  const relocationSpy = vi
-    .spyOn(cgroupRelocationModule, "relocateOutOfHostCgroupIfNeeded")
-    .mockResolvedValue({ kind: "not-needed" });
-  const windowsHostStopModule = await import("../service/windows-host-stop");
-  const handoffSpy = vi
-    .spyOn(windowsHostStopModule, "handoffWindowsHostStop")
-    .mockResolvedValue(null);
 
   try {
+    Object.defineProperty(process, "platform", {
+      ...originalPlatform,
+      value: "win32",
+    });
+    process.argv = [
+      process.execPath,
+      "traycer",
+      "--windows-host-stop-worker",
+      "77777777-7777-4777-8777-777777777777",
+    ];
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    config.hostTrustedMldsaPubkeys = [];
+    const cgroupRelocationModule = await import("../host/cgroup-relocation");
+    const relocationSpy = vi
+      .spyOn(cgroupRelocationModule, "relocateOutOfHostCgroupIfNeeded")
+      .mockResolvedValue({ kind: "not-needed" });
+    const windowsHostStopModule = await import("../service/windows-host-stop");
+    const handoffSpy = vi
+      .spyOn(windowsHostStopModule, "handoffWindowsHostStop")
+      .mockResolvedValue(null);
     await import("../index");
 
     await expect(state.done.promise).resolves.toMatchObject({
