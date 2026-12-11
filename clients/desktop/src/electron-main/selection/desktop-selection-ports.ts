@@ -247,6 +247,10 @@ export class DesktopHostFleetSource implements HostFleetSource {
     personal: [],
     team: [],
   };
+  private readonly registryHostIds: Record<RegistryScope, readonly string[]> = {
+    personal: [],
+    team: [],
+  };
   private localHostId: string | null = null;
   /**
    * Monotonic refresh sequence (same-identity ordering). The generation stamp
@@ -378,6 +382,8 @@ export class DesktopHostFleetSource implements HostFleetSource {
       // ordinary fleet shift.
       this.rows.personal = [];
       this.rows.team = [];
+      this.registryHostIds.personal = [];
+      this.registryHostIds.team = [];
       this.localHostId = null;
       this.publish();
       void this.refresh();
@@ -545,6 +551,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
         null,
         { personal: [], team: [] },
         readAtMs,
+        null,
         null,
       );
       return this.fleetOutcome(generation, REGISTRY_SCOPES);
@@ -779,6 +786,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
         localHostId,
         admitted,
         readAtMs,
+        scoped,
         heldKeys,
       );
     } finally {
@@ -955,6 +963,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
     localHostId: string | null,
     scoped: ScopedRows,
     readAtMs: number,
+    observed: ScopedRows | null,
     heldKeys: Map<HostListItem, string | null> | null,
   ): void {
     if (this.disposed) return;
@@ -1007,6 +1016,11 @@ export class DesktopHostFleetSource implements HostFleetSource {
       }
       watermark.generation = generation;
       this.rows[scope] = scoped[scope] ?? [];
+      this.registryHostIds[scope] = (
+        observed?.[scope] ??
+        scoped[scope] ??
+        []
+      ).map((row) => row.hostId);
     }
     // The ID is fenced SEPARATELY from the rows: this refresh's row projection
     // can be the current one while the id it read before the fetch has since
@@ -1093,6 +1107,10 @@ export class DesktopHostFleetSource implements HostFleetSource {
       registryComplete: REGISTRY_SCOPES.every(
         (scope) => this.watermarks[scope].generation === generation,
       ),
+      registryHostIds:
+        generation === this.options.identity.current().generation
+          ? [...this.registryHostIds.personal, ...this.registryHostIds.team]
+          : [],
     };
     for (const listener of Array.from(this.listeners)) {
       listener(this.currentSnapshot);

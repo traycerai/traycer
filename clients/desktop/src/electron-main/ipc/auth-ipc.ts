@@ -54,7 +54,10 @@ import {
 } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
 import { validateAuthTokenIdentityAccessOnly } from "@traycer-clients/shared/auth/auth-validation";
 import { fetchRegisteredHostsUnpinned } from "@traycer-clients/shared/host-client/remote-fetcher";
-import { applyHostKeyPinsGuarded } from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  applyHostKeyPinsGuarded,
+  isHostKeyRowAdmitted,
+} from "@traycer-clients/shared/host-client/host-key-pin";
 import { updateHostVersionPolicyViaHttp } from "@traycer-clients/shared/host-client/host-version-policy-fetcher";
 import { deregisterHostViaHttp } from "@traycer-clients/shared/host-client/host-deregister-fetcher";
 import {
@@ -1211,7 +1214,16 @@ export function registerAuthIpc(bridge: RunnerIpcBridge): void {
       if (!isCurrent()) return { kind: "network-error" };
       return {
         kind: "ok",
-        response: { ...result.response, hosts: admitted.hosts },
+        response: {
+          ...result.response,
+          hosts: admitted.hosts.filter((host) =>
+            isHostKeyRowAdmitted(
+              host.hostId,
+              host.publicKey,
+              host.pqPublicKey ?? null,
+            ),
+          ),
+        },
       };
     },
   );

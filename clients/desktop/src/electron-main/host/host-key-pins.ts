@@ -125,6 +125,9 @@ export function installDesktopHostKeyPins(): void {
         };
         const incumbent = disk.pins[hostId];
         if (incumbent !== undefined) {
+          // An earlier rename may still owe a directory sync after a failed
+          // strict save. Equivalent durable content does not get rewritten.
+          await file.syncPendingStrict();
           current.pins[hostId] = incumbent;
           return incumbent;
         }
@@ -167,8 +170,10 @@ export function installDesktopHostKeyPins(): void {
         if (
           incumbent !== undefined &&
           sameHostStaticKey(hostId, incumbent.publicKey, publicKey)
-        )
+        ) {
+          await file.syncPendingStrict();
           return incumbent.pqPublicKey;
+        }
         disk.pqPins[hostId] = {
           publicKey: canonicalHostStaticKey(publicKey),
           pqPublicKey,
