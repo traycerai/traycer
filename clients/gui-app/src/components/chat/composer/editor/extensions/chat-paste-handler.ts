@@ -33,6 +33,7 @@ import { hasClaimableFileTransfer } from "@/lib/files/file-transfer-paths";
 
 import {
   isLeadingRange,
+  leadingTokenBefore,
   leadingTokenInDocument,
 } from "./slash-command-extension";
 import type { ComposerPickerStore } from "../../picker/composer-picker-store";
@@ -99,17 +100,18 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
       const validateAndPasteComposerContent = (
         view: EditorView,
         content: JsonContent,
+        removed: boolean,
       ): boolean => {
         const hashes = hashOnlyImageHashes(content);
         const hasPastedImageBytes = deps.getHasPastedImageBytes();
         if (hashes.length === 0 || hasPastedImageBytes === null) {
-          return pasteComposerContent(view, content);
+          return pasteComposerContent(view, content, removed);
         }
         const availableHashes = new Set(
           hashes.filter((hash) => hasPastedImageBytes(hash)),
         );
         if (availableHashes.size === hashes.length) {
-          return pasteComposerContent(view, content);
+          return pasteComposerContent(view, content, removed);
         }
         const filtered = filterUnavailablePastedImages(
           content,
@@ -117,14 +119,12 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
         );
         if (filtered.removedCount > 0) {
           showUnavailablePastedImageToast(filtered.removedCount);
-          const remaining = composerContentSlice(
-            view.state.schema,
-            filtered.content,
-          );
-          if (remaining !== null && !fragmentHasLeaf(remaining.content))
-            return true;
         }
-        return pasteComposerContent(view, filtered.content);
+        return pasteComposerContent(
+          view,
+          filtered.content,
+          removed || filtered.removedCount > 0,
+        );
       };
       const pasteWithValidatedImages = (
         view: EditorView,
@@ -138,6 +138,7 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
         // renders its b64 immediately and flips to a hash in place when its job
         // resolves. Chat passes a null ingest and inserts base64 nodes verbatim.
         let workingContent = content;
+        let removed = false;
         if (ingest !== null) {
           const images = collectPastedB64Images(content);
           if (images.length > 0) {
@@ -146,14 +147,7 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
               workingContent,
               outcomes,
             );
-            if (outcomes.every((outcome) => outcome.kind === "rejected")) {
-              const remaining = composerContentSlice(
-                view.state.schema,
-                workingContent,
-              );
-              if (remaining !== null && !fragmentHasLeaf(remaining.content))
-                return true;
-            }
+            removed = outcomes.some((outcome) => outcome.kind === "rejected");
           }
         }
         if (deps.preserveSlashAsText) {
@@ -163,17 +157,12 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
         }
         const capped = capPastedFileAttachments(view.state, workingContent);
         showTooManyFilesToast(capped.refusedNames);
-        return validateAndPasteComposerContent(view, capped.content);
+        return validateAndPasteComposerContent(view, capped.content, removed);
       };
       const pasteSliceWithValidatedImages = (
         view: EditorView,
         slice: Slice,
       ): boolean => {
-        const dispatchSlice = (sliceToDispatch: Slice): boolean => {
-          const tr = view.state.tr.replaceSelection(sliceToDispatch);
-          view.dispatch(tr.setMeta(COMPOSER_PASTE_META, true).scrollIntoView());
-          return true;
-        };
         // Landing only: native editor HTML (a plain Cmd+C of an image atom) also
         // serializes `data-b64content`. Run those base64 images through the SAME
         // in-place ingest as the structured path — keep them in the slice (fresh
@@ -181,6 +170,7 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
         // persist inline base64 that skips MIME/5MB/budget/pending/reconcile.
         const ingest = deps.getIngestPastedComposerImages();
         let workingSlice = slice;
+        let removed = false;
         if (ingest !== null) {
           const images = collectPastedB64ImagesFromFragment(slice.content);
           if (images.length > 0) {
@@ -193,11 +183,7 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
               slice.openStart,
               slice.openEnd,
             );
-            if (
-              outcomes.every((outcome) => outcome.kind === "rejected") &&
-              !fragmentHasLeaf(workingSlice.content)
-            )
-              return true;
+            removed = outcomes.some((outcome) => outcome.kind === "rejected");
           }
         }
         if (deps.preserveSlashAsText) {
@@ -220,13 +206,13 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
         const hashes = hashOnlyImageFragmentHashes(workingSlice.content);
         const hasPastedImageBytes = deps.getHasPastedImageBytes();
         if (hashes.length === 0 || hasPastedImageBytes === null) {
-          return dispatchSlice(workingSlice);
+          return dispatchPastedSlice(view, workingSlice, removed);
         }
         const availableHashes = new Set(
           hashes.filter((hash) => hasPastedImageBytes(hash)),
         );
         if (availableHashes.size === hashes.length) {
-          return dispatchSlice(workingSlice);
+          return dispatchPastedSlice(view, workingSlice, removed);
         }
         const filtered = filterUnavailablePastedImageSlice(
           workingSlice,
@@ -234,9 +220,12 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
         );
         if (filtered.removedCount > 0) {
           showUnavailablePastedImageToast(filtered.removedCount);
-          if (!fragmentHasLeaf(filtered.slice.content)) return true;
         }
-        return dispatchSlice(filtered.slice);
+        return dispatchPastedSlice(
+          view,
+          filtered.slice,
+          removed || filtered.removedCount > 0,
+        );
       };
       return [
         new Plugin({
@@ -510,24 +499,51 @@ function plainSlashFragment(fragment: Fragment, schema: Schema): Fragment {
   return Fragment.fromArray(nodes);
 }
 
-function pasteComposerContent(view: EditorView, content: JsonContent): boolean {
+function pasteComposerContent(
+  view: EditorView,
+  content: JsonContent,
+  removed: boolean,
+): boolean {
   const slice = composerContentSlice(view.state.schema, content);
   if (slice === null) return false;
-  const tr = view.state.tr.replaceSelection(
+  return dispatchPastedSlice(
+    view,
     normalizeSliceSoftBreaks(slice, view.state.schema),
+    removed,
   );
-  view.dispatch(tr.setMeta(COMPOSER_PASTE_META, true).scrollIntoView());
-  return true;
 }
 
-/** Empty block wrappers must not replace the selection after images are refused. */
-function fragmentHasLeaf(fragment: Fragment): boolean {
-  let found = false;
-  fragment.descendants((node) => {
-    if (node.isLeaf) found = true;
-    return !found;
-  });
-  return found;
+/** Refused clipboard content must not erase a selection when nothing survives. */
+function dispatchPastedSlice(
+  view: EditorView,
+  slice: Slice,
+  removed: boolean,
+): boolean {
+  const tr = view.state.tr.replaceSelection(slice);
+  if (removed) {
+    const before = view.state.doc.content;
+    const after = tr.doc.content;
+    const start = before.findDiffStart(after);
+    const ends = before.findDiffEnd(after);
+    if (start === null || ends === null) return true;
+    const end = Math.max(start, ends.b);
+    if (start === end) return true;
+    const survivingPositions: number[] = [];
+    tr.doc.nodesBetween(start, end, (node, pos) => {
+      if (survivingPositions.length > 0) return false;
+      if (
+        node.type.name === "slashCommand" &&
+        node.attrs.kind !== "skill" &&
+        leadingTokenBefore(tr.doc, pos) !== null
+      )
+        return false;
+      if (node.isLeaf || node.isAtom) survivingPositions.push(pos);
+      return survivingPositions.length === 0;
+    });
+    if (survivingPositions.length === 0) return true;
+  }
+  view.dispatch(tr.setMeta(COMPOSER_PASTE_META, true).scrollIntoView());
+  return true;
 }
 
 // Collect a landing paste's inline-base64 images in document order, as

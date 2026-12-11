@@ -312,6 +312,92 @@ describe("landing paste in-place pending nodes", () => {
     },
   );
 
+  it.each(["structured", "html"] as const)(
+    "preserves selected text when %s paste's inline image and over-cap files are refused",
+    (flavor) => {
+      mocks.draftImageStoreUnavailable = true;
+      const jobs: Array<Promise<void>> = [];
+      const { editor, unmount } = makeUnreadLandingEditor(jobs, null);
+      editor.commands.setContent(documentWithTwentyFiles());
+      editor.commands.setTextSelection({ from: 3, to: 6 });
+
+      pasteContent(editor, flavor, contentWithRefusedImageAndFiles(null));
+
+      expect(editor.state.doc.textBetween(3, 6)).toBe("cde");
+      expect(editor.state.doc.textContent).toBe("abcdefgh");
+      expect(fileAttachmentCount(editor)).toBe(20);
+      expect(imageSnapshots(editor)).toEqual([]);
+      expect(mocks.reportableErrorToast).toHaveBeenCalledWith(
+        "Couldn't attach 2 files.",
+        expect.anything(),
+        expect.anything(),
+      );
+      unmount();
+    },
+  );
+
+  it.each(["structured", "html"] as const)(
+    "pastes mixed text when %s paste's inline image and over-cap files are refused",
+    (flavor) => {
+      mocks.draftImageStoreUnavailable = true;
+      const jobs: Array<Promise<void>> = [];
+      const { editor, unmount } = makeUnreadLandingEditor(jobs, null);
+      editor.commands.setContent(documentWithTwentyFiles());
+      editor.commands.setTextSelection({ from: 3, to: 6 });
+
+      pasteContent(editor, flavor, contentWithRefusedImageAndFiles("PASTE"));
+
+      expect(editor.state.doc.textContent).toBe("abPASTEfgh");
+      expect(fileAttachmentCount(editor)).toBe(20);
+      expect(imageSnapshots(editor)).toEqual([]);
+      expect(mocks.reportableErrorToast).toHaveBeenCalledWith(
+        "Couldn't attach 2 files.",
+        expect.anything(),
+        expect.anything(),
+      );
+      unmount();
+    },
+  );
+
+  it.each(["structured", "html"] as const)(
+    "preserves selected text when %s paste's refused image leaves only a non-leading slash chip",
+    (flavor) => {
+      mocks.draftImageStoreUnavailable = true;
+      const jobs: Array<Promise<void>> = [];
+      const { editor, unmount } = makeUnreadLandingEditor(jobs, null);
+      editor.commands.setContent(textDocument("abcdefgh"));
+      editor.commands.setTextSelection({ from: 3, to: 6 });
+
+      pasteContent(editor, flavor, contentWithRefusedImageAndSlash(null));
+
+      expect(editor.state.doc.textContent).toBe("abcdefgh");
+      expect(editor.state.doc.textBetween(3, 6)).toBe("cde");
+      expect(slashCommandCount(editor)).toBe(0);
+      expect(imageSnapshots(editor)).toEqual([]);
+      expect(mocks.reportableErrorToast).toHaveBeenCalledOnce();
+      unmount();
+    },
+  );
+
+  it.each(["structured", "html"] as const)(
+    "pastes mixed text when %s paste's refused image leaves text beside a non-leading slash chip",
+    (flavor) => {
+      mocks.draftImageStoreUnavailable = true;
+      const jobs: Array<Promise<void>> = [];
+      const { editor, unmount } = makeUnreadLandingEditor(jobs, null);
+      editor.commands.setContent(textDocument("abcdefgh"));
+      editor.commands.setTextSelection({ from: 3, to: 6 });
+
+      pasteContent(editor, flavor, contentWithRefusedImageAndSlash("PASTE"));
+
+      expect(editor.state.doc.textContent).toBe("abPASTEfgh");
+      expect(slashCommandCount(editor)).toBe(0);
+      expect(imageSnapshots(editor)).toEqual([]);
+      expect(mocks.reportableErrorToast).toHaveBeenCalledOnce();
+      unmount();
+    },
+  );
+
   // Mixed content keeps exact document order; rewrite flips in place.
   it("structured JSON mixed paste keeps text/image order and rewrites b64→hash in place", async () => {
     const jobs: Array<Promise<void>> = [];
@@ -898,6 +984,116 @@ function contentWithUnavailableImages(text: string | null): JsonContent {
       },
     ],
   };
+}
+
+function textDocument(text: string): JsonContent {
+  return {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  };
+}
+
+function fileAttachmentNode(index: number): JsonContent {
+  return {
+    type: "fileAttachment",
+    attrs: {
+      id: `file-${String(index)}`,
+      hash: index.toString(16).padStart(64, "0"),
+      fileName: `cap-${String(index)}.txt`,
+      mediaType: "text/plain",
+      size: 1,
+      uploadState: null,
+    },
+  };
+}
+
+function documentWithTwentyFiles(): JsonContent {
+  return {
+    type: "doc",
+    content: [
+      { type: "paragraph", content: [{ type: "text", text: "abcdefgh" }] },
+      {
+        type: "paragraph",
+        content: Array.from({ length: 20 }, (_, index) =>
+          fileAttachmentNode(index),
+        ),
+      },
+    ],
+  };
+}
+
+function contentWithRefusedImageAndFiles(text: string | null): JsonContent {
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          ...(text === null ? [] : [{ type: "text", text }]),
+          {
+            type: "imageAttachment",
+            attrs: {
+              id: "src-refused-file-cap",
+              fileName: "refused.png",
+              b64content: bytesToBase64(bytesOf([10, 11, 12])),
+              mimeType: "image/png",
+              size: 3,
+            },
+          },
+          fileAttachmentNode(100),
+          fileAttachmentNode(101),
+        ],
+      },
+    ],
+  };
+}
+
+function contentWithRefusedImageAndSlash(text: string | null): JsonContent {
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          ...(text === null ? [] : [{ type: "text", text }]),
+          {
+            type: "imageAttachment",
+            attrs: {
+              id: "src-refused-slash",
+              fileName: "refused.png",
+              b64content: bytesToBase64(bytesOf([13, 14, 15])),
+              mimeType: "image/png",
+              size: 3,
+            },
+          },
+          {
+            type: "slashCommand",
+            attrs: { commandName: "plan" },
+          },
+        ],
+      },
+    ],
+  };
+}
+
+function fileAttachmentCount(editor: Editor): number {
+  let count = 0;
+  editor.state.doc.descendants((node) => {
+    if (node.type.name !== "fileAttachment") return true;
+    count += 1;
+    return false;
+  });
+  return count;
+}
+
+function slashCommandCount(editor: Editor): number {
+  let count = 0;
+  editor.state.doc.descendants((node) => {
+    if (node.type.name !== "slashCommand") return true;
+    count += 1;
+    return false;
+  });
+  return count;
 }
 
 function markedImageOnlyContent(b64: string): JsonContent {
