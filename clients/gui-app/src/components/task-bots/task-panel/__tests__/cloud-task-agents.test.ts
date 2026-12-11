@@ -79,6 +79,7 @@ function danaBot(chatId: string): TeammateTaskBot {
   return {
     key: cloudChatRowKey(chat.identity),
     chat,
+    unlabelled: false,
     threads: [],
   };
 }
@@ -96,11 +97,17 @@ function place(input: {
   readonly cloudRows: ReadonlyArray<CloudChatSummaryV13>;
   readonly localBotOf?: ReadonlyMap<string, string>;
   readonly teammateBots?: ReadonlyArray<TeammateTaskBot>;
+  readonly statesKinds?: boolean;
+  readonly artifactIds?: ReadonlyArray<string>;
 }): CloudTaskAgents {
+  const localBotOf = input.localBotOf ?? localBots(["bot-1", "bot-1"]);
   return cloudTaskAgents({
     cloudRows: input.cloudRows,
-    localBotOf: input.localBotOf ?? localBots(["bot-1", "bot-1"]),
+    localBotOf,
     teammateBots: input.teammateBots ?? [],
+    statesKinds: input.statesKinds ?? true,
+    artifactIds: input.artifactIds ?? [],
+    ownChatIds: [...localBotOf.keys()],
   });
 }
 
@@ -373,8 +380,9 @@ describe("cloudTaskAgents: which rows are agents", () => {
     expect(idsOf(placed.byLocalBot.get("bot-1"))).toEqual([["kept", 0]]);
   });
 
-  it("leaves out a chat that states no kind, a bot and a thread", () => {
+  it("leaves out a chat that states no kind from a list that states none, a bot and a thread", () => {
     const placed = place({
+      statesKinds: false,
       cloudRows: [
         cloudRow("kindless", { parentChatId: "bot-1" }),
         cloudRow("a-bot", { chatKind: "bot" }),
@@ -408,5 +416,196 @@ describe("cloudTaskAgents: which rows are agents", () => {
       ["their-child", 1],
     ]);
     expect(placed.others).toEqual([]);
+  });
+});
+
+describe("cloudTaskAgents: chats their computer has not labelled yet", () => {
+  /** An unlabelled row of Dana's: no `chatKind`. */
+  function danaRow(
+    chatId: string,
+    parent: string | null,
+    extra: Partial<CloudChatSummaryV13>,
+  ): CloudChatSummaryV13 {
+    return theirs(chatId, parent, { chatKind: undefined, ...extra });
+  }
+
+  /** Dana's unlabelled top-level chat, listed as a bot. */
+  function unlabelledBot(chatId: string): TeammateTaskBot {
+    return { ...danaBot(chatId), unlabelled: true };
+  }
+
+  it("places the 2 unarchived children of a task of 47 unlabelled rows under the one bot, none among the others", () => {
+    const top = danaRow("top", null, {});
+    const children = Array.from({ length: 46 }, (_, index) =>
+      danaRow(`child-${index}`, "top", {
+        isArchived: index >= 2,
+        createdAt: 200 + index,
+      }),
+    );
+    const bot = unlabelledBot("top");
+
+    const placed = place({
+      cloudRows: [top, ...children],
+      localBotOf: localBots(),
+      teammateBots: [bot],
+    });
+
+    expect(idsOf(placed.byTeammateBot.get(bot.key))).toEqual([
+      ["child-0", 0],
+      ["child-1", 0],
+    ]);
+    expect(placed.others).toEqual([]);
+    expect(placed.byLocalBot.size).toBe(0);
+    expect(
+      placed.byTeammateBot.get(bot.key)?.every((row) => row.unlabelled),
+    ).toBe(true);
+    expect(placed.byTeammateBot.get(bot.key)?.every((row) => row.theirs)).toBe(
+      true,
+    );
+  });
+
+  it("puts an unlabelled child of an unlabelled child one level deeper under the same bot", () => {
+    const bot = unlabelledBot("top");
+    const placed = place({
+      cloudRows: [
+        danaRow("top", null, {}),
+        danaRow("child", "top", { createdAt: 200 }),
+        danaRow("grandchild", "child", { createdAt: 300 }),
+      ],
+      localBotOf: localBots(),
+      teammateBots: [bot],
+    });
+
+    expect(idsOf(placed.byTeammateBot.get(bot.key))).toEqual([
+      ["child", 0],
+      ["grandchild", 1],
+    ]);
+    expect(placed.others).toEqual([]);
+  });
+
+  it("places no row whose parent is not in the list: it is a bot, not an agent", () => {
+    const placed = place({
+      cloudRows: [danaRow("orphan", "deleted", {})],
+      localBotOf: localBots(),
+    });
+
+    expect(placed.others).toEqual([]);
+    expect(placed.byTeammateBot.size).toBe(0);
+  });
+
+  it("places no row whose parent is an artifact", () => {
+    const placed = place({
+      cloudRows: [danaRow("under-artifact", "artifact-1", {})],
+      localBotOf: localBots(),
+      artifactIds: ["artifact-1"],
+    });
+
+    expect(placed.others).toEqual([]);
+    expect(placed.byTeammateBot.size).toBe(0);
+  });
+
+  it("puts the unarchived children of an archived unlabelled top-level among the others", () => {
+    const placed = place({
+      cloudRows: [
+        danaRow("top", null, { isArchived: true }),
+        danaRow("child", "top", { createdAt: 200 }),
+      ],
+      localBotOf: localBots(),
+      teammateBots: [],
+    });
+
+    expect(idsOf(placed.others)).toEqual([["child", 0]]);
+    expect(placed.byTeammateBot.size).toBe(0);
+  });
+
+  it("places no unlabelled row from a list that states no kinds, and still places a stated agent", () => {
+    const bot = unlabelledBot("top");
+    const placed = place({
+      statesKinds: false,
+      cloudRows: [
+        danaRow("top", null, {}),
+        danaRow("child", "top", { createdAt: 200 }),
+        theirs("stated", "top", { createdAt: 300 }),
+      ],
+      localBotOf: localBots(),
+      teammateBots: [bot],
+    });
+
+    expect(idsOf(placed.byTeammateBot.get(bot.key))).toEqual([["stated", 0]]);
+    expect(placed.others).toEqual([]);
+  });
+
+  it("places an agent the same way before and after its computer labels it", () => {
+    const bot = unlabelledBot("top");
+    const place_ = (child: CloudChatSummaryV13) =>
+      place({
+        cloudRows: [danaRow("top", null, {}), child],
+        localBotOf: localBots(),
+        teammateBots: [bot],
+      });
+
+    const before = place_(danaRow("child", "top", { createdAt: 200 }));
+    const after = place_(theirs("child", "top", { createdAt: 200 }));
+
+    expect(idsOf(after.byTeammateBot.get(bot.key))).toEqual(
+      idsOf(before.byTeammateBot.get(bot.key)),
+    );
+    expect(before.byTeammateBot.get(bot.key)?.[0]?.unlabelled).toBe(true);
+    expect(after.byTeammateBot.get(bot.key)?.[0]?.unlabelled).toBe(false);
+  });
+
+  it("never reads another owner's chat as the parent: owner B's child naming A's chat is a bot of B's, not an agent", () => {
+    const bot = unlabelledBot("a-top");
+    const placed = place({
+      cloudRows: [
+        danaRow("a-top", null, {}),
+        cloudRow("b-child", {
+          identity: { taskId: TASK, chatId: "b-child", ownerUserId: "erin" },
+          parentChatId: "a-top",
+          isOwnedByViewer: false,
+          createdAt: 300,
+        }),
+      ],
+      localBotOf: localBots(),
+      teammateBots: [bot],
+    });
+
+    expect(placed.others).toEqual([]);
+    expect(placed.byTeammateBot.size).toBe(0);
+  });
+
+  it("puts the person's own cloud-only unlabelled child under the local bot its parent is, marked unlabelled", () => {
+    const placed = place({
+      cloudRows: [cloudRow("mine-child", { parentChatId: "bot-1" })],
+    });
+
+    const rows = placed.byLocalBot.get("bot-1");
+    expect(idsOf(rows)).toEqual([["mine-child", 0]]);
+    expect(rows?.[0]?.unlabelled).toBe(true);
+    expect(rows?.[0]?.theirs).toBe(false);
+  });
+
+  it("places 1,900 unlabelled children of 20 teammate bots, each under its own bot", () => {
+    const tops = Array.from({ length: 20 }, (_, top) => `top-${top}`);
+    const rows = tops.flatMap((top, index) => [
+      danaRow(top, null, { createdAt: index }),
+      ...Array.from({ length: 95 }, (_, child) =>
+        danaRow(`${top}-child-${child}`, top, { createdAt: 1000 + child }),
+      ),
+    ]);
+    const bots = tops.map(unlabelledBot);
+
+    const placed = place({
+      cloudRows: rows,
+      localBotOf: localBots(),
+      teammateBots: bots,
+    });
+
+    expect(rows).toHaveLength(1920);
+    expect(placed.others).toEqual([]);
+    expect(placed.byTeammateBot.size).toBe(20);
+    for (const bot of bots) {
+      expect(placed.byTeammateBot.get(bot.key)).toHaveLength(95);
+    }
   });
 });
