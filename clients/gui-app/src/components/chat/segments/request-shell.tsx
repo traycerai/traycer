@@ -71,7 +71,7 @@ export function RequestShell(props: {
       // latest" pill, which floats over the transcript just above the message
       // box: a jump to this card stops with its actions above it.
       className={cn(
-        "flex w-full min-w-0 scroll-mb-12 flex-col gap-2 text-ui-sm",
+        "@container flex w-full min-w-0 scroll-mb-12 flex-col gap-2 text-ui-sm",
         COURIER_BOT_BUBBLE,
       )}
     >
