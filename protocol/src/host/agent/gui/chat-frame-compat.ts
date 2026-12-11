@@ -1741,6 +1741,18 @@ export const CHAT_SUBSCRIBE_QUOTED_PERSON_MESSAGE_MINOR = 52;
  */
 export const CHAT_SUBSCRIBE_PERSON_WRITE_MINOR = 52;
 
+export const CHAT_SUBSCRIBE_RETIREMENT_HOLD_MINOR = 53;
+
+export function chatSubscribeSupportsRetirementHold(
+  negotiated: SchemaVersion | null,
+): boolean {
+  return (
+    negotiated !== null &&
+    negotiated.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_RETIREMENT_HOLD_MINOR
+  );
+}
+
 export function chatSubscribeSupportsPersonWrite(
   negotiated: SchemaVersion | null,
 ): boolean {

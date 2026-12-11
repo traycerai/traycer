@@ -2408,7 +2408,7 @@ describe("chat.subscribe registry membership", () => {
     // `51` carries open shells only, and shells on another host, stripped for
     // every `<=1.50` peer, and `52` a send's quoted person message, stripped
     // for every `<=1.51` peer.
-    expect(entry[1].latestMinor).toBe(52);
+    expect(entry[1].latestMinor).toBe(53);
     expect(entry[1].versions[6].contract).toBe(chatSubscribeV16);
     expect(entry[1].versions[7].contract).toBe(chatSubscribeV17);
     expect(entry[1].versions[8].contract).toBe(chatSubscribeV18);

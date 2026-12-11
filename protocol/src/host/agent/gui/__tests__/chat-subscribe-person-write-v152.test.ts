@@ -4,11 +4,13 @@ import {
   chatSubscribeServerFrameSchema,
   chatSubscribeV151,
   chatSubscribeV152,
+  chatSubscribeV153,
   chatSubscribeWindowedServerFrameSchema,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   CHAT_SUBSCRIBE_PERSON_WRITE_MINOR,
   chatSubscribeSupportsPersonWrite,
+  chatSubscribeSupportsRetirementHold,
 } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 
 /**
@@ -28,6 +30,78 @@ const REFUSAL = {
   code: "CHAT_BEING_UPDATED",
   reason: "This chat is read-only until its update finishes.",
 };
+
+describe("the retirement hold on 1.53", () => {
+  it("is available only on the negotiated 1.53 line or later", () => {
+    expect(chatSubscribeSupportsRetirementHold(null)).toBe(false);
+    expect(chatSubscribeSupportsRetirementHold({ major: 1, minor: 52 })).toBe(
+      false,
+    );
+    expect(chatSubscribeSupportsRetirementHold({ major: 1, minor: 53 })).toBe(
+      true,
+    );
+    expect(chatSubscribeSupportsRetirementHold({ major: 2, minor: 53 })).toBe(
+      false,
+    );
+  });
+  it.each([null, { kind: "previous_run" }] as const)(
+    "carries %s on snapshots and turn states",
+    (retirementHold) => {
+      const snapshot = chatSubscribeV153.serverFrameSchema.parse(
+        snapshotFrame({ retirementHold }),
+      );
+      expect(asRecord(asRecord(snapshot).snapshot).retirementHold).toEqual(
+        retirementHold,
+      );
+      const changed = chatSubscribeV153.serverFrameSchema.parse({
+        kind: "turnStateChanged",
+        hasBinaryPayload: false,
+        epicId: "epic-1",
+        chatId: "chat-1",
+        runStatus: "running",
+        activeTurn: null,
+        retirementHold,
+      });
+      expect(asRecord(changed).retirementHold).toEqual(retirementHold);
+    },
+  );
+
+  it("leaves old hosts absent and rejects other kinds", () => {
+    expect(
+      asRecord(
+        asRecord(chatSubscribeV153.serverFrameSchema.parse(snapshotFrame({})))
+          .snapshot,
+      ),
+    ).not.toHaveProperty("retirementHold");
+    expect(
+      chatSubscribeV153.serverFrameSchema.safeParse(
+        snapshotFrame({ retirementHold: { kind: "other" } }),
+      ).success,
+    ).toBe(false);
+  });
+
+  it("keeps the frozen 1.52 decoder free of the field", () => {
+    expect(
+      asRecord(
+        asRecord(
+          chatSubscribeV152.serverFrameSchema.parse(
+            snapshotFrame({ retirementHold: { kind: "previous_run" } }),
+          ),
+        ).snapshot,
+      ),
+    ).not.toHaveProperty("retirementHold");
+    const frame = chatSubscribeV152.serverFrameSchema.parse({
+      kind: "turnStateChanged",
+      hasBinaryPayload: false,
+      epicId: "epic-1",
+      chatId: "chat-1",
+      runStatus: "running",
+      activeTurn: null,
+      retirementHold: { kind: "previous_run" },
+    });
+    expect(asRecord(frame)).not.toHaveProperty("retirementHold");
+  });
+});
 
 function snapshotFrame(
   fields: Record<string, unknown>,

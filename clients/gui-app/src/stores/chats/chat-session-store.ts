@@ -413,6 +413,7 @@ import type {
 // receives is open (`OpenMessage` above).
 import type { UserMessageSender } from "@traycer/protocol/persistence/epic/schemas";
 import type { OpenChatSnapshot } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { ChatRetirementHold } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { OpencodeLineHeld } from "@traycer/protocol/common/opencode-line";
 
 /**
@@ -649,6 +650,7 @@ type DeferredWindowedSnapshotAux = Pick<
   | "queue"
   | "messageDelivery"
   | "runStatus"
+  | "retirementHold"
   | "activeTurn"
   | "turnInProgress"
   | "sendWouldQueue"
@@ -688,6 +690,7 @@ function deferredWindowedSnapshotAuxOf(
     queue: snapshot.queue,
     messageDelivery: snapshot.messageDelivery,
     runStatus: snapshot.runStatus,
+    retirementHold: snapshot.retirementHold,
     activeTurn: snapshot.activeTurn,
     turnInProgress: snapshot.turnInProgress,
     sendWouldQueue: snapshot.sendWouldQueue,
@@ -1577,6 +1580,7 @@ export interface ChatSessionState {
    * moment a stop is requested. Never derived on the renderer.
    */
   readonly runStatus: ChatRunStatus;
+  readonly retirementHold: ChatRetirementHold | null;
   readonly activeTurn: ChatActiveTurn | null;
   /** Counts observed turn boundaries, including separate ID-less activations. */
   readonly turnLifecycleRevision: number;
@@ -5819,6 +5823,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           sendHostFrameRevision: (state.sendHostFrameRevision ?? 0) + 1,
           lastSendSnapshotRevision: (state.sendHostFrameRevision ?? 0) + 1,
           runStatus: frame.snapshot.runStatus,
+          retirementHold: frame.snapshot.retirementHold ?? null,
           activeTurn: frame.snapshot.activeTurn,
           turnInProgress: frame.snapshot.turnInProgress,
           turnLifecycleRevision: nextTurnLifecycleRevision(state, {
@@ -7695,6 +7700,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           queue: current.queue,
           messageDelivery: current.messageDelivery,
           runStatus: current.runStatus,
+          retirementHold: current.retirementHold,
           activeTurn: current.activeTurn,
           pendingApprovals: current.pendingApprovals,
           pendingInterviews: current.pendingInterviews,
@@ -7779,6 +7785,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         set((state) => ({
           ...aux,
           messageDelivery: heldDelivery,
+          retirementHold: seatedAux.retirementHold ?? null,
           ...withoutWithdrawnOpeningCopies(state, heldDelivery),
           lastFallbackOutcome: seatedAux.lastFallbackOutcome,
           messages: records.messages,
@@ -10510,6 +10517,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // Materializes the live row into `messages`; flush first so the turn's
         // final buffered deltas are captured before it freezes.
         flushBlockDeltas();
+        const retirementHold = frame.retirementHold ?? null;
         set((state) => {
           // Resolved ONCE and reused: the same two ids drove four separate
           // `?.turnId ?? null` reads, which is both noise and four extra
@@ -10637,6 +10645,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             sendWouldQueue: frame.sendWouldQueue ?? state.sendWouldQueue,
             sendHostFrameRevision: (state.sendHostFrameRevision ?? 0) + 1,
             runStatus: frame.runStatus,
+            retirementHold,
             activeTurn: frame.activeTurn,
             turnInProgress: frame.turnInProgress ?? state.turnInProgress,
             turnLifecycleRevision: nextTurnLifecycleRevision(state, {
@@ -10729,6 +10738,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         advanceDeferredSnapshotAux((held) => ({
           sendWouldQueue: frame.sendWouldQueue ?? held.sendWouldQueue,
           runStatus: frame.runStatus,
+          retirementHold,
           activeTurn: frame.activeTurn,
           turnInProgress: frame.turnInProgress ?? held.turnInProgress,
           backgroundItems: frame.backgroundItems ?? held.backgroundItems,
@@ -11860,6 +11870,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       lastFailedAttempt: undefined,
       lastFallbackOutcome: undefined,
       opencodeLineHeld: undefined,
+      retirementHold: null,
       thinkingTokens: null,
       managedCommands: [],
       heldUpdates: [],

@@ -138,6 +138,7 @@ import {
   ChatComposerDeliveryStatus,
 } from "@/components/chat/composer/chat-composer-delivery-status";
 import { ChatComposerOpencodeLineHeld } from "@/components/chat/composer/chat-composer-opencode-line-held";
+import { ChatRetirementHoldBanner } from "@/components/chat/composer/chat-retirement-hold";
 import type { RestingChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
 import type {
   PendingInterviewView,
@@ -1821,6 +1822,7 @@ function LiveChatComposer(props: {
           </div>
           <ChatComposerDeliveryStatus hideReconnecting={sandboxSays} />
           <ChatComposerOpencodeLineHeld />
+          <ChatRetirementHoldBanner />
         </>
       }
       restingSandbox={model.access.restingSandbox ?? null}

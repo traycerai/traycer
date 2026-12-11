@@ -193,6 +193,40 @@ function stateOf(harness: WindowedHarness) {
 }
 
 describe("chat-session-store sendWouldQueue through the windowed snapshot adapter", () => {
+  it("does not restore a cleared retirement hold when a deferred snapshot hydrates", () => {
+    const harness = createWindowedHarness();
+    try {
+      const callbacks = harness.callbacks();
+      const frame = windowedSnapshot(
+        { sendWouldQueue: true, turnInProgress: true },
+        false,
+      );
+      callbacks.onWindowedSnapshot({
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          retirementHold: { kind: "previous_run" },
+        },
+      });
+      expect(stateOf(harness).retirementHold).toEqual({ kind: "previous_run" });
+      callbacks.onTurnStateChanged({
+        kind: "turnStateChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        runStatus: "running",
+        activeTurn: null,
+        retirementHold: null,
+      });
+      expect(stateOf(harness).retirementHold).toBeNull();
+      completeTail(harness);
+      expect(isTailHydrated(stateOf(harness).transcriptWindow)).toBe(true);
+      expect(stateOf(harness).retirementHold).toBeNull();
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
   it("seats the queue-admission bit of a snapshot whose tail is already in", () => {
     const harness = createWindowedHarness();
     try {

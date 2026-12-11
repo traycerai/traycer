@@ -318,8 +318,8 @@ function parseFrame(
 }
 
 describe("chat.subscribe@1.37 registration", () => {
-  it("binds chatSubscribeV137 above 1.36, frozen under the 1.52 head", () => {
-    expect(line.latestMinor).toBe(52);
+  it("binds chatSubscribeV137 above 1.36, frozen under the 1.53 head", () => {
+    expect(line.latestMinor).toBe(53);
     expect(line.versions[37].contract).toBe(chatSubscribeV137);
     expect(line.versions[36].contract).toBe(chatSubscribeV136);
     expect(line.versions[35].contract).toBe(chatSubscribeV135);
