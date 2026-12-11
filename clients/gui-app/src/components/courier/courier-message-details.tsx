@@ -7,6 +7,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
@@ -16,6 +17,9 @@ import {
 import { cn } from "@/lib/utils";
 
 const LABEL = "Message details";
+
+/** Room kept between the card and the screen's edge, inside the device insets. */
+const EDGE_GUTTER_PX = 8;
 
 /** The chat tile the button sits in, and that tile's view switch. */
 const CHAT_TILE = '[data-testid="chat-tile"]';
@@ -57,6 +61,15 @@ export function CourierMessageDetailsButton(props: {
 }): ReactNode {
   const size = useIsMobileViewport() ? "icon" : "icon-xs";
   const buttonRef = useRef<HTMLButtonElement>(null);
+  // A person's bubble sits at the right edge and a phone is narrow, so the
+  // card is shifted to fit: it keeps a gutter there rather than touching it.
+  const insets = useSafeAreaCollisionPadding();
+  const collisionPadding = {
+    top: insets.top + EDGE_GUTTER_PX,
+    right: insets.right + EDGE_GUTTER_PX,
+    bottom: insets.bottom + EDGE_GUTTER_PX,
+    left: insets.left + EDGE_GUTTER_PX,
+  };
   const open = props.details.openInDetailedView;
   // The switch unmounts this button, so focus would fall to the page. Where
   // the tile draws its view switch it goes there: it names the view the
@@ -99,6 +112,7 @@ export function CourierMessageDetailsButton(props: {
         appearance="tooltip"
         align="start"
         side="top"
+        collisionPadding={collisionPadding}
         aria-label={LABEL}
         data-testid="courier-message-details"
       >
@@ -120,44 +134,49 @@ function CourierMessageDetailsCard(props: {
   const timed = hasRenderableMessageTime(sentAt);
   const message = timed || steered || sentByStartedAgent;
   return (
-    <div className="flex flex-col gap-1.5 text-ui-xs select-text">
-      {message ? (
-        <div className="flex flex-col gap-1.5">
-          <div className="border-b border-background/20 pb-1.5 font-medium">
-            Message
-          </div>
-          {timed ? (
-            <AssistantMetaRow
-              label="Sent"
-              value={formatFullTimestamp(sentAt)}
-            />
-          ) : null}
-          {steered ? (
-            <AssistantMetaRow
-              label="Delivery"
-              value="Steered into the running turn"
-            />
-          ) : null}
-          {sentByStartedAgent ? (
-            <div className="text-background/65">
-              Sent by an agent this bot started
+    // The rows scroll and "Open in Detailed view" stays put: on a short
+    // screen the card is capped to the room beside its button, and the way
+    // into the Detailed view must not scroll out of sight with the rows.
+    <div className="flex min-h-0 flex-col gap-1.5 text-ui-xs select-text">
+      <div className="flex min-h-0 flex-col gap-1.5 overflow-y-auto">
+        {message ? (
+          <div className="flex shrink-0 flex-col gap-1.5">
+            <div className="border-b border-background/20 pb-1.5 font-medium">
+              Message
             </div>
-          ) : null}
-        </div>
-      ) : null}
-      {turn === null ? null : (
-        // The turn's own card already heads its sections ("Agent", "Timing"),
-        // so "Turn" sits over them as a rule, not as one more underlined title.
-        <div
-          className={cn(
-            "flex flex-col gap-1.5",
-            message && "border-t border-background/20 pt-1.5",
-          )}
-        >
-          <div className="font-semibold">Turn</div>
-          {turn}
-        </div>
-      )}
+            {timed ? (
+              <AssistantMetaRow
+                label="Sent"
+                value={formatFullTimestamp(sentAt)}
+              />
+            ) : null}
+            {steered ? (
+              <AssistantMetaRow
+                label="Delivery"
+                value="Steered into the running turn"
+              />
+            ) : null}
+            {sentByStartedAgent ? (
+              <div className="text-background/65">
+                Sent by an agent this bot started
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+        {turn === null ? null : (
+          // The turn's own card already heads its sections ("Agent", "Timing"),
+          // so "Turn" sits over them as a rule, not as one more underlined title.
+          <div
+            className={cn(
+              "flex shrink-0 flex-col gap-1.5",
+              message && "border-t border-background/20 pt-1.5",
+            )}
+          >
+            <div className="font-semibold">Turn</div>
+            {turn}
+          </div>
+        )}
+      </div>
       {openInDetailedView === null ? null : (
         <button
           type="button"
