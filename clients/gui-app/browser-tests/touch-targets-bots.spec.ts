@@ -7,9 +7,8 @@ import { waitForFiniteAnimations } from "./support/layout-editor/waits.ts";
 // they were with a mouse at desktop width. Three kinds, each with the phone
 // reading and the desktop reading:
 //
-// - "hit": a surface carrying `data-mobile-shell-touch-scope` (the question
-//   card, the thread header, the migration row, the working line, the usage
-//   dialog) extends a 28px button's hit area to 44px without moving a pixel.
+// - "hit": a surface carrying `data-mobile-shell-touch-scope` (the thread header,
+//   the migration row, the working line, the usage dialog) extends a 28px button's hit area to 44px without moving a pixel.
 //   On touch a point 20px above and below the button's centre lands on it;
 //   with a mouse it does not, and the button keeps its size.
 // - "height": a row that is `pointer-coarse:min-h-11` is 44px tall on touch
@@ -65,21 +64,19 @@ async function noNetwork(page: Page): Promise<void> {
   });
 }
 
+const QUESTION_CARD = 'section[aria-label="Question from the agent"]';
+
 const SURFACES: readonly Surface[] = [
   {
     name: "the question card's Skip",
     kind: "hit",
     open: async (page) => {
       await page.goto(`${fixture("courier-question-card")}?options=3`);
-      await expect(
-        page.locator('[data-testid="courier-question-list"]'),
-      ).toBeVisible();
+      await expect(page.locator(QUESTION_CARD)).toBeVisible();
     },
     target: (page) =>
-      page
-        .locator('[data-testid="courier-question-list"]')
-        .getByRole("button", { name: "Skip" }),
-    desktop: { width: null, height: 28 },
+      page.locator(QUESTION_CARD).getByRole("button", { name: "Skip" }),
+    desktop: { width: null, height: 32 },
   },
   {
     name: "the thread header's Follow",
