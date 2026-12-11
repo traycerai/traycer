@@ -1527,6 +1527,9 @@ describe("a leg already under way when its session is superseded", () => {
         },
       );
       const socketCloses: Array<() => number> = [];
+      // Every binary write on any leg, as the client made it: the relay's own
+      // records miss one that arrives after the socket closed.
+      const binaryWrites: number[] = [];
       const { evidence, outcomes } = recordDialOutcomes();
       const input: TransportInput = {
         ...transportInput(relay, hostId, relay.hostPqPublicKeyWire),
@@ -1536,6 +1539,11 @@ describe("a leg already under way when its session is superseded", () => {
             const socket = relay.factory.create(url, priority);
             const close = vi.spyOn(socket, "close");
             socketCloses.push(() => close.mock.calls.length);
+            const send = socket.send.bind(socket);
+            vi.spyOn(socket, "send").mockImplementation((data) => {
+              if (typeof data !== "string") binaryWrites.push(data.byteLength);
+              send(data);
+            });
             return socket;
           },
         },
@@ -1555,6 +1563,8 @@ describe("a leg already under way when its session is superseded", () => {
         ).toBeGreaterThan(0);
       }, WAIT);
       await settleNoise();
+      // Only the handshake's first message ever left the client.
+      expect(binaryWrites).toEqual([NOISE_V2_MESSAGE0_BYTES]);
       expect(relay.openBearers).toEqual([]);
       expect(withheldLines(hostId)).toHaveLength(1);
       expect(relay.clientFrames).toEqual([]);

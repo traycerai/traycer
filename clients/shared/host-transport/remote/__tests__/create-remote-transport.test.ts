@@ -2737,9 +2737,21 @@ describe("createRemoteHostTransport session superseded while held", () => {
   it("ends a held session whose attach is withheld once another relay route supersedes it, and the route that replaced it dials", async () => {
     const hostId = "host-superseded-while-held";
     const userId = `user-${hostId}`;
-    const fetchMock = vi.fn<typeof fetch>(
-      () => new Promise<Response>(() => undefined),
+    const fetchMock = vi.fn<typeof fetch>(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            grant: "jws-successor",
+            role: "client",
+            expires_in: 120,
+            session_grant: "host-token-successor",
+            session_grant_expires_in: 120,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      ),
     );
+    const dialed: string[] = [];
     vi.stubGlobal("fetch", fetchMock);
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const outcomes: string[] = [];
@@ -2783,7 +2795,12 @@ describe("createRemoteHostTransport session superseded while held", () => {
         clock: null,
         rpcRegistry: emptyRpcRegistry,
         streamRegistry: emptyStreamRegistry,
-        webSocketFactory: { create: () => new InertFakeSocket() },
+        webSocketFactory: {
+          create: (url) => {
+            dialed.push(url);
+            return new InertFakeSocket();
+          },
+        },
         requestId: () => `req-${hostId}`,
         proactiveWakeEligible: true,
         evidence,
@@ -2809,7 +2826,11 @@ describe("createRemoteHostTransport session superseded while held", () => {
       expect(outcomes).toEqual([]);
 
       successor?.session.start();
-      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1), WAIT);
+      await vi.waitFor(() => expect(dialed).toHaveLength(1), WAIT);
+      // The successor's own grant was minted and used for its own route.
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(dialed[0]).toContain("wss://relay-b.invalid/attach");
+      expect(dialed[0]).toContain("jws-successor");
       expect(outcomes).toEqual([]);
     } finally {
       closeAndRetire(held.session);
