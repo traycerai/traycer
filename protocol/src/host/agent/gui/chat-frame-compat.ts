@@ -1741,6 +1741,48 @@ export const CHAT_SUBSCRIBE_QUOTED_PERSON_MESSAGE_MINOR = 52;
  */
 export const CHAT_SUBSCRIBE_PERSON_WRITE_MINOR = 52;
 
+/**
+ * Older peers receive the bot's `traycer_react` call without the reaction it
+ * made (`tool_call.personReaction`), on rows and on `tool_call.completed`;
+ * the host deletes the key below it. 1.52 is released, so this is a new minor
+ * (`COMPATIBILITY.md`, "Reactions").
+ */
+export const CHAT_SUBSCRIBE_PERSON_REACTION_MINOR = 53;
+
+/**
+ * Whether the negotiated line carries reactions: a client offers a person's
+ * reaction only then. A host below it would run a reaction's content as a
+ * typed message (its text is the emoji), and never stamps the bot's own.
+ */
+/**
+ * Skeleton entries as the negotiated line carries them: below 1.53 without
+ * the `personReaction` flag, which those lines' frozen entry does not have.
+ * The host projects outbound skeleton frames AND its resume digest through
+ * this one function, so a client agrees on every block its line can see.
+ */
+export function rowSkeletonEntriesForLine<
+  Entry extends { readonly personReaction?: true },
+>(
+  entries: readonly Entry[],
+  negotiated: SchemaVersion | null,
+): readonly Omit<Entry, "personReaction">[] | readonly Entry[] {
+  if (chatSubscribeSupportsPersonReaction(negotiated)) return entries;
+  if (!entries.some((entry) => entry.personReaction !== undefined)) {
+    return entries;
+  }
+  return entries.map(({ personReaction: _personReaction, ...entry }) => entry);
+}
+
+export function chatSubscribeSupportsPersonReaction(
+  negotiated: SchemaVersion | null,
+): boolean {
+  return (
+    negotiated !== null &&
+    negotiated.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_PERSON_REACTION_MINOR
+  );
+}
+
 export function chatSubscribeSupportsPersonWrite(
   negotiated: SchemaVersion | null,
 ): boolean {
