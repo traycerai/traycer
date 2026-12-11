@@ -5,7 +5,6 @@ import { useStore } from "zustand";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
-import { CHAT_MEMORY_MAX_BYTES } from "@traycer/protocol/host/epic/chat-memory";
 import { ArchiveBotDialog } from "@/components/task-bots/archive-bot-dialog";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { chatRow } from "@/components/task-bots/chat-rows";
@@ -34,23 +33,19 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
-import { Textarea } from "@/components/ui/textarea";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useChatRunSettings } from "@/hooks/chats/use-chat-run-settings-query";
 import { SET_CHAT_ARCHIVED_METHOD } from "@/hooks/epic/use-chat-archive-support";
-import { useEpicChatMemory } from "@/hooks/epic/use-epic-chat-memory-query";
 import { useEpicUpdateChatRunSettings } from "@/hooks/epic/use-epic-chat-mutations";
 import { useRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutation-client";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicSetChatAppearance } from "@/hooks/epic/use-epic-set-chat-appearance-mutation";
-import { useEpicSetChatMemory } from "@/hooks/epic/use-epic-set-chat-memory-mutation";
 import {
   useHostClientForHostId,
   useHostDirectoryEntryForHostId,
 } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
@@ -64,7 +59,6 @@ import { authoritativeOrFallbackSeedSource } from "@/lib/composer/composer-seed-
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import type { HostRpcRegistry } from "@/lib/host";
-import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { epicMutationKeys } from "@/lib/query-keys";
 import {
   MASCOT_DEFAULT_COLORS,
@@ -196,12 +190,10 @@ function BotSettingsForm(props: {
   const canEditTask = isEditableRole(useEpicPermissionRole());
   // The owner-only writes also need an editor role on the task.
   const canWriteOwn = ownsChat && canEditTask;
-  const ownerClient = useTabHostClient();
   const appearanceSupported = useHostSupportsMethod(
     hostId,
     "epic.setChatAppearance",
   );
-  const memorySupported = useHostSupportsMethod(hostId, "epic.setChatMemory");
   const runSettingsSupported = useHostSupportsMethod(
     hostId,
     "epic.updateChatRunSettings",
@@ -211,19 +203,11 @@ function BotSettingsForm(props: {
   const [mascot, setMascot] = useState(() =>
     savedChatAppearance(chat.id, appearance),
   );
-  const memoryQuery = useEpicChatMemory({
-    client: ownerClient,
-    epicId,
-    chatId: chat.id,
-    enabled: ownsChat && memorySupported,
-  });
-  const memory = useMemoryDraft(memoryQuery.data?.memory);
   const [runSettings, setRunSettings] = useState<ChatRunSettings | null>(null);
   const [runsOnPickPending, setRunsOnPickPending] = useState(false);
 
   const renameTab = useRenameCanvasTabCommit(epicId, viewTabId);
   const setAppearance = useEpicSetChatAppearance();
-  const setMemory = useEpicSetChatMemory();
   const updateRunSettings = useEpicUpdateChatRunSettings();
   // Answers the fields whose write did not land; the form stays open on them.
   const saveFields = useMutation<
@@ -282,27 +266,6 @@ function BotSettingsForm(props: {
             .then((answer) => answer.updated),
       });
     }
-    const trimmedMemory = memory.text.trim();
-    if (
-      canWriteOwn &&
-      memorySupported &&
-      memoryQuery.isSuccess &&
-      memory.edited &&
-      trimmedMemory !== memory.saved.trim()
-    ) {
-      writes.push({
-        field: "Memory",
-        write: () =>
-          setMemory
-            .mutateAsync({
-              epicId,
-              chatId: chat.id,
-              hostId,
-              memory: trimmedMemory.length === 0 ? null : trimmedMemory,
-            })
-            .then((answer) => answer.updated),
-      });
-    }
     if (canWriteOwn && runSettingsSupported && runSettings !== null) {
       writes.push({
         field: "Runs on",
@@ -340,13 +303,6 @@ function BotSettingsForm(props: {
           disabled={ownLocked || !appearanceSupported}
           onChange={setMascot}
         />
-        <MemoryField
-          hostId={hostId}
-          memory={memory}
-          botName={shownName}
-          disabled={ownLocked || !memorySupported}
-          read={memoryQuery}
-        />
         <RunsOnField
           epicId={epicId}
           chat={chat}
@@ -366,7 +322,7 @@ function BotSettingsForm(props: {
             epicId={epicId}
             chat={chat}
             hostId={hostId}
-            saveDisabled={nameTaken || memory.overBy > 0 || runsOnPickPending}
+            saveDisabled={nameTaken || runsOnPickPending}
             saving={saving}
             onSave={save}
           />
@@ -481,84 +437,6 @@ function NameField(props: {
   );
 }
 
-/** The Memory text the form holds: the saved text until the person types. */
-interface MemoryDraft {
-  readonly text: string;
-  readonly saved: string;
-  readonly edited: boolean;
-  /** Bytes past the host's cap; zero or less when it fits. */
-  readonly overBy: number;
-  readonly edit: (text: string) => void;
-}
-
-function useMemoryDraft(saved: string | null | undefined): MemoryDraft {
-  const [draft, setDraft] = useState<string | null>(null);
-  const savedText = saved ?? "";
-  const text = draft ?? savedText;
-  return {
-    text,
-    saved: savedText,
-    edited: draft !== null,
-    overBy:
-      new TextEncoder().encode(text.trim()).length - CHAT_MEMORY_MAX_BYTES,
-    edit: setDraft,
-  };
-}
-
-/**
- * Memory, six lines at rest and growing with what it holds. It stays locked
- * until its read answers, and says the host's cap before Save would.
- */
-function MemoryField(props: {
-  /** The host the memory is read from. */
-  readonly hostId: string;
-  readonly memory: MemoryDraft;
-  readonly botName: string;
-  readonly disabled: boolean;
-  readonly read: {
-    readonly isSuccess: boolean;
-    readonly isError: boolean;
-    readonly isFetching: boolean;
-    readonly refetch: () => Promise<unknown>;
-  };
-}): ReactNode {
-  const { memory, read } = props;
-  const fieldId = useId();
-  const limitId = useId();
-  const tooLong = memory.overBy > 0;
-  return (
-    <div className="flex flex-col gap-1.5">
-      <Label htmlFor={fieldId}>Memory</Label>
-      <Textarea
-        id={fieldId}
-        className="max-h-64 min-h-[calc(6lh+1rem)]"
-        value={memory.text}
-        aria-invalid={tooLong}
-        aria-describedby={tooLong ? limitId : undefined}
-        disabled={props.disabled || !read.isSuccess}
-        onChange={(event) => memory.edit(event.target.value)}
-      />
-      {tooLong ? (
-        <p id={limitId} className="text-ui-xs text-destructive">
-          {`Memory holds up to ${byteSize(CHAT_MEMORY_MAX_BYTES)}. This is ${byteSize(memory.overBy)} over.`}
-        </p>
-      ) : null}
-      {read.isError ? (
-        <MemoryLoadError
-          fetching={read.isFetching}
-          onRetry={() => {
-            redialHostForRetry(props.hostId);
-            void read.refetch();
-          }}
-        />
-      ) : null}
-      <FieldCaption>
-        {`What ${props.botName} knows and has learned. It uses this in every thread, and you can edit it.`}
-      </FieldCaption>
-    </div>
-  );
-}
-
 /** The fields the last Save could not write, while the form keeps them. */
 function UnsavedNotice(props: {
   readonly fields: ReadonlyArray<string> | undefined;
@@ -568,34 +446,6 @@ function UnsavedNotice(props: {
     <p className="text-ui-xs text-destructive">
       {`Couldn't save ${props.fields.join(", ")}. Save again to retry.`}
     </p>
-  );
-}
-
-/** Memory's read failed: the field stays locked until a read answers. */
-function MemoryLoadError(props: {
-  readonly fetching: boolean;
-  readonly onRetry: () => void;
-}): ReactNode {
-  return (
-    <div className="flex items-center gap-2">
-      <span className="text-ui-xs text-destructive">Couldn't load Memory.</span>
-      <Button
-        type="button"
-        variant="ghost"
-        size="xs"
-        disabled={props.fetching}
-        onClick={props.onRetry}
-      >
-        Retry
-        {props.fetching ? (
-          <AgentSpinningDots
-            className="ml-1"
-            testId={undefined}
-            variant={undefined}
-          />
-        ) : null}
-      </Button>
-    </div>
   );
 }
 
@@ -612,13 +462,6 @@ function closeSettingsOf(botChatId: string): void {
 
 /** The rename's entry among a Save's fields. */
 const NAME_FIELD = "Name";
-
-/** A byte count as the Memory limit says it. */
-function byteSize(bytes: number): string {
-  if (bytes < 1024) return `${String(bytes)} ${bytes === 1 ? "byte" : "bytes"}`;
-  const kilobytes = bytes / 1024;
-  return `${Number.isInteger(kilobytes) ? String(kilobytes) : kilobytes.toFixed(1)} KB`;
-}
 
 /** One field's write on Save; answers whether the host applied it. */
 interface FieldWrite {
