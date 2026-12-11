@@ -34,6 +34,7 @@ import {
   backgroundTaskOutputSchema,
   botSendReceiptSchema,
   browserSessionReferenceSchema,
+  chatRequestStampSchema,
   diffSourceSchema,
   fileEditReasonSchema,
   imageGenerationResultSchema,
@@ -50,6 +51,7 @@ import {
   toolCallMcpAppStampSchema,
   toolCallArtifactStampSchema,
   toolCallQuotedPersonMessageSchema,
+  toolCallPersonReactionSchema,
   workflowActivityEntrySchema,
   type AgentFailureReason,
 } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -619,11 +621,19 @@ export const toolCallCompletedEventSchemaPreQuotedPerson = lazySchema(() =>
     managedCommand: toolCallManagedCommandSchema.nullable().optional(),
   }),
 );
-export const toolCallCompletedEventSchema = lazySchema(() =>
+/** Tool-call completion on `chat.subscribe@1.52`: the quoted person message, and no reaction stamp. */
+export const toolCallCompletedEventSchemaPrePersonReaction = lazySchema(() =>
   toolCallCompletedEventSchemaPreQuotedPerson.extend({
     // The person's message a send to them answers, host-stamped like
     // `artifact` (`chat.subscribe@1.52`). Optional for the same reason.
     quotedPersonMessage: toolCallQuotedPersonMessageSchema.optional(),
+  }),
+);
+export const toolCallCompletedEventSchema = lazySchema(() =>
+  toolCallCompletedEventSchemaPrePersonReaction.extend({
+    // The bot's reaction this call made, host-stamped on an accepted
+    // `traycer_react` (`chat.subscribe@1.53`). Optional for the same reason.
+    personReaction: toolCallPersonReactionSchema.optional(),
   }),
 );
 // Frozen through chat.subscribe@1.30.
@@ -2143,6 +2153,22 @@ export type ImageResolutionUpdatedEvent = z.infer<
   typeof imageResolutionUpdatedEventSchema
 >;
 
+/**
+ * A request's stamp written on the running turn's block it hangs on
+ * (`chatRequestStampSchema`, `chat.subscribe@1.54`): when the request opens
+ * and when it settles. The host's own event, never an adapter's. `blockType`
+ * with `blockId` names the block, as a Codex approval can share its
+ * command's id; the stamp replaces the block's own.
+ */
+export const requestStampedEventSchema = lazySchema(() =>
+  z.object({
+    ...baseRuntimeEventFields,
+    type: z.literal("request.stamped"),
+    blockType: z.enum(["tool_call", "approval", "file_change"]),
+    request: chatRequestStampSchema,
+  }),
+);
+
 function runtimeEventOptions<
   T extends
     | typeof toolCallCompletedEventSchema
@@ -2209,7 +2235,7 @@ function runtimeEvents<
     | typeof toolCallCompletedEventSchema
     | typeof toolCallCompletedEventSchemaPreSandboxSetupProposal,
 >(toolCallCompleted: T) {
-  return z.discriminatedUnion("type", [
+  return [
     ...runtimeEventOptions(toolCallCompleted, artifactOperationEventSchema),
     workflowStartedEventSchema,
     workflowProgressEventSchema,
@@ -2217,14 +2243,20 @@ function runtimeEvents<
     providerNoticeUpsertEventSchema,
     imageResolutionUpdatedEventSchema,
     userMessageAnchorTailUpdatedEventSchema,
-  ]);
+  ] as const;
 }
 
 export const runtimeEventSchemaPreSandboxSetupProposal = lazySchema(() =>
-  runtimeEvents(toolCallCompletedEventSchemaPreSandboxSetupProposal),
+  z.discriminatedUnion(
+    "type",
+    runtimeEvents(toolCallCompletedEventSchemaPreSandboxSetupProposal),
+  ),
 );
 export const runtimeEventSchema = lazySchema(() =>
-  runtimeEvents(toolCallCompletedEventSchema),
+  z.discriminatedUnion("type", [
+    ...runtimeEvents(toolCallCompletedEventSchema),
+    requestStampedEventSchema,
+  ]),
 );
 export type RuntimeEvent = z.infer<typeof runtimeEventSchema>;
 

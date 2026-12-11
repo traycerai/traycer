@@ -29,6 +29,7 @@ import {
 import {
   clearCommentEditorRegistryForTests,
   requestCommentThreadAnchorReveal,
+  revealCommentThreadAnchor,
 } from "@/lib/comments/comment-editor-registry";
 import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
 import { createAppQueryClient } from "@/lib/query-client";
@@ -96,10 +97,10 @@ function viewWith(
 
 let registry: CanvasFrameRegistry;
 
-function tree() {
+function tree(frameRegistry: CanvasFrameRegistry) {
   return (
     <QueryClientProvider client={createAppQueryClient()}>
-      <CanvasCommentIndex scope={scope} tileId="tile-1" registry={registry} />
+      <CanvasCommentIndex scope={scope} registry={frameRegistry} />
     </QueryClientProvider>
   );
 }
@@ -129,7 +130,7 @@ describe("<CanvasCommentIndex /> anchor reveal", () => {
   it("completes a deep link requested before the threads and the view existed, once", () => {
     useCommentThreadsStore.getState().setActiveThread(EPIC_ID, THREAD_ID);
     requestCommentThreadAnchorReveal(EPIC_ID, ARTIFACT_ID, THREAD_ID);
-    const view = render(tree());
+    const view = render(tree(registry));
 
     // The thread list has not arrived: nothing to reveal yet.
     const notReady = vi.fn(() => false);
@@ -138,7 +139,7 @@ describe("<CanvasCommentIndex /> anchor reveal", () => {
 
     // The thread arrives, and its board's view answers that it is not ready.
     mocks.threads = [boardThread];
-    view.rerender(tree());
+    view.rerender(tree(registry));
     expect(notReady).toHaveBeenCalledWith(BOARD);
 
     // A replacement view that is ready takes the reveal.
@@ -149,16 +150,38 @@ describe("<CanvasCommentIndex /> anchor reveal", () => {
     // The request is spent: a later view must not pan the canvas again.
     const later = vi.fn(() => true);
     act(() => registry.setView(viewWith(later, false)));
-    view.rerender(tree());
+    view.rerender(tree(registry));
     expect(later).not.toHaveBeenCalled();
     expect(ready).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the first view registered after a second view of the same tile unmounts", () => {
+    mocks.threads = [boardThread];
+    const firstReveal = vi.fn(() => false);
+    const secondReveal = vi.fn(() => true);
+    const secondRegistry = new CanvasFrameRegistry();
+    registry.setView(viewWith(firstReveal, false));
+    secondRegistry.setView(viewWith(secondReveal, false));
+    render(tree(registry));
+    const second = render(tree(secondRegistry));
+    const reveal = () =>
+      revealCommentThreadAnchor(EPIC_ID, ARTIFACT_ID, THREAD_ID);
+
+    expect(reveal()).toBe(true);
+    expect(secondReveal).toHaveBeenCalledExactlyOnceWith(BOARD);
+    second.unmount();
+    firstReveal.mockClear().mockReturnValue(true);
+
+    expect(reveal()).toBe(true);
+    expect(firstReveal).toHaveBeenCalledExactlyOnceWith(BOARD);
+    expect(secondReveal).toHaveBeenCalledTimes(1);
   });
 
   it("does not reveal for a thread the user has since moved off", () => {
     useCommentThreadsStore.getState().setActiveThread(EPIC_ID, THREAD_ID);
     requestCommentThreadAnchorReveal(EPIC_ID, ARTIFACT_ID, THREAD_ID);
     mocks.threads = [boardThread];
-    render(tree());
+    render(tree(registry));
     useCommentThreadsStore.getState().setActiveThread(EPIC_ID, null);
 
     const ready = vi.fn(() => true);
@@ -175,16 +198,8 @@ describe("<CanvasCommentIndex /> on a surface with no view", () => {
   ) {
     return (
       <QueryClientProvider client={createAppQueryClient()}>
-        <CanvasCommentIndex
-          scope={scope}
-          tileId="tile-older"
-          registry={older}
-        />
-        <CanvasCommentIndex
-          scope={scope}
-          tileId="tile-current"
-          registry={current}
-        />
+        <CanvasCommentIndex scope={scope} registry={older} />
+        <CanvasCommentIndex scope={scope} registry={current} />
       </QueryClientProvider>
     );
   }
@@ -212,7 +227,7 @@ describe("<CanvasCommentIndex /> on a surface with no view", () => {
 
   it("publishes no anchor positions for the artifact until a view exists", () => {
     mocks.threads = [wholePageThread];
-    render(tree());
+    render(tree(registry));
 
     expect(useAnchorPositionsStore.getState().mapByKey).toEqual({});
 

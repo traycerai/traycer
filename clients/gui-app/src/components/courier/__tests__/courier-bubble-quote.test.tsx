@@ -3,33 +3,25 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ToolCallQuotedPersonMessage } from "@traycer/protocol/persistence/epic/content-blocks";
+import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
+import { BotChat } from "@/components/courier/__tests__/courier-bot-chat-harness";
+import { openBotSession } from "@/components/courier/__tests__/courier-bot-session-fixture";
 import { CourierBubbleQuote } from "@/components/courier/courier-bubble-quote";
-import {
-  CourierChatScopeContext,
-  type CourierChatScope,
-} from "@/components/courier/courier-chat-scope";
+import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
 import type { MemberResolver } from "@/lib/identity/member-directory";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { ChatFindForceTileInstanceIdContext } from "@/stores/chats/chat-find-force-store-context";
 import {
   chatTranscriptJumpKey,
   useChatTranscriptJumpStore,
+  type ChatTranscriptJumpTarget,
 } from "@/stores/chats/chat-transcript-jump-store";
+import type { ChatMessage } from "@/stores/composer/chat-store";
 
 const HOST_ID = "host-1";
 const CHAT_ID = "bot-chat-1";
 const TILE_ID = "tile-1";
 const VIEWER_ID = "user-viewer";
-
-const SCOPE: CourierChatScope = {
-  taskId: "task-1",
-  chatId: CHAT_ID,
-  hostId: HOST_ID,
-  botChatId: CHAT_ID,
-  botName: "Deploy bot",
-  canCreateThread: false,
-};
 
 const QUOTE: ToolCallQuotedPersonMessage = {
   messageId: "person-message-1",
@@ -39,20 +31,48 @@ const QUOTE: ToolCallQuotedPersonMessage = {
 
 const KNOWS_NO_ONE: MemberResolver = () => null;
 
+/** The chat's rows, holding the message `QUOTE` answers. */
+const ROWS: ReadonlyArray<ChatMessage> = [
+  { ...makeMessage(0, "user"), id: QUOTE.messageId },
+];
+
+/** The tile's jump (`chat-tile.tsx`): a request parked for its own tile. */
+function parkTileJump(target: ChatTranscriptJumpTarget): void {
+  useChatTranscriptJumpStore
+    .getState()
+    .requestTileJump(HOST_ID, CHAT_ID, TILE_ID, target);
+}
+
+/** `chat: null` renders the quote outside a bot's chat. */
 function renderQuote(input: {
-  readonly quote: ToolCallQuotedPersonMessage;
-  readonly scope: CourierChatScope | null;
-  readonly tileInstanceId: string | null;
-  readonly resolveMember: MemberResolver;
+  readonly quote?: ToolCallQuotedPersonMessage;
+  readonly chat?: {
+    readonly jump: (target: ChatTranscriptJumpTarget) => void;
+    readonly messages: ReadonlyArray<ChatMessage>;
+  } | null;
+  readonly resolveMember?: MemberResolver;
 }): void {
+  const chat =
+    input.chat === undefined
+      ? { jump: parkTileJump, messages: ROWS }
+      : input.chat;
+  const quote = <CourierBubbleQuote quote={input.quote ?? QUOTE} />;
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <PersonMembersContext value={input.resolveMember}>
-        <CourierChatScopeContext value={input.scope}>
-          <ChatFindForceTileInstanceIdContext value={input.tileInstanceId}>
-            <CourierBubbleQuote quote={input.quote} />
-          </ChatFindForceTileInstanceIdContext>
-        </CourierChatScopeContext>
+      <PersonMembersContext value={input.resolveMember ?? KNOWS_NO_ONE}>
+        {chat === null ? (
+          quote
+        ) : (
+          <BotChat
+            session={openBotSession("Release helper")}
+            botName="Release helper"
+            jump={chat.jump}
+            messages={chat.messages}
+            transcriptWindow={null}
+          >
+            {quote}
+          </BotChat>
+        )}
       </PersonMembersContext>
     </QueryClientProvider>,
   );
@@ -77,60 +97,78 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  coolAllEpics();
   useAuthStore.setState({ status: "signed-out", profile: null });
   useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
 });
 
 describe("CourierBubbleQuote", () => {
   it("names the viewer 'You' beside the stored text of their own message", () => {
-    renderQuote({
-      quote: QUOTE,
-      scope: SCOPE,
-      tileInstanceId: TILE_ID,
-      resolveMember: KNOWS_NO_ONE,
-    });
+    renderQuote({ chat: null });
 
-    expect(screen.getByRole("button").textContent).toBe(
-      "YouCan you check the deploy?",
+    expect(screen.getByTestId("courier-bubble-quote").textContent).toBe(
+      "You: Can you check the deploy?",
     );
   });
 
   it("names another person by their member name", () => {
     renderQuote({
+      chat: null,
       quote: { ...QUOTE, senderUserId: "user-teammate" },
-      scope: SCOPE,
-      tileInstanceId: TILE_ID,
       resolveMember: (userId) =>
         userId === "user-teammate"
           ? { displayName: "Tessa Teammate", avatarUrl: null }
           : null,
     });
 
-    expect(screen.getByRole("button").textContent).toBe(
-      "Tessa TeammateCan you check the deploy?",
+    expect(screen.getByTestId("courier-bubble-quote").textContent).toBe(
+      "Tessa Teammate: Can you check the deploy?",
     );
   });
 
   it("leaves the author out when the person is unknown and still shows the text", () => {
     renderQuote({
+      chat: null,
       quote: { ...QUOTE, senderUserId: "user-stranger" },
-      scope: SCOPE,
-      tileInstanceId: TILE_ID,
-      resolveMember: KNOWS_NO_ONE,
     });
 
-    expect(screen.getByRole("button").textContent).toBe(
+    expect(screen.getByTestId("courier-bubble-quote").textContent).toBe(
       "Can you check the deploy?",
     );
   });
 
-  it("parks a jump to the quoted message for its own tile when pressed", async () => {
+  it("draws nothing for an unknown author and no text", () => {
     renderQuote({
-      quote: QUOTE,
-      scope: SCOPE,
-      tileInstanceId: TILE_ID,
-      resolveMember: KNOWS_NO_ONE,
+      quote: { ...QUOTE, senderUserId: "user-stranger", text: "" },
     });
+
+    expect(screen.queryByTestId("courier-bubble-quote")).toBeNull();
+  });
+});
+
+describe("CourierBubbleQuote: a way to the message", () => {
+  it("is a button named by what it reads and then where it goes", () => {
+    renderQuote({});
+
+    expect(
+      screen.getByRole("button", {
+        name: /^You: ?Can you check the deploy\?, go to message$/,
+      }),
+    ).toBe(screen.getByTestId("courier-bubble-quote"));
+  });
+
+  it("is named by its text alone when the author is unknown", () => {
+    renderQuote({ quote: { ...QUOTE, senderUserId: "user-stranger" } });
+
+    expect(
+      screen.getByRole("button", {
+        name: /^Can you check the deploy\?, go to message$/,
+      }),
+    ).toBe(screen.getByTestId("courier-bubble-quote"));
+  });
+
+  it("parks a jump to the quoted message for its own tile when pressed", async () => {
+    renderQuote({});
 
     await userEvent.click(screen.getByRole("button"));
 
@@ -140,30 +178,46 @@ describe("CourierBubbleQuote", () => {
     });
   });
 
+  it("jumps on Enter and on Space with the strip focused", async () => {
+    const targets: ChatTranscriptJumpTarget[] = [];
+    renderQuote({
+      chat: {
+        jump: (target) => {
+          targets.push(target);
+        },
+        messages: ROWS,
+      },
+    });
+    const user = userEvent.setup();
+
+    await user.tab();
+    expect(screen.getByRole("button")).toBe(document.activeElement);
+    await user.keyboard("{Enter}");
+    await user.keyboard(" ");
+
+    expect(targets).toEqual([
+      { kind: "message", messageId: "person-message-1" },
+      { kind: "message", messageId: "person-message-1" },
+    ]);
+  });
+});
+
+describe("CourierBubbleQuote: only text", () => {
   it.each([
-    { name: "no tile", scope: SCOPE, tileInstanceId: null },
     {
-      name: "a scope with no host",
-      scope: { ...SCOPE, hostId: null },
-      tileInstanceId: TILE_ID,
+      name: "when the message is gone from a chat held whole",
+      chat: { jump: parkTileJump, messages: [] },
     },
-  ])(
-    "is disabled and parks nothing with $name",
-    async ({ scope, tileInstanceId }) => {
-      renderQuote({
-        quote: QUOTE,
-        scope,
-        tileInstanceId,
-        resolveMember: KNOWS_NO_ONE,
-      });
+    { name: "outside a bot's chat", chat: null },
+  ])("is a plain element, not a button, $name", async ({ chat }) => {
+    renderQuote({ chat });
 
-      const button = screen.getByRole("button");
-      await userEvent.click(button);
+    const strip = screen.getByTestId("courier-bubble-quote");
+    await userEvent.click(strip);
 
-      expect(button).toHaveProperty("disabled", true);
-      expect(useChatTranscriptJumpStore.getState().requestsByChatId).toEqual(
-        {},
-      );
-    },
-  );
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(strip.tagName).toBe("DIV");
+    expect(strip.textContent).toBe("You: Can you check the deploy?");
+    expect(parkedJump()).toBeUndefined();
+  });
 });

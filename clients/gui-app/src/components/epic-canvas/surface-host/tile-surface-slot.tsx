@@ -39,6 +39,7 @@ import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-activation";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
+import { useMobileHeaderChatId } from "@/components/epic-canvas/mobile/mobile-header-chat-context";
 
 export interface TileSurfaceSlotProps {
   readonly node: EpicCanvasTileRef;
@@ -64,6 +65,7 @@ export function TileSurfaceSlot(props: TileSurfaceSlotProps): ReactNode {
   const openEpicHandle = useMaybeOpenEpicHandle();
   const hostClient = useEpicSessionHostClient();
   const mobileOpenTarget = use(MobileTileOpenTargetContext);
+  const mobileHeaderChatId = useMobileHeaderChatId();
 
   useLayoutEffect(() => {
     if (slotElement === null) return;
@@ -87,6 +89,7 @@ export function TileSurfaceSlot(props: TileSurfaceSlotProps): ReactNode {
         panePortalContainer,
         isPaneFocusedNow,
         mobileOpenTarget,
+        mobileHeaderChatId,
       },
     });
   }, [
@@ -109,6 +112,7 @@ export function TileSurfaceSlot(props: TileSurfaceSlotProps): ReactNode {
     panePortalContainer,
     isPaneFocusedNow,
     mobileOpenTarget,
+    mobileHeaderChatId,
   ]);
 
   // The publish above is the ONLY writer of this record's

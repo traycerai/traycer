@@ -13,7 +13,10 @@ import {
   useRestartHighlightPulse,
 } from "@/components/chat/chat-navigation-highlight";
 import { deriveToolInputSummary } from "@/lib/segment-summary";
-import { approvalCardText } from "@/components/chat/segments/approval-text";
+import {
+  approvalCardText,
+  type ApprovalCardText,
+} from "@/components/chat/segments/approval-text";
 import {
   approvalIdsLeftOutOfApproveAll,
   bulkApprovableApprovals,
@@ -31,14 +34,16 @@ import {
 } from "@/components/chat/segments/approval-card-disclosure";
 import {
   AUTO_JUDGE_ALLOW_FROM_NOW_ON_LABEL,
+  allowRuleDraftSettings,
   autoJudgeTierLine,
   autoModeRuleDisplayName,
   autoModeRuleDraftAction,
-  autoModeRuleDraftText,
   type AutoModeRuleDraftWorkspace,
 } from "@/lib/auto-mode/auto-mode-rule-copy";
 import { useElapsedSeconds } from "@/hooks/use-elapsed-seconds";
 import { useSampledNow } from "@/lib/relative-time";
+import { bareToolName } from "@traycer/protocol/host/agent/gui/activity-step-label";
+import { COURIER_BOT_BUBBLE } from "@/components/courier/courier-cards";
 import { cn } from "@/lib/utils";
 import type {
   ChatApprovalReason,
@@ -127,26 +132,23 @@ export function ComposerSlotApprovalQueue(
     : null;
   const headerStage = headerApproval?.reviewing ?? null;
   return (
-    // The chrome follows the same flag as the heading, and that is the whole
-    // fix for the post-retirement flicker: once an allowed command retires its
-    // own card, EVERY judged command puts a row on screen for the ~5 s stage-1
-    // spawn. A five-second muted line saying what the pause is for is good
-    // feedback; a five-second bordered, primary-tinted alert with an uppercase
-    // overline saying the same thing is what makes a working feature feel like
-    // it is malfunctioning. The alarm is in the chrome, not in the row's
-    // existence - so the full alert returns the instant any row becomes
-    // answerable, which this flag already tracks. No timer and no hold: a
-    // threshold delay would open a race where a retire arriving during the
-    // hold lets the card appear AFTER the allow.
+    // The heading follows the flag, and that is the whole fix for the
+    // post-retirement flicker: once an allowed command retires its own card,
+    // EVERY judged command puts a row on screen for the ~5 s stage-1 spawn. A
+    // five-second muted line saying what the pause is for is good feedback; an
+    // uppercase alert saying the same thing is what makes a working feature
+    // feel like it is malfunctioning. The alert returns the instant any row
+    // becomes answerable, which this flag already tracks. No timer and no
+    // hold: a threshold delay would open a race where a retire arriving during
+    // the hold lets the card appear AFTER the allow.
     <div
       className={cn(
-        "flex flex-col gap-2 rounded-md border px-3 py-2.5 text-ui-sm",
-        awaitingJudgeOnly
-          ? "border-border/60"
-          : "border-warning/30 bg-warning/10",
+        // A request the agent is blocked on is a bot bubble, as every
+        // request is (`RequestShell`).
+        "flex flex-col gap-2 text-ui-sm",
+        COURIER_BOT_BUBBLE,
       )}
       data-testid="approval-prompt"
-      data-chrome={awaitingJudgeOnly ? "quiet" : "alert"}
     >
       {headerApproval !== null && headerStage !== null ? (
         <JudgeReviewingLine
@@ -278,7 +280,7 @@ function ApprovalRow(props: ApprovalRowProps) {
     approval.toolName,
     approval.input,
   );
-  const { inputSummary, headline, inputDetail } = approvalCardText(
+  const text = approvalCardText(
     approval.toolName,
     derivedSummary,
     approval.description,
@@ -302,36 +304,14 @@ function ApprovalRow(props: ApprovalRowProps) {
           : undefined
       }
       className={cn(
-        "flex min-w-0 flex-col gap-1.5 rounded-md py-2 first:pt-0 last:pb-0 transition-[background-color,box-shadow] duration-300",
+        "flex min-w-0 flex-col gap-1.5 rounded-sm py-2 first:pt-0 last:pb-0 transition-[background-color,box-shadow] duration-300",
         props.navigationHighlighted && PENDING_CARD_HIGHLIGHT_CLASSNAME,
       )}
     >
       {reviewing === null ? (
         <ApprovalWaitLine requestedAt={approval.requestedAt} />
       ) : null}
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-code-sm text-foreground/80">
-        {/* An ACP harness names the call by its title, which can carry the
-            whole command, so the name wraps like the summary beside it. */}
-        <span className="min-w-0 break-words">{approval.toolName}</span>
-        {inputSummary !== null ? (
-          <>
-            <span aria-hidden className="shrink-0 text-muted-foreground/40">
-              ·
-            </span>
-            <span className="min-w-0 break-words text-muted-foreground">
-              {inputSummary}
-            </span>
-          </>
-        ) : null}
-      </div>
-      {headline === null ? null : (
-        // The headline can be the whole command in place of the cut summary,
-        // so it wraps a long unbroken token and keeps the command's lines.
-        <p className="m-0 min-w-0 whitespace-pre-wrap break-words text-foreground/85">
-          {headline}
-        </p>
-      )}
-      {inputDetail === null ? null : <ApprovalInput detail={inputDetail} />}
+      <ApprovalCallDetails toolName={approval.toolName} text={text} />
       {approval.displayFacts !== undefined &&
       approval.displayFacts.length > 0 ? (
         <ApprovalDisplayFacts facts={approval.displayFacts} />
@@ -398,6 +378,53 @@ function ApprovalRow(props: ApprovalRowProps) {
         </div>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * The call an approval asks about: its name and one-line input, the
+ * description under it, and the whole input behind a disclosure. `toolName`
+ * is `null` where the card already shows the name as its title.
+ */
+export function ApprovalCallDetails(props: {
+  readonly toolName: string | null;
+  readonly text: ApprovalCardText;
+}) {
+  const { toolName } = props;
+  const { inputSummary, headline, inputDetail } = props.text;
+  return (
+    <>
+      {toolName === null && inputSummary === null ? null : (
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-code-sm text-foreground/80">
+          {/* An ACP harness names the call by its title, which can carry the
+              whole command, so the name wraps like the summary beside it. */}
+          {toolName === null ? null : (
+            <span className="min-w-0 break-words">
+              {bareToolName(toolName)}
+            </span>
+          )}
+          {toolName !== null && inputSummary !== null ? (
+            <span aria-hidden className="shrink-0 text-muted-foreground/40">
+              ·
+            </span>
+          ) : null}
+          {inputSummary !== null ? (
+            // A permission card puts a whole multi-line command here.
+            <span className="min-w-0 whitespace-pre-wrap break-words text-muted-foreground">
+              {inputSummary}
+            </span>
+          ) : null}
+        </div>
+      )}
+      {headline === null ? null : (
+        // The headline can be the whole command in place of the cut summary,
+        // so it wraps a long unbroken token and keeps the command's lines.
+        <p className="m-0 min-w-0 whitespace-pre-wrap break-words text-foreground/85">
+          {headline}
+        </p>
+      )}
+      {inputDetail === null ? null : <ApprovalInput detail={inputDetail} />}
+    </>
   );
 }
 
@@ -588,14 +615,13 @@ function JudgeReviewingLine(props: {
  * reads correctly here. An older host sends no tier and gets no line.
  *
  * When the reason is an UNAVAILABILITY string rather than the judge's prose,
- * the machine string is kept verbatim and in mono - it is a greppable constant,
- * and a screenshot of one is a diagnosis - and the human sentence is added
- * beneath it, never in its place. Which sentence is the string's own failure
+ * the card shows a human sentence in its place: the person decides on what
+ * happened, not on the host's constant. Which sentence is the string's own failure
  * family (`judgeUnavailableHumanLine`): a judge that ran and could not decide
  * leaves its reasoning right above this line, so the "couldn't run" sentence
  * would contradict the paragraph the user is reading.
  */
-function JudgeReason(props: {
+export function JudgeReason(props: {
   readonly reason: ChatApprovalReason;
   /**
    * What a drafted "allow" rule is narrowed to, or `null` when the approval
@@ -617,21 +643,19 @@ function JudgeReason(props: {
       <span className="inline-flex w-fit max-w-full items-center rounded-full border border-border/60 bg-foreground/5 px-2 py-0.5 text-ui-xs text-foreground/85">
         <span className="min-w-0 truncate">{ruleName}</span>
       </span>
-      <p
-        className={cn(
-          "m-0 whitespace-pre-wrap text-ui-xs text-muted-foreground",
-          unavailable && "font-mono",
-        )}
-      >
-        {reason.text}
-      </p>
+      {/* A judge that did not decide is said in plain words, never by the
+          host's `auto: …` string. */}
       {unavailable ? (
         <JudgeUnavailableLine
           text={reason.text}
           canOpenJudge={props.canOpenJudge}
           onOpenSettings={onOpenSettings}
         />
-      ) : null}
+      ) : (
+        <p className="m-0 whitespace-pre-wrap text-ui-xs text-muted-foreground">
+          {reason.text}
+        </p>
+      )}
       {tierLine !== null ? (
         <p
           className="m-0 text-ui-xs text-muted-foreground"
@@ -649,19 +673,13 @@ function JudgeReason(props: {
                 size="inline-xs"
                 data-testid="approval-allow-from-now-on"
                 onClick={() => {
-                  onOpenSettings({
-                    section: "permissions",
-                    tab: "rules",
-                    draft: {
-                      section: "allow",
-                      text: autoModeRuleDraftText({
-                        workspace: props.ruleDraftWorkspace,
-                        ruleName,
-                        action: ruleDraftAction,
-                      }),
-                    },
-                    resetToGeneral: false,
-                  });
+                  onOpenSettings(
+                    allowRuleDraftSettings({
+                      ruleName,
+                      action: ruleDraftAction,
+                      workspace: props.ruleDraftWorkspace,
+                    }),
+                  );
                 }}
               >
                 {AUTO_JUDGE_ALLOW_FROM_NOW_ON_LABEL}
@@ -675,10 +693,10 @@ function JudgeReason(props: {
 }
 
 /**
- * The human sentence under a machine string, with the Judge tab link when a
+ * The human sentence for a machine string, with the Judge tab link when a
  * setting is what fixes it.
  */
-function JudgeUnavailableLine(props: {
+export function JudgeUnavailableLine(props: {
   readonly text: string;
   readonly canOpenJudge: boolean;
   readonly onOpenSettings: (opts: TabHostSettingsOpts) => void;

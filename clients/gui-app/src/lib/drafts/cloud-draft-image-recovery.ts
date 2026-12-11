@@ -88,6 +88,7 @@ import {
 import { currentDraftBlobOwnerId } from "./draft-blob-transport";
 
 import type { DraftBlobClient } from "./draft-blob-transport";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 /**
  * How long one blob read is waited on.
@@ -923,7 +924,7 @@ async function readAndStoreCloudDraftImage(
     if (disposition === "stored") scheduleLandingImageReconcile();
     return bytes;
   } catch (error: unknown) {
-    if (error instanceof HostRpcError && error.code === "E_HOST_UNSUPPORTED") {
+    if (error instanceof HostRpcError && isUnservedMethodCode(error.code)) {
       // The cloud-chat surface is an optional capability. A host that predates
       // it answers this for every image, so remember it once rather than
       // spending a refused request per hash for the life of the session - but

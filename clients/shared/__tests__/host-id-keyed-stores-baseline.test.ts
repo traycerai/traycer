@@ -15,7 +15,8 @@ import {
 // would inherit the answer of the one before it. Every such store in the
 // sources a host or mint answer reaches is either keyed by the process
 // instance (an owner key, or a WeakMap on the instance, which this scan does
-// not match) or listed below with the reason that its life may be the host id.
+// not match) or listed below with the reason that its life may be the host id,
+// or that it lives no longer than the session that gave the answer.
 //
 // The scan is the AST rule of the round V inventory (section 6): a `new Map`,
 // `Set`, `WeakMap` or `WeakSet` declared as a variable or a class property,
@@ -50,6 +51,20 @@ type BaselineEntry =
     }
   | { readonly class: "RULING"; readonly ruling: "G1" | "G3" | "G4" }
   | {
+      /**
+       * An answer whose entry lives no longer than the current session-cache
+       * entry for its host and user. The reason names the clearing path
+       * through the session cache (`liveRemoteSessionHostIds`) and the fence
+       * that keeps an earlier connection's answer out (the session
+       * generation). Never for a store that survives its session.
+       *
+       * A closed list, not a reason anyone can write: only the keys in
+       * {@link SESSION_LIFETIME_KEYS} may carry it.
+       */
+      readonly class: "SESSION-LIFETIME";
+      readonly reason: string;
+    }
+  | {
       /** No production caller of `constructor` exists; one that appears must key by owner first. */
       readonly class: "DORMANT";
       readonly constructor: string;
@@ -62,6 +77,32 @@ const RULING_TEXT: Readonly<Record<"G1" | "G3" | "G4", string>> = {
 };
 
 const HOST_ID_LIFETIME_REF = /^(?:desktop|cli)-v1\.5\.4:[^:]+:\d+(?:-\d+)?$/;
+
+/** The only stores that may carry `SESSION-LIFETIME`. */
+const SESSION_LIFETIME_KEYS: ReadonlySet<string> = new Set([
+  "shared/host-transport/remote/pool-session-presence.ts::versionRefusals",
+]);
+
+/**
+ * The `SESSION-LIFETIME` entries of `baseline` that break the class: a key
+ * not on {@link SESSION_LIFETIME_KEYS}, whatever its reason says, or a listed
+ * key whose reason does not name its clearing path and its fence.
+ */
+function sessionLifetimeViolations(
+  baseline: Readonly<Record<string, BaselineEntry>>,
+): string[] {
+  return Object.entries(baseline)
+    .filter(
+      ([key, entry]) =>
+        entry.class === "SESSION-LIFETIME" &&
+        !(
+          SESSION_LIFETIME_KEYS.has(key) &&
+          entry.reason.includes("liveRemoteSessionHostIds") &&
+          entry.reason.includes("session generation")
+        ),
+    )
+    .map(([key]) => key);
+}
 
 /** The stores round V keys by owner: none may be listed, or a string key would pass. */
 const OWNER_KEYED: readonly string[] = [
@@ -81,10 +122,10 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason:
       "This reporter's live relay parks, identified by connection id. Park end, fleet removal, ownership or direct-route change, and attachment retirement (including sign-out) clear them before another registration can inherit them.",
   },
-  "shared/host-selection/selection-evidence-kernel.ts::sleptSessionFailures": {
+  "shared/host-selection/selection-evidence-kernel.ts::settlingHosts": {
     class: "NOT-AN-ANSWER",
     reason:
-      "This window's count of failures still to follow sessions that outlived its sleep; each is used by the next failure and the host's next session clears it",
+      "The hosts this window had a session with before its last sleep and has not heard from since the wake; the host's next session or the end of the wake settle clears it",
   },
   "desktop/src/electron-main/app/support.ts::frozenEvidenceByKey": {
     class: "NOT-AN-ANSWER",
@@ -302,6 +343,16 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason:
       "The ids of the viewer's already-connected streams, rebuilt from the stream cache on each read",
   },
+  "gui-app/src/lib/host/return-watch.ts::held": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The remote sessions this window's return watch holds, one per computer the selection names, each with the owner identity and auth epoch it was built for: an entry is closed and dropped when its computer leaves the selection's return-watch list or the directory's dialable rows, when that identity or epoch changes, and on dispose. A session the app closed itself, with no fatal, is dropped at the next reconcile and rebuilt at once. The one fact it acts on, a held session's terminal fatal, is read from the session and is replaced when the directory moves",
+  },
+  "gui-app/src/lib/host/return-watch.ts::wanted": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The computers to watch, rebuilt on every reconcile from the selection's return-watch ids and the directory rows, and never kept",
+  },
   "gui-app/src/stores/host/host-door-state-store.ts::byHost": {
     class: "RULING",
     ruling: "G1",
@@ -399,6 +450,16 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason:
       "Liveness evidence keyed by session inside the host id; a restart is itself an evidence event, so the per-host lifetime is the design",
     ref: "desktop-v1.5.4:clients/shared/host-selection/selection-authority-engine.ts:802",
+  },
+  "shared/host-selection/selection-authority-engine.ts::readySince": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Per host, since when its lease has read ready without a break, for the return clock; dropped when the lease stops reading ready or the identity changes, and not a host answer",
+  },
+  "shared/host-selection/selection-authority-engine.ts::activatedHostId": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The computer the person just activated, a selection rather than a host answer; cleared when it serves, when the effective computer changes or when the identity changes",
   },
   "shared/host-selection/selection-authority-engine.ts::sessions": {
     class: "HOST-ID-LIFETIME",
@@ -525,6 +586,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason:
       "Pool presence tombstones per host id; a restart is an evidence event",
     ref: "desktop-v1.5.4:clients/shared/host-transport/remote/pool-session-presence.ts:30",
+  },
+  "shared/host-transport/remote/pool-session-presence.ts::versionRefusals": {
+    class: "SESSION-LIFETIME",
+    reason:
+      "Traycer cloud's refusal of this app's version, one entry per pool host id, kept with the user its session was for. Fenced by the session generation: the protocol session drops an earlier connection's frames after decrypt, before any FATAL reaches the door, so only the current connection's refusal is kept. Cleared by any admission, and through `liveRemoteSessionHostIds(userId)` on every session-cache readiness change: sign-out, an account change and the session's teardown each leave no current session for that host and user",
   },
   "shared/host-transport/stream-method-support-registry.ts::supportByHostId": {
     class: "HOST-ID-LIFETIME",
@@ -680,6 +746,28 @@ describe("host-id-keyed stores of host and mint answers", () => {
       )
       .map(([key]) => key);
     expect(bad).toEqual([]);
+  });
+
+  it("gives session-lifetime only to the ruled keys, each naming its clearing path through the session cache and its fence", () => {
+    expect(sessionLifetimeViolations(BASELINE)).toEqual([]);
+  });
+
+  it("fails a session-lifetime entry that is not on the ruled list, even with the right words, and a listed one without them", () => {
+    const rightWords =
+      "Cleared through `liveRemoteSessionHostIds(userId)`; fenced by the session generation";
+    expect(
+      sessionLifetimeViolations({
+        "shared/probe.ts::unlisted": {
+          class: "SESSION-LIFETIME",
+          reason: rightWords,
+        },
+        "shared/host-transport/remote/pool-session-presence.ts::versionRefusals":
+          { class: "SESSION-LIFETIME", reason: "Kept per pool host id" },
+      }),
+    ).toEqual([
+      "shared/probe.ts::unlisted",
+      "shared/host-transport/remote/pool-session-presence.ts::versionRefusals",
+    ]);
   });
 
   it("holds the three rulings to the owner's sentence they record", () => {

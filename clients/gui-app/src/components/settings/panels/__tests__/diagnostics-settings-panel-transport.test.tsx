@@ -5,6 +5,7 @@
 // in.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { serveComputer } from "@/lib/host/test-support/serving-computer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -165,6 +166,10 @@ beforeEach(() => {
       hostName: "Studio Mac",
     },
   });
+});
+
+beforeEach(() => {
+  serveComputer(mockLocalHostEntry.hostId);
 });
 
 afterEach(() => {

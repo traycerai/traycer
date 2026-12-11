@@ -317,8 +317,9 @@ const stubChatSearchHostClient = { getActiveHostId: () => "host-test" };
 
 // The client `useHostClient()` hands the delete hooks: the account reader the
 // panel binds a delete with, and, when a case asks for the real delete hook,
-// the hook itself. Its `request` never answers: a case only asks whether a
-// request was sent.
+// the hook itself. A Task delete always carries a retry key, so it goes out
+// through `requestWithOptions`, which never answers: a case only asks whether
+// a request was sent.
 const stubDeleteHostClient = {
   getActiveHostId: (): string => "host-test",
   getRequestContextUserId: (): string | null => testState.requestUserId,
@@ -326,7 +327,7 @@ const stubDeleteHostClient = {
     getActiveHostId: () => hostId,
     getRequestContextUserId: (): string | null => testState.requestUserId,
   }),
-  request: (method: string, params: unknown): Promise<never> => {
+  requestWithOptions: (method: string, params: unknown): Promise<never> => {
     testState.hostRequests.push({ method, params });
     return new Promise<never>(() => undefined);
   },

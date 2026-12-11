@@ -54,6 +54,8 @@ import {
   useTaskPanelStore,
 } from "@/stores/task-bots/task-panel-store";
 import { TaskPanel } from "../task-panel";
+import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
+import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
 import { revealChatInTaskPanel } from "../task-panel-reveal";
 
 /** Each host's answer to the indicator query, by host id. */
@@ -161,6 +163,13 @@ vi.mock(
     }),
   }),
 );
+
+// A More view's body is a sidebar panel (the file tree, comments, sharing),
+// which this suite does not stand up; the name at the row's end is the claim.
+vi.mock("../task-panel-sections", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../task-panel-sections")>()),
+  TaskPanelSection: () => null,
+}));
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,
@@ -438,6 +447,74 @@ describe("the panel's tabs", () => {
     expect(screen.getAllByTestId("task-panel-bot-row").length).toBeGreaterThan(
       0,
     );
+  });
+});
+
+/** The panel as the phone's drawer draws it, or as the desktop column does. */
+function renderPanel(drawer: boolean): void {
+  warm(twoBotsOneWithAgents());
+  render(
+    <TaskPanelDrawerContext value={drawer ? () => undefined : null}>
+      {/* A More view's body is a sidebar panel, which reads the snapshot. */}
+      <SnapshotLoadingProvider
+        value={{ snapshotLoaded: true, snapshotFetchError: null }}
+      >
+        <TaskPanel epicId={EPIC_ID} tabId={tabId} />
+      </SnapshotLoadingProvider>
+    </TaskPanelDrawerContext>,
+    { wrapper: Providers },
+  );
+}
+
+/** The class of the icon a tab draws. */
+function iconOf(tab: string): string {
+  return (
+    screen
+      .getByTestId(`task-panel-tab-${tab}`)
+      .querySelector("svg")
+      ?.getAttribute("class") ?? ""
+  );
+}
+
+describe("the panel's tab icons and the shown view's name", () => {
+  it.each([
+    ["the phone's drawer", true],
+    ["the desktop column", false],
+  ])(
+    "draws Agents and Threads with different icons in %s",
+    (_where, drawer) => {
+      renderPanel(drawer);
+
+      expect(iconOf("agents")).toContain("lucide-bot-message-square");
+      expect(iconOf("threads")).toContain("lucide-messages-square");
+      expect(iconOf("agents")).not.toBe(iconOf("threads"));
+    },
+  );
+
+  it("names the shown view at the row's end in the drawer only for a More view", () => {
+    renderPanel(true);
+    expect(screen.queryByTestId("task-panel-view-name")).toBeNull();
+
+    act(() => {
+      useTaskPanelStore.getState().showView(tabId, "files");
+    });
+    expect(screen.getByTestId("task-panel-view-name").textContent).toBe(
+      "Files",
+    );
+
+    act(() => {
+      useTaskPanelStore.getState().showView(tabId, "agents");
+    });
+    expect(screen.queryByTestId("task-panel-view-name")).toBeNull();
+  });
+
+  it("names no view at the row's end in the desktop column", () => {
+    renderPanel(false);
+    act(() => {
+      useTaskPanelStore.getState().showView(tabId, "files");
+    });
+
+    expect(screen.queryByTestId("task-panel-view-name")).toBeNull();
   });
 });
 

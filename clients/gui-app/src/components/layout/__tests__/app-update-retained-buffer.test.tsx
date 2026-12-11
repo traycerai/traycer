@@ -1,3 +1,15 @@
+import {
+  FIRST_ACCOUNT,
+  line,
+  startWorld,
+} from "@/lib/registries/test-support/held-body-worlds";
+import {
+  WORDS,
+  endProcess,
+  installHeldBodyJournalSuiteHooks,
+  nextName,
+  typeAndNeverConfirm,
+} from "@/lib/registries/test-support/held-body-journal-suite";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -596,5 +608,25 @@ describe("app update install vs a retained unsynced buffer", () => {
       expect(bridge.installUpdate).toHaveBeenCalledTimes(1);
     });
     expect(useDesktopDialogStore.getState().activeDialog).toBeNull();
+  });
+});
+
+describe("installing an update with kept words", () => {
+  installHeldBodyJournalSuiteHooks();
+
+  it("installs without asking and restores the document on the next open", async () => {
+    const options = { name: nextName(), userId: FIRST_ACCOUNT };
+    const world = await startWorld(options);
+    await typeAndNeverConfirm(world);
+    const { requestAppUpdateInstall } =
+      await import("@/lib/app-update/request-app-update-install");
+    const bridge = new FakeAppUpdatesBridge(readySnapshot(1));
+    await requestAppUpdateInstall(bridge);
+    expect(bridge.installUpdate).toHaveBeenCalledOnce();
+    endProcess();
+    const reopened = await startWorld(options);
+    await waitFor(() =>
+      expect(reopened.rig.snapshot().shown).toEqual(line(WORDS)),
+    );
   });
 });

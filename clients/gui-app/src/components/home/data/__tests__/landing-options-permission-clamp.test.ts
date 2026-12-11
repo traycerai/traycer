@@ -179,28 +179,32 @@ describe("normalizePermissionMode", () => {
     );
   });
 
-  it("passes every value through untouched, auto included, when supportedPermissionModes is null", () => {
-    const modes: ReadonlyArray<PermissionMode> = [
-      "supervised",
-      "auto_accept_edits",
-      "auto",
-      "full_access",
-    ];
-    for (const mode of modes) {
-      expect(normalizePermissionMode(mode, null, true)).toBe(mode);
-    }
-  });
+  // Supervised and Auto-accept edits were removed: on a current host, or with
+  // no host in scope, they read as the Auto they run as.
+  it.each([null, []])(
+    "passes a selectable value through and reads a removed one as auto when supportedPermissionModes is %j",
+    (supported) => {
+      const expected: ReadonlyArray<[PermissionMode, PermissionMode]> = [
+        ["supervised", "auto"],
+        ["auto_accept_edits", "auto"],
+        ["auto", "auto"],
+        ["full_access", "full_access"],
+      ];
+      for (const [mode, runsAs] of expected) {
+        expect(normalizePermissionMode(mode, supported, true)).toBe(runsAs);
+        expect(normalizePermissionMode(mode, supported, null)).toBe(runsAs);
+      }
+    },
+  );
 
-  it("passes every value through untouched, auto included, when supportedPermissionModes is empty", () => {
-    const modes: ReadonlyArray<PermissionMode> = [
-      "supervised",
-      "auto_accept_edits",
-      "auto",
-      "full_access",
-    ];
-    for (const mode of modes) {
-      expect(normalizePermissionMode(mode, [], true)).toBe(mode);
-    }
+  it("keeps a removed mode a host from before Auto still runs", () => {
+    expect(
+      normalizePermissionMode(
+        "supervised",
+        ["supervised", "auto_accept_edits", "full_access"],
+        false,
+      ),
+    ).toBe("supervised");
   });
 
   it("elevates sticky supervised to full_access when that's all Cursor's row supports", () => {
@@ -317,18 +321,15 @@ describe("fallbackPermissionMode", () => {
 });
 
 describe("PERMISSION_OPTIONS", () => {
-  it("renders all four ids in most-restrictive-to-most-permissive order, auto between auto_accept_edits and full_access", () => {
-    expect(PERMISSION_OPTIONS.map((option) => option.id)).toEqual([
-      "supervised",
-      "auto_accept_edits",
-      "auto",
-      "full_access",
-    ]);
-  });
-
   it("recognizes auto as a permission mode with the label Auto", () => {
     expect(isPermissionMode("auto")).toBe(true);
     expect(findPermissionOption("auto").label).toBe("Auto");
+  });
+
+  it("still recognizes a removed mode, which the wire and saved settings carry", () => {
+    expect(isPermissionMode("supervised")).toBe(true);
+    expect(isPermissionMode("auto_accept_edits")).toBe(true);
+    expect(isPermissionMode("yolo")).toBe(false);
   });
 });
 

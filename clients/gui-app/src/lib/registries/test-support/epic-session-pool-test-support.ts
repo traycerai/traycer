@@ -20,6 +20,7 @@ import {
 } from "@traycer-clients/shared/host-client/host-directory";
 import {
   createPoolHostTransport,
+  HOST_STATUS_LIVENESS_PROBE,
   type RemoteHostTransport,
 } from "@traycer-clients/shared/host-transport/remote/index";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
@@ -47,10 +48,24 @@ import {
   hostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
+import { hostStatusV112 } from "@traycer/protocol/host/status/contracts";
+import {
+  SOCKET_KEEPALIVE_PING,
+  SOCKET_KEEPALIVE_PONG,
+} from "@traycer/protocol/framework/ws-protocol";
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import type { ArtifactLaneStreamClient } from "@traycer-clients/shared/epic-lanes";
+import { createAuthAwareMessenger } from "@traycer-clients/shared/host-transport/auth-aware-messenger";
+import {
+  createDoorAwareRetryingMessenger,
+  DEFAULT_TRANSPORT_RETRY_POLICY,
+} from "@traycer-clients/shared/host-transport/retrying-messenger";
+import type { IHostMessenger } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { RefusalAwareAuthRevalidator } from "@traycer-clients/shared/auth/bearer-revalidator";
+import { hostNobodySignedIn } from "@/stores/host/host-door-state-store";
+import { recordingRefusedHost } from "@/lib/host/refused-host";
 import { act } from "@testing-library/react";
 import { nextPoolConnectionLineageId } from "@/lib/host/window-lineage";
 import type { EpicRuntimeStreamFactories } from "@/stores/epics/open-epic/runtime/worker/epic-runtime-composition";
@@ -463,6 +478,7 @@ export interface PoolOpenObservation {
   readonly bearer: string;
   readonly authzPresent: boolean;
   readonly authz: unknown;
+  readonly capabilities: readonly string[];
 }
 
 export interface PoolEndpointSocket extends StreamWebSocketLike {
@@ -484,6 +500,7 @@ export interface PoolEndpointSocket extends StreamWebSocketLike {
     binary: Uint8Array | null,
   ): void;
   sendFatal(streamId: number, details: Record<string, unknown>): void;
+  sendResponse(streamId: number, json: Record<string, unknown>): void;
 }
 
 export function poolOpenLineage(socket: PoolEndpointSocket): {
@@ -522,17 +539,40 @@ export interface PoolTransportForTest {
   >;
 }
 
+/**
+ * What the pool's `host.status` resolver answers: ready, its version, the
+ * floor protocol, idle, every richer field null, and no records service
+ * (`recordsHub: false`, what an answer from before 1.12 reads as). Parsed through the
+ * protocol's own contract, at the version the fake advertises (checked when
+ * an endpoint is built), so the answer cannot drift from what a typed reader
+ * decodes.
+ */
+const POOL_HOST_STATUS_CONTRACT = hostStatusV112;
+const POOL_HOST_STATUS_RESULT = POOL_HOST_STATUS_CONTRACT.responseSchema.parse({
+  ready: true,
+  hostVersion: "0.0.0-pool-test",
+  protocolVersion: { major: 1, minor: 0 },
+  busy: false,
+  busySessionCount: null,
+  updateProgress: null,
+  busyBreakdown: null,
+  updateOperation: null,
+  updateTransaction: null,
+  storeFormats: null,
+  install: null,
+  processMemory: null,
+  crossHostMessaging: null,
+  sessions: null,
+  updatesExternallyManaged: null,
+  previousExit: null,
+  recordsHub: false,
+});
+
 export class FakePoolEndpoint {
   readonly sockets: PoolEndpointSocket[] = [];
   readonly sendAttempts: PoolEndpointSocket[] = [];
   private readonly websocketFactory: IStreamWebSocketFactory = {
-    create: () => {
-      const backendId = this.backendForPhysicalDial(this.sockets.length);
-      const socket = new FakePoolEndpointSocket(this, backendId);
-      this.sockets.push(socket);
-      queueMicrotask(() => socket.openFromServer());
-      return socket;
-    },
+    create: () => this.dialSocket(),
   };
   private readonly rpcManifests = splitConnectionManifest(
     hostRpcRegistry,
@@ -549,9 +589,25 @@ export class FakePoolEndpoint {
   private readonly statusSnapshotsByBackend: Readonly<
     Partial<Record<string, Record<string, unknown>>>
   >;
+  private readonly streamVersionOverrides: Readonly<
+    Record<string, { readonly major: number; readonly minor: number }>
+  >;
+  private readonly omittedRpcMethodsByBackend: Readonly<
+    Record<string, readonly string[]>
+  >;
   private acknowledgeOpen: boolean;
   /** A scripted server's view of the frames; none for a rig that only reads sockets. */
   observer: PoolWireObserver | null = null;
+  /** Capabilities the pool's OPEN_ACK advertises. */
+  advertisedCapabilities: readonly string[] = [];
+  /** A scripted answer to a unary REQUEST other than the liveness probe. */
+  requestHandler:
+    | ((
+        socket: PoolEndpointSocket,
+        streamId: number,
+        json: Record<string, unknown>,
+      ) => void)
+    | null = null;
   private readonly backendForPhysicalDial: (dialIndex: number) => string;
 
   constructor(
@@ -563,6 +619,14 @@ export class FakePoolEndpoint {
       >;
       readonly statusSnapshotsByBackend?: Readonly<
         Partial<Record<string, Record<string, unknown>>>
+      >;
+      /** A version the pool's answer serves a method at, in place of the complete manifest's. */
+      readonly streamVersionOverrides?: Readonly<
+        Record<string, { readonly major: number; readonly minor: number }>
+      >;
+      /** RPC methods a backend's answer leaves out; one the app's floor needs ends the session on `INCOMPATIBLE`. */
+      readonly omittedRpcMethodsByBackend?: Readonly<
+        Record<string, readonly string[]>
       >;
       readonly acknowledgeOpen: boolean;
       readonly backendForPhysicalDial?: (dialIndex: number) => string;
@@ -579,7 +643,26 @@ export class FakePoolEndpoint {
     this.omittedStreamMethodsByBackend =
       options.omittedStreamMethodsByBackend ?? {};
     this.statusSnapshotsByBackend = options.statusSnapshotsByBackend ?? {};
+    this.streamVersionOverrides = options.streamVersionOverrides ?? {};
+    this.omittedRpcMethodsByBackend = options.omittedRpcMethodsByBackend ?? {};
     this.acknowledgeOpen = options.acknowledgeOpen;
+    const advertised =
+      this.rpcManifests.manifest[POOL_HOST_STATUS_CONTRACT.method];
+    const { major, minor } = POOL_HOST_STATUS_CONTRACT.schemaVersion;
+    if (advertised.major !== major || advertised.minor !== minor) {
+      throw new Error(
+        "the pool's host.status answer must be written for the version the fake advertises",
+      );
+    }
+  }
+
+  /** The next physical dial: what the factory hands the transport, and what a stubbed native `WebSocket` adapts. */
+  dialSocket(): PoolEndpointSocket {
+    const backendId = this.backendForPhysicalDial(this.sockets.length);
+    const socket = new FakePoolEndpointSocket(this, backendId);
+    this.sockets.push(socket);
+    queueMicrotask(() => socket.openFromServer());
+    return socket;
   }
 
   setAcknowledgeOpen(acknowledge: boolean): void {
@@ -611,6 +694,7 @@ export class FakePoolEndpoint {
       clientIdentity: TEST_CLIENT_IDENTITY,
       windowLineageId: nextPoolConnectionLineageId,
       proactiveWakeEligible: true,
+      readsTaskUnavailable: true,
     });
     if (remoteTransport === null) {
       throw new Error("expected the real pool transport to build");
@@ -648,22 +732,50 @@ export class FakePoolEndpoint {
       );
       return;
     }
-    if (message.type !== MuxFrameType.SUBSCRIBE) return;
-    if (message.json !== null) {
-      this.observer?.onSubscribe(socket, message.streamId, message.json);
+    if (message.type === MuxFrameType.REQUEST) {
+      this.answerRequest(socket, message.streamId, message.json);
+      return;
     }
-    const method = message.json?.method;
+    if (message.type === MuxFrameType.SUBSCRIBE) {
+      this.receiveSubscribe(socket, message.streamId, message.json);
+    }
+  }
+
+  /**
+   * A live pool answers the session's liveness probe, so no suite reaches a
+   * new socket through a silence the real pool would never leave.
+   */
+  private answerRequest(
+    socket: PoolEndpointSocket,
+    streamId: number,
+    json: Record<string, unknown> | null,
+  ): void {
+    if (json === null) return;
+    if (json.method !== HOST_STATUS_LIVENESS_PROBE.method) {
+      this.requestHandler?.(socket, streamId, json);
+      return;
+    }
+    socket.sendResponse(streamId, {
+      requestId: json.requestId,
+      method: HOST_STATUS_LIVENESS_PROBE.method,
+      result: POOL_HOST_STATUS_RESULT,
+      error: null,
+    });
+  }
+
+  private receiveSubscribe(
+    socket: PoolEndpointSocket,
+    streamId: number,
+    json: Record<string, unknown> | null,
+  ): void {
+    if (json !== null) this.observer?.onSubscribe(socket, streamId, json);
+    const method = json?.method;
     if (typeof method !== "string") return;
-    const subscription: PoolTaskSubscription = {
-      method,
-      streamId: message.streamId,
-    };
-    socket.subscriptions.push(subscription);
-    if (method === "epic.status.subscribe") {
-      const statusSnapshot = this.statusSnapshotsByBackend[socket.backendId];
-      if (statusSnapshot !== undefined) {
-        socket.sendStreamFrame(subscription.streamId, statusSnapshot, null);
-      }
+    socket.subscriptions.push({ method, streamId });
+    if (method !== "epic.status.subscribe") return;
+    const statusSnapshot = this.statusSnapshotsByBackend[socket.backendId];
+    if (statusSnapshot !== undefined) {
+      socket.sendStreamFrame(streamId, statusSnapshot, null);
     }
   }
 
@@ -678,6 +790,12 @@ export class FakePoolEndpoint {
       authzPresent:
         open !== null && Object.prototype.hasOwnProperty.call(open, "authz"),
       authz: open?.authz ?? null,
+      capabilities: Array.isArray(open?.capabilities)
+        ? open.capabilities.filter(
+            (capability): capability is string =>
+              typeof capability === "string",
+          )
+        : [],
     });
     if (this.acknowledgeOpen) {
       queueMicrotask(() => socket.sendOpenAck());
@@ -691,15 +809,23 @@ export class FakePoolEndpoint {
     ]);
     return {
       manifest: {
-        rpc: this.rpcManifests.manifest,
-        optionalRpc: this.rpcManifests.optionalManifest,
-        stream: Object.fromEntries(
-          Object.entries(this.completeStreamManifest).filter(
-            ([method]) => !omittedStreamMethods.has(method),
+        rpc: Object.fromEntries(
+          Object.entries(this.rpcManifests.manifest).filter(
+            ([method]) =>
+              !(this.omittedRpcMethodsByBackend[backendId] ?? []).includes(
+                method,
+              ),
           ),
         ),
+        optionalRpc: this.rpcManifests.optionalManifest,
+        stream: Object.fromEntries(
+          Object.entries({
+            ...this.completeStreamManifest,
+            ...this.streamVersionOverrides,
+          }).filter(([method]) => !omittedStreamMethods.has(method)),
+        ),
       },
-      capabilities: [],
+      capabilities: this.advertisedCapabilities,
     };
   }
 }
@@ -727,7 +853,17 @@ class FakePoolEndpointSocket implements PoolEndpointSocket {
   send(data: string | Uint8Array): void {
     this.endpoint.sendAttempts.push(this);
     if (typeof data === "string") {
-      throw new Error("the direct pool transport must send mux binary frames");
+      if (data !== SOCKET_KEEPALIVE_PING) {
+        throw new Error(
+          "the direct pool transport must send mux binary frames",
+        );
+      }
+      // A live pool answers the socket keepalive, as the relay does.
+      queueMicrotask(() => {
+        if (this.closedByServer || this.closedByClient) return;
+        this.onmessage?.({ type: "text", data: SOCKET_KEEPALIVE_PONG });
+      });
+      return;
     }
     if (!this.closedByServer && !this.closedByClient) {
       this.endpoint.receiveClientFrame(this, data);
@@ -781,6 +917,10 @@ class FakePoolEndpointSocket implements PoolEndpointSocket {
     this.sendServerFrame(MuxFrameType.FATAL, streamId, { details }, null);
   }
 
+  sendResponse(streamId: number, json: Record<string, unknown>): void {
+    this.sendServerFrame(MuxFrameType.RESPONSE, streamId, json, null);
+  }
+
   private sendServerFrame(
     type: MuxFrame["type"],
     streamId: number,
@@ -808,4 +948,48 @@ class FakePoolEndpointSocket implements PoolEndpointSocket {
       this.onmessage?.({ type: "binary", data: bytes });
     }
   }
+}
+
+/** A host FATAL's details as they ride the wire. */
+export function wireFatal(code: string, retryable: boolean) {
+  return {
+    code,
+    reason: code,
+    incompatibleMethods: null,
+    upgradeGuidance: null,
+    retryable,
+  };
+}
+
+/**
+ * The app's own unary messenger stack (door-aware retrying with three
+ * attempts, over the auth-aware messenger) on a real `RemoteSession` dialing
+ * `endpoint`.
+ */
+export function realPoolMessengerStack(
+  endpoint: FakePoolEndpoint,
+  userId: string,
+): IHostMessenger<HostRpcRegistry> {
+  const bearerSource = {
+    identity: { userId },
+    getBearerToken: () => "pool-test-bearer",
+  };
+  const transport = endpoint.openTransport(userId, () => bearerSource);
+  const auth: RefusalAwareAuthRevalidator = {
+    revalidateExpectedBearer: () => Promise.resolve("rejected"),
+    revalidateRefusedBearer: () => Promise.resolve("rejected"),
+    admissionOf: () => () => undefined,
+  };
+  return recordingRefusedHost(
+    createDoorAwareRetryingMessenger(
+      createAuthAwareMessenger(
+        transport.remoteTransport.messenger,
+        auth,
+        "always",
+      ),
+      DEFAULT_TRANSPORT_RETRY_POLICY,
+      hostNobodySignedIn,
+      new Set(),
+    ),
+  );
 }

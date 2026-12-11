@@ -1,3 +1,4 @@
+import { pqKeyWire, staticKeyHex } from "../../test-fixtures/pq-public-keys";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostLeaseSnapshot } from "../../host-selection/selection-authority-contract";
 import type { Disposable } from "../../platform/uri-callback";
@@ -122,6 +123,7 @@ function remoteEntry(
     version: "1.0.0",
     transportDialability: "not-dialable",
     publicKey: `pubkey-${hostId}`,
+    pqPublicKey: null,
     relayFuseGrace: false,
     sandbox: null,
     owner: null,
@@ -403,6 +405,26 @@ describe("hostDirectoryEntryEquals — each field is load-bearing", () => {
     const rotatedFrom = remoteEntry(hostId, { publicKey: "pubkey-old" });
     const rotatedTo = { ...rotatedFrom, publicKey: "pubkey-new" };
     expect(hostDirectoryEntryEquals(rotatedFrom, rotatedTo)).toBe(false);
+  });
+
+  it("breaks on a K-only change, in either direction, and not on an identical K", () => {
+    const hostId = freshHostId();
+    const classical = remoteEntry(hostId, {
+      publicKey: staticKeyHex(hostId),
+      pqPublicKey: null,
+    });
+    const keyed: RemoteHostDirectoryEntry = {
+      ...classical,
+      pqPublicKey: pqKeyWire("registry-k"),
+    };
+    expect(hostDirectoryEntryEquals(classical, keyed)).toBe(false);
+    expect(hostDirectoryEntryEquals(keyed, classical)).toBe(false);
+    const rekeyed: RemoteHostDirectoryEntry = {
+      ...keyed,
+      pqPublicKey: pqKeyWire("registry-k2"),
+    };
+    expect(hostDirectoryEntryEquals(keyed, rekeyed)).toBe(false);
+    expect(hostDirectoryEntryEquals(keyed, { ...keyed })).toBe(true);
   });
 
   it("a local entry's absent publicKey never breaks equality with itself", () => {

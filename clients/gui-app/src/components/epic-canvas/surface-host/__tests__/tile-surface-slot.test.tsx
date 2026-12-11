@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { MobileHeaderChatContext } from "@/components/epic-canvas/mobile/mobile-header-chat-context";
 import {
   act,
   cleanup,
@@ -259,6 +260,51 @@ describe("TileSurfaceSlot environment publish", () => {
     await waitFor(() => {
       expect(
         getTileSurfaceEnvironment(INSTANCE_ID)?.services.mobileOpenTarget,
+      ).toBeNull();
+    });
+  });
+
+  it("publishes the ambient MobileHeaderChatContext value as services.mobileHeaderChatId, and null once the tile is not the header's", async () => {
+    const slot = (headerChat: string | null) => (
+      <EpicSessionContext.Provider value={OPEN_EPIC_HANDLE}>
+        <MobileHeaderChatContext value={headerChat}>
+          <TileSurfaceSlot
+            node={CHAT_NODE}
+            epicId={EPIC_ID}
+            paneId={PANE_ID}
+            viewTabId={VIEW_TAB_ID}
+            tabSelected
+            canvasPaneActive
+          />
+        </MobileHeaderChatContext>
+      </EpicSessionContext.Provider>
+    );
+    const { rerender } = render(slot("chat-in-header"));
+    await waitFor(() => {
+      expect(
+        getTileSurfaceEnvironment(INSTANCE_ID)?.services.mobileHeaderChatId,
+      ).toBe("chat-in-header");
+    });
+
+    // The tile goes to the pane form, whose own bar has no switch.
+    rerender(slot(null));
+    await waitFor(() => {
+      expect(
+        getTileSurfaceEnvironment(INSTANCE_ID)?.services.mobileHeaderChatId,
+      ).toBeNull();
+    });
+  });
+
+  it("publishes no header chat outside the phone shell's tiles", async () => {
+    renderSlot({
+      visible: true,
+      focused: false,
+      tabSelected: true,
+      canvasPaneActive: true,
+    });
+    await waitFor(() => {
+      expect(
+        getTileSurfaceEnvironment(INSTANCE_ID)?.services.mobileHeaderChatId,
       ).toBeNull();
     });
   });

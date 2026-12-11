@@ -8,7 +8,8 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { dropLibraryStylesheets } from "@/__tests__/drop-library-stylesheets";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ProfileRecordClient } from "@traycer-clients/shared/host-client/profile-record-actions";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -28,6 +29,7 @@ import {
 import { REMOVED_PROFILE_PIN_TEXT } from "@/components/providers/profile-sync-copy";
 import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-test-support";
 import { createAppQueryClient } from "@/lib/query-client";
+import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import type { HostRpcRegistry } from "@/lib/host";
 import { ProviderProfileScopedSection } from "@/components/settings/panels/provider-profile-scoped-section";
 
@@ -229,8 +231,12 @@ function mount(
     rpc: () => messenger.calls,
     replaceList: async (next) => {
       current = next;
+      // Only the list: every other read here is unchanged, and the
+      // environment read, which has no handler, would wait out its retry.
       await act(async () => {
-        await queryClient.invalidateQueries();
+        await queryClient.invalidateQueries({
+          queryKey: hostQueryKeys.methodScope(HOST_ID, "providers.list"),
+        });
       });
     },
   };
@@ -278,6 +284,8 @@ function typeName(value: string): void {
 }
 
 describe("an open account editor stays on its own account", () => {
+  beforeEach(dropLibraryStylesheets);
+
   afterEach(() => {
     pendingAwait?.({
       state: null,

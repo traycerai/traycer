@@ -189,26 +189,37 @@ describe("PublishedChatTile - doc-replica fallback", () => {
     ).toBe("failed");
   });
 
-  it("keeps the cloud refusal when the serving host has no replica RPC", () => {
-    // An older host did not fail - it has no second source at all, so the
-    // cloud's own answer is still the honest one.
-    mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
-    mockUseChatReplicaRead.mockReturnValue(replicaFailed("E_HOST_UNSUPPORTED"));
+  it.each([
+    // An older host has no replica RPC at all.
+    "E_HOST_UNSUPPORTED",
+    // Traycer cloud refuses a computer's own read before sending it.
+    "E_COMPUTER_NEEDED",
+  ] as const)(
+    "keeps the cloud refusal when the serving peer answers no replica RPC (%s)",
+    (code) => {
+      // Neither failed - there is no second source at all, so the cloud's own
+      // answer is still the honest one.
+      mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
+      mockUseChatReplicaRead.mockReturnValue(replicaFailed(code));
 
-    render(
-      <PublishedChatTile
-        node={NODE}
-        viewTabId="tab-1"
-        tileId="pane-1"
-        isActive
-        epicId="epic-1"
-      />,
-    );
+      render(
+        <PublishedChatTile
+          node={NODE}
+          viewTabId="tab-1"
+          tileId="pane-1"
+          isActive
+          epicId="epic-1"
+        />,
+      );
 
-    expect(
-      screen.getByTestId("published-chat-notice-state").dataset.stateKind,
-    ).toBe("refused");
-  });
+      expect(
+        screen.getByTestId("published-chat-notice-state").dataset.stateKind,
+      ).toBe("refused");
+      const notice = screen.getByTestId("published-chat-notice").textContent;
+      expect(notice).toContain("Not published yet");
+      expect(notice).not.toContain("Could not reach the cloud");
+    },
+  );
 
   it("does not fall back to the replica for a non-unpublished refusal", () => {
     mockUseCloudChatTranscript.mockReturnValue(refusedCorrupt());
@@ -1342,7 +1353,10 @@ describe("PublishedChatTile - footer ownership", () => {
   });
 
   it("names the host a clone lands on when the active host has a name", async () => {
-    useSelectionAuthorityStore.setState({ effectiveHostId: "host-1" });
+    useSelectionAuthorityStore.setState({
+      effectiveHostId: "host-1",
+      servingPeer: { kind: "computer", hostId: "host-1" },
+    });
     await renderCollaboratorTile(
       [collaboratorRow("user-1", { displayName: "Ada Lovelace", email: "" })],
       "published",

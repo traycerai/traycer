@@ -109,6 +109,7 @@ function treeOn(
     <QueryClientProvider client={client}>
       <TooltipProvider>
         <HtmlArtifactCommentSurface
+          draftOwner="html-tile"
           epicId="epic-1"
           artifactId="html-1"
           artifactTitle={title}

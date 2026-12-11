@@ -307,6 +307,16 @@ function positiveUser(): AuthenticatedUser {
   );
 }
 
+// The checklist reads Personal's environment through Query when no computer
+// serves, so the panel renders under a client of its own per case.
+function renderPanel(): void {
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <GettingStartedSettingsPanel />
+    </QueryClientProvider>,
+  );
+}
+
 describe("GettingStartedSettingsPanel", () => {
   beforeEach(() => {
     mocks.providers = [];
@@ -339,7 +349,7 @@ describe("GettingStartedSettingsPanel", () => {
   });
 
   it("draws the design's four always-on steps and no tour, appearance, or browser cards", () => {
-    render(<GettingStartedSettingsPanel />);
+    renderPanel();
 
     expect(screen.getByRole("status").textContent).toBe("0 of 4 complete");
     expect(
@@ -379,7 +389,7 @@ describe("GettingStartedSettingsPanel", () => {
       personalHost("a"),
       { ...personalHost("box"), kind: "sandbox" },
     ];
-    render(<GettingStartedSettingsPanel />);
+    renderPanel();
     expect(
       screen.getByRole("button", {
         name: "Install Traycer on another computer, Not started",
@@ -388,7 +398,7 @@ describe("GettingStartedSettingsPanel", () => {
     cleanup();
 
     mocks.hosts = [personalHost("a"), personalHost("b")];
-    render(<GettingStartedSettingsPanel />);
+    renderPanel();
     expect(
       screen.getByRole("button", {
         name: "Install Traycer on another computer, Complete",
@@ -400,14 +410,14 @@ describe("GettingStartedSettingsPanel", () => {
   });
 
   it("hides the credits step until a sandbox is staged in this window", () => {
-    render(<GettingStartedSettingsPanel />);
+    renderPanel();
     expect(screen.queryByTestId("getting-started-card-credits")).toBeNull();
     expect(screen.getByRole("status").textContent).toBe("0 of 4 complete");
   });
 
   it("shows the credits step once a sandbox is staged in this window", () => {
     mocks.staged = { target: { kind: "new" } };
-    render(<GettingStartedSettingsPanel />);
+    renderPanel();
 
     expect(
       screen.getByRole("button", { name: "Add credits, Not started" }),
@@ -420,7 +430,7 @@ describe("GettingStartedSettingsPanel", () => {
 
   it("completes a step by the fact it names, never by a click", () => {
     mocks.providers = [storedKeyProvider()];
-    render(<GettingStartedSettingsPanel />);
+    renderPanel();
 
     expect(screen.getByRole("status").textContent).toBe("1 of 4 complete");
     expect(
@@ -438,7 +448,7 @@ describe("GettingStartedSettingsPanel", () => {
     mocks.tasks = [{ id: "task-1" }];
     mocks.secrets = [secret()];
     mocks.hosts = [personalHost("a"), personalHost("b")];
-    render(<GettingStartedSettingsPanel />);
+    renderPanel();
 
     expect(screen.queryByTestId("getting-started-card-provider")).toBeNull();
     expect(screen.queryByRole("status")).toBeNull();
@@ -451,7 +461,7 @@ describe("GettingStartedSettingsPanel", () => {
     mocks.hosts = [personalHost("a"), personalHost("b")];
     mocks.staged = { target: { kind: "new" } };
     mocks.user = zeroUser();
-    render(<GettingStartedSettingsPanel />);
+    renderPanel();
 
     expect(screen.getByRole("status").textContent).toBe("4 of 5 complete");
     expect(
@@ -461,7 +471,7 @@ describe("GettingStartedSettingsPanel", () => {
 
   it("opens Providers, Secrets, Credits, a new task, and the download page from the cards", () => {
     mocks.staged = { target: { kind: "new" } };
-    render(<GettingStartedSettingsPanel />);
+    renderPanel();
 
     fireEvent.click(screen.getByTestId("getting-started-card-provider"));
     expect(setSectionMock).toHaveBeenCalledWith("providers");
@@ -496,7 +506,7 @@ describe("GettingStartedSettingsPanel", () => {
       useSettingsEnvironmentPickStore.setState({
         pick: { kind: "team", environmentId: "env-team" },
       });
-      render(<GettingStartedSettingsPanel />);
+      renderPanel();
 
       fireEvent.click(screen.getByTestId(`getting-started-card-${card}`));
 
@@ -508,7 +518,7 @@ describe("GettingStartedSettingsPanel", () => {
   it("marks credits complete once the balance is above zero", () => {
     mocks.staged = { target: { kind: "new" } };
     mocks.user = positiveUser();
-    render(<GettingStartedSettingsPanel />);
+    renderPanel();
 
     expect(
       screen.getByRole("button", { name: "Add credits, Complete" }),
@@ -522,7 +532,7 @@ describe("GettingStartedSettingsPanel", () => {
       client: null,
     };
     mocks.thisComputersMove = "not_moved";
-    render(<GettingStartedSettingsPanel />);
+    renderPanel();
 
     const card = screen.getByTestId("getting-started-card-move");
     expect(card.textContent).toContain("Move this computer to Personal");
@@ -552,12 +562,7 @@ describe("GettingStartedSettingsPanel", () => {
       consent: null,
       setup: { stage: "moving_settings", state: "awaiting_consent" },
     });
-    const queryClient = new QueryClient();
-    render(
-      <QueryClientProvider client={queryClient}>
-        <GettingStartedSettingsPanel />
-      </QueryClientProvider>,
-    );
+    renderPanel();
 
     const card = screen.getByTestId("getting-started-card-move");
     expect(
@@ -583,7 +588,7 @@ describe("GettingStartedSettingsPanel", () => {
       client: null,
     };
     mocks.thisComputersMove = "moved";
-    render(<GettingStartedSettingsPanel />);
+    renderPanel();
 
     expect(
       screen.getByRole("button", {
@@ -599,7 +604,7 @@ describe("GettingStartedSettingsPanel", () => {
       client: null,
     };
     mocks.thisComputersMove = "team";
-    render(<GettingStartedSettingsPanel />);
+    renderPanel();
 
     expect(screen.queryByTestId("getting-started-card-move")).toBeNull();
   });

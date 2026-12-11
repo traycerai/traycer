@@ -212,7 +212,7 @@ function OpenTabsListBody(props: {
           >
             {(label) => (
               <DropdownMenuRadioItem value={tile.instanceId}>
-                <BesideTileIcon tile={tile} icon={label.icon} />
+                {label.icon}
                 <span className="min-w-0 flex-1 truncate">{label.title}</span>
                 {label.detail === null ? null : (
                   <span className="max-w-[46%] shrink-0 truncate text-ui-xs text-muted-foreground">
@@ -234,22 +234,6 @@ function OpenTabsListBody(props: {
         Everything in this task
       </DropdownMenuItem>
     </>
-  );
-}
-
-/**
- * A tab listed beside the task's: an archived or orphan thread's tab still
- * wears the thread mark, and any other tile its own icon.
- */
-function BesideTileIcon(props: {
-  readonly tile: MobileEpicTile;
-  readonly icon: ReactNode;
-}): ReactNode {
-  const chat = tileChatIdentity(props.tile.ref);
-  return chat === null ? (
-    props.icon
-  ) : (
-    <TaskChatTabIcon tab={chat} fallback={props.icon} />
   );
 }
 

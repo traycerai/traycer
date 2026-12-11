@@ -17,16 +17,21 @@ function landingPinKey(windowId: string): string {
 }
 
 /**
- * The host a window's landing composer shows `draft` on, by the renderer's
+ * The hosts a window's landing composer keeps `draft` on, by the renderer's
  * precedence: the host the draft is named for, else the window's pin while
- * the authority honors it, else the effective host.
+ * the authority honors it, else both the computer that serves the app and the
+ * authority's pick. The composer shows the serving computer, and the pick is
+ * where it returns after a failover, so a failover alone releases neither.
+ * `null` is a placement still unresolved: nothing serves, or the cloud does.
+ * No pick while a computer serves is not unresolved - the draft is shown on
+ * that computer alone.
  */
-function landingPlacement(
+function landingPlacements(
   draft: PerWindowLandingDraft,
   pin: string | undefined,
   selection: SelectionAuthoritySnapshot | null,
-): string | null {
-  if (draft.namedHostId !== undefined) return draft.namedHostId;
+): readonly (string | null)[] {
+  if (draft.namedHostId !== undefined) return [draft.namedHostId];
   if (
     pin !== undefined &&
     !isSurfacePinDeposed(pin, {
@@ -35,8 +40,13 @@ function landingPlacement(
       membership: selection?.fleetMembership,
     })
   )
-    return pin;
-  return selection?.effectiveHostId ?? null;
+    return [pin];
+  const serving =
+    selection?.servingPeer?.kind === "computer"
+      ? selection.servingPeer.hostId
+      : null;
+  const pick = selection?.effectiveHostId ?? null;
+  return pick === null ? [serving] : [serving, pick];
 }
 
 /** Whether an open window still shows the draft on this slot's host. */
@@ -55,12 +65,17 @@ export function landingStagingShown(
         ({ id }) => id === landing.draftId,
       );
       if (draft === undefined || draft.closed === true) continue;
-      const placement = landingPlacement(
+      const placements = landingPlacements(
         draft,
         pins.get(landingPinKey(windowId)),
         authority,
       );
-      if (stagingKeyHostSegment(placement) === landing.hostSegment) return true;
+      if (
+        placements.some(
+          (host) => stagingKeyHostSegment(host) === landing.hostSegment,
+        )
+      )
+        return true;
     }
     return false;
   };

@@ -1,3 +1,4 @@
+import type { CreateCommentThreadVariables } from "@/hooks/comments/use-comment-thread-mutations";
 /**
  * Per-epic ephemeral UI state for the comments surface. Server-state (the
  * actual `CommentThread[]` payloads) is owned by TanStack Query and read via
@@ -54,6 +55,7 @@ export interface DraftRange {
     readonly content: JsonContent | null;
     readonly dirty: boolean;
     readonly pending: boolean;
+    readonly submission?: CreateCommentThreadVariables;
   };
   readonly from: number;
   readonly to: number;

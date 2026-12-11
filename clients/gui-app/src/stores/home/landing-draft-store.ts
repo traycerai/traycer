@@ -3,6 +3,7 @@ import {
   desktopLandingDraftIsDelivered,
   desktopLandingSends,
   landingDraftClearApplied,
+  useLandingSendStamps,
 } from "@/lib/persist/landing-sends-port";
 import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
@@ -470,6 +471,12 @@ interface LandingDraftStoreState {
   setDraftSettings: (id: string, settings: ChatRunSettings) => void;
   /** Local: nothing is published. */
   setDraftAccountFollowsDefault: (id: string, follows: boolean) => void;
+  /**
+   * Local: the draft stops naming the machine it was opened for
+   * (`namedHostId`) and composes wherever the window places it, like any
+   * other draft.
+   */
+  releaseDraftNamedHost: (id: string) => void;
   /**
    * Records, under the signed-in account, or forgets where the draft's
    * given-back message was going. Not an edit: nothing is published, and the
@@ -1374,6 +1381,28 @@ export function retireDesktopDraftRunSelection(
     });
 }
 
+function retireDesktopDraftOnHost(
+  draft: LandingDraftTab,
+  hostId: string | null,
+): boolean {
+  const target =
+    hostId !== null &&
+    (draft.origin === "replica" ||
+      (draft.ownerHostId !== null && draft.ownerHostId !== hostId))
+      ? { hostId, retract: true as const }
+      : hostId;
+  return recordDesktopLandingDraftRetirement(draft.id, target, false);
+}
+
+function desktopRetractionPending(draftId: string): boolean {
+  if (!desktopLandingSends()) return false;
+  const deliveries = useLandingSendStamps.getState().view?.deliveries ?? [];
+  return deliveries.some(
+    (delivery) =>
+      delivery.draftId === draftId && delivery.deleteTarget?.retract === true,
+  );
+}
+
 function retireRemovedLandingDraft(
   draft: LandingDraftTab,
   routeHostDelete: boolean,
@@ -1384,7 +1413,10 @@ function retireRemovedLandingDraft(
     routeDelete && draft.adoption.state === "adopted"
       ? draft.adoption.hostId
       : null;
-  if (!retireLandingDraft(draft.id, hostId)) return false;
+  const retired = desktopLandingSends()
+    ? retireDesktopDraftOnHost(draft, hostId)
+    : retireLandingDraft(draft.id, hostId);
+  if (!retired) return false;
   if (!routeDelete && !desktopLandingSends())
     completeLandingDraftDelete(draft.id);
   if (routeHostDelete) retireDesktopDraftRunSelection(draft);
@@ -1428,7 +1460,8 @@ function destroyLandingDraft(
   if (
     routeHostDelete &&
     !retireAfterLaunch &&
-    closing.adoption.state === "adopted"
+    closing.adoption.state === "adopted" &&
+    !desktopRetractionPending(id)
   ) {
     notifyDraftLocalDelete(id, null);
   }
@@ -2053,6 +2086,20 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
             d.id === id ? { ...d, accountFollowsDefault: follows } : d,
           ),
         }));
+      },
+
+      releaseDraftNamedHost: (id) => {
+        set((state) =>
+          state.drafts.some(
+            (draft) => draft.id === id && draft.namedHostId !== null,
+          )
+            ? {
+                drafts: state.drafts.map((draft) =>
+                  draft.id === id ? { ...draft, namedHostId: null } : draft,
+                ),
+              }
+            : state,
+        );
       },
 
       setDraftReturnedSandbox: (id, given) => {
@@ -3485,12 +3532,17 @@ export function deleteLandingDraftOnHost(
   const { drafts, activeDraftId } = useLandingDraftStore.getState();
   const closing = drafts.find((d) => d.id === draftId);
   if (closing === undefined) return;
-  if (!retireLandingDraft(draftId, hostId)) return;
+  if (
+    !(desktopLandingSends()
+      ? retireDesktopDraftOnHost(closing, hostId)
+      : retireLandingDraft(draftId, hostId))
+  )
+    return;
   retireDesktopDraftRunSelection(closing);
   pruneRecoveryDraft(draftId);
   draftRuntimeRegistry.close(draftId);
   // Routed while the row still exists; the receipt names the host.
-  notifyDraftLocalDelete(draftId, null);
+  if (!desktopRetractionPending(draftId)) notifyDraftLocalDelete(draftId, null);
   useLandingDraftStore.setState({
     drafts: drafts.filter((d) => d.id !== draftId),
     activeDraftId: activeDraftId === draftId ? null : activeDraftId,

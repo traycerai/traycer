@@ -52,6 +52,7 @@ const NEEDS_YOU_ASK = {
   approval: "approve an action",
   reply: "a question",
   secret: "approve a secret",
+  request: "a request",
 } as const;
 
 /** The bot row's second line. */

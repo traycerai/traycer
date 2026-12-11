@@ -1,108 +1,47 @@
 import { cleanup, render, screen } from "@testing-library/react";
-import type { ToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import { afterEach, describe, expect, it } from "vitest";
-import { ResolvedApprovalSegment } from "@/components/chat/segments/approval-segment";
+import type { ToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { DecidedApprovalLine } from "../approval-segment";
 
-describe("<ResolvedApprovalSegment />", () => {
-  afterEach(() => {
-    cleanup();
-  });
+afterEach(cleanup);
 
-  it("renders the approval input summary in the resolved header", () => {
-    render(
-      <ResolvedApprovalSegment
-        headerFindUnitId={null}
-        toolName="bash"
-        description="OpenCode requests bash permission"
-        inputSummary="find . -name '*.sentry' | head -50"
-        inputDetail={null}
-        decision={{ approved: false, reason: null }}
-        variant="card"
-        initiallyOpen={false}
-      />,
-    );
-
-    expect(screen.getByText("Denied")).toBeTruthy();
-    expect(screen.getByText("bash")).toBeTruthy();
-    expect(screen.getByText("find . -name '*.sentry' | head -50")).toBeTruthy();
-  });
-
-  interface RowOptions {
-    readonly description: string | null;
-    readonly inputSummary: string | null;
-    readonly inputDetail: ToolInputDetail | null;
-    readonly reason: string | null;
-  }
-
-  function renderRow(options: RowOptions): void {
-    render(
-      <ResolvedApprovalSegment
-        headerFindUnitId={null}
-        toolName="run_command"
-        description={options.description}
-        inputSummary={options.inputSummary}
-        inputDetail={options.inputDetail}
-        decision={{ approved: true, reason: options.reason }}
-        variant="card"
+function renderLine(inputDetail: ToolInputDetail | null): void {
+  render(
+    <TooltipProvider>
+      <DecidedApprovalLine
+        toolName="Grep"
+        description={null}
+        inputSummary="TODO"
+        inputDetail={inputDetail}
+        decision={{ approved: true, reason: null }}
         initiallyOpen
-      />,
-    );
-  }
-
-  const COMMAND: ToolInputDetail = { kind: "command", command: "echo hi" };
-
-  it("is not expandable when the header already says everything", () => {
-    renderRow({
-      description: "echo hi",
-      inputSummary: "echo hi",
-      inputDetail: COMMAND,
-      reason: null,
-    });
-    expect(screen.queryByRole("button")).toBeNull();
-    expect(screen.queryByText("Request")).toBeNull();
-  });
-
-  it("is expandable when a decision reason exists", () => {
-    renderRow({
-      description: "echo hi",
-      inputSummary: "echo hi",
-      inputDetail: COMMAND,
-      reason: "Looks safe",
-    });
-    expect(screen.getByRole("button")).toBeTruthy();
-    expect(screen.getByText("Looks safe")).toBeTruthy();
-  });
-
-  it.each([
-    ["the label", "run_command", "ls", null],
-    ["the summary", "ls -la", "ls -la", null],
-    [
-      "the single panel text",
-      "echo hi",
-      "echo…",
-      { kind: "command", command: "echo hi" } satisfies ToolInputDetail,
-    ],
-  ])(
-    "omits Request when the description repeats %s",
-    (_name, description, summary, detail) => {
-      renderRow({
-        description,
-        inputSummary: summary,
-        inputDetail: detail,
-        reason: "why",
-      });
-      expect(screen.queryByText("Request")).toBeNull();
-    },
+        findUnitId="unit-1"
+      />
+    </TooltipProvider>,
   );
+}
 
-  it("shows Request when the description is distinct", () => {
-    renderRow({
-      description: "Show working tree status",
-      inputSummary: "git status",
-      inputDetail: null,
-      reason: null,
+describe("DecidedApprovalLine input", () => {
+  it("opens to the tool input panel for a call that is not a command", () => {
+    renderLine({
+      kind: "fields",
+      entries: [
+        { key: "pattern", label: "Pattern", value: "needle-in-haystack" },
+        { key: "output_mode", label: "Output mode", value: "content" },
+      ],
     });
-    expect(screen.getByText("Request")).toBeTruthy();
-    expect(screen.getByText("Show working tree status")).toBeTruthy();
+
+    expect(screen.getByText("Pattern")).toBeDefined();
+    expect(screen.getByText("needle-in-haystack")).toBeDefined();
+    expect(screen.getByText("Output mode")).toBeDefined();
+    expect(screen.getByText("content")).toBeDefined();
+  });
+
+  it("opens to the whole command for a command call", () => {
+    renderLine({ kind: "command", command: "bun test --watch=false" });
+
+    expect(screen.getByText("bun test --watch=false")).toBeDefined();
+    expect(screen.queryByText("Pattern")).toBeNull();
   });
 });

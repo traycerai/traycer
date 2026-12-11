@@ -42,6 +42,15 @@
   max-width: min(calc(100% - 2rem), var(--safe-area-width), 32rem);
 }
 
+/* A dialog that becomes a bottom sheet on a phone (`data-phone-sheet`, the
+ * usage dialogs) spans the phone's width there, as it does in a browser; past
+ * the phone's width it is capped like any other. */
+@media (width < 28rem) {
+  [data-slot="dialog-content"][data-phone-sheet] {
+    max-width: none;
+  }
+}
+
 /* TOUCH FIRST. Android ranks a stylus as a fine pointer, so a phone with a pen
  * would otherwise lose every touch floor. `useCoarsePointer` says the same. */
 @custom-variant pointer-coarse (&);

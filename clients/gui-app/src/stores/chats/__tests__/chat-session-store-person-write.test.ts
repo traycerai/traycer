@@ -107,6 +107,7 @@ function emitLegacySnapshot(callbacks: ChatStreamCallbacks, stated: Stated) {
     epicId: EPIC_ID,
     chatId: CHAT_ID,
     snapshot: {
+      pendingRequests: [],
       chat: emptyChat(),
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
       queue: { status: "idle", items: [] },
@@ -145,6 +146,7 @@ function emitWindowedSnapshot(callbacks: ChatStreamCallbacks, stated: Stated) {
     epicId: EPIC_ID,
     chatId: CHAT_ID,
     snapshot: {
+      pendingRequests: [],
       chat: {
         id: CHAT_ID,
         parentId: null,
@@ -351,6 +353,7 @@ function legacySnapshotWithMessage(callbacks: ChatStreamCallbacks): void {
     epicId: EPIC_ID,
     chatId: CHAT_ID,
     snapshot: {
+      pendingRequests: [],
       chat,
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
       queue: { status: "idle", items: [] },
@@ -381,6 +384,7 @@ function windowedSnapshotWithMessage(
     epicId: EPIC_ID,
     chatId: CHAT_ID,
     snapshot: {
+      pendingRequests: [],
       chat: {
         id: CHAT_ID,
         parentId: null,

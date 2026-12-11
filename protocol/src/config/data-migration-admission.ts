@@ -151,6 +151,7 @@ export async function composeIncarnationVerdict(input: {
 export type MigrationAdmissionErrorCode =
   | "startup-blocked"
   | "bootstrap-unusable"
+  | "admission-storage-full"
   | "admission-busy"
   | "coordinator-not-held"
   | "migration-active"
@@ -460,10 +461,21 @@ export async function withAdmissionMutex<T>(input: {
       setTimeout(resolve, ADMISSION_MUTEX_POLL_MS),
     );
   }
+  let storageFull = false;
   try {
     return await input.fn();
+  } catch (error) {
+    storageFull =
+      error instanceof MigrationAdmissionError &&
+      error.code === "admission-storage-full";
+    throw error;
   } finally {
-    await releaseLockIfOwned(path, holder.nonce);
+    if (storageFull) {
+      // Keep the path-free refusal if releasing the lock also fails.
+      await releaseLockIfOwned(path, holder.nonce).catch(() => undefined);
+    } else {
+      await releaseLockIfOwned(path, holder.nonce);
+    }
   }
 }
 
@@ -581,7 +593,19 @@ export async function admitProcess(input: {
     fn: async (): Promise<StartupGateDecision> => {
       const checked = gate();
       if (checked.kind === "blocked") return checked;
-      await writeFileAtomic(path, `${JSON.stringify(entry)}\n`);
+      try {
+        await writeFileAtomic(path, `${JSON.stringify(entry)}\n`);
+      } catch (error) {
+        if (errorCode(error) !== "ENOSPC") throw error;
+        // The rename may have succeeded before the directory sync failed.
+        // If removal is also refused, the entry remains a conservative blocker.
+        await rm(path, { force: true }).catch(() => undefined);
+        throw new MigrationAdmissionError(
+          "admission-storage-full",
+          "Traycer cannot save its startup record. Free disk space and try again.",
+          null,
+        );
+      }
       // Write-then-recheck: see the module comment.
       const rechecked = gate();
       if (rechecked.kind === "blocked") await rm(path, { force: true });
@@ -602,10 +626,15 @@ export async function admitProcess(input: {
       ? Promise.resolve()
       : identityRead.then(async (identity) => {
           if (identity === null || released) return;
-          await writeFileAtomic(
-            path,
-            `${JSON.stringify({ ...entry, startIdentity: identity })}\n`,
-          );
+          try {
+            await writeFileAtomic(
+              path,
+              `${JSON.stringify({ ...entry, startIdentity: identity })}\n`,
+            );
+          } catch (error) {
+            // Either the original or completed entry continues to block migration.
+            if (errorCode(error) !== "ENOSPC") throw error;
+          }
           if (released) await rm(path, { force: true });
         });
   const admission: MigrationAdmission = {

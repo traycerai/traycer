@@ -5,6 +5,11 @@ import {
   courierSegmentTime,
   projectCourierTranscript,
 } from "@/components/courier/courier-transcript-projection";
+import {
+  choiceField,
+  questionInput,
+  settlement,
+} from "@/stores/chats/__tests__/request-test-support";
 import type {
   ApprovalSegment,
   ChatMessage,
@@ -145,6 +150,33 @@ describe("projectCourierTranscript: what an exchange draws", () => {
     ]);
   });
 
+  it("draws a question the agent raised for the person, open or settled, as its own call", () => {
+    const asked = (id: string, settled: boolean): ToolSegment => ({
+      ...sendToPerson({ id, message: "", status: "completed", parentId: null }),
+      agentMessageSend: null,
+      // A real question, as the host stamps one: an input, and for the
+      // settled one the answer it was given.
+      request: {
+        requestId: `${id}-request`,
+        input: questionInput(null, [choiceField("env", {})]),
+        secret: null,
+        settlement: settled
+          ? settlement({
+              outcome: "answered",
+              answers: [
+                { fieldId: "env", value: { optionIds: ["b"], text: null } },
+              ],
+            })
+          : null,
+      },
+    });
+    expect(
+      drawn(
+        exchange([MAIN_TEXT, asked("open-ask", false), asked("done", true)]),
+      ),
+    ).toEqual(["person: what changed?", "open-ask: tool", "done: tool"]);
+  });
+
   it("draws no subagent's send that did not finish cleanly", () => {
     expect(
       drawn(
@@ -193,6 +225,29 @@ function projected(
 ): ReadonlyArray<ChatMessage> {
   return projectCourierTranscript({ messages, judgingApprovalIds: new Set() });
 }
+
+describe("projectCourierTranscript: host warnings", () => {
+  it("keeps the unchecked-command warning and drops other notices", () => {
+    const notice = (id: string): MessageSegment => ({
+      id,
+      kind: "provider_notice",
+      status: "completed",
+      noticeKind: "harness_message",
+      tone: "warning",
+      title: "Command ran unchecked",
+      message: "Traycer did not check this command before it ran: python",
+      details: [],
+      receipt: null,
+      parentId: null,
+    });
+    expect(
+      drawn(exchange([notice("shell-gate-unchecked:c1"), notice("other")])),
+    ).toEqual([
+      "person: what changed?",
+      "shell-gate-unchecked:c1: provider_notice",
+    ]);
+  });
+});
 
 describe("projectCourierTranscript: the agent's own prose", () => {
   it("draws no text of a finished exchange that sent the person nothing, and drops the row", () => {

@@ -1,5 +1,5 @@
 import {
-  installReceiptLocks,
+  installRetirementLocks,
   persistedKeys,
 } from "./main-owns-retirement-signout.fixture";
 import { unsignedJwt } from "@traycer-clients/shared/test-fixtures/unsigned-jwt";
@@ -16,10 +16,7 @@ import {
 } from "../../../../../desktop/src/electron-main/auth/__tests__/jws-fixture";
 import { worktreeIntentStagingKey } from "@/lib/persist";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import type {
-  RendererAccountRetirement,
-  RendererAccountRetirementStatus,
-} from "@traycer-clients/shared/auth/account-retirement";
+import type { DesktopAccountRetirement } from "@/lib/windows/types";
 
 describe("main owns retirement: sign-out lifecycle", () => {
   shared.setupMainRetirementSuite();
@@ -209,10 +206,6 @@ describe("main owns retirement: sign-out lifecycle", () => {
       );
       pair.first.unmount();
       pair.second.unmount();
-      const receipts =
-        Promise.withResolvers<
-          (channel: string, ...args: unknown[]) => Promise<unknown>
-        >();
       const stop = shared.registerDesktopStateRemovalIpcFor({
         session: pair.session,
         service: pair.main.service,
@@ -220,25 +213,12 @@ describe("main owns retirement: sign-out lifecycle", () => {
         fileStore: pair.file.store,
         bus: pair.bus,
         onAccountRetired: (event) => pair.bus.emitAccountRetired(event),
-        captureInvoke: receipts.resolve,
       });
-      const invoke = await receipts.promise;
-      const read = async () =>
-        (await invoke(RunnerHostInvoke.authSessionReadAccountRetirements)) as
-          | readonly RendererAccountRetirementStatus[]
-          | null;
-      const live = {
-        ...pair.bus.api(),
-        readAccountRetirements: read,
-        acknowledgeAccountRetirements: async (
-          values: readonly RendererAccountRetirement[],
-        ) => {
-          await invoke(
-            RunnerHostInvoke.authSessionAcknowledgeAccountRetirements,
-            values,
-          );
-        },
-      };
+      const live = pair.bus.api();
+      const retired = Promise.withResolvers<DesktopAccountRetirement>();
+      const retirementListener = live.onAccountRetired((event) =>
+        retired.resolve(event),
+      );
       const delayed: Array<() => void> = [];
       const stale: typeof live = {
         ...live,
@@ -247,12 +227,12 @@ describe("main owns retirement: sign-out lifecycle", () => {
             delayed.push(() => hear(projection));
           }),
         onAccountRetired: (hear) =>
-          live.onAccountRetired((receipt) => {
-            delayed.push(() => hear(receipt));
+          live.onAccountRetired((retirement) => {
+            delayed.push(() => hear(retirement));
           }),
       };
       const windows: shared.OpenedWindow[] = [];
-      const restoreLocks = installReceiptLocks();
+      const restoreRetirementLocks = installRetirementLocks();
       const key = worktreeIntentStagingKey(shared.ACCOUNT_A.id);
       const open = async (
         id: string,
@@ -273,8 +253,8 @@ describe("main owns retirement: sign-out lifecycle", () => {
         return window;
       };
       try {
-        const first = await open("receipt-w1", live);
-        const second = await open("receipt-w2", stale);
+        const first = await open("signout-w1", live);
+        const second = await open("signout-w2", stale);
         shared.stageMounted(second, "/before-retirement");
         await vi.waitFor(async () =>
           expect(
@@ -283,10 +263,11 @@ describe("main owns retirement: sign-out lifecycle", () => {
         );
         pair.file.gate.open = false;
         await pair.file.store.deleteIfAccount(shared.ACCOUNT_A.id, undefined);
+        expect(await retired.promise).toEqual({
+          accountId: shared.ACCOUNT_A.id,
+          legacyEmail: shared.ACCOUNT_A.email,
+        });
         await vi.waitFor(async () => {
-          expect(await read()).toEqual([
-            expect.objectContaining({ pending: false }),
-          ]);
           expect(
             await shared.stagedOnDisk(pair.main, shared.ACCOUNT_A.id),
           ).toBe("null");
@@ -300,7 +281,7 @@ describe("main owns retirement: sign-out lifecycle", () => {
         );
 
         await shared.signInAs(first, pair.host, "after-held-delivery");
-        const reopened = await open("receipt-reopen", live);
+        const reopened = await open("signout-reopen", live);
         expect(shared.mountedStaging(reopened)).toBeNull();
         expect(
           await shared.stagedOnDisk(pair.main, shared.ACCOUNT_A.id),
@@ -327,112 +308,9 @@ describe("main owns retirement: sign-out lifecycle", () => {
         expect(disk).not.toContain("/stale-after-ack");
       } finally {
         for (const window of windows) window.unmount();
-        restoreLocks();
+        retirementListener.dispose();
+        restoreRetirementLocks();
         stop();
-      }
-    },
-    shared.TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "clears A's mounted staging on a receipt-only retirement and keeps B's staging",
-    async () => {
-      const pair = await shared.bootPair(
-        "account-a-token",
-        shared.ACCOUNT_A,
-        shared.PROFILE_A,
-        {
-          realWatcher: false,
-        },
-      );
-      const disposer = shared.registerDesktopStateRemovalIpc(pair);
-      const otherStore = await shared.openFileStore(
-        pair.file.environment,
-        false,
-      );
-      try {
-        const otherKey = shared.stage("user-2", "keep-other-staging");
-        shared.stageMounted(pair.first, "/coalesced-a1-staging");
-        shared.stageMounted(pair.second, "/coalesced-a1-staging");
-        await vi.waitFor(() => {
-          expect(shared.mountedStaging(pair.first)).not.toBeNull();
-          expect(shared.mountedStaging(pair.second)).not.toBeNull();
-        });
-        await vi.waitFor(async () => {
-          expect(await shared.stagedOnDisk(pair.main, "user-1")).toContain(
-            "/coalesced-a1-staging",
-          );
-        });
-        await otherStore.delete(undefined);
-        const next = shared.signedInSnapshot(
-          "account-a2-token",
-          shared.PROFILE_A,
-        );
-        pair.session.set(next);
-        const history = await pair.file.store.readAccountRetirements();
-        expect(history.receipts).toHaveLength(1);
-        await pair.main.service.observeAccountRetirements(history);
-        expect(shared.mountedStaging(pair.first)).toBeNull();
-        expect(shared.mountedStaging(pair.second)).toBeNull();
-        expect(await shared.stagedOnDisk(pair.main, "user-1")).toBe("null");
-        expect(localStorage.getItem(otherKey)).toBe("keep-other-staging");
-        expect(pair.session.get().token).toBe(next.token);
-
-        await otherStore.signIn(
-          { token: "other-token", refreshToken: "other-refresh" },
-          shared.ACCOUNT_B,
-        );
-        await otherStore.delete(undefined);
-        await pair.main.service.observeAccountRetirements(
-          await otherStore.readAccountRetirements(),
-        );
-        expect(localStorage.getItem(otherKey)).toBeNull();
-        expect(pair.session.get().token).toBe(next.token);
-      } finally {
-        disposer();
-      }
-    },
-    shared.TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "resets mounted account preferences while the WAL is held and restores them on recovery",
-    async () => {
-      const pair = await shared.bootPair(
-        "account-a-token",
-        shared.ACCOUNT_A,
-        shared.PROFILE_A,
-        {
-          realWatcher: false,
-        },
-      );
-      const disposer = shared.registerDesktopStateRemovalIpc(pair);
-      try {
-        const firstSurface = pair.first.surface.useSurfaceHostSelectionStore;
-        const secondSurface = pair.second.surface.useSurfaceHostSelectionStore;
-        await vi.waitFor(() => {
-          expect(firstSurface.getState().selections.surface).toBe("saved-a");
-          expect(secondSurface.getState().selections.surface).toBe("saved-a");
-        });
-        await pair.main.service.observeAccountRetirements(null);
-        await vi.waitFor(() => {
-          expect(firstSurface.getState().selections).toEqual({});
-          expect(secondSurface.getState().selections).toEqual({});
-        });
-        expect(pair.session.get().token).toBe("account-a-token");
-        expect(
-          await shared.readDirectorySurface(pair.main.directory, "user-1"),
-        ).toEqual(shared.surfacePick("saved-a"));
-
-        await pair.main.service.observeAccountRetirements({
-          receipts: [],
-        });
-        await vi.waitFor(() => {
-          expect(firstSurface.getState().selections.surface).toBe("saved-a");
-          expect(secondSurface.getState().selections.surface).toBe("saved-a");
-        });
-      } finally {
-        disposer();
       }
     },
     shared.TEST_TIMEOUT_MS,
@@ -500,9 +378,6 @@ describe("main owns retirement: sign-out lifecycle", () => {
         expect((await pair.file.store.get())?.token === replacement.token).toBe(
           true,
         );
-        expect(
-          (await pair.file.store.readAccountRetirements()).receipts,
-        ).toEqual([]);
       } finally {
         resume.resolve();
         await signOut.catch(() => undefined);

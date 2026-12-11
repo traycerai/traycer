@@ -1,3 +1,4 @@
+import type { ReplyCommentVariables } from "@/hooks/comments/use-comment-thread-mutations";
 import { createContext } from "react";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -13,6 +14,7 @@ export interface SharedCommentComposerDraft {
 
 interface CanvasThreadDraft {
   readonly reply: JsonContent | null;
+  readonly replySubmission?: ReplyCommentVariables;
   readonly edit: {
     readonly commentId: string;
     readonly content: JsonContent;

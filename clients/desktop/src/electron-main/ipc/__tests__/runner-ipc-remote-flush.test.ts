@@ -447,6 +447,9 @@ vi.mock("electron", async () => {
 vi.mock("../../browser-sessions/browser-sessions-transport", () => ({
   browserSessionsOwnerKey: (entry: HostDirectoryEntry | null): string | null =>
     entry === null ? null : JSON.stringify([entry.kind, entry.hostId]),
+  // No row changes route in this suite, so one key per host is enough.
+  browserSessionsTransportKey: (entry: HostDirectoryEntry): string =>
+    entry.hostId,
   createBrowserSessionsHostDirectory: () => ({
     peek: (hostId: string) =>
       electronState.directoryEntries.get(hostId) ?? null,

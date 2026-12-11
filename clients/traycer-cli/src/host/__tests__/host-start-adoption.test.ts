@@ -21,16 +21,24 @@ import {
   readLockHolder,
   type LockHolderProbe,
 } from "@traycer-clients/shared/host-lock/cross-process-lock";
-import { ownProcessStartIdentity } from "@traycer-clients/shared/host-lock/process-identity";
+import {
+  __setAsyncProcessLivenessReaderForTest,
+  ownProcessStartIdentity,
+} from "@traycer-clients/shared/host-lock/process-identity";
 
 const openMiss = vi.hoisted(() => ({
   onMiss: null as ((path: string) => Promise<void>) | null,
+  beforeLink: null as (() => Promise<void>) | null,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    link: async (...args: Parameters<typeof actual.link>) => {
+      await openMiss.beforeLink?.();
+      return actual.link(...args);
+    },
     open: async (...args: Parameters<typeof actual.open>) => {
       try {
         return await actual.open(...args);
@@ -99,6 +107,7 @@ async function readAdoptionNonce(hostHomeDir: string): Promise<string> {
 
 afterEach(async () => {
   openMiss.onMiss = null;
+  openMiss.beforeLink = null;
   __setBeforeHostStartAdoptionClaimHookForTest(null);
   __setBeforeHostStartAdoptionReadHookForTest(null);
   homeRef.current = "";
@@ -674,6 +683,169 @@ describe("host-start parent adoption", () => {
     );
   });
 
+  it("restores a live proof published after the pending read", async () => {
+    const home = await freshHome();
+    homeRef.current = home;
+    await withUpdateContender(options(home), async (capability) => {
+      __setBeforeHostStartAdoptionClaimHookForTest(async () => {
+        __setBeforeHostStartAdoptionClaimHookForTest(null);
+        await publishHostStartAdoption(
+          capability,
+          options(home),
+          serviceLabel,
+          "terminal",
+        );
+      });
+      expect(
+        (await consumeHostStartAdoption("production", serviceLabel, null)).kind,
+      ).toBe("nonce-required");
+      const nonce = await readAdoptionNonce(home);
+      const result = await consumeHostStartAdoption(
+        "production",
+        serviceLabel,
+        nonce,
+      );
+      expect(result.kind).toBe("grant");
+      if (result.kind === "grant") await result.grant.abandon();
+    });
+  });
+
+  it("keeps the old refusal when a newer proof prevents restoration", async () => {
+    const home = await freshHome();
+    homeRef.current = home;
+    await withUpdateContender(options(home), async (capability) => {
+      __setBeforeHostStartAdoptionClaimHookForTest(async () => {
+        __setBeforeHostStartAdoptionClaimHookForTest(null);
+        await publishHostStartAdoption(
+          capability,
+          options(home),
+          serviceLabel,
+          "terminal",
+        );
+      });
+      openMiss.beforeLink = async () => {
+        openMiss.beforeLink = null;
+        await publishHostStartAdoption(
+          capability,
+          options(home),
+          "another-label",
+          "terminal",
+        );
+      };
+      expect(
+        (await consumeHostStartAdoption("production", serviceLabel, null)).kind,
+      ).toBe("refused");
+      const nonce = await readAdoptionNonce(home);
+      const result = await consumeHostStartAdoption(
+        "production",
+        "another-label",
+        nonce,
+      );
+      expect(result.kind).toBe("grant");
+      if (result.kind === "grant") await result.grant.abandon();
+    });
+  });
+
+  it("keeps the old refusal if the proof is cancelled during the holder check", async () => {
+    const home = await freshHome();
+    homeRef.current = home;
+    await withUpdateContender(options(home), async (capability) => {
+      const lease = await publishHostStartAdoption(
+        capability,
+        options(home),
+        serviceLabel,
+        "terminal",
+      );
+      let reads = 0;
+      __setBeforeHostStartAdoptionReadHookForTest(async () => {
+        reads += 1;
+        if (reads === 2) {
+          __setBeforeHostStartAdoptionReadHookForTest(null);
+          await lease.cancel();
+        }
+      });
+      expect(
+        (await consumeHostStartAdoption("production", serviceLabel, null)).kind,
+      ).toBe("refused");
+      expect(reads).toBe(2);
+    });
+  });
+
+  it("keeps the old refusal for a dead or unknown publisher whose lock remains", async () => {
+    const home = await freshHome();
+    homeRef.current = home;
+    const child = spawn(process.execPath, ["-e", ""]);
+    const deadPid = child.pid;
+    await new Promise<void>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("exit", () => resolve());
+    });
+    if (deadPid === undefined) throw new Error("child had no pid");
+    await withUpdateContender(options(home), async (capability) => {
+      await publishHostStartAdoption(
+        capability,
+        options(home),
+        serviceLabel,
+        "terminal",
+      );
+      const lockPath = updateAttemptLockPath(home);
+      const proofPath = join(home, ".host-start-adoption.json");
+      const lockBytes = await readFile(lockPath, "utf8");
+      const lock = JSON.parse(lockBytes) as {
+        pid: number;
+        processStartIdentity: unknown;
+      };
+      const proof = JSON.parse(await readFile(proofPath, "utf8")) as {
+        adoption: { holder: { pid: number; processStartIdentity: unknown } };
+      };
+      lock.pid = deadPid;
+      proof.adoption.holder.pid = deadPid;
+      try {
+        await writeFile(lockPath, JSON.stringify(lock));
+        await writeFile(proofPath, JSON.stringify(proof));
+        expect(
+          (await consumeHostStartAdoption("production", serviceLabel, null))
+            .kind,
+        ).toBe("refused");
+        expect((await readLockHolder(lockPath)).kind).toBe("held");
+        lock.processStartIdentity = null;
+        proof.adoption.holder.processStartIdentity = null;
+        await writeFile(lockPath, JSON.stringify(lock));
+        await writeFile(proofPath, JSON.stringify(proof));
+        const previous = __setAsyncProcessLivenessReaderForTest(
+          async () => "indeterminate",
+        );
+        try {
+          expect(
+            (await consumeHostStartAdoption("production", serviceLabel, null))
+              .kind,
+          ).toBe("refused");
+        } finally {
+          __setAsyncProcessLivenessReaderForTest(previous);
+        }
+        const issuedAt = Date.now();
+        const clock = vi.spyOn(Date, "now");
+        const priorReader = __setAsyncProcessLivenessReaderForTest(async () => {
+          clock.mockReturnValue(
+            issuedAt + HOST_START_ADOPTION_MAX_AGE_MS + 1_000,
+          );
+          return "indeterminate";
+        });
+        try {
+          expect(
+            (await consumeHostStartAdoption("production", serviceLabel, null))
+              .kind,
+          ).toBe("absent");
+        } finally {
+          __setAsyncProcessLivenessReaderForTest(priorReader);
+          clock.mockRestore();
+        }
+      } finally {
+        await writeFile(lockPath, lockBytes);
+      }
+    });
+  });
+
   it("refuses a wrong or missing service label instead of falling back to admission", async () => {
     const hostHomeDir = await freshHome();
     homeRef.current = hostHomeDir;
@@ -710,15 +882,6 @@ describe("host-start parent adoption", () => {
         ).resolves.toEqual({
           kind: "refused",
           reason: expect.stringContaining("service-labelled launch"),
-        });
-        const missingNonce = await consumeHostStartAdoption(
-          "production",
-          serviceLabel,
-          null,
-        );
-        expect(missingNonce).toEqual({
-          kind: "refused",
-          reason: expect.stringContaining("nonce"),
         });
         expect(nonce).toMatch(/^[0-9a-f-]+$/);
       },
@@ -1466,7 +1629,7 @@ describe("consumeHostStartAdoption — the LABELLED path applies the age bound t
     // to refuse. If this ever goes green alongside the dead-parent admission
     // test below, the fix has turned into a nonce bypass.
     expect(await publishAndConsumeWithLiveParent(LABEL, LABEL)).toEqual({
-      kind: "refused",
+      kind: "nonce-required",
       reason:
         "host-start adoption nonce did not match the pending service launch",
     });

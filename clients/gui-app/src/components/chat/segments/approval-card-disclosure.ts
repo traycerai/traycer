@@ -82,11 +82,9 @@ export function judgeWaitDisclosure(
 }
 
 /**
- * The human half of an `unavailable` verdict, added BESIDE the machine string
- * and never in place of it.
- *
- * Support keeps a greppable constant in a screenshot; the user learns that the
- * mode is not broken and that the command itself is not suspect.
+ * What the card says for an `unavailable` verdict, in place of the machine
+ * string: the user learns that the mode is not broken and that the command
+ * itself is not suspect.
  *
  * There are three of these because the machine strings describe three
  * different things, and one sentence for all of them is FALSE for two: a card
@@ -172,13 +170,12 @@ const JUDGE_FAILURE_FAMILY_BY_PREFIX: ReadonlyArray<
  * The wire carries `{ rule, text }` and no outcome, so the discriminator is the
  * `auto: ` prefix every one of those constants is built with - `auto: judge
  * timed out`, `auto: judge unavailable (…)`, `auto: unparseable verdict`,
- * `auto: judge exceeded 2 min`, `auto: judge failed`. They are deliberately
- * kept verbatim (a screenshot of one is a diagnosis), and that prefix is the
+ * `auto: judge exceeded 2 min`, `auto: judge failed`. That prefix is the
  * property this reads. A verdict's own reasoning is a sentence about the
  * action and never starts this way.
  *
  * This is the broad test - "is this a machine string at all" - and it is what
- * decides the mono type and whether a helper line is added. WHICH helper line
+ * decides whether a human line replaces the text. WHICH helper line
  * is `judgeFailureFamily`'s narrower question, which every string this accepts
  * has an answer for, known or fallback.
  */

@@ -2,6 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { TEAM_PLAN_REQUIRED_MESSAGE } from "@traycer-clients/shared/host-client/task-environment-attachment";
 import {
   HostRequestAbortedError,
@@ -28,6 +29,7 @@ import {
 } from "@/lib/host-error-toast";
 import { epicMutationKeys } from "@/lib/query-keys/epic-mutation-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 /** Shown when the person may not attach the task to the team. */
 export const ATTACH_ENVIRONMENT_REFUSED_COPY =
@@ -42,9 +44,17 @@ export function toastAttachEnvironmentNeedsOwnHost(): void {
   toast.error(ATTACH_ENVIRONMENT_NEEDS_OWN_HOST_COPY);
 }
 
-/** A host that predates `epic.attachEnvironment` answers this for it alone. */
+/**
+ * A computer that predates `epic.attachEnvironment` answers this for it
+ * alone. `E_COMPUTER_NEEDED` is not that: it is the cloud refusing a
+ * computer-only call, and a send handed on after it would skip the attach.
+ */
 export function isAttachEnvironmentUnsupported(error: unknown): boolean {
-  return error instanceof HostRpcError && error.code === "E_HOST_UNSUPPORTED";
+  return (
+    error instanceof HostRpcError &&
+    error.code !== "E_COMPUTER_NEEDED" &&
+    isUnservedMethodCode(error.code)
+  );
 }
 
 /**
@@ -211,7 +221,10 @@ async function attachOnSignIn(
  * continues as before.
  * `surface` is what asked for it: the new-agent modal and the fork dialog
  * tell a refusal here, while `landing` tells its own, once it knows where the
- * message went. The pool sandbox picker attaches directly to the cloud.
+ * message went. The pool sandbox picker attaches directly to the cloud, and so
+ * does any surface whose attach client is Traycer cloud's: a task the cloud
+ * serves is cloud-homed, so there is no local create to wait for, and the
+ * cloud does not take the computer's prepare step.
  */
 export function useEpicAttachEnvironment(
   client: HostClient<HostRpcRegistry> | null,
@@ -271,7 +284,10 @@ export function useEpicAttachEnvironment(
         if (binding === null || operation === null) {
           throw hostClientUnavailableError(METHOD);
         }
-        if (surface === "pool-sandbox") {
+        if (
+          surface === "pool-sandbox" ||
+          client?.getActiveHostId() === POOL_HOST_ID
+        ) {
           const environmentId = await attachOnSignIn(
             binding,
             attachment,

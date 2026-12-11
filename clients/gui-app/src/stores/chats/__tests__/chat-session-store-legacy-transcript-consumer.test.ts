@@ -712,12 +712,13 @@ describe("chat-session-store - real windowed -> legacy transcript downgrade", ()
 
 // ─── The process-wide chat-windows holder, driven by the same real frames ─
 
-function sixWholeSetSlicesOf(state: ChatSessionState): ChatWholeSetSlices {
+function wholeSetSlicesOf(state: ChatSessionState): ChatWholeSetSlices {
   return {
     queue: state.queue,
     pendingApprovals: state.pendingApprovals,
     pendingFileEditApprovals: state.pendingFileEditApprovals,
     pendingInterviews: state.pendingInterviews,
+    pendingRequests: state.pendingRequests,
     backgroundItems: state.backgroundItems,
     managedCommands: state.managedCommands,
   };
@@ -735,7 +736,7 @@ function expectedLegacyChargeBytes(state: ChatSessionState): number {
   const retainedRecords = state.messages.length + state.events.length;
   return (
     legacyTranscriptResidencyBytes(state.messages, state.events) +
-    chatWholeSetSliceBytes(sixWholeSetSlicesOf(state)) +
+    chatWholeSetSliceBytes(wholeSetSlicesOf(state)) +
     CHAT_STORE_FIXED_HEAP_ESTIMATE_BYTES +
     retainedRecords * CHAT_TRANSCRIPT_RECORD_HEAP_OVERHEAD_BYTES +
     ownedStateAccount.size().estimatedHeapBytes
@@ -878,7 +879,7 @@ describe("chat-session-store - real legacy snapshots settle the process-wide cha
         (state.messages.length + state.events.length) *
           CHAT_TRANSCRIPT_RECORD_HEAP_OVERHEAD_BYTES;
       const expectedRequiredBytes =
-        chatWholeSetSliceBytes(sixWholeSetSlicesOf(state)) +
+        chatWholeSetSliceBytes(wholeSetSlicesOf(state)) +
         CHAT_STORE_FIXED_HEAP_ESTIMATE_BYTES +
         ownedStateHeapBytes;
       // Deliberately falsify only this holder's ledger while leaving the

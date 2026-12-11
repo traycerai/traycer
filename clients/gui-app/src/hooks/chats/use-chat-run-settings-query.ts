@@ -13,6 +13,7 @@ import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 type GetChatRunSettingsResponse = ResponseOfMethod<
   HostRpcRegistry,
@@ -33,7 +34,7 @@ const RUN_SETTINGS_QUERY_OPTIONS = {
   staleTime: 60_000,
   refetchOnWindowFocus: false,
   retry: (failureCount: number, error: HostRpcError) =>
-    error.code !== "E_HOST_UNSUPPORTED" && failureCount < 2,
+    !isUnservedMethodCode(error.code) && failureCount < 2,
 } as const;
 
 /**
@@ -105,7 +106,7 @@ export function useChatRunSettings(args: {
       // `kind: "condition"` method gets that), and the production default
       // retry would otherwise apply.
       retry: (failureCount, error) =>
-        error.code !== "E_HOST_UNSUPPORTED" && failureCount < 2,
+        !isUnservedMethodCode(error.code) && failureCount < 2,
     },
   });
 }

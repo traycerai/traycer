@@ -11,7 +11,6 @@ import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { sandboxFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
-import { useSandboxControlUnavailableReason } from "@/hooks/sandboxes/use-sandbox-control-unavailable-reason";
 import { recordListedDestroys } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 
 const listReadStarts = new WeakMap<
@@ -76,15 +75,9 @@ export function sandboxListQueryOptions(
   });
 }
 
-/**
- * Whether this window may read the sandbox control plane: signed in, on a
- * build that can reach it. A build that cannot reach it reads nothing, so
- * its answers stay "not known" and no picker or banner reports a failed read.
- */
+/** Whether this window may read the signed-in person's sandboxes. */
 export function useSandboxReadsEnabled(): boolean {
-  const signedIn = useAuthStore((s) => s.status === "signed-in");
-  const unavailable = useSandboxControlUnavailableReason() !== null;
-  return signedIn && !unavailable;
+  return useAuthStore((state) => state.status === "signed-in");
 }
 
 /**

@@ -359,15 +359,11 @@ describe("WorktreeOwnerSettingsHeader", () => {
     expect(model).not.toContain("Claude Sonnet 4.5");
   });
 
-  it("renders a distinct icon for each permission mode", () => {
-    // The regression this guards: the row hardcoded ONE padlock for all three
-    // modes. Any future hardcoding collapses these three classes into one.
+  it("renders a distinct icon for each mode a chat runs as", () => {
+    // The regression this guards: the row hardcoded ONE padlock for every
+    // mode. Any future hardcoding collapses these classes into one.
     const seen = new Set<string>();
-    for (const mode of [
-      "supervised",
-      "auto_accept_edits",
-      "full_access",
-    ] as const) {
+    for (const mode of ["auto", "full_access"] as const) {
       renderChatHeader({
         permissionMode: mode,
         profileId: null,
@@ -378,7 +374,7 @@ describe("WorktreeOwnerSettingsHeader", () => {
       cleanup();
     }
 
-    expect(seen.size).toBe(3);
+    expect(seen.size).toBe(2);
   });
 
   it("keeps the settings line unwrapped so the card widens instead", () => {

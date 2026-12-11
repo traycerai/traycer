@@ -7,6 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, waitFor } from "@testing-library/react";
+import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   __setEpicRuntimeWorkerFactoryForTests,
@@ -190,5 +191,52 @@ describe("a pool task ended because its root room was deleted", () => {
     await settled(presented, TAB_ID);
 
     expect(outcome(presented)).toEqual(CLOSED_WITH_NOTICE);
+  });
+
+  it("closes a restored tab with the deletion notice when the pool's first snapshot says the task was deleted", async () => {
+    const { controller, spy } = openPoolTab(TAB);
+    await waitFor(() => expect(spy.sessions).toHaveLength(1));
+    const session = spy.sessions.at(0);
+    assertPoolTaskLanes(session, "expected the pool lanes");
+    const presented = recordPresentations(controller, TAB, stopObserving);
+    const frame = epicStatusSubscribeServerFrameSchemaV11.parse({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      authorityEpoch: FIRST_EPOCH,
+      securityEpoch: 2,
+      permissionRole: null,
+      cloudSyncStatus: "connected",
+      dirty: null,
+      migration: null,
+      deletion: {
+        state: "deleted",
+        attribution: {
+          deletedByDisplayName: null,
+          deletedByTraycerUserId: null,
+        },
+      },
+      durability: "cloud",
+    });
+    if (frame.kind !== "snapshot") throw new Error("expected a snapshot");
+
+    act(() => {
+      session.status.onConnectionStatus("open", null, null, null);
+      session.state.onConnectionStatus("open", null, null, null);
+      session.status.onSnapshot(frame, true);
+    });
+    closeDenied(session, "status");
+    closeDenied(session, "state");
+    await settled(presented, TAB_ID);
+
+    expect(outcome(presented)).toEqual({
+      openTabs: [],
+      presentedFailed: false,
+      toasts: [
+        [
+          `Task "${TAB_NAME}" was deleted`,
+          { id: `epic-access:${EPIC_ID}`, cancel: null },
+        ],
+      ],
+    });
   });
 });
