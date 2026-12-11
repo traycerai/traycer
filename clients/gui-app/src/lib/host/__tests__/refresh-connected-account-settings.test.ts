@@ -362,6 +362,7 @@ describe("refreshConnectedAccountSettings", () => {
       userId: "viewer-1",
       websocketUrl: localWebsocketUrl,
       publicKey: "",
+      pqPublicKey: null,
       authnBaseUrl: "",
       authRecovery: "revalidate",
     };

@@ -33,6 +33,11 @@ import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { MobileSandboxArtifacts } from "../src/sandbox-artifacts-plugin";
 import { deleteConfigurationMcpServer } from "@traycer-clients/shared/environment/configuration-settings";
+import { clearHostKeyPinStore } from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import {
   MobileVoiceAudio,
   type MicrophonePermissionState,
@@ -1714,6 +1719,107 @@ describe("MobileRunnerHost", () => {
     ]);
   });
 
+  it("listRegisteredHosts asks for host keys and refuses a later missing key", async () => {
+    const key = pqKeyWire("mobile-held");
+    const { host, setRegistry } = await signedInOverRegistry([
+      { ...registryRow("a-host", "connectable", null), pqPublicKey: key },
+    ]);
+    const requested = vi
+      .mocked(fetch)
+      .mock.calls.map(([input]) => String(input));
+    expect(requested.length).toBeGreaterThan(0);
+    for (const url of requested) {
+      expect(new URL(url).searchParams.get("include")?.split(",")).toContain(
+        "pqKey",
+      );
+    }
+
+    const first = await host.listRegisteredHosts("access-token");
+    if (first.kind !== "ok") throw new Error("expected a listing");
+    expect(first.response.hosts.map((row) => row.pqPublicKey)).toEqual([key]);
+
+    setRegistry([registryRow("a-host", "connectable", null)]);
+    const later = await host.listRegisteredHosts("access-token");
+    if (later.kind !== "ok") throw new Error("expected a listing");
+    expect(later.response.hosts).toEqual([]);
+    clearHostKeyPinStore();
+  });
+
+  it("listRegisteredHosts begun for one account and answered after another signed in holds no K, pins nothing and returns no rows", async () => {
+    const hostS = staticKeyHex("mobile-account-switch");
+    const key = pqKeyWire("mobile-account-switch");
+    const { host, held, hold } = await signedInOverRegistry([]);
+    hold();
+
+    const late = host.listRegisteredHosts("access-token");
+    await vi.waitFor(() => {
+      expect(held).toHaveLength(1);
+    });
+    await host.tokenStore.signIn(
+      { token: "access-token-b", refreshToken: "refresh-token-b" },
+      { id: "user-2", email: "b@example.com", name: "B" },
+    );
+    await vi.waitFor(() => {
+      expect(host.selectionIdentity.current().identityKey).toBe("user-2");
+    });
+    held[0]?.([
+      {
+        ...registryRow("a-host", "connectable", null),
+        publicKey: hostS,
+        pqPublicKey: key,
+      },
+    ]);
+
+    expect((await late).kind).toBe("network-error");
+    expect(fleetRoutes(host)).toEqual([]);
+  });
+
+  it("listRegisteredHosts answered for the current account preserves the K it carries", async () => {
+    const hostS = staticKeyHex("mobile-current");
+    const key = pqKeyWire("mobile-current");
+    const { host } = await signedInOverRegistry([
+      {
+        ...registryRow("a-host", "connectable", null),
+        publicKey: hostS,
+        pqPublicKey: key,
+      },
+    ]);
+
+    const listing = await host.listRegisteredHosts("access-token");
+
+    expect(listing.kind).toBe("ok");
+    if (listing.kind !== "ok") throw new Error("expected a listing");
+    expect(listing.response.hosts.map((row) => row.pqPublicKey)).toEqual([key]);
+    clearHostKeyPinStore();
+  });
+
+  it("the registry-backed refreshHostFleet answers superseded, and publishes nothing, when the account changed while it read", async () => {
+    const { host, held, hold } = await signedInOverRegistry([
+      registryRow("a-host", "connectable", null),
+    ]);
+    hold();
+
+    const read = host.refreshHostFleet();
+    await vi.waitFor(() => {
+      expect(held).toHaveLength(1);
+    });
+    await host.tokenStore.signIn(
+      { token: "access-token-b", refreshToken: "refresh-token-b" },
+      { id: "user-2", email: "b@example.com", name: "B" },
+    );
+    await vi.waitFor(() => {
+      expect(host.selectionIdentity.current().identityKey).toBe("user-2");
+    });
+    const revisionAfterSwitch = host.selectionFleet.snapshot().revision;
+    held[0]?.([registryRow("b-only-host", "connectable", null)]);
+
+    await expect(read).resolves.toEqual({ kind: "superseded" });
+    expect(host.selectionFleet.snapshot().revision).toBe(revisionAfterSwitch);
+    expect(fleetRoutes(host).map(([hostId]) => hostId)).not.toContain(
+      "b-only-host",
+    );
+  });
+
   it("listRegisteredHosts publishes nothing for a bearer that is not the stored one", async () => {
     const { host, setRegistry } = await signedInOverRegistry([
       registryRow("a-host", "offline", null),
@@ -1740,7 +1846,7 @@ describe("MobileRunnerHost", () => {
     expect(published).not.toHaveBeenCalled();
   });
 
-  it("listRegisteredHosts still resolves with its listing, and publishes nothing, when the stored credential cannot be read", async () => {
+  it("listRegisteredHosts resolves network-error, and publishes nothing, when the stored credential cannot be read", async () => {
     const { host, setRegistry } = await signedInOverRegistry([
       registryRow("a-host", "offline", null),
     ]);
@@ -1750,12 +1856,7 @@ describe("MobileRunnerHost", () => {
 
     const listing = await host.listRegisteredHosts("access-token");
 
-    expect(listing).toMatchObject({
-      kind: "ok",
-      response: {
-        hosts: [{ hostId: "a-host", status: { connectivity: "connectable" } }],
-      },
-    });
+    expect(listing.kind).toBe("network-error");
     expect(host.selectionFleet.snapshot().revision).toBe(revision);
     expect(fleetRoutes(host)).toEqual([["a-host", "relay-refused"]]);
   });
@@ -1793,15 +1894,14 @@ describe("MobileRunnerHost", () => {
     );
   });
 
-  it("fleetHoldsListing does not acknowledge a listing read with a bearer that is not the stored one", async () => {
+  it("a listing read with a bearer that is not the stored one is refused, so there is no listing for the fleet to acknowledge", async () => {
     const { host } = await signedInOverRegistry([
       registryRow("a-host", "offline", null),
     ]);
 
     const listing = await host.listRegisteredHosts("another-accounts-token");
-    if (listing.kind !== "ok") throw new Error("listing failed");
 
-    expect(host.fleetHoldsListing(listing.response)).toBe(false);
+    expect(listing.kind).toBe("network-error");
   });
 
   it("fleetHoldsListing stops acknowledging an adopted listing once the identity moves", async () => {

@@ -1,4 +1,12 @@
-import { remoteTerminalRpcErrorCode } from "@traycer/protocol/host-transport/remote/rpc-types";
+import {
+  admittedHostKeyIdentity,
+  admittedHostKeySuite,
+  acceptHostPqKeyForDial,
+} from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  markRequestNotSent,
+  remoteTerminalRpcErrorCode,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   MINIMUM_HOST_VERSION,
   hostDirectoryEntryNeedsUpdate,
@@ -632,8 +640,48 @@ class RuntimeHostMessenger<
     if (verdictRejection !== null) {
       return verdictRejection;
     }
+    if (
+      isRemoteHostDirectoryEntry(target) &&
+      !acceptHostPqKeyForDial(
+        target.hostId,
+        target.publicKey,
+        target.pqPublicKey,
+      )
+    ) {
+      return Promise.reject(
+        markRequestNotSent(
+          new HostRpcError({
+            code: "RPC_ERROR",
+            message: `Remote host '${target.hostId}' has no usable remote transport right now (malformed directory entry, or no presentable credential mid auth transition)`,
+            requestId: this.requestId(),
+            method,
+            fatalDetails: null,
+          }),
+        ),
+      );
+    }
     const remoteMessenger = this.remoteMessengerFor(target, authority);
     if (remoteMessenger === null) {
+      if (
+        isRemoteHostDirectoryEntry(target) &&
+        !acceptHostPqKeyForDial(
+          target.hostId,
+          target.publicKey,
+          target.pqPublicKey,
+        )
+      ) {
+        return Promise.reject(
+          markRequestNotSent(
+            new HostRpcError({
+              code: "RPC_ERROR",
+              message: `Remote host '${target.hostId}' has no usable remote transport right now (malformed directory entry, or no presentable credential mid auth transition)`,
+              requestId: this.requestId(),
+              method,
+              fatalDetails: null,
+            }),
+          ),
+        );
+      }
       return Promise.reject(
         new HostRpcError({
           code: "RPC_ERROR",
@@ -686,8 +734,48 @@ class RuntimeHostMessenger<
     if (verdictRejection !== null) {
       return verdictRejection;
     }
+    if (
+      isRemoteHostDirectoryEntry(target) &&
+      !acceptHostPqKeyForDial(
+        target.hostId,
+        target.publicKey,
+        target.pqPublicKey,
+      )
+    ) {
+      return Promise.reject(
+        markRequestNotSent(
+          new HostRpcError({
+            code: "RPC_ERROR",
+            message: `Remote host '${target.hostId}' has no usable remote transport right now (malformed directory entry, or no presentable credential mid auth transition)`,
+            requestId: this.requestId(),
+            method,
+            fatalDetails: null,
+          }),
+        ),
+      );
+    }
     const remoteMessenger = this.remoteMessengerFor(target, authority);
     if (remoteMessenger === null) {
+      if (
+        isRemoteHostDirectoryEntry(target) &&
+        !acceptHostPqKeyForDial(
+          target.hostId,
+          target.publicKey,
+          target.pqPublicKey,
+        )
+      ) {
+        return Promise.reject(
+          markRequestNotSent(
+            new HostRpcError({
+              code: "RPC_ERROR",
+              message: `Remote host '${target.hostId}' has no usable remote transport right now (malformed directory entry, or no presentable credential mid auth transition)`,
+              requestId: this.requestId(),
+              method,
+              fatalDetails: null,
+            }),
+          ),
+        );
+      }
       return Promise.reject(
         new HostRpcError({
           code: "RPC_ERROR",
@@ -780,9 +868,20 @@ class RuntimeHostMessenger<
     // freshly-built session read the lease this call was authorized under.
     this.currentBearer = authority.bearer;
     const existing = this.remoteBindings.get(target.hostId);
+    const negotiated = existing?.transport.session.noiseSuite() ?? null;
+    const suiteMatches =
+      !isRemoteHostDirectoryEntry(target) ||
+      negotiated === null ||
+      negotiated ===
+        admittedHostKeySuite(
+          target.hostId,
+          target.publicKey,
+          target.pqPublicKey,
+        );
     if (
       existing !== undefined &&
       existing.key === nextKey &&
+      suiteMatches &&
       !existing.transport.session.isClosed()
     ) {
       return existing.transport.messenger;
@@ -1249,7 +1348,7 @@ function remoteTransportKey(entry: HostDirectoryEntry): string | null {
     entry.hostId,
     entry.websocketUrl,
     entry.version ?? "",
-    entry.publicKey,
+    admittedHostKeyIdentity(entry.hostId, entry.publicKey, entry.pqPublicKey),
     entry.owner === null ? "" : `${entry.owner.kind}:${entry.owner.id}`,
   ].join(TRANSPORT_KEY_SEPARATOR);
 }

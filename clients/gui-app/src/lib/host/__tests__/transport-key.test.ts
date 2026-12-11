@@ -1,5 +1,9 @@
 import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
@@ -299,6 +303,60 @@ describe("remoteAwareOwnerIdentityKey", () => {
     expect(remoteAwareOwnerIdentityKey(target, "user-1")).not.toBe(
       remoteAwareOwnerIdentityKey(remoteEntry({ hostId: "host-b" }), "user-1"),
     );
+  });
+
+  it("gives two spellings of one S and K the same owner identity", () => {
+    const s32 = Uint8Array.from({ length: 32 }, (_, index) => 0x20 + index);
+    const sHex = Array.from(s32, (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    ).join("");
+    const sBase64 = Buffer.from(s32).toString("base64");
+    const key = pqKeyWire("owner-identity-held");
+    const keyed = remoteAwareOwnerIdentityKey(
+      remoteEntry({ hostId: "host-held", publicKey: sHex, pqPublicKey: key }),
+      "user-1",
+    );
+
+    expect(
+      remoteAwareOwnerIdentityKey(
+        remoteEntry({
+          hostId: "host-held",
+          publicKey: sBase64,
+          pqPublicKey: key,
+        }),
+        "user-1",
+      ),
+    ).toBe(keyed);
+  });
+
+  it("distinguishes a held K from keyless identity and detects K rotation", () => {
+    const publicKey = staticKeyHex("owner-identity-k");
+    const classical = remoteAwareOwnerIdentityKey(
+      remoteEntry({ hostId: "host-held", publicKey, pqPublicKey: null }),
+      "user-1",
+    );
+    const key = pqKeyWire("owner-identity-k");
+    const hybrid = remoteAwareOwnerIdentityKey(
+      remoteEntry({ hostId: "host-held", publicKey, pqPublicKey: key }),
+      "user-1",
+    );
+    const hybridAgain = remoteAwareOwnerIdentityKey(
+      remoteEntry({ hostId: "host-held", publicKey, pqPublicKey: key }),
+      "user-1",
+    );
+    const rotated = remoteAwareOwnerIdentityKey(
+      remoteEntry({
+        hostId: "host-held",
+        publicKey,
+        pqPublicKey: pqKeyWire("owner-identity-k2"),
+      }),
+      "user-1",
+    );
+
+    expect(classical).not.toBeNull();
+    expect(hybrid).not.toBe(classical);
+    expect(hybrid).toBe(hybridAgain);
+    expect(rotated).not.toBe(hybrid);
   });
 });
 
