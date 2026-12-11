@@ -1,7 +1,8 @@
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import "fake-indexeddb/auto";
 import { createElement, Profiler } from "react";
-import { act, render } from "@testing-library/react";
+import { act, render, renderHook } from "@testing-library/react";
+import { useDraftInventory } from "@/hooks/drafts/use-draft-inventory";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
@@ -754,7 +755,7 @@ describe("landing draft host-mirror bookkeeping", () => {
     expect(ids).not.toContain("adopted-0");
   });
 
-  it("does not LRU-evict an adopted draft whose image hashes are not yet on the host", () => {
+  it("keeps an adopted image-only draft past the cap", () => {
     const hash = "ab".repeat(32);
     const imageContent = {
       type: "doc" as const,
@@ -786,7 +787,11 @@ describe("landing draft host-mirror bookkeeping", () => {
       ],
       activeDraftId: null,
     });
-    for (let index = 0; index < MAX_LOCAL_ADOPTED_LANDING_MIRRORS; index += 1) {
+    for (
+      let index = 0;
+      index < MAX_LOCAL_ADOPTED_LANDING_MIRRORS;
+      index += 1
+    ) {
       useLandingDraftStore.setState((state) => ({
         drafts: [
           ...state.drafts,
@@ -920,90 +925,6 @@ describe("landing draft host-mirror bookkeeping", () => {
     expect(ids).not.toContain("adopted-0");
   });
 
-  it("LRU-evicts an adopted image draft once its hashes are confirmed on the host", () => {
-    const hash = "cd".repeat(32);
-    const imageContent = {
-      type: "doc" as const,
-      content: [
-        {
-          type: "imageAttachment",
-          attrs: {
-            id: "img-1",
-            fileName: "shot.png",
-            hash,
-            mimeType: "image/png",
-          },
-        },
-      ],
-    };
-    useLandingDraftStore.setState({
-      drafts: [
-        {
-          id: "with-images",
-          content: imageContent,
-          selection: null,
-          lastTouchedAt: 0,
-          settings: null,
-          workspace: emptyLandingDraftWorkspaceSnapshot(),
-          ...freshLandingMirrorState(),
-          adoption: { state: "adopted", hostId: "host-a" },
-          origin: "own",
-          confirmedHostBlobHashes: [hash],
-        },
-      ],
-      activeDraftId: null,
-    });
-    for (let index = 0; index < MAX_LOCAL_ADOPTED_LANDING_MIRRORS; index += 1) {
-      useLandingDraftStore.setState((state) => ({
-        drafts: [
-          ...state.drafts,
-          {
-            id: `adopted-${index}`,
-            content: EMPTY_LANDING_DRAFT_CONTENT,
-            selection: null,
-            lastTouchedAt: index + 1,
-            settings: null,
-            composerMode: "chat",
-            workspace: emptyLandingDraftWorkspaceSnapshot(),
-            ...freshLandingMirrorState(),
-            adoption: { state: "adopted", hostId: "host-a" },
-            origin: "own",
-          },
-        ],
-      }));
-    }
-    const incoming: DraftDocument = {
-      draftId: "from-host",
-      kind: "landing",
-      target: { epicId: null, chatId: null, blockId: null },
-      revision: 1,
-      lastTouchedAt: 99,
-      workspace: null,
-      supersedes: null,
-      ownerHostId: "host-a",
-      origin: "own",
-      adoption: { state: "adopted", hostId: "host-a" },
-      publication: {
-        status: "unpublished",
-        lastPublishedAt: null,
-        publishedRevision: null,
-        halted: null,
-      },
-      portable: {
-        content: EMPTY_LANDING_DRAFT_CONTENT,
-        selection: null,
-        runSettings: null,
-        composerMode: "chat",
-        blobHashes: [],
-        closed: false,
-      },
-    };
-    applyLandingHostDocument(incoming, EMPTY_LANDING_DRAFT_CONTENT);
-    const ids = useLandingDraftStore.getState().drafts.map((d) => d.id);
-    expect(ids).toContain("from-host");
-    expect(ids).not.toContain("with-images");
-  });
-
   it("does not count replica mirrors toward the cap, even when applying one more replica document", () => {
     for (
       let index = 0;
@@ -1086,7 +1007,10 @@ describe("landing draft host-mirror bookkeeping", () => {
         ownerHostId: index === 0 ? hostId : "replica-owner",
         origin: index === 0 ? ("own" as const) : ("replica" as const),
         lastTouchedAt: index + 1,
-        portable: { ...own.portable, content },
+        portable: {
+          ...own.portable,
+          content: index === 0 ? EMPTY_LANDING_DRAFT_CONTENT : content,
+        },
       }),
     );
     applyLandingDraftDesktopProjection({
@@ -1094,11 +1018,11 @@ describe("landing draft host-mirror bookkeeping", () => {
       activeTabId: null,
       canvasByTabId: {},
       activeLandingDraftId: null,
-      landingDrafts: documents.map((document) => ({
+      landingDrafts: documents.map((document, index) => ({
         id: document.draftId,
         mirrorHostId: document.ownerHostId,
         lastTouchedAt: document.lastTouchedAt,
-        content,
+        content: index === 0 ? { type: "doc", content: [{ type: "paragraph" }] } : content,
         selection: null,
         settings: null,
         workspace: null,
@@ -1132,7 +1056,6 @@ describe("landing draft host-mirror bookkeeping", () => {
     expect(rows().find(({ id }) => id === own.draftId)).toMatchObject({
       origin: "own",
       closed: false,
-      content,
     });
   });
 
@@ -1204,6 +1127,118 @@ describe("landing draft host-mirror bookkeeping", () => {
     expect(ids.filter((id) => id.startsWith("own-"))).toHaveLength(
       MAX_LOCAL_ADOPTED_LANDING_MIRRORS,
     );
+  });
+
+  /** Apply the host's listing of its own clean drafts, in the order given. */
+  async function applyOwnListing(
+    drafts: ReadonlyArray<{
+      readonly id: string;
+      readonly content: DraftComposerPortable["content"];
+    }>,
+  ): Promise<void> {
+    const listingApplied = Promise.withResolvers<void>();
+    const stream: IStreamSession = {
+      sendClientFrame: () => undefined,
+      onServerFrame: () => undefined,
+      onStatusChange: () => undefined,
+      hasSentOpenRequest: () => false,
+      requestReconnect: () => undefined,
+      close: () => undefined,
+      getNegotiatedSchemaVersion: () => ({ major: 1, minor: 0 }),
+    };
+    const streamClient = {
+      subscribeAtVersion: () => {
+        listingApplied.resolve();
+        return stream;
+      },
+    } as never;
+    const base = frozenLandingHostDocument("listed", 1, null);
+    const documents = drafts.map(({ id, content }, index) => ({
+      ...base,
+      draftId: id,
+      lastTouchedAt: index + 1,
+      portable: { ...base.portable, content },
+    }));
+    acquireDraftMirrorSession({
+      hostId: base.ownerHostId,
+      client: withDraftTestRequestMethods({
+        request: (method: string) =>
+          method === "drafts.list"
+            ? Promise.resolve({
+                drafts: documents,
+                tombstones: [],
+                snapshotSeq: 1,
+              })
+            : Promise.reject(new Error(`unexpected ${method}`)),
+      }) as never,
+      streamClient,
+      timing: undefined,
+    });
+    await listingApplied.promise;
+    await settleLandingAppliesForTests();
+    expect(
+      useLandingDraftStore.getState().drafts.map(({ id }) => id),
+    ).toContain(drafts.at(-1)?.id);
+  }
+
+  function listedText(id: string) {
+    return {
+      id,
+      content: {
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "text", text: id }] }],
+      },
+    };
+  }
+
+  it("keeps every listed own draft with text in the store and the Drafts list past the cap", async () => {
+    const listed = Array.from(
+      { length: MAX_LOCAL_ADOPTED_LANDING_MIRRORS + 5 },
+      (_, index) => listedText(`text-${index}`),
+    );
+
+    await applyOwnListing(listed);
+
+    const ids = listed.map(({ id }) => id).sort();
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.map(({ id }) => id)
+        .sort(),
+    ).toEqual(ids);
+    const inventory = renderHook(() =>
+      useDraftInventory({ surface: "landing", activeDraftId: null }, "current"),
+    );
+    expect(inventory.result.current.map(({ id }) => id).sort()).toEqual(ids);
+    inventory.unmount();
+  });
+
+  it("trims only the oldest empty mirrors past the cap, keeping older drafts with text", async () => {
+    const text = [0, 1, 2].map((index) => listedText(`text-${index}`));
+    const empty = Array.from(
+      { length: MAX_LOCAL_ADOPTED_LANDING_MIRRORS + 2 },
+      (_, index) => ({
+        id: `empty-${index}`,
+        content: EMPTY_LANDING_DRAFT_CONTENT,
+      }),
+    );
+
+    await applyOwnListing([...text, ...empty]);
+
+    const trimmed =
+      text.length + empty.length - MAX_LOCAL_ADOPTED_LANDING_MIRRORS;
+    expect(useLandingDraftStore.getState().drafts.map(({ id }) => id)).toEqual(
+      [...text, ...empty.slice(trimmed)].map(({ id }) => id),
+    );
+    const inventory = renderHook(() =>
+      useDraftInventory({ surface: "landing", activeDraftId: null }, "current"),
+    );
+    expect(
+      inventory.result.current.map(({ id }) => id).sort(),
+    ).toEqual(
+      text.map(({ id }) => id).sort(),
+    );
+    inventory.unmount();
   });
 
   it("adopts a landing draft created after bind on the first dirty sync, not on bind", async () => {

@@ -10,7 +10,6 @@ import { queryClient } from "@/lib/query-client";
 import { hostQueryKeys } from "@/lib/query-keys";
 import {
   applyLandingHostDocument,
-  rememberLandingBlobsOnHost,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { blobHashesOfDocument } from "@/lib/drafts/draft-write-codec";
@@ -162,7 +161,6 @@ async function prepareHostDraft(
         )
       )
         return false;
-      rememberLandingBlobsOnHost(document.draftId, [...images.keys()]);
     }
     return true;
   } finally {
