@@ -76,8 +76,8 @@ vi.mock("@/components/courier/use-courier-chat", async (importOriginal) => {
     >();
   return {
     ...actual,
-    useIsCourierChat: (chatId: string): boolean => {
-      const real = actual.useIsCourierChat(chatId);
+    useCourierChatSkin: (chatId: string): boolean => {
+      const real = actual.useCourierChatSkin(chatId);
       return classicChat.forced ? false : real;
     },
   };

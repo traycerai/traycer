@@ -10,6 +10,10 @@ import type {
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
+  queuedPromptMessageIds,
+  splitWaitingPersonSends,
+} from "@/components/chat/chat-queue-utils";
+import {
   useRenderedMessages,
   type RenderedMessagesDisplayContext,
   type RenderedMessagesInput,
@@ -317,5 +321,37 @@ describe("a person's waiting message, in a bot's or a thread's chat", () => {
       "message-first",
       "assistant:turn-1",
     ]);
+  });
+});
+
+describe("the same waiting message as the view of its chat switches", () => {
+  const ITEM = waiting("message-waiting", "and add a test", 3000, {});
+  const QUEUE = { status: "idle" as const, items: [ITEM] };
+
+  /** The transcript's rows and the panel's items for the message, as the tile hands them on. */
+  function drawn(steerByDefault: boolean): {
+    readonly transcript: number;
+    readonly panel: number;
+  } {
+    const split = splitWaitingPersonSends(QUEUE, steerByDefault);
+    const { result } = render(
+      inputWith({
+        waitingPersonSends: split.waiting,
+        queuedPromptMessageIds: queuedPromptMessageIds(QUEUE.items),
+        pendingUserMessages: [],
+      }),
+    );
+    return {
+      transcript: result.current.filter(
+        (message) => message.id === "message-waiting",
+      ).length,
+      panel: split.panel.items.length,
+    };
+  }
+
+  it("is one Sending row in the conversation view and one queue row in the Detailed view, never both and never neither", () => {
+    expect(drawn(true)).toEqual({ transcript: 1, panel: 0 });
+    expect(drawn(false)).toEqual({ transcript: 0, panel: 1 });
+    expect(drawn(true)).toEqual({ transcript: 1, panel: 0 });
   });
 });

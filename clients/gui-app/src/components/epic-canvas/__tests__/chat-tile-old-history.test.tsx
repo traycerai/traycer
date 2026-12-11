@@ -499,6 +499,26 @@ describe("her message sent while an old turn is still running", () => {
     expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
   });
 
+  it("in the Detailed view waits as a queue row, with nothing folded and no Sending row", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    hostState.turnRunning = true;
+    await openTile({ version: 1, state: "unfolded" }, PLAIN);
+    await settleLegendList();
+
+    hostQueuesAndFolds();
+    await settleLegendList();
+
+    // The fold is the conversation's alone: the Detailed view draws the whole
+    // transcript, and her message is a row of the queue panel, as it was.
+    expect(screen.queryByTestId("old-history-fold")).toBeNull();
+    expect(screen.getByText("Host chat content")).not.toBeNull();
+    expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
+    expect(screen.queryAllByText(/Sending/)).toHaveLength(0);
+    expect(
+      document.querySelectorAll(`[data-message-id="${HER_MESSAGE_ID}"]`),
+    ).toHaveLength(0);
+  });
+
   it("is one row, no longer waiting, once the host has stored it, and the old turn stays behind the fold", async () => {
     hostState.turnRunning = true;
     await openTile({ version: 1, state: "unfolded" }, PLAIN);
