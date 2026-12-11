@@ -225,9 +225,9 @@ export type EnvironmentOperationTarget = z.infer<
 >;
 
 /**
- * Every row of every item kind the routes serve, as answered, read for this sheet;
- * `null` when Personal could not be read, and always for a team. It only draws the
- * sheet: authn decides each row at the accept.
+ * Personal rows used for Move comparison, excluding skills and auto policy;
+ * `null` when Personal could not be read, and always for a team. It only draws
+ * the sheet: authn decides each row at the accept.
  */
 export const environmentMovePersonalSchema = lazySchema(() =>
   z
