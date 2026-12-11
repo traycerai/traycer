@@ -266,6 +266,67 @@ export function migrateInitialChatHandoffState(
   return { handoffs };
 }
 
+function initialChatHandoffOf(
+  input: RegisterInitialChatHandoffInput,
+): InitialChatHandoff {
+  return {
+    key: initialChatHandoffKey(input),
+    hostId: input.hostId,
+    userId: input.userId,
+    epicId: input.epicId,
+    chatId: input.chatId,
+    status: "pending",
+    content: input.content,
+    ...(input.browserAnnotations === undefined
+      ? {}
+      : { browserAnnotations: input.browserAnnotations }),
+    ...(input.accountContext === undefined
+      ? {}
+      : { accountContext: input.accountContext }),
+    settings: input.settings,
+    worktreeIntent: input.worktreeIntent,
+    placement: input.placement,
+    opensNewTask: input.opensNewTask,
+    clientActionId: input.clientActionId,
+    messageId: input.messageId,
+    failureReason: null,
+    createdAt: input.createdAt,
+    updatedAt: input.createdAt,
+    ...(input.draftDeliveries === undefined
+      ? {}
+      : { draftDeliveries: input.draftDeliveries }),
+  };
+}
+
+const desktopHandoffStorage = createDesktopRecordMapStorage(
+  "handoffs",
+  () => [],
+);
+const initialChatHandoffsName = persistKey(STORE_KEYS.initialChatHandoff);
+
+export function encodeLandingHandoff(input: RegisterInitialChatHandoffInput) {
+  const handoff = initialChatHandoffOf(input);
+  return {
+    key: recordMapStorageKey(initialChatHandoffsName, handoff.key),
+    value: JSON.stringify({
+      ...handoff,
+      content: stripBase64ImageNodes(handoff.content),
+    }),
+  };
+}
+
+/** Main already saved the record. Adopt that exact value for subsequent CAS. */
+export function adoptClaimedLandingHandoff(
+  input: RegisterInitialChatHandoffInput,
+  value: string,
+  clearRevision: number,
+): boolean {
+  const id = initialChatHandoffKey(input);
+  if (!desktopHandoffStorage.adopt(id, value, clearRevision)) return false;
+  useInitialChatHandoffStore.getState().register(input);
+  return true;
+}
+
 export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
   persist(
     (set) => ({
@@ -275,33 +336,7 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
         set((state) => ({
           handoffs: {
             ...state.handoffs,
-            [key]: {
-              key,
-              hostId: input.hostId,
-              userId: input.userId,
-              epicId: input.epicId,
-              chatId: input.chatId,
-              status: "pending",
-              content: input.content,
-              ...(input.browserAnnotations === undefined
-                ? {}
-                : { browserAnnotations: input.browserAnnotations }),
-              ...(input.accountContext === undefined
-                ? {}
-                : { accountContext: input.accountContext }),
-              settings: input.settings,
-              worktreeIntent: input.worktreeIntent,
-              placement: input.placement,
-              opensNewTask: input.opensNewTask,
-              clientActionId: input.clientActionId,
-              messageId: input.messageId,
-              failureReason: null,
-              createdAt: input.createdAt,
-              updatedAt: input.createdAt,
-              ...(input.draftDeliveries === undefined
-                ? {}
-                : { draftDeliveries: input.draftDeliveries }),
-            },
+            [key]: initialChatHandoffOf(input),
           },
         }));
       },
@@ -428,9 +463,7 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
       // compare-and-set, so a window's stale map never drops another's
       // handoff. The web and the phone keep the whole map in Local Storage.
       storage: createJSONStorage(() =>
-        desktopUndeliveredSends()
-          ? createDesktopRecordMapStorage("handoffs", () => [])
-          : localStorage,
+        desktopUndeliveredSends() ? desktopHandoffStorage : localStorage,
       ),
       migrate: (persisted) => migrateInitialChatHandoffState(persisted),
       // Serialization boundary: a persisted handoff NEVER carries base64. A

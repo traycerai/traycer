@@ -19,6 +19,8 @@ import {
 } from "@/lib/persist/undelivered-sends-port";
 
 interface RecordMapStorage extends StateStorage<void> {
+  /** Observe a single record already committed by main. */
+  adopt(id: string, text: string, clearRevision: number): boolean;
   getItem(name: string): string | null;
   setItem(name: string, value: string): void;
   removeItem(name: string): void;
@@ -104,6 +106,13 @@ export function createDesktopRecordMapStorage(
   };
 
   return {
+    adopt: (id, text, clearRevision) => {
+      if (revision !== clearRevision) return false;
+      if (observed.get(id) === text) return true;
+      if (lastSeen(id) !== null) return false;
+      observed.set(id, text);
+      return true;
+    },
     getItem: (name) => {
       let listing = listUndeliveredSends(name);
       const raw = Object.hasOwn(listing.entries, name)

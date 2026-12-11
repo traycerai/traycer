@@ -24,6 +24,7 @@ import {
   type HostKind,
   type HostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/host-directory";
+import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { signInRecoveryForStream } from "@/lib/host/stream-presents-sign-in";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useAuthService, useHostClient } from "@/lib/host";
@@ -864,6 +865,361 @@ function isUnqualifiedReferenceOnPool(
   );
 }
 
+/**
+ * Open the chat confirmed by a new personal task's create reply. The tile
+ * takes the same registry lease on mount, with the ordinary bounded warm
+ * lifetime covering the handoff.
+ */
+export function useAcquireConfirmedLandingChat(): (input: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly hostId: string;
+  readonly userId: string;
+}) => void {
+  const runtime = useChatSessionRuntime();
+  const {
+    authServiceRef,
+    openTransport,
+    queryClient,
+    requestContextUserId,
+    userId,
+  } = runtime;
+  return useCallback(
+    (address) => {
+      const { epicId, chatId, hostId } = address;
+      if (
+        userId !== address.userId ||
+        useAuthStore.getState().profile?.userId !== userId ||
+        (streamClientFactoryOverride === null &&
+          requestContextUserId !== userId)
+      )
+        return;
+
+      // A freshly created chat on this computer is served here. Only the
+      // destination tile can resolve the serving peer for other placements.
+      const hostEntry = readHostDirectoryEntry(hostId);
+      if (hostEntry?.kind !== "local") return;
+      const transportKey =
+        streamClientFactoryOverride === null
+          ? hostStreamTransportKeyFor(hostEntry, requestContextUserId)
+          : "test-stream-client-factory";
+      const ownerIdentityKey =
+        streamClientFactoryOverride === null
+          ? remoteAwareOwnerIdentityKey(hostEntry, requestContextUserId)
+          : "test-stream-client-factory";
+      if (
+        ownerIdentityKey === null ||
+        transportKey === null ||
+        !canAcquireChatSession({
+          settled: true,
+          hostEntry,
+          transportKey,
+          expectedRestart: false,
+        }) ||
+        readChatOpenExpectation(address) !== null
+      )
+        return;
+      const { release } = acquireChatSessionBinding({
+        epicId,
+        chatId,
+        hostId,
+        runtime: { authServiceRef, openTransport, queryClient, userId },
+        scopeKey: chatSessionScopeKey({
+          epicId,
+          chatId,
+          userId,
+          hostId,
+          hostKind: hostEntry.kind,
+          ownerIdentityKey,
+          poolOwnerUserId: undefined,
+          expectationToken: null,
+        }),
+        servingHostId: hostId,
+        tileInstanceId: undefined,
+        expectedOwnerUserId: undefined,
+        expectation: null,
+        fatalCloseNotification: "raise",
+        // A mounted tile earns the normal background-failure notification.
+        backgroundRecovery: true,
+        recoveryHandshake: undefined,
+      });
+      release();
+    },
+    [authServiceRef, openTransport, queryClient, requestContextUserId, userId],
+  );
+}
+
+function acquireChatSessionBinding(input: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly hostId: string;
+  readonly runtime: Omit<ChatSessionRuntime, "requestContextUserId">;
+  readonly scopeKey: string;
+  readonly servingHostId: string;
+  readonly tileInstanceId: string | undefined;
+  readonly expectedOwnerUserId: string | undefined;
+  readonly expectation: ChatOpenExpectationEntry | null;
+  readonly fatalCloseNotification: "raise" | "silent";
+  readonly backgroundRecovery: boolean;
+  readonly recoveryHandshake: PoolChatStreamHandshake | undefined;
+}): { binding: AcquiredChatSessionBinding; release: () => void } {
+  const {
+    epicId,
+    chatId,
+    hostId,
+    scopeKey,
+    servingHostId,
+    tileInstanceId,
+    expectedOwnerUserId,
+    expectation,
+    fatalCloseNotification,
+    backgroundRecovery,
+    recoveryHandshake,
+  } = input;
+  const { authServiceRef, openTransport, queryClient, userId } = input.runtime;
+  const fromPool = servingHostId === POOL_HOST_ID;
+  const expectationToken = expectation?.token ?? null;
+  // The session OWNS its transport: the factory builds it (socket + auth +
+  // wake), and the returned handle's `close()` tears all of it down. Because
+  // the registry only closes the handle when it DISPOSES the session (not on
+  // tile unmount), the socket stays alive across close -> warm -> reopen, so a
+  // revived session is never handed a dead transport. `retry()` re-invokes
+  // this factory, rebuilding the transport with live deps.
+  // The socket THIS chat's stream rides, captured as the transport is built.
+  // A mutable slot rather than a value because `retry()` re-invokes the
+  // factory and builds a new one: a wake must reach whichever socket is
+  // current, not the one that existed when the session was first opened.
+  // `null` until the first build, and on the override path, where no
+  // transport of ours exists to wake.
+  let boundStreamClient: IHostStreamClient<HostStreamRpcRegistry> | null = null;
+  let activeHandle: ChatSessionStoreHandle | null = null;
+  const readsComputerExpectation = !fromPool && expectation !== null;
+  const factory: ChatStreamClientFactory = (
+    factoryEpicId,
+    factoryChatId,
+    callbacks,
+  ) => {
+    if (streamClientFactoryOverride !== null) {
+      return streamClientFactoryOverride(
+        factoryEpicId,
+        factoryChatId,
+        callbacks,
+      );
+    }
+    // `openOwnedDurableStreamClient` owns the transport for the typed
+    // client's lifetime: `result.close` tears down both, and a synchronous
+    // throw in `new ChatStreamClient` (it subscribes on the socket) closes
+    // the half-built transport so its socket and wake listeners never leak.
+    const result = openOwnedDurableStreamClient(
+      openTransport,
+      servingHostId,
+      (ws) => {
+        boundStreamClient = ws;
+        // The pool is never pinned: it states the owner the read is
+        // qualified by, unpinned, so a pool below 1.49 never receives it.
+        // Read when this client is built: a fresh instance states its
+        // drawn public id, a matched or tagged read states none.
+        const fresh =
+          fromPool && tileInstanceId !== undefined
+            ? readUnconfirmedChatOpenMember(
+                { epicId, chatId, hostId },
+                tileInstanceId,
+              )
+            : null;
+        const currentExpectation = readChatOpenExpectation({
+          epicId,
+          chatId,
+          hostId,
+        });
+        const checkedOnThisToken =
+          currentExpectation !== null &&
+          currentExpectation.token === expectationToken &&
+          currentExpectation.checked;
+        return new ChatStreamClient({
+          wsStreamClient: ws,
+          epicId: factoryEpicId,
+          chatId: factoryChatId,
+          expected: fromPool
+            ? poolOpenExpectation(expectedOwnerUserId, fresh)
+            : (expectation?.expected ?? null),
+          expectationChecked:
+            fromPool || checkedOnThisToken || expectation?.checked === true,
+          onExpectationChecked: () => {
+            const handle = activeHandle;
+            if (
+              !readsComputerExpectation ||
+              boundStreamClient !== ws ||
+              (handle !== null &&
+                (registry.peek(epicId, chatId, hostId) !== handle ||
+                  !computerExpectationReaders.has(handle)))
+            ) {
+              return;
+            }
+            markChatOpenExpectationChecked(
+              { epicId, chatId, hostId },
+              expectation.token,
+            );
+          },
+          callbacks,
+        });
+      },
+    );
+    return {
+      sendAction: (frame) => result.client.sendAction(frame),
+      close: result.close,
+      sameTurnSteeringProtocolSupported: () =>
+        result.client.sameTurnSteeringProtocolSupported(),
+      draftBlobBridgeSupported: () => result.client.draftBlobBridgeSupported(),
+      requestTranscriptRange: (request) =>
+        result.client.requestTranscriptRange(request),
+      requestResnapshot: () => result.client.requestResnapshot(),
+      interviewSettlementActionsProtocolSupported: () =>
+        result.client.interviewSettlementActionsProtocolSupported(),
+      autoPermissionModeProtocolSupported: () =>
+        result.client.autoPermissionModeProtocolSupported(),
+      ultracodeProtocolSupported: () =>
+        result.client.ultracodeProtocolSupported(),
+      queuePauseReasonProtocolSupported: () =>
+        result.client.queuePauseReasonProtocolSupported(),
+      managedCommandsOpenOnlyProtocolSupported: () =>
+        result.client.managedCommandsOpenOnlyProtocolSupported(),
+      queuedSteerRestartConfirmationSupported: () =>
+        result.client.queuedSteerRestartConfirmationSupported(),
+      queuedWorktreeIntentProtocolSupported: () =>
+        result.client.queuedWorktreeIntentProtocolSupported(),
+    };
+  };
+
+  // Decided on the host the stream is opened on, never the chat's own: a
+  // chat at rest is served by the pool, which presents the sign-in.
+  const onAuthError = signInRecoveryForStream(servingHostId, () => {
+    void authServiceRef.current.revalidateCurrentContext();
+  });
+
+  // A `code: "auth"` error frame means the tab's provider CLI signed out. The
+  // host has already poisoned its auth cache, so a PLAIN invalidate (not a
+  // `forceAuthRefresh`, which would re-run the flaky probe) makes
+  // `providers.list` refetch and read that poisoned `unauthenticated`. Scoped
+  // to this chat's host - the host the turn runs on.
+  const onProviderAuthError = (): void => {
+    void queryClient.invalidateQueries({
+      queryKey: hostQueryKeys.methodScope(hostId, "providers.list"),
+    });
+  };
+
+  const next = registry.acquire(
+    {
+      epicId,
+      chatId,
+      hostId,
+      scopeKey,
+      ...(tileInstanceId === undefined ? {} : { tileInstanceId }),
+    },
+    (factoryEpicId, factoryChatId) =>
+      createChatSessionStore({
+        hostId,
+        epicId: factoryEpicId,
+        chatId: factoryChatId,
+        userId,
+        servingHostId,
+        environment: createRendererRuntimeEnvironment(),
+        streamClientFactory: factory,
+        streamFlushCoordinator: STREAM_FLUSH_COORDINATOR,
+        onAuthError,
+        onProviderAuthError,
+        // THIS chat's socket, never the app-wide one. Each chat session owns
+        // its own transport, so a wake resolved from `useWsStreamClient()`
+        // would collapse the backoff on a different connection and leave
+        // this one sitting out its delay - a button that appears to work and
+        // does nothing. `probeFirst: false` because a person pressing it is
+        // demanding a re-dial, and the probe-first flavour answers a
+        // live-but-stuck socket with nothing.
+        wakeTransport: () => {
+          boundStreamClient?.reconnectAll(CHAT_SESSION_WAKE_REASON, {
+            probeFirst: false,
+            wakeProbe: null,
+          });
+        },
+        // The same socket the wake above reaches, asked instead whether it
+        // is worth waking. `?? false` covers both "no transport of ours"
+        // (the `streamClientFactoryOverride` path never assigns
+        // `boundStreamClient`) and "this transport does not measure
+        // silence" (the local `WsStreamClient` leaves the member absent):
+        // neither is evidence of a dead session, so neither escalates.
+        transportSilentFor: (ms) =>
+          boundStreamClient?.isSilentFor?.(ms) ?? false,
+        // The computer the transport above is opened on, not `hostId`.
+        redialTransportHost: () => {
+          redialHostForRetry(servingHostId);
+        },
+        fatalCloseNotification,
+        openedByAddress: expectation !== null,
+        backgroundRecovery,
+        ...(fromPool
+          ? {
+              poolRead: {
+                expectedOwnerUserId: expectedOwnerUserId ?? null,
+                onIdentityMatched: () => {
+                  if (expectation === null || tileInstanceId === undefined)
+                    return;
+                  markChatOpenInstanceMatched(
+                    { epicId, chatId, hostId },
+                    expectation.token,
+                    tileInstanceId,
+                  );
+                },
+                ...(recoveryHandshake === undefined
+                  ? {}
+                  : { requiredHandshake: recoveryHandshake }),
+              },
+            }
+          : {}),
+      }),
+  );
+  activeHandle = next;
+  if (readsComputerExpectation) {
+    const readers = computerExpectationReaders.get(next) ?? 0;
+    computerExpectationReaders.set(next, readers + 1);
+  }
+  // Scoped pool recovery holds the proven stream until the normal tile
+  // acquires that same handle. Existing-lease acquires do not otherwise
+  // publish a registry change.
+  if (
+    fromPool &&
+    recoveryHandshake === undefined &&
+    tileInstanceId !== undefined
+  ) {
+    registry.announcePoolLeaseTakeover(
+      epicId,
+      { chatId, tileInstanceId },
+      hostId,
+      next,
+    );
+  }
+  return {
+    binding: {
+      handle: next,
+      servingHostId,
+      scopeKey,
+      address:
+        tileInstanceId === undefined ? chatId : { chatId, tileInstanceId },
+    },
+    release: () => {
+      if (readsComputerExpectation) {
+        const readers = computerExpectationReaders.get(next) ?? 0;
+        if (readers <= 1) computerExpectationReaders.delete(next);
+        else computerExpectationReaders.set(next, readers - 1);
+      }
+      registry.releaseHandle(
+        epicId,
+        tileInstanceId === undefined ? chatId : { chatId, tileInstanceId },
+        hostId,
+        next,
+      );
+    },
+  };
+}
+
 function useChatSessionBinding(
   input: ChatSessionBindingInput,
   peer: {
@@ -991,237 +1347,6 @@ function useChatSessionBinding(
       return;
     }
 
-    // The session OWNS its transport: the factory builds it (socket + auth +
-    // wake), and the returned handle's `close()` tears all of it down. Because
-    // the registry only closes the handle when it DISPOSES the session (not on
-    // tile unmount), the socket stays alive across close -> warm -> reopen, so a
-    // revived session is never handed a dead transport. `retry()` re-invokes
-    // this factory, rebuilding the transport with live deps.
-    // The socket THIS chat's stream rides, captured as the transport is built.
-    // A mutable slot rather than a value because `retry()` re-invokes the
-    // factory and builds a new one: a wake must reach whichever socket is
-    // current, not the one that existed when the session was first opened.
-    // `null` until the first build, and on the override path, where no
-    // transport of ours exists to wake.
-    let boundStreamClient: IHostStreamClient<HostStreamRpcRegistry> | null =
-      null;
-    let activeHandle: ChatSessionStoreHandle | null = null;
-    const readsComputerExpectation = !fromPool && expectation !== null;
-    const factory: ChatStreamClientFactory = (
-      factoryEpicId,
-      factoryChatId,
-      callbacks,
-    ) => {
-      if (streamClientFactoryOverride !== null) {
-        return streamClientFactoryOverride(
-          factoryEpicId,
-          factoryChatId,
-          callbacks,
-        );
-      }
-      // `openOwnedDurableStreamClient` owns the transport for the typed
-      // client's lifetime: `result.close` tears down both, and a synchronous
-      // throw in `new ChatStreamClient` (it subscribes on the socket) closes
-      // the half-built transport so its socket and wake listeners never leak.
-      const result = openOwnedDurableStreamClient(
-        openTransport,
-        servingHostId,
-        (ws) => {
-          boundStreamClient = ws;
-          // The pool is never pinned: it states the owner the read is
-          // qualified by, unpinned, so a pool below 1.49 never receives it.
-          // Read when this client is built: a fresh instance states its
-          // drawn public id, a matched or tagged read states none.
-          const fresh =
-            fromPool && tileInstanceId !== undefined
-              ? readUnconfirmedChatOpenMember(
-                  { epicId, chatId, hostId },
-                  tileInstanceId,
-                )
-              : null;
-          const currentExpectation = readChatOpenExpectation({
-            epicId,
-            chatId,
-            hostId,
-          });
-          const checkedOnThisToken =
-            currentExpectation !== null &&
-            currentExpectation.token === expectationToken &&
-            currentExpectation.checked;
-          return new ChatStreamClient({
-            wsStreamClient: ws,
-            epicId: factoryEpicId,
-            chatId: factoryChatId,
-            expected: fromPool
-              ? poolOpenExpectation(expectedOwnerUserId, fresh)
-              : (expectation?.expected ?? null),
-            expectationChecked:
-              fromPool || checkedOnThisToken || expectation?.checked === true,
-            onExpectationChecked: () => {
-              const handle = activeHandle;
-              if (
-                !readsComputerExpectation ||
-                boundStreamClient !== ws ||
-                (handle !== null &&
-                  (registry.peek(epicId, chatId, hostId) !== handle ||
-                    !computerExpectationReaders.has(handle)))
-              ) {
-                return;
-              }
-              markChatOpenExpectationChecked(
-                { epicId, chatId, hostId },
-                expectation.token,
-              );
-            },
-            callbacks,
-          });
-        },
-      );
-      return {
-        sendAction: (frame) => result.client.sendAction(frame),
-        close: result.close,
-        sameTurnSteeringProtocolSupported: () =>
-          result.client.sameTurnSteeringProtocolSupported(),
-        draftBlobBridgeSupported: () =>
-          result.client.draftBlobBridgeSupported(),
-        requestTranscriptRange: (request) =>
-          result.client.requestTranscriptRange(request),
-        requestResnapshot: () => result.client.requestResnapshot(),
-        interviewSettlementActionsProtocolSupported: () =>
-          result.client.interviewSettlementActionsProtocolSupported(),
-        autoPermissionModeProtocolSupported: () =>
-          result.client.autoPermissionModeProtocolSupported(),
-        ultracodeProtocolSupported: () =>
-          result.client.ultracodeProtocolSupported(),
-        queuePauseReasonProtocolSupported: () =>
-          result.client.queuePauseReasonProtocolSupported(),
-        managedCommandsOpenOnlyProtocolSupported: () =>
-          result.client.managedCommandsOpenOnlyProtocolSupported(),
-        queuedSteerRestartConfirmationSupported: () =>
-          result.client.queuedSteerRestartConfirmationSupported(),
-        queuedWorktreeIntentProtocolSupported: () =>
-          result.client.queuedWorktreeIntentProtocolSupported(),
-      };
-    };
-
-    // Decided on the host the stream is opened on, never the chat's own: a
-    // chat at rest is served by the pool, which presents the sign-in.
-    const onAuthError = signInRecoveryForStream(servingHostId, () => {
-      void authServiceRef.current.revalidateCurrentContext();
-    });
-
-    // A `code: "auth"` error frame means the tab's provider CLI signed out. The
-    // host has already poisoned its auth cache, so a PLAIN invalidate (not a
-    // `forceAuthRefresh`, which would re-run the flaky probe) makes
-    // `providers.list` refetch and read that poisoned `unauthenticated`. Scoped
-    // to this chat's host - the host the turn runs on.
-    const onProviderAuthError = (): void => {
-      void queryClient.invalidateQueries({
-        queryKey: hostQueryKeys.methodScope(hostId, "providers.list"),
-      });
-    };
-
-    let cancelled = false;
-    const acquire = (): void => {
-      if (cancelled) return;
-      const next = registry.acquire(
-        {
-          epicId,
-          chatId,
-          hostId,
-          scopeKey,
-          ...(tileInstanceId === undefined ? {} : { tileInstanceId }),
-        },
-        (factoryEpicId, factoryChatId) =>
-          createChatSessionStore({
-            hostId,
-            epicId: factoryEpicId,
-            chatId: factoryChatId,
-            userId,
-            servingHostId,
-            environment: createRendererRuntimeEnvironment(),
-            streamClientFactory: factory,
-            streamFlushCoordinator: STREAM_FLUSH_COORDINATOR,
-            onAuthError,
-            onProviderAuthError,
-            // THIS chat's socket, never the app-wide one. Each chat session owns
-            // its own transport, so a wake resolved from `useWsStreamClient()`
-            // would collapse the backoff on a different connection and leave
-            // this one sitting out its delay - a button that appears to work and
-            // does nothing. `probeFirst: false` because a person pressing it is
-            // demanding a re-dial, and the probe-first flavour answers a
-            // live-but-stuck socket with nothing.
-            wakeTransport: () => {
-              boundStreamClient?.reconnectAll(CHAT_SESSION_WAKE_REASON, {
-                probeFirst: false,
-                wakeProbe: null,
-              });
-            },
-            // The same socket the wake above reaches, asked instead whether it
-            // is worth waking. `?? false` covers both "no transport of ours"
-            // (the `streamClientFactoryOverride` path never assigns
-            // `boundStreamClient`) and "this transport does not measure
-            // silence" (the local `WsStreamClient` leaves the member absent):
-            // neither is evidence of a dead session, so neither escalates.
-            transportSilentFor: (ms) =>
-              boundStreamClient?.isSilentFor?.(ms) ?? false,
-            // The computer the transport above is opened on, not `hostId`.
-            redialTransportHost: () => {
-              redialHostForRetry(servingHostId);
-            },
-            fatalCloseNotification,
-            openedByAddress: expectation !== null,
-            backgroundRecovery,
-            ...(fromPool
-              ? {
-                  poolRead: {
-                    expectedOwnerUserId: expectedOwnerUserId ?? null,
-                    onIdentityMatched: () => {
-                      if (expectation === null || tileInstanceId === undefined)
-                        return;
-                      markChatOpenInstanceMatched(
-                        { epicId, chatId, hostId },
-                        expectation.token,
-                        tileInstanceId,
-                      );
-                    },
-                    ...(recoveryHandshake === undefined
-                      ? {}
-                      : { requiredHandshake: recoveryHandshake }),
-                  },
-                }
-              : {}),
-          }),
-      );
-      activeHandle = next;
-      if (readsComputerExpectation) {
-        const readers = computerExpectationReaders.get(next) ?? 0;
-        computerExpectationReaders.set(next, readers + 1);
-      }
-      // Scoped pool recovery holds the proven stream until the normal tile
-      // acquires that same handle. Existing-lease acquires do not otherwise
-      // publish a registry change.
-      if (
-        fromPool &&
-        recoveryHandshake === undefined &&
-        tileInstanceId !== undefined
-      ) {
-        registry.announcePoolLeaseTakeover(
-          epicId,
-          { chatId, tileInstanceId },
-          hostId,
-          next,
-        );
-      }
-      setBinding({
-        handle: next,
-        servingHostId,
-        scopeKey,
-        address:
-          tileInstanceId === undefined ? chatId : { chatId, tileInstanceId },
-      });
-    };
-
     const cacheKey = { userId, hostId, epicId, chatId };
     if (
       expectedOwnerUserId === undefined &&
@@ -1231,26 +1356,25 @@ function useChatSessionBinding(
       void hydrateSkeletonForResume(cacheKey).catch(() => undefined);
     }
     try {
-      acquire();
+      const { binding, release } = acquireChatSessionBinding({
+        epicId,
+        chatId,
+        hostId,
+        runtime: { authServiceRef, openTransport, queryClient, userId },
+        scopeKey,
+        servingHostId,
+        tileInstanceId,
+        expectedOwnerUserId,
+        expectation,
+        fatalCloseNotification,
+        backgroundRecovery,
+        recoveryHandshake,
+      });
+      setBinding(binding);
+      return release;
     } catch (cause) {
       if (!(cause instanceof PoolChatHandshakeChanged)) throw cause;
     }
-
-    return () => {
-      cancelled = true;
-      if (activeHandle === null) return;
-      if (readsComputerExpectation) {
-        const readers = computerExpectationReaders.get(activeHandle) ?? 0;
-        if (readers <= 1) computerExpectationReaders.delete(activeHandle);
-        else computerExpectationReaders.set(activeHandle, readers - 1);
-      }
-      registry.releaseHandle(
-        epicId,
-        tileInstanceId === undefined ? chatId : { chatId, tileInstanceId },
-        hostId,
-        activeHandle,
-      );
-    };
     // `openTransport` is referentially stable and reads its deps (auth, runner
     // host, credential source, directory) live, so the recovery wiring is never
     // a stale-capture risk and does not belong in this array. `transportKey` is

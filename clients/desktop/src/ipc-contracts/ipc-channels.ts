@@ -15,6 +15,7 @@ import type {
 } from "./selection-authority-ipc";
 
 export const RunnerHostInvoke = {
+  claimLandingSend: "runnerHost:desktopState:claimLandingSend",
   sandboxArtifactRegister: "runnerHost:sandboxArtifact:register",
   sandboxArtifactUnregister: "runnerHost:sandboxArtifact:unregister",
   sandboxArtifactRespond: "runnerHost:sandboxArtifact:respond",

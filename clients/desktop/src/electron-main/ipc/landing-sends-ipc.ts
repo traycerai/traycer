@@ -1,6 +1,8 @@
 import {
   landingDraftContentFingerprint,
   landingSendsRequestSchema,
+  landingSendClaimSchema,
+  type LandingSendClaimResponse,
   type LandingSendsResponse,
 } from "@traycer-clients/shared/landing-send-operations";
 import { log } from "../app/logger";
@@ -9,9 +11,11 @@ import type {
   LandingDraftCopies,
   LandingSendStore,
 } from "../desktop-state/landing-send-store";
+import type { UndeliveredSendsStore } from "../desktop-state/undelivered-sends-store";
 import type { PerWindowState } from "../windows/per-window-state";
 import {
   RunnerHostEvent,
+  RunnerHostInvoke,
   RunnerHostSync,
 } from "../../ipc-contracts/ipc-channels";
 
@@ -43,6 +47,14 @@ export interface LandingSendsIpcBridge {
       webContentsId: number,
     ): { readonly windowId: string } | null;
   };
+  handleInvoke?(
+    channel: string,
+    compute: (
+      event: { readonly sender: LandingSendContents },
+      ...args: unknown[]
+    ) => unknown,
+  ): void;
+  safeSendToWindow?(windowId: string, channel: string, payload: unknown): void;
   handleSync(
     channel: string,
     compute: (
@@ -63,6 +75,7 @@ export function registerLandingSendsIpc(
   bridge: LandingSendsIpcBridge,
   store: LandingSendStore,
   windows: LandingSendWindows,
+  undelivered: UndeliveredSendsStore | null,
 ): void {
   const copies: LandingDraftCopies = {
     recovered: (draftId, fingerprint) =>
@@ -125,7 +138,19 @@ export function registerLandingSendsIpc(
       if (windowId === null)
         return { kind: "unavailable", reason: "not a window" };
       observeDocument(event.sender, windowId);
+      const priorClaims =
+        request.data.kind === "settle" && request.data.outcome === "given-up"
+          ? store.claimedHandoffs()
+          : null;
       const answer = store.call(request.data, windowId, copies);
+      if (answer.changed && priorClaims !== null) {
+        const remaining = store.claimedHandoffs();
+        const removed = [...priorClaims.keys()].filter(
+          (key) => !remaining.has(key),
+        );
+        if (removed.length !== 0)
+          bridge.fanOut(RunnerHostEvent.undeliveredSendsChange, removed);
+      }
       if (answer.delivered !== null) removeDraft(answer.delivered, windowId);
       if (answer.changed) fanOutView();
       return !("view" in answer.response)
@@ -136,6 +161,39 @@ export function registerLandingSendsIpc(
           };
     },
   );
+  if (undelivered !== null) {
+    bridge.handleInvoke?.(
+      RunnerHostInvoke.claimLandingSend,
+      (event, raw): LandingSendClaimResponse => {
+        const request = landingSendClaimSchema.safeParse(raw);
+        const windowId = bridge.windowRegistry.getRecordByWebContentsId(
+          event.sender.id,
+        )?.windowId;
+        if (!request.success || windowId === undefined)
+          return { kind: "unavailable" };
+        observeDocument(event.sender, windowId);
+        const answer = store.claim(
+          request.data,
+          windowId,
+          copies,
+          (key, value, revision) =>
+            undelivered.admitLandingClaim(key, value, revision),
+        );
+        if (answer.kind === "claimed") {
+          fanOutView();
+          for (const record of bridge.windowRegistry.records()) {
+            if (record.windowId === windowId) continue;
+            bridge.safeSendToWindow?.(
+              record.windowId,
+              RunnerHostEvent.undeliveredSendsChange,
+              [request.data.handoff.key],
+            );
+          }
+        }
+        return answer;
+      },
+    );
+  }
   bridge.disposeFns.push(store.onChange(fanOutView));
   let publishedRetirementRevision = store.retirementSnapshot().revision;
   bridge.disposeFns.push(

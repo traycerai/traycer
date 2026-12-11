@@ -241,6 +241,7 @@ vi.mock("@/stores/chats/skeleton-resume-cache", async (importOriginal) => {
 import {
   disposeAllChatSessions,
   getChatSessionRegistry,
+  useAcquireConfirmedLandingChat,
   useChatSessionHandle,
   useExistingChatSessionClosure,
   useTileSessionAddress,
@@ -421,12 +422,20 @@ function fakeStreamSession(): IStreamSession {
   };
 }
 
-function fakeWsStreamClient(): IHostStreamClient<HostStreamRpcRegistry> {
+function fakeWsStreamClient(
+  onSubscribe: () => void,
+): IHostStreamClient<HostStreamRpcRegistry> {
   return {
-    subscribe: () => fakeStreamSession(),
+    subscribe: () => {
+      onSubscribe();
+      return fakeStreamSession();
+    },
     // The path a chat session opens through: `ChatStreamClient` re-reads its
     // skeleton-resume claim on every wire subscribe.
-    subscribeWithParamsProvider: () => fakeStreamSession(),
+    subscribeWithParamsProvider: () => {
+      onSubscribe();
+      return fakeStreamSession();
+    },
     close: () => undefined,
     isClosed: () => false,
     notifyBearerRotated: () => undefined,
@@ -445,6 +454,7 @@ function fakeWsStreamClient(): IHostStreamClient<HostStreamRpcRegistry> {
 
 interface TrackedTransportRecord {
   readonly hostId: string;
+  subscribeCount: number;
   closeCount: number;
 }
 
@@ -454,10 +464,16 @@ function createTrackedOpenTransport(): {
 } {
   const records: TrackedTransportRecord[] = [];
   const openTransport = (hostId: string): DurableStreamTransport => {
-    const record: TrackedTransportRecord = { hostId, closeCount: 0 };
+    const record: TrackedTransportRecord = {
+      hostId,
+      subscribeCount: 0,
+      closeCount: 0,
+    };
     records.push(record);
     return {
-      wsStreamClient: fakeWsStreamClient(),
+      wsStreamClient: fakeWsStreamClient(() => {
+        record.subscribeCount += 1;
+      }),
       close: () => {
         record.closeCount += 1;
       },
@@ -527,6 +543,179 @@ function signInTo(store: typeof useAuthStore): void {
     },
   });
 }
+
+describe("confirmed landing chat attachment", () => {
+  afterEach(() => {
+    cleanup();
+    disposeAllChatSessions();
+    hostEntryRef.value = null;
+    resetHostDirectoryRows();
+    globalClientRef.value = null;
+    openTransportRef.fn = null;
+    useAuthStore.setState({ profile: null, status: "signed-out" });
+  });
+
+  it("waits for the create reply, then lets the ordinary tile reuse that subscription", async () => {
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: {
+        userId: FIXTURE_USER_ID,
+        userName: FIXTURE_USER_ID,
+        email: `${FIXTURE_USER_ID}@example.com`,
+      },
+    });
+    const entry = localEntry("ws://127.0.0.1:55300/rpc", "2.0.0");
+    hostEntryRef.value = entry;
+    installHostDirectoryRows([entry]);
+    const client = buildGlobalClient();
+    expect(client.getRequestContextUserId()).toBe(FIXTURE_USER_ID);
+    globalClientRef.value = client;
+    const tracked = createTrackedOpenTransport();
+    openTransportRef.fn = tracked.openTransport;
+
+    const attachHook = renderHook(() => useAcquireConfirmedLandingChat(), {
+      wrapper,
+    });
+    const replyResolver: { resolve?: () => void } = {};
+    const createReply = new Promise<void>((resolve) => {
+      replyResolver.resolve = resolve;
+    });
+    const afterReply = async (): Promise<void> => {
+      await createReply;
+      act(() => {
+        attachHook.result.current({
+          epicId: "epic-1",
+          chatId: "chat-send-confirmed",
+          hostId: LOCAL_HOST_ID,
+          userId: FIXTURE_USER_ID,
+        });
+      });
+    };
+    const completingSend = afterReply();
+
+    // The pending create has no authority to subscribe. Its successful reply
+    // is the event that starts the ordinary chat stream.
+    expect(tracked.records()).toHaveLength(0);
+    if (replyResolver.resolve === undefined) {
+      throw new Error("expected reply resolver");
+    }
+    replyResolver.resolve();
+    await completingSend;
+
+    const earlyHandle = getChatSessionRegistry().peek(
+      "epic-1",
+      "chat-send-confirmed",
+      LOCAL_HOST_ID,
+    );
+    expect(earlyHandle).not.toBeNull();
+    expect(tracked.records()).toHaveLength(1);
+    expect(tracked.records()[0].subscribeCount).toBe(1);
+
+    const tile = renderHook(
+      () => useChatSessionHandle("chat-send-confirmed", LOCAL_HOST_ID, true),
+      { wrapper },
+    );
+    await waitFor(() => expect(tile.result.current).toBe(earlyHandle));
+
+    // The tile adopted the warm registry entry; it did not dial a second
+    // socket or issue a second subscribe.
+    expect(
+      getChatSessionRegistry().peek(
+        "epic-1",
+        "chat-send-confirmed",
+        LOCAL_HOST_ID,
+      ),
+    ).toBe(earlyHandle);
+    expect(tracked.records()).toHaveLength(1);
+    expect(tracked.records()[0].subscribeCount).toBe(1);
+  });
+
+  it("does not attach a confirmed chat after the signed-in account changes", () => {
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: {
+        userId: FIXTURE_USER_ID,
+        userName: FIXTURE_USER_ID,
+        email: `${FIXTURE_USER_ID}@example.com`,
+      },
+    });
+    const entry = localEntry("ws://127.0.0.1:55300/rpc", "2.0.0");
+    hostEntryRef.value = entry;
+    installHostDirectoryRows([entry]);
+    globalClientRef.value = buildGlobalClient();
+    const tracked = createTrackedOpenTransport();
+    openTransportRef.fn = tracked.openTransport;
+
+    const attachHook = renderHook(() => useAcquireConfirmedLandingChat(), {
+      wrapper,
+    });
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: {
+        userId: "changed-user",
+        userName: "changed-user",
+        email: "changed-user@example.com",
+      },
+    });
+
+    act(() => {
+      attachHook.result.current({
+        epicId: "epic-1",
+        chatId: "chat-stale-confirmation",
+        hostId: LOCAL_HOST_ID,
+        userId: FIXTURE_USER_ID,
+      });
+    });
+
+    expect(
+      getChatSessionRegistry().peek(
+        "epic-1",
+        "chat-stale-confirmation",
+        LOCAL_HOST_ID,
+      ),
+    ).toBeNull();
+    expect(tracked.records()).toHaveLength(0);
+  });
+
+  it.each([
+    [REMOTE_HOST_ID, remoteTarget("remote-key")],
+    [POOL_HOST_ID, poolEntry],
+  ] as const)(
+    "does not create a landing subscription on non-local host %s",
+    (hostId, entry) => {
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId: FIXTURE_USER_ID,
+          userName: FIXTURE_USER_ID,
+          email: `${FIXTURE_USER_ID}@example.com`,
+        },
+      });
+      hostEntryRef.value = entry;
+      installHostDirectoryRows([entry]);
+      globalClientRef.value = buildGlobalClient();
+      const tracked = createTrackedOpenTransport();
+      openTransportRef.fn = tracked.openTransport;
+
+      const attachHook = renderHook(() => useAcquireConfirmedLandingChat(), {
+        wrapper,
+      });
+      act(() => {
+        attachHook.result.current({
+          epicId: "epic-1",
+          chatId: "chat-non-local",
+          hostId,
+          userId: FIXTURE_USER_ID,
+        });
+      });
+
+      expect(
+        getChatSessionRegistry().peek("epic-1", "chat-non-local", hostId),
+      ).toBeNull();
+      expect(tracked.records()).toHaveLength(0);
+    },
+  );
+});
 
 function unauthorizedClose(doorReason: string | null): StreamCloseReason {
   return {

@@ -3,9 +3,17 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+  EpicCreateOwner,
   ListTasksResponse,
   TaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import { createEpicRequestSchemaV15 } from "@traycer/protocol/host/epic/unary-schemas";
+import type {
+  RequestOfMethod,
+  ResponseOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import type { HostRpcRegistry } from "@/lib/host";
+import { PressLegs, type WritePress } from "@/hooks/use-write-press";
 import {
   LIST_CLOUD_TASKS_REQUEST,
   cloudEpicTasksQueryKey,
@@ -65,6 +73,19 @@ interface CapturedCreateVariables {
   readonly workspaces: readonly unknown[];
 }
 
+type CapturedCreateResponseResolver = (
+  response: ResponseOfMethod<HostRpcRegistry, "epic.create">,
+  variables: RequestOfMethod<HostRpcRegistry, "epic.create"> & {
+    readonly attachConfirmedChat?: (input: {
+      readonly epicId: string;
+      readonly chatId: string;
+      readonly hostId: string;
+    }) => void;
+  },
+  redispatch: () => Promise<ResponseOfMethod<HostRpcRegistry, "epic.create">>,
+  press: WritePress,
+) => Promise<ResponseOfMethod<HostRpcRegistry, "epic.create">>;
+
 interface CapturedCreateOptions {
   readonly onMutate: (
     variables: CapturedCreateVariables,
@@ -85,6 +106,7 @@ const testState = vi.hoisted(() => ({
   activeHostId: "host-1",
   requestContextUserId: "user-1",
   capturedOptions: null as CapturedCreateOptions | null,
+  capturedResolveResponse: null as CapturedCreateResponseResolver | null,
   directoryEntries: [] as readonly HostDirectoryEntry[],
   capturedMapDispatchError: null as ((cause: unknown) => unknown) | null,
 }));
@@ -99,9 +121,11 @@ vi.mock("@/lib/host", () => ({
 vi.mock("@/hooks/host/use-host-query", () => ({
   useHostMutation: (args: {
     readonly options: CapturedCreateOptions;
+    readonly resolveResponse?: CapturedCreateResponseResolver;
     readonly mapDispatchError: (cause: unknown) => unknown;
   }) => {
     testState.capturedOptions = args.options;
+    testState.capturedResolveResponse = args.resolveResponse ?? null;
     testState.capturedMapDispatchError = args.mapDispatchError;
     return { mutate: vi.fn(), isPending: false };
   },
@@ -171,6 +195,53 @@ function makeTask(input: MakeTaskInput): TaskLight {
   };
 }
 
+function makeFoldedCreateRequest(
+  owner: EpicCreateOwner | null,
+): RequestOfMethod<HostRpcRegistry, "epic.create"> {
+  return createEpicRequestSchemaV15.parse({
+    epic: {
+      id: "epic-confirmed",
+      title: "",
+      initialUserPrompt: "First message",
+      ticketCount: 0,
+      specCount: 0,
+      storyCount: 0,
+      reviewCount: 0,
+      status: "draft",
+      createdAt: 1,
+      updatedAt: 1,
+      createdBy: "user-1",
+      version: "1",
+    },
+    repoIdentifiers: [],
+    workspaces: [],
+    owner,
+    chat: {
+      chatId: "chat-confirmed",
+      parentId: null,
+      hostId: "host-1",
+      title: "",
+      worktreeIntent: null,
+      initialMessage: {
+        messageId: "message-1",
+        clientActionId: "action-1",
+        content: { type: "doc", content: [] },
+        sender: { type: "user", userId: "user-1" },
+        settings: {
+          harnessId: "codex",
+          model: "gpt-5-codex",
+          permissionMode: "supervised",
+          reasoningEffort: "high",
+          serviceTier: null,
+          agentMode: "regular",
+          profileId: null,
+        },
+        accountContext: { type: "PERSONAL" },
+      },
+    },
+  });
+}
+
 function taskIds(response: ListTasksResponse | undefined): readonly string[] {
   return response?.tasks.map((task) => task.epic?.light?.id ?? "") ?? [];
 }
@@ -190,6 +261,7 @@ describe("useEpicCreateForClient", () => {
     testState.activeHostId = "host-1";
     testState.requestContextUserId = "user-1";
     testState.capturedOptions = null;
+    testState.capturedResolveResponse = null;
   });
 
   it("patches every matching cloud task cache for the active host and user", () => {
@@ -571,6 +643,144 @@ describe("useEpicCreateForClient", () => {
       queryClient.getQueryData<ListTasksResponse>(queryKey)?.tasks[0]?.epic
         ?.light?.title,
     ).toBe("Generated history title");
+  });
+});
+
+describe("useEpicCreateForClient confirmed chat attachment", () => {
+  function renderOptions(): {
+    readonly queryClient: QueryClient;
+    readonly options: CapturedCreateOptions;
+    readonly resolveResponse: CapturedCreateResponseResolver;
+  } {
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    renderHook(() => useEpicCreateForClient(useHostClient()), {
+      wrapper: makeWrapper(queryClient),
+    });
+    const options = testState.capturedOptions;
+    if (options === null) throw new Error("expected mutation options");
+    const resolveResponse = testState.capturedResolveResponse;
+    if (resolveResponse === null) {
+      throw new Error("expected create response resolver");
+    }
+    return { queryClient, options, resolveResponse };
+  }
+
+  function currentWritePress(): WritePress {
+    return {
+      signIn: null,
+      notice: { shows: () => true, hold: () => undefined },
+      legs: new PressLegs(),
+    };
+  }
+
+  it("waits for the successful create reply and attaches before the success callback runs", async () => {
+    const { options, resolveResponse } = renderOptions();
+    const events: string[] = [];
+    const attachConfirmedChat = vi.fn(() => events.push("attach"));
+    const variables = {
+      ...makeFoldedCreateRequest(null),
+      attachConfirmedChat,
+    };
+    const response = {
+      roomInfo: null,
+      task: null,
+      initialTurnStarted: false,
+    } satisfies ResponseOfMethod<HostRpcRegistry, "epic.create">;
+    const createReply =
+      Promise.withResolvers<ResponseOfMethod<HostRpcRegistry, "epic.create">>();
+    const resolving = createReply.promise.then((confirmed) =>
+      resolveResponse(
+        confirmed,
+        variables,
+        () => Promise.resolve(confirmed),
+        currentWritePress(),
+      ),
+    );
+
+    expect(attachConfirmedChat).not.toHaveBeenCalled();
+    createReply.resolve(response);
+    await resolving;
+    expect(attachConfirmedChat).toHaveBeenCalledWith({
+      epicId: "epic-confirmed",
+      chatId: "chat-confirmed",
+      hostId: "host-1",
+    });
+
+    // `resolveResponse` is the create reply boundary; unrelated invalidations
+    // and the destination route run from later settlement callbacks.
+    const successVariables: CapturedCreateVariables = {
+      epic: { id: "epic-confirmed" },
+      chat: { chatId: "chat-confirmed" },
+      workspaces: [],
+    };
+    options.onSuccess(response, successVariables, {
+      hostId: "host-1",
+      userId: null,
+    });
+    events.push("success-callback");
+    expect(events).toEqual(["attach", "success-callback"]);
+  });
+
+  it("does not attach on refusal, failed create, or a team-owned create", async () => {
+    const { options, resolveResponse } = renderOptions();
+    const attachConfirmedChat = vi.fn();
+    const personalVariables = {
+      ...makeFoldedCreateRequest(null),
+      attachConfirmedChat,
+    };
+    const refusal: ResponseOfMethod<HostRpcRegistry, "epic.create"> = {
+      roomInfo: null,
+      task: null,
+      refusal: {
+        kind: "local-store-unavailable",
+        message: "The local store is unavailable.",
+        remedy: "Rebind the local store.",
+      },
+    };
+    await resolveResponse(
+      refusal,
+      personalVariables,
+      () => Promise.resolve(refusal),
+      currentWritePress(),
+    );
+    options.onError(
+      new HostRpcError({
+        code: "RPC_ERROR",
+        message: "create failed",
+        requestId: "failed-create",
+        method: "epic.create",
+        fatalDetails: null,
+      }),
+      {
+        epic: { id: "epic-confirmed" },
+        chat: { chatId: "chat-confirmed" },
+        workspaces: [],
+      },
+      { hostId: "host-1", userId: "user-1" },
+    );
+
+    const teamVariables = {
+      ...makeFoldedCreateRequest({ kind: "team", teamId: "team-1" }),
+      attachConfirmedChat,
+    };
+    const success: ResponseOfMethod<HostRpcRegistry, "epic.create"> = {
+      roomInfo: null,
+      task: null,
+      initialTurnStarted: false,
+    };
+    await resolveResponse(
+      success,
+      teamVariables,
+      () => Promise.resolve(success),
+      currentWritePress(),
+    );
+
+    expect(attachConfirmedChat).not.toHaveBeenCalled();
   });
 });
 

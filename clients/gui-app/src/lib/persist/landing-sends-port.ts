@@ -13,6 +13,9 @@ import type {
   DesktopDraftDelivery,
   LandingDraftDeleteTarget,
   LandingDraftRetirementSnapshot,
+  LandingClaimHandoff,
+  LandingSendClaim,
+  LandingSendClaimResponse,
   LandingSendSettlement,
   LandingSendStamp,
   LandingSendsRequest,
@@ -41,6 +44,7 @@ import {
  */
 export interface LandingSendsBridge {
   call(request: LandingSendsRequest): LandingSendsResponse;
+  claim?(request: LandingSendClaim): Promise<LandingSendClaimResponse>;
   onRetirementsChange(
     handler: (snapshot: LandingDraftRetirementSnapshot) => void,
   ): { dispose(): void };
@@ -780,7 +784,7 @@ export function readLandingSendStamps(): LandingSendsView | null {
 
 /** The Send in flight of `draftId`, as this window last heard. */
 export function selectLandingSendStamp(
-  state: LandingSendsMirror,
+  state: Pick<LandingSendsMirror, "view">,
   draftId: string,
 ): LandingSendStamp | null {
   const stamps = state.view?.stamps;
@@ -807,6 +811,38 @@ export function stampLandingSend(
     answer.kind === "changed"
     ? answer.kind
     : "unavailable";
+}
+
+/** Begin the asynchronous desktop claim without a second main-process read. */
+export function claimLandingSend(
+  draftId: string,
+  stamp: LandingSendStamp,
+  handoff: LandingClaimHandoff,
+): Promise<LandingSendClaimResponse> | null {
+  const main = bridge;
+  if (main?.claim === undefined) return null;
+  const clearRevision = appliedDraftClear;
+  const previousView = useLandingSendStamps.getState().view;
+  return main.claim({ draftId, stamp, handoff, clearRevision }).then(
+    (answer) => {
+      if (bridge !== main || clearRevision !== appliedDraftClear)
+        return { kind: "changed" };
+      if (answer.kind === "claimed") {
+        if (answer.clearRevision !== clearRevision) return { kind: "changed" };
+        // A broadcast received while this invoke was in flight may be newer.
+        if (useLandingSendStamps.getState().view === previousView)
+          hearView(answer.view, false);
+        const current = selectLandingSendStamp(
+          useLandingSendStamps.getState(),
+          draftId,
+        );
+        if (current?.epicId !== stamp.epicId || current.sentAt !== stamp.sentAt)
+          return { kind: "changed" };
+      }
+      return answer;
+    },
+    (): LandingSendClaimResponse => ({ kind: "unavailable" }),
+  );
 }
 
 export type LandingSendSettleResult = "settled" | "stale" | "unavailable";

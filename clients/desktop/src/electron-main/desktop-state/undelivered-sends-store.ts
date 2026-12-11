@@ -562,7 +562,15 @@ export class UndeliveredSendsStore {
     );
     const changed = [...headers, ...removed];
     if (changed.length === 0) return true;
-    for (const key of removed) entries.delete(key);
+    const landingClaims = this.landingClaims();
+    for (const key of removed) {
+      const claim = landingClaims.get(key);
+      if (claim !== undefined && !this.retiredEntry(key, claim.value)) {
+        entries.set(key, UNDELIVERED_SEND_TOMBSTONE);
+      } else {
+        entries.delete(key);
+      }
+    }
     const next = { ...current, entries };
     const text = fileText(next, fence.generation, this.replayedJournals);
     const outcome = this.writeText(text);
@@ -653,6 +661,58 @@ export class UndeliveredSendsStore {
     this.rewrite = null;
   }
 
+  private landingClaims: () => ReadonlyMap<string, { readonly value: string }> =
+    () => new Map();
+  private unprovenLandingClaims = new Set<string>();
+
+  bindLandingClaims(
+    read: () => ReadonlyMap<string, { readonly value: string }>,
+  ): void {
+    this.landingClaims = read;
+  }
+
+  admitLandingClaim(
+    key: string,
+    value: string,
+    clearRevision: number,
+  ): "allowed" | "legacy" | "changed" {
+    const fence = this.options.ledger.clearFence();
+    if (
+      fence === null ||
+      fence.revision !== clearRevision ||
+      this.retiredEntry(key, value)
+    )
+      return "changed";
+    if (
+      !this.accountEvidenceReady() ||
+      this.state.kind !== "ready" ||
+      this.options.ledger.legacyFamilyPending("sends")
+    )
+      return "legacy";
+    return this.state.entries.has(key) ? "changed" : "allowed";
+  }
+
+  hasPromotedLandingClaim(key: string): boolean {
+    return (
+      this.state.kind === "ready" &&
+      this.state.entries.has(key) &&
+      !this.unprovenLandingClaims.has(key)
+    );
+  }
+
+  private withLandingClaims(
+    entries: ReadonlyMap<string, string>,
+  ): ReadonlyMap<string, string> {
+    const claims = this.landingClaims();
+    if (claims.size === 0) return entries;
+    const merged = new Map(entries);
+    for (const [key, { value }] of claims) {
+      if (!merged.has(key) && !this.retiredEntry(key, value))
+        merged.set(key, value);
+    }
+    return merged;
+  }
+
   onChange(listener: (keys: readonly string[]) => void): () => void {
     this.changeListeners.add(listener);
     return () => {
@@ -668,7 +728,9 @@ export class UndeliveredSendsStore {
     if (!this.accountEvidenceReady() || this.state.kind !== "ready") {
       throw new Error("undelivered sends are not readable");
     }
-    return undeliveredSendImageHashes(this.state.entries);
+    return undeliveredSendImageHashes(
+      this.withLandingClaims(this.state.entries),
+    );
   }
 
   /**
@@ -801,11 +863,12 @@ export class UndeliveredSendsStore {
     if (fence === null || ready.kind !== "ready") {
       return unavailable(ready.kind === "held" ? ready.reason : "not read yet");
     }
+    const liveEntries = this.withLandingClaims(ready.entries);
     switch (request.kind) {
       case "list": {
         const prefix = undeliveredSendRecordPrefix(request.name);
         const entries: Record<string, string> = {};
-        for (const [key, value] of ready.entries) {
+        for (const [key, value] of liveEntries) {
           if (key === request.name || key.startsWith(prefix))
             entries[key] = value;
         }
@@ -820,7 +883,7 @@ export class UndeliveredSendsStore {
           response: {
             kind: "value",
             revision: fence.revision,
-            value: ready.entries.get(request.key) ?? null,
+            value: liveEntries.get(request.key) ?? null,
           },
           changedKeys: [],
           evictedKeys: [],
@@ -836,7 +899,7 @@ export class UndeliveredSendsStore {
           };
         }
         const applied = applyUndeliveredSendWrites(
-          ready.entries,
+          liveEntries,
           request.writes,
           this.judge(caller.windowId),
         );
@@ -860,7 +923,14 @@ export class UndeliveredSendsStore {
         ) {
           return written;
         }
-        const entries = applied.entries;
+        // Carry a claim into the normal ledger only when this write
+        // owns its next state. Other claims keep their original one-write
+        // owner and their image roots.
+        const entries = new Map(applied.entries);
+        const changed = new Set(applied.changedKeys);
+        for (const key of this.landingClaims().keys()) {
+          if (!changed.has(key) && !ready.entries.has(key)) entries.delete(key);
+        }
         const committed = this.commit(
           {
             kind: "ready",
@@ -890,12 +960,17 @@ export class UndeliveredSendsStore {
         // Memory holds the change the disk shows, so every window is told
         // of it. The answer says it is not proven saved: a value read back
         // afterwards proves nothing.
-        if (committed.kind === "unproven")
+        if (committed.kind === "unproven") {
+          for (const key of changed)
+            if (this.landingClaims().has(key))
+              this.unprovenLandingClaims.add(key);
           return {
             ...undecided("the change could not be proven saved"),
             changedKeys: applied.changedKeys,
             evictedKeys: applied.evictedKeys,
           };
+        }
+        this.unprovenLandingClaims.clear();
         return written;
       }
     }

@@ -69,12 +69,15 @@ import {
 import {
   armEpicCreateSeedHoldTimer,
   invalidateBindingListingsExceptHeld,
+  isEpicCreateHeld,
 } from "@/lib/worktree/pending-epic-create-seeds";
 import {
   Analytics,
   AnalyticsEvent,
   analyticsBlockerFromError,
 } from "@/lib/analytics";
+import { appLogger } from "@/lib/logger";
+import { hostQueryKeys } from "@/lib/query-keys";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 
 interface CreateEpicMutationContext {
@@ -86,6 +89,38 @@ interface CreateEpicMutationContext {
    * still names the team.
    */
   readonly teamSlug: string | null;
+}
+
+type EpicCreateVariables = RequestOfMethod<HostRpcRegistry, "epic.create"> & {
+  /** Renderer-only callback for this exact landing Send. */
+  readonly attachConfirmedChat?: (input: {
+    readonly epicId: string;
+    readonly chatId: string;
+    readonly hostId: string;
+  }) => void;
+};
+
+function attachConfirmedPersonalChat(
+  variables: EpicCreateVariables,
+  result: ResponseOfMethod<HostRpcRegistry, "epic.create">,
+  hostId: string | null,
+): void {
+  const { attachConfirmedChat, chat, epic } = variables;
+  if (
+    attachConfirmedChat === undefined ||
+    variables.owner?.kind === "team" ||
+    chat?.initialMessage?.messageId === undefined ||
+    chat.hostId !== hostId ||
+    (result.task?.epic?.light?.id ?? epic.id) !== epic.id
+  )
+    return;
+
+  try {
+    attachConfirmedChat({ epicId: epic.id, chatId: chat.chatId, hostId });
+  } catch {
+    // The create is durable. Its tile can still open in the usual way.
+    appLogger.warn("Could not attach chat on the create reply", {});
+  }
 }
 
 /**
@@ -108,7 +143,7 @@ export function useEpicCreateForClient(
 ): UseMutationResult<
   ResponseOfMethod<HostRpcRegistry, "epic.create">,
   HostRpcError,
-  RequestOfMethod<HostRpcRegistry, "epic.create">,
+  EpicCreateVariables,
   CreateEpicMutationContext
 > {
   const queryClient = useQueryClient();
@@ -118,11 +153,15 @@ export function useEpicCreateForClient(
   return useHostMutation<
     HostRpcRegistry,
     "epic.create",
-    CreateEpicMutationContext
+    CreateEpicMutationContext,
+    EpicCreateVariables
   >({
     client,
     method: "epic.create",
-    mapVariables: (variables) => {
+    mapVariables: ({
+      attachConfirmedChat: _attachConfirmedChat,
+      ...variables
+    }) => {
       const clientHostId = client?.getActiveHostId() ?? null;
       const chat = variables.chat ?? null;
       if (chat !== null && chat.hostId !== clientHostId) {
@@ -171,21 +210,22 @@ export function useEpicCreateForClient(
     // with a fresh `epicId`; this one's remedy is the client's own and reuses
     // the id it already minted.
     resolveResponse: async (response, variables, redispatch, press) => {
-      if (response.refusal?.kind !== "missing-attachment-bytes") {
-        return response;
-      }
       const finish = (result: typeof response): typeof response => {
-        if (
-          result.refusal?.kind === "missing-attachment-bytes" &&
-          !writePressEnded(press)
+        if (writePressEnded(press)) return result;
+        const hostId = client?.getActiveHostId() ?? null;
+        if (result.refusal?.kind === "missing-attachment-bytes") {
+          reportEpicCreateRefusal(result.refusal, hostId);
+        } else if (
+          result.refusal === undefined &&
+          landingSendDeadlineSignal(variables.epic.id)?.aborted !== true
         ) {
-          reportEpicCreateRefusal(
-            result.refusal,
-            client?.getActiveHostId() ?? null,
-          );
+          attachConfirmedPersonalChat(variables, result, hostId);
         }
         return result;
       };
+      if (response.refusal?.kind !== "missing-attachment-bytes") {
+        return finish(response);
+      }
       const hostId = client?.getActiveHostId() ?? null;
       if (client === null || hostId === null) return finish(response);
       const content = variables.chat?.initialMessage?.content ?? null;
@@ -280,9 +320,20 @@ export function useEpicCreateForClient(
         // still holding on this host: on that path the host has no binding row
         // to answer with until the queued drain's `git worktree add` lands, so
         // this refetch would return `{ rows: [] }` and clobber the seed for the
-        // whole provisioning window. Every other epic's listing refetches here
-        // exactly as before.
-        invalidateBindingListingsExceptHeld(queryClient, ctx.hostId);
+        // whole provisioning window. A folded landing Send reconciles its own
+        // listing. Other epics continue to follow their worktree.changed events.
+        if (variables.attachConfirmedChat === undefined) {
+          invalidateBindingListingsExceptHeld(queryClient, ctx.hostId);
+        } else if (!isEpicCreateHeld(ctx.hostId, variables.epic.id)) {
+          void queryClient.invalidateQueries({
+            queryKey: hostQueryKeys.method<
+              HostRpcRegistry,
+              "worktree.listBindingsForEpic"
+            >(ctx.hostId, "worktree.listBindingsForEpic", {
+              epicId: variables.epic.id,
+            }),
+          });
+        }
         // Ingest the freshly-created TaskLight (returned by the cloud-side
         // create step) into the cached cloud-tasks history so the new epic
         // shows up in the history list immediately. The cloud query is

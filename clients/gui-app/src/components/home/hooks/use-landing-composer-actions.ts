@@ -38,6 +38,7 @@ import {
   toastCreateOutcomeUnknown,
   useEpicCreateForClient,
 } from "@/hooks/epic/use-epic-create-mutation";
+import { useAcquireConfirmedLandingChat } from "@/lib/registries/chat-session-registry";
 import {
   ATTACH_ENVIRONMENT_NEEDS_OWN_HOST_COPY,
   isAttachEnvironmentUnsupported,
@@ -76,6 +77,9 @@ import {
   type DraftSubmissionSettlement,
 } from "@/stores/home/draft-runtime-registry";
 import {
+  adoptClaimedLandingHandoff,
+  encodeLandingHandoff,
+  type RegisterInitialChatHandoffInput,
   failPendingInitialChatHandoffByAction,
   registerInitialChatHandoff,
   useInitialChatHandoffStore,
@@ -146,12 +150,17 @@ import {
   pollEpicExistence,
 } from "@/lib/epics/epic-existence-poll";
 import {
+  beginClaimedLandingSend,
   beginLandingSend,
   type LandingSend,
+  type LandingSendStart,
+  type LandingSendStartInput,
 } from "@/lib/epics/held-landing-sends";
 import {
   desktopLandingSends,
   readLandingSendStamps,
+  selectLandingSendStamp,
+  useLandingSendStamps,
 } from "@/lib/persist/landing-sends-port";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
@@ -503,6 +512,7 @@ export function useLandingComposerActions(
     [localOwnerQuery],
   );
   const createEpic = useEpicCreateForClient(target.client);
+  const acquireConfirmedLandingChat = useAcquireConfirmedLandingChat();
   const attachClient = useEpicAttachmentClient(target.client);
   const attachEnvironment = useEpicAttachEnvironment(attachClient, "landing");
   const attachEnvironmentAsync = attachEnvironment.mutateAsync;
@@ -572,6 +582,11 @@ export function useLandingComposerActions(
        * this epic's binding refetches until the window is reloaded.
        */
       readonly captureSeedRecovery: (recover: () => void) => void;
+      readonly attachConfirmedChat?: (input: {
+        readonly epicId: string;
+        readonly chatId: string;
+        readonly hostId: string;
+      }) => void;
     }): Promise<LandingEpicCreateResult> => {
       const owner = epicCreateOwnerFor(input.owner);
       const profile = useAuthStore.getState().profile;
@@ -680,6 +695,9 @@ export function useLandingComposerActions(
           input.workspaceFolderInfoByPath,
         ),
         chat: input.chat,
+        ...(input.attachConfirmedChat === undefined
+          ? {}
+          : { attachConfirmedChat: input.attachConfirmedChat }),
         // A team owner is floored at `epic.create@1.3` by the create
         // mutation, so it never reaches a host that would strip it.
         owner,
@@ -747,7 +765,7 @@ export function useLandingComposerActions(
   // (restored draft) while the sync local-state/nav block stays byte-identical
   // across both paths.
   const finalizePreparedSubmission = useCallback(
-    (input: FinalizeLandingSubmissionInput) => {
+    async (input: FinalizeLandingSubmissionInput) => {
       const { resolvedContent, text, args, workspaceContext, attempt } = input;
       const activeHostId = input.hostId;
       const { editor, toolbar } = args;
@@ -838,21 +856,27 @@ export function useLandingComposerActions(
               }
             : null;
 
-        // On the desktop a Send with a first message is stamped in main before
-        // anything else: from here until the host confirms the create landed,
-        // or the send is given up at its deadline, the draft shows as sending
-        // in every window and stays the only copy of the text
-        // (`held-landing-sends.ts`). A Send another window stamped first sends
-        // nothing here.
-        const landingSend = beginComposerLandingSend({
-          attempt,
+        const handoff = {
+          hostId: activeHostId,
+          userId,
+          epicId,
+          chatId,
+          content: handoffContent,
+          settings,
+          worktreeIntent: workspaceContext.worktreeIntent,
+          placement: null,
+          opensNewTask: true,
+          messageId,
+          clientActionId,
+          createdAt: now,
+        };
+        const sendIdentity = {
+          draftId: attempt.draftId,
           epicId,
           hostId: activeHostId,
           accountId: userId,
-          firstMessage: initialMessage !== null,
           sentAt: now,
-        });
-        if (landingSend === null) return;
+        };
         // Read here, at the Send, before the owner below can wait: the draft
         // can be marked again while its computer's owner is read, and what
         // was sent stays what was typed. A new task or factory sent with one
@@ -868,6 +892,18 @@ export function useLandingComposerActions(
         // The marker this text is sent under: what the task lands as, however
         // the draft is marked by the time the create answers.
         const introAtSend = introDraftMarker(attempt.draftId);
+
+        const send = claimComposerLandingSend({
+          attempt,
+          sendIdentity,
+          handoff,
+          canStart: () =>
+            !writePressEnded(input.press) && runtime.canStartCreate(attempt),
+          canReport: () => !writePressEnded(input.press),
+        });
+        const claimed = send instanceof Promise ? await send : send;
+        if (claimed === null) return;
+        const { landingSend, combined } = claimed;
 
         const stopBeforeDispatch = (): void => {
           if (!landingSend.pastDeadline()) void landingSend.settle("given-up");
@@ -904,8 +940,11 @@ export function useLandingComposerActions(
             return false;
           }
           const stamp = landingSend.stamp;
-          const view = stamp === null ? null : readLandingSendStamps();
-          const currentStamp = view?.stamps[attempt.draftId] ?? null;
+          const view = currentLandingStampView(stamp, combined);
+          const currentStamp = selectLandingSendStamp(
+            { view },
+            attempt.draftId,
+          );
           if (landingSend.pastDeadline()) {
             draftRuntimeRegistry.complete(attempt);
             return false;
@@ -934,22 +973,7 @@ export function useLandingComposerActions(
 
             // A message this device did not save is not sent; the draft stays, and
             // nothing is remembered for an epic that is never created.
-            if (
-              !registerInitialChatHandoff({
-                hostId: activeHostId,
-                userId,
-                epicId,
-                chatId,
-                content: handoffContent,
-                settings,
-                worktreeIntent: workspaceContext.worktreeIntent,
-                placement: null,
-                opensNewTask: true,
-                messageId,
-                clientActionId,
-                createdAt: now,
-              })
-            ) {
+            if (!combined && !registerInitialChatHandoff(handoff)) {
               if (!landingSend.pastDeadline()) {
                 void landingSend.settle("given-up");
                 if (!writePressEnded(input.press)) reportMessageNotSaved();
@@ -1142,6 +1166,16 @@ export function useLandingComposerActions(
                 seedRecovery.run = recover;
               },
               owner,
+              attachConfirmedChat: (address) => {
+                if (
+                  userId !== null &&
+                  !landingSend.pastDeadline() &&
+                  !writePressEnded(input.press) &&
+                  draftRuntimeRegistry.settlement(attempt).kind === "current"
+                ) {
+                  acquireConfirmedLandingChat({ ...address, userId });
+                }
+              },
               chat: {
                 chatId,
                 parentId: null,
@@ -1401,7 +1435,13 @@ export function useLandingComposerActions(
         if (!ownerContinuationOwnsLaunch) launchIds.close();
       }
     },
-    [createLandingEpic, navigate, ownerForCreate, submitClient],
+    [
+      acquireConfirmedLandingChat,
+      createLandingEpic,
+      navigate,
+      ownerForCreate,
+      submitClient,
+    ],
   );
 
   // On the desktop main's copy of the draft is brought up to date first: the
@@ -1413,8 +1453,14 @@ export function useLandingComposerActions(
       // made as one account is never sent as the next: it ends here unsent,
       // its text still in the draft.
       const finalize = (): void => {
-        if (!writePressEnded(input.press)) finalizePreparedSubmission(input);
-        else draftRuntimeRegistry.complete(input.attempt);
+        if (writePressEnded(input.press)) {
+          draftRuntimeRegistry.complete(input.attempt);
+          return;
+        }
+        void finalizePreparedSubmission(input).catch(() => {
+          if (!writePressEnded(input.press)) reportMessageNotSaved();
+          draftRuntimeRegistry.complete(input.attempt);
+        });
       };
       if (!desktopLandingSends()) {
         finalize();
@@ -2427,24 +2473,73 @@ function stampViewIsUnreadable(
  * desktop. `null`: main did not stamp it and nothing is sent. One another
  * window stamped first already shows as sending; any other refusal is said.
  */
-function beginComposerLandingSend(input: {
+function currentLandingStampView(
+  stamp: LandingSend["stamp"],
+  combined: boolean,
+): LandingSendsView | null {
+  if (stamp === null) return null;
+  return combined
+    ? useLandingSendStamps.getState().view
+    : readLandingSendStamps();
+}
+
+type ComposerLandingSend = {
+  readonly landingSend: LandingSend;
+  readonly combined: boolean;
+};
+
+function claimComposerLandingSend(input: {
   readonly attempt: DraftSubmissionAttempt;
-  readonly epicId: string;
-  readonly hostId: string;
-  readonly accountId: string | null;
-  readonly firstMessage: boolean;
-  readonly sentAt: number;
-}): LandingSend | null {
-  const sending = beginLandingSend({
-    draftId: input.attempt.draftId,
-    epicId: input.epicId,
-    hostId: input.hostId,
-    accountId: input.firstMessage ? input.accountId : null,
-    sentAt: input.sentAt,
+  readonly sendIdentity: LandingSendStartInput;
+  readonly handoff: RegisterInitialChatHandoffInput;
+  readonly canStart: () => boolean;
+  readonly canReport: () => boolean;
+}): ComposerLandingSend | null | Promise<ComposerLandingSend | null> {
+  const { attempt, sendIdentity, handoff, canStart, canReport } = input;
+  const startLegacy = (): ComposerLandingSend | null => {
+    if (!canStart()) {
+      draftRuntimeRegistry.complete(attempt);
+      return null;
+    }
+    const landingSend = finishComposerLandingSend(
+      attempt,
+      beginLandingSend(sendIdentity),
+      canReport(),
+    );
+    return landingSend === null ? null : { landingSend, combined: false };
+  };
+  if (sendIdentity.accountId === null || !desktopLandingSends())
+    return startLegacy();
+  const encoded = encodeLandingHandoff(handoff);
+  const claim = beginClaimedLandingSend(sendIdentity, encoded);
+  if (claim === null) return startLegacy();
+  return claim.then((claimed) => {
+    if (claimed === null) return startLegacy();
+    const landingSend = finishComposerLandingSend(
+      attempt,
+      claimed.start,
+      canReport(),
+    );
+    if (landingSend === null) return null;
+    const adopted =
+      claimed.clearRevision !== undefined &&
+      adoptClaimedLandingHandoff(handoff, encoded.value, claimed.clearRevision);
+    if (adopted) return { landingSend, combined: true };
+    if (!landingSend.pastDeadline()) void landingSend.settle("given-up");
+    if (canReport()) reportMessageNotSaved();
+    draftRuntimeRegistry.complete(attempt);
+    return null;
   });
+}
+
+function finishComposerLandingSend(
+  attempt: DraftSubmissionAttempt,
+  sending: LandingSendStart,
+  canReport: boolean,
+): LandingSend | null {
   if (sending.kind === "send") return sending.send;
-  if (sending.reason !== "sending") reportMessageNotSaved();
-  draftRuntimeRegistry.complete(input.attempt);
+  if (canReport && sending.reason !== "sending") reportMessageNotSaved();
+  draftRuntimeRegistry.complete(attempt);
   return null;
 }
 

@@ -164,6 +164,21 @@ const stampSchema = z.strictObject({
   fingerprint: z.string().min(1).max(64),
 });
 
+/** A desktop-only claim, saved with the stamp in the same commit. */
+export const landingClaimHandoffSchema = z.strictObject({
+  key: z.string().max(1024),
+  value: z.string().max(64 * 1024 * 1024),
+});
+export type LandingClaimHandoff = z.infer<typeof landingClaimHandoffSchema>;
+
+export const landingSendClaimSchema = z.strictObject({
+  draftId: idSchema,
+  stamp: stampSchema,
+  clearRevision: z.number().int().nonnegative(),
+  handoff: landingClaimHandoffSchema,
+});
+export type LandingSendClaim = z.infer<typeof landingSendClaimSchema>;
+
 export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("list") }),
   z.strictObject({
@@ -382,6 +397,14 @@ export interface LandingDraftRetirementSnapshot {
   /** IDs whose retirement is known but has yet to be saved. */
   readonly pendingIds?: readonly string[];
 }
+
+export type LandingSendClaimResponse =
+  | {
+      readonly kind: "claimed";
+      readonly view: LandingSendsView;
+      readonly clearRevision: number;
+    }
+  | { readonly kind: "legacy" | "sending" | "changed" | "unavailable" };
 
 export type LandingSendsResponse =
   | { readonly kind: "draft-authored"; readonly draftId: string }

@@ -1,3 +1,12 @@
+import {
+  landingClaimHandoffSchema,
+  type LandingSendClaim,
+  type LandingSendClaimResponse,
+} from "@traycer-clients/shared/landing-send-operations";
+import {
+  undeliveredSendRecordKey,
+  UNDELIVERED_SEND_STORE_NAMES,
+} from "@traycer-clients/shared/undelivered-sends-operations";
 import { chatDraftKey } from "@traycer-clients/shared/chat-draft-address";
 import type { LandingRecoveryUpgrade } from "@traycer-clients/shared/landing-draft-projection";
 import { z } from "zod";
@@ -179,8 +188,14 @@ interface HeldChatSend {
   readonly outcome: "pending" | "confirmed" | "refused";
 }
 
+type ClaimedHandoff = {
+  readonly accountId: string;
+  readonly value: string;
+};
+
 interface LandingSendsState {
   readonly stamps: ReadonlyMap<string, StoredStamp>;
+  readonly claimedHandoffs: ReadonlyMap<string, ClaimedHandoff>;
   readonly chatSends: readonly TrackedChatSend[];
   readonly sendSequence: number;
   readonly deliveries: readonly StoredDelivery[];
@@ -238,6 +253,7 @@ export interface LandingSendsAnswer {
 }
 
 const EMPTY_STATE: LandingSendsState = {
+  claimedHandoffs: new Map(),
   chatSends: [],
   stamps: new Map(),
   sendSequence: 0,
@@ -508,6 +524,27 @@ export class LandingSendStore {
       this.scheduleRetirementRetry();
   }
 
+  /** Pending handoffs the ordinary undelivered ledger has not taken up yet. */
+  claimedHandoffs(): ReadonlyMap<string, ClaimedHandoff> {
+    if (
+      this.options.ledger.clearFence() === null ||
+      !this.accountEvidenceReady()
+    ) {
+      return EMPTY_STATE.claimedHandoffs;
+    }
+    return this.readyState().claimedHandoffs;
+  }
+
+  /**
+   * The subsequent handoff write has its own durable answer. Its normal
+   * ledger now wins the key and this copy can leave with our next write.
+   */
+  private handoffsPromoted: (key: string) => boolean = () => false;
+
+  bindPromotedHandoffs(isPromoted: (key: string) => boolean): void {
+    this.handoffsPromoted = isPromoted;
+  }
+
   private removeRetiredSends(fence: UndeliveredSendsClearFence): boolean {
     if (this.status.kind !== "ready") return false;
     if (this.retiredAccounts.size === 0) return true;
@@ -519,19 +556,32 @@ export class LandingSendStore {
       stamps.delete(id);
       clearedStampIds.delete(id);
     }
+    const claimedHandoffs = new Map(
+      [...state.claimedHandoffs].filter(
+        ([, claim]) => !this.isRetiredAccount(claim.accountId),
+      ),
+    );
     const deliveries = withoutConfirmedDeleteTargets(state);
     const chatSends = state.chatSends.filter(
       ({ accountId }) => !this.isRetiredAccount(accountId),
     );
     if (
       stamps.size === state.stamps.size &&
+      claimedHandoffs.size === state.claimedHandoffs.size &&
       deliveries === state.deliveries &&
       chatSends.length === state.chatSends.length
     )
       return true;
     if (
       this.commitAtGeneration(
-        { ...state, stamps, clearedStampIds, deliveries, chatSends },
+        {
+          ...state,
+          stamps,
+          clearedStampIds,
+          deliveries,
+          chatSends,
+          claimedHandoffs,
+        },
         "retire-account",
         fence.generation,
       )
@@ -2840,6 +2890,65 @@ export class LandingSendStore {
     });
   }
 
+  claim(
+    request: LandingSendClaim,
+    windowId: string,
+    copies: LandingDraftCopies,
+    handoffAdmission: (
+      key: string,
+      value: string,
+      revision: number,
+    ) => "allowed" | "legacy" | "changed",
+  ): LandingSendClaimResponse {
+    if (
+      this.indexHeld ||
+      this.status.kind !== "ready" ||
+      !this.accountEvidenceReady()
+    )
+      return { kind: "legacy" };
+    const fence = this.options.ledger.clearFence();
+    if (
+      fence === null ||
+      fence.revision !== request.clearRevision ||
+      !this.isCurrentDraftAccount(request.stamp.accountId)
+    )
+      return { kind: "changed" };
+    const { handoff, stamp } = request;
+    if (!claimMatchesStamp(request)) return { kind: "changed" };
+    const { state } = this.status;
+    if (state.claimedHandoffs.has(handoff.key)) return { kind: "sending" };
+    const admission = handoffAdmission(
+      handoff.key,
+      handoff.value,
+      fence.revision,
+    );
+    if (admission !== "allowed") return { kind: admission };
+    const claimedHandoffs = new Map(state.claimedHandoffs);
+    claimedHandoffs.set(handoff.key, {
+      accountId: stamp.accountId,
+      value: handoff.value,
+    });
+    const answer = this.stamp(
+      { kind: "stamp", draftId: request.draftId, stamp },
+      windowId,
+      copies,
+      { ...state, claimedHandoffs },
+    );
+    switch (answer.response.kind) {
+      case "stamped":
+        return {
+          kind: "claimed",
+          view: answer.response.view,
+          clearRevision: fence.revision,
+        };
+      case "changed":
+      case "sending":
+        return { kind: answer.response.kind };
+      default:
+        return { kind: "unavailable" };
+    }
+  }
+
   private stamp(
     request: Extract<LandingSendsRequest, { readonly kind: "stamp" }>,
     windowId: string | null,
@@ -2866,7 +2975,11 @@ export class LandingSendStore {
     const stamp: StoredStamp = { ...request.stamp, draftHostId, sendSequence };
     const stamps = new Map(state.stamps);
     stamps.set(request.draftId, stamp);
-    const next: LandingSendsState = { ...state, stamps, sendSequence };
+    const next: LandingSendsState = {
+      ...state,
+      stamps,
+      sendSequence,
+    };
     if (!this.commit(next, "stamp"))
       return unchanged({ kind: "unavailable", reason: "not saved" });
     return {
@@ -2913,7 +3026,14 @@ export class LandingSendStore {
     stamps.delete(request.draftId);
     const clearedStampIds = new Set(state.clearedStampIds);
     const cleared = clearedStampIds.delete(request.draftId);
-    if (!this.commit({ ...state, stamps, clearedStampIds }, "settle"))
+    const claimedHandoffs = new Map(state.claimedHandoffs);
+    claimedHandoffs.delete(landingHandoffKey(stamp));
+    if (
+      !this.commit(
+        { ...state, stamps, clearedStampIds, claimedHandoffs },
+        "settle",
+      )
+    )
       return unchanged({ kind: "unavailable", reason: "not saved" });
     return {
       response: {
@@ -3249,6 +3369,7 @@ export class LandingSendStore {
     const cleared = {
       ...state,
       clearedStampIds: new Set(state.stamps.keys()),
+      claimedHandoffs: EMPTY_STATE.claimedHandoffs,
     };
     // The ledger cutoff also marks these stamps on reload if this write fails.
     if (!this.commit(cleared, "clear") && this.retirementReady())
@@ -3276,6 +3397,13 @@ export class LandingSendStore {
     what: LandingSendWrite,
     generation: number,
   ): boolean {
+    const claimedHandoffs = new Map(
+      [...proposed.claimedHandoffs].filter(
+        ([key]) => !this.handoffsPromoted(key),
+      ),
+    );
+    if (claimedHandoffs.size !== proposed.claimedHandoffs.size)
+      proposed = { ...proposed, claimedHandoffs };
     const deliveries = withoutConfirmedDeleteTargets(proposed);
     const scrubbed =
       deliveries === proposed.deliveries
@@ -3537,12 +3665,44 @@ function withoutConfirmedDeleteTargets(
     : state.deliveries;
 }
 
+function landingHandoffKey(stamp: LandingSendStamp): string {
+  return undeliveredSendRecordKey(
+    UNDELIVERED_SEND_STORE_NAMES[0],
+    [stamp.accountId, stamp.epicId].join("\x1f"),
+  );
+}
+
+function claimMatchesStamp({ stamp, handoff }: LandingSendClaim): boolean {
+  const key = [stamp.accountId, stamp.epicId].join("\x1f");
+  if (handoff.key !== landingHandoffKey(stamp)) return false;
+  let value: unknown;
+  try {
+    value = JSON.parse(handoff.value);
+  } catch {
+    return false;
+  }
+  return (
+    isRecord(value) &&
+    value.key === key &&
+    value.hostId === stamp.hostId &&
+    value.epicId === stamp.epicId &&
+    value.userId === stamp.accountId &&
+    value.status === "pending" &&
+    value.opensNewTask === true &&
+    typeof value.chatId === "string" &&
+    typeof value.messageId === "string" &&
+    typeof value.clientActionId === "string" &&
+    value.createdAt === stamp.sentAt
+  );
+}
+
 function fileText(state: LandingSendsState, generation: number): string {
   return `${JSON.stringify({
     formatVersion: FORMAT_VERSION,
     generation,
     body: {
       stamps: Object.fromEntries(state.stamps),
+      claimedHandoffs: Object.fromEntries(state.claimedHandoffs),
       chatSends: state.chatSends,
       sendSequence: state.sendSequence,
       deliveries: state.deliveries,
@@ -3608,6 +3768,21 @@ function parseFile(
     generation < cutoff
       ? new Set(stamps.keys())
       : parseIds(body.clearedStampIds);
+  const claimedHandoffs = new Map<string, ClaimedHandoff>();
+  if (generation >= cutoff && isRecord(body.claimedHandoffs)) {
+    for (const [key, entry] of Object.entries(body.claimedHandoffs)) {
+      if (!isRecord(entry) || typeof entry.accountId !== "string") continue;
+      const handoff = landingClaimHandoffSchema.safeParse({
+        key,
+        value: entry.value,
+      });
+      if (handoff.success)
+        claimedHandoffs.set(key, {
+          accountId: entry.accountId,
+          value: handoff.data.value,
+        });
+    }
+  }
   const retirements =
     parsed.formatVersion === 1 && body.retirements === undefined
       ? migrateLandingDraftRetirements(
@@ -3626,6 +3801,7 @@ function parseFile(
     generation,
     state: {
       stamps,
+      claimedHandoffs,
       chatSends: readChatDraftSends(body.chatSends),
       sendSequence,
       deliveries,

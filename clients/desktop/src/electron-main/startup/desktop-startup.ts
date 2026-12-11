@@ -826,6 +826,10 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     logger: log,
     ledger: desktopStateService,
   });
+  undeliveredSends.bindLandingClaims(() => landingSends.claimedHandoffs());
+  landingSends.bindPromotedHandoffs((key) =>
+    undeliveredSends.hasPromotedLandingClaim(key),
+  );
   let livePerWindowState: PerWindowState | null = null;
   const stopSharedAccountRetirement = bindDesktopAccountRetirement(
     desktopStateService,
@@ -1322,7 +1326,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   );
   bridge.installDraftImages(draftImageStore);
   bridge.installUndeliveredSends(undeliveredSends);
-  bridge.installLandingSends(landingSends, perWindowState);
+  bridge.installLandingSends(landingSends, perWindowState, undeliveredSends);
   bridge.disposeFns.push(() => {
     stopSharedAccountRetirement();
     landingSends.dispose();
