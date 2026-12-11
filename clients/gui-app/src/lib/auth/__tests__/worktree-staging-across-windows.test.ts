@@ -195,18 +195,6 @@ describe("worktree staging across windows on main's record", () => {
         });
         await draft.pair.main.service.flush();
         expect(await onDisk(draft.pair)).toContain("/pinned-pick");
-        const receive = draft.following.bridge.receive.bind(
-          draft.following.bridge,
-        );
-        const inTransit = vi
-          .spyOn(draft.following.bridge, "receive")
-          .mockImplementation((change) => {
-            if (
-              change.kind !== "record" ||
-              change.id.key !== "traycer-gui-app:worktree-intent-staging"
-            )
-              receive(change);
-          });
         draft.pair.main.setLandingSelection({
           contractVersion: 1,
           revision: 2,
@@ -217,11 +205,8 @@ describe("worktree staging across windows on main's record", () => {
           noPeerPresentation: null,
           leases: [],
         });
-        await vi.waitFor(async () =>
-          expect(await onDisk(draft.pair)).not.toContain("/pinned-pick"),
-        );
-        inTransit.mockRestore();
-        expect(shown(draft.following, draft.slot)).toContain("/pinned-pick");
+        await draft.pair.main.service.flush();
+        expect(await onDisk(draft.pair)).toContain("/pinned-pick");
         await expectReleased(draft);
       } finally {
         await closeWindows();

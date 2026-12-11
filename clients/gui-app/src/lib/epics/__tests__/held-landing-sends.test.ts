@@ -12,7 +12,6 @@ import {
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import { hostRpcRegistry, type DraftDocument } from "@traycer/protocol/host";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -73,8 +72,6 @@ const ALICE = "user-alice";
 const BOB = "user-bob";
 const HOST = "host-2";
 const DRAFT = "draft-1";
-const STAGING_KEY = "traycer-gui-app:worktree-intent-staging";
-const STAGING_SLOT = `landing:${HOST}:${DRAFT}`;
 const DEADLINE_MS = 90_000;
 const SETTLE_RETRY_MS = 5_000;
 
@@ -681,37 +678,6 @@ afterEach(async () => {
   vi.useRealTimers();
   Reflect.deleteProperty(navigator, "locks");
 });
-
-function stagedLandingFile(main: LandingSendsTestMain): string {
-  return join(
-    main.directory,
-    `worktree-intent-staging.${credentialAccountHash(ALICE)}.json`,
-  );
-}
-
-function stageLandingPick(main: LandingSendsTestMain, workspacePath: string) {
-  return main.service.setItem({
-    requestId: `stage:${workspacePath}`,
-    id: { key: STAGING_KEY, accountId: ALICE },
-    edit: {
-      version: 2,
-      fields: [],
-      operation: {
-        kind: "staging-merge",
-        slot: STAGING_SLOT,
-        onlyMissing: false,
-        entries: [
-          {
-            kind: "local",
-            workspacePath,
-            repoIdentifier: null,
-            isPrimary: true,
-          },
-        ],
-      },
-    },
-  });
-}
 
 describe("a landing Send on the desktop", () => {
   it("persists a window draft without advancing the send clock", async () => {
@@ -2746,21 +2712,11 @@ describe("a landing Send on the desktop", () => {
     await applyIncoming(sibling, offer);
     await landed(window.drafts.flushLandingDraftProjection());
     await landed(sibling.drafts.flushLandingDraftProjection());
-    await stageLandingPick(first, "/before-discard");
-    await first.service.flush();
-    expect(await readFile(stagedLandingFile(first), "utf8")).toContain(
-      "/before-discard",
-    );
     first.hold("w2");
     window.drafts.useLandingDraftStore.getState().deleteDraft(DRAFT);
     expect(first.store.retiredState(DRAFT)).toBe("retired");
     expect(shownDrafts(window)).toEqual([]);
     expect(first.windows.landingProjection("w2").landingDrafts).toEqual([]);
-    await vi.waitFor(async () =>
-      expect(await readFile(stagedLandingFile(first), "utf8")).not.toContain(
-        STAGING_SLOT,
-      ),
-    );
     await landed(first.service.clear({ requestId: "clear after discard" }));
     first.stop();
     mains.splice(mains.indexOf(first), 1);
@@ -3791,104 +3747,6 @@ describe("a landing Send on the desktop", () => {
     expect(main.stamps()).toEqual({});
     expect(main.draftIds("w1")).toEqual([]);
   });
-
-  it.each(["plain", "after hand-back"])(
-    "releases staging on delivery %s and replays the first legacy scan after the retirement ledger can be read",
-    async (mode) => {
-      const host = new FakeHost();
-      const main = await startMain(null);
-      const window = await openWindow(main, { id: "w1", userId: ALICE, host });
-      await applyIncoming(window, adoptedOffer(DRAFT, HOST));
-      await writeDraft(window, DRAFT, "ship it");
-      await stageLandingPick(main, "/staged-workspace");
-      await main.service.flush();
-      const stagedFile = stagedLandingFile(main);
-      expect(await readFile(stagedFile, "utf8")).toContain("/staged-workspace");
-
-      if (mode === "after hand-back") {
-        host.reachable = false;
-        expect((await pressSend(window, "epic-a", ALICE, DRAFT)).kind).toBe(
-          "send",
-        );
-        window.drive();
-        await elapse(DEADLINE_MS + 1_000);
-        expect(main.stamps()).toEqual({});
-        expect(await readFile(stagedFile, "utf8")).toContain(
-          "/staged-workspace",
-        );
-        host.reachable = true;
-      }
-      const sent = await pressSend(window, "epic-b", ALICE, DRAFT);
-      if (sent.kind !== "send") throw new Error(sent.reason);
-      expect(await sent.send.settle("landed")).toBe("settled");
-      sent.send.dropAsSent();
-      window.bindMirror();
-      window.drive();
-      await vi.waitFor(async () => {
-        await landed(main.disk.flush());
-        expect(main.view().deliveries).toEqual([]);
-        expect(await readFile(stagedFile, "utf8")).not.toContain(STAGING_SLOT);
-      });
-      await expect(
-        stageLandingPick(main, "/late-writer"),
-      ).resolves.toMatchObject({
-        outcome: "refused",
-        refusal: "lifetime",
-      });
-      await landed(main.close());
-      mains.splice(mains.indexOf(main), 1);
-
-      const ledger = join(main.directory, "landing-sends.json");
-      await rename(ledger, `${ledger}.saved`);
-      await mkdir(ledger);
-      const restarted = await startMain(main.directory);
-      expect(restarted.store.retiredState(DRAFT)).toBe("unknown");
-      const legacyIntent = (workspacePath: string) => ({
-        entries: [
-          {
-            kind: "local",
-            workspacePath,
-            repoIdentifier: null,
-            isPrimary: true,
-          },
-        ],
-      });
-      const load = (values: Record<string, string>) =>
-        restarted.service.loadAccount({
-          requestId: "account-staging",
-          accountId: ALICE,
-          emailImport: null,
-          admit: () => true,
-          stillAdmitted: () => true,
-          importReport: { kind: "complete", values },
-        });
-      const pending = await load({
-        [STAGING_KEY]: JSON.stringify({
-          version: 2,
-          state: {
-            intentByKey: {
-              [STAGING_SLOT]: legacyIntent("/legacy-staged"),
-              [`landing:${HOST}:unrelated`]: legacyIntent("/legacy-unrelated"),
-            },
-            consumeIdBySlot: { [STAGING_SLOT]: "retired-consume" },
-          },
-        }),
-      });
-      expect(pending?.records[STAGING_KEY]?.value).toBeNull();
-
-      await rmdir(ledger);
-      await rename(`${ledger}.saved`, ledger);
-      restarted.clock.advance(1_000);
-      expect(restarted.store.retiredState(DRAFT)).toBe("retired");
-      await restarted.service.flush();
-      const imported = JSON.stringify(
-        (await load({}))?.records[STAGING_KEY]?.value,
-      );
-      expect(imported).toContain("/legacy-unrelated");
-      expect(imported).not.toContain(STAGING_SLOT);
-      expect(imported).not.toContain("retired-consume");
-    },
-  );
 
   it("gives up a stamp whose answer was lost before the window sent anything, at its deadline", async () => {
     const host = new FakeHost();

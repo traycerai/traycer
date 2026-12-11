@@ -338,7 +338,7 @@ describe("useLandingComposerActions", () => {
     );
 
     it.each(["refused", "confirmed"])(
-      "keeps staging through a sandbox task's optimistic create until the %s answer",
+      "keeps an unconsumed pick after a sandbox task's optimistic create receives a %s answer",
       async (mode) => {
         const desktop = await openDesktopWindow();
         const draftId = "sandbox-task";
@@ -440,7 +440,7 @@ describe("useLandingComposerActions", () => {
               expect(desktop.store.retiredState(draftId)).toBe("retired"),
             );
             await desktop.service.flush();
-            expect(await readFile(path, "utf8")).not.toContain(slot);
+            expect(await readFile(path, "utf8")).toContain(slot);
           }
         } finally {
           queryClient.clear();
