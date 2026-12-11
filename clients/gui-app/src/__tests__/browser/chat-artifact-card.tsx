@@ -497,7 +497,7 @@ const mockRunnerHost = new MockRunnerHost({
   localHost: {
     hostId: HOST_ID,
     websocketUrl: "ws://127.0.0.1:9/chat-card",
-    version: "0.0.0-fixture",
+    version: "2.0.0",
     pid: 1,
     systemHostName: "fixture",
     displayName: "fixture",
@@ -523,7 +523,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     handlers: {
       "host.status": () => ({
         ready: true,
-        hostVersion: "1.2.3",
+        hostVersion: "2.0.0",
         protocolVersion: { major: 1, minor: 2 },
         busy: false,
         busySessionCount: 0,
@@ -719,6 +719,7 @@ function cardMessage(index: number, stamp: ToolCallArtifactStamp): ChatMessage {
         agentMessageReceipt: null,
         agentMessageDelivery: null,
         botSendReceipt: null,
+        status: "completed",
         isStreaming: false,
         endState: null,
         stopped: false,

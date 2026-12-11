@@ -64,6 +64,33 @@ export function enqueuePersistChatRunSettings(
 }
 
 /**
+ * `enqueuePersistChatRunSettings` for a caller that waits on the answer: the
+ * same per-chat chain, superseding a queued write that has not started, and
+ * resolving or rejecting with this write's own result.
+ */
+export function persistChatRunSettings(
+  mutateAsync: UpdateChatRunSettingsMutateAsync,
+  request: UpdateChatRunSettingsRequestV12,
+): Promise<UpdateChatRunSettingsResponse> {
+  const { chatId } = request;
+  pending.delete(chatId);
+  const prior = chains.get(chatId) ?? Promise.resolve();
+  const result = prior.then(() => mutateAsync(request));
+  const next: Promise<void> = result
+    .then(
+      () => undefined,
+      () => undefined,
+    )
+    .then(() => {
+      if (chains.get(chatId) === next) {
+        chains.delete(chatId);
+      }
+    });
+  chains.set(chatId, next);
+  return result;
+}
+
+/**
  * Never rejects: a rejected link in a chat's chain would permanently starve
  * every future write queued behind it (`.then()` on a rejected promise skips
  * its handler and just re-throws), so every failure mode - `mutateAsync`

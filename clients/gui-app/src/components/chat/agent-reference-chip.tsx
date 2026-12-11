@@ -37,12 +37,12 @@ import {
   type LegacyAgentReference,
   type ListedChatRow,
 } from "@/components/chat/agent-reference-resolution";
+import { TaskReferenceChip } from "@/components/chat/task-reference-chip";
 import {
   AGENT_NOT_IDENTIFIED_NOTICE,
   listedAgentMatch,
 } from "@/components/chat/located-agent-open";
 import { referenceIdAsWritten } from "@/components/chat/reference-id-as-written";
-import { ThreadReferenceChip } from "@/components/chat/thread-reference-chip";
 import { useAgentAddressOpen } from "@/components/chat/use-agent-address-open";
 import { useAgentRolesEnabled } from "@/hooks/runner/use-runner-feature-settings-query";
 import {
@@ -85,11 +85,11 @@ interface AgentReferenceChipProps {
 /**
  * Markdown turns any id-shaped token into one of these. A chat, role claim or
  * terminal agent of the open epic it names wins (`resolveAgentReference`);
- * otherwise it is a thread's, a task's or another task's agent's chip, or the
- * id as written ({@link ThreadReferenceChip}), which is also all it can be
- * with no open epic behind it (a bot's channel, the layout editor's sample
- * transcript). A token that names more than one of the open epic's agents is
- * drawn as written at once: no thread, task or agent is looked up for it.
+ * otherwise it is a task's or another task's agent's chip, or the id as
+ * written ({@link TaskReferenceChip}), which is also all it can be with no
+ * open epic behind it (the layout editor's sample transcript). A token that
+ * names more than one of the open epic's agents is drawn as written at once:
+ * no task or agent is looked up for it.
  */
 export function AgentReferenceChip(props: AgentReferenceChipProps) {
   return (
@@ -604,6 +604,6 @@ function AgentReferenceButton(props: {
 
 function notAnAgent(props: AgentReferenceChipProps) {
   return (
-    <ThreadReferenceChip referenceId={props.agentId} display={props.display} />
+    <TaskReferenceChip referenceId={props.agentId} display={props.display} />
   );
 }

@@ -28,7 +28,6 @@ import {
   type TaskReference,
 } from "@/components/chat/task-reference-resolution";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useTracyTranscriptOrigin } from "@/components/bots/tracy-transcript-origin-context";
 import { useHostQueryWithResponseMap } from "@/hooks/host/use-host-query";
 import {
   readEpicTitlesFromCloudTaskCaches,
@@ -223,7 +222,6 @@ function TaskReferenceButton(props: {
   const { taskId, title } = props;
   const navigate = useNavigate();
   const router = useRouter();
-  const tracyOrigin = useTracyTranscriptOrigin();
   const openTask = useCallback(
     (event: MouseEvent<HTMLButtonElement>) => {
       // Cmd/Ctrl-click and the middle button open the task in a background
@@ -235,10 +233,9 @@ function TaskReferenceButton(props: {
       openEpicFromList(navigate, taskId, router.state.location.pathname, {
         title,
         source: "message_task_chip",
-        tracyOrigin,
       });
     },
-    [navigate, router, taskId, title, tracyOrigin],
+    [navigate, router, taskId, title],
   );
   return (
     <button

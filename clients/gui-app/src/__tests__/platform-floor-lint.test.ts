@@ -130,7 +130,6 @@ describe("the platform-floor lint", () => {
     "clients/shared/host-client/timeout-signal.ts",
     "clients/gui-app/src/lib/keybindings/platform.ts",
     "clients/gui-app/src/lib/soundtrack/mix-capture.ts",
-    "clients/gui-app/src/components/settings/move/retrospective-sheet-link-host.ts",
     "clients/gui-app/src/lib/sandbox/bridge-host.ts",
     "protocol/src/host/maintenance/schemas.ts",
   ])("keeps %s clean at the floor", (file) => {

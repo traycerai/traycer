@@ -1,6 +1,7 @@
 /** The chat tile mounted on one queued message, for the `chat-tile-queue-edit-*` suites. */
 import { TestRouterProvider } from "@/__tests__/with-test-router";
-import { expect } from "vitest";
+import { noteChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
+import { expect, vi } from "vitest";
 import {
   act,
   cleanup,
@@ -55,6 +56,37 @@ import {
   createChatCapture,
   tileSlashLookups,
 } from "./chat-tile-queue-edit-captures";
+
+/**
+ * Whether the tile answers that its chat is not a bot's or a thread's: only
+ * there does a person's waiting message stay a row of the queue panel, with
+ * Edit and Steer. A bot's or a thread's chat draws it as a sent message in
+ * the transcript; the one row of its queue a person can edit is a parked one.
+ * A person rarely writes in a chat that is neither, so the cases run there
+ * mostly guard the paths both kinds share (the chat actions, their write
+ * refusal, a queued message's save); the cases in a bot's chat pin what a
+ * person can reach there.
+ */
+const classicChat = vi.hoisted(() => ({ forced: false }));
+
+vi.mock("@/components/courier/use-courier-chat", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/components/courier/use-courier-chat")
+    >();
+  return {
+    ...actual,
+    useIsCourierChat: (chatId: string): boolean => {
+      const real = actual.useIsCourierChat(chatId);
+      return classicChat.forced ? false : real;
+    },
+  };
+});
+
+/** Whether the tile's chat answers as no bot's or thread's, for the cases that follow. */
+export function chatIsClassic(classic: boolean): void {
+  classicChat.forced = classic;
+}
 
 export const EPIC_ID = "epic-queue-edit-steer";
 export const CHAT_ARTIFACT = {
@@ -228,11 +260,14 @@ export const hostState: {
    * transcript holds each, while its queue can still list the row.
    */
   begunQueuedMessageIds: ReadonlyArray<string>;
+  /** Whether the host has parked the queue, as Stop, a sign-out or a restart leaves it. */
+  queuePaused: boolean;
 } = {
   turnRunning: true,
   shells: [],
   boundFolder: LOCAL_FOLDER,
   begunQueuedMessageIds: [],
+  queuePaused: false,
 };
 
 export function emitChatSnapshot(
@@ -302,7 +337,10 @@ export function emitChatSnapshot(
         ownerUserId: "owner-1",
         canAct: access === "owner",
       },
-      queue: { status: "idle", items: [...queueItems] },
+      queue: {
+        status: hostState.queuePaused ? "paused" : "idle",
+        items: [...queueItems],
+      },
       runStatus: hostState.turnRunning ? "running" : "idle",
       activeTurn: !hostState.turnRunning
         ? null
@@ -351,7 +389,103 @@ export function emitChatSnapshot(
 }
 
 /** Before each case: every store, capture and host-state field put back, and a fresh epic and chat. */
+/**
+ * The host's snapshot of the chat with `question` asked by its turn and
+ * waiting on the person, on the chat's open stream.
+ */
+export function emitPendingQuestion(question: string): void {
+  const callbacks = chatHarness.callbacks();
+  act(() => {
+    emitChatSnapshot(
+      {
+        ...callbacks,
+        onSnapshot: (frame) => {
+          callbacks.onSnapshot({
+            ...frame,
+            snapshot: {
+              ...frame.snapshot,
+              chat: {
+                ...frame.snapshot.chat,
+                messages: [
+                  ...frame.snapshot.chat.messages,
+                  {
+                    role: "assistant",
+                    messageId: "message-question",
+                    startedAt: 2,
+                    sender: {
+                      type: "agent",
+                      harnessId: "claude",
+                      agentId: "claude",
+                      displayName: "Claude",
+                      reply: { expectsReply: false },
+                      inReplyTo: null,
+                    },
+                    blocks: [
+                      {
+                        type: "interview",
+                        blockId: "question-1",
+                        status: "streaming",
+                        timestamp: 3,
+                        toolName: "AskUserQuestion",
+                        title: "Need input",
+                        description: "One decision is required.",
+                        questions: [
+                          {
+                            questionId: null,
+                            question,
+                            header: null,
+                            options: [
+                              {
+                                label: "Option A",
+                                description: null,
+                                preview: null,
+                              },
+                              {
+                                label: "Option B",
+                                description: null,
+                                preview: null,
+                              },
+                            ],
+                            multiSelect: false,
+                            allowsCustomAnswer: null,
+                          },
+                        ],
+                        answers: [],
+                        error: null,
+                        metadata: null,
+                        outcome: null,
+                        draftAnswers: [],
+                        settlement: null,
+                        diagnostics: [],
+                        delivery: null,
+                        settlementExtensions: {},
+                      },
+                    ],
+                    timestamp: 3,
+                    turnId: "turn-1",
+                    usage: null,
+                    reasoningEffort: null,
+                    serviceTier: null,
+                    envCredentialVar: null,
+                    imageResolutions: [],
+                  },
+                ],
+              },
+              pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
+            },
+          });
+        },
+      },
+      "owner",
+      [],
+    );
+  });
+}
+
 export function resetQueueEditTileTest(): void {
+  // The person made the fixture chat in this window, so it is open before its
+  // host states a kind; a suite about a chat's reasons forgets that.
+  noteChatCreatedHere(CHAT_ARTIFACT.id);
   installLegendListViewportMetrics();
   installLegendListTestClock();
   window.localStorage.clear();
@@ -382,6 +516,8 @@ export function resetQueueEditTileTest(): void {
   hostState.boundFolder = LOCAL_FOLDER;
   hostState.shells = [];
   hostState.begunQueuedMessageIds = [];
+  hostState.queuePaused = false;
+  classicChat.forced = false;
   useWorktreeIntentStagingStore.getState().resetForTests();
   hostState.turnRunning = true;
   tileSlashLookups.length = 0;
@@ -522,12 +658,17 @@ export const BOUND_TO_A = {
   worktreePath: WORKTREE_A,
 } as const;
 
-/** The tile loaded on a chat bound as `bound`, with the queued message not yet edited. */
+/**
+ * The tile loaded on a chat bound as `bound`, with the queued message not yet
+ * edited. The chat is not a bot's or a thread's: its queued message is a row
+ * of the queue panel, with Edit and Steer.
+ */
 export async function renderRow(
   bound: BoundFolder,
   rowChoice: WorktreeIntent | null,
   shells: ReadonlyArray<ManagedCommand>,
 ): Promise<void> {
+  chatIsClassic(true);
   hostState.boundFolder = bound;
   hostState.shells = shells;
   chatHarness.teardown();
@@ -536,9 +677,64 @@ export async function renderRow(
   await waitForChatTileLoaded();
 }
 
+/**
+ * The tile loaded on a bot's chat, whose one queued message is her own,
+ * parked by the host (Stop, a sign-out or a restart): the one row of a bot's
+ * chat a person can still edit. Its Steer is off.
+ */
+export async function renderPausedRowInBotChat(
+  bound: BoundFolder,
+  rowChoice: WorktreeIntent | null,
+  shells: ReadonlyArray<ManagedCommand>,
+): Promise<void> {
+  chatIsClassic(false);
+  noteChatCreatedHere(CHAT_ARTIFACT.id);
+  hostState.boundFolder = bound;
+  hostState.shells = shells;
+  hostState.queuePaused = true;
+  chatHarness.teardown();
+  chatHarness.install("owner", [queuedRow(rowChoice, QUEUED_CONTENT)]);
+  renderChatTile();
+  await waitForChatTileLoaded();
+}
+
+/**
+ * `editRow` in a bot's chat: the chat is bound to worktree A with the given
+ * shells running, and her parked message, whose own choice is `rowChoice`, is
+ * open for editing.
+ */
+export async function editPausedRowInBotChat(
+  rowChoice: WorktreeIntent | null,
+  shells: ReadonlyArray<ManagedCommand>,
+): Promise<void> {
+  await renderPausedRowInBotChat(BOUND_TO_A, rowChoice, shells);
+  await beginEdit();
+}
+
+/**
+ * The tile loaded on a bot's chat, whose one queued message is her own and
+ * waits for its turn: drawn as a sent message with "Sending" in the
+ * conversation, with no row in the queue panel.
+ */
+export async function renderWaitingRowInBotChat(): Promise<void> {
+  chatIsClassic(false);
+  noteChatCreatedHere(CHAT_ARTIFACT.id);
+  hostState.queuePaused = false;
+  chatHarness.teardown();
+  chatHarness.install("owner", [queuedRow(null, QUEUED_CONTENT)]);
+  renderChatTile();
+  await waitFor(() => {
+    expect(
+      document.querySelector('[data-testid^="chat-tile-pre-content-"]'),
+    ).toBeNull();
+  });
+  await screen.findByText("edited queue item");
+}
+
 function queuedRow(rowChoice: WorktreeIntent | null, content: JsonContent) {
   return {
     ...queuedPromptItem(QUEUE_ITEM_ID, content),
+    status: hostState.queuePaused ? ("paused" as const) : ("pending" as const),
     worktreeIntent: rowChoice,
   };
 }

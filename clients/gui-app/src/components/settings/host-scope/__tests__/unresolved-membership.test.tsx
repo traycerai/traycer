@@ -75,7 +75,7 @@ vi.mock("@/hooks/host/use-host-client-for", () => ({
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
   useCloudChatViewerId: () => "",
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
     data: facts.failedEnvironment
       ? undefined

@@ -11,12 +11,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import {
-  QueryClientProvider,
-  defaultScheduler,
-  notifyManager,
-  type QueryClient,
-} from "@tanstack/react-query";
+import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ListTaskLight,
@@ -28,7 +23,6 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { createHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
@@ -57,12 +51,6 @@ import {
   createSynth,
   installSpeech,
 } from "@/components/chat/__tests__/fake-speech-synthesis";
-import {
-  BOT_ID,
-  THREAD_ID,
-  holdThreads,
-  threadSummary,
-} from "@/components/chat/__tests__/thread-reference-chip-support";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -70,7 +58,6 @@ import {
   cloudEpicTasksQueryKey,
 } from "@/lib/cloud-epic-tasks-query";
 import { queryKeys } from "@/lib/query-keys";
-import { botThreadListParams } from "@/hooks/bots/use-bot-thread-list-query";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
@@ -442,306 +429,6 @@ describe.each(ROWS)("task chips in an open epic on %s", (_where, boundary) => {
     expect(spokenAfterPlay(`See ${TASK_ID}.`, boundary, epic)).toBe(
       `See ${TASK_ID}.`,
     );
-  });
-});
-
-describe.each(ROWS)("a held bot thread's chip on %s", (_where, boundary) => {
-  function holdThread(excerpt: string | null): void {
-    holdThreads(queryClient, [threadSummary(THREAD_ID, excerpt)], {
-      botId: BOT_ID,
-      hostId: HOST_ID,
-    });
-  }
-
-  it("speaks the thread, not a task or located agent held under its id", () => {
-    holdThread("Nightly build");
-    holdTasksInList([listTaskLight(THREAD_ID, "Ship the release")]);
-    holdLocatedAnswer(THREAD_ID, referencedAgent({ publicId: THREAD_ID }));
-
-    expect(
-      spokenAfterPlay(
-        `See ${THREAD_ID} and \`${THREAD_ID}\`.`,
-        boundary,
-        emptyEpic(),
-      ),
-    ).toBe("See thread Nightly build and thread Nightly build.");
-  });
-
-  it("speaks only 'thread' for a thread with no excerpt", () => {
-    holdThread(null);
-
-    expect(spokenAfterPlay(`See ${THREAD_ID}.`, boundary, emptyEpic())).toBe(
-      "See thread.",
-    );
-  });
-});
-
-function switchAccount(): void {
-  useAuthStore
-    .getState()
-    .setSignedIn(
-      { userId: "user-other", userName: "O", email: "other@example.com" },
-      { userId: "user-other", username: "O" },
-      [],
-    );
-}
-
-const DEPARTURES = [
-  ["the account is switched", switchAccount],
-  ["the person signs out", () => useAuthStore.getState().setSignedOut()],
-] as const;
-
-const THREAD_LIST_KEY = hostQueryKeys.method(
-  HOST_ID,
-  "bot.thread.list",
-  botThreadListParams(BOT_ID),
-);
-
-/**
- * Keeps the query library's scheduled notifications, so a drawn chip is not
- * redrawn. The returned release delivers them.
- */
-function holdNotifications(): () => void {
-  const held: Array<() => void> = [];
-  notifyManager.setScheduler((notify) => held.push(notify));
-  return () => {
-    notifyManager.setScheduler(defaultScheduler);
-    act(() => held.forEach((notify) => notify()));
-  };
-}
-
-const REFUSAL = new HostRpcError({
-  code: "FORBIDDEN",
-  message: "refused",
-  requestId: "req-1",
-  method: "bot.thread.list",
-  fatalDetails: null,
-});
-
-/** The host answers the held thread list's next read with a lasting refusal. */
-async function refuseThreadList(): Promise<void> {
-  await expect(
-    queryClient.fetchQuery({
-      queryKey: THREAD_LIST_KEY,
-      queryFn: () => Promise.reject(REFUSAL),
-      staleTime: 0,
-    }),
-  ).rejects.toBe(REFUSAL);
-}
-
-describe.each(ROWS)(
-  "a thread held by the outgoing account on %s",
-  (_where, boundary) => {
-    const written = `See ${THREAD_ID}.`;
-
-    function holdThread(excerpt: string): void {
-      holdThreads(queryClient, [threadSummary(THREAD_ID, excerpt)], {
-        botId: BOT_ID,
-        hostId: HOST_ID,
-      });
-    }
-
-    function mount(): void {
-      installSpeech(createSynth([LOCAL_VOICE]));
-      mountReply(written, boundary, null);
-    }
-
-    it.each(DEPARTURES)(
-      "is not spoken by a mounted row once %s",
-      (_how, leave) => {
-        holdThread("Private excerpt");
-        mount();
-
-        const release = holdNotifications();
-        try {
-          act(leave);
-        } finally {
-          release();
-        }
-        expect(document.querySelector("[data-thread-reference]")).toBeNull();
-
-        expect(play(boundary)).toBe(written);
-      },
-    );
-
-    it.each(DEPARTURES)(
-      "is not spoken by a remounted row when %s while unmounted",
-      (_how, leave) => {
-        holdThread("Private excerpt");
-        mount();
-        expect(play(boundary)).toBe("See thread Private excerpt.");
-        cleanup();
-
-        leave();
-        mount();
-
-        expect(play(boundary)).toBe(written);
-      },
-    );
-
-    it("is not spoken when cached and left behind before any row mounted", () => {
-      holdThread("Private excerpt");
-
-      switchAccount();
-      mount();
-
-      expect(play(boundary)).toBe(written);
-    });
-
-    it("gives way to the thread list the incoming account reads", () => {
-      holdThread("Private excerpt");
-      switchAccount();
-      holdThread("Their excerpt");
-      mount();
-
-      expect(play(boundary)).toBe("See thread Their excerpt.");
-    });
-  },
-);
-
-describe.each(ROWS)(
-  "a reply being read on %s when its account goes",
-  (_where, boundary) => {
-    it.each(DEPARTURES)("stops once %s", (_how, leave) => {
-      holdThreads(queryClient, [threadSummary(THREAD_ID, "Private excerpt")], {
-        botId: BOT_ID,
-        hostId: HOST_ID,
-      });
-      const synth = createSynth([LOCAL_VOICE]);
-      installSpeech(synth);
-      mountReply(`First paragraph.\n\nSee ${THREAD_ID}.`, boundary, null);
-      const button = screen.getByTestId("assistant-reply-read-aloud");
-      fireEvent.click(button);
-      expect(synth.spoken.map((utterance) => utterance.text)).toEqual([
-        "First paragraph.",
-      ]);
-      const cancelsBefore = synth.cancelCount();
-
-      act(leave);
-
-      expect(synth.cancelCount()).toBe(cancelsBefore + 1);
-      expect(button.getAttribute("aria-label")).toBe("Read reply aloud");
-      // An engine fires a cancelled utterance's events late.
-      act(() => synth.spoken[0].onend?.());
-      expect(synth.spoken).toHaveLength(1);
-      if (boundary) expect(mocks.request).not.toHaveBeenCalled();
-    });
-  },
-);
-
-describe("a thread chip not yet redrawn", () => {
-  const TOKENS = [THREAD_ID, THREAD_ID.slice(0, 8)];
-
-  /** A drawn row whose chip speaks the held excerpt. */
-  function mountHeldChip(token: string): void {
-    holdThreads(queryClient, [threadSummary(THREAD_ID, "Private excerpt")], {
-      botId: BOT_ID,
-      hostId: HOST_ID,
-    });
-    installSpeech(createSynth([LOCAL_VOICE]));
-    mountReply(`See ${token}.`, false, null);
-    expect(play(false)).toBe("See thread Private excerpt.");
-  }
-
-  function playStaleChip(): string {
-    expect(document.querySelector("[data-thread-reference]")).not.toBeNull();
-    return play(false);
-  }
-
-  it.each(
-    DEPARTURES.flatMap(([how, leave]) =>
-      TOKENS.map((token) => [token, how, leave] as const),
-    ),
-  )("is read as %s, as written, once %s", (token, _how, leave) => {
-    mountHeldChip(token);
-    const release = holdNotifications();
-    try {
-      act(leave);
-
-      expect(playStaleChip()).toBe(`See ${token}.`);
-    } finally {
-      release();
-    }
-  });
-
-  it.each(TOKENS)(
-    "is read as %s, as written, once the host refuses the list",
-    async (token) => {
-      mountHeldChip(token);
-      const release = holdNotifications();
-      try {
-        await refuseThreadList();
-
-        expect(playStaleChip()).toBe(`See ${token}.`);
-      } finally {
-        release();
-      }
-    },
-  );
-
-  it("is read as written when the incoming account holds the same thread", () => {
-    mountHeldChip(THREAD_ID);
-    const release = holdNotifications();
-    try {
-      act(() => {
-        switchAccount();
-        holdThreads(
-          queryClient,
-          [threadSummary(THREAD_ID, "Incoming excerpt")],
-          { botId: BOT_ID, hostId: HOST_ID },
-        );
-      });
-
-      expect(playStaleChip()).toBe(`See ${THREAD_ID}.`);
-    } finally {
-      release();
-    }
-  });
-});
-
-describe("a thread list the window may no longer show", () => {
-  const answer = {
-    threads: [threadSummary(THREAD_ID, "Private excerpt")],
-    trunkCostUsd: null,
-    threadAnchors: null,
-    nextCursor: null,
-    total: 1,
-  };
-
-  function spoken(): string {
-    return spokenAfterPlay(`See ${THREAD_ID}.`, true, null);
-  }
-
-  it("is not spoken after the host refuses it for good", async () => {
-    queryClient.setQueryData(THREAD_LIST_KEY, answer);
-
-    await refuseThreadList();
-
-    expect(spoken()).toBe(`See ${THREAD_ID}.`);
-  });
-
-  /** A read of the list, `during` which something happens before it answers. */
-  async function readThreadList(during: () => void): Promise<void> {
-    const response = Promise.withResolvers<typeof answer>();
-    const read = queryClient.fetchQuery({
-      queryKey: THREAD_LIST_KEY,
-      queryFn: () => response.promise,
-    });
-    during();
-    response.resolve(answer);
-    await read;
-  }
-
-  it("is spoken when its read started and ended under one account", async () => {
-    await readThreadList(() => undefined);
-
-    expect(spoken()).toBe("See thread Private excerpt.");
-  });
-
-  it("is not spoken when its read straddled an account switch", async () => {
-    await readThreadList(switchAccount);
-
-    expect(spoken()).toBe(`See ${THREAD_ID}.`);
   });
 });
 

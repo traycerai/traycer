@@ -4,9 +4,11 @@ import type {
   ChatQueueState,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
+  isWaitingPersonSend,
   queuedPromptMessageIds,
   queuePausedAfterError,
   queueWithoutPersistedPrompts,
+  splitWaitingPersonSends,
 } from "@/components/chat/chat-queue-utils";
 
 const SETTINGS = {
@@ -208,5 +210,220 @@ describe("queuePausedAfterError", () => {
     expect(queuePausedAfterError({ ...queue([]), status: "paused" })).toBe(
       false,
     );
+  });
+});
+
+type PromptItem = Extract<ChatQueuedItem, { kind: "prompt" }>;
+
+/** A person's pending prompt, changed as a case needs. */
+function promptWith(
+  messageId: string,
+  changes: Partial<PromptItem>,
+): PromptItem {
+  return {
+    kind: "prompt",
+    queueItemId: `queue-${messageId}`,
+    messageId,
+    message: { kind: "user", content: CONTENT, browserAnnotations: [] },
+    sender: { type: "user", userId: "owner-1" },
+    settings: SETTINGS,
+    accountContext: { type: "PERSONAL" },
+    sentFromHostId: null,
+    delivery: "next_turn",
+    status: "pending",
+    targetTurnId: null,
+    steerRequest: null,
+    fallbackReason: null,
+    createdAt: 1,
+    updatedAt: 1,
+    ...changes,
+  };
+}
+
+describe("isWaitingPersonSend", () => {
+  function typedBy(
+    messageId: string,
+    changes: Partial<PromptItem>,
+  ): ChatQueuedItem {
+    return promptWith(messageId, changes);
+  }
+
+  it.each(["pending", "steer_requested", "steering", "fallback"] as const)(
+    "is true for a person's typed message that is %s",
+    (status) => {
+      expect(isWaitingPersonSend(typedBy("m", { status }))).toBe(true);
+    },
+  );
+
+  it("is true for a person's message waiting for a safe point in the running turn", () => {
+    expect(
+      isWaitingPersonSend(
+        typedBy("m", {
+          status: "steer_requested",
+          delivery: "same_turn",
+          targetTurnId: "turn-1",
+        }),
+      ),
+    ).toBe(true);
+  });
+
+  it("is true for a fallback with a reason: it is still a person's waiting message", () => {
+    expect(
+      isWaitingPersonSend(
+        typedBy("m", {
+          status: "fallback",
+          fallbackReason: "this agent cannot take a steer",
+        }),
+      ),
+    ).toBe(true);
+  });
+
+  it.each(["paused", "injected"] as const)(
+    "is false for a person's message that is %s",
+    (status) => {
+      expect(isWaitingPersonSend(typedBy("m", { status }))).toBe(false);
+    },
+  );
+
+  it("is false for an agent's message", () => {
+    expect(
+      isWaitingPersonSend(
+        typedBy("m", {
+          sender: {
+            type: "agent",
+            harnessId: "claude",
+            agentId: "agent-1",
+            displayName: "Reviewer",
+            reply: { expectsReply: false },
+            inReplyTo: null,
+          },
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it("is false for a Slack message, which a person did not type here", () => {
+    expect(
+      isWaitingPersonSend(
+        typedBy("m", {
+          message: {
+            kind: "slack",
+            content: CONTENT,
+            author: {
+              displayName: "Sam",
+              slackUserId: "U1",
+              traycerUserId: null,
+            },
+            ts: "1.1",
+            trigger: "mention",
+            followUp: false,
+            omitted: [],
+          },
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it("is false for an agent's message that carries the person's sender but not a typed payload", () => {
+    expect(
+      isWaitingPersonSend(
+        typedBy("m", {
+          message: {
+            kind: "agent",
+            content: CONTENT,
+            fromAgentId: "agent-1",
+            senderTitle: null,
+            senderHarnessId: null,
+            reply: { expectsReply: false },
+          },
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it("is false for a managed command", () => {
+    expect(isWaitingPersonSend(commandItem())).toBe(false);
+  });
+});
+
+describe("splitWaitingPersonSends", () => {
+  function waitingItem(messageId: string, status: "pending" | "fallback") {
+    return promptWith(messageId, { status });
+  }
+
+  const AGENT_ITEM: ChatQueuedItem = promptWith("message-from-agent", {
+    sender: {
+      type: "agent",
+      harnessId: "claude",
+      agentId: "agent-1",
+      displayName: "Reviewer",
+      reply: { expectsReply: false },
+      inReplyTo: null,
+    },
+  });
+  const PAUSED_ITEM: ChatQueuedItem = promptWith("message-paused", {
+    status: "paused",
+  });
+  const INJECTED_ITEM: ChatQueuedItem = promptWith("message-injected", {
+    status: "injected",
+  });
+
+  it("hands the person's waiting messages to the transcript and keeps the rest in the panel", () => {
+    const waiting = waitingItem("message-waiting", "pending");
+    const fallback = waitingItem("message-fallback", "fallback");
+    const input = queue([
+      waiting,
+      AGENT_ITEM,
+      PAUSED_ITEM,
+      commandItem(),
+      INJECTED_ITEM,
+      fallback,
+    ]);
+
+    const split = splitWaitingPersonSends(input, true);
+
+    expect(split.waiting).toEqual([waiting, fallback]);
+    expect(split.panel.items).toEqual([
+      AGENT_ITEM,
+      PAUSED_ITEM,
+      commandItem(),
+      INJECTED_ITEM,
+    ]);
+    expect(split.panel.status).toBe(input.status);
+  });
+
+  it("keeps the whole queue, as the same object, in any other chat", () => {
+    const input = queue([waitingItem("message-waiting", "pending")]);
+
+    const split = splitWaitingPersonSends(input, false);
+
+    expect(split.panel).toBe(input);
+    expect(split.waiting).toEqual([]);
+  });
+
+  it("returns the same queue object when nothing is waiting", () => {
+    const input = queue([AGENT_ITEM, PAUSED_ITEM, commandItem()]);
+
+    const split = splitWaitingPersonSends(input, true);
+
+    expect(split.panel).toBe(input);
+    expect(split.waiting).toEqual([]);
+  });
+
+  it("keeps the order the queue had", () => {
+    const first = waitingItem("message-1", "pending");
+    const second = waitingItem("message-2", "fallback");
+    const third = waitingItem("message-3", "pending");
+
+    const split = splitWaitingPersonSends(
+      queue([first, AGENT_ITEM, second, third]),
+      true,
+    );
+
+    expect(split.waiting.map((item) => item.messageId)).toEqual([
+      "message-1",
+      "message-2",
+      "message-3",
+    ]);
   });
 });

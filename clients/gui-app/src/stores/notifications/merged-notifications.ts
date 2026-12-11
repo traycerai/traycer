@@ -123,8 +123,6 @@ import {
 import { useCountedNotificationSeverities } from "@/stores/notifications/counted-notification-severities-store";
 import {
   formatHostNotificationPresentation,
-  isBotConversationAttention,
-  isBotThreadVerdictNotification,
   parseKnownHostNotificationPayloadForKind,
   type HostNotificationChatStoppedPayload,
   type HostNotificationKnownPayload,
@@ -143,7 +141,10 @@ import {
   secretsNotificationDetail,
   type SecretsNotificationDetail,
 } from "@/lib/notifications/secrets-notification-detail";
-import { isDroppedNotification } from "@/lib/notifications/dropped-notification-kinds";
+import {
+  isBotNotification,
+  isDroppedNotification,
+} from "@/lib/notifications/dropped-notification-kinds";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 export type MergedNotificationSource =
@@ -169,13 +170,6 @@ export interface MergedNotificationRow {
    * expiry), read from its typed payload. Absent or `null` on every other
    * row, and on a secrets row whose payload this build cannot read. */
   readonly secrets?: SecretsNotificationDetail | null;
-  /** A bot's answer to the person, a reply in a thread they follow or a
-   * row that mentions them: Attention's last class while unread. Absent or
-   * `false` on every other row. */
-  readonly botAnswer?: boolean;
-  /** The member who wrote the bot conversation row this notice is about.
-   * Absent or `null` on the bot's own rows and on every other row. */
-  readonly botAuthorUserId?: string | null;
   readonly hostKind: HostNotificationFeedEntry["kind"] | null;
   readonly appLocalKind: AppLocalNotificationEntry["kind"] | null;
   readonly globalEntry: NotificationEntry | null;
@@ -520,7 +514,9 @@ export function useMergedNotificationRows(): ReadonlyArray<MergedNotificationRow
               hostFeedId(id),
             ),
           ),
-        ...plane.otherOrigins.flatMap(otherOriginListedRows),
+        ...plane.otherOrigins.flatMap((origin) =>
+          otherOriginListedRows(origin),
+        ),
         ...appLocalIds.map((id) => rowFromAppLocalEntry(appLocalById[id])),
         ...orderedGlobalEntries.map((entry) => rowFromGlobalEntry(entry)),
         ...Object.values(plane.copyRows)
@@ -764,7 +760,7 @@ function otherOriginListedRows(
 ): ReadonlyArray<MergedNotificationRow> {
   if (origin.reading !== "delta") return [];
   return Object.values(origin.byId)
-    .filter(isShownHostEntry)
+    .filter((entry) => isShownHostEntry(entry))
     .map((entry) =>
       rowFromHostEntryForOrigin(
         entry,
@@ -786,7 +782,7 @@ function otherOriginsContribution(
     if (origin.reading !== "delta") continue;
     const slice = entriesContribution(
       Object.values(origin.byId),
-      isShownHostEntry,
+      isCountedHostEntry,
       counted,
     );
     unread += slice.unread;
@@ -814,6 +810,12 @@ function isShownHostEntry(entry: HostNotificationFeedEntry): boolean {
   return (
     !isAutomaticAgentRecovery(entry) && !isDroppedNotification(entry, null)
   );
+}
+
+/** A host row the merged list shows and counts: a bot's row is listed
+ * uncounted. */
+function isCountedHostEntry(entry: HostNotificationFeedEntry): boolean {
+  return isShownHostEntry(entry) && !isBotNotification(entry);
 }
 
 /**
@@ -845,7 +847,7 @@ function cloudModeContribution(input: {
     copyBase: input.cloudSummary ?? { unread: 0, attention: 0 },
     delta: plane.appliedJoin,
     deltaEntries: [],
-    keep: () => true,
+    keep: (entry) => !isBotNotification(entry),
     counted,
   });
   const others = otherOriginsContribution(plane.otherOrigins, counted);
@@ -867,7 +869,7 @@ function hostPlaneContribution(
   if (plane.reading === "released" && hostSummary !== null) return hostSummary;
   return entriesContribution(
     Object.values(plane.hostById),
-    (entry) => isShownHostEntry(entry) && hostRowsInMergedSet(plane.reading),
+    (entry) => isCountedHostEntry(entry) && hostRowsInMergedSet(plane.reading),
     counted,
   );
 }
@@ -960,15 +962,18 @@ export function useListedNotificationUnreadCounts(): ListedNotificationUnreadCou
   }, [rows]);
 }
 
-/** What the host summary counts for held rows the merged list drops, among
- * the kinds `counted` admits. */
-function droppedHostSummaryContribution(
+/**
+ * What the host summary counts for held rows the bell does not count, among
+ * the kinds `counted` admits: the rows the merged list drops, and the bot rows
+ * it lists uncounted.
+ */
+function uncountedHostSummaryContribution(
   hostById: Readonly<Record<string, HostNotificationFeedEntry>>,
   counted: CountedNotificationSeverities,
 ): NotificationContribution {
   return entriesContribution(
     Object.values(hostById),
-    (entry) => isDroppedNotification(entry, null),
+    (entry) => isDroppedNotification(entry, null) || isBotNotification(entry),
     counted,
   );
 }
@@ -1136,11 +1141,11 @@ function useOtherOriginListedEntry(
 }
 
 /**
- * The host summary less the held rows the merged list drops: the one adjusted
- * host summary behind the bell, the unread count and the Mark-all gate. A
- * host whose protocol hides those kinds already leaves them out of its
- * summary, so nothing is subtracted there; this is the fallback for an older
- * host.
+ * The host summary less the held rows the bell does not count: the one
+ * adjusted host summary behind the bell, the unread count and the Mark-all
+ * gate. A host whose protocol hides the dropped kinds already leaves them out
+ * of its summary, so nothing is subtracted for them there; that part is the
+ * fallback for an older host.
  *
  * With a kind switched off, it is the summary's counts for the kinds
  * `counted` admits (`bySeverity`). A host whose summary has no per-kind
@@ -1157,7 +1162,7 @@ function useShownHostNotificationSummary(
     if (rawHostSummary === null) return null;
     const bySeverity = rawHostSummary.bySeverity;
     if (bySeverity === undefined || !narrowsSeverities(counted)) {
-      const dropped = droppedHostSummaryContribution(
+      const dropped = uncountedHostSummaryContribution(
         hostById,
         EVERY_SEVERITY_COUNTED,
       );
@@ -1176,7 +1181,7 @@ function useShownHostNotificationSummary(
       unread += bySeverity[severity].unread;
       attention += bySeverity[severity].attention;
     }
-    const dropped = droppedHostSummaryContribution(hostById, counted);
+    const dropped = uncountedHostSummaryContribution(hostById, counted);
     return {
       unread: Math.max(0, unread - dropped.unread),
       attention: Math.max(0, attention - dropped.attention),
@@ -1202,7 +1207,7 @@ export function useMergedNotificationUnreadCount(): number {
     () =>
       entriesContribution(
         Object.values(hostById),
-        isShownHostEntry,
+        isCountedHostEntry,
         EVERY_SEVERITY_COUNTED,
       ).unread,
     [hostById],
@@ -1249,8 +1254,8 @@ export type NotificationBellState =
  *
  * Only the kinds switched on in Settings → Alerts on this device count
  * (`useCountedNotificationSeverities`), in every term: a row of a kind that
- * is off is still listed, unread, and lights nothing. A bot's answer follows
- * the switch of its own severity.
+ * is off is still listed, unread, and lights nothing. A bot's row is listed
+ * and never counts.
  */
 export function useNotificationBellState(): NotificationBellState {
   const feedMode = useNotificationFeedMode();
@@ -2941,8 +2946,6 @@ function rowFromHostEntryForOrigin(
     payload: payloadFromHostEntry(entry),
     agentSurface: agentSurfaceFromHostEntry(entry),
     secrets: secretsNotificationDetail(entry.kind, entry.payload),
-    botAnswer: isBotAttention(entry),
-    botAuthorUserId: botConversationAuthorUserId(entry),
     hostKind: entry.kind,
     appLocalKind: null,
     globalEntry: null,
@@ -3031,8 +3034,6 @@ export function rowFromCloudFeedRow(
     payload: payloadFromHostEntry(row.entry),
     agentSurface: agentSurfaceFromHostEntry(row.entry),
     secrets: secretsNotificationDetail(row.entry.kind, row.entry.payload),
-    botAnswer: isBotAttention(row.entry),
-    botAuthorUserId: botConversationAuthorUserId(row.entry),
     hostKind: row.entry.kind,
     appLocalKind: null,
     globalEntry: null,
@@ -3205,7 +3206,7 @@ function agentSurfaceFromHostEntry(
 /**
  * Payload kinds whose row is complete on itself: a rotation, the team rows
  * and the environment rows name secrets, hosts and people, never a chat to
- * open.
+ * open. A bot's rows name a conversation nothing in the app opens.
  */
 const ROW_COMPLETE_PAYLOAD_KINDS = [
   "secret_rotated",
@@ -3223,6 +3224,8 @@ const ROW_COMPLETE_PAYLOAD_KINDS = [
   "team_host_returned",
   "secret_removed",
   "sandbox_notice",
+  "bot_thread_verdict",
+  "bot_conversation",
 ] as const satisfies readonly HostNotificationKnownPayload["kind"][];
 
 type RowCompletePayload = Extract<
@@ -3267,8 +3270,6 @@ function navigationPayloadFromKnown(
   known: HostNotificationKnownPayload,
 ): NotificationPayload | null {
   if (isRowCompletePayload(known) || isUnshownPayload(known)) return null;
-  // A bot's row opens the bot's tab on it, as its push does.
-  if (isBotRowPayload(known)) return navigationPayloadForBotRow(known);
   if (isCollabRowPayload(known)) return navigationPayloadForCollabRow(known);
   switch (known.kind) {
     case "chat":
@@ -3326,33 +3327,6 @@ function navigationPayloadFromKnown(
     case "secret_grant_request":
       return navigationPayloadForSecretsRow(known.epicId, known.chatId);
   }
-}
-
-type BotRowPayload = Extract<
-  HostNotificationKnownPayload,
-  { readonly kind: "bot_thread_verdict" | "bot_conversation" }
->;
-
-function isBotRowPayload(
-  known: HostNotificationKnownPayload,
-): known is BotRowPayload {
-  return (
-    known.kind === "bot_thread_verdict" || known.kind === "bot_conversation"
-  );
-}
-
-function navigationPayloadForBotRow(known: BotRowPayload): NotificationPayload {
-  const verdict = known.kind === "bot_thread_verdict";
-  return {
-    kind: "chat",
-    epicId: known.botId,
-    chatId: verdict ? known.threadId : (known.threadId ?? known.conversationId),
-    bot: {
-      botId: known.botId,
-      threadId: known.threadId,
-      messageId: verdict ? known.replyMessageId : known.messageId,
-    },
-  };
 }
 
 const COLLAB_ROW_PAYLOAD_KINDS = [
@@ -3439,29 +3413,4 @@ function navigationPayloadForChatStopped(
   };
 }
 
-function botConversationAuthorUserId(entry: {
-  readonly kind: HostNotificationFeedEntry["kind"];
-  readonly payload: HostNotificationFeedEntry["payload"];
-}): string | null {
-  const known = parseKnownHostNotificationPayloadForKind(
-    entry.kind,
-    entry.payload,
-  );
-  return known?.kind === "bot_conversation" ? known.authorUserId : null;
-}
-
 const HOST_PAGE_LIMIT = 50;
-
-/**
- * Whether a row is one of a bot's that needs the person: its answer, a reply
- * in a thread they follow, or a row that mentions them, as the hosts'
- * summaries count them.
- */
-function isBotAttention(entry: {
-  readonly kind: string;
-  readonly payload: unknown;
-}): boolean {
-  return (
-    isBotThreadVerdictNotification(entry) || isBotConversationAttention(entry)
-  );
-}

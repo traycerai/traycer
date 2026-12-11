@@ -12,7 +12,7 @@ import {
   FakePrestartClient,
   prestartHostEntry,
 } from "@/lib/epics/__tests__/new-chat-prestart-fixtures";
-import { editorOf } from "@/__tests__/tiptap-editor-of";
+import { editorOf } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
 import { putOnlyRequester } from "@/lib/composer/__tests__/file-attachment-fixtures";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";

@@ -4,7 +4,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import { createElement } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { afterEach, expect, it, vi } from "vitest";
-import { editorOf } from "@/__tests__/tiptap-editor-of";
+import { editorOf } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 import {

@@ -6,10 +6,6 @@ vi.mock("@/components/auth/auth-landing-page", () => ({
   AuthLandingPage: () => <div data-testid="auth-landing-stub">auth</div>,
 }));
 
-vi.mock("@/components/home/home-page", () => ({
-  HomePage: () => <div data-testid="home-page-stub">home</div>,
-}));
-
 import { RootLandingPage } from "@/components/layout/root-landing-page";
 
 describe("RootLandingPage", () => {
@@ -26,7 +22,6 @@ describe("RootLandingPage", () => {
     render(<RootLandingPage />);
 
     expect(screen.queryByTestId("auth-landing-stub")).not.toBeNull();
-    expect(screen.queryByTestId("home-page-stub")).toBeNull();
   });
 
   it("keeps the auth landing page visible while an auth attempt is in flight", () => {
@@ -35,10 +30,9 @@ describe("RootLandingPage", () => {
     render(<RootLandingPage />);
 
     expect(screen.queryByTestId("auth-landing-stub")).not.toBeNull();
-    expect(screen.queryByTestId("home-page-stub")).toBeNull();
   });
 
-  it("leaves the signed-in landing body to the top-level tab host", () => {
+  it("draws nothing itself once signed in: the landing body is the top-level tab host's, with no page of its own", () => {
     useAuthStore.getState().setSignedIn(
       {
         userId: "test-user",
@@ -49,9 +43,10 @@ describe("RootLandingPage", () => {
       [],
     );
 
-    render(<RootLandingPage />);
+    const { container } = render(<RootLandingPage />);
 
     expect(screen.queryByTestId("auth-landing-stub")).toBeNull();
-    expect(screen.queryByTestId("home-page-stub")).toBeNull();
+    expect(container.childElementCount).toBe(0);
+    expect(container.textContent).toBe("");
   });
 });

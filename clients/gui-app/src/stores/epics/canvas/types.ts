@@ -489,6 +489,12 @@ export interface SnapshotDiffTileRef {
   readonly type: typeof TILE_KIND_SNAPSHOT_DIFF;
   readonly name: string;
   readonly hostId: string;
+  /**
+   * The host the chat lives on, when the diff reads it from another: the
+   * diff of a published copy the pool serves. The chat's migration reason is
+   * this host's. Absent when it is `hostId`.
+   */
+  readonly chatHostId?: string;
   readonly diff: SnapshotDiffTilePayload;
   readonly view: GitDiffTileViewState;
 }

@@ -141,6 +141,10 @@ export const RPC_ERROR_CODES = [
   // No move waiting, or the request names another target. The app draws its own
   // line, so no message text is contract. Same additive degrade as E_INVALID_ARGUMENT.
   "E_MOVE_NOT_AWAITING",
+  // The cloud allowed a write and saved nothing: nothing changed, and the
+  // same request may be sent again. The app draws its own line, so no message
+  // text is contract. Same additive degrade as E_INVALID_ARGUMENT.
+  "E_WRITE_NOT_APPLIED",
   // A keyed unary was refused before resolver dispatch because the bounded
   // replay cache had no safe slot. The command definitely did not run and may
   // retry with the SAME key once capacity returns. This meaning is part of the
@@ -400,6 +404,25 @@ export const RPC_ERROR_CODES = [
   // The cloud copy is no longer the one the host dropped: the chat was
   // continued on another host, whose copy is the latest.
   "CHAT_EVICTED_HEAD_MOVED",
+  // The task's chat store on the host cannot hold what the write carries (a
+  // thread origin, an appearance, a memory) until it steps up to the format
+  // that has room for it. Nothing was written. Additive, as above.
+  "CHAT_STORE_FEATURE_UNAVAILABLE",
+  // A create the task's chat file cannot hold while it is still being
+  // updated: a thread, or a chat under a parent. Nothing was created; it can
+  // start once the task's chats finish updating. Additive, as above.
+  "TASK_UPDATING",
+  // ─── A person's write to a chat that is closed to people ────────────────
+  //
+  // `agent.sendMessage` from a person's own sign-in, refused with the same
+  // codes and sentences the chat stream's ack carries for the same chat:
+  // an agent's chat (people talk to its bot), a chat whose host is still
+  // updating it, and one its host could not check. Nothing was written.
+  // Additive, as above: a client that predates them narrows each to
+  // RPC_ERROR and keeps the sentence.
+  "AGENT_CHAT_READ_ONLY",
+  "CHAT_BEING_UPDATED",
+  "CHAT_NOT_CHECKED",
 ] as const;
 
 export type RpcErrorCode = (typeof RPC_ERROR_CODES)[number];

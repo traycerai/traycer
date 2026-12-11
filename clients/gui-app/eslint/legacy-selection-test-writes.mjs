@@ -113,12 +113,12 @@ export const legacySelectionTestWrites = [
   "src/hooks/bots/__tests__/bot-subscription-one-stream-per-host.test.tsx",
   // Seeds the window host for Tracy placement tests.
   "src/hooks/bots/__tests__/tracy-place-test-fixture.ts",
-  // Seeds the answering peer for host environment bindings.
-  "src/hooks/bots/__tests__/use-host-environment-bindings-query.test.tsx",
   // Projects the suite's existing engine output and resets it.
   "src/hooks/chats/__tests__/use-owner-sandbox-opens-live.test.tsx",
   // Seeds the host for workspace root mentions.
   "src/hooks/composer/__tests__/use-workspace-mention-roots.test.tsx",
+  // Seeds the answering peer for host environment bindings.
+  "src/hooks/environment/__tests__/use-host-environment-bindings-query.test.tsx",
   // Injects owner leases for batch Delete routing.
   "src/hooks/epic/__tests__/use-epic-batch-delete-owner-gone.test.tsx",
   // Injects owner leases for chat archive routing.

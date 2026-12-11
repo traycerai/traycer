@@ -8,6 +8,11 @@ import {
   within,
 } from "@testing-library/react";
 import { readStagedWorktreeIntent } from "@/stores/worktree/worktree-intent-staging-store";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import type {
+  ChatRecordSummaryV17,
+  ChatRecordSummaryV110,
+} from "@traycer/protocol/host/epic/chat-records";
 import {
   selectorCapture,
   submitCapture,
@@ -22,6 +27,7 @@ import {
   hostState,
   emitChatSnapshot,
   resetQueueEditTileTest,
+  chatIsClassic,
   cleanUpQueueEditTileTest,
   renderChatTile,
   waitForChatTileLoaded,
@@ -39,10 +45,48 @@ import {
   queueEditFrames,
   toastTitles,
   BEGUN_DIALOG,
+  CHAT_ARTIFACT,
+  EPIC_ID,
 } from "./chat-tile-queue-edit-harness";
 
-beforeEach(resetQueueEditTileTest);
+beforeEach(() => {
+  resetQueueEditTileTest();
+  // A queued message is a row of the queue panel, with Edit, in a chat that is
+  // not a bot's or a thread's; a bot's chat draws it as a sent message.
+  chatIsClassic(true);
+});
 afterEach(cleanUpQueueEditTileTest);
+
+/** The chat's record, labelled an agent's, as the migration publishes it. */
+function labelAgent(): void {
+  const record: ChatRecordSummaryV17 & Pick<ChatRecordSummaryV110, "chatKind"> =
+    {
+      chatId: CHAT_ARTIFACT.id,
+      ownerUserId: "owner-1",
+      originHostId: CHAT_ARTIFACT.hostId,
+      title: CHAT_ARTIFACT.name,
+      isTitleEditedByUser: false,
+      parentChatId: null,
+      createdAt: 0,
+      updatedAt: 0,
+      archived: false,
+      archivedAt: null,
+      runSettingsSummary: null,
+      revision: 2,
+      visibility: "private",
+      origin: "own",
+      docResident: false,
+      head: null,
+      evicted: false,
+      pendingMove: false,
+      chatKind: "agent",
+    };
+  const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
+  if (handle === null) throw new Error("expected live epic handle");
+  act(() => {
+    handle.store.getState().applyChatRecords([record], null);
+  });
+}
 
 describe("chat-tile saving a queued message's folders while a chat shell runs where the chat is bound", () => {
   it("asks before a Save that moves a folder off the worktree a shell runs in, and says Save", async () => {
@@ -127,6 +171,23 @@ describe("chat-tile saving a queued message's folders while a chat shell runs wh
       worktreeIntent: LOCAL_PICK,
     });
     expect(screen.queryByTestId("queue-edit-draft-pill")).toBeNull();
+  });
+
+  it("saves nothing from a dialog armed before the chat was labelled an agent's, and says why", async () => {
+    await editRow(null, [SHELL_UNDER_A]);
+    pickInEdit(LOCAL_PICK);
+    void saveEdit(submitCapture.onSubmitMessage);
+    await screen.findByTestId("teardown-commit-dialog");
+
+    labelAgent();
+    const toastsBefore = toastTitles().length;
+    fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
+
+    expect(queueEditFrames()).toHaveLength(0);
+    expect(screen.getByTestId("teardown-commit-dialog")).toBeTruthy();
+    expect(toastTitles().slice(toastsBefore)).toContain(
+      "Agents take their work from their bot. Message the bot instead.",
+    );
   });
 
   it("closes the dialog on its own and saves nothing when the message begins, though the queue still lists it", async () => {

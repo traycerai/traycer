@@ -499,8 +499,26 @@ function openSeededStore(
   return handle;
 }
 
+/**
+ * The task's chats, each stating its kind, as a labelled chat does: a chat
+ * with no kind and no update result is read-only until its host has checked
+ * it, and its row says so, which is not what these cases are about.
+ */
 function createSession(): OpenedStoreForTest {
-  return openSeededStore(seedDoc(), null);
+  const handle = openSeededStore(seedDoc(), null);
+  const { chats } = handle.store.getState();
+  handle.store.setState({
+    chats: {
+      ...chats,
+      byId: Object.fromEntries(
+        Object.entries(chats.byId).map(([id, chat]) => [
+          id,
+          { ...chat, chatKind: "bot" as const },
+        ]),
+      ),
+    },
+  });
+  return handle;
 }
 
 function createArtifactSession(ticketStatus: number): OpenedStoreForTest {

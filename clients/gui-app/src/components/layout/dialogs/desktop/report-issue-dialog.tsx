@@ -110,14 +110,12 @@ type ReportIssueScreen = "capture" | "confirmed" | "preview" | "opened";
 const ROUTE_TEMPLATE_LABELS: Readonly<
   Record<FileRouteTypes["fullPaths"], string>
 > = {
-  "/": "Start page",
+  "/": "New task",
   "/epics": "Task list",
   "/epics/": "Task list",
   "/epics/$epicId/$tabId": "Task tab",
   "/draft/new": "New agent draft",
   "/draft/$draftId": "Agent draft",
-  "/bot/": "Tracy",
-  "/bot/$botId": "Bot",
   "/sample-workspace": "Sample workspace",
   "/home": "Home",
   "/onboarding": "Onboarding",

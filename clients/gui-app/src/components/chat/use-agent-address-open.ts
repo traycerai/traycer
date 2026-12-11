@@ -26,7 +26,6 @@ import { readChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
 import { openTileHit } from "@/lib/canvas/tile-open/resolve-tile-open";
-import { useTracyTranscriptOrigin } from "@/components/bots/tracy-transcript-origin-context";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import { useAgentReferenceReask } from "@/hooks/agent/use-agent-reference-query";
 import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
@@ -80,7 +79,6 @@ import {
   navigateToTabIntent,
   openOrFocusEpicIntent,
 } from "@/lib/tab-navigation";
-import { fromTracyTranscript } from "@/lib/tab-navigation/intents";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -267,7 +265,6 @@ export function useAgentAddressOpen(args: {
   const { openTileReportingPlacement } = useEpicTileNavigation();
   const navigate = useNavigate();
   const navigateNested = useEpicNestedFocusNavigation();
-  const tracyOrigin = useTracyTranscriptOrigin();
   const readiness = useReactiveHostReadiness(hostClient);
   const servingWitness = use(ChatServingWitnessContext);
   const settleSharedSessionAttempt = useSharedSessionAttempt();
@@ -546,19 +543,16 @@ export function useAgentAddressOpen(args: {
             // it lands on asks again and opens by what it is told.
             navigateToTabIntent(
               navigate,
-              fromTracyTranscript(
-                openOrFocusEpicIntent({
-                  epicId: verdict.agent.identity.taskId,
-                  focus: {
-                    focusedAt: Date.now(),
-                    focusArtifactId: undefined,
-                    focusAgentPublicId: verdict.publicId,
-                    focusThreadId: undefined,
-                    migrationSource: undefined,
-                  },
-                }),
-                tracyOrigin,
-              ),
+              openOrFocusEpicIntent({
+                epicId: verdict.agent.identity.taskId,
+                focus: {
+                  focusedAt: Date.now(),
+                  focusArtifactId: undefined,
+                  focusAgentPublicId: verdict.publicId,
+                  focusThreadId: undefined,
+                  migrationSource: undefined,
+                },
+              }),
               undefined,
             );
             return;
@@ -830,7 +824,6 @@ export function useAgentAddressOpen(args: {
       openTileReportingPlacement,
       navigate,
       navigateNested,
-      tracyOrigin,
     ],
   );
 }

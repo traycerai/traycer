@@ -131,12 +131,15 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
         : undefined,
   }),
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/bots/use-environment-list-query")
-  >()),
-  useEnvironmentListQuery: () => ({ data: fixture.environments }),
-}));
+vi.mock(
+  "@/hooks/environment/use-environment-list-query",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/environment/use-environment-list-query")
+    >()),
+    useEnvironmentListQuery: () => ({ data: fixture.environments }),
+  }),
+);
 vi.mock(
   "@/components/settings/personal/personal-page-context",
   async (importOriginal) => {

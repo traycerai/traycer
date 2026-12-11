@@ -1194,6 +1194,8 @@ export const HOST_METHOD_POLL_TABLE = {
   },
   // Pinning changes a task's persisted ordering preference.
   "epic.setPinned": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
+  "epic.setTaskKind": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
+  "courier.lastSends": { ...LATEST_SCHEDULING, poll: null },
   "epic.getTaskContexts": { ...LATEST_SCHEDULING, poll: null },
   // Creating an epic persists a new collaboration root.
   "epic.create": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
@@ -1394,6 +1396,18 @@ export const HOST_METHOD_POLL_TABLE = {
       resetLaneIds: NO_RESET_LANES,
     }),
   },
+  // Setting a chat's appearance persists it (optional host capability).
+  "epic.setChatAppearance": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  // Setting a chat's memory persists it (optional host capability).
+  "epic.setChatMemory": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // Archiving a chat or terminal-agent record persists its archived flag
   // (optional host capability).
   "epic.setChatArchived": {
@@ -1440,6 +1454,13 @@ export const HOST_METHOD_POLL_TABLE = {
   // exists yet (the read cutover wires it), and this entry is here because the
   // table must exactly match the registry.
   "epic.retryMigration": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  // Try again on the chat migration. Overlapping calls already join one run
+  // on the host, so the client queues rather than coalesces; never polled.
+  "epic.retryChatMigration": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
@@ -1671,6 +1692,12 @@ export const HOST_METHOD_POLL_TABLE = {
     ...LATEST_SCHEDULING,
     poll: null,
   },
+  // A chat's memory moves only when its owner edits it, and the edit
+  // invalidates this key.
+  "epic.getChatMemory": {
+    ...LATEST_SCHEDULING,
+    poll: null,
+  },
   // The publisher's own convergence sweep is 30s, so a 45s local read is
   // responsive without asking faster than the underlying state can change.
   "epic.chatBackupStatus": {
@@ -1692,135 +1719,6 @@ export const HOST_METHOD_POLL_TABLE = {
   "drafts.upsert": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "drafts.delete": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "drafts.retract": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
-  // `bot.*` (Tracy Bots): cloud-backed reads and writes. The reads take the
-  // latest caller like every other cloud list. `fifo` on the mutations only
-  // stops two identical calls (same method, same params) from coalescing into
-  // one; it orders nothing across different params, as the drafts note above
-  // says - the cloud's own row versioning (`host_epoch`, owner-bound updates)
-  // decides between two mutations of one bot. No polling: `bot.subscribe`
-  // carries changes, and the list query is refetched by the mutation hooks
-  // that change it.
-  "bot.create": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
-  "bot.list": { ...LATEST_SCHEDULING, poll: null },
-  "bot.read": { ...LATEST_SCHEDULING, poll: null },
-  "bot.notificationLevel.read": { ...LATEST_SCHEDULING, poll: null },
-  "bot.notificationLevel.set": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  "bot.threadFollow.read": { ...LATEST_SCHEDULING, poll: null },
-  "bot.threadFollow.set": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  // A bot's read cursors and newest rows drive the sidebar's bold, so a read
-  // on another device clears it here within one interval while the window is
-  // visible.
-  "bot.readCursor.read": {
-    ...LATEST_SCHEDULING,
-    poll: { kind: "fixed", intervalMs: 30 * SECOND_MS },
-  },
-  "bot.readCursor.advance": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  "bot.updateTitle": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
-  "bot.updateRunSettings": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  "bot.updateDirective": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  "bot.updateReplyMode": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  "bot.updateAppearance": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  "bot.delete": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
-  "bot.claimAuthority": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  // Opening a bot may claim it onto this host: `fifo`, like the claim
-  // itself, so two opens are never coalesced into one answer that was decided
-  // before the other's claim.
-  "bot.open": {
-    mode: "fifo",
-    joinResponseTimeoutMs: BOT_OPEN_RESPONSE_TIMEOUT_MS,
-    poll: null,
-  },
-  // The conversation list is a cloud list like `bot.list`. A send is a
-  // mutation that mints a request: `fifo` keeps two identical sends from
-  // coalescing into one message - a post, or a reply whose `threadId` names
-  // the thread; the same text into two threads is two params, never joined.
-  "bot.conversation.list": { ...LATEST_SCHEDULING, poll: null },
-  // A search box's read: only the newest query's answer is shown.
-  "bot.conversation.search": { ...LATEST_SCHEDULING, poll: null },
-  "bot.conversation.send": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  // A member's answer or decision from a surface card: each action is the
-  // person's own, sent in order and never joined with another.
-  "bot.surface.act": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  // A read of the bound host's thread records, never polled: the bot's
-  // `bot.subscribe` snapshot moves `conversationsRevision` on every row
-  // written there, and the subscription reads the listing again then.
-  "bot.thread.list": { ...LATEST_SCHEDULING, poll: null },
-  // A bot's turns behind the replies, posts and check-ins a view shows
-  // (T86): read when those rows change, and again when the bot's activity
-  // says a turn settled.
-  "bot.turn.locate": { ...LATEST_SCHEDULING, poll: null },
-  // A member's actions on the bot's automations and notification watches
-  // from the Activity page (T92): each writes the bound host's records, so
-  // they queue.
-  "bot.task.runNow": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
-  "bot.task.setPaused": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  "bot.task.stop": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
-  "bot.notifications.stop": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  // A team's onboarding (T48): the read is refetched when its card mounts or
-  // a choice or completion lands; the two writes persist, so they queue.
-  // Opt-in polling (`poll: true`) from a team's setup channel only, while it
-  // is on screen and the setup still needs a host: a bot created under
-  // the team host's own context rings no other host's bot list, so this is
-  // how a member watching the setup sees it go live.
-  "bot.onboarding.read": { ...LATEST_SCHEDULING, poll: ON_SCREEN_FIXED_POLL },
-  "bot.onboarding.choose": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  "bot.onboarding.complete": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
   // Unary byte channel, same posture as `epic.readChatAttachment` - but the
   // only one of the drafts methods whose BODY is megabytes rather than KB, so
   // it is also the only one that declares a budget. The value is declared once
@@ -3017,11 +2915,6 @@ export const HOST_METHOD_POLL_TABLE = {
   "environment.members": {
     ...LATEST_SCHEDULING,
     poll: CONFIGURATION_READ_POLL,
-  },
-  "environment.setMainBot": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
   },
   "diagnostics.logs.list": { ...LATEST_SCHEDULING, poll: null },
   "diagnostics.logs.tail": { ...LATEST_SCHEDULING, poll: null },

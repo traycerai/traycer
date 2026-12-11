@@ -13,6 +13,15 @@ export function hrefPathname(href: string): string {
   return boundary === -1 ? href : href.slice(0, boundary);
 }
 
+/**
+ * Whether `href` is `/bot` or under it: saved history and old links can name
+ * it, but the router has no such route.
+ */
+export function isRetiredRouteHref(href: string): boolean {
+  const pathname = hrefPathname(href);
+  return pathname === "/bot" || pathname.startsWith("/bot/");
+}
+
 export function draftRoute(draftId: string): NavigateOptions {
   return {
     to: "/draft/$draftId",
@@ -32,54 +41,6 @@ export function readDraftIdFromPath(pathname: string): string | null {
   } catch {
     return null;
   }
-}
-
-const TRACY_PATH = "/bot";
-
-/**
- * The Tracy surface's route: the selected channel's `/bot/{botId}`, or `/bot`
- * for the surface with no channel. Never a placeholder bot id.
- */
-export function tracyRoute(botId: string | null): NavigateOptions {
-  return botId === null
-    ? { to: "/bot" }
-    : { to: "/bot/$botId", params: { botId } };
-}
-
-export function tracyPathname(botId: string | null): string {
-  return botId === null
-    ? TRACY_PATH
-    : `${TRACY_PATH}/${encodeURIComponent(botId)}`;
-}
-
-const BOT_ROUTE_RE = /^\/bot\/([^/]+)\/?$/;
-
-/**
- * Extract the bot id from a pathname if it matches `/bot/:botId`. Returns
- * `null` for any other route. The one parser every bot-route reader shares -
- * the navigation controller, desktop persistence and the kind module - so a
- * route-shape change cannot land in one of them and miss the rest.
- */
-export function readBotIdFromPath(pathname: string): string | null {
-  const match = BOT_ROUTE_RE.exec(pathname);
-  if (match === null) return null;
-  try {
-    return decodeURIComponent(match[1]);
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Whether `pathname` is one of the Tracy surface's: `/bot`, or a channel's
- * `/bot/{botId}`. A deeper or malformed `/bot/...` path is not.
- */
-export function isTracyPath(pathname: string): boolean {
-  return (
-    pathname === TRACY_PATH ||
-    pathname === `${TRACY_PATH}/` ||
-    readBotIdFromPath(pathname) !== null
-  );
 }
 
 const DEFAULT_EPIC_SEARCH = {

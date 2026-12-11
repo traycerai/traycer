@@ -8,8 +8,8 @@ import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   useEnvironmentHostLists,
   type EnvironmentHostLists,
-} from "@/hooks/bots/use-environment-host-lists-query";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+} from "@/hooks/environment/use-environment-host-lists-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { useHostQuery } from "@/hooks/host/use-host-query";

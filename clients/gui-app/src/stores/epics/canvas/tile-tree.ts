@@ -16,6 +16,13 @@ import { MAX_TREE_DEPTH, MIN_SPLIT_SIZE } from "./tile-tree-constants";
 
 export type SplitDirection = "horizontal" | "vertical";
 
+/**
+ * What a pane is for when the task canvas distinguishes its bot chats from
+ * the threads beside them. Absent on every pane a saved layout already had:
+ * those stay free-form tiles.
+ */
+export type TilePaneRole = "bots" | "threads";
+
 /** Edge drop positions; "center" routes to move-into-pane, not split. */
 export type EdgeDropPosition = "left" | "right" | "top" | "bottom";
 
@@ -32,6 +39,20 @@ export interface TilePane {
   readonly activeTabId: string | null;
   readonly previewTabId: string | null;
   readonly activationHistory: ReadonlyArray<string>;
+  /**
+   * `bots` holds the task's bot chats. `threads` holds threads, child
+   * agents, and panel opens. Absent means a free-form pane: a saved layout
+   * from before the distinction, or a tile split out of one.
+   */
+  readonly role?: TilePaneRole;
+  /**
+   * The empty opener pane put up for a tab that had no layout, which the
+   * task's landing may still fill once its records arrive. Saved with the
+   * layout, so a reload before then still lands; taken off for good once the
+   * pane holds a tab or shares the canvas, so an empty pane without it is one
+   * the person left empty.
+   */
+  readonly seededOpener?: true;
 }
 
 /**
@@ -235,6 +256,51 @@ export function collectPanes(
   if (root === null) return [];
   if (root.kind === "pane") return [root];
   return root.children.flatMap((child) => collectPanes(child));
+}
+
+/** The first pane stamped with `role`, in tree order. */
+export function findPaneByRole(
+  root: TileLayoutNode | null,
+  role: TilePaneRole,
+): TilePane | null {
+  for (const pane of collectPanes(root)) {
+    if (pane.role === role) return pane;
+  }
+  return null;
+}
+
+/**
+ * The seeded opener pane while it is still the whole canvas and empty: the
+ * landing that has not happened yet. `null` otherwise.
+ */
+export function seededOpenerPaneId(root: TileLayoutNode | null): string | null {
+  if (root?.kind !== "pane" || root.seededOpener !== true) return null;
+  return root.tabInstanceIds.length === 0 ? root.id : null;
+}
+
+/**
+ * Whether `paneId` is the pane whose tab bar carries the task controls.
+ *
+ * That is the bots pane while it has a tab. A threads pane leads only once
+ * every bots tab is gone, so the controls follow the pane that remains.
+ */
+export function paneLeadsTaskChrome(
+  root: TileLayoutNode | null,
+  paneId: string,
+): boolean {
+  const pane = findPaneById(root, paneId);
+  if (pane === null || pane.role === undefined) return false;
+  if (pane.role === "bots") return true;
+  const bots = findPaneByRole(root, "bots");
+  return bots === null || bots.tabInstanceIds.length === 0;
+}
+
+/** Whether the canvas has a pane that is neither bots nor threads. */
+export function canvasHasFreePane(root: TileLayoutNode | null): boolean {
+  for (const pane of collectPanes(root)) {
+    if (pane.role === undefined) return true;
+  }
+  return false;
 }
 
 export function firstPaneId(root: TileLayoutNode): string {
@@ -491,6 +557,101 @@ export function insertPaneAtEdge(
     id: createGroupId(),
     direction,
     children: insertAfter ? [targetNode, newPane] : [newPane, targetNode],
+  };
+  return {
+    root: replaceNodeAtPath(state.root, targetPath, () => newGroup),
+    sizesByGroupId: {
+      ...state.sizesByGroupId,
+      [newGroup.id]: [0.5, 0.5],
+    },
+  };
+}
+
+/** The longest path every one of `paths` starts with. */
+function commonPathPrefix(paths: ReadonlyArray<NodePath>): NodePath {
+  let common = paths[0] ?? [];
+  for (const path of paths) {
+    let length = 0;
+    while (
+      length < common.length &&
+      length < path.length &&
+      common[length] === path[length]
+    ) {
+      length += 1;
+    }
+    common = common.slice(0, length);
+  }
+  return common;
+}
+
+/**
+ * Insert `newPane` to the right of every pane in `paneIds`, as
+ * {@link insertPaneAtEdge} inserts beside one pane. The anchor is the
+ * smallest part of the tree holding them all: inside it when it runs side by
+ * side, after its last child that holds one of them, so the tree stays flat;
+ * otherwise beside it, joining its parent when that runs side by side, or
+ * wrapped with it in a fresh group.
+ *
+ * Returns `null` when a pane is missing or when wrapping would exceed
+ * {@link MAX_TREE_DEPTH}.
+ */
+export function insertPaneRightOfPanes(args: {
+  readonly state: TileTreeState;
+  readonly paneIds: ReadonlyArray<string>;
+  readonly newPane: TilePane;
+  readonly createGroupId: () => string;
+}): InsertPaneAtEdgeResult | null {
+  const { state, paneIds, newPane, createGroupId } = args;
+  const paths: NodePath[] = [];
+  for (const paneId of paneIds) {
+    const path = findPanePath(state.root, paneId);
+    if (path === null) return null;
+    paths.push(path);
+  }
+  if (paths.length === 0) return null;
+  const common = commonPathPrefix(paths);
+  const ancestor = getNodeAtPath(state.root, common);
+  const targetPath =
+    ancestor.kind === "group" && ancestor.direction === "horizontal"
+      ? [...common, Math.max(...paths.map((path) => path[common.length]))]
+      : common;
+
+  const parentPath = targetPath.slice(0, -1);
+  const targetIndex = targetPath[targetPath.length - 1] ?? 0;
+  const parentNode =
+    targetPath.length > 0 ? getNodeAtPath(state.root, parentPath) : null;
+  if (
+    parentNode !== null &&
+    parentNode.kind === "group" &&
+    parentNode.direction === "horizontal"
+  ) {
+    const parentSizes = sizesForGroup(state.sizesByGroupId, parentNode);
+    const targetSize =
+      parentSizes[targetIndex] ?? 1 / parentNode.children.length;
+    const nextSizesList = [...parentSizes];
+    nextSizesList.splice(targetIndex + 1, 0, targetSize / 2);
+    nextSizesList[targetIndex] = targetSize / 2;
+    const nextChildren = [...parentNode.children];
+    nextChildren.splice(targetIndex + 1, 0, newPane);
+    const nextParent: TileGroup = { ...parentNode, children: nextChildren };
+    return {
+      root: replaceNodeAtPath(state.root, parentPath, () => nextParent),
+      sizesByGroupId: {
+        ...state.sizesByGroupId,
+        [parentNode.id]: normalizeSizes(nextSizesList, nextChildren.length),
+      },
+    };
+  }
+
+  const targetNode = getNodeAtPath(state.root, targetPath);
+  if (targetPath.length + 1 + getTreeDepth(targetNode) > MAX_TREE_DEPTH) {
+    return null;
+  }
+  const newGroup: TileGroup = {
+    kind: "group",
+    id: createGroupId(),
+    direction: "horizontal",
+    children: [targetNode, newPane],
   };
   return {
     root: replaceNodeAtPath(state.root, targetPath, () => newGroup),

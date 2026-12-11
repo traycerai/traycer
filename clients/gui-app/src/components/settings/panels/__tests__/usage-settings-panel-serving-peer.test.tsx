@@ -53,6 +53,7 @@ vi.mock("@/hooks/host/use-addressable-host-id", async () => {
 });
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
   useCloudChatViewerId: () => "user-usage",
+  useCloudChatHasCloudAuthorization: () => true,
 }));
 // The name directory the panel joins host ids against.
 vi.mock("@/components/settings/host-scope/use-host-scope", () => {
@@ -64,7 +65,7 @@ vi.mock("@/components/settings/host-scope/use-host-scope", () => {
   return { useAccountHostScope: useHostScope };
 });
 // The owner default is read from the person's environments.
-vi.mock("@/hooks/bots/use-environment-list-query", async () => {
+vi.mock("@/hooks/environment/use-environment-list-query", async () => {
   const { ENVIRONMENTS: environments } =
     await import("@/components/usage-analytics/__tests__/usage-summary-fixtures");
   return {
@@ -76,7 +77,7 @@ vi.mock("@/hooks/bots/use-environment-list-query", async () => {
     }),
   };
 });
-vi.mock("@/hooks/bots/use-environment-host-lists-query", () => ({
+vi.mock("@/hooks/environment/use-environment-host-lists-query", () => ({
   useEnvironmentHostLists: () => ({
     hostsByEnvironmentId: new Map(),
     failedEnvironmentIds: new Set(),

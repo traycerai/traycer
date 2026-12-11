@@ -12,19 +12,22 @@ import {
   subscribeNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { EnvironmentListResponse } from "@traycer/protocol/host/environment/contracts";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { toastFromHostError } from "@/lib/host-error-toast";
+import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
 import { chatContinueMutationKeys, hostQueryKeys } from "@/lib/query-keys";
 import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import { chatNoun } from "@/lib/display-title";
 
 const CONTINUE_METHOD = "chat.continueHere";
 
@@ -178,6 +181,7 @@ export function useChatContinueHere(args: {
   const queryClient = useQueryClient();
   const eligible = targetHostId !== null && sourceIsRemoved(sourceEntry);
   const { epicId, chatId, name, fallback } = args;
+  const noun = chatNoun(useChatTitleKind(chatId));
   const mutation = useHostMutation({
     client: targetClient,
     method: "chat.continueHere",
@@ -193,7 +197,17 @@ export function useChatContinueHere(args: {
           fallback();
           return;
         }
-        toastFromHostError(error, "Couldn't continue this agent here.");
+        // The target refuses before the chat moves when its store cannot keep
+        // the chat's kind or thread: the chat stays where it was.
+        if (error.code === "CHAT_STORE_FEATURE_UNAVAILABLE") {
+          toast(`This ${noun} can't continue here yet.`);
+          return;
+        }
+        if (error.code === "TASK_UPDATING") {
+          toast(TASK_UPDATING_MESSAGE);
+          return;
+        }
+        toastFromHostError(error, `Couldn't continue this ${noun} here.`);
       },
     },
   });
@@ -212,11 +226,11 @@ export function useChatContinueHere(args: {
               return;
             }
             if (answer.reason === "source-live") {
-              toast("This agent's sandbox still exists. Resume it instead.");
+              toast(`This ${noun}'s sandbox still exists. Resume it instead.`);
               return;
             }
             if (answer.reason === "never-published") {
-              toast("This agent has nothing saved to continue from.");
+              toast(`This ${noun} has nothing saved to continue from.`);
               return;
             }
           }
@@ -257,6 +271,7 @@ export function useChatContinueHere(args: {
     epicId,
     chatId,
     name,
+    noun,
   ]);
   return { eligible, targetLabel, continueHere, continuing: isPending };
 }

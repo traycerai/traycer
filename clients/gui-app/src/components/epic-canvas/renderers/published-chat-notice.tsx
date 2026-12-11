@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import type { CloudChatTranscriptState } from "@/lib/chats/cloud-chat-transcript-state";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { chatNoun } from "@/lib/display-title";
 
 /**
  * What a published chat shows when there is no transcript to show.
@@ -16,6 +18,8 @@ import type { CloudChatTranscriptState } from "@/lib/chats/cloud-chat-transcript
 export interface PublishedChatNoticeProps {
   readonly state: CloudChatTranscriptState;
   readonly ownerLabel: string;
+  /** The chat's kind, which the notice names it by ("this bot"). */
+  readonly chatKind: ChatTitleKind;
   /** Resolved refusal copy, when the read settled on a refusal. */
   readonly refusal: { readonly title: string; readonly body: string } | null;
 }
@@ -58,7 +62,7 @@ function describe(props: PublishedChatNoticeProps): {
   if (props.state.kind === "failed") {
     return {
       title: "Could not reach the cloud",
-      body: "The published copy could not be fetched. Check your connection and reopen this agent.",
+      body: `The published copy could not be fetched. Check your connection and reopen this ${chatNoun(props.chatKind)}.`,
     };
   }
   if (props.state.kind === "unauthorized") {
@@ -76,7 +80,7 @@ function describe(props: PublishedChatNoticeProps): {
   // `ready` is the whole point of the surface - so this is the refusal arm
   // whose outcome produced no copy the reader can act on.
   return {
-    title: "This agent has no published copy yet",
-    body: `${props.ownerLabel} has not published this agent, so there is nothing to read from here.`,
+    title: `This ${chatNoun(props.chatKind)} has no published copy yet`,
+    body: `${props.ownerLabel} has not published this ${chatNoun(props.chatKind)}, so there is nothing to read from here.`,
   };
 }

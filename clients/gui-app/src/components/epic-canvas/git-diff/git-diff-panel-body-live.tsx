@@ -62,6 +62,8 @@ import { WorkspacePickerWithOpener } from "@/components/worktree/workspace-picke
 import { WorktreePickerHostSection } from "@/components/worktree/worktree-picker-host-section";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { useEpicNodeHostIds } from "@/hooks/epic/use-epic-node-host-ids";
+import { namesHostOutsideSurface } from "@/components/epics/sweep-host-model";
 import { CapabilityGate } from "./capability-gate";
 import { GitDiffPanelInlineActions } from "./git-diff-panel-actions";
 import { DiffLoadingSkeleton } from "./diff-loading-skeleton";
@@ -369,6 +371,23 @@ export function GitDiffPanelBodyLive(
 
   const resolvedHostEntry = useHostDirectoryEntryForHostId(pin.resolvedHostId);
 
+  // With nothing to diff, the header's picker has nothing to offer while the
+  // panel follows its default host and no agent of the task runs elsewhere:
+  // its list is empty, and its host section would only move the panel off
+  // the task's own machine. It stays while the panel is pinned (the pin may
+  // be what emptied it, and the host section is the way back), while agents
+  // run on another host, and on a phone, where the header also holds the
+  // overflow menu.
+  const nodeHostIds = useEpicNodeHostIds();
+  const isMobileViewport = useIsMobileViewport();
+  const emptyStateStandsAlone =
+    !pin.isPinned &&
+    !isMobileViewport &&
+    !namesHostOutsideSurface({
+      hostIds: nodeHostIds,
+      surfaceHostId: pin.resolvedHostId,
+    });
+
   // Rendered UNCONDITIONALLY, as `ResourceMonitorPopover` is and for the same
   // reason: mounting the provider only when a pinned binding exists changes
   // the element type at this position the instant a pick resolves, and React
@@ -395,6 +414,7 @@ export function GitDiffPanelBodyLive(
         retryBindings,
         useDefaultHost: canUseDefaultHost ? handleUseDefaultHost : null,
         resolvedHostName: resolvedHostEntry?.label ?? null,
+        emptyStateStandsAlone,
       })}
     </StreamRuntimeContext.Provider>
   );
@@ -418,6 +438,7 @@ function renderGitDiffPanelBody(input: {
   readonly retryBindings: () => Promise<void>;
   readonly useDefaultHost: (() => void) | null;
   readonly resolvedHostName: string | null;
+  readonly emptyStateStandsAlone: boolean;
 }): ReactNode {
   if (
     input.selectedRepo !== null &&
@@ -455,6 +476,9 @@ function renderGitDiffPanelBody(input: {
   // The shared host-option model keeps an indeterminate route selectable: a
   // dial that fails is recoverable where an un-pickable row is not. That only
   // helps while the picker outlives the failure.
+  if (input.emptyStateStandsAlone && hasNothingToDiff(input)) {
+    return <NoGitWorktrees />;
+  }
   return (
     <GitDiffPanelDegraded
       surfaceKey={input.surfaceKey}
@@ -465,6 +489,21 @@ function renderGitDiffPanelBody(input: {
     >
       {degradedGitDiffBody(input)}
     </GitDiffPanelDegraded>
+  );
+}
+
+/** The host answered, and no folder it named is a git folder or still resolving. */
+function hasNothingToDiff(input: {
+  readonly bindingsPending: boolean;
+  readonly bindingsFailure: BindingsFailure | null;
+  readonly gitRows: ReadonlyArray<WorktreeBindingSelectorRowV12>;
+  readonly rows: ReadonlyArray<WorktreeBindingSelectorRowV12>;
+}): boolean {
+  return (
+    !input.bindingsPending &&
+    input.bindingsFailure === null &&
+    input.gitRows.length === 0 &&
+    !input.rows.some(isWorkspaceResolvePending)
   );
 }
 

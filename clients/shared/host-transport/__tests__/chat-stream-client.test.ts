@@ -503,6 +503,7 @@ function makeNoopCallbacks(
     onWorktreeStateChanged: () => undefined,
     onManagedCommandsChanged: () => undefined,
     onHeldUpdatesChanged: () => undefined,
+    onPersonWriteChanged: () => undefined,
     onPortForwardsChanged: () => undefined,
     onThinkingTokens: () => undefined,
     onConnectionStatus: () => undefined,
@@ -690,6 +691,7 @@ describe("ChatStreamClient", () => {
         );
       },
       onThinkingTokens: () => undefined,
+      onPersonWriteChanged: () => undefined,
       onConnectionStatus: () => undefined,
       readSkeletonResume: () => null,
     };
@@ -1408,6 +1410,7 @@ function recordingCallbacks(): {
     onWorktreeStateChanged: () => undefined,
     onManagedCommandsChanged: () => undefined,
     onHeldUpdatesChanged: () => undefined,
+    onPersonWriteChanged: () => undefined,
     onPortForwardsChanged: (frame) => {
       recorded.portForwardSets.push(
         frame.portForwards.map((forward) => forward.forwardId),

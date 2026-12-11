@@ -8,6 +8,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
+import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
+import { chatNoun } from "@/lib/display-title";
 
 /**
  * Shown when the owner stops a chat that has active sub-agents it spawned.
@@ -22,6 +24,7 @@ export function StopChildrenDialog(props: {
   readonly onStopAll: () => void;
   readonly onStopOnlyThis: () => void;
 }) {
+  const noun = chatNoun(useTileChatTitleKind());
   const count = props.agents.length;
   const plural = count === 1 ? "" : "s";
   return (
@@ -38,8 +41,8 @@ export function StopChildrenDialog(props: {
             Also stop {count} sub-agent{plural}?
           </DialogTitle>
           <DialogDescription>
-            This agent has {count} active sub-agent{plural} it started. Stop
-            just this agent, or stop it and everything it delegated to?
+            This {noun} has {count} active sub-agent{plural} it started. Stop
+            just this {noun}, or stop it and everything it delegated to?
           </DialogDescription>
         </DialogHeader>
 
@@ -75,7 +78,7 @@ export function StopChildrenDialog(props: {
             onClick={props.onStopOnlyThis}
             data-testid="stop-children-only-this"
           >
-            Only this agent
+            Only this {noun}
           </Button>
           <Button
             type="button"

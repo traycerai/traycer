@@ -43,6 +43,12 @@ import {
   openSandboxUsage,
   useSandboxUsageNavigation,
 } from "@/stores/sandboxes/sandbox-usage-navigation";
+import {
+  CHAT_TITLE_KIND_LABELS,
+  type ChatTitleKind,
+} from "@/lib/bots-in-tasks/chat-title-kind";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import { displayTitle } from "@/lib/display-title";
 
 interface SandboxUsageDetailProps {
   readonly epicId: string;
@@ -726,6 +732,12 @@ function SandboxProcessOwner(props: {
         : null,
     null,
   );
+  // Read only for a chat of the task this store holds, as the title is.
+  const chatKind = useChatTitleKind(
+    row.owner.epicId === epicId && row.owner.kind === "chat"
+      ? row.owner.ownerId
+      : null,
+  );
   return (
     <div className="space-y-1 border-b py-2 text-ui-sm">
       <div className="flex justify-between gap-3">
@@ -733,9 +745,9 @@ function SandboxProcessOwner(props: {
           {title ||
             row.managedCommand?.description ||
             row.activeProcessName ||
-            ownerKindLabel(row.owner.kind)}
+            ownerFallbackName(row.owner.kind, chatKind)}
           <span className="block text-ui-xs text-muted-foreground">
-            {ownerKindLabel(row.owner.kind)}
+            {ownerKindLabel(row.owner.kind, chatKind)}
           </span>
         </span>
         <span>
@@ -759,8 +771,28 @@ function SandboxProcessOwner(props: {
   );
 }
 
-function ownerKindLabel(kind: ResourceOwnerKindWireV14): string {
+/** What a process owner is: a chat by its kind ("Bot", "Thread", "Agent"). */
+function ownerKindLabel(
+  kind: ResourceOwnerKindWireV14,
+  chatKind: ChatTitleKind,
+): string {
   if (kind === "managed-command") return "Command";
   if (kind === "terminal") return "Terminal";
+  if (kind === "chat") return CHAT_TITLE_KIND_LABELS[chatKind];
   return "Agent";
+}
+
+/**
+ * An owner's name when nothing names it: an untitled bot or thread reads as
+ * its kind's untitled name ("New bot", "New thread"), anything else as its
+ * kind label.
+ */
+function ownerFallbackName(
+  kind: ResourceOwnerKindWireV14,
+  chatKind: ChatTitleKind,
+): string {
+  if (kind === "chat" && (chatKind === "bot" || chatKind === "thread")) {
+    return displayTitle("", chatKind);
+  }
+  return ownerKindLabel(kind, chatKind);
 }

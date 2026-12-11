@@ -12,6 +12,10 @@ import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
+import {
+  foundTaskContextRows,
+  taskContextHomeAnswers,
+} from "@/lib/epics/host-task-reads";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import {
   withHistoryRowPeer,
@@ -60,6 +64,14 @@ export interface EpicTaskContexts {
    * negotiation), which reads as cloud-or-unknown and never as local.
    */
   readonly localHomedTaskIds: ReadonlySet<string>;
+  /**
+   * The ids a batch answered about home: those in `tasks` of a batch whose
+   * response carried `localHomedTaskIds`. One of these not in
+   * `localHomedTaskIds` is known not to be local. An id outside it has no
+   * answer: an older host or negotiation sent no marker, or the host could
+   * not decide the id and left it out of `tasks`.
+   */
+  readonly homeAnsweredTaskIds: ReadonlySet<string>;
   /** Rows whose response affirmatively reported their home status. */
   readonly taskIdsWithHomeAnswer: ReadonlySet<string>;
   readonly isFetching: boolean;
@@ -183,6 +195,7 @@ function combineTaskContextResults(
   const resolutionsById = new Map<string, TaskContextResult>();
   const pendingTaskIds = new Set<string>();
   const localHomedTaskIds = new Set<string>();
+  const homeAnsweredTaskIds = new Set<string>();
   const taskIdsWithHomeAnswer = new Set<string>();
   const batchRefetches = results.map((result) => async () => {
     await result.refetch();
@@ -200,22 +213,15 @@ function combineTaskContextResults(
       if (taskContextResponseSaysHome(resolution, result.data)) {
         taskIdsWithHomeAnswer.add(taskId);
       }
-      if (hostId !== null && isFoundTaskContext(resolution)) {
-        const recentAt = result.data.recentAtByTaskId?.[taskId];
-        tasksById.set(
-          taskId,
-          withHistoryRowPeer(
-            recentAt === undefined
-              ? resolution.task
-              : { ...resolution.task, recentAt },
-            hostId,
-          ),
-        );
+    }
+    // A row is attributed to the requester's own host, so only a known host
+    // lists one.
+    if (hostId !== null) {
+      for (const [taskId, task] of foundTaskContextRows(result.data)) {
+        tasksById.set(taskId, withHistoryRowPeer(task, hostId));
       }
     }
-    for (const taskId of result.data.localHomedTaskIds ?? []) {
-      localHomedTaskIds.add(taskId);
-    }
+    addHomeAnswers(result.data, { localHomedTaskIds, homeAnsweredTaskIds });
   }
   return {
     tasksById,
@@ -226,6 +232,7 @@ function combineTaskContextResults(
     },
     batchRefetches,
     localHomedTaskIds,
+    homeAnsweredTaskIds,
     taskIdsWithHomeAnswer,
     isFetching: results.some((result) => result.isFetching),
     isPending: results.some((result) => result.isPending),
@@ -238,6 +245,28 @@ function combineTaskContextResults(
             error !== null && !isUnservedMethodCode(error.code),
         ) ?? null,
   };
+}
+
+/**
+ * One batch's word on where its tasks live, into the combined sets. Kept per
+ * batch: only a batch that carries the marker answers for its ids.
+ */
+function addHomeAnswers(
+  data: GetTaskContextsResponse,
+  into: {
+    readonly localHomedTaskIds: Set<string>;
+    readonly homeAnsweredTaskIds: Set<string>;
+  },
+): void {
+  for (const taskId of data.localHomedTaskIds ?? []) {
+    into.localHomedTaskIds.add(taskId);
+  }
+  for (const taskId of taskContextHomeAnswers(
+    data.tasks,
+    data.localHomedTaskIds,
+  )?.keys() ?? []) {
+    into.homeAnsweredTaskIds.add(taskId);
+  }
 }
 
 function taskContextResponseSaysHome(

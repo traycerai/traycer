@@ -84,7 +84,6 @@ import {
   buildAttachmentsFromJSONContent,
   extractPlainTextFromComposerJSONContent,
 } from "@/lib/composer/tiptap-json-content";
-import { botMemberText } from "@/lib/bots/bot-member-text";
 import { isRenderableSubAgentBlock } from "@/lib/chat/subagent-blocks";
 import { groupArtifactFolderChanges } from "@/lib/chat/artifact-folder-bundles";
 import {
@@ -220,6 +219,13 @@ export interface RenderedMessagesInput {
    * transcript does not draw it. Absent means this caller has no queue.
    */
   readonly queuedPromptMessageIds?: ReadonlySet<string>;
+  /**
+   * In a bot's or a thread's chat, the person's messages sent while a turn
+   * ran and not delivered yet (`splitWaitingPersonSends`): each is drawn as a
+   * sent message with its status line ("Sending"), where the queue panel used
+   * to list it. Absent: none.
+   */
+  readonly waitingPersonSends?: ReadonlyArray<OpenChatQueuedPromptItem>;
   /**
    * The opening the host's delivery view says is withdrawn, or `null`
    * (`withdrawnMessageDeliveryId`). Its user row, persisted or optimistic, is
@@ -647,6 +653,7 @@ const NO_DEDUPLICATED_IMAGE_TARGETS: ReadonlyMap<
 > = new Map();
 const NO_STEERED_IDS: ReadonlySet<string> = new Set();
 const NO_QUEUED_PROMPT_IDS: ReadonlySet<string> = new Set();
+const NO_WAITING_SENDS: ReadonlyArray<OpenChatQueuedPromptItem> = [];
 const NO_PENDING_APPROVALS: ReadonlyArray<ChatApprovalState> = [];
 const NO_PENDING_FILE_EDIT_APPROVALS: ReadonlyArray<ChatFileEditApprovalState> =
   [];
@@ -1254,6 +1261,7 @@ export function useRenderedMessages(
   const pendingInterviews = input.pendingInterviews ?? NO_PENDING_INTERVIEWS;
   const queuedPromptMessageIds =
     input.queuedPromptMessageIds ?? NO_QUEUED_PROMPT_IDS;
+  const waitingPersonSends = input.waitingPersonSends ?? NO_WAITING_SENDS;
   const withdrawnMessageId = input.withdrawnMessageId;
   const turnPauseAccounting = useMemo(
     () =>
@@ -1539,6 +1547,13 @@ export function useRenderedMessages(
       ),
     [input.pendingUserMessages, displayContext],
   );
+  const waiting = useMemo(
+    () =>
+      waitingPersonSends.flatMap((item) =>
+        renderWaitingPersonSend(item, displayContext),
+      ),
+    [waitingPersonSends, displayContext],
+  );
 
   const live = useMemo(
     () =>
@@ -1640,6 +1655,12 @@ export function useRenderedMessages(
         !persistedIds.has(message.id) &&
         !queuedPromptMessageIds.has(message.id),
     );
+    // A waiting message's transcript row is its copy once the host has
+    // delivered it, which can be a frame before its queue item leaves.
+    const shownWaiting = withoutWithdrawnUserRow(
+      waiting,
+      withdrawnMessageId,
+    ).filter((message) => !persistedIds.has(message.id));
 
     // `baseRows` = everything that sorts by `createdAt`. Assembled before the
     // cards so the common case can early-out without the anchor machinery. The
@@ -1649,6 +1670,7 @@ export function useRenderedMessages(
       ...shownPersisted,
       ...shownActiveTurn,
       ...dedupedPending,
+      ...shownWaiting,
       ...live,
       ...stoppedWithoutAssistantRecords,
       ...forkedChatLinkMessages,
@@ -1740,6 +1762,7 @@ export function useRenderedMessages(
     persisted,
     activeTurn,
     pending,
+    waiting,
     live,
     stoppedWithoutAssistantRecords,
     forkedChatLinkMessages,
@@ -4102,10 +4125,7 @@ function renderUserMessage(
   ctx: RenderedMessagesDisplayContext,
   steerBadge: ChatMessageSteerBadge | null,
 ): ChatMessageModel {
-  const text =
-    message.conversationRequest === undefined
-      ? extractPlainTextFromComposerJSONContent(message.message.content)
-      : botMemberText(message.message.content);
+  const text = extractPlainTextFromComposerJSONContent(message.message.content);
   return {
     id: message.messageId,
     role: "user",
@@ -4176,6 +4196,46 @@ function senderUserIdField(
 
 function renderPendingUserMessage(
   message: PendingUserMessage,
+  ctx: RenderedMessagesDisplayContext,
+): ChatMessageModel {
+  return renderSendingUserRow(message, ctx);
+}
+
+/**
+ * A person's message sent while a turn ran and not delivered yet, drawn as
+ * the sent message it is, with "Sending" under it; none for a payload that is
+ * not a typed message.
+ */
+function renderWaitingPersonSend(
+  item: OpenChatQueuedPromptItem,
+  ctx: RenderedMessagesDisplayContext,
+): ChatMessageModel[] {
+  const message = item.message;
+  if (message.kind !== "user") return [];
+  return [
+    renderSendingUserRow(
+      {
+        messageId: item.messageId,
+        content: message.content,
+        attachments: [
+          ...buildAttachmentsFromJSONContent(message.content),
+          ...message.browserAnnotations,
+        ],
+        settings: item.settings,
+        timestamp: item.createdAt,
+        sender: item.sender,
+      },
+      ctx,
+    ),
+  ];
+}
+
+/** A user row the host has not stored yet: its status says "Sending". */
+function renderSendingUserRow(
+  message: Pick<
+    PendingUserMessage,
+    "messageId" | "content" | "attachments" | "settings" | "timestamp"
+  > & { readonly sender: OpenChatQueuedPromptItem["sender"] },
   ctx: RenderedMessagesDisplayContext,
 ): ChatMessageModel {
   const text = extractPlainTextFromComposerJSONContent(message.content);
@@ -5441,6 +5501,7 @@ const BLOCK_HANDLERS: {
     agentMessageReceipt: absentAsNull(block.agentMessageReceipt),
     agentMessageDelivery: absentAsNull(block.agentMessageDelivery),
     botSendReceipt: botSendReceiptOf(block.botSendReceipt),
+    status: block.status,
     isStreaming: block.status === "streaming",
     endState: segmentEndState(block.status),
     stopped: block.stopped,
@@ -5458,6 +5519,9 @@ const BLOCK_HANDLERS: {
       ? {}
       : { sandboxSetupProposal: block.sandboxSetupProposal }),
     ...toolCallSandboxField(block),
+    ...(block.quotedPersonMessage === undefined
+      ? {}
+      : { quotedPersonMessage: block.quotedPersonMessage }),
   }),
   file_change: (block) => ({
     kind: "file_change",

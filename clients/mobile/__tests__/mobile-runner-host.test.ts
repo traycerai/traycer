@@ -989,52 +989,6 @@ describe("MobileRunnerHost", () => {
     }
   });
 
-  it("sends each bot setup write through native HTTP with redirects disabled", async () => {
-    const fetchMock = vi.fn<typeof fetch>(() => {
-      throw new Error("the patched fetch must not carry bot setup writes");
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    const host = runner(null);
-
-    await expect(
-      host.updateBotRunSettings("bearer-1", {
-        botId: "bot-1",
-        harness: "claude",
-        model: "model-1",
-        effort: null,
-        profile: null,
-      }),
-    ).resolves.toMatchObject({ kind: "unavailable" });
-    await expect(
-      host.updateBotReplyMode("bearer-1", {
-        botId: "bot-1",
-        replyMode: "thread",
-      }),
-    ).resolves.toMatchObject({ kind: "unavailable" });
-    await expect(
-      host.deleteBot("bearer-1", { botId: "bot-1" }),
-    ).resolves.toMatchObject({
-      kind: "unavailable",
-    });
-    await expect(
-      host.registerSlackApp("bearer-1", {
-        botId: "bot-1",
-        appId: "A07K2M9QX4T",
-        clientId: "123.456",
-        clientSecret: "client-secret",
-        signingSecret: "signing-secret",
-      }),
-    ).resolves.toMatchObject({ kind: "network-error" });
-
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(nativeMocks.httpRequests).toHaveLength(4);
-    for (const request of nativeMocks.httpRequests) {
-      expect(request.disableRedirects).toBe(true);
-      expect(request.method).toBe("POST");
-      expect(request.responseType).toBe("text");
-    }
-  });
-
   it("sends all sandbox setup build calls through the native request bridge", async () => {
     vi.stubGlobal(
       "fetch",

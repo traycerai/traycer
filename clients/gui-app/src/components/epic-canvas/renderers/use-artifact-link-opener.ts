@@ -300,8 +300,6 @@ function useTreeLinkRuntime(args: {
       // An artifact page's links are in no chat, so no chat's computer applies.
       computerOutOfReach: false,
       navigate,
-      // An artifact tile is a task's own, never a Tracy transcript.
-      tracyOrigin: null,
       openTile,
     };
   }, [

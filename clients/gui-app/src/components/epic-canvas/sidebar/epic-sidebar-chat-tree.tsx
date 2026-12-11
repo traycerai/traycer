@@ -3,6 +3,9 @@ import { useSidebarReparentBlocked } from "@/components/epic-canvas/dnd/sidebar-
 import { useNavigatorResourceMetrics } from "@/hooks/resources/use-navigator-resource-metrics";
 import { useSidebarCopyIdMenuEntry } from "@/components/epic-canvas/sidebar/use-sidebar-copy-id-menu-entry";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import { chatNoun } from "@/lib/display-title";
 /**
  * Chat tree body for the sidebar. Renders the tree of chat nodes
  * with expansion, rename, delete, and drag-drop behaviors.
@@ -32,6 +35,8 @@ import {
   TaskHostReachContext,
   useOwnerHostNotReachable,
 } from "@/hooks/epic/use-task-host-reach";
+import { AgentPowersMark } from "@/components/epic-canvas/sidebar/agent-powers-mark";
+import { useAgentPowersMark } from "@/components/epic-canvas/sidebar/use-agent-powers-mark";
 import {
   AgentReachHoverLine,
   AgentReachRowMark,
@@ -226,7 +231,10 @@ import { AgentRoleBadges } from "./agent-role-badges";
 import { AgentHoverTooltip } from "@/components/epic-canvas/sidebar/agent-hover-tooltip";
 import { ChatRowStartedBy } from "@/components/epic-canvas/sidebar/chat-row-started-by";
 import { useTeamChatRowStarter } from "@/hooks/chats/use-team-chat-row-starter";
-import { HoverCardGroup } from "@/components/ui/hover-card";
+import {
+  HOVER_CARD_OPEN_DELAY_MS,
+  HoverCardGroup,
+} from "@/components/ui/hover-card";
 import { isEditableRole } from "@/lib/epic-permissions";
 import {
   Archive,
@@ -1537,7 +1545,7 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
                         ) : null}
                         {/* One clock for the tree's rows, owner cards and name labels
                         alike: the first waits, the next row's opens at once. */}
-                        <HoverCardGroup>
+                        <HoverCardGroup openDelayMs={HOVER_CARD_OPEN_DELAY_MS}>
                           <SidebarContent ref={setScrollElement}>
                             <SidebarGroup className="min-h-0 flex-1">
                               <SidebarGroupContent
@@ -2286,10 +2294,12 @@ function ChatNodeShellArchivable(props: ChatNodeShellProps) {
     ownerHostId: props.ownerHostId,
     artifactType: props.artifactType,
   });
+  const chatKind = useChatTitleKind(props.nodeId);
   return (
     <ChatNodeShellBody
       {...props}
       decision={chatRowArchiveState({
+        chatKind,
         canMutate: props.canMutate,
         isArchived: props.archive.isArchived,
         archivePending: props.archive.pending,
@@ -2792,11 +2802,14 @@ function chatRowAriaLabel(input: {
   /** The owner sandbox's line, which replaces the offline wording. */
   readonly sandboxLine: string | null;
   readonly ownerNotReachable: boolean;
+  /** The Bots tab's row line for a chat read-only or set aside, if any. */
+  readonly powersLine: string | null;
 }): string {
   const stateSuffix = [
     input.isArchived ? "archived" : null,
     input.sharedWithTask ? "shared with task" : null,
     describeOfflineLockForAria(input.offlineLock, input.sandboxLine),
+    input.powersLine,
     input.ownerNotReachable ? TASK_HOST_UNREACHABLE_LINE : null,
   ]
     .filter((part): part is string => part !== null)
@@ -2840,11 +2853,12 @@ function opensCopyWhileOwnerOffline(lock: OfflineRowLock | null): boolean {
 function offlineRowLockTooltip(
   lock: OfflineRowLock,
   sandboxLine: string | null,
+  chatKind: ChatTitleKind,
 ): string {
   if (sandboxLine !== null)
     return `${sandboxLine} Opens read-only from the last published copy.`;
   if (lock.reason === "host-older-than-data") {
-    return `Lives on ${lock.hostLabel}, which needs a host update to read this agent. Opens read-only from the last published copy.`;
+    return `Lives on ${lock.hostLabel}, which needs a host update to read this ${chatNoun(chatKind)}. Opens read-only from the last published copy.`;
   }
   return `Lives on ${lock.hostLabel}, which is offline. Opens read-only from the last published copy.`;
 }
@@ -2916,6 +2930,7 @@ function ChatRowButton(props: ChatRowButtonProps) {
     reserveArchiveSlot,
     showSharedIndicator,
   } = props;
+  const rowChatKind = useChatTitleKind(nodeId);
   const resourceOwnerKind = resourceOwnerKindForNode(artifactType);
   const roleClaims = useEpicAgentRoleClaims(nodeId);
   const placement = useColumnOverlayPlacement("row");
@@ -2985,6 +3000,15 @@ function ChatRowButton(props: ChatRowButtonProps) {
   const sandboxLine = useChatSandboxRowLine(
     ownerHostId,
     opensCopyWhileOwnerOffline(offlineLock),
+  );
+  // Why the chat is read-only or set aside while the task's chats are
+  // updated, as the Bots tab says it. A row whose published copy opens keeps
+  // its own lock, which already says it opens read-only.
+  const powersMark = useAgentPowersMark(
+    nodeId,
+    ownerHostId,
+    artifactType,
+    offlineLock !== null,
   );
   const dragData = useMemo<EpicCanvasSidebarNodeDragData | null>(
     () =>
@@ -3120,6 +3144,7 @@ function ChatRowButton(props: ChatRowButtonProps) {
         offlineLock,
         sandboxLine,
         ownerNotReachable,
+        powersLine: powersMark.line,
       })}
       data-testid={`epic-sidebar-item-${nodeId}`}
       data-sidebar-node-id={nodeId}
@@ -3170,7 +3195,11 @@ function ChatRowButton(props: ChatRowButtonProps) {
             ) : null}
             {offlineLock !== null ? (
               <LazySidebarTooltipWrapper
-                label={offlineRowLockTooltip(offlineLock, sandboxLine)}
+                label={offlineRowLockTooltip(
+                  offlineLock,
+                  sandboxLine,
+                  rowChatKind,
+                )}
                 side={popoverSide}
                 sideOffset={undefined}
                 align={placement?.align}
@@ -3186,6 +3215,11 @@ function ChatRowButton(props: ChatRowButtonProps) {
                 />
               </LazySidebarTooltipWrapper>
             ) : null}
+            <AgentPowersMark
+              powers={powersMark.powers}
+              chatId={nodeId}
+              testId={`epic-sidebar-tree-powers-${nodeId}`}
+            />
             <AgentReachRowMark
               ownerHostId={ownerHostId}
               testId={`epic-sidebar-tree-reach-${nodeId}`}
@@ -3498,7 +3532,9 @@ function archiveBlockedReason(
   // the background-items copy, which describes a state that is not blocked at
   // all - a wrong explanation, not a missing one.
   running: Exclude<IndicatorRunningKind, false>,
+  chatKind: ChatTitleKind,
 ): string {
+  const noun = chatNoun(chatKind);
   if (running === "turn") {
     // Hedged, because this tier is NOT "a turn is running". `chatActivityIndicator`
     // deliberately maps a detached subagent or workflow fleet outliving its turn
@@ -3507,9 +3543,9 @@ function archiveBlockedReason(
     // reports no active turn for that same state, precisely so a Stop-turn
     // affordance does not surface. Promising a stop here would contradict that
     // and send the user after an action the host early-returns from.
-    return "Can't archive while this agent is working. Stopping it ends a turn, but not a detached subagent or workflow. Wait for it to go idle, or stop it, then archive.";
+    return `Can't archive while this ${noun} is working. Stopping it ends a turn, but not a detached subagent or workflow. Wait for it to go idle, or stop it, then archive.`;
   }
-  return "Can't archive while this agent has background items running. Stopping the agent won't clear them — wait for them to finish, or stop them in its conversation.";
+  return `Can't archive while this ${noun} has background items running. Stopping the ${noun} won't clear them — wait for them to finish, or stop them in its conversation.`;
 }
 
 /**
@@ -3566,6 +3602,8 @@ function archiveBlockedReason(
  * direction, to stop a double-submit.
  */
 function chatRowArchiveState(args: {
+  /** The row's kind, which the blocked-archive reason names it by. */
+  readonly chatKind: ChatTitleKind;
   readonly canMutate: boolean;
   readonly isArchived: boolean;
   readonly archivePending: boolean;
@@ -3588,7 +3626,9 @@ function chatRowArchiveState(args: {
       isArchived: args.isArchived,
       disabled: blockingRun !== false || args.archivePending,
       disabledTooltip:
-        blockingRun === false ? null : archiveBlockedReason(blockingRun),
+        blockingRun === false
+          ? null
+          : archiveBlockedReason(blockingRun, args.chatKind),
     },
     showButton:
       args.canMutate &&

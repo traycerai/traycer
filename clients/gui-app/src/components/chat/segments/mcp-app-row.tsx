@@ -101,6 +101,8 @@ import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { insertAppMessageDraft } from "@/stores/composer/app-message-draft-store";
 import { TouchActionsSheet } from "./touch-actions-sheet";
+import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
+import { chatNoun } from "@/lib/display-title";
 
 export interface McpAppRowProps {
   readonly id: string;
@@ -898,15 +900,18 @@ function AppMoreMenu(props: {
 
 const UNREACHABLE_COPY: Record<
   McpAppUnreachableReason,
-  (server: string) => { readonly title: string; readonly detail: string }
+  (
+    server: string,
+    noun: string,
+  ) => { readonly title: string; readonly detail: string }
 > = {
   offline: (server) => ({
     title: `This app can't reach ${server} right now`,
     detail:
       "The agent session is on a host that is offline. The app still shows its last result.",
   }),
-  "not-owner": () => ({
-    title: "Only the agent's owner can use this app",
+  "not-owner": (_server, noun) => ({
+    title: `Only the ${noun}'s owner can use this app`,
     detail: "The app still shows its last result.",
   }),
   "session-changed": () => ({
@@ -926,9 +931,8 @@ function UnreachableNotice(props: {
   readonly server: string;
   readonly reason: McpAppUnreachableReason;
 }) {
-  const copy = UNREACHABLE_COPY[props.reason](props.server);
-  // Named only for a computer known to be unreachable: a tile bound to
-  // Traycer cloud names none, and keeps the offline notice's own words.
+  const chatKind = useTileChatTitleKind();
+  const copy = UNREACHABLE_COPY[props.reason](props.server, chatNoun(chatKind));
   const scope = useChatAttachmentScope();
   const onComputer =
     useChatComputerOutOfReach() &&

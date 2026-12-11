@@ -188,7 +188,7 @@ vi.mock(
   },
 );
 
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({ data: environments.list }),
 }));
 
@@ -632,7 +632,7 @@ describe("ChatDeadTileBannerContainer - clone target availability", () => {
     });
     await settleEpicSession();
 
-    const clone = await screen.findByRole("button", { name: "Clone agent" });
+    const clone = await screen.findByRole("button", { name: "Clone" });
     expect(clone.hasAttribute("disabled")).toBe(true);
     await user.click(clone);
     expect(cloneTargetState.cloneAttempt).not.toHaveBeenCalled();
@@ -654,7 +654,7 @@ describe("ChatDeadTileBannerContainer - clone target availability", () => {
     });
     await settleEpicSession();
 
-    const clone = await screen.findByRole("button", { name: "Clone agent" });
+    const clone = await screen.findByRole("button", { name: "Clone" });
     expect(clone.hasAttribute("disabled")).toBe(false);
     await user.click(clone);
     expect(cloneTargetState.cloneAttempt).toHaveBeenCalledTimes(1);
@@ -971,7 +971,7 @@ describe("ChatDeadTileBannerContainer - ownership resolution", () => {
     });
 
     expect(accountSwitchSession.store.getState().chats.allIds).toEqual([]);
-    expect(screen.getByRole("button", { name: "Clone agent" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
   });
 
   it("resolves a collaborator's chat to the foreign copy and keeps Clone", async () => {
@@ -989,7 +989,7 @@ describe("ChatDeadTileBannerContainer - ownership resolution", () => {
     // machine's liveness, and a raw host id label.
     expect(text).not.toContain("is offline");
     expect(text).not.toContain("owner-host-1");
-    expect(screen.getByRole("button", { name: "Clone agent" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
   });
 
   it("keeps the own-chat copy when the record's owner IS the signed-in user", async () => {
@@ -1003,7 +1003,7 @@ describe("ChatDeadTileBannerContainer - ownership resolution", () => {
 
     const text = screen.getByTestId("banner-under-test").textContent;
     expect(text).toContain(
-      'Clone this agent to continue while "owner-host-1" is offline; the original stays there.',
+      'Clone this bot to continue while "owner-host-1" is offline; the original stays there.',
     );
     expect(text).not.toContain("belongs to another collaborator");
   });
@@ -1018,7 +1018,7 @@ describe("ChatDeadTileBannerContainer - ownership resolution", () => {
     await settleEpicSession();
 
     expect(screen.getByTestId("banner-under-test").textContent).toContain(
-      "Cloning creates your own agent on the active host.",
+      "Cloning creates your own bot on the active host.",
     );
   });
 
@@ -1033,7 +1033,7 @@ describe("ChatDeadTileBannerContainer - ownership resolution", () => {
     await settleEpicSession();
 
     expect(screen.getByTestId("banner-under-test").textContent).toContain(
-      "Cloning creates your own agent on label-host-test.",
+      "Cloning creates your own bot on label-host-test.",
     );
   });
 
@@ -1239,12 +1239,12 @@ describe("ChatDeadTileBannerContainer - answered-host reasons", () => {
         showsPublishedCopy: true,
         reason,
       });
-      await screen.findByRole("button", { name: "Clone agent" });
+      await screen.findByRole("button", { name: "Clone" });
       const banner = screen.getByTestId("banner-under-test");
       expect(banner.getAttribute("data-reason")).toBe(reason);
       expect(banner.textContent).toContain(explanation);
       expect(banner.textContent).not.toContain("offline");
-      expect(screen.getByRole("button", { name: "Clone agent" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
     },
   );
 });

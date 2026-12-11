@@ -28,12 +28,16 @@ import {
 } from "@/lib/composer/landing-image-budget";
 import {
   recordNegotiatedHostManifest,
+  recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { BASE_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
+import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { readChatGreeting } from "@/stores/task-bots/chat-greeting-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -357,6 +361,31 @@ function ownerFromCreatePayload(payload: unknown): unknown {
   return payload.owner;
 }
 
+function chatIdFromCreatePayload(payload: unknown): string | null {
+  if (typeof payload !== "object" || payload === null) return null;
+  if (!("chat" in payload)) return null;
+  const chat = payload.chat;
+  if (typeof chat !== "object" || chat === null) return null;
+  if (!("chatId" in chat)) return null;
+  return typeof chat.chatId === "string" ? chat.chatId : null;
+}
+
+/** The titles the create carries for the epic and its first chat. */
+function titlesFromCreatePayload(payload: unknown): {
+  readonly epic: unknown;
+  readonly chat: unknown;
+} {
+  const read = (value: unknown): unknown =>
+    typeof value === "object" && value !== null && "title" in value
+      ? value.title
+      : "absent";
+  const record = typeof payload === "object" && payload !== null ? payload : {};
+  return {
+    epic: read("epic" in record ? record.epic : null),
+    chat: read("chat" in record ? record.chat : null),
+  };
+}
+
 /** Lets every pending microtask and the next macrotask run. */
 async function flushPending(): Promise<void> {
   await act(async () => {
@@ -548,6 +577,85 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
     expect(ownership.reads).toEqual([
       { hostId: TEST_HOST_ID, era: LOCAL_OWNERSHIP_ERA },
     ]);
+    queryClient.clear();
+  });
+
+  it("creates and lands a marked draft under its names and marker at the send when the marker changes while the owner read is pending", async () => {
+    recordNegotiatedHostManifest(TEST_HOST_ID, {
+      "epic.create": { major: 1, minor: 3 },
+    });
+    const taskIntro: LandingDraftIntro = {
+      kind: "task",
+      environment: {
+        id: `local:${TEST_HOST_ID}`,
+        bucket: "local",
+        ownerId: null,
+        hostId: TEST_HOST_ID,
+      },
+      badgeColor: null,
+      openedAt: 7,
+      accountId: "user-landing",
+      hostId: TEST_HOST_ID,
+    };
+    const factoryIntro: LandingDraftIntro = {
+      ...taskIntro,
+      kind: "factory",
+      badgeColor: "green",
+      openedAt: 9,
+    };
+    // A choice of the task script: named under it, and under no other.
+    const prompt = "Fix a bug";
+    const draftId = useLandingDraftStore
+      .getState()
+      .createDraftWithId("draft-marked-pending", null);
+    useLandingDraftStore
+      .getState()
+      .setDraftContent(draftId, jsonContentForPrompt(prompt), null);
+    useLandingDraftStore.getState().setDraftIntro(draftId, taskIntro);
+    const ownership = createPendingLocalOwnership();
+    landingMocks.getHostBinding.mockReturnValue({
+      auth: ownership.auth,
+      directory: ownership.directory,
+    });
+    installOwnerDirectoryEntry(localOwnerDirectoryEntry());
+    const queryClient = newQueryClient();
+    const { result } = renderHook(() => useActionsWithResolvedOwner(), {
+      wrapper: queryClientWrapper(queryClient),
+    });
+
+    await waitFor(() => expect(ownership.reads).toHaveLength(1));
+    act(() => {
+      result.current.actions.submit({
+        draftId,
+        editor: editorHandleForPrompt(prompt),
+        slashCatalog: null,
+        owner: result.current.owner,
+        settled: null,
+        toolbar: defaultToolbar(),
+      });
+    });
+    expect(hasEpicCreateRequest()).toBe(false);
+    act(() => {
+      useLandingDraftStore.getState().setDraftIntro(draftId, factoryIntro);
+    });
+    ownership.resolve({ kind: "user", id: "user-landing" });
+    await waitFor(() => expect(hasEpicCreateRequest()).toBe(true));
+
+    const payload = epicCreatePayload();
+    const chatId = chatIdFromCreatePayload(payload);
+    if (chatId === null) throw new Error("expected a chat id");
+    expect(titlesFromCreatePayload(payload)).toEqual({
+      epic: "Fix a bug",
+      chat: "Bugfix",
+    });
+    await waitFor(() => {
+      expect(readChatGreeting(chatId)?.script).toBe("task");
+    });
+    // Marked anew since the send, so it stays a draft under its newer marker.
+    const kept = useLandingDraftStore
+      .getState()
+      .drafts.find((draft) => draft.id === draftId);
+    expect(kept?.intro).toEqual(factoryIntro);
     queryClient.clear();
   });
 
@@ -1377,6 +1485,43 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
       expect(hasEpicCreateRequest()).toBe(true);
     });
     expect(ownerFromCreatePayload(epicCreatePayload())).toBeNull();
+    queryClient.clear();
+  });
+
+  it("refuses a new task on a computer that runs an older Traycer, naming it, with nothing sent and the draft kept", async () => {
+    recordNegotiatedHostMethods(TEST_HOST_ID, BASE_COMPUTER_METHODS);
+    installOwnerDirectoryEntry({
+      ...localOwnerDirectoryEntry(),
+      label: "Studio Mac",
+    });
+    const queryClient = newQueryClient();
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+    const settled = vi.fn();
+
+    let refusal: { readonly message: string } | null = null;
+    act(() => {
+      refusal = result.current.submit({
+        draftId: null,
+        editor: editorHandleForPrompt(SUBMITTED_PROMPT),
+        slashCatalog: null,
+        owner: null,
+        settled,
+        toolbar: defaultToolbar(),
+      });
+    });
+
+    expect(refusal).toEqual({
+      message:
+        "Studio Mac runs an older Traycer. Update Traycer there to use it from here.",
+    });
+    await flushPending();
+    expect(hasEpicCreateRequest()).toBe(false);
+    expect(landingMocks.navigate).not.toHaveBeenCalled();
+    // The send was never begun, so nothing was cleared or settled.
+    expect(settled).not.toHaveBeenCalled();
     queryClient.clear();
   });
 });

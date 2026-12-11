@@ -46,6 +46,9 @@ import {
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import { SegmentCard } from "./segment-card";
 import { ownValue } from "@/lib/own-value";
+import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
+import { chatNoun } from "@/lib/display-title";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 
 const CATEGORY_LABELS: Readonly<Record<string, string>> = {
   tool_problem: "Tool problem",
@@ -70,13 +73,23 @@ export type FeedbackDraftReadOnlyReason =
   | "host-unsupported"
   | "source-unavailable";
 
-const READ_ONLY_COPY: Record<FeedbackDraftReadOnlyReason, string> = {
-  "source-unavailable":
-    "This feedback draft is unavailable. Try again when its computer is connected.",
-  "no-chat": "Open this agent in the desktop app to send it.",
-  "not-allowed": "Only someone who can act in this agent can send it.",
-  "host-unsupported": "Update Traycer on this computer to send it.",
-};
+/** Why the draft cannot be sent, naming the chat by its kind ("this bot"). */
+function readOnlyCopy(
+  reason: FeedbackDraftReadOnlyReason,
+  chatKind: ChatTitleKind,
+): string {
+  const noun = chatNoun(chatKind);
+  switch (reason) {
+    case "source-unavailable":
+      return "This feedback draft is unavailable. Try again when its computer is connected.";
+    case "no-chat":
+      return `Open this ${noun} in the desktop app to send it.`;
+    case "not-allowed":
+      return `Only someone who can act in this ${noun} can send it.`;
+    case "host-unsupported":
+      return "Update Traycer on this computer to send it.";
+  }
+}
 
 const SETTLED_BADGE: Record<
   Exclude<ToolCallFeedbackDraftStamp["state"], "pending" | "failed">,
@@ -377,6 +390,7 @@ function FeedbackDraftActions(props: {
   readonly live: LiveDraftActions | null;
 }): ReactNode {
   const { draft, live } = props;
+  const chatKind = useTileChatTitleKind();
   const [includeDiagnostics, setIncludeDiagnostics] = useState(
     draft.suggestDiagnostics,
   );
@@ -391,7 +405,7 @@ function FeedbackDraftActions(props: {
       <p className="text-muted-foreground">
         {sessionReadOnly
           ? "This session is read-only."
-          : READ_ONLY_COPY[readOnly ?? "no-chat"]}
+          : readOnlyCopy(readOnly ?? "no-chat", chatKind)}
       </p>
     );
   }
@@ -445,7 +459,7 @@ function FeedbackDraftActions(props: {
       </div>
       {live.held === "computer-unreachable" ? (
         <p className="text-muted-foreground">
-          {READ_ONLY_COPY["source-unavailable"]}
+          {readOnlyCopy("source-unavailable", chatKind)}
         </p>
       ) : null}
     </div>

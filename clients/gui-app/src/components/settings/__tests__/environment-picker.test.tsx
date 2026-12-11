@@ -122,7 +122,7 @@ vi.mock("@/hooks/environment/use-environment-invitations", () => ({
   }),
 }));
 // The team rows read the account's configuration list; this suite has none.
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
     data: { environments: reads.environments },
   }),

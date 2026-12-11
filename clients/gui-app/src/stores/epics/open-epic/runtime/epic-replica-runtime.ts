@@ -84,6 +84,7 @@ import type {
   EarlyMetaEpic,
   SnapshotMetaEpic,
 } from "@traycer/protocol/host/epic/snapshot-meta";
+import type { RetryChatMigrationResponse } from "@traycer/protocol/host/epic/lane-unaries";
 import type {
   EpicControlEvent,
   EpicOutboundRequest,
@@ -284,6 +285,13 @@ export interface EpicLaneUnaries {
    * collapse them into one indistinguishable "no".
    */
   retryMigration(): Promise<void>;
+  /**
+   * The chat migration's Try again (`epic.retryChatMigration@1.0`). Resolves
+   * with the host's answer, a started or joined run or a typed refusal; the
+   * run's result arrives on the status lane, not here. Rejects when the call
+   * failed, including on a host that does not serve the method.
+   */
+  retryChatMigration(): Promise<RetryChatMigrationResponse>;
 }
 
 export interface EpicReplicaRuntime {
@@ -338,6 +346,12 @@ export interface EpicReplicaRuntime {
   discardUnsyncedEdits(): void;
   requestFreshSnapshot(): void;
   retryMigration(): void;
+  /**
+   * Ask the status lane's host to run the chat migration again. Pending until
+   * the host answers, whatever it answers; the row changes only when the
+   * status lane's result does.
+   */
+  retryChatMigration(): void;
   enqueueWriteCommand(
     intent: EpicWriteCommandIntent,
   ): CommandRecord<EpicWriteCommandIntent> | null;
@@ -2378,6 +2392,21 @@ export function createEpicReplicaRuntime(
       const outcome = adapter.send({ kind: "retry-migration" });
       if (outcome.kind !== "sent")
         control.markMigrationRetryRefused(retryToken);
+    },
+
+    retryChatMigration(): void {
+      if (disposed) return;
+      // The chat migration rides `epic.status.subscribe@1.3`, which only the
+      // lane arm subscribes to.
+      if (installedArm !== "lanes" || laneSelection === null) return;
+      const binding = control.beginChatMigrationRetry();
+      if (binding === null) return;
+      // Either way the call is over. An answer on a binding lost since then
+      // ends nothing: the loss already did, and a later press is its own.
+      const settle = (): void => {
+        if (!disposed) control.settleChatMigrationRetry(binding);
+      };
+      void laneSelection.unaries.retryChatMigration().then(settle, settle);
     },
 
     enqueueWriteCommand: (intent) =>

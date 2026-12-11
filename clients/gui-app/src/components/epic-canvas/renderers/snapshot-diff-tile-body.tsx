@@ -6,7 +6,12 @@ import { documentFileDiffCopy } from "@/lib/chat/file-edit-reason-copy";
 import { memo, useCallback, useEffect, useMemo, type ReactNode } from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import { useChatSessionHandle } from "@/lib/registries/chat-session-registry";
+import {
+  noteChatSessionChatHost,
+  useChatSessionHandle,
+} from "@/lib/registries/chat-session-registry";
+import { useSetAsideChat } from "@/lib/bots-in-tasks/use-set-aside-chat";
+import { ChatTileSetAside } from "./chat-tile-runtime-gate";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { buildSnapshotUnifiedPatchBundle } from "@/lib/diff/snapshot-diff-patch";
@@ -98,8 +103,28 @@ export function SnapshotDiffTileBody(
 ): ReactNode {
   const { node, viewTabId } = props;
   const hostId = useTabHostId();
-  const handle = useChatSessionHandle(node.diff.chatId, hostId, true);
+  // A chat set aside reads nothing: not its session, not its edits. Whether
+  // it is set aside is its own host's to say, which a diff of a published
+  // copy reads from elsewhere.
+  const chatHostId = node.chatHostId ?? hostId;
+  const setAside = useSetAsideChat(node.diff.chatId, chatHostId);
+  const handle = useChatSessionHandle(node.diff.chatId, hostId, !setAside);
+  useEffect(() => {
+    if (handle !== null && chatHostId !== hostId) {
+      noteChatSessionChatHost(handle, chatHostId);
+    }
+  }, [chatHostId, handle, hostId]);
 
+  if (setAside) {
+    return (
+      <SnapshotDiffTileShell node={node} viewTabId={viewTabId}>
+        <ChatTileSetAside
+          chatId={node.diff.chatId}
+          testId={`snapshot-diff-tile-set-aside-${node.id}`}
+        />
+      </SnapshotDiffTileShell>
+    );
+  }
   if (handle === null) {
     return (
       <SnapshotDiffTileShell node={node} viewTabId={viewTabId}>

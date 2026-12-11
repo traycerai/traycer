@@ -1,11 +1,12 @@
 /**
- * The two unary reads that complete the epic lane surface:
- * `epic.getWorkspaceContext@1.0` and `epic.retryMigration@1.0`.
+ * The unaries beside the epic lanes: `epic.getWorkspaceContext@1.0`,
+ * `epic.retryMigration@1.0` and `epic.retryChatMigration@1.0`.
  *
- * Both replace something the monolith could only express as a FRAME on a
- * long-lived subscription, and both are unary for the same reason: neither is a
- * subscription-shaped fact. One is a one-shot read the client re-issues on
- * named events; the other is a command that needs an answer.
+ * The first two replace something the monolith could only express as a FRAME
+ * on a long-lived subscription, and both are unary for the same reason:
+ * neither is a subscription-shaped fact. One is a one-shot read the client
+ * re-issues on named events; the other is a command that needs an answer. The
+ * third is the chat migration's Try again, a command for the same reason.
  */
 import { z } from "zod";
 import { defineRpcContract } from "@traycer/protocol/framework/index";
@@ -164,4 +165,67 @@ export const epicRetryMigrationV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: retryMigrationRequestSchema,
   responseSchema: retryMigrationResponseSchema,
+});
+
+/**
+ * `epic.retryChatMigration@1.0` - Try again, on a task whose chats could not
+ * all be checked or brought up to date.
+ *
+ * It starts the task's chat migration run, or joins the one in flight, and
+ * answers once the run is started; the run's result arrives as
+ * `chatMigrationResult` on `epic.status.subscribe@1.3`. On a task whose chat
+ * file is still in its old format it only rechecks and restates: it never
+ * stops work and never reopens the file.
+ *
+ * ## The reply
+ *
+ * - started or joined: `generation` (the host process's generation for the
+ *   task, the snapshot's `chatMigrationGeneration`), the run's `runId`, and
+ *   whether the call `joined` a run already in flight. A client accepts the
+ *   reply only on the status binding that sent the request.
+ * - `refused`: `not-open` (the caller has no active lane for the task) or
+ *   `no-access` (the caller may not open the task now). Nothing starts.
+ *
+ * A host that predates the method answers the transport's own unsupported
+ * error, not a refusal: registered `degrade: { kind: "unsupported" }` and off
+ * the released floor, so a client hides Try again for such a host.
+ */
+export const retryChatMigrationRequestSchema = lazySchema(() =>
+  z.object({
+    epicId: z.string().min(1),
+  }),
+);
+export type RetryChatMigrationRequest = z.infer<
+  typeof retryChatMigrationRequestSchema
+>;
+
+/** Why Try again started nothing. A closed list: a new value is a new minor. */
+export const retryChatMigrationRefusalSchema = lazySchema(() =>
+  z.enum(["not-open", "no-access"]),
+);
+export type RetryChatMigrationRefusal = z.infer<
+  typeof retryChatMigrationRefusalSchema
+>;
+
+export const retryChatMigrationResponseSchema = lazySchema(() =>
+  z.union([
+    z.object({
+      generation: z.string().min(1),
+      runId: z.number().int().positive(),
+      joined: z.boolean(),
+    }),
+    z.object({
+      refused: retryChatMigrationRefusalSchema,
+    }),
+  ]),
+);
+export type RetryChatMigrationResponse = z.infer<
+  typeof retryChatMigrationResponseSchema
+>;
+
+export const epicRetryChatMigrationV10 = defineRpcContract({
+  method: "epic.retryChatMigration",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: retryChatMigrationRequestSchema,
+  responseSchema: retryChatMigrationResponseSchema,
 });

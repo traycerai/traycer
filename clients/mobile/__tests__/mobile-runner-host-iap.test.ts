@@ -215,7 +215,6 @@ function host(options: {
 }
 
 const ID = "00000000-0000-4000-8000-000000000001";
-const BOT_ID = "bot_01ARZ3NDEKTSV4RRFFQ69G5FAV";
 
 /** Every traycer-server call the host makes, by method. */
 const SERVER_CALLS: ReadonlyArray<{
@@ -304,51 +303,6 @@ const SERVER_CALLS: ReadonlyArray<{
     call: (h) =>
       h.openSandboxAutomation(BEARER, { environmentId: ID, ordinal: null }),
   },
-  { name: "readSlackApp", call: (h) => h.readSlackApp(BEARER, BOT_ID) },
-  {
-    name: "getSlackAppManifest",
-    call: (h) => h.getSlackAppManifest(BEARER, BOT_ID),
-  },
-  {
-    name: "registerSlackApp",
-    call: (h) =>
-      h.registerSlackApp(BEARER, {
-        botId: BOT_ID,
-        appId: "A0FIXTURE",
-        clientId: "client-id",
-        clientSecret: "client-secret-value",
-        signingSecret: "signing-secret-value",
-      }),
-  },
-  {
-    name: "mintSlackAppInstallUrl",
-    call: (h) => h.mintSlackAppInstallUrl(BEARER, BOT_ID),
-  },
-  {
-    name: "disconnectSlackApp",
-    call: (h) => h.disconnectSlackApp(BEARER, BOT_ID),
-  },
-  {
-    name: "setSlackAppDms",
-    call: (h) => h.setSlackAppDms(BEARER, { botId: BOT_ID, dmsEnabled: false }),
-  },
-  {
-    name: "updateBotRunSettings",
-    call: (h) =>
-      h.updateBotRunSettings(BEARER, {
-        botId: BOT_ID,
-        harness: "claude",
-        model: "model-x",
-        effort: "high",
-        profile: "profile-a",
-      }),
-  },
-  {
-    name: "updateBotReplyMode",
-    call: (h) =>
-      h.updateBotReplyMode(BEARER, { botId: BOT_ID, replyMode: "direct" }),
-  },
-  { name: "deleteBot", call: (h) => h.deleteBot(BEARER, { botId: BOT_ID }) },
   {
     name: "saveAutoPolicy",
     call: (h) => h.saveAutoPolicy(BEARER, JSON.stringify({ mode: "off" })),

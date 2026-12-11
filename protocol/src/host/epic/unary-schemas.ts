@@ -1,3 +1,4 @@
+import { taskKindFactsSchema } from "./task-kind";
 import {
   chatRunSettingsSchema,
   chatRunSettingsSchemaPreProfileBinding,
@@ -1169,11 +1170,22 @@ export type ListTaskLightPre19 = z.infer<typeof listTaskLightSchemaPre19>;
  *
  * Absent, not `null`, for a task no environment owns and on a row from a
  * peer that predates the key - both read as "no environment to name".
+ * FROZEN - `@1.11` adds the task's kind and look.
  */
-export const listTaskLightSchema = lazySchema(() =>
+export const listTaskLightSchemaPre111 = lazySchema(() =>
   listTaskLightSchemaPre19.extend({
     ownerEnvironmentId: z.string().optional(),
   }),
+);
+
+/**
+ * `epic.listTasks@1.11`: whether the task is a plain task or a factory, and its
+ * look. Optional because a host or server that predates the keys omits them:
+ * an absent `kind` is not known (a reader draws the row as a task and offers
+ * no change of kind), and an absent `appearance` is none.
+ */
+export const listTaskLightSchema = lazySchema(() =>
+  listTaskLightSchemaPre111.extend(taskKindFactsSchema.partial().shape),
 );
 export type ListTaskLight = z.infer<typeof listTaskLightSchema>;
 
@@ -1468,6 +1480,12 @@ export type ListTasksResponsePre19 = z.infer<
   typeof listTasksResponseSchemaPre19
 >;
 
+export const listTasksResponseSchemaPre111 = lazySchema(() =>
+  listTasksResponseSchemaPre19.extend({
+    tasks: z.array(listTaskLightSchemaPre111),
+  }),
+);
+
 export const listTasksResponseSchema = lazySchema(() =>
   listTasksResponseSchemaPre19.extend({
     tasks: z.array(listTaskLightSchema),
@@ -1617,8 +1635,9 @@ export const taskContextResolutionSchema = lazySchema(() =>
       // BREAKING structural change at a shipped version.
       //
       // `@1.3` answers the local-home question with a sibling id list.
-      // `@1.4` likewise carries recent activity in a sibling map, because
-      // changing this record value would reshape a released minor.
+      // `@1.4` likewise carries recent activity in a sibling map, and `@1.5`
+      // each task's kind and look, because changing this record value would
+      // reshape a released minor.
       task: listTaskLightSchemaPre14,
     }),
     z.object({
@@ -1701,10 +1720,24 @@ export const getTaskContextsResponseSchemaPre14 = lazySchema(() =>
     localHomedTaskIds: z.array(z.string()).optional(),
   }),
 );
-/** `@1.4` carries viewer activity beside frozen context rows. */
-export const getTaskContextsResponseSchema = lazySchema(() =>
+/**
+ * `@1.4` carries viewer activity beside frozen context rows. FROZEN - `@1.5`
+ * adds each task's kind and look.
+ */
+export const getTaskContextsResponseSchemaPre15 = lazySchema(() =>
   getTaskContextsResponseSchemaPre14.extend({
     recentAtByTaskId: z.record(z.string(), z.number()).optional(),
+  }),
+);
+
+/**
+ * `@1.5` carries each found task's kind and look beside the frozen context
+ * rows, as the `epic.listTasks@1.11` row carries them. No entry - an older
+ * host's answer, or a row that named no kind - leaves the kind unknown.
+ */
+export const getTaskContextsResponseSchema = lazySchema(() =>
+  getTaskContextsResponseSchemaPre15.extend({
+    taskKindByTaskId: z.record(z.string(), taskKindFactsSchema).optional(),
   }),
 );
 export type GetTaskContextsResponse = z.infer<
@@ -3650,6 +3683,29 @@ export const createChatRequestSchemaV15 = lazySchema(() =>
   }),
 );
 export type CreateChatRequestV15 = z.infer<typeof createChatRequestSchemaV15>;
+
+/**
+ * Opens the new chat as one thread of a bot chat in the same task. The thread
+ * starts with no transcript: `anchorMessageId` is the content-block id of the
+ * bot message it was branched from, at most 128 characters (null for a fresh
+ * thread), and `anchorAt` is that message's time. The host refuses, before
+ * creating anything, a `botChatId` that is not a bot of this task and an
+ * `anchorMessageId` longer than 128 characters.
+ */
+export const createChatThreadSchema = lazySchema(() =>
+  z.object({
+    botChatId: z.string().min(1),
+    anchorMessageId: z.string().min(1).nullable(),
+    anchorAt: z.number().int().nonnegative().nullable(),
+  }),
+);
+export type CreateChatThread = z.infer<typeof createChatThreadSchema>;
+export const createChatRequestSchemaV16 = lazySchema(() =>
+  createChatRequestSchemaV15.extend({
+    thread: createChatThreadSchema.nullable().optional(),
+  }),
+);
+export type CreateChatRequestV16 = z.infer<typeof createChatRequestSchemaV16>;
 export const createEpicChatSeedSchemaV15 = lazySchema(() =>
   createEpicChatSeedSchemaV14.extend({
     initialMessage: createChatInitialMessageSchemaV15.nullable(),

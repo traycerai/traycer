@@ -1,5 +1,3 @@
-import { retireAtBotLifetimeEdge } from "@/lib/bots/bot-lifetime";
-
 /**
  * Reads a reply aloud with the device's own speech engine.
  *
@@ -89,12 +87,6 @@ function endRun(run: number): void {
   setActive(null);
   deviceSpeechSynthesis()?.cancel();
 }
-
-// Account switch or sign-out retires any captured excerpts before another
-// paragraph can be spoken: cancel synchronously on the lifetime edge.
-retireAtBotLifetimeEdge(() => {
-  if (active !== null) endRun(active.run);
-});
 
 function speakParagraph(
   synth: SpeechSynthesis,

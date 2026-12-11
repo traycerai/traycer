@@ -56,7 +56,7 @@ const testState = vi.hoisted((): TestState => ({
   cloudKnownChatIds: new Set(),
 }));
 
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({ data: undefined }),
 }));
 
@@ -243,6 +243,7 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
       readonly testId: string;
     }) => (
       <ChatDeadTileBanner
+        chatKind="agent"
         hostLabel={props.hostLabel}
         reason={props.reason}
         ownedByViewer
@@ -304,9 +305,7 @@ describe("published-copy substitution renders exactly one dead-tile banner", () 
     // Ablation: restore the copy tile's old "skip when the owner is the
     // serving host" guard, or the canvas's unreachable-host banner, and this
     // reads 2.
-    expect(screen.getAllByRole("button", { name: "Clone agent" })).toHaveLength(
-      1,
-    );
+    expect(screen.getAllByRole("button", { name: "Clone" })).toHaveLength(1);
     expect(
       screen.getByTestId(`published-chat-dead-tile-${CHAT.id}`),
     ).not.toBeNull();
@@ -352,9 +351,7 @@ describe("published-copy substitution renders exactly one dead-tile banner", () 
     await waitFor(() => {
       expect(screen.getByTestId("chat-tile-session-view")).not.toBeNull();
     });
-    expect(screen.getAllByRole("button", { name: "Clone agent" })).toHaveLength(
-      1,
-    );
+    expect(screen.getAllByRole("button", { name: "Clone" })).toHaveLength(1);
     expect(
       screen.getByTestId(`published-chat-dead-tile-${CHAT.id}`),
     ).not.toBeNull();

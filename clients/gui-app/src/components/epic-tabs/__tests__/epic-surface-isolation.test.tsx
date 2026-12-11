@@ -20,6 +20,8 @@ import { setTestEffectiveHost } from "@/lib/registries/test-support/epic-session
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { TabSurfaceActivityProvider } from "@/components/layout/tab-surface-activity";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   __setEpicRuntimeWorkerFactoryForTests,
@@ -175,7 +177,7 @@ vi.mock("@/hooks/host/use-host-stream-client-for", async (importOriginal) => ({
 
 // Spread the real module rather than enumerate the three exports this suite
 // overrides: this is a whole-app render, so it reaches host hooks no one
-// listed here (`useHostDirectory`, via the status row's sweep dialog). An
+// listed here (`useHostDirectory`, via the panel menu's sweep dialog). An
 // enumerating factory does not leave those undefined - Vitest THROWS on the
 // access, and the nearest boundary swallows it into a degraded subtree, so
 // the suite fails on an unrelated assertion instead of on the missing export.
@@ -328,15 +330,10 @@ function getSurface(tabId: string): HTMLElement {
   return surface;
 }
 
+/** The sidebar's "In this task" panel scrolls its open view. */
 function getSidebarScroller(sidebar: HTMLElement): HTMLElement {
-  const scroller = Array.from(sidebar.querySelectorAll("div")).find(
-    (element) =>
-      element instanceof HTMLElement &&
-      element.classList.contains("overflow-auto"),
-  );
-  if (!(scroller instanceof HTMLElement)) {
-    throw new Error("expected the real Epic sidebar scroll container");
-  }
+  const scroller = within(sidebar).getByRole("tabpanel");
+  expect(scroller.classList.contains("overflow-y-auto")).toBe(true);
   return scroller;
 }
 
@@ -345,27 +342,43 @@ function renderTwoEpicSurfaces(): void {
     defaultOptions: { queries: { retry: false } },
   });
   render(
-    <QueryClientProvider client={queryClient}>
-      <TooltipProvider>
-        <TestRouterProvider>
-          {/* What the app mounts once, above every tab: the session
-              controller's environment. Sessions belong to open tabs, so a
-              surface rendered without it observes a controller that cannot
-              build anything. */}
-          <EpicSessionControllerBridge />
-          <TabSurfaceActivityProvider
-            activity={{ visible: true, focused: true }}
-          >
-            <EpicSurface epicId={EPIC_A} tabId={TAB_A} />
-          </TabSurfaceActivityProvider>
-          <TabSurfaceActivityProvider
-            activity={{ visible: true, focused: false }}
-          >
-            <EpicSurface epicId={EPIC_B} tabId={TAB_B} />
-          </TabSurfaceActivityProvider>
-        </TestRouterProvider>
-      </TooltipProvider>
-    </QueryClientProvider>,
+    // What the app mounts above everything: the panel's menu carries the
+    // worktree sweep, whose delete stream reads the runner host.
+    <RunnerHostProvider
+      runnerHost={
+        new MockRunnerHost({
+          signInUrl: "https://example.com",
+          authnBaseUrl: "https://auth.example.com",
+          localHost: null,
+          hosts: [],
+          workspaceFolderPickerPaths: undefined,
+          hasLocalHost: undefined,
+          traycerCli: undefined,
+        })
+      }
+    >
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <TestRouterProvider>
+            {/* What the app mounts once, above every tab: the session
+                controller's environment. Sessions belong to open tabs, so a
+                surface rendered without it observes a controller that cannot
+                build anything. */}
+            <EpicSessionControllerBridge />
+            <TabSurfaceActivityProvider
+              activity={{ visible: true, focused: true }}
+            >
+              <EpicSurface epicId={EPIC_A} tabId={TAB_A} />
+            </TabSurfaceActivityProvider>
+            <TabSurfaceActivityProvider
+              activity={{ visible: true, focused: false }}
+            >
+              <EpicSurface epicId={EPIC_B} tabId={TAB_B} />
+            </TabSurfaceActivityProvider>
+          </TestRouterProvider>
+        </TooltipProvider>
+      </QueryClientProvider>
+    </RunnerHostProvider>,
   );
 }
 

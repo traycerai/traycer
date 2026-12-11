@@ -217,6 +217,7 @@ import {
   useResourceMonitorStore,
   type ResourceSortOption,
 } from "@/stores/resources/resource-monitor-store";
+import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 
 type NavigateFn = UseNavigateResult<string>;
 
@@ -4807,10 +4808,13 @@ function openResourceOwner(args: {
         instanceId: uuidv4(),
         type: "chat",
         // The tile's `name` is the fallback `useEpicTabDisplayTitle` lands on
-        // when the live doc has no title, and an untitled agent projects as
+        // when the live doc has no title, and an untitled chat projects as
         // `null` there - so an unnamed record has to carry the render-tier
-        // fallback itself, exactly as the palette's openers do.
-        name: displayTitle(record.name, "agent"),
+        // fallback itself, by its kind, exactly as the palette's openers do.
+        name: displayTitle(
+          record.name,
+          chatTitleKindForTask(snapshot.owner.epicId, record.id),
+        ),
         hostId: record.hostId,
       },
       gesture: "explicit",

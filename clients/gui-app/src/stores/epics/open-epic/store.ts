@@ -250,6 +250,7 @@ import type {
   SnapshotFetchError,
 } from "./runtime/epic-runtime-projection";
 import type { EpicStreamClientFactory } from "./runtime/legacy-epic-stream-adapter";
+import type { ChatMigrationSlice } from "./runtime/chat-migration-slice";
 import {
   isUnconfirmedWriteExpiry,
   type EpicWriteCommandIntent,
@@ -813,6 +814,9 @@ export interface OpenEpicState {
    * migration-progress modal; `error` drives the same modal's failure state.
    */
   readonly migration: EpicMigrationSlice;
+  /** The chat migration on the status lane's host - see `EpicControlProjection`. */
+  readonly chatMigration: ChatMigrationSlice;
+  readonly chatMigrationRetryPending: boolean;
   // UNAUTHORIZED stays on `onAuthError` so the sign-out cascade owns it; only
   // non-UNAUTHORIZED fatal closes (e.g. INCOMPATIBLE) land here.
   readonly snapshotFetchError: SnapshotFetchError | null;
@@ -868,6 +872,11 @@ export interface OpenEpicState {
    * No-op when no migration has been observed on this session.
    */
   retryMigration: () => void;
+  /**
+   * The chat migration's Try again: asks the status lane's host to run it
+   * again. `chatMigrationRetryPending` holds until the host answers.
+   */
+  retryChatMigration: () => void;
   enqueueWriteCommand: (
     intent: EpicWriteCommandIntent,
   ) => Promise<string | null>;
@@ -6093,6 +6102,9 @@ export function createOpenEpicStore(
 
           retryMigration: () => {
             runtime.command({ kind: "retry-migration", payload: {} });
+          },
+          retryChatMigration: () => {
+            runtime.command({ kind: "retry-chat-migration", payload: {} });
           },
           /**
            * ASYNC, because the queue is on the other thread and it owns BOTH

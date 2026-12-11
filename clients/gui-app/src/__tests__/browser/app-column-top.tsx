@@ -13,6 +13,7 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { AppColumnFrame } from "@/components/layout/app-column-frame";
 import { AppHeader } from "@/components/layout/header/app-header";
+import { WINDOW_TRAILING_INSET_CLASS } from "@/components/layout/header/title-bar-drag";
 import {
   appColumnChrome,
   sideStripOwnsTitleBar,
@@ -33,7 +34,10 @@ import {
 } from "@/lib/layout/layout-arrangement";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
+import { createPersistentMemoryHistory } from "@/lib/persistent-history";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
+import { useNeedsYouTaskCountStore } from "@/stores/notifications/needs-you-task-count-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { tabItemId, type StripItem } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -47,12 +51,18 @@ import "@/index.css";
  * picks the placement and `?wco=mac|win` stands in for the frameless desktop
  * preload, as `sheet-shell-guest-clip.tsx` does: the real `appColumnChrome()`
  * then decides the title band. `?account=1` signs in, which draws the bell and
- * the user menu. Until `__appColumnTopProbe.openTabs` the tab strip is empty.
+ * the user menu. `?history=1` gives the router the desktop shell's own
+ * history, which draws the back and forward arrows. Until
+ * `__appColumnTopProbe.openTabs` the tab strip is empty,
+ * `__appColumnTopProbe.setStripWidth` sets the task list's width, and
+ * `__appColumnTopProbe.setNeedsYouCount` the tasks the bell counts.
  */
 declare global {
   interface Window {
     __appColumnTopProbe?: {
       readonly openTabs: (count: number) => void;
+      readonly setStripWidth: (widthPx: number) => void;
+      readonly setNeedsYouCount: (count: number) => void;
     };
   }
 }
@@ -102,11 +112,11 @@ if (WCO === "win") {
   // macOS's 82px. `env(titlebar-area-*)` also cannot resolve outside an
   // installed window-controls-overlay app, so a stylesheet stands in for what
   // `WINDOW_TRAILING_INSET_CLASS` resolves to under Windows' three 46px caption
-  // buttons: 138px plus the 12px gutter.
+  // buttons: 138px plus the 12px gutter. It pads whatever carries that class,
+  // as the real inset does, so an element that stops carrying it loses it.
   document.documentElement.style.setProperty("--window-leading-inset", "0px");
   const caption = document.createElement("style");
-  caption.textContent =
-    'html.wco [data-testid="app-header"] { padding-right: 150px; }';
+  caption.textContent = `html.wco [class~="${WINDOW_TRAILING_INSET_CLASS}"] { padding-right: 150px; }`;
   document.head.append(caption);
 }
 
@@ -138,7 +148,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     handlers: {
       "host.status": () => ({
         ready: true,
-        hostVersion: "1.2.3",
+        hostVersion: "2.0.0",
         protocolVersion: { major: 1, minor: 2 },
         busy: false,
         busySessionCount: 0,
@@ -166,6 +176,12 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
   });
 
 window.__appColumnTopProbe = {
+  setStripWidth: (widthPx) => {
+    useSideTabStripStore.getState().setWidthPx(widthPx);
+  },
+  setNeedsYouCount: (count) => {
+    useNeedsYouTaskCountStore.setState({ count });
+  },
   openTabs: (count) => {
     const refs: TabRef[] = [];
     for (let index = 0; index < count; index += 1) {
@@ -246,7 +262,10 @@ function buildRouter() {
   });
   return createRouter({
     routeTree: rootRoute.addChildren([indexRoute]),
-    history: createMemoryHistory({ initialEntries: ["/"] }),
+    history:
+      search.get("history") === "1"
+        ? createPersistentMemoryHistory("/", "app-column-top-fixture")
+        : createMemoryHistory({ initialEntries: ["/"] }),
   });
 }
 

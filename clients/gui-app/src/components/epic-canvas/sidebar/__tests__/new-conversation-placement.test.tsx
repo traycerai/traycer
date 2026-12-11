@@ -629,6 +629,15 @@ interface PoolTestHostBinding {
       readonly onOriginSignIn: () => boolean;
     };
     readonly createSandbox: typeof testState.poolCreateSandbox;
+    // A Send takes its sign-in at the press (`useWritePress`); no account
+    // changes in these tests, so the one taken stays current.
+    readonly chosenSignIn: () => {
+      readonly identityGeneration: number;
+      readonly accountGeneration: number;
+      readonly sessionFamily: null;
+      readonly userId: string;
+    };
+    readonly signInCurrent: () => boolean;
   };
   readonly directory: {
     readonly knownHostIds: () => ReadonlyArray<string>;
@@ -644,6 +653,13 @@ function createPoolHostBinding(): PoolTestHostBinding {
   const auth = {
     environmentCloud: () => ({ onOriginSignIn: () => true }),
     createSandbox: testState.poolCreateSandbox,
+    chosenSignIn: () => ({
+      identityGeneration: 0,
+      accountGeneration: 0,
+      sessionFamily: null,
+      userId: "fake-user",
+    }),
+    signInCurrent: () => true,
   };
   const directory = {
     knownHostIds: () => [],

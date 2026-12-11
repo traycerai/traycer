@@ -452,7 +452,7 @@ describe("PublishedChatTile - dead-tile clone banner", () => {
     const banner = screen.getByTestId("published-chat-dead-tile-chat-1");
     expect(banner).not.toBeNull();
     // The genuine Clone affordance, not just the banner chrome.
-    expect(screen.getByRole("button", { name: "Clone agent" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
     // The banner sits ABOVE the transcript, not under it.
     const view = screen.getByTestId("chat-tile-session-view");
     expect(
@@ -535,7 +535,9 @@ describe("PublishedChatTile - dead-tile clone banner", () => {
     );
 
     expect(screen.queryByTestId("published-chat-dead-tile-chat-1")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Clone agent" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
+    ).toBeNull();
     expect(screen.getByTestId("chat-tile-session-view")).not.toBeNull();
   });
 
@@ -584,7 +586,7 @@ describe("PublishedChatTile - dead-tile clone banner", () => {
     expect(
       screen.queryByTestId(`published-chat-tile-load-${NODE.id}`),
     ).not.toBeNull();
-    expect(screen.getByRole("button", { name: "Clone agent" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
     expect(deadTileBannerContainerProps).toHaveLength(1);
     expect(deadTileBannerContainerProps[0]?.showsPublishedCopy).toBe(false);
   });
@@ -604,7 +606,7 @@ describe("PublishedChatTile - dead-tile clone banner", () => {
     );
 
     expect(screen.queryByTestId("published-chat-notice")).not.toBeNull();
-    expect(screen.getByRole("button", { name: "Clone agent" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
     expect(deadTileBannerContainerProps).toHaveLength(1);
     expect(deadTileBannerContainerProps[0]?.showsPublishedCopy).toBe(false);
   });
@@ -667,7 +669,7 @@ describe("PublishedChatTile - Team cloud creator projection", () => {
         "This agent's host isn't available — showing the last published copy.",
       );
     });
-    expect(screen.getByRole("button", { name: "Clone agent" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
     expect(
       screen.getByTestId("published-chat-dead-tile-chat-1").textContent,
     ).toContain("This agent's host isn't available.");
@@ -1290,7 +1292,7 @@ describe("PublishedChatTile - footer ownership", () => {
     );
     expect(footerText()).not.toContain("It isn't available live from here.");
     expect(bannerText()).toContain(
-      "This agent belongs to Ada Lovelace and runs on their computer, which isn't connected here. Showing the last published copy. Cloning creates your own agent on the active host.",
+      "This agent belongs to Ada Lovelace and runs on their computer, which isn't connected here. Showing the last published copy. Cloning creates your own bot on the active host.",
     );
   });
 
@@ -1362,7 +1364,7 @@ describe("PublishedChatTile - footer ownership", () => {
 
     await waitFor(() => {
       expect(bannerText()).toContain(
-        "belongs to Ada Lovelace and runs on their computer, which isn't connected here. Showing the last published copy. Cloning creates your own agent on Ada's Mac.",
+        "belongs to Ada Lovelace and runs on their computer, which isn't connected here. Showing the last published copy. Cloning creates your own bot on Ada's Mac.",
       );
     });
   });
@@ -1867,7 +1869,9 @@ describe("PublishedChatTile - a sandbox chat whose state is not known yet", () =
     mountOwnCopy();
 
     expect(screen.queryByTestId("published-chat-dead-tile-chat-1")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Clone agent" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^Clone( agent)?$/ }),
+    ).toBeNull();
     // A known move says what it is, once, never the generic unknown line.
     const text = screen.getByTestId("chat-tile-session-view").textContent;
     expect(text).toBe("Stopping e2e-sbx-p1 · pending");

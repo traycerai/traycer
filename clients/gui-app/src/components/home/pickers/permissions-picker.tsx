@@ -183,6 +183,7 @@ export function PermissionsPicker(props: PermissionsPickerProps) {
         disabled={disabled}
         compact={compact}
         experimental={experimental}
+        labelWhenNarrow={displayValue === "full_access"}
         icon={<Icon className="size-4 shrink-0" />}
       />
     </DropdownMenuTrigger>
@@ -375,12 +376,18 @@ export function PermissionsTrigger({
   disabled,
   compact,
   experimental,
+  labelWhenNarrow,
   icon,
   ...rest
 }: ButtonHTMLAttributes<HTMLButtonElement> & {
   label: string;
   compact: boolean;
   experimental?: boolean;
+  /**
+   * Full access keeps its name in a narrow composer: the person should not
+   * have to hover to learn that the next send can do anything.
+   */
+  labelWhenNarrow: boolean;
   icon: ReactNode;
   ref?: Ref<HTMLButtonElement>;
 }) {
@@ -397,14 +404,16 @@ export function PermissionsTrigger({
       className={cn(
         "min-w-0",
         experimental ? "max-w-full" : "max-w-[min(32cqw,13rem)]",
-        "@max-lg:size-7 @max-lg:justify-center @max-lg:px-0",
+        !labelWhenNarrow &&
+          "@max-lg:size-7 @max-lg:justify-center @max-lg:px-0",
         compact && "size-7 justify-center px-0",
       )}
     >
       {icon}
       <span
         className={cn(
-          "min-w-0 flex-1 items-center gap-1.5 whitespace-nowrap @max-lg:hidden",
+          "min-w-0 flex-1 items-center gap-1.5 whitespace-nowrap",
+          !labelWhenNarrow && "@max-lg:hidden",
           compact ? "hidden" : "inline-flex",
         )}
       >
@@ -417,7 +426,8 @@ export function PermissionsTrigger({
       </span>
       <ChevronDown
         className={cn(
-          "size-3.5 shrink-0 text-muted-foreground @max-lg:hidden",
+          "size-3.5 shrink-0 text-muted-foreground",
+          !labelWhenNarrow && "@max-lg:hidden",
           compact && "hidden",
         )}
       />

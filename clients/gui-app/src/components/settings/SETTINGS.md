@@ -102,7 +102,7 @@ is on screen (`settings-master-detail-area.ts`):
   keywords name only what that first area holds.
 - **A link from outside Settings** to something that is not in the first area
   arms the same reveal a search result does, with the group's anchor (the
-  start page's "Customize start page" button).
+  rate-limit popover's link to the status bar row).
 
 ## Getting started
 
@@ -122,7 +122,7 @@ moves into a control, the coachmark does not take it back. Text fields and picke
 keep their own keys.
 Escape closes the guide and returns focus to its target, and it works from anywhere on the surface rather than only from the card or its target - unless a picker, menu or dialog is open, which answers its own Escape first.
 
-`onboarding-store` also keeps local setup progress, which the sidebar's progress ring and the start page's reminder count: -1 means not started, and a guide's length in `stores/onboarding/setup-guides.ts` means complete.
+`onboarding-store` also keeps local setup progress, which the sidebar's progress ring and the Getting started reminder count: -1 means not started, and a guide's length in `stores/onboarding/setup-guides.ts` means complete.
 That file is React-free and holds only what the stored format and those counts need: each guide's length and whether this shell can offer it.
 A guide gated out (`requiresBrowserView` on a build with no browser bridge) drops out of the numerator and the denominator alike.
 
@@ -147,7 +147,7 @@ Anchoring inside the drawer is what `guide-overlays.ts` is for: a modal surface 
 
 Getting started leads the sidebar in its own unlabeled Guide group, above
 Application. It uses the first settings leader digit; General uses the second.
-The start page offers the checklist through a persistent, dismissible toast once
+A new task offers the checklist through a persistent, dismissible toast once
 the first-task guide ends. Dismissing it is remembered locally across reloads;
 the checklist remains available in Settings. Completed checklists hide the toast.
 While this computer runs its own settings, the move's own invitation stands
@@ -410,7 +410,7 @@ different answers:
   A subgroup IS indexed, anchored on its inset card, so a result for one of
   its rows lands on the switch that reveals the row.
 - **Gated on DATA** ("Detected dev origins" and its Browser card, which render
-  only once a terminal has printed a local URL; the start page's Wallpaper
+  only once a terminal has printed a local URL; the Wallpaper group's Wallpaper
   effect, Effect strength and Tint rows, which render only once a wallpaper is
   chosen, and Tint only for the effect it adjusts; Layout's per-provider rows,
   which exist only for providers the watched host has reported) —
@@ -607,7 +607,7 @@ to join.
   browser tile only views a host's browser and carries none of the user's
   sign-ins, so "In Traycer" vs "In default browser" would decide nothing. The
   modifier legend under the page goes with it. Tile placement stays.
-- **Layout rows the desktop layout alone draws** - the Tabs card's Placement, Tab overflow and Side tab view, the Sidebar's Side, Collapsed in new tasks and Readings on agent rows, Chat's Reading width and Wide column width, a reading's Location, Model's Style and the Minimap (`isDesktopLayoutRowAvailable = !mobileApp`).
+- **Layout rows the desktop layout alone draws** - the Tabs card's Placement and Side tab view, the Sidebar's Side, Collapsed in new tasks and Readings on agent rows, Chat's Reading width and Wide column width, a reading's Location, Model's Style and the Minimap (`isDesktopLayoutRowAvailable = !mobileApp`).
   The installed mobile app is the phone layout at every width, so nothing can make them apply there.
   A narrow BROWSER tab keeps them, live, with the note "Applies on wider windows." (the Minimap's: "Shows on wider windows with a mouse."), because widening the window is the way back - the layout form's shell rule (Layout, below).
 - **The exception: Layout's "Status bar on small screens" ROW is keyed on the phone LAYOUT, not the build** (`isMobileFooterRowAvailable = phoneLayout`, L-51, U1).
@@ -1070,9 +1070,8 @@ their work is pending.
 
 Folder groups in the fork, terminal, file-tree, Git Diff and History pickers are
 **Folders**, including accessible names, search and empty states, and the
-sentences that name the pick: **Select folder**, **Choose a bound folder**,
-**Choose a folder**, **No git folders available**, **Add folders to the agent to
-get started**, and **the folder you pick here**. The stacked fork chooser heads
+sentences that name the pick: **Select folder**, **Choose a folder**, **Add a
+folder to see changes**, and **the folder you pick here**. The stacked fork chooser heads
 the host list **Host** and the folder section **Folders**. While a sandbox is
 staged, the workspace summary reads **Empty sandbox**. Every fork says **Makes
 a second chat there. This one stays where it is.** under the harness and above
@@ -2114,7 +2113,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   Existing store keys and their legacy migrations remain unchanged.
 - `Appearance` (`panels/appearance-settings-panel.tsx`): seven areas in the
   master-detail card Providers and Layout use (`settings-master-detail.tsx`):
-  **Themes**, **Start page**, **Interface**, **Fonts and text**,
+  **Themes**, **Wallpaper**, **Interface**, **Fonts and text**,
   **Terminal**, **Diff viewer** and **Tasks**. It was one scroll of nine
   titled groups; at thirty rows it is the long page of the Application group,
   which is what the rail is for (see "Page shapes").
@@ -2153,9 +2152,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     Modal backdrops use shadcn Radix Nova's default blur without a setting;
     reduced-transparency preferences disable the filter. Theme mode and the
     light/dark selectors retain their settings search anchors.
-  - **Start page** (`start-page-settings-section.tsx`): the personal landing
-    backdrop. Plain rows only, like every other group here - the start page
-    itself is the preview. Its body scrolls when the composer and expanded
+  - **Wallpaper** (`start-page-settings-section.tsx`): the personal backdrop
+    behind a new task's greeting. Plain rows only, like every other group
+    here - that surface itself is the preview. Its body scrolls when the composer and expanded
     sandbox setup status exceed the available height. Rows: Wallpaper (56x34 thumbnail + "Choose
     image..." + Remove; secondary text is the stored file name, "Custom image"
     when the image has no stored name, or "None" when no image is loaded),
@@ -2165,8 +2164,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     Strong endpoints, for every effect: it sets the neutral veil behind the
     composer, and for dot pattern and film grain the texture as well), Tint wallpaper
     with theme accent color (`Switch`, dot pattern only; off dithers each RGB channel on its
-    own so the image keeps its own colours), Greeting and
-    Recent tasks (`showGreeting` / `showRecentHistory` switches). The style,
+    own so the image keeps its own colours). The style,
     intensity, tint, the chosen file's `name` and the `curatedId` all live in
     the settings store (`startPageWallpaper`); the bytes live only in the
     appearance blob store.
@@ -2175,9 +2173,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     `removeStartPageWallpaper`), and each
     writes BOTH stores - that is what keeps a name from outliving the bytes it
     describes, and is why the name can be an ordinary settings field rather
-    than a `File` subclass smuggled through IndexedDB. The start
-    page's own `Paintbrush` button opens this panel - there is no separate
-    appearance editor.
+    than a `File` subclass smuggled through IndexedDB. There is no
+    separate appearance editor.
     - **Curated wallpapers.** A small set we host, catalogued by a remote
       manifest (`lib/appearance/curated-wallpapers.ts`) so adding one needs no
       app release.
@@ -2451,9 +2448,11 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     without a hand-written entry is still findable.
   - **Surface rows.**
     Some rows belong to a SURFACE rather than to a region, because what they place is not a region; `regions/area-rows.ts` lists them in order with what each depends on, and `inspector/rows/surface-placement-rows.tsx` draws them.
-    The Tabs card opens with **`Placement`** (`arrangement.tabStripPlacement`: Top, Left or Right; keywords "vertical tabs" and "side tabs"), and under it **`Tab overflow`** (`taskTabLayout`) then **`Side tab view`** (`arrangement.sideStripView`: Tabs only or Tabs and agents), in that order whatever Placement is (T1).
+    The Tabs card opens with **`Placement`** (`arrangement.tabStripPlacement`: Top, Left or Right; keywords "vertical tabs" and "side tabs"), and under it **`Side tab view`** (`arrangement.sideStripView`: Tabs only or Tabs and agents) whatever Placement is (T1).
+    `Tab overflow` (`taskTabLayout`) is offered nowhere, in the form or in search (`neverOffered`): no shell draws tabs across the top, since the desktop draws a stored Top as the task list. Its stored value is kept, so an older layout still loads, and it no longer marks the Tabs card changed.
     `Side tab view` picks between two pictures of the strip drawn from the real rows and the sample agents, one with the open task's live agents under its tab and one without.
-    It is disabled while the tabs are at the top - "Set Placement to Left or Right to use this.", which the canvas chip says too - and `Tab overflow` is disabled while they sit at a side - "Set Placement to Top to use this."; each stored value is kept.
+    It is disabled while the tabs are at the top - "Set Placement to Left or Right to use this.", which the canvas chip says too; its stored value is kept.
+    The desktop's expanded task list draws neither view: only the collapsed rail and the phone layout's strip draw the Activity view's sections.
     In the editor its canvas part is the live agents list under the sample tab: hovering or pressing the row lights or rings that list (ghosted while the value is Tabs only), a press on the list selects the row, and with no room for the list the canvas chip on the strip says why.
     The Sidebar card opens with **`Side`** (`arrangement.sidebarSide`: Left or Right), then **`Collapsed in new tasks`** (`arrangement.sidebarStartCollapsed`, off by default: what a task tab with no collapse record of its own opens with; a tab the user has collapsed or expanded keeps its own `mainCollapsedByTabId` entry, so the switch never moves a tab already arranged), and ends with **`Readings on agent rows`**.
     Chat opens with **`Reading width`** and, under it, **`Wide column width`**, which stays in place while Comfortable, disabled with "Set Reading width to Wide to use this." (C5); the column is never wider than the pane it is in.
@@ -2463,7 +2462,8 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     The page's filter and the dock's filter both match these rows by their own label and keywords, so "vertical tabs" finds `Placement` there as it does in Settings search.
     The installed mobile app withholds every desktop-layout row; a narrow browser tab keeps them with "Applies on wider windows.".
     The Tabs card was called "Top bar"; its id is still `topBar`, and search still finds it by "top bar" and "title bar".
-    Wherever a label names the place, it is the tab strip: "Tab strip - left of the tabs", a reading's `Position` of Status bar or Tab strip, and "Tab strip, left" in the index.
+    Wherever a label names the place, it is the tab strip: a reading's `Position` of Status bar or Tab strip, and "Tab strip, left" in the index.
+    No strip draws Home, so its row says "When no task is open": Shown decides where closing the last task lands, whether the Home command opens Home, and what shows with no task open.
   - **Composer, Chat and Sidebar details.**
     The phone layout's toolbar lists are what it draws, unordered: Attach on the left, Model (Reasoning control; Style applies on wider windows) and the Microphone on the right; a list with no member is not drawn.
     Model's Style and Reasoning control say they matter only for models with several effort levels; the Compact conversation button says it shows only for harnesses that can compact.

@@ -11,9 +11,9 @@
  * Every surface here is polymorphic - one row component renders chats
  * and artifacts - and `routeChatWrite` reads the CHAT union. Handing it an
  * artifact's id finds no row, which the predicate correctly reads as
- * unaddressable, so an ungated call would disable every artifact affordance on any host that serves a chat record plane. The kind
- * check is therefore part of the contract, not a caller's optimisation: the dnd
- * commit's `agentReparentRoute` guards the same way for the same reason.
+ * unaddressable, so an ungated call would disable every artifact affordance
+ * on any host that serves a chat record plane. The kind check is therefore
+ * part of the contract, not a caller's optimisation.
  *
  * ## Reactivity
  *
@@ -24,8 +24,7 @@
  * The HOST fact is not reactive: `readEpicDocRecordArms` reads the ambient
  * negotiated-manifest registry, which is module state rather than a store. A
  * host that upgrades in place therefore takes effect on the next store
- * publication rather than instantly. That is the same freshness the dnd commit
- * has (it reads the registry at commit time) and it is acceptable here because
+ * publication rather than instantly. That is acceptable here because
  * the transition it matters for - a host GAINING a record plane - moves rows
  * from enabled to disabled, and the epic re-projects when it happens.
  */

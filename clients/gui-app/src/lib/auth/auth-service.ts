@@ -105,30 +105,11 @@ import type {
   SandboxVersionPolicyFetchResult,
   TraycerModelsFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
-import {
-  type SlackAppInstallUrlResult,
-  type SlackAppManifestResult,
-  type SlackAppReadResult,
-  type SlackAppWriteResult,
-} from "@traycer-clients/shared/host-client/slack-app";
 import type {
   TeamChatAutoArchiveReadResult,
   TeamChatAutoArchiveSetRequest,
   TeamChatAutoArchiveWriteResult,
 } from "@traycer-clients/shared/host-client/team-chat-auto-archive";
-import type {
-  SlackAppDmsRequest,
-  SlackAppRegisterRequest,
-} from "@traycer/protocol/host/slack-app";
-import type {
-  BotDeleteResult,
-  BotSetupWriteResult,
-} from "@traycer-clients/shared/host-client/bot-setup";
-import type {
-  BotDeleteRequest,
-  BotUpdateReplyModeRequest,
-  BotUpdateRunSettingsRequest,
-} from "@traycer/protocol/host/bot/schemas";
 import type {
   VoiceAvailabilityFetchResult,
   VoiceSessionEndFetchResult,
@@ -4406,53 +4387,6 @@ export class AuthService
     return this.runnerHost.openSandboxAutomation(bearer, target);
   }
 
-  /**
-   * A bot's Slack app, on traycer-server with the person's bearer (its
-   * members only; the server refuses anyone else). Signed out, each answers
-   * `unauthorized` without a request.
-   */
-  async readSlackApp(botId: string): Promise<SlackAppReadResult> {
-    const bearer = this.cloudBearer();
-    if (bearer === null) return { kind: "unauthorized" };
-    return this.runnerHost.readSlackApp(bearer, botId);
-  }
-
-  async getSlackAppManifest(botId: string): Promise<SlackAppManifestResult> {
-    const bearer = this.cloudBearer();
-    if (bearer === null) return { kind: "unauthorized" };
-    return this.runnerHost.getSlackAppManifest(bearer, botId);
-  }
-
-  async registerSlackApp(
-    request: SlackAppRegisterRequest,
-  ): Promise<SlackAppWriteResult> {
-    const bearer = this.cloudBearer();
-    if (bearer === null) return { kind: "unauthorized" };
-    return this.runnerHost.registerSlackApp(bearer, request);
-  }
-
-  async mintSlackAppInstallUrl(
-    botId: string,
-  ): Promise<SlackAppInstallUrlResult> {
-    const bearer = this.cloudBearer();
-    if (bearer === null) return { kind: "unauthorized" };
-    return this.runnerHost.mintSlackAppInstallUrl(bearer, botId);
-  }
-
-  async disconnectSlackApp(botId: string): Promise<SlackAppWriteResult> {
-    const bearer = this.cloudBearer();
-    if (bearer === null) return { kind: "unauthorized" };
-    return this.runnerHost.disconnectSlackApp(bearer, botId);
-  }
-
-  async setSlackAppDms(
-    request: SlackAppDmsRequest,
-  ): Promise<SlackAppWriteResult> {
-    const bearer = this.cloudBearer();
-    if (bearer === null) return { kind: "unauthorized" };
-    return this.runnerHost.setSlackAppDms(bearer, request);
-  }
-
   /** The team computers a member claimed away from this team, kept 30 days. */
   async listClaimedComputers(
     environmentId: string,
@@ -4466,29 +4400,6 @@ export class AuthService
       environmentId,
       signal,
     );
-  }
-
-  /** Signed out, it answers `no_response` without a request. */
-  async updateBotRunSettings(
-    request: BotUpdateRunSettingsRequest,
-  ): Promise<BotSetupWriteResult> {
-    const bearer = this.cloudBearer();
-    if (bearer === null) return { kind: "no_response" };
-    return this.runnerHost.updateBotRunSettings(bearer, request);
-  }
-
-  async updateBotReplyMode(
-    request: BotUpdateReplyModeRequest,
-  ): Promise<BotSetupWriteResult> {
-    const bearer = this.cloudBearer();
-    if (bearer === null) return { kind: "no_response" };
-    return this.runnerHost.updateBotReplyMode(bearer, request);
-  }
-
-  async deleteBot(request: BotDeleteRequest): Promise<BotDeleteResult> {
-    const bearer = this.cloudBearer();
-    if (bearer === null) return { kind: "no_response" };
-    return this.runnerHost.deleteBot(bearer, request);
   }
 
   /** Explicit invitation access when the serving tier predates the host methods. */

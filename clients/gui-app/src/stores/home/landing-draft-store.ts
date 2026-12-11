@@ -51,6 +51,12 @@ import {
   WORKSPACE_FOLDERS_KEY,
 } from "@/stores/workspace/workspace-folders-store";
 import { readComposerHostIdSnapshot } from "@/lib/composer/composer-host-snapshot";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  landingDraftIntroShown,
+  parseLandingDraftIntro,
+  type LandingDraftIntro,
+} from "./landing-draft-intro";
 import {
   selectLandingDraftRunSelection,
   useComposerRunSettingsStore,
@@ -69,7 +75,12 @@ import type {
   DesktopPerWindowStatePatch,
 } from "@/lib/windows/types";
 import type { DesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
-import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
+import {
+  basePersistOptions,
+  CURRENT_PERSIST_VERSION,
+  persistKey,
+  STORE_KEYS,
+} from "@/lib/persist";
 import {
   completeLandingDraftDelete,
   isLandingDraftRetirementKey,
@@ -235,6 +246,12 @@ export interface LandingDraftTab {
    */
   readonly sandboxSetupStage?: SandboxSetupDraftStage;
   readonly sandboxSetupFixFile?: SandboxSetupFixFile;
+  /**
+   * The list's New task or New factory this draft is: present only on such a
+   * draft, which stays on this device (`isDeviceOnlyLandingDraft`). Stored,
+   * restored and projected with the draft's text, by the same writes.
+   */
+  readonly intro?: LandingDraftIntro;
 }
 
 export type LandingDraftAdoption =
@@ -247,7 +264,23 @@ export const UNADOPTED_LANDING_DRAFT: LandingDraftAdoption = {
 
 export function isOpenLandingDraft(draft: LandingDraftTab): boolean {
   return (
-    !draft.closed && landingDraftPresentation(draft.id, undefined) === "allowed"
+    !draft.closed &&
+    landingDraftPresentation(draft.id, undefined) === "allowed" &&
+    landingDraftShownNow(draft)
+  );
+}
+
+/**
+ * Whether the signed-in account is shown `draft` at all: a New task or New
+ * factory draft of another account is hidden, and kept, until that account
+ * is back (`landingDraftIntroShown`).
+ */
+export function landingDraftShownNow(draft: {
+  readonly intro?: LandingDraftIntro;
+}): boolean {
+  return landingDraftIntroShown(
+    draft.intro,
+    useAuthStore.getState().profile?.userId ?? null,
   );
 }
 
@@ -299,6 +332,8 @@ export interface InstallLandingDraftInput {
   readonly sandboxSetupOrigin?: SandboxSetupDraftOrigin;
   readonly sandboxSetupStage?: SandboxSetupDraftStage;
   readonly sandboxSetupFixFile?: SandboxSetupFixFile;
+  /** As {@link LandingDraftTab.intro}: a message given back keeps its draft's marker. */
+  readonly intro?: LandingDraftIntro;
   readonly durability: LandingDraftDurability;
   readonly displacedRecovery?: {
     readonly authority: DisplacedDraftRecovery;
@@ -464,6 +499,11 @@ interface LandingDraftStoreState {
     id: string,
     returned: ReturnedSandbox | StoredReturnedSandbox | null,
   ) => void;
+  /**
+   * Marks the draft as the list's New task or New factory, or (`null`) makes
+   * it a plain draft again. One write, so the marker is stored with the text.
+   */
+  setDraftIntro: (id: string, intro: LandingDraftIntro | null) => void;
   // Returns the paths EVICTED by the 50-folder cap (empty when nothing was
   // evicted) so callers can unstage any in-flight worktree intent for them.
   addDraftResolvedFolders: (
@@ -549,14 +589,146 @@ const appliedLandingRecoveries = new Map<
  */
 const imageAdoptionAttemptedDraftIds = new Set<string>();
 
+/**
+ * Drafts that stay on this device: the list's New task and New factory drafts
+ * (`intro`). Persisted and projected to this device's windows like any draft,
+ * but never adopted or written through by the mirror, so no other device
+ * shows them. A row the mirror never adopted is never foreign, so it is never
+ * forked either.
+ */
+function isDeviceOnlyLandingDraft(draft: {
+  readonly intro?: LandingDraftIntro;
+}): boolean {
+  return draft.intro !== undefined;
+}
+
+function parseIntroField(value: unknown): Pick<LandingDraftTab, "intro"> {
+  return introFieldOf(parseLandingDraftIntro(value) ?? undefined);
+}
+
+/** `intro` as a draft's field: absent when the draft has none. */
+function introFieldOf(
+  intro: LandingDraftIntro | undefined,
+): Pick<LandingDraftTab, "intro"> {
+  return intro === undefined ? {} : { intro };
+}
+
+/**
+ * Where this device keeps its device-only drafts: a key of their own beside
+ * the drafts' key, which no build that predates them reads or rewrites. Such
+ * a build shows none of them and can hand none to the mirror; this build
+ * finds them there again.
+ */
+function deviceOnlyDraftsKey(name: string): string {
+  return `${name}:device-only`;
+}
+
+/**
+ * The persisted payload `value` split in two: its rows with a marker
+ * (`intro`) go under {@link deviceOnlyDraftsKey}, the rest stay. `null` for
+ * the device-only half when there are none. A payload that does not read as
+ * one is left whole.
+ */
+function splitDeviceOnlyDrafts(value: string): {
+  readonly shared: string;
+  readonly deviceOnly: string | null;
+} {
+  const parsed: unknown = JSON.parse(value);
+  if (
+    !isRecord(parsed) ||
+    !isRecord(parsed.state) ||
+    !Array.isArray(parsed.state.drafts)
+  ) {
+    return { shared: value, deviceOnly: null };
+  }
+  const rows: readonly unknown[] = parsed.state.drafts;
+  const deviceOnly = rows.filter(
+    (row) => isRecord(row) && row.intro !== undefined,
+  );
+  return {
+    shared: JSON.stringify({
+      ...parsed,
+      state: {
+        ...parsed.state,
+        drafts: rows.filter((row) => !deviceOnly.includes(row)),
+      },
+    }),
+    deviceOnly: deviceOnly.length === 0 ? null : JSON.stringify(deviceOnly),
+  };
+}
+
+function rowId(row: unknown): string | null {
+  return isRecord(row) && typeof row.id === "string" ? row.id : null;
+}
+
+/**
+ * The drafts' payload with the device-only rows put back in its list. A draft
+ * in both keys (a write that stopped half way) is a device-only one: its
+ * private copy wins and the shared copy is dropped, so it is never offered to
+ * the mirror.
+ */
+function joinDeviceOnlyDrafts(
+  shared: string | null,
+  deviceOnly: string | null,
+): string | null {
+  if (deviceOnly === null) return shared;
+  const parsedRows: unknown = JSON.parse(deviceOnly);
+  if (!Array.isArray(parsedRows)) return shared;
+  const rows: readonly unknown[] = parsedRows;
+  const privateIds = new Set(rows.map(rowId));
+  const parsed: unknown = shared === null ? null : JSON.parse(shared);
+  const payload = isRecord(parsed)
+    ? parsed
+    : { state: {}, version: CURRENT_PERSIST_VERSION };
+  const state = isRecord(payload.state) ? payload.state : {};
+  const held: readonly unknown[] = Array.isArray(state.drafts)
+    ? state.drafts
+    : [];
+  return JSON.stringify({
+    ...payload,
+    state: {
+      ...state,
+      drafts: [
+        ...held.filter((row) => {
+          const id = rowId(row);
+          return id === null || !privateIds.has(id);
+        }),
+        ...rows,
+      ],
+    },
+  });
+}
+
 const landingDraftStorage: StateStorage = {
-  getItem: (name) => window.localStorage.getItem(name),
+  getItem: (name) =>
+    joinDeviceOnlyDrafts(
+      window.localStorage.getItem(name),
+      window.localStorage.getItem(deviceOnlyDraftsKey(name)),
+    ),
+  // Ordered to fail toward privacy and toward keeping text. Device-only rows
+  // are written to their own key FIRST, and only then the shared key without
+  // them: a failed private write leaves both keys as they were, so nothing
+  // typed under a marker reaches the shared key. As every failed persist
+  // write does, it throws out of the store's `set`, whose state is already in
+  // memory, and the next change writes the whole payload again. With none
+  // left, the shared key is written first and the private key removed after;
+  // a failed removal leaves rows that `joinDeviceOnlyDrafts` still reads as
+  // private. A row leaves the private key only as its task lands, and that
+  // landing deletes the row next.
   setItem: (name, value) => {
     if (!localPersistenceEnabled) return;
-    window.localStorage.setItem(name, value);
+    const { shared, deviceOnly } = splitDeviceOnlyDrafts(value);
+    if (deviceOnly !== null) {
+      window.localStorage.setItem(deviceOnlyDraftsKey(name), deviceOnly);
+      window.localStorage.setItem(name, shared);
+      return;
+    }
+    window.localStorage.setItem(name, shared);
+    window.localStorage.removeItem(deviceOnlyDraftsKey(name));
   },
   removeItem: (name) => {
     window.localStorage.removeItem(name);
+    window.localStorage.removeItem(deviceOnlyDraftsKey(name));
   },
 };
 function setLandingDraftLocalPersistenceEnabled(enabled: boolean): void {
@@ -647,8 +819,8 @@ function hydrateLandingDraftDesktopProjection(
   clearRevision: number,
 ): void {
   const drafts = uniqueLandingDrafts(readProjectedDrafts(snapshot));
-  const activeDraftId = readProjectedActiveDraftId(snapshot, drafts);
   const currentState = useLandingDraftStore.getState();
+  const activeDraftId = readProjectedActiveDraftId(snapshot, drafts);
   // [B1] Empty-inbound clobber guard. The FIRST desktop projection is always
   // authoritative, even when empty: pre-hydration in-memory drafts may be stale
   // localStorage state from an earlier web-mode run. After that hydrate, landing
@@ -915,7 +1087,13 @@ function readProjectedDrafts(
     // T6: the desktop payload now carries real rich content (hash-only image
     // nodes, mentions, marks). A draft whose `content` fails the doc-shape
     // guard is dropped - strict, no fallback (no back-compat; dev feature).
-    const content = parseLandingDraftContent(draft.content);
+    // A device-only draft's text and marker ride in `deviceOnly`, its
+    // `content` null (`projectLandingDraftForDesktop`).
+    const deviceOnly = isRecord(draft.deviceOnly) ? draft.deviceOnly : null;
+    const content =
+      draft.content === null && deviceOnly !== null
+        ? parseLandingDraftContent(deviceOnly.content ?? null)
+        : parseLandingDraftContent(draft.content);
     if (content === null) return [];
     const settings = parseChatRunSettings(draft.settings);
     const desktop = accountPreferencesServedByMainProcess();
@@ -947,6 +1125,9 @@ function readProjectedDrafts(
         accountFollowsDefault: !desktop && followsDefault,
         namedHostId: parseNamedHostId(draft.namedHostId),
         ...parseSetupFixFileField(draft.sandboxSetupFixFile),
+        ...(draft.content === null && deviceOnly !== null
+          ? parseIntroField(deviceOnly.intro)
+          : {}),
         ...parseSetupOriginField(draft.sandboxSetupOrigin),
         ...parseSetupStageField(draft.sandboxSetupStage),
       },
@@ -1058,6 +1239,7 @@ function parsePersistedLandingDrafts(
           accountFollowsDefault: raw.accountFollowsDefault === true,
           namedHostId: parseNamedHostId(raw.namedHostId),
           ...parseSetupFixFileField(raw.sandboxSetupFixFile),
+          ...parseIntroField(raw.intro),
           ...parseSetupOriginField(raw.sandboxSetupOrigin),
           ...parseSetupStageField(raw.sandboxSetupStage),
         },
@@ -1406,6 +1588,14 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       },
 
       forkDraft: (sourceId, nextId) => {
+        // A device-only draft is never adopted, so never foreign: never forked.
+        if (
+          get().drafts.some(
+            (draft) => draft.id === sourceId && isDeviceOnlyLandingDraft(draft),
+          )
+        ) {
+          return false;
+        }
         if (!landingDraftMayRestore(nextId)) return false;
         if (get().drafts.some((draft) => draft.id === nextId)) return false;
         // The runtime debounces edits; the copy must carry the keystroke
@@ -1492,6 +1682,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           ...(input.sandboxSetupFixFile === undefined
             ? {}
             : { sandboxSetupFixFile: input.sandboxSetupFixFile }),
+          ...introFieldOf(input.intro),
         };
         if (input.displacedRecovery !== undefined)
           return projectDisplacedRecovery(next, input.displacedRecovery);
@@ -1846,6 +2037,19 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           drafts: state.drafts.map((d) =>
             d.id === id ? { ...d, returnedSandbox: returned } : d,
           ),
+        }));
+      },
+
+      setDraftIntro: (id, intro) => {
+        const draft = get().drafts.find((d) => d.id === id);
+        if (draft === undefined || draft.intro === (intro ?? undefined)) return;
+        set((state) => ({
+          drafts: state.drafts.map((d) => {
+            if (d.id !== id) return d;
+            if (intro !== null) return { ...d, intro };
+            const { intro: _cleared, ...plain } = d;
+            return plain;
+          }),
         }));
       },
 
@@ -2251,6 +2455,28 @@ useLandingDraftStore.subscribe((state, previous) => {
   projectLandingDraftsToDesktop(state, previous);
 });
 
+// Which drafts are shown follows the signed-in account
+// (`landingDraftShownNow`): another account re-reads every draft, and the
+// Start Page lets go of an active draft it no longer shows.
+let shownToUserId = useAuthStore.getState().profile?.userId ?? null;
+useAuthStore.subscribe((auth) => {
+  const userId = auth.profile?.userId ?? null;
+  if (userId === shownToUserId) return;
+  shownToUserId = userId;
+  useLandingDraftStore.setState((state) => {
+    const active = state.drafts.find(
+      (draft) => draft.id === state.activeDraftId,
+    );
+    return {
+      drafts: [...state.drafts],
+      activeDraftId:
+        active !== undefined && !landingDraftIntroShown(active.intro, userId)
+          ? null
+          : state.activeDraftId,
+    };
+  });
+});
+
 // A clear in any window empties this window's landing drafts, and the
 // subscription above removes them from the main process's copy of the window.
 // From then on this window's edits name the clear, and a projection main made
@@ -2384,6 +2610,7 @@ function projectLandingDraftForDesktop(
     draft.content,
     draft.selection,
   );
+  const content = landingDraftContentToDesktopValue(stripped.content);
   return {
     id: draft.id,
     ...projectLandingMirrorState(draft),
@@ -2393,7 +2620,12 @@ function projectLandingDraftForDesktop(
     // `content` is plain JSON already; the walker reproduces it as a
     // `DesktopJsonValue` without a cast (`JsonContent`'s `unknown`-valued attrs
     // are not structurally assignable to `DesktopJsonValue`).
-    content: landingDraftContentToDesktopValue(stripped.content),
+    //
+    // A device-only draft's goes in `deviceOnly` with its marker, and its
+    // `content` is null: every reader that predates it (the window store in
+    // main, an older renderer) drops a row with no content, so it neither
+    // shows the draft nor hands it to the mirror.
+    content: draft.intro === undefined ? content : null,
     // `DraftSelection` lacks an index signature, so rebuild it as a fresh
     // record literal (numbers) to satisfy `DesktopJsonValue` without a cast.
     selection:
@@ -2435,6 +2667,33 @@ function projectLandingDraftForDesktop(
       : {
           sandboxSetupStage: sandboxSetupStageToJson(draft.sandboxSetupStage),
         }),
+    ...(draft.intro === undefined
+      ? {}
+      : {
+          deviceOnly: {
+            content,
+            intro: landingDraftIntroToDesktopValue(draft.intro),
+          },
+        }),
+  };
+}
+
+/** The marker as plain JSON, rebuilt field by field, as the payload carries it. */
+function landingDraftIntroToDesktopValue(
+  intro: LandingDraftIntro,
+): DesktopJsonValue {
+  return {
+    kind: intro.kind,
+    environment: {
+      id: intro.environment.id,
+      bucket: intro.environment.bucket,
+      ownerId: intro.environment.ownerId,
+      hostId: intro.environment.hostId,
+    },
+    badgeColor: intro.badgeColor,
+    openedAt: intro.openedAt,
+    accountId: intro.accountId,
+    hostId: intro.hostId,
   };
 }
 
@@ -3867,6 +4126,7 @@ export function collectLandingDirtyWrites(hostId: string): ReadonlyArray<{
     .drafts.filter((draft) => {
       if (draft.generation <= draft.syncedGeneration) return false;
       if (draft.adoption.state === "unadopted") return false;
+      if (isDeviceOnlyLandingDraft(draft)) return false;
       // A replica is never written through the owner's session: an edit
       // forks it first, so a dirty replica is a row the fork already copied.
       if (draft.origin === "replica") return false;
@@ -3901,6 +4161,7 @@ export function collectUnadoptedLandingDrafts(): ReadonlyArray<LandingDraftTab> 
       // A named draft stays on this device: another device would open it
       // without its host and place it wherever that window points.
       draft.namedHostId === null &&
+      !isDeviceOnlyLandingDraft(draft) &&
       !landingDraftHoldsSetupState(draft) &&
       draft.generation > draft.syncedGeneration &&
       landingDraftMayRestore(draft.id),
