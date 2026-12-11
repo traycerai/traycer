@@ -18,15 +18,12 @@
  * still cancel a handed-off send, owner ruling D1). The sign-out remove of a
  * login native bound is native's alone: the web layer sends no copy of it.
  *
- * A stamp is signed bytes that can only be replayed as themselves. The one
- * secret that crosses this bridge is the outgoing login's bearer, handed to
- * `stageCleanup` for that login's sign-out cleanup; neither side logs it.
+ * A stamp is signed bytes that can only be replayed as themselves. Login
+ * bearers cross this bridge for native registration and sign-out cleanup;
+ * neither side logs them. The installation secret stays in native storage.
  */
 import { registerPlugin } from "@capacitor/core";
-import type {
-  BindingAnswer,
-  BindingEnvelope,
-} from "@traycer-clients/shared/auth/push-token-fetcher";
+import type { PushTokenFetchResult } from "@traycer-clients/shared/auth/push-token-fetcher";
 import type { StoredCredentials } from "@traycer-clients/shared/platform/runner-host";
 
 /**
@@ -39,15 +36,24 @@ export interface CredentialCommit {
   readonly credentials: StoredCredentials | null;
 }
 
-/** A register the native store stamped: the body's fields, and the id `ack` takes back. */
-export interface StampedRegister {
-  readonly requestId: string;
-  readonly token: string;
-  readonly mutedSeverities: readonly string[];
-  readonly binding: BindingEnvelope;
+/** The native register's non-secret summary. */
+export interface NativeRegisterResult {
+  readonly request: {
+    readonly token: string;
+    readonly mutedSeverities: readonly string[];
+  } | null;
+  readonly result: PushTokenFetchResult | null;
+  readonly confirmed: boolean;
+  readonly reopen: boolean;
+  readonly incarnation: number | null;
 }
 
 export interface PushBindingPluginSlice {
+  /** Wake JS to refresh authenticated registration after a retained 403. */
+  addListener(
+    eventName: "registrationRequired",
+    listener: () => void,
+  ): Promise<{ remove(): Promise<void> }>;
   /**
    * Once per process, before anything else: ensures the installation (id and
    * key) exists and fixes the compiled authn origin every background send is
@@ -57,7 +63,10 @@ export interface PushBindingPluginSlice {
     readonly origin: string;
     readonly platform: "ios" | "android";
     readonly environment: "sandbox" | "production";
-  }): Promise<{ readonly bootId: string }>;
+  }): Promise<{
+    readonly bootId: string;
+    readonly mode: "native" | "legacy-dev";
+  }>;
   /**
    * Write-ahead cleanup record, before a destructive credential change (a
    * delete, or a sign-in replacing another login): the bearer that can still
@@ -106,25 +115,12 @@ export interface PushBindingPluginSlice {
     readonly userId: string;
     readonly set: readonly string[];
   }): Promise<void>;
-  /** A signed register, or `null` when `incarnation` or `generation` is no longer current. */
-  stampRegister(options: {
+  /** Native stamps, sends and verifies this registration; no installation secret crosses the bridge. */
+  register(options: {
     readonly incarnation: number;
     readonly generation: number;
-  }): Promise<{ readonly request: StampedRegister | null }>;
-  /**
-   * authn's answer to a request native stamped. A `closed: legacy` answer to
-   * the active incarnation's register (an app downgraded then upgraded again)
-   * closes it and opens a fresh one for the same login: `reopen` is then
-   * true, `incarnation` is the new one, and the web layer registers again.
-   */
-  ack(options: {
-    readonly requestId: string;
-    readonly status: number;
-    readonly answer: BindingAnswer | null;
-  }): Promise<{
-    readonly reopen: boolean;
-    readonly incarnation: number | null;
-  }>;
+    readonly bearer: string;
+  }): Promise<NativeRegisterResult>;
 }
 
 export const PushBinding =

@@ -1,11 +1,14 @@
 package com.traycer.app;
 
+import android.app.ActivityManager;
+import android.app.Application;
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
 import android.content.ComponentName;
 import android.content.Context;
 import android.os.Build;
 import android.os.PersistableBundle;
+import android.os.Process;
 import android.security.keystore.KeyGenParameterSpec;
 import android.system.ErrnoException;
 import android.system.Os;
@@ -18,10 +21,16 @@ import java.io.FileDescriptor;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
+import java.nio.file.DirectoryStream;
 import java.nio.file.NoSuchFileException;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.GeneralSecurityException;
 import java.security.KeyPairGenerator;
 import java.security.KeyStore;
@@ -31,6 +40,9 @@ import java.security.Signature;
 import java.security.cert.Certificate;
 import java.security.spec.ECGenParameterSpec;
 import java.util.Base64;
+import java.util.ArrayList;
+import java.util.Enumeration;
+import java.util.List;
 import java.util.UUID;
 import javax.crypto.AEADBadTagException;
 import javax.crypto.Cipher;
@@ -44,11 +56,96 @@ final class PushBindingAndroid {
     private static final String TAG = "PushBindingStore";
     private static final String KEYSTORE = "AndroidKeyStore";
     private static final String BEARER_KEY_ALIAS = "push-binding-bearer";
+    private static final String INSTALLATION_KEY_ALIAS = "push-installation-secret";
+    private static final String INSTALLATION_PREFIX = INSTALLATION_KEY_ALIAS + "-";
     private static final String INCARNATION = "incarnation";
     private static final String PREF_SEQ = "prefSeq";
     private static final String SCHEDULE = "schedule";
 
     private PushBindingAndroid() {}
+
+    static void requireMainProcess(Context context) {
+        String processName = null;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            processName = Application.getProcessName();
+        } else {
+            ActivityManager manager = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+            List<ActivityManager.RunningAppProcessInfo> processes = manager == null ? null : manager.getRunningAppProcesses();
+            if (processes != null) {
+                for (ActivityManager.RunningAppProcessInfo process : processes) {
+                    if (process.pid == Process.myPid()) {
+                        processName = process.processName;
+                        break;
+                    }
+                }
+            }
+        }
+        requireMainProcess(context.getPackageName(), processName);
+    }
+
+    static void requireMainProcess(String packageName, String processName) {
+        if (packageName == null || !packageName.equals(processName)) {
+            throw new IllegalStateException("push binding is unavailable outside the main process");
+        }
+    }
+
+    static final class InstallationDisks implements PushInstallationSecret.DiskFactory {
+        private final File directory;
+
+        InstallationDisks(File directory) {
+            this.directory = directory;
+        }
+
+        @Override
+        public PushBindingStore.Disk forScope(String scope) {
+            return new FileDisk(new File(directory, INSTALLATION_PREFIX + scope), true);
+        }
+
+        @Override
+        public List<String> candidates() throws IOException {
+            List<String> result = new ArrayList<>();
+            try (DirectoryStream<Path> paths = Files.newDirectoryStream(directory.toPath())) {
+                for (Path path : paths) {
+                    String name = path.getFileName().toString();
+                    if (!name.startsWith(INSTALLATION_PREFIX)) continue;
+                    String suffix = name.substring(INSTALLATION_PREFIX.length());
+                    if (suffix.matches("[0-9a-f]{64}-pointer")) {
+                        result.add(suffix);
+                        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) result.add(suffix + "-unreadable");
+                    } else if (suffix.matches("[0-9a-f]{64}-pointer\\.new")) {
+                        result.add(suffix.substring(0, 64) + "-pointer-staging");
+                    } else if (suffix.matches("[0-9a-f]{64}-[0-9a-f]{32}")) {
+                        result.add(suffix);
+                    } else if (suffix.matches("[0-9a-f]{64}-[0-9a-f]{32}\\.new")) {
+                        result.add(suffix.substring(0, suffix.length() - 4));
+                    }
+                }
+            }
+            return result;
+        }
+
+        @Override
+        public void deleteCandidate(String candidate) throws IOException {
+            if (!candidate.matches("[0-9a-f]{64}-[0-9a-f]{32}")) throw new IOException("invalid installation candidate");
+            Path path = new File(directory, INSTALLATION_PREFIX + candidate).toPath();
+            Files.deleteIfExists(path);
+            Files.deleteIfExists(new File(path.toString() + ".new").toPath());
+        }
+
+        @Override
+        public void deletePointerStaging(String scope) throws IOException {
+            if (!scope.matches("[0-9a-f]{64}")) throw new IOException("invalid installation scope");
+            Path path = new File(directory, INSTALLATION_PREFIX + scope + "-pointer.new").toPath();
+            try {
+                if (!Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).isRegularFile()) {
+                    throw new IOException("installation staging file is not regular");
+                }
+                Files.deleteIfExists(path);
+            } catch (NoSuchFileException ignored) {
+                // Another pass already removed it.
+            }
+        }
+    }
 
     /**
      * The state file. A write goes to a sibling file, is synced, and replaces
@@ -59,15 +156,25 @@ final class PushBindingAndroid {
 
         private final Path file;
         private final Path next;
+        private final boolean durableDirectory;
 
         FileDisk(File path) {
+            this(path, false);
+        }
+
+        FileDisk(File path, boolean durableDirectory) {
             this.file = path.toPath();
             this.next = new File(path.getPath() + ".new").toPath();
+            this.durableDirectory = durableDirectory;
         }
 
         @Override
         public byte[] read() throws IOException {
+            if (durableDirectory) syncDirectory();
             try {
+                if (durableDirectory && !Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).isRegularFile()) {
+                    throw new IOException("push installation item is not a regular file");
+                }
                 return Files.readAllBytes(file);
             } catch (NoSuchFileException error) {
                 return null;
@@ -76,6 +183,14 @@ final class PushBindingAndroid {
 
         @Override
         public void write(byte[] bytes) throws IOException {
+            if (durableDirectory) {
+                try {
+                    writeDurable(bytes);
+                } catch (RuntimeException error) {
+                    throw new IOException("push installation write unavailable", error);
+                }
+                return;
+            }
             try (FileOutputStream out = new FileOutputStream(next.toFile())) {
                 out.write(bytes);
                 out.getFD().sync();
@@ -87,13 +202,36 @@ final class PushBindingAndroid {
             syncDirectory();
         }
 
-        /**
-         * Puts the rename itself on disk. Best effort: some filesystems refuse
-         * a directory sync, and the renamed file is already the whole state.
-         */
-        private void syncDirectory() {
+        private void writeDurable(byte[] bytes) throws IOException {
+            try {
+                if (!Files.readAttributes(next, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).isRegularFile()) {
+                    throw new IOException("push installation staging file is not regular");
+                }
+                Files.delete(next);
+            } catch (NoSuchFileException ignored) {
+                // There is no abandoned write to remove.
+            }
+            boolean created = false;
+            try (FileChannel channel = FileChannel.open(next, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+                created = true;
+                ByteBuffer data = ByteBuffer.wrap(bytes);
+                while (data.hasRemaining()) channel.write(data);
+                channel.force(true);
+            } catch (IOException error) {
+                if (created) Files.deleteIfExists(next);
+                throw error;
+            }
+            Files.move(next, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            syncDirectory();
+        }
+
+        /** The secret item requires the rename to be durable before it can be used. */
+        private void syncDirectory() throws IOException {
             Path parent = file.getParent();
-            if (parent == null) return;
+            if (parent == null) {
+                if (durableDirectory) throw new IOException("push binding directory unavailable");
+                return;
+            }
             try {
                 FileDescriptor directory = Os.open(parent.toString(), OsConstants.O_RDONLY, 0);
                 try {
@@ -102,6 +240,7 @@ final class PushBindingAndroid {
                     Os.close(directory);
                 }
             } catch (ErrnoException error) {
+                if (durableDirectory) throw new IOException("push binding directory not synced", error);
                 Log.w(TAG, "push binding directory not synced", error);
             }
         }
@@ -112,6 +251,36 @@ final class PushBindingAndroid {
      * leaving it, and the AES-GCM key a kept cleanup bearer is sealed under.
      */
     static final class KeystoreKeys implements PushBindingStore.Keys {
+
+        @Override
+        public List<String> installationCandidates() throws PushBindingStore.BindingException {
+            try {
+                List<String> result = new ArrayList<>();
+                Enumeration<String> aliases = keyStore().aliases();
+                while (aliases.hasMoreElements()) {
+                    String alias = aliases.nextElement();
+                    if (alias.startsWith(INSTALLATION_PREFIX)) {
+                        String candidate = alias.substring(INSTALLATION_PREFIX.length());
+                        if (candidate.matches("[0-9a-f]{64}-[0-9a-f]{32}")) result.add(candidate);
+                    }
+                }
+                return result;
+            } catch (GeneralSecurityException | IOException | RuntimeException error) {
+                throw new PushBindingStore.BindingException("installation aliases unavailable");
+            }
+        }
+
+        @Override
+        public void deleteInstallationCandidate(String candidate) throws PushBindingStore.BindingException {
+            if (!candidate.matches("[0-9a-f]{64}-[0-9a-f]{32}")) {
+                throw new PushBindingStore.BindingException("invalid installation candidate");
+            }
+            try {
+                keyStore().deleteEntry(INSTALLATION_PREFIX + candidate);
+            } catch (GeneralSecurityException | IOException | RuntimeException error) {
+                throw new PushBindingStore.BindingException("installation alias could not be deleted");
+            }
+        }
 
         @Override
         public String publicKey(String installationId) throws PushBindingStore.BindingException {
@@ -131,7 +300,7 @@ final class PushBindingAndroid {
                 Certificate certificate = keyStore.getCertificate(alias);
                 if (certificate == null) throw new PushBindingStore.BindingException("the installation key is missing");
                 return Base64.getEncoder().encodeToString(certificate.getPublicKey().getEncoded());
-            } catch (GeneralSecurityException | IOException error) {
+            } catch (GeneralSecurityException | IOException | RuntimeException error) {
                 throw new PushBindingStore.BindingException("creating the installation key failed");
             }
         }
@@ -145,28 +314,51 @@ final class PushBindingAndroid {
                 signature.initSign(key);
                 signature.update(bytes);
                 return signature.sign();
-            } catch (GeneralSecurityException | IOException error) {
+            } catch (GeneralSecurityException | IOException | RuntimeException error) {
                 throw new PushBindingStore.BindingException("signing the stamp failed");
             }
         }
 
         @Override
         public String seal(String value) throws PushBindingStore.BindingException {
+            return sealWithAlias(value, BEARER_KEY_ALIAS, true);
+        }
+
+        @Override
+        public String sealInstallation(String scope, String value) throws PushBindingStore.BindingException {
+            return sealWithAlias(value, INSTALLATION_KEY_ALIAS + "-" + scope, false);
+        }
+
+        @Override
+        public String sealInstallationNew(String scope, String value) throws PushBindingStore.BindingException {
+            return sealWithAlias(value, INSTALLATION_KEY_ALIAS + "-" + scope, true);
+        }
+
+        private String sealWithAlias(String value, String alias, boolean create) throws PushBindingStore.BindingException {
             try {
                 Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-                cipher.init(Cipher.ENCRYPT_MODE, bearerKey());
+                cipher.init(Cipher.ENCRYPT_MODE, create ? sealingKey(alias) : existingSealingKey(alias));
                 byte[] sealed = cipher.doFinal(value.getBytes(StandardCharsets.UTF_8));
                 Base64.Encoder encoder = Base64.getEncoder();
                 return encoder.encodeToString(cipher.getIV()) + ":" + encoder.encodeToString(sealed);
-            } catch (GeneralSecurityException | IOException error) {
+            } catch (GeneralSecurityException | IOException | RuntimeException error) {
                 throw new PushBindingStore.BindingException("keeping the cleanup bearer failed");
             }
         }
 
         @Override
         public String open(String sealed) throws PushBindingStore.BindingException {
+            return openWithAlias(sealed, BEARER_KEY_ALIAS);
+        }
+
+        @Override
+        public String openInstallation(String scope, String sealed) throws PushBindingStore.BindingException {
+            return openWithAlias(sealed, INSTALLATION_KEY_ALIAS + "-" + scope);
+        }
+
+        private String openWithAlias(String sealed, String alias) throws PushBindingStore.BindingException {
             int colon = sealed.indexOf(':');
-            if (colon < 0) throw new PushBindingStore.UnusableSecretException("the cleanup bearer is corrupt");
+            if (colon < 0) throw unreadable(alias);
             byte[] iv;
             byte[] ciphertext;
             try {
@@ -174,27 +366,33 @@ final class PushBindingAndroid {
                 iv = decoder.decode(sealed.substring(0, colon));
                 ciphertext = decoder.decode(sealed.substring(colon + 1));
             } catch (IllegalArgumentException error) {
-                throw new PushBindingStore.UnusableSecretException("the cleanup bearer is corrupt");
+                throw unreadable(alias);
             }
             try {
                 KeyStore keyStore = keyStore();
-                // The key it was sealed under is gone (or no longer usable):
-                // it can never be opened.
-                if (!keyStore.containsAlias(BEARER_KEY_ALIAS)) {
-                    throw new PushBindingStore.UnusableSecretException("the cleanup bearer key is gone");
+                // A missing installation alias may also mean Keystore is unavailable.
+                if (!keyStore.containsAlias(alias)) {
+                    throw new PushBindingStore.BindingException("the sealing key is unavailable");
                 }
-                SecretKey key = (SecretKey) keyStore.getKey(BEARER_KEY_ALIAS, null);
+                SecretKey key = (SecretKey) keyStore.getKey(alias, null);
                 Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
                 cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
                 return new String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8);
-            } catch (
-                AEADBadTagException | KeyPermanentlyInvalidatedException | UnrecoverableKeyException | IllegalArgumentException error
-            ) {
-                throw new PushBindingStore.UnusableSecretException("the cleanup bearer is unreadable");
+            } catch (KeyPermanentlyInvalidatedException | UnrecoverableKeyException error) {
+                throw new PushBindingStore.BindingException("the sealing key is unavailable");
+            } catch (AEADBadTagException | IllegalArgumentException error) {
+                throw unreadable(alias);
             } catch (GeneralSecurityException | IOException | RuntimeException error) {
                 // Anything else (the Keystore busy or unavailable) may pass.
                 throw new PushBindingStore.BindingException("the cleanup bearer could not be opened now");
             }
+        }
+
+        private static PushBindingStore.BindingException unreadable(String alias) {
+            if (alias.startsWith(INSTALLATION_KEY_ALIAS + "-")) {
+                return new PushBindingStore.BindingException("the installation item is unreadable");
+            }
+            return new PushBindingStore.BindingException("the cleanup bearer is unreadable");
         }
 
         private static String signingAlias(String installationId) {
@@ -207,15 +405,15 @@ final class PushBindingAndroid {
             return keyStore;
         }
 
-        private static SecretKey bearerKey() throws GeneralSecurityException, IOException {
+        private static SecretKey sealingKey(String alias) throws GeneralSecurityException, IOException {
             KeyStore keyStore = keyStore();
-            if (keyStore.containsAlias(BEARER_KEY_ALIAS)) {
-                return (SecretKey) keyStore.getKey(BEARER_KEY_ALIAS, null);
+            if (keyStore.containsAlias(alias)) {
+                return (SecretKey) keyStore.getKey(alias, null);
             }
             KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE);
             generator.init(
                 new KeyGenParameterSpec.Builder(
-                    BEARER_KEY_ALIAS,
+                    alias,
                     KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT
                 )
                     .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -224,6 +422,12 @@ final class PushBindingAndroid {
                     .build()
             );
             return generator.generateKey();
+        }
+
+        private static SecretKey existingSealingKey(String alias) throws GeneralSecurityException, IOException {
+            java.security.Key key = keyStore().getKey(alias, null);
+            if (!(key instanceof SecretKey)) throw new GeneralSecurityException("installation key unavailable");
+            return (SecretKey) key;
         }
     }
 

@@ -58,7 +58,7 @@ import type {
 import type {
   CredentialCommit,
   PushBindingPluginSlice,
-  StampedRegister,
+  NativeRegisterResult,
 } from "./push-binding";
 import { approvedBuildAndPhoneDetails } from "./sentry";
 
@@ -260,6 +260,8 @@ export class MobilePushRegistration {
   private registrationInFlight = false;
   /** A registration asked for while one was in flight; sent once it settles. */
   private registrationDeferred = false;
+  /** An unchanged provider event received during a native registration. */
+  private unchangedProviderDeferred = false;
   /** The pending scheduled re-registration, if one is waiting. */
   private scheduledRegistrationTimer: number | null = null;
   private userId: string | null = null;
@@ -274,6 +276,7 @@ export class MobilePushRegistration {
   private tokenSource: PushTokenSource | null = null;
   /** The native store's process boot, or `null` when it is unavailable. */
   private bindingBoot: Promise<string | null> | null = null;
+  private bindingMode: "native" | "legacy-dev" | null = null;
   /**
    * Every committed credential state is applied to the native store on this
    * chain, in commit order; work that depends on the incarnation awaits it.
@@ -336,25 +339,44 @@ export class MobilePushRegistration {
     this.tokenSource = tokenStore;
     const binding = this.options.binding ?? null;
     if (binding !== null) {
+      void binding
+        .addListener("registrationRequired", () => {
+          this.lastRegisteredKey = null;
+          this.scheduleRegistration(0);
+        })
+        .catch(logPushFailure("attach binding listener"));
       this.startBinding(binding, tokenStore);
     }
 
     void this.options.plugin
       .addListener("registration", (token) => {
+        const unchangedInFlight =
+          this.bindingMode === "native" &&
+          this.registrationInFlight &&
+          this.deviceToken === token.value;
         // First: the platform's callback is the authority on the provider
         // address, and its generation fences any stamp built from an older one.
         if (binding !== null) {
           this.providerHandoff = {
             token: token.value,
-            generation: binding.providerToken({ token: token.value }).then(
-              (result) => result.generation,
-              () => null,
-            ),
+            generation:
+              this.bindingBoot
+                ?.then(async () =>
+                  this.bindingMode === "native"
+                    ? (await binding.providerToken({ token: token.value }))
+                        .generation
+                    : null,
+                )
+                .catch(() => null) ?? Promise.resolve(null),
           };
         }
         this.clearProviderRegistrationTimer();
         this.deviceToken = token.value;
         this.cleanupToken = token.value;
+        if (unchangedInFlight) {
+          this.unchangedProviderDeferred = true;
+          return;
+        }
         void this.registerCurrentToken();
       })
       .catch(() => this.failProviderRegistration("listener-error"));
@@ -403,13 +425,26 @@ export class MobilePushRegistration {
         environment: this.options.environment,
       })
       .then(
-        (result) => result.bootId,
+        (result) => {
+          if (
+            !isRecord(result) ||
+            (result.mode !== "native" && result.mode !== "legacy-dev") ||
+            typeof result.bootId !== "string" ||
+            result.bootId.length === 0
+          ) {
+            return null;
+          }
+          this.bindingMode = result.mode;
+          return result.bootId;
+        },
         (error: unknown) => {
           logPushFailure("start the push binding")(error);
           return null;
         },
       );
     tokenStore.setBeforeDestructiveChange?.(async (current) => {
+      await this.bindingBoot;
+      if (this.bindingMode !== "native") return;
       const familyId = readAccessTokenFamilyId(current.token);
       if (familyId === null) return;
       await binding.stageCleanup({
@@ -441,7 +476,7 @@ export class MobilePushRegistration {
     commit: CredentialCommit,
   ): Promise<void> {
     const bootId = await this.bindingBoot;
-    if (bootId === null) return;
+    if (bootId === null || this.bindingMode !== "native") return;
     const credentials = commit.credentials;
     const familyId =
       credentials === null ? null : readAccessTokenFamilyId(credentials.token);
@@ -511,6 +546,8 @@ export class MobilePushRegistration {
     binding: PushBindingPluginSlice,
     token: string,
   ): Promise<number | null> {
+    const bearer = this.bearerToken;
+    const revision = this.registrationRevision;
     const current = this.providerHandoff;
     if (current !== null) {
       if (current.token !== token) return null;
@@ -518,6 +555,14 @@ export class MobilePushRegistration {
       if (this.providerHandoff !== current) return null;
       if (generation !== null) return generation;
     }
+    if (
+      bearer === null ||
+      this.bearerToken !== bearer ||
+      this.registrationRevision !== revision ||
+      this.deviceToken !== token ||
+      this.signOutRemoves !== null
+    )
+      return null;
     const retried = {
       token,
       generation: binding.providerToken({ token }).then(
@@ -878,7 +923,12 @@ export class MobilePushRegistration {
     refresh: boolean,
   ): Promise<void> {
     const wantedKey = this.wantedRegistrationKey();
-    if (!refresh && wantedKey !== null && wantedKey === this.lastRegisteredKey)
+    if (
+      !refresh &&
+      this.bindingMode !== "native" &&
+      wantedKey !== null &&
+      wantedKey === this.lastRegisteredKey
+    )
       return;
     const tokenStore = this.tokenSource;
     if (tokenStore === null) return;
@@ -965,14 +1015,14 @@ export class MobilePushRegistration {
     }
     let mutedSeverities = this.mutedFor(userId);
     let key = registrationKey(userId, token, mutedSeverities);
-    if (this.lastRegisteredKey === key) return;
+    if (this.bindingMode !== "native" && this.lastRegisteredKey === key) return;
     const revision = this.registrationRevision;
     this.lastRegisteredKey = null;
     this.setRegistrationState("pending");
     this.registrationInFlight = true;
     const binding = this.options.binding ?? null;
-    let stamped: StampedRegister | null = null;
-    let stampedIncarnation: number | null = null;
+    let nativeRegister: NativeRegisterResult | null = null;
+    let nativeConfirmedApplied = false;
     let result: PushTokenFetchResult;
     try {
       if (binding !== null && this.bindingBoot !== null) {
@@ -990,7 +1040,10 @@ export class MobilePushRegistration {
         // Only a login that cannot be bound (native unavailable at boot, or a
         // bearer without a family claim) takes the released, unstamped path.
         // A bindable one is stamped or sends nothing.
-        if ((await this.bindingBoot) !== null && familyId !== null) {
+        const bootId = await this.bindingBoot;
+        if (bootId === null || this.bindingMode === null) return;
+        if (this.bindingMode === "native" && familyId === null) return;
+        if (this.bindingMode === "native" && familyId !== null) {
           const login = this.bindingLogin;
           const incarnation = this.incarnation;
           // The committed login must be this request's own; another login's
@@ -1006,28 +1059,46 @@ export class MobilePushRegistration {
           const generation = await this.providerGeneration(binding, token);
           if (generation === null) {
             // Native does not hold this address yet: no stamp can carry it.
-            this.scheduleRegistration(PROVIDER_HANDOFF_RETRY_MS);
+            if (
+              this.bearerToken === bearer &&
+              this.registrationRevision === revision &&
+              this.deviceToken === token &&
+              this.signOutRemoves === null
+            ) {
+              this.scheduleRegistration(PROVIDER_HANDOFF_RETRY_MS);
+            }
             return;
           }
           if (this.bearerToken !== bearer || this.signOutRemoves !== null) {
             return;
           }
           const mutedBefore = this.nativeMuted.get(userId);
-          stamped = (await binding.stampRegister({ incarnation, generation }))
-            .request;
-          stampedIncarnation = incarnation;
-          // Refused, or for another address: the login or the provider
-          // address moved since this request began; the change that moved it
-          // registers again.
-          if (stamped === null || stamped.token !== token) return;
-          // A commit that failed, or a login or address that moved, while
-          // native stamped: this request is no longer theirs.
-          if (this.failedCommit !== null) {
-            this.retryFailedCommit(binding, true);
+          nativeRegister = await binding.register({
+            incarnation,
+            generation,
+            bearer,
+          });
+          const sent = nativeRegister.request;
+          if (nativeRegister.reopen && this.incarnation === incarnation) {
+            this.incarnation = nativeRegister.incarnation;
+            this.lastRegisteredKey = null;
+            this.scheduleRegistration(0);
+            return;
+          }
+          if (
+            sent === null ||
+            sent.token !== token ||
+            nativeRegister.result === null
+          ) {
+            if (this.bearerToken === bearer && this.deviceToken === token) {
+              this.providerHandoff = null;
+              this.scheduleRegistration(PROVIDER_HANDOFF_RETRY_MS);
+            }
             return;
           }
           const committed = this.bindingLogin;
           if (
+            this.failedCommit !== null ||
             this.bearerToken !== bearer ||
             this.signOutRemoves !== null ||
             this.deviceToken !== token ||
@@ -1035,21 +1106,16 @@ export class MobilePushRegistration {
             committed.userId !== login.userId ||
             committed.familyId !== login.familyId ||
             this.incarnation !== incarnation
-          ) {
+          )
             return;
-          }
-          // The native record is what authn is told, and the key a later edge
-          // compares against is the one sent. An edit made while native
-          // stamped is newer than this set: it stays the wanted set, so the
-          // follow-up sends it.
-          mutedSeverities = normalizeMutedSeverities(stamped.mutedSeverities);
+          mutedSeverities = normalizeMutedSeverities(sent.mutedSeverities);
           if (this.nativeMuted.get(userId) === mutedBefore) {
             this.rememberMuted(userId, mutedSeverities);
           }
-          key = registrationKey(userId, stamped.token, mutedSeverities);
+          key = registrationKey(userId, sent.token, mutedSeverities);
         }
       }
-      if (stamped === null) {
+      if (nativeRegister === null) {
         // The released path, decided once the login settled: the bearer or
         // address it began with may have moved meanwhile, and what moved it
         // registers again. Its set and key are read now, not from a bound
@@ -1064,17 +1130,22 @@ export class MobilePushRegistration {
         mutedSeverities = this.mutedFor(userId);
         key = registrationKey(userId, token, mutedSeverities);
       }
-      result = await this.options.registerToken(
-        this.options.authnBaseUrl,
-        bearer,
-        {
-          token: stamped === null ? token : stamped.token,
+      result =
+        nativeRegister?.result ??
+        (await this.options.registerToken(this.options.authnBaseUrl, bearer, {
+          token,
           platform: this.options.platform,
           environment: this.options.environment,
           mutedSeverities,
-          ...(stamped === null ? {} : { binding: stamped.binding }),
-        },
-      );
+        }));
+      if (
+        nativeRegister !== null &&
+        nativeRegister.confirmed &&
+        result.kind === "ok"
+      ) {
+        const outcome = result.answer?.outcome ?? "applied";
+        nativeConfirmedApplied = outcome === "applied" || outcome === "replay";
+      }
     } catch {
       if (
         this.bearerToken === bearer &&
@@ -1088,10 +1159,14 @@ export class MobilePushRegistration {
       this.registrationInFlight = false;
       const deferred = this.registrationDeferred;
       this.registrationDeferred = false;
+      const retryUnchangedProvider =
+        this.unchangedProviderDeferred && !nativeConfirmedApplied;
+      this.unchangedProviderDeferred = false;
       const wantedKey = this.wantedRegistrationKey();
       if (
         wantedKey !== null &&
         (deferred ||
+          retryUnchangedProvider ||
           wantedKey !== key ||
           this.bearerToken !== bearer ||
           revision !== this.registrationRevision)
@@ -1099,15 +1174,16 @@ export class MobilePushRegistration {
         this.scheduleRegistration(SCHEDULED_REGISTRATION_DELAY_MS);
       }
     }
-    // Not waited for: the key below is what authn answered, and a call that
-    // came while native was still recording it would send the same set again.
-    if (binding !== null && stamped !== null && stampedIncarnation !== null) {
-      void this.acknowledge(
-        binding,
-        stamped.requestId,
-        stampedIncarnation,
-        result,
-      );
+    // Only native can verify the echoed hash and durably confirm the item.
+    if (nativeRegister !== null && !nativeRegister.confirmed) {
+      if (
+        this.bearerToken === bearer &&
+        revision === this.registrationRevision
+      ) {
+        this.setRegistrationState("failed");
+        this.scheduleRegistration(PROVIDER_HANDOFF_RETRY_MS);
+      }
+      return;
     }
     if (result.kind !== "ok") {
       if (
@@ -1120,7 +1196,10 @@ export class MobilePushRegistration {
       return;
     }
     const outcome = result.answer?.outcome ?? "applied";
-    if (outcome !== "applied") {
+    if (
+      outcome !== "applied" &&
+      !(nativeRegister !== null && outcome === "replay")
+    ) {
       // Only an applied write is what the server now holds. A replay or a
       // superseded stamp sends again from the current native state at the
       // next edge; anything else is a failure to show.
@@ -1147,34 +1226,6 @@ export class MobilePushRegistration {
     const wantedKey = this.wantedRegistrationKey();
     if (wantedKey !== null && wantedKey !== this.lastRegisteredKey) {
       this.scheduleRegistration(SCHEDULED_REGISTRATION_DELAY_MS);
-    }
-  }
-
-  /**
-   * Hands authn's answer to the native store, which clears what it settled.
-   * A `closed: legacy` answer (a downgraded build closed this binding) makes
-   * native open a fresh incarnation for the same login, registered next.
-   */
-  private async acknowledge(
-    binding: PushBindingPluginSlice,
-    requestId: string,
-    stampedIncarnation: number,
-    result: PushTokenFetchResult,
-  ): Promise<void> {
-    try {
-      const acked = await binding.ack({
-        requestId,
-        status: fetchResultStatus(result),
-        answer: result.kind === "ok" ? (result.answer ?? null) : null,
-      });
-      // A commit applied meanwhile owns the incarnation (and registers it).
-      if (acked.reopen && this.incarnation === stampedIncarnation) {
-        this.incarnation = acked.incarnation;
-        this.lastRegisteredKey = null;
-        this.scheduleRegistration(0);
-      }
-    } catch (error) {
-      logPushFailure("acknowledge the push binding answer")(error);
     }
   }
 
@@ -1266,6 +1317,7 @@ export class MobilePushRegistration {
       // native sends with the staged bearer and bearerless. An unstamped
       // remove here could close a newer binding of the same user and address.
       await this.bindingSettled();
+      if ((await this.bindingBoot) === null) return;
       const familyId = readAccessTokenFamilyId(bearer);
       if (familyId !== null && this.boundFamilies.has(familyId)) return;
     }
@@ -1302,23 +1354,6 @@ const PROVIDER_HANDOFF_RETRY_MS = 30_000;
 /** Retries of a credential commit native could not record. */
 const COMMIT_RETRY_ATTEMPTS = 8;
 const COMMIT_RETRY_FIRST_DELAY_MS = 30_000;
-
-/**
- * The status a fetch result stands for, for the native store's ack (it acts on
- * the parsed answer; the status only tells an answer from a lost request).
- */
-function fetchResultStatus(result: PushTokenFetchResult): number {
-  switch (result.kind) {
-    case "ok":
-      return 200;
-    case "unauthorized":
-      return 401;
-    case "rejected":
-      return 400;
-    case "network-error":
-      return 0;
-  }
-}
 
 export type PushRegistrationFailure =
   | "provider-error"
