@@ -93,8 +93,6 @@ export const BASE_COMPUTER_METHODS: readonly string[] = [
   "chatAutoArchive.set",
   "comments.listThreads",
   "comments.setThreadStatus",
-  "config.agentMemories.get",
-  "config.agentMemories.set",
   "config.browser.get",
   "config.browser.set",
   "config.catalog.get",

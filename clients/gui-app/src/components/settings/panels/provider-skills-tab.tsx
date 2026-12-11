@@ -1351,7 +1351,8 @@ function SkillRowAction({
   readonly markTarget: PersonalMarkTarget;
   readonly hostRunsEnvironments: boolean | null;
 }): ReactNode {
-  if (skill.source === "managed" || markTarget.providerId === "antigravity") return null;
+  if (skill.source === "managed" || markTarget.providerId === "antigravity")
+    return null;
   if (hostRunsEnvironments !== false && isSharedFolderSkill(skill)) return null;
   return <PersonalEntryMark target={markTarget} name={skill.name} />;
 }
