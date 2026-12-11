@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import { hostRpcRegistry } from "@traycer/protocol/host";
 import type {
   HostNotificationsCloudFeedRow,
@@ -312,6 +313,44 @@ describe("cloud notification indicator derivation", () => {
       epics: {},
       chats: {},
     });
+  });
+
+  it("maps >36-char pre-cloud entry.chatId to its cloud id for wanted lookup, chat keying, and epic terminal coalescing", () => {
+    const longChatId = `${"t".repeat(36)}-phase-conversation`;
+    const cloudChatId = cloudChatIdOf(longChatId);
+    const oldFailure = stoppedAt({
+      entryId: "e-old-fail",
+      severity: "failure",
+      readAt: null,
+      updatedAt: 10,
+      chatId: longChatId,
+    });
+    const newerDoneRead = stoppedAt({
+      entryId: "e-new-done",
+      severity: "done",
+      readAt: 20,
+      updatedAt: 20,
+      chatId: cloudChatId,
+    });
+
+    const single = selectCloudNotificationIndicators(
+      rowsById([oldFailure]),
+      ["epic-1"],
+      [cloudChatId],
+    );
+    expect(single.chats[cloudChatId]?.unreadFailure).toBe(true);
+    expect(single.chats[longChatId]).toBeUndefined();
+    expect(single.epics["epic-1"]?.unreadFailure).toBe(true);
+
+    // A newer read terminal under cloudChatId supersedes the older unread
+    // failure written under the pre-cloud longChatId on both chat and epic.
+    const coalesced = selectCloudNotificationIndicators(
+      rowsById([oldFailure, newerDoneRead]),
+      ["epic-1"],
+      [cloudChatId],
+    );
+    expect(coalesced.chats[cloudChatId]?.unreadFailure).toBe(false);
+    expect(coalesced.epics["epic-1"]?.unreadFailure).toBe(false);
   });
 
   it("does not light the chat's approval glyph for an unresolved browser prompt, though its unread row is counted", () => {

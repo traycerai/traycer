@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import {
+  findFocusRecord,
   resolveAutoOpenTarget,
+  resolveFocusArtifactId,
   type AutoOpenRecencyByNodeId,
   type AutoOpenRecord,
   type AutoOpenLanding,
@@ -269,6 +272,59 @@ describe("resolveAutoOpenTarget", () => {
       const landing = resolveAutoOpenTarget(records, null, null, null);
 
       expect(landing).toBeNull();
+    });
+  });
+
+  describe("record-aware >36-char focus and persisted-focus resolution", () => {
+    const longSpecId = `${"t".repeat(36)}-spec`;
+    const longReviewId = `${"t".repeat(36)}-plan-review`;
+    const longChatId = `${"t".repeat(36)}-phase-conversation`;
+    const cloudChatId = cloudChatIdOf(longChatId);
+
+    it("matches >36-char non-chat spec and review ids verbatim without hashing", () => {
+      const records = [
+        record({ id: longSpecId, name: "Migrated Spec", type: "spec" }),
+        record({ id: longReviewId, name: "Plan Review", type: "review" }),
+      ];
+
+      expect(resolveRecord(records, longSpecId, null, null)?.id).toBe(
+        longSpecId,
+      );
+      expect(resolveRecord(records, longReviewId, null, null)?.id).toBe(
+        longReviewId,
+      );
+      expect(resolveRecord(records, null, longSpecId, null)?.id).toBe(
+        longSpecId,
+      );
+      expect(resolveRecord(records, null, longReviewId, null)?.id).toBe(
+        longReviewId,
+      );
+      expect(resolveFocusArtifactId(records, longSpecId)).toBe(longSpecId);
+    });
+
+    it("never hashes a >36-char id to match a non-chat record", () => {
+      const hashedSpecId = cloudChatIdOf(longSpecId);
+      const records = [
+        record({ id: hashedSpecId, name: "Spec", type: "spec" }),
+      ];
+
+      expect(findFocusRecord(records, longSpecId)).toBeUndefined();
+      expect(resolveRecord(records, longSpecId, null, null)).toBeNull();
+    });
+
+    it("falls back to cloudChatIdOf only for chat records on explicit and persisted focus", () => {
+      const records = [
+        record({ id: longSpecId, name: "Migrated Spec", type: "spec" }),
+        record({ id: cloudChatId, name: "Phase Chat", type: "chat" }),
+      ];
+
+      expect(resolveRecord(records, longChatId, null, null)?.id).toBe(
+        cloudChatId,
+      );
+      expect(resolveRecord(records, null, longChatId, null)?.id).toBe(
+        cloudChatId,
+      );
+      expect(resolveFocusArtifactId(records, longChatId)).toBe(cloudChatId);
     });
   });
 });

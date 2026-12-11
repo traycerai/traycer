@@ -18,6 +18,7 @@ import {
   notificationSummaryContribution,
 } from "@/lib/notifications/dropped-notification-kinds";
 import { EVERY_SEVERITY_COUNTED } from "@/lib/notifications/notification-count-gate";
+import { listedNotificationEntryChatId } from "@/lib/notifications/notification-entity";
 import { countsTowardEntityUnread } from "@/lib/notifications/unread-count";
 import {
   isReopenableHostStreamClose,
@@ -412,9 +413,10 @@ export function selectCloudEntityReadTargets(
     if (originHostId !== null && row.originHostId !== originHostId) continue;
     if (state.entityReadSucceeded.has(row.entryId)) continue;
     if (Object.hasOwn(state.entityReadRetries, row.entryId)) continue;
+    const entryChatId = listedNotificationEntryChatId(entry.chatId);
     const matchesEntity =
       entry.epicId === entity.epicId &&
-      (entry.chatId === null || entry.chatId === entity.chatId);
+      (entryChatId === null || entryChatId === entity.chatId);
     if (!matchesEntity) continue;
     targets.push(row.entryId);
   }

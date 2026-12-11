@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import { cleanup, render, screen } from "@testing-library/react";
 import { UsageChatBreakdown } from "@/components/usage-analytics/usage-chat-breakdown";
 import type { UsageSummaryResponse } from "@/hooks/usage-analytics/use-usage-summary-query";
@@ -223,6 +224,21 @@ describe("UsageChatBreakdown", () => {
       expect.stringContaining("Fix the flaky test"),
       expect.stringContaining("Untitled agent"),
       expect.stringContaining("From titles"),
+    ]);
+  });
+
+  it("resolves a >36-char pre-cloud bucket chatId against cloud-keyed chatTitles", () => {
+    const longChatId = `${"t".repeat(36)}-phase-conversation`;
+    const cloudChatId = cloudChatIdOf(longChatId);
+    render(
+      <UsageChatBreakdown
+        rows={[bucket({ chatId: longChatId })]}
+        chatTitles={new Map([[cloudChatId, "Phase Conversation"]])}
+      />,
+    );
+    const rows = screen.getAllByRole("row").slice(1);
+    expect(rows.map((row) => row.textContent)).toEqual([
+      expect.stringContaining("Phase Conversation"),
     ]);
   });
 });

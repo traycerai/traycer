@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import { normalizeEpicFocusSearch } from "@/routes/epic-route-search";
 
 describe("normalizeEpicFocusSearch", () => {
@@ -47,12 +46,16 @@ describe("normalizeEpicFocusSearch", () => {
     });
   });
 
-  it("focuses a pre-cloud chat by its cloud id and any other node by its own id", () => {
-    const writtenId = `${"t".repeat(36)}-phase-conversation`;
+  it("preserves >36-char focusArtifactId raw so non-chat specs/reviews are not mangled before record lookup", () => {
+    const longSpecId = `${"t".repeat(36)}-spec`;
+    const longReviewId = `${"t".repeat(36)}-plan-review`;
+    const longChatId = `${"t".repeat(36)}-phase-conversation`;
     const search = (focusArtifactId: string) =>
       normalizeEpicFocusSearch({ focusArtifactId }).focusArtifactId;
 
-    expect(search(` ${writtenId} `)).toBe(cloudChatIdOf(writtenId));
+    expect(search(` ${longSpecId} `)).toBe(longSpecId);
+    expect(search(longReviewId)).toBe(longReviewId);
+    expect(search(` ${longChatId} `)).toBe(longChatId);
     expect(search("artifact-1")).toBe("artifact-1");
   });
 

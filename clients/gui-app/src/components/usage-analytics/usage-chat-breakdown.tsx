@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import type { UsageSummaryResponse } from "@/hooks/usage-analytics/use-usage-summary-query";
 import { sumTokenTotals } from "@/lib/usage-analytics/usage-chart-data";
 import { formatUsd } from "@/lib/usage-analytics/cost-format";
@@ -58,13 +59,21 @@ export function UsageChatBreakdown(props: UsageChatBreakdownProps): ReactNode {
         </tr>
       </thead>
       <tbody>
-        {sorted.map((row) => (
-          <UsageChatBreakdownRow
-            key={row.chatId}
-            row={row}
-            fallbackTitle={props.chatTitles?.get(row.chatId) ?? null}
-          />
-        ))}
+        {sorted.map((row) => {
+          const listedChatId = cloudChatIdOf(row.chatId);
+          return (
+            <UsageChatBreakdownRow
+              key={row.chatId}
+              row={row}
+              listedChatId={listedChatId}
+              fallbackTitle={
+                props.chatTitles?.get(listedChatId) ??
+                props.chatTitles?.get(row.chatId) ??
+                null
+              }
+            />
+          );
+        })}
       </tbody>
     </table>
   );
@@ -72,10 +81,11 @@ export function UsageChatBreakdown(props: UsageChatBreakdownProps): ReactNode {
 
 function UsageChatBreakdownRow(props: {
   readonly row: UsageChatBucket;
+  readonly listedChatId: string;
   readonly fallbackTitle: string | null;
 }): ReactNode {
-  const { row } = props;
-  const treeTitle = useMaybeEpicTreeNodeTitle(row.chatId);
+  const { row, listedChatId } = props;
+  const treeTitle = useMaybeEpicTreeNodeTitle(listedChatId);
   const title =
     (treeTitle ?? props.fallbackTitle ?? "").trim() || "Untitled agent";
   const tokens = sumTokenTotals(row.tokens);

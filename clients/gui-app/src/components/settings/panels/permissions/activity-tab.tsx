@@ -4,6 +4,7 @@
  */
 import { useState, type ReactNode } from "react";
 import type { AutoJudgeRecentEntry } from "@traycer/protocol/host/auto-mode/contracts";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useAutoJudgeRecentQuery } from "@/hooks/auto-mode/use-auto-judge-recent-query";
@@ -260,7 +261,9 @@ function ActivityList(props: {
                 <ActivityRow
                   key={entry.id}
                   entry={entry}
-                  visible={visibleChats.get(entry.chatId) ?? null}
+                  visible={
+                    visibleChats.get(cloudChatIdOf(entry.chatId)) ?? null
+                  }
                   onAllowFromNowOn={props.onAllowFromNowOn}
                   onFixInJudge={props.onFixInJudge}
                 />

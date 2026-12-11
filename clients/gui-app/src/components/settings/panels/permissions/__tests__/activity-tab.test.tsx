@@ -7,6 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import type { AutoJudgeRecentEntry } from "@traycer/protocol/host/auto-mode/contracts";
 import { hostScopeFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { ActivityTab } from "@/components/settings/panels/permissions/activity-tab";
@@ -430,6 +431,28 @@ describe("ActivityTab", () => {
       defaultTab();
 
       expect(screen.getByText("Untitled conversation")).not.toBeNull();
+    });
+
+    it("matches a >36-char pre-cloud entry.chatId to its cloud-keyed visible chat", () => {
+      const longChatId = `${"t".repeat(36)}-phase-conversation`;
+      const cloudChatId = cloudChatIdOf(longChatId);
+      visibleChats.current = new Map([
+        [
+          cloudChatId,
+          {
+            chatId: cloudChatId,
+            title: "Live Cloud Title",
+            workspace: { remote: null, branch: null },
+          },
+        ],
+      ]);
+      recent.entries = [
+        entry({ chatId: longChatId, chatTitle: "Stale Title" }),
+      ];
+      defaultTab();
+
+      expect(screen.getByText("Live Cloud Title")).not.toBeNull();
+      expect(screen.queryByText("Stale Title")).toBeNull();
     });
   });
 

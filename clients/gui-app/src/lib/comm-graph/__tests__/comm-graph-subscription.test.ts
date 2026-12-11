@@ -122,18 +122,19 @@ describe("CommGraphSubscriptionManager", () => {
   });
 
   describe("a row naming an agent by its pre-cloud chat id", () => {
-    const writtenId = `${"t".repeat(36)}-phase-conversation`;
+    const senderWrittenId = `${"t".repeat(36)}-phase-conversation`;
+    const receiverWrittenId = `${"r".repeat(36)}-phase-conversation`;
     const named = makeEvent({
       id: 1,
       timestamp: 10,
-      senderAgentId: writtenId,
-      receiverAgentId: "b",
-      originChatId: writtenId,
+      senderAgentId: senderWrittenId,
+      receiverAgentId: receiverWrittenId,
+      originChatId: senderWrittenId,
     });
     const listed = {
-      senderAgentId: cloudChatIdOf(writtenId),
-      receiverAgentId: "b",
-      originChatId: cloudChatIdOf(writtenId),
+      senderAgentId: cloudChatIdOf(senderWrittenId),
+      receiverAgentId: cloudChatIdOf(receiverWrittenId),
+      originChatId: cloudChatIdOf(senderWrittenId),
     };
 
     it("is held under its cloud id when it arrives in a snapshot", () => {

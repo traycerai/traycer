@@ -27,6 +27,7 @@ import type {
   HostNotificationsCloudFeedRowV19,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
+  listedNotificationEntryChatId,
   notificationEntityFromHostEntry,
   notificationEntityFromPayload,
   notificationEntityMatchesPresence,
@@ -207,6 +208,7 @@ function feedOccurrenceIsFocused(
 ): boolean {
   if (occurrence.epicId === null) return false;
   const focused = readFocusedHostNotificationPresence();
+  const chatId = listedNotificationEntryChatId(occurrence.chatId);
   return (
     focused !== null &&
     notificationOriginMatchesFocus(
@@ -216,7 +218,7 @@ function feedOccurrenceIsFocused(
     notificationEntityMatchesPresence(
       {
         epicId: occurrence.epicId,
-        ...(occurrence.chatId === null ? {} : { chatId: occurrence.chatId }),
+        ...(chatId === null ? {} : { chatId }),
       },
       focused.entity,
     )
@@ -654,7 +656,7 @@ function feedOccurrenceDisplay({
     feedSource,
     originHostId,
     epicId: entry.epicId,
-    chatId: entry.chatId,
+    chatId: listedNotificationEntryChatId(entry.chatId),
   };
 }
 

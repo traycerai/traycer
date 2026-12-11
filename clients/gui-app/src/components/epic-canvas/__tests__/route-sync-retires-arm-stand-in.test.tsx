@@ -115,7 +115,8 @@ vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
   useEpicSessionHostId: () => SESSION_HOST,
 }));
 
-vi.mock("@/lib/epic-auto-open", () => ({
+vi.mock("@/lib/epic-auto-open", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/epic-auto-open")>()),
   resolveAutoOpenTarget: () => null,
 }));
 

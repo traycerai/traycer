@@ -1,6 +1,7 @@
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import type {
   IStreamSession,
   ServerFrameHandler,
@@ -350,6 +351,28 @@ describe("cloud notifications store", () => {
         null,
       ),
     ).toEqual(["failure-a"]);
+  });
+
+  it("matches a pre-cloud >36-char entry.chatId against its focused cloud chat id", () => {
+    const longChatId = `${"t".repeat(36)}-phase-conversation`;
+    const base = cloudFailureRow("failure-long", 1);
+    const longRow = {
+      ...base,
+      entry: { ...base.entry, chatId: longChatId },
+    };
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [longRow],
+      summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
+      version: 1,
+    });
+
+    expect(
+      selectCloudEntityReadTargets(
+        useCloudNotificationsStore.getState(),
+        { epicId: "epic-1", chatId: cloudChatIdOf(longChatId) },
+        "host-a",
+      ),
+    ).toEqual(["failure-long"]);
   });
 
   it("adopts a newer version from a content-identical snapshot", () => {

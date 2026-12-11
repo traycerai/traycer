@@ -6,6 +6,18 @@ import type {
 import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 
 /**
+ * The listed chat id for a host/cloud notification entry's `chatId` column.
+ * Rows written under a pre-cloud long chat id (such as a v1 task chain's
+ * `<taskId>-phase-conversation`) map to their cloud id so every notification
+ * consumer compares and keys on the same id the chat is listed under.
+ */
+export function listedNotificationEntryChatId(
+  chatId: string | null,
+): string | null {
+  return chatId === null ? null : cloudChatIdOf(chatId);
+}
+
+/**
  * The entity a HOST notification addresses, from the wire entry's typed
  * entity fields (sourced host-side from the row's durable columns). This is
  * the one contract for host rows: a payload the semantic parse rejects still
@@ -21,9 +33,10 @@ export function notificationEntityFromHostEntry(
   entry: HostNotificationCloudEntryV29,
 ): HostNotificationsEntityRef | null {
   if (entry.epicId === null) return null;
-  return entry.chatId === null
+  const chatId = listedNotificationEntryChatId(entry.chatId);
+  return chatId === null
     ? { epicId: entry.epicId }
-    : { epicId: entry.epicId, chatId: cloudChatIdOf(entry.chatId) };
+    : { epicId: entry.epicId, chatId };
 }
 
 /** Returns the table entity addressed by an app-local notification payload. */

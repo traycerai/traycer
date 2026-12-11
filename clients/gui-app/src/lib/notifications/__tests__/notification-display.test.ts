@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { isValidElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import type {
   HostNotificationEntry,
   HostNotificationsCloudFeedRow,
@@ -2017,6 +2018,31 @@ describe("forwarded foreground display gate", () => {
     expect(toastCalls).toHaveLength(1);
     expect(playChime).toHaveBeenCalledOnce();
     useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+  });
+
+  it("suppresses a host feed occurrence whose >36-char pre-cloud entry.chatId matches the focused cloud chat", async () => {
+    const longChatId = `${"t".repeat(36)}-phase-conversation`;
+    const cloudChatId = cloudChatIdOf(longChatId);
+    focusChatTile(cloudChatId);
+    deliveringHostFeed();
+    const target = {
+      showNotification: vi.fn(() =>
+        Promise.resolve<NotificationShowOutcome>("presented"),
+      ),
+      playChime: vi.fn(),
+      onToastClick: vi.fn(),
+      notifies: () => true,
+    };
+
+    await displayHostChannelEmission(
+      [hostEntry("n-long-chat", longChatId, null)],
+      target,
+      "origin-host-1",
+    );
+
+    expect(target.showNotification).not.toHaveBeenCalled();
+    expect(toastCalls).toHaveLength(0);
+    expect(target.playChime).not.toHaveBeenCalled();
   });
 });
 

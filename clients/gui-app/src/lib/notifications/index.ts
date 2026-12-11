@@ -15,6 +15,7 @@ export {
   type SessionNotificationPayload,
 } from "./payload";
 export {
+  listedNotificationEntryChatId,
   notificationEntitiesMatch,
   notificationEntityFromHostEntry,
   notificationEntityFromPayload,
