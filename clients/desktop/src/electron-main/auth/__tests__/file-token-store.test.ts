@@ -84,7 +84,6 @@ import { bindDesktopAccountRetirement } from "../../desktop-state/desktop-accoun
 import {
   UndeliveredSendsStore,
   UNDELIVERED_SENDS_FILE_NAME,
-  UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
   nodeUndeliveredSendsFs,
   type UndeliveredSendsFs,
 } from "../../desktop-state/undelivered-sends-store";
@@ -540,7 +539,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     };
     const undelivered = new UndeliveredSendsStore({
       ...options,
-      staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
     });
     state.registerLegacyFamily("sends", sendsLegacyApplier(undelivered));
     const landing = new LandingSendStore(options);
@@ -582,6 +580,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           readonly seedPicks?: false;
           readonly sharedRecords?: true;
           readonly sharedFs?: UndeliveredSendsFs;
+          readonly readAccountRetirements?: false;
         }
       | undefined,
   ) {
@@ -591,7 +590,9 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       routes: DESKTOP_STATE_ROUTES,
       fs: fs ?? nodeDesktopStateFs,
       clock: fs === undefined ? systemDesktopStateClock : new FakeClock(0),
-      readAccountRetirements: () => store.readAccountRetirements(),
+      ...(options?.readAccountRetirements === false
+        ? {}
+        : { readAccountRetirements: () => store.readAccountRetirements() }),
       logger: new RecordingLogger(),
     });
     const session = new DesktopAuthSession();
@@ -811,7 +812,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     const archivedPick = JSON.stringify({
       target: { kind: "existing", hostId: "pick whose parent is archived" },
     });
-    const writer = { windowId: "w1", liveWindowIds: ["w1"] };
+    const writer = { windowId: "w1" };
     if (app.shared === null) throw new Error("missing shared stores");
     const { undelivered } = app.shared;
     try {
@@ -821,7 +822,12 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
             kind: "write",
             clearRevision: 0,
             writes: [
-              { kind: "create", key: foreignParent, value: savedParent },
+              {
+                kind: "put",
+                key: foreignParent,
+                value: savedParent,
+                expected: null,
+              },
             ],
           },
           writer,
@@ -970,7 +976,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         JSON.stringify({ userId, status: "pending", content });
       const keep = send("other-account", "healthy legacy text");
       const now = send(IDENTITY.id, "new after sign-in");
-      const writer = { windowId: "w1", liveWindowIds: ["w1"] };
+      const writer = { windowId: "w1" };
       expect(
         await second.state.importLegacy({
           family: "sends",
@@ -990,7 +996,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           {
             kind: "write",
             clearRevision: 0,
-            writes: [{ kind: "create", key: fresh, value: now }],
+            writes: [{ kind: "put", key: fresh, value: now, expected: null }],
           },
           writer,
         ).response.kind,
@@ -1168,7 +1174,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       expect(staged).toContain("sibling-pick-awaiting-replay");
       apply.mockRestore();
       await app.state.recoverLegacy();
-      const writer = { windowId: "w1", liveWindowIds: ["w1"] };
+      const writer = { windowId: "w1" };
       expect(
         undelivered.call({ kind: "list", name: initial }, writer).response,
       ).toMatchObject({ kind: "list", entries: { [healthy]: keep } });
@@ -1282,7 +1288,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       expect(await restarted.state.importLegacy(batch)).toEqual({
         kind: "done",
       });
-      const writer = { windowId: "w1", liveWindowIds: ["w1"] };
+      const writer = { windowId: "w1" };
       const listed = restarted.shared?.undelivered.call(
         { kind: "list", name: initial },
         writer,
@@ -1317,7 +1323,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       userId: "other-account",
       content: "recoverable sibling text",
     });
-    const writer = { windowId: "w1", liveWindowIds: ["w1"] };
+    const writer = { windowId: "w1" };
     const app = await registerAccountRetirement(auth, token, options);
     try {
       expect(
@@ -1327,14 +1333,15 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
             clearRevision: 0,
             writes: [
               {
-                kind: "create",
+                kind: "put",
                 key: outgoing,
                 value: JSON.stringify({
                   userId: IDENTITY.id,
                   content: "outgoing private text",
                 }),
+                expected: null,
               },
-              { kind: "create", key: healthy, value: keep },
+              { kind: "put", key: healthy, value: keep, expected: null },
             ],
           },
           writer,
@@ -1559,7 +1566,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       expect(
         restarted.shared?.undelivered.call(
           { kind: "get", key: keep },
-          { windowId: "w1", liveWindowIds: ["w1"] },
+          { windowId: "w1" },
         ).response,
       ).toMatchObject({ kind: "value", value: null });
     } finally {
@@ -1791,7 +1798,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       "retry-request:pending-send:owned-send",
     );
     const keep = undeliveredSendRecordKey(initial, `${other}\u001fepic-keep`);
-    const writer = { windowId: "w1", liveWindowIds: ["w1"] };
+    const writer = { windowId: "w1" };
     const token = "outgoing-token";
     const auth = makeStore();
     expect(await auth.get()).toBeNull();
@@ -1900,7 +1907,12 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
             kind: "write",
             clearRevision: 0,
             writes: [
-              { kind: "create", key: active, value: sendText("pending") },
+              {
+                kind: "put",
+                key: active,
+                value: sendText("pending"),
+                expected: null,
+              },
             ],
           },
           writer,
@@ -2113,7 +2125,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           IDENTITY.id + "\u001fprivate",
         );
         const legacy = undeliveredSendRecordKey(initial, "ownerless-legacy");
-        const writer = { windowId: "w1", liveWindowIds: ["w1"] };
+        const writer = { windowId: "w1" };
         const verifyImport = async (
           state: DesktopStateService,
           sends: UndeliveredSendsStore | undefined,
@@ -2147,13 +2159,14 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
                 clearRevision: 0,
                 writes: [
                   {
-                    kind: "create",
+                    kind: "put",
                     key: outgoing,
                     value: JSON.stringify({
                       userId: IDENTITY.id,
                       content: "outgoing",
                       status: "pending",
                     }),
+                    expected: null,
                   },
                 ],
               },
@@ -2366,7 +2379,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
             },
           }),
         ).toEqual({ kind: "done" });
-        const writer = { windowId: "w1", liveWindowIds: ["w1"] };
+        const writer = { windowId: "w1" };
         expect(
           restarted.shared?.undelivered.call(
             { kind: "get", key: legacy },
@@ -2580,7 +2593,9 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     } finally {
       await lock.handle.release();
     }
-    const fixture = await registerAccountRetirement(watcher, a1, undefined);
+    const fixture = await registerAccountRetirement(watcher, a1, {
+      readAccountRetirements: false,
+    });
     try {
       const oldAdmission = fixture.admissions.current().admissionId;
       const initialLoad = await fixture.invoke(
@@ -2683,7 +2698,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     const fixture = await registerAccountRetirement(
       watcher,
       "watch-successor-original",
-      undefined,
+      { readAccountRetirements: false },
     );
     try {
       const oldAdmission = fixture.admissions.current().admissionId;
@@ -3507,7 +3522,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           accountId: IDENTITY.id,
           legacyEmail: IDENTITY.email,
         });
-        expect((await removed.promise).accountRetirement).toBeUndefined();
       } finally {
         stop();
         cli.dispose();

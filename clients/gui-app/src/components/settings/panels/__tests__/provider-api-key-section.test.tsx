@@ -7,7 +7,6 @@ import { ProviderApiKeySection } from "@/components/settings/panels/provider-api
 import { apiKeyState } from "./provider-api-key-section-fixture";
 import {
   NO_NOTICES,
-  NO_REVIEW,
   PersonalPageContext,
 } from "@/components/settings/personal/personal-page-context";
 import type { PersonalHostState } from "@/components/settings/personal/personal-page-status";
@@ -344,7 +343,6 @@ describe("ProviderApiKeySection custody sentence", () => {
           hostId: "host-1",
           client: null,
           notices: NO_NOTICES,
-          review: NO_REVIEW,
         }}
       >
         {section}
