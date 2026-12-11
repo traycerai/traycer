@@ -127,7 +127,6 @@ import type {
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { WorktreeBinding } from "@traycer/protocol/host/worktree-schemas";
-import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import {
   ChatMessages,
   type ChatMessageScrollRequest,
@@ -389,10 +388,6 @@ import {
 import { CloneProfileRecovery } from "@/components/epic-canvas/renderers/clone-profile-recovery";
 import { enqueuePersistChatRunSettings } from "@/lib/chats/chat-run-settings-write-queue";
 import {
-  findManualCompactCommand,
-  promoteQueuedMessageToFront,
-} from "@/lib/chats/compact-conversation";
-import {
   NO_LOCAL_SLASH_COMMANDS,
   useSlashCommands,
 } from "@/hooks/composer/use-slash-commands";
@@ -578,7 +573,6 @@ const EMPTY_BACKGROUND_STOP_TASK_IDS: ReadonlySet<string> = new Set();
 // How long a compact-conversation click stays locked out against a repeat
 // click. Not tied to the send settling - just long enough that a double-click
 // or double-tap can't fire the compaction twice.
-const COMPACT_ACTION_LOCK_MS = 1500;
 
 /**
  * Stable identity for the legacy line's "no whole-log partition".
@@ -620,13 +614,6 @@ function tombstonedProfileListProps(list: ProvidersListResponse | undefined): {
     providers: list?.providers ?? NO_PROVIDERS,
     removedProfiles: list?.removedProfiles ?? NO_REMOVED_PROFILES,
   };
-}
-
-/** Per-chat compact-conversation state, keyed by `handle.chatId` - see the comment on `compactConversation`. */
-interface CompactChatState {
-  locked: boolean;
-  lockTimeoutId: number | null;
-  cancelPromotion: (() => void) | null;
 }
 
 interface ChatTileProps {
@@ -3826,7 +3813,6 @@ function useChatTileSessionViewModel(
     readOnlyNotice: props.readOnlyNotice,
     surfaceVisible,
     surfaceFocused,
-    tileActive: isActive,
     hasWorktreeBinding:
       state.worktreeBinding !== null &&
       state.worktreeBinding.entries.length > 0,
@@ -4284,10 +4270,10 @@ function useChatTileSessionViewModel(
     hostClient: tabHostClient,
     harnessId: currentComposerSettings.harnessId,
     profileId: currentComposerSettings.profileId,
-    // `resolvedNextSendMentionRoots`, not the raw roots, for the same reason the
-    // context-usage chip uses it: on a folder-fallback chat the two differ,
-    // and the raw set opens a SECOND, narrower cache entry - losing the dedupe
-    // and resolving against a catalog the composer never saw.
+    // `resolvedNextSendMentionRoots`, not the raw roots: on a folder-fallback
+    // chat the two differ, and the raw set opens a SECOND, narrower cache
+    // entry - losing the dedupe with the composer's own read and resolving
+    // against a catalog the composer never saw.
     workingDirectories: resolvedNextSendMentionRoots,
     enabled: activationQueries.discoverActionSlashCommands,
     localCommands: NO_LOCAL_SLASH_COMMANDS,
@@ -5297,122 +5283,6 @@ function useChatTileSessionViewModel(
       submitThroughRebindGate,
     ],
   );
-  // Runs the harness's own compaction from the context-usage chip. Never
-  // interrupts: with a turn running (or work already queued) the compact
-  // command is queued and then promoted to the front so it runs next, and
-  // only an otherwise-idle chat compacts outright - queueing there would just
-  // park a one-item queue the user has to release by hand. `runNow` has no
-  // effect on the host - `deliveryPolicy` only ever branches on
-  // `after_safe_point` - it purely decides, client-side, whether the
-  // promotion watcher below needs to be armed at all.
-  //
-  // `ChatTile` is rendered without a `key` on `node.id` (`tile-render.tsx`,
-  // `tab-group-view.tsx`), so switching this slot to a different chat
-  // repoints `handle` in place rather than remounting. State is keyed by
-  // `handle.chatId` rather than held in one shared ref, so compacting chat B
-  // can never clear chat A's click-lock early or cancel A's pending
-  // promotion - each chat's send against `handle.store` (a durable,
-  // registry-owned store that outlives this tile's display of it,
-  // `useChatSessionHandle`) settles on its own regardless of what this slot
-  // repoints to afterward.
-  const compactStateByChatIdRef = useRef(new Map<string, CompactChatState>());
-  useEffect(
-    () => () => {
-      for (const state of compactStateByChatIdRef.current.values()) {
-        if (state.lockTimeoutId !== null) {
-          window.clearTimeout(state.lockTimeoutId);
-        }
-        state.cancelPromotion?.();
-      }
-    },
-    [],
-  );
-  // The compaction's own dispatch behind the rebind gate: the lock, the
-  // queue-or-run-now policy, and the promotion belong to the moment the send
-  // actually leaves — a consent dialog may sit between the click and this, so
-  // deciding them at click time would act on stale turn/queue state (and take
-  // the double-click lock for a compaction that never fired).
-  const dispatchCompactSend = useCallback(
-    (input: ChatComposerSubmitInput): boolean => {
-      const states = compactStateByChatIdRef.current;
-      const existing = states.get(handle.chatId);
-      if (existing?.locked === true) return false;
-      const sender = userMessageSenderForProfile(profile);
-      if (sender === null) return false;
-      // A cheap re-entrancy guard against a double-click firing two real
-      // compactions: the optimistic-queue dedupe only suppresses the second
-      // row's on-screen echo, not the frame that already went to the host.
-      const lockTimeoutId = window.setTimeout(() => {
-        const current = states.get(handle.chatId);
-        if (current !== undefined) current.locked = false;
-      }, COMPACT_ACTION_LOCK_MS);
-      const state: CompactChatState = {
-        locked: true,
-        lockTimeoutId,
-        cancelPromotion: existing?.cancelPromotion ?? null,
-      };
-      states.set(handle.chatId, state);
-      const { activeTurn, queue } = handle.store.getState();
-      const runNow = activeTurn === null && queue.items.length === 0;
-      const sent = chatActions.sendMessage({
-        content: input.content,
-        sender,
-        settings: input.settings,
-        attachments: input.attachments,
-        deliveryPolicy: runNow ? "auto" : "after_turn",
-        restore: input.restore,
-      });
-      if (sent === null) return false;
-      if (runNow) return true;
-      state.cancelPromotion?.();
-      state.cancelPromotion = promoteQueuedMessageToFront({
-        store: handle.store,
-        messageId: sent.messageId,
-        reorder: chatActions.queueReorder,
-      });
-      return true;
-    },
-    [chatActions, handle.chatId, handle.store, profile],
-  );
-  const compactConversation = useCallback(
-    (commandName: string): void => {
-      if (!canSendNextStep) return;
-      if (compactStateByChatIdRef.current.get(handle.chatId)?.locked === true) {
-        return;
-      }
-      if (userMessageSenderForProfile(profile) === null) return;
-      const content = buildSubmittedChatJSONContent(
-        plainTextPromptContent(`/${commandName}`),
-        slashCatalog,
-      );
-      submitThroughRebindGate({
-        submit: {
-          content,
-          contentText: `/${commandName}`,
-          attachments: [],
-          settings: nextStepSettings,
-          // Placeholder only: `dispatchCompactSend` decides queue-or-run-now
-          // from live turn/queue state at actual dispatch.
-          deliveryPolicy: "auto",
-          restore: { content, browserAnnotations: [] },
-          restartConfirmed: false,
-        },
-        dispatch: dispatchCompactSend,
-        refusal: nextStepSendRefusal,
-        folders: STAGED_SEND_FOLDERS,
-      });
-    },
-    [
-      canSendNextStep,
-      dispatchCompactSend,
-      handle.chatId,
-      nextStepSendRefusal,
-      nextStepSettings,
-      profile,
-      slashCatalog,
-      submitThroughRebindGate,
-    ],
-  );
   const nextStepActions = useMemo(
     () => ({
       canSend: canSendNextStep,
@@ -5621,25 +5491,8 @@ function useChatTileSessionViewModel(
     viewTabId,
   ]);
   const usageChip = useMemo(
-    () => (
-      <ContextUsageChipForChat
-        handle={handle}
-        harnessId={currentComposerSettings.harnessId}
-        profileId={currentComposerSettings.profileId}
-        workingDirectories={resolvedNextSendMentionRoots}
-        commandsEnabled={activationQueries.discoverCompactSlashCommands}
-        onCompact={canSendNextStep ? compactConversation : null}
-      />
-    ),
-    [
-      canSendNextStep,
-      compactConversation,
-      resolvedNextSendMentionRoots,
-      currentComposerSettings.harnessId,
-      currentComposerSettings.profileId,
-      handle,
-      activationQueries.discoverCompactSlashCommands,
-    ],
+    () => <ContextUsageChipForChat handle={handle} />,
+    [handle],
   );
   // Composer v3 cluster: host select + Workspace rail picker on the left, with
   // the context-usage leaf owning its trailing chip and optional full-width
@@ -6290,40 +6143,9 @@ export interface ChatSessionMessagesSurfaceProps {
 
 function ContextUsageChipForChat(props: {
   readonly handle: ChatSessionStoreHandle;
-  readonly harnessId: GuiHarnessId;
-  readonly profileId: string | null;
-  readonly workingDirectories: ReadonlyArray<string>;
-  readonly commandsEnabled: boolean;
-  readonly onCompact: ((commandName: string) => void) | null;
 }): ReactNode {
   const usage = useStore(props.handle.store, selectContextUsage);
-  const client = useTabHostClient();
-  // `workingDirectories` is the parent's `resolvedNextSendMentionRoots`, since
-  // compaction is sent to the chat's next-send folders. Outside a queued
-  // message's edit those are the composer's own resolved mention roots, not the
-  // raw chat binding - that's what makes this the SAME `agent.gui.listCommands`
-  // cache entry `useKnownSlashCommandNames` already warms, not just a query
-  // sharing its activation gate. An actionable tile therefore pays no extra
-  // RPC, and an inactive one still fetches nothing and shows no compact
-  // affordance - it also has no focusable composer to compact from.
-  const { data: commands } = useSlashCommands("", {
-    hostClient: client,
-    harnessId: props.harnessId,
-    profileId: props.profileId,
-    workingDirectories: props.workingDirectories,
-    enabled: props.commandsEnabled,
-    localCommands: NO_LOCAL_SLASH_COMMANDS,
-  });
-  const compactCommand = findManualCompactCommand(commands);
-  const requestCompact = props.onCompact;
-  // The catalog is matched on `providerKind`, not on name (a differently
-  // named compaction command is what this is for), so the literal text this
-  // sends has to come from the matched command rather than a hardcoded guess.
-  const onCompact =
-    compactCommand === null || requestCompact === null
-      ? null
-      : () => requestCompact(compactCommand.name);
-  return <ContextUsageChip usage={usage} onCompact={onCompact} />;
+  return <ContextUsageChip usage={usage} />;
 }
 
 export function ChatSessionMessagesSurface(

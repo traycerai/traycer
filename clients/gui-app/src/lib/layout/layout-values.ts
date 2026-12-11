@@ -189,7 +189,6 @@ export interface ContextUsageValues extends ShownValues {
   readonly style: ContextStyle;
   readonly pinBreakdown: boolean;
   readonly pinnedFields: ReadonlyArray<ContextBreakdownField>;
-  readonly compactButton: Visibility;
 }
 
 /**

@@ -364,7 +364,7 @@ function fromModernDefaultsRecord(
  * Each value is renamed into its new home and handed UNPARSED to the same
  * total resolvers a rehydrate runs, so a corrupt field carries nothing rather
  * than something malformed. A value is then kept only where it differs from
- * the shipped Default (`withoutShippedDefaults`): the old records hold every
+ * what v1.4.0 drew by default (`withoutShippedDefaults`): the old records hold every
  * field whether or not anyone touched it, and the delta is the user's own
  * picks (L-133).
  *
@@ -397,7 +397,6 @@ function fromShippedRecords(
       style: settings.contextIndicatorStyle,
       pinBreakdown: settings.pinContextUsageBreakdown,
       pinnedFields: settings.pinnedContextBreakdownFields,
-      compactButton: hideableShown(composer.compactButton),
     },
     changedFiles: { size: compactableSize(composer.filesChanged) },
     runningAgents: { size: compactableSize(composer.activeAgents) },
@@ -537,11 +536,26 @@ function carriedResourceMonitor(
 }
 
 /**
- * The delta with every value the shipped Default already has taken out, so
- * an untouched v1.4.0 field is not recorded as a pick nobody made.
+ * What v1.4.0 drew where this build's Default now draws something else. Its
+ * records hold every field, touched or not, so an untouched field is the one
+ * that equals what v1.4.0 drew - not what today's Default draws. The context
+ * usage chip was the sentence then; Default is the gauge alone now, and an
+ * install that never chose a Chip style is to get the gauge too.
+ */
+const V140_DEFAULT_CONTEXT_USAGE = {
+  ...SHIPPED_DEFAULT_VALUES.contextUsage,
+  style: "text",
+} as const;
+
+/**
+ * The delta with every value v1.4.0 drew by default taken out, so an
+ * untouched v1.4.0 field is not recorded as a pick nobody made.
  */
 function withoutShippedDefaults(overrides: LayoutOverrides): LayoutOverrides {
-  const defaults: Record<string, unknown> = { ...SHIPPED_DEFAULT_VALUES };
+  const defaults: Record<string, unknown> = {
+    ...SHIPPED_DEFAULT_VALUES,
+    contextUsage: V140_DEFAULT_CONTEXT_USAGE,
+  };
   const kept: Record<string, unknown> = {};
   for (const [region, patch] of Object.entries(overrides)) {
     const base = defaults[region];
