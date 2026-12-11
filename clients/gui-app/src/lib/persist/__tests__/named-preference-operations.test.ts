@@ -1,8 +1,4 @@
-/**
- * Two windows on one main process edit the same record from the same base,
- * each before hearing the other. Main applies each window's named operation
- * to the live record, so both edits land and every cap holds at apply.
- */
+/** Two-window coverage for member operations, claims and confirmed theme saves. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DesktopStateRecordValue } from "../../../../../desktop/src/ipc-contracts/desktop-state-types";
 import {
@@ -86,13 +82,19 @@ async function seed(
  */
 async function openRefusedWindow(
   main: DesktopStateTestMain,
+  retryOpened: (() => void) | undefined,
 ): Promise<DesktopStateTestBridge> {
   vi.resetModules();
   const storage = await import("@/lib/persist/preference-storage");
   const bridge = trackWrites(main.openWindow("window-2"));
-  vi.spyOn(bridge, "open").mockRejectedValueOnce(
-    new Error("main did not answer the open"),
-  );
+  const open = bridge.open.bind(bridge);
+  vi.spyOn(bridge, "open")
+    .mockRejectedValueOnce(new Error("main did not answer the open"))
+    .mockImplementationOnce(async (request) => {
+      const snapshot = await open(request);
+      retryOpened?.();
+      return snapshot;
+    });
   await storage.openDesktopPreferences(bridge);
   return bridge;
 }
@@ -142,7 +144,7 @@ afterEach(() => {
   sentWrites.length = 0;
 });
 
-describe("named preference operations across windows", () => {
+describe("preference writes across windows", () => {
   beforeEach(() => {
     window.localStorage.clear();
   });
@@ -271,26 +273,26 @@ describe("named preference operations across windows", () => {
     expect(Object.keys(state.consumed ?? {})).toEqual(["login-import"]);
   });
 
-  it("a dark selection and a light theme added from the same base both save", async () => {
+  it("refuses a theme save from a stale library revision", async () => {
     const main = await createMain();
     await openWindow(main, "window-1");
     const first = await import("@/stores/settings/theme-library-store");
     await openWindow(main, "window-2");
     const second = await import("@/stores/settings/theme-library-store");
-    const { THEME_PRESETS } = await import("@/lib/theme-presets");
-    const preset = THEME_PRESETS[0].id;
 
-    const saved = await Promise.all([
-      first.useThemeLibraryStore.getState().selectTheme("dark", preset),
-      second.useThemeLibraryStore
-        .getState()
-        .saveTheme(lightTheme("light-from-b")),
-    ]);
+    expect(
+      await Promise.all([
+        first.useThemeLibraryStore
+          .getState()
+          .saveTheme(lightTheme("saved-first")),
+        second.useThemeLibraryStore
+          .getState()
+          .saveTheme(lightTheme("stale-second")),
+      ]),
+    ).toEqual([true, false]);
 
-    expect(saved).toEqual([true, true]);
     const library = await reopenedState(main, THEME_KEY);
-    expect(library.selected).toEqual({ light: "light-from-b", dark: preset });
-    expect(library.themes).toEqual([lightTheme("light-from-b")]);
+    expect(library.themes).toEqual([lightTheme("saved-first")]);
   });
 
   it("a claim whose answer was lost is asked again and still wins", async () => {
@@ -324,38 +326,22 @@ describe("named preference operations across windows", () => {
     ).toBe(false);
   });
 
-  it("a theme save main holds is asked again with no notice and saves", async () => {
+  it("a failed theme save returns without sending another save", async () => {
     const main = await createMain();
     await openWindow(main, "window-1");
     const themes = await import("@/stores/settings/theme-library-store");
     const bridge = main.bridge;
-    const answered = bridge.saveConfirmed;
-    let sends = 0;
-    vi.spyOn(bridge, "saveConfirmed").mockImplementation((request) => {
-      sends += 1;
-      if (sends > 1) return answered(request);
-      // The record could not take the write yet; nothing was applied.
-      return Promise.resolve({
-        requestId: request.requestId,
-        saved: false,
-        held: true,
-        record: { value: null, revision: 0 },
-      });
-    });
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const save = vi
+      .spyOn(bridge, "saveConfirmed")
+      .mockRejectedValueOnce(new Error("the theme file could not be written"));
 
-    const saved = themes.useThemeLibraryStore
-      .getState()
-      .saveTheme(lightTheme("held-then-saved"));
-    await vi.waitFor(() => {
-      expect(sends).toBe(1);
-    });
-    await vi.advanceTimersByTimeAsync(250);
-
-    expect(await saved).toBe(true);
-    vi.useRealTimers();
-    const library = await reopenedState(main, THEME_KEY);
-    expect(library.themes).toEqual([lightTheme("held-then-saved")]);
+    expect(
+      await themes.useThemeLibraryStore
+        .getState()
+        .saveTheme(lightTheme("failed")),
+    ).toBe(false);
+    expect(save).toHaveBeenCalledOnce();
+    expect(themes.useThemeLibraryStore.getState().themes).toEqual([]);
   });
 
   it("a directory one window prunes stays pruned while another window expands a sibling", async () => {
@@ -435,7 +421,7 @@ describe("a window whose first open is refused", () => {
     for (const main of mains.splice(0)) await main.close();
   });
 
-  it("serves defaults, answers no save until it opens, then lands its edits for every window", async () => {
+  it("holds settings writes until open while a failed theme save keeps its draft", async () => {
     const main = await createMain();
     await openWindow(main, "window-1");
     const settingsA = await import("@/stores/settings/settings-store");
@@ -445,42 +431,46 @@ describe("a window whose first open is refused", () => {
       JSON.stringify({ version: 1, state: { theme: "dark" } }),
     );
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    await openRefusedWindow(main);
+    const retryOpened = Promise.withResolvers<void>();
+    const bridge = await openRefusedWindow(main, () => retryOpened.resolve());
+    const settingsWrite = Promise.withResolvers<void>();
+    const sendSetItem = bridge.setItem.bind(bridge);
+    vi.spyOn(bridge, "setItem").mockImplementation(async (request) => {
+      const result = await sendSetItem(request);
+      if (request.id.key === SETTINGS_KEY) settingsWrite.resolve();
+      return result;
+    });
     const settingsB = await import("@/stores/settings/settings-store");
     const themesB = await import("@/stores/settings/theme-library-store");
+    const theme = lightTheme("from-b");
+    themesB.useThemeLibraryStore.getState().setDraft(theme);
+    const saveConfirmed = vi.spyOn(bridge, "saveConfirmed");
     expect(settingsB.useSettingsStore.getState().theme).toBe("system");
 
     settingsB.useSettingsStore.getState().setPointerCursors(false);
-    let answered = false;
-    const saving = themesB.useThemeLibraryStore
-      .getState()
-      .saveTheme(lightTheme("from-b"))
-      .then((saved) => {
-        answered = true;
-        return saved;
-      });
-    await vi.advanceTimersByTimeAsync(200);
-    expect(answered).toBe(false);
-    await vi.advanceTimersByTimeAsync(50);
-
-    expect(await saving).toBe(true);
-    await vi.waitFor(() => {
-      expect(settingsA.useSettingsStore.getState().pointerCursors).toBe(false);
-    });
+    expect(await themesB.useThemeLibraryStore.getState().saveTheme(theme)).toBe(
+      false,
+    );
+    expect(themesB.useThemeLibraryStore.getState().draft).toEqual(theme);
+    expect(saveConfirmed).not.toHaveBeenCalled();
+    await vi.runOnlyPendingTimersAsync();
+    await Promise.all([retryOpened.promise, settingsWrite.promise]);
+    await main.flush();
+    expect(settingsA.useSettingsStore.getState().pointerCursors).toBe(false);
+    expect(themesB.useThemeLibraryStore.getState().draft).toEqual(theme);
+    expect(themesB.useThemeLibraryStore.getState().themes).toEqual([]);
+    expect(saveConfirmed).not.toHaveBeenCalled();
     vi.useRealTimers();
     expect((await reopenedState(main, SETTINGS_KEY)).pointerCursors).toBe(
       false,
     );
-    expect((await reopenedState(main, THEME_KEY)).themes).toEqual([
-      lightTheme("from-b"),
-    ]);
   });
 
   it("keeps an edit made after a clear it heard while the open was out", async () => {
     const main = await createMain();
     await openWindow(main, "window-1");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    await openRefusedWindow(main);
+    await openRefusedWindow(main, undefined);
     const settingsB = await import("@/stores/settings/settings-store");
     await main.bridge.clear({ requestId: "clear-before-edit" });
 
@@ -498,7 +488,7 @@ describe("a window whose first open is refused", () => {
     const main = await createMain();
     await openWindow(main, "window-1");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const bridge = await openRefusedWindow(main);
+    const bridge = await openRefusedWindow(main, undefined);
     bridge.holdCleared = true;
     const settingsB = await import("@/stores/settings/settings-store");
     // The window has read main's clear revision before it edits.
@@ -534,7 +524,7 @@ describe("a window whose first open is refused", () => {
     seenA.useTeamHostDisclosureSeenStore.getState().markSeen("user-1", HOST_ID);
     await main.flush();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    await openRefusedWindow(main);
+    await openRefusedWindow(main, undefined);
     const themesB = await import("@/stores/settings/theme-library-store");
     const seenB =
       await import("@/stores/hosts/team-host-disclosure-seen-store");
@@ -554,7 +544,7 @@ describe("a window whose first open is refused", () => {
     ).toBe(true);
   });
 
-  it("lands edits held for a key the open leaves in Local Storage there", async () => {
+  it("keeps a theme draft while a held settings edit lands in Local Storage", async () => {
     const main = await createMain();
     await openWindow(main, "window-1");
     window.localStorage.setItem(
@@ -566,34 +556,47 @@ describe("a window whose first open is refused", () => {
     const storage = await import("@/lib/persist/preference-storage");
     const bridge = trackWrites(main.openWindow("window-2"));
     const open = bridge.open.bind(bridge);
+    const retryOpened = Promise.withResolvers<void>();
     vi.spyOn(bridge, "open")
       .mockRejectedValueOnce(new Error("main did not answer the open"))
-      .mockImplementationOnce(async (request) => ({
-        ...(await open(request)),
-        localStorageKeys: [SETTINGS_KEY, THEME_KEY],
-      }));
+      .mockImplementationOnce(async (request) => {
+        const snapshot = await open(request);
+        retryOpened.resolve();
+        return { ...snapshot, localStorageKeys: [SETTINGS_KEY, THEME_KEY] };
+      });
     await storage.openDesktopPreferences(bridge);
     const settingsB = await import("@/stores/settings/settings-store");
     const themesB = await import("@/stores/settings/theme-library-store");
     const setItem = vi.spyOn(bridge, "setItem");
     const saveConfirmed = vi.spyOn(bridge, "saveConfirmed");
+    const settingsLocalWrite = Promise.withResolvers<void>();
+    const localSetItem = window.localStorage.setItem.bind(window.localStorage);
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation((key, value) => {
+      localSetItem(key, value);
+      if (key === SETTINGS_KEY && value.includes('"pointerCursors":false')) {
+        settingsLocalWrite.resolve();
+      }
+    });
+    const theme = lightTheme("from-b");
+    themesB.useThemeLibraryStore.getState().setDraft(theme);
 
     settingsB.useSettingsStore.getState().setPointerCursors(false);
-    const saving = themesB.useThemeLibraryStore
-      .getState()
-      .saveTheme(lightTheme("from-b"));
-    await vi.advanceTimersByTimeAsync(250);
+    expect(await themesB.useThemeLibraryStore.getState().saveTheme(theme)).toBe(
+      false,
+    );
+    expect(themesB.useThemeLibraryStore.getState().draft).toEqual(theme);
+    await vi.runOnlyPendingTimersAsync();
+    await retryOpened.promise;
+    await settingsLocalWrite.promise;
 
-    expect(await saving).toBe(true);
     expect(setItem).not.toHaveBeenCalled();
     expect(saveConfirmed).not.toHaveBeenCalled();
     expect(settingsB.useSettingsStore.getState()).toMatchObject({
       theme: "dark",
       pointerCursors: false,
     });
-    expect(themesB.useThemeLibraryStore.getState().themes).toEqual([
-      lightTheme("from-b"),
-    ]);
+    expect(themesB.useThemeLibraryStore.getState().themes).toEqual([]);
+    expect(themesB.useThemeLibraryStore.getState().draft).toEqual(theme);
     expect(
       JSON.parse(window.localStorage.getItem(SETTINGS_KEY) ?? "null"),
     ).toMatchObject({ state: { theme: "dark", pointerCursors: false } });

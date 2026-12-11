@@ -2272,6 +2272,102 @@ describe("DesktopStateService", () => {
     },
   );
 
+  it.each([true, false])(
+    "restores a whole theme library after an unproven save with prior value %s",
+    async (hasPrevious) => {
+      const dir = requireDirectory();
+      const control = new FsControl();
+      const { clock, fs, service } = startWithRoutes(dir, control, [
+        ...routes,
+        themeLibraryRoute,
+      ]);
+      await service.load();
+      await scanEmpty(service);
+      const baseline = await service.open({
+        requestId: "theme-library-baseline",
+        importReport: { kind: "failed" },
+      });
+      const previous: DesktopStateRecordValue = {
+        version: 2,
+        themes: [],
+        selected: { light: null, dark: null },
+        promptFontFamily: null,
+        promptFontSize: 14,
+        fontLigatures: true,
+        panelAnimations: true,
+        panelAnimationDuration: 100,
+        contrast: 100,
+      };
+      let baseRevision = baseline.records[THEME_LIBRARY_KEY]?.revision ?? 0;
+      if (hasPrevious) {
+        const seeded = await service.setItem({
+          requestId: "seed-theme-library",
+          id: themeLibraryId,
+          value: previous,
+        });
+        baseRevision = seeded.record.revision;
+        await service.flush();
+      }
+      const proposed = { ...previous, contrast: 110 };
+      const path = join(dir, "theme-library.json");
+      let recordRenames = 0;
+      control.renameError = (_from, to) => {
+        if (basename(to) !== "theme-library.json") return null;
+        recordRenames += 1;
+        if (hasPrevious && recordRenames === 2) return errno("EIO");
+        return null;
+      };
+      let directorySyncFailures = 0;
+      control.syncDirectoryError = () => {
+        if (recordRenames > 0 && directorySyncFailures === 0) {
+          directorySyncFailures += 1;
+          return errno("EIO");
+        }
+        return null;
+      };
+      let rollbackUnlinks = 0;
+      control.unlinkError = (unlinkPath) => {
+        if (!hasPrevious && basename(unlinkPath) === "theme-library.json") {
+          rollbackUnlinks += 1;
+          if (rollbackUnlinks === 1) return errno("EIO");
+        }
+        return null;
+      };
+
+      const result = await service.saveConfirmed({
+        requestId: "unproven-theme-save",
+        id: themeLibraryId,
+        value: proposed,
+        baseRevision,
+        clearRevision: 0,
+      });
+
+      expect(result.saved).toBe(false);
+      expect(result.record.value).toEqual(hasPrevious ? previous : null);
+      expect(directorySyncFailures).toBe(1);
+      if (hasPrevious) {
+        expect(recordRenames).toBe(2);
+        expect((await readEnvelope(path)).body).toEqual(proposed);
+      } else {
+        expect(recordRenames).toBe(1);
+        expect(rollbackUnlinks).toBe(1);
+        expect((await readEnvelope(path)).body).toEqual(proposed);
+      }
+
+      control.syncDirectoryError = () => null;
+      control.unlinkError = () => null;
+      await advanceSettled(clock, fs, 1_000);
+
+      if (hasPrevious) {
+        expect(recordRenames).toBe(3);
+        expect((await readEnvelope(path)).body).toEqual(previous);
+      } else {
+        expect(rollbackUnlinks).toBe(1);
+        expect(await fileExists(path)).toBe(false);
+      }
+    },
+  );
+
   it.each(["remove", "sign-out", "clear"] as const)(
     "uses the %s cutoff on an unlistable restart",
     async (scope) => {
@@ -3110,12 +3206,32 @@ describe("DesktopStateService", () => {
       scanned,
     );
 
-    // A library the theme schema cannot read takes only the reset.
+    const revision = imported.records[THEME_LIBRARY_KEY].revision;
+    const rejected = await scanning.service.saveConfirmed({
+      requestId: "reject-invalid-theme-library",
+      id: themeLibraryId,
+      value: { version: 2, themes: [] },
+      baseRevision: revision,
+      clearRevision: 0,
+    });
+    expect(rejected.saved).toBe(false);
+    expect(rejected.record.value).toEqual(scanned);
+
     const saved = await scanning.service.saveConfirmed({
       requestId: "save-theme-library",
       id: themeLibraryId,
-      operation: { kind: "theme-reset" },
-      version: 0,
+      value: {
+        version: 2,
+        themes: [],
+        selected: { light: null, dark: null },
+        promptFontFamily: null,
+        promptFontSize: 14,
+        fontLigatures: true,
+        panelAnimations: true,
+        panelAnimationDuration: 100,
+        contrast: 100,
+      },
+      baseRevision: revision,
       clearRevision: 0,
     });
     expect(saved.saved).toBe(true);

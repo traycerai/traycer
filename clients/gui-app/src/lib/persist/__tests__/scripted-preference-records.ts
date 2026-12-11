@@ -14,10 +14,7 @@ function recordKey(id: PreferenceRecordId): string {
   return `${id.accountId ?? ""}\u0000${id.key}`;
 }
 
-/**
- * The records a scripted bridge holds. A write applies its edit to the held
- * record with the applier main uses, so a fixture answers what main would.
- */
+/** Records held by a scripted bridge; edits and confirmed saves follow main's path. */
 export class ScriptedPreferenceRecords {
   private readonly values = new Map<string, PreferenceRecordValue | null>();
 
@@ -40,7 +37,8 @@ export class ScriptedPreferenceRecords {
     let next: PreferenceRecordValue | null =
       request.edit === undefined ? (request.value ?? current) : current;
     if (request.edit !== undefined) {
-      const outcome = preferenceEditOutcome(current, request.edit);
+      const base = isFieldRecord(current) ? current : null;
+      const outcome = preferenceEditOutcome(base, request.edit);
       if (outcome.kind === "applied") next = outcome.record;
     }
     this.values.set(key, next);
@@ -52,8 +50,12 @@ export class ScriptedPreferenceRecords {
     this.values.clear();
   }
 
-  /** The record after a confirmed operation, as main applies it. */
+  /** The record after a confirmed operation or whole-value save. */
   confirm(request: ConfirmRequest): PreferenceRecordValue | null {
+    if ("value" in request) {
+      this.values.set(recordKey(request.id), request.value);
+      return request.value;
+    }
     return this.write({
       requestId: request.requestId,
       id: request.id,

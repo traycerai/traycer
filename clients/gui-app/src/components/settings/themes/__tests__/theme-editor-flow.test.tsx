@@ -8,13 +8,14 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ThemeEditorHost } from "@/components/settings/themes/theme-editor-host";
 import { ThemeGallery } from "@/components/settings/themes/theme-gallery";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 import type { ThemeDefinition } from "@/lib/themes/theme-definition";
 
 function resetThemeStores(): void {
@@ -71,6 +72,7 @@ describe("theme editor flow", () => {
   beforeEach(resetThemeStores);
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
     resetThemeStores();
   });
 
@@ -208,6 +210,33 @@ describe("theme editor flow", () => {
       expect(useThemeLibraryStore.getState().themes).toEqual([]);
       expect(useThemeLibraryStore.getState().error).toBeNull();
     });
+  });
+
+  it("keeps a theme in the gallery when its deletion is not saved", async () => {
+    const user = userEvent.setup();
+    const saved = importedTheme("saved-theme", "Saved theme", "light", {
+      id: "custom:saved",
+      name: "Saved",
+    });
+    expect(await useThemeLibraryStore.getState().saveTheme(saved)).toBe(true);
+    vi.spyOn(preferenceStorage, "saveConfirmed").mockResolvedValue(false);
+    renderThemes();
+
+    await user.click(screen.getByRole("button", { name: "Manage themes" }));
+    const manager = await screen.findByRole("dialog", {
+      name: "Manage themes",
+    });
+    await user.click(
+      within(manager).getByRole("button", { name: "Manage Saved theme" }),
+    );
+    await user.click(screen.getByRole("menuitem", { name: "Delete theme" }));
+    await user.click(screen.getByRole("button", { name: "Delete theme" }));
+
+    expect(useThemeLibraryStore.getState().themes).toEqual([saved]);
+    expect(useThemeLibraryStore.getState().error).toBe(
+      "Theme changes could not be saved.",
+    );
+    expect(screen.getByText(/Delete Saved theme\?/)).toBeTruthy();
   });
 
   it("preserves an imported pack while creating a separate appearance pair", async () => {

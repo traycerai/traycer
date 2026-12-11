@@ -17,7 +17,6 @@ import {
   DEVICE_PREFERENCE_LISTS,
   removeFromDeviceList,
 } from "./device-preference-lists";
-import { applyThemeLibraryOperation } from "@/lib/themes/theme-library-operations";
 import {
   addWorkspaceFolders,
   parsePersistedByHost,
@@ -127,21 +126,8 @@ function foldersOf(state: PreferenceFieldRecord): WorkspaceFoldersByHost {
   return parsePersistedByHost(state.byHost);
 }
 
-type StateOperation = Exclude<
-  DevicePreferenceOperation,
-  { kind: `theme-${string}` } | DraftEntryOperation
->;
+type StateOperation = Exclude<DevicePreferenceOperation, DraftEntryOperation>;
 type ListOperation = Extract<StateOperation, { kind: `list-${string}` }>;
-type ThemeOperation = Extract<
-  DevicePreferenceOperation,
-  { kind: `theme-${string}` }
->;
-
-function isThemeOperation(
-  operation: DevicePreferenceOperation,
-): operation is ThemeOperation {
-  return operation.kind.startsWith("theme-");
-}
 
 function applyListOperation(
   state: PreferenceFieldRecord,
@@ -307,7 +293,7 @@ function sameJson(left: unknown, right: unknown): boolean {
 /**
  * Apply a device operation to a record, as the main process does to the
  * live one and a window does to its copy. A persist route's record is
- * `{ state, version }`; the theme library's record is the library itself.
+ * `{ state, version }`.
  * A record of a newer version than the operation's is left alone.
  */
 export function applyDevicePreferenceOperation(
@@ -315,14 +301,6 @@ export function applyDevicePreferenceOperation(
   version: number,
   operation: DevicePreferenceOperation,
 ): PreferenceOperationOutcome {
-  if (isThemeOperation(operation)) {
-    const result = applyThemeLibraryOperation(record, operation);
-    if (result.kind === "refused") return result;
-    const next = toFieldValue(result.library);
-    if (!isFieldRecord(next) || sameJson(next, record))
-      return { kind: "unchanged" };
-    return { kind: "applied", record: next };
-  }
   const current =
     typeof record?.version === "number" ? record.version : version;
   if (current > version) return { kind: "refused", reason: "newer-record" };

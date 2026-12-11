@@ -217,19 +217,15 @@ export interface DesktopStateRemoveItemRequest {
   readonly clearRevision: number;
 }
 
-/**
- * A confirmed operation: main applies it to the live record and answers once
- * the result is on disk. `clearRevision` is the clear the operation began
- * under; an older one is refused.
- */
-export interface DesktopStateSaveConfirmedRequest {
+/** A confirmed change, refused if it began before the latest clear. */
+export type DesktopStateSaveConfirmedRequest = {
   readonly requestId: string;
   readonly id: DesktopStateRecordId;
-  readonly operation: DevicePreferenceOperation;
-  /** The store's persist version, used only when no record exists yet. */
-  readonly version: number;
   readonly clearRevision: number;
-}
+} & (
+  | { readonly operation: DevicePreferenceOperation; readonly version: number }
+  | { readonly value: DesktopStateRecordValue; readonly baseRevision: number }
+);
 
 export interface DesktopStatePinChange {
   readonly surfaceKey: string;
@@ -349,10 +345,9 @@ export interface DesktopStateRemoveResult {
  * to the live record and the result is on disk; `record` is then the
  * committed record. Otherwise `record` is the current record, unchanged, and
  * the main process puts it back on disk if the refused value may be there.
- * `refusal`: why the operation does not apply to the live record, or
- * `cleared` when it began before the current clear. `saved: false` without a
- * refusal means nothing was applied (`held`: an index hold or an unreadable
- * file; otherwise the write failed) and the caller sends the operation again.
+ * `refusal`: why an operation does not apply to the live record, or
+ * `cleared` when it began before the current clear. A whole-record save may
+ * also be refused because its base revision no longer matches.
  * Nothing is broadcast for a confirmed value before it is on disk.
  */
 export interface DesktopStateSaveConfirmedResult {

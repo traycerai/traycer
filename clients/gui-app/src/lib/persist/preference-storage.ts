@@ -422,15 +422,21 @@ export interface DesktopPreferenceBridge {
     /** The clear this delete follows; one from before a later clear deletes nothing. */
     readonly clearRevision: number;
   }): Promise<PreferenceWriteResult & { readonly removeLocalStorage: true }>;
-  saveConfirmed(request: {
-    readonly requestId: string;
-    readonly id: PreferenceRecordId;
-    /** The admission an account copy was installed under; `null` for a device record. */
-    readonly admissionId: number | null;
-    readonly operation: DevicePreferenceOperation;
-    readonly version: number;
-    readonly clearRevision: number;
-  }): Promise<
+  saveConfirmed(
+    request: {
+      readonly requestId: string;
+      readonly id: PreferenceRecordId;
+      /** The admission an account copy was installed under; `null` for a device record. */
+      readonly admissionId: number | null;
+      readonly clearRevision: number;
+    } & (
+      | {
+          readonly operation: DevicePreferenceOperation;
+          readonly version: number;
+        }
+      | { readonly value: PreferenceRecordValue; readonly baseRevision: number }
+    ),
+  ): Promise<
     PreferenceWriteResult & {
       readonly saved: boolean;
       readonly held?: true;
@@ -540,6 +546,12 @@ export interface PreferenceStorage {
    * finishes captures it when it starts, so a clear in between drops the write.
    */
   writeClearRevision(): number;
+  revision(key: string): number | null;
+  saveConfirmed(
+    key: string,
+    value: string,
+    baseRevision: number,
+  ): Promise<boolean>;
   /**
    * Apply `operation` to the live record and answer once the result is
    * saved, or why it does not apply. The copy is unchanged until the answer.
@@ -615,6 +627,12 @@ interface PreferenceBackend {
   readonly markSeen: (mark: PreferenceSeenMark) => void;
   readonly setClearTime: (time: PreferenceClearTime) => void;
   readonly writeClearRevision: () => number;
+  readonly revision: (key: string) => number | null;
+  readonly saveConfirmed: (
+    key: string,
+    value: PreferenceRecordValue,
+    baseRevision: number,
+  ) => Promise<boolean>;
   readonly saveOperation: (
     key: string,
     version: number,
@@ -674,6 +692,15 @@ const localStorageBackend: PreferenceBackend = {
   },
   // Local Storage is cleared in place, with no revision to follow.
   writeClearRevision: () => 0,
+  revision: () => 0,
+  saveConfirmed: (key, value) => {
+    try {
+      window.localStorage.setItem(key, JSON.stringify(value));
+      return Promise.resolve(true);
+    } catch {
+      return Promise.resolve(false);
+    }
+  },
   saveOperation: (key, version, operation) =>
     Promise.resolve(saveLocalOperation(key, version, operation)),
   sendEdit: (key, edit) => Promise.resolve(sendLocalEdit(key, edit)),
@@ -690,13 +717,9 @@ function localEditOutcome(
   const raw = window.localStorage.getItem(key);
   const current = raw === null ? null : parseRecordValue(raw);
   if (raw !== null && current === null) {
-    // A record that cannot be read takes only a change that replaces it.
-    const kind = edit.operation?.kind;
-    if (kind === "theme-reset") return preferenceEditOutcome(null, edit);
     return {
       kind: "refused",
-      reason:
-        kind?.startsWith("theme-") === true ? "theme-unreadable" : "unreadable",
+      reason: "unreadable",
     };
   }
   return preferenceEditOutcome(current, edit);
@@ -961,6 +984,17 @@ export const preferenceStorage: PreferenceStorage = {
     backend.setClearTime(time);
   },
   writeClearRevision: () => backend.writeClearRevision(),
+  revision: (key) => {
+    requireRouted(key);
+    return backend.revision(key);
+  },
+  saveConfirmed: (key, value, baseRevision) => {
+    requireRouted(key);
+    const parsed = parseRecordValue(value);
+    return parsed === null
+      ? Promise.resolve(false)
+      : backend.saveConfirmed(key, parsed, baseRevision);
+  },
   saveOperation: (key, version, operation) => {
     requireRouted(key);
     return backend.saveOperation(key, version, operation);
@@ -2073,6 +2107,44 @@ class DesktopPreferences implements PreferenceBackend {
           clearRevision: time.clearRevision,
         }),
     );
+  };
+
+  revision = (key: string): number | null => {
+    if (this.localKeys.has(key)) return 0;
+    return this.knows(key) ? this.copyOf(key).revision : null;
+  };
+
+  saveConfirmed = async (
+    key: string,
+    value: PreferenceRecordValue,
+    baseRevision: number,
+  ): Promise<boolean> => {
+    if (this.resetting || !this.knows(key)) return false;
+    if (this.localKeys.has(key))
+      return localStorageBackend.saveConfirmed(key, value, baseRevision);
+    const copy = this.copyOf(key);
+    const clearRevision = this.knownClear;
+    const requestId = newRequestId();
+    copy.inFlight.add(requestId);
+    try {
+      const result = await this.bridge.saveConfirmed({
+        requestId,
+        id: deviceId(key),
+        admissionId: null,
+        value,
+        baseRevision,
+        clearRevision,
+      });
+      this.settle(key, copy, requestId, result.record);
+      return result.saved && clearRevision === this.knownClear;
+    } catch (error) {
+      console.warn("[preferences] a confirmed save failed", {
+        key: storeLabel(key),
+        error: loggableDesktopStateIpcError(error),
+      });
+      this.settle(key, copy, requestId, null);
+      return false;
+    }
   };
 
   /** One key's confirmed operations apply in the order they were asked for. */

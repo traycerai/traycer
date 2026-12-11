@@ -1,15 +1,5 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  onTestFinished,
-  vi,
-} from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ACCOUNT_PREFERENCE_KEYS,
   DEVICE_PREFERENCE_KEYS,
@@ -29,7 +19,6 @@ import type {
   PreferenceRecordValue,
 } from "@/lib/persist/preference-storage";
 import type { DesktopStateChange } from "../../../ipc-contracts/desktop-state-types";
-import type { DevicePreferenceOperation } from "@traycer-clients/shared/device-preference-operations";
 import { parseJsonValue } from "../../../ipc-contracts/window-state-parsers";
 import type { JsonValue } from "../../../ipc-contracts/window-types";
 import { isRecord } from "../../browser-view/guards";
@@ -391,49 +380,9 @@ class LocalReads {
   }
 }
 
-interface HeldSave {
-  readonly operation: DevicePreferenceOperation;
-  readonly resume: () => void;
-}
-
 class SaveGate {
-  private armed = false;
-  private waiting: HeldSave[] = [];
-  private opened: (() => void) | null = null;
-
-  arm(): Promise<void> {
-    this.armed = true;
-    this.waiting = [];
-    return new Promise((resolve) => {
-      this.opened = () => {
-        this.opened = null;
-        resolve();
-      };
-    });
-  }
-
-  hold(operation: DevicePreferenceOperation): Promise<void> {
-    if (!this.armed) return Promise.resolve();
-    return new Promise((resolve) => {
-      this.waiting.push({ operation, resume: resolve });
-      if (this.waiting.length < 2 || this.opened === null) return;
-      const open = this.opened;
-      this.opened = null;
-      open();
-    });
-  }
-
-  /** Let the held save of `kind` through. */
-  release(kind: DevicePreferenceOperation["kind"]): void {
-    const index = this.waiting.findIndex(
-      (item) => item.operation.kind === kind,
-    );
-    if (index < 0) throw new Error("no held save matches");
-    const removed = this.waiting.splice(index, 1);
-    const item = removed[0];
-    if (item === undefined) throw new Error("no held save matches");
-    if (this.waiting.length === 0) this.armed = false;
-    item.resume();
+  hold(): Promise<void> {
+    return Promise.resolve();
   }
 }
 
@@ -600,12 +549,13 @@ class ServiceBridge implements DesktopPreferenceBridge {
   };
 
   saveConfirmed: DesktopPreferenceBridge["saveConfirmed"] = async (request) => {
-    await this.gate.hold(request.operation);
+    await this.gate.hold();
     const result = await this.service.saveConfirmed({
       requestId: request.requestId,
       id: { key: request.id.key, accountId: request.id.accountId },
-      operation: request.operation,
-      version: request.version,
+      ...("operation" in request
+        ? { operation: request.operation, version: request.version }
+        : { value: request.value, baseRevision: request.baseRevision }),
       clearRevision: request.clearRevision,
     });
     return {
@@ -1560,47 +1510,6 @@ describe("desktop preference import", () => {
     }
   });
 
-  it("keeps a theme deleted in one window while another changes appearance", async () => {
-    const fs = new MemoryFs();
-    const service = createService(fs, new FakeClock());
-    const gate = new SaveGate();
-    await openWindow(service, gate);
-    const themesA = await import("@/stores/settings/theme-library-store");
-    const saved = await themesA.useThemeLibraryStore
-      .getState()
-      .saveTheme(theme(THEME_ID));
-    if (!saved) throw new Error("the theme was not saved");
-    vi.resetModules();
-    await openWindow(service, gate);
-    const themesB = await import("@/stores/settings/theme-library-store");
-    expect(
-      themesB.useThemeLibraryStore.getState().themes.map((item) => item.id),
-    ).toContain(THEME_ID);
-    const bothHeld = gate.arm();
-    const deleted = themesA.useThemeLibraryStore
-      .getState()
-      .deleteTheme(THEME_ID);
-    const appearance = themesB.useThemeLibraryStore
-      .getState()
-      .setAppearancePreference({ contrast: 80 });
-    await bothHeld;
-    gate.release("theme-delete");
-    expect(await deleted).toBe(true);
-    gate.release("theme-appearance");
-    // Main applies the appearance to the live library: the delete stays.
-    expect(await appearance).toBe(true);
-    expect(contrastOf(await fileBody(fs, "theme-library"))).toBe(80);
-    expect(
-      themesA.useThemeLibraryStore.getState().themes.map((item) => item.id),
-    ).not.toContain(THEME_ID);
-    expect(
-      themesB.useThemeLibraryStore.getState().themes.map((item) => item.id),
-    ).not.toContain(THEME_ID);
-    expect(bodyHasTheme(await fileBody(fs, "theme-library"), THEME_ID)).toBe(
-      false,
-    );
-  });
-
   it("imports once when two windows open together", async () => {
     window.localStorage.setItem(
       SETTINGS_KEY,
@@ -1720,150 +1629,6 @@ describe("desktop preference import", () => {
     expect(contrastOf(written)).toBe(80);
     expect(recordState(written)).toBeNull();
   });
-
-  it.each(["saved", "missing", "cleared"] as const)(
-    "holds a theme edit across an unreadable ledger with a %s library",
-    async (scenario) => {
-      const fs = new MemoryFs();
-      if (scenario !== "missing") {
-        const themes = await import("@/stores/settings/theme-library-store");
-        await themes.useThemeLibraryStore.getState().saveTheme(theme(THEME_ID));
-        await openWindow(createService(fs, new FakeClock()), new SaveGate());
-        vi.resetModules();
-      }
-      fs.unreadableFile = "import.json";
-      const clock = new FakeClock();
-      const service = createService(fs, clock);
-      await openWindow(service, new SaveGate());
-      const { useThemeLibraryStore } =
-        await import("@/stores/settings/theme-library-store");
-      expect(useThemeLibraryStore.getState().contrast).toBe(100);
-      const change = useThemeLibraryStore
-        .getState()
-        .setAppearancePreference({ contrast: 114 });
-      fs.unreadableFile = null;
-      if (scenario === "cleared") {
-        await service.clear({ requestId: "clear-held-theme-edit" });
-      } else {
-        clock.advance(1_000);
-      }
-      expect(await change).toBe(scenario !== "cleared");
-      expect(useThemeLibraryStore.getState()).toMatchObject({
-        error: null,
-        contrast: scenario === "cleared" ? 100 : 114,
-      });
-      vi.resetModules();
-      await openWindow(createService(fs, new FakeClock()), new SaveGate());
-      const reopened = await import("@/stores/settings/theme-library-store");
-      expect(reopened.useThemeLibraryStore.getState()).toMatchObject({
-        contrast: scenario === "cleared" ? 100 : 114,
-        selected: { dark: scenario === "saved" ? THEME_ID : null },
-      });
-    },
-  );
-
-  it.each(["a sibling's theme save", "an accepted clear"] as const)(
-    "resolves held contrast in both mounted windows after %s",
-    async (scenario) => {
-      const directory = await mkdtemp(join(tmpdir(), "traycer-held-contrast-"));
-      onTestFinished(() => rm(directory, { recursive: true, force: true }));
-      const ledgerPath = join(directory, "import.json");
-      const themePath = join(directory, "theme-library.json");
-      let ledgerUnreadable = false;
-      const fs: DesktopStateFs = {
-        ...nodeDesktopStateFs,
-        readFile: (path) => {
-          if (ledgerUnreadable && path === ledgerPath)
-            return Promise.reject(eio(path));
-          return nodeDesktopStateFs.readFile(path);
-        },
-      };
-      const initial = createServiceAt(directory, fs, new FakeClock());
-      await openWindow(initial, new SaveGate());
-      const seed = await import("@/stores/settings/theme-library-store");
-      const originalSettings = await import("@/stores/settings/settings-store");
-      expect(
-        await seed.useThemeLibraryStore
-          .getState()
-          .setAppearancePreference({ contrast: 124, fontLigatures: false }),
-      ).toBe(true);
-      originalSettings.useSettingsStore.getState().setTheme("dark");
-      await initial.flush();
-
-      ledgerUnreadable = true;
-      const clock = new FakeClock();
-      const service = createServiceAt(directory, fs, clock);
-      const gate = new SaveGate();
-      vi.resetModules();
-      await openWindow(service, gate);
-      const first = await import("@/stores/settings/theme-library-store");
-      const settingsA = await import("@/stores/settings/settings-store");
-      vi.resetModules();
-      await openWindow(service, gate);
-      const second = await import("@/stores/settings/theme-library-store");
-      const settingsB = await import("@/stores/settings/settings-store");
-
-      expect(second.useThemeLibraryStore.getState().contrast).toBe(100);
-      const themeSave = first.useThemeLibraryStore
-        .getState()
-        .saveTheme(theme(THEME_ID));
-      const contrast = second.useThemeLibraryStore
-        .getState()
-        .setAppearancePreference({ contrast: 105 });
-      settingsB.useSettingsStore.getState().setQuoteReplyEnabled(false);
-      expect(contrastOf(await envelopeBody(fs, themePath))).toBe(124);
-
-      const bothSaving = gate.arm();
-      ledgerUnreadable = false;
-      clock.advance(1_000);
-      await bothSaving;
-      gate.release("theme-save");
-      expect(await themeSave).toBe(true);
-      if (scenario === "an accepted clear") {
-        await service.clear({ requestId: "clear-during-contrast-recovery" });
-      }
-      gate.release("theme-appearance");
-      expect(await contrast).toBe(scenario !== "an accepted clear");
-      if (scenario === "an accepted clear") {
-        for (const { useThemeLibraryStore } of [first, second]) {
-          expect(useThemeLibraryStore.getState()).toMatchObject({
-            contrast: 100,
-            themes: [],
-            error: null,
-          });
-        }
-        await expect(fs.readFile(themePath)).rejects.toMatchObject({
-          code: "ENOENT",
-        });
-        return;
-      }
-
-      for (const { useThemeLibraryStore } of [first, second]) {
-        expect(useThemeLibraryStore.getState()).toMatchObject({
-          contrast: 105,
-          fontLigatures: false,
-          selected: { dark: THEME_ID },
-          error: null,
-        });
-      }
-      for (const { useSettingsStore } of [settingsA, settingsB]) {
-        expect(useSettingsStore.getState()).toMatchObject({
-          theme: "dark",
-          quoteReplyEnabled: false,
-        });
-      }
-      expect(await envelopeBody(fs, themePath)).toMatchObject({
-        contrast: 105,
-        fontLigatures: false,
-        selected: { dark: THEME_ID },
-      });
-      expect(
-        await envelopeBody(fs, join(directory, "settings.json")),
-      ).toMatchObject({
-        state: { theme: "dark", quoteReplyEnabled: false },
-      });
-    },
-  );
 
   it("serves an announcement consumed during a held read in both mounted windows and on reopen", async () => {
     const fs = new MemoryFs();
@@ -1999,7 +1764,7 @@ describe("desktop preference import", () => {
     expect(await ledgerKeys(fs)).toContain(ONBOARDING_KEY);
   });
 
-  it("holds settings and theme edits until the same launch can read the ledger", async () => {
+  it("holds settings edits for ledger recovery while a failed theme save keeps its draft", async () => {
     seedInstall();
     const fs = new MemoryFs();
     fs.failImportWrites = true;
@@ -2014,7 +1779,7 @@ describe("desktop preference import", () => {
     fs.unreadableFile = "import.json";
     vi.resetModules();
     const degraded = createService(fs, new FakeClock());
-    await openWindow(degraded, new SaveGate());
+    const bridge = await openWindow(degraded, new SaveGate());
     expect(await servesLocal(SETTINGS_KEY)).toBe(false);
     expect(await servesLocal(THEME_KEY)).toBe(false);
 
@@ -2026,24 +1791,44 @@ describe("desktop preference import", () => {
     expect(await fileImported(fs, "settings")).toBe(true);
 
     const themes = await import("@/stores/settings/theme-library-store");
-    const pending = themes.useThemeLibraryStore
-      .getState()
-      .setAppearancePreference({ contrast: 80 });
-    expect(themes.useThemeLibraryStore.getState().error).toBeNull();
-    expect(contrastOf(await fileBody(fs, "theme-library"))).not.toBe(80);
-
-    fs.unreadableFile = null;
-    await degraded.flush();
-    expect(await pending).toBe(true);
-    const settingsRenames = fs.renameCount("settings");
+    const draft = theme("unsaved-theme");
+    themes.useThemeLibraryStore.getState().setDraft(draft);
     const themeRenames = fs.renameCount("theme-library");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const saveConfirmed = vi.spyOn(bridge, "saveConfirmed");
+    let settingsRenames = 0;
+    try {
+      expect(
+        await themes.useThemeLibraryStore.getState().saveTheme(draft),
+      ).toBe(false);
+      expect(saveConfirmed).not.toHaveBeenCalled();
+      expect(themes.useThemeLibraryStore.getState().draft).toEqual(draft);
+      expect(contrastOf(await fileBody(fs, "theme-library"))).toBe(100);
+      expect(fs.renameCount("theme-library")).toBe(themeRenames);
+
+      fs.unreadableFile = null;
+      await degraded.flush();
+      await vi.runOnlyPendingTimersAsync();
+      settingsRenames = fs.renameCount("settings");
+      expect(saveConfirmed).not.toHaveBeenCalled();
+      expect(themes.useThemeLibraryStore.getState().draft).toEqual(draft);
+      expect(
+        themes.useThemeLibraryStore.getState().themes.map((item) => item.id),
+      ).toEqual([THEME_ID]);
+      expect(fs.renameCount("theme-library")).toBe(themeRenames);
+    } finally {
+      vi.useRealTimers();
+    }
     vi.resetModules();
     await openWindow(createService(fs, new FakeClock()), new SaveGate());
     expect(await rehydratedTheme()).toBe("light");
     const reopened = await import("@/stores/settings/theme-library-store");
-    expect(reopened.useThemeLibraryStore.getState().contrast).toBe(80);
+    expect(reopened.useThemeLibraryStore.getState().contrast).toBe(100);
+    expect(
+      reopened.useThemeLibraryStore.getState().themes.map((item) => item.id),
+    ).toEqual([THEME_ID]);
     expect(settingsTheme(await fileBody(fs, "settings"))).toBe("light");
-    expect(contrastOf(await fileBody(fs, "theme-library"))).toBe(80);
+    expect(contrastOf(await fileBody(fs, "theme-library"))).toBe(100);
     expect(fs.renameCount("settings")).toBe(settingsRenames);
     expect(fs.renameCount("theme-library")).toBe(themeRenames);
   });

@@ -162,14 +162,24 @@ const removeSchema = z.strictObject({
   admissionId: writeAdmissionSchema,
   clearRevision: revisionSchema,
 });
-const saveConfirmedSchema = z.strictObject({
+const saveConfirmedFields = {
   requestId: requestIdSchema,
   id: recordIdSchema,
   admissionId: writeAdmissionSchema,
-  operation: devicePreferenceOperationSchema,
-  version: revisionSchema,
   clearRevision: revisionSchema,
-});
+};
+const saveConfirmedSchema = z.union([
+  z.strictObject({
+    ...saveConfirmedFields,
+    operation: devicePreferenceOperationSchema,
+    version: revisionSchema,
+  }),
+  z.strictObject({
+    ...saveConfirmedFields,
+    value: z.unknown(),
+    baseRevision: revisionSchema,
+  }),
+]);
 const setPinsSchema = z.strictObject({
   requestId: requestIdSchema,
   id: recordIdSchema,
@@ -432,8 +442,12 @@ export function registerDesktopStateIpc(
       return writes(event, request).saveConfirmed({
         requestId: request.requestId,
         id: request.id,
-        operation: request.operation,
-        version: request.version,
+        ...("operation" in request
+          ? { operation: request.operation, version: request.version }
+          : {
+              value: parseRecordValue(request.value),
+              baseRevision: request.baseRevision,
+            }),
         clearRevision: request.clearRevision,
       });
     },

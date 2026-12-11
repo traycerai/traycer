@@ -577,8 +577,9 @@ export class DesktopStateTestBridge implements DesktopPreferenceBridge {
       .saveConfirmed({
         requestId: request.requestId,
         id: request.id,
-        operation: request.operation,
-        version: request.version,
+        ...("operation" in request
+          ? { operation: request.operation, version: request.version }
+          : { value: request.value, baseRevision: request.baseRevision }),
         clearRevision: request.clearRevision,
       })
       .then((result) => {

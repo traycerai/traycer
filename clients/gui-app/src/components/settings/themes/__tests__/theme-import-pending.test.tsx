@@ -88,7 +88,9 @@ class HeldBridge implements DesktopPreferenceBridge {
 
   saveConfirmed: DesktopPreferenceBridge["saveConfirmed"] = (request) =>
     new Promise((resolve) => {
-      this.savedValues.push(JSON.stringify(request.operation));
+      this.savedValues.push(
+        JSON.stringify("value" in request ? request.value : request.operation),
+      );
       const arrived = this.arrived.splice(0);
       for (const wake of arrived) wake();
       this.waiting.push((saved) => {

@@ -110,28 +110,6 @@ export const devicePreferenceOperationSchema = z.discriminatedUnion("kind", [
     claimant: z.string().min(1),
   }),
   z.strictObject({
-    kind: z.literal("theme-save"),
-    themes: z.array(z.unknown()).readonly(),
-  }),
-  z.strictObject({
-    kind: z.literal("theme-install"),
-    themes: z.array(z.unknown()).readonly(),
-    replaceCollectionIds: z.array(z.string()).readonly(),
-    expectedBaseline: z.string().nullable(),
-  }),
-  z.strictObject({ kind: z.literal("theme-delete"), id: z.string() }),
-  z.strictObject({
-    kind: z.literal("theme-select"),
-    appearance: z.enum(["light", "dark"]),
-    id: z.string().nullable(),
-  }),
-  z.strictObject({ kind: z.literal("theme-clear-selection") }),
-  z.strictObject({
-    kind: z.literal("theme-appearance"),
-    preference: z.record(z.string(), z.unknown()),
-  }),
-  z.strictObject({ kind: z.literal("theme-reset") }),
-  z.strictObject({
     kind: z.literal("watch-host-select"),
     hostId: z.string().nullable(),
     name: z.string().nullable(),
@@ -173,14 +151,6 @@ export function devicePreferenceOperationKey(
     case "announcement-consume":
     case "announcement-claim":
       return "traycer-gui-app:feature-announcements";
-    case "theme-save":
-    case "theme-install":
-    case "theme-delete":
-    case "theme-select":
-    case "theme-clear-selection":
-    case "theme-appearance":
-    case "theme-reset":
-      return "traycer-gui-app:theme-library";
     case "watch-host-select":
       return "traycer-gui-app:watch-host";
     case "draft-fences-move":

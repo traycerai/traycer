@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { isRecord } from "@/lib/editor/prosemirror-json";
-import type { DevicePreferenceOperation } from "@traycer-clients/shared/device-preference-operations";
 import {
   ensureVisibleThemeBorders,
   themeDefinitionSchema,
@@ -48,15 +47,6 @@ export type ThemeAppearancePreference = Partial<
   >
 >;
 
-const APPEARANCE_FIELDS = [
-  "promptFontFamily",
-  "promptFontSize",
-  "fontLigatures",
-  "panelAnimations",
-  "panelAnimationDuration",
-  "contrast",
-] as const;
-
 export const EMPTY_THEME_LIBRARY: ThemeLibrary = {
   version: 2,
   themes: [],
@@ -80,23 +70,18 @@ const THEME_REFUSALS = {
     "These themes changed while you were reviewing them. Review the import again or save copies to keep those changes.",
   "theme-import-duplicate": "Import one version of each theme at a time.",
   "theme-import-pack": "A replacement theme pack is missing from this import.",
-  "theme-invalid": "Theme changes could not be saved.",
 } as const;
 
 type ThemeRefusal = keyof typeof THEME_REFUSALS;
 
 class ThemeRefused extends Error {
-  constructor(readonly code: ThemeRefusal) {
+  constructor(code: ThemeRefusal) {
     super(THEME_REFUSALS[code]);
   }
 }
 
-/** The message for a refusal main reported, or `null` for one not about themes. */
-export function themeRefusalMessage(refusal: string): string | null {
-  for (const [code, message] of Object.entries(THEME_REFUSALS)) {
-    if (code === refusal) return message;
-  }
-  return null;
+export function themeFailureMessage(error: unknown): string | null {
+  return error instanceof ThemeRefused ? error.message : null;
 }
 
 /**
@@ -144,90 +129,48 @@ export function parseThemeLibrary(value: unknown): ThemeLibrary {
   return parsed.data;
 }
 
-type ThemeOperation = Extract<
-  DevicePreferenceOperation,
-  { kind: `theme-${string}` }
->;
-
-export type ThemeOperationResult =
-  | { readonly kind: "applied"; readonly library: ThemeLibrary }
-  | { readonly kind: "refused"; readonly reason: ThemeRefusal };
-
-function refusalOf(error: unknown): ThemeRefusal {
-  return error instanceof ThemeRefused ? error.code : "theme-invalid";
-}
-
-function change(library: ThemeLibrary, operation: ThemeOperation): unknown {
-  switch (operation.kind) {
-    case "theme-reset":
-      return EMPTY_THEME_LIBRARY;
-    case "theme-save": {
-      const themes = z.array(themeDefinitionSchema).parse(operation.themes);
-      const selected = { ...library.selected };
-      for (const theme of themes) selected[theme.appearance] = theme.id;
-      return {
-        ...library,
-        themes: [
-          ...library.themes.filter(
-            (entry) => !themes.some((theme) => entry.id === theme.id),
-          ),
-          ...themes,
-        ],
-        selected,
-      };
-    }
-    case "theme-install":
-      return installThemes(library, operation);
-    case "theme-delete":
-      return {
-        ...library,
-        themes: library.themes.filter((theme) => theme.id !== operation.id),
-        selected: {
-          light:
-            library.selected.light === operation.id
-              ? null
-              : library.selected.light,
-          dark:
-            library.selected.dark === operation.id
-              ? null
-              : library.selected.dark,
-        },
-      };
-    case "theme-select": {
-      const { appearance, id } = operation;
-      if (
-        id !== null &&
-        !THEME_PRESETS.some((preset) => preset.id === id) &&
-        !library.themes.some(
-          (theme) => theme.id === id && theme.appearance === appearance,
-        )
-      )
-        throw new ThemeRefused("theme-appearance");
-      return {
-        ...library,
-        selected: { ...library.selected, [appearance]: id },
-      };
-    }
-    case "theme-clear-selection":
-      return { ...library, selected: { light: null, dark: null } };
-    case "theme-appearance": {
-      const next: Record<string, unknown> = { ...library };
-      for (const field of APPEARANCE_FIELDS) {
-        if (Object.hasOwn(operation.preference, field)) {
-          next[field] = operation.preference[field];
-        }
-      }
-      return next;
-    }
-  }
-}
-
-function installThemes(
+export function saveThemes(
   library: ThemeLibrary,
-  operation: Extract<ThemeOperation, { kind: "theme-install" }>,
+  input: ThemeDefinition[],
 ): ThemeLibrary {
-  const themes = z.array(themeDefinitionSchema).parse(operation.themes);
-  const { replaceCollectionIds, expectedBaseline } = operation;
+  const themes = z.array(themeDefinitionSchema).parse(input);
+  const selected = { ...library.selected };
+  for (const theme of themes) selected[theme.appearance] = theme.id;
+  return {
+    ...library,
+    themes: [
+      ...library.themes.filter(
+        (entry) => !themes.some((theme) => entry.id === theme.id),
+      ),
+      ...themes,
+    ],
+    selected,
+  };
+}
+
+export function selectTheme(
+  library: ThemeLibrary,
+  appearance: "light" | "dark",
+  id: string | null,
+): ThemeLibrary {
+  if (
+    id !== null &&
+    !THEME_PRESETS.some((preset) => preset.id === id) &&
+    !library.themes.some(
+      (theme) => theme.id === id && theme.appearance === appearance,
+    )
+  )
+    throw new ThemeRefused("theme-appearance");
+  return { ...library, selected: { ...library.selected, [appearance]: id } };
+}
+
+export function installThemes(
+  library: ThemeLibrary,
+  input: ThemeDefinition[],
+  replaceCollectionIds: string[],
+  expectedBaseline: string | null,
+): ThemeLibrary {
+  const themes = z.array(themeDefinitionSchema).parse(input);
   if (
     expectedBaseline !== null &&
     JSON.stringify(
@@ -270,31 +213,4 @@ function installThemes(
       selected[appearance] = null;
   }
   return { ...library, selected, themes: nextThemes };
-}
-
-/**
- * Apply one theme change to the live library. A library that cannot be read
- * takes only the reset, which replaces it whatever it holds.
- */
-export function applyThemeLibraryOperation(
-  stored: unknown,
-  operation: ThemeOperation,
-): ThemeOperationResult {
-  let library: ThemeLibrary;
-  try {
-    library = parseThemeLibrary(stored);
-  } catch {
-    if (operation.kind !== "theme-reset") {
-      return { kind: "refused", reason: "theme-unreadable" };
-    }
-    library = EMPTY_THEME_LIBRARY;
-  }
-  try {
-    return {
-      kind: "applied",
-      library: librarySchema.parse(change(library, operation)),
-    };
-  } catch (error) {
-    return { kind: "refused", reason: refusalOf(error) };
-  }
 }

@@ -1,15 +1,15 @@
 import { create } from "zustand";
-import type { DevicePreferenceOperation } from "@traycer-clients/shared/device-preference-operations";
 import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
-import {
-  LIFETIME_ENDED,
-  preferenceStorage,
-} from "@/lib/persist/preference-storage";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 import type { ThemeDefinition } from "@/lib/themes/theme-definition";
 import {
   EMPTY_THEME_LIBRARY,
   parseThemeLibrary,
-  themeRefusalMessage,
+  librarySchema,
+  installThemes,
+  saveThemes,
+  selectTheme,
+  themeFailureMessage,
   type ThemeAppearancePreference,
   type ThemeLibrary,
 } from "@/lib/themes/theme-library-operations";
@@ -39,9 +39,6 @@ interface ThemeLibraryState extends ThemeLibrary {
 }
 const key = persistKey(STORE_KEYS.themeLibrary);
 
-/** The library record is the library itself: it has no persist version. */
-const LIBRARY_RECORD_VERSION = 0;
-
 const SAVE_FAILED = "Theme changes could not be saved.";
 
 function readLibrary(): ThemeLibrary {
@@ -68,12 +65,6 @@ try {
 /**
  * Durable writes precede state changes: a change shows only once storage
  * confirms it is saved, so a full disk never masquerades as a saved theme.
- *
- * Each change is a named operation the main process applies to the library
- * as it is then, so another window's change since this one read the library
- * is kept, not refused. One window's changes apply in the order made. A
- * record that cannot take the write yet keeps the change waiting; a clear or
- * a reset of the record ends it.
  */
 export const useThemeLibraryStore = create<ThemeLibraryState>((set, get) => {
   const show = (): void => {
@@ -87,24 +78,29 @@ export const useThemeLibraryStore = create<ThemeLibraryState>((set, get) => {
     }
   };
   const save = async (
-    operation: DevicePreferenceOperation,
+    change: (library: ThemeLibrary) => ThemeLibrary,
     failure: string,
+    reset: boolean,
   ): Promise<boolean> => {
-    const result = await preferenceStorage.saveOperation(
-      key,
-      LIBRARY_RECORD_VERSION,
-      operation,
-    );
-    if (result.saved) {
-      show();
-      return true;
-    }
-    if (result.refusal === LIFETIME_ENDED) {
-      // The library was cleared or reset since: it shows that, with no error.
-      show();
+    try {
+      const revision = preferenceStorage.revision(key);
+      if (revision === null) throw new Error(failure);
+      const before = reset ? EMPTY_THEME_LIBRARY : readLibrary();
+      const next = librarySchema.parse(change(before));
+      const saved = await preferenceStorage.saveConfirmed(
+        key,
+        JSON.stringify(next),
+        revision,
+      );
+      if (saved) {
+        show();
+        return true;
+      }
+    } catch (error) {
+      set({ error: themeFailureMessage(error) ?? failure });
       return false;
     }
-    set({ error: themeRefusalMessage(result.refusal) ?? failure });
+    set({ error: failure });
     return false;
   };
   if (typeof window !== "undefined") {
@@ -119,8 +115,9 @@ export const useThemeLibraryStore = create<ThemeLibraryState>((set, get) => {
     resetLibrary: () => {
       const draft = get().draft;
       return save(
-        { kind: "theme-reset" },
+        () => EMPTY_THEME_LIBRARY,
         "The theme library could not be reset. Storage is unavailable.",
+        true,
       ).then((saved) => {
         if (saved && get().draft === draft) set({ draft: null });
         return saved;
@@ -131,25 +128,53 @@ export const useThemeLibraryStore = create<ThemeLibraryState>((set, get) => {
     saveTheme: (theme) => get().saveThemes([theme]),
     saveThemes: async (themes) => {
       const draft = get().draft;
-      const saved = await save({ kind: "theme-save", themes }, SAVE_FAILED);
+      const saved = await save(
+        (library) => saveThemes(library, themes),
+        SAVE_FAILED,
+        false,
+      );
       if (saved && get().draft === draft) set({ draft: null });
       return saved;
     },
     installThemes: (themes, replaceCollectionIds, expectedBaseline) =>
       save(
-        {
-          kind: "theme-install",
-          themes,
-          replaceCollectionIds,
-          expectedBaseline,
-        },
+        (library) =>
+          installThemes(
+            library,
+            themes,
+            replaceCollectionIds,
+            expectedBaseline,
+          ),
         SAVE_FAILED,
+        false,
       ),
-    deleteTheme: (id) => save({ kind: "theme-delete", id }, SAVE_FAILED),
+    deleteTheme: (id) =>
+      save(
+        (library) => ({
+          ...library,
+          themes: library.themes.filter((theme) => theme.id !== id),
+          selected: {
+            light:
+              library.selected.light === id ? null : library.selected.light,
+            dark: library.selected.dark === id ? null : library.selected.dark,
+          },
+        }),
+        SAVE_FAILED,
+        false,
+      ),
     selectTheme: (appearance, id) =>
-      save({ kind: "theme-select", appearance, id }, SAVE_FAILED),
+      save(
+        (library) => selectTheme(library, appearance, id),
+        SAVE_FAILED,
+        false,
+      ),
     setAppearancePreference: (preference) =>
-      save({ kind: "theme-appearance", preference }, SAVE_FAILED),
-    clearSelection: () => save({ kind: "theme-clear-selection" }, SAVE_FAILED),
+      save((library) => ({ ...library, ...preference }), SAVE_FAILED, false),
+    clearSelection: () =>
+      save(
+        (library) => ({ ...library, selected: { light: null, dark: null } }),
+        SAVE_FAILED,
+        false,
+      ),
   };
 });

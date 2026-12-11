@@ -63,6 +63,7 @@ import type { PreferenceOperationOutcome } from "@traycer-clients/shared/prefere
 import { landingStagingSlot } from "@/stores/worktree/worktree-intent-staging-persisted";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { preferenceEditOutcome } from "@/lib/persist/apply-preference-operation";
+import { librarySchema } from "@/lib/themes/theme-library-operations";
 import { mkdir, readdir, readFile, rename, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type {
@@ -1683,28 +1684,44 @@ export class DesktopStateService {
           refusal: CONFIRMED_CLEARED,
         };
       }
-      const applied = this.editOutcome(unit, unit.current.value, {
-        version: request.version,
-        fields: [],
-        operation: request.operation,
-      });
-      if (applied.kind === "refused") {
-        return {
-          requestId: request.requestId,
-          saved: false,
-          record: unit.current,
-          refusal: applied.reason,
-        };
+      let value: DesktopStateRecordValue | null;
+      if ("value" in request) {
+        if (
+          request.id.key !== "traycer-gui-app:theme-library" ||
+          request.baseRevision !== unit.current.revision ||
+          !librarySchema.safeParse(request.value).success
+        ) {
+          return {
+            requestId: request.requestId,
+            saved: false,
+            record: unit.current,
+          };
+        }
+        value = request.value;
+      } else {
+        const applied = this.editOutcome(unit, unit.current.value, {
+          version: request.version,
+          fields: [],
+          operation: request.operation,
+        });
+        if (applied.kind === "refused") {
+          return {
+            requestId: request.requestId,
+            saved: false,
+            record: unit.current,
+            refusal: applied.reason,
+          };
+        }
+        if (applied.kind === "unchanged" && unit.current === unit.durable) {
+          return {
+            requestId: request.requestId,
+            saved: true,
+            record: unit.current,
+          };
+        }
+        value =
+          applied.kind === "applied" ? applied.record : unit.current.value;
       }
-      if (applied.kind === "unchanged" && unit.current === unit.durable) {
-        return {
-          requestId: request.requestId,
-          saved: true,
-          record: unit.current,
-        };
-      }
-      const value =
-        applied.kind === "applied" ? applied.record : unit.current.value;
       if (value === null) {
         return {
           requestId: request.requestId,
@@ -1775,6 +1792,18 @@ export class DesktopStateService {
           }
           this.noteConfirmedFailure(unit, outcome.error);
           if (changed) this.emitRecord(request.requestId, unit);
+          return {
+            requestId: request.requestId,
+            saved: false,
+            record: unit.current,
+          };
+        }
+        if ("value" in request) {
+          // The prior library remains visible until its restoration is proven.
+          unit.dirty = unit.current.value !== null;
+          unit.unlinkOwed = unit.current.value === null;
+          this.scheduleRetry(unit, () => this.writeRecord(unit));
+          this.noteConfirmedFailure(unit, outcome.error);
           return {
             requestId: request.requestId,
             saved: false,
