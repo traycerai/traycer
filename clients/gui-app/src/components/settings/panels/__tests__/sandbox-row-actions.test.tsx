@@ -746,10 +746,13 @@ describe("<SandboxRowActions />", () => {
         readonly onError: (error: Error) => void;
       };
     }> => {
+      const expectedCallCount = createMutateAsync.mock.calls.length + 1;
       await userEvent.click(screen.getByRole("button", { name: "Retry" }));
-      const call = createMutateAsync.mock.calls.at(-1);
+      await waitFor(() =>
+        expect(createMutateAsync).toHaveBeenCalledTimes(expectedCallCount),
+      );
+      const call = createMutateAsync.mock.calls[expectedCallCount - 1];
       const answer = answers.at(-1);
-      if (call === undefined) throw new Error("expected a create");
       if (answer === undefined) throw new Error("expected a pending create");
       return { key: call[0].request.clientRequestId, answer };
     };

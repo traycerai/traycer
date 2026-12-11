@@ -51,6 +51,18 @@ function trimAttempts(): void {
   }
 }
 
+function writeAttempt(key: string, attempt: number): void {
+  try {
+    localStorage.setItem(
+      key,
+      JSON.stringify({ attempt, writtenAt: Date.now() }),
+    );
+    trimAttempts();
+  } catch {
+    // The known attempt remains available in this window.
+  }
+}
+
 interface SandboxFailedRowRetry {
   readonly key: string;
   readonly inFlight: boolean;
@@ -88,6 +100,7 @@ export const useSandboxFailedRowRetryStore =
         stored ?? 0,
         get().fallbackAttempts[accountAndRow] ?? 0,
       );
+      if (stored !== null && attempt > stored) writeAttempt(id, attempt);
       const requestKey = uuidv5(
         `sandbox-failed-row-retry:${id}:${attempt}`,
         uuidv5.URL,
@@ -97,7 +110,7 @@ export const useSandboxFailedRowRetryStore =
           ...state.byAccountAndRow,
           [accountAndRow]: { key: requestKey, inFlight: true, attempt },
         },
-        ...(stored === null
+        ...(attempt > 0
           ? {
               fallbackAttempts: {
                 ...state.fallbackAttempts,
@@ -122,21 +135,8 @@ export const useSandboxFailedRowRetryStore =
             current.attempt + 1,
             fallbackAttempts[accountAndRow] ?? 0,
           );
-          if (previous !== null) {
-            try {
-              localStorage.setItem(
-                id,
-                JSON.stringify({
-                  attempt,
-                  writtenAt: Date.now(),
-                }),
-              );
-              trimAttempts();
-              delete fallbackAttempts[accountAndRow];
-            } catch {
-              fallbackAttempts[accountAndRow] = attempt;
-            }
-          } else fallbackAttempts[accountAndRow] = attempt;
+          if (previous !== null) writeAttempt(id, attempt);
+          fallbackAttempts[accountAndRow] = attempt;
         }
         const next = { ...state.byAccountAndRow };
         delete next[accountAndRow];
