@@ -73,7 +73,10 @@ const answers = vi.hoisted(() => ({
 
 /** What the cloud lists for the task, and the tiles its rows open as. */
 const cloud = vi.hoisted(() => ({
-  result: { data: { chats: [] as CloudChatSummaryV13[] } },
+  result: {
+    data: { chats: [] as CloudChatSummaryV13[] },
+    dataUpdatedAt: 0,
+  },
   cloudRefFor: [] as Array<{ chatId: string; name: string }>,
 }));
 
@@ -305,7 +308,7 @@ function Providers(props: { readonly children: ReactNode }): ReactNode {
 }
 
 function setCloudRows(rows: CloudChatSummaryV13[]): void {
-  cloud.result = { data: { chats: rows } };
+  cloud.result = { data: { chats: rows }, dataUpdatedAt: Date.now() };
 }
 
 function cloudRow(

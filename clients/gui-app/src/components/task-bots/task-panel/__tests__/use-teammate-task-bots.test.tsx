@@ -45,11 +45,17 @@ type CloudChatListResult = UseQueryResult<
   HostRpcError
 >;
 
-/** Only what the hook reads of the query: its data and whether it failed. */
+/**
+ * Only what the hook reads of the query: its data, whether it failed, and
+ * when the rows were fetched, which is now: after the computer's manifest.
+ */
 function listAnswers(
   answer: Pick<CloudChatListResult, "data" | "isError">,
 ): void {
-  vi.mocked(useCloudChatList).mockReturnValue(answer as CloudChatListResult);
+  vi.mocked(useCloudChatList).mockReturnValue({
+    ...answer,
+    dataUpdatedAt: Date.now(),
+  } as CloudChatListResult);
 }
 
 const EPIC_ID = "task-1";
@@ -74,6 +80,7 @@ function openTask(
   act(() => {
     handle.store.setState((state) => ({
       artifacts: { ...state.artifacts, allIds: artifactIds },
+      snapshotLoaded: true,
     }));
     recordNegotiatedHostManifest(HOST, manifest);
   });
