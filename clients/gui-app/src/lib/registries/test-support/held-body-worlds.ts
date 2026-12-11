@@ -6,6 +6,7 @@ import type {
   ReleaseRig,
 } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
 import type { RecordingBodyEditorHandoff } from "@/lib/registries/test-support/recording-body-editor-handoff";
+import { nextFakeWebLocksClient } from "@/lib/persist/test-support/fake-web-locks";
 
 /**
  * Worlds for the device-copy suites: one world is one app instance, started on
@@ -35,6 +36,7 @@ export interface WorldOptions {
   readonly startsOnPool?: true;
   readonly name: string;
   readonly userId: string;
+  readonly companionParagraphs?: readonly string[];
   readonly makeBody?: (
     artifactId: string,
     paragraphs: readonly string[],
@@ -67,6 +69,7 @@ export interface World {
   readonly open: () => Promise<ReleaseRig>;
   readonly epicId: string;
   readonly artifactId: string;
+  readonly companionArtifactId: string | null;
   readonly registry: RegistryModule;
   readonly peekSession: (epicId: string) => unknown;
   /** The session the registry holds for the task now. */
@@ -82,6 +85,7 @@ export interface World {
 
 /** One app instance, started on modules no other world has used. */
 export async function startWorld(options: WorldOptions): Promise<World> {
+  nextFakeWebLocksClient();
   vi.resetModules();
   const rigModule =
     await import("@/lib/registries/test-support/epic-session-held-body-release-rig");
@@ -98,6 +102,9 @@ export async function startWorld(options: WorldOptions): Promise<World> {
     rigModule.openReleaseRig({
       name: options.name,
       paragraphs: line(),
+      ...(options.companionParagraphs === undefined
+        ? {}
+        : { companionParagraphs: options.companionParagraphs }),
       minors: MINORS,
       staysOnComputer: false,
       ...(options.startsOnPool === true ? { startsOnPool: true } : {}),
@@ -127,6 +134,7 @@ export async function startWorld(options: WorldOptions): Promise<World> {
     open,
     epicId: `epic-${options.name}`,
     artifactId: `spec-${options.name}`,
+    companionArtifactId: rig.companionArtifactId,
     registry: registryModule,
     peekHandle: () =>
       registryModule

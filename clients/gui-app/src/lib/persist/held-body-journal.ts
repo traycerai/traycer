@@ -1,4 +1,6 @@
-import { appLogger, describeLogError } from "@/lib/logger";
+import { z } from "zod";
+import { promisifyRequest } from "idb-keyval";
+import { appLogger } from "@/lib/logger";
 import { persistKey } from "@/lib/persist/keys";
 import { captureAccountWriteLifetime } from "@/lib/persist/preference-storage";
 import type { RestoredRendererEdit } from "@/stores/epics/open-epic/runtime/worker/named-body-obligations";
@@ -14,8 +16,9 @@ const RECORD_VERSION = 2;
 const WRITER_LOCK_PREFIX = "held-body-writer:";
 const BATCH_LIMIT = 32;
 const RUN_LINK_FRAME_LIMIT = 512;
-const UNOWNED_WRITER = "";
-const HAND_OFF_CHANNEL = persistKey("held-body-journal");
+
+// The five-part key holds the pending flags. Numeric children hold the immutable
+// basis (-1) and frames (0 onward). One transaction installs or deletes a group.
 type JournalKey = readonly [string, string, string, string, string];
 
 interface Frame {
@@ -34,16 +37,14 @@ interface StoredBatch {
 }
 
 interface Batch {
-  key: JournalKey;
-  storedKey: JournalKey | null;
+  readonly key: JournalKey;
   storedCount: number;
   readonly data: StoredBatch;
   readonly clearRevision: number;
   readonly generation: number;
   tail: RendererBodyBasis | null;
-  placed: boolean;
-  inCare: boolean;
-  claimed: boolean;
+  // Discard removes only edits authored or already placed in this window.
+  custody: "held" | "claimed" | "unplaced";
 }
 
 interface TakenHeldEdit extends RestoredRendererEdit {
@@ -51,13 +52,9 @@ interface TakenHeldEdit extends RestoredRendererEdit {
   readonly index: number;
 }
 
-export interface HeldBodyRestore {
-  readonly accountSubject: string;
-  readonly epicId: string;
-  readonly bodies: readonly {
-    readonly artifactId: string;
-    readonly edits: readonly TakenHeldEdit[];
-  }[];
+export interface ClaimedBody {
+  readonly artifactId: string;
+  readonly edits: readonly TakenHeldEdit[];
 }
 
 export interface HeldBodyJournal {
@@ -65,55 +62,17 @@ export interface HeldBodyJournal {
   hold(accountSubject: string, epicId: string, cut: RendererBodyCutRef): void;
   /** A server covered `cut`, or the person discarded it. */
   release(cut: RendererBodyCutRef): void;
-  /**
-   * The person discarded this task's unsaved words, or the task was deleted
-   * or is no longer accessible: delete the records whose words this instance
-   * placed (typed, restored, or handed off from here), as they are now. A
-   * take not yet placed is not among them; nor is any record another
-   * instance wrote or handed off.
-   */
   releaseEpic(accountSubject: string, epicId: string): void;
-  /**
-   * This instance let the task go without the person discarding it (a window
-   * transfer, a draft swap, an identity change): its records of the task stay,
-   * those it placed and those a take gave back, and any instance may take them.
-   * Instances with the task open are told.
-   */
-  handOff(accountSubject: string, epicId: string): void;
-  /**
-   * Hands off only the task's records a take here gave back unplaced. Their
-   * words were never shown here; the records whose words were stay this
-   * instance's.
-   */
-  handOffGivenBack(accountSubject: string, epicId: string): void;
-  /**
-   * Called when a task's records may have become takeable: another instance
-   * handed them off, or a writer whose records a take here skipped let its
-   * lock go.
-   */
-  observeHandOffs(
-    listener: (accountSubject: string, epicId: string) => void,
+  closeTask(account: string, epic: string, keepHeld: boolean): void;
+  onWriterReleased(
+    listener: (account: string, epic: string) => void,
   ): () => void;
-  /** The records of this account's task no live instance holds, taken over by this one. */
-  take(accountSubject: string, epicId: string): Promise<HeldBodyRestore | null>;
-  /**
-   * `cuts[i]` now owes `edits[i]` again, or is null when it could not be
-   * owed. A record moves to its restored cut only once that cut is held.
-   */
+  take(accountSubject: string, epicId: string): Promise<readonly ClaimedBody[]>;
   settle(
     edits: readonly TakenHeldEdit[],
     cuts: readonly (RendererBodyCutRef | null)[],
   ): void;
-  /**
-   * Nothing placed the taken records; they stay this instance's, and a later
-   * take here, or another window after a hand-off, may take them again.
-   */
-  abandon(restore: HeldBodyRestore): void;
-  /**
-   * The cuts in memory were dropped without being covered (sign-out, an
-   * expired sign-in): their records stay, and this instance may take them on
-   * a later open.
-   */
+  abandon(body: ClaimedBody): void;
   forgetHeld(): void;
 }
 
@@ -121,33 +80,12 @@ function currentClearRevision(): number {
   return captureAccountWriteLifetime().clearRevision;
 }
 
-function isHandOffMessage(
-  value: unknown,
-): value is { readonly accountSubject: string; readonly epicId: string } {
-  if (typeof value !== "object" || value === null) return false;
-  const message: Record<string, unknown> = { ...value };
-  return (
-    typeof message.accountSubject === "string" &&
-    typeof message.epicId === "string"
-  );
-}
-
-function indexedDBFactory(): IDBFactory | undefined {
-  return globalThis.indexedDB;
-}
-
-function webLocks(): LockManager | null {
-  if (typeof navigator === "undefined") return null;
-  const navigatorWithLocks: { readonly locks?: LockManager } = navigator;
-  return navigatorWithLocks.locks ?? null;
-}
-
-function keyId(key: JournalKey): string {
-  return JSON.stringify(key);
-}
-
 function epicScope(accountSubject: string, epicId: string): string {
   return JSON.stringify([accountSubject, epicId]);
+}
+
+function lockPrefix(account: string, epic: string): string {
+  return WRITER_LOCK_PREFIX + epicScope(account, epic) + "/";
 }
 
 function epicRange(accountSubject: string, epicId: string): IDBKeyRange {
@@ -166,64 +104,45 @@ function isJournalKey(value: unknown): value is JournalKey {
   );
 }
 
-/**
- * The bytes a stored value holds, as this realm's `Uint8Array`: a database
- * can answer with an array built in another realm, which `instanceof` refuses.
- */
-function readBytes(value: unknown): Uint8Array | null {
-  if (!ArrayBuffer.isView(value)) return null;
-  if (Object.prototype.toString.call(value) !== "[object Uint8Array]")
-    return null;
-  return value instanceof Uint8Array
-    ? value
-    : new Uint8Array(value.buffer, value.byteOffset, value.byteLength).slice();
-}
-
-function readFrame(raw: unknown, pending: unknown): Frame | null {
-  if (typeof raw !== "object" || raw === null) return null;
-  const frame: Record<string, unknown> = { ...raw };
-  const update = readBytes(frame.update);
-  if (
-    !update ||
-    typeof frame.sequence !== "number" ||
-    typeof pending !== "boolean" ||
-    !Array.isArray(frame.frames)
+// IndexedDB may return a byte array created in another realm.
+const storedBytes = z
+  .custom<Uint8Array>(
+    (v) =>
+      ArrayBuffer.isView(v) &&
+      Object.prototype.toString.call(v) === "[object Uint8Array]",
   )
-    return null;
-  const frames = frame.frames.map(readBytes);
-  if (!frames.every((f): f is Uint8Array => f !== null)) return null;
-  return { update, frames, sequence: frame.sequence, pending };
-}
+  .transform((bytes) =>
+    bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes),
+  );
+const batchHeader = z.object({
+  version: z.literal(RECORD_VERSION),
+  docGuid: z.string(),
+  attachment: z.string(),
+  pending: z.array(z.boolean()).max(BATCH_LIMIT),
+});
+const batchSlots = z.tuple([storedBytes]).rest(
+  z.object({
+    sequence: z.number(),
+    frames: z.array(storedBytes),
+    update: storedBytes,
+  }),
+);
 
-/** The batch header marks pending frames. Its immutable bytes share the key prefix. */
 function readBatch(
   value: unknown,
   parts: readonly unknown[],
 ): StoredBatch | null {
-  if (typeof value !== "object" || value === null) return null;
-  const data: Record<string, unknown> = { ...value };
-  if (
-    data.version !== RECORD_VERSION ||
-    typeof data.docGuid !== "string" ||
-    typeof data.attachment !== "string" ||
-    !Array.isArray(data.pending) ||
-    parts.length !== data.pending.length + 1
-  )
+  const header = batchHeader.safeParse(value);
+  if (!header.success || parts.length !== header.data.pending.length + 1)
     return null;
-  const basis = readBytes(parts[0]);
-  if (!basis) return null;
-  const edits: Frame[] = [];
-  for (const [i, raw] of parts.slice(1).entries()) {
-    const edit = readFrame(raw, data.pending[i]);
-    if (!edit) return null;
-    edits.push(edit);
-  }
+  const slots = batchSlots.safeParse(parts);
+  if (!slots.success) return null;
+  const [basis, ...frames] = slots.data;
+  const { pending, ...source } = header.data;
   return {
-    version: RECORD_VERSION,
-    docGuid: data.docGuid,
-    attachment: data.attachment,
+    ...source,
     basis,
-    edits,
+    edits: frames.map((f, i) => ({ ...f, pending: pending[i] })),
   };
 }
 
@@ -275,30 +194,34 @@ function framesSince(
   return null;
 }
 
-function transactionDone(transaction: IDBTransaction): Promise<void> {
-  return new Promise((resolve, reject) => {
-    transaction.oncomplete = () => resolve();
-    transaction.onerror = () =>
-      reject(transaction.error ?? new Error("transaction failed"));
-    transaction.onabort = () =>
-      reject(transaction.error ?? new Error("transaction aborted"));
-  });
-}
-
 function createHeldBodyJournal(): HeldBodyJournal {
-  let writer: {
-    readonly id: string;
-    /** False when the browser refused this writer's lock. */
-    readonly ready: Promise<boolean>;
-  } | null = null;
-  let database: Promise<IDBDatabase | null> | null = null;
+  const instance = crypto.randomUUID();
+  const browser: {
+    navigator?: { locks?: LockManager };
+    indexedDB?: IDBFactory;
+  } = globalThis;
+  const locks = browser.navigator?.locks;
+  const writers = new Map<string, string>();
+  const claims = new Map<
+    string,
+    {
+      account: string;
+      epic: string;
+      ready: Promise<boolean>;
+      end: () => void;
+      closing: boolean;
+    }
+  >();
+  const watched = new Set<string>();
+  const activeTasks = new Set<string>();
+  let database: Promise<IDBDatabase> | null = null;
   /**
    * Bumped when another context deletes the database (Clear local app state):
    * a write of a record kept before it lands nowhere.
    */
   let generation = 0;
   let chain: Promise<void> = Promise.resolve();
-  const batches = new Set<Batch>();
+  const batches = new Map<string, Batch>();
   const open = new Map<string, Batch>();
   const dirty = new Set<Batch>();
   let entries = new WeakMap<
@@ -307,175 +230,167 @@ function createHeldBodyJournal(): HeldBodyJournal {
   >();
   let draining = false;
   let wake = 0;
-  /** Writers whose lock a take found held, watched until it is let go. */
-  const watchedWriters = new Map<string, Set<string>>();
-  let handOffs: BroadcastChannel | null = null;
-  const handOffListeners = new Set<
-    (accountSubject: string, epicId: string) => void
-  >();
+  const listeners = new Set<(account: string, epic: string) => void>();
 
-  function openHandOffChannel(): void {
-    if (handOffs !== null || typeof BroadcastChannel !== "function") return;
-    handOffs = new BroadcastChannel(HAND_OFF_CHANNEL);
-    handOffs.onmessage = (event: MessageEvent<unknown>) => {
-      const message = event.data;
-      if (!isHandOffMessage(message)) return;
-      for (const listener of [...handOffListeners])
-        listener(message.accountSubject, message.epicId);
+  // Queue behind the live writer. Its release wakes any open task, including
+  // after a crash; the ensuing read competes for the durable claim.
+  function watch(id: string, account: string, epic: string): void {
+    if (
+      !locks ||
+      !activeTasks.has(epicScope(account, epic)) ||
+      watched.has(id) ||
+      claims.has(id)
+    )
+      return;
+    watched.add(id);
+    void locks
+      .request(lockPrefix(account, epic) + id, () => {
+        watched.delete(id);
+        for (const listener of listeners) listener(account, epic);
+      })
+      .catch(() => watched.delete(id));
+  }
+
+  function announced(event: StorageEvent): void {
+    if (event.key !== HELD_BODY_JOURNAL_DB_NAME || !event.newValue) return;
+    try {
+      const value: unknown = JSON.parse(event.newValue);
+      if (
+        Array.isArray(value) &&
+        value.length === 3 &&
+        value.every((v): v is string => typeof v === "string")
+      )
+        watch(value[2], value[0], value[1]);
+    } catch {
+      // An unrecognized notice does not identify a writer to watch.
+    }
+  }
+
+  function claim(
+    id: string,
+    account: string,
+    epic: string,
+    announce: boolean,
+  ): Promise<boolean> {
+    const existing = claims.get(id);
+    if (existing) return existing.ready;
+    if (!locks && !id.startsWith(instance + "/")) return Promise.resolve(false);
+    const granted = Promise.withResolvers<boolean>();
+    const release = Promise.withResolvers<void>();
+    const scope = {
+      account,
+      epic,
+      ready: granted.promise,
+      end: release.resolve,
+      closing: false,
     };
-  }
-
-  /**
-   * This instance's writer. A writer whose lock the browser refuses keeps the
-   * words in memory only: a record no held lock names reads as free to every
-   * other instance while this one lives, so writing or taking any would let
-   * two instances place the same words.
-   */
-  function ensureWriter(): {
-    readonly id: string;
-    readonly ready: Promise<boolean>;
-  } {
-    if (writer !== null) return writer;
-    const id = crypto.randomUUID();
-    const locks = webLocks();
-    const ready =
-      locks === null
-        ? Promise.resolve(true)
-        : new Promise<boolean>((granted) => {
-            locks
-              .request(
-                `${WRITER_LOCK_PREFIX}${id}`,
-                () =>
-                  new Promise<never>(() => {
-                    granted(true);
-                  }),
-              )
-              .catch((error: unknown) => {
-                appLogger.warn("[held-body-journal] writer lock refused", {
-                  error: describeLogError(error),
-                });
-                granted(false);
-              });
-          });
-    writer = { id, ready };
-    openHandOffChannel();
-    return writer;
-  }
-
-  function openDatabase(): Promise<IDBDatabase | null> {
-    const factory = indexedDBFactory();
-    if (factory === undefined) return Promise.resolve(null);
-    if (database !== null) return database;
-    const opened = new Promise<IDBDatabase | null>((resolve) => {
-      const request = factory.open(HELD_BODY_JOURNAL_DB_NAME, 1);
-      request.onupgradeneeded = () => {
-        if (!request.result.objectStoreNames.contains(CUTS_STORE))
-          request.result.createObjectStore(CUTS_STORE);
-      };
-      request.onsuccess = () => {
-        const db = request.result;
-        // Clear local app state, in this window or another, deletes this
-        // database: never block it, and keep words owed after it.
-        db.onversionchange = () => {
-          db.close();
-          if (database === opened) database = null;
-          forgetCleared();
-        };
-        // The browser closed the connection (a storage fault): the next
-        // write opens it again.
-        db.onclose = () => {
-          if (database === opened) database = null;
-        };
-        resolve(db);
-      };
-      request.onerror = () => {
-        appLogger.warn("[held-body-journal] database did not open", {
-          error: describeLogError(request.error),
-        });
-        if (database === opened) database = null;
-        resolve(null);
-      };
+    claims.set(id, scope);
+    if (!locks) granted.resolve(true);
+    else {
+      void locks
+        .request(
+          lockPrefix(account, epic) + id,
+          { ifAvailable: true },
+          (lock) => {
+            granted.resolve(lock !== null);
+            if (!lock) return;
+            if (announce) {
+              try {
+                localStorage.setItem(
+                  HELD_BODY_JOURNAL_DB_NAME,
+                  JSON.stringify([account, epic, id]),
+                );
+                localStorage.removeItem(HELD_BODY_JOURNAL_DB_NAME);
+              } catch {
+                /* On open peers can also discover the scope from its records. */
+              }
+            }
+            return release.promise;
+          },
+        )
+        .catch(() => granted.resolve(false));
+    }
+    void granted.promise.then((ok) => {
+      if (ok || claims.get(id) !== scope) return;
+      claims.delete(id);
+      if (!announce) watch(id, account, epic);
     });
-    database = opened;
-    return opened;
+    return granted.promise;
   }
 
-  function forgetCleared(): void {
-    generation++;
-    batches.clear();
-    open.clear();
-    dirty.clear();
-    entries = new WeakMap();
+  function localWriter(account: string, epic: string): string {
+    const task = epicScope(account, epic);
+    let id = writers.get(task);
+    if (!id) {
+      id = instance + "/" + crypto.randomUUID();
+      writers.set(task, id);
+      void claim(id, account, epic, true);
+    }
+    return id;
   }
 
-  /**
-   * A transaction on the journal's store, or null when the page has no
-   * IndexedDB.
-   * A database that did not open, or a connection that cannot start one,
-   * throws: a write is then made again in the next round.
-   */
   async function openTransaction(
     mode: IDBTransactionMode,
-  ): Promise<IDBTransaction | null> {
-    const db = await openDatabase();
-    if (db === null) {
-      if (indexedDBFactory() === undefined) return null;
-      throw new Error("The held-body journal's database did not open");
+  ): Promise<IDBTransaction> {
+    if (!database) {
+      const request = indexedDB.open(HELD_BODY_JOURNAL_DB_NAME, 1);
+      request.onupgradeneeded = () =>
+        request.result.createObjectStore(CUTS_STORE);
+      const opened = promisifyRequest(request).then((db) => {
+        const reset = () => {
+          if (database === opened) database = null;
+        };
+        db.onclose = reset;
+        db.onversionchange = () => {
+          db.close();
+          reset();
+          generation++;
+          batches.clear();
+          open.clear();
+          dirty.clear();
+          entries = new WeakMap();
+          writers.clear();
+          for (const scope of claims.values()) scope.end();
+          claims.clear();
+        };
+        return db;
+      });
+      database = opened;
     }
+    const opening = database;
     try {
-      return db.transaction(CUTS_STORE, mode);
+      return (await opening).transaction(CUTS_STORE, mode);
     } catch (error: unknown) {
-      database = null;
+      if (database === opening) database = null;
       throw error;
     }
   }
 
-  /** Runs `task` after every journal operation issued before it. */
-  function serially<T>(task: () => Promise<T>): Promise<T> {
-    const result = chain.then(task, task);
-    chain = result.then(
-      () => undefined,
-      () => undefined,
-    );
-    return result;
-  }
-
-  /**
-   * Retakes a task's records once a writer whose lock a take found held lets
-   * it go (its tab closed or crashed), as a hand-off would.
-   */
-  function watchWriter(locks: LockManager, writerId: string, scope: string) {
-    const scopes = watchedWriters.get(writerId);
-    if (scopes !== undefined) {
-      scopes.add(scope);
-      return;
+  function releaseClosed(): void {
+    for (const [id, scope] of claims) {
+      if (!scope.closing || [...dirty].some((b) => b.key[3] === id)) continue;
+      for (const batch of batches.values()) {
+        if (batch.key[3] !== id) continue;
+        batches.delete(JSON.stringify(batch.key));
+        const path = JSON.stringify(batch.key.slice(0, 3));
+        if (open.get(path) === batch) open.delete(path);
+      }
+      claims.delete(id);
+      scope.end();
     }
-    const watching = new Set([scope]);
-    watchedWriters.set(writerId, watching);
-    void locks
-      .request(`${WRITER_LOCK_PREFIX}${writerId}`, () => {
-        watchedWriters.delete(writerId);
-        for (const watched of watching) {
-          const parsed: unknown = JSON.parse(watched);
-          if (
-            !Array.isArray(parsed) ||
-            typeof parsed[0] !== "string" ||
-            typeof parsed[1] !== "string"
-          )
-            continue;
-          for (const listener of [...handOffListeners])
-            listener(parsed[0], parsed[1]);
-        }
-      })
-      .catch(() => {
-        watchedWriters.delete(writerId);
-      });
   }
 
   async function writeChanged(changed: readonly Batch[]): Promise<void> {
-    if (!(await ensureWriter().ready)) return;
+    const writable = new Set(
+      await Promise.all(
+        [...new Set(changed.map((b) => b.key[3]))].map(async (id) =>
+          (await claims.get(id)?.ready) ? id : null,
+        ),
+      ),
+    );
+    changed = changed.filter((b) => writable.has(b.key[3]));
+    if (!changed.length) return;
     const transaction = await openTransaction("readwrite");
-    if (transaction === null) return;
     const store = transaction.objectStore(CUTS_STORE);
     const revision = currentClearRevision();
     const saved = changed
@@ -487,18 +402,11 @@ function createHeldBodyJournal(): HeldBodyJournal {
         key: batch.data.edits.some((e) => e.pending) ? batch.key : null,
         count: batch.data.edits.length,
       }));
-    const done = transactionDone(transaction);
+    const done = promisifyRequest(transaction);
     try {
       for (const { batch, key } of saved) {
-        if (batch.storedKey !== null && key !== batch.storedKey)
-          store.delete(groupRange(batch.storedKey));
-        if (key !== null)
-          writeBatch(
-            store,
-            key,
-            batch.data,
-            key === batch.storedKey ? batch.storedCount : 0,
-          );
+        if (key === null) store.delete(groupRange(batch.key));
+        if (key !== null) writeBatch(store, key, batch.data, batch.storedCount);
       }
     } catch (error: unknown) {
       transaction.abort();
@@ -507,14 +415,12 @@ function createHeldBodyJournal(): HeldBodyJournal {
     }
     await done;
     for (const { batch, key, count } of saved) {
-      batch.storedKey = key;
       batch.storedCount = count;
-      if (key === null && !dirty.has(batch)) batches.delete(batch);
-      if (key?.[3] === UNOWNED_WRITER)
-        handOffs?.postMessage({
-          accountSubject: key[0],
-          epicId: key[1],
-        });
+      if (key === null && !dirty.has(batch)) {
+        batches.delete(JSON.stringify(batch.key));
+        const path = JSON.stringify(batch.key.slice(0, 3));
+        if (open.get(path) === batch) open.delete(path);
+      }
     }
   }
 
@@ -522,7 +428,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
     wake++;
     if (draining) return;
     draining = true;
-    void serially(async () => {
+    chain = chain.then(async () => {
       let retry = true;
       try {
         while (dirty.size > 0) {
@@ -534,7 +440,8 @@ function createHeldBodyJournal(): HeldBodyJournal {
             retry = true;
           } catch (error: unknown) {
             appLogger.warn("[held-body-journal] write failed", {
-              error: describeLogError(error),
+              name:
+                error instanceof DOMException ? error.name : "storage error",
             });
             for (const batch of changed.filter(
               (b) => b.generation === generation,
@@ -546,6 +453,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
         }
       } finally {
         draining = false;
+        releaseClosed();
       }
     });
   }
@@ -561,30 +469,66 @@ function createHeldBodyJournal(): HeldBodyJournal {
         scheduleDrain();
     });
 
-  function handOff(account: string, epic: string, unplacedOnly: boolean): void {
-    for (const batch of batches) {
-      const [a, e, artifact, writerId, id] = batch.key;
+  function closeTask(account: string, epic: string, keepHeld: boolean): void {
+    const task = epicScope(account, epic);
+    if (!keepHeld) {
+      writers.delete(task);
+      activeTasks.delete(task);
+    }
+    for (const [id, scope] of claims) {
+      if (scope.account !== account || scope.epic !== epic) continue;
       if (
-        a !== account ||
-        e !== epic ||
-        writerId === UNOWNED_WRITER ||
-        batch.claimed ||
-        (unplacedOnly && batch.placed)
+        keepHeld &&
+        [...batches.values()].some(
+          (b) => b.key[3] === id && b.custody !== "unplaced",
+        )
       )
         continue;
-      batch.tail = null;
-      batch.inCare = false;
-      batch.key = [a, e, artifact, UNOWNED_WRITER, id];
-      mark(batch);
+      scope.closing = true;
+    }
+    void chain.then(releaseClosed);
+  }
+
+  function canRead(key: JournalKey): boolean {
+    const batch = batches.get(JSON.stringify(key));
+    return !batch || (batch.custody === "unplaced" && !dirty.has(batch));
+  }
+
+  function appendRestoredBody(
+    bodies: Map<string, TakenHeldEdit[]>,
+    batch: Batch,
+  ): void {
+    const artifact = batch.key[2];
+    const edits = bodies.get(artifact) ?? [];
+    bodies.set(artifact, edits);
+    let basis: RendererBodyBasis = {
+      update: batch.data.basis,
+      previous: null,
+    };
+    for (const [index, edit] of batch.data.edits.entries()) {
+      for (const frame of edit.frames)
+        basis = { update: frame, previous: basis };
+      if (edit.pending)
+        edits.push({
+          batch,
+          index,
+          bindDeviceCopy: (cut) => entries.set(cut, { batch, index }),
+          source: {
+            docGuid: batch.data.docGuid,
+            attachment: batch.data.attachment,
+          },
+          basis,
+          update: edit.update,
+        });
     }
   }
 
   return {
     hold(account, epic, cut) {
-      if (indexedDBFactory() === undefined || entries.has(cut)) return;
+      if (!browser.indexedDB || entries.has(cut)) return;
       const held = cut.readHeld?.();
       if (!held) return;
-      const writerId = ensureWriter().id;
+      const writerId = localWriter(account, epic);
       const scope = JSON.stringify([account, epic, cut.artifactId]);
       let batch = open.get(scope);
       const frames =
@@ -598,7 +542,6 @@ function createHeldBodyJournal(): HeldBodyJournal {
       if (batch === undefined || frames === null) {
         batch = {
           key: [account, epic, cut.artifactId, writerId, cut.cutId],
-          storedKey: null,
           storedCount: 0,
           clearRevision: currentClearRevision(),
           generation,
@@ -610,11 +553,9 @@ function createHeldBodyJournal(): HeldBodyJournal {
             edits: [],
           },
           tail: null,
-          placed: true,
-          inCare: true,
-          claimed: false,
+          custody: "held",
         };
-        batches.add(batch);
+        batches.set(JSON.stringify(batch.key), batch);
         open.set(scope, batch);
       }
       batch.tail = held.basis;
@@ -633,15 +574,19 @@ function createHeldBodyJournal(): HeldBodyJournal {
       if (ref === undefined) return;
       entries.delete(cut);
       const edit = ref.batch.data.edits[ref.index];
-      if (ref.batch.claimed || !edit.pending) return;
+      if (ref.batch.custody === "claimed" || !edit.pending) return;
       edit.pending = false;
       if (!ref.batch.data.edits.some((e) => e.pending)) ref.batch.tail = null;
       mark(ref.batch);
     },
 
     releaseEpic(account, epic) {
-      for (const batch of batches) {
-        if (!batch.placed || batch.key[0] !== account || batch.key[1] !== epic)
+      for (const batch of batches.values()) {
+        if (
+          batch.custody !== "held" ||
+          batch.key[0] !== account ||
+          batch.key[1] !== epic
+        )
           continue;
         for (const edit of batch.data.edits) edit.pending = false;
         batch.tail = null;
@@ -649,154 +594,117 @@ function createHeldBodyJournal(): HeldBodyJournal {
       }
     },
 
-    handOff(account, epic) {
-      handOff(account, epic, false);
-    },
-    handOffGivenBack(account, epic) {
-      handOff(account, epic, true);
-    },
+    closeTask,
 
-    observeHandOffs(listener) {
-      handOffListeners.add(listener);
+    onWriterReleased(listener) {
+      if (!listeners.size) window.addEventListener("storage", announced);
+      listeners.add(listener);
       return () => {
-        handOffListeners.delete(listener);
+        listeners.delete(listener);
+        if (!listeners.size) window.removeEventListener("storage", announced);
       };
     },
 
     take(accountSubject, epicId) {
-      if (indexedDBFactory() === undefined) return Promise.resolve(null);
-      const own = ensureWriter();
-      return serially(async () => {
-        if (!(await own.ready)) return null;
-        const locks = webLocks();
-        const live =
-          locks === null
-            ? null
-            : new Set(((await locks.query()).held ?? []).map((l) => l.name));
-        const tx = await openTransaction("readwrite");
-        if (!tx) return null;
+      if (!browser.indexedDB) return Promise.resolve([]);
+      activeTasks.add(epicScope(accountSubject, epicId));
+      return chain.then(async () => {
+        const prefix = lockPrefix(accountSubject, epicId);
+        const held = (await locks?.query())?.held ?? [];
+        const live = new Set(
+          held.flatMap(({ name }) =>
+            name?.startsWith(prefix) ? [name.slice(prefix.length)] : [],
+          ),
+        );
+        for (const id of live) watch(id, accountSubject, epicId);
+        const lookup = await openTransaction("readonly");
+        const headers = await new Promise<JournalKey[]>((resolve, reject) => {
+          const keys: JournalKey[] = [];
+          const request = lookup
+            .objectStore(CUTS_STORE)
+            .openKeyCursor(epicRange(accountSubject, epicId));
+          request.onsuccess = () => {
+            const at = request.result;
+            if (!at) {
+              resolve(keys);
+              return;
+            }
+            const key: unknown = at.primaryKey;
+            if (!isJournalKey(key)) {
+              at.continue();
+              return;
+            }
+            keys.push(key);
+            // Skip the immutable slots belonging to this batch.
+            at.continue([...key, []]);
+          };
+          request.onerror = () =>
+            reject(request.error ?? new Error("Journal lookup failed"));
+        });
+        const ids = [...new Set(headers.map((k) => k[3]))];
+        const available = new Set(
+          await Promise.all(
+            ids.map(async (id) => {
+              if (!claims.has(id) && live.has(id)) return null;
+              return (await claim(id, accountSubject, epicId, false))
+                ? id
+                : null;
+            }),
+          ),
+        );
+        const owners = new Map(claims);
+        const tx = await openTransaction("readonly");
         const store = tx.objectStore(CUTS_STORE);
         const found: Batch[] = [];
-        const known = new Map(
-          [...batches]
-            .filter((b) => b.storedKey !== null)
-            .map((b) => [JSON.stringify(b.storedKey), b]),
-        );
-        const cursor = store.openCursor(epicRange(accountSubject, epicId));
-        cursor.onsuccess = () => {
-          const at = cursor.result;
-          if (!at) {
-            if (tx.error !== null) return;
-            for (const batch of found) {
-              if (batch.storedKey === batch.key || batch.storedKey === null)
-                continue;
-              store.delete(groupRange(batch.storedKey));
-              writeBatch(store, batch.key, batch.data, 0);
-              batch.storedKey = batch.key;
-            }
-            return;
-          }
-          const key = at.primaryKey;
-          if (isJournalKey(key)) {
-            const batch = known.get(keyId(key));
-            const writerId = key[3];
-            if (
-              writerId !== own.id &&
-              writerId !== UNOWNED_WRITER &&
-              (live === null || live.has(WRITER_LOCK_PREFIX + writerId))
-            ) {
-              if (locks !== null)
-                watchWriter(locks, writerId, epicScope(accountSubject, epicId));
-            } else if (
-              !(batch && (batch.claimed || batch.inCare || dirty.has(batch)))
-            ) {
-              const header: unknown = at.value;
-              const parts = store.getAll(
-                IDBKeyRange.bound([...key], [...key, []], true),
-              );
-              parts.onsuccess = () => {
-                const data = readBatch(header, parts.result);
-                if (data && !(batch && dirty.has(batch))) {
-                  const owned: JournalKey =
-                    writerId === own.id
-                      ? key
-                      : [key[0], key[1], key[2], own.id, key[4]];
-                  found.push({
-                    key: owned,
-                    storedKey: key,
-                    storedCount: data.edits.length,
-                    data,
-                    clearRevision: currentClearRevision(),
-                    generation,
-                    claimed: true,
-                    placed: false,
-                    inCare: false,
-                    tail: null,
-                  });
-                }
-              };
-            }
-          }
-          at.continue();
-        };
-        await transactionDone(tx);
+        for (const key of headers) {
+          if (!available.has(key[3]) || !canRead(key)) continue;
+          const request = store.getAll(groupRange(key));
+          request.onsuccess = () => {
+            const values: unknown[] = request.result;
+            const [header, ...parts] = values;
+            const data = readBatch(header, parts);
+            if (data)
+              found.push({
+                key,
+                data,
+                storedCount: data.edits.length,
+                clearRevision: currentClearRevision(),
+                generation,
+                custody: "claimed",
+                tail: null,
+              });
+          };
+        }
+        await promisifyRequest(tx);
         const bodies = new Map<string, TakenHeldEdit[]>();
         for (const batch of found.sort(
           (a, b) =>
             (a.data.edits[0]?.sequence ?? 0) - (b.data.edits[0]?.sequence ?? 0),
         )) {
-          for (const previous of batches) {
-            if (
-              previous.key[4] === batch.key[4] &&
-              previous.key[0] === accountSubject &&
-              previous.key[1] === epicId &&
-              !dirty.has(previous)
-            )
-              batches.delete(previous);
-          }
-          batches.add(batch);
-          const artifact = batch.key[2];
-          const edits = bodies.get(artifact) ?? [];
-          bodies.set(artifact, edits);
-          let basis: RendererBodyBasis = {
-            update: batch.data.basis,
-            previous: null,
-          };
-          for (const [index, edit] of batch.data.edits.entries()) {
-            for (const frame of edit.frames)
-              basis = { update: frame, previous: basis };
-            if (edit.pending)
-              edits.push({
-                batch,
-                index,
-                bindDeviceCopy: (cut) => entries.set(cut, { batch, index }),
-                source: {
-                  docGuid: batch.data.docGuid,
-                  attachment: batch.data.attachment,
-                },
-                basis,
-                update: edit.update,
-              });
-          }
+          const owner = owners.get(batch.key[3]);
+          if (
+            !canRead(batch.key) ||
+            !owner ||
+            claims.get(batch.key[3]) !== owner ||
+            owner.closing ||
+            batch.generation !== generation
+          )
+            continue;
+          batches.set(JSON.stringify(batch.key), batch);
+          appendRestoredBody(bodies, batch);
         }
-        return {
-          accountSubject,
-          epicId,
-          bodies: [...bodies].map(([artifactId, edits]) => ({
-            artifactId,
-            edits,
-          })),
-        };
+        return [...bodies].map(([artifactId, edits]) => ({
+          artifactId,
+          edits,
+        }));
       });
     },
 
     settle(edits, cuts) {
       for (const [i, { batch, index }] of edits.entries()) {
-        batch.claimed = false;
         const cut = cuts[i];
+        batch.custody = cut ? "held" : "unplaced";
         if (!cut) continue;
-        batch.placed = true;
-        batch.inCare = true;
         // Coverage may arrive in the install before its placement promise settles.
         if (!entries.has(cut)) {
           batch.data.edits[index].pending = false;
@@ -805,18 +713,15 @@ function createHeldBodyJournal(): HeldBodyJournal {
       }
     },
 
-    abandon(restore) {
-      for (const body of restore.bodies)
-        for (const edit of body.edits) edit.batch.claimed = false;
+    abandon(body) {
+      for (const edit of body.edits) edit.batch.custody = "unplaced";
     },
 
     forgetHeld() {
       entries = new WeakMap();
-      open.clear();
-      for (const batch of batches) {
-        batch.tail = null;
-        batch.inCare = false;
-      }
+      activeTasks.clear();
+      for (const scope of claims.values())
+        closeTask(scope.account, scope.epic, false);
     },
   };
 }

@@ -43,18 +43,15 @@ describe("the writer lock: live tabs, refused locks and no Web Locks", () => {
     expect(writesToServers(second.rig)).toBe(0);
     expect(await journalKeys()).toEqual(recordsBefore);
 
-    // The first tab goes away, and so does the second tab's run.
+    // The first tab crashes; the already-open second window claims its words.
     suite.locks.release(firstTabLocks);
-    endProcess();
-
-    const third = await startWorld({ name, userId: FIRST_ACCOUNT });
     await waitFor(() =>
-      expect(third.rig.snapshot().shown).toEqual(line(WORDS)),
+      expect(second.rig.snapshot().shown).toEqual(line(WORDS)),
     );
-    await third.rig.poolAnswers(undefined, undefined);
-    const end = third.rig.snapshot();
+    await second.rig.poolAnswers(undefined, undefined);
+    const end = second.rig.snapshot();
     expect(end.pool).toEqual(line(WORDS));
-    expect(third.occurrences(end.shown ?? [], WORDS)).toBe(1);
+    expect(second.occurrences(end.shown ?? [], WORDS)).toBe(1);
   }, 20_000);
 
   it("two windows with the task open never both place handed-off words", async () => {

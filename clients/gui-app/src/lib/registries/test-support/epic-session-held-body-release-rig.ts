@@ -318,6 +318,9 @@ export interface ReleaseRig {
   }>;
   /** The window's edit, made in the editor the tile shows. */
   readonly type: (edit: BodyEdit) => Promise<void>;
+  readonly typeCompanion: (edit: BodyEdit) => Promise<void>;
+  readonly releaseCompanionLease: () => void;
+  readonly acquireCompanionLease: () => void;
   /** The same edit, with the worker not yet told: typed and not sent. */
   readonly typeWithoutSending: (edit: BodyEdit) => void;
   /** The worker is told, and sends. */
@@ -814,6 +817,7 @@ export async function openReleaseRig(
   };
 
   let releaseCompanionLease: () => void = () => {};
+  let companionHandle: OpenEpicStoreHandle | null = null;
   onTestFinished(() => releaseCompanionLease());
   const prepareCompanionSeed = async (
     opened: {
@@ -829,6 +833,7 @@ export async function openReleaseRig(
     if (companionArtifactId === null || paragraphs === undefined)
       return () => {};
     if (initial) {
+      companionHandle = opened.handle;
       releaseCompanionLease = opened.handle.store
         .getState()
         .acquireArtifactBodyLease(companionArtifactId);
@@ -908,6 +913,14 @@ export async function openReleaseRig(
         opened.handle.store.getState().getArtifactBodyAvailability(artifactId),
       ).toBe("ready"),
     );
+    if (companionArtifactId !== null && options.editorDrain !== undefined) {
+      const editor = registerRecordingBodyEditorHandoff(
+        opened.handle,
+        companionArtifactId,
+        options.editorDrain,
+      );
+      options.onEditorHandoff?.(editor);
+    }
     options.typeOnceShown?.(shownFragment());
     await flushAll();
     expect(registry.heldArtifactBody(epicId, artifactId)).toBeNull();
@@ -1026,6 +1039,33 @@ export async function openReleaseRig(
     transportSpy: spy,
     artifactId,
     companionArtifactId,
+    typeCompanion: async (edit) => {
+      assertTestFixture(companionHandle, "the companion document is not open");
+      assertTestFixture(
+        companionArtifactId,
+        "the task has no companion document",
+      );
+      const fragment = companionHandle.store
+        .getState()
+        .getArtifactFragment(companionArtifactId);
+      assertTestFixture(fragment, "the companion document has no editor");
+      edit(fragment);
+      await flushAll();
+    },
+    releaseCompanionLease: () => {
+      releaseCompanionLease();
+      releaseCompanionLease = () => {};
+    },
+    acquireCompanionLease: () => {
+      assertTestFixture(companionHandle, "the companion document is not open");
+      assertTestFixture(
+        companionArtifactId,
+        "the task has no companion document",
+      );
+      releaseCompanionLease = companionHandle.store
+        .getState()
+        .acquireArtifactBodyLease(companionArtifactId);
+    },
     retargetTo: (hostId) => {
       const priorCount = spy.sessions.length;
       setTestEffectiveHost(hostId, true);

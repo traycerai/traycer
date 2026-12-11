@@ -26,7 +26,7 @@ import {
 import { isUncoveredBodyCarry } from "./runtime/worker/body-carry-coverage";
 import type {
   HeldBodyJournal,
-  HeldBodyRestore,
+  ClaimedBody,
 } from "@/lib/persist/held-body-journal";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type {
@@ -355,8 +355,7 @@ interface HeldBodyRestoreState {
 }
 
 interface HeldBodyClaim {
-  readonly restore: HeldBodyRestore;
-  readonly body: HeldBodyRestore["bodies"][number];
+  readonly body: ClaimedBody;
   deadline: number | null;
   deferred: boolean;
   handle: OpenEpicStoreHandle | null;
@@ -1071,7 +1070,7 @@ export class OpenEpicSessionRegistry {
     this.heldBodyJournal = options.heldBodyJournal ?? null;
     // Another window let a task go with words still owed (a window transfer):
     // the window that has it open now takes them.
-    this.heldBodyJournal?.observeHandOffs((accountSubject, epicId) => {
+    this.heldBodyJournal?.onWriterReleased((accountSubject, epicId) => {
       this.sessions.transact(() =>
         this.retakeHeldBodies(accountSubject, epicId),
       );
@@ -1760,8 +1759,8 @@ export class OpenEpicSessionRegistry {
     if (opening) handle.holdBodyInstallsUntil?.(gate.promise);
     void journal
       .take(state.userId, epicId)
-      .then((restore) => {
-        if (!restore) return;
+      .then((bodies) => {
+        if (!bodies.length) return;
         const live = this.peek(epicId);
         if (
           !live ||
@@ -1769,14 +1768,12 @@ export class OpenEpicSessionRegistry {
           live.userId !== state.userId ||
           this.isBodyProgressFenced(epicId)
         ) {
-          journal.abandon(restore);
-          journal.handOffGivenBack(state.userId, epicId);
+          for (const body of bodies) journal.abandon(body);
+          journal.closeTask(state.userId, epicId, true);
           return;
         }
-        for (const body of restore.bodies) {
-          const single = { ...restore, bodies: [body] };
+        for (const body of bodies) {
           const claim: HeldBodyClaim = {
-            restore: single,
             body,
             deadline,
             deferred: expired,
@@ -1865,10 +1862,10 @@ export class OpenEpicSessionRegistry {
     if (!state) return;
     for (const claim of state.pending) {
       claim.stop();
-      this.heldBodyJournal?.abandon(claim.restore);
+      this.heldBodyJournal?.abandon(claim.body);
     }
     state.pending.clear();
-    this.heldBodyJournal?.handOffGivenBack(state.userId, epicId);
+    this.heldBodyJournal?.closeTask(state.userId, epicId, true);
   }
 
   discardHeldBodies(epicId: string): void {
@@ -3262,7 +3259,7 @@ export class OpenEpicSessionRegistry {
     // would place those words twice.
     if (this.bodyProgress.has(epicId) || this.retained.has(epicId)) return;
     for (const userId of accounts)
-      this.heldBodyJournal?.handOff(userId, epicId);
+      this.heldBodyJournal?.closeTask(userId, epicId, false);
   }
 
   /**

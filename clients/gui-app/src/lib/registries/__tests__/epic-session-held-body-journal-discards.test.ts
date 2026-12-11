@@ -115,10 +115,11 @@ describe("the person's discard and the release of a task", () => {
     );
 
     // The window's take of the other tab's words is held at the journal's read.
+    const readsBefore = suite.locks.queryCalls();
     const release = suite.locks.holdQueries();
     first.registry.releaseOpenEpicSession(first.epicId);
-    await waitFor(async () =>
-      expect((await journalKeys()).some((key) => key[3] === "")).toBe(true),
+    await waitFor(() =>
+      expect(suite.locks.queryCalls()).toBeGreaterThan(readsBefore),
     );
     await second.rig.drive();
 

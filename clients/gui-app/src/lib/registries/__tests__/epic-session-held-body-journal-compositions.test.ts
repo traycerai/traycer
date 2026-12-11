@@ -15,6 +15,7 @@ import {
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   RESTORE_HOLD_MS,
+  MORE,
   WORDS,
   holdInstalls,
   nextName,
@@ -27,6 +28,7 @@ import { act, waitFor } from "@testing-library/react";
 import { captureTimeouts } from "@/lib/registries/test-support/captured-timeouts";
 import { describe, expect, it } from "vitest";
 import { journalKeys } from "@/lib/persist/test-support/held-body-journal-reader";
+import { paragraphTexts } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
 
 installHeldBodyJournalSuiteHooks();
 
@@ -120,6 +122,79 @@ describe("hand-offs and takes that meet a composition", () => {
     expect(await journalKeys()).toHaveLength(1);
     answer();
     await second.rig.drive();
+    expect(second.rig.snapshot().shown).toEqual(line());
+  }, 20_000);
+
+  it("a document that expires while composing restores when that editor remounts, keeping the other document's claim", async () => {
+    const name = nextName();
+    const composing = { open: true };
+    const first = await startWorld({
+      name,
+      userId: FIRST_ACCOUNT,
+      companionParagraphs: line(),
+    });
+    await first.rig.type(first.edits.append(0, WORDS));
+    await first.rig.typeCompanion(first.edits.append(0, MORE));
+    await waitFor(async () => expect(await journalKeys()).toHaveLength(2));
+
+    const held = (suite.timeouts ??= captureTimeouts(
+      [RESTORE_HOLD_MS],
+      "open-epic/session-registry.ts",
+    ));
+    const handoffs: RecordingBodyEditorHandoff[] = [];
+    const second = await startWorld({
+      name,
+      userId: FIRST_ACCOUNT,
+      companionParagraphs: line(),
+      editorDrain: () => !composing.open,
+      onEditorHandoff: (editor) => handoffs.push(editor),
+    });
+    const companion = second.companionArtifactId;
+    if (companion === null) throw new Error("expected the second document");
+    const handle = second.peekHandle();
+    if (handle === null) throw new Error("expected the open task");
+    const companionText = () => {
+      const fragment = handle.store.getState().getArtifactFragment(companion);
+      if (fragment === null) throw new Error("expected the mounted editor");
+      return paragraphTexts(fragment);
+    };
+    expect(second.rig.snapshot().shown).toEqual(line());
+    expect(companionText()).toEqual(line());
+
+    const queriesBefore = suite.locks.queryCalls();
+    first.registry.releaseOpenEpicSession(first.epicId);
+    await waitFor(() =>
+      expect(suite.locks.queryCalls()).toBeGreaterThan(queriesBefore),
+    );
+    const releaseInstalls = holdInstalls(second);
+    composing.open = false;
+    act(() => {
+      for (const editor of handoffs) editor.notifyInputSettled();
+    });
+    await waitFor(() =>
+      expect(second.rig.snapshot().suspensions).toContain(
+        `${POOL_HOST_ID}:true`,
+      ),
+    );
+    await waitFor(() =>
+      expect(held.pending(RESTORE_HOLD_MS)).toBeGreaterThan(0),
+    );
+    held.fire(RESTORE_HOLD_MS);
+
+    expect(second.rig.snapshot().shown).toEqual(line());
+    expect(companionText()).toEqual(line());
+    releaseInstalls();
+    await second.rig.drive();
+    expect(second.rig.snapshot().shown).toEqual(line());
+    expect(companionText()).toEqual(line());
+
+    second.rig.releaseCompanionLease();
+    second.rig.acquireCompanionLease();
+    act(() => {
+      for (const editor of handoffs) editor.notifyInputSettled();
+    });
+    await waitFor(() => expect(companionText()).toEqual(line(MORE)));
+    expect(second.occurrences(companionText(), MORE)).toBe(1);
     expect(second.rig.snapshot().shown).toEqual(line());
   }, 20_000);
 });
