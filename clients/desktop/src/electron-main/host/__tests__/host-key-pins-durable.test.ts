@@ -26,6 +26,9 @@ const writeFault = vi.hoisted(() => ({
   syncGate: null as Promise<void> | null,
   onSyncEntered: null as (() => void) | null,
 }));
+const strictReadControl = vi.hoisted(() => ({
+  nextGate: null as { entered: () => void; wait: Promise<void> } | null,
+}));
 const installedStore = vi.hoisted(() => ({
   current: null as
     | import("@traycer-clients/shared/host-client/host-key-pin").HostKeyPinStore
@@ -45,6 +48,34 @@ vi.mock("../../app/logger", () => ({
   log: logger,
   describeLogError: (error: unknown) => String(error),
 }));
+
+vi.mock("../../app/json-file-store", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("../../app/json-file-store")>();
+  return {
+    ...original,
+    createJsonFileStore: <T>(
+      path: string,
+      fallback: T,
+      parse: (value: unknown) => T,
+    ) => {
+      const file = original.createJsonFileStore(path, fallback, parse);
+      return {
+        ...file,
+        loadStrict: async () => {
+          const value = await file.loadStrict();
+          const gate = strictReadControl.nextGate;
+          if (gate !== null) {
+            strictReadControl.nextGate = null;
+            gate.entered();
+            await gate.wait;
+          }
+          return value;
+        },
+      };
+    },
+  };
+});
 
 vi.mock(
   "@traycer-clients/shared/host-client/host-key-pin",
@@ -128,6 +159,7 @@ beforeEach(() => {
   writeFault.completedSyncs = 0;
   writeFault.syncGate = null;
   writeFault.onSyncEntered = null;
+  strictReadControl.nextGate = null;
   installDesktopHostKeyPins();
 });
 
@@ -138,6 +170,48 @@ afterEach(() => {
 });
 
 describe("desktop host key pins with the real JSON file store", () => {
+  it("does not report an empty K read overtaken by a committed pin", async () => {
+    const store = installedStore.current;
+    if (store === null) throw new Error("pin store was not installed");
+    const row = hostRow(null);
+    await store.pin(row.hostId, row.publicKey);
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    strictReadControl.nextGate = {
+      entered: entered.resolve,
+      wait: gate.promise,
+    };
+    const reading = store.readPq(row.hostId, row.publicKey);
+    await entered.promise;
+    await store.pinPq(row.hostId, row.publicKey, pqKeyWire("overtaking-k"));
+    gate.resolve();
+    await expect(reading).rejects.toThrow(
+      "host key persistence changed during read",
+    );
+  });
+
+  it("does not report an empty K read while a pin write is in flight", async () => {
+    const store = installedStore.current;
+    if (store === null) throw new Error("pin store was not installed");
+    const row = hostRow(null);
+    await store.pin(row.hostId, row.publicKey);
+    const gate = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    writeFault.syncGate = gate.promise;
+    writeFault.onSyncEntered = entered.resolve;
+    const writing = store.pin("other-host", staticKeyHex("other-host"));
+    await entered.promise;
+    try {
+      await expect(store.readPq(row.hostId, row.publicKey)).rejects.toThrow(
+        "host key persistence pending",
+      );
+    } finally {
+      gate.resolve();
+      await writing;
+      writeFault.syncGate = null;
+      writeFault.onSyncEntered = null;
+    }
+  });
   it("does not block a hybrid admission on another host's in-flight pin write", async () => {
     const store = installedStore.current;
     if (store === null) throw new Error("pin store was not installed");

@@ -851,7 +851,9 @@ export class MobileRunnerHost implements IRunnerHost {
       }));
     const current = this.selectionFleet.snapshot();
     const registryIds =
-      registryHostIds === null ? null : [...new Set(registryHostIds)].sort();
+      registryHostIds === null || read !== this.fleetReadsStarted
+        ? null
+        : [...new Set(registryHostIds)].sort();
     const sameRegistry =
       registryIds === null
         ? current.registryComplete === false
@@ -1054,6 +1056,7 @@ export class MobileRunnerHost implements IRunnerHost {
     // later read that already published: in each case the authority holds
     // this identity's fleet at least as new as this listing.
     if (
+      read === this.fleetReadsStarted &&
       response.hosts.every((host) =>
         isHostKeyRowAdmitted(
           host.hostId,

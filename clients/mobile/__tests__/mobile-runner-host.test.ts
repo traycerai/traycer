@@ -1952,6 +1952,75 @@ describe("MobileRunnerHost", () => {
 
   const PREFERRED_KEY = "traycer.mobile.preferred-host.user-1";
 
+  describe("an older registry read overtaken by a newer listing", () => {
+    const PREFERRED = "traycer.mobile.preferred-host.user-1";
+    afterEach(() => {
+      window.localStorage.removeItem(PREFERRED);
+    });
+
+    it("publishes no complete absence of the preferred host while the newer listing that holds it is not yet adopted", async () => {
+      window.localStorage.setItem(PREFERRED, "preferred-host");
+      const preferredRow = registryRow("preferred-host", "connectable", null);
+      const otherRow = registryRow("a-host", "connectable", null);
+      const { host, held, hold } = await signedInOverRegistry([
+        preferredRow,
+        otherRow,
+      ]);
+      expect(window.localStorage.getItem(PREFERRED)).toBe("preferred-host");
+      const completeAbsences: string[][] = [];
+      const watching = host.selectionFleet.onChanged((snapshot) => {
+        if (
+          snapshot.registryComplete === true &&
+          snapshot.registryHostIds?.includes("preferred-host") !== true
+        )
+          completeAbsences.push([...(snapshot.registryHostIds ?? [])]);
+      });
+      hold();
+      // The older read starts first and is answered without the preferred host.
+      const older = host.refreshHostFleet();
+      await vi.waitFor(() => {
+        expect(held).toHaveLength(1);
+      });
+      // A newer listing sees it, then parks before adoption: its own credential
+      // re-read is the second one it makes.
+      const reread = Promise.withResolvers<void>();
+      const rereadReached = Promise.withResolvers<void>();
+      const readStored = host.tokenStore.get.bind(host.tokenStore);
+      let rereads = 0;
+      vi.spyOn(host.tokenStore, "get").mockImplementation(async () => {
+        rereads += 1;
+        if (rereads === 2) {
+          rereadReached.resolve();
+          await reread.promise;
+        }
+        return readStored();
+      });
+      const newer = host.listRegisteredHosts("access-token");
+      await vi.waitFor(() => {
+        expect(held).toHaveLength(2);
+      });
+      held[1]?.([preferredRow, otherRow]);
+      await rereadReached.promise;
+
+      held[0]?.([otherRow]);
+      await older;
+
+      // The older read may have published routes, never that the host is gone.
+      expect(completeAbsences).toEqual([]);
+      expect(window.localStorage.getItem(PREFERRED)).toBe("preferred-host");
+
+      reread.resolve();
+      await newer;
+
+      expect(window.localStorage.getItem(PREFERRED)).toBe("preferred-host");
+      const settled = host.selectionFleet.snapshot();
+      expect(settled.registryComplete).toBe(true);
+      expect(settled.registryHostIds).toContain("preferred-host");
+      expect(completeAbsences).toEqual([]);
+      watching.dispose();
+    });
+  });
+
   describe("a host turned away for its K", () => {
     afterEach(() => {
       clearHostKeyPinStore();

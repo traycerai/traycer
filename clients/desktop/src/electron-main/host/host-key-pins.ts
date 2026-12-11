@@ -110,7 +110,11 @@ export function installDesktopHostKeyPins(): void {
       return current.pins[hostId] ?? null;
     },
     async readPq(hostId, publicKey) {
+      const readEpoch = writeEpoch;
+      if (pendingWrites > 0) throw new Error("host key persistence pending");
       const current = await file.loadStrict();
+      if (pendingWrites > 0 || writeEpoch !== readEpoch)
+        throw new Error("host key persistence changed during read");
       if (current.pqPins === null)
         throw new Error("remembered host keys are invalid");
       const entry = current.pqPins[hostId];
@@ -121,8 +125,6 @@ export function installDesktopHostKeyPins(): void {
         return null;
       // Do not wait for an in-flight write on a dial. A transient read
       // failure lets the caller use its offered K and retry the comparison.
-      if (pendingWrites > 0) throw new Error("host key persistence pending");
-      const readEpoch = writeEpoch;
       await file.syncPendingStrict();
       const confirmed = await file.loadStrict();
       if (pendingWrites > 0 || writeEpoch !== readEpoch)
