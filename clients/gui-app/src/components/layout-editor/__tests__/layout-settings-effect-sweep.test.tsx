@@ -36,7 +36,7 @@ import {
   DEFAULT_ARRANGEMENT,
   type LayoutArrangement,
 } from "@/lib/layout/layout-arrangement";
-import { BROWSERS_SIMULATORS_STACK_ID } from "@/lib/layout/rail";
+import { railStackId } from "@/lib/layout/rail";
 import { isMobileApp } from "@/lib/mobile-app";
 import type { SettingsAvailabilityContext } from "@/lib/settings/settings-availability";
 import {
@@ -44,6 +44,12 @@ import {
   useLayoutStore,
 } from "@/stores/layout/layout-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+
+const BROWSERS_SIMULATORS_STACK_ID = railStackId([
+  "railTerminals",
+  "railBrowsers",
+  "railSimulators",
+]);
 
 /**
  * EVERY LAYOUT SETTING CHANGES THE APP COLUMN, in jsdom.

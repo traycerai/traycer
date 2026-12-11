@@ -7,9 +7,8 @@ import {
 } from "@/lib/layout/layout-arrangement";
 import { resolvePersistedArrangement } from "@/lib/layout/arrangement-persist";
 import {
+  areRailsEqual,
   DEFAULT_RAIL,
-  BROWSERS_SIMULATORS_STACK_ID,
-  GIT_DIFF_PULL_REQUESTS_STACK_ID,
   normalizeRail,
   RAIL_REGION_BY_PANEL,
   railPanelEntriesFromIds,
@@ -73,9 +72,14 @@ export const DEFAULT_LAYOUT_SNAPSHOT: LayoutSnapshot = {
  *   each is given it as shown. The arrangement is written whole, so a
  *   version-9 record from while the panel shipped on the right keeps the
  *   right.
- * - 10: current shape; upgrades v7–v9 records whose persisted `usageProviders`
+ * - 10: this shape; upgrades v7–v9 records whose persisted `usageProviders`
  *   matches the former schema-order default to `USAGE_PROVIDER_IDS` while
  *   preserving genuine custom provider orders.
+ * - 11: current shape, whose rail has Bots, Threads and Skills. A record from
+ *   any earlier version whose rail is still one an earlier build shipped
+ *   (`FORMER_SHIPPED_RAILS`) moves to today's shipped rail; a rail the person
+ *   arranged keeps every position, stack and divider, and gains the new panels
+ *   where `normalizeRail` puts them.
  *
  * 2 to 6 were written only by pre-release builds of this store and are
  * deliberately NOT reused: zustand skips `migrate` when the stored version
@@ -88,7 +92,59 @@ const FILE_TREE_ON_LAYOUT_VERSION = 8;
 
 const SCHEMA_ORDER_USAGE_PROVIDERS_LAYOUT_VERSION = 9;
 
-export const LAYOUT_PERSIST_VERSION = 10;
+const PRE_BOTS_RAIL_LAYOUT_VERSION = 10;
+
+export const LAYOUT_PERSIST_VERSION = 11;
+
+/**
+ * The rail every build up to desktop-v1.5 shipped, frozen: Agents with
+ * Artifacts stacked under it, then every other panel alone. desktop-v1.5.0's
+ * rail had no Simulators, which `normalizeRail` puts back where this one has
+ * it.
+ */
+const EARLIER_INSTALL_RAIL: ReadonlyArray<RailEntry> = [
+  { kind: "panel", id: "railAgents" },
+  { kind: "stack", id: railStackId(["railAgents", "railArtifacts"]) },
+  { kind: "panel", id: "railArtifacts" },
+  { kind: "panel", id: "railTerminals" },
+  { kind: "panel", id: "railBrowsers" },
+  { kind: "panel", id: "railSimulators" },
+  { kind: "panel", id: "railGitDiff" },
+  { kind: "panel", id: "railPullRequests" },
+  { kind: "panel", id: "railFileTree" },
+  { kind: "panel", id: "railSharing" },
+  { kind: "panel", id: "railComments" },
+];
+
+/**
+ * The rail a new install got at versions 9 and 10, frozen: the earlier rail
+ * with Browsers stacked on Simulators and Git Diff on Pull Requests.
+ */
+const VERSION_9_RAIL: ReadonlyArray<RailEntry> = [
+  { kind: "panel", id: "railAgents" },
+  { kind: "stack", id: railStackId(["railAgents", "railArtifacts"]) },
+  { kind: "panel", id: "railArtifacts" },
+  { kind: "panel", id: "railTerminals" },
+  { kind: "panel", id: "railBrowsers" },
+  { kind: "stack", id: railStackId(["railBrowsers", "railSimulators"]) },
+  { kind: "panel", id: "railSimulators" },
+  { kind: "panel", id: "railGitDiff" },
+  { kind: "stack", id: railStackId(["railGitDiff", "railPullRequests"]) },
+  { kind: "panel", id: "railPullRequests" },
+  { kind: "panel", id: "railFileTree" },
+  { kind: "panel", id: "railSharing" },
+  { kind: "panel", id: "railComments" },
+];
+
+/**
+ * Every rail an earlier build shipped, as this build reads it: with the panels
+ * it adds placed by `normalizeRail`, exactly as a stored copy of one is read.
+ * A translated rail equal to one of these is a rail nobody arranged.
+ */
+const FORMER_SHIPPED_RAILS: ReadonlyArray<ReadonlyArray<RailEntry>> = [
+  EARLIER_INSTALL_RAIL,
+  VERSION_9_RAIL,
+].map(normalizeRail);
 
 /**
  * The fields whose shipped default changed after a release wrote records, as
@@ -97,7 +153,9 @@ export const LAYOUT_PERSIST_VERSION = 10;
  * 0 or 1 says nothing about any of them.
  *
  * `DEFAULT_ARRANGEMENT` and `DEFAULT_RAIL` speak for a new install only, and
- * every reader of an earlier record falls back here instead.
+ * every reader of an earlier record falls back here instead. A rail read that
+ * way is still the one that build shipped, so it then moves to `DEFAULT_RAIL`
+ * with every other unarranged rail.
  */
 const EARLIER_INSTALL_ARRANGEMENT: Pick<
   LayoutArrangement,
@@ -106,11 +164,7 @@ const EARLIER_INSTALL_ARRANGEMENT: Pick<
   tabStripPlacement: "top",
   sidebarSide: "left",
   sideStripView: "layered",
-  rail: DEFAULT_RAIL.filter(
-    (entry) =>
-      entry.id !== GIT_DIFF_PULL_REQUESTS_STACK_ID &&
-      entry.id !== BROWSERS_SIMULATORS_STACK_ID,
-  ),
+  rail: EARLIER_INSTALL_RAIL,
 };
 
 /**
@@ -120,7 +174,9 @@ const EARLIER_INSTALL_ARRANGEMENT: Pick<
 const EARLIER_INSTALL_OVERRIDES = { railFileTree: { shown: "shown" } };
 
 /**
- * One translation per stored version, straight to this build's shape.
+ * One translation per stored version, straight to this build's shape, and then
+ * one step every translation shares: a rail still as an earlier build shipped
+ * it moves to today's ({@link withFormerShippedRailMoved}).
  *
  * A version-0 launch with no legacy record either is a fresh install, and
  * the only launch that gets the shipped defaults as they are. 0 with a legacy
@@ -128,7 +184,8 @@ const EARLIER_INSTALL_OVERRIDES = { railFileTree: { shown: "shown" } };
  * with no layout data in it, and both take the values that shipped in the
  * settings and sidebar records alongside. 7 is this store's own record from
  * before `sidebarStartCollapsed`, and 8 adds that field. Both use the earlier
- * defaults when translating their records. Anything else - a pre-release 2 to
+ * defaults when translating their records. 9 and 10 are this shape before the
+ * rail gained Bots, Threads and Skills. Anything else - a pre-release 2 to
  * 6, or a newer build's record after a downgrade - resets to the defaults
  * rather than guessing at a shape this build never defined.
  */
@@ -151,18 +208,43 @@ export function migrateLayoutPersistedState(
     version === MISSING_LAYOUT_VERSION ||
     version === SHIPPED_LAYOUT_VERSION
   ) {
-    return fromShippedRecords(stored, legacy);
+    return withFormerShippedRailMoved(fromShippedRecords(stored, legacy));
   }
   if (
     version === EARLIER_DEFAULTS_LAYOUT_VERSION ||
     version === FILE_TREE_ON_LAYOUT_VERSION
   ) {
-    return fromEarlierDefaultsRecord(stored);
+    return withFormerShippedRailMoved(fromEarlierDefaultsRecord(stored));
   }
   if (version === SCHEMA_ORDER_USAGE_PROVIDERS_LAYOUT_VERSION) {
-    return fromSchemaOrderUsageProvidersRecord(stored);
+    return withFormerShippedRailMoved(
+      fromModernDefaultsRecord(stored, "migrate"),
+    );
+  }
+  if (version === PRE_BOTS_RAIL_LAYOUT_VERSION) {
+    return withFormerShippedRailMoved(
+      fromModernDefaultsRecord(stored, "as-stored"),
+    );
   }
   return DEFAULT_LAYOUT_SNAPSHOT;
+}
+
+/**
+ * What the rail Bots, Threads and Skills joined becomes for an install: one
+ * whose rail is still one an earlier build shipped gets today's shipped rail
+ * (Bots with Artifacts, Terminals with Browsers and Simulators), since nobody
+ * chose the old one; a rail the person arranged is theirs, and keeps every
+ * stack and divider with the new panels added beside it. Only the rail moves:
+ * which panels are hidden are values, and stay as they were.
+ */
+function withFormerShippedRailMoved(snapshot: LayoutSnapshot): LayoutSnapshot {
+  const { arrangement } = snapshot;
+  const unarranged = FORMER_SHIPPED_RAILS.some((rail) =>
+    areRailsEqual(arrangement.rail, rail),
+  );
+  return unarranged
+    ? { ...snapshot, arrangement: { ...arrangement, rail: DEFAULT_RAIL } }
+    : snapshot;
 }
 
 /**
@@ -226,20 +308,25 @@ function fromEarlierDefaultsRecord(
 }
 
 /**
- * A version-9 record: already on the modern chrome defaults, needing only
- * migration of a persisted schema-order `usageProviders` list.
+ * A version-9 or version-10 record: already on the modern chrome defaults.
+ * Version 9 also needs its persisted schema-order `usageProviders` list
+ * migrated; version 10 already wrote the canonical order.
  */
-function fromSchemaOrderUsageProvidersRecord(
+function fromModernDefaultsRecord(
   stored: Record<string, unknown>,
+  usageProviders: "migrate" | "as-stored",
 ): LayoutSnapshot {
   const basePreset = isLayoutPresetId(stored.basePreset)
     ? stored.basePreset
     : DEFAULT_LAYOUT_SNAPSHOT.basePreset;
+  const arrangement = recordOrEmpty(stored.arrangement);
   return {
     basePreset,
     overrides: resolvePersistedRecordOverrides(stored.overrides, basePreset),
     arrangement: resolvePersistedArrangement(
-      withMigratedUsageProviders(recordOrEmpty(stored.arrangement)),
+      usageProviders === "migrate"
+        ? withMigratedUsageProviders(arrangement)
+        : arrangement,
     ),
   };
 }
@@ -467,7 +554,7 @@ function recordOrEmpty(value: unknown): Record<string, unknown> {
 }
 
 /**
- * The rail's per-panel Hide/Show as the nine rail regions' tri-state `shown`
+ * The rail's per-panel Hide/Show as the rail regions' tri-state `shown`
  * (L-61). An absent entry is `auto`, which is the default, so it carries
  * nothing and the resolver drops it.
  */

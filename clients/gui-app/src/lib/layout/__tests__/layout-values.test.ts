@@ -37,6 +37,21 @@ describe("HideableRegionId (checked indirectly, since it is a compile-time type)
 });
 
 describe("what each preset ships", () => {
+  it("shows Bots, Threads and Skills in every preset and round-trips a hidden override", () => {
+    for (const preset of Object.values(PRESET_VALUES)) {
+      expect(preset.railBots).toEqual({ shown: "shown" });
+      expect(preset.railThreads).toEqual({ shown: "shown" });
+      expect(preset.railSkills).toEqual({ shown: "shown" });
+    }
+
+    expect(
+      resolvePersistedRecordOverrides(
+        { railThreads: { shown: "hidden" } },
+        "default",
+      ).railThreads,
+    ).toEqual({ shown: "hidden" });
+  });
+
   it("ships Slider on Default and Compact, and List on Detailed", () => {
     expect(PRESET_VALUES.default.model.reasoningControl).toBe("slider");
     expect(PRESET_VALUES.compact.model.reasoningControl).toBe("slider");

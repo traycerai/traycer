@@ -55,6 +55,9 @@ describe("epic left panel registry", () => {
   it("keeps chats as the default first panel", () => {
     expect(LEFT_PANEL_DEFINITIONS.map((entry) => entry.id)).toEqual([
       "chats",
+      "bots",
+      "threads",
+      "skills",
       "terminals",
       "browsers",
       "simulators",
@@ -74,7 +77,10 @@ describe("epic left panel registry", () => {
     // until a real backend RPC lands. They are intentionally excluded
     // from the always-visible set.
     const alwaysVisiblePanelIds: ReadonlyArray<LeftPanelId> = [
+      "bots",
       "chats",
+      "threads",
+      "skills",
       "terminals",
       "browsers",
       "artifacts",
