@@ -306,9 +306,10 @@ it.each(acknowledgedPrefixCases())(
     await rig.poolAnswers(72, undefined);
     await rig.poolLeaves();
     const bridge = interceptCarry(rig.artifactId, "forward");
-    await rig.computerSeeds({ paragraphs: saved, position: 71 });
+    await rig.computerSeeds({ paragraphs, position: 71 });
     expect(rig.snapshot().held).not.toBeNull();
     await rig.type(edits.append(localIndex, "local"));
+    await rig.computerEdits(edits.append(localIndex, "saved"), 72, "now");
 
     const peer = new Y.Doc();
     onTestFinished(() => peer.destroy());

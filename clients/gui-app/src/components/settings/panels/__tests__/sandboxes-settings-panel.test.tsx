@@ -290,6 +290,7 @@ vi.mock("@/hooks/host/use-composer-surface-host-pin", () => ({
 }));
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "laptop",
+  useDerivedEffectiveHostId: () => "laptop",
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () =>
@@ -297,9 +298,6 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 }));
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: () => mocks.entry,
-}));
-vi.mock("@/hooks/sandboxes/use-sandbox-control-unavailable-reason", () => ({
-  useSandboxControlUnavailableReason: () => null,
 }));
 vi.mock(
   "@/hooks/sandboxes/use-sandbox-session-report",

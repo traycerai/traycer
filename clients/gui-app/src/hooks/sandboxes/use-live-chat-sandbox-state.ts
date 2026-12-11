@@ -9,7 +9,6 @@ import {
   sandboxListQueryOptions,
   useSandboxList,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
-import { useSandboxControlUnavailableReason } from "@/hooks/sandboxes/use-sandbox-control-unavailable-reason";
 import type { ChatSandboxState } from "@/lib/sandboxes/chat-sandbox-state";
 import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -140,13 +139,12 @@ function useSandboxLifecycleRead(
   const auth = binding === null ? null : binding.auth;
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const signedIn = useAuthStore((state) => state.status === "signed-in");
-  const available = useSandboxControlUnavailableReason() === null;
   const queryClient = useQueryClient();
   const revision = useLifecycleRevision({ ...activity, auth, userId }, atRest);
   const [completedRevision, setCompletedRevision] = useState(0);
   const directory = binding === null ? null : binding.directory;
   useEffect(() => {
-    if (revision === 0 || auth === null || !signedIn || !available) return;
+    if (revision === 0 || auth === null || !signedIn) return;
     let active = true;
     const isActive = (): boolean => active;
     const refresh = async (): Promise<void> => {
@@ -192,7 +190,7 @@ function useSandboxLifecycleRead(
     return () => {
       active = false;
     };
-  }, [auth, userId, revision, directory, queryClient, signedIn, available]);
+  }, [auth, userId, revision, directory, queryClient, signedIn]);
 
-  return auth !== null && signedIn && available && completedRevision < revision;
+  return auth !== null && signedIn && completedRevision < revision;
 }

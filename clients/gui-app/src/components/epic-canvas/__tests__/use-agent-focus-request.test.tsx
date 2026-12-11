@@ -54,6 +54,7 @@ import {
   readChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { readChatTileSurfaceOwner } from "@/lib/chats/chat-tile-surface-owner";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
@@ -189,8 +190,11 @@ vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
   useEpicSessionHostClient: () => mocks.client,
 }));
 
+// The peer the task's canvas is on: a computer, unless a test puts the cloud there.
+const canvasHost = vi.hoisted(() => ({ id: "host-1" }));
+
 vi.mock("@/components/epic-canvas/hooks/use-canvas-host-id", () => ({
-  useCanvasHostId: () => "host-1",
+  useCanvasHostId: () => canvasHost.id,
 }));
 
 const noopStreamClientFactory: EpicStreamClientFactory = () => ({
@@ -462,6 +466,14 @@ function heldInstances(): string[] {
 let queryClient: QueryClient;
 const toastError = vi.spyOn(toast, "error");
 
+/** The label of the action on the latest error toast, or `null` when it has none. */
+function lastToastActionLabel(): string | null {
+  const action = toastError.mock.calls.at(-1)?.[1]?.action;
+  if (typeof action !== "object" || action === null || !("label" in action))
+    return null;
+  return typeof action.label === "string" ? action.label : null;
+}
+
 function mount(props: RouteProps): void {
   mountWith(props, () => undefined);
 }
@@ -550,6 +562,8 @@ afterEach(() => {
   serving.witness = null;
   serving.entry = null;
   serving.pool = false;
+  canvasHost.id = HOST_ID;
+  useAddHostDialogStore.getState().closeDialog();
   mocks.request.mockReset();
   resetNegotiatedManifests();
   resetNegotiatedStreamVersions();
@@ -1101,6 +1115,54 @@ describe("a route whose session peer's handshake may or may not state the resolv
     expect(toastError).toHaveBeenCalledTimes(1);
   });
 
+  it("offers a computer, not an old one, when Traycer cloud states no resolver", async () => {
+    canvasHost.id = POOL_HOST_ID;
+    recordNegotiatedHostMethods(POOL_HOST_ID, ["epic.listTasks"]);
+    answerWith(agentAnswer({ taskId: TASK_ID }));
+
+    mount(route);
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith(
+        "Connect a computer to look up this agent.",
+        expect.anything(),
+      );
+      expect(lastToastActionLabel()).toBe("Connect a computer");
+    });
+    expect(toastError).not.toHaveBeenCalledWith(
+      "This computer can’t look up this agent.",
+      expect.anything(),
+    );
+    expect(mocks.request).not.toHaveBeenCalled();
+  });
+
+  it.each(["E_HOST_UNSUPPORTED", "E_COMPUTER_NEEDED"] as const)(
+    "offers a computer when Traycer cloud refuses the lookup with %s",
+    async (code) => {
+      canvasHost.id = POOL_HOST_ID;
+      recordNegotiatedHostMethods(POOL_HOST_ID, ["agent.resolveReference"]);
+      mocks.request.mockRejectedValue(
+        new HostRpcError({
+          code,
+          message: "refused",
+          requestId: "req-1",
+          method: "agent.resolveReference",
+          fatalDetails: null,
+        }),
+      );
+
+      mount(route);
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith(
+          "Connect a computer to look up this agent.",
+          expect.anything(),
+        );
+        expect(lastToastActionLabel()).toBe("Connect a computer");
+      });
+    },
+  );
+
   it("waits, not asking and saying nothing, while no handshake has arrived; asks once it states the resolver", async () => {
     resetNegotiatedManifests();
     answerWith(agentAnswer({ taskId: TASK_ID }));
@@ -1209,7 +1271,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
     serving.pool = true;
     const client = new FakeStreamClient(true);
     serving.witness = new PoolChatServingWitness();
-    serving.witness.setStreamClient(client);
+    serving.witness.setStreamClient(client, null);
     // What a chat.subscribe on each peer negotiates, from its stream handshake.
     for (const [hostId, minor] of [
       [HOST_ID, minors.owner],
@@ -1381,7 +1443,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
     it("stays asking, with no notice, with no stream client to open one on, until one is given; then settles from that stream's outcome", async () => {
       const client = serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
       const release = earlierHolderEndedUnserved(client);
-      serving.witness?.setStreamClient(null);
+      serving.witness?.setStreamClient(null, null);
       answerWith(agentAnswer({ taskId: TASK_ID }));
 
       mount(route);
@@ -1399,7 +1461,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
 
       const next = new FakeStreamClient(true);
       act(() => {
-        serving.witness?.setStreamClient(next);
+        serving.witness?.setStreamClient(next, null);
       });
       await waitFor(() => {
         expect(next.sessions).toHaveLength(1);

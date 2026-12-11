@@ -16,7 +16,10 @@ import {
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import { isTeamSandboxHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-rpc-routing";
-import { useChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
+import {
+  useChatOwnerPoolState,
+  type ChatOwnerPoolState,
+} from "@/lib/chats/chat-owner-pool-state";
 import { SandboxSetupTaskTranscript } from "@/components/sandbox-setup/sandbox-setup-task-transcript";
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
 import { ComposerDropPane } from "@/components/chat/composer/composer-drop-pane";
@@ -59,6 +62,11 @@ import {
   ChatSandboxLineContext,
   ChatStateLineContext,
 } from "./chat-state-line";
+import {
+  ChatTileCompositionContext,
+  reportChatTileComposing,
+  useChatTileComposition,
+} from "@/components/chat/composer/composer-composition";
 import { ChatSandboxFooter } from "@/components/chat/chat-sandbox-footer";
 import { reportSentChatMessage } from "@/components/share-on-x/sent-messages";
 import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
@@ -336,6 +344,13 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { describeCloudChatRefusal } from "@/lib/chats/cloud-chat-refusal";
 import { useHostBinding, useOptionalHostClient } from "@/lib/host";
+import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import {
+  ChatTileSessionContext,
+  type ChatTileSessionValue,
+} from "@/components/chat/chat-tile-session-context";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import {
@@ -818,11 +833,27 @@ function useTagMatchedChatTile(input: {
   ]);
 }
 
+/**
+ * The owner routing the tile's session binding acts on. A word being composed
+ * in the message box keeps the session the box is in: routing to another
+ * session (the owner lost, Traycer cloud's session not yet answered) removes
+ * the editor, and the word with it, so the routing stands still until the
+ * word is in the draft.
+ */
+function useRoutingHeldWhileComposing(
+  ownerPoolState: ChatOwnerPoolState,
+  composing: boolean,
+): ChatOwnerPoolState {
+  const [routed, setRouted] = useState(ownerPoolState);
+  if (!composing && routed !== ownerPoolState) setRouted(ownerPoolState);
+  return routed;
+}
+
 function useChatTileTranscript(
   node: EpicNodeRef,
   servingKey: ChatServingKey,
   canOpen: boolean,
-  parked: boolean,
+  tile: { readonly parked: boolean; readonly composing: boolean },
 ) {
   const { hostId, chatId } = servingKey;
   const {
@@ -832,6 +863,10 @@ function useChatTileTranscript(
     ownerPoolState,
     sessionOwnerUserId,
   } = useChatTileOwnerScope(node, servingKey);
+  const routedPoolState = useRoutingHeldWhileComposing(
+    ownerPoolState,
+    tile.composing,
+  );
   // A chat whose folded create this renderer saw land needs no record: the
   // host answered only once the chat was committed, so the subscribe-first
   // race the record gate closes cannot occur. The marker stands in only until
@@ -842,13 +877,12 @@ function useChatTileTranscript(
     if (canOpen && createLanded)
       retireInitialChatLanded(hostId, epicId, chatId);
   }, [canOpen, createLanded, hostId, epicId, chatId]);
-  const enabled =
-    !parked && (canOpen || createLanded || ownerPoolState !== "legacy");
   const binding = useChatTileSessionBinding(chatId, hostId, {
-    enabled,
+    enabled:
+      !tile.parked && (canOpen || createLanded || routedPoolState !== "legacy"),
     instanceId: node.instanceId,
     ownerUserId: sessionOwnerUserId,
-    ownerPoolState,
+    ownerPoolState: routedPoolState,
   });
   const handle = binding?.handle ?? null;
   // The selected live binding alone can adopt an open recovery attempt.
@@ -894,7 +928,14 @@ function useChatTileTranscript(
     ),
     () => handle?.store.getState().poolChatIdentityMismatch === true,
   );
-  return { handle, servingHostId, eviction, snapshotLoaded, identityMismatch };
+  return {
+    handle,
+    address: binding?.address ?? null,
+    servingHostId,
+    eviction,
+    snapshotLoaded,
+    identityMismatch,
+  };
 }
 
 /**
@@ -1087,13 +1128,34 @@ function LiveChatTile(props: ChatTileProps) {
   // render, immediately after the disposal.
   const epicParked = useEpicParked(epicId);
   const servingKey = { hostId: tabHostId, epicId, chatId: node.id };
-  const { handle, servingHostId, eviction, snapshotLoaded, identityMismatch } =
-    useChatTileTranscript(
-      node,
-      servingKey,
-      chatRecord !== null || isCrossHostOpen || recordlessEvidence,
-      epicParked,
-    );
+  // Held here, above the session routing, so a word being composed keeps the
+  // session its box is in, and reported to the tab body, which holds its swap
+  // to the published copy.
+  const composition = useChatTileComposition();
+  useEffect(() => {
+    reportChatTileComposing(node.instanceId, composition.composing);
+    return () => {
+      reportChatTileComposing(node.instanceId, false);
+    };
+  }, [node.instanceId, composition.composing]);
+  const {
+    handle,
+    address,
+    servingHostId,
+    eviction,
+    snapshotLoaded,
+    identityMismatch,
+  } = useChatTileTranscript(
+    node,
+    servingKey,
+    chatRecord !== null || isCrossHostOpen || recordlessEvidence,
+    { parked: epicParked, composing: composition.composing },
+  );
+  // The session this tile acquired, for the transcript's own readers of it.
+  const tileSession = useMemo<ChatTileSessionValue | null>(
+    () => (address === null ? null : { epicId, address, hostId: tabHostId }),
+    [address, epicId, tabHostId],
+  );
   // After the transcript's serving read has its own retain: a click that
   // placed this tile parked the serving state its open was decided on until
   // now.
@@ -1302,21 +1364,25 @@ function LiveChatTile(props: ChatTileProps) {
             <ChatStateLineContext value={stateLine}>
               <PaneActivationFocusIntentContext value={loadFocusHold.intent}>
                 <ChatLoadAutofocusContext value={loadFocusHold.loadAutofocus}>
-                  <ChatTileSessionView
-                    titleOwner={titleOwner}
-                    handle={handle}
-                    node={node}
-                    viewTabId={viewTabId}
-                    tileId={props.tileId}
-                    isActive={isActive}
-                    currentEpicId={epicId}
-                    ownerHostId={tabHostId}
-                    restingSandbox={wakeOf(sandbox)}
-                    evictedSend={evictedSend}
-                    readOnlyNotice={readOnlyNotice}
-                    isLiveSession
-                    preContent={preContentFrame}
-                  />
+                  <ChatTileSessionContext value={tileSession}>
+                    <ChatTileCompositionContext value={composition}>
+                      <ChatTileSessionView
+                        titleOwner={titleOwner}
+                        handle={handle}
+                        node={node}
+                        viewTabId={viewTabId}
+                        tileId={props.tileId}
+                        isActive={isActive}
+                        currentEpicId={epicId}
+                        ownerHostId={tabHostId}
+                        restingSandbox={wakeOf(sandbox)}
+                        evictedSend={evictedSend}
+                        readOnlyNotice={readOnlyNotice}
+                        isLiveSession
+                        preContent={preContentFrame}
+                      />
+                    </ChatTileCompositionContext>
+                  </ChatTileSessionContext>
                 </ChatLoadAutofocusContext>
               </PaneActivationFocusIntentContext>
             </ChatStateLineContext>
@@ -1917,6 +1983,66 @@ function checkedHostLocatedOrdinal(
     : null;
 }
 
+/**
+ * Chat image and file byte reads are scoped once per tile, rather than per
+ * rendered image: resolving the routed client is a directory-query
+ * subscription, and a transcript can hold a hundred thumbnails. The scope
+ * covers the transcript AND the composer/lower surfaces below it.
+ *
+ * Its peer is the one serving this session's transcript, so text and
+ * attachments come from one peer: the chat's computer while it is live,
+ * Traycer cloud while the chat is at rest, its computer is offline or its
+ * computer evicted it. Whether the bound host is out of reach is read here
+ * once, for every row that would ask the computer itself. Answers stay keyed by
+ * the tile's bound host, so a
+ * rendered image keeps its bytes when the serving peer changes. The peer's
+ * BUILD, not just its id, goes with it: a peer can be upgraded in place under
+ * the same id, and the attachment fetcher remembers its "predates
+ * `epic.readChatAttachment`" verdict per build so the upgrade re-probes.
+ */
+function useChatTileAttachmentScope(input: {
+  readonly servingHostId: string | undefined;
+  readonly tabHostId: string;
+  readonly tabHostClient: HostClient<HostRpcRegistry> | null;
+  readonly epicId: string;
+  readonly chatId: string;
+}): ChatAttachmentScopeValue {
+  const { tabHostId, tabHostClient, epicId, chatId } = input;
+  const servingHostId = input.servingHostId ?? tabHostId;
+  const binding = useHostBinding();
+  const client = useMemo(
+    () =>
+      servingHostId === tabHostId
+        ? tabHostClient
+        : resolveNamedHostClient(binding, servingHostId),
+    [binding, servingHostId, tabHostClient, tabHostId],
+  );
+  const hostVersion = useHostDirectoryEntry(servingHostId)?.version ?? null;
+  const tabHostUnreachable =
+    useHostReachability(tabHostId).status === "unreachable";
+  const computerOutOfReach = tabHostId === POOL_HOST_ID || tabHostUnreachable;
+  return useMemo(
+    () => ({
+      epicId,
+      chatId,
+      hostId: tabHostId,
+      servingHostId,
+      computerOutOfReach,
+      hostVersion,
+      client,
+    }),
+    [
+      chatId,
+      client,
+      computerOutOfReach,
+      epicId,
+      hostVersion,
+      servingHostId,
+      tabHostId,
+    ],
+  );
+}
+
 function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   const {
     blockId: composerHighlightBlockId,
@@ -1987,16 +2113,9 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     (s) => chatActivityIndicator(s) === "turn",
   );
   const hostId = useTabHostId();
-  // Chat image byte reads are scoped here, once per tile, rather than per
-  // rendered image: resolving the routed client is a directory-query
-  // subscription, and a transcript can hold a hundred thumbnails. Covers the
-  // transcript AND the composer/lower surfaces below.
-  const attachmentHostClient = useTabHostClient();
   // The BUILD, not just the id: a host can be upgraded in place under the same
-  // `hostId`, and the attachment fetcher remembers its "predates
-  // `epic.readChatAttachment`" verdict per build so the upgrade re-probes.
-  const attachmentHostEntry = useHostDirectoryEntry(hostId);
-  const attachmentHostVersion = attachmentHostEntry?.version ?? null;
+  // `hostId`, and a verdict keyed by it retires on the upgrade.
+  const hostVersion = useHostDirectoryEntry(hostId)?.version ?? null;
   // What this live open learned about its host, for the sidebar's and the
   // canvas's NEXT open decision: a `HOST_OLDER_THAN_DATA` close means every
   // chat in this epic is unreadable on this host build, so their rows route
@@ -2005,29 +2124,23 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   useRecordHostOlderThanDataRefusal({
     hostId,
     epicId: view.currentEpicId,
-    hostVersion: attachmentHostVersion,
+    hostVersion,
     fatalCloseCode: view.fatalClose?.code ?? null,
     snapshotLoaded: view.snapshotLoaded,
     isLiveSession: props.isLiveSession,
     servingHostId: viewHandle.servingHostId,
     retry: view.onChatRetry,
   });
-  const attachmentScope = useMemo<ChatAttachmentScopeValue>(
-    () => ({
-      epicId: view.currentEpicId,
-      chatId: view.node.id,
-      hostId,
-      hostVersion: attachmentHostVersion,
-      client: attachmentHostClient,
-    }),
-    [
-      attachmentHostClient,
-      attachmentHostVersion,
-      hostId,
-      view.currentEpicId,
-      view.node.id,
-    ],
-  );
+  // The tile's one routed client, resolved once: resolving it is a
+  // directory-query subscription.
+  const tabHostClient = useTabHostClient();
+  const attachmentScope = useChatTileAttachmentScope({
+    servingHostId: viewHandle.servingHostId,
+    tabHostId: hostId,
+    tabHostClient,
+    epicId: view.currentEpicId,
+    chatId: view.node.id,
+  });
   const systemOverlayActive = useAnySystemOverlayActive();
   const { openTile } = useEpicTileNavigation();
   const [backgroundScrollRequest, setBackgroundScrollRequest] =
@@ -2277,7 +2390,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   const { ordinal: hostLocatedOrdinal, poolStream } = useChatTileLocate({
     handle: viewHandle,
     tileInstanceId: view.node.instanceId,
-    ownerClient: attachmentHostClient,
+    ownerClient: tabHostClient,
     target: hostLocatorTarget,
     epoch: view.transcriptWindow?.epoch ?? 0,
   });
@@ -2793,7 +2906,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                             // The tile's one routed client, already resolved above
                             // for attachments. Re-resolving it would add a second
                             // directory-query subscription for the same answer.
-                            client={attachmentHostClient}
+                            client={tabHostClient}
                           />
                           <QueuedMessageStagesContext
                             value={view.lower.queueStages}

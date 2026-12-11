@@ -511,6 +511,7 @@ describe("CanvasTweaksSection", () => {
     render(
       <CanvasTweaksSection
         properties={properties}
+        disabled={false}
         pending={options.pending}
         message={options.message}
         onCommit={options.onCommit}

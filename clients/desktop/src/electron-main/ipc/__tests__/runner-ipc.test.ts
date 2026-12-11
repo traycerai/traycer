@@ -4958,6 +4958,7 @@ exit 1
             effectiveHostId: null,
             previousEffectiveHostId: null,
             servingPeer: null,
+            previousServingPeer: null,
             noPeerPresentation: null,
             fleetMembership: {
               accountId: signedIn.profile?.userId,

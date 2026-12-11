@@ -1,3 +1,4 @@
+import { useServedByCloud } from "@/lib/host/serving-decision";
 import { useCallback } from "react";
 import {
   useHostScopeFor,
@@ -48,11 +49,13 @@ export function useWatchHostScope(): WatchHostScope {
   const scopedHostName = useWatchHostStore((state) => state.scopedHostName);
   const setScopedHostId = useWatchHostStore((state) => state.setScopedHostId);
   const selectHost = useWatchHostStore((state) => state.selectHost);
+  // On Traycer cloud with no pick there is no computer to watch, and the
+  // first listed one may be off: name none rather than a stranger.
+  const servedByCloud = useServedByCloud();
   const scope = useHostScopeFor({
     scopedHostId,
     setScopedHostId,
-    defaultsToFirstHost: true,
-    offlineReadsAway: false,
+    defaultsToFirstHost: !servedByCloud,
   });
   const setHostId = useCallback(
     (hostId: string) => {

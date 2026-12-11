@@ -18,18 +18,6 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => null,
 }));
-// Why this build cannot reach the sandbox control plane, or null. Only the
-// one reader of it is replaced: the rest of the module stays real.
-const control = vi.hoisted(() => ({
-  unavailableReason: null as string | null,
-}));
-vi.mock("@/providers/use-runner-host", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/providers/use-runner-host")>()),
-  useRunnerHostOrNull: () =>
-    control.unavailableReason === null
-      ? null
-      : { sandboxControlUnavailableReason: control.unavailableReason },
-}));
 vi.mock("@/lib/sandboxes/sandbox-wake", () => ({
   wakeSandboxOnPick: vi.fn(),
 }));
@@ -57,7 +45,6 @@ const onSelect = vi.fn<(hostId: string) => void>();
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
-  control.unavailableReason = null;
   useAuthStore.setState({ status: "signed-out" });
 });
 

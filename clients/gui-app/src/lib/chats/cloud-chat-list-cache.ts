@@ -10,6 +10,7 @@ import {
   filterDeletedCloudChats,
   useCloudChatDeletions,
 } from "@/lib/chats/cloud-chat-deletions";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 /**
  * The `epic.listCloudChats` answer, read WITHOUT a React observer.
@@ -141,7 +142,7 @@ export function readCloudKnownChatIds(
   );
   if (state === undefined) return null;
   if (state.status === "error") {
-    return state.error?.code === "E_HOST_UNSUPPORTED"
+    return state.error !== null && isUnservedMethodCode(state.error.code)
       ? EMPTY_CHAT_ID_SET
       : null;
   }

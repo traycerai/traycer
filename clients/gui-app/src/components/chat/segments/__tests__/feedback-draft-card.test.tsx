@@ -22,6 +22,7 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import type { ChatFeedbackDraftDecideResponse } from "@traycer/protocol/host/chat/feedback-draft";
 import type { ToolCallFeedbackDraftStamp } from "@traycer/protocol/persistence/epic/content-blocks";
+import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
 import {
   ChatAttachmentScopeContext,
   type ChatAttachmentScopeValue,
@@ -87,6 +88,8 @@ const SCOPE: ChatAttachmentScopeValue = {
   epicId: "epic-1",
   chatId: "chat-1",
   hostId: "host-1",
+  servingHostId: "host-1",
+  computerOutOfReach: false,
   hostVersion: null,
   client: null,
 };
@@ -140,11 +143,18 @@ function cardTree(
   draft: ToolCallFeedbackDraftStamp,
   scope: ChatAttachmentScopeValue | null,
 ): ReactNode {
+  // A chat tile provides both: the session it acquired, and the scope.
+  const session =
+    scope === null
+      ? null
+      : { epicId: scope.epicId, address: scope.chatId, hostId: scope.hostId };
   const wrap = (children: ReactNode): ReactNode => (
     <QueryClientProvider client={queryClient}>
-      <ChatAttachmentScopeContext.Provider value={scope}>
-        {children}
-      </ChatAttachmentScopeContext.Provider>
+      <ChatTileSessionContext value={session}>
+        <ChatAttachmentScopeContext.Provider value={scope}>
+          {children}
+        </ChatAttachmentScopeContext.Provider>
+      </ChatTileSessionContext>
     </QueryClientProvider>
   );
   return wrap(
@@ -335,6 +345,24 @@ describe("FeedbackDraftCard", () => {
     expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
   });
 
+  it("ends a failed send's reason with one period when the host's reason already ends in one", () => {
+    renderCard(
+      {
+        ...PENDING,
+        state: "failed",
+        decidedAt: 5,
+        failureReason: "Feedback reporting is not configured on this host.",
+      },
+      SCOPE,
+    );
+
+    expect(
+      screen.getByText(
+        "Not sent: Feedback reporting is not configured on this host. You can try again.",
+      ),
+    ).toBeTruthy();
+  });
+
   it("holds Send and Skip while a decision on the draft is out from elsewhere", async () => {
     renderCard(PENDING, SCOPE);
     void decideCardDraft(new Promise(() => {}));
@@ -401,6 +429,7 @@ describe("FeedbackDraftView diagnostics preview", () => {
             },
             client: null,
             readOnly,
+            held: null,
             isPending: false,
             decide: vi.fn(),
           }}

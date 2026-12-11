@@ -1,4 +1,6 @@
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import { isLeaseServing } from "@/lib/host/owner-gone-write-routing";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { hostLabelAtSentenceStart } from "@/hooks/agent/use-host-reachability";
@@ -91,11 +93,25 @@ export function hostRowDemotion(input: {
 
 /**
  * A remote computer the HOSTS list shows offline: the row's own verdict, with
- * no version folded in, which `deriveHostScopeStatus` reads as away on a
- * surface that asks it to.
+ * no version folded in. {@link hostReadsAway} adds the lease.
  */
-export function hostListedOffline(host: HostScopeOption): boolean {
+function hostListedOffline(host: HostScopeOption): boolean {
   return !host.isLocalMachine && host.health.state === "offline";
+}
+
+/**
+ * A remote computer reads away: the HOSTS list shows it offline, and this app
+ * holds no lease that shows it serving (`isLeaseServing`). The lease clause
+ * keeps a computer this app is connected to from reading away on a stale
+ * registry row. The relay fuse's grace keeps such an entry dialable for
+ * hours, but that is the transport's recovery dial, not evidence the computer
+ * is there. One rule for every scope and the Environment dropdown's rows.
+ */
+export function hostReadsAway(
+  host: HostScopeOption,
+  lease: HostLeaseSnapshot | null,
+): boolean {
+  return hostListedOffline(host) && (lease === null || !isLeaseServing(lease));
 }
 
 /** The notice for a picked host that left the account. */
@@ -214,8 +230,7 @@ export function deriveHostScopeStatus(input: {
   readonly hasRequestAuthority: boolean;
   readonly listsResolved: boolean;
   /**
-   * The surface reads a remote computer the HOSTS list shows offline as away
-   * (`HostScopeSelection.offlineReadsAway`); `false` for every other surface.
+   * {@link hostReadsAway}: away, whichever surface reads it.
    */
   readonly listedOffline: boolean;
 }): HostScopeStatus {

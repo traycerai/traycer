@@ -140,7 +140,7 @@ const POOL_SNAPSHOT: EpicStatusSnapshotFrame = parseStatusSnapshot({
   hasBinaryPayload: false,
 });
 const UNKNOWN_COMMENT_NOTICE =
-  "No reply came back from the Traycer host, so this may or may not have gone through.";
+  "No reply came back, so this may or may not have gone through.";
 function routePresenceFeed(hostId: string | null): void {
   presenceHostRouting.localHostId = hostId;
   presenceHostRouting.servingHostId = hostId;

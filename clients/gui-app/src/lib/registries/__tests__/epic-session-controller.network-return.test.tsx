@@ -18,6 +18,18 @@ import {
   type WaitRig,
   type WaitRigComputer,
 } from "@/lib/registries/test-support/epic-session-wait-rig";
+import { HOST_STARTING_BUDGET_MS } from "@traycer-clients/shared/host-selection/selection-authority-engine";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { openTestEpicTab } from "@/lib/registries/test-support/epic-session-controller-test-support";
+import {
+  assertPoolTaskLanes,
+  COMPLETE_TEST_LANE_MANIFEST,
+  installPoolTaskTransportSpy,
+} from "@/lib/registries/test-support/epic-session-pool-test-support";
+import { seedLanes } from "@/lib/registries/test-support/pool-task-tab-fixture";
 import {
   createNetworkWait,
   expectEndedOnComputer,
@@ -238,5 +250,170 @@ describe("the window's network breaks during a planned return", () => {
         true,
       );
     });
+  });
+});
+
+describe("a window on a computer that loses its serving peer", () => {
+  useWaitRigHooks();
+  const EPIC = "epic-computer-gone";
+  const TAB = "tab-computer-gone";
+
+  /** The window shows computer A's session; nothing else is scripted yet. */
+  async function openOnComputer(pool: "ready" | "offline" | "disabled") {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        { hostId: "host-a", kind: "remote", teamOwned: false, route: "relay" },
+      ],
+      readyComputers: ["host-a"],
+      pool,
+    });
+    const controller = getEpicSessionController();
+    const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
+    openTestEpicTab(TAB, EPIC, "Computer gone");
+    controller.attachSurface(EPIC, TAB);
+    await waitFor(() => expect(spy.sessions).toHaveLength(1));
+    seedLanes(spy.sessions.at(0), "outgoing-epoch", "Computer gone");
+    await waitFor(() =>
+      expect(controller.readTabSnapshot(EPIC, TAB).presentation.kind).toBe(
+        "ready",
+      ),
+    );
+    const registry = __getOpenEpicRegistryForTests();
+    return {
+      authority,
+      controller,
+      spy,
+      registry,
+      displayed: registry.peek(EPIC),
+    };
+  }
+
+  it("keeps the displayed session behind `establishing` while no server serves, whether the authority reads connecting or offline", async () => {
+    const { authority, controller, registry, displayed } =
+      await openOnComputer("offline");
+    const seen: string[] = [];
+    const stop = controller.subscribe(() => {
+      seen.push(controller.readTabSnapshot(EPIC, TAB).presentation.kind);
+    });
+
+    act(() => {
+      authority.goCold("host-a");
+    });
+    expect(authority.snapshot().noPeerPresentation).toBe("connecting");
+    expect(controller.readTabSnapshot(EPIC, TAB).presentation).toMatchObject({
+      kind: "establishing",
+      targetHostId: null,
+    });
+    expect(registry.peek(EPIC)).toBe(displayed);
+
+    act(() => {
+      authority.advance(HOST_STARTING_BUDGET_MS);
+    });
+    expect(authority.snapshot().noPeerPresentation).toBe("offline");
+    expect(controller.readTabSnapshot(EPIC, TAB).presentation).toMatchObject({
+      kind: "establishing",
+      targetHostId: null,
+    });
+    expect(registry.peek(EPIC)).toBe(displayed);
+    stop();
+    expect(seen).not.toContain("failed");
+  });
+
+  it("fails at once when the authority presents nothing, as without Traycer cloud", async () => {
+    const { authority, controller, registry, displayed } =
+      await openOnComputer("disabled");
+
+    act(() => {
+      authority.goCold("host-a");
+    });
+    expect(authority.snapshot().noPeerPresentation).toBeNull();
+    expect(controller.readTabSnapshot(EPIC, TAB).presentation).toMatchObject({
+      kind: "failed",
+      targetHostId: null,
+    });
+    expect(registry.peek(EPIC)).toBe(displayed);
+  });
+
+  it("presents a definite refusal of the pool at once, and no attempt is pending", async () => {
+    const { authority, controller, spy } = await openOnComputer("ready");
+    act(() => {
+      authority.goCold("host-a");
+    });
+    await waitFor(() => expect(spy.sessions).toHaveLength(2));
+    const refused = spy.sessions.at(1);
+    assertPoolTaskLanes(refused, "expected the pool candidate's lanes");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    act(() =>
+      refused.status.onConnectionStatus(
+        "closed",
+        {
+          kind: "fatalError",
+          signInVerdict: null,
+          details: {
+            code: "EPIC_NOT_FOUND",
+            reason: "EPIC_NOT_FOUND",
+            retryable: false,
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+          },
+        },
+        null,
+        null,
+      ),
+    );
+
+    const presentation = controller.readTabSnapshot(EPIC, TAB).presentation;
+    expect(presentation).toMatchObject({
+      kind: "failed",
+      targetHostId: POOL_HOST_ID,
+    });
+    expect(presentation).not.toMatchObject({ successorPending: true });
+  });
+});
+
+describe("a task moves once when the person picks another computer", () => {
+  useWaitRigHooks();
+
+  it("goes from the own computer to the pick, with no session on the pool in between", async () => {
+    const epicId = "pick-while-serving";
+    const tabId = "pick-while-serving-tab";
+    const own = "host-l";
+    const pick = "host-q";
+    const controller = getEpicSessionController();
+    const registry = __getOpenEpicRegistryForTests();
+    const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        { hostId: own, kind: "local", teamOwned: false, route: "direct" },
+        { hostId: pick, kind: "remote", teamOwned: false, route: "relay" },
+      ],
+      localHostId: own,
+      readyComputers: [own],
+      authenticatedSessions: true,
+    });
+    openTestEpicTab(tabId, epicId, "Pick task");
+    controller.attachSurface(epicId, tabId);
+    setEpicSurfaceVisibility(epicId, tabId, true);
+    await waitFor(() => expect(spy.sessions).toHaveLength(1));
+    expect(registry.peek(epicId)?.hostId).toBe(own);
+
+    await authority.activate(pick);
+    expect(
+      authority.snapshot().servingPeer,
+      "the own computer serves while the pick connects",
+    ).toEqual({ kind: "computer", hostId: own });
+    expect(spy.sessions).toHaveLength(1);
+    authority.connectComputer(pick);
+    await waitFor(() => expect(spy.sessions).toHaveLength(2));
+
+    expect(authority.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: pick,
+    });
+    expect(spy.sessions, "one move, and none through the pool").toHaveLength(2);
+    setEpicSurfaceVisibility(epicId, tabId, false);
   });
 });

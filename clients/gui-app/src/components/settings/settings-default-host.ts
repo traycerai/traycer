@@ -1,38 +1,27 @@
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useMemo,
-  useState,
-} from "react";
+import { createContext, useContext, useMemo } from "react";
+import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 
 interface SettingsPageHost {
   readonly hostId: string | null;
-  readonly capture: (hostId: string) => void;
 }
 
 export const SettingsDefaultHost = createContext<SettingsPageHost | null>(null);
 
-/** The first resolved default belongs to this page for its lifetime. */
+/**
+ * The page's host is the computer that serves the app, for as long as
+ * Settings is open: when the app moves to another computer, or to Traycer
+ * cloud, the page stays and reads the one that serves now.
+ */
 export function useOpenSettingsHost(): SettingsPageHost {
-  const [hostId, setHostId] = useState<string | null>(null);
-  const capture = useCallback(
-    (id: string) => setHostId((prior) => prior ?? id),
-    [],
-  );
+  const hostId = useEffectiveHostId();
   const parent = useContext(SettingsDefaultHost);
-  const local = useMemo(() => ({ hostId, capture }), [hostId, capture]);
+  const local = useMemo(() => ({ hostId }), [hostId]);
   return parent ?? local;
 }
 
 export function useSettingsDefaultHostId(
   effectiveHostId: string | null,
 ): string | null {
-  return useContext(SettingsDefaultHost)?.hostId ?? effectiveHostId;
-}
-
-export function useSettingsDefaultHostCapture():
-  | ((hostId: string) => void)
-  | undefined {
-  return useContext(SettingsDefaultHost)?.capture;
+  const page = useContext(SettingsDefaultHost);
+  return page === null ? effectiveHostId : page.hostId;
 }

@@ -64,6 +64,7 @@ vi.mock("@/hooks/terminal/use-plain-terminal-authority", () => ({
   useHostPlainTerminalAuthority: () => ({
     capability: { status: "legacy" },
     canMutate: false,
+    query: stubHostQueryResult(undefined),
   }),
 }));
 
@@ -116,6 +117,7 @@ import {
   recordSetupTerminal,
   useSetupTerminalsStore,
 } from "@/stores/worktree/setup-terminals";
+import { stubHostQueryResult } from "@/lib/host/test-support/stub-host-query-result";
 
 function openedTerminalTile(tabId: string, sessionId: string) {
   const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];

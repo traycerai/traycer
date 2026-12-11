@@ -1,3 +1,4 @@
+import type { CreateCommentThreadVariables } from "@/hooks/comments/use-comment-thread-mutations";
 import { create } from "zustand";
 import type { CanvasSelection } from "@/components/canvas-artifact/canvas-selection-store";
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
@@ -39,6 +40,7 @@ export interface AnchoredCommentDraft {
   readonly retargeted: boolean;
   readonly generatedText?: boolean;
   readonly submitting?: boolean;
+  readonly submission?: CreateCommentThreadVariables;
 }
 interface AnchoredDraftState {
   readonly byEpicId: Readonly<Record<string, AnchoredCommentDraft | undefined>>;

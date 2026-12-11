@@ -31,6 +31,7 @@ import { createArtifactInDocForTests } from "@/stores/epics/open-epic/__tests__/
 import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { readWriteFieldBusy } from "@/hooks/epic/use-write-field-busy";
+import { mountWriteGateFleet } from "@/lib/host/test-support/write-gate-fleet";
 import { useInlineRename } from "@/hooks/ui/use-inline-rename";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
@@ -562,6 +563,51 @@ describe("useRenameCanvasTab", () => {
     ]);
     expect(mocks.artifactCalls).toEqual([]);
     unmount();
+  });
+
+  async function commitChatRename(handle: OpenedStoreForTest): Promise<string> {
+    const chatId = createArtifactInDocForTests(handle.doc, "chat", null);
+    const { result, unmount } = renderHook(() =>
+      useRenameCanvasTab(EPIC_ID, VIEW_TAB_ID),
+    );
+    await act(async () => {
+      result.current(chatTile(chatId), "New chat name");
+      await handle.flush();
+    });
+    await act(async () => {
+      await handle.flush();
+    });
+    unmount();
+    return chatId;
+  }
+
+  it("sends no chat rename on Traycer cloud when the tab's computer is off", async () => {
+    mountWriteGateFleet({
+      servedBy: "cloud",
+      computers: { [HOST_ID]: "offline" },
+    });
+    const handle = newSession();
+    mocks.handle.current = handle;
+
+    await commitChatRename(handle);
+
+    expect(mocks.chatCalls).toEqual([]);
+  });
+
+  it("sends a chat rename on Traycer cloud to a team computer that is up and not dialed", async () => {
+    mountWriteGateFleet({
+      servedBy: "cloud",
+      computers: {},
+      teamComputers: { [HOST_ID]: "connecting" },
+    });
+    const handle = newSession();
+    mocks.handle.current = handle;
+
+    const chatId = await commitChatRename(handle);
+
+    expect(mocks.chatCalls).toEqual([
+      { chatId, title: "New chat name", hostId: HOST_ID },
+    ]);
   });
 
   // Projection A: the local session's OWN registry row for this chat id,

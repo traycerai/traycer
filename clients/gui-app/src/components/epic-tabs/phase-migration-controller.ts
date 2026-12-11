@@ -14,6 +14,11 @@ export interface PhaseMigrationSnapshot {
   readonly phaseId: string;
   readonly status: PhaseMigrationStatus;
   readonly errorMessage: string | null;
+  /**
+   * The attempt failed because it runs on a computer and none serves while
+   * Traycer cloud does: no re-attempt can succeed until one does.
+   */
+  readonly computerNeeded: boolean;
 }
 
 export interface CompletedPhaseMigration {
@@ -57,6 +62,7 @@ export class PhaseMigrationController {
         phaseId,
         status: "pending",
         errorMessage: null,
+        computerNeeded: false,
         attemptId: 1,
         startedAttemptId: null,
         start,
@@ -92,6 +98,7 @@ export class PhaseMigrationController {
       ...runtime,
       status: "pending",
       errorMessage: null,
+      computerNeeded: false,
       attemptId: runtime.attemptId + 1,
       startedAttemptId: null,
     });
@@ -124,6 +131,7 @@ export class PhaseMigrationController {
         ...runtime,
         status: "error",
         errorMessage: "The migrated task could not be attached to this tab.",
+        computerNeeded: false,
       });
       this.notify();
       return;
@@ -132,6 +140,7 @@ export class PhaseMigrationController {
       ...runtime,
       status: "complete",
       errorMessage: null,
+      computerNeeded: false,
     });
     this.notify();
     const completion = { tabId, phaseId, epicId };
@@ -142,7 +151,7 @@ export class PhaseMigrationController {
     tabId: string,
     phaseId: string,
     attemptId: number,
-    message: string,
+    failure: { readonly message: string; readonly computerNeeded: boolean },
   ): void {
     const runtime = this.runtimes.get(tabId);
     if (
@@ -156,7 +165,8 @@ export class PhaseMigrationController {
     this.runtimes.set(tabId, {
       ...runtime,
       status: "error",
-      errorMessage: message,
+      errorMessage: failure.message,
+      computerNeeded: failure.computerNeeded,
     });
     this.notify();
   }

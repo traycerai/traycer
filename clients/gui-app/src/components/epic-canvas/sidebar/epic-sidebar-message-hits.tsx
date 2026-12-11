@@ -16,6 +16,7 @@
  * `epic-sidebar.tsx` and placed by the tree so it lands inside the same scroll
  * container as the rows.
  */
+import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { useCallback, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -150,6 +151,11 @@ function MessageHitsBody(props: {
   readonly renderExpansion: (target: ChatSearchExpansionTarget) => ReactNode;
 }): ReactNode {
   const { hostId, onOpen, renderExpansion, status } = props;
+  if (status.kind === "computer-needed") {
+    return (
+      <ComputerNeededState testId="epic-sidebar-message-hits-computer-needed" />
+    );
+  }
   if (status.kind === "loading") {
     return (
       <div className="flex px-3 py-1.5">

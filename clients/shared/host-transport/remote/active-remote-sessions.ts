@@ -119,9 +119,6 @@ export interface RemoteSessionIdentity {
 }
 
 interface CacheEntry {
-  parkRetained: boolean;
-  endParkObservation: (() => void) | null;
-  closeAfterPark: (() => void) | null;
   readonly session: IRemoteSession<
     VersionedRpcRegistry,
     VersionedStreamRpcRegistry
@@ -282,45 +279,6 @@ const KEY_SEPARATOR = "\u0000";
 
 const entriesByKey = new Map<string, CacheEntry>();
 
-/** Only extends the ordinary linger of a matching, already parked socket. */
-export function refreshReturnParks(
-  classify: (identity: RemoteSessionIdentity) => "departed" | "serving" | null,
-): void {
-  for (const entry of entriesByKey.values()) {
-    const use =
-      entry.superseded || entry.identity.authRecovery !== "revalidate"
-        ? null
-        : classify(entry.identity);
-    const release = (): void => {
-      entry.endParkObservation?.();
-      entry.endParkObservation = null;
-      entry.parkRetained = false;
-      const close = entry.closeAfterPark;
-      entry.closeAfterPark = null;
-      close?.();
-    };
-    if (use === "departed") {
-      entry.endParkObservation ??=
-        entry.session.observeRelayPark?.((parked) => {
-          entry.parkRetained = parked;
-          if (!parked) entry.closeAfterPark?.();
-        }) ?? null;
-    } else if (entry.endParkObservation !== null) {
-      // The return event precedes React acquiring the newly serving stream.
-      // Keep retry guarded during that handoff, even after ordinary linger.
-      if (
-        use === "serving" &&
-        entry.closeAfterPark !== null &&
-        entry.session.isReady()
-      ) {
-        entry.lingerTimer ??= setTimeout(release, REMOTE_SESSION_LINGER_MS);
-      } else {
-        release();
-      }
-    }
-  }
-}
-
 /**
  * The map key, and nothing else: every consumer that needs an identity FIELD
  * back reads `CacheEntry.identity` instead of parsing this string, so fields
@@ -411,9 +369,6 @@ export function acquireRemoteSession<
       () => entry !== undefined && !entry.superseded && entry.refCount > 0,
     );
     const created: CacheEntry = {
-      parkRetained: false,
-      endParkObservation: null,
-      closeAfterPark: null,
       session,
       identity,
       proactiveWakeEligible: policy.proactiveWakeEligible,
@@ -432,10 +387,7 @@ export function acquireRemoteSession<
     const offRecovered = session.subscribeAvailabilityRecovered(
       notifyReadinessChanged,
     );
-    const offClosed = session.onClosed(() => {
-      created.closeAfterPark?.();
-      notifyReadinessChanged();
-    });
+    const offClosed = session.onClosed(notifyReadinessChanged);
     // The DOWN edge, and the reason this trio is not a pair. Both wirings
     // above point UP - a session becoming ready, and a session dying - so a
     // relay `host_detached` or a drop into `reconnecting` flipped
@@ -474,7 +426,6 @@ export function acquireRemoteSession<
     clearTimeout(entry.lingerTimer);
     entry.lingerTimer = null;
   }
-  entry.closeAfterPark = null;
   entry.refCount += 1;
   if (entry.refCount === 1) {
     // BORROWABILITY changed (0 -> 1 consumers, and any linger just cancelled):
@@ -556,7 +507,8 @@ export function acquireRemoteSession<
     // outstanding status-poll borrow (`borrowCount`) is deliberately not
     // consulted. The teardown clock therefore starts when the last real
     // consumer let go, never when a poller did.
-    const closeIdle = (): void => {
+    entry.lingerTimer = setTimeout(() => {
+      entry.lingerTimer = null;
       // Superseded (evicted after a fatal, then re-created) or re-acquired
       // entries are not this timer's to tear down.
       if (entriesByKey.get(key) !== entry || entry.refCount > 0) {
@@ -566,11 +518,6 @@ export function acquireRemoteSession<
       entry.disposeReadinessWiring();
       entry.session.close();
       notifyReadinessChanged();
-    };
-    entry.lingerTimer = setTimeout(() => {
-      entry.lingerTimer = null;
-      if (!entry.parkRetained || entry.session.isClosed()) closeIdle();
-      else entry.closeAfterPark = closeIdle;
     }, REMOTE_SESSION_LINGER_MS);
     // BORROWABILITY changed (1 -> 0 consumers, linger now armed): this entry
     // has just become a zero-consumer lingering session, which
@@ -673,6 +620,8 @@ export function acquireRemoteSession<
       session.subscribeHostAttached(listener),
     getMethodSupport: (method) => session.getMethodSupport(method),
     getMethodSchemaVersion: (method) => session.getMethodSchemaVersion(method),
+    getMethodUpgradeGuidance: (method) =>
+      session.getMethodUpgradeGuidance?.(method) ?? null,
     getReadyPoolStreamHandshake: () =>
       released || entry.superseded
         ? null
@@ -1025,6 +974,34 @@ export function hasReadyRemoteSession(hostId: string): boolean {
       entry.identity.hostId === hostId &&
       !entry.superseded &&
       entry.session.isReady()
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether a ready session `userId` holds to `hostId` serves every one of
+ * `methods`, read off that session's current `openAck`. With no such session
+ * the answer is no. A session that ended terminally serves nothing, so a
+ * caller waiting on one reads a later dial through this and
+ * {@link subscribeRemoteSessionReadiness}.
+ */
+export function readyRemoteSessionServes(
+  hostId: string,
+  userId: string,
+  methods: readonly string[],
+): boolean {
+  for (const entry of entriesByKey.values()) {
+    if (
+      entry.identity.hostId === hostId &&
+      entry.identity.userId === userId &&
+      !entry.superseded &&
+      entry.session.isReady() &&
+      methods.every(
+        (method) => entry.session.getMethodSupport(method) === "supported",
+      )
     ) {
       return true;
     }

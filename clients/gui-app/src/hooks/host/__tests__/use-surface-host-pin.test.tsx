@@ -50,6 +50,7 @@ vi.mock("@/hooks/epic/use-epic-node-host-ids", () => ({
 }));
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => boundary.effectiveHostId,
+  useDerivedEffectiveHostId: () => boundary.effectiveHostId,
 }));
 vi.mock("@/hooks/host/use-host-lease", () => ({
   useHostLeases: () => boundary.leases,

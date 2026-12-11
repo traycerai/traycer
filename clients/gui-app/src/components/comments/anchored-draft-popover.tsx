@@ -42,6 +42,7 @@ import {
 } from "@/components/epic-tabs/pane-visibility-context";
 import { useCreateCommentThreadForClient } from "@/hooks/comments/use-comment-thread-mutations";
 import { useArtboardEdit } from "@/components/canvas-artifact/use-artboard-edit";
+import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import {
   registerOpenDraftDiscard,
   useAnchoredDraftStore,
@@ -116,6 +117,26 @@ function captureMarkerFrame(
     : undefined;
 }
 
+/** Why the open draft could not be sent: a line to show, or a computer it needs. */
+type DraftFailure =
+  | { readonly draftId: string; readonly text: string }
+  | { readonly draftId: string; readonly computerNeeded: true };
+
+function DraftFailureLine(props: { readonly failure: DraftFailure }) {
+  if ("text" in props.failure) {
+    return (
+      <p role="alert" className="mb-2 text-ui-xs text-destructive">
+        {props.failure.text}
+      </p>
+    );
+  }
+  return (
+    <div className="mb-2">
+      <ComputerNeededState testId="comment-draft-computer-needed" />
+    </div>
+  );
+}
+
 function isFrameCommentPending(
   draft: AnchoredCommentDraft | null,
   createPending: boolean,
@@ -157,10 +178,7 @@ export function AnchoredDraftPopover(props: {
   }, [hostClient]);
   const createThread = useCreateCommentThreadForClient(hostClient);
   const edit = useArtboardEdit(artifactId);
-  const [failure, setFailure] = useState<{
-    draftId: string;
-    text: string;
-  } | null>(null);
+  const [failure, setFailure] = useState<DraftFailure | null>(null);
   const composer = useRef<CommentComposerHandle | null>(null);
   const floatingRef = useRef<HTMLDialogElement | null>(null);
   const paneContainer = usePanePortalContainer();
@@ -313,6 +331,12 @@ export function AnchoredDraftPopover(props: {
       });
       return null;
     }
+    // The element needs an id written into its source first, and that edit
+    // runs on a computer: nothing is sent, and the draft stays.
+    if (edit.computerNeeded) {
+      setFailure({ draftId: target.draftId, computerNeeded: true });
+      return null;
+    }
     const result = await edit.mutateAsync({
       selection: target.selection,
       edit: { kind: "insert-tid-only" },
@@ -394,13 +418,20 @@ export function AnchoredDraftPopover(props: {
         useAnchoredDraftStore
           .getState()
           .updateDraft(epicId, draft.draftId, { anchor });
-        const result = await createThread.mutateAsync({
+        const submission = current.submission ?? {
           epicId,
           artifactId,
           artifactType: draft.artifactType,
           content,
           quotedText: draft.quotedText,
           anchor,
+          writeKey: crypto.randomUUID(),
+        };
+        useAnchoredDraftStore
+          .getState()
+          .updateDraft(epicId, draft.draftId, { submission });
+        const result = await createThread.mutateAsync({
+          ...submission,
           onUnknownOutcome: () => {
             outcomeUnknown = true;
           },
@@ -460,9 +491,7 @@ export function AnchoredDraftPopover(props: {
         </p>
       ) : null}
       {failure?.draftId === draft.draftId ? (
-        <p role="alert" className="mb-2 text-ui-xs text-destructive">
-          {failure.text}
-        </p>
+        <DraftFailureLine failure={failure} />
       ) : null}
       <CommentComposer
         key={draft.draftId}
@@ -475,6 +504,11 @@ export function AnchoredDraftPopover(props: {
         submitLabel="Comment"
         isPending={pending}
         onSubmit={submit}
+        onContentChange={() =>
+          useAnchoredDraftStore
+            .getState()
+            .updateDraft(epicId, draft.draftId, { submission: undefined })
+        }
         onCancel={() => {
           dismiss();
         }}

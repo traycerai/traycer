@@ -44,6 +44,7 @@ import { GitDiffPanelBodyLive } from "../git-diff-panel-body-live";
 import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
 import { gitDiffPanelSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { expectModuleHeaderPreview } from "./git-module-header-test-utils";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 
@@ -126,6 +127,7 @@ vi.mock(
 
 const bindingsState = vi.hoisted(() => ({
   error: null as HostRpcError | null,
+  pending: false,
   refetch: vi.fn<() => Promise<unknown>>(),
 }));
 
@@ -155,7 +157,7 @@ function bindingsResult() {
   return {
     data: bindingsState.error === null ? { rows: testState.rows } : undefined,
     error: bindingsState.error,
-    isPending: false,
+    isPending: bindingsState.pending,
     refetch: bindingsState.refetch,
   };
 }
@@ -198,6 +200,7 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
 // active-host hook - drive it off the same fixture state.
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => pinTestState.activeHostId,
+  useDerivedEffectiveHostId: () => pinTestState.activeHostId,
 }));
 
 /**
@@ -594,6 +597,7 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
     ]);
     testState.capabilities = new Map();
     bindingsState.error = null;
+    bindingsState.pending = false;
     bindingsState.refetch.mockReset();
     bindingsState.refetch.mockResolvedValue(undefined);
     window.localStorage.clear();
@@ -1423,6 +1427,7 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
     useSelectionAuthorityStore.setState({
       attached: true,
       effectiveHostId: "host-2",
+      servingPeer: { kind: "computer", hostId: "host-2" },
       leases: [
         { hostId: "host-1", status: "dead", dead: { reason: "offline" } },
         { hostId: "host-2", status: "ready", dead: null },
@@ -1481,6 +1486,7 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
       useSelectionAuthorityStore.setState({
         attached: true,
         effectiveHostId: "host-1",
+        servingPeer: { kind: "computer", hostId: "host-1" },
         leases: [
           { hostId: "host-1", status: "ready", dead: null },
           { hostId: "host-2", status: "connecting", dead: null },
@@ -1588,6 +1594,7 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
       useSelectionAuthorityStore.setState({
         attached: true,
         effectiveHostId: "host-1",
+        servingPeer: { kind: "computer", hostId: "host-1" },
         leases: [
           { hostId: "host-1", status: "ready", dead: null },
           { hostId: "host-2", status: "dead", dead: { reason: "offline" } },
@@ -1685,6 +1692,33 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
       expect(
         screen.getByTestId("mock-worktree-picker-host-section"),
       ).toBeDefined();
+    });
+  });
+
+  describe("on Traycer cloud with no computer serving", () => {
+    it("draws one Connect a computer and never the loading skeleton", async () => {
+      mountTestSelectionAuthority({ hosts: [] });
+      pinTestState.activeHostId = null;
+      pinTestState.directory = [];
+      testState.rows = [];
+      // The bindings read has no host to answer it: it is pending for ever.
+      bindingsState.pending = true;
+      vi.useFakeTimers();
+      try {
+        renderPanel(rootSelected);
+        await act(async () => {
+          vi.advanceTimersByTime(60_000);
+          await Promise.resolve();
+        });
+
+        expect(screen.getAllByTestId("git-diff-computer-needed")).toHaveLength(
+          1,
+        );
+        expect(screen.getByText("Connect a computer")).toBeDefined();
+        expect(screen.queryByTestId("diff-loading-skeleton")).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });
