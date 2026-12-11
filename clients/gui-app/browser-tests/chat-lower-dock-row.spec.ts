@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures.ts";
 
 // The row above a bot's message box: the working line ("Working with N
 // agents") at the left and the dock's chips (file changes, background tasks,
@@ -11,7 +11,8 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // background and takes no pointer, so the transcript behind it shows and
 // scrolls by wheel wherever there is no chip, and each chip stays opaque.
 // Outside the bots view (Detailed view) the chips keep a row of their own, at
-// the left, with no band either.
+// the left, and the dock keeps its band: it paints its own ground and takes
+// the pointer across it.
 //
 // The fixture is the real `ChatLowerInteractionSurfaces` in the positioning
 // layer a chat tile puts it in, over a scrolled transcript of filler text.
@@ -532,7 +533,7 @@ test.describe("at a phone's width, 390 by 844", () => {
 });
 
 test.describe("outside the bots view, in Detailed view", () => {
-  test("the chips keep their own row at the left, with no band, and the pointer reaches the transcript through the rest of it", async ({
+  test("the chips keep their own row at the left, on the dock's own band, which the pointer does not pass through", async ({
     page,
   }) => {
     await open(page, { working: "agents", chips: "many", view: "detailed" });
@@ -549,21 +550,33 @@ test.describe("outside the bots view, in Detailed view", () => {
       `the first chip starts at ${String(chips[0].x)}, the message box at ${String(frame.x)}`,
     ).toBe(true);
     expect(right(chips[chips.length - 1])).toBeLessThan(right(frame) - 100);
-    for (const painted of await paintedFrom(
+    const stack = await paintedFrom(
       page,
-      '[data-testid="chat-dock-compact-strip"]',
-    )) {
-      expect(painted.alpha, painted.element).toBe(0);
-    }
+      '[data-testid="chat-lower-dock"] > div',
+    );
+    expect(stack[0].alpha, "the dock's stack").toBe(1);
     const point = await emptyPointInRow(page, chips[0].y + chips[0].height / 2);
     expect(point.span).toBeGreaterThan(40);
     const hit = await hitsTranscript(page, point);
     expect(
       hit.inTranscript,
       `the pointer at ${String(point.x)},${String(point.y)} reaches ${hit.described}`,
+    ).toBe(false);
+    expect(
+      await page.evaluate(
+        ([x, y]) =>
+          document
+            .elementFromPoint(x, y)
+            ?.closest('[data-testid="chat-lower-dock"]') !== null,
+        [point.x, point.y] as const,
+      ),
+      `the pointer there reaches ${hit.described}, not the dock`,
     ).toBe(true);
+
+    expect(await scrollTop(page)).toBe(0);
     await page.mouse.move(point.x, point.y);
-    await page.mouse.wheel(0, 240);
-    await expect.poll(() => scrollTop(page)).toBeGreaterThan(0);
+    await wheelsDelivered(page, [{ deltaX: 0, deltaY: 240 }], 0);
+    await nextFrames(page, 10);
+    expect(await scrollTop(page)).toBe(0);
   });
 });

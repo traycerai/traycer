@@ -5,10 +5,10 @@
  *    the transcript scrollbar edge lanes stay visible and reachable.
  * 2. Outer px-4 wrappers carry no bg-canvas and no vertical pt/pb; centered
  *    max-w-3xl children own bg-canvas + vertical spacing + pointer restore.
- *    The dock's centered column is the exception: it owns vertical spacing
- *    only, and the transcript shows and scrolls through it; what it holds
- *    (the chips, the working line, the joined frame) paints and takes the
- *    pointer itself.
+ *    The bots view's dock is the exception: its centered column owns vertical
+ *    spacing only, and the transcript shows and scrolls through it; what it
+ *    holds (the chips, the working line, the joined frame) paints and takes
+ *    the pointer itself.
  * 3. Main ChatComposer (always) and ComposerSlotShell (when bottomSpacing is
  *    "normal") paint a 1px pointer-free after: seal so scrolling transcript
  *    cannot peek a 1px seam under the backplate.
@@ -34,6 +34,7 @@ import {
 } from "@/components/chat/chat-lower-dock";
 import type { ChatDockSection } from "@/lib/chat/chat-dock-sections";
 import { ChatTimeline } from "@/components/chat/chat-timeline";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -149,9 +150,9 @@ function expectEdgeLaneOuterWithCenteredPaint(
 }
 
 /**
- * The dock's wrappers: the same full-width edge lane, around a centered column
- * that neither paints nor takes the pointer, so the transcript behind it shows
- * and scrolls. The joined frame inside it does both for itself.
+ * The bots view's dock wrappers: the same full-width edge lane, around a
+ * centered column that neither paints nor takes the pointer, so the transcript
+ * behind it shows and scrolls.
  */
 function expectEdgeLaneOuterWithClearColumn(
   outer: Element,
@@ -182,13 +183,86 @@ function expectEdgeLaneOuterWithClearColumn(
   for (const token of options.centeredMustExclude) {
     expect(centeredClass).not.toContain(token);
   }
+  return centered as HTMLElement;
+}
 
-  const frame = centered?.querySelector(":scope > .rounded-t-lg");
+/** The dock's joined frame paints and takes the pointer in either view. */
+function expectFramePaintsItself(centered: HTMLElement): void {
+  const frame = centered.querySelector(":scope > .rounded-t-lg");
   expect(frame).not.toBeNull();
   const frameTokens = classTokens((frame as HTMLElement).className);
   expect(frameTokens.has("pointer-events-auto")).toBe(true);
   expect(frameTokens.has("bg-canvas")).toBe(true);
-  return centered as HTMLElement;
+}
+
+/** The dock with one background item, in the bots view or any other chat. */
+function renderBackgroundDock(input: {
+  readonly botsView: boolean;
+  readonly topSpacing: "normal" | "compact";
+}): HTMLElement {
+  render(
+    // The dock's background panel reads the tile's bound host to open a
+    // managed command's output window, as it does inside a real tile.
+    <TabHostProvider hostId="host-1">
+      <TooltipProvider delayDuration={0}>
+        <CourierSkinContext value={input.botsView}>
+          <ChatLowerDock
+            snapshotLoaded
+            epicId="epic-1"
+            chatId="chat-1"
+            runningManagedCommandCount={0}
+            heldManagedCommandCount={0}
+            portForwardCount={0}
+            sandboxes={[]}
+            sandboxRow={() => null}
+            viewTabId="tab-1"
+            selfAgent={null}
+            activeAgents={[]}
+            folded={new Set()}
+            dockOrder={DEFAULT_DOCK_ORDER}
+            hotspots={ONE_BACKGROUND_ITEM_DOCK_HOTSPOTS}
+            todo={null}
+            restore={emptyRestore()}
+            queue={emptyQueue()}
+            queueResumeRequested={false}
+            queueKeepPausedRequested={false}
+            backgroundItems={[
+              {
+                taskId: "task-1",
+                kind: "command",
+                title: "bun test",
+                blockId: "tool-1",
+                parentTaskId: null,
+                scheduledFor: null,
+                individualStopUnavailable: null,
+              },
+            ]}
+            backgroundStopPendingTaskIds={new Set()}
+            backgroundStopAllPending={false}
+            backgroundSessionStopPending={false}
+            activeTurnStatus="running"
+            canAct
+            readOnly={false}
+            editingQueueItemId={null}
+            topSpacing={input.topSpacing}
+            scrollRegionMaxHeightClass="max-h-96"
+            onQueuePause={() => null}
+            onQueueResume={() => null}
+            onQueueEdit={vi.fn()}
+            onQueueCancel={vi.fn()}
+            onQueueAbortSteer={vi.fn()}
+            onQueueReorder={vi.fn()}
+            onQueueSteerNow={vi.fn()}
+            onBackgroundItemClick={() => undefined}
+            onBackgroundItemStop={() => null}
+            onBackgroundItemsStopAll={() => null}
+            onBackgroundSessionStop={() => null}
+          />
+        </CourierSkinContext>
+      </TooltipProvider>
+    </TabHostProvider>,
+  );
+  return screen.getByTestId("chat-lower-dock");
 }
 
 describe("chat scrollbar + lower composer overlay pointer isolation", () => {
@@ -238,73 +312,16 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
   });
 
   describe("ChatLowerDock (render)", () => {
-    it("keeps full-width chrome as edge-lane only; the centered column owns vertical spacing, and the frame in it paints and takes the pointer", () => {
-      render(
-        // The dock's background panel reads the tile's bound host to open a
-        // managed command's output window, as it does inside a real tile.
-        <TabHostProvider hostId="host-1">
-          <TooltipProvider delayDuration={0}>
-            <ChatLowerDock
-              snapshotLoaded
-              epicId="epic-1"
-              chatId="chat-1"
-              runningManagedCommandCount={0}
-              heldManagedCommandCount={0}
-              portForwardCount={0}
-              sandboxes={[]}
-              sandboxRow={() => null}
-              viewTabId="tab-1"
-              selfAgent={null}
-              activeAgents={[]}
-              folded={new Set()}
-              dockOrder={DEFAULT_DOCK_ORDER}
-              hotspots={ONE_BACKGROUND_ITEM_DOCK_HOTSPOTS}
-              todo={null}
-              restore={emptyRestore()}
-              queue={emptyQueue()}
-              queueResumeRequested={false}
-              queueKeepPausedRequested={false}
-              backgroundItems={[
-                {
-                  taskId: "task-1",
-                  kind: "command",
-                  title: "bun test",
-                  blockId: "tool-1",
-                  parentTaskId: null,
-                  scheduledFor: null,
-                  individualStopUnavailable: null,
-                },
-              ]}
-              backgroundStopPendingTaskIds={new Set()}
-              backgroundStopAllPending={false}
-              backgroundSessionStopPending={false}
-              activeTurnStatus="running"
-              canAct
-              readOnly={false}
-              editingQueueItemId={null}
-              topSpacing="normal"
-              scrollRegionMaxHeightClass="max-h-96"
-              onQueuePause={() => null}
-              onQueueResume={() => null}
-              onQueueEdit={vi.fn()}
-              onQueueCancel={vi.fn()}
-              onQueueAbortSteer={vi.fn()}
-              onQueueReorder={vi.fn()}
-              onQueueSteerNow={vi.fn()}
-              onBackgroundItemClick={() => undefined}
-              onBackgroundItemStop={() => null}
-              onBackgroundItemsStopAll={() => null}
-              onBackgroundSessionStop={() => null}
-            />
-          </TooltipProvider>
-        </TabHostProvider>,
-      );
-
-      const dock = screen.getByTestId("chat-lower-dock");
-      const centered = expectEdgeLaneOuterWithClearColumn(dock, {
-        centeredMustInclude: ["pt-4"],
-        centeredMustExclude: [],
+    it("outside the bots view, keeps full-width chrome as edge-lane only; the centered column owns paint and vertical spacing", () => {
+      const dock = renderBackgroundDock({
+        botsView: false,
+        topSpacing: "normal",
       });
+
+      const centered = expectEdgeLaneOuterWithCenteredPaint(dock, {
+        centeredMustInclude: ["pt-4"],
+      });
+      expectFramePaintsItself(centered);
       // Dock is not a bottom-of-pane backplate; it has no 1px after seal.
       expect(centered.className).not.toContain("after:h-px");
       expect(
@@ -314,73 +331,51 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
       ).toBe(true);
     });
 
-    it("moves compact top spacing onto the centered column only", () => {
-      render(
-        // The dock's background panel reads the tile's bound host to open a
-        // managed command's output window, as it does inside a real tile.
-        <TabHostProvider hostId="host-1">
-          <TooltipProvider delayDuration={0}>
-            <ChatLowerDock
-              snapshotLoaded
-              epicId="epic-1"
-              chatId="chat-1"
-              runningManagedCommandCount={0}
-              heldManagedCommandCount={0}
-              portForwardCount={0}
-              sandboxes={[]}
-              sandboxRow={() => null}
-              viewTabId="tab-1"
-              selfAgent={null}
-              activeAgents={[]}
-              folded={new Set()}
-              dockOrder={DEFAULT_DOCK_ORDER}
-              hotspots={ONE_BACKGROUND_ITEM_DOCK_HOTSPOTS}
-              todo={null}
-              restore={emptyRestore()}
-              queue={emptyQueue()}
-              queueResumeRequested={false}
-              queueKeepPausedRequested={false}
-              backgroundItems={[
-                {
-                  taskId: "task-1",
-                  kind: "command",
-                  title: "bun test",
-                  blockId: "tool-1",
-                  parentTaskId: null,
-                  scheduledFor: null,
-                  individualStopUnavailable: null,
-                },
-              ]}
-              backgroundStopPendingTaskIds={new Set()}
-              backgroundStopAllPending={false}
-              backgroundSessionStopPending={false}
-              activeTurnStatus="running"
-              canAct
-              readOnly={false}
-              editingQueueItemId={null}
-              topSpacing="compact"
-              scrollRegionMaxHeightClass="max-h-96"
-              onQueuePause={() => null}
-              onQueueResume={() => null}
-              onQueueEdit={vi.fn()}
-              onQueueCancel={vi.fn()}
-              onQueueAbortSteer={vi.fn()}
-              onQueueReorder={vi.fn()}
-              onQueueSteerNow={vi.fn()}
-              onBackgroundItemClick={() => undefined}
-              onBackgroundItemStop={() => null}
-              onBackgroundItemsStopAll={() => null}
-              onBackgroundSessionStop={() => null}
-            />
-          </TooltipProvider>
-        </TabHostProvider>,
-      );
-
-      const dock = screen.getByTestId("chat-lower-dock");
-      expectEdgeLaneOuterWithClearColumn(dock, {
-        centeredMustInclude: ["pt-2"],
-        centeredMustExclude: ["pt-4"],
+    it("in the bots view, keeps the centered column to vertical spacing, and the frame in it paints and takes the pointer", () => {
+      const dock = renderBackgroundDock({
+        botsView: true,
+        topSpacing: "normal",
       });
+
+      const centered = expectEdgeLaneOuterWithClearColumn(dock, {
+        centeredMustInclude: ["pt-4"],
+        centeredMustExclude: [],
+      });
+      expectFramePaintsItself(centered);
+      expect(centered.className).not.toContain("after:h-px");
+      expect(
+        centered.contains(
+          screen.getByRole("button", { name: /Background.*1 running/ }),
+        ),
+      ).toBe(true);
+    });
+
+    it("outside the bots view, moves compact top spacing onto the centered column only", () => {
+      const dock = renderBackgroundDock({
+        botsView: false,
+        topSpacing: "compact",
+      });
+
+      expectFramePaintsItself(
+        expectEdgeLaneOuterWithCenteredPaint(dock, {
+          centeredMustInclude: ["pt-2"],
+          centeredMustExclude: ["pt-4"],
+        }),
+      );
+    });
+
+    it("in the bots view, moves compact top spacing onto the centered column only", () => {
+      const dock = renderBackgroundDock({
+        botsView: true,
+        topSpacing: "compact",
+      });
+
+      expectFramePaintsItself(
+        expectEdgeLaneOuterWithClearColumn(dock, {
+          centeredMustInclude: ["pt-2"],
+          centeredMustExclude: ["pt-4"],
+        }),
+      );
     });
   });
 

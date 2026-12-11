@@ -24,6 +24,7 @@ import {
   type ChatDockCompactChipModel,
 } from "@/components/chat/chat-dock-compact-strip";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import type { ChatDockSection } from "@/lib/chat/chat-dock-sections";
 import type { AccumulatedChangeRow } from "@/lib/chat/accumulated-change-rows";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
@@ -116,6 +117,7 @@ describe("<ChatLowerDock />", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    useLayoutEditorStore.setState({ session: null });
   });
 
   // Every remaining member is a dock REGION (L-139), so the frame's vertical
@@ -242,6 +244,9 @@ describe("<ChatLowerDock />", () => {
     const frame = dock.querySelector(".rounded-t-lg");
 
     expect(strip.className).not.toContain("ml-auto");
+    expect(strip.classList.contains("flex-1")).toBe(true);
+    expect(strip.classList.contains("pointer-events-auto")).toBe(true);
+    expect(strip.classList.contains("pointer-events-none")).toBe(false);
     expect(strip.className).toContain("flex-wrap");
     expect(frame).not.toBeNull();
     expect(strip.compareDocumentPosition(frame as Node)).toBe(
@@ -263,7 +268,7 @@ describe("<ChatLowerDock />", () => {
     expect(stackClasses).not.toContain("gap-1.5");
   });
 
-  it("puts the pills at the right end of their row in the bots view", () => {
+  function renderBotsViewStrip(): HTMLElement {
     render(
       <CourierSkinContext value>
         {dockElement({
@@ -273,10 +278,35 @@ describe("<ChatLowerDock />", () => {
         })}
       </CourierSkinContext>,
     );
+    return screen.getByTestId("chat-dock-compact-strip");
+  }
 
-    const strip = screen.getByTestId("chat-dock-compact-strip");
+  it("puts the pills at the right end of their row in the bots view, and takes no pointer between them", () => {
+    const strip = renderBotsViewStrip();
+
     expect(strip.classList.contains("ml-auto")).toBe(true);
     expect(strip.classList.contains("flex-1")).toBe(false);
+    expect(strip.classList.contains("pointer-events-none")).toBe(true);
+    expect(strip.classList.contains("pointer-events-auto")).toBe(false);
+  });
+
+  // The right-click between the chips is the cluster's menu while the layout
+  // is being edited, so the row has to be hit there.
+  it("takes the pointer across the bots view's pill row during a layout session", () => {
+    useLayoutEditorStore.setState({
+      session: {
+        entry: "keyboard",
+        source: "direct_ui",
+        startedAt: 0,
+        origin: { kind: "tab" },
+      },
+    });
+
+    const strip = renderBotsViewStrip();
+
+    expect(strip.classList.contains("ml-auto")).toBe(true);
+    expect(strip.classList.contains("pointer-events-auto")).toBe(true);
+    expect(strip.classList.contains("pointer-events-none")).toBe(false);
   });
 
   // A.4.4 / risk 2: a fully compact chat has no todo, no queue and no row, so

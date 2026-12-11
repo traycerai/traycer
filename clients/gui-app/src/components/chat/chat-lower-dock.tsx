@@ -42,6 +42,7 @@ import { LAYOUT_CLUSTER_ATTRIBUTE } from "@/components/layout-editor/canvas/regi
 import { LayoutClusterContextMenu } from "@/components/layout-editor/region-quick-verbs";
 import { dockMemberMaterialised } from "@/components/chat/chat-dock-fold";
 import { cn } from "@/lib/utils";
+import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import type { ChatPinnedStackTopSpacing } from "@/components/chat/chat-pinned-stack";
 
 /** One dock row's hotspot, registered by the tile regardless of which of the
@@ -201,6 +202,7 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
   // all and must still draw them (A.4.4).
   const strip = useChatDockCompactStrip();
   const lead = use(ChatDockRowLeadContext);
+  const courierSkin = useCourierSkin();
   const readingWidth = useReadingWidthStyle();
   // The node an open pill's actions are portalled into. State rather than a
   // ref because the panels that fill it render in the same commit and must
@@ -300,11 +302,15 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
               // gap is between two flex children, so a chat with no frame
               // (`empty:hidden`) pays nothing for it and keeps the composer's
               // own `pt-4` as its separation.
-              // No fill and no pointer events of its own: the transcript
-              // shows, and scrolls, through every part of the dock that is
-              // not a chip, the working line or the frame, each of which
-              // paints and takes the pointer itself.
-              "pointer-events-none mx-auto flex w-full flex-col gap-3",
+              "mx-auto flex w-full flex-col gap-3",
+              // In the bots view, no fill and no pointer events of its own:
+              // the conversation shows, and scrolls, through every part of
+              // the dock that is not a chip, the working line or the frame,
+              // each of which paints and takes the pointer itself. Every
+              // other chat keeps the dock on its own ground.
+              courierSkin
+                ? "pointer-events-none"
+                : "pointer-events-auto bg-canvas",
               readingWidth.className,
               topPadding,
             )}

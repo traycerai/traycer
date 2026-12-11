@@ -332,11 +332,14 @@ export function ChatDockCompactStrip(props: {
         data-testid="chat-dock-compact-strip"
         {...{ [LAYOUT_CLUSTER_ATTRIBUTE]: "" }}
         className={cn(
-          // Takes no pointer of its own: each chip and the open pill's
-          // actions do, and the transcript scrolls through the rest. In the
-          // bots view the chips stand at the row's right end.
-          "pointer-events-none flex min-w-0 flex-wrap items-center gap-1.5",
+          // In the bots view the chips stand at the row's right end, and the
+          // row takes no pointer of its own: each chip and the open pill's
+          // actions do, and the conversation scrolls through the rest. A
+          // layout session takes the whole row, so a right-click between the
+          // chips opens the cluster's verbs there.
+          "flex min-w-0 flex-wrap items-center gap-1.5",
           atRowEnd ? "ml-auto" : "flex-1",
+          atRowEnd && !editing ? "pointer-events-none" : "pointer-events-auto",
         )}
       >
         <ChatDockChipArrival suppressed={!settled}>
