@@ -36,6 +36,7 @@ const LEGACY_JAR_RETIRED_MARKER_FILE_NAME = "browser-legacy-jar-retired";
 const LEGACY_FORGET_LEDGER_FILE_NAME = "browser-forget-ledger.json";
 const LEGACY_FORGETS_FILE_NAME = "browser-legacy-forgets.json";
 const ACCOUNT_CACHE_IDENTITY_FILE = /^([0-9a-f]{16})\.json$/;
+const ACCOUNT_CACHE_IDENTITY_COPY = /^[0-9a-f]{16}\.json(?:\.tmp)?$/;
 
 const legacyForgetsSchema = z.strictObject({
   /** `credentialAccountHash` of each account that browsed on the shared jar. */
@@ -124,9 +125,9 @@ export async function keepLegacyBrowserForgetsIn(
   }
   try {
     const names = await readdir(paths.accountCacheIdentityDirectory);
-    await Promise.all(
+    await Promise.allSettled(
       names
-        .filter((name) => ACCOUNT_CACHE_IDENTITY_FILE.test(name))
+        .filter((name) => ACCOUNT_CACHE_IDENTITY_COPY.test(name))
         .map((name) =>
           rm(join(paths.accountCacheIdentityDirectory, name), { force: true }),
         ),

@@ -202,12 +202,12 @@ import {
 import {
   readVerifiedProfile,
   useVerifiedProfileCacheStore,
-  type VerifiedProfile,
 } from "@/stores/auth/verified-profile-cache-store";
 import { normalizeAvatarUrl } from "@/lib/avatar-url";
 import {
   browserChatPartCacheStorage,
   clearChatPartCache,
+  clearStagingChatPartCaches,
 } from "@/lib/chats/cloud-chat-part-cache";
 import {
   Analytics,
@@ -1576,6 +1576,7 @@ export class AuthService
     if (this.disposed) {
       return;
     }
+    void clearStagingChatPartCaches(browserChatPartCacheStorage());
     // Rehydration defers to any identity transition that starts while it is
     // in flight: an interactive `signIn()` (its outcome supersedes the stored
     // token either way) or a `signOut()` both bump the generation and stop
@@ -7177,7 +7178,7 @@ export class AuthService
       };
     }
     // The credentials file carries no avatar and can omit the display name.
-    const verified = this.cachedProfile(user.id);
+    const verified = readVerifiedProfile(user.id);
     return {
       userId: user.id,
       userName:
@@ -7185,11 +7186,6 @@ export class AuthService
       email: user.email,
       avatarUrl: verified?.avatarUrl ?? null,
     };
-  }
-
-  /** The name and picture a validation left for `userId`, where this shell keeps one. */
-  private cachedProfile(userId: string): VerifiedProfile | null {
-    return readVerifiedProfile(userId);
   }
 
   private hasNewDesktopAvatarEvidence(

@@ -196,10 +196,24 @@ export async function clearChatPartCache(
   if (storage === undefined) return;
   try {
     await storage.delete(PART_CACHE_NAME);
-    for (const name of await storage.keys()) {
-      if (name.startsWith("traycer-chat-parts-v2:")) await storage.delete(name);
-    }
   } catch {
     // Nothing a caller can do, and nothing that should fail a sign-out.
+  }
+}
+
+/** Remove derived cache buckets left by staging builds. */
+export async function clearStagingChatPartCaches(
+  storage: ChatPartCacheStorage | undefined,
+): Promise<void> {
+  if (storage === undefined) return;
+  try {
+    const names = await storage.keys();
+    await Promise.allSettled(
+      names
+        .filter((name) => name.startsWith("traycer-chat-parts-v2:"))
+        .map((name) => storage.delete(name)),
+    );
+  } catch {
+    // A later launch can remove buckets the browser could not list.
   }
 }
