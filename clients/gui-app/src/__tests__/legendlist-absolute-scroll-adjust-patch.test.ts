@@ -314,6 +314,7 @@ function loadPrepareEdgePass(source: string): {
     const updateAnchorLock = () => {};
     const shouldQueueNativeMVCPAdjust = () => false;
     const MVCP_POSITION_EPSILON = 0;
+    const peek$ = (ctx, signal) => signal === "readyToRender" ? true : undefined;
     const requestAdjust = (ctx, value) => adjustments.push(value);
     const requestEdgeAnchorRetake = () => {};
     ${stale}
@@ -2543,6 +2544,161 @@ recheckReaderAnchor(ctx);`,
       expect(source).not.toContain(
         "contentNode.style[axis.paddingEndProp] = previousPaddingEnd;\n            });",
       );
+    });
+
+    it(`${file} reads the list-relative viewport during an unreported size adjustment`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const start = source.indexOf("const readLiveRangeOffset =");
+      const end = source.indexOf("const liveRangeAtStart =", start);
+      expect(start).toBeGreaterThanOrEqual(0);
+      expect(end).toBeGreaterThan(start);
+      const context = {
+        suppressInitialScrollSideEffects: false,
+        liveSizeAdjustBase: vi.fn(() => 540),
+        state: {
+          scrollingTo: undefined,
+          refScroller: {
+            current: {
+              getScrollableNode: () => ({ scrollTop: 1040 }),
+              getCurrentScrollOffset: () => 440,
+            },
+          },
+        },
+      };
+      expect(
+        runInNewContext(
+          `${source.slice(start, end)} readLiveRangeOffset();`,
+          context,
+        ),
+      ).toBe(440);
+    });
+
+    it(`${file} keeps a no-write hold on the live range and publishes final sticky geometry`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const start = source.indexOf("const liveRangeAfterLayout =");
+      const end = source.indexOf("let startBuffered = null;", start);
+      expect(start).toBeGreaterThanOrEqual(0);
+      expect(end).toBeGreaterThan(start);
+      const lookup = source.indexOf("const resolveStickyState =");
+      const cachedRange = source.indexOf(
+        "if (!isInMVCPActiveMode(state))",
+        lookup,
+      );
+      expect(lookup).toBeGreaterThanOrEqual(0);
+      expect(cachedRange).toBeGreaterThan(lookup);
+      expect(source.slice(lookup, cachedRange)).not.toContain(
+        "resolveStickyState()",
+      );
+      expect(source.slice(cachedRange, start)).toContain(
+        "const stickyState = resolveStickyState();",
+      );
+      for (const scenario of [
+        { readerTookPass: true, didMVCPAdjustScroll: false, expected: 940 },
+        { readerTookPass: false, didMVCPAdjustScroll: false, expected: 940 },
+        { readerTookPass: true, didMVCPAdjustScroll: true, expected: 540 },
+      ]) {
+        const updateScroll2 = vi.fn();
+        const resolveStickyState = vi.fn();
+        runInNewContext(source.slice(start, end), {
+          ...scenario,
+          state: { scroll: 540 },
+          nativeScrollState: 940,
+          liveRangeAtStart: 940,
+          readLiveRangeOffset: () => 940,
+          dataChanged: false,
+          updateScroll2,
+          updateScrollRange: vi.fn(),
+          resolveStickyState,
+        });
+        expect(updateScroll2).toHaveBeenCalledWith(scenario.expected);
+        expect(resolveStickyState).toHaveBeenCalledOnce();
+      }
+    });
+
+    it(`${file} lays out the unreported viewport before scanning visible rows`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const start = source.indexOf("const liveLayoutOffset =");
+      const end = source.indexOf("const positionPass = ", start);
+      expect(start).toBeGreaterThanOrEqual(0);
+      expect(end).toBeGreaterThan(start);
+      expect(
+        runInNewContext(`${source.slice(start, end)} positionPassBottom;`, {
+          checkMVCP: () => {},
+          dataChanged: false,
+          peek$: () => true,
+          ctx: {},
+          scrollBottomBuffered: 1100,
+          nativeScrollState: 500,
+          state: {
+            props: {},
+            refScroller: {
+              current: { getCurrentScrollOffset: () => 4080 },
+            },
+          },
+        }),
+      ).toBe(4680);
+    });
+
+    it(`${file} extends stale positions through the final live range after compensation`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const layout = source.indexOf("const liveRangeAfterLayout =");
+      const start = source.indexOf(
+        "const staleFrom = state.positionsStaleFrom;",
+        layout,
+      );
+      const end = source.indexOf(
+        "const stickyState = resolveStickyState();",
+        layout,
+      );
+      expect(start).toBeGreaterThan(layout);
+      expect(end).toBeGreaterThan(start);
+      const updateItemPositions = vi.fn();
+      const ctx = {};
+      runInNewContext(source.slice(start, end), {
+        ctx,
+        state: { positionsStaleFrom: 28 },
+        positions: Array.from({ length: 28 }, (_, index) => index * 100 + 5000),
+        liveRangeAfterLayout: 10000,
+        scrollBottomBuffered: 10550,
+        scrollAdjustPad: 0,
+        scrollLength: 400,
+        scrollBufferBottom: 150,
+        projectedBufferAdjustment: 0,
+        positionPass: { doMVCP: true },
+        updateItemPositions,
+        getContentSize: () => 20000,
+        updateScroll2: vi.fn(),
+        updateScrollRange: vi.fn(),
+        totalSize: 15000,
+      });
+      expect(updateItemPositions).toHaveBeenCalledExactlyOnceWith(ctx, false, {
+        doMVCP: true,
+        scrollBottomBuffered: 10550,
+        startIndex: 28,
+      });
+    });
+
+    it(`${file} does not repeat a sticky selection published during layout`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const start = source.indexOf("const resolveStickyState =");
+      const end = source.indexOf("let scrollBufferTop =", start);
+      expect(start).toBeGreaterThanOrEqual(0);
+      expect(end).toBeGreaterThan(start);
+      const selection = vi.fn();
+      runInNewContext(
+        `let activeIndex = 0; const peek$ = () => activeIndex; ${source.slice(start, end)} activeIndex = 1; resolveStickyState().finishCalculateItemsInView?.();`,
+        {
+          ctx: {},
+          stickyHeaderIndicesArr: [0, 1],
+          findCurrentStickyIndex: () => 1,
+          scroll: 500,
+          state: {},
+          data: ["A", "B"],
+          onStickyHeaderChange: selection,
+          set$: vi.fn(),
+        },
+      );
+      expect(selection).not.toHaveBeenCalled();
     });
 
     // While an animated scroll runs, the list defers the visible-content

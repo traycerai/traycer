@@ -468,7 +468,6 @@ function AccountSandboxUsage(props: {
         summary={!query.isError ? (query.data ?? null) : null}
         model={props.model}
         onSelect={null}
-        showPartialCombined
       />
       {query.isEnabled && (retryable || retrying) ? (
         <Button

@@ -9,7 +9,6 @@ import {
   browserForgetLedgerSchema,
   type BrowserForgetLedger,
 } from "@traycer/protocol/host/browser/contracts";
-import { IDENTITY_DIRECTORY } from "../../account-caches/electron-account-cache-io";
 import {
   createJsonFileStore,
   type StrictJsonFileStore,
@@ -37,6 +36,7 @@ const LEGACY_JAR_RETIRED_MARKER_FILE_NAME = "browser-legacy-jar-retired";
 const LEGACY_FORGET_LEDGER_FILE_NAME = "browser-forget-ledger.json";
 const LEGACY_FORGETS_FILE_NAME = "browser-legacy-forgets.json";
 const ACCOUNT_CACHE_IDENTITY_FILE = /^([0-9a-f]{16})\.json$/;
+const ACCOUNT_CACHE_IDENTITY_COPY = /^[0-9a-f]{16}\.json(?:\.tmp)?$/;
 
 const legacyForgetsSchema = z.strictObject({
   /** `credentialAccountHash` of each account that browsed on the shared jar. */
@@ -80,7 +80,7 @@ function legacyBrowserJarPaths(environment: string): LegacyBrowserJarPaths {
     legacyLedgerPath: join(userData, LEGACY_FORGET_LEDGER_FILE_NAME),
     legacyForgetsPath: join(userData, LEGACY_FORGETS_FILE_NAME),
     credentialsPath: cliCredentialsPath(environment),
-    accountCacheIdentityDirectory: join(userData, IDENTITY_DIRECTORY),
+    accountCacheIdentityDirectory: join(userData, "account-caches", "identity"),
   };
 }
 
@@ -116,13 +116,25 @@ export async function keepLegacyBrowserForgetsIn(
     (await fileExists(paths.legacyForgetsPath));
   if (alreadyKept) {
     pending = await store.load();
-    return;
+  } else {
+    pending = {
+      accounts: await accountsBeforeTheUpdate(paths),
+      ...(await legacyForgetsOwedIn(paths.legacyLedgerPath)),
+    };
+    await store.saveStrict(pending);
   }
-  pending = {
-    accounts: await accountsBeforeTheUpdate(paths),
-    ...(await legacyForgetsOwedIn(paths.legacyLedgerPath)),
-  };
-  await store.saveStrict(pending);
+  try {
+    const names = await readdir(paths.accountCacheIdentityDirectory);
+    await Promise.allSettled(
+      names
+        .filter((name) => ACCOUNT_CACHE_IDENTITY_COPY.test(name))
+        .map((name) =>
+          rm(join(paths.accountCacheIdentityDirectory, name), { force: true }),
+        ),
+    );
+  } catch {
+    // A later launch can remove any files the filesystem could not delete.
+  }
 }
 
 /**
