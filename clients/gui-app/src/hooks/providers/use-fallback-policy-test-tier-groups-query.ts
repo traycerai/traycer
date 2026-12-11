@@ -69,7 +69,8 @@ export function useFallbackPolicyTestTierGroupsQuery(
     HostRpcRegistry,
     "providers.fallbackPolicy.previewTierGroups"
   >({
-    cacheKeyIdentity: source.kind === "pool" ? [viewerId, source.environmentId] : undefined,
+    cacheKeyIdentity:
+      source.kind === "pool" ? [viewerId, source.environmentId] : undefined,
     client,
     method: FALLBACK_PREVIEW_TIER_GROUPS_METHOD,
     params:

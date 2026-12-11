@@ -22,7 +22,8 @@ export function useConfigurationRoutingPreviewQuery(
     ((line.major === 1 && line.minor >= 1) || line.major === 2);
   return useHostQuery({
     client,
-    cacheKeyIdentity: source.kind === "pool" ? [viewerId, source.environmentId] : undefined,
+    cacheKeyIdentity:
+      source.kind === "pool" ? [viewerId, source.environmentId] : undefined,
     method: METHOD,
     params: { groups: [...groups] },
     requiredHostMethodVersion: () =>

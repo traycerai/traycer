@@ -77,9 +77,28 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => windowHost.client,
 }));
+vi.mock("@/hooks/providers/use-cloud-provider-api-key-query", () => ({
+  useCloudProviderKeyScope: () => ({
+    viewerId: "user-me",
+    identityGeneration: 0,
+    environmentId: "env-personal",
+    canEdit: true,
+  }),
+  useCloudProviderApiKeyQuery: () => ({
+    data: { providers: [], removedProfiles: [], accountAliases: [] },
+    isPending: false,
+    fetchStatus: "idle",
+  }),
+}));
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { act, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -96,7 +115,10 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
-import { createDefaultFallbackPolicy, type FallbackPolicy } from "@traycer/protocol/host/fallback-policy";
+import {
+  createDefaultFallbackPolicy,
+  type FallbackPolicy,
+} from "@traycer/protocol/host/fallback-policy";
 import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -218,7 +240,10 @@ const PROVIDERS_LIST = {
 
 const HOST_READS = ["config.shell.get"];
 
-function fallbackItem(policy: FallbackPolicy, revision: number): EnvironmentConfigurationItem {
+function fallbackItem(
+  policy: FallbackPolicy,
+  revision: number,
+): EnvironmentConfigurationItem {
   return {
     kind: "fallback_policy",
     key: "fallback",
@@ -456,8 +481,12 @@ describe("PersonalPageFrame's source, one per pick", () => {
         environmentStatusFixture({ principal: { kind: "personal" } }),
     });
 
-    expect(await screen.findByRole("button", { name: "Add tier" })).toBeTruthy();
-    expect(await screen.findByRole("switch", { name: "Route automatically" })).toBeEnabled();
+    expect(
+      await screen.findByRole("button", { name: "Add tier" }),
+    ).toBeTruthy();
+    expect(
+      await screen.findByRole("switch", { name: "Route automatically" }),
+    ).toHaveProperty("disabled", false);
     await waitFor(() => {
       expect(mounted.sent("environment.configuration.items")).toEqual([
         { environmentId: "env-personal" },
@@ -491,7 +520,9 @@ describe("PersonalPageFrame's source, one per pick", () => {
         ),
       ).toBeTruthy();
       expect(screen.queryByRole("button", { name: "Add tier" })).toBeNull();
-      expect(screen.queryByRole("switch", { name: "Route automatically" })).toBeNull();
+      expect(
+        screen.queryByRole("switch", { name: "Route automatically" }),
+      ).toBeNull();
       await waitFor(() => {
         expect(mounted.sent("environment.configuration.items")).toEqual([
           { environmentId: "env-personal" },
@@ -512,8 +543,12 @@ describe("PersonalPageFrame's source, one per pick", () => {
         environmentStatusFixture({ principal: { kind: "personal" } }),
     });
 
-    expect(await screen.findByRole("button", { name: "Add tier" })).toBeTruthy();
-    expect(await screen.findByRole("switch", { name: "Route automatically" })).toBeEnabled();
+    expect(
+      await screen.findByRole("button", { name: "Add tier" }),
+    ).toBeTruthy();
+    expect(
+      await screen.findByRole("switch", { name: "Route automatically" }),
+    ).toHaveProperty("disabled", false);
     await waitFor(() => {
       expect(mounted.sent("environment.configuration.items")).toEqual([
         { environmentId: "env-personal" },
@@ -547,13 +582,17 @@ describe("PersonalPageFrame's source, one per pick", () => {
       await screen.findByRole("button", { name: "Reset model routing" }),
     );
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText("Reset Personal model routing?")).toBeTruthy();
+    expect(
+      within(dialog).getByText("Reset Personal model routing?"),
+    ).toBeTruthy();
     expect(
       within(dialog).getByText(
         "Removes all Personal model routing settings. Each computer then uses its own defaults.",
       ),
     ).toBeTruthy();
-    await userEvent.click(within(dialog).getByRole("button", { name: "Reset" }));
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Reset" }),
+    );
 
     expect(mounted.sent("environment.configuration.items.delete")).toEqual([
       {
@@ -584,7 +623,9 @@ describe("PersonalPageFrame's source, one per pick", () => {
       },
     });
 
-    const toggle = await screen.findByRole("switch", { name: "Route automatically" });
+    const toggle = await screen.findByRole("switch", {
+      name: "Route automatically",
+    });
     expect(toggle).toHaveProperty("ariaChecked", "false");
     await userEvent.click(toggle);
     expect(toggle).toHaveProperty("ariaChecked", "true");
@@ -593,7 +634,9 @@ describe("PersonalPageFrame's source, one per pick", () => {
     mounted.rerender();
 
     expect(
-      await screen.findByText("You can see Personal's settings but not change them."),
+      await screen.findByText(
+        "You can see Personal's settings but not change them.",
+      ),
     ).toBeTruthy();
     expect(await screen.findByText("Route automatically: Off")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
@@ -612,13 +655,14 @@ describe("PersonalPageFrame's source, one per pick", () => {
     });
 
     await waitFor(() => {
-      expect(mounted.sent("providers.fallbackPolicy.get").length).toBeGreaterThan(0);
+      expect(
+        mounted.sent("providers.fallbackPolicy.get").length,
+      ).toBeGreaterThan(0);
     });
     expect(mounted.sent("environment.configuration.items")).toHaveLength(0);
-    expect(screen.getByRole("switch", { name: "Route automatically" })).toHaveProperty(
-      "ariaChecked",
-      "true",
-    );
+    expect(
+      await screen.findByRole("switch", { name: "Route automatically" }),
+    ).toHaveProperty("ariaChecked", "true");
   });
 
   it("reads a Local row from that computer's own pages and sends no cloud configuration read", async () => {
