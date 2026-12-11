@@ -247,9 +247,10 @@ const chatLocateTestState = vi.hoisted(() => ({
 }));
 
 /**
- * The queue dock's own cases run in a chat that is neither a bot nor a thread,
- * where a person's queued message stays a row in the dock. A bot's or a
- * thread's chat draws it as a sent message in the transcript instead (the
+ * The queue dock's own cases run in a chat that is not drawn as a bot's or a
+ * thread's conversation (a chat of another kind, or a bot's in the Detailed
+ * view), where a person's queued message stays a row in the dock. The
+ * conversation view draws it as a sent message in the transcript instead (the
  * cases that say so use the real answer).
  */
 const dockChat = vi.hoisted(() => ({ forced: false }));
@@ -261,8 +262,8 @@ vi.mock("@/components/courier/use-courier-chat", async (importOriginal) => {
     >();
   return {
     ...actual,
-    useIsCourierChat: (chatId: string): boolean => {
-      const real = actual.useIsCourierChat(chatId);
+    useCourierChatSkin: (chatId: string): boolean => {
+      const real = actual.useCourierChatSkin(chatId);
       return dockChat.forced ? false : real;
     },
   };
@@ -13564,6 +13565,12 @@ describe("<ChatTile />", () => {
       }),
     ];
 
+    /** Her message as a bot's chat waits it: the host's downgrade to run next. */
+    const NEXT_TURN_WAITING = waitingPrompt("one", {
+      delivery: "next_turn",
+      targetTurnId: null,
+    });
+
     async function openWith(items: ChatQueuedItem[]): Promise<void> {
       chatHarness.teardown();
       chatHarness.installWithSettings("owner", items, QUEUED_SETTINGS);
@@ -13582,13 +13589,75 @@ describe("<ChatTile />", () => {
       expect(screen.queryByText(REASON)).toBeNull();
     });
 
-    it("is a sent message with You - Sending in the Detailed view, and no row in the queue", async () => {
+    it("is a queue row with Edit, Delete and Steer now in the Detailed view, and no Sending row", async () => {
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      await openWith([NEXT_TURN_WAITING]);
+
+      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
+      for (const name of [
+        "Edit queued message",
+        "Delete queued message",
+        "Steer queued message now",
+      ]) {
+        expect(screen.getAllByRole("button", { name })).toHaveLength(1);
+      }
+      expect(screen.getByTestId("pause-queue-button")).toBeTruthy();
+      expect(screen.queryAllByText(/Sending/)).toHaveLength(0);
+    });
+
+    it("lists each of two waiting messages as its own queue row in the Detailed view", async () => {
       setCourierDetailedView(CHAT_ARTIFACT.id, true);
       await openWith(TWO_WAITING);
 
+      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(2);
+      expect(screen.queryAllByText(/Sending/)).toHaveLength(0);
+      expect(screen.queryByText(REASON)).not.toBeNull();
+    });
+
+    it("moves from a Sending row to a queue row when the view switches to Detailed, and back out of the queue when it returns", async () => {
+      const text = "Queued prompt";
+      await openWith([NEXT_TURN_WAITING]);
+      const shown = (): number =>
+        Array.from(document.querySelectorAll("p, span")).filter(
+          (element) =>
+            element.textContent === text && element.children.length === 0,
+        ).length;
+      // The host's answer to the resnapshot a new view asks for.
+      const hostAnswers = async (): Promise<void> => {
+        act(() => {
+          emitChatSnapshotWithMessages({
+            callbacks: chatHarness.callbacks(),
+            access: "owner",
+            queueItems: [NEXT_TURN_WAITING],
+            settings: QUEUED_SETTINGS,
+            messages: [hostUserMessage()],
+            activeTurn: runningActiveTurn(),
+          });
+        });
+        await settleLegendList();
+      };
+
+      await waitFor(() => {
+        expect(screen.getAllByText("Sending…")).toHaveLength(1);
+      });
       expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
-      expect(screen.getAllByText(/You - Sending/)).toHaveLength(2);
-      expect(screen.queryByText(REASON)).toBeNull();
+      expect(shown()).toBe(1);
+
+      act(() => setCourierDetailedView(CHAT_ARTIFACT.id, true));
+      await hostAnswers();
+
+      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
+      expect(screen.queryAllByText(/Sending/)).toHaveLength(0);
+      expect(shown()).toBe(1);
+
+      act(() => setCourierDetailedView(CHAT_ARTIFACT.id, false));
+      await hostAnswers();
+
+      // The panel lets go of it at once. Its Sending row coming back is pinned
+      // where the rows are made (rendered-messages-waiting-sends): jsdom draws
+      // no rows in a conversation list that is mounted over a loaded chat.
+      expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
+      expect(screen.queryByTestId("queued-message-rows")).toBeNull();
     });
 
     it("keeps a paused message in the queue, with Resume, and does not say Sending for it", async () => {
@@ -15041,51 +15110,300 @@ describe("<ChatTile />", () => {
     });
   }
 
-  it("in a bot's chat, a send during a running turn asks about the shell and not about the turn", async () => {
-    stageChatWorktreeDraft("/wt/a");
-    await loadBusyChatWithShell();
+  // A person's send while a turn runs never stops it, in any view of any chat:
+  // it runs once the turn has ended, so the question about leaving the folder
+  // never lists the chat's own running turn as something that will stop.
+  it.each([
+    ["a bot's chat in the bots view", false, false],
+    ["a bot's chat in the Detailed view", true, false],
+    ["a chat that is not a bot's", false, true],
+  ] as const)(
+    "in %s, a send during a running turn asks about the shell and not about the turn",
+    async (_name, detailed, classic) => {
+      setCourierDetailedView(CHAT_ARTIFACT.id, detailed);
+      dockChat.forced = classic;
+      stageChatWorktreeDraft("/wt/a");
+      await loadBusyChatWithShell();
 
-    submitComposerWithEnter();
+      submitComposerWithEnter();
 
-    expect(await screen.findByTestId("teardown-commit-dialog")).toBeTruthy();
-    const labels = screen.getAllByTestId("teardown-holder-label");
-    expect(labels).toHaveLength(1);
-    expect(labels[0].textContent).toContain("Shell");
-    expect(screen.getByTestId("teardown-disclosure").textContent).not.toMatch(
-      /agent is still working|Agent .* will be stopped/,
-    );
+      expect(await screen.findByTestId("teardown-commit-dialog")).toBeTruthy();
+      const labels = screen.getAllByTestId("teardown-holder-label");
+      expect(labels).toHaveLength(1);
+      expect(labels[0].textContent).toContain("Shell");
+      expect(screen.getByTestId("teardown-disclosure").textContent).not.toMatch(
+        /agent is still working|Agent .* will be stopped/,
+      );
+    },
+  );
+
+  it.each([
+    ["a bot's chat in the bots view", false, false],
+    ["a bot's chat in the Detailed view", true, false],
+    ["a chat that is not a bot's", false, true],
+  ] as const)(
+    "in %s, a send during a running turn with no shell asks nothing and goes out with the folder change",
+    async (_name, detailed, classic) => {
+      setCourierDetailedView(CHAT_ARTIFACT.id, detailed);
+      dockChat.forced = classic;
+      stageChatWorktreeDraft("/wt/a");
+      await loadBusyChat([]);
+
+      submitComposerWithEnter();
+
+      await waitFor(() => {
+        expect(chatHarness.sent).toHaveLength(1);
+      });
+      expect(screen.queryByTestId("teardown-commit-dialog")).toBeNull();
+      const frame = chatHarness.sent[0];
+      if (frame.kind !== "send") throw new Error("expected send frame");
+      expect(frame.worktreeIntent?.entries[0]).toMatchObject({
+        kind: "import",
+        worktreePath: "/wt/a",
+      });
+    },
+  );
+
+  // What a send from the composer asks of its host while a turn runs: in a
+  // bot's chat shown as a conversation every send steers into the turn; in the
+  // Detailed view Enter queues and Cmd/Ctrl+Enter steers, as in any chat.
+  function sendKeys(chord: "enter" | "mod-enter"): void {
+    fireEvent.keyDown(screen.getByRole("textbox"), {
+      key: "Enter",
+      ...(chord === "mod-enter" ? { ctrlKey: true } : {}),
+    });
+  }
+
+  /** A turn the composer's own settings can join: same tuple, steerable. */
+  async function loadSteerableTurn(): Promise<void> {
+    renderChatTile();
+    await waitForChatTileLoaded();
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "owner",
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+        messages: [hostUserMessage()],
+        activeTurn: {
+          ...runningActiveTurn(),
+          sameTurnSteeringSupported: true,
+          harnessId: SESSION_SETTINGS.harnessId,
+          model: SESSION_SETTINGS.model,
+          reasoningEffort: SESSION_SETTINGS.reasoningEffort,
+          serviceTier: SESSION_SETTINGS.serviceTier,
+        },
+      });
+    });
+  }
+
+  async function policyOfSendFrom(chord: "enter" | "mod-enter") {
+    await loadSteerableTurn();
+    sendKeys(chord);
+    await waitFor(() => {
+      expect(chatHarness.sent).toHaveLength(1);
+    });
+    const frame = chatHarness.sent[0];
+    if (frame.kind !== "send") throw new Error("expected send frame");
+    return frame.deliveryPolicy;
+  }
+
+  it.each([["enter"], ["mod-enter"]] as const)(
+    "in a bot's chat in the bots view, %s steers into the running turn, whatever the Steer setting says",
+    async (chord) => {
+      useSettingsStore.setState({ steerOnModEnterEnabled: false });
+
+      expect(await policyOfSendFrom(chord)).toBe("after_safe_point");
+    },
+  );
+
+  it.each([
+    ["enter", "auto"],
+    ["mod-enter", "after_safe_point"],
+  ] as const)(
+    "in a bot's chat in the Detailed view, %s sends as %s",
+    async (chord, policy) => {
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      useSettingsStore.setState({ steerOnModEnterEnabled: true });
+
+      expect(await policyOfSendFrom(chord)).toBe(policy);
+    },
+  );
+
+  it("in the same chat, Enter steers in the bots view and queues once the view is switched to Detailed", async () => {
+    useSettingsStore.setState({ steerOnModEnterEnabled: true });
+    await loadSteerableTurn();
+    expect(document.body.innerHTML).not.toContain("to queue");
+
+    act(() => setCourierDetailedView(CHAT_ARTIFACT.id, true));
+
+    expect(document.body.innerHTML).toContain("to queue");
+    sendKeys("enter");
+    await waitFor(() => {
+      expect(chatHarness.sent).toHaveLength(1);
+    });
+    const frame = chatHarness.sent[0];
+    if (frame.kind !== "send") throw new Error("expected send frame");
+    expect(frame.deliveryPolicy).toBe("auto");
   });
 
-  it("in a bot's chat, a send during a running turn with no shell asks nothing and goes out with the folder change", async () => {
-    stageChatWorktreeDraft("/wt/a");
-    await loadBusyChat([]);
+  it("in the Detailed view with the Steer setting off, Cmd/Ctrl+Enter queues too", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    useSettingsStore.setState({ steerOnModEnterEnabled: false });
 
-    submitComposerWithEnter();
+    expect(await policyOfSendFrom("mod-enter")).toBe("auto");
+  });
+
+  /** The running turn's settings differ from the composer's: a steer would end it. */
+  function turnWithOtherSettings(): void {
+    act(() => {
+      chatHarness.callbacks().onTurnStateChanged({
+        kind: "turnStateChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        runStatus: "running",
+        activeTurn: {
+          ...runningActiveTurn(),
+          sameTurnSteeringSupported: true,
+          harnessId: SESSION_SETTINGS.harnessId,
+          model: "claude-other",
+          reasoningEffort: SESSION_SETTINGS.reasoningEffort,
+          serviceTier: SESSION_SETTINGS.serviceTier,
+        },
+        turnInProgress: true,
+        sendWouldQueue: true,
+      });
+    });
+  }
+
+  it("in a bot's chat in the bots view, a send under other settings than the turn's asks nothing and runs next", async () => {
+    await loadSteerableTurn();
+    turnWithOtherSettings();
+
+    sendKeys("enter");
 
     await waitFor(() => {
       expect(chatHarness.sent).toHaveLength(1);
     });
-    expect(screen.queryByTestId("teardown-commit-dialog")).toBeNull();
+    expect(screen.queryByTestId("steer-settings-conflict-dialog")).toBeNull();
     const frame = chatHarness.sent[0];
     if (frame.kind !== "send") throw new Error("expected send frame");
-    expect(frame.worktreeIntent?.entries[0]).toMatchObject({
-      kind: "import",
-      worktreePath: "/wt/a",
-    });
+    expect(frame.deliveryPolicy).toBe("auto");
   });
 
-  it("in any other chat, a send during a running turn still lists the turn with the shell", async () => {
-    dockChat.forced = true;
-    stageChatWorktreeDraft("/wt/a");
-    await loadBusyChatWithShell();
+  it("in the Detailed view, Cmd/Ctrl+Enter under other settings asks whether to send after the turn, and Send dispatches a send that joins no turn and ends none", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    useSettingsStore.setState({ steerOnModEnterEnabled: true });
+    await loadSteerableTurn();
+    turnWithOtherSettings();
 
-    submitComposerWithEnter();
+    sendKeys("mod-enter");
 
-    expect(await screen.findByTestId("teardown-commit-dialog")).toBeTruthy();
-    expect(screen.getAllByTestId("teardown-holder-label")).toHaveLength(2);
-    expect(screen.getByTestId("teardown-disclosure").textContent).toMatch(
-      /agent is still working/,
+    const dialog = await screen.findByTestId("steer-settings-conflict-dialog");
+    expect(chatHarness.sent).toHaveLength(0);
+    expect(dialog.textContent).toContain("Send this after the current turn?");
+    expect(dialog.textContent).toContain(
+      "so this message can't join it. It will run next, under the new settings.",
     );
+    expect(dialog.textContent).not.toContain("End the current turn");
+    expect(
+      screen.getByTestId("steer-settings-conflict-confirm").textContent,
+    ).toMatch(/^Send/);
+
+    fireEvent.click(screen.getByTestId("steer-settings-conflict-confirm"));
+
+    await waitFor(() => {
+      expect(chatHarness.sent).toHaveLength(1);
+    });
+    const frame = chatHarness.sent[0];
+    if (frame.kind !== "send") throw new Error("expected send frame");
+    expect(frame.deliveryPolicy).toBe("after_safe_point");
+    // The send frame carries no restart confirmation to hand the host.
+    expect("restartConfirmed" in frame).toBe(false);
+    expect(chatHarness.sent.some((sent) => sent.kind === "queueSteerNow")).toBe(
+      false,
+    );
+  });
+
+  it("in the Detailed view, a queued message's edit saved with Cmd/Ctrl+Enter under other settings keeps the end-the-turn question, and confirming steers it with the restart confirmed", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    useSettingsStore.setState({ steerOnModEnterEnabled: true });
+    chatHarness.teardown();
+    chatHarness.installWithSettings(
+      "owner",
+      [
+        {
+          kind: "prompt",
+          queueItemId: "queue-edit-steer",
+          messageId: "message-queue-edit-steer",
+          message: {
+            kind: "user",
+            content: QUEUED_CONTENT,
+            browserAnnotations: [],
+          },
+          sender: { type: "user", userId: "owner-1" },
+          settings: SESSION_SETTINGS,
+          accountContext: { type: "PERSONAL" as const },
+          sentFromHostId: null,
+          delivery: "next_turn",
+          status: "pending",
+          targetTurnId: null,
+          steerRequest: null,
+          fallbackReason: null,
+          createdAt: 2,
+          updatedAt: 2,
+        },
+      ],
+      SESSION_SETTINGS,
+    );
+    renderChatTile();
+    await waitForChatTileLoaded();
+    turnWithOtherSettings();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Edit queued message" }),
+    );
+
+    sendKeys("mod-enter");
+
+    const dialog = await screen.findByTestId("steer-settings-conflict-dialog");
+    expect(dialog.textContent).toContain(
+      "End the current turn to send with new settings?",
+    );
+    expect(dialog.textContent).not.toContain(
+      "Send this after the current turn",
+    );
+    expect(
+      screen.getByTestId("steer-settings-conflict-confirm").textContent,
+    ).toContain("End turn");
+
+    fireEvent.click(screen.getByTestId("steer-settings-conflict-confirm"));
+
+    await waitFor(() => {
+      expect(
+        chatHarness.sent.some((sent) => sent.kind === "queueSteerNow"),
+      ).toBe(true);
+    });
+    const steer = chatHarness.sent.find(
+      (sent) => sent.kind === "queueSteerNow",
+    );
+    if (steer === undefined) throw new Error("expected queueSteerNow frame");
+    expect(steer.restartConfirmed).toBe(true);
+  });
+
+  it("names both keys in the empty composer in the Detailed view, and not in the bots view", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    useSettingsStore.setState({ steerOnModEnterEnabled: true });
+    await loadSteerableTurn();
+    expect(document.body.innerHTML).toContain("to queue");
+
+    cleanup();
+    chatHarness.teardown();
+    setCourierDetailedView(CHAT_ARTIFACT.id, false);
+    chatHarness.install("owner", []);
+    await loadSteerableTurn();
+
+    expect(document.body.innerHTML).not.toContain("to queue");
   });
 
   it("gates a next-step click on a staged rebind with the teardown dialog", async () => {

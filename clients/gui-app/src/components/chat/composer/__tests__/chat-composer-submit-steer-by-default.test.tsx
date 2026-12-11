@@ -330,6 +330,28 @@ describe("any other chat", () => {
     expect(sentOnce(onSubmitMessage).deliveryPolicy).toBe("after_safe_point");
   });
 
+  it("sends what the restart dialog confirms as a steer with the restart confirmed", () => {
+    const { result, onSubmitMessage } = mount({
+      activeTurn: RUNNING_TURN,
+      steerByDefault: false,
+      modelSlug: "claude-opus",
+    });
+    act(() => {
+      result.current.submitDraft("mod-enter");
+    });
+    expect(result.current.steerConflict.open).toBe(true);
+
+    act(() => {
+      result.current.steerConflict.onRestart();
+    });
+
+    const sent = sentOnce(onSubmitMessage);
+    expect(sent.deliveryPolicy).toBe("after_safe_point");
+    expect(sent.restartConfirmed).toBe(true);
+    expect(sent.settings).toMatchObject({ model: "claude-opus" });
+    expect(result.current.steerConflict.open).toBe(false);
+  });
+
   it("keeps Mod-Enter on a queue edit as the steer, as before", () => {
     const { result, onSubmitMessage } = mount({
       activeTurn: RUNNING_TURN,
