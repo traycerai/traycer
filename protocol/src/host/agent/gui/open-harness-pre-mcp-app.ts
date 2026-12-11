@@ -20,13 +20,13 @@ import {
   openAgentSenderSchema,
   openPlanBlockSchema,
   openSteerBlockSchema,
-  openTextBlockSchema,
+  openTextBlockSchemaPreExternalReply,
   openUserMessageSchemaPreConversation,
 } from "@traycer/protocol/persistence/epic/open-harness-records";
 
 const openContentBlockSchemaPreMcpApp = lazySchema(() =>
   z.discriminatedUnion("type", [
-    openTextBlockSchema,
+    openTextBlockSchemaPreExternalReply,
     reasoningBlockSchema,
     toolCallBlockSchemaPreMcpApp,
     fileChangeBlockSchemaPreRequest,

@@ -11,6 +11,7 @@ import {
   openChatEventSchemaPreProviderSelection,
   openChatEventSchemaPreRequest,
   openMessageSchema,
+  openMessageSchemaPreExternal,
   openMessageSchemaPreRemoteShell,
   openMessageSchemaPreQuotedPerson,
   openMessageSchemaPreRequest,
@@ -948,6 +949,12 @@ export const openChatTranscriptWindowSchema = lazySchema(() =>
     events: z.array(openChatEventSchema),
   }),
 );
+/** The 1.54 tail has the same block fields but no external sender payload. */
+export const openChatTranscriptWindowSchemaPreExternal = lazySchema(() =>
+  openChatTranscriptWindowSchema.extend({
+    messages: z.array(openMessageSchemaPreExternal),
+  }),
+);
 export type OpenChatTranscriptWindow = z.infer<
   typeof openChatTranscriptWindowSchema
 >;
@@ -1448,6 +1455,11 @@ export const openChatRangeResponseSchema = lazySchema(() =>
   openChatRangeResponseSchemaPreRequest.extend({
     messages: z.array(openMessageSchema),
     events: z.array(openChatEventSchema),
+  }),
+);
+export const openChatRangeResponseSchemaPreExternal = lazySchema(() =>
+  openChatRangeResponseSchema.extend({
+    messages: z.array(openMessageSchemaPreExternal),
   }),
 );
 export type OpenChatRangeResponse = z.infer<typeof openChatRangeResponseSchema>;

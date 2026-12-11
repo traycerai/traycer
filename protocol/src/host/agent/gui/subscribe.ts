@@ -50,6 +50,7 @@ import {
   interviewDeliveryProjectionSchema,
   userMessagePayloadSchemaPreCanvas,
   userMessagePayloadSchema,
+  userMessagePayloadSchemaPreExternal,
   userMessagePayloadSchemaPreSlack,
   userMessagePayloadSchemaPreAnnotation,
   userMessageSchema,
@@ -133,6 +134,7 @@ import {
   openRuntimeEventSchemaPreQuotedPerson,
   openRuntimeEventSchemaPreRequestStamped,
   openRuntimeEventSchemaPrePersonReaction,
+  openRuntimeEventSchemaPreExternalReply,
   openRuntimeEventSchemaPreSandboxSetupProposal,
   openRuntimeEventSchemaPreSandbox,
   openRuntimeEventSchemaPreNotApplied,
@@ -142,6 +144,7 @@ import {
   openRuntimeEventSchemaPreMcpApp,
   openUserMessageSchemaPreCanvas,
   openUserMessageSchema,
+  openUserMessageSchemaPreExternal,
   openUserMessageSchemaPreConversation,
   openUserMessageSchemaPreSlack,
   openUserMessageSenderSchema,
@@ -186,6 +189,7 @@ import {
   chatTranscriptWindowSchemaPreProviderSelection,
   chatTranscriptWindowSchemaPreMessageDelivery,
   openChatRangeResponseSchema,
+  openChatRangeResponseSchemaPreExternal,
   openChatRangeResponseSchemaPreRemoteShell,
   openChatRangeResponseSchemaPreQuotedPerson,
   openChatRangeResponseSchemaPreRequest,
@@ -206,6 +210,7 @@ import {
   openChatTranscriptWindowSchemaPreConversation,
   openChatTranscriptWindowSchemaPreMcpApp,
   openChatTranscriptWindowSchema,
+  openChatTranscriptWindowSchemaPreExternal,
   openChatTranscriptWindowSchemaPreRemoteShell,
   openChatTranscriptWindowSchemaPreQuotedPerson,
   openChatTranscriptWindowSchemaPreRequest,
@@ -8946,10 +8951,16 @@ const openChatQueuedPromptItemSchemaPreSlack = lazySchema(() =>
 const openChatQueuedPromptItemSchemaPreQueuedWorktreeIntent = lazySchema(() =>
   openChatQueuedPromptItemSchemaPreSlack.extend({
     settings: chatRunSettingsSchema,
-    message: userMessagePayloadSchema,
+    message: userMessagePayloadSchemaPreExternal,
   }),
 );
 export const openChatQueuedPromptItemSchema = lazySchema(() =>
+  openChatQueuedPromptItemSchemaPreQueuedWorktreeIntent.extend({
+    ...queuedPromptWorktreeIntentFields,
+    message: userMessagePayloadSchema,
+  }),
+);
+const openChatQueuedPromptItemSchemaPreExternal = lazySchema(() =>
   openChatQueuedPromptItemSchemaPreQueuedWorktreeIntent.extend(
     queuedPromptWorktreeIntentFields,
   ),
@@ -9002,6 +9013,18 @@ export const openChatQueuedItemSchema = lazySchema(() =>
     openChatQueuedPromptItemSchema,
   ]),
 );
+const openChatQueuedItemSchemaPreExternal = lazySchema(() =>
+  z.union([
+    chatQueuedManagedCommandItemSchema,
+    chatQueuedPortForwardItemSchema,
+    chatQueuedConversationMessageItemSchema,
+    chatQueuedTaskCheckinItemSchema,
+    chatQueuedTaskOverdueItemSchema,
+    chatQueuedMemoryCurationItemSchema,
+    chatQueuedNotificationDigestItemSchema,
+    openChatQueuedPromptItemSchemaPreExternal,
+  ]),
+);
 export const chatQueueStateSchema = lazySchema(() =>
   chatQueueStateSchemaPreUltracode.extend({
     items: z.array(chatQueuedItemSchema),
@@ -9022,6 +9045,11 @@ const openChatQueueStateSchemaPreQueuedWorktreeIntent = lazySchema(() =>
 export const openChatQueueStateSchema = lazySchema(() =>
   openChatQueueStateSchemaPreUltracode.extend({
     items: z.array(openChatQueuedItemSchema),
+  }),
+);
+const openChatQueueStateSchemaPreExternal = lazySchema(() =>
+  openChatQueueStateSchemaPreUltracode.extend({
+    items: z.array(openChatQueuedItemSchemaPreExternal),
   }),
 );
 const openChatQueuedPromptItemSchemaPreProfileBinding = lazySchema(() =>
@@ -9257,11 +9285,11 @@ const pendingRequestsFields = {
 } as const;
 const openChatWindowedSnapshotSchemaV147 = lazySchema(() =>
   openChatWindowedSnapshotSchemaV146.extend({
-    queue: openChatQueueStateSchema,
+    queue: openChatQueueStateSchemaPreExternal,
   }),
 );
 export const openChatWindowedSnapshotSchema = lazySchema(() =>
-  openChatWindowedSnapshotSchemaPreAccountWait.extend({
+  openChatWindowedSnapshotSchemaV147.extend({
     tail: openChatTranscriptWindowSchema,
     queue: openChatQueueStateSchema,
     managedCommands: z.array(chatManagedCommandSchema).default([]),
@@ -9348,7 +9376,7 @@ const openChatSubscribeWindowedServerFrameSchemaPreSlack = lazySchema(() =>
 );
 const chatSubscribeCommonServerFrameSchemasOpenHarnessV143 =
   buildChatSubscribeCommonServerFrameSchemas({
-    message: openUserMessageSchema,
+    message: openUserMessageSchemaPreExternal,
     queue: openChatQueueStateSchemaPreProfileBinding,
     event: openChatEventSchemaPreProviderSelection,
     action: chatActionSchemaV115ToV152,
@@ -9366,7 +9394,7 @@ const chatSubscribeCommonServerFrameSchemasOpenHarnessV143 =
     },
   });
 const chatSubscribeCommonServerFrameOptionsOpenHarnessV144 = {
-  message: openUserMessageSchema,
+  message: openUserMessageSchemaPreExternal,
   queue: openChatQueueStateSchemaPreQueuedWorktreeIntent,
   event: openChatEventSchemaPreRequest,
   action: chatActionSchemaV115ToV152,
@@ -9391,7 +9419,7 @@ const chatSubscribeCommonServerFrameSchemasOpenHarnessV144 =
 const chatSubscribeCommonServerFrameSchemasOpenHarnessV147 =
   buildChatSubscribeCommonServerFrameSchemas({
     ...chatSubscribeCommonServerFrameOptionsOpenHarnessV144,
-    queue: openChatQueueStateSchema,
+    queue: openChatQueueStateSchemaPreExternal,
   });
 /**
  * `1.54`: a request opened, or changed (settled, its responders widened). Each
@@ -9429,6 +9457,16 @@ const chatSubscribeRequestServerFrameSchemas = [
 const chatSubscribeCommonServerFrameSchemasOpenHarnessV154 = [
   ...buildChatSubscribeCommonServerFrameSchemas({
     ...chatSubscribeCommonServerFrameOptionsOpenHarnessV144,
+    queue: openChatQueueStateSchemaPreExternal,
+    event: openChatEventSchema,
+    action: chatActionSchema,
+  }),
+  ...chatSubscribeRequestServerFrameSchemas,
+];
+const chatSubscribeCommonServerFrameSchemasOpenHarnessV155 = [
+  ...buildChatSubscribeCommonServerFrameSchemas({
+    ...chatSubscribeCommonServerFrameOptionsOpenHarnessV144,
+    message: openUserMessageSchema,
     queue: openChatQueueStateSchema,
     event: openChatEventSchema,
     action: chatActionSchema,
@@ -9552,7 +9590,8 @@ function composeOpenChatWindowedServerFrameSchema<
     | typeof chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
   Common extends
     | typeof chatSubscribeCommonServerFrameSchemasOpenHarnessV147
-    | typeof chatSubscribeCommonServerFrameSchemasOpenHarnessV154,
+    | typeof chatSubscribeCommonServerFrameSchemasOpenHarnessV154
+    | typeof chatSubscribeCommonServerFrameSchemasOpenHarnessV155,
   SkeletonChunk extends
     | typeof chatSubscribeSkeletonChunkServerFrameSchemaV119
     | typeof chatSubscribeSkeletonChunkServerFrameSchemaV153,
@@ -9731,13 +9770,13 @@ const openChatSubscribeWindowedServerFrameSchemaV154 = lazySchema(() =>
     ...composeOpenChatWindowedServerFrameSchema({
       snapshot: openChatWindowedSnapshotSchemaV147.extend({
         managedCommands: z.array(chatManagedCommandSchema).default([]),
-        tail: openChatTranscriptWindowSchema,
+        tail: openChatTranscriptWindowSchemaPreExternal,
         ...personWriteFieldsV152,
         ...pendingRequestsFields,
       }),
       turnState: chatSubscribeTurnStateChangedServerFrameSchemaV146,
-      range: openChatRangeResponseSchema,
-      runtimeEvent: openRuntimeEventSchema,
+      range: openChatRangeResponseSchemaPreExternal,
+      runtimeEvent: openRuntimeEventSchemaPreExternalReply,
       managedCommandsChanged:
         chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
       common: chatSubscribeCommonServerFrameSchemasOpenHarnessV154,
@@ -9755,12 +9794,12 @@ export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
         tail: openChatTranscriptWindowSchema,
         ...pendingRequestsFields,
       }),
-      turnState: chatSubscribeTurnStateChangedServerFrameSchemaV144,
+      turnState: chatSubscribeTurnStateChangedServerFrameSchemaV146,
       range: openChatRangeResponseSchema,
       runtimeEvent: openRuntimeEventSchema,
       managedCommandsChanged:
         chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
-      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV154,
+      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV155,
       skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
       indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
     }).options,
@@ -10244,6 +10283,15 @@ export const chatSubscribeV154 = defineStreamRpcContract({
   openRequestSchema: chatSubscribeV153.openRequestSchema,
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV154,
   clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
+});
+
+/** External messages and reply stamps extend the released 1.54 frames. */
+export const chatSubscribeV155 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: 55 } as const,
+  openRequestSchema: chatSubscribeV154.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchema,
+  clientFrameSchema: chatSubscribeV154.clientFrameSchema,
 });
 
 // The closed live common frames: the 1.54 action set and the request frames.
