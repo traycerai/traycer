@@ -2151,13 +2151,23 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
             { kind: "epic", id: tabId },
             epicIndex,
           );
-          if (closing !== undefined && epicIndex >= 0)
+          if (closing !== undefined && epicIndex >= 0) {
+            const canvas = prior.canvasByTabId[tabId] ?? EMPTY_CANVAS;
+            const anchored = useAnchoredDraftStore.getState();
+            const draft = anchored.byEpicId[closing.epicId];
+            // Recovery reuses the tile IDs, but a closed tab retires its draft.
+            if (
+              draft !== undefined &&
+              canvas.tilesByInstanceId[draft.tileId] !== undefined
+            )
+              anchored.clearDraft(closing.epicId, draft.draftId);
             recordClosedHeaderTab({
               kind: "epic",
               tab: closing,
-              canvas: prior.canvasByTabId[tabId] ?? EMPTY_CANVAS,
+              canvas,
               ...location,
             });
+          }
           set((state) => {
             const tab = state.tabsById[tabId];
             if (tab === undefined) return state;

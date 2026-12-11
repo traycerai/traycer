@@ -1,6 +1,17 @@
+import { createMemoryHistory } from "@tanstack/react-router";
+import { routerAdapterFor } from "@/lib/keybindings/router-adapter";
+import { useTabRecoveryHistory } from "@/lib/tab-recovery/history";
+import { reopenClosedTab } from "@/lib/tab-recovery/reopen";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
+import {
+  resetTabsStoreForTest,
+  seedActiveEpicTabInTabsStore,
+} from "@/stores/tabs/test-support/tabs-store-fixtures";
 import { useContext, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -147,12 +158,13 @@ function EditorInProvider() {
   );
 }
 
-function tree(): ReactNode {
+function tree(draftOwner: string | undefined): ReactNode {
   return (
     <QueryClientProvider client={new QueryClient()}>
       <TooltipProvider>
         <SurfacePresentationBoundary visible focused>
           <CanvasSelectionProvider
+            draftOwner={draftOwner}
             epicId="epic-1"
             artifactId={ARTIFACT_ID}
             artifactTitle="Canvas"
@@ -189,7 +201,7 @@ function pane(): HTMLElement {
 }
 
 function openDirtyPin(): string {
-  render(tree());
+  render(tree(undefined));
   fireEvent.click(screen.getByRole("button", { name: /Comment/ }));
   fireEvent.click(pane());
   typeIntoEditor(composerEditorAt(0), "pinned words");
@@ -232,9 +244,13 @@ describe("a press on the canvas pane while comments are on and a draft holds tex
 });
 
 describe("an unanswered Canvas pin after the tile remounts", () => {
-  it.each(["layout", "projection"] as const)(
-    "restores the draft when its %s returns and applies an unchanged retry once",
-    async (missing) => {
+  it.each([
+    { missing: "layout", submission: "unchanged" },
+    { missing: "projection", submission: "unchanged" },
+    { missing: "layout", submission: "edited" },
+  ] as const)(
+    "restores the draft when its $missing returns and sends the $submission submission",
+    async ({ missing, submission }) => {
       const layout = storeFromFixture({
         pages: [{ id: "page-1", name: "Flow" }],
         boards: {},
@@ -332,6 +348,8 @@ describe("an unanswered Canvas pin after the tile remounts", () => {
       view.rerender(tile("original"));
       expect(screen.getByRole("dialog", { name: "New comment" })).toBeTruthy();
       expect(composerEditorAt(0).getText()).toBe("pinned words");
+      if (submission === "edited")
+        typeIntoEditor(composerEditorAt(0), " revised");
       expect(submit().hasAttribute("disabled")).toBe(false);
       fireEvent.click(submit());
       await waitFor(() =>
@@ -343,7 +361,66 @@ describe("an unanswered Canvas pin after the tile remounts", () => {
         useAnchoredDraftStore.getState().byEpicId["epic-1"],
       ).toBeUndefined();
       expect(host.arrivals).toHaveLength(2);
-      expect(threads).toBe(1);
+      const keys = host.arrivals.map((arrival) => arrival.key);
+      expect(keys).not.toContain(null);
+      const expectedSubmissions = submission === "edited" ? 2 : 1;
+      expect(new Set(keys).size).toBe(expectedSubmissions);
+      expect(threads).toBe(expectedSubmissions);
     },
   );
+});
+
+it("retires the typed Canvas draft when its task tab closes and recovery restores the tile", async () => {
+  const previousCanvas = useEpicCanvasStore.getState();
+  const previousHistory = useTabRecoveryHistory.getState();
+  onTestFinished(() => {
+    resetTabsStoreForTest();
+    useEpicCanvasStore.setState(previousCanvas, true);
+    useTabRecoveryHistory.setState(previousHistory, true);
+  });
+  useTabRecoveryHistory.setState({ entries: [], ready: true });
+  const canvas = useEpicCanvasStore.getState();
+  const tabId = canvas.openEpicTab("epic-1", "Task");
+  const node = {
+    type: "canvas",
+    id: ARTIFACT_ID,
+    instanceId: "canvas-tile",
+    name: "Canvas",
+    hostId: "host-1",
+  } as const;
+  canvas.openTileInTab(tabId, node);
+  seedActiveEpicTabInTabsStore(tabId);
+  const view = render(tree(node.instanceId));
+  fireEvent.click(screen.getByRole("button", { name: /Comment/ }));
+  fireEvent.click(pane());
+  typeIntoEditor(composerEditorAt(0), "draft from the closed tab");
+  expect(useAnchoredDraftStore.getState().byEpicId["epic-1"]?.tileId).toBe(
+    node.instanceId,
+  );
+
+  act(() => {
+    expect(
+      tabCommandCoordinator.closeRefAfterConfirmed({ kind: "epic", id: tabId }),
+    ).toBe(true);
+  });
+  view.unmount();
+  expect(useEpicCanvasStore.getState().openTabOrder).not.toContain(tabId);
+  await act(() =>
+    reopenClosedTab(
+      routerAdapterFor({
+        state: { location: { pathname: "/" } },
+        history: createMemoryHistory(),
+        navigate: vi.fn(),
+      }),
+    ),
+  );
+  const restored = useEpicCanvasStore.getState();
+  expect(restored.openTabOrder).toContain(tabId);
+  const tile =
+    restored.canvasByTabId[tabId]?.tilesByInstanceId[node.instanceId];
+  if (tile === undefined)
+    throw new Error("recovery did not restore the Canvas tile");
+  render(tree(tile.instanceId));
+  expect(screen.queryByRole("dialog", { name: "New comment" })).toBeNull();
+  expect(useAnchoredDraftStore.getState().byEpicId["epic-1"]).toBeUndefined();
 });
