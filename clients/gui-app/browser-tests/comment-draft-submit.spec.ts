@@ -167,3 +167,40 @@ test("a mention picker left open cannot change the text being saved", async ({
   await expect(composerEditor(page)).toHaveText("hi @al");
   await expect(composerEditor(page)).not.toContainText("Alice");
 });
+
+// A comment far taller than the window must not push its own Comment button
+// out of reach: the long text scrolls inside the editor instead.
+const VERY_LONG_COMMENT = "review note ".repeat(500);
+
+async function startLongDraft(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Draft on commentable" }).click();
+  await expect(composerEditor(page)).toBeFocused();
+  await page.keyboard.insertText(VERY_LONG_COMMENT);
+}
+
+test("a very long new comment keeps its Comment button inside the window", async ({
+  page,
+}) => {
+  await startLongDraft(page);
+
+  await expect(
+    page.getByRole("button", { name: "Comment", exact: true }),
+  ).toBeInViewport({ ratio: 1 });
+});
+
+test("a very long new comment scrolls inside the editor and follows the caret", async ({
+  page,
+}) => {
+  await startLongDraft(page);
+
+  await page.keyboard.insertText(" the last words");
+
+  await expect
+    .poll(() =>
+      composerEditor(page).evaluate((element) => ({
+        overflows: element.scrollHeight > element.clientHeight,
+        scrolled: element.scrollTop > 0,
+      })),
+    )
+    .toEqual({ overflows: true, scrolled: true });
+});

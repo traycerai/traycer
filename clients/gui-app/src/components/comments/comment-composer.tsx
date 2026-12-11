@@ -313,9 +313,14 @@ export function CommentComposer(props: CommentComposerProps) {
       immediatelyRender: false,
       editorProps: {
         attributes: {
+          // Long text scrolls inside the editor so the box never outgrows
+          // the window: the new-comment boxes are fixed or absolutely placed
+          // and nothing scrolls them, so a taller box would put its own
+          // Submit button out of reach. The cap is a share of the safe
+          // height, which also shrinks for the phone keyboard.
           class: cn(
             "tc-editor-prose prose prose-sm dark:prose-invert md-prose max-w-none",
-            "min-h-[3.5rem] w-full rounded-md border border-input bg-background px-3 py-2",
+            "min-h-[3.5rem] max-h-[calc(var(--spacing-safe-dvh)*0.4)] w-full overflow-y-auto rounded-md border border-input bg-background px-3 py-2",
             "text-ui-sm leading-relaxed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
           ),
           "data-slot": "comment-composer-editor",
