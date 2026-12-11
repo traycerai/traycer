@@ -2153,7 +2153,7 @@ describe("an explicit repoint while a computer serves the landing draft", () => 
               },
             ],
           });
-          bridge.selectionSnapshot = () => ({
+          const connecting: SelectionAuthoritySnapshot = {
             contractVersion: 1,
             revision: 1,
             effectiveHostId: pick,
@@ -2162,7 +2162,8 @@ describe("an explicit repoint while a computer serves the landing draft", () => 
             servingPeer: { kind: "computer", hostId: "serving" },
             noPeerPresentation: null,
             leases: [],
-          });
+          };
+          bridge.selectionSnapshot = () => connecting;
           await service.setItem({
             requestId: "stage",
             id,
@@ -2177,22 +2178,36 @@ describe("an explicit repoint while a computer serves the landing draft", () => 
           );
           await service.flush();
           expect(await readFile(path, "utf8")).toContain(slot);
-          await service.setItem({
-            requestId: "explicit-repoint",
-            id,
-            edit: {
-              version: 2,
-              fields: [],
-              operation: {
-                kind: "staging-release-observed",
-                slot,
-                expected: intent,
-                expectedConsumeId: null,
+          const releaseObserved = (requestId: string) =>
+            service.setItem({
+              requestId,
+              id,
+              edit: {
+                version: 2,
+                fields: [],
+                operation: {
+                  kind: "staging-release-observed",
+                  slot,
+                  expected: intent,
+                  expectedConsumeId: null,
+                },
               },
-            },
-          });
+            });
+          await releaseObserved("explicit-repoint");
           await service.flush();
-          expect((await readFile(path, "utf8")).includes(slot)).toBe(kept);
+          expect.soft((await readFile(path, "utf8")).includes(slot)).toBe(kept);
+          if (pick === "picked" && slotHost === "serving") {
+            bridge.selectionSnapshot = () => ({
+              ...connecting,
+              revision: 2,
+              servingPeer: { kind: "computer", hostId: pick },
+            });
+            await service.flush();
+            expect(await readFile(path, "utf8")).toContain(slot);
+            await releaseObserved("repoint-after-pick-serves");
+            await service.flush();
+            expect(await readFile(path, "utf8")).not.toContain(slot);
+          }
         },
         { savedWindows: () => Promise.resolve() },
       );
