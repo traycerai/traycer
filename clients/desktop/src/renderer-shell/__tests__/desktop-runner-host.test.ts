@@ -20,9 +20,15 @@ import type {
 } from "@traycer-clients/shared/platform/runner-host";
 import { createInertSelectionAuthorityClient } from "@traycer-clients/shared/test-fixtures/selection-authority";
 import {
+  acceptHostPqKeyForDial,
   clearHostKeyPinStore,
-  observeHostPqKeyConflict,
+  observeHostPqKeySignals,
+  type HostPqKeySignal,
 } from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import {
   DesktopRunnerHost,
   type DesktopPreloadBridge,
@@ -103,10 +109,7 @@ interface FakeBridgeHandle {
   emitSystemResumed(wake: DesktopSystemWake): void;
   systemResumedBridgeSubscriptionCount(): number;
   emitSystemSuspended(): void;
-  emitPqConflict(entry: {
-    readonly hostId: string;
-    readonly publicKey: string;
-  }): void;
+  emitPqConflict(entry: HostPqKeySignal): void;
   pqConflictBridgeSubscriptionCount(): number;
 }
 
@@ -121,9 +124,7 @@ function buildFakeBridge(
   >();
   const systemResumedHandlers = new Set<(wake: DesktopSystemWake) => void>();
   const systemSuspendedHandlers = new Set<() => void>();
-  const pqConflictHandlers = new Set<
-    (entry: { readonly hostId: string; readonly publicKey: string }) => void
-  >();
+  const pqConflictHandlers = new Set<(entry: HostPqKeySignal) => void>();
 
   const tokenSlot = { value: null as string | null };
   const respawnCounter = { count: 0 };
@@ -816,7 +817,8 @@ function buildFakeBridge(
       },
       hostKeyPin: {
         onMismatch: () => ({ dispose: () => undefined }),
-        onPqConflict: (handler) => {
+        snapshotPqSignals: () => Promise.resolve([]),
+        onPqSignal: (handler) => {
           pqConflictHandlers.add(handler);
           return { dispose: () => pqConflictHandlers.delete(handler) };
         },
@@ -1107,14 +1109,15 @@ describe("DesktopRunnerHost post-quantum conflict fanout", () => {
       signInUrl: "https://auth.example.invalid/sign-in",
     });
     try {
-      const observed: Array<{
-        readonly hostId: string;
-        readonly publicKey: string;
-      }> = [];
-      const stopObserving = observeHostPqKeyConflict((hostId, publicKey) => {
-        observed.push({ hostId, publicKey });
+      const observed: HostPqKeySignal[] = [];
+      const stopObserving = observeHostPqKeySignals((signal) => {
+        observed.push(signal);
       });
-      const conflict = { hostId: "host-pq-conflict", publicKey: "static-key" };
+      const conflict: HostPqKeySignal = {
+        kind: "conflict",
+        hostId: "host-pq-conflict",
+        publicKey: "static-key",
+      };
 
       expect(firstBridge.pqConflictBridgeSubscriptionCount()).toBe(1);
       expect(secondBridge.pqConflictBridgeSubscriptionCount()).toBe(1);
@@ -1130,6 +1133,35 @@ describe("DesktopRunnerHost post-quantum conflict fanout", () => {
     }
     expect(firstBridge.pqConflictBridgeSubscriptionCount()).toBe(0);
     expect(secondBridge.pqConflictBridgeSubscriptionCount()).toBe(0);
+  });
+
+  it("holds a K that main sends, so this window no longer accepts the host without it", () => {
+    clearHostKeyPinStore();
+    const bridge = buildFakeBridge(null);
+    const host = new DesktopRunnerHost({
+      bridge: bridge.bridge,
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+    const publicKey = staticKeyHex("held-over-ipc");
+    const pqPublicKey = pqKeyWire("held-over-ipc");
+    try {
+      expect(acceptHostPqKeyForDial("host-held", publicKey, null)).toBe(true);
+
+      bridge.emitPqConflict({
+        kind: "held",
+        hostId: "host-held",
+        publicKey,
+        pqPublicKey,
+      });
+
+      expect(acceptHostPqKeyForDial("host-held", publicKey, null)).toBe(false);
+      expect(acceptHostPqKeyForDial("host-held", publicKey, pqPublicKey)).toBe(
+        true,
+      );
+    } finally {
+      host.dispose();
+      clearHostKeyPinStore();
+    }
   });
 });
 

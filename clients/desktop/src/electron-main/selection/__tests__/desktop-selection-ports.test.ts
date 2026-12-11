@@ -2779,6 +2779,171 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
 });
 
 // ---------------------------------------------------------------------------
+// DesktopHostFleetSource: the credential a read or push is admitted under
+// ---------------------------------------------------------------------------
+
+describe("DesktopHostFleetSource fences a read on its credential", () => {
+  type CredentialChange = "rotated" | "revoked";
+
+  function changeCredential(
+    authSession: DesktopAuthSession,
+    change: CredentialChange,
+  ): void {
+    if (change === "rotated") {
+      setVerifiedSession(authSession, signedInSnapshot("user-a", "token-2"));
+      return;
+    }
+    authSession.revokeVerification("token-1");
+  }
+
+  /** A keyed row, and a pin store whose PQ read the test releases. */
+  async function keyedFleet() {
+    const dir = await makeTempDir();
+    const authSession = new DesktopAuthSession();
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    const host = new FakeHostLifecycle();
+    host.identityEnrollmentFile = await writeEnrollment(dir, "local-host");
+    const rowKey = staticKeyHex("fenced-host");
+    const row: HostListItem = {
+      ...buildHostListItem("remote-host"),
+      publicKey: rowKey,
+      pqPublicKey: pqKeyWire("fenced-host"),
+    };
+    const pqRead = deferred<string | null>();
+    const pqReadStarted = deferred<void>();
+    const pinPq = vi.fn(
+      async (_hostId: string, _publicKey: string, key: string) => key,
+    );
+    installHostKeyPinStore({
+      store: {
+        read: async () => rowKey,
+        pin: async (_hostId, publicKey) => publicKey,
+        readPq: () => {
+          pqReadStarted.resolve();
+          return pqRead.promise;
+        },
+        pinPq,
+        describeLocation: () => "test host-key pins",
+      },
+      onMismatch: () => undefined,
+      onPinWriteFailed: () => undefined,
+    });
+    const registry = recordingRegistryFetch();
+    const { fleet, published } = buildFleetSourceWithPublisher({
+      identity: new FakeIdentitySource("user-a", 0),
+      authSession,
+      host,
+      listRegisteredHosts: registry.fetch,
+    });
+    return {
+      authSession,
+      fleet,
+      published,
+      registry,
+      row,
+      pqRead,
+      pqReadStarted,
+      pinPq,
+    };
+  }
+
+  const hostIds = (fleet: DesktopHostFleetSource): string[] =>
+    fleet.snapshot().hosts.map((entry) => entry.hostId);
+
+  afterEach(() => {
+    clearHostKeyPinStore();
+  });
+
+  it.each(["rotated", "revoked"] as const)(
+    "drops a poll answered after its bearer was %s, before any pin work",
+    async (change) => {
+      const { authSession, fleet, published, registry, row, pqRead, pinPq } =
+        await keyedFleet();
+      pqRead.resolve(null);
+      const refreshing = fleet.refresh();
+      await registry.started(0);
+      changeCredential(authSession, change);
+      registry.calls[0]?.resolve({ kind: "ok", response: { hosts: [row] } });
+      await refreshing;
+
+      expect(published).toEqual([]);
+      expect(hostIds(fleet)).not.toContain("remote-host");
+      expect(pinPq).not.toHaveBeenCalled();
+      fleet.dispose();
+    },
+  );
+
+  it.each(["rotated", "revoked"] as const)(
+    "drops a poll whose bearer was %s during pin admission",
+    async (change) => {
+      const {
+        authSession,
+        fleet,
+        published,
+        registry,
+        row,
+        pqRead,
+        pqReadStarted,
+        pinPq,
+      } = await keyedFleet();
+      const refreshing = fleet.refresh();
+      await registry.started(0);
+      registry.calls[0]?.resolve({ kind: "ok", response: { hosts: [row] } });
+      await pqReadStarted.promise;
+      changeCredential(authSession, change);
+      pqRead.resolve(null);
+      await refreshing;
+
+      expect(published).toEqual([]);
+      expect(hostIds(fleet)).not.toContain("remote-host");
+      expect(pinPq).not.toHaveBeenCalled();
+      fleet.dispose();
+    },
+  );
+
+  it("drops a push whose session lost verification during pin admission", async () => {
+    const { authSession, fleet, published, row, pqRead, pqReadStarted, pinPq } =
+      await keyedFleet();
+    const pushing = fleet.acceptPushedRows({
+      response: { hosts: [row] },
+      readAtMs: 1_000,
+      openedAtGeneration: 0,
+    });
+    await pqReadStarted.promise;
+    changeCredential(authSession, "revoked");
+    pqRead.resolve(null);
+    await pushing;
+
+    expect(published).toEqual([]);
+    expect(hostIds(fleet)).not.toContain("remote-host");
+    expect(pinPq).not.toHaveBeenCalled();
+    fleet.dispose();
+  });
+
+  it("keeps a push whose same-user bearer rotated during pin admission", async () => {
+    // A push is not bound to the bearer a poll was sent with: it needs only a
+    // session that is still verified.
+    const { authSession, fleet, published, row, pqRead, pqReadStarted } =
+      await keyedFleet();
+    const pushing = fleet.acceptPushedRows({
+      response: { hosts: [row] },
+      readAtMs: 1_000,
+      openedAtGeneration: 0,
+    });
+    await pqReadStarted.promise;
+    changeCredential(authSession, "rotated");
+    pqRead.resolve(null);
+    await pushing;
+
+    expect(published).toEqual([
+      { identityKey: "user-a", response: { hosts: [row] } },
+    ]);
+    expect(hostIds(fleet)).toContain("remote-host");
+    fleet.dispose();
+  });
+});
+
+// ---------------------------------------------------------------------------
 // DesktopHostFleetSource: the registry merged by scope (personal / team)
 // ---------------------------------------------------------------------------
 

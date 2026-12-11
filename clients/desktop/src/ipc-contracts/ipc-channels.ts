@@ -15,6 +15,7 @@ import type {
 } from "./selection-authority-ipc";
 
 export const RunnerHostInvoke = {
+  hostPqKeySignalsSnapshot: "runnerHost:hostKeyPin:pqSignalsSnapshot",
   sandboxArtifactRegister: "runnerHost:sandboxArtifact:register",
   sandboxArtifactUnregister: "runnerHost:sandboxArtifact:unregister",
   sandboxArtifactRespond: "runnerHost:sandboxArtifact:respond",
@@ -639,7 +640,7 @@ export const RunnerHostEvent = {
   // reason: the refusal has already happened in main, and this is how a
   // surface gets to say so.
   hostKeyPinMismatch: "runnerHost:event:hostKeyPin:mismatch",
-  hostPqKeyConflict: "runnerHost:event:hostKeyPin:pqConflict",
+  hostPqKeySignal: "runnerHost:event:hostKeyPin:pqSignal",
   appUpdateChange: "runnerHost:event:appUpdate:change",
   displayTopologyChange: "runnerHost:event:display:topologyChange",
   // Tray-driven host commands forwarded to the renderer's
