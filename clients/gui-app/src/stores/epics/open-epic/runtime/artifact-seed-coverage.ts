@@ -16,6 +16,7 @@ import type { AcknowledgedBodyCarry } from "./worker/named-body-obligations";
 import { artifactProofSchema } from "./worker/artifact-replay-schema";
 import {
   readArtifactBodyReplayProof,
+  stageArtifactBodyReplay,
   type ArtifactBodyReplayProof,
 } from "./worker/stage-artifact-body-replay";
 
@@ -210,33 +211,60 @@ export type ArchiveProofSeed = Pick<
 /**
  * Only a certified prefix can be retired before replaying the remaining work.
  *
- * A pool acknowledgement certifies a cloud write. The caller sets
- * `cloudAcknowledged` only after checking that the destination holds those edits;
- * replaying the acknowledged edits would otherwise duplicate that write.
+ * After position, receipt and native coverage, a set of pool cut IDs asks
+ * shared placement to check which of those writes the destination already
+ * contains. A caller that has certified the entire archive can pass true.
  */
 export function proveAcknowledgedArchive(
   artifactId: string,
   archive: readonly AcknowledgedBodyCarry[],
   seed: ArchiveProofSeed,
-  cloudAcknowledged: boolean,
+  cloudAcknowledged: boolean | ReadonlySet<string>,
 ): AcknowledgedArchiveProof | null {
   if (archive.length === 0) return null;
-  const destination = decodeArchiveAuthority(artifactId, seed.update);
-  if (destination === null) return null;
-  const unpositioned = archive.filter(
-    ({ publishedSeq }) =>
-      !positionCoversAcknowledgement(publishedSeq, seed.publishedSeq),
-  );
-  const receipted = receiptCoveredCuts(artifactId, unpositioned, seed.receipt);
-  const cuts = new Map(
-    archive.map(({ cutId, source, publishedSeq }) => [
-      cutId,
-      cloudAcknowledged ||
-        positionCoversAcknowledgement(publishedSeq, seed.publishedSeq) ||
-        receipted.has(cutId) ||
-        snapshotContainsBodyUpdate(destination.snapshot, source.localUpdate),
-    ]),
-  );
-  if (![...cuts.values()].some(Boolean)) return null;
-  return { seedSnapshot: Y.encodeSnapshot(destination.snapshot), cuts };
+  const doc = new Y.Doc();
+  try {
+    Y.applyUpdate(doc, seed.update);
+    const destination = readArtifactBodyReplayProof(doc, artifactId);
+    if (destination === null) return null;
+    const unpositioned = archive.filter(
+      ({ publishedSeq }) =>
+        !positionCoversAcknowledgement(publishedSeq, seed.publishedSeq),
+    );
+    const receipted = receiptCoveredCuts(
+      artifactId,
+      unpositioned,
+      seed.receipt,
+    );
+    const cuts = new Map(
+      archive.map(({ cutId, source, publishedSeq }) => [
+        cutId,
+        cloudAcknowledged === true ||
+          positionCoversAcknowledgement(publishedSeq, seed.publishedSeq) ||
+          receipted.has(cutId) ||
+          snapshotContainsBodyUpdate(destination.snapshot, source.localUpdate),
+      ]),
+    );
+    if (typeof cloudAcknowledged !== "boolean") {
+      for (const { cutId, source } of archive) {
+        if (!cloudAcknowledged.has(cutId) || cuts.get(cutId)) continue;
+        const placed = stageArtifactBodyReplay(artifactId, doc, source, {
+          previous: new Map(),
+          translated: new Map(),
+          later: undefined,
+          served: () => true,
+          client: undefined,
+        });
+        // A placement that changed this scratch document cannot certify a later cut.
+        if (placed.kind !== "placed" || placed.update !== null) break;
+        cuts.set(cutId, true);
+      }
+    }
+    if (![...cuts.values()].some(Boolean)) return null;
+    return { seedSnapshot: Y.encodeSnapshot(destination.snapshot), cuts };
+  } catch {
+    return null;
+  } finally {
+    doc.destroy();
+  }
 }
