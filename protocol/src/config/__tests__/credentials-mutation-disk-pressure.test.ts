@@ -1017,10 +1017,21 @@ describe("credentials store disk pressure", () => {
       false,
       null,
     );
+    const savingFailure = saving.then(
+      (): { ok: true } => ({ ok: true }),
+      (error: unknown): { ok: false; error: unknown } => ({ ok: false, error }),
+    );
+    const writeWait = Promise.race([
+      writeIsWaiting,
+      savingFailure.then((result) => {
+        if (result.ok) return new Promise<void>(() => {});
+        throw result.error;
+      }),
+    ]);
     // The sleep also clears its own timer when it fires, so only a check made
     // before any turn passes shows that the write ended it.
     expect(clearedTimers).toContain(pollTimer);
-    await writeIsWaiting;
+    await writeWait;
 
     expect(filesystemMock.reserveLockLinkAttempts).toBe(
       reserveAttemptsAtWriteStart,
