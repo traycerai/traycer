@@ -7,7 +7,6 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ReviewHeldEntry } from "@traycer-clients/shared/environment/environment-review";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
@@ -33,29 +32,9 @@ vi.mock("@/hooks/environment/use-addressed-environment", () => ({
 }));
 
 import { useEnvironmentUndoMutation } from "@/hooks/environment/use-environment-undo-mutation";
-import { useEnvironmentReviewHeldApplyMutation } from "@/hooks/environment/use-environment-review-held-apply-mutation";
 
 const HOST_ID = "host-1";
 const UNDO_FALLBACK = "Couldn't undo.";
-const APPLY_FALLBACK = "Couldn't apply that choice.";
-
-const HELD: ReviewHeldEntry = {
-  entryId: "held-1",
-  reason: "needs_review",
-  kind: "variable",
-  key: "KEY",
-  os: "any",
-  hostId: null,
-  heldAt: 1,
-  command: null,
-  event: null,
-  description: null,
-  harness: null,
-  value: null,
-  op: "delete",
-  heldRevision: 1,
-  liveRevision: null,
-};
 
 interface Write {
   readonly name: string;
@@ -89,24 +68,8 @@ function renderUndo(wrapper: Parameters<Write["render"]>[0]) {
   return { result };
 }
 
-function renderHeldApply(wrapper: Parameters<Write["render"]>[0]) {
-  const { result } = renderHook(
-    () => {
-      const mutation = useEnvironmentReviewHeldApplyMutation([HELD]);
-      return {
-        mutate: () =>
-          mutation.mutate({ heldId: HELD.entryId, choice: "discard" }),
-        error: mutation.error,
-      };
-    },
-    { wrapper },
-  );
-  return { result };
-}
-
 const WRITES: readonly Write[] = [
   { name: "an undo", fallback: UNDO_FALLBACK, render: renderUndo },
-  { name: "a held apply", fallback: APPLY_FALLBACK, render: renderHeldApply },
 ];
 
 let signIn: RealSignInBinding | null = null;

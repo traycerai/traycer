@@ -85,16 +85,16 @@ function assertCleanCloud(container: HTMLElement, checkErrors: boolean): void {
 describe("settings cloud sweep, tabs and dialogs: served by Traycer cloud", () => {
   registerSweepHarness("desktop");
 
-  it("Permissions: switching Edit and Preview tabs in the window", async () => {
+  it("Permissions: switching Modes and Browser tabs in the window", async () => {
     const user = userEvent.setup();
     const view = await renderSection("permissions");
     assertCleanCloud(view.container, true);
 
-    await user.click(screen.getByRole("tab", { name: "Preview" }));
+    await user.click(screen.getByRole("tab", { name: "Browser" }));
     await settle();
     assertCleanCloud(view.container, true);
 
-    await user.click(screen.getByRole("tab", { name: "Edit" }));
+    await user.click(screen.getByRole("tab", { name: "Modes" }));
     await settle();
     assertCleanCloud(view.container, true);
   });
@@ -134,12 +134,10 @@ describe("settings cloud sweep, tabs and dialogs: served by Traycer cloud", () =
     }
   });
 
-  it("Agents: opening the Definitions tab in the window and on Studio and Laptop", async () => {
-    const user = userEvent.setup();
+  it("Agents: the selection guide opens without Definitions in the window and on Studio and Laptop", async () => {
     const view = await renderSection("agents");
-    assertCleanCloud(view.container, true);
-    await user.click(screen.getByTestId("agents-tab-definitions"));
-    await settle();
+    expect(screen.getByTestId("agents-guide-caption")).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "Definitions" })).toBeNull();
     assertCleanCloud(view.container, true);
     cleanup();
 
@@ -149,8 +147,8 @@ describe("settings cloud sweep, tabs and dialogs: served by Traycer cloud", () =
     ]) {
       selectComputerScope("environment-dropdown", host.id, host.name);
       const hostView = await renderSection("agents");
-      await user.click(screen.getByTestId("agents-tab-definitions"));
-      await settle();
+      expect(screen.getByTestId("agents-guide-caption")).toBeTruthy();
+      expect(screen.queryByRole("tab", { name: "Definitions" })).toBeNull();
       expect(refusalReport()).toEqual([]);
       expect(hostView.container.textContent).not.toMatch(RAW_REFUSAL);
       cleanup();

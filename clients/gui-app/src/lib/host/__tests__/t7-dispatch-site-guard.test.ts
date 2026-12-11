@@ -380,7 +380,10 @@ const censusRows: ReadonlyArray<{
         name: "Editor image paste",
         source: "src/hooks/artifacts/use-artifact-image-paste.ts",
         evidence: "operations.commit",
-        relatedEvidence: ["operations.prepareBytes"],
+        relatedEvidence: [
+          "await prepareBytes(client, bytes)",
+          "await prepareBytes(client, image.bytes)",
+        ],
       },
     ],
   },
@@ -449,24 +452,12 @@ const censusRows: ReadonlyArray<{
       {
         name: "Editor image paste abort",
         source: "src/hooks/artifacts/use-artifact-image-paste.ts",
-        evidence: "await live.current.operations.abort(",
+        evidence: "await operations.abort(",
       },
       {
         name: "Session image abort dispatch",
         source: "src/hooks/artifacts/use-artifact-image-operations.ts",
-        evidence: "request: { epicId, artifactId, operationId, commit: false }",
-      },
-    ],
-  },
-  {
-    firstId: 43,
-    route: "task-session-image-finish",
-    sites: [
-      {
-        name: "Owed image commit",
-        source: "src/lib/artifacts/owed-artifact-images.ts",
-        evidence: "operations.commit",
-        relatedEvidence: ["operations.prepareBytes"],
+        evidence: "finish(target, artifactId, operationId, null)",
       },
     ],
   },
@@ -606,13 +597,10 @@ const methodCensus: readonly (readonly [
   ],
   [
     "src/hooks/artifacts/use-artifact-image-operations.ts",
-    // The owed Prepare also names its method as the label of the refusal
-    // `sendOnPress` returns, unsent, when the account sending is not the one
-    // that pasted the image. Still one dispatch.
-    "Task session image operations, in React and for an owed image outside it",
+    "Task session image operations",
     {
-      "epic.prepareArtifactImage": 7,
-      "epic.finishArtifactImage": 5,
+      "epic.prepareArtifactImage": 3,
+      "epic.finishArtifactImage": 3,
     },
   ],
   [
@@ -1011,7 +999,7 @@ describe("T7 task-write dispatch census", () => {
   it("generates one source-checkable entry for each audited send marker", () => {
     // 3 was the old start page's Current tasks pin, removed with that page.
     expect(dispatchSites.map((site) => site.id)).toEqual(
-      Array.from({ length: 43 }, (_, index) => index + 1).filter(
+      Array.from({ length: 42 }, (_, index) => index + 1).filter(
         (id) => id !== 3,
       ),
     );

@@ -6496,7 +6496,6 @@ describe("<ProvidersSettingsPanel />", () => {
                 hostId: null,
                 client: null,
                 notices: [],
-                review: [],
               }}
             >
               <ProvidersSettingsPanel />

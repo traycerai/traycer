@@ -10,8 +10,7 @@ import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-
 
 /**
  * Re-provides the host binding of an Environment region that reads the ambient
- * binding directly (the Agents page's Definitions tab, Permissions' Browser
- * agent access) to the host the Environment dropdown names: a Local row's computer, else the window's own.
+ * binding directly (Permissions' Browser agent access) to the host the Environment dropdown names: a Local row's computer, else the window's own.
  *
  * Rendered unconditionally, so a pick resolving does not change the element
  * type here and remount the page. The ambient binding stands in only for the

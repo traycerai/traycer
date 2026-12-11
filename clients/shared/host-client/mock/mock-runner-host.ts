@@ -1,4 +1,3 @@
-import type { AccountCacheAuthority } from "../../auth/account-caches";
 import {
   createSandboxSetupBuildCalls,
   type SandboxSetupBuildCalls,
@@ -1153,8 +1152,6 @@ export class MockRunnerHost implements IRunnerHost {
     };
   }
 
-  /** A test wires main's authority here to run desktop account caches. */
-  accountCaches: AccountCacheAuthority | null = null;
   readonly secureStorage: ISecureStorage = {
     get: async (key: string): Promise<string | null> => {
       const value = this.secureStorageEntries.get(key);

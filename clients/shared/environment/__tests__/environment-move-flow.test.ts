@@ -32,6 +32,7 @@ const teamAcceptance: EnvironmentMoveAcceptance = {
   planHash: PLAN_HASH,
   keyChoices: [{ key: "variable:API_URL", choice: "stays" }],
   personal: null,
+  savesExecutables: false,
 };
 
 function teamStage(
@@ -160,6 +161,7 @@ describe("runEnvironmentMove", () => {
         target: teamAcceptance.target,
         keyChoices: teamAcceptance.keyChoices,
         personal: null,
+        savesExecutables: false,
       },
     ]);
     expect(
@@ -327,6 +329,7 @@ describe("runEnvironmentMove", () => {
         planHash: PLAN_HASH,
         keyChoices: [],
         personal,
+        savesExecutables: false,
       },
       NO_SAVES,
     );
@@ -336,6 +339,7 @@ describe("runEnvironmentMove", () => {
         target: { kind: "personal", environmentId: "env-me" },
         keyChoices: [],
         personal,
+        savesExecutables: false,
       },
     ]);
   });

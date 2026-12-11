@@ -26,6 +26,7 @@ import type {
 } from "@traycer/protocol/host/auto-mode/contracts";
 import { effectiveJudgeReasoningEffort } from "@traycer/protocol/host/agent/gui/reasoning-effort-order";
 import { SettingsGroup } from "@/components/settings/settings-group";
+import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import { Badge } from "@/components/ui/badge";
 import {
   ChoiceTile,
@@ -184,12 +185,16 @@ interface JudgePick {
  * is the rollback: the tiles fall back to the record the host holds, and the
  * mutation's own toast says the change was not saved.
  */
-function useJudgePick(stored: AutoJudgeSelection | null): JudgePick {
+function useJudgePick(
+  stored: AutoJudgeSelection | null,
+  canWrite: boolean,
+): JudgePick {
   const mutateJudge = useAutoJudgeSetMutation().mutate;
   const [draft, setDraft] = useState<JudgeDraft | null>(null);
   const lastDraftId = useRef(0);
   const request = useCallback(
     (selection: AutoJudgeSelection | null) => {
+      if (!canWrite) return;
       // The contract refuses an empty model, and nothing here should ask.
       if (selection !== null && selection.model.length === 0) return;
       lastDraftId.current += 1;
@@ -210,7 +215,7 @@ function useJudgePick(stored: AutoJudgeSelection | null): JudgePick {
       // only draft whose settlement may clear the tiles.
       mutateJudge({ selection }, { onSuccess: settle, onError: settle });
     },
-    [mutateJudge, stored],
+    [mutateJudge, stored, canWrite],
   );
   return {
     draft,
@@ -307,7 +312,9 @@ function AutoJudgeCard(props: { readonly hostId: string | null }): ReactNode {
   const query = useAutoJudgeQuery();
   const verdict = useAutoJudgeVerdict();
   useRefetchOnWindowFocus(query.refetch);
-  const canWrite = useHostSupportsMethod(props.hostId, "autoJudge.set");
+  const hostCanWrite = useHostSupportsMethod(props.hostId, "autoJudge.set");
+  const canEditConfiguration = useCanEditConfiguration();
+  const canWrite = hostCanWrite && canEditConfiguration;
   // Two gates on two lines, as the composer draws them: the picker's effort
   // FOOTER writes through `set`, so it needs a `set` line that stores the
   // effort; every LABEL that names one (the face, the "Now:" line) reports
@@ -326,7 +333,7 @@ function AutoJudgeCard(props: { readonly hostId: string | null }): ReactNode {
   const providersQuery = useProvidersList({ enabled: true, subscribed: true });
   const providers = providersQuery.data?.providers;
   const record = query.data;
-  const pick = useJudgePick(record?.selection ?? null);
+  const pick = useJudgePick(record?.selection ?? null, canWrite);
   const shownModels = useShownPickModels(
     shownJudgePick(record, pick.draft),
     harnesses,
@@ -376,7 +383,7 @@ function AutoJudgeCard(props: { readonly hostId: string | null }): ReactNode {
           </HostReadFailure>
         </p>
       ) : null}
-      {canWrite ? null : (
+      {hostCanWrite ? null : (
         <p className="text-ui-sm font-medium text-warning-foreground">
           This host can&apos;t change the judge. Update it to pick a different
           one.

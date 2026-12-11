@@ -2,11 +2,11 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 
-// SETTINGS > AGENTS, IN REAL CHROME: the wheel reaches the end of both tabs.
+// SETTINGS > AGENTS, IN REAL CHROME: the wheel reaches the guide's last line.
 //
-// The fixture mounts the REAL panel over a host whose guide and definitions
-// are longer than the window. The panel body clips whatever its tabs do not
-// scroll themselves, and only real layout and a real wheel show that.
+// The fixture mounts the REAL panel over a host whose guide is longer than the
+// window. The panel body clips whatever the guide does not scroll itself, and
+// only real layout and a real wheel show that.
 
 const QUERY =
   "settings=1&pane=full&panel=agents&account=1&hosts=1&readings=both";
@@ -41,23 +41,12 @@ async function wheelTo(page: Page, target: Locator): Promise<void> {
     .toBe(true);
 }
 
-test("the selection guide scrolls to its last line under its tabs", async ({
+test("the selection guide scrolls to its last line under its caption", async ({
   page,
 }) => {
   const line = (text: string) =>
     page.locator(".cm-line").filter({ hasText: new RegExp(`^${text}$`) });
   await expect(line("Guide line 1")).toBeVisible();
   await wheelTo(page, line("Guide line 120"));
-  await expect(page.getByTestId("agents-tab-guide")).toBeInViewport();
-});
-
-test("the definitions scroll to the last one under their tabs", async ({
-  page,
-}) => {
-  await page.getByTestId("agents-tab-definitions").click();
-  const heading = (name: string) =>
-    page.getByRole("heading", { name, exact: true });
-  await expect(heading("definition-1")).toBeVisible();
-  await wheelTo(page, heading("definition-12"));
-  await expect(page.getByTestId("agents-tab-definitions")).toBeInViewport();
+  await expect(page.getByTestId("agents-guide-caption")).toBeInViewport();
 });

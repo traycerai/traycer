@@ -2825,6 +2825,7 @@ interface RealStackPoolWrite {
 interface RealStackPoolWriteScript {
   readonly first: "restarting" | "refusal";
   readonly answers: readonly ("task-unavailable" | "ok")[];
+  readonly answerBeforeSwap?: boolean;
 }
 
 /**
@@ -2947,6 +2948,20 @@ async function replacePoolTaskWhileWriteHeld(
   await waitFor(() => expect(fixture.spy.sessions).toHaveLength(3));
   const second = fixture.spy.sessions.at(2);
   assertPoolTaskLanes(second, "expected the H2 pool task lanes");
+  if (script.answerBeforeSwap) {
+    const issuingWorker = fixture.spy.workers.at(1);
+    assertTestFixture(issuingWorker, "expected the issuing pool worker");
+    const held = Promise.withResolvers<void>();
+    const release = issuingWorker.holdMainFramesFrom((message) => {
+      if (!isMainToWorkerFrame(message) || message.frame !== "main-result")
+        return false;
+      held.resolve();
+      return true;
+    });
+    onTestFinished(release);
+    wire.answerHeldFirstFrame();
+    await held.promise;
+  }
   act(() => {
     second.status.onConnectionStatus("open", null, null, null);
     second.state.onConnectionStatus("open", null, null, null);
@@ -2960,7 +2975,7 @@ async function replacePoolTaskWhileWriteHeld(
       fixture.originalHandle,
     ),
   );
-  wire.answerHeldFirstFrame();
+  if (!script.answerBeforeSwap) wire.answerHeldFirstFrame();
   return { wire, fixture, notice, noticeAtFrames };
 }
 
@@ -6502,12 +6517,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       } else {
         expect(outcome.kind).toBe("rejected");
         if (outcome.kind === "rejected") {
-          expect(outcome.cause).toBeInstanceOf(ExpiredEpicWriteOutcomeError);
+          expect(outcome.cause).toBeInstanceOf(
+            PoolReplacementAbandonedWriteError,
+          );
         }
       }
-      expect(neutralNotice).toHaveBeenCalledTimes(
-        expectedDispatch === "not-sent" ? 0 : 1,
-      );
+      expect(neutralNotice).not.toHaveBeenCalled();
       expect(unaryCalls).toEqual(
         safeRequeue ? ["epic.updateTitle"] : [writeMethodForIntent(intent)],
       );
@@ -7072,6 +7087,38 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(noticeAtFrames).toEqual([3]);
     expect(wire.applied.count).toBe(0);
     expect(wire.frames).toHaveLength(3);
+  });
+
+  it("retains a successful write received just before replacement while its worker projection is pending", async () => {
+    const { wire, fixture, notice } = await replacePoolTaskWhileWriteHeld(
+      { first: "restarting", answers: ["ok"], answerBeforeSwap: true },
+      "pool-replacement-already-committed",
+    );
+    const record = await fixture.originalHandle.store
+      .getState()
+      .waitForWriteCommand(fixture.commandId);
+    expect(record.resolution).toMatchObject({
+      kind: "committed",
+      hostId: POOL_HOST_ID,
+    });
+    expect(wire.applied.count).toBe(1);
+    expect(notice).not.toHaveBeenCalled();
+  });
+
+  it("retains a refusal received just before replacement while its worker projection is pending", async () => {
+    const { wire, fixture, notice } = await replacePoolTaskWhileWriteHeld(
+      { first: "refusal", answers: [], answerBeforeSwap: true },
+      "pool-replacement-answered",
+    );
+    const record = await fixture.originalHandle.store
+      .getState()
+      .waitForWriteCommand(fixture.commandId);
+    expect(record.resolution).toMatchObject({
+      kind: "rejected",
+      code: "FORBIDDEN",
+    });
+    expect(notice).not.toHaveBeenCalled();
+    expect(wire.frames).toHaveLength(1);
   });
 
   it("a refusal after a replacement reaches the waiter and shows no notice", async () => {

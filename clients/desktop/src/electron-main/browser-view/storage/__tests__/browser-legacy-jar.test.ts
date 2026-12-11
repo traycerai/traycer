@@ -201,4 +201,83 @@ describe("keepLegacyBrowserForgetsIn", () => {
 
     expect(legacyForgetsForHost("host-1")).toBeNull();
   });
+
+  it("keeps saved-identity accounts before deleting only hash-named identity files", async () => {
+    await writeLegacyLedger();
+    await savedIdentityOf("user-a");
+    await mkdir(paths.accountCacheIdentityDirectory, { recursive: true });
+    const accountHash = credentialAccountHash("user-a");
+    const temporaryOnlyHash = credentialAccountHash("user-temp");
+    await writeFile(
+      join(paths.accountCacheIdentityDirectory, `${accountHash}.json.tmp`),
+      "stale copy",
+    );
+    await writeFile(
+      join(
+        paths.accountCacheIdentityDirectory,
+        `${temporaryOnlyHash}.json.tmp`,
+      ),
+      "temporary only",
+    );
+    const retainedNames = [
+      "notes.json",
+      "1234567890abcdef.txt",
+      "ABCDEF0123456789.json",
+    ];
+    for (const name of retainedNames) {
+      await writeFile(join(paths.accountCacheIdentityDirectory, name), "kept");
+    }
+
+    await keepLegacyBrowserForgetsIn(paths);
+
+    selectLegacyForgetsAccount("user-a");
+    expect(legacyForgetsForHost("host-1")).toEqual({
+      forgetAllAt: null,
+      domains: [{ domain: "example.com", forgottenAt: 10 }],
+      revision: 2,
+    });
+    selectLegacyForgetsAccount("user-temp");
+    expect(legacyForgetsForHost("host-1")).toBeNull();
+    const savedIdentityPath = join(
+      paths.accountCacheIdentityDirectory,
+      `${accountHash}.json`,
+    );
+    const savedIdentityCopyPath = `${savedIdentityPath}.tmp`;
+    const temporaryOnlyPath = join(
+      paths.accountCacheIdentityDirectory,
+      `${temporaryOnlyHash}.json.tmp`,
+    );
+    expect(await exists(savedIdentityPath)).toBe(false);
+    expect(await exists(savedIdentityCopyPath)).toBe(false);
+    expect(await exists(temporaryOnlyPath)).toBe(false);
+    for (const name of retainedNames) {
+      expect(
+        await exists(join(paths.accountCacheIdentityDirectory, name)),
+      ).toBe(true);
+    }
+  });
+
+  it("continues removing other identity files when one staged copy cannot be removed", async () => {
+    await writeLegacyLedger();
+    await savedIdentityOf("user-a");
+    const accountHash = credentialAccountHash("user-a");
+    const failedCopyPath = join(
+      paths.accountCacheIdentityDirectory,
+      `${accountHash}.json.tmp`,
+    );
+    await mkdir(failedCopyPath, { recursive: true });
+    await writeFile(join(failedCopyPath, "still-open"), "keep");
+
+    await keepLegacyBrowserForgetsIn(paths);
+
+    const completedIdentityPath = join(
+      paths.accountCacheIdentityDirectory,
+      `${accountHash}.json`,
+    );
+    expect(await exists(completedIdentityPath)).toBe(false);
+    expect(await exists(failedCopyPath)).toBe(true);
+    expect(await exists(join(failedCopyPath, "still-open"))).toBe(true);
+    selectLegacyForgetsAccount("user-a");
+    expect(legacyForgetsForHost("host-1")).not.toBeNull();
+  });
 });

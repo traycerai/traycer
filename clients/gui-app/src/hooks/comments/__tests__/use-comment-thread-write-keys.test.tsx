@@ -164,15 +164,16 @@ describe("a comment is posted once", () => {
     opened.fates.push("dropped-ambiguous");
     const { result } = renderCreate(opened);
 
+    const submission = comment();
     await act(async () => {
-      await expect(result.current.mutateAsync(comment())).rejects.toThrow();
+      await expect(result.current.mutateAsync(submission)).rejects.toThrow();
     });
     // The person is told the outcome is unknown, and the host holds the thread.
     expect(toastMocks.toast).toHaveBeenCalledTimes(1);
     expect(threads).toHaveLength(1);
 
     // Post pressed again on the same draft.
-    const response = await act(() => result.current.mutateAsync(comment()));
+    const response = await act(() => result.current.mutateAsync(submission));
 
     expect(response).toEqual({ threadId: "thread-1" });
     const [first, second] = keysOf(opened);

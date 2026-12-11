@@ -93,6 +93,9 @@ import {
 } from "@/hooks/agent/use-agent-stop-controls";
 import { useAgentStop } from "@/hooks/agent/use-stop-agent-mutation";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
+import { useEnvironmentHostReadQuery } from "@/hooks/environment/use-environment-host-read-query";
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
+import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { StopChildrenDialog } from "@/components/chat/chat-stop-children-dialog";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -1301,6 +1304,18 @@ function ComposerSurface(props: {
   // connects flush underneath.
   const belowSpacing: ChatLowerSurfaceTopSpacing =
     escapeHatch === null ? layout.topSpacing : "connected";
+  function renderComposer(topSpacing: ChatLowerSurfaceTopSpacing): ReactNode {
+    return (
+      <ComposerCompositionContext value={composition.report}>
+        <LiveChatComposer
+          model={model}
+          topSpacing={topSpacing}
+          hasPendingApprovals={model.hasPendingApprovals}
+          heldForComposition={heldForComposition}
+        />
+      </ComposerCompositionContext>
+    );
+  }
   // A bot's simple question stands above the message box, as its approvals
   // do, so the person can write to the bot instead of picking.
   if (courierQuestion !== null) {
@@ -1311,12 +1326,7 @@ function ComposerSurface(props: {
           {courierQuestion}
         </ComposerSlotShell>
         {model.access.messageInput ? (
-          <LiveChatComposer
-            model={model}
-            topSpacing="connected"
-            hasPendingApprovals={model.hasPendingApprovals}
-            heldForComposition={heldForComposition}
-          />
+          renderComposer("connected")
         ) : (
           <AgentChatNotice
             topSpacing="connected"
@@ -1402,14 +1412,7 @@ function ComposerSurface(props: {
   return (
     <>
       {escapeHatch}
-      <ComposerCompositionContext value={composition.report}>
-        <LiveChatComposer
-          model={model}
-          topSpacing={belowSpacing}
-          hasPendingApprovals={model.hasPendingApprovals}
-          heldForComposition={heldForComposition}
-        />
-      </ComposerCompositionContext>
+      {renderComposer(belowSpacing)}
     </>
   );
 }
@@ -1873,6 +1876,25 @@ function PendingApprovalQueues(props: {
   readonly ruleDraftWorkspace: AutoModeRuleDraftWorkspace;
   readonly onOpenSettings: (opts: TabHostSettingsOpts) => void;
 }) {
+  const hostId = useTabHostId();
+  const client = useTabHostClient();
+  const windowHostId = useReactiveLocalHostId();
+  const readiness = useReactiveHostReadiness(client);
+  const placement = useEnvironmentHostReadQuery(client, hostId, true);
+  const canOpenJudge =
+    readiness.canExecute &&
+    (placement.kind === "own_settings" ||
+      (hostId === windowHostId &&
+        placement.kind === "binding" &&
+        !placement.query.isError &&
+        placement.query.data !== undefined));
+  const canDraftRule =
+    readiness.canExecute &&
+    (placement.kind === "own_settings" ||
+      (hostId === windowHostId &&
+        placement.kind === "binding" &&
+        !placement.query.isError &&
+        placement.query.data?.environment.ownerKind === "user"));
   return (
     <div className="flex flex-col gap-2">
       <ComposerSlotFileEditApprovalQueue
@@ -1889,6 +1911,8 @@ function PendingApprovalQueues(props: {
         highlightedApprovalId={props.highlightedApprovalId}
         highlightedGeneration={props.highlightedGeneration}
         ruleDraftWorkspace={props.ruleDraftWorkspace}
+        canDraftRule={canDraftRule}
+        canOpenJudge={canOpenJudge}
         onOpenSettings={props.onOpenSettings}
       />
     </div>

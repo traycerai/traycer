@@ -51,6 +51,7 @@ import {
 import {
   defaultTestEpicSessionEnvironment,
   installTestEpicSessionEnvironment,
+  type TestEpicSessionEnvironment,
   openTestEpicTab,
   setTestEffectiveHost,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
@@ -452,6 +453,7 @@ export interface ReleaseRig {
 }
 
 export interface ReleaseRigOptions {
+  readonly resolveHostClient?: TestEpicSessionEnvironment["resolveHostClient"];
   readonly name: string;
   /** The document before anyone typed. */
   readonly paragraphs: readonly string[];
@@ -529,6 +531,9 @@ export async function openReleaseRig(
   });
   installTestEpicSessionEnvironment({
     ...defaultTestEpicSessionEnvironment(),
+    ...(options.resolveHostClient && {
+      resolveHostClient: options.resolveHostClient,
+    }),
     openTransport: (hostId) => {
       const transport = fakeDurableStreamTransports().opener(hostId);
       const minor =

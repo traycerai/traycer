@@ -83,8 +83,8 @@ function lintRepoFile(
 
 const LANDING_IMAGE_STORE =
   "clients/gui-app/src/lib/composer/landing-image-store.ts";
-const SETTINGS_SAVE_RECONCILE =
-  "clients/gui-app/src/providers/settings-save-reconcile.tsx";
+const FILE_TREE_EXPANSION =
+  "clients/gui-app/src/stores/file-tree/file-tree-expansion.ts";
 
 describe("the platform-floor lint", () => {
   it("reports Promise.withResolvers at an older floor", () => {
@@ -97,7 +97,7 @@ describe("the platform-floor lint", () => {
   });
 
   it("reports a prototype method its compat snapshot knows, at an older floor", () => {
-    const reports = lintRepoFile(SETTINGS_SAVE_RECONCILE, OLD_FLOOR).filter(
+    const reports = lintRepoFile(FILE_TREE_EXPANSION, OLD_FLOOR).filter(
       (report) => report.ruleId === "compat/compat",
     );
 
@@ -106,7 +106,7 @@ describe("the platform-floor lint", () => {
     );
   });
 
-  it.each([LANDING_IMAGE_STORE, SETTINGS_SAVE_RECONCILE])(
+  it.each([LANDING_IMAGE_STORE, FILE_TREE_EXPANSION])(
     "reports nothing in %s at the floor file's browsers",
     (file) => {
       expect(lintRepoFile(file, undefined)).toEqual([]);

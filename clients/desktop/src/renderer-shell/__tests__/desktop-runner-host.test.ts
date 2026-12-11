@@ -699,16 +699,6 @@ function buildFakeBridge(
         }),
         revoke: async () => undefined,
         onChange: (_handler) => ({ dispose: () => undefined }),
-        accountCaches: {
-          lease: async () => ({ kind: "held" as const }),
-          release: async () => undefined,
-          retiredBuckets: async () => [],
-          readIdentity: async () => null,
-          identityFence: async () => null,
-          writeIdentity: async () => undefined,
-          onRevoked: () => () => undefined,
-          onAuthorityChanged: () => () => undefined,
-        },
       },
     },
     service: {

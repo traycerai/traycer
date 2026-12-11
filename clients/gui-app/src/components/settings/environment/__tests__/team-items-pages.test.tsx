@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
 import { TeamProviders } from "@/components/settings/environment/team-providers";
 import { TeamSkillsPage } from "@/components/settings/environment/team-skills";
-import { TeamPermissions } from "@/components/settings/environment/team-permissions";
+import { PermissionsSettingsPanel } from "@/components/settings/panels/permissions-settings-panel";
 import { BrowserAgentAccessGroup } from "@/components/settings/panels/browser-agent-access-group";
 import { TeamVariablesAndShells } from "@/components/settings/environment/team-variables-and-shells";
 import { SettingsSectionContext } from "@/components/settings/settings-section-context";
@@ -26,6 +26,7 @@ import {
   configurationItem,
   controlTeamSignIn,
   mountTeamPage,
+  mountVerifiedTeamProvidersPage,
   type TeamPageHarness,
   personalPoolSource,
   poolSource,
@@ -1341,7 +1342,7 @@ describe("Environment page subtitles", () => {
     },
     {
       pageName: "Permissions",
-      page: <TeamPermissions key="x">{null}</TeamPermissions>,
+      page: <PermissionsSettingsPanel key="x" />,
       team: "What agents may do without asking, on every host running Acme.",
       personal:
         "What your agents may do without asking, on every computer and sandbox running Personal.",
@@ -1359,13 +1360,17 @@ describe("Environment page subtitles", () => {
     },
   ])(
     "$pageName names its configuration",
-    async ({ page, team, personal, teamSplit, personalSplit }) => {
-      const teamHarness = mountTeamPage(poolSource("editor"), handlers);
+    async ({ pageName, page, team, personal, teamSplit, personalSplit }) => {
+      const mount =
+        pageName === "Permissions"
+          ? mountVerifiedTeamProvidersPage
+          : mountTeamPage;
+      const teamHarness = mount(poolSource("editor"), handlers);
       render(page, { wrapper: teamHarness.Wrapper });
       await expectSentence(team, "Acme", teamSplit);
       cleanup();
       resetTeamPageHarness();
-      const harness = mountTeamPage(personalPoolSource(), handlers);
+      const harness = mount(personalPoolSource(), handlers);
       render(page, { wrapper: harness.Wrapper });
       await expectSentence(personal, "Personal", personalSplit);
     },
@@ -1397,7 +1402,7 @@ describe("Environment page subtitles", () => {
     {
       pageTitle: "Permissions",
       section: "permissions",
-      page: <TeamPermissions key="permissions">{null}</TeamPermissions>,
+      page: <PermissionsSettingsPanel key="permissions" />,
       source: poolSource("editor"),
       pick: { kind: "team", environmentId: "env-a" },
       environmentName: "Acme",
@@ -1432,7 +1437,11 @@ describe("Environment page subtitles", () => {
         pick,
       });
       setPhoneLayoutOnly(true);
-      const harness = mountTeamPage(source, handlers);
+      const mount =
+        pageTitle === "Permissions"
+          ? mountVerifiedTeamProvidersPage
+          : mountTeamPage;
+      const harness = mount(source, handlers);
       render(
         <SettingsSectionContext value={section}>{page}</SettingsSectionContext>,
         { wrapper: harness.Wrapper },

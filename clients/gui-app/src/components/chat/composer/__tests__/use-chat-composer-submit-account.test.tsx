@@ -108,6 +108,10 @@ function watchedEditor(): {
       },
       setContent: () => undefined,
       syncContent: () => undefined,
+      projectHostDraft: (next, _selection, bodyChanged) => {
+        if (bodyChanged) content = next;
+        return true;
+      },
       resetContent: () => undefined,
       insertFileAttachment: () => false,
       settleFileAttachment: () => false,

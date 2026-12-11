@@ -418,13 +418,20 @@ export function AnchoredDraftPopover(props: {
         useAnchoredDraftStore
           .getState()
           .updateDraft(epicId, draft.draftId, { anchor });
-        const result = await createThread.mutateAsync({
+        const submission = current.submission ?? {
           epicId,
           artifactId,
           artifactType: draft.artifactType,
           content,
           quotedText: draft.quotedText,
           anchor,
+          writeKey: crypto.randomUUID(),
+        };
+        useAnchoredDraftStore
+          .getState()
+          .updateDraft(epicId, draft.draftId, { submission });
+        const result = await createThread.mutateAsync({
+          ...submission,
           onUnknownOutcome: () => {
             outcomeUnknown = true;
           },
@@ -497,6 +504,11 @@ export function AnchoredDraftPopover(props: {
         submitLabel="Comment"
         isPending={pending}
         onSubmit={submit}
+        onContentChange={() =>
+          useAnchoredDraftStore
+            .getState()
+            .updateDraft(epicId, draft.draftId, { submission: undefined })
+        }
         onCancel={() => {
           dismiss();
         }}

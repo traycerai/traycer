@@ -17,6 +17,7 @@ import {
 } from "react";
 import { markStartupComposerReady } from "@/lib/perf/startup-marks";
 import { isAndroid, isiOS, isSafari, type Editor } from "@tiptap/core";
+import { skipTrailingNodeMeta } from "@tiptap/extensions/trailing-node";
 import { EditorContent, useEditor, type UseEditorOptions } from "@tiptap/react";
 import { closeHistory } from "@tiptap/pm/history";
 import { EditorState, Selection, type Transaction } from "@tiptap/pm/state";
@@ -42,7 +43,10 @@ import {
   handlePrimaryFocus,
   requestPrimaryFocusIfEligible,
 } from "@/lib/focus/primary-focus-coordinator";
-import { normalizeComposerContentWithSelection } from "@/lib/composer/composer-content-normalizer";
+import {
+  normalizeComposerContentWithSelection,
+  type NormalizedComposerContent,
+} from "@/lib/composer/composer-content-normalizer";
 import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-activation";
 import { usePaneFocusProbe } from "@/components/epic-tabs/pane-visibility-context";
 
@@ -110,6 +114,32 @@ function isEditorDomEligible(editor: Editor): boolean {
     editor.view.dom.isConnected &&
     editor.view.dom.closest('[aria-hidden="true"], [inert]') === null
   );
+}
+
+/** Compare an ID-boundary projection in the live editor schema when needed. */
+function equivalentHostContent(
+  editor: Editor,
+  normalized: NormalizedComposerContent | null,
+  shouldCompare: boolean,
+): boolean | null {
+  if (!shouldCompare) return null;
+  if (normalized === null) return true;
+  try {
+    return editor.schema.nodeFromJSON(normalized.content).eq(editor.state.doc);
+  } catch {
+    // Let the normal projection handle invalid content.
+    return null;
+  }
+}
+
+/** Place an accepted null caret after all appended document transactions. */
+function placeHostCaretAtEnd(editor: Editor): void {
+  const transaction = editor.state.tr;
+  transaction.setMeta("addToHistory", false);
+  transaction.setMeta("preventUpdate", true);
+  transaction.setMeta(skipTrailingNodeMeta, true);
+  transaction.setSelection(Selection.atEnd(transaction.doc));
+  editor.view.dispatch(transaction);
 }
 
 function focusComposerAtEnd(
@@ -213,6 +243,17 @@ export interface ComposerPromptEditorHandle {
     content: JsonContent,
     selection: { readonly from: number; readonly to: number } | null,
   ) => void;
+  /** Apply an accepted host draft without focusing, callbacks, or an undo step. */
+  readonly projectHostDraft: (
+    content: JsonContent,
+    selection: { readonly from: number; readonly to: number } | null,
+    bodyChanged: boolean,
+    options: {
+      readonly resetHistory: boolean;
+      readonly applySelection: boolean;
+      readonly applySelectionIfEquivalent: boolean;
+    },
+  ) => boolean;
   /**
    * As {@link syncContent}, and the undo history starts again from this
    * document: for a clear, which no undo or redo may reverse.
@@ -626,18 +667,13 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     [],
   );
 
-  useEffect(() => {
-    if (editor === null || editor.isDestroyed) return;
-    onEditorReadyRef.current?.();
-    markStartupComposerReady();
-  }, [editor]);
   useComposerCompositionReport(editor);
 
   // The caret restored here was read from the draft at mount, so it is not
   // reported back: a newer draft that arrived while the editor was being
   // built keeps its own caret.
   useEffect(() => {
-    if (editor === null || editor.isDestroyed) return;
+    if (editor === null || editor.isDestroyed || caretPlacedRef.current) return;
     const selection = initialSelectionRef.current;
     if (selection === null) return;
     caretPlacedRef.current = true;
@@ -647,6 +683,12 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
         to: selection.to,
       }),
     );
+  }, [editor]);
+
+  useEffect(() => {
+    if (editor === null || editor.isDestroyed) return;
+    onEditorReadyRef.current?.();
+    markStartupComposerReady();
   }, [editor]);
 
   // Text typed while the window was starting lands where typing after the
@@ -802,7 +844,8 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     }
     if (
       !initialAutofocusSelectionPreparedRef.current &&
-      initialSelectionRef.current === null
+      initialSelectionRef.current === null &&
+      !caretPlacedRef.current
     ) {
       editor.commands.setTextSelection(editor.state.doc.content.size);
     }
@@ -957,6 +1000,97 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       }
     },
     [applyContent, editor],
+  );
+
+  const projectHostDraft = useCallback(
+    (
+      content: JsonContent,
+      selection: { readonly from: number; readonly to: number } | null,
+      bodyChanged: boolean,
+      options: {
+        readonly resetHistory: boolean;
+        readonly applySelection: boolean;
+        readonly applySelectionIfEquivalent: boolean;
+      },
+    ) => {
+      if (editor === null || editor.isDestroyed) return false;
+      const hasLegacyGroup =
+        content.type === "doc" &&
+        content.content?.[0]?.type === "attachmentGroup";
+      const normalized =
+        bodyChanged || hasLegacyGroup
+          ? normalizeComposerContentWithSelection(content, selection)
+          : null;
+      const equivalent = equivalentHostContent(
+        editor,
+        normalized,
+        options.resetHistory,
+      );
+      const replaceBody = equivalent === null ? bodyChanged : !equivalent;
+      const targetSelection =
+        normalized === null ? selection : normalized.selection;
+      const applySelection =
+        replaceBody ||
+        (equivalent
+          ? options.applySelectionIfEquivalent
+          : options.applySelection);
+      if (replaceBody || options.resetHistory)
+        bumpComposerDraftGeneration(editor);
+      if (applySelection) caretPlacedRef.current = true;
+      let applied = false;
+      withEditorGuard(projectingContentRef, () =>
+        withEditorGuard(applyingContentRef, () => {
+          const chain = editor.chain().command(({ tr }) => {
+            tr.setMeta("addToHistory", false);
+            tr.setMeta("preventUpdate", true);
+            if (!replaceBody) {
+              tr.setMeta(skipTrailingNodeMeta, true);
+              if (applySelection && targetSelection === null)
+                tr.setSelection(Selection.atEnd(tr.doc));
+            }
+            return true;
+          });
+          if (replaceBody && normalized !== null)
+            chain.setContent(normalized.content, { emitUpdate: false });
+          if (
+            applySelection &&
+            targetSelection !== null &&
+            (replaceBody ||
+              !options.resetHistory ||
+              editor.state.selection.from !== targetSelection.from ||
+              editor.state.selection.to !== targetSelection.to)
+          ) {
+            chain.setTextSelection(targetSelection);
+          }
+          applied = chain.run();
+          if (
+            applied &&
+            replaceBody &&
+            applySelection &&
+            targetSelection === null
+          )
+            placeHostCaretAtEnd(editor);
+          if (applied && options.resetHistory) {
+            const {
+              doc,
+              selection: appliedSelection,
+              plugins,
+              storedMarks,
+            } = editor.state;
+            editor.view.updateState(
+              EditorState.create({
+                doc,
+                selection: appliedSelection,
+                plugins,
+                storedMarks,
+              }),
+            );
+          }
+        }),
+      );
+      return applied;
+    },
+    [editor],
   );
 
   const resetContent = useCallback(
@@ -1151,6 +1285,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       draftGeneration,
       setContent,
       syncContent,
+      projectHostDraft,
       resetContent,
       insertImageAttachments,
       insertMentionAttachment,
@@ -1179,6 +1314,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       isEmpty,
       isReady,
       removeImageAttachmentById,
+      projectHostDraft,
       resetContent,
       rewriteImageAttachmentHashById,
       setContent,

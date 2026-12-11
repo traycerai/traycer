@@ -20,13 +20,6 @@ import {
 } from "@/hooks/artifacts/use-artifact-image-operations";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import {
-  artifactImageRefusal,
-  finishOwedArtifactImage,
-  finishOwedArtifactImageAfterReadOnly,
-  isReadOnlyAnswer,
-  type OwedArtifactImage,
-} from "@/lib/artifacts/owed-artifact-images";
-import {
   ArtifactBodyUnavailableError,
   holdArtifactBody,
   type ArtifactBodyHold,
@@ -159,7 +152,6 @@ export function AddImageToArtifactButton(props: {
     write: WritePress,
   ): Promise<void> {
     const client = operations.client;
-    const clientBytes: { value: Uint8Array | null } = { value: null };
     const prepare = (
       run: () => Promise<ArtifactImagePreparation>,
     ): Promise<ArtifactImagePreparation> =>
@@ -171,10 +163,9 @@ export function AddImageToArtifactButton(props: {
           ? await prepare(() =>
               operations.prepareRemote(client, props.source.url),
             )
-          : await prepareClientImage(props.source.url, (bytes) => {
-              clientBytes.value = bytes;
-              return prepare(() => operations.prepareBytes(client, bytes));
-            });
+          : await prepareClientImage(props.source.url, (bytes) =>
+              prepare(() => operations.prepareBytes(client, bytes)),
+            );
       operationId = prepared.operationId;
       await writeToMountedBody(handle, artifactId, async (fragment) => {
         // The image joins the shared body only while the press's sign-in holds.
@@ -203,25 +194,6 @@ export function AddImageToArtifactButton(props: {
             ),
           );
         } catch (error) {
-          const bytes = clientBytes.value;
-          if (
-            !writePressEnded(write) &&
-            artifactImageRefusal({ error }) === null &&
-            bytes !== null
-          ) {
-            const owed: OwedArtifactImage = {
-              epicId,
-              artifactId,
-              userId: handle.userId,
-              bytes,
-              src: prepared.src,
-              attachmentHash: prepared.attachmentHash,
-            };
-            if (isReadOnlyAnswer(error))
-              void finishOwedArtifactImageAfterReadOnly(owed, client);
-            else void finishOwedArtifactImage(owed);
-            return;
-          }
           rollbackAdmittedBodyWrite(rollback);
           throw error;
         }

@@ -61,6 +61,8 @@ interface ComposerSlotApprovalQueueProps {
    * "Allow from now on…" drafts. Either part is `null` when unknown.
    */
   readonly ruleDraftWorkspace: AutoModeRuleDraftWorkspace;
+  readonly canDraftRule?: boolean;
+  readonly canOpenJudge?: boolean;
   /** Opens Settings; the card's two links land on Permissions tabs. */
   readonly onOpenSettings: (opts: TabHostSettingsOpts) => void;
 }
@@ -235,6 +237,8 @@ export function ComposerSlotApprovalQueue(
               showBulk ? leftOutIds.has(approval.approvalId) : false
             }
             ruleDraftWorkspace={props.ruleDraftWorkspace}
+            canDraftRule={props.canDraftRule === true}
+            canOpenJudge={props.canOpenJudge !== false}
             onOpenSettings={props.onOpenSettings}
           />
         ))}
@@ -254,6 +258,8 @@ interface ApprovalRowProps {
   /** "Approve all" is showing and skips this row (`cautious`). */
   readonly leftOutOfApproveAll: boolean;
   readonly ruleDraftWorkspace: AutoModeRuleDraftWorkspace;
+  readonly canDraftRule: boolean;
+  readonly canOpenJudge: boolean;
   readonly onOpenSettings: (opts: TabHostSettingsOpts) => void;
 }
 
@@ -346,6 +352,8 @@ function ApprovalRow(props: ApprovalRowProps) {
             toolName: approval.toolName,
           })}
           ruleDraftWorkspace={props.ruleDraftWorkspace}
+          canDraftRule={props.canDraftRule}
+          canOpenJudge={props.canOpenJudge}
           onOpenSettings={props.onOpenSettings}
         />
       ) : null}
@@ -596,6 +604,8 @@ function JudgeReason(props: {
    */
   readonly ruleDraftAction: string | null;
   readonly ruleDraftWorkspace: AutoModeRuleDraftWorkspace;
+  readonly canDraftRule: boolean;
+  readonly canOpenJudge: boolean;
   readonly onOpenSettings: (opts: TabHostSettingsOpts) => void;
 }) {
   const { reason, onOpenSettings, ruleDraftAction } = props;
@@ -618,6 +628,7 @@ function JudgeReason(props: {
       {unavailable ? (
         <JudgeUnavailableLine
           text={reason.text}
+          canOpenJudge={props.canOpenJudge}
           onOpenSettings={onOpenSettings}
         />
       ) : null}
@@ -627,7 +638,9 @@ function JudgeReason(props: {
           data-testid="approval-judge-tier-line"
         >
           {tierLine}
-          {reason.tier === "soft" && ruleDraftAction !== null ? (
+          {reason.tier === "soft" &&
+          ruleDraftAction !== null &&
+          props.canDraftRule ? (
             <>
               {" "}
               <Button
@@ -667,6 +680,7 @@ function JudgeReason(props: {
  */
 function JudgeUnavailableLine(props: {
   readonly text: string;
+  readonly canOpenJudge: boolean;
   readonly onOpenSettings: (opts: TabHostSettingsOpts) => void;
 }) {
   const line = judgeUnavailableHumanLine(props.text);
@@ -687,13 +701,15 @@ function JudgeUnavailableLine(props: {
             onClick={() => {
               props.onOpenSettings({
                 section: "permissions",
-                tab: "judge",
+                tab: props.canOpenJudge ? "judge" : null,
                 draft: null,
                 resetToGeneral: false,
               });
             }}
           >
-            {JUDGE_FIX_IN_SETTINGS_LABEL}
+            {props.canOpenJudge
+              ? JUDGE_FIX_IN_SETTINGS_LABEL
+              : "Open Permissions"}
           </Button>
           .
         </>

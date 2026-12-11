@@ -13453,52 +13453,69 @@ describe("<ChatTile />", () => {
     ).toContain("composedword");
   });
 
-  it("keeps an owner-tagged chat's message box while a word is composed as its owner dies and the chat moves to a pool session that has not answered, until the word is in", async () => {
-    poolChatRoutingTestState.enabled = true;
-    harness.teardown();
-    chatHarness.teardown();
-    harness.install(seedDocWithChat, "editor");
-    chatHarness.install("owner", []);
-    cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
-    useComposerDraftStore.setState({ drafts: {} });
-    const authority = startChatTileLossAuthority(HOST_ID);
-    renderChatTileWithNode({ ...CHAT_ARTIFACT, ownerUserId: "owner-1" });
-    await waitForChatTileLoaded();
-    const editor = screen.getByTestId("composer-editor");
-    const paragraph = editor.querySelector("p");
-    if (paragraph === null) throw new Error("expected the editor paragraph");
-    // What the tab body reads to hold its swap to the copy, by this tile's id.
-    const tabBodyReads = renderHook(() =>
-      useChatTileComposing(CHAT_ARTIFACT.instanceId),
-    );
-    expect(tabBodyReads.result.current).toBe(false);
+  it.each(["without a question", "with a pending simple question"] as const)(
+    "keeps an owner-tagged chat's message box while a word is composed as its owner dies and the chat moves to a pool session that has not answered, until the word is in (%s)",
+    async (question) => {
+      poolChatRoutingTestState.enabled = true;
+      harness.teardown();
+      chatHarness.teardown();
+      harness.install(seedDocWithChat, "editor");
+      chatHarness.install("owner", []);
+      cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
+      useComposerDraftStore.setState({ drafts: {} });
+      const authority = startChatTileLossAuthority(HOST_ID);
+      renderChatTileWithNode({ ...CHAT_ARTIFACT, ownerUserId: "owner-1" });
+      await waitForChatTileLoaded();
+      if (question === "with a pending simple question") {
+        act(() => {
+          emitChatSnapshotWithMessages({
+            callbacks: chatHarness.callbacks(),
+            access: "owner",
+            queueItems: [],
+            settings: null,
+            messages: [hostUserMessage(), streamingInterviewAssistantMessage()],
+            activeTurn: null,
+            pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
+          });
+        });
+        await screen.findByRole("region", { name: "Question" });
+      }
+      const editor = screen.getByTestId("composer-editor");
+      const paragraph = editor.querySelector("p");
+      if (paragraph === null) throw new Error("expected the editor paragraph");
+      // What the tab body reads to hold its swap to the copy, by this tile's id.
+      const tabBodyReads = renderHook(() =>
+        useChatTileComposing(CHAT_ARTIFACT.instanceId),
+      );
+      expect(tabBodyReads.result.current).toBe(false);
 
-    fireEvent.compositionStart(editor);
-    paragraph.appendChild(document.createTextNode("composedword"));
-    chatHarness.installDeferred();
-    const poolTask = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
-    act(() => {
-      authority.goCold(HOST_ID);
-    });
-    await completePoolTask(poolTask);
+      fireEvent.compositionStart(editor);
+      paragraph.appendChild(document.createTextNode("composedword"));
+      chatHarness.installDeferred();
+      const poolTask = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
+      act(() => {
+        authority.goCold(HOST_ID);
+      });
+      await completePoolTask(poolTask);
 
-    expect(screen.getByTestId("composer-editor")).toBe(editor);
-    expect(tabBodyReads.result.current).toBe(true);
+      expect(screen.getByTestId("composer-editor")).toBe(editor);
+      expect(tabBodyReads.result.current).toBe(true);
 
-    fireEvent.compositionEnd(editor);
-    await waitFor(() => {
-      expect(
-        __getChatSessionRegistryForTests()
-          .listHandles()
-          .some((handle) => handle.servingHostId === POOL_HOST_ID),
-      ).toBe(true);
-    });
-    await waitFor(() => {
-      expect(screen.queryByTestId("composer-editor")).toBeNull();
-    });
-    expect(tabBodyReads.result.current).toBe(false);
-    expect(chatDraftPlainText()).toBe("composedword");
-  });
+      fireEvent.compositionEnd(editor);
+      await waitFor(() => {
+        expect(
+          __getChatSessionRegistryForTests()
+            .listHandles()
+            .some((handle) => handle.servingHostId === POOL_HOST_ID),
+        ).toBe(true);
+      });
+      await waitFor(() => {
+        expect(screen.queryByTestId("composer-editor")).toBeNull();
+      });
+      expect(tabBodyReads.result.current).toBe(false);
+      expect(chatDraftPlainText()).toBe("composedword");
+    },
+  );
 
   it("ends the hold on a composing word when the box loses focus, with the word in the draft", async () => {
     poolChatRoutingTestState.enabled = true;
