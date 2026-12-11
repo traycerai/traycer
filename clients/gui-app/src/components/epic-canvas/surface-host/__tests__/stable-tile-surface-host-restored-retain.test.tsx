@@ -16,7 +16,10 @@ import {
   retractTileSurfacePresentation,
   resetTileSurfaceEnvironmentRegistryForTesting,
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
-import { resetTileSurfaceMembershipForTesting } from "@/components/epic-canvas/surface-host/tile-surface-membership";
+import {
+  getTileSurfaceMembership,
+  resetTileSurfaceMembershipForTesting,
+} from "@/components/epic-canvas/surface-host/tile-surface-membership";
 import { resetTileSurfaceGeometryCoordinatorForTesting } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
 import {
   buildSyntheticTileSurfaceEnvironment,
@@ -29,6 +32,7 @@ import {
 } from "@/lib/composer/restored-chat-draft";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { MAX_RETAINED_TOP_LEVEL_SURFACES } from "@/stores/tabs/top-level-surface-retention";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import {
@@ -96,7 +100,7 @@ afterEach(() => {
   resetTileSurfaceGeometryCoordinatorForTesting();
 });
 
-it("keeps one hosted body DOM node while a latched restore stops and resumes retaining", () => {
+it("keeps the hosted body when a retired binding no longer owns an editor", () => {
   let retain = true;
   const binding: BoundRestoredChatDraft = {
     tile: {
@@ -138,7 +142,7 @@ it("keeps one hosted body DOM node while a latched restore stops and resumes ret
 
   retain = true;
   republish();
-  expect(dock()).not.toBeNull();
+  expect(dock()).toBeNull();
   expect(screen.getByTestId(`synthetic-tile-surface-body-${CHAT_ID}`)).toBe(
     body,
   );
@@ -153,6 +157,184 @@ function ConfirmedBody() {
   }, [owner]);
   return <div data-testid="confirmed-hosted-body" />;
 }
+
+function SettlementBody(props: { readonly verdict: boolean | null }) {
+  const owner = use(RestoredComposerContext);
+  useLayoutEffect(() => {
+    if (props.verdict !== null) owner?.settle(props.verdict);
+  }, [owner, props.verdict]);
+  return (
+    <div
+      data-testid="settling-hosted-body"
+      data-restore-pending={owner?.pending}
+      data-restore-refused={owner?.refused}
+    />
+  );
+}
+
+it.each(["confirmed", "refused", "retired", "already mounted"] as const)(
+  "releases the %s restored record on MRU eviction without admitting it again",
+  (outcome) => {
+    const tile = {
+      epicId: "epic-1",
+      chatId: CHAT_ID,
+      viewTabId: VIEW_TAB_ID,
+      tileInstanceId: CHAT_ID,
+    };
+    let retain = true;
+    const binding: BoundRestoredChatDraft = {
+      tile,
+      hostId: TEST_HOST_ID,
+      canRetain: () => retain,
+      mayConfirm: () => retain,
+      mayEdit: () => retain,
+    };
+    function publish(): void {
+      act(() => {
+        publishTileSurfaceEnvironment(
+          buildSyntheticTileSurfaceEnvironment(CHAT_ID, {
+            identity: {
+              instanceId: CHAT_ID,
+              tileKind: "chat",
+              contentId: CHAT_ID,
+              epicId: tile.epicId,
+              hostId: TEST_HOST_ID,
+            },
+            placement: {
+              epicId: tile.epicId,
+              viewTabId: VIEW_TAB_ID,
+              paneId: "p1",
+              hostId: TEST_HOST_ID,
+            },
+          }),
+        );
+      });
+    }
+    const tree = (
+      verdict: boolean | null,
+      candidate: BoundRestoredChatDraft | null,
+    ) => (
+      <WindowsBridgeContext
+        value={{
+          bridge: null,
+          hasHydrated: true,
+          restoredChat: { tile, localHostId: TEST_HOST_ID },
+        }}
+      >
+        <SelectedRestoredChatDraftContext value={candidate}>
+          <StableTileSurfaceHost
+            renderRecordBody={() => <SettlementBody verdict={verdict} />}
+          />
+        </SelectedRestoredChatDraftContext>
+      </WindowsBridgeContext>
+    );
+
+    publish();
+    const arrivesLate = outcome === "already mounted";
+    const view = render(tree(null, arrivesLate ? null : binding));
+    const recordId = `stable-tile-surface-record-${CHAT_ID}`;
+    const record = screen.getByTestId(recordId);
+    const body = screen.getByTestId("settling-hosted-body");
+    expect(body.dataset.restorePending).toBe(arrivesLate ? undefined : "true");
+
+    if (arrivesLate) {
+      view.rerender(tree(null, binding));
+      expect(body.dataset.restorePending).toBeUndefined();
+    } else if (outcome === "retired") {
+      retain = false;
+      publish();
+      expect(body.dataset.restorePending).toBeUndefined();
+    } else {
+      view.rerender(tree(outcome === "confirmed", binding));
+      expect(body.dataset.restorePending).toBe("false");
+      expect(body.dataset.restoreRefused).toBe(String(outcome === "refused"));
+    }
+    expect(screen.getByTestId(recordId)).toBe(record);
+    expect(screen.getByTestId("settling-hosted-body")).toBe(body);
+    expect(getTileSurfaceMembership().has(CHAT_ID)).toBe(true);
+
+    act(() => {
+      for (let i = 0; i < MAX_RETAINED_TOP_LEVEL_SURFACES; i++) {
+        const id = useEpicCanvasStore
+          .getState()
+          .openEpicTab(`mru-task-${i}`, "Peer task");
+        const ref = { kind: "epic" as const, id };
+        useTabsStore.getState().ensurePresent(ref);
+        useTabsStore.getState().focusRef(ref);
+      }
+    });
+    expect(useEpicCanvasStore.getState().openTabOrder).toContain(VIEW_TAB_ID);
+    expect(getTileSurfaceMembership().has(CHAT_ID)).toBe(false);
+    expect(record.isConnected).toBe(false);
+    expect(screen.queryByTestId(recordId)).toBeNull();
+
+    retain = true;
+    act(() =>
+      useTabsStore.getState().focusRef({ kind: "epic", id: VIEW_TAB_ID }),
+    );
+    publish();
+    expect(screen.getByTestId(recordId)).not.toBe(record);
+    expect(
+      screen.getByTestId("settling-hosted-body").dataset.restorePending,
+    ).toBeUndefined();
+  },
+);
+
+it("consumes a pending restore when its tab closes and returns with the same id", () => {
+  const tile = {
+    epicId: "epic-1",
+    chatId: CHAT_ID,
+    viewTabId: VIEW_TAB_ID,
+    tileInstanceId: CHAT_ID,
+  };
+  const binding: BoundRestoredChatDraft = {
+    tile,
+    hostId: TEST_HOST_ID,
+    canRetain: () =>
+      useEpicCanvasStore.getState().openTabOrder.includes(VIEW_TAB_ID),
+    mayConfirm: () => true,
+    mayEdit: () => true,
+  };
+  function publish(): void {
+    act(() => {
+      publishTileSurfaceEnvironment(
+        buildSyntheticTileSurfaceEnvironment(CHAT_ID, {}),
+      );
+    });
+  }
+  publish();
+  render(
+    <WindowsBridgeContext
+      value={{
+        bridge: null,
+        hasHydrated: true,
+        restoredChat: { tile, localHostId: TEST_HOST_ID },
+      }}
+    >
+      <SelectedRestoredChatDraftContext value={binding}>
+        <StableTileSurfaceHost
+          renderRecordBody={() => <SettlementBody verdict={null} />}
+        />
+      </SelectedRestoredChatDraftContext>
+    </WindowsBridgeContext>,
+  );
+  const editor = screen.getByRole("textbox");
+  act(() => {
+    void useEpicCanvasStore.setState({ openTabOrder: [], activeTabId: null });
+  });
+  expect(editor.isConnected).toBe(false);
+  act(() => {
+    void useEpicCanvasStore.setState({
+      openTabOrder: [VIEW_TAB_ID],
+      activeTabId: VIEW_TAB_ID,
+    });
+  });
+  publish();
+  expect(
+    screen.getByTestId("settling-hosted-body").dataset.restorePending,
+  ).toBeUndefined();
+  expect(screen.queryByRole("textbox")).toBeNull();
+});
 
 function RoutedBody(props: { readonly hostId: string }) {
   const owner = use(RestoredComposerContext);

@@ -213,13 +213,14 @@ interface RestoredChatComposerOwnerProps {
   readonly maySettle: boolean;
   readonly liveReadOnly: boolean;
   readonly composing: boolean;
+  readonly onSettled?: (instanceId: string) => void;
   readonly children: ReactNode;
 }
 
 export function RestoredChatComposerOwner(
   props: RestoredChatComposerOwnerProps,
 ): ReactNode {
-  const { binding } = props;
+  const { binding, onSettled } = props;
   const [placement, setPlacement] = useState(() =>
     binding === null ? null : createComposerPlacement(binding),
   );
@@ -276,6 +277,7 @@ export function RestoredChatComposerOwner(
         } else {
           setVerdict("refused");
         }
+        onSettled?.(binding.tile.tileInstanceId);
       },
     };
   }, [
@@ -284,6 +286,7 @@ export function RestoredChatComposerOwner(
     dock,
     dockRows,
     maySettle,
+    onSettled,
     pending,
     placement,
     refused,

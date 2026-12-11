@@ -115,6 +115,35 @@ export interface StableTileSurfaceHostProps {
   ) => ReactNode;
 }
 
+function useRestoredRecordPin(
+  claimedInstanceId: string | undefined,
+  closedInstanceId: string | null,
+) {
+  const [restore, setRestore] = useState<{
+    readonly instanceId: string;
+    readonly settled: boolean;
+  } | null>(null);
+  if (restore?.settled === false && restore.instanceId === closedInstanceId) {
+    setRestore({ instanceId: restore.instanceId, settled: true });
+  } else if (
+    claimedInstanceId !== undefined &&
+    restore?.instanceId !== claimedInstanceId
+  ) {
+    setRestore({ instanceId: claimedInstanceId, settled: false });
+  }
+  const settle = useCallback((instanceId: string) => {
+    setRestore((current) => {
+      if (current?.instanceId !== instanceId || current.settled) return current;
+      return { instanceId, settled: true };
+    });
+  }, []);
+  return {
+    settle,
+    pendingId: restore?.settled === false ? restore.instanceId : null,
+    settledId: restore?.settled === true ? restore.instanceId : null,
+  };
+}
+
 export function StableTileSurfaceHost(
   props: StableTileSurfaceHostProps,
 ): ReactNode {
@@ -125,8 +154,9 @@ export function StableTileSurfaceHost(
     getTileSurfaceMembership,
   );
   const restoredTile = useRestoredWindowChat()?.tile;
-  // A parked or repointing session can drop its hosted body. The window's
-  // restored tile is still the same placement until its canvas ref leaves.
+  // A pending draft can outlive a parked or repointing hosted body. After
+  // settlement the record follows normal membership, keeping its order if
+  // it is still hosted so React does not move the editor's DOM node.
   const restoredInstanceId = useEpicCanvasStore((state) => {
     if (restoredTile === undefined) return null;
     const { epicId, viewTabId, tileInstanceId, chatId } = restoredTile;
@@ -139,15 +169,21 @@ export function StableTileSurfaceHost(
       ? tileInstanceId
       : null;
   });
-  const recordInstanceIds =
-    restoredInstanceId === null || isChatRemoteDeleted(restoredInstanceId)
-      ? memberInstanceIds
-      : [
-          restoredInstanceId,
-          ...Array.from(memberInstanceIds).filter(
-            (instanceId) => instanceId !== restoredInstanceId,
-          ),
-        ];
+  const closedRestoreId =
+    restoredTile !== undefined &&
+    (restoredInstanceId === null ||
+      isChatRemoteDeleted(restoredTile.tileInstanceId))
+      ? restoredTile.tileInstanceId
+      : null;
+  const restoredPin = useRestoredRecordPin(
+    restored?.tile.tileInstanceId,
+    closedRestoreId,
+  );
+  const recordInstanceIds = restoredRecordOrder(
+    memberInstanceIds,
+    restoredInstanceId,
+    restoredPin.pendingId,
+  );
   const registerHostElement = useCallback(
     (element: HTMLDivElement | null): (() => void) | undefined => {
       if (element === null) return undefined;
@@ -200,12 +236,26 @@ export function StableTileSurfaceHost(
           instanceId={instanceId}
           renderBody={props.renderRecordBody}
           restored={
-            restored?.tile.tileInstanceId === instanceId ? restored : null
+            restored?.tile.tileInstanceId === instanceId &&
+            restoredPin.settledId !== instanceId
+              ? restored
+              : null
           }
+          onRestoreSettled={restoredPin.settle}
         />
       ))}
     </div>
   );
+}
+
+function restoredRecordOrder(
+  members: ReadonlySet<string>,
+  restoredId: string | null,
+  pinnedId: string | null,
+): Iterable<string> {
+  if (restoredId === null || isChatRemoteDeleted(restoredId)) return members;
+  if (restoredId !== pinnedId && !members.has(restoredId)) return members;
+  return [restoredId, ...Array.from(members).filter((id) => id !== restoredId)];
 }
 
 function applyRectToElement(element: HTMLElement, rect: TileSurfaceRect): void {
@@ -235,6 +285,7 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
   readonly instanceId: string;
   readonly renderBody: (environment: ReadyTileSurfaceEnvironment) => ReactNode;
   readonly restored: BoundRestoredChatDraft | null;
+  readonly onRestoreSettled: (instanceId: string) => void;
 }): ReactNode {
   const { instanceId } = props;
   const subscribe = useCallback(
@@ -394,6 +445,8 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
           instanceId={instanceId}
           environment={environment}
           restored={restored}
+          onRestoreSettled={props.onRestoreSettled}
+          restoreRequested={props.restored !== null}
           ownsDock={ownsDock}
           presented={presented}
           restoreFocused={restoreFocused}
@@ -411,16 +464,19 @@ function useRecordRestoredDraft(
   candidate: BoundRestoredChatDraft | null,
   bodyMounted: boolean,
 ) {
-  const [owned, setOwned] = useState<BoundRestoredChatDraft | null>(null);
+  const [owned, setOwned] = useState<BoundRestoredChatDraft | "retired" | null>(
+    null,
+  );
   if (owned === null && !bodyMounted && candidate?.mayEdit() === true) {
     setOwned(candidate);
   }
+  const binding = owned === "retired" ? null : owned;
   const directory =
-    owned === null ? undefined : use(HostRuntimeContext)?.directory;
+    binding === null ? undefined : use(HostRuntimeContext)?.directory;
   const subscribeToOwner = useCallback(
     (notify: () => void) => {
-      if (owned === null) return () => undefined;
-      const draftKey = chatDraftKey(owned.tile);
+      if (binding === null) return () => undefined;
+      const draftKey = chatDraftKey(binding.tile);
       const directorySubscription = directory?.onChange(notify);
       const unsubscribe = [
         useTabsStore.subscribe(notify),
@@ -437,17 +493,18 @@ function useRecordRestoredDraft(
         unsubscribe.forEach((dispose) => dispose());
       };
     },
-    [owned, directory],
+    [binding, directory],
   );
   const readOwner = useCallback(() => {
-    if (owned === null || !owned.canRetain()) return "retired";
-    if (owned.mayEdit())
-      return owned.mayConfirm() ? "focused" : "focused-pending";
-    return owned.mayConfirm() ? "background" : "background-pending";
-  }, [owned]);
+    if (binding === null || !binding.canRetain()) return "retired";
+    if (binding.mayEdit())
+      return binding.mayConfirm() ? "focused" : "focused-pending";
+    return binding.mayConfirm() ? "background" : "background-pending";
+  }, [binding]);
   const owner = useSyncExternalStore(subscribeToOwner, readOwner, readOwner);
+  if (binding !== null && owner === "retired") setOwned("retired");
   return {
-    binding: owner === "retired" ? null : owned,
+    binding: owner === "retired" ? null : binding,
     ownsDock: owned !== null,
     restoreFocused: owner === "focused" || owner === "focused-pending",
     restoreMayConfirm: owner === "focused" || owner === "background",
@@ -471,6 +528,8 @@ interface HostedTileRecordBodyProps {
   readonly instanceId: string;
   readonly environment: TileSurfaceEnvironment;
   readonly restored: BoundRestoredChatDraft | null;
+  readonly onRestoreSettled: (instanceId: string) => void;
+  readonly restoreRequested: boolean;
   readonly ownsDock: boolean;
   readonly presented: boolean;
   readonly restoreFocused: boolean;
@@ -522,8 +581,22 @@ function useHostedDockContexts(
 }
 
 function HostedTileRecordBody(props: HostedTileRecordBodyProps): ReactNode {
-  const { environment, restored, instanceId, presented } = props;
+  const {
+    environment,
+    restored,
+    instanceId,
+    presented,
+    ownsDock,
+    onRestoreSettled,
+    restoreRequested,
+  } = props;
   const dock = useHostedDockPresentation(props);
+  useLayoutEffect(() => {
+    // The binding was retired, or its claim arrived after the ordinary
+    // body mounted and could no longer own a startup editor.
+    if (restored === null && (ownsDock || restoreRequested))
+      onRestoreSettled(instanceId);
+  }, [instanceId, onRestoreSettled, ownsDock, restoreRequested, restored]);
   // Catch failures in lazy bodies and reset only when their anchor changes.
   const body = hasLiveTileEnvironment(environment) ? (
     <HostedTileBodyBoundary
@@ -537,7 +610,7 @@ function HostedTileRecordBody(props: HostedTileRecordBodyProps): ReactNode {
   ) : null;
   // The record chose its placement before the live body mounted. Keep that
   // body's tree position even when the restored draft loses its binding.
-  if (!props.ownsDock) return body;
+  if (!ownsDock) return body;
   const readOnly = environment?.presentation.readOnly === true;
   const inert = !presented || (readOnly && !props.composing);
   return (
@@ -553,6 +626,7 @@ function HostedTileRecordBody(props: HostedTileRecordBodyProps): ReactNode {
               maySettle={props.restoreMayConfirm}
               liveReadOnly={readOnly}
               composing={props.composing}
+              onSettled={onRestoreSettled}
             >
               <div
                 className={cn(
