@@ -90,3 +90,13 @@ export function resolveQuoteChatTargets(
     ...rows.filter((row) => !row.isOpen),
   ];
 }
+
+/**
+ * The one line of trailing meta a row gets. Being unreachable outranks being
+ * recent: on a row the user cannot pick, why is the only useful thing to say.
+ */
+export function chatTargetMeta(target: QuoteChatTarget): string | null {
+  if (target.isOnOtherHost) return "On a different host";
+  if (target.isLastFocused) return "Last used";
+  return null;
+}

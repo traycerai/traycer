@@ -169,6 +169,36 @@ export interface FileDownloadUrlInput {
   readonly type: string;
 }
 
+/** Whether a staged item kept through `fileLocalPathSave*` is a file or a folder. */
+export type LocalPathSaveKind = "file" | "directory";
+
+/** What `fileLocalPathSaveChoose` asks the user to place. */
+export interface LocalPathSaveChooseInput {
+  readonly name: string;
+  readonly kind: LocalPathSaveKind;
+}
+
+/**
+ * The handle `fileLocalPathSaveChoose` answers with. The picked location stays
+ * in main; the renderer can only hand this back.
+ */
+export interface LocalPathSaveTargetResult {
+  readonly targetId: string;
+  readonly name: string;
+  /** The name the staged copy must carry; main moves nothing else for it. */
+  readonly stagingName: string;
+}
+
+export interface LocalPathSaveCommitInput {
+  readonly targetId: string;
+  readonly stagedPath: string;
+}
+
+export interface LocalPathSaveDiscardInput {
+  readonly targetId: string;
+  readonly stagedPath: string | null;
+}
+
 /**
  * Which surface a trust grant applies to. Grants are scope-specific: trusting
  * a cert for an in-app browser tab never grants it to the app shell itself,

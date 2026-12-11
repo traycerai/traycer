@@ -165,6 +165,13 @@ export const RunnerHostInvoke = {
   // dialog, through the session's own download manager, so the bytes go
   // network → disk and never through the renderer.
   fileDownloadUrl: "runnerHost:file:downloadUrl",
+  // Keeps an item already staged in a Task's scratch folder where the user
+  // picks: `choose` shows the native dialog and answers with a one-use handle,
+  // `commit` moves the staged copy to that location, `discard` gives the
+  // handle up. The picked path never reaches the renderer.
+  fileLocalPathSaveChoose: "runnerHost:file:localPathSave:choose",
+  fileLocalPathSaveCommit: "runnerHost:file:localPathSave:commit",
+  fileLocalPathSaveDiscard: "runnerHost:file:localPathSave:discard",
   clipboardWriteImage: "runnerHost:clipboard:writeImage",
   requestHostRespawn: "runnerHost:host:requestRespawn",
   // The `hostId` in `pid.json`, read as a pure structural parse with no

@@ -133,7 +133,7 @@ function emptyPaneId(canvas: EpicCanvasState): string | null {
 }
 
 /** The pane an unanchored open lands in: the active one, else the first. */
-function anchorPaneId(canvas: EpicCanvasState): string | null {
+export function anchorPaneId(canvas: EpicCanvasState): string | null {
   if (canvas.root === null) return null;
   if (
     canvas.activePaneId !== null &&

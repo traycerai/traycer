@@ -1715,6 +1715,58 @@ export interface IFileSaveHost {
   readonly downloadUrl:
     | ((request: UrlDownloadRequest) => Promise<SavedFileLocation | null>)
     | null;
+  /**
+   * Keeps a file or folder that is ALREADY on this machine, staged in a Task's
+   * scratch folder, somewhere the user picks. `null` on a shell with no
+   * filesystem of its own to move it within.
+   */
+  readonly localPathSave: ILocalPathSaveHost | null;
+}
+
+/** What is about to be kept, as handed to `ILocalPathSaveHost.chooseTarget`. */
+export interface LocalPathSaveRequest {
+  readonly name: string;
+  readonly kind: "file" | "directory";
+}
+
+/**
+ * A location the user picked. The page holds only this handle: the path stays
+ * with the shell, so a later `commit` can write nowhere the user did not
+ * choose.
+ */
+export interface LocalPathSaveTarget {
+  readonly targetId: string;
+  /** The name it will be kept under, for progress copy. */
+  readonly name: string;
+  /**
+   * The name the staged copy must carry inside the Task's scratch folder. The
+   * shell mints one per pick and moves nothing under any other name, so a pick
+   * can only ever place the item that was fetched for it.
+   */
+  readonly stagingName: string;
+}
+
+/**
+ * Two steps because the bytes arrive between them: the user picks where the
+ * item goes BEFORE a transfer that can take minutes, and the shell moves the
+ * staged copy there once it has landed.
+ */
+export interface ILocalPathSaveHost {
+  /** `null` when the user dismissed the dialog. */
+  chooseTarget(
+    request: LocalPathSaveRequest,
+  ): Promise<LocalPathSaveTarget | null>;
+  /**
+   * Moves the staged copy at `stagedPath` to the picked target and resolves
+   * with where it landed. Rejects for a target that was never picked or was
+   * already used, and for a path that is not that target's staged copy.
+   */
+  commit(targetId: string, stagedPath: string): Promise<SavedFileLocation>;
+  /**
+   * Gives a picked target up when the transfer did not finish, and removes
+   * whatever it left staged (`null` when nothing was staged yet).
+   */
+  discard(targetId: string, stagedPath: string | null): Promise<void>;
 }
 
 /**

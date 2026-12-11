@@ -5,6 +5,10 @@ import type {
   FileDownloadUrlInput,
   FileSaveInput,
   FileSaveResult,
+  LocalPathSaveChooseInput,
+  LocalPathSaveCommitInput,
+  LocalPathSaveDiscardInput,
+  LocalPathSaveTargetResult,
 } from "../ipc-contracts/platform-types";
 
 export interface FileDropWriteTemporaryInput {
@@ -23,6 +27,14 @@ export interface FileDropsBridgeSurface {
   openSavedFile(path: string): Promise<void>;
   /** Download an https URL natively into a file the user names. */
   downloadUrl(input: FileDownloadUrlInput): Promise<FileSaveResult | null>;
+  /** Ask where a staged item should be kept; `null` when dismissed. */
+  chooseLocalPathSaveTarget(
+    input: LocalPathSaveChooseInput,
+  ): Promise<LocalPathSaveTargetResult | null>;
+  /** Move a staged item to the location picked for `targetId`. */
+  commitLocalPathSave(input: LocalPathSaveCommitInput): Promise<FileSaveResult>;
+  /** Give a picked location up and remove what was staged for it. */
+  discardLocalPathSave(input: LocalPathSaveDiscardInput): Promise<void>;
 }
 
 export const NATIVE_CLIPBOARD_PASTE_WINDOW_MS = 2_000;
@@ -86,5 +98,20 @@ export function buildFileDropsBridge(
         RunnerHostInvoke.fileDownloadUrl,
         input,
       ) as Promise<FileSaveResult | null>,
+    chooseLocalPathSaveTarget: (input) =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.fileLocalPathSaveChoose,
+        input,
+      ) as Promise<LocalPathSaveTargetResult | null>,
+    commitLocalPathSave: (input) =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.fileLocalPathSaveCommit,
+        input,
+      ) as Promise<FileSaveResult>,
+    discardLocalPathSave: (input) =>
+      ipcRenderer.invoke(
+        RunnerHostInvoke.fileLocalPathSaveDiscard,
+        input,
+      ) as Promise<void>,
   };
 }

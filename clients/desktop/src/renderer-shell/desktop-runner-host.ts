@@ -123,6 +123,10 @@ import type {
   FileSaveResult,
   HostKeyPinMismatch,
   InstalledFont,
+  LocalPathSaveChooseInput,
+  LocalPathSaveCommitInput,
+  LocalPathSaveDiscardInput,
+  LocalPathSaveTargetResult,
   PendingCertificateError,
   ProcessMetricsSnapshot,
   RendererJsHeapBreakdown,
@@ -547,6 +551,11 @@ export interface DesktopFileDropsBridge {
   saveFile(input: FileSaveInput): Promise<FileSaveResult | null>;
   openSavedFile(path: string): Promise<void>;
   downloadUrl(input: FileDownloadUrlInput): Promise<FileSaveResult | null>;
+  chooseLocalPathSaveTarget(
+    input: LocalPathSaveChooseInput,
+  ): Promise<LocalPathSaveTargetResult | null>;
+  commitLocalPathSave(input: LocalPathSaveCommitInput): Promise<FileSaveResult>;
+  discardLocalPathSave(input: LocalPathSaveDiscardInput): Promise<void>;
 }
 
 /**
@@ -1913,6 +1922,14 @@ function buildDesktopFileSave(bridge: DesktopFileDropsBridge): IFileSaveHost {
     downloadFile: null,
     // The same dialog, then the session's download manager writes the bytes.
     downloadUrl: (request) => bridge.downloadUrl(request),
+    // Main keeps the picked location and moves the staged copy there itself.
+    localPathSave: {
+      chooseTarget: (request) => bridge.chooseLocalPathSaveTarget(request),
+      commit: (targetId, stagedPath) =>
+        bridge.commitLocalPathSave({ targetId, stagedPath }),
+      discard: (targetId, stagedPath) =>
+        bridge.discardLocalPathSave({ targetId, stagedPath }),
+    },
   };
 }
 

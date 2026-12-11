@@ -437,6 +437,12 @@ function buildFakeBridge(
       },
       openSavedFile: async () => undefined,
       downloadUrl: async () => null,
+      chooseLocalPathSaveTarget: async () => null,
+      commitLocalPathSave: async (input) => ({
+        name: "saved",
+        path: input.stagedPath,
+      }),
+      discardLocalPathSave: async () => undefined,
     },
     menu: {
       platform: "darwin",
