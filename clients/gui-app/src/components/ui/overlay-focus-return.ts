@@ -1,4 +1,5 @@
 import { useCallback, useRef, type RefCallback } from "react";
+import { holdOverlayAnchor } from "@/components/ui/overlay-anchor-hold";
 import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 import { cssEscape } from "@/lib/dom/css-escape";
 import {
@@ -101,9 +102,10 @@ export function useOverlayFocusReturnWithCompletion<T extends Element>(
       let record = returnTargetsRef.current;
       if (record === null) {
         const active = document.activeElement;
+        const hold = node.contains(active) ? null : holdOverlayAnchor(active);
         record = {
           targets: node.contains(active) ? [] : focusReturnTargets(active),
-          completions: [],
+          completions: hold === null ? [] : [hold],
           interrupted: pendingPrimaryFocusTarget(),
           showedFocusRing: active?.matches(":focus-visible") ?? false,
         };

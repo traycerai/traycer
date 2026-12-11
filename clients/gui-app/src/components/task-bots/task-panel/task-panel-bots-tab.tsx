@@ -251,7 +251,7 @@ export function TaskPanelBotsTab(props: {
         nodeId: null,
         estimate: 28,
         content: (
-          <div className="mb-px">
+          <div className="pb-[calc(var(--spacing)+1px)]">
             <ArchivedThreadsRow
               epicId={epicId}
               sessionHostId={props.sessionHostId}
@@ -801,7 +801,7 @@ function ArchivedThreadsRow(props: {
   return (
     <div
       data-testid="task-panel-archived-threads-row"
-      className="ms-5.5 mb-1 flex min-w-0 items-center gap-2 ps-5 pe-0.5"
+      className="ms-5.5 flex min-w-0 items-center gap-2 ps-5 pe-0.5"
     >
       <span className="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground">
         {count === 1

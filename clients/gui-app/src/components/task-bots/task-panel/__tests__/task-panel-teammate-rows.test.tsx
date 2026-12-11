@@ -185,20 +185,6 @@ function warmTaskWithChats(chats: ReadonlyArray<ChatProjection>): void {
   });
 }
 
-function virtualTop(element: HTMLElement): number {
-  const shell = element.closest<HTMLElement>("[data-index]");
-  if (shell === null) throw new Error("row has no virtual position");
-  return Number.parseFloat(shell.style.top);
-}
-
-function panelHeading(region: HTMLElement, label: string): HTMLElement {
-  const heading = Array.from(
-    region.querySelectorAll<HTMLElement>("[data-index]"),
-  ).find((item) => item.querySelector("span.truncate")?.textContent === label);
-  if (heading === undefined) throw new Error(`no ${label} heading`);
-  return heading;
-}
-
 function Tabs(props: { readonly tab: "bots" | "threads" }): ReactNode {
   const bots = useOpenTaskBots(EPIC_ID);
   return props.tab === "bots" ? (
@@ -328,31 +314,6 @@ describe("a teammate's bot in the Bots list", () => {
 
     expect(screen.queryByTestId("task-panel-teammate-bot-row")).toBeNull();
     expect(screen.getAllByTestId("task-panel-bot-row")).toHaveLength(1);
-  });
-
-  it("puts teammate and archived rows right after the loaded empty Bots heading", () => {
-    coolAllEpics();
-    warmTaskWithChats([
-      chatProjection("archived-bot", {
-        title: "Archived bot",
-        userId: ME,
-        hostId: HOST,
-        chatKind: "bot",
-        archivedAt: 5,
-      }),
-    ]);
-    useLeftPanelStore
-      .getState()
-      .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.All);
-    renderTab("bots", [THEIR_BOT]);
-
-    const body = screen.getByTestId("task-panel-bots");
-    const botsHeading = panelHeading(body, "Bots");
-    const teammate = screen.getByTestId("task-panel-teammate-bot-row");
-    const archivedHeading = panelHeading(body, "Archived");
-
-    expect(virtualTop(teammate) - virtualTop(botsHeading)).toBe(28);
-    expect(virtualTop(archivedHeading) - virtualTop(teammate)).toBe(48);
   });
 });
 

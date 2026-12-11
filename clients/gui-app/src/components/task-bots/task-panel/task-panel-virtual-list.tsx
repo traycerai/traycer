@@ -6,6 +6,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { flushSync } from "react-dom";
 import {
   defaultRangeExtractor,
   measureElement,
@@ -20,7 +21,10 @@ import {
   VirtualRowPinContext,
   withPinnedIndexes,
 } from "@/components/epic-canvas/sidebar/virtual-row-pins";
-import { OverlayAnchorHoldContext } from "@/components/ui/overlay-anchor-hold";
+import {
+  OverlayAnchorHoldContext,
+  registerOverlayAnchor,
+} from "@/components/ui/overlay-anchor-hold";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import {
   clearSidebarNodeRevealRequest,
@@ -38,12 +42,84 @@ function measureRow(
   element: HTMLDivElement,
   entry: ResizeObserverEntry | undefined,
   instance: Virtualizer<HTMLElement, HTMLDivElement>,
+  width: number | null,
 ): number {
-  const size = measureElement(element, entry, instance);
-  return size > 0
+  const box = entry?.borderBoxSize.at(0);
+  const stale =
+    box !== undefined &&
+    (width === null || Math.abs(box.inlineSize - width) > 0.001);
+  const size = stale
+    ? Number.parseFloat(getComputedStyle(element).height)
+    : (box?.blockSize ?? measureElement(element, entry, instance));
+  return Number.isFinite(size) && size > 0
     ? size
     : (instance.measurementsCache.at(instance.indexFromElement(element))
         ?.size ?? size);
+}
+
+function regionMargin(region: HTMLElement, scroller: HTMLElement): number {
+  return (
+    region.getBoundingClientRect().top -
+    scroller.getBoundingClientRect().top +
+    scroller.scrollTop
+  );
+}
+
+interface WidthAnchor {
+  /** `null` keeps the scroller at its top. */
+  readonly key: string | null;
+  readonly offset: number;
+}
+
+interface QueuedWidthAnchor {
+  readonly anchor: WidthAnchor | null;
+  readonly resample: boolean;
+}
+
+/** Resample from shell starts when a scroll overtakes a queued resize. */
+function visibleWidthAnchor(
+  scroller: HTMLElement,
+  region: HTMLElement,
+): WidthAnchor | null {
+  if (scroller.scrollTop === 0) return { key: null, offset: 0 };
+  const viewportTop = scroller.getBoundingClientRect().top + scroller.clientTop;
+  const viewportBottom = viewportTop + scroller.clientHeight;
+  let preceding: { readonly key: string; readonly top: number } | null = null;
+  let following: { readonly key: string; readonly top: number } | null = null;
+  for (const shell of region.querySelectorAll<HTMLElement>(
+    ":scope > [data-row-key]",
+  )) {
+    const rect = shell.getBoundingClientRect();
+    const key = shell.dataset.rowKey;
+    if (
+      key === undefined ||
+      rect.bottom <= viewportTop ||
+      rect.top >= viewportBottom
+    )
+      continue;
+    if (rect.top <= viewportTop) {
+      if (preceding === null || rect.top > preceding.top)
+        preceding = { key, top: rect.top };
+    } else if (following === null || rect.top < following.top) {
+      following = { key, top: rect.top };
+    }
+  }
+  const row = preceding ?? following;
+  return row === null ? null : { key: row.key, offset: viewportTop - row.top };
+}
+
+function widthResetUnavailable(
+  scroller: HTMLElement,
+  nextWidth: number,
+  appliedWidth: number | null,
+): boolean {
+  return (
+    nextWidth === 0 ||
+    nextWidth === appliedWidth ||
+    scroller.clientWidth === 0 ||
+    scroller.clientHeight === 0 ||
+    !scroller.isConnected
+  );
 }
 
 function insertionIndex(indexes: readonly number[], target: number): number {
@@ -70,21 +146,47 @@ export function TaskPanelVirtualList(props: {
   const { rows, canFocusRow, canReveal } = props;
   const [region, setRegion] = useState<HTMLDivElement | null>(null);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
+  const clearFocusedKey = useCallback((key: string): void => {
+    setFocusedKey((current) => (current === key ? null : current));
+  }, []);
   const [margin, setMargin] = useState(0);
+  const rowWidth = useRef<number | null>(null);
+  const widthAnchor = useRef<WidthAnchor | null>(null);
+  const queuedWidthAnchor = useRef<QueuedWidthAnchor | null>(null);
+  const supersedeWidthAnchor = useCallback((): void => {
+    const queued = queuedWidthAnchor.current;
+    if (queued !== null)
+      queuedWidthAnchor.current = { ...queued, resample: true };
+    widthAnchor.current = null;
+  }, []);
   const [pins] = useState(createVirtualRowPinStore);
   const pinnedKeys = usePinnedRowKeys(pins);
   const indexByKey = useMemo(
     () => new Map(rows.map((row, index) => [row.key, index])),
     [rows],
   );
+  useLayoutEffect(() => {
+    if (region === null || focusedKey === null) return;
+    const observer = new MutationObserver(() => {
+      const shell =
+        region.ownerDocument.activeElement?.closest<HTMLElement>(
+          "[data-row-key]",
+        );
+      if (
+        shell?.parentElement === region &&
+        shell.dataset.rowKey === focusedKey
+      )
+        return;
+      clearFocusedKey(focusedKey);
+    });
+    observer.observe(region, { childList: true });
+    return () => observer.disconnect();
+  }, [clearFocusedKey, focusedKey, region]);
   const scroller = region?.parentElement ?? null;
   useLayoutEffect(() => {
     if (region === null || scroller === null) return;
     const measure = (): void => {
-      const next =
-        region.getBoundingClientRect().top -
-        scroller.getBoundingClientRect().top +
-        scroller.scrollTop;
+      const next = regionMargin(region, scroller);
       setMargin((current) => (current === next ? current : next));
     };
     measure();
@@ -128,6 +230,14 @@ export function TaskPanelVirtualList(props: {
     (index: number) => rows[index].estimate,
     [rows],
   );
+  const measurePanelRow = useCallback(
+    (
+      element: HTMLDivElement,
+      entry: ResizeObserverEntry | undefined,
+      instance: Virtualizer<HTMLElement, HTMLDivElement>,
+    ): number => measureRow(element, entry, instance, rowWidth.current),
+    [],
+  );
   // The mutable virtualizer stays local to this un-memoized component.
   // eslint-disable-next-line react-hooks/incompatible-library
   const virtualizer = useVirtualizer<HTMLElement, HTMLDivElement>({
@@ -138,9 +248,126 @@ export function TaskPanelVirtualList(props: {
     overscan: 8,
     scrollMargin: margin,
     rangeExtractor,
-    measureElement: measureRow,
+    measureElement: measurePanelRow,
+    useAnimationFrameWithResizeObserver: true,
   });
+  useLayoutEffect(() => {
+    if (
+      region === null ||
+      scroller === null ||
+      typeof ResizeObserver === "undefined"
+    )
+      return;
+    const initialWidth = region.getBoundingClientRect().width;
+    rowWidth.current = initialWidth === 0 ? null : initialWidth;
+    let appliedWidth: number | null = initialWidth === 0 ? null : initialWidth;
+    let nextWidth = 0;
+    let frame: number | null = null;
+    const logicalAnchor = (): WidthAnchor | null => {
+      if (scroller.scrollTop === 0) return { key: null, offset: 0 };
+      const item = virtualizer.getVirtualItemForOffset(scroller.scrollTop);
+      return item === undefined
+        ? null
+        : { key: String(item.key), offset: scroller.scrollTop - item.start };
+    };
+    const applyWidth = (): void => {
+      frame = null;
+      if (widthResetUnavailable(scroller, nextWidth, appliedWidth)) {
+        queuedWidthAnchor.current = null;
+        return;
+      }
+      const liveWidth = Number.parseFloat(getComputedStyle(region).width);
+      if (!Number.isFinite(liveWidth) || liveWidth <= 0) {
+        queuedWidthAnchor.current = null;
+        return;
+      }
+      const queued = queuedWidthAnchor.current;
+      const anchor =
+        queued?.resample === true
+          ? (visibleWidthAnchor(scroller, region) ?? logicalAnchor())
+          : (queued?.anchor ?? null);
+      appliedWidth = nextWidth;
+      rowWidth.current = liveWidth;
+      widthAnchor.current = anchor;
+      queuedWidthAnchor.current = null;
+      const adjust = virtualizer.shouldAdjustScrollPositionOnItemSizeChange;
+      virtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false;
+      try {
+        // Commit the reset and its anchor correction in this frame, before
+        // another input event can observe the partially rebuilt geometry.
+        flushSync(() => {
+          setMargin(regionMargin(region, scroller));
+          virtualizer.measure();
+          virtualizer.getTotalSize();
+          for (const shell of region.querySelectorAll<HTMLDivElement>(
+            ":scope > [data-index]",
+          )) {
+            const height = Number.parseFloat(getComputedStyle(shell).height);
+            if (!Number.isFinite(height) || height <= 0) continue;
+            virtualizer.resizeItem(Number(shell.dataset.index), height);
+          }
+          virtualizer.getTotalSize();
+        });
+      } catch (error) {
+        virtualizer.shouldAdjustScrollPositionOnItemSizeChange = adjust;
+        throw error;
+      }
+      virtualizer.shouldAdjustScrollPositionOnItemSizeChange = adjust;
+    };
+    const observer = new ResizeObserver((entries) => {
+      const next =
+        entries.find((entry) => entry.target === scroller)?.contentRect.width ??
+        0;
+      if (next === 0) {
+        nextWidth = 0;
+        return;
+      }
+      rowWidth.current = next;
+      if (appliedWidth === null) {
+        appliedWidth = next;
+        return;
+      }
+      nextWidth = next;
+      if (frame !== null || next === appliedWidth) return;
+      const anchor = widthAnchor.current ?? logicalAnchor();
+      queuedWidthAnchor.current = { anchor, resample: anchor === null };
+      frame = requestAnimationFrame(applyWidth);
+    });
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (
+        [
+          "ArrowUp",
+          "ArrowDown",
+          "PageUp",
+          "PageDown",
+          "Home",
+          "End",
+          " ",
+        ].includes(event.key)
+      )
+        supersedeWidthAnchor();
+    };
+    scroller.addEventListener("wheel", supersedeWidthAnchor, { passive: true });
+    scroller.addEventListener("touchstart", supersedeWidthAnchor, {
+      passive: true,
+    });
+    scroller.addEventListener("pointerdown", supersedeWidthAnchor);
+    scroller.addEventListener("keydown", onKeyDown);
+    observer.observe(scroller);
+    return () => {
+      observer.disconnect();
+      if (frame !== null) cancelAnimationFrame(frame);
+      scroller.removeEventListener("wheel", supersedeWidthAnchor);
+      scroller.removeEventListener("touchstart", supersedeWidthAnchor);
+      scroller.removeEventListener("pointerdown", supersedeWidthAnchor);
+      scroller.removeEventListener("keydown", onKeyDown);
+      queuedWidthAnchor.current = null;
+      widthAnchor.current = null;
+      rowWidth.current = null;
+    };
+  }, [supersedeWidthAnchor, region, scroller, virtualizer]);
   const items = virtualizer.getVirtualItems();
+  const totalSize = virtualizer.getTotalSize();
   const tabId = useEpicViewTabId();
   const request = useSidebarNodeRevealRequest(tabId ?? "");
   const range = items.map((item) => item.key).join("\n");
@@ -170,12 +397,57 @@ export function TaskPanelVirtualList(props: {
     )
       return;
     if (revealSidebarNode(region, request.nodeId, request.nonce)) {
+      supersedeWidthAnchor();
       clearSidebarNodeRevealRequest(tabId, request.nonce);
       return;
     }
-    if (revealIndex >= 0)
+    if (revealIndex >= 0) {
+      supersedeWidthAnchor();
       virtualizer.scrollToIndex(revealIndex, { align: "auto" });
-  }, [request, tabId, region, range, virtualizer, revealAllowed, revealIndex]);
+    }
+  }, [
+    request,
+    tabId,
+    region,
+    range,
+    virtualizer,
+    revealAllowed,
+    revealIndex,
+    supersedeWidthAnchor,
+  ]);
+  useLayoutEffect(() => {
+    const anchor = widthAnchor.current;
+    if (anchor === null) return;
+    if (
+      scroller === null ||
+      scroller.clientWidth === 0 ||
+      scroller.clientHeight === 0
+    )
+      return;
+    if (virtualizer.getTotalSize() !== totalSize) return;
+    if (anchor.key === null) {
+      widthAnchor.current = null;
+      if (scroller.scrollTop !== 0)
+        virtualizer.scrollToOffset(0, { align: "start" });
+      return;
+    }
+    const index = indexByKey.get(anchor.key);
+    if (index === undefined) {
+      widthAnchor.current = null;
+      return;
+    }
+    // Ref measurements may have changed offsets during this commit. Wait for
+    // their sizer to render before writing an offset the browser could clamp.
+    const item = virtualizer.measurementsCache.at(index);
+    if (item === undefined) {
+      widthAnchor.current = null;
+      return;
+    }
+    widthAnchor.current = null;
+    const withinRow = Math.min(anchor.offset, item.size - 1);
+    virtualizer.scrollToOffset(item.start + withinRow, { align: "start" });
+  });
+
   return (
     <VirtualRowPinContext.Provider value={pins}>
       <div
@@ -183,6 +455,7 @@ export function TaskPanelVirtualList(props: {
         id={props.id}
         data-testid={props.testId}
         onFocus={(event) => {
+          supersedeWidthAnchor();
           const row = event.target.closest<HTMLElement>("[data-row-key]");
           if (row?.parentElement === event.currentTarget)
             setFocusedKey(row.dataset.rowKey ?? null);
@@ -192,7 +465,7 @@ export function TaskPanelVirtualList(props: {
             setFocusedKey(null);
         }}
         className="relative"
-        style={{ height: virtualizer.getTotalSize() }}
+        style={{ height: totalSize }}
       >
         {items.map((item) => (
           <VirtualPanelItem
@@ -202,6 +475,7 @@ export function TaskPanelVirtualList(props: {
             top={item.start - margin}
             measure={virtualizer.measureElement}
             pin={pins.pin}
+            onLostFocus={clearFocusedKey}
           />
         ))}
       </div>
@@ -215,18 +489,25 @@ function VirtualPanelItem(props: {
   readonly top: number;
   readonly measure: (element: HTMLDivElement | null) => void;
   readonly pin: (key: string) => () => void;
+  readonly onLostFocus: (key: string) => void;
 }): ReactNode {
+  const focusObserver = useRef<MutationObserver | null>(null);
   const releaseFocus = useRef<(() => void) | null>(null);
+  const unregisterAnchor = useRef<(() => void) | null>(null);
   const { pin, row, index, top, measure } = props;
+  const hold = useCallback(() => pin(row.key), [pin, row.key]);
   const bindShell = useCallback(
     (element: HTMLDivElement | null) => {
+      unregisterAnchor.current?.();
+      unregisterAnchor.current =
+        element === null ? null : registerOverlayAnchor(element, hold);
       measure(element);
     },
-    [measure],
+    [hold, measure],
   );
-  const hold = useCallback(() => pin(row.key), [pin, row.key]);
   useLayoutEffect(
     () => () => {
+      focusObserver.current?.disconnect();
       releaseFocus.current?.();
     },
     [],
@@ -238,11 +519,25 @@ function VirtualPanelItem(props: {
       data-row-key={row.key}
       className="absolute left-0 w-full"
       style={{ top }}
-      onFocus={() => {
-        if (releaseFocus.current === null) releaseFocus.current = hold();
+      onFocus={(event) => {
+        if (releaseFocus.current !== null) return;
+        releaseFocus.current = hold();
+        const shell = event.currentTarget;
+        const observer = new MutationObserver(() => {
+          if (shell.contains(shell.ownerDocument.activeElement)) return;
+          observer.disconnect();
+          focusObserver.current = null;
+          releaseFocus.current?.();
+          releaseFocus.current = null;
+          props.onLostFocus(row.key);
+        });
+        observer.observe(shell, { childList: true, subtree: true });
+        focusObserver.current = observer;
       }}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) {
+          focusObserver.current?.disconnect();
+          focusObserver.current = null;
           releaseFocus.current?.();
           releaseFocus.current = null;
         }
