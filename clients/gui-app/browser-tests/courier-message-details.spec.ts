@@ -85,13 +85,6 @@ for (const profile of PROFILES) {
     test("opening the card does not move the bubble's line", async ({
       page,
     }) => {
-      // On a phone the line closes once the card opens: the tooltip around the
-      // button writes data-state="closed" over the popover's "open", so the
-      // line's open-menu rule never matches. Remove this when that is fixed.
-      test.fail(
-        profile.touch,
-        "the phone's line collapses while the card is open",
-      );
       const button = await reachButton(page, profile);
       const before = await box(page.locator(LINE));
 
