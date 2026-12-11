@@ -970,6 +970,41 @@ describe("a leg already under way when its session is superseded", () => {
     expect(staying.session.isClosed()).toBe(false);
   });
 
+  it("dials no retired leg when a withdrawn session's listener releases the dialing one", async () => {
+    const gate = await holdTheGate();
+    const kept: OpenFrameBearerSource = {
+      getBearerToken: () => "bearer-token",
+      identity: { userId: "user-kept" },
+    };
+    const named = (name: string): TransportInput => ({
+      ...gated(name, gate.factory),
+      streamRegistry: cursorStreamRegistry,
+    });
+    const dialing = await queueLeg(named("reentrant-dialing"));
+    const listening = await queueLeg(named("reentrant-listening"));
+    await queueLeg(named("reentrant-queued"));
+    await queueLeg({ ...named("reentrant-kept"), bearerSource: kept });
+    gate.freeOneSlot();
+    await advanceUntilSettled(() => gate.built.length === 1);
+    let releases = 0;
+    listening.session
+      .subscribe("cursor.subscribe", { cursor: null })
+      .onStatusChange(() => {
+        releases += 1;
+        dialing.session.close();
+      });
+    expect(releases).toBe(0);
+
+    retireRemoteSessionsExcept("user-kept");
+    await advanceSettling(5);
+
+    expect(releases).toBeGreaterThan(0);
+    expect(gate.built).toEqual([
+      "wss://reentrant-dialing.invalid/attach",
+      "wss://reentrant-kept.invalid/attach",
+    ]);
+  });
+
   it("superseding two keep-warm sessions together dials neither's queued leg", async () => {
     const gate = await holdTheGate();
     const durable = gated("lingering", gate.factory);

@@ -81,6 +81,7 @@ import {
   ATTACH_ACK_TIMEOUT_MS,
   CLIENT_REAUTH_INTERVAL_MS,
   CLIENT_REAUTH_JITTER_MS,
+  NOISE_HANDSHAKE_TIMEOUT_MS,
   RELAY_DIAL_TIMEOUT_MS,
   RESUME_HOLD_MS,
   RESUME_MASK_MS,
@@ -1917,6 +1918,56 @@ describe("RemoteSession relink on an own-leg loss", () => {
       expect(relay.handshakes).toBe(1);
       expect(vi.getTimerCount()).toBe(0);
     });
+
+    // The two ways the identity goes while the rebuild's channel is begun:
+    // the cache withdraws a superseded session at once, and a registry refusal
+    // closes nothing, so only the check before the leg is installed meets it.
+    it.each([
+      { how: "its session is superseded", withdrawn: true },
+      { how: "the identity is refused", withdrawn: false },
+    ])(
+      "ends the adopted leg withheld when $how during the begin",
+      async ({ withdrawn }) => {
+        let admitted = true;
+        const fixture = await readyFixture({
+          ...LIVE,
+          identityAdmitted: () => admitted,
+        });
+        const { relay, session, spies } = fixture;
+        relay.expireRows = true;
+        const begun = deferred<void>();
+        const release = deferred<void>();
+        const begin = NoiseChannel.begin.bind(NoiseChannel);
+        vi.spyOn(NoiseChannel, "begin").mockImplementationOnce(async (s, k) => {
+          const channel = await begin(s, k);
+          begun.resolve();
+          await release.promise;
+          return channel;
+        });
+
+        relay.dropLeg(1006, "net");
+        await advanceUntil(() => relay.legs.length === 2, 30_000);
+        await begun.promise;
+        const adopted = relay.legs[1];
+        // Queued behind the rebuild, to be replayed once the leg is installed.
+        adopted?.deliverControl("host_detached");
+        admitted = false;
+        if (withdrawn) {
+          session.withdrawUnadmittedLeg();
+          expect(adopted?.closes).toHaveLength(1);
+        }
+        release.resolve();
+        // Past one park report interval.
+        await step(NOISE_HANDSHAKE_TIMEOUT_MS + 1_000);
+
+        expect(adopted?.closes).toHaveLength(1);
+        expect(adopted?.binarySends).toBe(0);
+        expect(relay.handshakes).toBe(1);
+        expect(relay.openPayloads).toHaveLength(1);
+        expect(spies.reportDialHostAbsent).not.toHaveBeenCalled();
+        expect(relay.legs).toHaveLength(2);
+      },
+    );
 
     it("wipes the channel begun for an adoption the session closed under", async () => {
       const fixture = await readyFixture(LIVE);
