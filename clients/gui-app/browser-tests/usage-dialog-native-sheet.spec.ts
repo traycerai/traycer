@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
-import { settled } from "./support/settled.ts";
+import { waitForFiniteAnimations } from "./support/layout-editor/waits.ts";
 
 // The installed app caps every `[data-slot="dialog-content"]` at
 // min(100% - 2rem, the safe width, 32rem) in unlayered CSS, which beat a
@@ -37,7 +37,7 @@ async function widthOf(page: Page, testId: string) {
   const dialog = page.getByTestId(testId);
   await expect(dialog).toBeVisible();
   // The dialog zooms in from 95%: measure it at rest, not mid-zoom.
-  await settled(dialog);
+  await waitForFiniteAnimations(page);
   const box = await dialog.boundingBox();
   if (box === null) throw new Error(`${testId} has no box`);
   return box;

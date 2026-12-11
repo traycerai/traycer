@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture } from "./support/fixtures.ts";
-import { settled } from "./support/settled.ts";
+import { waitForFiniteAnimations } from "./support/layout-editor/waits.ts";
 
 // The task Usage dialog's footer. Below 28rem it stacks its buttons (the two
 // export buttons, then "View full dashboard") with an 8px gap. On touch each is
@@ -34,7 +34,7 @@ async function openFooter(page: Page): Promise<Locator> {
   // The export buttons are drawn once the summary has loaded.
   await expect(dialog.getByTestId(BUTTONS[0])).toBeVisible();
   // The dialog zooms in from 95%: measure it at rest, not mid-zoom.
-  await settled(dialog);
+  await waitForFiniteAnimations(page);
   return dialog;
 }
 

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { settled } from "./support/settled.ts";
+import { waitForFiniteAnimations } from "./support/layout-editor/waits.ts";
 import { fixture } from "./support/fixtures.ts";
 
 // A sandbox's own usage detail, opened from its card in the task's Usage
@@ -35,7 +35,7 @@ async function openDetail(page: Page): Promise<void> {
     dialog.getByRole("heading", { name: DETAIL, exact: true }),
   ).toBeVisible();
   // The dialog zooms in from 95%: measure it at rest, not mid-zoom.
-  await settled(dialog);
+  await waitForFiniteAnimations(page);
 }
 
 async function positions(page: Page) {
