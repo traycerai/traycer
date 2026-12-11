@@ -52,7 +52,13 @@ import { HOST_ENDPOINT_CHECK_TIMEOUT_MS } from "../host/host-lifecycle";
 // below has dropped the 750 ms cadence. And a holder that crashed and left its
 // lock behind changes no file: only the re-read's holder probe sees it.
 const ACTIVE_POLL_MS = 750;
-const CHANGE_CHECK_MS = 5_000;
+/**
+ * A change that only the check sees (a hang) is published after the check's
+ * request times out and the read's own probe does, each within the endpoint
+ * budget. Checking this much sooner than every 5 s keeps that whole path
+ * inside 5 s plus one probe, the most it took when every read probed.
+ */
+const CHANGE_CHECK_MS = 5_000 - HOST_ENDPOINT_CHECK_TIMEOUT_MS;
 
 /**
  * The full read's own endpoint budget, so a host that stops answering is seen
@@ -499,7 +505,8 @@ export function registerHostControllerStatusBroadcast(
         previous.liveness !== liveness ||
         // The check's answer and the last full read can disagree (the read's
         // upgrade probe failed where this request was answered, or the other
-        // way): read again until they agree, as the old poll did.
+        // way): the published answer stays current only if each check reads
+        // again until they agree.
         published === null ||
         (liveness === "answering") !== published.reachable ||
         // A read's endpoint probe is also what repairs the lifecycle's

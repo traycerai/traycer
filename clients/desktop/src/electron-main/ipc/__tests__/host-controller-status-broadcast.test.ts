@@ -104,7 +104,9 @@ vi.mock("node:https", async (importOriginal) => ({
   ) => stubRequest(probeStub.https, options, onResponse),
 }));
 
-const CHANGE_CHECK_MS = 5_000;
+// The broadcast's check interval: 5 s less one endpoint budget, so a hang
+// seen only by the check is published within 5 s plus one probe.
+const CHANGE_CHECK_MS = 5_000 - HOST_ENDPOINT_CHECK_TIMEOUT_MS;
 const INSTALL_FILE = "/status/install.json";
 const STAGED_FILE = "/status/staged.json";
 const HOST_URL = "ws://127.0.0.1:4000/rpc";
