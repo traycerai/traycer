@@ -14,6 +14,10 @@ import type { TeamComputerInstallTokenResult } from "@traycer-clients/shared/hos
 import type { TeamComputerReleaseResult } from "@traycer-clients/shared/host-client/team-computer-release";
 import type { AutoPolicySaveResult } from "@traycer-clients/shared/host-client/auto-policy-save";
 import type {
+  BotConnectorSettingsRequest,
+  BotConnectorSettingsResult,
+} from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type {
   TaskEnvironmentAttachmentRequest,
   TaskEnvironmentAttachmentResult,
 } from "@traycer-clients/shared/host-client/task-environment-attachment";
@@ -213,6 +217,10 @@ export interface AuthBridgeSurface {
     bearerToken: string,
     request: TaskEnvironmentAttachmentRequest,
   ): Promise<TaskEnvironmentAttachmentResult>;
+  botConnectorSettings(
+    bearerToken: string,
+    request: BotConnectorSettingsRequest,
+  ): Promise<BotConnectorSettingsResult>;
   getSandboxCosts(bearerToken: string): Promise<SandboxCostsFetchResult>;
   getSandboxCost(
     bearerToken: string,
@@ -478,6 +486,13 @@ export function buildAuthBridge(): AuthBridgeSurface {
         bearerToken,
         request,
       ) as Promise<TaskEnvironmentAttachmentResult>,
+
+    botConnectorSettings: (bearerToken, request) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.botConnectorSettings,
+        bearerToken,
+        request,
+      ) as Promise<BotConnectorSettingsResult>,
 
     getSandboxCosts: (bearerToken) =>
       invokeRunnerHost(

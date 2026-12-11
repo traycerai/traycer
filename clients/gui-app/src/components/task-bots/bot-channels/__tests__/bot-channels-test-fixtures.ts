@@ -1,0 +1,357 @@
+import { act, render, screen } from "@testing-library/react";
+import { QueryClient } from "@tanstack/react-query";
+import { createElement } from "react";
+import type {
+  BotConnectorSettingsFailure,
+  BotConnectorSettingsRequest,
+  BotConnectorSettingsResult,
+} from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type { ConnectorBotAudienceResponse } from "@traycer/protocol/environment/connector-bot-audience";
+import type {
+  ConnectorBindingWrite,
+  ConnectorBotKey,
+  SlackBotChannel,
+  SlackConnectedChannel,
+} from "@traycer/protocol/environment/connector-bot-settings";
+import { HarnessTree } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-harness";
+import type { BotConnectorSettingsClient } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import { hashAppQueryKey } from "@/lib/query/query-key-hash";
+import { useAuthStore } from "@/stores/auth/auth-store";
+
+export const BOT = {
+  taskId: "task-1",
+  botOwnerKey: "owner-1",
+  botChatId: "chat-1",
+} as const;
+export const STAMP = "2026-12-12T08:30:00.000Z";
+export const LATER = "2026-12-12T10:00:00.000Z";
+
+export const DISABLED_SLACK: SlackConnectedChannel = {
+  provider: "slack",
+  state: "connected",
+  installKey: "T1",
+  enabled: false,
+  handle: null,
+  groupId: null,
+  refusal: null,
+};
+export const ENABLED_SLACK: SlackConnectedChannel = {
+  ...DISABLED_SLACK,
+  enabled: true,
+  handle: "triage-bot",
+  groupId: "S1",
+};
+export const NOT_CONNECTED_SLACK: SlackBotChannel = {
+  provider: "slack",
+  state: "not_connected",
+};
+
+export function binding(
+  id: string,
+  scopeKey: string,
+  triggers: ConnectorBindingWrite["triggers"],
+): ConnectorBindingWrite {
+  return {
+    id,
+    provider: "slack",
+    installKey: "T1",
+    ...BOT,
+    scopeKey,
+    triggers,
+    createdByUserId: "user-1",
+    createdAt: STAMP,
+    updatedAt: STAMP,
+  };
+}
+
+export const MENTION_ONLY = binding("b1", "channel:C1", [
+  { kind: "thread_reply", parameters: {} },
+  { kind: "mention", parameters: {} },
+]);
+/** A channel the install's list does not name, with a kind this build does not know. */
+export const BUSY = binding("b2", "channel:C9", [
+  { kind: "thread_reply", parameters: {} },
+  { kind: "every_message", parameters: {} },
+  { kind: "reaction", parameters: { emoji: "eyes" } },
+  { kind: "future_kind", parameters: { depth: 3 } },
+]);
+
+interface ServerState {
+  channels: SlackBotChannel[];
+  bindings: ConnectorBindingWrite[];
+  options: Array<{ key: string; label: string }>;
+  audience: ConnectorBotAudienceResponse;
+  channelsFailure: BotConnectorSettingsFailure | null;
+  channelUpdateFailure: BotConnectorSettingsFailure | null;
+  bindingsFailure: BotConnectorSettingsFailure | null;
+  bindingUpdateFailure: BotConnectorSettingsFailure | null;
+  audienceUpdateFailure: BotConnectorSettingsFailure | null;
+  /** Holds the bindings read until it settles. */
+  bindingsGate: Promise<void> | null;
+  /** Holds each removal until it settles. */
+  removeGate: Promise<void> | null;
+  /** How many requests had been received when a removal was answered. */
+  removalAnsweredAt: number | null;
+}
+
+/**
+ * A class instance, as the session's client is: the app keys a query by an
+ * instance's identity, where a plain object would be hashed by its fields.
+ */
+class FakeClient implements BotConnectorSettingsClient {
+  readonly #respond: (
+    request: BotConnectorSettingsRequest,
+  ) => Promise<BotConnectorSettingsResult>;
+
+  constructor(
+    respond: (
+      request: BotConnectorSettingsRequest,
+    ) => Promise<BotConnectorSettingsResult>,
+  ) {
+    this.#respond = respond;
+  }
+
+  send(
+    request: BotConnectorSettingsRequest,
+  ): Promise<BotConnectorSettingsResult> {
+    return this.#respond(request);
+  }
+}
+
+export interface Server {
+  readonly state: ServerState;
+  readonly requests: BotConnectorSettingsRequest[];
+  readonly client: BotConnectorSettingsClient;
+}
+
+export function createServer(init: Partial<ServerState>): Server {
+  const state: ServerState = {
+    channels: [DISABLED_SLACK],
+    bindings: [],
+    options: [
+      { key: "channel:C1", label: "general" },
+      { key: "channel:C2", label: "random" },
+    ],
+    audience: { audience: "bot_access", updatedAt: STAMP },
+    channelsFailure: null,
+    channelUpdateFailure: null,
+    bindingsFailure: null,
+    bindingUpdateFailure: null,
+    audienceUpdateFailure: null,
+    bindingsGate: null,
+    removeGate: null,
+    removalAnsweredAt: null,
+    ...init,
+  };
+  const requests: BotConnectorSettingsRequest[] = [];
+  const answer = (
+    request: BotConnectorSettingsRequest,
+  ): BotConnectorSettingsResult => {
+    switch (request.op) {
+      case "channels.list":
+        return (
+          state.channelsFailure ?? {
+            kind: "ok",
+            answer: { op: "channels.list", channels: state.channels },
+          }
+        );
+      case "bindings.list":
+        return (
+          state.bindingsFailure ?? {
+            kind: "ok",
+            answer: { op: "bindings.list", bindings: state.bindings },
+          }
+        );
+      case "options.list":
+        return {
+          kind: "ok",
+          answer: {
+            op: "options.list",
+            page: { options: state.options, nextCursor: null },
+          },
+        };
+      case "audience.get":
+        return {
+          kind: "ok",
+          answer: { op: "audience.get", audience: state.audience },
+        };
+      case "audience.update":
+        if (state.audienceUpdateFailure !== null) {
+          return state.audienceUpdateFailure;
+        }
+        state.audience = {
+          audience: request.write.audience,
+          updatedAt: LATER,
+        };
+        return {
+          kind: "ok",
+          answer: { op: "audience.update", audience: state.audience },
+        };
+      case "channels.update": {
+        if (state.channelUpdateFailure !== null) {
+          return state.channelUpdateFailure;
+        }
+        const { write } = request;
+        const channel: SlackConnectedChannel = {
+          provider: "slack",
+          state: "connected",
+          installKey: write.installKey,
+          enabled: write.enabled,
+          handle: write.handle,
+          groupId: write.enabled ? "S1" : null,
+          refusal: null,
+        };
+        state.channels = [channel];
+        return {
+          kind: "ok",
+          answer: { op: "channels.update", channel },
+        };
+      }
+      case "bindings.create":
+        state.bindings = [...state.bindings, request.binding];
+        return {
+          kind: "ok",
+          answer: { op: "bindings.create", binding: request.binding },
+        };
+      case "bindings.update": {
+        if (state.bindingUpdateFailure !== null) {
+          return state.bindingUpdateFailure;
+        }
+        const updated = { ...request.binding, updatedAt: LATER };
+        state.bindings = state.bindings.map((stored) =>
+          stored.id === updated.id ? updated : stored,
+        );
+        return {
+          kind: "ok",
+          answer: { op: "bindings.update", binding: updated },
+        };
+      }
+      case "bindings.remove":
+        state.bindings = state.bindings.filter(
+          (stored) => stored.id !== request.query.bindingId,
+        );
+        return { kind: "ok", answer: { op: "bindings.remove" } };
+    }
+  };
+  const respond = async (
+    request: BotConnectorSettingsRequest,
+  ): Promise<BotConnectorSettingsResult> => {
+    requests.push(request);
+    if (request.op === "bindings.list" && state.bindingsGate !== null) {
+      await state.bindingsGate;
+    }
+    if (request.op === "bindings.remove") {
+      if (state.removeGate !== null) await state.removeGate;
+      state.removalAnsweredAt = requests.length;
+    }
+    return answer(request);
+  };
+  return { state, requests, client: new FakeClient(respond) };
+}
+
+export function opsOf(server: Server, op: BotConnectorSettingsRequest["op"]) {
+  return server.requests.filter((request) => request.op === op);
+}
+
+export interface HarnessOptions {
+  readonly bot: ConnectorBotKey;
+  readonly botName: string;
+  readonly canEdit: boolean;
+  readonly saving: boolean;
+}
+
+interface Mounted {
+  readonly queryClient: QueryClient;
+  /** Renders again under another bot, options or server, in the same app. */
+  readonly rerender: (options: HarnessOptions, server: Server) => void;
+}
+
+export function mount(server: Server, options: HarnessOptions): Mounted {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { queryKeyHashFn: hashAppQueryKey, retryDelay: 0 },
+    },
+  });
+  const view = render(
+    createElement(HarnessTree, { queryClient, server, options }),
+  );
+  return {
+    queryClient,
+    rerender: (next, nextServer) => {
+      view.rerender(
+        createElement(HarnessTree, {
+          queryClient,
+          server: nextServer,
+          options: next,
+        }),
+      );
+    },
+  };
+}
+
+export const EDITABLE: HarnessOptions = {
+  bot: BOT,
+  botName: "Triage Bot",
+  canEdit: true,
+  saving: false,
+};
+
+/** The Channels section once the channels read has answered, not while it spins. */
+export async function sectionLoaded(): Promise<HTMLElement> {
+  await screen.findByText("channels loaded");
+  return screen.getByRole("region", { name: "Channels" });
+}
+
+export function pendingFields(): string | null {
+  return screen
+    .getByRole("status", { name: "Pending writes" })
+    .getAttribute("data-fields");
+}
+
+export function buttonNamed(name: string): HTMLButtonElement {
+  const element = screen.getByRole("button", { name });
+  if (!(element instanceof HTMLButtonElement)) throw new Error(name);
+  return element;
+}
+
+export function inputNamed(name: string): HTMLInputElement {
+  const element = screen.getByRole("textbox", { name });
+  if (!(element instanceof HTMLInputElement)) throw new Error(name);
+  return element;
+}
+
+export function handleInput(): HTMLInputElement {
+  return inputNamed("Handle");
+}
+
+export function nth(
+  list: ReadonlyArray<HTMLElement>,
+  index: number,
+): HTMLElement {
+  const element = list.at(index);
+  if (element === undefined) throw new Error(`no element at ${index}`);
+  return element;
+}
+
+export function checkboxes(name: string): HTMLElement[] {
+  return screen.getAllByRole("checkbox", { name });
+}
+
+export function isChecked(element: HTMLElement): boolean {
+  return element.getAttribute("aria-checked") === "true";
+}
+
+export function signIn(userId: string): void {
+  act(() => {
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: { userId, userName: userId, email: `${userId}@example.com` },
+      contextMetadata: { userId, username: userId },
+      subscriptionStatus: "FREE",
+    });
+  });
+}
+
+export function signOut(): void {
+  useAuthStore.setState(useAuthStore.getInitialState(), true);
+}
