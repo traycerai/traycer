@@ -70,7 +70,7 @@ declare global {
     __contentCommit?: () => void;
     __edgeNode?: () => Element | null;
     __armLockedWiden?: () => void;
-    __lockedWidenArmed?: boolean;
+    __lockedWidenObserved?: { id: string; live: boolean };
     __lastListLabel?: () => string | null;
     __resizeRow?: (index: number, height: number) => void;
     __arm?: (plan: ArmPlan) => void;
@@ -2186,7 +2186,10 @@ test("width reflow holds the reading row above a neighboring hydration lock", as
   await page.setViewportSize({ width: 900, height: 700 });
   await waitForRowSize(page, "row-30", 240, beforeWiden);
   await viewSettled(page);
-  expect(await page.evaluate(() => window.__lockedWidenArmed)).toBe(true);
+  expect(await page.evaluate(() => window.__lockedWidenObserved)).toEqual({
+    id: "row-31",
+    live: true,
+  });
   await expectRowTopAt(page, "row-30", -80);
   await expectRowTopAt(page, "row-31", 160);
 

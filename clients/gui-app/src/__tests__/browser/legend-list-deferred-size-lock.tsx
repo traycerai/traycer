@@ -102,7 +102,7 @@ declare global {
     /** The element held at the view edge, for observing hydration. */
     __edgeNode?: () => Element | null;
     __armLockedWiden?: () => void;
-    __lockedWidenArmed?: boolean;
+    __lockedWidenObserved?: { id: string; live: boolean };
     __lastListLabel?: () => string | null;
     /** Sets one row's height on its element, with no React commit. */
     __resizeRow?: (index: number, height: number) => void;
@@ -534,7 +534,7 @@ export function Harness() {
     };
     window.__armLockedWiden = () => {
       armLockedWiden.current = true;
-      window.__lockedWidenArmed = false;
+      delete window.__lockedWidenObserved;
     };
     window.__edgeNode = () => {
       const node = scrollerNode();
@@ -642,17 +642,25 @@ export function Harness() {
           const position: unknown = state.positions[31];
           if (typeof position !== "number")
             throw new Error("missing successor");
+          const expiresAt = Date.now() + 1000;
           state.mvcpAnchorLock = {
-            id: "row-31",
+            get id() {
+              if (new Error().stack?.includes("resolveAnchorLock")) {
+                window.__lockedWidenObserved = {
+                  id: "row-31",
+                  live: Date.now() <= expiresAt,
+                };
+              }
+              return "row-31";
+            },
             position,
-            expiresAt: Date.now() + 1000,
+            expiresAt,
             quietPasses: 0,
           };
           // A cold replacement can retire the old child element while the
           // measured row itself still spans the viewport edge.
           state.edgeAnchor = { ...anchor, node: anchor.node.cloneNode(true) };
           armLockedWiden.current = false;
-          window.__lockedWidenArmed = true;
         }
         const armed = plan.current;
         if (
