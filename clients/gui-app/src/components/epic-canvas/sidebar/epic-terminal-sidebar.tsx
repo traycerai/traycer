@@ -455,7 +455,7 @@ function TerminalRow(props: TerminalRowProps) {
                   data-terminal-host-id={hostId}
                   data-terminal-status={runtimeStatus}
                   className={cn(
-                    "flex h-7 w-full items-center gap-1.5 rounded-md pl-2 pr-8 text-left text-ui-sm transition-colors",
+                    "flex h-7 w-full items-center gap-1.5 rounded-md pl-2 pr-8 text-left text-ui-sm transition-colors pointer-coarse:h-11",
                     "focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-2",
                     isDragging && "cursor-grabbing opacity-60",
                     isActive
@@ -485,7 +485,10 @@ function TerminalRow(props: TerminalRowProps) {
                     className={undefined}
                   />
                 </button>
-                <div className="absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover/term-row:opacity-100">
+                {/* Shown on touch, where there is no hover to reveal it; its
+                    menu is also the touch path to Rename, which a mouse
+                    reaches by double-clicking the row. */}
+                <div className="absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover/term-row:opacity-100 pointer-coarse:opacity-100">
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <Button
