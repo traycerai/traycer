@@ -2,9 +2,11 @@ import type { UseMutationResult, UseQueryResult } from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   putConfigurationMcpServer,
+  createConfigurationOAuthMcpServer,
   listConfigurationMcpServers,
   connectConfigurationMcpServer,
   disconnectConfigurationMcpServer,
+  setConfigurationMcpServerEnabled,
   type ConfigurationConnectorServer,
 } from "@traycer-clients/shared/environment/configuration-settings";
 import type { ConnectorCatalogueEntry } from "@traycer/protocol/environment/connector-catalogue";
@@ -68,12 +70,17 @@ export function useConfigurationMcpServersQuery(
         )
       ).servers,
     enabled: source.kind === "pool",
-    refetchInterval: poll ? 2000 : false,
+    poll,
   });
 }
 
 type ConnectorAction =
-  | { kind: "create"; environmentId: string; entry: ConnectorCatalogueEntry }
+  | {
+      kind: "create";
+      environmentId: string;
+      entry: ConnectorCatalogueEntry;
+      name: string;
+    }
   | { kind: "connect" | "disconnect"; environmentId: string; serverId: string };
 
 interface ConnectorActionResult {
@@ -90,25 +97,32 @@ async function performConnectorAction(
   let serverId: string | null =
     action.kind === "create" ? null : action.serverId;
   if (action.kind === "create") {
-    const saved = await putConfigurationMcpServer(
-      cloud,
-      {
-        environmentId: action.environmentId,
-        serverId: null,
-        name: action.entry.name,
-        transport: "http",
-        url: action.entry.url,
-        command: null,
-        args: [],
-        env: [],
-        toolToggles: {},
-        offFor: [],
-        credential: { kind: "none" },
-        oauth: action.entry.signIn !== "none",
-        catalogueId: action.entry.id,
-      },
-      null,
-    );
+    const saved =
+      action.entry.signIn !== "none"
+        ? await createConfigurationOAuthMcpServer(
+            cloud,
+            action.environmentId,
+            action.name,
+            action.entry.url,
+            action.entry.id,
+          )
+        : await putConfigurationMcpServer(
+            cloud,
+            {
+              environmentId: action.environmentId,
+              serverId: null,
+              name: action.name,
+              transport: "http",
+              url: action.entry.url,
+              command: null,
+              args: [],
+              env: [],
+              toolToggles: {},
+              offFor: [],
+              credential: { kind: "none" },
+            },
+            null,
+          );
     if (saved.outcome !== "saved")
       return {
         authorizationUrl: null,
@@ -117,9 +131,10 @@ async function performConnectorAction(
       };
     serverId = saved.serverId;
     if (serverId === null) throw hostClientUnavailableError(SAVE_METHOD);
-    await handOver(action.environmentId);
-    if (action.entry.signIn === "none")
+    if (action.entry.signIn === "none") {
+      await handOver(action.environmentId);
       return { authorizationUrl: null, reason: null, serverId };
+    }
   }
   if (serverId === null) throw hostClientUnavailableError(SAVE_METHOD);
   if (action.kind === "disconnect") {
@@ -136,10 +151,11 @@ async function performConnectorAction(
     action.environmentId,
     serverId,
   );
-  await handOver(action.environmentId);
+  if (connected.reason === null && connected.authorizationUrl === null)
+    await handOver(action.environmentId);
   return {
     authorizationUrl: connected.authorizationUrl,
-    reason: null,
+    reason: connected.reason,
     serverId,
   };
 }
@@ -234,10 +250,15 @@ const SAVE_FAILED = "Couldn't save this server.";
  * mutation's variables and reaches no mutation cache; null while it is still
  * missing, when nothing is sent.
  */
+export type McpServerEnableOutcome = "saved" | "refused" | "unknown" | null;
+
 export function useConfigurationMcpServerSave(
   readCredential: () => EnvironmentMcpServerCredentialV11 | null,
+  enableAfterSave: boolean,
 ): UseMutationResult<
-  EnvironmentConfigurationMcpServerPutResponseV11,
+  EnvironmentConfigurationMcpServerPutResponseV11 & {
+    enableOutcome: McpServerEnableOutcome;
+  },
   HostRpcError,
   McpServerSave
 > {
@@ -245,7 +266,9 @@ export function useConfigurationMcpServerSave(
   const press = useCloudSavePress();
   const handOver = useEnvironmentHandOver();
   return usePressCapturedMutation<
-    EnvironmentConfigurationMcpServerPutResponseV11,
+    EnvironmentConfigurationMcpServerPutResponseV11 & {
+      enableOutcome: McpServerEnableOutcome;
+    },
     HostRpcError,
     McpServerSave,
     PressedCloudSave
@@ -264,8 +287,30 @@ export function useConfigurationMcpServerSave(
               { ...request, credential },
               seenItemRevision,
             );
-            await handOver(request.environmentId);
-            return saved;
+            if (
+              !enableAfterSave ||
+              saved.outcome !== "saved" ||
+              request.serverId === null ||
+              seenItemRevision !== null
+            ) {
+              await handOver(request.environmentId);
+              return { ...saved, enableOutcome: null };
+            }
+            try {
+              const enabled = await setConfigurationMcpServerEnabled(cloud, {
+                environmentId: request.environmentId,
+                serverId: request.serverId,
+                enabled: true,
+              });
+              await handOver(request.environmentId);
+              return {
+                ...saved,
+                enableOutcome:
+                  enabled.outcome === "saved" ? "saved" : "refused",
+              };
+            } catch {
+              return { ...saved, enableOutcome: "unknown" };
+            }
           } catch (error) {
             throw environmentCloudHostError(SAVE_METHOD, error);
           }

@@ -1,5 +1,5 @@
 import { useConfigurationKey } from "@/components/settings/environment/use-configuration-key";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Server, Trash2 } from "lucide-react";
 import {
   CONNECTOR_CATALOGUE,
@@ -53,6 +53,7 @@ import {
   type ConfigurationWriteIssue,
 } from "./configuration-write-issue";
 import { McpServerDialog } from "./mcp-server-dialog";
+import { OnHostOnlyServersLine } from "./on-host-only-entries";
 import {
   initialMcpServerForm,
   mcpServerSave,
@@ -102,7 +103,11 @@ function McpPage(props: { readonly children: ReactNode }): ReactNode {
 }
 
 function EnvironmentMcpServers(): ReactNode {
-  const [connecting, setConnecting] = useState<string | null>(null);
+  const [connecting, setConnecting] = useState<{
+    serverId: string;
+    attempt: number;
+  } | null>(null);
+  const activeAttempt = useRef(0);
   const query = useConfigurationMcpServersQuery(connecting !== null);
   const providers = useMcpProviders();
   const canEdit = useCanEditConfiguration();
@@ -112,22 +117,48 @@ function EnvironmentMcpServers(): ReactNode {
   const openLink = useOpenLink();
   const action = useConnectorAction();
   const [adding, setAdding] = useState(false);
-  const [fallback, setFallback] = useState<ConnectorCatalogueEntry | null>(
-    null,
-  );
+  const [fallback, setFallback] = useState<{
+    entry: ConnectorCatalogueEntry;
+    name: string;
+  } | null>(null);
+  const [editingToken, setEditingToken] = useState<{
+    server: EnvironmentMcpServer;
+    enableAfterSave: boolean;
+  } | null>(null);
   const [search, setSearch] = useState("");
   const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
   const environmentId = source.kind === "pool" ? source.environmentId : null;
+  const stopWaiting = (): void => {
+    activeAttempt.current += 1;
+    setConnecting(null);
+  };
+  useEffect(() => {
+    if (connecting === null) return;
+    const timeout = window.setTimeout(
+      () => {
+        if (activeAttempt.current !== connecting.attempt) return;
+        activeAttempt.current += 1;
+        setConnecting(null);
+      },
+      10 * 60 * 1000,
+    );
+    return () => window.clearTimeout(timeout);
+  }, [connecting]);
   const connected =
     query.data?.some(
       (server) =>
-        server.serverId === connecting && server.status === "CONNECTED",
+        server.serverId === connecting?.serverId &&
+        server.oauthConnected &&
+        server.item !== null,
     ) ?? false;
   useEffect(() => {
-    if (!connected || environmentId === null) return;
-    void handOver(environmentId).finally(() =>
-      setConnecting((current) => (current === connecting ? null : current)),
-    );
+    if (!connected || environmentId === null || connecting === null) return;
+    const attempt = connecting.attempt;
+    void handOver(environmentId).finally(() => {
+      if (activeAttempt.current !== attempt) return;
+      activeAttempt.current += 1;
+      setConnecting(null);
+    });
   }, [connected, connecting, environmentId, handOver]);
   if (query.isPending)
     return (
@@ -142,6 +173,11 @@ function EnvironmentMcpServers(): ReactNode {
           message={mcpReadFailed(name)}
           onRetry={() => void query.refetch()}
         />
+        {connecting !== null ? (
+          <Button type="button" variant="ghost" onClick={stopWaiting}>
+            Stop waiting
+          </Button>
+        ) : null}
       </McpPage>
     );
   const matches = (text: string): boolean =>
@@ -149,11 +185,12 @@ function EnvironmentMcpServers(): ReactNode {
   const servers = query.data
     .filter(
       (server) =>
-        matches(server.name) || (server.url !== null && matches(server.url)),
+        matches(server.name) ||
+        matches(connectorDisplayName(server)) ||
+        (server.url !== null && matches(server.url)),
     )
     .toSorted(
-      (a, b) =>
-        Number(b.status === "CONNECTED") - Number(a.status === "CONNECTED"),
+      (a, b) => Number(connectorConfigured(b)) - Number(connectorConfigured(a)),
     );
   const available = CONNECTOR_CATALOGUE.filter(
     (entry) => matches(entry.name) || matches(entry.category),
@@ -168,10 +205,25 @@ function EnvironmentMcpServers(): ReactNode {
           result.reason === "oauth_client_unconfigured" &&
           next.kind === "create"
         ) {
-          setFallback(next.entry);
+          setFallback({ entry: next.entry, name: next.name });
           return;
         }
         if (result.reason !== null) {
+          if (
+            result.reason === "connector_credential_conflict" &&
+            next.kind === "connect"
+          ) {
+            const server = query.data.find(
+              (row) => row.serverId === next.serverId,
+            );
+            if (server !== undefined)
+              setEditingToken({ server, enableAfterSave: false });
+            setIssue({
+              kind: "refused",
+              line: "Remove the existing headers before connecting.",
+            });
+            return;
+          }
           setIssue({
             kind: "refused",
             line: "Couldn't update this connector.",
@@ -180,8 +232,14 @@ function EnvironmentMcpServers(): ReactNode {
         }
         setIssue(null);
         if (result.authorizationUrl !== null && result.serverId !== null) {
-          setConnecting(result.serverId);
-          void openLink(result.authorizationUrl, "auth", null);
+          const attempt = ++activeAttempt.current;
+          setConnecting({ serverId: result.serverId, attempt });
+          void openLink(result.authorizationUrl, "auth", null).catch(() => {
+            if (activeAttempt.current !== attempt) return;
+            activeAttempt.current += 1;
+            setConnecting(null);
+            setIssue({ kind: "refused", line: "Couldn't open sign-in." });
+          });
         }
       },
     });
@@ -194,56 +252,94 @@ function EnvironmentMcpServers(): ReactNode {
           canEdit={canEdit}
           onAdd={() => setAdding(true)}
         />
+        {connecting !== null ? (
+          <Button type="button" size="sm" variant="ghost" onClick={stopWaiting}>
+            Stop waiting
+          </Button>
+        ) : null}
         <Input
           aria-label="Search connectors"
           placeholder="Search connectors"
           value={search}
           onChange={(event) => setSearch(event.target.value)}
         />
+        {query.data.length === 0 ? (
+          <TeamViewingHostBinding unavailable={null}>
+            <OnHostOnlyServersLine
+              providers={providers}
+              environmentNames={[]}
+            />
+          </TeamViewingHostBinding>
+        ) : null}
         {servers.length > 0 ? (
-          <div className="flex flex-col gap-2">
+          <ul className="flex flex-col gap-2">
             {servers.map((server) => (
-              <div key={server.serverId}>
+              <li key={server.serverId}>
+                {server.oauthConnected &&
+                (connecting?.serverId !== server.serverId ||
+                  server.item !== null) ? (
+                  <span role="status">Connected</span>
+                ) : null}
                 {server.authType === "OAUTH" &&
                 canEdit &&
                 source.kind === "pool" ? (
                   <div className="flex items-center justify-end gap-2">
-                    {connecting === server.serverId ? (
+                    {connecting?.serverId === server.serverId ? (
                       <span role="status">Connecting</span>
-                    ) : null}
-                    {server.status === "CONNECTED" ? (
-                      <span>Connected</span>
                     ) : null}
                     <Button
                       type="button"
                       size="sm"
-                      disabled={
-                        action.isPending || connecting === server.serverId
-                      }
-                      onClick={() =>
+                      disabled={action.isPending || connecting !== null}
+                      onClick={() => {
+                        if (
+                          !server.oauthConnected &&
+                          catalogueEntry(server.url)?.id === "square"
+                        ) {
+                          setEditingToken({ server, enableAfterSave: true });
+                          return;
+                        }
                         run({
-                          kind:
-                            server.status === "CONNECTED"
-                              ? "disconnect"
-                              : "connect",
+                          kind: server.oauthConnected
+                            ? "disconnect"
+                            : "connect",
                           environmentId: source.environmentId,
                           serverId: server.serverId,
-                        })
-                      }
+                        });
+                      }}
                     >
-                      {server.status === "CONNECTED" ? "Disconnect" : "Connect"}
+                      {connectorActionLabel(server)}
                     </Button>
+                    {!server.oauthConnected && server.oauthPresent ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={action.isPending || connecting !== null}
+                        onClick={() =>
+                          run({
+                            kind: "disconnect",
+                            environmentId: source.environmentId,
+                            serverId: server.serverId,
+                          })
+                        }
+                      >
+                        Disconnect
+                      </Button>
+                    ) : null}
                   </div>
                 ) : null}
                 <McpServerRow
                   server={server}
+                  displayName={connectorDisplayName(server)}
                   providers={providers}
                   canEdit={canEdit}
+                  canToggle={canToggleConnector(server, action.isPending)}
                   onIssue={setIssue}
                 />
-              </div>
+              </li>
             ))}
-          </div>
+          </ul>
         ) : null}
         <ul className="flex flex-col gap-2">
           {available.map((entry) => (
@@ -259,16 +355,27 @@ function EnvironmentMcpServers(): ReactNode {
                 <Button
                   type="button"
                   size="sm"
-                  disabled={action.isPending}
-                  onClick={() =>
+                  disabled={action.isPending || connecting !== null}
+                  onClick={() => {
+                    const name = availableConnectorName(
+                      entry.id,
+                      query.data.map((server) => server.name),
+                    );
+                    if (entry.id === "square") {
+                      setFallback({ entry, name });
+                      return;
+                    }
                     run({
                       kind: "create",
                       environmentId: source.environmentId,
                       entry,
-                    })
-                  }
+                      name,
+                    });
+                  }}
                 >
-                  {entry.signIn === "none" ? "Add" : "Connect"}
+                  {entry.signIn === "none" || entry.id === "square"
+                    ? "Add"
+                    : "Connect"}
                 </Button>
               ) : null}
             </li>
@@ -280,8 +387,33 @@ function EnvironmentMcpServers(): ReactNode {
         {fallback !== null ? (
           <McpServerDialog
             server={null}
-            initialEntry={fallback}
+            initialEntry={{ name: fallback.name, url: fallback.entry.url }}
+            displayName={fallback.entry.name}
+            tokenOnly
             onClose={() => setFallback(null)}
+          />
+        ) : null}
+        {editingToken !== null ? (
+          <McpServerDialog
+            server={editingToken.server}
+            lockName={catalogueLabel(editingToken.server) !== null}
+            displayName={connectorDisplayName(editingToken.server)}
+            tokenOnly={editingToken.enableAfterSave}
+            enableAfterSave={editingToken.enableAfterSave}
+            onSaved={(outcome) => {
+              setIssue(
+                outcome === "refused" || outcome === "unknown"
+                  ? {
+                      kind: "refused",
+                      line:
+                        outcome === "unknown"
+                          ? `Token saved. Couldn't confirm whether ${connectorDisplayName(editingToken.server)} is on. Refresh and check its switch.`
+                          : `Token saved. ${connectorDisplayName(editingToken.server)} is off. Check its token and try turning it on again.`,
+                    }
+                  : null,
+              );
+            }}
+            onClose={() => setEditingToken(null)}
           />
         ) : null}
       </section>
@@ -313,12 +445,84 @@ function sameConnectorUrl(first: string | null, second: string): boolean {
     const a = new URL(first);
     const b = new URL(second);
     return (
+      a.search === "" &&
+      a.hash === "" &&
       a.origin === b.origin &&
       a.pathname.replace(/\/+$/, "") === b.pathname.replace(/\/+$/, "")
     );
   } catch {
     return false;
   }
+}
+
+function catalogueEntry(
+  url: string | null,
+): ConnectorCatalogueEntry | undefined {
+  return CONNECTOR_CATALOGUE.find((entry) => sameConnectorUrl(url, entry.url));
+}
+
+function catalogueLabel(server: EnvironmentMcpServer): string | null {
+  const entry = catalogueEntry(server.url);
+  if (entry === undefined) return null;
+  if (server.name === entry.id) return entry.name;
+  const prefix = `${entry.id}-`;
+  if (!server.name.startsWith(prefix)) return null;
+  const suffix = server.name.slice(prefix.length);
+  const number = Number(suffix);
+  return Number.isSafeInteger(number) &&
+    number >= 2 &&
+    String(number) === suffix
+    ? `${entry.name} ${suffix}`
+    : null;
+}
+
+function connectorDisplayName(server: EnvironmentMcpServer): string {
+  return catalogueLabel(server) ?? server.name;
+}
+
+function availableConnectorName(id: string, names: readonly string[]): string {
+  const used = new Set(names.map((name) => name.toLowerCase()));
+  if (!used.has(id)) return id;
+  for (let number = 2; ; number += 1) {
+    const suffix = `-${number}`;
+    const candidate = `${id.slice(0, 64 - suffix.length)}${suffix}`;
+    if (!used.has(candidate)) return candidate;
+  }
+}
+
+function canToggleConnector(
+  server: {
+    readonly authType: string | null;
+    readonly oauthConnected: boolean;
+    readonly item: unknown;
+  },
+  pending: boolean,
+): boolean {
+  return (
+    !pending &&
+    (server.authType !== "OAUTH" ||
+      server.oauthConnected ||
+      server.item !== null)
+  );
+}
+
+function connectorActionLabel(server: {
+  readonly oauthConnected: boolean;
+  readonly url: string | null;
+}): string {
+  if (server.oauthConnected) return "Disconnect";
+  if (catalogueEntry(server.url)?.id === "square") return "Add token";
+  return "Connect";
+}
+
+function connectorConfigured(server: {
+  readonly authType: string | null;
+  readonly oauthConnected: boolean;
+  readonly item: unknown;
+}): boolean {
+  return server.authType === "OAUTH"
+    ? server.oauthConnected
+    : server.item !== null;
 }
 
 function switchIssue(
@@ -338,8 +542,10 @@ function switchIssue(
 
 function McpServerRow(props: {
   readonly server: EnvironmentMcpServer;
+  readonly displayName: string;
   readonly providers: readonly ProviderId[];
   readonly canEdit: boolean;
+  readonly canToggle: boolean;
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
 }): ReactNode {
   const { server } = props;
@@ -368,10 +574,10 @@ function McpServerRow(props: {
             setOpen((current) => !current);
           }}
         >
-          <ServerLetter name={server.name} />
+          <ServerLetter name={props.displayName} />
           <span className="min-w-0">
             <span className="block truncate text-ui-sm font-medium">
-              {server.name}
+              {props.displayName}
             </span>
             <ServerStatus enabled={enabled} line={status} />
           </span>
@@ -379,9 +585,9 @@ function McpServerRow(props: {
         <div className="flex shrink-0 items-center gap-2">
           {props.canEdit ? (
             <Switch
-              aria-label={server.name}
+              aria-label={props.displayName}
               checked={enabled}
-              disabled={pending}
+              disabled={pending || !props.canToggle}
               onCheckedChange={(next) => {
                 if (source.kind !== "pool") return;
                 setEnabled.mutate(
@@ -395,12 +601,12 @@ function McpServerRow(props: {
                     // write: it has no conflict to show.
                     onSuccess: (result) =>
                       props.onIssue(
-                        switchIssue(result, name, server.name, next),
+                        switchIssue(result, name, props.displayName, next),
                       ),
                     onError: (error) =>
                       toastFromHostError(
                         error,
-                        serverSwitchFailed(server.name, next),
+                        serverSwitchFailed(props.displayName, next),
                       ),
                   },
                 );
@@ -413,7 +619,7 @@ function McpServerRow(props: {
               size="icon-sm"
               variant="ghost"
               disabled={pending}
-              aria-label={`Remove ${server.name}`}
+              aria-label={`Remove ${props.displayName}`}
               onClick={() => setConfirming(true)}
             >
               <Trash2 className="size-4" />
@@ -423,6 +629,7 @@ function McpServerRow(props: {
       </div>
       <RemoveServerDialog
         server={server}
+        displayName={props.displayName}
         open={confirming}
         pending={remove.isPending}
         onOpenChange={setConfirming}
@@ -504,6 +711,7 @@ function collapsedServerStatus(
 /** Remove's confirm: where the server goes from, and what its secret does. */
 function RemoveServerDialog(props: {
   readonly server: EnvironmentMcpServer;
+  readonly displayName: string;
   readonly open: boolean;
   readonly pending: boolean;
   readonly onOpenChange: (open: boolean) => void;
@@ -516,8 +724,8 @@ function RemoveServerDialog(props: {
     <ConfirmDestructiveDialog
       open={props.open}
       onOpenChange={props.onOpenChange}
-      title={removeTitle(props.server.name)}
-      description={removeReach(personal, name, props.server.name)}
+      title={removeTitle(props.displayName)}
+      description={removeReach(personal, name, props.displayName)}
       cascadeSummary={null}
       actionLabel={REMOVE_SERVER_LABEL}
       isPending={props.pending}
@@ -589,7 +797,7 @@ export function McpServerTools(props: {
               {tool.name}
             </span>
             <Switch
-              aria-label={`${props.server.name} ${label} ${tool.name}`}
+              aria-label={`${connectorDisplayName(props.server)} ${label} ${tool.name}`}
               checked={enabled}
               disabled={!props.canEdit || putItem.isPending}
               onCheckedChange={(next) => {
@@ -753,7 +961,7 @@ function McpOpenEditor(props: {
 }): ReactNode {
   const source = useConfigurationSource();
   const { putItem } = useConfigurationMcpServerMutations();
-  const put = useConfigurationMcpServerSave(() => UNCHANGED_CREDENTIAL);
+  const put = useConfigurationMcpServerSave(() => UNCHANGED_CREDENTIAL, false);
   // The draft and its baseline are one snapshot: a refreshed server replaces both or neither.
   const [baseline, setBaseline] = useState(props.server);
   // After a save settles saved or as a revision conflict, the next server replaces
@@ -878,7 +1086,7 @@ function McpOpenEditor(props: {
         lists={props.lists}
       />
       <McpToolGrid
-        serverName={baseline.name}
+        serverName={connectorDisplayName(baseline)}
         groups={groups}
         draft={draft.value}
         canEdit={props.canEdit}
@@ -921,7 +1129,7 @@ function McpServerDetails(props: {
           value={props.endpoint}
           disabled={!props.canEdit || props.pending}
           spellCheck={false}
-          aria-label={`${label} for ${props.server.name}`}
+          aria-label={`${label} for ${connectorDisplayName(props.server)}`}
           onChange={(event) => props.onEndpoint(event.target.value)}
           font="mono"
           size="xs"

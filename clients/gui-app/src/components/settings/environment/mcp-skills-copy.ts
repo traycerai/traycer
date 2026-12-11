@@ -305,10 +305,6 @@ export function noSkillsLine(name: string): string {
 /** A skill's row while its removal is under way. */
 export const REMOVING_SKILL_LINE = "Removing…";
 
-export function addServerTitle(name: string): string {
-  return `Add an MCP server to ${name}`;
-}
-
 export function editServerTitle(server: string): string {
   return `Edit ${server}`;
 }

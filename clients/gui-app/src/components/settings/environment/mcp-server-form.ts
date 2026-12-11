@@ -115,15 +115,25 @@ export function stdioSecretAsked(form: McpServerForm): boolean {
  */
 export function mcpServerCredential(
   form: McpServerForm,
-  editing: boolean,
+  server: EnvironmentMcpServer | null,
   canPick: boolean,
 ): EnvironmentMcpServerCredentialV11 | null {
-  if (editing && !form.authTouched) return { kind: "unchanged" };
+  if (server !== null) {
+    const initial = initialMcpServerForm(server);
+    if (
+      !form.authTouched ||
+      (form.auth === initial.auth &&
+        form.secretChoice === initial.secretChoice &&
+        (form.secretChoice !== "new" || form.secretValue.length === 0))
+    ) {
+      return { kind: "unchanged" };
+    }
+  }
   if (form.auth === "none" || form.transport === "stdio")
     return { kind: "none" };
   if (canPick && form.secretChoice !== "new")
     return { kind: "secret", secretId: form.secretChoice };
-  return form.secretValue.length === 0
+  return form.secretValue.trim().length === 0
     ? null
     : { kind: "pat", pat: form.secretValue };
 }

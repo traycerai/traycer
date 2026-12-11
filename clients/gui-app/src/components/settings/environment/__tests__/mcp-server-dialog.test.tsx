@@ -263,7 +263,7 @@ async function openServerCard(name: string): Promise<void> {
 
 async function openAdd(): Promise<HTMLElement> {
   await userEvent.click(
-    await screen.findByRole("button", { name: "Add a server" }),
+    await screen.findByRole("button", { name: "Add custom" }),
   );
   return screen.findByRole("dialog");
 }
@@ -374,20 +374,18 @@ function personalPatRequestMatches(request: unknown): boolean {
 describe("The MCP server dialog", () => {
   it.each([
     {
-      configuration: "Personal",
       source: personalPoolSource(),
       reach:
         "It reaches every provider on every host running this environment.",
     },
     {
-      configuration: "Acme",
       source: poolSource("editor"),
       reach:
         "It reaches every provider on every host running this environment.",
     },
   ])(
-    "adds to $configuration with no scope picker",
-    async ({ configuration, source, reach }) => {
+    "adds a custom connector with no scope picker",
+    async ({ source, reach }) => {
       negotiate(PUT_1_1);
       const harness = mountTeamPage(
         source,
@@ -401,7 +399,7 @@ describe("The MCP server dialog", () => {
       expectFocusRingInset(scroller, ["-m-1", "p-1"]);
 
       expect(
-        within(dialog).getByText(`Add an MCP server to ${configuration}`),
+        within(dialog).getByRole("heading", { name: "Add custom connector" }),
       ).toBeTruthy();
       expect(within(dialog).getByText(reach)).toBeTruthy();
       expect(
@@ -554,7 +552,7 @@ describe("The MCP server dialog", () => {
       },
     });
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await screen.findByRole("button", { name: "Add a server" });
+    await screen.findByRole("button", { name: "Add custom" });
     failing = true;
     const dialog = await openAdd();
 
@@ -600,10 +598,17 @@ describe("The MCP server dialog", () => {
         "Stored encrypted in Traycer's cloud. Computers running Personal receive the value, readable by their tools and agents; sandboxes use it without seeing it.",
       ),
     ).toBeTruthy();
+    const addSecretValue =
+      within(dialog).getByLabelText<HTMLInputElement>("Secret value");
+    await userEvent.type(addSecretValue, "   ");
     expect(within(dialog).getByRole("button", { name: "Add" })).toHaveProperty(
       "disabled",
       true,
     );
+    expect(
+      harness.paramsOf("environment.configuration.mcpServers.put"),
+    ).toHaveLength(0);
+    await userEvent.clear(addSecretValue);
     await submitPersonalPat(dialog, FAKE_TEAM_MCP_PAT);
 
     await waitFor(() => {
@@ -673,7 +678,7 @@ describe("The MCP server dialog", () => {
             );
           return {
             input: submitted,
-            mutation: useConfigurationMcpServerSave(submitted.read),
+            mutation: useConfigurationMcpServerSave(submitted.read, false),
           };
         },
         { wrapper: withAppQueryClient(harness, queryClient) },

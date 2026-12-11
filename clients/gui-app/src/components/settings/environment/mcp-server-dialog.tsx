@@ -27,6 +27,7 @@ import { useEnvironmentSecretsQuery } from "@/hooks/environment/team/use-secrets
 import {
   useConfigurationMcpServerSave,
   type EnvironmentMcpServer,
+  type McpServerEnableOutcome,
 } from "@/hooks/environment/team/use-mcp-servers";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import type { EnvironmentMcpServerCredentialV11 } from "@traycer/protocol/host/environment/configuration-contracts";
@@ -48,7 +49,6 @@ import { useConfigurationName } from "./mcp-servers-model";
 import { TeamReadFailed } from "./team-read-failed";
 import {
   addServerReach,
-  addServerTitle,
   custodySentence,
   editServerTitle,
   serverRefusal,
@@ -69,6 +69,11 @@ export function McpServerDialog(props: {
     readonly name: string;
     readonly url: string;
   } | null;
+  readonly lockName?: boolean;
+  readonly displayName?: string;
+  readonly tokenOnly?: boolean;
+  readonly enableAfterSave?: boolean;
+  readonly onSaved?: (enableOutcome: McpServerEnableOutcome) => void;
   readonly onClose: () => void;
 }): ReactNode {
   const { server } = props;
@@ -78,49 +83,56 @@ export function McpServerDialog(props: {
   const client = useHostClient();
   const secrets = useEnvironmentSecretsQuery(client);
   const secretList = secrets.data?.secrets ?? [];
-  // The pick is read apart from the server: while it is read, or once it
-  // fails, the list is not "no secrets".
-  let secretsRead: ReactNode = null;
-  if (secrets.isError && !secrets.isFetching)
-    secretsRead = (
-      <TeamReadFailed
-        message="Couldn't read the secrets to pick from."
-        onRetry={() => void secrets.refetch()}
-      />
-    );
-  else if (secrets.isLoading) secretsRead = <MutedAgentSpinner />;
+  const secretsRead = (
+    <SecretsReadStatus
+      isError={secrets.isError}
+      isFetching={secrets.isFetching}
+      isLoading={secrets.isLoading}
+      onRetry={() => void secrets.refetch()}
+    />
+  );
   const [form, setForm] = useState<McpServerForm>(() =>
-    props.initialEntry === null || props.initialEntry === undefined
-      ? initialMcpServerForm(server)
-      : {
-          ...initialMcpServerForm(null),
-          name: props.initialEntry.name,
-          url: props.initialEntry.url,
-          auth: "secret",
-          authTouched: true,
-        },
+    initialDialogForm(server, props.initialEntry, props.tokenOnly === true),
   );
   const [problem, setProblem] = useState<string | null>(null);
   const update: FormUpdate = (patch) =>
     setForm((current) => ({ ...current, ...patch }));
-  const credential = mcpServerCredential(form, server !== null, true);
+  const credential = mcpServerCredential(form, server, true);
+  const { validSelection, validToken } = credentialValidity(
+    credential,
+    secretList,
+    form,
+    props.tokenOnly === true,
+  );
+  const nameLocked = isNameLocked(props.lockName, props.initialEntry);
   // Handed over once at send, so a typed value is never the mutation's variables.
   const submittedCredential =
     useSubmittedSecretInput<EnvironmentMcpServerCredentialV11>(
       "MCP server input is unavailable.",
     );
-  const put = useConfigurationMcpServerSave(submittedCredential.read);
+  const put = useConfigurationMcpServerSave(
+    submittedCredential.read,
+    props.enableAfterSave === true,
+  );
   const submit = (): void => {
-    if (source.kind !== "pool" || credential === null) return;
+    if (
+      source.kind !== "pool" ||
+      credential === null ||
+      !validToken ||
+      !validSelection
+    )
+      return;
     setProblem(null);
-    const serverName = form.name.trim();
+    const serverName = props.displayName ?? form.name.trim();
     const refusalSecret = refusedSecret(form, server, secretList);
     submittedCredential.set(credential);
     put.mutate(mcpServerSave(form, server, source.environmentId), {
       onSettled: submittedCredential.clear,
       onSuccess: (result) => {
-        if (result.outcome === "saved") props.onClose();
-        else if (result.outcome === "forbidden")
+        if (result.outcome === "saved") {
+          props.onSaved?.(result.enableOutcome);
+          props.onClose();
+        } else if (result.outcome === "forbidden")
           setProblem("You no longer have access to change these settings.");
         else
           setProblem(
@@ -144,8 +156,8 @@ export function McpServerDialog(props: {
         <DialogHeader>
           <DialogTitle>
             {server === null
-              ? addServerTitle(name)
-              : editServerTitle(server.name)}
+              ? "Add custom connector"
+              : editServerTitle(props.displayName ?? server.name)}
           </DialogTitle>
           <DialogDescription>{addServerReach()}</DialogDescription>
         </DialogHeader>
@@ -154,35 +166,20 @@ export function McpServerDialog(props: {
           <Input
             id="mcp-server-name"
             maxLength={128}
-            value={form.name}
+            disabled={nameLocked}
+            value={nameLocked ? (props.displayName ?? form.name) : form.name}
             onChange={(event) => update({ name: event.target.value })}
           />
           <McpServerTransportFields form={form} update={update} />
-          <Label htmlFor="mcp-server-auth">Credential</Label>
-          <Select
-            value={form.auth}
-            onValueChange={(value) => {
-              if (value === "none" || value === "secret")
-                update({ auth: value, authTouched: true });
-            }}
-          >
-            <SelectTrigger id="mcp-server-auth" aria-label="Credential">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="none">None</SelectItem>
-              <SelectItem value="secret">Secret</SelectItem>
-            </SelectContent>
-          </Select>
-          {form.auth === "secret" ? (
-            <McpServerSecretFields
-              form={form}
-              update={update}
-              secrets={secretList}
-              secretsRead={secretsRead}
-              custody={custodySentence(personal, "This environment")}
-            />
-          ) : null}
+          <McpServerCredentialFields
+            form={form}
+            update={update}
+            secrets={secretList}
+            secretsRead={secretsRead}
+            custody={custodySentence(personal, "This environment")}
+            currentSecret={server?.credential ?? null}
+            tokenOnly={props.tokenOnly === true}
+          />
           {problem === null ? null : (
             <p role="status" className="text-ui-xs text-warning-foreground">
               {problem}
@@ -195,7 +192,12 @@ export function McpServerDialog(props: {
           </Button>
           <Button
             type="button"
-            disabled={!mcpServerReady(form, credential) || put.isPending}
+            disabled={
+              !mcpServerReady(form, credential) ||
+              !validToken ||
+              !validSelection ||
+              put.isPending
+            }
             onClick={submit}
           >
             {server === null ? "Add" : "Save"}
@@ -212,6 +214,80 @@ export function McpServerDialog(props: {
       </DialogContent>
     </Dialog>
   );
+}
+
+function SecretsReadStatus(props: {
+  readonly isError: boolean;
+  readonly isFetching: boolean;
+  readonly isLoading: boolean;
+  readonly onRetry: () => void;
+}): ReactNode {
+  if (props.isError && !props.isFetching)
+    return (
+      <TeamReadFailed
+        message="Couldn't read the secrets to pick from."
+        onRetry={props.onRetry}
+      />
+    );
+  if (props.isLoading) return <MutedAgentSpinner />;
+  return null;
+}
+
+function isNameLocked(
+  locked: boolean | undefined,
+  entry: { readonly name: string; readonly url: string } | null | undefined,
+): boolean {
+  return locked === true || (entry !== null && entry !== undefined);
+}
+
+function initialDialogForm(
+  server: EnvironmentMcpServer | null,
+  entry: { readonly name: string; readonly url: string } | null | undefined,
+  tokenOnly: boolean,
+): McpServerForm {
+  const initial =
+    entry === null || entry === undefined
+      ? initialMcpServerForm(server)
+      : {
+          ...initialMcpServerForm(null),
+          name: entry.name,
+          url: entry.url,
+          auth: "secret" as const,
+          authTouched: true,
+        };
+  return tokenOnly
+    ? {
+        ...initial,
+        auth: "secret",
+        authTouched: true,
+        secretChoice: "new",
+        secretValue: "",
+      }
+    : initial;
+}
+
+function credentialValidity(
+  credential: EnvironmentMcpServerCredentialV11 | null,
+  secrets: readonly EnvironmentSecret[],
+  form: McpServerForm,
+  tokenOnly: boolean,
+): { validSelection: boolean; validToken: boolean } {
+  const selected = secrets.find(
+    (secret) => secret.secretId === form.secretChoice,
+  );
+  const validSelection =
+    credential?.kind !== "secret" ||
+    (selected !== undefined &&
+      selected.kind !== "mcp_credential" &&
+      pickableSecrets(secrets, form.url).some(
+        (secret) => secret.secretId === credential.secretId,
+      ));
+  const validToken =
+    !tokenOnly ||
+    (credential !== null &&
+      ((credential.kind === "pat" && credential.pat.trim().length > 0) ||
+        (credential.kind === "secret" && validSelection)));
+  return { validSelection, validToken };
 }
 
 function McpServerTransportFields(props: {
@@ -271,6 +347,40 @@ function McpServerTransportFields(props: {
  * A remote server's Secret: the line, the pick, the value when added here, then the custody sentence. A command server's
  * Secret is refused by the field it names.
  */
+function McpServerCredentialFields(props: {
+  readonly form: McpServerForm;
+  readonly update: FormUpdate;
+  readonly secrets: readonly EnvironmentSecret[];
+  readonly secretsRead: ReactNode;
+  readonly custody: string;
+  readonly currentSecret: EnvironmentMcpServer["credential"] | null;
+  readonly tokenOnly: boolean;
+}): ReactNode {
+  return (
+    <>
+      <Label htmlFor="mcp-server-auth">Credential</Label>
+      <Select
+        value={props.form.auth}
+        onValueChange={(value) => {
+          if (value === "none" || value === "secret")
+            props.update({ auth: value, authTouched: true });
+        }}
+      >
+        <SelectTrigger id="mcp-server-auth" aria-label="Credential">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {props.tokenOnly ? null : <SelectItem value="none">None</SelectItem>}
+          <SelectItem value="secret">Secret</SelectItem>
+        </SelectContent>
+      </Select>
+      {props.form.auth === "secret" ? (
+        <McpServerSecretFields {...props} />
+      ) : null}
+    </>
+  );
+}
+
 function McpServerSecretFields(props: {
   readonly form: McpServerForm;
   readonly update: FormUpdate;
@@ -278,6 +388,8 @@ function McpServerSecretFields(props: {
   /** Where the secrets read is, while it is read or once it fails. */
   readonly secretsRead: ReactNode;
   readonly custody: string;
+  readonly currentSecret: EnvironmentMcpServer["credential"] | null;
+  readonly tokenOnly: boolean;
 }): ReactNode {
   const { form, update } = props;
   if (form.transport === "stdio") {
@@ -310,11 +422,21 @@ function McpServerSecretFields(props: {
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
-          {pickableSecrets(props.secrets, form.url).map((secret) => (
-            <SelectItem key={secret.secretId} value={secret.secretId}>
-              {secret.name}
+          {!props.tokenOnly &&
+          props.currentSecret?.owned === true &&
+          props.currentSecret.secretId !== null &&
+          props.currentSecret.secretName !== null ? (
+            <SelectItem value={props.currentSecret.secretId}>
+              {props.currentSecret.secretName}
             </SelectItem>
-          ))}
+          ) : null}
+          {pickableSecrets(props.secrets, form.url)
+            .filter((secret) => secret.kind !== "mcp_credential")
+            .map((secret) => (
+              <SelectItem key={secret.secretId} value={secret.secretId}>
+                {secret.name}
+              </SelectItem>
+            ))}
           <SelectItem value="new">Add a secret</SelectItem>
         </SelectContent>
       </Select>
