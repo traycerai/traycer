@@ -1340,15 +1340,14 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
     });
   }
 
-  it("keeps the admitted restored editor mounted when selection moves before the host answers", async () => {
+  it("mounts the restored editor before any host or removal answer, and keeps it when selection moves", async () => {
     const scenario = await mountPoolScenario({
       initialStartPageShown: false,
       initialRestoredChatShown: true,
-      deferRemoval: false,
+      deferRemoval: true,
       withLandingComposer: false,
       onCommit: null,
     });
-    act(() => scenario.publishFleetTarget());
     await waitFor(() => {
       expect(scenario.probe().getAttribute("data-restored-editor-wait")).toBe(
         "true",

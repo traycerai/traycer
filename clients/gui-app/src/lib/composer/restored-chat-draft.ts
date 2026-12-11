@@ -1,4 +1,11 @@
-import { createContext, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  createContext,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { focusedChatTile } from "@/lib/composer/focused-chat-tile";
@@ -14,6 +21,7 @@ import {
   type RestoredWindowChat,
 } from "@/providers/windows-bridge-context";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
 import {
   composerDraftRowIsForeign,
@@ -204,4 +212,38 @@ export function useSelectedRestoredChatDraft(): BoundRestoredChatDraft | null {
     restore?.tile.viewTabId ?? "",
     restore?.tile.tileInstanceId ?? "",
   );
+}
+
+export function useClaimedRestoredChatDraft(
+  draft: BoundRestoredChatDraft | null,
+): BoundRestoredChatDraft | null {
+  const controller = getEpicSessionController();
+  const epicId = draft?.tile.epicId;
+  const tabId = draft?.tile.viewTabId;
+  const readClaim = useCallback(
+    () =>
+      epicId !== undefined &&
+      tabId !== undefined &&
+      controller.readTabSnapshot(epicId, tabId).desktopOwnershipClaimed,
+    [controller, epicId, tabId],
+  );
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      tabId === undefined ? () => undefined : controller.subscribe(listener),
+    [controller, tabId],
+  );
+  const claimed = useSyncExternalStore(subscribe, readClaim, readClaim);
+  useEffect(() => {
+    if (claimed || draft?.mayEdit() !== true) return;
+    controller.claimRestoredTab(draft.tile.epicId, draft.tile.viewTabId);
+  }, [claimed, controller, draft]);
+  return useMemo(() => {
+    if (!claimed || draft === null) return null;
+    return {
+      ...draft,
+      canRetain: () => readClaim() && draft.canRetain(),
+      mayConfirm: () => readClaim() && draft.mayConfirm(),
+      mayEdit: () => readClaim() && draft.mayEdit(),
+    };
+  }, [claimed, draft, readClaim]);
 }

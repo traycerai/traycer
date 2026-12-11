@@ -624,6 +624,8 @@ export interface EpicSessionController {
    * wakes a suspended entry.
    */
   attachSurface(epicId: string, tabId: string): () => void;
+  /** Claim the selected saved tab before its local editor or host body mounts. */
+  claimRestoredTab(epicId: string, tabId: string): void;
   readTabSnapshot(epicId: string, tabId: string): EpicSessionTabSnapshot;
   subscribe(listener: () => void): () => void;
   /**
@@ -918,6 +920,18 @@ function createEpicSessionController(): EpicSessionController {
       const holdsMetadataDemand = !entry.suspended && !tabHasRealName(tabId);
       if (shown || holdsMetadataDemand) claimTab(entry, tabId);
     }
+  }
+
+  function claimRestoredTab(epicId: string, tabId: string): void {
+    const entry = entries.get(epicId);
+    if (
+      signedOutFence ||
+      readUserId() === null ||
+      entry?.tabs.get(tabId)?.ownership !== "unclaimed" ||
+      getDesktopEpicOwnershipBridge() === null
+    )
+      return;
+    claimTab(entry, tabId);
   }
 
   function claimTab(entry: ControllerEntry, tabId: string): void {
@@ -3179,6 +3193,7 @@ function createEpicSessionController(): EpicSessionController {
   return {
     syncOpenTabs,
     attachSurface,
+    claimRestoredTab,
     readTabSnapshot: (epicId, tabId) => {
       const entry = entries.get(epicId);
       if (entry === undefined) return NO_SESSION_SNAPSHOT;

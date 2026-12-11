@@ -4,9 +4,10 @@ import type { LiveRestoredComposerSlot } from "./restored-chat-composer";
 
 export interface RestoredComposerOwner {
   readonly binding: BoundRestoredChatDraft;
-  readonly place: (slot: HTMLElement) => () => void;
-  readonly setFallback: (slot: HTMLDivElement | null) => void;
+  readonly dock: HTMLDivElement | null;
+  readonly dockRows: HTMLDivElement | null;
   readonly update: (slot: LiveRestoredComposerSlot) => void;
+  readonly clear: (id: symbol) => void;
   readonly refused: boolean;
   readonly settle: (writable: boolean) => void;
 }

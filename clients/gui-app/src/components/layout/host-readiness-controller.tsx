@@ -482,17 +482,11 @@ function HostReadinessControllerContents(props: {
   if (nextStartPageAwaitingHost !== startPageAwaitingHost) {
     setStartPageAwaitingHost(nextStartPageAwaitingHost);
   }
-  const restoredEditorAdmitted = admitsStartPageBeforeHost({
-    startPageShown: props.restoredChatShown && !hasBeenDefaultHostReady,
-    shellAdmitted: props.shellAdmitted,
-    requestContextRestored,
-    targetsThisMachine: props.targetsThisMachine,
-    removalChecked: bootRemovalChecked(props.lifecycle),
-    readiness: computerReadiness,
-  });
+  // This route supplies a claimed local placement. Hold its admission until
+  // the ordinary ready latch takes over, even if the host never answers.
   const restoredEditorAwaitingHost = useRestoredEditorWait(
-    restoredEditorAdmitted,
-    waitEnded || hasBeenDefaultHostReady,
+    props.restoredChatShown,
+    hasBeenDefaultHostReady,
   );
 
   const controller = useMemo<HostReadinessController>(

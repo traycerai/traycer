@@ -5,7 +5,7 @@
  * host and cloud reads around the composer are answered, as in
  * `chat-composer-draft-address.test.tsx`.
  */
-import { Fragment, useLayoutEffect, type ReactNode } from "react";
+import { useLayoutEffect, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -321,7 +321,7 @@ vi.mock("@/components/chat/segments/steer-settings-conflict-dialog", () => ({
 }));
 
 vi.mock("@/components/chat/chat-lower-dock", () => ({
-  ChatLowerDock: () => null,
+  ChatLowerDock: () => <div data-testid="live-lower-row" />,
 }));
 vi.mock("@/components/chat/chat-stop-children-dialog", () => ({
   StopChildrenDialog: () => null,
@@ -395,7 +395,7 @@ const RESTORED_BINDING: BoundRestoredChatDraft = {
 let keys: StartupKeys;
 let Surfaces: Surfaces["ChatLowerInteractionSurfaces"];
 let RestoredChatComposerOwner: Placement["RestoredChatComposerOwner"];
-let RestoredChatComposerFallbackSlot: Placement["RestoredChatComposerFallbackSlot"];
+let ChatLowerDock: Placement["ChatLowerDock"];
 let RestoredChatComposerSnapshot: Placement["RestoredChatComposerSnapshot"];
 let TileContext: ContextModule["ComposerStartupTileContext"];
 let draftStore: DraftStoreModule;
@@ -420,11 +420,8 @@ beforeEach(async () => {
   keys = await import("@/lib/composer/startup-keys");
   ({ ChatLowerInteractionSurfaces: Surfaces } =
     await import("@/components/epic-canvas/renderers/chat-tile-lower-surfaces"));
-  ({
-    RestoredChatComposerOwner,
-    RestoredChatComposerFallbackSlot,
-    RestoredChatComposerSnapshot,
-  } = await import("../restored-chat-composer"));
+  ({ RestoredChatComposerOwner, ChatLowerDock, RestoredChatComposerSnapshot } =
+    await import("../restored-chat-composer"));
   ({ ComposerStartupTileContext: TileContext } =
     await import("../composer-startup-text-context"));
   draftStore = await import("@/stores/composer/composer-draft-store");
@@ -618,21 +615,6 @@ function tileUi(
   );
 }
 
-// A new key remounts the live slot, so one commit releases the old slot into
-// the fallback and places the editor in the new one.
-let liveSlotKey = "slot-a";
-// Runs once, in the layout phase of the commit after the placement.
-let afterPlacement: (() => void) | null = null;
-
-function AfterPlacement(): null {
-  useLayoutEffect(() => {
-    const run = afterPlacement;
-    afterPlacement = null;
-    run?.();
-  });
-  return null;
-}
-
 function restoredPlacementUi(
   verdict: "pending" | "writable" | "refused",
   hasLiveSlot: boolean,
@@ -640,11 +622,14 @@ function restoredPlacementUi(
   return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider delayDuration={0}>
-        <RestoredChatComposerOwner binding={RESTORED_BINDING} showPending>
-          <RestoredChatComposerFallbackSlot visible />
+        <RestoredChatComposerOwner
+          binding={RESTORED_BINDING}
+          showPending
+          liveReadOnly={false}
+        >
           <RestoredChatComposerSnapshot tile={TILE} verdict={verdict} />
           {hasLiveSlot ? (
-            <Fragment key={liveSlotKey}>
+            <ChatLowerDock tile={TILE} onElement={() => undefined}>
               <TileContext value={TILE}>
                 <Surfaces
                   {...surfaceProps(verdict !== "pending", {
@@ -652,57 +637,23 @@ function restoredPlacementUi(
                   })}
                 />
               </TileContext>
-            </Fragment>
+            </ChatLowerDock>
           ) : null}
-          <AfterPlacement />
         </RestoredChatComposerOwner>
       </TooltipProvider>
     </QueryClientProvider>
   );
 }
 
-/**
- * Chromium's `moveBefore` as the packaged cold start shows it: the focused
- * editor keeps its DOM and its focus but loses its range, and a task queued
- * by the move itself collapses the caret to offset 0 afterwards. A repair made
- * right after the move is undone by that task; only one that runs after it
- * holds.
- */
-function installCaretDroppingMoveBefore(): () => void {
-  const original = Object.getOwnPropertyDescriptor(
-    Element.prototype,
-    "moveBefore",
-  );
-  Object.defineProperty(Element.prototype, "moveBefore", {
-    configurable: true,
-    value: function moveBefore(
-      this: Element,
-      node: Element,
-      child: Node | null,
-    ): void {
-      const focused = document.activeElement;
-      const carriesFocus = focused !== null && node.contains(focused);
-      this.insertBefore(node, child);
-      if (!carriesFocus || !(focused instanceof HTMLElement)) return;
-      focused.focus({ preventScroll: true });
-      window.getSelection()?.removeAllRanges();
-      queueMicrotask(() => {
-        const selection = window.getSelection();
-        if (selection === null || selection.rangeCount > 0) return;
-        const firstText = document
-          .createTreeWalker(focused, NodeFilter.SHOW_TEXT)
-          .nextNode();
-        selection.collapse(firstText ?? focused, 0);
-      });
-    },
+/** The dock's children as the person sees them, top to bottom. */
+function dockOrder(dock: Element): string[] {
+  return Array.from(dock.children, (child) => {
+    if (child.querySelector("[data-testid='live-lower-row']") !== null)
+      return "rows:live";
+    return child.querySelector("[role='textbox']") !== null
+      ? "editor"
+      : "rows:empty";
   });
-  return () => {
-    if (original === undefined) {
-      Reflect.deleteProperty(Element.prototype, "moveBefore");
-    } else {
-      Object.defineProperty(Element.prototype, "moveBefore", original);
-    }
-  };
 }
 
 const queryClient = new QueryClient();
@@ -740,7 +691,7 @@ function composerText(): string {
 }
 
 describe("text typed before the chat's host answers", () => {
-  it("moves the restored editor into the live tile slot while keeping the text in the editor", async () => {
+  it("keeps the same editor, parent and text in the dock while the live rows and composer slot arrive", async () => {
     const user = userEvent.setup();
     draftStore.useComposerDraftStore.getState().setSnapshot(
       address,
@@ -754,94 +705,35 @@ describe("text typed before the chat's host answers", () => {
     );
     const view = render(restoredPlacementUi("pending", false));
     const editor = await screen.findByRole("textbox");
-    expect(editor.closest("[data-restored-chat-composer]")).not.toBeNull();
+    const parent = editor.parentElement;
+    const dock = editor.closest("[data-restored-chat-composer]");
+    if (dock === null) throw new Error("the pending editor has no dock");
+    expect(dockOrder(dock)).toEqual(["rows:empty", "editor"]);
 
     await user.click(editor);
     await user.keyboard(" + unsent");
     expect(editor.textContent).toContain("saved + unsent");
     expect(savedText()).not.toContain("unsent");
 
+    view.rerender(restoredPlacementUi("pending", true));
+    expect(await screen.findByTestId("live-lower-row")).toBeTruthy();
+
+    expect(screen.getByRole("textbox")).toBe(editor);
+    expect(editor.parentElement).toBe(parent);
+    expect(editor.closest("[data-restored-chat-composer]")).toBe(dock);
+    expect(dockOrder(dock)).toEqual(["rows:live", "editor"]);
+    expect(document.activeElement).toBe(editor);
+    await user.keyboard(" and more");
+    expect(editor.textContent).toContain("saved + unsent and more");
+
     view.rerender(restoredPlacementUi("writable", true));
 
-    expect(await screen.findByRole("textbox")).toBe(editor);
-    expect(editor.closest("[data-restored-chat-composer]")).toBeNull();
-    expect(editor.textContent).toContain("saved + unsent");
-    expect(savedText()).toContain("saved + unsent");
+    expect(screen.getByRole("textbox")).toBe(editor);
+    expect(editor.parentElement).toBe(parent);
+    expect(editor.closest("[data-restored-chat-composer]")).toBe(dock);
+    expect(dockOrder(dock)).toEqual(["rows:live", "editor"]);
+    expect(savedText()).toContain("saved + unsent and more");
     expect(answers.submit?.sendDisabled).toBe(false);
-  });
-
-  it("keeps the caret after the typed text when the pending editor moves into the tile slot, whatever the move queues after it", async () => {
-    const restoreMoveBefore = installCaretDroppingMoveBefore();
-    try {
-      const user = userEvent.setup();
-      const view = render(restoredPlacementUi("pending", false));
-      const editor = await screen.findByRole("textbox");
-      await user.click(editor);
-      await user.keyboard("unsent");
-
-      view.rerender(restoredPlacementUi("pending", true));
-
-      expect(editor.closest("[data-restored-chat-composer]")).toBeNull();
-      expect(document.activeElement).toBe(editor);
-      await user.keyboard(" and more");
-      expect(editor.textContent).toBe("unsent and more");
-    } finally {
-      restoreMoveBefore();
-    }
-  });
-
-  describe("when the editor changes slots twice in one commit", () => {
-    afterEach(() => {
-      liveSlotKey = "slot-a";
-      afterPlacement = null;
-    });
-
-    async function typedInFirstSlot() {
-      const user = userEvent.setup();
-      const view = render(restoredPlacementUi("pending", false));
-      const editor = await screen.findByRole("textbox");
-      await user.click(editor);
-      await user.keyboard("unsent");
-      view.rerender(restoredPlacementUi("pending", true));
-      expect(editor.closest("[data-restored-chat-composer]")).toBeNull();
-      return { user, view, editor };
-    }
-
-    it("keeps the caret after the typed text through a release and a new placement", async () => {
-      const restoreMoveBefore = installCaretDroppingMoveBefore();
-      try {
-        const { user, view, editor } = await typedInFirstSlot();
-
-        liveSlotKey = "slot-b";
-        view.rerender(restoredPlacementUi("pending", true));
-
-        expect(document.activeElement).toBe(editor);
-        await user.keyboard(" and more");
-        expect(editor.textContent).toBe("unsent and more");
-      } finally {
-        restoreMoveBefore();
-      }
-    });
-
-    it("lets a selection set during the placement commit win over the old caret", async () => {
-      const restoreMoveBefore = installCaretDroppingMoveBefore();
-      try {
-        const { user, view, editor } = await typedInFirstSlot();
-        const typed = document
-          .createTreeWalker(editor, NodeFilter.SHOW_TEXT)
-          .nextNode();
-        if (typed === null) throw new Error("the editor holds no text");
-
-        liveSlotKey = "slot-b";
-        afterPlacement = () => window.getSelection()?.collapse(typed, 2);
-        view.rerender(restoredPlacementUi("pending", true));
-
-        await user.keyboard("Z");
-        expect(editor.textContent).toBe("unZsent");
-      } finally {
-        restoreMoveBefore();
-      }
-    });
   });
 
   describe("a signed-out default provider before the chat's own settings are confirmed", () => {

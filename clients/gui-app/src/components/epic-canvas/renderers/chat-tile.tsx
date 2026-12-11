@@ -50,6 +50,7 @@ import { ComposerStartupTileContext } from "@/components/chat/composer/composer-
 import type { StartupChatTile } from "@/lib/composer/startup-keys";
 import {
   RestoredChatComposerSnapshot,
+  ChatLowerDock,
   RestoredChatLiveVerdict,
 } from "@/components/chat/composer/restored-chat-composer";
 import { RestoredComposerContext } from "@/components/chat/composer/restored-chat-composer-context";
@@ -2804,10 +2805,9 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                    * transcript content cannot show through the actual chrome.
                    */}
                   {showChatComposer(composerRuntime) ? (
-                    <div
-                      ref={setLowerSurfacesElement}
-                      className="pointer-events-none absolute inset-x-0 bottom-0 z-10"
-                      data-chat-lower-surfaces-overlay=""
+                    <ChatLowerDock
+                      tile={startupTile}
+                      onElement={setLowerSurfacesElement}
                     >
                       <div className="pointer-events-none">
                         <SurfaceActivityProvider active={view.surfaceFocused}>
@@ -2871,7 +2871,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                           </QueuedMessageStagesContext>
                         </SurfaceActivityProvider>
                       </div>
-                    </div>
+                    </ChatLowerDock>
                   ) : null}
                 </CourierSkinContext>
               </ComposerDropPane>

@@ -2,7 +2,6 @@ import {
   use,
   useLayoutEffect,
   useMemo,
-  useRef,
   useState,
   type ContextType,
   type ReactNode,
@@ -109,6 +108,7 @@ function useComposerSlotContexts(): ComposerSlotContexts {
 }
 
 export interface LiveRestoredComposerSlot {
+  readonly id: symbol;
   readonly input: ChatComposerProps;
   readonly contexts: ComposerSlotContexts;
 }
@@ -156,165 +156,11 @@ function pendingComposerInput(
   };
 }
 
-function selectionEndpointStillValid(
-  element: Element,
-  node: Node,
-  offset: number,
-  text: string | null,
-): boolean {
-  return (
-    element.contains(node) &&
-    node.nodeValue === text &&
-    offset <= (text?.length ?? node.childNodes.length)
-  );
-}
-
-interface ComposerSelection {
-  readonly active: Element;
-  readonly anchor: Node;
-  readonly focus: Node;
-  readonly anchorOffset: number;
-  readonly focusOffset: number;
-  readonly anchorText: string | null;
-  readonly focusText: string | null;
-}
-
-function captureComposerSelection(
-  active: Element,
-  selection: Selection,
-): ComposerSelection | null {
-  const {
-    anchorNode: anchor,
-    focusNode: focus,
-    anchorOffset,
-    focusOffset,
-  } = selection;
-  if (
-    anchor === null ||
-    focus === null ||
-    !active.contains(anchor) ||
-    !active.contains(focus)
-  )
-    return null;
-  return {
-    active,
-    anchor,
-    focus,
-    anchorOffset,
-    focusOffset,
-    anchorText: anchor.nodeValue,
-    focusText: focus.nodeValue,
-  };
-}
-
-function selectionLooksDropped(editor: Element, selection: Selection): boolean {
-  if (
-    !editor.contains(selection.anchorNode) ||
-    !editor.contains(selection.focusNode)
-  )
-    return true;
-  if (!selection.isCollapsed || selection.anchorOffset !== 0) return false;
-  // Chromium may collapse the range into the first text node of the editor.
-  for (
-    let node = selection.anchorNode;
-    node !== null && node !== editor;
-    node = node.parentNode
-  ) {
-    if (node.previousSibling !== null) return false;
-  }
-  return true;
-}
-
-function createComposerMover(container: HTMLElement) {
-  const document = container.ownerDocument;
-  let move: { readonly caret: ComposerSelection } | null = null;
-  return (slot: HTMLElement): void => {
-    if (container.parentElement === slot) return;
-    const previous = move;
-    move = null;
-    if (
-      !container.isConnected ||
-      !slot.isConnected ||
-      typeof slot.moveBefore !== "function"
-    ) {
-      slot.append(container);
-      return;
-    }
-
-    const active = document.activeElement;
-    const selection = container.contains(active)
-      ? document.getSelection()
-      : null;
-    let caret: ComposerSelection | null = null;
-    if (active !== null && selection !== null) {
-      caret =
-        previous?.caret.active === active &&
-        selectionLooksDropped(active, selection)
-          ? previous.caret
-          : captureComposerSelection(active, selection);
-    }
-    slot.moveBefore(container, null);
-    if (caret === null) return;
-
-    // A slot remount can move through the fallback and into a new slot in one
-    // commit. Only the final move repairs the range, using the last good capture.
-    const placed = { caret };
-    move = placed;
-    queueMicrotask(() => {
-      if (move !== placed) return;
-      move = null;
-      const { caret } = placed;
-      const current = document.getSelection();
-      if (
-        current === null ||
-        document.activeElement !== caret.active ||
-        container.parentElement !== slot ||
-        !selectionLooksDropped(caret.active, current) ||
-        !selectionEndpointStillValid(
-          caret.active,
-          caret.anchor,
-          caret.anchorOffset,
-          caret.anchorText,
-        ) ||
-        !selectionEndpointStillValid(
-          caret.active,
-          caret.focus,
-          caret.focusOffset,
-          caret.focusText,
-        )
-      )
-        return;
-      if (
-        current.anchorNode === caret.anchor &&
-        current.anchorOffset === caret.anchorOffset &&
-        current.focusNode === caret.focus &&
-        current.focusOffset === caret.focusOffset
-      )
-        return;
-      current.setBaseAndExtent(
-        caret.anchor,
-        caret.anchorOffset,
-        caret.focus,
-        caret.focusOffset,
-      );
-    });
-  };
-}
-
-function createComposerPlacement(
-  binding: BoundRestoredChatDraft,
-  pending: boolean,
-) {
-  const container = document.createElement("div");
-  container.className = "contents";
-  const place = createComposerMover(container);
-  let fallback: HTMLDivElement | null = null;
-  let settled = !pending;
+function createComposerPlacement(binding: BoundRestoredChatDraft) {
+  let settled = false;
   let confirm: (() => void) | null = null;
   return {
     binding,
-    container,
-    place,
     pendingDraft: {
       mayEdit: binding.mayEdit,
       onConfirmation(callback) {
@@ -332,41 +178,33 @@ function createComposerPlacement(
       settled = true;
       return true;
     },
-    setFallback: (slot: HTMLDivElement | null): void => {
-      fallback = slot;
-      if (slot !== null && container.parentElement === null) place(slot);
-    },
-    release(slot: HTMLElement): boolean {
-      if (container.parentElement !== slot) return false;
-      if (fallback !== null) place(fallback);
-      return true;
-    },
   };
 }
 
 /**
- * Keep the real composer and its editor mounted while the restored tile
- * supplies the live slot. Both placements use the same DOM container.
+ * The retained tile record owns the dock. The live chat supplies its lower
+ * rows and composer inputs without changing the editor's DOM parent.
  */
 export function RestoredChatComposerOwner(props: {
   readonly binding: BoundRestoredChatDraft | null;
   readonly showPending: boolean;
+  readonly liveReadOnly: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const { binding, showPending } = props;
   const [placement, setPlacement] = useState(() =>
-    binding === null ? null : createComposerPlacement(binding, showPending),
+    binding === null ? null : createComposerPlacement(binding),
   );
   const [live, setLive] = useState<LiveRestoredComposerSlot | null>(null);
+  const [dock, setDock] = useState<HTMLDivElement | null>(null);
+  const [dockRows, setDockRows] = useState<HTMLDivElement | null>(null);
   const [verdict, setVerdict] = useState<"pending" | "confirmed" | "refused">(
-    showPending ? "pending" : "confirmed",
+    "pending",
   );
   if ((placement?.binding ?? null) !== binding) {
-    setPlacement(
-      binding === null ? null : createComposerPlacement(binding, showPending),
-    );
+    setPlacement(binding === null ? null : createComposerPlacement(binding));
     setLive(null);
-    setVerdict(showPending ? "pending" : "confirmed");
+    setVerdict("pending");
   }
   useLayoutEffect(() => {
     if (verdict === "pending") return preferFirstRestoredDraftInput();
@@ -377,17 +215,14 @@ export function RestoredChatComposerOwner(props: {
     if (binding === null || placement === null) return null;
     return {
       binding,
-      setFallback: placement.setFallback,
-      place: (slot) => {
-        placement.place(slot);
-        return () => {
-          if (placement.release(slot)) setLive(null);
-        };
-      },
+      dock,
+      dockRows,
+      clear: (id) =>
+        setLive((current) => (current?.id === id ? null : current)),
       update: (next) => {
         setLive((previous) => {
           if (
-            previous !== null &&
+            previous?.id === next.id &&
             shallow(previous.input, next.input) &&
             shallow(previous.contexts, next.contexts)
           )
@@ -406,7 +241,7 @@ export function RestoredChatComposerOwner(props: {
         }
       },
     };
-  }, [binding, placement, refused]);
+  }, [binding, dock, dockRows, placement, refused]);
   const input =
     binding === null || placement === null
       ? null
@@ -416,8 +251,10 @@ export function RestoredChatComposerOwner(props: {
           verdict,
           pendingDraft: placement.pendingDraft,
           showPending,
+          liveReadOnly: props.liveReadOnly,
         });
   const contexts = live?.contexts ?? inherited;
+  const dockInert = props.liveReadOnly && verdict !== "pending";
   const dropClaim = contexts.drop?.claim;
   const drop = useMemo<ComposerDropScopeBinding | null>(() => {
     if (dropClaim === undefined) return null;
@@ -428,9 +265,20 @@ export function RestoredChatComposerOwner(props: {
   return (
     <RestoredComposerContext value={owner}>
       {props.children}
-      {input === null || binding === null || placement === null
-        ? null
-        : createPortal(
+      {binding === null ? null : (
+        <div
+          ref={setDock}
+          data-restored-chat-composer={binding.tile.chatId}
+          data-chat-lower-surfaces-overlay=""
+          inert={dockInert}
+          className="pointer-events-none absolute inset-x-0 bottom-0 z-10"
+        >
+          <div
+            ref={setDockRows}
+            className="contents"
+            inert={props.liveReadOnly}
+          />
+          {input === null ? null : (
             <TabHostContext value={binding.hostId}>
               <ComposerStartupTileContext value={binding.tile}>
                 <ChatAttachmentScopeContext value={contexts.attachments}>
@@ -499,9 +347,10 @@ export function RestoredChatComposerOwner(props: {
                   </ComposerDropScopeContext>
                 </ChatAttachmentScopeContext>
               </ComposerStartupTileContext>
-            </TabHostContext>,
-            placement.container,
+            </TabHostContext>
           )}
+        </div>
+      )}
     </RestoredComposerContext>
   );
 }
@@ -512,11 +361,25 @@ function restoredComposerInput(options: {
   readonly verdict: "pending" | "confirmed" | "refused";
   readonly pendingDraft: RestoredChatDraft;
   readonly showPending: boolean;
+  readonly liveReadOnly: boolean;
 }): ChatComposerProps | null {
-  const { binding, live, verdict, pendingDraft, showPending } = options;
+  const { binding, live, verdict, pendingDraft, showPending, liveReadOnly } =
+    options;
   if (verdict === "refused") return null;
-  if (verdict === "confirmed")
-    return live === null ? null : { ...live.input, restoredDraft: undefined };
+  if (verdict === "confirmed") {
+    if (live === null) return null;
+    const input = { ...live.input, restoredDraft: undefined };
+    return liveReadOnly
+      ? {
+          ...input,
+          isActive: false,
+          sendDisabled: true,
+          onSubmitMessage: null,
+          onSideChat: null,
+          onSettingsChange: null,
+        }
+      : input;
+  }
   return {
     ...(live?.input ?? {
       ...pendingComposerInput(binding),
@@ -528,28 +391,6 @@ function restoredComposerInput(options: {
     onSideChat: null,
     onSettingsChange: null,
   };
-}
-
-export function RestoredChatComposerFallbackSlot(props: {
-  readonly visible: boolean;
-}): ReactNode {
-  const owner = use(RestoredComposerContext);
-  const slot = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const current = slot.current;
-    if (owner === null || current === null) return;
-    current.dataset.restoredChatComposer = owner.binding.tile.chatId;
-    owner.setFallback(current);
-    return () => owner.setFallback(null);
-  }, [owner]);
-  if (owner === null) return null;
-  return (
-    <div
-      ref={slot}
-      hidden={!props.visible}
-      className="pointer-events-none absolute inset-x-0 bottom-0 z-10"
-    />
-  );
 }
 
 function matchesRestoredTile(
@@ -564,6 +405,45 @@ function matchesRestoredTile(
     owner.binding.tile.viewTabId === tile.viewTabId &&
     owner.binding.tile.tileInstanceId === tile.tileInstanceId
   );
+}
+
+export function ChatLowerDock(props: {
+  readonly tile: StartupChatTile;
+  readonly onElement: (element: HTMLDivElement | null) => void;
+  readonly children: ReactNode;
+}): ReactNode {
+  const owner = use(RestoredComposerContext);
+  const { tile, onElement, children } = props;
+  if (matchesRestoredTile(owner, tile)) {
+    return (
+      <RestoredLowerRows owner={owner} onElement={onElement}>
+        {children}
+      </RestoredLowerRows>
+    );
+  }
+  return (
+    <div
+      ref={onElement}
+      className="pointer-events-none absolute inset-x-0 bottom-0 z-10"
+      data-chat-lower-surfaces-overlay=""
+    >
+      {children}
+    </div>
+  );
+}
+
+function RestoredLowerRows(props: {
+  readonly owner: RestoredComposerOwner;
+  readonly onElement: (element: HTMLDivElement | null) => void;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { dock, dockRows } = props.owner;
+  const { onElement, children } = props;
+  useLayoutEffect(() => {
+    onElement(dock);
+    return () => onElement(null);
+  }, [dock, onElement]);
+  return dockRows === null ? null : createPortal(children, dockRows);
 }
 
 export function RestoredChatComposerSnapshot(props: {
@@ -623,14 +503,12 @@ function RestoredComposerSlot(props: {
   readonly owner: RestoredComposerOwner;
   readonly input: ChatComposerProps;
 }): ReactNode {
-  const slot = useRef<HTMLDivElement>(null);
+  const [id] = useState(() => Symbol());
   const contexts = useComposerSlotContexts();
   const { owner, input } = props;
+  useLayoutEffect(() => () => owner.clear(id), [owner, id]);
   useLayoutEffect(() => {
-    if (slot.current !== null) return owner.place(slot.current);
-  }, [owner]);
-  useLayoutEffect(() => {
-    owner.update({ input, contexts });
-  }, [owner, input, contexts]);
-  return <div ref={slot} className="contents" />;
+    owner.update({ id, input, contexts });
+  }, [owner, id, input, contexts]);
+  return null;
 }

@@ -78,7 +78,6 @@ import {
 import type { TileKindId } from "@/stores/epics/canvas/tile-kinds";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
-import type { RestoredComposerOwner } from "@/components/chat/composer/restored-chat-composer-context";
 import type { PaneActivationFocusIntent } from "@/components/epic-canvas/pane-activation";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
@@ -152,7 +151,6 @@ export interface TileSurfaceServices {
    * the phone shell's two tiles.
    */
   readonly mobileOpenTarget: MobileTileOpenTarget | null;
-  readonly restoredComposerOwner?: RestoredComposerOwner | null;
 }
 
 export interface ReadyTileSurfaceEnvironment {
@@ -164,11 +162,25 @@ export interface ReadyTileSurfaceEnvironment {
   readonly services: TileSurfaceServices;
 }
 
-export type TileSurfaceEnvironment = ReadyTileSurfaceEnvironment | null;
+/** A claimed restored tile can publish geometry before its task opens. */
+export interface LocalTileSurfaceEnvironment extends Omit<
+  ReadyTileSurfaceEnvironment,
+  "services"
+> {
+  readonly services: Omit<TileSurfaceServices, "openEpicHandle"> & {
+    readonly openEpicHandle: null;
+  };
+}
+
+type PublishedTileSurfaceEnvironment =
+  | ReadyTileSurfaceEnvironment
+  | LocalTileSurfaceEnvironment;
+
+export type TileSurfaceEnvironment = PublishedTileSurfaceEnvironment | null;
 
 export type TileSurfaceEnvironmentListener = () => void;
 
-const environments = new Map<string, ReadyTileSurfaceEnvironment>();
+const environments = new Map<string, PublishedTileSurfaceEnvironment>();
 const listenersByInstance = new Map<
   string,
   Set<TileSurfaceEnvironmentListener>
@@ -191,12 +203,18 @@ function notify(instanceId: string): void {
  * membership has already removed.
  */
 export function publishTileSurfaceEnvironment(
-  environment: ReadyTileSurfaceEnvironment,
+  environment: PublishedTileSurfaceEnvironment,
 ): void {
   const { instanceId } = environment.identity;
   if (!getTileSurfaceMembership().has(instanceId)) return;
   environments.set(instanceId, environment);
   notify(instanceId);
+}
+
+export function hasLiveTileEnvironment(
+  environment: TileSurfaceEnvironment,
+): environment is ReadyTileSurfaceEnvironment {
+  return environment !== null && environment.services.openEpicHandle !== null;
 }
 
 /**

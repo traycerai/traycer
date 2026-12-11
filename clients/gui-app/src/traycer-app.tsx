@@ -81,6 +81,7 @@ import { createAppRouter, type AppRouter } from "@/router";
 import { useStartPageShown } from "@/hooks/host/use-start-page-shown";
 import {
   SelectedRestoredChatDraftContext,
+  useClaimedRestoredChatDraft,
   useSelectedRestoredChatDraft,
 } from "@/lib/composer/restored-chat-draft";
 import { epicPathname } from "@/lib/routes";
@@ -310,7 +311,7 @@ function AppHostReadinessController(props: {
   const onboardingDone = useOnboardingStore(
     (state) => state.completedAt !== null,
   );
-  const restoredChatShown =
+  const matchesRestoredRoute =
     onboardingDone &&
     restoredDraft !== null &&
     pathname ===
@@ -318,15 +319,16 @@ function AppHostReadinessController(props: {
         epicId: restoredDraft.tile.epicId,
         tabId: restoredDraft.tile.viewTabId,
       });
+  const claimedRestore = useClaimedRestoredChatDraft(
+    matchesRestoredRoute ? restoredDraft : null,
+  );
   return (
-    <SelectedRestoredChatDraftContext
-      value={restoredChatShown ? restoredDraft : null}
-    >
+    <SelectedRestoredChatDraftContext value={claimedRestore}>
       <HostReadinessControllerProvider
         onConfigureShell={props.onConfigureShell}
         onOpenSettings={props.onOpenSettings}
         startPageShown={startPageShown}
-        restoredChatShown={restoredChatShown}
+        restoredChatShown={claimedRestore !== null}
       >
         {props.children}
       </HostReadinessControllerProvider>

@@ -1,25 +1,21 @@
-import {
-  createContext,
-  use,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
+import { createContext, use, type ReactNode } from "react";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  RestoredComposerContext,
-  type RestoredComposerOwner,
-} from "../restored-chat-composer-context";
+import { RestoredComposerContext } from "../restored-chat-composer-context";
 import { RestoredChatLiveVerdict } from "../restored-chat-composer";
 import { HostedChatSurfaceContextBridge } from "@/components/epic-canvas/surface-host/hosted-chat-surface-context-bridge";
-import { TileSurfaceSlot } from "@/components/epic-canvas/surface-host/tile-surface-slot";
+import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import {
-  getTileSurfaceEnvironment,
+  publishTileSurfaceEnvironment,
   resetTileSurfaceEnvironmentRegistryForTesting,
-  subscribeTileSurfaceEnvironment,
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import { resetTileSurfaceMembershipForTesting } from "@/components/epic-canvas/surface-host/tile-surface-membership";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { resetTileSurfaceGeometryCoordinatorForTesting } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
+import { buildSyntheticTileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/__tests__/synthetic-tile-surface-fixture";
+import {
+  SelectedRestoredChatDraftContext,
+  type BoundRestoredChatDraft,
+} from "@/lib/composer/restored-chat-draft";
 import {
   pane,
   TEST_HOST_ID,
@@ -30,7 +26,6 @@ import {
   createLegacyChatSessionHarness,
   emitLegacySnapshot,
 } from "@/stores/chats/__tests__/chat-session-test-support";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useTabsStore } from "@/stores/tabs/store";
 
 const TILE = {
@@ -58,6 +53,7 @@ const HostChat = createContext<{
   isReadOnly: boolean;
 } | null>(null);
 
+vi.mock("../chat-composer", () => ({ ChatComposer: () => null }));
 vi.mock("@/lib/epic-selectors", () => ({
   useEpicPermissionRole: () => "owner",
 }));
@@ -79,23 +75,16 @@ vi.mock("@/components/epic-canvas/renderers/tile-render", () => ({
 
 function HostedVerdict() {
   const chat = use(HostChat);
+  const owner = use(RestoredComposerContext);
   if (chat === null)
     throw new Error("The hosted verdict requires a chat store");
   return (
-    <div data-testid="hosted-verdict">
+    <div
+      data-testid="hosted-verdict"
+      data-refused={String(owner?.refused ?? null)}
+    >
       <RestoredChatLiveVerdict tile={TILE} hostId={TEST_HOST_ID} {...chat} />
     </div>
-  );
-}
-
-function HostedSibling() {
-  const environment = useSyncExternalStore(
-    (listener) =>
-      subscribeTileSurfaceEnvironment(TILE.tileInstanceId, listener),
-    () => getTileSurfaceEnvironment(TILE.tileInstanceId),
-  );
-  return environment === null ? null : (
-    <HostedChatSurfaceContextBridge environment={environment} />
   );
 }
 
@@ -105,10 +94,11 @@ afterEach(() => {
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   resetTileSurfaceMembershipForTesting();
   resetTileSurfaceEnvironmentRegistryForTesting();
+  resetTileSurfaceGeometryCoordinatorForTesting();
 });
 
 it.each([false, true])(
-  "settles the restored owner across the hosted tile boundary (readOnly=%s)",
+  "settles the retained record's owner from the hosted chat (readOnly=%s)",
   async (isReadOnly) => {
     const { epicId, viewTabId, tileInstanceId } = TILE;
     useEpicCanvasStore.setState({
@@ -129,47 +119,52 @@ it.each([false, true])(
     const ref = { kind: "epic" as const, id: viewTabId };
     useTabsStore.getState().ensurePresent(ref);
     useTabsStore.getState().focusRef(ref);
-    const settle = vi.fn();
-    const owner: RestoredComposerOwner = {
-      binding: {
-        tile: TILE,
-        hostId: TEST_HOST_ID,
-        canRetain: () => true,
-        mayConfirm: () => true,
-        mayEdit: () => true,
-      },
-      place: () => () => undefined,
-      setFallback: () => undefined,
-      update: () => undefined,
-      refused: false,
-      settle,
+    const mayConfirm = vi.fn(() => true);
+    const binding: BoundRestoredChatDraft = {
+      tile: TILE,
+      hostId: TEST_HOST_ID,
+      canRetain: () => true,
+      mayConfirm,
+      mayEdit: () => true,
     };
+    publishTileSurfaceEnvironment(
+      buildSyntheticTileSurfaceEnvironment(tileInstanceId, {
+        identity: {
+          instanceId: tileInstanceId,
+          tileKind: "chat",
+          contentId: TILE.chatId,
+          epicId,
+          hostId: TEST_HOST_ID,
+        },
+        placement: {
+          epicId,
+          viewTabId,
+          paneId: "restored-pane",
+          hostId: TEST_HOST_ID,
+        },
+      }),
+    );
     const chat = createLegacyChatSessionHarness(IDENTITY);
     try {
       render(
-        <EpicSessionContext value={{} as OpenEpicStoreHandle}>
-          <RestoredComposerContext value={owner}>
-            <TileSurfaceSlot
-              node={NODE}
-              epicId={epicId}
-              paneId="restored-pane"
-              viewTabId={viewTabId}
-              tabSelected
-              canvasPaneActive
-            />
-          </RestoredComposerContext>
+        <SelectedRestoredChatDraftContext value={binding}>
           <HostChat
             value={{
               handle: { ...chat.handle, servingHostId: TEST_HOST_ID },
               isReadOnly,
             }}
           >
-            <HostedSibling />
+            <StableTileSurfaceHost
+              renderRecordBody={(environment) => (
+                <HostedChatSurfaceContextBridge environment={environment} />
+              )}
+            />
           </HostChat>
-        </EpicSessionContext>,
+        </SelectedRestoredChatDraftContext>,
       );
-      await screen.findByTestId("hosted-verdict");
-      expect(settle).not.toHaveBeenCalled();
+      const verdict = await screen.findByTestId("hosted-verdict");
+      expect(mayConfirm).not.toHaveBeenCalled();
+      expect(verdict.dataset.refused).toBe("false");
 
       act(() =>
         emitLegacySnapshot(chat.callbacks(), IDENTITY, {
@@ -177,7 +172,10 @@ it.each([false, true])(
           pendingReturn: undefined,
         }),
       );
-      expect(settle).toHaveBeenCalledExactlyOnceWith(!isReadOnly);
+      expect(mayConfirm).toHaveBeenCalledTimes(isReadOnly ? 0 : 1);
+      expect(screen.getByTestId("hosted-verdict").dataset.refused).toBe(
+        String(isReadOnly),
+      );
     } finally {
       chat.handle.dispose();
     }
