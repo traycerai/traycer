@@ -71,6 +71,7 @@ const viewport = vi.hoisted(() => ({
 vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
   useIsMobileViewport: () => viewport.isMobile,
+  useIsMobileViewportWhen: (enabled: boolean) => enabled && viewport.isMobile,
 }));
 
 vi.mock("@/hooks/ui/use-installed-app-level2-form", () => ({
@@ -78,6 +79,13 @@ vi.mock("@/hooks/ui/use-installed-app-level2-form", () => ({
     level2: "bar",
     tiles: Math.min(openTiles, viewport.tilesThatFit),
   }),
+  useInstalledAppTileFormWhen: (openTiles: number, enabled: boolean) =>
+    enabled
+      ? {
+          level2: "bar",
+          tiles: Math.min(openTiles, viewport.tilesThatFit),
+        }
+      : null,
 }));
 
 const EPIC_ID = "epic-bots";

@@ -1,4 +1,11 @@
-import { useEffect, useMemo } from "react";
+import {
+  createContext,
+  createElement,
+  useContext,
+  useEffect,
+  useMemo,
+  type ReactNode,
+} from "react";
 import {
   selectMobileSecondaryTile,
   selectMobileTile,
@@ -9,8 +16,8 @@ import {
   useChatFailures,
   type ChatFailureEntity,
 } from "@/components/notifications/notification-indicator-context";
-import { useInstalledAppTileForm } from "@/hooks/ui/use-installed-app-level2-form";
-import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { useInstalledAppTileFormWhen } from "@/hooks/ui/use-installed-app-level2-form";
+import { useIsMobileViewportWhen } from "@/hooks/ui/use-mobile-viewport";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { taskArtifactIds } from "@/lib/bots-in-tasks";
@@ -390,11 +397,26 @@ export function useActiveBotGroup(botId: string): BotGroup {
  */
 type CanvasScreen = "panes" | "one-tile" | "two-tiles";
 
-function useCanvasScreen(): CanvasScreen {
-  const phone = useIsMobileViewport();
-  const twoTilesFit = useInstalledAppTileForm(2)?.tiles === 2;
+function useCanvasScreen(enabled: boolean): CanvasScreen {
+  const phone = useIsMobileViewportWhen(enabled);
+  const twoTilesFit = useInstalledAppTileFormWhen(2, enabled)?.tiles === 2;
   if (!phone) return "panes";
   return twoTilesFit ? "two-tiles" : "one-tile";
+}
+
+const CanvasScreenContext = createContext<CanvasScreen | null>(null);
+
+export function TaskPanelCanvasScreenProvider(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  const screen = useCanvasScreen(true);
+  return createElement(CanvasScreenContext, { value: screen }, props.children);
+}
+
+function usePanelCanvasScreen(): CanvasScreen {
+  const inherited = useContext(CanvasScreenContext);
+  const fallback = useCanvasScreen(inherited === null);
+  return inherited ?? fallback;
 }
 
 /** The tiles on screen when `screen` draws `canvas`, each with its pane. */
@@ -427,7 +449,7 @@ function tilesInFront(
  */
 export function useInFrontOnCanvas(nodeIds: ReadonlyArray<string>): boolean {
   const tabId = useEpicViewTabId();
-  const screen = useCanvasScreen();
+  const screen = usePanelCanvasScreen();
   return useEpicCanvasStore((state) => {
     if (tabId === null || nodeIds.length === 0) return false;
     const canvas = state.canvasByTabId[tabId];
@@ -444,7 +466,7 @@ export function useInFrontOnCanvas(nodeIds: ReadonlyArray<string>): boolean {
 
 /** The chat whose tab from the task's bots pane is on screen, if any. */
 export function useFrontBotChatId(tabId: string): string | null {
-  const screen = useCanvasScreen();
+  const screen = usePanelCanvasScreen();
   return useEpicCanvasStore((state) => {
     const canvas = state.canvasByTabId[tabId];
     if (canvas === undefined) return null;

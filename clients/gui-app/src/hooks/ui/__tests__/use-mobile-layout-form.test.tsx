@@ -1,6 +1,9 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useMobileLayoutForm } from "@/hooks/ui/use-mobile-layout-form";
+import {
+  useMobileLayoutForm,
+  useMobileLayoutFormWhen,
+} from "@/hooks/ui/use-mobile-layout-form";
 import type { MobileTileCount } from "@/lib/layout/mobile-layout-form";
 import { setMobileAppPlatform } from "@/lib/mobile-app";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
@@ -132,8 +135,24 @@ function Probe(props: { readonly openTiles: MobileTileCount }) {
   );
 }
 
+function ConditionalProbe(props: {
+  readonly id: string;
+  readonly openTiles: MobileTileCount;
+  readonly enabled: boolean;
+}) {
+  return (
+    <output data-testid={props.id}>
+      {JSON.stringify(useMobileLayoutFormWhen(props.openTiles, props.enabled))}
+    </output>
+  );
+}
+
 function renderedForm(): unknown {
   return JSON.parse(screen.getByRole("status").textContent);
+}
+
+function renderedConditionalForm(id: string): unknown {
+  return JSON.parse(screen.getByTestId(id).textContent);
 }
 
 beforeEach(() => {
@@ -282,6 +301,36 @@ describe("useMobileLayoutForm", () => {
       tiles: 1,
       expandedFits: true,
     });
+  });
+
+  it("follows strip choice while enabled and stays on the server snapshot while disabled", () => {
+    setViewport(1133, 744, { left: 0, right: 0 });
+    render(
+      <>
+        <ConditionalProbe id="enabled" openTiles={1} enabled />
+        <ConditionalProbe id="disabled" openTiles={1} enabled={false} />
+      </>,
+    );
+
+    expect(renderedConditionalForm("enabled")).toEqual({
+      level1: "expanded",
+      level2: { column: 256 },
+      tiles: 1,
+      expandedFits: true,
+    });
+    expect(renderedConditionalForm("disabled")).toEqual(PHONE_PORTRAIT);
+
+    act(() => {
+      useSideTabStripStore.getState().setCollapsed(true);
+    });
+
+    expect(renderedConditionalForm("enabled")).toEqual({
+      level1: "rail",
+      level2: { column: 256 },
+      tiles: 1,
+      expandedFits: true,
+    });
+    expect(renderedConditionalForm("disabled")).toEqual(PHONE_PORTRAIT);
   });
 
   it("answers for the tiles the caller has open", () => {

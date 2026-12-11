@@ -1,0 +1,249 @@
+import type { ReactNode } from "react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import {
+  TaskPanelCanvasScreenProvider,
+  useInFrontOnCanvas,
+} from "@/components/task-bots/task-panel/use-task-bots";
+import { setMobileAppPlatform, setPhoneLayoutOnly } from "@/lib/mobile-app";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+
+const viewport = { width: 450, height: 800 };
+let activeResizeObservers = 0;
+const observedTargets = new Set<Element>();
+const resizeObservers = new Set<TestResizeObserver>();
+
+class TestResizeObserver implements ResizeObserver {
+  private readonly callback: ResizeObserverCallback;
+
+  constructor(callback: ResizeObserverCallback) {
+    this.callback = callback;
+    activeResizeObservers += 1;
+    resizeObservers.add(this);
+  }
+
+  observe(target: Element): void {
+    observedTargets.add(target);
+  }
+
+  unobserve(target: Element): void {
+    observedTargets.delete(target);
+  }
+
+  disconnect(): void {
+    activeResizeObservers -= 1;
+    resizeObservers.delete(this);
+    observedTargets.clear();
+  }
+
+  fire(): void {
+    this.callback([], this);
+  }
+}
+
+const BOT: EpicCanvasTileRef = {
+  id: "bot-1",
+  instanceId: "instance-bot-1",
+  type: "chat",
+  name: "Bot",
+  hostId: "host-1",
+};
+const THREAD: EpicCanvasTileRef = {
+  id: "thread-1",
+  instanceId: "instance-thread-1",
+  type: "chat",
+  name: "Thread",
+  hostId: "host-1",
+};
+
+let root: HTMLElement;
+const originalMatchMedia = window.matchMedia.bind(window);
+
+function setViewport(width: number, height: number): void {
+  viewport.width = width;
+  viewport.height = height;
+  root.getBoundingClientRect = () => new DOMRect(0, 0, width, height);
+  act(() => {
+    window.dispatchEvent(new Event("resize"));
+    for (const observer of [...resizeObservers]) observer.fire();
+  });
+}
+
+function installViewportQueries(): void {
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    writable: true,
+    value: (query: string) => ({
+      get matches(): boolean {
+        if (query === "(width < 768px)") return viewport.width < 768;
+        const maxWidth = /^\(max-width: (\d+)px\)$/.exec(query)?.[1];
+        if (maxWidth !== undefined) return viewport.width <= Number(maxWidth);
+        if (query === "(orientation: landscape)") {
+          return viewport.width >= viewport.height;
+        }
+        return false;
+      },
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }),
+  });
+}
+
+function setScreenOrientation(type: OrientationType): void {
+  Object.defineProperty(window.screen, "orientation", {
+    configurable: true,
+    value: {
+      type,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    },
+  });
+}
+
+function openTaskCanvas(): string {
+  const store = useEpicCanvasStore.getState();
+  const tabId = store.openEpicTab("task-panel-canvas-screen", "Task");
+  act(() => {
+    store.openBotsPaneTileInTab(tabId, BOT);
+    store.openSidePaneTileInTab(tabId, THREAD);
+  });
+  return tabId;
+}
+
+function panelWrapper(tabId: string) {
+  return function PanelContext(props: {
+    readonly children: ReactNode;
+  }): ReactNode {
+    return (
+      <EpicViewTabContext.Provider value={tabId}>
+        <TaskPanelCanvasScreenProvider>
+          {props.children}
+        </TaskPanelCanvasScreenProvider>
+      </EpicViewTabContext.Provider>
+    );
+  };
+}
+
+function outsideWrapper(tabId: string) {
+  return function ViewTab(props: { readonly children: ReactNode }): ReactNode {
+    return (
+      <EpicViewTabContext.Provider value={tabId}>
+        {props.children}
+      </EpicViewTabContext.Provider>
+    );
+  };
+}
+
+function InFrontRow(props: { readonly id: string; readonly nodeId: string }) {
+  const inFront = useInFrontOnCanvas([props.nodeId]);
+  return <output data-testid={props.id}>{String(inFront)}</output>;
+}
+
+function Rows(props: { readonly count: number; readonly nodeId: string }) {
+  return Array.from({ length: props.count }, (_, index) => (
+    <InFrontRow key={index} id={`row-${index}`} nodeId={props.nodeId} />
+  ));
+}
+
+beforeEach(() => {
+  activeResizeObservers = 0;
+  resizeObservers.clear();
+  observedTargets.clear();
+  viewport.width = 450;
+  viewport.height = 800;
+  setPhoneLayoutOnly(false);
+  setMobileAppPlatform(null);
+  setScreenOrientation("portrait-primary");
+  installViewportQueries();
+  vi.stubGlobal("ResizeObserver", TestResizeObserver);
+  root = document.createElement("div");
+  root.id = "root";
+  root.getBoundingClientRect = () =>
+    new DOMRect(0, 0, viewport.width, viewport.height);
+  document.body.append(root);
+  document.documentElement.style.setProperty("--safe-area-inset-left", "0px");
+  document.documentElement.style.setProperty("--safe-area-inset-right", "0px");
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+});
+
+afterEach(() => {
+  cleanup();
+  root.remove();
+  activeResizeObservers = 0;
+  resizeObservers.clear();
+  observedTargets.clear();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  setMobileAppPlatform(null);
+  setPhoneLayoutOnly(false);
+  Reflect.deleteProperty(window.screen, "orientation");
+  document.documentElement.style.removeProperty("--safe-area-inset-left");
+  document.documentElement.style.removeProperty("--safe-area-inset-right");
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    writable: true,
+    value: originalMatchMedia,
+  });
+  vi.unstubAllGlobals();
+});
+
+describe("TaskPanelCanvasScreenProvider", () => {
+  it("keeps in-front answers equal to the standalone hook", () => {
+    const tabId = openTaskCanvas();
+    const standaloneThread = renderHook(() => useInFrontOnCanvas([THREAD.id]), {
+      wrapper: outsideWrapper(tabId),
+    });
+    const panelThread = renderHook(() => useInFrontOnCanvas([THREAD.id]), {
+      wrapper: panelWrapper(tabId),
+    });
+    const standaloneBot = renderHook(() => useInFrontOnCanvas([BOT.id]), {
+      wrapper: outsideWrapper(tabId),
+    });
+    const panelBot = renderHook(() => useInFrontOnCanvas([BOT.id]), {
+      wrapper: panelWrapper(tabId),
+    });
+
+    expect(standaloneThread.result.current).toBe(true);
+    expect(panelThread.result.current).toBe(standaloneThread.result.current);
+    expect(standaloneBot.result.current).toBe(false);
+    expect(panelBot.result.current).toBe(standaloneBot.result.current);
+
+    setScreenOrientation("landscape-primary");
+    setViewport(1024, 768);
+
+    expect(standaloneThread.result.current).toBe(true);
+    expect(panelThread.result.current).toBe(standaloneThread.result.current);
+    expect(standaloneBot.result.current).toBe(true);
+    expect(panelBot.result.current).toBe(standaloneBot.result.current);
+  });
+
+  it("uses one layout observer for every task-panel row and releases it on unmount", () => {
+    const tabId = openTaskCanvas();
+    const { rerender, unmount } = render(
+      <Rows count={1} nodeId={THREAD.id} />,
+      { wrapper: panelWrapper(tabId) },
+    );
+
+    expect(activeResizeObservers).toBe(1);
+    expect(observedTargets).toEqual(new Set([root]));
+    expect(screen.getByTestId("row-0").textContent).toBe("true");
+
+    rerender(<Rows count={12} nodeId={THREAD.id} />);
+
+    expect(activeResizeObservers).toBe(1);
+    expect(observedTargets).toEqual(new Set([root]));
+    expect(screen.getByTestId("row-11").textContent).toBe("true");
+
+    unmount();
+
+    expect(activeResizeObservers).toBe(0);
+    expect(observedTargets.size).toBe(0);
+  });
+});
