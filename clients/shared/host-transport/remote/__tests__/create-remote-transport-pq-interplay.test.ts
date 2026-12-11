@@ -44,6 +44,12 @@ import {
 import { retireAllRemoteSessions } from "../active-remote-sessions";
 import type { IStreamWebSocketFactory } from "../../ws-stream-factory";
 import { cursorStreamRegistry } from "./cursor-stream-registry";
+import { createWhatwgStreamWebSocketFactoryWith } from "../../whatwg-stream-ws-factory";
+import { hostDialGate } from "../../ws-dial-gate";
+import {
+  FakeNativeWebSocket,
+  holdEveryGateSlot,
+} from "../../../test-fixtures/dial-gate-harness";
 import { createRemoteHostTransport } from "../create-remote-transport";
 import { FakeRelayHost } from "./fake-relay-host";
 
@@ -788,6 +794,124 @@ describe("a released sign-in attach during the first stored-K read", () => {
     },
     TEST_BUDGET_MS,
   );
+});
+
+describe("a leg already under way when its session is superseded", () => {
+  const SECOND_ROUTE = "wss://other-relay.invalid/attach";
+  let warnings: string[];
+
+  beforeEach(() => {
+    warnings = [];
+    vi.spyOn(console, "warn").mockImplementation((...args: unknown[]) => {
+      warnings.push(args.map(String).join(" "));
+    });
+    stubGrantMint(() => Promise.resolve(grantResponse()));
+    countWebCrypto();
+  });
+
+  afterEach(async () => {
+    resetSharedState();
+    // The fake socket reports no close of its own: hand its slot back here.
+    for (const native of FakeNativeWebSocket.instances.splice(0)) {
+      native.fireClose(1006, "test-cleanup");
+    }
+    await vi.waitFor(() => {
+      expect(hostDialGate.stats()).toMatchObject({
+        connecting: 0,
+        queued: 0,
+      });
+    });
+  });
+
+  function withheldLines(hostId: string): string[] {
+    return warnings.filter((line) =>
+      line.includes(
+        `(host ${hostId}) withheld an attach: host identity unavailable - retrying in 1000ms`,
+      ),
+    );
+  }
+
+  it("never builds the socket of a leg still queued for a dial slot", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeNativeWebSocket);
+    const holders = await holdEveryGateSlot();
+    const relay = new FakeRelayHost();
+    const hostId = "host-superseded-while-queued";
+    const built: string[] = [];
+    const { evidence, outcomes } = recordDialOutcomes();
+    const input: TransportInput = {
+      ...transportInput(relay, hostId, relay.hostPqPublicKeyWire),
+      evidence,
+      webSocketFactory: createWhatwgStreamWebSocketFactoryWith((url) => {
+        built.push(url);
+        return new WebSocket(url);
+      }),
+    };
+    const held = openTransport(input);
+    held.session.start();
+    await advanceUntilSettled(() => hostDialGate.stats().queued === 1);
+
+    openTransport({ ...input, relayAttachUrl: SECOND_ROUTE });
+    holders[0]?.fireOpen();
+    // Past the withheld retry too.
+    await advanceSettling(5);
+
+    expect(built).toEqual([]);
+    expect(outcomes).toEqual([]);
+    expect(withheldLines(hostId)).toHaveLength(1);
+    expect(held.session.isClosed()).toBe(false);
+    held.session.close();
+    expect(held.session.isClosed()).toBe(true);
+  });
+
+  it("sends no open on a leg whose socket is up, and closes it", async () => {
+    const relay = new FakeRelayHost();
+    const hostId = "host-superseded-before-open";
+    const replied = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const read = NoiseChannel.prototype.readResponderMessage;
+    vi.spyOn(NoiseChannel.prototype, "readResponderMessage").mockImplementation(
+      async function (this: NoiseChannel, message1: Uint8Array) {
+        replied.resolve();
+        await release.promise;
+        return read.call(this, message1);
+      },
+    );
+    const socketCloses: Array<() => number> = [];
+    const { evidence, outcomes } = recordDialOutcomes();
+    const input: TransportInput = {
+      ...transportInput(relay, hostId, relay.hostPqPublicKeyWire),
+      evidence,
+      webSocketFactory: {
+        create: (url, priority) => {
+          const socket = relay.factory.create(url, priority);
+          const close = vi.spyOn(socket, "close");
+          socketCloses.push(() => close.mock.calls.length);
+          return socket;
+        },
+      },
+    };
+    const held = openTransport(input);
+    held.session.start();
+    await replied.promise;
+
+    openTransport({ ...input, relayAttachUrl: SECOND_ROUTE });
+    release.resolve();
+
+    // Either the open goes out, or the attach is withheld.
+    await vi.waitFor(() => {
+      expect(
+        relay.openBearers.length + withheldLines(hostId).length,
+      ).toBeGreaterThan(0);
+    }, WAIT);
+    await settleNoise();
+    expect(relay.openBearers).toEqual([]);
+    expect(withheldLines(hostId)).toHaveLength(1);
+    expect(relay.clientFrames).toEqual([]);
+    expect(socketCloses.map((count) => count())).toEqual([1]);
+    expect(outcomes).toEqual([]);
+    expect(held.session.isClosed()).toBe(false);
+  });
 });
 
 describe("withheld attaches and the reconnect schedule", () => {
