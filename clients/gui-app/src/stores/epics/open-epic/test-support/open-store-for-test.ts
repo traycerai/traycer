@@ -338,8 +338,8 @@ function openStoreOver(
       awarenessOut: (docKey, frame, localClientId, docGuid) => {
         worker.awarenessOut(docKey, frame, localClientId, docGuid);
       },
-      currentUser: (nextUserId) => {
-        worker.currentUser(nextUserId);
+      currentUser: (nextUserId, viewerEpoch) => {
+        worker.currentUser(nextUserId, viewerEpoch);
       },
       detach: () => {
         worker.detach();

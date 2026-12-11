@@ -1907,6 +1907,27 @@ export function mountPublishedChatCanvas() {
     });
   }
 
+  function setChatProjectionsForTest(
+    projections: ReadonlyArray<ChatProjection>,
+  ): void {
+    session.store.setState((state) => ({
+      chats: {
+        allIds: [
+          ...state.chats.allIds.filter(
+            (id) => !projections.some((projection) => projection.id === id),
+          ),
+          ...projections.map((projection) => projection.id),
+        ],
+        byId: {
+          ...state.chats.byId,
+          ...Object.fromEntries(
+            projections.map((projection) => [projection.id, projection]),
+          ),
+        },
+      },
+    }));
+  }
+
   function deliverWindow(
     callbacks: ChatStreamCallbacks,
     messageText: string,
@@ -2184,6 +2205,7 @@ export function mountPublishedChatCanvas() {
     publishedCanvasChat,
     canvasChatNode,
     seedOwnerRecord,
+    setChatProjectionsForTest,
     deliverWindow,
     startDeferredPoolCopyRead,
     expectOnePoolFailureNotification,

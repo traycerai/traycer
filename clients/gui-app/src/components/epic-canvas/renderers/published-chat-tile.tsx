@@ -715,6 +715,7 @@ function PublishedChatCopyTile(props: PublishedChatTileProps): ReactNode {
             <ChatTileSessionView
               cloudChat={matchingCloudChat ?? undefined}
               ownerHostId={node.ownerHostId}
+              taggedOwnerId={node.ownerUserId}
               isLiveSession={false}
               preContent={null}
               handle={replicaHandle}
@@ -790,6 +791,7 @@ function PublishedChatCopyTile(props: PublishedChatTileProps): ReactNode {
             <ChatTileSessionView
               cloudChat={matchingCloudChat ?? undefined}
               ownerHostId={node.ownerHostId}
+              taggedOwnerId={node.ownerUserId}
               isLiveSession={false}
               preContent={null}
               handle={applied.handle}

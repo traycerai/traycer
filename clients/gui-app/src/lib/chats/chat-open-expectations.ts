@@ -1024,31 +1024,55 @@ export function useChatOpenInstanceCreatedHere(
   );
 }
 
+function chatTitleOwnerId(
+  key: string | null,
+  tagOwner: string | undefined,
+): string | null {
+  return key === null
+    ? null
+    : (tagOwner ?? entries.get(key)?.expected.ownerUserId ?? null);
+}
+
+function chatTitleWithheld(key: string | null, instanceId: string): boolean {
+  if (key === null) return false;
+  const entry = entries.get(key);
+  return (
+    entry !== undefined &&
+    instancesUnder.get(key)?.has(instanceId) === true &&
+    !confirmedFor(key, entry, instanceId)
+  );
+}
+
 /**
- * Whose chat a chat tab's titles must belong to: the saved tag, else the
- * owner its expectation names; withheld while this instance, admitted under
- * that expectation, has not been confirmed. `address` is null for a tab that
- * is not a chat.
+ * The saved tag, else the expectation's owner; withheld while this instance
+ * is admitted under an unconfirmed expectation. `address` is null for a
+ * non-chat tab. Actions read this again when pressed.
  */
+export function readChatTitleOwner(
+  address: ChatOpenAddress | null,
+  instanceId: string,
+  tagOwner: string | undefined,
+): ChatTitleOwner {
+  const key = address === null ? null : keyOf(address);
+  return {
+    ownerUserId: chatTitleOwnerId(key, tagOwner),
+    withheld: chatTitleWithheld(key, instanceId),
+  };
+}
+
+/** The same verdict subscribed for a chat tab's rendered title. */
 export function useChatTitleOwner(
   address: ChatOpenAddress | null,
   instanceId: string,
   tagOwner: string | undefined,
 ): ChatTitleOwner {
   const key = address === null ? null : keyOf(address);
-  const heldOwner = useSyncExternalStore(subscribeChatOpenExpectations, () =>
-    key === null ? null : (entries.get(key)?.expected.ownerUserId ?? null),
+  const ownerUserId = useSyncExternalStore(subscribeChatOpenExpectations, () =>
+    chatTitleOwnerId(key, tagOwner),
   );
-  const withheld = useSyncExternalStore(subscribeChatOpenExpectations, () => {
-    if (key === null) return false;
-    const entry = entries.get(key);
-    return (
-      entry !== undefined &&
-      instancesUnder.get(key)?.has(instanceId) === true &&
-      !confirmedFor(key, entry, instanceId)
-    );
-  });
-  const ownerUserId = key === null ? null : (tagOwner ?? heldOwner);
+  const withheld = useSyncExternalStore(subscribeChatOpenExpectations, () =>
+    chatTitleWithheld(key, instanceId),
+  );
   return useMemo(() => ({ ownerUserId, withheld }), [ownerUserId, withheld]);
 }
 

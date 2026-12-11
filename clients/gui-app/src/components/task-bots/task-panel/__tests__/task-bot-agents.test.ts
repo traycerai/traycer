@@ -5,6 +5,7 @@ import {
 } from "@/lib/agent-activity";
 import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
 import {
+  botGroup,
   summarizeTaskBots,
   taskAgentsOutsideBots,
   taskBotAgents,
@@ -145,6 +146,69 @@ function working(...ids: string[]): EpicAgentActivity {
 }
 
 describe("taskBotAgents: whose agent a chat is", () => {
+  it("keeps bare-id thread grouping when identity is incomplete and rejects known host or owner mismatches", () => {
+    const summaries = summarizeTaskBots({
+      chats: [
+        bot("known-parent", {}),
+        thread("matching-thread", "known-parent", {}),
+        thread("different-host-thread", "known-parent", { hostId: "host-b" }),
+        thread("different-owner-thread", "known-parent", { userId: "user-2" }),
+        thread("missing-thread-host", "known-parent", { hostId: null }),
+        thread("missing-thread-owner", "known-parent", { userId: null }),
+        bot("parent-without-host", { hostId: null }),
+        thread("parent-host-fallback", "parent-without-host", {
+          hostId: "host-b",
+          userId: "user-2",
+        }),
+        bot("parent-without-owner", { userId: null }),
+        thread("parent-owner-fallback", "parent-without-owner", {
+          hostId: "host-b",
+          userId: "user-2",
+        }),
+      ],
+      artifactIds: [],
+      activity: NO_READS.activity,
+      needsYou: NO_READS.needsYou,
+      failures: NO_READS.failures,
+    });
+
+    const threadsByBot = new Map(
+      summaries.map((summary) => [
+        summary.chat.id,
+        summary.threads.map(({ chat: threadChat }) => threadChat.id),
+      ]),
+    );
+    expect(threadsByBot.get("known-parent")).toEqual([
+      "matching-thread",
+      "missing-thread-host",
+      "missing-thread-owner",
+    ]);
+    expect(threadsByBot.get("parent-without-host")).toEqual([
+      "parent-host-fallback",
+    ]);
+    expect(threadsByBot.get("parent-without-owner")).toEqual([
+      "parent-owner-fallback",
+    ]);
+  });
+
+  it("keeps bare-id grouping when the selected bot row is unavailable", () => {
+    const group = botGroup({
+      botId: "not-loaded-parent",
+      chats: [
+        thread("legacy-thread-with-missing-parent", "not-loaded-parent", {
+          hostId: null,
+          userId: null,
+        }),
+      ],
+      artifactIds: [],
+      archived: false,
+    });
+
+    expect(group.threads.map((entry) => entry.id)).toEqual([
+      "legacy-thread-with-missing-parent",
+    ]);
+  });
+
   it("lists the agents started by a bot, an agent of an agent one level in, and keeps another bot's agents with that bot", () => {
     const groups = agentsOf(
       [
