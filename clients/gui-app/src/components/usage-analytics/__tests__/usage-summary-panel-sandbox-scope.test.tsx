@@ -888,7 +888,7 @@ describe("account sandbox usage scope", () => {
 
   it("reads the selected payer and window, then withholds the all-host total for a host filter", async () => {
     const user = userEvent.setup();
-    const { sandboxRequests } = renderPanel(null);
+    const { sandboxRequests, queryClient } = renderPanel(null);
     expect(
       await screen.findByRole("heading", { name: "Sandboxes · $1.25" }),
     ).toBeDefined();
@@ -909,6 +909,10 @@ describe("account sandbox usage scope", () => {
         windowDays: 7,
       }),
     );
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(
+      screen.getByRole("heading", { name: "Sandboxes · $1.25" }),
+    ).toBeDefined();
     fixtureAccountSandboxRows = [];
     await user.click(screen.getByTestId("usage-host-filter"));
     await user.click(
