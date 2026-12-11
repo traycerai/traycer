@@ -11,7 +11,7 @@ export function PanelFoldingGroupHeading(props: {
   readonly label: string;
   readonly count: number;
   readonly open: boolean;
-  /** The id of the rows it folds. */
+  /** The id of the rows it folds, named while they are shown. */
   readonly controls: string;
   readonly onToggle: () => void;
 }): ReactNode {
@@ -19,7 +19,8 @@ export function PanelFoldingGroupHeading(props: {
     <button
       type="button"
       aria-expanded={props.open}
-      aria-controls={props.controls}
+      // The rows unmount while folded, so it names them only while they show.
+      aria-controls={props.open ? props.controls : undefined}
       onClick={props.onToggle}
       data-testid="task-panel-agents-group-heading"
       className="flex min-h-7 w-full min-w-0 items-center gap-1.5 rounded-md px-2 pt-2.5 pb-1 text-start text-ui-xs tracking-wider text-muted-foreground uppercase outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-11 pointer-coarse:pt-1"
