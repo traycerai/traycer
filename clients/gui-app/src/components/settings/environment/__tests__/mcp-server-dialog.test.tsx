@@ -372,20 +372,9 @@ function personalPatRequestMatches(request: unknown): boolean {
 }
 
 describe("The MCP server dialog", () => {
-  it.each([
-    {
-      source: personalPoolSource(),
-      reach:
-        "It reaches every provider on every host running this environment.",
-    },
-    {
-      source: poolSource("editor"),
-      reach:
-        "It reaches every provider on every host running this environment.",
-    },
-  ])(
+  it.each([{ source: personalPoolSource() }, { source: poolSource("editor") }])(
     "adds a custom connector with no scope picker",
-    async ({ source, reach }) => {
+    async ({ source }) => {
       negotiate(PUT_1_1);
       const harness = mountTeamPage(
         source,
@@ -401,7 +390,6 @@ describe("The MCP server dialog", () => {
       expect(
         within(dialog).getByRole("heading", { name: "Add custom connector" }),
       ).toBeTruthy();
-      expect(within(dialog).getByText(reach)).toBeTruthy();
       expect(
         within(dialog)
           .getAllByRole("combobox")

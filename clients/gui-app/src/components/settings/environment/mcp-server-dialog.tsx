@@ -4,7 +4,6 @@ import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -48,7 +47,6 @@ import {
 import { useConfigurationName } from "./mcp-servers-model";
 import { TeamReadFailed } from "./team-read-failed";
 import {
-  addServerReach,
   custodySentence,
   editServerTitle,
   serverRefusal,
@@ -97,7 +95,7 @@ export function McpServerDialog(props: {
   const [problem, setProblem] = useState<string | null>(null);
   const update: FormUpdate = (patch) =>
     setForm((current) => ({ ...current, ...patch }));
-  const credential = mcpServerCredential(form, server, true);
+  const credential = mcpServerCredential(form, server);
   const { validSelection, validToken } = credentialValidity(
     credential,
     secretList,
@@ -152,14 +150,13 @@ export function McpServerDialog(props: {
         if (!open) props.onClose();
       }}
     >
-      <DialogContent className="flex flex-col">
+      <DialogContent className="flex flex-col" aria-describedby={undefined}>
         <DialogHeader>
           <DialogTitle>
             {server === null
               ? "Add custom connector"
               : editServerTitle(props.displayName ?? server.name)}
           </DialogTitle>
-          <DialogDescription>{addServerReach()}</DialogDescription>
         </DialogHeader>
         <div className="-m-1 flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto p-1">
           <Label htmlFor="mcp-server-name">Name</Label>

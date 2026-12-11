@@ -317,10 +317,6 @@ export function skillsReadFailed(name: string): string {
   return `Couldn't read ${name}'s skills.`;
 }
 
-export function addServerReach(): string {
-  return "It reaches every provider on every host running this environment.";
-}
-
 export const SECRET_OPTION_LINE =
   "Pick or add a secret. It is sent only to this server's address.";
 

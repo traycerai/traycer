@@ -116,7 +116,6 @@ export function stdioSecretAsked(form: McpServerForm): boolean {
 export function mcpServerCredential(
   form: McpServerForm,
   server: EnvironmentMcpServer | null,
-  canPick: boolean,
 ): EnvironmentMcpServerCredentialV11 | null {
   if (server !== null) {
     const initial = initialMcpServerForm(server);
@@ -131,7 +130,7 @@ export function mcpServerCredential(
   }
   if (form.auth === "none" || form.transport === "stdio")
     return { kind: "none" };
-  if (canPick && form.secretChoice !== "new")
+  if (form.secretChoice !== "new")
     return { kind: "secret", secretId: form.secretChoice };
   return form.secretValue.trim().length === 0
     ? null

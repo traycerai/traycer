@@ -1,6 +1,6 @@
 import { useConfigurationKey } from "@/components/settings/environment/use-configuration-key";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Server, Trash2 } from "lucide-react";
+import { Trash2 } from "lucide-react";
 import {
   CONNECTOR_CATALOGUE,
   type ConnectorCatalogueEntry,
@@ -103,12 +103,13 @@ function McpPage(props: { readonly children: ReactNode }): ReactNode {
 }
 
 function EnvironmentMcpServers(): ReactNode {
-  const [connecting, setConnecting] = useState<{
+  const [pendingAttempt, setPendingAttempt] = useState<{
     serverId: string;
     attempt: number;
+    expiresAt: number;
   } | null>(null);
   const activeAttempt = useRef(0);
-  const query = useConfigurationMcpServersQuery(connecting !== null);
+  const query = useConfigurationMcpServersQuery(pendingAttempt !== null);
   const providers = useMcpProviders();
   const canEdit = useCanEditConfiguration();
   const name = useConfigurationName();
@@ -130,36 +131,43 @@ function EnvironmentMcpServers(): ReactNode {
   const environmentId = source.kind === "pool" ? source.environmentId : null;
   const stopWaiting = (): void => {
     activeAttempt.current += 1;
-    setConnecting(null);
+    setPendingAttempt(null);
   };
   useEffect(() => {
-    if (connecting === null) return;
+    if (pendingAttempt === null) return;
     const timeout = window.setTimeout(
       () => {
-        if (activeAttempt.current !== connecting.attempt) return;
+        if (activeAttempt.current !== pendingAttempt.attempt) return;
         activeAttempt.current += 1;
-        setConnecting(null);
+        setPendingAttempt(null);
       },
-      10 * 60 * 1000,
+      Math.max(0, pendingAttempt.expiresAt - Date.now()),
     );
     return () => window.clearTimeout(timeout);
-  }, [connecting]);
-  const connected =
+  }, [pendingAttempt]);
+  const listedConnected =
     query.data?.some(
       (server) =>
-        server.serverId === connecting?.serverId &&
+        server.serverId === pendingAttempt?.serverId && server.oauthConnected,
+    ) ?? false;
+  const connecting = listedConnected ? null : pendingAttempt;
+  const activationReady =
+    query.data?.some(
+      (server) =>
+        server.serverId === pendingAttempt?.serverId &&
         server.oauthConnected &&
         server.item !== null,
     ) ?? false;
   useEffect(() => {
-    if (!connected || environmentId === null || connecting === null) return;
-    const attempt = connecting.attempt;
+    if (!activationReady || environmentId === null || pendingAttempt === null)
+      return;
+    const attempt = pendingAttempt.attempt;
     void handOver(environmentId).finally(() => {
       if (activeAttempt.current !== attempt) return;
       activeAttempt.current += 1;
-      setConnecting(null);
+      setPendingAttempt(null);
     });
-  }, [connected, connecting, environmentId, handOver]);
+  }, [activationReady, pendingAttempt, environmentId, handOver]);
   if (query.isPending)
     return (
       <McpPage>
@@ -198,6 +206,27 @@ function EnvironmentMcpServers(): ReactNode {
     (entry) =>
       !query.data.some((server) => sameConnectorUrl(server.url, entry.url)),
   );
+  const editCreatedToken = (serverId: string): void => {
+    void query
+      .refetch()
+      .then((result) => {
+        const server = result.data?.find((row) => row.serverId === serverId);
+        if (server === undefined) {
+          setIssue({
+            kind: "refused",
+            line: "Couldn't read this connector. Try again.",
+          });
+          return;
+        }
+        setEditingToken({ server, enableAfterSave: true });
+      })
+      .catch(() =>
+        setIssue({
+          kind: "refused",
+          line: "Couldn't read this connector. Try again.",
+        }),
+      );
+  };
   const run = (next: Parameters<typeof action.mutate>[0]): void => {
     action.mutate(next, {
       onSuccess: (result) => {
@@ -205,10 +234,23 @@ function EnvironmentMcpServers(): ReactNode {
           result.reason === "oauth_client_unconfigured" &&
           next.kind === "create"
         ) {
-          setFallback({ entry: next.entry, name: next.name });
+          if (result.serverId === null)
+            setFallback({ entry: next.entry, name: next.name });
+          else editCreatedToken(result.serverId);
           return;
         }
         if (result.reason !== null) {
+          if (
+            result.reason === "oauth_client_unconfigured" &&
+            next.kind === "connect"
+          ) {
+            const server = query.data.find(
+              (row) => row.serverId === next.serverId,
+            );
+            if (server !== undefined)
+              setEditingToken({ server, enableAfterSave: true });
+            return;
+          }
           if (
             result.reason === "connector_credential_conflict" &&
             next.kind === "connect"
@@ -220,7 +262,7 @@ function EnvironmentMcpServers(): ReactNode {
               setEditingToken({ server, enableAfterSave: false });
             setIssue({
               kind: "refused",
-              line: "Remove the existing headers before connecting.",
+              line: "Remove the existing credential before connecting.",
             });
             return;
           }
@@ -233,11 +275,15 @@ function EnvironmentMcpServers(): ReactNode {
         setIssue(null);
         if (result.authorizationUrl !== null && result.serverId !== null) {
           const attempt = ++activeAttempt.current;
-          setConnecting({ serverId: result.serverId, attempt });
+          setPendingAttempt({
+            serverId: result.serverId,
+            attempt,
+            expiresAt: Date.now() + 10 * 60 * 1000,
+          });
           void openLink(result.authorizationUrl, "auth", null).catch(() => {
             if (activeAttempt.current !== attempt) return;
             activeAttempt.current += 1;
-            setConnecting(null);
+            setPendingAttempt(null);
             setIssue({ kind: "refused", line: "Couldn't open sign-in." });
           });
         }
@@ -275,22 +321,21 @@ function EnvironmentMcpServers(): ReactNode {
           <ul className="flex flex-col gap-2">
             {servers.map((server) => (
               <li key={server.serverId}>
-                {server.oauthConnected &&
-                (connecting?.serverId !== server.serverId ||
-                  server.item !== null) ? (
+                {server.oauthConnected ? (
                   <span role="status">Connected</span>
+                ) : null}
+                {!server.oauthConnected &&
+                connecting?.serverId === server.serverId ? (
+                  <span role="status">Connecting</span>
                 ) : null}
                 {server.authType === "OAUTH" &&
                 canEdit &&
                 source.kind === "pool" ? (
                   <div className="flex items-center justify-end gap-2">
-                    {connecting?.serverId === server.serverId ? (
-                      <span role="status">Connecting</span>
-                    ) : null}
                     <Button
                       type="button"
                       size="sm"
-                      disabled={action.isPending || connecting !== null}
+                      disabled={action.isPending || pendingAttempt !== null}
                       onClick={() => {
                         if (
                           !server.oauthConnected &&
@@ -315,7 +360,7 @@ function EnvironmentMcpServers(): ReactNode {
                         type="button"
                         size="sm"
                         variant="ghost"
-                        disabled={action.isPending || connecting !== null}
+                        disabled={action.isPending || pendingAttempt !== null}
                         onClick={() =>
                           run({
                             kind: "disconnect",
@@ -355,7 +400,7 @@ function EnvironmentMcpServers(): ReactNode {
                 <Button
                   type="button"
                   size="sm"
-                  disabled={action.isPending || connecting !== null}
+                  disabled={action.isPending || pendingAttempt !== null}
                   onClick={() => {
                     const name = availableConnectorName(
                       entry.id,
@@ -427,9 +472,7 @@ function ConnectedServersHeading(props: {
 }): ReactNode {
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <Server className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-      <h2 className="text-ui-sm font-medium">Connectors</h2>
-      <span className="h-px min-w-4 flex-1 bg-border" />
+      <span className="flex-1" />
       {props.canEdit ? (
         <Button type="button" size="sm" onClick={props.onAdd}>
           Add custom
@@ -495,6 +538,7 @@ function canToggleConnector(
     readonly authType: string | null;
     readonly oauthConnected: boolean;
     readonly item: unknown;
+    readonly credential: { readonly kind: string };
   },
   pending: boolean,
 ): boolean {
@@ -502,6 +546,7 @@ function canToggleConnector(
     !pending &&
     (server.authType !== "OAUTH" ||
       server.oauthConnected ||
+      server.credential.kind === "secret" ||
       server.item !== null)
   );
 }

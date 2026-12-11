@@ -457,7 +457,6 @@ function mcpServerItemValue(
 
 export type ConfigurationConnectorServer =
   EnvironmentConfigurationMcpServersListResponse["servers"][number] & {
-    status: string | null;
     authType: "NO_AUTH" | "PAT" | "OAUTH" | null;
     oauthConnected: boolean;
     oauthPresent: boolean;
@@ -494,7 +493,6 @@ export async function listConfigurationMcpServers(
         command: server.command,
         args: server.args,
         env: server.env,
-        status: server.status ?? null,
         authType: server.authType ?? null,
         oauthPresent: server.credentials.oauth.present,
         oauthConnected:
@@ -654,11 +652,14 @@ export async function connectConfigurationMcpServer(
     `${environmentPath(environmentId)}/mcp-servers/${encodeURIComponent(serverId)}/connect`,
     null,
   );
-  if (
-    answer.status === 409 &&
-    errorBodyCode(answer.body) === "connector_credential_conflict"
-  ) {
-    return { authorizationUrl: null, reason: "connector_credential_conflict" };
+  if (answer.status === 409) {
+    const reason = errorBodyCode(answer.body);
+    if (
+      reason === "connector_credential_conflict" ||
+      reason === "oauth_client_unconfigured"
+    ) {
+      return { authorizationUrl: null, reason };
+    }
   }
   return {
     authorizationUrl: parseSettings(answer, authnMcpServerConnectResponseSchema)
