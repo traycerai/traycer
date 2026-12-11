@@ -13,6 +13,7 @@ import {
   acceptHostPqKeyForDial,
   acceptHostPqKeyForPendingDial,
   applyHostPqKeySignal,
+  heldHostPqKey,
   observeHostPqKeySignals,
   snapshotHostPqKeySignals,
   type HostPqKeySignal,
@@ -952,5 +953,15 @@ describe("post-quantum key signals between processes", () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it("reads the K held under an S in either encoding, and null where none is held", () => {
+    const hex = "ab".repeat(32);
+    const base64 = btoa(String.fromCharCode(...new Uint8Array(32).fill(0xab)));
+    const key = pqKeyWire("held-key-read");
+
+    expect(heldHostPqKey("host-1", base64)).toBeNull();
+    expect(acceptHostPqKeyForDial("host-1", hex, key)).toBe(true);
+    expect(heldHostPqKey("host-1", base64)).toBe(key);
   });
 });

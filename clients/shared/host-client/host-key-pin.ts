@@ -539,6 +539,18 @@ export function isHostKeyRowAdmitted(
   return held === undefined || held === pqPublicKey;
 }
 
+/**
+ * The K this process holds for `hostId` under S, fenced or not, read with no
+ * effect on the pins; `null` where none is held. S is matched by its decoded
+ * bytes, so hex and base64 name the same key.
+ */
+export function heldHostPqKey(
+  hostId: string,
+  publicKey: string,
+): string | null {
+  return heldPqKeys.get(identityKey(hostId, publicKey))?.pqPublicKey ?? null;
+}
+
 /** The first durable comparison, shared by all dials for this identity. */
 export function firstHostPqRead(
   hostId: string,

@@ -200,6 +200,8 @@ export class RelaySocket {
   private socket: StreamWebSocketLike | null;
   private opened = false;
   private closed = false;
+  /** Left the dial-slot queue: at once for a socket with no `dialStarted`. */
+  private dialing = false;
   private dialTimer: TimerHandle | null = null;
   private pingTimer: IntervalHandle | null = null;
   /**
@@ -283,6 +285,7 @@ export class RelaySocket {
       if (socket !== this.socket) {
         return;
       }
+      this.dialing = true;
       this.dialTimer = setTimeout(() => {
         this.dialTimer = null;
         if (!this.opened) {
@@ -290,6 +293,11 @@ export class RelaySocket {
         }
       }, RELAY_DIAL_TIMEOUT_MS);
     });
+  }
+
+  /** Whether the socket has started its handshake, as opposed to waiting for a dial slot. */
+  hasDialStarted(): boolean {
+    return this.dialing;
   }
 
   /** Sends an opaque DATA frame (client leg: raw `[ciphertext]`, no sid). */
