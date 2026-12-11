@@ -1003,7 +1003,7 @@ describe("desktop state account ipc", () => {
     );
   });
 
-  it("clears a receipt-bearing live sign-out before the first window binds", async () => {
+  it("clears a live sign-out before the first window binds", async () => {
     await withHarness(new FsControl(), async (harness) => {
       const { bridge, session, service, directory } = harness;
       session.set(signedIn(ACCOUNT_A, EMAIL_A));
@@ -1018,11 +1018,6 @@ describe("desktop state account ipc", () => {
         accountId: ACCOUNT_A,
         token: `token-${ACCOUNT_A}`,
         legacyEmail: EMAIL_A,
-        accountRetirement: {
-          accountHash: accountHash(ACCOUNT_A),
-          id: "8b5fd151-a0a6-4c44-b7f8-fefa61ed8bbb",
-          epoch: 1,
-        },
       });
       await service.flush();
 
@@ -1144,6 +1139,9 @@ describe("desktop state account ipc", () => {
         token: `token-${ACCOUNT_A}`,
         legacyEmail: EMAIL_A,
       });
+      const pendingAdmissionId = accounts.current().admissionId;
+      expect(pendingAdmissionId).toBeGreaterThan(admissionId);
+      expect(accounts.current().accountId).toBeNull();
       await service.flush();
       const lateEdit = invoke(
         bridge,
@@ -1157,6 +1155,20 @@ describe("desktop state account ipc", () => {
         },
       );
       await expect(lateEdit).rejects.toMatchObject({
+        name: "DesktopStateAdmissionError",
+      });
+      const freshDepartedEdit = invoke(
+        bridge,
+        RunnerHostInvoke.desktopStateSetItem,
+        CONTENTS_2,
+        {
+          requestId: "fresh-departed-edit",
+          admissionId: pendingAdmissionId,
+          id: { key: RUN_KEY, accountId: ACCOUNT_A },
+          value: record("fresh-departed-pick"),
+        },
+      );
+      await expect(freshDepartedEdit).rejects.toMatchObject({
         name: "DesktopStateAdmissionError",
       });
 
