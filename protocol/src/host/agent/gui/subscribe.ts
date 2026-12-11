@@ -127,6 +127,7 @@ import {
   openRuntimeEventSchema,
   openRuntimeEventSchemaPreRemoteShell,
   openRuntimeEventSchemaPreQuotedPerson,
+  openRuntimeEventSchemaPrePersonReaction,
   openRuntimeEventSchemaPreSandboxSetupProposal,
   openRuntimeEventSchemaPreSandbox,
   openRuntimeEventSchemaPreNotApplied,
@@ -180,6 +181,7 @@ import {
   openChatRangeResponseSchema,
   openChatRangeResponseSchemaPreRemoteShell,
   openChatRangeResponseSchemaPreQuotedPerson,
+  openChatRangeResponseSchemaPrePersonReaction,
   openChatRangeResponseSchemaPreSandboxSetupProposal,
   openChatRangeResponseSchemaPreSandbox,
   openChatRangeResponseSchemaPreFeedbackOrigin,
@@ -198,6 +200,7 @@ import {
   openChatTranscriptWindowSchema,
   openChatTranscriptWindowSchemaPreRemoteShell,
   openChatTranscriptWindowSchemaPreQuotedPerson,
+  openChatTranscriptWindowSchemaPrePersonReaction,
   openChatTranscriptWindowSchemaPreSandboxSetupProposal,
   openChatTranscriptWindowSchemaPreSandbox,
   openChatTranscriptWindowSchemaPreFeedbackOrigin,
@@ -9489,6 +9492,28 @@ const openChatSubscribeWindowedServerFrameSchemaV152 = lazySchema(() =>
     ...composeOpenChatWindowedServerFrameSchema({
       snapshot: openChatWindowedSnapshotSchemaV147.extend({
         managedCommands: z.array(chatManagedCommandSchema).default([]),
+        tail: openChatTranscriptWindowSchemaPrePersonReaction,
+        ...personWriteFieldsV152,
+      }),
+      turnState: chatSubscribeTurnStateChangedServerFrameSchemaV146,
+      range: openChatRangeResponseSchemaPrePersonReaction,
+      runtimeEvent: openRuntimeEventSchemaPrePersonReaction,
+      managedCommandsChanged:
+        chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+    }).options,
+    chatSubscribePersonWriteChangedServerFrameSchema,
+  ]),
+);
+
+/**
+ * The open server frame `chat.subscribe@1.53` ships: 1.52's frames with the
+ * bot's reaction stamp on a tool call (`personReaction`).
+ */
+const openChatSubscribeWindowedServerFrameSchemaV153 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...composeOpenChatWindowedServerFrameSchema({
+      snapshot: openChatWindowedSnapshotSchemaV147.extend({
+        managedCommands: z.array(chatManagedCommandSchema).default([]),
         tail: openChatTranscriptWindowSchema,
         ...personWriteFieldsV152,
       }),
@@ -9875,6 +9900,26 @@ export const chatSubscribeV152 = defineStreamRpcContract({
   openRequestSchema: chatSubscribeV151.openRequestSchema,
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV152,
   clientFrameSchema: chatSubscribeV151.clientFrameSchema,
+});
+
+/**
+ * 1.53: the bot's reaction to one of the person's messages, a tool call's
+ * `personReaction`, on rows in snapshots, tails and ranges and on
+ * `tool_call.completed`. Optional and reader-only. The open request and the
+ * client frames are 1.52's: the person's own reaction is an ordinary send
+ * whose content is one `personReaction` node (`host/courier/person-reaction.ts`).
+ *
+ * `1.52` and every older line bind the frozen tool block and completed event;
+ * the host strips the key below 1.53
+ * (`CHAT_SUBSCRIBE_PERSON_REACTION_MINOR`), and a client reading an older host
+ * simply never sees it.
+ */
+export const chatSubscribeV153 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: 53 } as const,
+  openRequestSchema: chatSubscribeV152.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV153,
+  clientFrameSchema: chatSubscribeV152.clientFrameSchema,
 });
 
 const chatSubscribeCommonServerFrameSchemasV141 =

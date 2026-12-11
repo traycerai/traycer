@@ -1741,6 +1741,14 @@ export const CHAT_SUBSCRIBE_QUOTED_PERSON_MESSAGE_MINOR = 52;
  */
 export const CHAT_SUBSCRIBE_PERSON_WRITE_MINOR = 52;
 
+/**
+ * Older peers receive the bot's `traycer_react` call without the reaction it
+ * made (`tool_call.personReaction`), on rows and on `tool_call.completed`;
+ * the host deletes the key below it. 1.52 is released, so this is a new minor
+ * (`COMPATIBILITY.md`, "Reactions").
+ */
+export const CHAT_SUBSCRIBE_PERSON_REACTION_MINOR = 53;
+
 export function chatSubscribeSupportsPersonWrite(
   negotiated: SchemaVersion | null,
 ): boolean {

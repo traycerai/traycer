@@ -786,3 +786,25 @@ No reader floor: an older chat-sync reader keeps the raw block, which its
 preserved variant re-emits verbatim. The legacy epic record is
 unchanged and never carries the key; a reader of it shows the send without a
 quote.
+
+### Reactions (chat-sync 1.20)
+
+A tool block for the bot's `traycer_react` call may carry an optional
+`personReaction`: the id of the person's message it reacts to and the emoji
+(one of a fixed set), or `null` for a cleared reaction. The host stamps it only
+on a call it accepted. A chat's later stamp on the same message replaces its
+earlier one.
+
+`chat.subscribe` 1.53 carries it on rows in full snapshots, tails and ranges
+and on `tool_call.completed`. Every line through 1.52 keeps its frozen
+tool-block and completed-event leaves, and outbound projection removes the
+key for them. No reader floor: an older chat-sync reader keeps the raw block,
+which its preserved variant re-emits verbatim.
+
+The person's own reaction to a bot's send changes no persisted shape: it is a
+user row whose content is exactly one `personReaction` node (attributes: the
+assistant row, the send's tool block, the emoji or `null`) with the emoji as
+its text, so every reader keeps it and one that does not know the node shows
+the emoji. The row skeleton may flag such a row `personReaction: true`; the
+skeleton resume digest encodes the flag only when present, so a reader that
+strips it agrees on every other row.

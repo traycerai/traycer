@@ -220,7 +220,11 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 // 1.19 carries an optional `quotedPersonMessage` on a tool call block: the
 // person's message a send to them answers. No reader floor: an older reader
 // keeps the raw block and its preserved variant re-emits it verbatim.
-export const CHAT_SYNC_SCHEMA_VERSION = { major: 1, minor: 19 } as const;
+// 1.20 carries an optional `personReaction` on a tool call block: the bot's
+// reaction to one of the person's messages. No reader floor, for 1.19's
+// reason. A person's own reaction is a user row whose content is one
+// `personReaction` node, which every reader already keeps.
+export const CHAT_SYNC_SCHEMA_VERSION = { major: 1, minor: 20 } as const;
 
 export type ChatSyncSchemaVersion = typeof CHAT_SYNC_SCHEMA_VERSION;
 

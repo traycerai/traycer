@@ -22,6 +22,7 @@ import {
   supportedImageMediaTypeSchema,
 } from "@traycer/protocol/persistence/epic/images";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { personReactionEmojiSchema } from "@traycer/protocol/host/courier/person-reaction";
 import { jsonObjectSchema } from "@traycer/protocol/persistence/chat-sync/json";
 
 /**
@@ -1265,13 +1266,44 @@ export type ToolCallQuotedPersonMessage = z.infer<
   typeof toolCallQuotedPersonMessageSchema
 >;
 
-export const toolCallBlockSchema = lazySchema(() =>
+/**
+ * The tool block `chat.subscribe@1.52` ships: the quoted person message, and
+ * no reaction stamp.
+ */
+export const toolCallBlockSchemaPrePersonReaction = lazySchema(() =>
   toolCallBlockSchemaPreQuotedPerson.extend({
     /**
      * The person's message this send to them answers
      * (`chat.subscribe@1.52`). Absent for every other call.
      */
     quotedPersonMessage: toolCallQuotedPersonMessageSchema.optional(),
+  }),
+);
+
+/**
+ * The bot's reaction to one of the person's messages, stamped by the host on
+ * the `traycer_react` call it accepted (`person-reaction.ts`): never from a
+ * call it refused.
+ */
+export const toolCallPersonReactionSchema = lazySchema(() =>
+  z.object({
+    /** The person's message reacted to: a user row of the same chat. */
+    messageId: z.string().min(1).max(255),
+    /** The reaction, or `null`: the chat cleared its reaction on that message. */
+    emoji: personReactionEmojiSchema.nullable(),
+  }),
+);
+export type ToolCallPersonReaction = z.infer<
+  typeof toolCallPersonReactionSchema
+>;
+
+export const toolCallBlockSchema = lazySchema(() =>
+  toolCallBlockSchemaPrePersonReaction.extend({
+    /**
+     * The bot's reaction this call made (`chat.subscribe@1.53`). Absent for
+     * every other call, and on a reaction the host refused.
+     */
+    personReaction: toolCallPersonReactionSchema.optional(),
   }),
 );
 

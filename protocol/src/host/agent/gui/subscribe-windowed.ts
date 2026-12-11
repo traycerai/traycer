@@ -12,6 +12,7 @@ import {
   openMessageSchema,
   openMessageSchemaPreRemoteShell,
   openMessageSchemaPreQuotedPerson,
+  openMessageSchemaPrePersonReaction,
   openMessageSchemaPreSandboxSetupProposal,
   openMessageSchemaPreSandbox,
   openMessageSchemaPreFeedbackOrigin,
@@ -925,7 +926,13 @@ export const openChatTranscriptWindowSchemaPreQuotedPerson = lazySchema(() =>
     messages: z.array(openMessageSchemaPreQuotedPerson),
   }),
 );
-/** The live tail: `chat.subscribe@1.52` adds a tool call's quoted person message. */
+/** The tail `chat.subscribe@1.52` ships: a tool call's quoted person message, and no reaction stamp. */
+export const openChatTranscriptWindowSchemaPrePersonReaction = lazySchema(() =>
+  openChatTranscriptWindowSchemaPreQuotedPerson.extend({
+    messages: z.array(openMessageSchemaPrePersonReaction),
+  }),
+);
+/** The live tail: `chat.subscribe@1.53` adds the bot's reaction stamp on a tool call. */
 export const openChatTranscriptWindowSchema = lazySchema(() =>
   openChatTranscriptWindowSchemaPreQuotedPerson.extend({
     messages: z.array(openMessageSchema),
@@ -1389,7 +1396,13 @@ export const openChatRangeResponseSchemaPreQuotedPerson = lazySchema(() =>
     messages: z.array(openMessageSchemaPreQuotedPerson),
   }),
 );
-/** The live range response: `chat.subscribe@1.52` adds a tool call's quoted person message. */
+/** The range response `chat.subscribe@1.52` ships: a tool call's quoted person message, and no reaction stamp. */
+export const openChatRangeResponseSchemaPrePersonReaction = lazySchema(() =>
+  openChatRangeResponseSchemaPreQuotedPerson.extend({
+    messages: z.array(openMessageSchemaPrePersonReaction),
+  }),
+);
+/** The live range response: `chat.subscribe@1.53` adds the bot's reaction stamp on a tool call. */
 export const openChatRangeResponseSchema = lazySchema(() =>
   openChatRangeResponseSchemaPreQuotedPerson.extend({
     messages: z.array(openMessageSchema),
