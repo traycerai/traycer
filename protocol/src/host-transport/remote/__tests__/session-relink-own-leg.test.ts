@@ -1991,6 +1991,27 @@ describe("RemoteSession relink on an own-leg loss", () => {
     });
   });
 
+  it("resumes a same-sid claim whose identity stops being admitted after its socket opens", async () => {
+    let legs = (): number => 0;
+    const fixture = await readyFixture({
+      ...LIVE,
+      // Admitted until the claim leg exists, and never after.
+      identityAdmitted: () => legs() < 2,
+    });
+    const { relay, session, statuses } = fixture;
+    legs = () => relay.legs.length;
+
+    relay.dropLeg(1006, "net");
+    await untilResumed(fixture, 1);
+
+    // Resumed inside the mask: nothing is announced to the stream.
+    expect(session.isReady()).toBe(true);
+    expect(statuses).toEqual([]);
+    expect(relay.legs).toHaveLength(2);
+    expect(relay.legs[1]?.closes).toEqual([]);
+    expect(relay.handshakes).toBe(1);
+  });
+
   describe("a claim that is never answered", () => {
     it("claims again with the same key after a lost ack, closing the abandoned leg 4007, and ignores host data on it", async () => {
       const fixture = await readyFixture(LIVE);
