@@ -56,7 +56,7 @@ import {
   configurationWriteIssue,
   type ConfigurationWriteIssue,
 } from "./configuration-write-issue";
-import { TeamTextItems } from "./team-text-items";
+import { ConfigurationVariableEditor } from "./configuration-variable-editor";
 import {
   useConfigurationItemWrites,
   type ConfigurationItemWrites,
@@ -476,7 +476,7 @@ function TeamProvidersView(props: {
                   {PROVIDER_ENV_TAB_SUBTITLE}
                 </p>
                 <ConfigurationOsPicker value={os} onChange={onOsChange} />
-                <TeamTextItems
+                <ConfigurationVariableEditor
                   items={items}
                   kind="env_override"
                   os={os}
