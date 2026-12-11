@@ -12,6 +12,11 @@ import type { ComposerBodyProps } from "@/components/home/composer/composer-body
 import { LANDING_COMPOSER_EDITOR_CLASSNAME } from "@/components/home/composer/composer-editor-classnames";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
+import {
+  chooseIntroChoice,
+  hasHeldIntroChoice,
+} from "@/components/task-bots/intro-choices";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { LandingPlacementTarget } from "@/lib/composer/landing-placement";
 import { notifyEffectiveHostChanged } from "@/stores/host/surface-host-selection-store";
@@ -89,8 +94,11 @@ let landingTarget: LandingPlacementTarget = READ_TARGET;
 
 const testState = vi.hoisted(() => ({
   editorClassName: null as string | null,
+  bodyRenderCount: 0,
   bodySubmit: null as (() => void) | null,
   installEditor: null as (() => void) | null,
+  editorReady: null as (() => void) | null,
+  editorInsertDictatedTextCalls: 0,
   snapshot: null as (() => void) | null,
   ingesting: false,
   createPending: false,
@@ -164,8 +172,10 @@ vi.mock("@/components/home/composer/composer-body", async () => {
   const React = await import("react");
   return {
     ComposerBody: (props: ComposerBodyProps) => {
+      testState.bodyRenderCount += 1;
       testState.editorClassName = props.editorClassName;
       testState.bodySubmit = props.onSubmit;
+      testState.editorReady = props.onEditorReady;
       testState.installEditor = () => {
         props.editorRef.current = editorHandle();
       };
@@ -591,10 +601,14 @@ function render(ui: ReactElement): RenderResult {
 
 afterEach(() => {
   cleanup();
+  draftRuntimeRegistry.resetForTesting();
   testState.actionsTarget = null;
   testState.editorClassName = null;
+  testState.bodyRenderCount = 0;
   testState.bodySubmit = null;
   testState.installEditor = null;
+  testState.editorReady = null;
+  testState.editorInsertDictatedTextCalls = 0;
   testState.snapshot = null;
   testState.composerFollowsEffective = true;
   testState.composerIsPinned = true;
@@ -640,10 +654,21 @@ function editorHandle(): ComposerPromptEditorHandle {
     beginPathInsertion: () => null,
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
-    insertDictatedText: () => undefined,
+    insertDictatedText: () => {
+      testState.editorInsertDictatedTextCalls += 1;
+    },
     draftGeneration: () => 0,
     dismissActiveSuggestion: () => false,
   };
+}
+
+function configureDraftRuntime(draftId: string): void {
+  draftRuntimeRegistry.configure({
+    read: (id) =>
+      id === draftId ? { content: DIRTY_CONTENT, selection: null } : null,
+    write: () => undefined,
+    writeSelection: () => undefined,
+  });
 }
 
 describe("landing composer placement wiring", () => {
@@ -708,6 +733,64 @@ describe("landing composer placement wiring", () => {
     );
 
     expect(testState.editorClassName).toBe(LANDING_COMPOSER_EDITOR_CLASSNAME);
+  });
+
+  it("does not re-render the body for a caret-only update or editor readiness without a held greeting", () => {
+    const draftId = "selection-only-draft";
+    configureDraftRuntime(draftId);
+    render(
+      <LandingComposer
+        draftId={draftId}
+        pendingCreateId="pending-1"
+        initialSettings={null}
+        workspaceControls={() => null}
+      />,
+    );
+    const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
+    if (runtime === null) throw new Error("expected the landing draft runtime");
+    const installEditor = testState.installEditor;
+    const editorReady = testState.editorReady;
+    if (installEditor === null || editorReady === null)
+      throw new Error("expected the ComposerBody callbacks");
+
+    const initialBodyRenders = testState.bodyRenderCount;
+    act(() => {
+      runtime.store.setState({ selection: { from: 2, to: 2 } });
+    });
+    expect(testState.bodyRenderCount).toBe(initialBodyRenders);
+
+    act(() => {
+      installEditor();
+      editorReady();
+    });
+    expect(testState.bodyRenderCount).toBe(initialBodyRenders);
+  });
+
+  it("resumes a greeting choice held until the editor becomes ready", () => {
+    const draftId = "held-greeting-choice";
+    configureDraftRuntime(draftId);
+    chooseIntroChoice(draftId, "Create a project");
+    expect(hasHeldIntroChoice(draftId)).toBe(true);
+
+    render(
+      <LandingComposer
+        draftId={draftId}
+        pendingCreateId="pending-1"
+        initialSettings={null}
+        workspaceControls={() => null}
+      />,
+    );
+    expect(hasHeldIntroChoice(draftId)).toBe(true);
+    const installEditor = testState.installEditor;
+    const editorReady = testState.editorReady;
+    if (installEditor === null || editorReady === null)
+      throw new Error("expected the ComposerBody callbacks");
+
+    act(() => installEditor());
+    act(() => editorReady());
+
+    expect(testState.editorInsertDictatedTextCalls).toBe(1);
+    expect(hasHeldIntroChoice(draftId)).toBe(false);
   });
 });
 
