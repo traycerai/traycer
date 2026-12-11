@@ -44,6 +44,14 @@ import type {
   RegisteredHostsPush,
 } from "../../../ipc-contracts/host-types";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import {
+  clearHostKeyPinStore,
+  installHostKeyPinStore,
+} from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { DesktopAuthSession } from "../../auth/desktop-auth-session";
 import type { DesktopAuthSessionSnapshot } from "../../../ipc-contracts/window-types";
 import type { LocalHostIdentityFiles } from "../../host/local-host-identity";
@@ -861,7 +869,7 @@ describe("DesktopHostFleetSource", () => {
     fleet.dispose();
   });
 
-  it("stamps the identity generation at fetch START, so a late completion carries the OLD generation", async () => {
+  it("drops a registry completion from the retired identity generation", async () => {
     const dir = await makeTempDir();
     const enrollmentFile = await writeEnrollment(dir, "local-host");
     const authSession = new DesktopAuthSession();
@@ -900,11 +908,8 @@ describe("DesktopHostFleetSource", () => {
     registry.calls[1]?.resolve({ kind: "ok", response: { hosts: [] } });
     await Promise.resolve();
 
-    // The publish produced by the FIRST (stale) fetch must still carry
-    // generation 0, whatever revision it lands at.
-    expect(publishedGenerations).toContain(0);
-    const staleIndex = publishedGenerations.lastIndexOf(0);
-    expect(staleIndex).toBeGreaterThanOrEqual(0);
+    expect(publishedGenerations).not.toContain(0);
+    expect(publishedGenerations).toContain(1);
     fleet.dispose();
   });
 
@@ -956,7 +961,10 @@ describe("DesktopHostFleetSource", () => {
       response: { hosts: [buildHostListItem("host-a")] },
     });
     await inFlightA;
-    expect(snapshots.at(-1)).toMatchObject({ identityGeneration: 0 });
+    expect(snapshots.at(-1)).toMatchObject({
+      identityGeneration: 1,
+      hosts: [],
+    });
 
     // THEN complete B's own refresh with B's rows.
     registry.calls[1]?.resolve({
@@ -1022,12 +1030,18 @@ describe("DesktopHostFleetSource", () => {
     identity.set("user-b", 1);
     await registry.started(1);
 
-    // Resolve B's fetch FIRST...
+    // Resolve B's fetch FIRST and wait for its admission to publish.
+    const accountBPublished = nextSnapshotWhere(
+      fleet,
+      (snapshot) =>
+        snapshot.identityGeneration === 1 &&
+        snapshot.hosts.some((entry) => entry.hostId === "host-b"),
+    );
     registry.calls[1]?.resolve({
       kind: "ok",
       response: { hosts: [buildHostListItem("host-b")] },
     });
-    await Promise.resolve();
+    await accountBPublished;
     // B's own refresh reads the local id BEFORE the enrollment file is
     // rewritten below, so it still synthesizes "local-a" as local here - the
     // point of this assertion is only that host-b's row landed.
@@ -1045,9 +1059,9 @@ describe("DesktopHostFleetSource", () => {
       response: { hosts: [buildHostListItem("host-a")] },
     });
     await inFlightA;
-    // Published verbatim, stamped with the generation it was FETCHED under -
-    // this is what lets the engine itself reject it.
-    expect(snapshots.at(-1)).toMatchObject({ identityGeneration: 0 });
+    // The retired completion never reaches listeners; only the incoming
+    // identity's own refresh may publish rows.
+    expect(snapshots.at(-1)).toMatchObject({ identityGeneration: 1 });
 
     // Force a republish under the CURRENT generation with no new fetch: a
     // local-host change, no listRegisteredHosts call involved at all.
@@ -2084,7 +2098,7 @@ describe("DesktopHostFleetSource publishRegistryResponse", () => {
     fleet.dispose();
   });
 
-  it("stamps the push with the identityKey captured at fetch START - a late completion still publishes, under the OLD identity", async () => {
+  it("drops a late fetch completion instead of publishing rows for a retired identity", async () => {
     const dir = await makeTempDir();
     const enrollmentFile = await writeEnrollment(dir, "local-host");
     const authSession = new DesktopAuthSession();
@@ -2120,15 +2134,7 @@ describe("DesktopHostFleetSource publishRegistryResponse", () => {
     registry.calls[1]?.resolve({ kind: "ok", response: { hosts: [] } });
     await Promise.resolve();
 
-    // The FIRST (stale) fetch's completion is still published - a late
-    // completion is published so the renderer can drop it by its own stamp -
-    // but stamped with the identity it was FETCHED under, "user-a", never
-    // the "user-b" that was current when it happened to resolve.
-    const stalePush = published.find((push) => push.identityKey === "user-a");
-    expect(stalePush).toBeDefined();
-    expect(stalePush?.response.hosts.map((row) => row.hostId)).toEqual([
-      "local-host",
-    ]);
+    expect(published.some((push) => push.identityKey === "user-a")).toBe(false);
     fleet.dispose();
   });
 
@@ -2270,6 +2276,7 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
         onRows: (read) => {
           void fleet.acceptPushedRows(read);
         },
+        onLegacySnapshot: () => undefined,
         onPushActiveChanged: (active) => {
           coverage.push(active);
         },
@@ -2311,7 +2318,7 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
       const { fleet, published, hostIds, subscription, session, coverage } =
         await wired();
       const publishedBefore = published.length;
-      session.negotiatedSchemaVersion = { major: 1, minor: 1 };
+      session.negotiatedSchemaVersion = { major: 1, minor: 3 };
 
       session.emit(
         {
@@ -2706,6 +2713,69 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
     ]);
     fleet.dispose();
   });
+
+  it("does not pin or alert for a keyed push whose identity retires during pin admission", async () => {
+    const authSession = new DesktopAuthSession();
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    const identity = new FakeIdentitySource("user-a", 0);
+    const host = new FakeHostLifecycle();
+    const rowKey = staticKeyHex("stale-push-static");
+    const offeredPqKey = pqKeyWire("stale-push-offered");
+    const storedPqKey = pqKeyWire("stale-push-stored");
+    const pqRead = deferred<string | null>();
+    const pqReadStarted = deferred<void>();
+    const pinPq = vi.fn(
+      async (_hostId: string, _publicKey: string, key: string) => key,
+    );
+    const mismatch = vi.fn();
+    installHostKeyPinStore({
+      store: {
+        read: async () => rowKey,
+        pin: async (_hostId, publicKey) => publicKey,
+        readPq: () => {
+          pqReadStarted.resolve();
+          return pqRead.promise;
+        },
+        pinPq,
+        describeLocation: () => "test host-key pins",
+      },
+      onMismatch: mismatch,
+      onPinWriteFailed: () => undefined,
+    });
+    const { fleet, published } = buildFleetSourceWithPublisher({
+      identity,
+      authSession,
+      host,
+      listRegisteredHosts: async () => ({ kind: "network-error" }),
+    });
+
+    try {
+      const pushing = fleet.acceptPushedRows({
+        response: {
+          hosts: [
+            {
+              ...buildHostListItem("stale-push-host"),
+              publicKey: rowKey,
+              pqPublicKey: offeredPqKey,
+            },
+          ],
+        },
+        readAtMs: 1_000,
+        openedAtGeneration: 0,
+      });
+      await pqReadStarted.promise;
+      identity.set("user-b", 1);
+      pqRead.resolve(storedPqKey);
+      await pushing;
+
+      expect(published).toEqual([]);
+      expect(pinPq).not.toHaveBeenCalled();
+      expect(mismatch).not.toHaveBeenCalled();
+    } finally {
+      fleet.dispose();
+      clearHostKeyPinStore();
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -2803,6 +2873,7 @@ describe("DesktopHostFleetSource merges the registry by scope", () => {
       onRows: (read) => {
         void fleet.acceptPushedRows(read);
       },
+      onLegacySnapshot: () => undefined,
       onPushActiveChanged: (active) => {
         coverage.push(active);
       },
@@ -2815,7 +2886,7 @@ describe("DesktopHostFleetSource merges the registry by scope", () => {
     registerRegisteredHostsBroadcast(bridge, fleet);
     const session = streamClient.sessions[0];
     if (session === undefined) throw new Error("no session opened");
-    session.negotiatedSchemaVersion = { major: 1, minor: 1 };
+    session.negotiatedSchemaVersion = { major: 1, minor: 3 };
 
     return {
       fleet,

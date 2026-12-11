@@ -30,7 +30,6 @@ import {
   setRetentionProfile,
 } from "@traycer-clients/gui-app";
 import {
-  fetchRegisteredHostsViaHttp,
   type RemoteHostFetcher,
   type RemoteHostFetchOutcome,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
@@ -369,7 +368,7 @@ async function mount(input: {
     ? config.returnScheme
     : null;
   const nativePlatform = Capacitor.getPlatform();
-  const host = new MobileRunnerHost({
+  const host: MobileRunnerHost = new MobileRunnerHost({
     signInUrl: config.signInUrl,
     authnBaseUrl: config.authnBaseUrl,
     serverBaseUrl: config.serverBaseUrl,
@@ -397,12 +396,11 @@ async function mount(input: {
     fleetHostIds:
       devHostFetch === null
         ? null
-        : async (stored) =>
+        : async () =>
             fleetRowsOf(
               await readDevHostDiscovery(devHostFetch, {
-                signIn: () => Promise.resolve(devHostSignIn(stored)),
-                listRegisteredHosts: (token) =>
-                  fetchRegisteredHostsViaHttp(config.authnBaseUrl, token),
+                signIn: async () => devHostSignIn(await host.tokenStore.get()),
+                listRegisteredHosts: (token) => host.listRegisteredHosts(token),
                 relayBaseUrl: config.relayBaseUrl,
                 memory: devHostRegistryMemory,
               }),
