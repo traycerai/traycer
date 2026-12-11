@@ -173,7 +173,7 @@ function SandboxCardUsage(props: {
         {reading === null ? null : `${String(reading.trackedCount)} running · `}
         {cost === null
           ? "Cost unavailable"
-          : `Latest daily estimate (UTC) · ${formatSandboxMillicredits(cost.todayMillicredits)}`}
+          : `Estimated today · ${formatSandboxMillicredits(cost.todayMillicredits)}`}
       </span>
     </span>
   );

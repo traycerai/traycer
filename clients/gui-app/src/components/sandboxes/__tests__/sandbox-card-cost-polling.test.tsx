@@ -133,12 +133,12 @@ describe("sandbox card cost polling", () => {
     expect(fake.getSandboxCosts).toHaveBeenCalledTimes(1);
     expect(
       within(screen.getByRole("region", { name: "a" })).getByText(
-        /Latest daily estimate \(UTC\) · \$1\.25/,
+        /Estimated today · \$1\.25/,
       ),
     ).toBeDefined();
     expect(
       within(screen.getByRole("region", { name: "b" })).getByText(
-        /Latest daily estimate \(UTC\) · \$2\.50/,
+        /Estimated today · \$2\.50/,
       ),
     ).toBeDefined();
     expect(vi.getTimerCount()).toBe(1);
@@ -173,7 +173,7 @@ describe("sandbox card cost polling", () => {
     expect(fake.getSandboxCosts.mock.calls.length).toBe(callsAfterTransfer + 1);
     expect(
       within(screen.getByRole("region", { name: "b" })).getByText(
-        /Latest daily estimate \(UTC\) · \$2\.50/,
+        /Estimated today · \$2\.50/,
       ),
     ).toBeDefined();
     view.unmount();
@@ -239,7 +239,7 @@ describe("sandbox card cost polling", () => {
       ).toBeDefined();
       expect(
         within(screen.getByRole("region", { name: "a" })).queryByText(
-          /Latest daily estimate \(UTC\) · \$1\.25/,
+          /Estimated today · \$1\.25/,
         ),
       ).toBeNull();
       if (change === "replacement") {
@@ -261,7 +261,7 @@ describe("sandbox card cost polling", () => {
         });
         expect(
           within(screen.getByRole("region", { name: "a" })).getByText(
-            /Latest daily estimate \(UTC\) · \$4\.20/,
+            /Estimated today · \$4\.20/,
           ),
         ).toBeDefined();
       } else {

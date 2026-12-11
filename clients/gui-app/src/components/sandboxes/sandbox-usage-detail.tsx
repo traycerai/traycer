@@ -410,7 +410,7 @@ function SelectedSandboxContent(
         ) : (
           <div className="flex flex-wrap gap-4 text-ui-sm">
             <div>
-              Latest daily estimate (UTC)
+              Estimated today
               <br />
               {formatSandboxMillicredits(cost.data.todayMillicredits)}
             </div>
@@ -549,7 +549,9 @@ function SandboxDailyChargeChart(props: {
     <section className="space-y-2">
       <h4 className="text-ui-sm font-semibold">Daily sandbox cost</h4>
       {charges.coverage === "partial" ? (
-        <p className="text-ui-sm text-muted-foreground">Partial coverage</p>
+        <p className="text-ui-sm text-muted-foreground">
+          Sandbox charges are still catching up.
+        </p>
       ) : null}
       <UsageDailyChart
         columns={columns}

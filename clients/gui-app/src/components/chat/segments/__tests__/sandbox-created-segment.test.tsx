@@ -934,9 +934,7 @@ describe("the sandbox card of a create call", () => {
         <CreateCallRegion sandboxId="sbx-missing" />
       </>,
     );
-    await region("sbx-cost").findByText(
-      /Latest daily estimate \(UTC\) · \$1\.25/,
-    );
+    await region("sbx-cost").findByText(/Estimated today · \$1\.25/);
     expect(
       region("sbx-cost").getByText(/Configured capacity: 2 vCPU · 4 GB/),
     ).toBeDefined();
@@ -950,7 +948,7 @@ describe("the sandbox card of a create call", () => {
     );
     await region("sbx-cost").findByText(/Cost unavailable/);
     expect(
-      region("sbx-cost").queryByText(/Latest daily estimate \(UTC\) · \$1\.25/),
+      region("sbx-cost").queryByText(/Estimated today · \$1\.25/),
     ).toBeNull();
   });
 
@@ -974,14 +972,12 @@ describe("the sandbox card of a create call", () => {
     });
     serveList([row("sbx-cost", { state: "awake" })]);
     mount(<CreateCallRegion sandboxId="sbx-cost" />);
-    await region("sbx-cost").findByText(
-      /Latest daily estimate \(UTC\) · \$1\.25/,
-    );
+    await region("sbx-cost").findByText(/Estimated today · \$1\.25/);
     act(() =>
       useAuthStore.setState({ status: "signed-out", contextMetadata: null }),
     );
     expect(
-      region("sbx-cost").queryByText(/Latest daily estimate \(UTC\) · \$1\.25/),
+      region("sbx-cost").queryByText(/Estimated today · \$1\.25/),
     ).toBeNull();
   });
 

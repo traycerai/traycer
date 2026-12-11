@@ -855,7 +855,7 @@ describe("<EpicUsageDialog />", () => {
     }));
     expect(
       await screen.findByRole("heading", {
-        name: "Sandboxes · $1.25 known (partial)",
+        name: "Sandboxes · $1.25",
       }),
     ).toBeDefined();
     expect(screen.getByRole("button", { name: "Alpha" })).toBeDefined();
@@ -1519,7 +1519,7 @@ describe("<EpicUsageDialog />", () => {
     },
   );
 
-  it("does not show the account-only combined subtotal to a report-only bot caller", async () => {
+  it("shows the partial combined total and catching-up message to a report-only bot caller", async () => {
     mocks.taskNavigation = false;
     mocks.sandboxRows = [
       sandboxSummaryFixture({ id: "sandbox-a", displayName: "Alpha" }),
@@ -1539,13 +1539,14 @@ describe("<EpicUsageDialog />", () => {
       ],
     }));
     const heading = await screen.findByRole("heading", {
-      name: "Sandboxes · $1.25 known (partial)",
+      name: "Sandboxes · $1.25",
     });
     const summary = heading.closest("section");
     if (summary === null) throw new Error("missing sandbox summary");
-    expect(within(summary).getByText("Total unavailable")).toBeDefined();
-    expect(within(summary).queryByText(/Known subtotal/)).toBeNull();
-    expect(within(summary).queryByText("$3.75*")).toBeNull();
+    expect(within(summary).getByText("$3.75*")).toBeDefined();
+    expect(
+      within(summary).getByText("Sandbox charges are still catching up."),
+    ).toBeDefined();
   });
 
   it("does not offer a navigation target from unavailable reporting coverage", async () => {
