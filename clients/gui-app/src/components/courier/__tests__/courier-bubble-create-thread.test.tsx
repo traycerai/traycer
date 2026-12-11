@@ -58,6 +58,7 @@ function BubbleOfBot(): React.ReactNode {
       scope={scope}
       author="Bot"
       anchor={{ messageId: "m-1", at: null, text: "hello" }}
+      quoted={{ kind: "message", messageId: "m-1" }}
       more={{ kind: "none" }}
     />
   );
@@ -142,6 +143,7 @@ function BubbleOf(props: {
       scope={scope}
       author="Bot"
       anchor={{ messageId: "m-1", at: null, text: "hello" }}
+      quoted={{ kind: "message", messageId: "m-1" }}
       more={{ kind: "none" }}
     />
   );
@@ -153,6 +155,7 @@ function renderBubbleOf(
   chatId: string,
   messageInput: boolean,
   bot: { readonly chatKind?: "bot" },
+  thread: { readonly anchorMessageId?: string },
 ): void {
   warmEpic(EPIC_ID, [
     chatProjection(BOT, {
@@ -168,6 +171,7 @@ function renderBubbleOf(
       parentId: BOT,
       threadOf: BOT,
       chatKind: "thread",
+      ...thread,
     }),
   ]);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
@@ -215,13 +219,13 @@ describe("a bubble in a thread's conversation", () => {
   // thread), so the thread's bot's answer never shows there, whichever way it
   // reads: pinned so a change that offers one is a decision, not a drift.
   it("offers none when the bot is open and the thread's own box is not", () => {
-    renderBubbleOf(THREAD, false, { chatKind: "bot" });
+    renderBubbleOf(THREAD, false, { chatKind: "bot" }, {});
 
     expect(offersCreateThread()).toBe(false);
   });
 
   it("offers none when the thread's own box is open and the bot is not", () => {
-    renderBubbleOf(THREAD, true, {});
+    renderBubbleOf(THREAD, true, {}, {});
     laneUpdating();
 
     expect(offersCreateThread()).toBe(false);
@@ -232,15 +236,47 @@ describe("a bubble in the bot's own conversation", () => {
   it("follows the message box's answer where it differs from the task's view: a bot nothing states is open by its host's own word", () => {
     // The task reads the bot as not ready: no kind, no result. Its computer's
     // stream says it takes a person's message, which the tile passes here.
-    renderBubbleOf(BOT, true, {});
+    renderBubbleOf(BOT, true, {}, {});
 
     expect(offersCreateThread()).toBe(true);
   });
 
   it("is not offered when the message box is closed, though the bot states its kind", () => {
     // Its computer's stream says it is being updated.
-    renderBubbleOf(BOT, false, { chatKind: "bot" });
+    renderBubbleOf(BOT, false, { chatKind: "bot" }, {});
 
     expect(offersCreateThread()).toBe(false);
+  });
+});
+
+/**
+ * The bubble's thread button, told apart by its icon: a touch screen shows no
+ * tooltip, so Create thread and Open thread must not draw the same mark. Open
+ * thread wears the thread's own mark, which its tab wears too; Create thread
+ * draws that mark with a plus.
+ */
+const THREAD_MARK = ".lucide-messages-square";
+const NEW_THREAD_MARK = ".lucide-message-square-plus";
+
+describe("a bubble's thread button", () => {
+  it("draws Create thread with the thread mark and a plus", () => {
+    // The bubble's anchor has no thread of the viewer's yet.
+    renderBubbleOf(BOT, true, { chatKind: "bot" }, {});
+
+    const button = screen.getByRole("button", { name: "Create thread" });
+
+    expect(button.querySelector(NEW_THREAD_MARK)).not.toBeNull();
+    expect(button.querySelector(THREAD_MARK)).toBeNull();
+  });
+
+  it("draws Open thread with the thread's own mark, without the plus", () => {
+    // The same bubble, once the viewer's thread is anchored at it.
+    renderBubbleOf(BOT, true, { chatKind: "bot" }, { anchorMessageId: "m-1" });
+
+    const button = screen.getByRole("button", { name: "Open thread" });
+
+    expect(button.querySelector(THREAD_MARK)).not.toBeNull();
+    expect(button.querySelector(NEW_THREAD_MARK)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Create thread" })).toBeNull();
   });
 });

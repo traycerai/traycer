@@ -129,8 +129,8 @@ it.each(scenarios)(
     const prove = coverage.proveAcknowledgedArchive;
     const verdicts = new Map<number | undefined, boolean>();
     vi.spyOn(coverage, "proveAcknowledgedArchive").mockImplementation(
-      (id, archive, candidate) => {
-        const proof = prove(id, archive, candidate);
+      (id, archive, candidate, cloudAcknowledged) => {
+        const proof = prove(id, archive, candidate, cloudAcknowledged);
         if (
           id === rig.artifactId &&
           archive.some((entry) => entry.cutId === cut.cutId)

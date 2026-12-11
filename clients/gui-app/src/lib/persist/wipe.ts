@@ -22,8 +22,10 @@ import {
 //      shell without the RPC the drain IS the degraded fallback; in web mode
 //      the caller passes `null`.
 //   4. Blanket-prefix sweep    — remove every `traycer-gui-app:`-prefixed key
-//      from BOTH localStorage and sessionStorage. Auth (`traycer.`) and any
-//      non-`traycer-gui-app:` key survive.
+//      from BOTH localStorage and sessionStorage, plus the one exception
+//      outside that prefix: the computer pick older mobile builds kept under
+//      `traycer.mobile.preferred-host.`. Every other key survives, auth
+//      (`traycer.`) included.
 //   5. Drop renderer dbs       — delete every per-window IndexedDB partition
 //      for pasted image bytes, their measured sizes and file-edit recovery
 //      drafts, the desktop main process's draft images, plus the
@@ -33,7 +35,11 @@ import {
 //   6. Reload last            — re-hydrate from the now-cleared storage / host
 //      state without racing a pending write.
 
-import { PERSIST_PREFIX, persistKey } from "@/lib/persist/keys";
+import {
+  PERSIST_PREFIX,
+  persistKey,
+  retiredMobilePreferredHostKeyPrefix,
+} from "@/lib/persist/keys";
 import {
   applyDesktopClear,
   requestDesktopClear,
@@ -48,6 +54,7 @@ import { drainActiveDesktopPerWindowProjection } from "@/lib/windows/per-window-
 import { drainDesktopTabsPersistence } from "@/stores/tabs/desktop-tabs-persistence";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { FILE_EDIT_RECOVERY_DB_SUFFIX } from "@/lib/workspace/file-edit-recovery-store";
+import { HELD_BODY_JOURNAL_DB_NAME } from "@/lib/persist/held-body-journal";
 import { fileEditRuntimeRegistry } from "@/lib/workspace/file-edit-runtime-registry";
 import { STASH_DB_NAME } from "@/lib/drafts/stash-migration";
 import {
@@ -92,7 +99,11 @@ function sweepStorage(storage: Storage): number {
   const keysToRemove: string[] = [];
   for (let index = 0; index < storage.length; index += 1) {
     const key = storage.key(index);
-    if (key !== null && key.startsWith(PERSIST_KEY_BOUNDARY)) {
+    if (
+      key !== null &&
+      (key.startsWith(PERSIST_KEY_BOUNDARY) ||
+        key.startsWith(retiredMobilePreferredHostKeyPrefix()))
+    ) {
       keysToRemove.push(key);
     }
   }
@@ -187,6 +198,7 @@ async function deleteRendererDatabases(): Promise<void> {
   names.add(transcriptImageMetaDbName(accountId));
   names.add(SKELETON_RESUME_DB_NAME);
   names.add(VIEW_REPLICA_DB_NAME);
+  names.add(HELD_BODY_JOURNAL_DB_NAME);
   // The retired browser catalog store has no reader left, so only this wipe
   // reclaims the URLs and titles an earlier build saved there.
   names.add(persistKey("browser-catalog-v1"));

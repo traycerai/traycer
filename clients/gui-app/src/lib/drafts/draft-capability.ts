@@ -3,6 +3,7 @@ import {
   isTransientHostRpcFailure,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRequestDispatchOptions } from "@traycer-clients/shared/host-client/host-client";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 const releasedDraftDispatchOptions = {
   idempotencyKey: null,
@@ -37,7 +38,7 @@ export const RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS = {
 } as const;
 
 export function isDraftsCapabilityMissing(error: unknown): boolean {
-  return error instanceof HostRpcError && error.code === "E_HOST_UNSUPPORTED";
+  return error instanceof HostRpcError && isUnservedMethodCode(error.code);
 }
 
 // The released delete's false result is the usual absence proof. Some hosts

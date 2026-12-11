@@ -64,7 +64,7 @@ import {
   labelOwnerName,
 } from "./organization-label-owner";
 import { captureOrganizationDialogOpener } from "./organization-dialog-focus";
-import { usePoolWithoutComputer } from "@/lib/host/serving-decision";
+import { useServedByCloud } from "@/lib/host/serving-decision";
 
 export type OrganizationDialog =
   | { kind: "labels"; taskId: string; canEdit: boolean; poolFallback?: boolean }
@@ -454,14 +454,14 @@ function TabLabelsEditor(props: {
   readonly taskId: string;
   readonly canEdit: boolean;
 }) {
-  const poolWithoutComputer = usePoolWithoutComputer();
+  const servedByCloud = useServedByCloud();
   const hasLabels = useOrganizationView(
     (view) => view?.taskLabels[props.taskId] !== undefined,
     Object.is,
   );
   // The pool checks this task's grant before returning label state; the server
   // uses the same permission to read and change its organization.
-  const poolCanEdit = poolWithoutComputer && hasLabels;
+  const poolCanEdit = servedByCloud && hasLabels;
   return (
     <TaskLabelsEditor
       taskId={props.taskId}

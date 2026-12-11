@@ -23,7 +23,10 @@ import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostStreamClientFor } from "@/hooks/host/use-host-stream-client-for";
 import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
-import { useStreamMethodSupportFor } from "@/lib/host/stream-runtime-context";
+import {
+  useStreamComputerNeededFor,
+  useStreamMethodSupportFor,
+} from "@/lib/host/stream-runtime-context";
 import {
   resetSharedStreamSubscriptions,
   useSharedStreamSubscription,
@@ -68,6 +71,11 @@ export interface PrDetailSubscriptionResult {
    * otherwise, same as the panel's gate.
    */
   readonly methodSupported: boolean;
+  /**
+   * The tile's bound peer is Traycer cloud, which has no computer to read the
+   * pull request on: the tile offers one rather than an update.
+   */
+  readonly computerNeeded: boolean;
 }
 
 interface ActiveDetailSubscriptionArgs {
@@ -136,6 +144,10 @@ export function usePrDetailSubscription(args: {
     "pr.subscribeDetail",
   );
   const methodSupported = methodSupport !== "unsupported";
+  const computerNeeded = useStreamComputerNeededFor(
+    wsStreamClient,
+    "pr.subscribeDetail",
+  );
 
   const stableArgs: typeof args & {
     readonly hostId: string;
@@ -148,7 +160,7 @@ export function usePrDetailSubscription(args: {
       owner: args.owner,
       repo: args.repo,
       prNumber: args.prNumber,
-      enabled: args.enabled,
+      enabled: args.enabled && !computerNeeded,
       methodSupported,
     }),
     [
@@ -159,6 +171,7 @@ export function usePrDetailSubscription(args: {
       args.repo,
       args.prNumber,
       args.enabled,
+      computerNeeded,
       methodSupported,
     ],
   );
@@ -240,10 +253,11 @@ export function usePrDetailSubscription(args: {
     error: errorEvent,
     isPending: data === null && errorEvent === null,
     sendRefresh: () => {
-      if (showHostUpdateNeededForGesture(hostId)) return;
+      if (computerNeeded || showHostUpdateNeededForGesture(hostId)) return;
       sendRefresh();
     },
     methodSupported,
+    computerNeeded,
   };
 }
 

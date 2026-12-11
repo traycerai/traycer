@@ -95,6 +95,7 @@ vi.mock("@/lib/host", () => ({
 
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => mocks.effectiveHostId.current,
+  useDerivedEffectiveHostId: () => mocks.effectiveHostId.current,
 }));
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({

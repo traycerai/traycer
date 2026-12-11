@@ -205,6 +205,16 @@ class BoundedIdSet {
 export const RETURN_TO_TARGET_STABILITY_MS = 20_000;
 
 /**
+ * How long, after a window wakes, the evidence kernel holds what it hears about
+ * a host that had a session before the sleep, waiting for that host's first
+ * outcome after the wake (`selection-evidence-kernel.ts`). It covers a sleeping
+ * computer's own re-attach to the relay (a backoff of 1, 2, 4, 8 s with jitter,
+ * then the dial) and a phone's redial of the cloud. A sleep is a machine event,
+ * so a bound is allowed. Equal to {@link RETURN_TO_TARGET_STABILITY_MS}.
+ */
+export const WAKE_SETTLE_MS = RETURN_TO_TARGET_STABILITY_MS;
+
+/**
  * Ceiling on the COLD-START HOLD (see `deriveDesiredEffective`): how long a
  * process that has never served may answer ∅ for a `restarting-expected`
  * LOCAL target before falling through to a usable fallback.
@@ -482,6 +492,12 @@ export interface SelectionAuthorityEngineOptions {
   readonly localHostEnsure: LocalHostEnsurePort;
   readonly localOutage: LocalHostOutageSignal;
   readonly preferredStore: PreferredHostStore;
+  /**
+   * The shell deletes an account's pick itself, so the identity edge keeps the
+   * outgoing account's: the desktop at sign-out (credential retirement), a
+   * phone or browser tab at Clear local app state, since its only account
+   * change is a sign-out and the pick belongs to the account.
+   */
   readonly preferenceRetiredByCredentials?: boolean;
   readonly preferredHostRetirementCutoff?: (
     identityKey: string,
@@ -694,6 +710,7 @@ interface LocalEnsureToken {
 /** The selection tuple the engine currently holds. */
 interface SelectionState {
   readonly departedHostIds?: readonly string[];
+  readonly returnWatchHostIds?: readonly string[];
   readonly fleetMembership?: SelectionFleetMembership;
   readonly preferredHostId: string | null;
   /**
@@ -760,13 +777,20 @@ function attemptKey(incarnationId: string, attemptId: string): string {
   return `${incarnationId}#${attemptId}`;
 }
 
+function hostIdsEqual(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): boolean {
+  return (
+    a?.length === b?.length &&
+    (a?.every((id, index) => id === b?.[index]) ?? true)
+  );
+}
+
 function selectionEquals(a: SelectionState, b: SelectionState): boolean {
   return (
-    a.departedHostIds?.length === b.departedHostIds?.length &&
-    (a.departedHostIds?.every(
-      (id, index) => id === b.departedHostIds?.[index],
-    ) ??
-      true) &&
+    hostIdsEqual(a.departedHostIds, b.departedHostIds) &&
+    hostIdsEqual(a.returnWatchHostIds, b.returnWatchHostIds) &&
     fleetMembershipEquals(a.fleetMembership, b.fleetMembership) &&
     a.preferredHostId === b.preferredHostId &&
     a.targetHostId === b.targetHostId &&
@@ -941,6 +965,13 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    */
   private readonly usableSince = new Map<string, number>();
   /**
+   * Per host, when its lease became continuously `ready`, or absent while it
+   * is not. The return clock ({@link returnCredited}) counts from it, so a
+   * pick that turned `ready` while derivation still damped the move to it
+   * has that time counted.
+   */
+  private readonly readySince = new Map<string, number>();
+  /**
    * When a damped move would become admissible with no new evidence, or null
    * when nothing is being held back. Recorded at derivation time (where the
    * candidate is already known) rather than recomputed by the timer, so the
@@ -1013,15 +1044,15 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   private scheduledDeadline: number | null = null;
   /**
    * Whether a computer has served this identity: been the serving peer with a
-   * `ready` lease. Until then the open pool serves while the effective remote
-   * computer is unproven, and that computer takes over on its first `ready`
-   * proof. Scoped to the identity; the transition puts it back.
+   * `ready` lease. The pool's return credit ({@link poolAfterLoss}) applies
+   * only once one has. Scoped to the identity; the transition puts it back.
    */
   private servedByComputer = false;
   /**
    * Remote preference at the start of failover, before discovery can update MRU.
    * A new incumbent loss or an explicit choice starts a fresh ordering. A
    * replacement becoming ready alone cannot change the order of its peers.
+   * Before any failover, the most recently used order ranks the remotes.
    */
   private failoverRemoteOrder: readonly string[] | null = null;
   /**
@@ -1031,13 +1062,25 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    */
   private poolAfterLoss = false;
   /**
-   * The return clock: since when the effective computer's lease has been
-   * `ready` without a break while the pool serves after a loss. Its own clock,
-   * separate from {@link usableSince}, which counts `connecting` as usable: a
-   * break in `ready`, a different effective computer or a new identity
-   * discards it.
+   * The return clock the deadline timer waits on: the computer whose `ready`
+   * time ({@link readySince}) is being counted, while the pool serves after a
+   * loss or while another computer serves and the pick comes back. Separate
+   * from {@link usableSince}, which counts `connecting` as usable.
    */
   private returnReady: { hostId: string; since: number } | null = null;
+  /**
+   * The computer the person just activated. It serves the moment it is
+   * `ready`, with no return clock: the person asked for it now.
+   */
+  private activatedHostId: string | null = null;
+  /**
+   * Whether a dial of {@link activatedHostId} has failed since it was
+   * activated: refused, timed out, or abandoned. It ends the window in which
+   * a sandbox the person picked away from goes on serving (see
+   * {@link mayKeepServing}), so a pick that stays `connecting` without ever
+   * answering holds that window for one dial at most.
+   */
+  private activatedPickFailedDial = false;
   /**
    * When the current no-peer episode's connecting card gives way to the
    * offline card, or null while a peer serves or a hold is waiting. Fixed at
@@ -1327,6 +1370,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (this.failoverRemoteOrder !== null) {
       this.failoverRemoteOrder = [...this.mruEffectiveHostIds];
     }
+    this.activatedHostId = hostId;
+    this.activatedPickFailedDial = false;
     this.commit("activate");
     return Promise.resolve({ ok: true });
   }
@@ -1765,6 +1810,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return;
     }
     attachment.seenAttemptIds.add(key);
+    if (report.outcome !== "success" && hostId === this.activatedHostId) {
+      this.activatedPickFailedDial = true;
+    }
     if (report.outcome === "success") {
       const accepted = this.onHostProvedAlive(
         hostId,
@@ -2284,13 +2332,13 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * `reattachRequired` at its OWN fresh unique revision.
    */
   private runIdentityTransition(outgoingIdentityKey: string | null): void {
-    // Desktop credential retirement owns deletion. The in-process shells
-    // still retire the outgoing preference on their identity edge.
+    // A shell that deletes picks itself keeps the outgoing account's here.
     if (!this.options.preferenceRetiredByCredentials)
       this.options.preferredStore.save(outgoingIdentityKey, null);
     this.preferredHostCutoff = this.readPreferredHostCutoff();
     this.preferredHostId = this.options.preferredStore.load(this.identityKey);
     this.mruEffectiveHostIds.length = 0;
+    this.activatedHostId = null;
     // The cold-start hold's window belongs to the identity that armed it; the
     // incoming account's first boot measures its own. (The per-host
     // proved-alive latch that exempts a restart from it rides `this.evidence`,
@@ -2350,6 +2398,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // The engine's damping state describes the OUTGOING account's hosts.
     this.departures.clear();
     this.usableSince.clear();
+    this.readySince.clear();
     this.pendingDampingDeadline = null;
     // The serving peer's history belongs to the outgoing identity too: the
     // incoming one has not been served by a computer, and nothing it sees is
@@ -2542,7 +2591,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (
       effectiveHostId === null &&
       (!this.hasFleetAnswer ||
-        this.coldStartTargetHeld(targetHostId, leases, now))
+        (!poolOpen && this.coldStartTargetHeld(targetHostId, leases, now)))
     ) {
       this.returnReady = null;
       return null;
@@ -2556,15 +2605,35 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const effective = this.leaseFor(effectiveHostId, leases);
     const returning =
       effective?.status === "ready" && this.departures.has(effective.hostId);
+    // With the cloud open, this machine's own computer holds nothing while it
+    // starts or restarts: the cloud serves at once, and the computer takes
+    // over again once it has been ready for the return window. A remote
+    // computer's restart, and any reconnect, keep their holds.
+    // Down, not merely busy: the outage lane also runs for a HostController job
+    // that restarts nothing (a lifecycle mode change, a service registration),
+    // and its lease reads `restarting-expected` while its session is up. That
+    // exemption is for the computer still serving: one already released comes
+    // back only through `readyComputer`'s return clock, once its lane ends.
+    const restartingHere = (lease: HostLeaseSnapshot | null): boolean =>
+      poolOpen &&
+      lease?.status === "restarting-expected" &&
+      lease.hostId === this.fleet.localHostId &&
+      (!this.hasLiveSession(lease.hostId) ||
+        incumbent?.kind !== "computer" ||
+        incumbent.hostId !== lease.hostId);
 
     // A ready fallback can serve while discovery points at another computer.
-    // Its next session loss still gets the serving incumbent's normal hold.
+    // Its next session loss still gets the serving incumbent's normal hold,
+    // when it may go on serving at all (a sandbox picked away from only in
+    // its window, see `mayKeepServing`).
     const heldDuringDiscovery =
       !returning &&
       cause !== "activate" &&
       incumbent?.kind === "computer" &&
       incumbent.hostId !== this.selection.effectiveHostId &&
-      (incumbentLease?.status === "restarting-expected" ||
+      this.mayKeepServing(incumbent.hostId, effective, targetHostId, leases) &&
+      ((incumbentLease?.status === "restarting-expected" &&
+        !restartingHere(incumbentLease)) ||
         (incumbentLease?.status === "connecting" &&
           effective?.status !== "ready"));
     if (heldDuringDiscovery) {
@@ -2572,11 +2641,16 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return incumbent;
     }
 
+    // With the cloud open, a computer that has never served this identity is
+    // starting, not reconnecting: the launch's own computer serves no hold.
     const heldEffective =
-      effective?.status === "restarting-expected" ||
+      (effective?.status === "restarting-expected" &&
+        !restartingHere(effective)) ||
       (effective?.status === "connecting" &&
-        (incumbentLease?.hostId === effective.hostId ||
-          (!this.servedByComputer &&
+        ((incumbentLease?.hostId === effective.hostId &&
+          (this.servedByComputer || !poolOpen)) ||
+          (!poolOpen &&
+            !this.servedByComputer &&
             effective.hostId === this.fleet.localHostId &&
             !this.localEnsureGaveUp)));
     if (
@@ -2597,34 +2671,113 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
 
     if (returning) this.poolAfterLoss = false;
-    const readyHostId =
-      returning || this.failoverRemoteOrder === null
-        ? effective?.status === "ready"
-          ? effective.hostId
-          : null
-        : this.firstReadyComputer(
-            targetHostId,
-            leases,
-            this.failoverRemoteOrder,
-          );
-    if (readyHostId !== null) {
+    const ready = this.readyComputer(
+      effective,
+      incumbent?.kind === "computer" && incumbentLease?.status === "ready"
+        ? incumbent.hostId
+        : null,
+      targetHostId,
+      leases,
+      returning,
+      now,
+    );
+    if (ready !== null) {
       if (
         this.poolAfterLoss &&
         poolOpen &&
-        !this.returnCredited(readyHostId, now)
+        !this.returnCredited(ready.hostId, now)
       ) {
         return POOL_SERVING_PEER;
       }
-      this.returnReady = null;
+      if (!ready.pickWaits) this.returnReady = null;
       this.poolAfterLoss = false;
       this.servedByComputer = true;
-      return { kind: "computer", hostId: readyHostId };
+      return { kind: "computer", hostId: ready.hostId };
     }
 
     this.returnReady = null;
     if (!poolOpen || !this.hasFleetAnswer) return "no-peer";
     if (this.servedByComputer) this.poolAfterLoss = true;
     return POOL_SERVING_PEER;
+  }
+
+  /**
+   * The ready computer that serves, in one order from the first pass: the
+   * effective computer; else the computer serving now, which keeps serving
+   * while a pick connects; else the target, this machine's own computer and
+   * the most recently used ready remote. The cloud serves only when none is
+   * ready.
+   *
+   * A pick that comes back while another computer serves takes over once it
+   * has been `ready` for {@link FAILOVER_CANDIDATE_STABILITY_MS}, and the
+   * other keeps serving until then (`pickWaits`). One just activated serves at
+   * once; so does a departed one, which derivation admitted only after its
+   * own stability window.
+   */
+  private readyComputer(
+    effective: HostLeaseSnapshot | null,
+    incumbentReadyHostId: string | null,
+    targetHostId: string | null,
+    leases: readonly HostLeaseSnapshot[],
+    returning: boolean,
+    now: number,
+  ): { readonly hostId: string; readonly pickWaits: boolean } | null {
+    if (this.activatedHostId !== effective?.hostId) this.activatedHostId = null;
+    const incumbent =
+      incumbentReadyHostId !== null &&
+      this.mayKeepServing(incumbentReadyHostId, effective, targetHostId, leases)
+        ? incumbentReadyHostId
+        : null;
+    if (effective?.status === "ready") {
+      if (
+        incumbent === null ||
+        incumbent === effective.hostId ||
+        returning ||
+        this.activatedHostId === effective.hostId ||
+        this.returnCredited(effective.hostId, now)
+      ) {
+        this.activatedHostId = null;
+        return { hostId: effective.hostId, pickWaits: false };
+      }
+      return { hostId: incumbent, pickWaits: true };
+    }
+    if (incumbent !== null) return { hostId: incumbent, pickWaits: false };
+    const hostId = this.firstReadyComputer(
+      targetHostId,
+      leases,
+      this.failoverRemoteOrder ?? this.mruEffectiveHostIds,
+    );
+    return hostId === null ? null : { hostId, pickWaits: false };
+  }
+
+  /**
+   * Whether the ready computer serving now may go on serving while it is not
+   * the target. Any may that is allowed as a fallback. One that serves only as
+   * the pick (a sandbox) may only while the computer the person picked instead
+   * connects (owner: "The sandbox, until the pick connects"): that pick is the
+   * effective computer, its lease is `connecting`, no dial of it has failed
+   * since, and no computer that may serve by fallback is ready.
+   */
+  private mayKeepServing(
+    hostId: string,
+    effective: HostLeaseSnapshot | null,
+    targetHostId: string | null,
+    leases: readonly HostLeaseSnapshot[],
+  ): boolean {
+    if (hostId === targetHostId || this.allowsAutomaticFallback(hostId)) {
+      return true;
+    }
+    return (
+      effective !== null &&
+      effective.hostId === this.activatedHostId &&
+      effective.status === "connecting" &&
+      !this.activatedPickFailedDial &&
+      this.firstReadyComputer(
+        targetHostId,
+        leases,
+        this.failoverRemoteOrder ?? this.mruEffectiveHostIds,
+      ) === null
+    );
   }
 
   private firstReadyComputer(
@@ -2645,13 +2798,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   }
 
   /**
-   * Whether the effective computer has been `ready` for the whole return
-   * window, starting its clock on the first `ready` pass. A different
-   * computer starts a clock of its own.
+   * Whether the computer has been `ready` without a break for the whole
+   * return window, and marks its clock for the deadline timer.
    */
   private returnCredited(hostId: string, now: number): boolean {
-    const mark = this.returnReady;
-    const since = mark !== null && mark.hostId === hostId ? mark.since : now;
+    const since = this.readySince.get(hostId) ?? now;
     this.returnReady = { hostId, since };
     return now >= since + FAILOVER_CANDIDATE_STABILITY_MS;
   }
@@ -2995,8 +3146,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   }
 
   /**
-   * Maintains {@link usableSince}. Called on every transaction, before
-   * derivation reads it.
+   * Maintains {@link usableSince} and {@link readySince}. Called on every
+   * transaction, before derivation reads them.
    */
   private trackUsability(
     leases: readonly HostLeaseSnapshot[],
@@ -3023,6 +3174,17 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
     for (const hostId of Array.from(this.usableSince.keys())) {
       if (!usable.has(hostId)) this.usableSince.delete(hostId);
+    }
+    const ready = new Set(
+      leases
+        .filter((lease) => lease.status === "ready")
+        .map((lease) => lease.hostId),
+    );
+    for (const hostId of ready) {
+      if (!this.readySince.has(hostId)) this.readySince.set(hostId, now);
+    }
+    for (const hostId of Array.from(this.readySince.keys())) {
+      if (!ready.has(hostId)) this.readySince.delete(hostId);
     }
   }
 
@@ -3166,6 +3328,43 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (parks === undefined) return;
     parks.delete(parkId);
     if (parks.size === 0) attachment.absentParks.delete(hostId);
+  }
+
+  /**
+   * The computers a window holds a connection to so that one coming back is
+   * heard (see `SelectionChange.returnWatchHostIds`). Only a live session
+   * proves a computer back (a phone or browser lease is `ready` only with
+   * one), and a session nobody holds closes after its linger, so a computer
+   * left out here is dialled again only when something else names it.
+   *
+   * Never this machine's own host, which has its own transport, and never an
+   * incompatible one, which no connection makes serveable.
+   */
+  private returnWatchHostIds(
+    selection: SelectionState,
+    leases: readonly HostLeaseSnapshot[],
+  ): readonly string[] {
+    const serving = selection.servingPeer;
+    const watchable = (hostId: string): boolean =>
+      hostId !== this.fleet.localHostId &&
+      !(serving?.kind === "computer" && serving.hostId === hostId) &&
+      this.fleet.hosts.some((host) => host.hostId === hostId) &&
+      this.leaseFor(hostId, leases)?.dead?.reason !== "incompatible";
+    const watched: string[] = [];
+    const target = selection.targetHostId;
+    if (target !== null && watchable(target)) watched.push(target);
+    if (serving?.kind === "computer") return watched;
+    for (const { hostId } of this.fleet.hosts) {
+      if (
+        hostId !== target &&
+        watchable(hostId) &&
+        this.allowsAutomaticFallback(hostId) &&
+        this.leaseFor(hostId, leases)?.status !== "ready"
+      ) {
+        watched.push(hostId);
+      }
+    }
+    return watched;
   }
 
   private allowsAutomaticFallback(hostId: string): boolean {
@@ -3975,13 +4174,14 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       for (const id of chain.slice(chain.indexOf(returning)))
         this.departures.delete(id);
     }
-    const selection: SelectionState =
-      this.departures.size === 0
-        ? derived
-        : {
-            ...derived,
-            departedHostIds: [...this.departures.keys()],
-          };
+    const returnWatchHostIds = this.returnWatchHostIds(derived, leases);
+    const selection: SelectionState = {
+      ...derived,
+      ...(this.departures.size === 0
+        ? {}
+        : { departedHostIds: [...this.departures.keys()] }),
+      ...(returnWatchHostIds.length === 0 ? {} : { returnWatchHostIds }),
+    };
     if (!selectionEquals(selection, this.selection)) {
       const previousEffectiveHostId = this.selection.effectiveHostId;
       this.selection = selection;
@@ -4003,6 +4203,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
             ...selection,
             previousEffectiveHostId,
             servingPeer: selection.servingPeer,
+            previousServingPeer: previous.servingPeer,
             noPeerPresentation: selection.noPeerPresentation,
             cause:
               returning === null ? resolveCause(cause, selection) : "recovery",

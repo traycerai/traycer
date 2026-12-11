@@ -73,6 +73,13 @@ function updateDraftComposer(
   });
 }
 
+function draftSubmission<T>(
+  draft: DraftRange,
+  request: T,
+): T | NonNullable<NonNullable<DraftRange["composer"]>["submission"]> {
+  return draft.composer?.submission ?? request;
+}
+
 export interface FloatingDraftPopoverProps {
   readonly epicId: string;
   /** The published task session's client, also used by the thread list. */
@@ -356,18 +363,18 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
       updateDraftComposer(epicId, current.draftId, { pending: true });
       // Anchor attachment belongs to this save's result. Per-call `mutate`
       // callbacks can be dropped when the observer switches or unmounts.
-      const data = await createThread
-        .mutateAsync({
-          epicId,
-          artifactType,
-          artifactId,
-          content,
-          quotedText: current.quotedText,
-        })
-        .finally(() => {
-          editor.off("transaction", mapSubmittedRange);
-          updateDraftComposer(epicId, current.draftId, { pending: false });
-        });
+      const submission = draftSubmission(current, {
+        epicId,
+        artifactType,
+        artifactId,
+        content,
+        quotedText: current.quotedText,
+      });
+      updateDraftComposer(epicId, current.draftId, { submission });
+      const data = await createThread.mutateAsync(submission).finally(() => {
+        editor.off("transaction", mapSubmittedRange);
+        updateDraftComposer(epicId, current.draftId, { pending: false });
+      });
       // The thread is saved even if decorating the document fails. Retiring
       // this draft first prevents an attachment failure from offering a retry
       // that would create another thread.
@@ -432,6 +439,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
               updateDraftComposer(epicId, ownedDraft.draftId, {
                 content: empty ? null : content,
                 dirty: !empty,
+                submission: undefined,
               });
             },
           }}

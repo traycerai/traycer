@@ -47,6 +47,7 @@ vi.mock(
     >()),
     useArtifactImageOperations: () => ({
       supported: true,
+      client: null,
       prepareBytes,
       prepareRemote,
       commit,
@@ -201,7 +202,7 @@ describe("an image added to an artifact while the task's session is replaced", (
     }).toEqual({
       outgoingImages: 0,
       successorImages: 1,
-      commits: [[ARTIFACT_ID, "op-remote"]],
+      commits: [[null, ARTIFACT_ID, "op-remote", 0]],
       error: null,
     });
   });
@@ -226,7 +227,7 @@ describe("an image added to an artifact while the task's session is replaced", (
       outgoingImages: 0,
       successorImages: 0,
       commits: [],
-      aborts: [[ARTIFACT_ID, "op-remote"]],
+      aborts: [[null, ARTIFACT_ID, "op-remote"]],
       error: "The task moved while the image was uploading. Add it again.",
     });
   });
@@ -266,7 +267,7 @@ describe("an image added to an artifact while the task's session is replaced", (
     }).toEqual({
       outgoingImages: 0,
       successorImages: 1,
-      commits: [[ARTIFACT_ID, "op-remote"]],
+      commits: [[null, ARTIFACT_ID, "op-remote", 0]],
       staleReleases: 1,
       error: null,
     });
@@ -293,7 +294,7 @@ describe("an image added to an artifact while the task's session is replaced", (
       outgoingImages: 0,
       successorImages: 0,
       commits: [],
-      aborts: [[ARTIFACT_ID, "op-remote"]],
+      aborts: [[null, ARTIFACT_ID, "op-remote"]],
       staleReleases: 1,
       error: "The task moved while the image was uploading. Add it again.",
     });
@@ -404,7 +405,7 @@ describe("an image added to an artifact while the task's session is replaced", (
       }).toEqual({
         insertedWhileNotMounted: [],
         inserted: true,
-        commits: [[ARTIFACT_ID, "op-remote"]],
+        commits: [[null, ARTIFACT_ID, "op-remote", 0]],
         aborts: [],
         staleReleases: 1,
         error: null,
@@ -432,7 +433,7 @@ describe("an image added to an artifact while the task's session is replaced", (
       outgoingImages: 0,
       successorImages: 1,
       successorHolds: 1,
-      commits: [[ARTIFACT_ID, "op-remote"]],
+      commits: [[null, ARTIFACT_ID, "op-remote", 0]],
       error: null,
     });
   });
@@ -457,7 +458,7 @@ describe("an image added to an artifact while the task's session is replaced", (
       outgoingImages: 0,
       successorImages: 0,
       commits: [],
-      aborts: [[ARTIFACT_ID, "op-remote"]],
+      aborts: [[null, ARTIFACT_ID, "op-remote"]],
       error: "The task moved while the image was uploading. Add it again.",
     });
   });
@@ -477,7 +478,7 @@ describe("an image added to an artifact while the task's session is replaced", (
     }).toEqual({
       images: 0,
       commits: [],
-      aborts: [[ARTIFACT_ID, "op-remote"]],
+      aborts: [[null, ARTIFACT_ID, "op-remote"]],
       error: "This artifact is not available for editing.",
     });
   });

@@ -577,15 +577,19 @@ export function importedPendingStillSaved(
  * True while a freshly-created epic still has a live (non-terminal) initial-chat
  * handoff. The canvas uses this to render the eager-opened chat optimistically
  * during the epic-snapshot load instead of the skeleton, so the user's first
- * message appears immediately. Scoped by `epicId` only (host/user agnostic)
- * since the canvas renders per-epic.
+ * message appears immediately. Only the current account's handoff counts.
  */
 export function selectHasActiveInitialChatHandoffForEpic(
   state: Pick<InitialChatHandoffStore, "handoffs">,
   epicId: string,
+  userId: string | null,
 ): boolean {
   return Object.values(state.handoffs).some(
-    (handoff) => handoff.epicId === epicId && handoff.status !== "failed",
+    (handoff) =>
+      userId !== null &&
+      handoff.userId === userId &&
+      handoff.epicId === epicId &&
+      handoff.status !== "failed",
   );
 }
 

@@ -82,6 +82,7 @@ import {
 } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 import { claimHostedPaneActivation } from "@/components/epic-canvas/pane-activation";
+import { useChatTileComposing } from "@/components/chat/composer/composer-composition";
 
 export interface StableTileSurfaceHostProps {
   readonly renderRecordBody: (
@@ -192,6 +193,10 @@ function TileSurfaceRecord(props: {
     [instanceId],
   );
   const environment = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  // A read-only session makes the record inert, and an inert ancestor ends
+  // the input method's composition in the message box (Chromium moves focus
+  // out with no blur): the word in it waits as the tile's other swaps do.
+  const composing = useChatTileComposing(instanceId);
   const elementRef = useRef<HTMLDivElement | null>(null);
   // A paint hold (`holdTileSurfacePaint`) is mirrored onto the element as
   // `data-paint-held` outside React: it is taken and released around a
@@ -285,7 +290,9 @@ function TileSurfaceRecord(props: {
     <div
       ref={elementRef}
       aria-hidden={!visible}
-      inert={!visible || environment?.presentation.readOnly === true}
+      inert={
+        !visible || (environment?.presentation.readOnly === true && !composing)
+      }
       className={cn(
         "pointer-events-auto absolute left-0 top-0 overflow-hidden",
         // `visibility: hidden` can leave independently composited descendant

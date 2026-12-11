@@ -669,7 +669,10 @@ describe("DraftImageStore", () => {
   it("puts back an image a crash left set aside, unless a put rewrote it", async () => {
     const aside = image("aside");
     const rewritten = image("rewritten");
-    await openStore(noRoots);
+    const first = await openStore(noRoots);
+    // The first launch's own cleared.json write must land before the crash
+    // leftovers appear, or the reopened store's load deletes its temp file.
+    await first.clearCompleted();
     await writeFile(join(directory, `${aside.hash}.collecting`), aside.bytes);
     await writeFile(join(directory, rewritten.hash), rewritten.bytes);
     await writeFile(

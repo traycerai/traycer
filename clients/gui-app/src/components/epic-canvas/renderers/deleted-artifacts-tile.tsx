@@ -34,6 +34,8 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { KeptFilesSection } from "@/components/epic-canvas/deleted-artifacts/kept-files-section";
 import { useDeletedArtifactKindSupport } from "@/hooks/epic/use-deleted-artifact-kind-support";
 import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts-available";
+import { useComputerNeededFor } from "@/hooks/host/use-computer-needed";
+import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
@@ -256,6 +258,27 @@ export function DeletedArtifactsTile(props: {
 }): ReactNode {
   const hostId = useTabHostId();
   const available = useDeletedArtifactsAvailable(hostId);
+  // Deleted artifacts live on a computer: while Traycer cloud holds the task,
+  // the tile asks nothing and offers to connect one.
+  const computerNeeded = useComputerNeededFor(
+    hostId,
+    "epic.deletedArtifacts.list",
+  );
+
+  if (computerNeeded) {
+    return (
+      <section
+        aria-label="Deleted artifacts"
+        data-testid="deleted-artifacts-tile"
+        className="flex h-full min-h-0 flex-col bg-background"
+      >
+        <DeletedArtifactsHeader />
+        <div className="p-3">
+          <ComputerNeededState testId="deleted-artifacts-computer-needed" />
+        </div>
+      </section>
+    );
+  }
 
   if (!available) {
     return (

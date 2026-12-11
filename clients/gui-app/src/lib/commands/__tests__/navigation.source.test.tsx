@@ -176,10 +176,10 @@ describe("navigationSource", () => {
     }
   });
 
-  it("lists the MCP servers, Skills and Agents pages in the settings sub-page", () => {
+  it("lists the Connectors, Skills and Agents pages in the settings sub-page", () => {
     const items = captureSettingsSubpage("/");
     for (const [id, label] of [
-      ["mcp-servers", "MCP servers"],
+      ["mcp-servers", "Connectors"],
       ["skills", "Skills"],
       ["agents", "Agents"],
     ] as const) {

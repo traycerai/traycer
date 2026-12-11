@@ -1,3 +1,4 @@
+import { useCallback } from "react";
 import {
   queryOptions,
   useQueries,
@@ -20,8 +21,15 @@ import { queryKeys } from "@/lib/query-keys";
 import { withHostQueryErrorBoundary } from "@/lib/query/host-query-error-boundary";
 import {
   hostClientUnavailableError,
+  withComputerNeeded,
+  type HostQueryResult,
   type HostQueryTanstackOptions,
 } from "@/hooks/host/use-host-query";
+import {
+  computerNeededError,
+  isComputerNeeded,
+} from "@/hooks/host/use-computer-needed";
+import { useServedByCloud } from "@/lib/host/serving-decision";
 import {
   useReactiveHostReadiness,
   type ReactiveHostReadiness,
@@ -86,9 +94,7 @@ export interface UseHostQueriesWithCombineOptions<
   TCombinedResult,
 > extends UseHostQueriesOptions<Registry, Method> {
   readonly combine: (
-    results: Array<
-      UseQueryResult<ResponseOfMethod<Registry, Method>, HostRpcError>
-    >,
+    results: Array<HostQueryResult<ResponseOfMethod<Registry, Method>>>,
   ) => TCombinedResult;
 }
 
@@ -105,7 +111,7 @@ export function useHostQueries<
   Method extends keyof Registry & keyof HostRpcRegistry & string,
 >(
   args: UseHostQueriesOptions<Registry, Method>,
-): Array<UseQueryResult<ResponseOfMethod<Registry, Method>, HostRpcError>>;
+): Array<HostQueryResult<ResponseOfMethod<Registry, Method>>>;
 
 export function useHostQueries<
   Registry extends HostRpcRegistry,
@@ -174,9 +180,7 @@ export interface UseHostQueriesWithResponseMapAndCombineOptions<
   TData,
   TCombinedResult,
 > extends UseHostQueriesWithResponseMapOptions<Registry, Method, TData> {
-  readonly combine: (
-    results: Array<UseQueryResult<TData, HostRpcError>>,
-  ) => TCombinedResult;
+  readonly combine: (results: Array<HostQueryResult<TData>>) => TCombinedResult;
 }
 
 /**
@@ -203,7 +207,7 @@ export function useHostQueriesWithResponseMap<
   TData,
 >(
   args: UseHostQueriesWithResponseMapOptions<Registry, Method, TData>,
-): Array<UseQueryResult<TData, HostRpcError>>;
+): Array<HostQueryResult<TData>>;
 
 export function useHostQueriesWithResponseMap<
   Registry extends HostRpcRegistry,
@@ -226,13 +230,59 @@ export function useHostQueriesWithResponseMap<
       ? readiness.hostId
       : null,
   );
-  const queries = args.requests.map((request) =>
-    hostQueryOptions(args, request, readiness, queryClient),
+  const servedByCloud = useServedByCloud();
+  const { requests } = args;
+  const queries = requests.map((request) =>
+    hostQueryOptions(args, request, { readiness, servedByCloud }, queryClient),
   );
-  const useQueriesOptions = hasCombine(args)
-    ? { queries, combine: args.combine }
-    : { queries };
-  return useQueries(useQueriesOptions);
+  const requesterHostId = readiness.hostId;
+  const viewResults = useCallback(
+    (
+      results: Array<UseQueryResult<TData, HostRpcError>>,
+    ): Array<HostQueryResult<TData>> =>
+      results.map((result, index) =>
+        withComputerNeeded(
+          result,
+          isComputerNeeded(
+            requests[index].method,
+            requesterHostId,
+            servedByCloud,
+          ),
+        ),
+      ),
+    [requests, requesterHostId, servedByCloud],
+  );
+  const callerCombine = hasCombine(args) ? args.combine : null;
+  const combine = useCallback(
+    (results: Array<UseQueryResult<TData, HostRpcError>>) =>
+      callerCombine === null ? null : callerCombine(viewResults(results)),
+    [callerCombine, viewResults],
+  );
+  const answer: unknown = useQueries(
+    callerCombine === null ? { queries } : { queries, combine },
+  );
+  // Without a caller's combine the answer is the results themselves, viewed
+  // here rather than through a combine of ours: a combine's answer is
+  // deep-compared, which would read, and so track, every field of every
+  // result.
+  return callerCombine === null && isQueryResultList<TData>(answer)
+    ? viewResults(answer)
+    : answer;
+}
+
+function isQueryResultList<TData>(
+  answer: unknown,
+): answer is Array<UseQueryResult<TData, HostRpcError>> {
+  return Array.isArray(answer);
+}
+
+/**
+ * What a batch's requester is and whether Traycer cloud serves, which decide
+ * whether a request needs a computer this app cannot reach.
+ */
+interface HostQueryRequester {
+  readonly readiness: ReactiveHostReadiness;
+  readonly servedByCloud: boolean;
 }
 
 /** Shared query construction for single-host and fleet observers. */
@@ -243,10 +293,16 @@ export function hostQueryOptions<
 >(
   args: UseHostQueriesWithResponseMapOptions<Registry, Method, TData>,
   request: HostRequestSpec<Registry, Method>,
-  readiness: ReactiveHostReadiness,
+  requester: HostQueryRequester,
   queryClient: QueryClient,
 ) {
   const { client, options, mapResponse } = args;
+  const { readiness } = requester;
+  const computerNeeded = isComputerNeeded(
+    request.method,
+    readiness.hostId,
+    requester.servedByCloud,
+  );
   const conditionPollCoordinator =
     getConditionPollEpisodeCoordinator(queryClient);
   const baseOptions = options ?? {};
@@ -269,6 +325,10 @@ export function hostQueryOptions<
     signal,
   }: QueryFunctionContext): Promise<TData> =>
     withHostQueryErrorBoundary(request.method, async () => {
+      // Refused here as dispatch would refuse it, so nothing is sent.
+      if (computerNeeded) {
+        return Promise.reject<TData>(computerNeededError(request.method));
+      }
       if (client === null) {
         return Promise.reject<TData>(
           hostClientUnavailableError(request.method),
@@ -312,6 +372,8 @@ export function hostQueryOptions<
   return queryOptions<TData, HostRpcError, TData>({
     ...queryOptionsWithoutReservedFields,
     ...tablePollingOptions,
+    // The refusal is lasting until a computer serves, which moves the key.
+    ...(computerNeeded ? { retry: false } : {}),
     // A throw inside a caller-supplied `select` is stored by the observer as
     // `result.error` - the same `HostRpcError`-typed channel the queryFn
     // boundary protects - so it must be normalized too. Mirrors
@@ -335,7 +397,9 @@ export function hostQueryOptions<
     // silently replaced by "always true" the moment a client is bound.
     // Mirrors `useHostQueryWithResponseMap` in `use-host-query.ts`.
     enabled: (query) => {
-      if (client === null || !readiness.canExecute) return false;
+      if (!computerNeeded && (client === null || !readiness.canExecute)) {
+        return false;
+      }
       const callerEnabled = options?.enabled;
       return typeof callerEnabled === "function"
         ? callerEnabled(query)

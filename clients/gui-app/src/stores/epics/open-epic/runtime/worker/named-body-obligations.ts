@@ -42,10 +42,30 @@ import {
 export type BodyProof = Pick<BodyTarget, "attachment" | "docGuid">;
 
 export interface OwedRendererEdit {
+  readonly bindDeviceCopy?: (cut: RendererBodyCutRef) => void;
   readonly cut?: RendererBodyCutRef | undefined;
   readonly source: BodyProof;
   readonly sequence: number;
   readonly update: Uint8Array;
+}
+
+/** A renderer edit an earlier run of the app owed and kept on the device. */
+export interface RestoredRendererEdit {
+  readonly bindDeviceCopy?: (cut: RendererBodyCutRef) => void;
+  readonly source: BodyProof;
+  readonly basis: RendererBodyBasis;
+  readonly update: Uint8Array;
+}
+
+/** Edits restored into a room, and whether an install places them. */
+export interface RestoredBodyEdits {
+  /** Each edit's cut, or null for one this binding cannot owe. */
+  readonly cuts: readonly (RendererBodyCutRef | null)[];
+  /**
+   * True once one of the room's installs has staged every one of them; false
+   * when the room ends, or an edit is retired, before that.
+   */
+  readonly placed: Promise<boolean>;
 }
 
 export interface StagedBodySettlement {
@@ -100,6 +120,12 @@ interface RendererEdit extends OwedRendererEdit {
   inFlight: boolean;
   workerAttachment: AttachmentId | null;
   dirtyRevision: number | null;
+}
+
+/** Restored edits waiting for an install to stage them. */
+interface Placement {
+  readonly unstaged: Set<RendererEdit>;
+  readonly settle: (placed: boolean) => void;
 }
 
 interface AcknowledgedEdit {
@@ -244,6 +270,8 @@ interface Room {
    * record for that work until an install succeeds or the binding ends.
    */
   reportedUnreadable: string | null;
+  /** Restored edits this room's installs have still to stage. */
+  placements: Placement[];
 }
 
 type InstallSeed = NonNullable<Materialize["update"]>;
@@ -687,6 +715,10 @@ export function createNamedBodyObligations(options: Options) {
               held === undefined
                 ? null
                 : reader.capture(docGuid, sequence, held.basis, held.update),
+            readHeld: () =>
+              held === undefined
+                ? null
+                : { docGuid, basis: held.basis, update: held.update },
             isOwed: () => held !== undefined,
             state: (): RendererBodyCutState => {
               if (held === undefined) return "retired";
@@ -728,7 +760,10 @@ export function createNamedBodyObligations(options: Options) {
       workerAttachment: null,
       dirtyRevision: null,
     });
-    if (cut !== undefined) publishCut({ kind: "owed", cut });
+    if (cut !== undefined) {
+      edit.bindDeviceCopy?.(cut);
+      publishCut({ kind: "owed", cut });
+    }
     return cut;
   }
 
@@ -820,6 +855,17 @@ export function createNamedBodyObligations(options: Options) {
     const edit = room.edits.get(sequence);
     if (edit === undefined) return false;
     room.edits.delete(sequence);
+    // A restored edit retired before any install staged it was not placed.
+    for (const placement of room.placements.filter((at) =>
+      at.unstaged.has(edit),
+    )) {
+      endPlacement(room, placement, false);
+      if (!room.displayed && !room.placements.length && room.holders.size) {
+        // Retry the readable first seed after the unplaced edits are withdrawn.
+        room.cursor++;
+        drive(room);
+      }
+    }
     edit.releaseCut?.();
     options.docs.settleCutBasis(room.key, room.edits.size === 0);
     if (edit.cut !== undefined) publishCut({ kind: "covered", cut: edit.cut });
@@ -1035,6 +1081,7 @@ export function createNamedBodyObligations(options: Options) {
       sameProof(frame.source, target),
     );
     room.displayed = target;
+    let rendererTail: readonly RendererEdit[] = [];
     try {
       const edits = [...room.edits.values()];
       const archived = new Set(
@@ -1050,7 +1097,7 @@ export function createNamedBodyObligations(options: Options) {
             .map((edit) => edit.sequence),
         ),
       );
-      const rendererTail = edits.filter(
+      rendererTail = edits.filter(
         (edit) => edit.cut !== undefined || edit.dirtyRevision === null,
       );
       const sourceAttachments = new Set(
@@ -1112,6 +1159,7 @@ export function createNamedBodyObligations(options: Options) {
     }
     room.unreadable = null;
     reportUnreadable(room, null);
+    stagePlacements(room, rendererTail);
     for (const frame of seed.awarenessFrames)
       options.docs.applyRemoteAwareness(room.key, frame);
     for (const frame of frames) {
@@ -1193,6 +1241,7 @@ export function createNamedBodyObligations(options: Options) {
     // The binding's fence ends the registry's record for this report.
     room.reportedUnreadable = null;
     room.cursor += 1;
+    endPlacements(room);
     settleAcquires(room, terminal ? "unavailable" : "awaiting-seed");
     dropDisplay(room);
     if (terminal || (!continuing && room.holders.size === 0))
@@ -1326,6 +1375,92 @@ export function createNamedBodyObligations(options: Options) {
     };
   }
 
+  function roomFor(key: string): Room {
+    const existing = rooms.get(key);
+    if (existing !== undefined) return existing;
+    const room: Room = {
+      key,
+      holders: new Set(),
+      edits: new Map(),
+      submissions: new Map(),
+      acquires: new Set(),
+      desired: options.readProof(key),
+      displayed: null,
+      hold: null,
+      adoptedHold: null,
+      ending: null,
+      attempt: null,
+      pending: null,
+      installing: null,
+      transferRevision: null,
+      cursor: 0,
+      attempted: -1,
+      rank: ++rank,
+      linger: null,
+      retained: false,
+      unreadable: null,
+      reportedUnreadable: null,
+      placements: [],
+    };
+    rooms.set(key, room);
+    return room;
+  }
+
+  function endPlacement(room: Room, placement: Placement, placed: boolean) {
+    const at = room.placements.indexOf(placement);
+    if (at < 0) return;
+    room.placements.splice(at, 1);
+    placement.settle(placed);
+  }
+
+  /** An install staged `edits`: the restored ones among them are placed. */
+  function stagePlacements(room: Room, edits: readonly RendererEdit[]): void {
+    for (const placement of [...room.placements]) {
+      for (const edit of edits) placement.unstaged.delete(edit);
+      if (placement.unstaged.size === 0) endPlacement(room, placement, true);
+    }
+  }
+
+  /** The room ends: no install of it places the restored edits it held. */
+  function endPlacements(room: Room): void {
+    for (const placement of [...room.placements])
+      endPlacement(room, placement, false);
+  }
+
+  /**
+   * Owes `edits` again in this binding, kept from an earlier run of the app:
+   * each is an unsent renderer edit with its own basis, the original update,
+   * so placing it again changes nothing. A body already shown installs again
+   * to stage them; one not shown yet stages them in its first install.
+   */
+  function restore(
+    key: string,
+    edits: readonly RestoredRendererEdit[],
+  ): RestoredBodyEdits {
+    if (!active || !attached || !workerAlive)
+      return {
+        cuts: edits.map(() => null),
+        placed: Promise.resolve(false),
+      };
+    const room = roomFor(key);
+    const remembered: RendererEdit[] = [];
+    const cuts = edits.map((edit) => {
+      const sequence = options.nextSequence();
+      const cut = rememberEdit(room, { ...edit, sequence }, edit.basis, false);
+      const at = room.edits.get(sequence);
+      if (at !== undefined) remembered.push(at);
+      return cut ?? null;
+    });
+    workChanged();
+    if (remembered.length === 0)
+      return { cuts, placed: Promise.resolve(false) };
+    const { promise, resolve } = Promise.withResolvers<boolean>();
+    room.placements.push({ unstaged: new Set(remembered), settle: resolve });
+    if (room.displayed !== null) room.cursor += 1;
+    drive(room);
+    return { cuts, placed: promise };
+  }
+
   async function acquire(
     key: string,
     retention: ArtifactBodyRetention,
@@ -1333,34 +1468,7 @@ export function createNamedBodyObligations(options: Options) {
   ): Promise<ArtifactBodyGrant> {
     if (!active || !attached)
       return { kind: "unavailable", reason: "body binding ended" };
-    let room = rooms.get(key);
-    if (room === undefined) {
-      room = {
-        key,
-        holders: new Set(),
-        edits: new Map(),
-        submissions: new Map(),
-        acquires: new Set(),
-        desired: options.readProof(key),
-        displayed: null,
-        hold: null,
-        adoptedHold: null,
-        ending: null,
-        attempt: null,
-        pending: null,
-        installing: null,
-        transferRevision: null,
-        cursor: 0,
-        attempted: -1,
-        rank: ++rank,
-        linger: null,
-        retained: false,
-        unreadable: null,
-        reportedUnreadable: null,
-      };
-      rooms.set(key, room);
-    }
-    const held = room;
+    const held = roomFor(key);
     let resolveGrant:
       | ((grant: "granted" | "awaiting-seed" | "unavailable") => void)
       | null = null;
@@ -1477,6 +1585,7 @@ export function createNamedBodyObligations(options: Options) {
 
   return {
     acquire,
+    restore,
     retainMountedBody(
       key: string,
     ): { target: BodyTarget; release: () => void } | null {
@@ -1693,6 +1802,7 @@ export function createNamedBodyObligations(options: Options) {
       for (const room of rooms.values()) {
         cancelLinger(room);
         room.attempt = null;
+        endPlacements(room);
         settleAcquires(room, "unavailable");
       }
       publishBindingProgress();
@@ -1751,6 +1861,7 @@ export function createNamedBodyObligations(options: Options) {
       for (const room of rooms.values()) {
         cancelLinger(room);
         room.attempt = null;
+        endPlacements(room);
         room.hold = null;
         room.ending = null;
         room.desired = null;

@@ -1,0 +1,500 @@
+/* oxlint-disable react/only-export-components -- a test module, which fast refresh never loads */
+/**
+ * The sandbox row operation suites' mocks, per-test reset and helpers. Import
+ * it before anything it mocks.
+ */
+import { useStoppedSandboxSendReceiptStore } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
+import { afterEach, beforeEach, expect, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import type { HostSandboxState } from "@traycer/protocol/host/host-status";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type { SandboxLifecycleVerbFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
+import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { SandboxDetailsDrawerHost } from "@/components/hosts/sandbox-details-drawer";
+import { SandboxRowActions } from "@/components/settings/panels/sandbox-row-actions";
+import {
+  createFakeSandboxBinding,
+  type FakeSandboxBinding,
+} from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
+import type { SandboxRowVerb } from "@/hooks/sandboxes/use-sandbox-operation";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { closeSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import { resetHostDirectoryRows } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import {
+  SandboxBillingRuntime,
+  type SandboxBillingEnvironmentAnswer,
+} from "@/hooks/sandboxes/__tests__/sandbox-billing-runtime-fixture";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
+import { dropLibraryStylesheets } from "@/__tests__/drop-library-stylesheets";
+import { HostRuntimeContext } from "@/lib/host";
+
+const mocks = vi.hoisted(() => ({
+  binding: null as FakeSandboxBinding | null,
+  entry: null as RemoteHostDirectoryEntry | null,
+  configuration: { kind: "personal" } as SandboxPageConfiguration | null,
+  environmentRole: "admin" as "admin" | "editor" | "viewer" | null,
+  environmentListLoading: false,
+  environmentListFailed: false,
+}));
+export { mocks };
+const environmentListClientHosts: number[] = [];
+export let billingBinding: HostRuntimeBinding<HostRpcRegistry> | null = null;
+vi.mock("@/lib/host/fleet-refresh", () => ({ requestFleetRefresh: vi.fn() }));
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+}));
+vi.mock("@/lib/auth-error-toast", () => ({ toastFromAuthError: vi.fn() }));
+vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
+vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
+vi.mock("@/hooks/host/use-composer-surface-host-pin", () => ({
+  useComposerSurfaceHostKey: () => "landing:row-operation",
+}));
+vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
+  useSystemTabModalActions: () => ({ close: vi.fn() }),
+}));
+vi.mock("@/components/composer/use-staged-sandbox-send", () => ({
+  useStagedSandboxRunner: () => vi.fn(),
+  startStagedTerminal: vi.fn(),
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-session-report", () => ({
+  useSandboxSessionReport: () => ({
+    report: { kind: "unknown" },
+    failed: false,
+  }),
+  useSandboxRowSessionReport: () => ({
+    report: { kind: "unknown" },
+    failed: false,
+    resumePending: false,
+  }),
+}));
+vi.mock("@/components/host/host-restart-sessions", () => ({
+  KnownHostSessionsList: () => null,
+}));
+vi.mock(
+  "@/hooks/sandboxes/use-sandbox-configurations",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/sandboxes/use-sandbox-configurations")
+      >();
+    return {
+      ...actual,
+      useSandboxConfigurations: () => ({
+        configurations:
+          mocks.configuration === null
+            ? [{ kind: "personal" as const }]
+            : [{ kind: "personal" as const }, mocks.configuration],
+        teamEnvironmentIds: new Set(
+          mocks.configuration?.kind === "team" &&
+            mocks.configuration.environmentId !== null
+            ? [mocks.configuration.environmentId]
+            : [],
+        ),
+        complete: true,
+        personalEnvironmentId:
+          mocks.configuration?.kind === "personal" ? "env-personal" : null,
+      }),
+      useSandboxWakeString: () => null,
+    };
+  },
+);
+vi.mock("@/hooks/sandboxes/use-sandbox-costs-query", () => ({
+  useSandboxCosts: () => ({ data: undefined }),
+}));
+vi.mock("@/hooks/auth/use-auth-user-query", () => ({
+  useAuthUser: () => ({ data: null }),
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
+  useSandboxCatalogue: () => ({ data: undefined }),
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-runway-warning", () => ({
+  useSandboxRunwayWarning: () => ({ kind: "none" }),
+}));
+vi.mock("@/hooks/sandboxes/use-refresh-sandbox-costs", () => ({
+  useRefreshSandboxCosts: () => undefined,
+  useSandboxCostsObserver: () => undefined,
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-egress-events", () => ({
+  useSandboxEgressEvents: () => [],
+}));
+vi.mock("@/hooks/host/use-host-supports-method", () => ({
+  useHostSupportsMethod: () => false,
+  useHostMethodSupport: () => false,
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-grants-query", () => ({
+  useSandboxGrants: () => ({ data: undefined }),
+}));
+vi.mock(
+  "@/hooks/sandboxes/use-sandbox-repair-guest-configuration-mutation",
+  () => ({
+    useSandboxRepairGuestConfiguration: () => ({
+      isPending: false,
+      mutate: vi.fn(),
+    }),
+    useSandboxRepairGuestConfigurationOnHost: () => ({
+      isPending: false,
+      mutate: vi.fn(),
+    }),
+    useSandboxRepairGuestSetupOnHost: () => ({
+      isPending: false,
+      mutate: vi.fn(),
+    }),
+    useSandboxRetryApplyingSupported: () => false,
+    useSandboxGuestSetupRepairSupported: () => false,
+    useSandboxSettingsOperation: () => null,
+  }),
+);
+vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
+  useTabHostId: () => "host-sbx-1",
+}));
+vi.mock("@/hooks/host/use-host-directory-entry", () => ({
+  useHostDirectoryEntry: () => mocks.entry,
+}));
+
+beforeEach(() => {
+  dropLibraryStylesheets();
+  environmentListClientHosts.length = 0;
+  billingBinding = null;
+  mocks.binding = createFakeSandboxBinding();
+  mocks.entry = null;
+  useStoppedSandboxSendReceiptStore.setState({ receipts: {}, strips: {} });
+  mocks.configuration = { kind: "personal" };
+  mocks.environmentRole = "admin";
+  mocks.environmentListLoading = false;
+  mocks.environmentListFailed = false;
+  useAuthStore.setState({
+    status: "signed-in",
+    profile: { userId: "u1", userName: "Ada", email: "ada@example.test" },
+    contextMetadata: { userId: "u1", username: "ada" },
+  });
+});
+afterEach(() => {
+  cleanup();
+  resetHostDirectoryRows();
+  environmentListClientHosts.length = 0;
+  closeSandboxDetails();
+  useAuthStore.setState({
+    status: "signed-out",
+    contextMetadata: null,
+    profile: null,
+  });
+});
+
+interface VerbCase {
+  readonly verb: SandboxRowVerb;
+  readonly label: string;
+  readonly pending: string;
+  readonly reference: string;
+  readonly initial: HostSandboxState;
+  readonly reached: HostSandboxState;
+}
+export const SUSPEND_CASE: VerbCase = {
+  verb: "suspend",
+  label: "Suspend",
+  pending: "Suspending · pending",
+  reference: "SBX-0601",
+  initial: "awake",
+  reached: "suspended",
+};
+export const CASES: readonly VerbCase[] = [
+  {
+    verb: "start",
+    label: "Start",
+    pending: "Starting · pending",
+    reference: "SBX-0508",
+    initial: "stopped",
+    reached: "awake",
+  },
+  {
+    verb: "resume",
+    label: "Resume",
+    pending: "Resuming · pending",
+    reference: "SBX-0507",
+    initial: "suspended",
+    reached: "awake",
+  },
+  SUSPEND_CASE,
+  {
+    verb: "stop",
+    label: "Stop",
+    pending: "Stopping · pending",
+    reference: "SBX-0701",
+    initial: "awake",
+    reached: "stopped",
+  },
+  {
+    verb: "destroy",
+    label: "Destroy",
+    pending: "Destroying · pending",
+    reference: "SBX-0801",
+    initial: "awake",
+    reached: "destroyed",
+  },
+];
+const stopCase = CASES.find((entry) => entry.verb === "stop");
+if (stopCase === undefined) throw new Error("Expected the Stop case");
+export const STOP_CASE: VerbCase = stopCase;
+export const FROZEN_DESTROY_CASE: VerbCase = {
+  verb: "destroy",
+  label: "Destroy",
+  pending: "Destroying · pending",
+  reference: "SBX-0801",
+  initial: "suspended",
+  reached: "destroyed",
+};
+
+export const LISTED_UNDER: SandboxPageConfiguration = { kind: "personal" };
+
+function Rows(): ReactNode {
+  const list = useSandboxList();
+  return list.data?.sandboxes.map((summary) => (
+    <section key={summary.id} aria-label={summary.displayName}>
+      <SandboxRowActions
+        summary={summary}
+        configuration={LISTED_UNDER}
+        credits={mocks.configuration}
+        unreachable={false}
+        frozenOffersAddCredits={false}
+        settingsFailed={false}
+      />
+    </section>
+  ));
+}
+
+function billingEnvironmentAnswer(): SandboxBillingEnvironmentAnswer {
+  if (mocks.environmentListLoading) return { kind: "loading" };
+  if (mocks.environmentListFailed) return { kind: "failed" };
+  if (mocks.environmentRole === null) return { kind: "loading" };
+  return { kind: "ready", role: mocks.environmentRole };
+}
+
+export async function renderWithRunnerHost(
+  children: ReactNode,
+  client: QueryClient,
+) {
+  // A press is made on the sign-in current when it is pressed, and ends once
+  // another begins: the runtime's service must have signed the user in first.
+  await waitFor(() =>
+    expect(billingBinding?.auth.chosenSignIn().userId).toBe(
+      AUTHENTICATED_USER_FIXTURE_ID,
+    ),
+  );
+  const binding = billingBinding;
+  if (binding === null) {
+    throw new Error("The billing runtime binding was not prepared");
+  }
+  return render(
+    <RunnerHostProvider runnerHost={createFakeRunnerHost({})}>
+      <HostRuntimeContext.Provider value={binding}>
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      </HostRuntimeContext.Provider>
+    </RunnerHostProvider>,
+  );
+}
+
+export function setup(
+  testCase: VerbCase,
+  overrides: Partial<SandboxSummary> | null,
+) {
+  const binding = mocks.binding;
+  if (binding === null) throw new Error("Expected the signed-in binding");
+  if (mocks.configuration?.kind === "team") {
+    binding.auth.getTeamEnvironment.mockResolvedValue({
+      kind: "ok",
+      environmentId: mocks.configuration.environmentId ?? "env-acme",
+    });
+  }
+  const answer = Promise.withResolvers<SandboxLifecycleVerbFetchResult>();
+  binding.auth.runSandboxVerb.mockReturnValue(answer.promise);
+  binding.auth.destroySandbox.mockReturnValue(answer.promise);
+  let environmentId: string | null = null;
+  if (mocks.configuration?.kind === "personal") {
+    environmentId = "env-personal";
+  } else if (mocks.configuration?.kind === "team") {
+    environmentId = mocks.configuration.environmentId;
+  }
+  const main = sandboxSummaryFixture({
+    id: "sbx-build",
+    displayName: "build-box",
+    state: testCase.initial,
+    environmentId,
+    ...(overrides ?? {}),
+  });
+  const other = sandboxSummaryFixture({
+    id: "sbx-other",
+    displayName: "other-box",
+    hostId: "host-other",
+  });
+  binding.auth.listSandboxes.mockResolvedValue({
+    kind: "ok",
+    response: { sandboxes: [main, other] },
+  });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  render(
+    <SandboxBillingRuntime
+      answer={billingEnvironmentAnswer()}
+      hostId="billing-host"
+      environmentId={
+        mocks.configuration?.kind === "team"
+          ? (mocks.configuration.environmentId ?? "env-acme")
+          : "env-acme"
+      }
+      queryClient={client}
+      onBinding={(runtimeBinding: HostRuntimeBinding<HostRpcRegistry>) => {
+        billingBinding = runtimeBinding;
+        const fakeBinding = mocks.binding;
+        if (fakeBinding === null) {
+          throw new Error("the fake AuthService answers were not prepared");
+        }
+        vi.spyOn(runtimeBinding.auth, "getTeamEnvironment").mockImplementation(
+          (teamId) => fakeBinding.auth.getTeamEnvironment(teamId),
+        );
+        vi.spyOn(runtimeBinding.auth, "listSandboxes").mockImplementation(() =>
+          fakeBinding.auth.listSandboxes(),
+        );
+        vi.spyOn(runtimeBinding.auth, "runSandboxVerb").mockImplementation(
+          (sandboxId, verb, gesture, timeoutMs) =>
+            fakeBinding.auth.runSandboxVerb(
+              sandboxId,
+              verb,
+              gesture,
+              timeoutMs,
+            ),
+        );
+        vi.spyOn(runtimeBinding.auth, "destroySandbox").mockImplementation(
+          (sandboxId, onlyIfIdle) =>
+            fakeBinding.auth.destroySandbox(sandboxId, onlyIfIdle),
+        );
+      }}
+      onEnvironmentListRead={() => {
+        environmentListClientHosts.push(1);
+      }}
+    >
+      <Rows />
+      <SandboxDetailsDrawerHost />
+    </SandboxBillingRuntime>,
+  );
+  return { answer, binding, client, main, other };
+}
+
+export async function waitForEnvironmentList(
+  client: QueryClient,
+  result: "success" | "error" | null,
+): Promise<void> {
+  await waitFor(
+    () => {
+      expect(environmentListClientHosts.length).toBeGreaterThan(0);
+      if (result !== null) {
+        expect(
+          client
+            .getQueryCache()
+            .getAll()
+            .some(
+              (query) =>
+                query.queryKey.includes("environment.list") &&
+                query.state.status === result,
+            ),
+        ).toBe(true);
+      }
+    },
+    {
+      onTimeout: (error) => {
+        const queries = client
+          .getQueryCache()
+          .getAll()
+          .map((query) => {
+            const data = query.state.data;
+            const kind =
+              typeof data === "object" && data !== null && "kind" in data
+                ? data.kind
+                : undefined;
+            return {
+              queryKey: query.queryKey.map((part) =>
+                typeof part === "object" && part !== null
+                  ? Object.keys(part)
+                  : part,
+              ),
+              status: query.state.status,
+              fetchStatus: query.state.fetchStatus,
+              kind,
+            };
+          });
+        error.message += `\nQuery state: ${JSON.stringify({ queries, environmentListClientHosts })}`;
+        return error;
+      },
+    },
+  );
+}
+
+export async function press(testCase: VerbCase): Promise<HTMLElement> {
+  const row = await screen.findByRole("region", { name: "build-box" });
+  if (testCase.verb === "stop" || testCase.verb === "destroy") {
+    await userEvent.click(
+      within(row).getByRole("button", { name: "More actions for build-box" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: testCase.label }),
+    );
+  } else {
+    await userEvent.click(
+      within(row).getByRole("button", { name: testCase.label }),
+    );
+  }
+  if (
+    testCase.verb === "suspend" ||
+    testCase.verb === "stop" ||
+    testCase.verb === "destroy"
+  ) {
+    const dialog = screen.getByRole("dialog");
+    if (testCase.verb === "destroy") {
+      await userEvent.type(
+        within(dialog).getByRole("textbox", {
+          name: "Type the name to confirm",
+        }),
+        "build-box",
+      );
+    }
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: testCase.label }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+  }
+  return row;
+}
+
+/** Presses Copy diagnostics in the open Details and answers what it copied. */
+export async function copiedDiagnostics(): Promise<string> {
+  const writeText = vi.fn((_text: string) => Promise.resolve());
+  const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+  try {
+    fireEvent.click(screen.getByTestId("sandbox-details-export"));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+  } finally {
+    if (original === undefined) Reflect.deleteProperty(navigator, "clipboard");
+    else Object.defineProperty(navigator, "clipboard", original);
+  }
+  return writeText.mock.calls[0]?.[0] ?? "";
+}

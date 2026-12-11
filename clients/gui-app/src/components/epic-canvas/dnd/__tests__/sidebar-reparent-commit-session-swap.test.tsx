@@ -27,7 +27,7 @@ vi.mock("sonner", async (importOriginal) => {
 
 /** The notice for a write whose answer never came back. */
 const NO_REPLY_NOTICE =
-  "No reply came back from the Traycer host, so this may or may not have gone through.";
+  "No reply came back, so this may or may not have gone through.";
 
 interface PendingMove {
   readonly session: OpenedStoreForTest;

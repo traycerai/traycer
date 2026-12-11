@@ -263,8 +263,16 @@ function ArchivedBotRow(props: {
   );
 }
 
-/** The room a bot row's text leaves for its gear, and its + when it has one. */
-function botControlsInset(startsThreads: boolean, revealed: boolean): string {
+/**
+ * The room a bot row's text leaves for its gear, and its + when it has one:
+ * in the phone's drawer, finger-sized controls.
+ */
+function botControlsInset(
+  startsThreads: boolean,
+  revealed: boolean,
+  inDrawer: boolean,
+): string {
+  if (inDrawer) return startsThreads ? "pe-24" : "pe-12";
   if (revealed) return startsThreads ? "pe-14" : "pe-7";
   return startsThreads
     ? "group-focus-within/bot:pe-14 group-hover/bot:pe-14"
@@ -418,7 +426,7 @@ function TaskBotRow(props: {
         className={cn(
           "flex min-w-0 flex-1 flex-col gap-px",
           // A row that offers no New thread keeps no room for one.
-          botControlsInset(offersThread, controlsShown),
+          botControlsInset(offersThread, controlsShown, revealed),
         )}
       >
         <div className="flex min-w-0 items-center gap-1.5">
@@ -488,7 +496,7 @@ function TaskBotRow(props: {
             <Button
               type="button"
               variant="secondary"
-              size="icon-xs"
+              size={revealed ? "icon-sm-touch" : "icon-xs"}
               aria-label="New thread"
               onClick={(event) => {
                 event.stopPropagation();
@@ -581,6 +589,7 @@ function TaskThreadRow(props: {
   });
   const inFront = useInFrontOnCanvas([thread.chat.id]);
   const powers = useChatPowers(thread.chat.id, thread.chat.hostId);
+  const inDrawer = useTaskPanelDrawerClose() !== null;
   const {
     setNodeRef: dragRef,
     onPointerDown,
@@ -603,8 +612,7 @@ function TaskThreadRow(props: {
         className={cn(THREAD_ROW_CLASS, "text-foreground/75")}
       >
         <Lock className="size-3 shrink-0" aria-hidden />
-        <span className="min-w-0 flex-1 truncate">{title}</span>
-        <span className="sr-only">{CHAT_POWERS_ROW_LINE[powers]}</span>
+        <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
         <ReportIssueAction
           context={SET_ASIDE_REPORT_CONTEXT}
           presentation="icon"
@@ -636,13 +644,42 @@ function TaskThreadRow(props: {
       {powers === "full" ? null : (
         <Lock className="size-3 shrink-0" aria-hidden />
       )}
-      <span className="min-w-0 flex-1 truncate">{title}</span>
-      {powers === "full" ? null : (
-        <span className="sr-only">{CHAT_POWERS_ROW_LINE[powers]}</span>
-      )}
+      <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
       {thread.working ? <WorkingDots /> : null}
       {thread.needsYou ? <PanelNeedsYouDot /> : null}
     </button>
+  );
+}
+
+/**
+ * A thread row's title, and why it is read-only or set aside. The reason is
+ * read out everywhere and shown under the title where there is no hover, in
+ * the phone's drawer.
+ */
+function ThreadRowTitle(props: {
+  readonly title: string;
+  readonly powers: ChatPowers;
+  readonly shown: boolean;
+}): ReactNode {
+  const { powers } = props;
+  if (powers === "full") {
+    return <span className="min-w-0 flex-1 truncate">{props.title}</span>;
+  }
+  if (!props.shown) {
+    return (
+      <>
+        <span className="min-w-0 flex-1 truncate">{props.title}</span>
+        <span className="sr-only">{CHAT_POWERS_ROW_LINE[powers]}</span>
+      </>
+    );
+  }
+  return (
+    <span className="flex min-w-0 flex-1 flex-col">
+      <span className="truncate">{props.title}</span>
+      <span className="truncate font-normal text-muted-foreground">
+        {CHAT_POWERS_ROW_LINE[powers]}
+      </span>
+    </span>
   );
 }
 
@@ -651,7 +688,7 @@ function TaskThreadRow(props: {
  * starts at the bot's row, each later one runs on from the thread above.
  */
 const THREAD_ROW_CLASS =
-  "relative ms-3 flex min-h-7 min-w-0 items-center gap-2 rounded-md px-2 py-0.5 text-start text-ui-xs outline-none before:pointer-events-none before:absolute before:-start-3 before:-top-4 before:h-[calc(50%+1rem)] before:w-2.25 before:rounded-es-md before:border-s-[1.5px] before:border-b-[1.5px] before:border-border first:before:-top-0.75 first:before:h-[calc(50%+0.1875rem)]";
+  "relative ms-3 flex min-h-7 min-w-0 pointer-coarse:min-h-11 items-center gap-2 rounded-md px-2 py-0.5 text-start text-ui-xs outline-none before:pointer-events-none before:absolute before:-start-3 before:-top-4 before:h-[calc(50%+1rem)] before:w-2.25 before:rounded-es-md before:border-s-[1.5px] before:border-b-[1.5px] before:border-border first:before:-top-0.75 first:before:h-[calc(50%+0.1875rem)]";
 
 /**
  * A bot row's second line: why it is read-only or set aside while the task's

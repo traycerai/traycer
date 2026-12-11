@@ -1,3 +1,4 @@
+import { mountWriteGateFleet } from "@/lib/host/test-support/write-gate-fleet";
 import { useEpicTabDisplayTitle } from "@/lib/epic-selectors";
 import {
   chatRecordRefsForNewViewer,
@@ -1177,6 +1178,55 @@ describe("<TabStrip />", () => {
       screen.getByTestId(`tab-item-${TERMINAL_TAB.instanceId}`),
     );
     expect(screen.getByRole("menuitem", { name: "Edit Title" })).not.toBeNull();
+  });
+
+  function openChatTabTitleMenu(): HTMLElement | Promise<HTMLElement> {
+    renderTabStripForTab(
+      CHAT_TAB,
+      {
+        onClose: () => undefined,
+        onPromotePreview: () => undefined,
+        onOpenBlankTab: () => undefined,
+        onSplit: undefined,
+      },
+      [],
+    );
+    fireEvent.contextMenu(
+      screen.getByTestId(`tab-item-${CHAT_TAB.instanceId}`),
+    );
+    return screen.findByRole("menuitem", { name: "Edit Title" });
+  }
+
+  it("opens no title editor for a chat tab on Traycer cloud when the tab's computer is off", async () => {
+    mountWriteGateFleet({
+      servedBy: "cloud",
+      computers: { [CHAT_TAB.hostId]: "offline" },
+    });
+    const edit = await openChatTabTitleMenu();
+
+    expect(edit.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(edit);
+    fireEvent.doubleClick(
+      screen.getByTestId(`tab-item-${CHAT_TAB.instanceId}`),
+    );
+    expect(
+      screen.queryByTestId(`tab-title-input-${CHAT_TAB.instanceId}`),
+    ).toBeNull();
+  });
+
+  it("opens the title editor for a chat tab on Traycer cloud when the tab's team computer is up and not dialed", async () => {
+    mountWriteGateFleet({
+      servedBy: "cloud",
+      computers: {},
+      teamComputers: { [CHAT_TAB.hostId]: "connecting" },
+    });
+    const edit = await openChatTabTitleMenu();
+
+    expect(edit.getAttribute("aria-disabled")).not.toBe("true");
+    fireEvent.click(edit);
+    expect(
+      await screen.findByTestId(`tab-title-input-${CHAT_TAB.instanceId}`),
+    ).toBeTruthy();
   });
 
   it("keeps occupied artifact Edit Title visible-disabled while a sibling can still enter rename", async () => {

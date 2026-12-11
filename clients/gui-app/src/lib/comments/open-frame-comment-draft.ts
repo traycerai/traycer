@@ -1,4 +1,5 @@
 import { frameLocator } from "@/components/canvas-artifact/canvas-structure-identity";
+import { shallow } from "zustand/shallow";
 import type { QueryClient } from "@tanstack/react-query";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { readCanvasBoardDocument } from "@/components/canvas-artifact/canvas-board-document";
@@ -29,6 +30,16 @@ function matchesDraft(
     current.selection.boardPath === selection.boardPath &&
     current.selection.element.marker === selection.element.marker &&
     current.selection.element.tid === selection.element.tid
+  );
+}
+
+function sameCommentAnchor(
+  draft: AnchoredCommentDraft,
+  target: Pick<AnchoredCommentDraft, "anchor" | "quotedText">,
+): boolean {
+  return (
+    draft.quotedText === target.quotedText &&
+    shallow(draft.anchor, target.anchor)
   );
 }
 
@@ -92,12 +103,16 @@ export async function openFrameCommentDraft(args: {
   const current = store.byEpicId[args.epicId];
   const kept = matchesDraft(current, args.tileId, selection);
   if (!yieldOpenDraft(args.epicId, kept)) return null;
-  const draft = {
+  store.setDraft(args.epicId, {
     draftId: kept ? current.draftId : crypto.randomUUID(),
     tileId: args.tileId,
     artifactId: selection.artifactId,
     artifactType: args.artifactType,
     ...anchor,
+    submission:
+      kept && sameCommentAnchor(current, anchor)
+        ? current.submission
+        : undefined,
     selection,
     retargeted,
     // Beside what the reader pressed, not what the comment anchors to: a
@@ -107,7 +122,6 @@ export async function openFrameCommentDraft(args: {
       args.frame,
       args.selection.textRange?.rects.at(0) ?? args.selection.element.box,
     ),
-  };
-  store.setDraft(args.epicId, draft);
+  });
   return null;
 }

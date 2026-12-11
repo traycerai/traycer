@@ -12,7 +12,7 @@ import {
 } from "@tanstack/react-query";
 import { useHostBinding } from "@/lib/host";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useSandboxControlUnavailableReason } from "@/hooks/sandboxes/use-sandbox-control-unavailable-reason";
+import { useSandboxReadsEnabled } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { sandboxCostsQueryOptions } from "@/hooks/sandboxes/use-sandbox-costs-query";
 
 interface CardCostOwners {
@@ -53,9 +53,8 @@ function cardCostOwners(
 export function useSandboxCardCosts() {
   const queryClient = useQueryClient();
   const auth = useHostBinding()?.auth ?? null;
-  const signedIn = useAuthStore((state) => state.status === "signed-in");
+  const enabled = useSandboxReadsEnabled();
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
-  const available = useSandboxControlUnavailableReason() === null;
   const owners = useMemo(
     () =>
       auth === null || userId === null
@@ -85,10 +84,6 @@ export function useSandboxCardCosts() {
   const current = useCallback(() => owners.mounted[0] ?? null, [owners]);
   const owner = useSyncExternalStore(subscribe, current, current) === id;
   return useQuery(
-    sandboxCostsQueryOptions(
-      auth,
-      userId,
-      signedIn && available && userId !== null && owner,
-    ),
+    sandboxCostsQueryOptions(auth, userId, enabled && userId !== null && owner),
   );
 }

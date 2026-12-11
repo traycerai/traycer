@@ -8,6 +8,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type Mock,
 } from "vitest";
@@ -61,6 +62,7 @@ import {
   isCreditBasedPricing,
 } from "@/lib/auth/traycer-subscription-content";
 import { setMobileApp } from "@/lib/mobile-app";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { queryKeys } from "@/lib/query-keys";
 import {
   PROVIDER_RATE_LIMITS_STALE_TIME_MS,
@@ -1175,6 +1177,43 @@ afterEach(() => {
     activeDialog: null,
     reportIssueAvailable: false,
     reportIssueContext: null,
+  });
+});
+
+describe("<RateLimitPopover /> Traycer cloud with no computer", () => {
+  it("offers one Connect a computer, names no computer in its header, and never the provider prompt", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    mountTestSelectionAuthority({ hosts: [] });
+    mocks.configured = [];
+    // The scope `useWatchHostScope` gives on the cloud: a registered computer
+    // is listed (offline) and none is shown.
+    const offline = hostScopeOptionFixture({
+      hostId: "host-offline",
+      name: "Offline laptop",
+      connectable: false,
+    });
+    renderPopoverWithScope(
+      hostScopeFixture({ host: null, hosts: [offline] }),
+      false,
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+
+    expect(screen.getByTestId("rate-limit-computer-needed").textContent).toBe(
+      "Connect a computer",
+    );
+    expect(screen.getAllByText("Connect a computer")).toHaveLength(1);
+    expect(
+      screen.queryByText("Connect a supported provider to see usage here."),
+    ).toBeNull();
+    expect(screen.getByTestId("rate-limit-host-identity").textContent).toBe(
+      "No host",
+    );
+    expect(screen.queryByText("Offline laptop")).toBeNull();
   });
 });
 
@@ -4944,9 +4983,12 @@ describe("<RateLimitPopover /> host picker", () => {
 describe("<RateLimitPopover /> unusable explicit host pick", () => {
   it("shows the vanished notice and returns to the active host from it", () => {
     const returnToActive = vi.fn();
+    const active = hostScopeOptionFixture({ hostId: "host-a", isActive: true });
     const scope = hostScopeFixture({
       host: null,
-      hosts: [hostScopeOptionFixture({ hostId: "host-a" })],
+      hosts: [active],
+      activeHostId: active.hostId,
+      activeHost: active,
       vanishedHostId: "host-gone",
       hostLabel: "Old Laptop",
       status: "vanished",
@@ -4962,6 +5004,23 @@ describe("<RateLimitPopover /> unusable explicit host pick", () => {
 
     fireEvent.click(screen.getByTestId("rate-limit-host-return-to-active"));
     expect(returnToActive).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers no way back to an active host when the app has none", () => {
+    const scope = hostScopeFixture({
+      host: null,
+      hosts: [],
+      activeHostId: null,
+      activeHost: null,
+      vanishedHostId: "host-gone",
+      hostLabel: "Old Laptop",
+      status: "vanished",
+      isViewingActive: false,
+    });
+    renderPopoverWithScope(scope, true);
+
+    expect(screen.getByTestId("rate-limit-host-unavailable")).not.toBeNull();
+    expect(screen.queryByTestId("rate-limit-host-return-to-active")).toBeNull();
   });
 
   it("keeps account usage based on the unavailable selected host state", () => {

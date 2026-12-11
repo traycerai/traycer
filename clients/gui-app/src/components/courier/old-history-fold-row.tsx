@@ -38,7 +38,7 @@ export function OldHistoryFoldRow(props: {
         >
           <CollapsibleTrigger
             variant="quiet"
-            className="group/old-history flex max-w-full items-center text-left"
+            className="group/old-history flex max-w-full items-center text-left pointer-coarse:min-h-11"
           >
             <span className="min-w-0 truncate">Earlier conversation</span>
             <ChevronRight

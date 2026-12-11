@@ -1,7 +1,8 @@
 import { vi, type Mock } from "vitest";
 
 /**
- * Test support for the iOS 15.5 WebView floor, which has neither
+ * Test support for a runtime below the phone's WebView floor
+ * (`clients/mobile/platform-floor.json`) that has neither
  * `AbortSignal.timeout` (iOS 16) nor `AbortSignal.any` (iOS 17.4): calling
  * either there is a `TypeError`. A suite calls {@link removeNativeAbortHelpers}
  * in `beforeEach` and `vi.restoreAllMocks()` / `vi.unstubAllGlobals()` in

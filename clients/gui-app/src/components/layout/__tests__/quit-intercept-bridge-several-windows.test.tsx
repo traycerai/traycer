@@ -32,12 +32,29 @@ import {
   cleanup,
   fireEvent,
   render,
+  waitFor,
   screen,
 } from "@testing-library/react";
 import { QuitInterceptBridge } from "@/components/layout/bridges/quit-intercept-bridge";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+
+import {
+  WORDS,
+  installHeldBodyJournalSuiteHooks,
+  suite,
+  typeAndNeverConfirm,
+  endProcess,
+  nextName,
+} from "@/lib/registries/test-support/held-body-journal-suite";
+import {
+  FIRST_ACCOUNT,
+  startWorld,
+  line,
+} from "@/lib/registries/test-support/held-body-worlds";
+import { installFaultyIndexedDb } from "@/lib/persist/test-support/faulty-indexed-db";
+import { journalKeys } from "@/lib/persist/test-support/held-body-journal-reader";
 
 type Handler = (payload: unknown) => void;
 
@@ -52,6 +69,9 @@ const noopStreamClientFactory: EpicStreamClientFactory = () => ({
 
 interface Edge {
   readonly respondToQuitRequest: Mock<(payload: unknown) => Promise<void>>;
+  fresh(request: unknown): void;
+  release(fenceId: string): void;
+  readonly snapshots: Mock<(answer: unknown) => Promise<void>>;
   ask(request: unknown): void;
   withdraw(requestId: string): void;
 }
@@ -59,9 +79,11 @@ interface Edge {
 /** The preload's `appLifecycle`, faked at its edge. */
 function installEdge(): Edge {
   const handlers: {
+    fresh: Handler | null;
     quit: Handler | null;
     withdrawn: Handler | null;
-  } = { quit: null, withdrawn: null };
+    release: Handler | null;
+  } = { quit: null, withdrawn: null, fresh: null, release: null };
   const respondToQuitRequest = vi.fn((_payload: unknown) => Promise.resolve());
   const appLifecycle = {
     setUnsyncedEditsSnapshot: vi.fn(() => Promise.resolve()),
@@ -75,12 +97,27 @@ function installEdge(): Edge {
       handlers.withdrawn = handler;
       return { dispose: () => undefined };
     },
-    onGetFreshUnsyncedSnapshot: () => ({ dispose: () => undefined }),
-    respondFreshUnsyncedSnapshot: vi.fn(() => Promise.resolve()),
+    onReleaseUnsyncedExitFence: (handler: Handler) => {
+      handlers.release = handler;
+      return { dispose: () => undefined };
+    },
+    onGetFreshUnsyncedSnapshot: (handler: Handler) => {
+      handlers.fresh = handler;
+      return { dispose: () => undefined };
+    },
+    respondFreshUnsyncedSnapshot: vi.fn((_answer: unknown) =>
+      Promise.resolve(),
+    ),
   };
   Reflect.set(window, "runnerHost", { appLifecycle });
   return {
     respondToQuitRequest,
+    snapshots: appLifecycle.respondFreshUnsyncedSnapshot,
+    fresh: (request) => {
+      if (!handlers.fresh) throw new Error("no snapshot subscriber");
+      handlers.fresh(request);
+    },
+    release: (fenceId) => handlers.release?.(fenceId),
     ask: (request) => {
       if (handlers.quit === null) throw new Error("no quit-request subscriber");
       handlers.quit(request);
@@ -234,4 +271,121 @@ describe("QuitInterceptBridge in an app with several windows", () => {
     });
     expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
   });
+});
+
+describe("words kept on the device at desktop exit", () => {
+  installHeldBodyJournalSuiteHooks();
+
+  it("reports a document until its latest edit commits to the device", async () => {
+    const io = (suite.faulty = installFaultyIndexedDb("cuts"));
+    const world = await startWorld({ name: nextName(), userId: FIRST_ACCOUNT });
+    await typeAndNeverConfirm(world);
+    const pending = io.holdNextWrite();
+    const registry = world.registry.__getOpenEpicRegistryForTests();
+    try {
+      await world.rig.type(world.edits.append(0, "later"));
+      await waitFor(() => expect(pending.parked()).toBe(true));
+      expect(
+        registry.getUnsyncedExitSnapshot().map((row) => row.epicId),
+      ).toEqual([world.epicId]);
+    } finally {
+      pending.release();
+    }
+    await waitFor(() => expect(registry.getUnsyncedExitSnapshot()).toEqual([]));
+  });
+
+  it("Quit and discard clears other work and keeps stored document words", async () => {
+    const options = { name: nextName(), userId: FIRST_ACCOUNT };
+    const world = await startWorld(options);
+    await typeAndNeverConfirm(world);
+    world.peekHandle()?.store.setState({ unsyncedQueueSize: 1 });
+    const registry = world.registry.__getOpenEpicRegistryForTests();
+    const { QuitInterceptBridge: Bridge } =
+      await import("@/components/layout/bridges/quit-intercept-bridge");
+    const edge = installEdge();
+    const view = render(<Bridge />);
+    try {
+      const snapshot = registry.getUnsyncedExitSnapshot();
+      expect(snapshot.map((row) => row.epicId)).toEqual([world.epicId]);
+      act(() => edge.ask({ requestId: "mixed", snapshot }));
+      fireEvent.click(screen.getByTestId("quit-intercept-discard"));
+      expect(edge.respondToQuitRequest).toHaveBeenCalledWith({
+        requestId: "mixed",
+        decision: "userConfirmedDiscard",
+      });
+      expect(await journalKeys()).toHaveLength(1);
+    } finally {
+      view.unmount();
+      Reflect.deleteProperty(window, "runnerHost");
+    }
+    endProcess();
+    const reopened = await startWorld(options);
+    await waitFor(() =>
+      expect(reopened.rig.snapshot().shown).toEqual(line(WORDS)),
+    );
+  });
+
+  it("keeps the device copy when Move to Applications releases its exit fence", async () => {
+    const options = { name: nextName(), userId: FIRST_ACCOUNT };
+    const world = await startWorld(options);
+    await typeAndNeverConfirm(world);
+    const { QuitInterceptBridge: Bridge } =
+      await import("@/components/layout/bridges/quit-intercept-bridge");
+    const edge = installEdge();
+    const view = render(<Bridge />);
+    try {
+      const fenceId = "relocate";
+      edge.fresh({ requestId: "relocate-review", reviewOnly: true, fenceId });
+      await waitFor(() =>
+        expect(edge.snapshots).toHaveBeenCalledWith(
+          expect.objectContaining({ heldFenceId: fenceId, snapshot: [] }),
+        ),
+      );
+      edge.release(fenceId);
+    } finally {
+      view.unmount();
+      Reflect.deleteProperty(window, "runnerHost");
+    }
+    endProcess();
+    const reopened = await startWorld(options);
+    await waitFor(() =>
+      expect(reopened.rig.snapshot().shown).toEqual(line(WORDS)),
+    );
+  });
+
+  it("keeps a durable device copy through an unprompted quit and restores once", async () => {
+    const options = { name: nextName(), userId: FIRST_ACCOUNT };
+    const world = await startWorld(options);
+    await typeAndNeverConfirm(world);
+    const { QuitInterceptBridge: Bridge } =
+      await import("@/components/layout/bridges/quit-intercept-bridge");
+    const edge = installEdge();
+    const view = render(<Bridge />);
+    try {
+      const snapshot = world.registry
+        .__getOpenEpicRegistryForTests()
+        .getUnsyncedExitSnapshot();
+      expect(snapshot).toEqual([]);
+      act(() => edge.ask({ requestId: "kept", kind: "quit", snapshot }));
+      expect(edge.respondToQuitRequest).toHaveBeenCalledWith({
+        requestId: "kept",
+        decision: "proceed",
+      });
+      expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
+      expect(world.rig.snapshot().shown).toEqual(line(WORDS));
+      expect(await journalKeys()).toHaveLength(1);
+    } finally {
+      view.unmount();
+      Reflect.deleteProperty(window, "runnerHost");
+    }
+
+    endProcess();
+    const reopened = await startWorld(options);
+    await waitFor(() =>
+      expect(reopened.rig.snapshot().shown).toEqual(line(WORDS)),
+    );
+    expect(
+      reopened.occurrences(reopened.rig.snapshot().shown ?? [], WORDS),
+    ).toBe(1);
+  }, 20_000);
 });
