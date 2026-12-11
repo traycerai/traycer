@@ -1825,11 +1825,10 @@ export class RemoteSession<
    * it.
    */
   dequeueUndialedLeg(): void {
-    const socket = this.connection?.socket ?? null;
-    if (socket === null || this.phase === "closed" || socket.hasDialStarted()) {
+    if (this.phase === "closed") {
       return;
     }
-    socket.close(1000, "withdrawn-before-dialing");
+    this.connection?.socket.cancelQueuedDial();
   }
 
   /**
@@ -1843,7 +1842,7 @@ export class RemoteSession<
     if (
       connection === null ||
       this.phase === "closed" ||
-      connection.socket.hasDialStarted()
+      !connection.socket.cancelQueuedDial()
     ) {
       return;
     }
