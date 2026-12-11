@@ -923,6 +923,15 @@ class RuntimeHostMessenger<
     if (built === null || built.remoteTransport === null) {
       return null;
     }
+    // A listener the build's sweep ran can dispatch through this messenger
+    // and install this host's binding first. That binding is the current
+    // one: this build's view is released unstarted, and the request goes
+    // there.
+    const nested = this.remoteBindings.get(target.hostId);
+    if (nested !== undefined) {
+      built.remoteTransport.session.close();
+      return nested.transport.messenger;
+    }
     built.remoteTransport.session.start();
     // Every ready boundary (the clean first open included) un-strands the
     // queries that raced this session's dial and errored pre-send - this
