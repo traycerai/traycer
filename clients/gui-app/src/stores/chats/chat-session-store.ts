@@ -472,6 +472,14 @@ type ChatOwnerActionFrame = Exclude<
 >;
 
 /** See `readLocalHostIdSnapshot`: stamped beside `accountContext` at send time. */
+/** Omitted means unchanged (a host below 1.53 never sends it); only an explicit null releases the hold. */
+function retirementHoldAfter(
+  incoming: ChatRetirementHold | null | undefined,
+  current: ChatRetirementHold | null | undefined,
+): ChatRetirementHold | null {
+  return incoming === undefined ? (current ?? null) : incoming;
+}
+
 function sentFromHostIdSnapshot(): string | null {
   return readLocalHostIdSnapshot();
 }
@@ -10517,8 +10525,11 @@ export function createChatSessionStoreWithNotificationDependencies(
         // Materializes the live row into `messages`; flush first so the turn's
         // final buffered deltas are captured before it freezes.
         flushBlockDeltas();
-        const retirementHold = frame.retirementHold ?? null;
         set((state) => {
+          const retirementHold = retirementHoldAfter(
+            frame.retirementHold,
+            state.retirementHold,
+          );
           // Resolved ONCE and reused: the same two ids drove four separate
           // `?.turnId ?? null` reads, which is both noise and four extra
           // branches in an updater already at the complexity budget.
@@ -10738,7 +10749,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         advanceDeferredSnapshotAux((held) => ({
           sendWouldQueue: frame.sendWouldQueue ?? held.sendWouldQueue,
           runStatus: frame.runStatus,
-          retirementHold,
+          retirementHold: retirementHoldAfter(
+            frame.retirementHold,
+            held.retirementHold,
+          ),
           activeTurn: frame.activeTurn,
           turnInProgress: frame.turnInProgress ?? held.turnInProgress,
           backgroundItems: frame.backgroundItems ?? held.backgroundItems,

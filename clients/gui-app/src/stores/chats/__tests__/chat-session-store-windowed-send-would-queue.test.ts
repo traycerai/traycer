@@ -227,6 +227,38 @@ describe("chat-session-store sendWouldQueue through the windowed snapshot adapte
     }
   });
 
+  it("keeps a held retirement hold when a turn-state frame omits the field, live and deferred", () => {
+    const harness = createWindowedHarness();
+    try {
+      const callbacks = harness.callbacks();
+      const frame = windowedSnapshot(
+        { sendWouldQueue: true, turnInProgress: true },
+        false,
+      );
+      callbacks.onWindowedSnapshot({
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          retirementHold: { kind: "previous_run" },
+        },
+      });
+      callbacks.onTurnStateChanged({
+        kind: "turnStateChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        runStatus: "running",
+        activeTurn: null,
+      });
+      expect(stateOf(harness).retirementHold).toEqual({ kind: "previous_run" });
+      completeTail(harness);
+      expect(isTailHydrated(stateOf(harness).transcriptWindow)).toBe(true);
+      expect(stateOf(harness).retirementHold).toEqual({ kind: "previous_run" });
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
   it("seats the queue-admission bit of a snapshot whose tail is already in", () => {
     const harness = createWindowedHarness();
     try {
