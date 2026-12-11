@@ -27,6 +27,25 @@ import type { WakeProbeTuning } from "../../host-stream-client";
 import type { StreamMethodSupport } from "../../ws-stream-client";
 import { RemoteStreamClient } from "../remote-stream-client";
 import {
+  hostRpcRegistry,
+  hostStreamRpcRegistry,
+} from "@traycer/protocol/host/registry";
+import { poolHostDirectoryEntry } from "../../../host-client/host-directory";
+import type { StreamAuthRevalidator } from "../../../auth/bearer-revalidator";
+import { TEST_CLIENT_IDENTITY } from "../../../test-fixtures/client-identity";
+import {
+  FakeNativeWebSocket,
+  holdEveryGateSlot,
+  liveBearer,
+  newProvider,
+  settle,
+  signIn,
+  USER_A,
+} from "../../../test-fixtures/dial-gate-harness";
+import { createWhatwgStreamWebSocketFactory } from "../../whatwg-stream-ws-factory";
+import { hostDialGate } from "../../ws-dial-gate";
+import { createPoolHostTransport } from "../create-remote-transport";
+import {
   acquireRemoteSession,
   hasReadyRemoteSession,
   remoteSessionCacheKey,
@@ -2745,3 +2764,73 @@ function deferredResponse(): {
   });
   return { promise, resolve };
 }
+
+describe("a sweep that closes a free pool beside a queued one", () => {
+  afterEach(async () => {
+    retireAllRemoteSessions();
+    // The fake socket reports no close of its own: hand its slot back here.
+    for (const native of FakeNativeWebSocket.instances.splice(0)) {
+      native.fireClose(1006, "test-cleanup");
+    }
+    await vi.waitFor(() => {
+      expect(hostDialGate.stats()).toMatchObject({
+        connecting: 0,
+        queued: 0,
+      });
+    });
+    vi.unstubAllGlobals();
+  });
+
+  it("dials no socket for the queued pool once the connecting one closes", async () => {
+    vi.stubGlobal("WebSocket", FakeNativeWebSocket);
+    const holders = await holdEveryGateSlot();
+    // One slot free: the first pool takes it and the second queues.
+    holders[0]?.fireOpen();
+    await settle();
+    const provider = newProvider();
+    signIn(provider, USER_A, "sign-in-1");
+    const factory = createWhatwgStreamWebSocketFactory();
+    let nextRequestId = 0;
+    const pool = (url: string, auth: StreamAuthRevalidator | null) => {
+      const entry = poolHostDirectoryEntry(url);
+      if (entry === null) throw new Error("pool entry must build");
+      const transport = createPoolHostTransport({
+        entry,
+        userId: USER_A,
+        bearer: liveBearer(provider),
+        cloudAuthorized: () => true,
+        auth,
+        clock: null,
+        rpcRegistry: hostRpcRegistry,
+        streamRegistry: hostStreamRpcRegistry,
+        webSocketFactory: factory,
+        requestId: () => `sweep-pool-${(nextRequestId += 1)}`,
+        clientIdentity: TEST_CLIENT_IDENTITY,
+        proactiveWakeEligible: true,
+        readsTaskUnavailable: true,
+      });
+      if (transport === null) throw new Error("pool transport must build");
+      return transport;
+    };
+    const oldPoolDials = () =>
+      FakeNativeWebSocket.instances.filter(
+        (native) => new URL(native.url).host === "pool-old.test",
+      );
+    // The two auth-recovery policies of one context, both lingering free.
+    const terminal = pool("wss://pool-old.test/v1/session", null);
+    const revalidating = pool("wss://pool-old.test/v1/session", {
+      revalidateForReconnect: () => Promise.resolve("rotated"),
+    });
+    terminal.session.start();
+    revalidating.session.start();
+    await settle();
+    expect(oldPoolDials()).toHaveLength(1);
+    terminal.session.close();
+    revalidating.session.close();
+
+    pool("wss://pool-new.test/v1/session", null);
+    await settle();
+
+    expect(oldPoolDials()).toHaveLength(1);
+  });
+});
