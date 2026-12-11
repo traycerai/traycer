@@ -22,39 +22,16 @@ import {
   withCredentialsLock,
 } from "./credentials-lock";
 import {
-  completedRetirementHistory,
-  coreLostRetirementProof,
-  reconcileRetirements,
-  RetirementJournalReadError,
-} from "./credentials-retirements";
-import {
   commitMutation,
-  credentialAccountHash,
   defaultSidecarState,
   digestCredentials,
   hasTombstone,
   readSidecar,
   recoverCredentialsCore,
   type CommitPaths,
-  type CredentialAccountRetirement,
-  type CredentialRetirementHistory,
   type SidecarReadResult,
   type SidecarState,
 } from "./credentials-wal";
-
-function retirementHashes(file: StoredCredentials | null): {
-  readonly retirementAccountHash?: string;
-  readonly retirementEmailHash?: string;
-} {
-  if (file === null) return {};
-  const { id, email } = file.user;
-  return {
-    retirementAccountHash: credentialAccountHash(id),
-    ...(email.length === 0
-      ? {}
-      : { retirementEmailHash: credentialAccountHash(email) }),
-  };
-}
 
 /**
  * The cross-process credentials mutation store (credentials-file token-store
@@ -320,20 +297,15 @@ export interface CredentialsStoreObservation {
     | "unavailable";
   readonly file: StoredCredentials | null;
   readonly served: StoredCredentials | null;
-  readonly accountRetirement?: CredentialAccountRetirement;
-  readonly retirementHistory?: CredentialRetirementHistory;
-  readonly retirementReadDeferred?: true;
 }
 
 export interface SignInFileChange {
   readonly saved: StoredCredentials;
   readonly displaced: StoredCredentials | null;
-  readonly retirementHistory: CredentialRetirementHistory | undefined;
 }
 
 export interface ObservableCredentialsMutationStore extends CredentialsMutationStore {
   observe(precedingToken: string | null): Promise<CredentialsStoreObservation>;
-  readAccountRetirements(waitMs: number): Promise<CredentialRetirementHistory>;
   hasCredentialUndo(token: string): Promise<boolean>;
   signOutIfTokenObserved(
     expectedToken: string,
@@ -378,7 +350,6 @@ export interface RemovedAccountCredentials {
   readonly accountId: string;
   readonly token: string;
   readonly legacyEmail: string;
-  readonly accountRetirement?: CredentialAccountRetirement;
 }
 
 /**
@@ -799,7 +770,6 @@ export function createCredentialsMutationStore(
     const read = await recoverCredentialsCore(
       commitPaths,
       await readSidecar(paths.metaPath),
-      "mutation",
     );
     if (read.kind === "missing") {
       return defaultSidecarState(
@@ -1082,30 +1052,6 @@ export function createCredentialsMutationStore(
     );
   }
 
-  async function readAccountRetirements(
-    waitMs: number,
-  ): Promise<CredentialRetirementHistory> {
-    const result = await withCredentialsLock(
-      {
-        lockPath: paths.lockPath,
-        reason: "retirements-read",
-        waitMs,
-        pollIntervalMs: options.lockPollIntervalMs,
-        signal: null,
-      },
-      async () => {
-        const core = await readSidecar(paths.metaPath);
-        const journal = await reconcileRetirements(commitPaths, core);
-        const history = completedRetirementHistory(journal);
-        if (history === undefined || core.kind === "malformed")
-          throw new Error("Credential retirement evidence is unresolved");
-        return history;
-      },
-    );
-    if (!result.acquired) throw new Error("Credential retirement lock is busy");
-    return result.value;
-  }
-
   async function observe(
     precedingToken: string | null,
   ): Promise<CredentialsStoreObservation> {
@@ -1120,22 +1066,8 @@ export function createCredentialsMutationStore(
           ? await readSidecar(paths.metaPath)
           : await readSidecar(paths.metaPath).catch(() => null);
       if (isDeepStrictEqual(before, after)) {
-        if (after !== null && after.kind !== "malformed") {
-          const attached = await attachRetirementEvidence(observed, after);
-          if (
-            attached !== null &&
-            !(
-              observed.kind === "absent" &&
-              precedingToken !== null &&
-              attached.retirementReadDeferred
-            )
-          )
-            return attached;
-          if (observed.kind !== "absent" || precedingToken === null)
-            return observed;
-        } else if (!absence || precedingToken === null) {
-          return observed;
-        }
+        if (after !== null && after.kind !== "malformed") return observed;
+        if (!absence || precedingToken === null) return observed;
         break;
       }
       if (attempt === WATCH_OBSERVATION_ATTEMPTS - 1 && !absence)
@@ -1143,56 +1075,6 @@ export function createCredentialsMutationStore(
       before = after;
     }
     return { kind: "unresolved-absence", file: null, served: null };
-  }
-
-  async function attachRetirementEvidence(
-    observed: CredentialsStoreObservation,
-    core: SidecarReadResult,
-  ): Promise<CredentialsStoreObservation | null> {
-    const result = await withCredentialsLock(
-      {
-        lockPath: paths.lockPath,
-        reason: "retirements-observe",
-        waitMs: 0,
-        pollIntervalMs: options.lockPollIntervalMs,
-        signal: null,
-      },
-      async () => {
-        if (!isDeepStrictEqual(core, await readSidecar(paths.metaPath)))
-          return { ...observed, retirementReadDeferred: true as const };
-        const journal = await reconcileRetirements(commitPaths, core);
-        if (journal.pending !== null) {
-          return journal.pending.unavailable ||
-            coreLostRetirementProof(core, journal.pending)
-            ? null
-            : { ...observed, retirementReadDeferred: true as const };
-        }
-        const history = completedRetirementHistory(journal);
-        const state = core.kind === "present" ? core.state : null;
-        let epoch: number | undefined;
-        if (observed.kind === "absent") {
-          if (state?.pending?.op === "signOut") epoch = state.pending.nextEpoch;
-          else if (state?.lastMutation === "signOut") epoch = state.epoch;
-        }
-        const receipt = journal.receipts.find((entry) => entry.epoch === epoch);
-        return {
-          ...observed,
-          ...(history === undefined ? {} : { retirementHistory: history }),
-          ...(receipt === undefined ? {} : { accountRetirement: receipt }),
-        };
-      },
-    ).catch((error: unknown) =>
-      error instanceof RetirementJournalReadError
-        ? null
-        : {
-            acquired: true as const,
-            value: { ...observed, retirementReadDeferred: true as const },
-          },
-    );
-    if (result === null) return null;
-    return result.acquired
-      ? result.value
-      : { ...observed, retirementReadDeferred: true };
   }
 
   async function observeFile(
@@ -1438,12 +1320,6 @@ export function createCredentialsMutationStore(
           onSaved?.({
             saved: resolved,
             displaced,
-            retirementHistory: await reconcileRetirements(commitPaths, {
-              kind: "present",
-              state: commit.state,
-            })
-              .then(completedRetirementHistory)
-              .catch(() => undefined),
           });
           await clearSpentBaseMarker(paths.credentialsPath);
           return { outcome: "applied", credentials: resolved, rejection: null };
@@ -1484,10 +1360,7 @@ export function createCredentialsMutationStore(
         const commit = await commitMutation({
           paths: commitPaths,
           op: "signOut",
-          target: {
-            kind: "delete",
-            ...retirementHashes(file),
-          },
+          target: { kind: "delete" },
           currentState: state,
         });
         // A failed explicit sign-out must surface and stay signed in (§5), never
@@ -1648,7 +1521,7 @@ export function createCredentialsMutationStore(
               ? {
                   kind: "delete",
                   ...(cancelled === null
-                    ? retirementHashes(file)
+                    ? {}
                     : { undoTokenDigest: digestToken(cancelled.token) }),
                 }
               : { kind: "write", credentials: restored },
@@ -1665,12 +1538,10 @@ export function createCredentialsMutationStore(
         if (file === null) {
           captured.decision = { kind: "absent" };
         } else {
-          const { accountRetirement } = commit;
           const removed: RemovedAccountCredentials = {
             accountId: file.user.id,
             token: file.token,
             legacyEmail: file.user.email,
-            ...(accountRetirement === undefined ? {} : { accountRetirement }),
           };
           if (restored === null) {
             captured.decision = {
@@ -1980,7 +1851,6 @@ export function createCredentialsMutationStore(
   return {
     read,
     observe,
-    readAccountRetirements,
     hasCredentialUndo,
     rotate,
     signIn: (credentials, preserveRefreshTokenIfBlank, signal) =>

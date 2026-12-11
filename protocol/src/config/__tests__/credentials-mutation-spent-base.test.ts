@@ -13,7 +13,7 @@ import {
   awaitCredentialReserve,
   awaitCredentialsLockRelease,
   gateCredentialsReserveFill,
-} from "./credentials-retirement-fs.fixture";
+} from "./credentials-reserve.fixture";
 import { queryPidStartFingerprint } from "../credentials-lock";
 import {
   createCredentialsMutationStore,

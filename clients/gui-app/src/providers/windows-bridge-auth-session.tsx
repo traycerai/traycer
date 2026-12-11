@@ -6,7 +6,6 @@ import { useAuthService } from "@/lib/host";
 import { useWindowsBridge } from "@/providers/windows-bridge-context";
 import { authSessionRefusedToast } from "@/lib/toast/channels";
 import { onWakeReconnect } from "@/lib/host/wake-reconnect";
-import { startDesktopAccountRetirements } from "@/providers/desktop-account-retirement";
 import type { AuthSessionSnapshot } from "@/lib/auth/auth-service";
 import type {
   DesktopAuthProjection,
@@ -372,31 +371,10 @@ export function WindowsBridgeAuthSessionBridge(
         },
       ) ?? null;
 
-    const readRetirements = bridge.authSession.readAccountRetirements;
-    const acknowledgeRetirements =
-      bridge.authSession.acknowledgeAccountRetirements;
-    const retirements =
-      readRetirements === undefined || acknowledgeRetirements === undefined
-        ? null
-        : startDesktopAccountRetirements({
-            read: readRetirements,
-            acknowledge: acknowledgeRetirements,
-            failed: (error) =>
-              appLogger.warn("[auth] could not reconcile staged account data", {
-                cause: loggableIpcError(error),
-              }),
-          });
     const retiredFanOut =
       bridge.authSession.onAccountRetired?.((retirement) => {
-        if (retirements !== null) {
-          if (
-            "accountHash" in retirement ||
-            retirement.retirementId !== undefined
-          ) {
-            retirements.hear();
-            return;
-          }
-        }
+        // Older shells can also emit a hash-only journal notification.
+        if (typeof retirement.accountId !== "string") return;
         auth.ingestAccountRetired(retirement);
       }) ?? null;
     const presentationSubscription =
@@ -444,7 +422,6 @@ export function WindowsBridgeAuthSessionBridge(
       inboundSubscription.dispose();
       revokeSubscription.dispose();
       verdictLossSubscription?.dispose();
-      retirements?.dispose();
       retiredFanOut?.dispose();
       presentationSubscription?.dispose();
     };

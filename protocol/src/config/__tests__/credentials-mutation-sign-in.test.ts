@@ -15,7 +15,7 @@ import {
 import type { MutationResult, RefreshFn } from "../credentials-mutation";
 import { credentialsSignOutGenerationPath } from "../credentials-sign-out";
 import {
-  credentialAccountHash,
+  runInitGate,
   readSidecar,
   writeSidecarState,
 } from "../credentials-wal";
@@ -64,9 +64,10 @@ describe("credentials mutation store", () => {
   let workDir: string;
   let credentialsPath: string;
   let metaPath: string;
+  let lockPath: string;
 
   beforeEach(() => {
-    ({ workDir, credentialsPath, metaPath } = fixture);
+    ({ workDir, credentialsPath, metaPath, lockPath } = fixture);
     markerRenameFault.path = "";
     markerRenameFault.active = false;
   });
@@ -170,32 +171,33 @@ describe("credentials mutation store", () => {
       },
     );
 
-    it("keeps the CLI's sign-out receipt past an unwritable marker through the next sign-in", async () => {
-      const store = makeStore(refreshStub(rotateOk).fn);
-      await seedSignedIn(store);
-      mkdirSync(credentialsSignOutGenerationPath(credentialsPath));
-      const accountHash = credentialAccountHash(CREDS.user.id);
+    it.each(["malformed", "unreadable"] as const)(
+      "ignores a %s leftover journal and orphan stage at startup, sign-in and sign-out",
+      async (leftover) => {
+        const journalPath = `${credentialsPath}.retirements.json`;
+        const stagePath = `${metaPath}.retirement-orphan`;
+        if (leftover === "malformed") writeFileSync(journalPath, "{");
+        else mkdirSync(journalPath);
+        writeFileSync(stagePath, "partial stage");
 
-      expect((await store.signOut(null, undefined)).outcome).toBe("deleted");
-      const signedOut = await readSidecar(metaPath);
-      if (signedOut.kind !== "present") {
-        throw new Error("the signed-out WAL state was not present");
-      }
-      const receipts = (await store.readAccountRetirements(1_000)).receipts;
-      expect(receipts).toEqual([expect.objectContaining({ accountHash })]);
-
-      expect(
-        (await store.signIn({ ...CREDS, token: "tok-next" }, false, null))
-          .outcome,
-      ).toBe("applied");
-      const signedIn = await readSidecar(metaPath);
-      if (signedIn.kind !== "present") {
-        throw new Error("the signed-in WAL state was not present");
-      }
-      expect((await store.readAccountRetirements(1_000)).receipts).toEqual(
-        receipts,
-      );
-    });
+        const store = makeStore(refreshStub(rotateOk).fn);
+        await expect(
+          runInitGate({
+            paths: { credentialsPath, metaPath },
+            lockPath,
+            waitMs: 500,
+            pollIntervalMs: 15,
+          }),
+        ).resolves.toBe("ready");
+        await expect(store.read()).resolves.toBeNull();
+        expect(
+          (await store.signIn({ ...CREDS, token: "tok-leftover" }, false, null))
+            .outcome,
+        ).toBe("applied");
+        expect((await store.signOut(null, undefined)).outcome).toBe("deleted");
+        expect(existsSync(stagePath)).toBe(true);
+      },
+    );
 
     it.each([null, "{", "null"])(
       "records sign-out and preserves the marker on sign-in (prior contents %j)",

@@ -7,7 +7,6 @@ import {
   type LoggableError,
 } from "@traycer-clients/shared/platform/desktop-state-fault";
 import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
-import type { CredentialRetirementHistory } from "@traycer/protocol/config/credentials-wal";
 import { SandboxArtifactServer } from "../app/sandbox-artifact-server";
 import type { HostActivationDeferTarget } from "@traycer-clients/shared/platform/runner-host";
 import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
@@ -383,7 +382,6 @@ export interface IpcAuthTokenStore {
   get(): Promise<StoredCredentials | null>;
   getSettledSignIn?(): Promise<StoredCredentials | null | undefined>;
   getSignInStorageLow(): boolean;
-  reconcileAccountRetirements?(): Promise<void>;
   subscribeSignInStorageLow(listener: (low: boolean) => void): () => void;
   signIn(
     tokens: StoredAuthTokens,
@@ -412,9 +410,6 @@ export interface IpcAuthTokenStore {
   ): () => void;
   onCredentialRemoved?(
     listener: (removed: RemovedAccountCredentials) => void,
-  ): () => void;
-  onAccountRetirements?(
-    listener: (history: CredentialRetirementHistory | null) => void,
   ): () => void;
   subscribe(listener: (change: TokenStoreChange) => void): () => void;
   migrateLegacyCredentials(
@@ -1629,9 +1624,7 @@ export class RunnerIpcBridge {
       channel.startsWith("runnerHost:draftImages:") ||
       channel.startsWith("runnerHost:desktopState:") ||
       channel.startsWith("runnerHost:windows:perWindowState:") ||
-      channel === RunnerHostInvoke.windowsRequestOpenDraftInNewWindow ||
-      channel === RunnerHostInvoke.authSessionReadAccountRetirements ||
-      channel === RunnerHostInvoke.authSessionAcknowledgeAccountRetirements;
+      channel === RunnerHostInvoke.windowsRequestOpenDraftInNewWindow;
     // The image store owns the clear retry log.
     const reportFault =
       channel === RunnerHostInvoke.draftImagesClearCompleted

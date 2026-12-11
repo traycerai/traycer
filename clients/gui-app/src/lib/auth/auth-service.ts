@@ -195,10 +195,7 @@ import type {
   DesktopCredentialEnd,
 } from "@/lib/windows/types";
 import { type AccountPreferenceTarget } from "@/lib/persist/preference-storage";
-import {
-  releaseRetiredAccountByHash,
-  releaseRetiredAccountLocally,
-} from "@/providers/account-preference-edge";
+import { releaseRetiredAccountLocally } from "@/providers/account-preference-edge";
 import {
   readVerifiedProfile,
   useVerifiedProfileCacheStore,
@@ -3060,9 +3057,7 @@ export class AuthService
   /** Drops the named local buckets after main accepts a retirement. */
   ingestAccountRetired(retirement: DesktopAccountRetirement): void {
     if (this.disposed) return;
-    if ("accountHash" in retirement)
-      releaseRetiredAccountByHash(retirement.accountHash);
-    else releaseRetiredAccountLocally(retirement);
+    releaseRetiredAccountLocally(retirement);
   }
 
   /** The main-owned attempt changes only the displayed mode. */

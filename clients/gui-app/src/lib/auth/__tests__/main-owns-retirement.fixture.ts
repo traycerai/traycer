@@ -1429,18 +1429,11 @@ export interface DesktopStateRemovalRegistration {
 function accountRetirementEvent(
   payload: unknown,
 ): DesktopAccountRetirement | null {
-  const accountHash = objectField(payload, "accountHash");
-  if (typeof accountHash === "string") return { accountHash };
   const accountId = objectField(payload, "accountId");
   const legacyEmail = objectField(payload, "legacyEmail");
-  const retirementId = objectField(payload, "retirementId");
   return typeof accountId === "string" &&
     (legacyEmail === null || typeof legacyEmail === "string")
-    ? {
-        accountId,
-        legacyEmail,
-        ...(typeof retirementId === "string" ? { retirementId } : {}),
-      }
+    ? { accountId, legacyEmail }
     : null;
 }
 

@@ -59,10 +59,6 @@ import type {
   UninstallOk,
 } from "../../host/host-controller-types";
 import {
-  credentialAccountHash,
-  type CredentialAccountRetirement,
-} from "@traycer/protocol/config/credentials-wal";
-import {
   DesktopStateService,
   nodeDesktopStateFs,
   systemDesktopStateClock,
@@ -1082,7 +1078,7 @@ describe("local auth-session restore", () => {
   });
 
   it.each([false, true])(
-    "fences legacy host choices after a cold receipt and preserves a fresh pick over Clear (%s)",
+    "fences legacy host choices after account sign-out and preserves a fresh pick over Clear (%s)",
     async (saveFresh) => {
       const directory = await mkdtemp(
         join(tmpdir(), "traycer-preferred-host-"),
@@ -1092,13 +1088,6 @@ describe("local auth-session restore", () => {
       );
       const preferredPath = join(directory, "desktop-preferred-host.json");
       preferredHostPath.override = preferredPath;
-      let receipts = [
-        {
-          accountHash: credentialAccountHash("user-a"),
-          id: "signed-out-a",
-          epoch: 1,
-        },
-      ];
       const remote = "remote-host";
       const newService = () =>
         new DesktopStateService({
@@ -1111,7 +1100,6 @@ describe("local auth-session restore", () => {
             warn: () => undefined,
             error: () => undefined,
           },
-          readAccountRetirements: () => Promise.resolve({ receipts }),
         });
       const open = async () => {
         const desktopState = newService();
@@ -1147,18 +1135,20 @@ describe("local auth-session restore", () => {
         });
         const first = await open();
         try {
-          await first.desktopState.observeAccountRetirements({ receipts });
+          await first.desktopState.retireAccount({
+            requestId: "signed-out-a",
+            accountId: "user-a",
+            accepted: () => undefined,
+          });
+          await first.desktopState.flush();
           const restored = await attach();
           expect(restored.snapshot.preferredHostId).toBeNull();
           if (saveFresh) {
-            receipts = [
-              {
-                accountHash: credentialAccountHash("user-a"),
-                id: "signed-out-again",
-                epoch: 2,
-              },
-            ];
-            await first.desktopState.observeAccountRetirements({ receipts });
+            await first.desktopState.retireAccount({
+              requestId: "signed-out-again",
+              accountId: "user-a",
+              accepted: () => undefined,
+            });
             await expect(
               activateHandler()(sender(101), restored.incarnationId, remote),
             ).resolves.toEqual({ ok: false, reason: "persist-failed" });
@@ -1203,7 +1193,6 @@ describe("local auth-session restore", () => {
     );
     const preferredPath = join(directory, "desktop-preferred-host.json");
     preferredHostPath.override = preferredPath;
-    const receipts: CredentialAccountRetirement[] = [];
     const remote = "remote-host";
     const open = async () => {
       const desktopState = new DesktopStateService({
@@ -1216,8 +1205,6 @@ describe("local auth-session restore", () => {
           warn: () => undefined,
           error: () => undefined,
         },
-        readAccountRetirements: () =>
-          Promise.resolve({ receipts: [...receipts] }),
       });
       await desktopState.load();
       const { bridge, registry, authSession } = buildBridge({
@@ -1256,15 +1243,14 @@ describe("local auth-session restore", () => {
       });
       const first = await open();
       try {
-        receipts.push({
-          accountHash: credentialAccountHash("user-a"),
-          id: "signed-out-a",
-          epoch: 1,
-        });
         // The file cannot be replaced during the sign-out; the deletion waits.
         const blocked = `${preferredPath}.tmp`;
         await mkdir(blocked);
-        await first.desktopState.observeAccountRetirements({ receipts });
+        await first.desktopState.retireAccount({
+          requestId: "signed-out-a",
+          accountId: "user-a",
+          accepted: () => undefined,
+        });
         expect(await savedIdentities()).toEqual(["user-a", "user-b"]);
         await rm(blocked, { recursive: true });
         // The first retry is a second out.
