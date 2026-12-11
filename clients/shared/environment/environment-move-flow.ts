@@ -21,7 +21,12 @@ export interface EnvironmentMoveHost {
   ) => Promise<EnvironmentMoveOutcomeAnswer>;
 }
 
-/** `personal` is the exact read the plan was drawn against; null for a give. */
+/**
+ * `personal` is the exact read the plan was drawn against; null for a give.
+ * `savesExecutables`: the plan was read asking for the computer's own
+ * executables to move, and the caller saves the ones staged before the
+ * acceptance is posted.
+ */
 export interface EnvironmentMoveAcceptance {
   readonly hostId: string;
   readonly target: EnvironmentOperationTarget;
@@ -29,6 +34,7 @@ export interface EnvironmentMoveAcceptance {
   readonly keyChoices: readonly EnvironmentMoveStaysChoice[];
   readonly personal: EnvironmentMovePersonal;
   readonly providerKeysInUse?: EnvironmentMoveStageRequest["providerKeysInUse"];
+  readonly savesExecutables: boolean;
 }
 
 /** `plan_changed`: the computer staged a list other than the one read, so nothing was accepted. */
@@ -80,15 +86,16 @@ export function isMoveNotAwaiting(error: unknown): boolean {
 /**
  * The computer moves itself; the app never asks it to record the consent. Once a
  * call answers, nothing more is sent or reported unless `cloud`'s sign-in is current.
- * `beforeAcceptance` runs once the staged plan is the one the person accepted, and
- * before the acceptance is posted: a stage that fails, cannot reach Traycer or
- * answers a changed plan runs nothing, and a step that fails posts no acceptance.
+ * `beforeAcceptance` runs with the stage's answer once the staged plan is the one the
+ * person accepted, and before the acceptance is posted: a stage that fails, cannot
+ * reach Traycer or answers a changed plan runs nothing, and a step that fails posts
+ * no acceptance.
  */
 export async function runEnvironmentMove(
   host: EnvironmentMoveHost,
   cloud: EnvironmentCloud,
   accepted: EnvironmentMoveAcceptance,
-  beforeAcceptance: () => Promise<void>,
+  beforeAcceptance: (staged: EnvironmentMoveStageResponse) => Promise<void>,
 ): Promise<EnvironmentMoveResult> {
   try {
     const staged = await host.stage({
@@ -98,10 +105,11 @@ export async function runEnvironmentMove(
       ...(accepted.providerKeysInUse === undefined
         ? {}
         : { providerKeysInUse: accepted.providerKeysInUse }),
+      savesExecutables: accepted.savesExecutables,
     });
     if (!cloud.onOriginSignIn()) return SIGN_IN_CHANGED;
     if (!stagedAsAccepted(staged, accepted)) return { kind: "plan_changed" };
-    await beforeAcceptance();
+    await beforeAcceptance(staged);
     if (!cloud.onOriginSignIn()) return SIGN_IN_CHANGED;
     const acceptance = await recordMoveAcceptance(
       cloud,

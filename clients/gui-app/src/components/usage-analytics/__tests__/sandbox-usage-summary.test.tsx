@@ -11,14 +11,20 @@ import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtu
 
 const data = vi.hoisted(() => ({
   sandboxes: [] as { id: string; displayName: string }[],
+  listSucceeded: true,
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
-  useSandboxList: () => ({ data }),
+  useSandboxList: () => ({
+    data: data.listSucceeded ? { sandboxes: data.sandboxes } : undefined,
+    isSuccess: data.listSucceeded,
+    isError: !data.listSucceeded,
+  }),
 }));
 
 afterEach(() => {
   cleanup();
   data.sandboxes = [];
+  data.listSucceeded = true;
 });
 
 function summary(
@@ -42,6 +48,14 @@ const row: HostSandboxUsageSummaryResponse["sandboxes"][number] = {
 };
 
 describe("SandboxUsageSummary", () => {
+  it("does not treat an unresolved account sandbox list as confirmed empty", () => {
+    data.listSucceeded = false;
+    render(<SandboxUsageSummary summary={null} model={null} onSelect={null} />);
+
+    expect(screen.getByText("Sandbox usage unavailable.")).toBeDefined();
+    expect(screen.queryByText("No sandbox usage in this period.")).toBeNull();
+  });
+
   it("combines complete sandbox charges with priced model usage and explains the estimate", () => {
     const model = response({
       servedBy: "cloud",
@@ -67,7 +81,6 @@ describe("SandboxUsageSummary", () => {
       hostBuckets: [hostBucket("host-a", 2.5)],
     });
     const cases = [
-      { summary: summary({ coverage: "partial", sandboxes: [row] }), model },
       {
         summary: summary({ sandboxes: [{ ...row, settledAmountMc: null }] }),
         model,
@@ -188,7 +201,7 @@ describe("SandboxUsageSummary", () => {
     expect(screen.queryByText("$0.00")).toBeNull();
   });
 
-  it("labels known charges as partial and leaves unknown charges unavailable", () => {
+  it("shows the partial sandbox total and catching-up message", () => {
     data.sandboxes = [
       sandboxSummaryFixture({ id: "sandbox-a", displayName: "Alpha" }),
       sandboxSummaryFixture({ id: "sandbox-b", displayName: "Beta" }),
@@ -210,17 +223,19 @@ describe("SandboxUsageSummary", () => {
         onSelect={null}
       />,
     );
-    expect(screen.getByText("Total unavailable")).toBeDefined();
+    expect(screen.getByText("$3.75*")).toBeDefined();
+    expect(
+      screen.getByText("Sandbox charges are still catching up."),
+    ).toBeDefined();
     expect(screen.getByText("Models · $2.50*")).toBeDefined();
     expect(
       screen.getByText("* model usage if billed at full API rate"),
     ).toBeDefined();
-    const heading = screen.getByRole("heading", { name: /Sandboxes/i });
-    expect(heading.textContent).toMatch(/partial/i);
-    expect(heading.textContent).toContain("$1.25");
+    expect(
+      screen.getByRole("heading", { name: "Sandboxes · $1.25" }),
+    ).toBeDefined();
     const known = screen.getByRole("row", { name: /Alpha/ });
-    expect(known.textContent).toContain("$1.25");
-    expect(known.textContent).toMatch(/partial/i);
+    expect(within(known).getByText("$1.25")).toBeDefined();
     const unknown = screen.getByRole("row", { name: /Beta/ });
     const cells = within(unknown).getAllByRole("cell");
     expect(cells[3].textContent).toBe("Unavailable");

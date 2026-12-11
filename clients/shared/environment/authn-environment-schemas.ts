@@ -17,7 +17,6 @@ export const ITEM_ROUTE_KINDS = [
   "shell",
   "mcp_server",
   "skill",
-  "agent_definition",
   "setup_script",
   "pack_policy",
   "fallback_policy",
@@ -91,6 +90,8 @@ const authnMcpServerSchema = lazySchema(() =>
     args: z.array(z.string()),
     env: z.array(z.string()),
     toolToggles: z.record(z.string(), z.record(z.string(), z.boolean())),
+    status: z.string().optional(),
+    authType: z.enum(["NO_AUTH", "PAT", "OAUTH"]).optional(),
     credentials: z.object({
       pat: authnMcpCredentialSchema,
       customHeaders: authnMcpCredentialSchema,
@@ -105,6 +106,22 @@ export const authnMcpServersResponseSchema = lazySchema(() =>
 );
 export const authnMcpServerResponseSchema = lazySchema(() =>
   z.object({ server: authnMcpServerSchema }),
+);
+export const authnMcpServerConnectResponseSchema = lazySchema(() =>
+  z.object({
+    server: authnMcpServerSchema,
+    authorizationUrl: z
+      .string()
+      .refine((value) => {
+        try {
+          const protocol = new URL(value).protocol;
+          return protocol === "https:" || protocol === "http:";
+        } catch {
+          return false;
+        }
+      })
+      .nullable(),
+  }),
 );
 export const authnMcpServerDeleteResponseSchema = lazySchema(() =>
   z.object({ deleted: z.boolean() }),
@@ -225,80 +242,7 @@ export const authnManagedProfileBindingSchema = lazySchema(() =>
   }),
 );
 
-// ── review, notices, undo ───────────────────────────────────────────────────
-
-/**
- * The `include` value of `GET …/review?include=operation`: the view whose
- * holds carry put or delete. Without it a held delete is left out.
- */
-export const REVIEW_INCLUDE_OPERATION = "operation";
-
-function heldChangeFields() {
-  return {
-    type: z.literal("held"),
-    heldId: z.string().min(1),
-    revision: revisionSchema,
-    kind: z.string().min(1).max(64),
-    key: z.string().min(1).max(3072),
-    os: nullableOsSchema,
-    hostId: z.string().min(1),
-    /** Null for a hold stored before it was recorded. */
-    sharingGeneration: z.number().int().nonnegative().nullable(),
-    hostName: z.string().max(256),
-    heldAt: epochMsSchema,
-    live: z.object({ revision: revisionSchema, value: z.json() }).nullable(),
-  };
-}
-
-const authnReviewHeldChangeSchema = lazySchema(() =>
-  z.discriminatedUnion("op", [
-    z.object({ ...heldChangeFields(), op: z.literal("put"), value: z.json() }),
-    z.object({
-      ...heldChangeFields(),
-      op: z.literal("delete"),
-      value: z.null(),
-    }),
-  ]),
-);
-/** A migrated account whose sign-in did not move. */
-const authnReviewNeedsLinkSchema = lazySchema(() =>
-  z.object({
-    type: z.literal("needs_link"),
-    key: z.string().min(1),
-    harnessId: z.string().min(1),
-    name: z.string().min(1),
-    hostId: z.string().nullable(),
-    hostName: z.string().max(256),
-  }),
-);
-
-export const authnOperationReviewResponseSchema = lazySchema(() =>
-  z.object({
-    review: z
-      .object({
-        hosts: z.array(
-          z.object({
-            hostId: z.string(),
-            hostName: z.string().max(256),
-            migratedAt: epochMsSchema,
-          }),
-        ),
-        needsYou: z.array(
-          z.union([authnReviewHeldChangeSchema, authnReviewNeedsLinkSchema]),
-        ),
-      })
-      .nullable(),
-  }),
-);
-export const authnHeldApplyConflictSchema = lazySchema(() =>
-  z.discriminatedUnion("code", [
-    z.object({ code: z.literal("superseded") }),
-    z.object({
-      code: z.literal("revision_conflict"),
-      current: authnItemRowSchema.nullable(),
-    }),
-  ]),
-);
+// ── notices, undo ───────────────────────────────────────────────────────────
 
 const authnNoticeRowSchema = lazySchema(() =>
   z.object({

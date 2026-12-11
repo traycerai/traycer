@@ -631,6 +631,16 @@
   }
 }
 
+/* The factor a canvas element scales itself by to keep its size on screen
+   while a zoom gesture stretches the layer it is in (`CANVAS_UNSTRETCH_CLASS`
+   in canvas-wheel.ts). The camera writes it on each such element every frame;
+   inherited, it would restyle everything inside them too. */
+@property --canvas-unstretch {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+
 /* Animated per element that wears the glow; the bridge's arcs inherit it. */
 @property --join-glow {
   syntax: "<number>";

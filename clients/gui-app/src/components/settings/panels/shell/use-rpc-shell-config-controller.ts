@@ -51,7 +51,6 @@ import {
   type PrepareSettingsSave,
 } from "@/hooks/environment/use-settings-save";
 import {
-  everyAnswerProposes,
   sendFollowedSave,
   SettingsSaveSignInEndedError,
   type PendingSettingsSave,
@@ -175,7 +174,6 @@ export function useRpcShellConfigController(props: {
           sentOn.getActiveHostId(),
           pressedOn,
         ),
-      proposes: everyAnswerProposes,
       answerSaved: ({ send }) => send(),
     },
     mutationKey: configMutationKeys.shellSet(),
@@ -192,7 +190,6 @@ export function useRpcShellConfigController(props: {
           sentOn.getActiveHostId(),
           pressedOn,
         ),
-      proposes: everyAnswerProposes,
       answerSaved: ({ send }) => send(),
     },
     mutationKey: configMutationKeys.shellReset(),
@@ -209,7 +206,6 @@ export function useRpcShellConfigController(props: {
           sentOn.getActiveHostId(),
           pressedOn,
         ),
-      proposes: everyAnswerProposes,
       answerSaved: ({ send }) => send(),
     },
     mutationKey: configMutationKeys.shellAdd(),
@@ -226,7 +222,6 @@ export function useRpcShellConfigController(props: {
           sentOn.getActiveHostId(),
           pressedOn,
         ),
-      proposes: everyAnswerProposes,
       answerSaved: ({ send }) => send(),
     },
     mutationKey: configMutationKeys.shellRemove(),
@@ -243,7 +238,6 @@ export function useRpcShellConfigController(props: {
           sentOn.getActiveHostId(),
           pressedOn,
         ),
-      proposes: everyAnswerProposes,
       answerSaved: ({ send }) => send(),
     },
     mutationKey: configMutationKeys.shellRevertArgs(),
@@ -261,7 +255,6 @@ export function useRpcShellConfigController(props: {
           sentOn.getActiveHostId(),
           pressedOn,
         ),
-      proposes: everyAnswerProposes,
       answerSaved: ({ request }) => Promise.resolve(envSetAnswer(request)),
     },
     mutationKey: configMutationKeys.envSet(),
@@ -278,7 +271,6 @@ export function useRpcShellConfigController(props: {
           sentOn.getActiveHostId(),
           pressedOn,
         ),
-      proposes: everyAnswerProposes,
       answerSaved: ({ request }) => Promise.resolve(envDeleteAnswer(request)),
     },
     mutationKey: configMutationKeys.envDelete(),
@@ -336,7 +328,6 @@ export function useRpcShellConfigController(props: {
               sendOnPress(write, "config.env.set", null, () =>
                 pressedClient.request("config.env.set", set),
               ),
-            everyAnswerProposes,
             () => Promise.resolve(envSetAnswer(set)),
           ),
         );
@@ -356,7 +347,6 @@ export function useRpcShellConfigController(props: {
               sendOnPress(write, "config.env.delete", null, () =>
                 pressedClient.request("config.env.delete", remove),
               ),
-            everyAnswerProposes,
             () => Promise.resolve(envDeleteAnswer(remove)),
           ),
         );

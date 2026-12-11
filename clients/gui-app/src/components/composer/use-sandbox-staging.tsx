@@ -436,7 +436,7 @@ export function useSandboxStaging(input: {
             const used =
               (task.hosts ?? []).some((row) => row.hostId === host.hostId) ||
               (summary !== null &&
-                summary.burst &&
+                summary.createdByAgentId !== null &&
                 summary.createdByTaskId === task.epicId);
             return (
               used &&
@@ -818,7 +818,7 @@ function agentSandboxCreatorIds(
   if (epicId === null) return [];
   const ids = hosts.flatMap((host) => {
     const summary = host.sandbox === null ? null : host.sandbox.summary;
-    if (summary === null || !summary.burst) return [];
+    if (summary === null) return [];
     const id = summary.createdByAgentId;
     return id === null || summary.createdByTaskId !== epicId ? [] : [id];
   });

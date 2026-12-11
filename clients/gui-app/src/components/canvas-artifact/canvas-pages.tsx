@@ -1,12 +1,5 @@
 import { useRef, useState } from "react";
-import {
-  ArrowDown,
-  ArrowUp,
-  Check,
-  ChevronDown,
-  Ellipsis,
-  Plus,
-} from "lucide-react";
+import { Check, ChevronDown, Ellipsis, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -38,7 +31,6 @@ export function CanvasPageMenu({
   onAdd,
   onRemove,
   onCenterBoard,
-  onMoveBoard,
 }: {
   readonly viewOnly: boolean;
   readonly pages: CanvasLayoutSnapshot["pages"];
@@ -49,7 +41,6 @@ export function CanvasPageMenu({
   readonly onAdd: () => void;
   readonly onRemove: (id: string) => void;
   readonly onCenterBoard: (path: string) => void;
-  readonly onMoveBoard: (path: string, before: string | null) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -126,12 +117,10 @@ export function CanvasPageMenu({
               {item.id === page && boards.length > 0 ? (
                 <ReadingOrder
                   boards={boards}
-                  viewOnly={viewOnly}
                   onCenter={(path) => {
                     onCenterBoard(path);
                     setOpen(false);
                   }}
-                  onMove={onMoveBoard}
                 />
               ) : null}
             </li>
@@ -189,43 +178,23 @@ function PageNameInput({
   );
 }
 
-/** The boards of the current page in reading order: click jumps, drag reorders. */
+/**
+ * The boards of the current page in reading order: click jumps. The order is
+ * the agent's to write, in `canvas.json`.
+ */
 function ReadingOrder({
   boards,
-  viewOnly,
   onCenter,
-  onMove,
 }: {
   readonly boards: CanvasPageItems["boards"];
-  readonly viewOnly: boolean;
   readonly onCenter: (path: string) => void;
-  readonly onMove: (path: string, before: string | null) => void;
 }) {
-  const dragged = useRef<string | null>(null);
   return (
     <ol aria-label="Board reading order" className="mb-1 ml-6 flex flex-col">
       {boards.map(([path, board], index) => (
         <li
           key={path}
-          draggable={!viewOnly}
-          onDragStart={(event) => {
-            if (viewOnly) return;
-            event.dataTransfer.setData("text/plain", path);
-            dragged.current = path;
-          }}
-          onDragEnd={() => {
-            dragged.current = null;
-          }}
-          onDragOver={(event) => {
-            if (dragged.current !== null) event.preventDefault();
-          }}
-          onDrop={(event) => {
-            event.preventDefault();
-            if (!viewOnly && dragged.current !== null)
-              onMove(dragged.current, path);
-            dragged.current = null;
-          }}
-          className="group flex items-center gap-0.5 rounded-md hover:bg-foreground/5"
+          className="flex items-center rounded-md hover:bg-foreground/5"
         >
           <Button
             variant="ghost"
@@ -240,28 +209,6 @@ function ReadingOrder({
               {board.title || boardName(path)}
             </span>
           </Button>
-          {viewOnly ? null : (
-            <span className="flex opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                disabled={index === 0}
-                aria-label={`Move ${board.title || boardName(path)} earlier`}
-                onClick={() => onMove(path, boards[index - 1][0])}
-              >
-                <ArrowUp />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                disabled={index === boards.length - 1}
-                aria-label={`Move ${board.title || boardName(path)} later`}
-                onClick={() => onMove(path, boards[index + 2]?.[0] ?? null)}
-              >
-                <ArrowDown />
-              </Button>
-            </span>
-          )}
         </li>
       ))}
     </ol>

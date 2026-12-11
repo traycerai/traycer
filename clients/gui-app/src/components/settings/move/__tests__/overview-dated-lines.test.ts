@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { heldItemsLineText } from "@/components/settings/move/held-items-line-copy";
 import {
   RETURNED_FROM_TEAM_LINE,
   SHARED_BY_EARLIER_VERSION_LINE,
@@ -46,15 +45,6 @@ describe("Overview dated lines", () => {
     );
   });
 
-  it("counts the held commands, one or many", () => {
-    expect(heldItemsLineText(1, "dev-box")).toBe(
-      "1 command from dev-box is on hold until you choose · Review it",
-    );
-    expect(heldItemsLineText(2, "MacBook Pro")).toBe(
-      "2 commands from MacBook Pro are on hold until you choose · Review them",
-    );
-  });
-
   it("orders shared, stopped, then returned from a team", () => {
     expect(
       overviewDatedCopy({
@@ -86,7 +76,6 @@ describe("copy a person reads", () => {
       RETURNED_FROM_TEAM_LINE,
       SHARED_BY_EARLIER_VERSION_LINE,
       stoppedSharingLine(OCT_20),
-      heldItemsLineText(2, "MacBook Pro"),
       RETROSPECTIVE_DISCLOSURE,
       RETROSPECTIVE_RECORD_LINE,
       retrospectiveTitle("MacBook Pro"),

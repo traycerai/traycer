@@ -2080,6 +2080,7 @@ describe("useSandboxStaging In this task, agent sandboxes the task's hosts omit"
     hostId: string,
     createdByTaskId: string,
     state: "awake" | "suspended" | "stopped",
+    creator: { readonly burst: boolean; readonly agentId: string | null },
   ): HostScopeOption {
     return sandboxHost(
       hostId,
@@ -2089,10 +2090,10 @@ describe("useSandboxStaging In this task, agent sandboxes the task's hosts omit"
           state,
           id: `sbx-${hostId}`,
           hostId,
-          burst: true,
+          burst: creator.burst,
           idleMinutes: 30,
           createdByTaskId,
-          createdByAgentId: "agent-26",
+          createdByAgentId: creator.agentId,
         }),
       },
       null,
@@ -2119,7 +2120,10 @@ describe("useSandboxStaging In this task, agent sandboxes the task's hosts omit"
   }
 
   it("lists the agent sandbox created for the task, with who created it and when it goes", () => {
-    const mine = agentSandbox("box-agent26", "epic-1", "awake");
+    const mine = agentSandbox("box-agent26", "epic-1", "awake", {
+      burst: true,
+      agentId: "agent-26",
+    });
     render(<InTask hosts={[LAPTOP, mine]} />);
 
     expect(staging().composer.inThisTask?.map((host) => host.hostId)).toEqual([
@@ -2133,7 +2137,10 @@ describe("useSandboxStaging In this task, agent sandboxes the task's hosts omit"
   it.each(["suspended", "stopped"] as const)(
     "says nothing about idle destruction of a %s agent sandbox",
     (state) => {
-      const resting = agentSandbox("box-resting", "epic-1", state);
+      const resting = agentSandbox("box-resting", "epic-1", state, {
+        burst: true,
+        agentId: "agent-26",
+      });
       render(<InTask hosts={[LAPTOP, resting]} />);
 
       expect(staging().composer.subLinesFor("box-resting")).toEqual([
@@ -2143,8 +2150,33 @@ describe("useSandboxStaging In this task, agent sandboxes the task's hosts omit"
   );
 
   it("leaves out an agent sandbox created for another task", () => {
-    const theirs = agentSandbox("box-other", "epic-other", "awake");
+    const theirs = agentSandbox("box-other", "epic-other", "awake", {
+      burst: false,
+      agentId: "agent-26",
+    });
     render(<InTask hosts={[LAPTOP, theirs]} />);
+
+    expect(staging().composer.inThisTask).toEqual([]);
+  });
+
+  it("lists a non-burst agent sandbox created for this task before a host uses it", () => {
+    const mine = agentSandbox("box-agent26-non-burst", "epic-1", "awake", {
+      burst: false,
+      agentId: "agent-26",
+    });
+    render(<InTask hosts={[LAPTOP, mine]} />);
+
+    expect(staging().composer.inThisTask?.map((host) => host.hostId)).toEqual([
+      "box-agent26-non-burst",
+    ]);
+  });
+
+  it("does not treat a sandbox without an agent creator as created by this task", () => {
+    const mine = agentSandbox("box-no-agent", "epic-1", "awake", {
+      burst: false,
+      agentId: null,
+    });
+    render(<InTask hosts={[LAPTOP, mine]} />);
 
     expect(staging().composer.inThisTask).toEqual([]);
   });

@@ -314,6 +314,7 @@ function loadPrepareEdgePass(source: string): {
     const updateAnchorLock = () => {};
     const shouldQueueNativeMVCPAdjust = () => false;
     const MVCP_POSITION_EPSILON = 0;
+    const peek$ = (ctx, signal) => signal === "readyToRender" ? true : undefined;
     const requestAdjust = (ctx, value) => adjustments.push(value);
     const requestEdgeAnchorRetake = () => {};
     ${stale}
@@ -870,7 +871,10 @@ interface LockFunctions {
  * here), the edge-anchor check (no edge record), and the recalculation the
  * release ends with, which records the lock it is run for.
  */
-function loadLockFunctions(source: string): LockFunctions {
+function loadLockFunctions(
+  source: string,
+  onPass: ((options: unknown) => void) | undefined,
+): LockFunctions {
   const names = [
     "findPositionIndexAtOrBeforeOffset",
     "getId",
@@ -887,7 +891,8 @@ function loadLockFunctions(source: string): LockFunctions {
   const built: unknown = Reflect.apply(factory, undefined, [
     () => undefined,
     () => 0,
-    (ctx: { state: LockState }) => {
+    (ctx: { state: LockState }, options: unknown) => {
+      onPass?.(options);
       const lock = ctx.state.mvcpAnchorLock;
       if (lock !== undefined) {
         held.push({ id: lock.id, position: lock.position });
@@ -2545,6 +2550,161 @@ recheckReaderAnchor(ctx);`,
       );
     });
 
+    it(`${file} reads the list-relative viewport during an unreported size adjustment`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const start = source.indexOf("const readLiveRangeOffset =");
+      const end = source.indexOf("const liveRangeAtStart =", start);
+      expect(start).toBeGreaterThanOrEqual(0);
+      expect(end).toBeGreaterThan(start);
+      const context = {
+        suppressInitialScrollSideEffects: false,
+        liveSizeAdjustBase: vi.fn(() => 540),
+        state: {
+          scrollingTo: undefined,
+          refScroller: {
+            current: {
+              getScrollableNode: () => ({ scrollTop: 1040 }),
+              getCurrentScrollOffset: () => 440,
+            },
+          },
+        },
+      };
+      expect(
+        runInNewContext(
+          `${source.slice(start, end)} readLiveRangeOffset();`,
+          context,
+        ),
+      ).toBe(440);
+    });
+
+    it(`${file} keeps a no-write hold on the live range and publishes final sticky geometry`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const start = source.indexOf("const liveRangeAfterLayout =");
+      const end = source.indexOf("let startBuffered = null;", start);
+      expect(start).toBeGreaterThanOrEqual(0);
+      expect(end).toBeGreaterThan(start);
+      const lookup = source.indexOf("const resolveStickyState =");
+      const cachedRange = source.indexOf(
+        "if (!isInMVCPActiveMode(state))",
+        lookup,
+      );
+      expect(lookup).toBeGreaterThanOrEqual(0);
+      expect(cachedRange).toBeGreaterThan(lookup);
+      expect(source.slice(lookup, cachedRange)).not.toContain(
+        "resolveStickyState()",
+      );
+      expect(source.slice(cachedRange, start)).toContain(
+        "const stickyState = resolveStickyState();",
+      );
+      for (const scenario of [
+        { readerTookPass: true, didMVCPAdjustScroll: false, expected: 940 },
+        { readerTookPass: false, didMVCPAdjustScroll: false, expected: 940 },
+        { readerTookPass: true, didMVCPAdjustScroll: true, expected: 540 },
+      ]) {
+        const updateScroll2 = vi.fn();
+        const resolveStickyState = vi.fn();
+        runInNewContext(source.slice(start, end), {
+          ...scenario,
+          state: { scroll: 540 },
+          nativeScrollState: 940,
+          liveRangeAtStart: 940,
+          readLiveRangeOffset: () => 940,
+          dataChanged: false,
+          updateScroll2,
+          updateScrollRange: vi.fn(),
+          resolveStickyState,
+        });
+        expect(updateScroll2).toHaveBeenCalledWith(scenario.expected);
+        expect(resolveStickyState).toHaveBeenCalledOnce();
+      }
+    });
+
+    it(`${file} lays out the unreported viewport before scanning visible rows`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const start = source.indexOf("const liveLayoutOffset =");
+      const end = source.indexOf("const positionPass = ", start);
+      expect(start).toBeGreaterThanOrEqual(0);
+      expect(end).toBeGreaterThan(start);
+      expect(
+        runInNewContext(`${source.slice(start, end)} positionPassBottom;`, {
+          checkMVCP: () => {},
+          dataChanged: false,
+          peek$: () => true,
+          ctx: {},
+          scrollBottomBuffered: 1100,
+          nativeScrollState: 500,
+          state: {
+            props: {},
+            refScroller: {
+              current: { getCurrentScrollOffset: () => 4080 },
+            },
+          },
+        }),
+      ).toBe(4680);
+    });
+
+    it(`${file} extends stale positions through the final live range after compensation`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const layout = source.indexOf("const liveRangeAfterLayout =");
+      const start = source.indexOf(
+        "const staleFrom = state.positionsStaleFrom;",
+        layout,
+      );
+      const end = source.indexOf(
+        "const stickyState = resolveStickyState();",
+        layout,
+      );
+      expect(start).toBeGreaterThan(layout);
+      expect(end).toBeGreaterThan(start);
+      const updateItemPositions = vi.fn();
+      const ctx = {};
+      runInNewContext(source.slice(start, end), {
+        ctx,
+        state: { positionsStaleFrom: 28 },
+        positions: Array.from({ length: 28 }, (_, index) => index * 100 + 5000),
+        liveRangeAfterLayout: 10000,
+        scrollBottomBuffered: 10550,
+        scrollAdjustPad: 0,
+        scrollLength: 400,
+        scrollBufferBottom: 150,
+        projectedBufferAdjustment: 0,
+        positionPass: { doMVCP: true },
+        updateItemPositions,
+        getContentSize: () => 20000,
+        updateScroll2: vi.fn(),
+        updateScrollRange: vi.fn(),
+        totalSize: 15000,
+      });
+      expect(updateItemPositions).toHaveBeenCalledExactlyOnceWith(ctx, false, {
+        doMVCP: true,
+        scrollBottomBuffered: 10550,
+        startIndex: 28,
+      });
+    });
+
+    it(`${file} does not repeat a sticky selection published during layout`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const start = source.indexOf("const resolveStickyState =");
+      const end = source.indexOf("let scrollBufferTop =", start);
+      expect(start).toBeGreaterThanOrEqual(0);
+      expect(end).toBeGreaterThan(start);
+      const selection = vi.fn();
+      runInNewContext(
+        `let activeIndex = 0; const peek$ = () => activeIndex; ${source.slice(start, end)} activeIndex = 1; resolveStickyState().finishCalculateItemsInView?.();`,
+        {
+          ctx: {},
+          stickyHeaderIndicesArr: [0, 1],
+          findCurrentStickyIndex: () => 1,
+          scroll: 500,
+          state: {},
+          data: ["A", "B"],
+          onStickyHeaderChange: selection,
+          set$: vi.fn(),
+        },
+      );
+      expect(selection).not.toHaveBeenCalled();
+    });
+
     // While an animated scroll runs, the list defers the visible-content
     // adjusts into `pendingAdjust`. A new command replaces the one the list
     // holds, and nothing committed them: the new end target was then computed
@@ -2826,6 +2986,21 @@ recheckReaderAnchor(ctx);`,
         Reflect.apply(run, undefined, [ctx]);
         expect(calls).toEqual(replaying ? [[ctx, { doMVCP: true }]] : []);
         expect(frames).toEqual(replaying ? [] : ["mvcpRecalculate"]);
+        const deferredReplaced = new Set(["reader"]);
+        const withoutLock = {
+          state: {
+            ...ctx.state,
+            mvcpAnchorLock: undefined,
+            mvcpDeferredReplaced: deferredReplaced,
+            scheduledWork: { ...ctx.state.scheduledWork, cancel: vi.fn() },
+          },
+        };
+        calls.length = 0;
+        Reflect.apply(run, undefined, [withoutLock]);
+        expect(calls).toEqual([
+          [withoutLock, { doMVCP: true, deferredReplaced }],
+        ]);
+        expect(withoutLock.state.mvcpDeferredReplaced).toBeUndefined();
       },
     );
 
@@ -2933,7 +3108,7 @@ recheckReaderAnchor(ctx);`,
 
     it(`${file} records how many kept rows were current at capture`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
-      const { baseline } = loadLockFunctions(source);
+      const { baseline } = loadLockFunctions(source, undefined);
       const { ctx, state } = lockList();
       state.positionsStaleFrom = 55;
       state.scroll = 5300;
@@ -2948,7 +3123,7 @@ recheckReaderAnchor(ctx);`,
 
     it(`${file} stops the scan at the captured current count`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
-      const { release } = loadLockFunctions(source);
+      const { release } = loadLockFunctions(source, undefined);
       const { ctx, state } = lockList();
       state.mvcpDeferredReplaced = new Set(["r10", "r11"]);
       state.mvcpDeferredBaseline = new Map([
@@ -2966,7 +3141,7 @@ recheckReaderAnchor(ctx);`,
 
     it(`${file} holds the kept top when no captured rows were current`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
-      const { release } = loadLockFunctions(source);
+      const { release } = loadLockFunctions(source, undefined);
       const { ctx, state } = lockList();
       state.mvcpDeferredReplaced = new Set(["r10"]);
       state.mvcpDeferredBaseline = new Map([
@@ -2982,7 +3157,8 @@ recheckReaderAnchor(ctx);`,
 
     it(`${file} does not hold a last kept row that the data does not end with`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
-      const { release } = loadLockFunctions(source);
+      const onPass = vi.fn();
+      const { release } = loadLockFunctions(source, onPass);
       const { ctx, state } = lockList();
       // r10-r13 loaded and moved r14 down by 20 since capture. The reader
       // has not seen that new position painted. r14 is the last kept row;
@@ -2999,7 +3175,9 @@ recheckReaderAnchor(ctx);`,
       state.mvcpDeferredBaselineNearCount = 5;
       state.mvcpDeferredBaselineCurrentCount = 5;
 
+      const deferredReplaced = state.mvcpDeferredReplaced;
       const held = release(ctx, 1000, 50);
+      expect(onPass).toHaveBeenCalledWith({ doMVCP: true, deferredReplaced });
 
       // The row under the view's top is held where it stands, so the hold
       // writes nothing.
@@ -3008,7 +3186,7 @@ recheckReaderAnchor(ctx);`,
 
     it(`${file} can hold the measured last row of the data`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
-      const { release } = loadLockFunctions(source);
+      const { release } = loadLockFunctions(source, undefined);
       const { ctx, state } = lockList();
       state.mvcpDeferredReplaced = new Set(["r98"]);
       state.mvcpDeferredBaseline = new Map([
@@ -3025,7 +3203,7 @@ recheckReaderAnchor(ctx);`,
     for (const extent of [0, 100]) {
       it(`${file} uses the captured final row extent ${extent} after it grows`, () => {
         const source = readFileSync(join(packageDir, file), "utf8");
-        const { baseline, release } = loadLockFunctions(source);
+        const { baseline, release } = loadLockFunctions(source, undefined);
         const { ctx, state } = lockList();
         state.scroll = 9800;
         state.sizesKnown.set("r99", extent);
@@ -3053,7 +3231,7 @@ recheckReaderAnchor(ctx);`,
 
     it(`${file} does not hold a row that was first measured while the frame waited`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
-      const { release } = loadLockFunctions(source);
+      const { release } = loadLockFunctions(source, undefined);
       const { ctx, state } = lockList();
       // r10 loaded, and r11 came in with it: it was laid out at an estimate
       // and measured for the first time while the frame waited, so its kept
@@ -3077,7 +3255,7 @@ recheckReaderAnchor(ctx);`,
 
     it(`${file} holds the row under the top when that row was first measured, not loaded`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
-      const { release } = loadLockFunctions(source);
+      const { release } = loadLockFunctions(source, undefined);
       const { ctx, state } = lockList();
       // r10 is new to the list, so its type did not change: the scan does not
       // run, and the row under the top is held as it always was.
@@ -3097,7 +3275,7 @@ recheckReaderAnchor(ctx);`,
 
     it(`${file} does not hold the last row of the data when it was first measured while the frame waited`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
-      const { baseline, release } = loadLockFunctions(source);
+      const { baseline, release } = loadLockFunctions(source, undefined);
       const { ctx, state } = lockList();
       state.scroll = 9800;
       state.sizesKnown.delete("r99");

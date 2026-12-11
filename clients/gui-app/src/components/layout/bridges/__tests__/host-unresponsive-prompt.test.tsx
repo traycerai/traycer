@@ -14,10 +14,6 @@ import { HostUnresponsivePrompt } from "@/components/layout/bridges/host-unrespo
 import { Toaster } from "@/components/ui/sonner";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 
-vi.mock("next-themes", () => ({
-  useTheme: () => ({ theme: "dark" }),
-}));
-
 const TITLE = "Host is not responding. Force restart?";
 const NOTICE_TITLE = "Host is not responding.";
 

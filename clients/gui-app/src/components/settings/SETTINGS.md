@@ -856,7 +856,7 @@ the `ownerKind: "user"` row for Personal), and provides
 handle and effective role. An unresolved or unavailable configuration never
 mounts a page with the host source. The boundary is keyed by team id so
 unsent edits and secret input do not cross team selections, and every
-configuration editor with a draft (Selection guide, Definitions,
+configuration editor with a draft (Selection guide,
 Permissions, Model routing, Variables and shells, a provider's Env, MCP
 servers and their dialog, Skills, Add a secret) is keyed by
 `useConfigurationKey()` (the environment id read from the cloud, else the
@@ -864,8 +864,8 @@ host's id), so a draft or a write's conflict never shows in another
 configuration whose names and revisions match.
 
 Team hooks live under `hooks/environment/team/`. Variables, provider env
-overrides, shell, managed profiles, pack policies, MCP tool toggles, agent
-definitions, browser access and model routing read revisioned configuration
+overrides, shell, managed profiles, pack policies, MCP tool toggles,
+browser access and model routing read revisioned configuration
 items through the configuration's serving tier on the viewer's session.
 Pool-only methods use the pool requester when configured, including when no
 computer is selected; without a pool they retain the surface host. Capability
@@ -874,6 +874,14 @@ revision; conflicts reread the row and show who changed it. Approval policy
 reads its item and writes through the dedicated policy method. Editors can change configuration;
 approval/browser policy changes require an admin. Viewers get
 read-only values, with secret names and read-access Details entries only.
+
+Model routing edits the selected Personal or Team policy and its displayed
+item revision, including when a computer is attached. With no policy, each
+computer uses its own default tiers; the first save creates a policy at a
+null revision only after a tier with a model is defined. Editing the switch
+alone does not create one. A matching physical computer supplies live preview,
+Test a model and the in-flight count; without one the environment editor works
+without those live facts. An explicit Local pick keeps its host settings.
 
 Secrets and plan sign-in requests carry the source environment id and require
 the addressing minor before dispatch. Raw secret values and sign-in codes stay
@@ -893,9 +901,9 @@ use the configuration's serving tier. Writes capture the team id and check the
 required method capability at dispatch. Host-local writes refuse a host that
 no longer serves that team. The page refreshes the host list without reading
 native skills back from that host.
-First edits of an absent model-routing item
-start from the named host's seeded policy; Reset and Restore default tiers
-delete the team item. Host-source panels preserve their existing behavior.
+First edits of an absent model-routing item start from the selected
+environment's default draft. Resetting a saved policy deletes the item.
+Host-source panels preserve their existing behavior.
 
 Providers, on cloud-backed Personal or a team, lists every provider in the
 rail from `lg` up. Below `lg` that rail is one full-width `SettingsMasterSelect`
@@ -938,7 +946,7 @@ Account; the rest is the app itself.
   the row; **Sign out everywhere** is on the list.
 - **Environment** (group id `personal`) - Providers, MCP servers, Skills,
   Permissions, Memories (id `agent-memories`), Agents (id `agents`:
-  tabs Selection guide and Definitions), Model routing, Variables & shells
+  the selection guide), Model routing, Variables & shells
   (id `shell`), Secrets, Sandboxes, Storage, and Members on a team; a Local
   row shows only Providers, Permissions, Agents,
   Model routing, Variables & shells and Secrets. Browser agent access is the
@@ -1009,7 +1017,8 @@ Section ids are a compatibility surface and did not change when Providers,
 Model routing, Variables and shells, Agent selection, Permissions and
 Notifications left the Host group; only their group did. Browser agent access
 moved out of Browser into its own section, `browser-agent-access`, and then
-into Permissions; agent definitions became the Agents page's Definitions tab.
+into Permissions; agent definitions, once the Agents page's Definitions tab,
+are no longer carried and their route redirects to Agents.
 Notifications (`notifications`) is retired with notification hooks, the last
 thing it held: its route, a remembered section and a host's "hooks removed"
 row all open Alerts (`RETIRED_SECTION_REPLACEMENTS`), and it has no search
@@ -1099,7 +1108,7 @@ Personal and team page is (`PersonalPageFrame`). In a pool
 build, configuration read families use the pool requester's readiness,
 capabilities and cache identity even with no selected computer. This includes
 running computers, items, MCP servers, plans, secrets and member dialogs;
-host-owned status, local values and held-item reviews retain their target host.
+host-owned status, local values and retrospective evidence retain their target host.
 The MCP servers page (`environment-mcp-servers.tsx`) lists every server once
 from `environment.configuration.mcpServers.list`. The list is headed **Connected
 servers**, with **Add a server** at the end of that heading, including on the
@@ -1152,28 +1161,24 @@ item's delete, so its confirmation asks "Remove “<name>” from every provider
 every host?" (`personalRemoveText`); a local entry's keeps its own config or disk
 text.
 
-Variables and shells, on Personal and on a team (`team-text-items.tsx`),
-keeps a saved row as the name, the value, and Remove. The value is labelled
+Service-backed Variables and shells, on Personal and on a team
+(`EnvOverrideEditor`), keep a saved row as the name, the value, and Remove. The value is labelled
 "Value for {name}" and commits on blur. Typing a new name and saving renames
 the variable in one step, keeping its value: one save that names the old row
 (`from`), refused with nothing written when the old row moved or the new name
 is taken at that OS; a name that is not a variable name snaps back. **Add a
-variable** reveals a row whose
-value is labelled "New variable value", with Apply and Discard. A Local host's
-own variables (`EnvOverrideEditor`) stay the name, Set or Unset, the value, and
-a trash control. Shell path and arguments stay editable
-with Save, Reset and applicable Remove. A separate Live values card names the
-viewing host, offers the host switch when available, and lists its shell and all
-applied variable values. Applied values are not repeated beside each editor. OS
-selection, role gates and accepted/refused write handling remain.
+variable** reveals a row whose value is labelled "New variable value", with Apply
+and Discard. The computer page's variables (`EnvOverrideEditor`) show the name,
+Set or Unset, the value, and a trash control. Shell path and arguments stay
+editable with Save, Reset and applicable Remove. OS selection, role gates and
+accepted/refused write handling remain.
 
-Agents shows the page description "How agents are picked, and the agents each
-coding agent can start." under the title. The Selection guide tab shows one
-caption, "The guide agents read when they pick a coding agent, model and effort
+Agents shows the page description "How agents are picked." under the title,
+then one caption, "The guide agents read when they pick a coding agent, model and effort
 for work they hand off.", and the editor heading "Agent selection guide". That
 caption is not repeated inside the editor. The room-backed and legacy editors
 share the heading and the full-height editor, which scrolls inside its own
-frame. The Definitions tab scrolls inside the panel.
+frame.
 
 Secret rows name every address they are sent to: "Set · sent to api.stripe.com",
 or several addresses joined with commas, and the line wraps. Details holds
@@ -1276,7 +1281,7 @@ help line ("Returns {host} to its own settings: it stops receiving Personal
 and reporting to it. Shows what Personal manages here first. Nothing in
 Personal is deleted.") while any plane is not `stopped` and not fully
 `local`. `Details` opens the
-retrospective sheet (`environment.review@1.1` evidence and held rows); Got it
+retrospective sheet (`environment.review@1.1` evidence); Got it
 records acknowledgement (`environment.review.record`) and Escape does not. A
 Local picker row's subtitle (`its own settings, not in Personal yet`,
 `partly in Personal`, `stopped using Personal`) and `Move to Personal` /
@@ -1284,52 +1289,18 @@ Local picker row's subtitle (`its own settings, not in Personal yet`,
 badge reads "Settings on this computer only" on hover. A computer that runs a
 team's settings (`principal.kind === "team"`) has no Local row whatever its
 planes read, and the retrospective sheet lists what is still on it without
-`Move to Personal`. The Secrets page's
-`N commands from {host} are on hold until you choose · Review them` line
-(`1 command … is on hold until you choose · Review it`) opens the same sheet
-for that host's held rows, where Approve and Discard answer one row through
-the app's own call to authn on the person's sign-in. The sheet tells an upload
-as one nobody asked for only while that host's planes read
-`shared_unrecorded`, dated by that host's own record of it; for any other
-host, one that cannot be read included, the line opens Personal's review
-(Team ▸ Review) instead. Stop using Personal opens the preview
+`Move to Personal`. The sheet tells an upload as one nobody asked for only
+while that host's planes read `shared_unrecorded`, dated by that host's own
+record of it. Stop using Personal opens the preview
 (`environment.move.stopPreview`) and confirm (`environment.move.stop`) after
-every needs-choice row has Keep locally, Remove from this computer, or
-Resolve.
+every needs-choice row has Keep on this computer or Remove from this computer.
 
-**Team ▸ Review** (`move/team-environment-review-session.tsx`).
-A page read from the sign-in service, a team's or Personal's, lists the configuration's held
-changes for the page's held kinds; Secrets can open the complete review.
-Review addresses that environment on the person's sign-in, even with no
-computer connected. A team's Admins and Editors, and Personal's owner, may
-Approve or Discard; Viewers may read, and an unknown or failed role grants no
-verbs. While the window's computer is a team's, or its ownership is unread,
-Personal's page shows its held rows with Review inert, and the review refuses
-Personal's choices, whichever way they are sent. Every held kind has a readable
-value: a page's one switch (Memories, Permissions ▸ Browser) reads as that
-row's label with On or Off. Apply sends the hold and displayed live revisions; Discard sends the
-hold revision. The list displays both the proposed and current validated,
-masked value, and a removal when the current item is absent. A conflict
-requires a successful reread and a fresh explicit press before applying the
-newer revision. No shown value is sent back as a write. Through a computer
-that runs Personal, its host-owned evidence, historical upload sheet and
-actions are unchanged. Skills, the guide
-and shared notes have no review workflow. Mount, window focus and this app's
-own settlement refresh review; no new poll or proposal push is promised.
-
-**Personal ▸ Notices and "needs you"** (`personal/personal-page-notices.tsx`).
+**Personal ▸ Notices** (`personal/personal-page-notices.tsx`).
 In a Personal page's header, for the item kinds the
 page edits (Memories edits `agent_memory`): each convergence notice from `environment.notices`
 ("LOG_LEVEL from dev-box now applies everywhere.", or "from the dashboard")
-with Undo (`environment.undo`, with the grant) while `undoAvailable`, and each
-"needs you" row from `environment.review` ("LOG_LEVEL is waiting for you:
-runs a command / was changed without your confirmation.") with Review. The
-rows are for the page's held kinds: the kinds it edits, and on Permissions its
-Browser tab's `browser_agent_access`. Through a computer that runs Personal,
-Review opens that computer's retrospective sheet while an earlier version's
-upload is on record there (a plane `shared_unrecorded`), else Personal's review
-(Team ▸ Review), or Secrets with no computer to read; on a page read from the
-sign-in service it opens Personal's review. A variable is saved as typed, whatever its name or value, on
+with Undo (`environment.undo`, with the grant) while `undoAvailable`. A variable
+is saved as typed, whatever its name or value, on
 Variables and on a provider's Env tab, on every host a sandbox included,
 whether or not a secret declares the same name. A saved value is shown in its
 field and can be edited, whatever it looks like, on every Variables and Env
@@ -4502,11 +4473,19 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   `permissions-settings.definitions.ts`: one group per tab, which anchors on
   that tab's TRIGGER, plus contributor groups for everything inside a tab (see
   § Search, "Gated on the SELECTED HOST").
+  A selected environment uses the same tab layout: a Team's Rules contains its
+  versioned approval policy and Browser reads the selected configuration item. Judge
+  appears only while this device's reachable physical computer is proved to run that
+  environment. Local retains the computer's account Rules and Activity; a
+  matching Personal computer retains those existing account-scoped paths. With
+  no matching Personal computer, the empty Rules tab is hidden.
+  Personal stays read-only when that physical computer's ownership is unknown,
+  including when an unenrolled desktop is absent from the registry.
   - **The page is laid out for the scope rule.** Modes is application-scoped and
     renders with no host at all. Browser is the configuration's switch, read
     through the ambient binding `EnvironmentHostBinding` re-provides, and its
     group answers for itself when the host cannot, so it is not gated either.
-    Judge, Rules and Activity are per machine, and
+    On a Local pick, Judge, Rules and Activity are per machine, and
     `HostScopeGate` wraps each of their BODIES, never the page, so the tab bar
     is always drawn (see "Scope: the organising idea"). Inside the gate, each
     body sits behind `AutoModeHostGate` (`permissions/auto-mode-host-gate.tsx`),
@@ -5156,15 +5135,11 @@ min`): "The judge didn't finish in time, so it's asking you instead."
   - **Browser** (`panels/browser-agent-access-group.tsx`, anchor
     `permissions-tab-browser`) holds the one switch **Let agents use the
     in-app browser**, read and written through `config.browser.get` /
-    `config.browser.set` on a host pick and through the configuration item
-    `browser_agent_access` on a team. Its words - "browser agent access",
+    `config.browser.set` on a Local pick and through the selected environment's
+    configuration item `browser_agent_access` otherwise. Its words - "browser agent access",
     "playwright", "mcp" - live on the tab trigger, because the switch's own
     section (`browser-agent-access.definitions.ts`) is retired and never
-    offered. A team's Permissions has no tabs, so there the same group is a
-    region below the policy (`TeamPermissions`' children), and the tab's
-    anchor sits on that region instead, so a search result still scrolls to
-    the switch. The host page never renders that wrapper: its trigger stays
-    the anchor's one target.
+    offered. The Browser tab's trigger carries the search anchor on every pick.
 
 - `Agents` (section id `agents`, route `/settings/agents` - both kept as
   compatibility identifiers), tabs Selection guide and Definitions. Selection
@@ -5175,9 +5150,8 @@ min`): "The judge didn't finish in time, so it's asking you instead."
   provider-native subagents, which follow the provider's configuration and have
   no separate Traycer agent IDs. OpenCode's native task uses the named agent's
   configured model, or inherits the parent model when none is configured. The
-  page description is "How agents are picked, and the agents each coding agent
-  can start." The Selection guide tab captions what the guide is for, and the
-  editor is headed "Agent selection guide". The native-subagent distinction
+  page description is "How agents are picked." A caption says what the guide
+  is for, and the editor is headed "Agent selection guide". The native-subagent distinction
   stays in the shared guide output and the host prompt; it is not a second page
   description. The host prompt also describes the existing
   `traycer_list_harness_models` → `traycer_create_agent` (explicit `harnessId`

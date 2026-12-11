@@ -40,7 +40,7 @@ vi.mock("../data-migration/commands/data-migrate", async (importOriginal) => ({
       process.listenerCount("uncaughtException"),
       process.listenerCount("unhandledRejection"),
     ];
-    return Promise.resolve({ exitCode: 0, error: null, data: null, text: [] });
+    return Promise.resolve({ exitCode: 0 });
   },
 }));
 vi.mock("../runner/exit", async (importOriginal) => ({

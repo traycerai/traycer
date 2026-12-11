@@ -1281,6 +1281,18 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  "epic.keptFiles.list": { ...LATEST_SCHEDULING, poll: null },
+  "epic.keptFiles.read": { ...LATEST_SCHEDULING, poll: null },
+  "epic.keptFiles.restore": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "epic.keptFiles.remove": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "epic.artifactVersionSettings.get": { ...LATEST_SCHEDULING, poll: null },
   "epic.artifactVersionSettings.setEnabled": {
     mode: "fifo",
@@ -2444,7 +2456,6 @@ export const HOST_METHOD_POLL_TABLE = {
     ...LATEST_SCHEDULING,
     poll: { kind: "fixed", intervalMs: 3_000 },
   },
-  "environment.agentDefinitions.list": { ...LATEST_SCHEDULING, poll: null },
   "environment.setup.get": { ...LATEST_SCHEDULING, poll: null },
   // The support report's reach section: read with the rest of the environment
   // section, never polled on its own.
@@ -2501,16 +2512,6 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "environment.secrets.consent": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  "environment.agentDefinitions.put": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  "environment.agentDefinitions.delete": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
@@ -2697,11 +2698,6 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "environment.members.noticeSeen": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  "environment.review.heldApply": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,

@@ -810,7 +810,9 @@ describe("<HostOverviewSettingsCard />", () => {
       teamId: GIVE_TEAM_ID,
     } as const;
     expect(calls.plans[0]).toEqual({ target, personal: null });
-    expect(calls.stages).toEqual([{ target, keyChoices: [], personal: null }]);
+    expect(calls.stages).toEqual([
+      { target, keyChoices: [], personal: null, savesExecutables: false },
+    ]);
     const [reads, writes] = [
       authnFixture.requests.filter(({ method }) => method === "GET"),
       authnFixture.requests.filter(({ method }) => method !== "GET"),

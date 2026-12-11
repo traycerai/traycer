@@ -1,3 +1,4 @@
+import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import {
   act,
   cleanup,
@@ -5,9 +6,9 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Profiler, type RefObject } from "react";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
@@ -15,36 +16,30 @@ import { ComposerDraftsControl } from "@/components/composer/drafts/composer-dra
 import {
   deleteButtonOf,
   HostStarting,
-  landingTab,
-  mountDraftSession,
-  storedDraftIds,
-  typed,
 } from "@/components/composer/drafts/__tests__/drafts-list-test-fixtures";
-import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
-import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
-import {
-  landingDocument,
-  listDrafts,
-} from "@/lib/drafts/__tests__/draft-listing-test-support";
-import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import {
   Analytics,
   AnalyticsEvent,
   type AnalyticsDraftInput,
-  type AnalyticsDraftSurface,
 } from "@/lib/analytics";
 import type { DraftInventoryRow } from "@/lib/drafts/draft-inventory";
 import {
+  acquireDraftMirrorSession,
   releaseDraftMirrorSession,
   resetDraftMirrorCoordinatorForTests,
 } from "@/lib/drafts/draft-mirror-coordinator";
+import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import {
   openActiveDraftsControl,
   resetActiveDraftsControlForTests,
 } from "@/lib/commands/active-drafts-control-registry";
+import {
+  useLandingDraftStore,
+  type LandingDraftTab,
+  type LandingDraftWorkspaceSnapshot,
+} from "@/stores/home/landing-draft-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 
 /**
  * The row actions are exercised end to end by
@@ -53,9 +48,6 @@ import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
  * which gesture reaches which action, not about what an action then does to a
  * host. Mocking them also keeps the control out of the router and host-binding
  * providers it would otherwise need only to render a list.
- *
- * The host-starting case is the exception: whether a gesture reaches the host
- * is its whole claim, so it runs the real actions against the mounted session.
  */
 const actions = {
   openRow:
@@ -65,38 +57,68 @@ const actions = {
   deleteRow:
     vi.fn<(row: DraftInventoryRow, input: AnalyticsDraftInput) => void>(),
 };
-const actionsBoundary = vi.hoisted(() => ({ real: false }));
-vi.mock(
-  "@/hooks/drafts/use-draft-inventory-actions",
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import("@/hooks/drafts/use-draft-inventory-actions")
-      >();
-    return {
-      useDraftInventoryActions: (
-        hostId: string | null,
-        surface: AnalyticsDraftSurface,
-      ) => {
-        const real = actual.useDraftInventoryActions(hostId, surface);
-        return actionsBoundary.real ? real : actions;
-      },
-    };
-  },
-);
-// No router is mounted, and nothing here opens a row through the real actions.
-vi.mock("@tanstack/react-router", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
-  useNavigate: () => () => undefined,
-}));
-// The real actions ask for a surface client; with none, a delete can only
-// reach the host through the mirror session this file mounts.
-vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: () => null,
+vi.mock("@/hooks/drafts/use-draft-inventory-actions", () => ({
+  useDraftInventoryActions: () => actions,
 }));
 
 const HOST_ID = "host-drafts";
-const hostDeletes: string[] = [];
+
+const EMPTY_WORKSPACE: LandingDraftWorkspaceSnapshot = {
+  folders: [],
+  folderInfoByPath: {},
+  primaryPath: null,
+};
+
+function typed(text: string): JsonContent {
+  return {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  };
+}
+
+function landingTab(
+  overrides: Partial<LandingDraftTab> & { readonly id: string },
+): LandingDraftTab {
+  return {
+    content: typed(`landing ${overrides.id}`),
+    selection: null,
+    lastTouchedAt: 1_000,
+    settings: null,
+    workspace: EMPTY_WORKSPACE,
+    adoption: { state: "unadopted" },
+    hostRevision: 0,
+    generation: 1,
+    syncedGeneration: 0,
+    ownerHostId: null,
+    origin: null,
+    supersedes: null,
+    publication: null,
+    closed: true,
+    returnedSandbox: null,
+    accountFollowsDefault: false,
+    namedHostId: null,
+    ...overrides,
+  };
+}
+
+const fakeHostClient = withDraftTestRequestMethods({
+  request: () =>
+    Promise.resolve({
+      drafts: [],
+      tombstones: [],
+      snapshotSeq: 0,
+      scopeId: null,
+    }),
+});
+
+function mountSession(): void {
+  acquireDraftMirrorSession({
+    hostId: HOST_ID,
+    client: fakeHostClient as never,
+    streamClient: fakeDraftStreamClient(),
+    timing: { debounceMs: 0, maxWaitMs: 0 },
+  });
+}
 
 /**
  * No editor behind the control: every call it makes on the handle is optional
@@ -157,6 +179,8 @@ function listedRowIds(): ReadonlyArray<string> {
 describe("ComposerDraftsControl", () => {
   beforeEach(() => {
     window.innerWidth = 1024;
+    useComposerDraftStore.setState({ drafts: {} });
+    useNewConversationModalStore.getState().resetForTests();
     useLandingDraftStore.setState({
       drafts: [
         landingTab({
@@ -172,7 +196,7 @@ describe("ComposerDraftsControl", () => {
       ],
       activeDraftId: "landing-active",
     });
-    mountDraftSession(HOST_ID, hostDeletes);
+    mountSession();
   });
 
   afterEach(() => {
@@ -186,9 +210,6 @@ describe("ComposerDraftsControl", () => {
     actions.openRow.mockReset();
     actions.copyRow.mockReset();
     actions.deleteRow.mockReset();
-    actionsBoundary.real = false;
-    hostDeletes.length = 0;
-    resetLandingDraftRetirementsForTests();
     vi.restoreAllMocks();
   });
 
@@ -202,27 +223,6 @@ describe("ComposerDraftsControl", () => {
     expect(
       screen.getAllByText("Ship the release notes").length,
     ).toBeGreaterThan(0);
-  });
-
-  it("counts and lists a synced Start-page draft past the local persist cap", async () => {
-    installFreshIndexedDb();
-    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
-    await listDrafts(
-      Array.from({ length: 31 }, (_, index) => ({
-        ...landingDocument(`synced-start-${index}`, 1, `synced draft ${index}`),
-        lastTouchedAt: index,
-      })),
-      [],
-    );
-    renderLandingControl(null);
-
-    expect(
-      screen.getByRole("button", {
-        name: "Drafts: 31. Open drafts.",
-      }),
-    ).toBeDefined();
-    openList();
-    expect(listedRowIds()).toContain("synced-start-0");
   });
 
   // H02: the start-page control has no filter any more - always `current`,
@@ -607,6 +607,33 @@ describe("ComposerDraftsControl", () => {
     expect(word?.className).toContain("group-hover/draft-keys:opacity-100");
   });
 
+  it("does not keyboard-delete a host-held row while this host is starting", () => {
+    useLandingDraftStore.setState({
+      drafts: [
+        landingTab({
+          id: "landing-owned",
+          adoption: { state: "adopted", hostId: HOST_ID },
+          ownerHostId: HOST_ID,
+          origin: "own",
+        }),
+      ],
+      activeDraftId: null,
+    });
+    render(<HostStarting starting>{landingControl(null, true)}</HostStarting>);
+    openList();
+
+    const button = deleteButtonOf("landing-owned");
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    const row = button.closest<HTMLElement>("[data-draft-row-id]");
+    if (row === null) throw new Error("expected the host-held draft row");
+    fireEvent.mouseMove(row);
+    expect(row.getAttribute("data-selected")).toBe("true");
+
+    pressKey("d");
+
+    expect(actions.deleteRow).not.toHaveBeenCalled();
+  });
+
   it("consumes Enter even with nothing highlighted, so it cannot submit", () => {
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
     renderLandingControl(null);
@@ -618,73 +645,5 @@ describe("ComposerDraftsControl", () => {
     expect(pressKeyPrevented("Enter")).toBe(true);
     expect(actions.openRow).not.toHaveBeenCalled();
     expect(screen.getByText("No drafts here yet")).toBeTruthy();
-  });
-
-  it("holds back deleting a host-held draft until this machine's host is ready", async () => {
-    actionsBoundary.real = true;
-    // A real delete sweeps the draft's images.
-    installFreshIndexedDb();
-    const user = userEvent.setup();
-    useLandingDraftStore.setState({
-      drafts: [
-        landingTab({
-          id: "landing-owned",
-          lastTouchedAt: 3_000,
-          adoption: { state: "adopted", hostId: HOST_ID },
-          ownerHostId: HOST_ID,
-          origin: "own",
-        }),
-        landingTab({
-          id: "landing-foreign",
-          lastTouchedAt: 2_000,
-          adoption: { state: "adopted", hostId: "host-elsewhere" },
-          ownerHostId: "host-elsewhere",
-          origin: "replica",
-        }),
-        landingTab({ id: "landing-local", lastTouchedAt: 1_000 }),
-      ],
-      activeDraftId: null,
-    });
-    const view = render(
-      <HostStarting starting>{landingControl(null, true)}</HostStarting>,
-    );
-    openList();
-
-    for (const id of ["landing-owned", "landing-foreign"]) {
-      const button = deleteButtonOf(id);
-      expect(button.getAttribute("aria-disabled")).toBe("true");
-      await user.hover(button);
-      expect((await screen.findByRole("tooltip")).textContent).toContain(
-        HOST_PROGRESS_IDLE_HEADING,
-      );
-      await user.click(button);
-      // The pointer left this row highlighted, so the bare key aims at it.
-      expect(
-        button.closest("[data-draft-row-id]")?.getAttribute("data-selected"),
-      ).toBe("true");
-      pressKey("d");
-      await user.unhover(button);
-    }
-    expect(storedDraftIds()).toEqual([
-      "landing-owned",
-      "landing-foreign",
-      "landing-local",
-    ]);
-
-    await user.click(deleteButtonOf("landing-local"));
-    expect(storedDraftIds()).toEqual(["landing-owned", "landing-foreign"]);
-
-    view.rerender(
-      <HostStarting starting={false}>
-        {landingControl(null, true)}
-      </HostStarting>,
-    );
-    const enabled = deleteButtonOf("landing-owned");
-    expect(enabled.getAttribute("aria-disabled")).toBe("false");
-    await user.click(enabled);
-
-    expect(storedDraftIds()).toEqual(["landing-foreign"]);
-    // Exact: nothing pressed while the host was starting was queued for it.
-    await vi.waitFor(() => expect(hostDeletes).toEqual(["landing-owned"]));
   });
 });

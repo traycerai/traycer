@@ -1,5 +1,4 @@
 import { useState, type ReactNode } from "react";
-import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { MarkdownEditPreview } from "@/components/markdown-edit-preview";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -22,25 +21,13 @@ import { ConfigurationConflict } from "./configuration-conflict";
 import { ConfigurationReadFailed } from "./team-read-failed";
 import { useConfigurationName } from "./team-pick-label";
 
-/** A team's Permissions; `children` are the page's regions below the policy. */
-export function TeamPermissions(props: {
-  readonly children: ReactNode;
-}): ReactNode {
-  const personal = useConfigurationIsPersonal();
-  const name = useConfigurationName();
+/** The selected environment's versioned approval policy. */
+export function EnvironmentPolicy(): ReactNode {
   const query = useConfigurationPolicyQuery();
   const read = useBoundedRead(query);
   const [conflict, setConflict] = useState(false);
   return (
-    <SettingsPanelShell
-      title="Permissions"
-      description={
-        personal
-          ? "What your agents may do without asking, on every computer and sandbox running Personal."
-          : `What agents may do without asking, on every host running ${name}.`
-      }
-      bodyClassName="flex flex-col gap-3 overflow-visible rounded-none border-none bg-transparent"
-    >
+    <div className="flex flex-col gap-3">
       {conflict ? <ConfigurationConflict changedBy={null} /> : null}
       {read.pending ? <MutedAgentSpinner /> : null}
       {read.failed ? (
@@ -54,8 +41,7 @@ export function TeamPermissions(props: {
           onConflict={() => setConflict(true)}
         />
       )}
-      {props.children}
-    </SettingsPanelShell>
+    </div>
   );
 }
 

@@ -44,11 +44,6 @@ let bridge: UndeliveredSendsBridge | null = null;
 const loadedStores = new Set<string>();
 const changeListeners = new Set<(keys: readonly string[]) => void>();
 const reloadListeners = new Set<(name: string) => void>();
-/** Record keys minted from a fresh id whose first write has not gone yet. */
-const mintedKeys = new Set<string>();
-/** Keys this window's latest write was refused for as `stale`. */
-let staleKeys = new Set<string>();
-
 /**
  * Serve the three stores from main in this window. The desktop entry calls
  * it before the app loads, after the sends an earlier build kept in Local
@@ -129,19 +124,12 @@ export function writeUndeliveredSends(
   writes: readonly UndeliveredSendWrite[],
   clearRevision: number,
 ): UndeliveredSendsWriteResult {
-  staleKeys = new Set();
   const answer = requireBridge().call({
     kind: "write",
     clearRevision,
     writes: [...writes],
   });
-  if (answer.kind === "written") {
-    for (const [index, outcome] of answer.outcomes.entries()) {
-      const write = writes[index];
-      if (outcome === "stale" && write.kind === "put") staleKeys.add(write.key);
-    }
-    return answer;
-  }
+  if (answer.kind === "written") return answer;
   if (answer.kind === "fenced") return { kind: "fenced" };
   throw unavailable(answer);
 }
@@ -191,35 +179,9 @@ export function requireUndeliveredSendsLoaded(name: string): void {
 }
 
 /** Forget the bridge; for tests that model a fresh window. */
-/**
- * `key` names a record this gesture minted from a fresh id, so no record
- * ever held it. Its first write goes as a create, which needs no observation
- * of the store. Mark nothing else: main lets a create through a window's
- * floor, which otherwise stops it putting back a record it never saw removed.
- */
-export function markMintedUndeliveredSend(key: string): void {
-  if (bridge !== null) mintedKeys.add(key);
-}
-
-/** Consume `key`'s mark; answers whether it was minted and not yet written. */
-export function takeMintedUndeliveredSend(key: string): boolean {
-  return mintedKeys.delete(key);
-}
-
-/**
- * Consume the note; answers whether this window's latest write was refused
- * for `key` only because main's floor is past this window's last list of
- * its store.
- */
-export function takeStaleUndeliveredSendRefusal(key: string): boolean {
-  return staleKeys.delete(key);
-}
-
 export function resetUndeliveredSendsForTests(): void {
   bridge = null;
   loadedStores.clear();
   changeListeners.clear();
   reloadListeners.clear();
-  mintedKeys.clear();
-  staleKeys = new Set();
 }

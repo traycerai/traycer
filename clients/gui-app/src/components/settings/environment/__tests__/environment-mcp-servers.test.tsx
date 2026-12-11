@@ -1,359 +1,42 @@
-import "../../../../../__tests__/test-browser-apis";
 import {
-  cleanup,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+  redialRemoteSessionsFor,
+  CAPABLE,
+  ALL_METHODS,
+  SWITCH_FAILURE_CASES,
+  OWNED_MCP_SECRET,
+  EXTERNAL_MCP_SECRET,
+  handlers,
+  authnWritesSince,
+  refuseNextMcpItemPut,
+  offFor,
+  serverRow,
+  openServerCard,
+  expectAddBesideConnectedServers,
+  openDetailsLine,
+  openRemoveForGithub,
+} from "./environment-mcp-servers-test-support";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
-import type { EnvironmentSecretV12 } from "@traycer/protocol/host/environment-schemas";
-import {
-  RETIRED_PROVIDER_VARIABLES,
-  RETIRED_SECRET_ROW_FIELDS,
-} from "@traycer/protocol/host/released-wire-rows";
-import type { ProviderMcpServer } from "@traycer/protocol/host/provider-native-schemas";
-import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
-import type { EnvironmentTransportRequest } from "@traycer-clients/shared/environment/environment-cloud";
-import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
-import type { HostRpcRegistry } from "@/lib/host";
-import {
-  providerDisplayName,
-  providerIdToGuiHarnessId,
-} from "@/lib/provider-ordering";
-import {
-  declaredServer,
-  hostMcpServer,
-  negotiateMethods,
-  providerState,
-  reachableHost,
-  teamEnvironments,
-} from "./mcp-skills-test-support";
+import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
+import { hostMcpServer, reachableHost } from "./mcp-skills-test-support";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
-import { authnMcpServer } from "./team-environment-cloud-handlers";
 import {
   configurationItem,
-  mountTeamPage,
   personalPoolSource,
-  poolSource,
-  requireTeamEnvironmentAuthnBinding,
-  requireTeamHostClient,
-  setTeamEnvironmentCloudOverride,
   windowHostBoundary,
-  resetTeamPageHarness,
-  windowHostScopeMock,
-  type TeamPageHarness,
 } from "./team-configuration-test-support";
-
-// The tool-read spinner is decorative (`aria-hidden`), so it gets a test id here.
-vi.mock("@/components/ui/agent-spinning-dots", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/components/ui/agent-spinning-dots")
-  >()),
-  MutedAgentSpinner: () => <span data-testid="muted-agent-spinner" />,
-}));
-
-vi.mock("@/lib/host", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/host")>()),
-  useHostClient: () => requireTeamHostClient(),
-  useHostBinding: () => requireTeamEnvironmentAuthnBinding(),
-}));
-// The ambient host binding is what the viewing-host binding re-provides.
-vi.mock("@/lib/host/runtime", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
-  useHostClient: () => requireTeamHostClient(),
-  useHostBinding: () => requireTeamEnvironmentAuthnBinding(),
-}));
-vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/chats/use-cloud-chat-queries")
-  >()),
-  useCloudChatViewerId: () => "user-me",
-}));
-vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: (hostId: string | null) =>
-    hostId === null ? null : requireTeamHostClient(),
-}));
-
-vi.mock("sonner", () => ({
-  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), message: vi.fn() },
-}));
-const redialRemoteSessionsFor = vi.hoisted(() => vi.fn());
-vi.mock(
-  "@traycer-clients/shared/host-transport/remote/active-remote-sessions",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@traycer-clients/shared/host-transport/remote/active-remote-sessions")
-    >()),
-    redialRemoteSessionsFor,
-  }),
-);
-
-vi.mock(
-  "@/components/settings/host-scope/use-host-scope",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/components/settings/host-scope/use-host-scope")
-    >()),
-    usePersonalHostScope: () => windowHostScopeMock(),
-  }),
-);
-
-afterEach(() => {
-  vi.mocked(toast.error).mockClear();
-  cleanup();
-  resetTeamPageHarness();
-  resetNegotiatedManifests();
-  redialRemoteSessionsFor.mockReset();
-});
-
-/** The MCP-capable providers of the viewing host, in rail order. */
-const CAPABLE: readonly ProviderId[] = [
-  "codex",
-  "claude-code",
-  "opencode",
-  "traycer",
-  "openrouter",
-];
-
-const ALL_METHODS = {
-  "environment.configuration.mcpServers.list": { major: 1, minor: 0 },
-  "environment.configuration.mcpServers.put": { major: 1, minor: 1 },
-  "environment.configuration.mcpServers.delete": { major: 1, minor: 0 },
-  "environment.configuration.mcpServers.setEnabled": { major: 1, minor: 0 },
-  "environment.configuration.items.put": { major: 1, minor: 0 },
-  "environment.configuration.items.delete": { major: 1, minor: 0 },
-  "environment.configuration.items": { major: 1, minor: 0 },
-} as const;
-
-const SWITCH_FAILURE_CASES = [
-  {
-    item: null,
-    message: "Couldn't turn github on. Try again.",
-  },
-  {
-    item: { key: "github", revision: 4, toolToggles: {}, offFor: [] },
-    message: "Couldn't turn github off. Try again.",
-  },
-];
-
-function ownedMcpSecret(): EnvironmentSecretV12 {
-  return {
-    secretId: "sec-1",
-    name: "MCP_SRV1_GitHub token",
-    kind: "mcp_credential",
-    protocol: "http",
-    destinations: [],
-    ...RETIRED_SECRET_ROW_FIELDS,
-    currentVersionId: "version-1",
-    revoked: false,
-    updatedAt: 1,
-    variables: [],
-    providerVariables: [...RETIRED_PROVIDER_VARIABLES],
-  };
-}
-const OWNED_MCP_SECRET = ownedMcpSecret();
-
-function externalMcpSecret(): EnvironmentSecretV12 {
-  return {
-    ...OWNED_MCP_SECRET,
-    name: "GitHub token",
-    kind: "secret",
-  };
-}
-const EXTERNAL_MCP_SECRET = externalMcpSecret();
-
-function handlers(options: {
-  readonly servers: () => EnvironmentMcpServerDeclaration[];
-  /** The servers the viewing host lists for any provider. */
-  readonly hostServers: readonly ProviderMcpServer[];
-  /** Provider-specific native inventories for tools that are not shared. */
-  readonly hostServersByProvider?: Partial<
-    Record<ProviderId, readonly ProviderMcpServer[]>
-  >;
-  /** The MCP-capable providers the viewing host lists; `CAPABLE` by default. */
-  readonly providers?: readonly ProviderId[];
-}): MockHandlerMap<HostRpcRegistry> {
-  return {
-    "environment.configuration.mcpServers.list": () => ({
-      servers: options.servers(),
-    }),
-    "environment.configuration.items.put": () => ({
-      outcome: "saved" as const,
-      revision: 5,
-    }),
-    "environment.configuration.items.delete": () => ({
-      outcome: "saved" as const,
-      revision: null,
-    }),
-    "environment.configuration.mcpServers.delete": () => ({
-      outcome: "saved" as const,
-      reason: null,
-    }),
-    "environment.configuration.mcpServers.setEnabled": () => ({
-      outcome: "saved" as const,
-      reason: null,
-    }),
-    "environment.host.list": () => ({ hosts: [reachableHost] }),
-    "environment.list": () => teamEnvironments,
-    "providers.list": (request) =>
-      request.native === null
-        ? {
-            providers: (options.providers ?? CAPABLE).map((id) =>
-              providerState(id, { mcp: true, skills: false }),
-            ),
-            native: null,
-          }
-        : {
-            providers: [],
-            native: {
-              ok: true as const,
-              kind: "mcp" as const,
-              servers: [
-                ...(options.hostServersByProvider?.[
-                  request.native.providerId
-                ] ?? options.hostServers),
-              ],
-            },
-          },
-  };
-}
-
-interface AuthnWrite {
-  readonly method: string;
-  readonly path: string;
-  readonly body: unknown;
-}
-
-function authnWritesSince(
-  harness: TeamPageHarness,
-  start: number,
-): AuthnWrite[] {
-  return harness.cloudRequests.slice(start).flatMap((request) => {
-    if (request.method === "GET") return [];
-    return [
-      {
-        method: request.method,
-        path: new URL(request.url).pathname,
-        body: request.body,
-      },
-    ];
-  });
-}
-
-function refuseNextMcpItemPut(
-  status: number,
-  code: string,
-): EnvironmentTransportRequest[] {
-  const cloud = requireTeamEnvironmentAuthnBinding().auth.environmentCloud();
-  const requests: EnvironmentTransportRequest[] = [];
-  setTeamEnvironmentCloudOverride({
-    ...cloud,
-    transport: async (request) => {
-      if (
-        request.method === "PUT" &&
-        new URL(request.url).pathname ===
-          "/api/v3/environments/env-a/items/mcp_server"
-      ) {
-        requests.push(request);
-        return { status, text: JSON.stringify({ code }) };
-      }
-      return cloud.transport(request);
-    },
-  });
-  return requests;
-}
-
-function offFor(providers: readonly ProviderId[]): string[] {
-  return providers.map((id) => providerIdToGuiHarnessId(id));
-}
-
-function pageDescription(): HTMLElement {
-  const heading = screen.getByRole("heading", { level: 1 });
-  const header = heading.closest("header");
-  if (header === null) throw new Error("page heading has no header");
-  const paragraph = Array.from(header.querySelectorAll("p")).find(
-    (node) => node.dataset.testid !== "settings-phone-scope-line",
-  );
-  if (paragraph === undefined) {
-    throw new Error("page header has no description");
-  }
-  return paragraph;
-}
-
-async function expectIntroduction(
-  text: string,
-  name: string,
-  split: boolean,
-): Promise<void> {
-  await waitFor(() => {
-    expect(pageDescription().textContent).toBe(text);
-  });
-  if (!split) return;
-  const nameNode = within(pageDescription()).getByText(name);
-  expect(nameNode.tagName).toBe("SPAN");
-  expect(nameNode.className).toContain("truncate");
-}
-
-function serverRow(name: string): HTMLElement {
-  const row = screen
-    .getAllByRole("listitem")
-    .find((item) => within(item).queryByText(name) !== null);
-  if (row === undefined) throw new Error(`No row for ${name}.`);
-  return row;
-}
-
-async function openServerCard(name: string): Promise<void> {
-  await userEvent.click(
-    within(serverRow(name)).getByRole("button", { expanded: false }),
-  );
-}
-
-function expectAddBesideConnectedServers(): void {
-  const add = screen.getByRole("button", { name: "Add a server" });
-  const connected = screen.getByRole("heading", {
-    name: "Connected servers",
-    level: 2,
-  });
-  expect(add.parentElement).toBe(connected.parentElement);
-  const pageHeader = screen
-    .getByRole("heading", { level: 1 })
-    .closest("header");
-  if (pageHeader === null) throw new Error("page heading has no header");
-  expect(pageHeader.contains(add)).toBe(false);
-}
-
-function openDetailsLine(
-  phrase: string,
-  tools: string | null,
-  off: readonly ProviderId[],
-): string {
-  const using = CAPABLE.filter((id) => !off.includes(id));
-  const names = using.map((id) => providerDisplayName(id));
-  const parts = ["http"];
-  if (tools !== null) parts.push(tools);
-  parts.push(phrase);
-  if (phrase === "all providers" && names.length > 0) {
-    parts.push(names.join(", "));
-  }
-  return parts.join(" · ");
-}
-
-async function openRemoveForGithub(): Promise<void> {
-  await userEvent.click(
-    await screen.findByRole("button", { name: "Remove github" }),
-  );
-}
+import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
+import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
+import { declaredServer, negotiateMethods } from "./mcp-skills-test-support";
+import { authnMcpServer } from "./team-environment-cloud-handlers";
+import { mountTeamPage, poolSource } from "./team-configuration-test-support";
 
 describe("The MCP servers page", () => {
-  it("keeps Add a server beside Connected servers, and Remove on each row", async () => {
+  it("keeps Add custom beside Connectors, and Remove on each row", async () => {
     negotiateMethods(ALL_METHODS);
     const harness = mountTeamPage(
       poolSource("editor"),
@@ -368,11 +51,10 @@ describe("The MCP servers page", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
 
     expect(
-      await screen.findByRole("button", { name: "Add a server" }),
+      await screen.findByRole("button", { name: "Add custom" }),
     ).toBeTruthy();
     expectAddBesideConnectedServers();
-    const rows = screen.getAllByRole("listitem");
-    expect(rows).toHaveLength(2);
+    const rows = [serverRow("github"), serverRow("docs")];
     for (const row of rows) {
       expect(within(row).queryByRole("button", { name: "Edit" })).toBeNull();
       expect(within(row).queryByRole("button", { name: "Tools" })).toBeNull();
@@ -1746,19 +1428,19 @@ describe("The MCP servers page", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
 
     expect(await screen.findByText("github")).toBeTruthy();
-    for (const verb of ["Add a server", "Edit", "Remove github"]) {
+    for (const verb of ["Add custom", "Edit", "Remove github"]) {
       expect(screen.queryByRole("button", { name: verb })).toBeNull();
     }
     expect(screen.queryByRole("button", { name: /^More for / })).toBeNull();
     expect(screen.queryByRole("switch")).toBeNull();
     expect(
-      within(screen.getByRole("listitem")).getByRole("button", {
+      within(serverRow("github")).getByRole("button", {
         expanded: false,
       }),
     ).toBeTruthy();
   });
 
-  it("names Personal, not a team, on Personal's page", async () => {
+  it("reads the Personal environment rather than the team environment", async () => {
     negotiateMethods(ALL_METHODS);
     const harness = mountTeamPage(
       personalPoolSource(),
@@ -1766,17 +1448,13 @@ describe("The MCP servers page", () => {
     );
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
 
-    await expectIntroduction(
-      "Tools agents can call. Personal's servers reach every provider on every computer and sandbox running Personal.",
-      "Personal",
-      false,
-    );
+    await screen.findByRole("heading", { name: "Connectors", level: 1 });
     expect(
       harness.paramsOf("environment.configuration.mcpServers.list"),
     ).toEqual([{ environmentId: "env-personal" }]);
   });
 
-  it("offers the first server on an empty page", async () => {
+  it("offers the first connector on an empty page", async () => {
     negotiateMethods(ALL_METHODS);
     const harness = mountTeamPage(
       poolSource("editor"),
@@ -1784,15 +1462,9 @@ describe("The MCP servers page", () => {
     );
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
 
-    expect(
-      await screen.findByText("MCP servers give agents tools."),
-    ).toBeTruthy();
+    await screen.findByRole("heading", { name: "Connectors", level: 1 });
+    await screen.findByRole("button", { name: "Add custom" });
     expectAddBesideConnectedServers();
-    await expectIntroduction(
-      "Tools agents can call. Acme's servers reach every provider on its hosts.",
-      "Acme",
-      true,
-    );
   });
 
   it.each([
@@ -1838,7 +1510,7 @@ describe("The MCP servers page", () => {
     );
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
 
-    await screen.findByText("MCP servers give agents tools.");
+    await screen.findByRole("heading", { name: "Connectors", level: 1 });
     await waitFor(() => {
       expect(harness.paramsOf("providers.list").length).toBeGreaterThan(1);
     });

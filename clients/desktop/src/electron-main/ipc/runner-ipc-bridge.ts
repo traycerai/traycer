@@ -156,8 +156,6 @@ import {
 } from "./soundtrack-recording-ipc";
 import { SessionRecordings } from "../soundtrack/session-recordings";
 import { registerAppUpdateIpc } from "./app-update-ipc";
-import type { AccountCacheIo } from "./account-cache-ipc";
-import { electronAccountCacheIo } from "../account-caches/electron-account-cache-io";
 import { registerGlobalShortcutsIpc } from "./global-shortcuts-ipc";
 import { registerUndeliveredSendsIpc } from "./undelivered-sends-ipc";
 import {
@@ -841,19 +839,6 @@ export class RunnerIpcBridge {
   pinHostAbsentFromCompleteFleet: (hostId: string) => boolean = () => false;
   /** The selection authority's current snapshot; `null` before it exists. */
   selectionSnapshot: () => SelectionAuthoritySnapshot | null = () => null;
-  private readonly selectionPlacementListeners = new Set<() => void>();
-
-  onSelectionPlacementChanged(listener: () => void): () => void {
-    this.selectionPlacementListeners.add(listener);
-    return () => {
-      this.selectionPlacementListeners.delete(listener);
-    };
-  }
-
-  notifySelectionPlacementChanged(): void {
-    for (const listener of this.selectionPlacementListeners) listener();
-  }
-
   readActivationPollGeneration:
     | ((status: HostControllerStatus) => number | null)
     | null = null;
@@ -879,10 +864,6 @@ export class RunnerIpcBridge {
   readonly zoomController: IpcZoomController;
   readonly quitState: IpcShellQuitState;
   readonly disposeFns: Array<() => void> = [];
-  /** Read by `registerDesktopStateIpc`: the saved identity's folder and sealer. */
-  get accountCacheIo(): AccountCacheIo {
-    return electronAccountCacheIo(app.getPath("userData"));
-  }
   private readonly syncListeners: Array<{
     channel: string;
     listener: (event: IpcMainEvent, ...args: unknown[]) => void;

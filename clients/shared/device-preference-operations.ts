@@ -1,9 +1,5 @@
 import { z } from "zod";
 import {
-  BOT_BOX_DRAFTS_ROUTE_KEY,
-  botBoxDraftOperationSchemas,
-} from "./bot-box-draft-operations";
-import {
   COMPOSER_DRAFTS_KEY,
   draftEntryOperationSchemas,
 } from "./draft-entry-operations";
@@ -135,12 +131,6 @@ export const devicePreferenceOperationSchema = z.discriminatedUnion("kind", [
     preference: z.record(z.string(), z.unknown()),
   }),
   z.strictObject({ kind: z.literal("theme-reset") }),
-  z.strictObject({
-    kind: z.literal("watch-host-select"),
-    hostId: z.string().nullable(),
-    name: z.string().nullable(),
-  }),
-  ...botBoxDraftOperationSchemas,
   ...draftEntryOperationSchemas,
 ]);
 
@@ -186,11 +176,6 @@ export function devicePreferenceOperationKey(
     case "theme-appearance":
     case "theme-reset":
       return "traycer-gui-app:theme-library";
-    case "watch-host-select":
-      return "traycer-gui-app:watch-host";
-    case "bot-box-write":
-    case "bot-box-reply":
-      return BOT_BOX_DRAFTS_ROUTE_KEY;
     case "draft-fences-move":
       return COMPOSER_DRAFTS_KEY;
   }
@@ -244,12 +229,6 @@ export const PREFERENCE_FIELD_POLICIES: Readonly<
     whole("diff", "stateByEpicId", "*", "selectedRepo"),
   ],
   "traycer-gui-app:sandbox-shape-memory": [whole("diff", "byHost", "*", "*")],
-  // Its two fields sit at the top of the record, where no path can send them
-  // whole, so a pick is the named operation alone.
-  "traycer-gui-app:watch-host": [
-    operations("scopedHostId"),
-    operations("scopedHostName"),
-  ],
   "traycer-gui-app:workspace-folders": [operations("byHost")],
   "traycer-gui-app:composer-run-settings": [
     operations("landingRunSettingsByDraftId"),
@@ -277,7 +256,6 @@ export const PREFERENCE_FIELD_POLICIES: Readonly<
   "traycer-gui-app:new-conversation-drafts": [
     whole("named-only", "draftPatchesByEpicId", "*"),
   ],
-  [BOT_BOX_DRAFTS_ROUTE_KEY]: [operations("accounts")],
 };
 
 /** The policy of the longest-matching path at or above `path`, if any. */

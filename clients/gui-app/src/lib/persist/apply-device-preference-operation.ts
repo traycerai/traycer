@@ -1,8 +1,4 @@
 import {
-  applyBotBoxDraftOperation,
-  type BotBoxDraftOperation,
-} from "@traycer-clients/shared/bot-box-draft-operations";
-import {
   applyDraftEntryOperation,
   type DraftEntryOperation,
 } from "@traycer-clients/shared/draft-entry-operations";
@@ -133,7 +129,7 @@ function foldersOf(state: PreferenceFieldRecord): WorkspaceFoldersByHost {
 
 type StateOperation = Exclude<
   DevicePreferenceOperation,
-  { kind: `theme-${string}` } | BotBoxDraftOperation | DraftEntryOperation
+  { kind: `theme-${string}` } | DraftEntryOperation
 >;
 type ListOperation = Extract<StateOperation, { kind: `list-${string}` }>;
 type ThemeOperation = Extract<
@@ -231,11 +227,6 @@ function applyRecordOperation(
           operation.directories,
         ),
       });
-    case "watch-host-select":
-      return withFields(state, {
-        scopedHostId: operation.hostId,
-        scopedHostName: operation.name,
-      });
     case "share-nudge-seen":
       return withFields(state, {
         ...noteShareNudgeSeen(nudgeRecord(state), operation.at),
@@ -283,25 +274,10 @@ function applyRecordOperation(
   }
 }
 
-/** `record` with a draft operation applied, or `null` where it changes nothing. */
-function appliedDraftOperation(
-  record: PreferenceFieldRecord | null,
-  operation: BotBoxDraftOperation | DraftEntryOperation,
-): PreferenceFieldRecord | null {
-  return operation.kind === "bot-box-write" ||
-    operation.kind === "bot-box-reply"
-    ? applyBotBoxDraftOperation(record, operation)
-    : applyDraftEntryOperation(record, operation);
-}
-
 function isDraftOperation(
   operation: DevicePreferenceOperation,
-): operation is BotBoxDraftOperation | DraftEntryOperation {
-  return (
-    operation.kind === "bot-box-write" ||
-    operation.kind === "bot-box-reply" ||
-    operation.kind === "draft-fences-move"
-  );
+): operation is DraftEntryOperation {
+  return operation.kind === "draft-fences-move";
 }
 
 function isListOperation(
@@ -346,7 +322,7 @@ export function applyDevicePreferenceOperation(
     typeof record?.version === "number" ? record.version : version;
   if (current > version) return { kind: "refused", reason: "newer-record" };
   if (isDraftOperation(operation)) {
-    const next = appliedDraftOperation(record, operation);
+    const next = applyDraftEntryOperation(record, operation);
     return next === null
       ? { kind: "unchanged" }
       : { kind: "applied", record: { ...next, version } };

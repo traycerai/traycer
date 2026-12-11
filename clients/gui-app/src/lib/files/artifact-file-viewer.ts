@@ -7,11 +7,15 @@ export type ArtifactFileViewer =
   | "image"
   | "pdf"
   | "docx"
+  | "pptx"
   | "video"
   | "audio"
   | "text";
 
-/** Uses the same image/document gates as workspace files, plus native media. */
+const PPTX_MEDIA_TYPE =
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+
+/** Uses the same image/document gates as workspace files, plus presentations and native media. */
 export function artifactFileViewer(
   name: string,
   mediaType: string,
@@ -24,6 +28,9 @@ export function artifactFileViewer(
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
   )
     return "docx";
+  // Extension check precedes mediaType because artifact uploads fall back to
+  // application/octet-stream when the host does not sniff OOXML presentations.
+  if (/\.pptx$/i.test(name) || mediaType === PPTX_MEDIA_TYPE) return "pptx";
   if (
     isImageAssetPath(name) ||
     /\.(avif|bmp)$/i.test(name) ||

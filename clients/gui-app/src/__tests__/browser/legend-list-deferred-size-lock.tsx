@@ -101,9 +101,18 @@ declare global {
     __contentCommit?: () => void;
     /** The element held at the view edge, for observing hydration. */
     __edgeNode?: () => Element | null;
+    __armLockedWiden?: () => void;
+    __lockedWidenObserved?: { id: string; live: boolean };
     __lastListLabel?: () => string | null;
     /** Sets one row's height on its element, with no React commit. */
     __resizeRow?: (index: number, height: number) => void;
+    __measureRowNow?: (index: number, height: number) => void;
+    __listAdjustLanding?: () => number | null;
+    __firstVisibleIndex?: () => number | null;
+    __scrollToOffset?: (offset: number) => void;
+    __scrollVisibleIndexIntoView?: () => void;
+    __setVisibleAnchorOffset?: (offset: number) => void;
+    __applyOrdinarySizeDelta?: (delta: number) => void;
     /** One-shot: runs `plan` when `plan.rowIndex`'s size change is measured. */
     __arm?: (plan: ArmPlan) => void;
     /** Scrolls the scroller up by `delta`; resolves on its next scroll event. */
@@ -358,6 +367,7 @@ export function Harness() {
     rows: INITIAL_ROWS,
     structural: false,
   });
+  const armLockedWiden = useRef(false);
   const listRef = useRef<LegendListRef>(null);
   const nextId = useRef(INITIAL_ROWS.length);
   const plan = useRef<ArmPlan | null>(null);
@@ -529,6 +539,10 @@ export function Harness() {
         ? last.label
         : null;
     };
+    window.__armLockedWiden = () => {
+      armLockedWiden.current = true;
+      delete window.__lockedWidenObserved;
+    };
     window.__edgeNode = () => {
       const node = scrollerNode();
       const state = node === null ? null : listState(node);
@@ -543,6 +557,53 @@ export function Harness() {
       );
       if (row === null) throw new Error(`row ${String(index)} is not mounted`);
       row.style.height = `${String(height)}px`;
+    };
+    window.__measureRowNow = (index, height) => {
+      const key = `row-${String(index)}`;
+      const row = document.querySelector<HTMLElement>(`[data-row="${key}"]`);
+      const list = listRef.current;
+      if (row === null || list === null) throw new Error("missing list row");
+      row.style.height = `${String(height)}px`;
+      list.setItemSize(key, {
+        height,
+        width: row.getBoundingClientRect().width,
+      });
+    };
+    window.__applyOrdinarySizeDelta = (delta) => {
+      const node = scrollerNode();
+      const state = node === null ? null : listState(node);
+      const handler = state?.scrollAdjustHandler;
+      if (
+        !state ||
+        typeof state.scroll !== "number" ||
+        !isRecord(handler) ||
+        typeof handler.requestAdjust !== "function"
+      )
+        throw new Error("missing list adjust handler");
+      // requestAdjust has advanced the model when it signals the writer.
+      state.scroll += delta;
+      Reflect.apply(handler.requestAdjust, handler, [delta, true]);
+    };
+    window.__firstVisibleIndex = () => {
+      const node = scrollerNode();
+      const index = node === null ? undefined : listState(node)?.startNoBuffer;
+      return typeof index === "number" ? index : null;
+    };
+    window.__scrollVisibleIndexIntoView = () => {
+      const index = window.__firstVisibleIndex?.();
+      if (typeof index !== "number") throw new Error("no visible list row");
+      void listRef.current?.scrollIndexIntoView({ index, animated: false });
+    };
+    window.__setVisibleAnchorOffset = (offset) => {
+      listRef.current?.setVisibleContentAnchorOffset(offset);
+    };
+    window.__scrollToOffset = (offset) => {
+      void listRef.current?.scrollToOffset({ offset, animated: false });
+    };
+    window.__listAdjustLanding = () => {
+      const node = scrollerNode();
+      const landing = node === null ? undefined : listState(node)?.listMoveTo;
+      return typeof landing === "number" ? landing : null;
     };
     window.__arm = (armed) => {
       window.__armed = null;
@@ -612,6 +673,49 @@ export function Harness() {
       }
       onItemSizeChanged={(info) => {
         window.__sizeLog?.push({ key: info.itemKey, size: info.size });
+        if (
+          armLockedWiden.current &&
+          info.itemKey === "row-30" &&
+          info.previous === 380 &&
+          info.size === 240
+        ) {
+          // Model the neighboring hydration lock at the measurement boundary,
+          // before the installed list runs its compensation pass.
+          const node = scrollerNode();
+          const state = node === null ? null : listState(node);
+          const anchor = state?.edgeAnchor;
+          if (
+            state === null ||
+            !Array.isArray(state.positions) ||
+            !isRecord(anchor) ||
+            anchor.key !== "row-30" ||
+            !(anchor.node instanceof Element)
+          ) {
+            throw new Error("missing reading row at the width measurement");
+          }
+          const position: unknown = state.positions[31];
+          if (typeof position !== "number")
+            throw new Error("missing successor");
+          const expiresAt = Date.now() + 1000;
+          state.mvcpAnchorLock = {
+            get id() {
+              if (new Error().stack?.includes("resolveAnchorLock")) {
+                window.__lockedWidenObserved = {
+                  id: "row-31",
+                  live: Date.now() <= expiresAt,
+                };
+              }
+              return "row-31";
+            },
+            position,
+            expiresAt,
+            quietPasses: 0,
+          };
+          // A cold replacement can retire the old child element while the
+          // measured row itself still spans the viewport edge.
+          state.edgeAnchor = { ...anchor, node: anchor.node.cloneNode(true) };
+          armLockedWiden.current = false;
+        }
         const armed = plan.current;
         if (
           armed === null ||

@@ -8,8 +8,6 @@ import { describe, expect, it, vi } from "vitest";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import { WORKTREE_INTENT_STAGING_CAP } from "@/stores/worktree/worktree-intent-staging-persisted";
 import * as shared from "./main-owns-retirement.fixture";
-import { PerWindowState } from "../../../../../desktop/src/electron-main/windows/per-window-state";
-
 import {
   LANDING,
   SIBLING,
@@ -105,75 +103,6 @@ describe("worktree staging across windows on main's record", () => {
         expect(preferences.appliedClearCount()).toBe(1);
       } finally {
         stop();
-        await closeWindows();
-      }
-    },
-    shared.TEST_TIMEOUT_MS,
-  );
-
-  it.each(["draft close", "window detach"])(
-    "releases live staging when the last sibling placement leaves through %s",
-    async (placementChange) => {
-      const pair = await bootOnAAlone();
-      const window = await openOnMain(pair, "ending-draft", ready);
-      pair.main.openWindow("retained-copy");
-      const windows = new PerWindowState(null);
-      pair.main.attachSavedLandingWindows(windows, null);
-      const draftId = "finished";
-      try {
-        for (const windowId of ["ending-draft", "retained-copy"]) {
-          await windows.update(windowId, {
-            landingDraftEdits: [
-              {
-                kind: "create",
-                clearRevision: 0,
-                draft: {
-                  id: draftId,
-                  namedHostId: LANDING.hostId,
-                  content: { type: "doc" },
-                  selection: null,
-                  lastTouchedAt: 0,
-                  settings: null,
-                  workspace: null,
-                  closed: false,
-                },
-              },
-            ],
-          });
-        }
-        stage(window, landingDraft(draftId), "/ending-pick");
-        stage(window, SIBLING, "/unrelated-pick");
-        await vi.waitFor(async () =>
-          expect(await onDisk(pair)).toContain("/ending-pick"),
-        );
-
-        await windows.update("ending-draft", {
-          landingDraftEdits: [
-            { kind: "remove", draftId, ownershipEpoch: null },
-          ],
-        });
-        expect(await onDisk(pair)).toContain("/ending-pick");
-        if (placementChange === "draft close") {
-          await windows.update("retained-copy", {
-            landingDraftEdits: [
-              {
-                kind: "set",
-                draftId,
-                ownershipEpoch: null,
-                clearRevision: 0,
-                fields: { closed: true },
-              },
-            ],
-          });
-        } else {
-          pair.main.closeWindow("retained-copy");
-        }
-        await vi.waitFor(async () => {
-          const saved = await onDisk(pair);
-          expect(saved).not.toContain("/ending-pick");
-          expect(saved).toContain("/unrelated-pick");
-        });
-      } finally {
         await closeWindows();
       }
     },

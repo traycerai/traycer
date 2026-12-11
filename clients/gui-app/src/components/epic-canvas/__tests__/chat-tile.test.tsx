@@ -1,4 +1,5 @@
 import { toast } from "sonner";
+import type { EnvironmentHostRead } from "@/hooks/environment/use-environment-host-read-query";
 import { useReconfirmedAddressOwner } from "@/hooks/agent/use-agent-reference-query";
 import { AgentRolesEnabledContext } from "@/hooks/runner/use-runner-feature-settings-query";
 import { createReferenceHostClient } from "@/components/chat/__tests__/agent-reference-chip-support";
@@ -727,6 +728,33 @@ vi.mock("@/hooks/host/use-host-directory-list-query", async (importActual) => {
     useHostDirectoryListQuery: useHostDirectoryList,
   };
 });
+
+// Where the tab's host keeps its settings, which decides whether an approval
+// offers "Allow from now on…". The harness's host never answers
+// `environment.status`, so the real read stays `pending`; a case that needs a
+// settled placement names it here.
+const environmentHostReadTestState = vi.hoisted<{
+  override: EnvironmentHostRead | null;
+}>(() => ({ override: null }));
+
+vi.mock(
+  "@/hooks/environment/use-environment-host-read-query",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/environment/use-environment-host-read-query")
+      >();
+    return {
+      ...actual,
+      useEnvironmentHostReadQuery: (
+        ...args: Parameters<typeof actual.useEnvironmentHostReadQuery>
+      ) => {
+        const real = actual.useEnvironmentHostReadQuery(...args);
+        return environmentHostReadTestState.override ?? real;
+      },
+    };
+  },
+);
 
 vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
@@ -3869,6 +3897,7 @@ describe("<ChatTile />", () => {
     // The person made the fixture chat in this window, so it is open before
     // its host states a kind.
     noteChatCreatedHere(CHAT_ARTIFACT.id);
+    environmentHostReadTestState.override = null;
     poolChatRoutingTestState.authority = null;
     poolChatRoutingTestState.enabled = false;
     poolChatRoutingTestState.namedHostClientsEnabled = false;
@@ -11289,6 +11318,7 @@ describe("<ChatTile />", () => {
     });
 
     it("leaves the request pending when the person drafts a rule from 'Allow from now on…'", async () => {
+      environmentHostReadTestState.override = { kind: "own_settings" };
       await loadedAs({ access: "owner", canAct: true });
       request({
         ...approvalState("approval-1", "tool"),
