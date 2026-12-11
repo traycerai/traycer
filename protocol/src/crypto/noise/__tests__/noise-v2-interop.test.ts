@@ -113,6 +113,27 @@ describe("each first message against a keyless and a keyed responder", () => {
   );
 });
 
+describe("a hybrid initiator given K as a Buffer", () => {
+  it("ignores later writes to that Buffer", async () => {
+    const staticKey = generateStaticKeyPair();
+    const buffer = Buffer.from(K.publicKey);
+    const initiator = await initiatorFor(staticKey, buffer);
+    buffer.fill(0);
+    const message0 = await initiator.writeMessage(EMPTY);
+    const responder = await createResponderHandshakeForMessage(
+      staticKey,
+      K,
+      PROLOGUE,
+      message0,
+    );
+
+    await responder.readMessage(message0);
+    await initiator.readMessage(await responder.writeMessage(EMPTY));
+
+    await expectSharedSessionKeys(initiator, responder);
+  });
+});
+
 describe("what the responder refuses", () => {
   it.each([
     { length: 0 },

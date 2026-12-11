@@ -12,6 +12,8 @@ import {
   type HostKeyPinStore,
   acceptHostPqKeyForDial,
   acceptHostPqKeyForPendingDial,
+  applyHostKeyPinsGuarded,
+  firstHostPqRead,
   applyHostPqKeySignal,
   heldHostPqKey,
   observeHostPqKeySignals,
@@ -1104,5 +1106,87 @@ describe("a conflict signal that lands during a registry read's store awaits", (
 
     await expect(read).resolves.toEqual([]);
     expect(pins).toEqual({});
+  });
+});
+
+describe("a first hold fenced by its own listener", () => {
+  it("refuses the dial that held the K", () => {
+    const stopObserving = observeHostPqKeySignals((signal) => {
+      if (signal.kind !== "held") return;
+      applyHostPqKeySignal({
+        kind: "conflict",
+        hostId: signal.hostId,
+        publicKey: signal.publicKey,
+      });
+    });
+    try {
+      expect(
+        acceptHostPqKeyForDial(
+          "host-1",
+          "pk-1",
+          pqKeyWire("fenced-on-first-hold"),
+        ),
+      ).toBe(false);
+    } finally {
+      stopObserving();
+    }
+  });
+});
+
+describe("a refresh that goes stale during the static read", () => {
+  function heldRead(): {
+    readonly reading: PromiseWithResolvers<void>;
+    readonly release: PromiseWithResolvers<string | null>;
+  } {
+    const reading = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<string | null>();
+    const { store } = memoryStore({ "host-1": "pk-1" }, {});
+    installHostKeyPinStore({
+      store: {
+        ...store,
+        read: () => {
+          reading.resolve();
+          return release.promise;
+        },
+      },
+      onMismatch: () => undefined,
+      onPinWriteFailed: () => undefined,
+    });
+    return { reading, release };
+  }
+
+  it("records no rejection when the read then fails, and releases its waiters", async () => {
+    const { reading, release } = heldRead();
+    const key = pqKeyWire("stale-failed-read");
+    const row = item("host-1", "pk-1", key);
+    let current = true;
+    const refresh = applyHostKeyPinsGuarded([row], () => current);
+    await reading.promise;
+    current = false;
+    release.reject(new Error("unreadable"));
+
+    expect((await refresh).hosts).toEqual([row]);
+    expect(firstHostPqRead("host-1", "pk-1")).toBeNull();
+    expect(acceptHostPqKeyForDial("host-1", "pk-1", key)).toBe(true);
+  });
+
+  it("clears no existing rejection when the read then agrees", async () => {
+    const key = pqKeyWire("stale-agreeing-read");
+    const row = item("host-1", "pk-1", key);
+    const first = heldRead();
+    const refused = applyHostKeyPins([row]);
+    await first.reading.promise;
+    first.release.resolve("pk-other");
+    await expect(refused).resolves.toEqual([]);
+
+    const second = heldRead();
+    let current = true;
+    const refresh = applyHostKeyPinsGuarded([row], () => current);
+    await second.reading.promise;
+    current = false;
+    second.release.resolve("pk-1");
+    await refresh;
+
+    expect(acceptHostPqKeyForDial("host-1", "pk-1", key)).toBe(false);
   });
 });
