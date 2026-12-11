@@ -255,15 +255,29 @@ function keyedRow(relay: FakeRelayHost, hostId: string): HostListItem {
   };
 }
 
+/** An evidence reporter that records every dial outcome it is told. */
+function recordDialOutcomes() {
+  const outcomes: string[] = [];
+  const evidence: TransportEvidenceReporter = {
+    ...NO_TRANSPORT_EVIDENCE,
+    reportDialSuccess: () => outcomes.push("success"),
+    reportDialRefusal: () => outcomes.push("refusal"),
+    reportDialHostAbsent: () => outcomes.push("host-absent"),
+    reportDialTimeout: () => outcomes.push("timeout"),
+    reportDialIndeterminate: () => outcomes.push("indeterminate"),
+  };
+  return { evidence, outcomes };
+}
+
 function installStore(
   relay: FakeRelayHost,
-  pq: Pick<HostKeyPinStore, "readPq" | "pinPq">,
+  pq: Pick<HostKeyPinStore, "read" | "readPq" | "pinPq">,
 ) {
   const staticKey = toHex(relay.hostStaticPublicKey);
   const onMismatch = vi.fn();
   installHostKeyPinStore({
     store: {
-      read: () => Promise.resolve(staticKey),
+      read: pq.read,
       pin: () => Promise.resolve(staticKey),
       readPq: pq.readPq,
       pinPq: pq.pinPq,
@@ -275,7 +289,7 @@ function installStore(
   return onMismatch;
 }
 
-describe("a dial that arrives before the first stored-K read", () => {
+describe("a local K check that ends an attempt before it dials", () => {
   let warnings: string[];
 
   beforeEach(() => {
@@ -288,13 +302,14 @@ describe("a dial that arrives before the first stored-K read", () => {
   afterEach(resetSharedState);
 
   it.each(["mismatch", "timeout", "cancellation"] as const)(
-    "mints no grant, opens no socket and blames no host on %s",
+    "mints nothing, dials nothing and reports no outcome when the first stored-K read ends in %s",
     async (outcome) => {
       const relay = new FakeRelayHost();
       const fetchMock = stubGrantMint(() => Promise.resolve(grantResponse()));
       const stored = Promise.withResolvers<string | null>();
       const readStarted = Promise.withResolvers<void>();
       const onMismatch = installStore(relay, {
+        read: () => Promise.resolve(toHex(relay.hostStaticPublicKey)),
         readPq: () => {
           readStarted.resolve();
           return stored.promise;
@@ -302,21 +317,14 @@ describe("a dial that arrives before the first stored-K read", () => {
         pinPq: (_hostId, _publicKey, key) => Promise.resolve(key),
       });
       const hostId = `host-pending-read-${outcome}`;
-      const refusal = vi.fn();
-      const timedOut = vi.fn();
-      const hostAbsent = vi.fn();
+      const { evidence, outcomes } = recordDialOutcomes();
       const cancelled = new AbortController();
       vi.useFakeTimers();
       const admission = applyHostKeyPins([keyedRow(relay, hostId)]);
       await readStarted.promise;
       const { session } = openTransport({
         ...transportInput(relay, hostId, relay.hostPqPublicKeyWire),
-        evidence: {
-          ...NO_TRANSPORT_EVIDENCE,
-          reportDialRefusal: refusal,
-          reportDialTimeout: timedOut,
-          reportDialHostAbsent: hostAbsent,
-        },
+        evidence,
         mintSignal: cancelled.signal,
       });
 
@@ -333,18 +341,59 @@ describe("a dial that arrives before the first stored-K read", () => {
       }
       if (outcome === "cancellation") cancelled.abort();
 
-      // The grant provider's own answer: the attempt ended without a dial.
+      // A mismatch closes the session on the losing K before the grant provider
+      // resumes; otherwise the provider's own answer ends the attempt.
       await vi.waitFor(() => {
-        expect(warnings.join("\n")).toContain("host identity unavailable");
+        if (outcome === "mismatch") expect(session.isClosed()).toBe(true);
+        else {
+          expect(warnings.join("\n")).toContain("host identity unavailable");
+        }
       });
+      await settleNoise();
       expect(fetchMock).not.toHaveBeenCalled();
       expect(relay.attachGrants).toEqual([]);
-      expect(refusal).not.toHaveBeenCalled();
-      expect(timedOut).not.toHaveBeenCalled();
-      expect(hostAbsent).not.toHaveBeenCalled();
+      expect(outcomes).toEqual([]);
       expect(session.terminalFatal()).toBeNull();
     },
   );
+
+  it("opens no socket when the key stops being admitted while the grant is minted", async () => {
+    const relay = new FakeRelayHost();
+    const mint = Promise.withResolvers<Response>();
+    const fetchMock = stubGrantMint(() => mint.promise);
+    let storedStaticKey = toHex(relay.hostStaticPublicKey);
+    installStore(relay, {
+      read: () => Promise.resolve(storedStaticKey),
+      readPq: () => Promise.resolve(null),
+      pinPq: (_hostId, _publicKey, key) => Promise.resolve(key),
+    });
+    const hostId = "host-gate-lost-during-mint";
+    const { evidence, outcomes } = recordDialOutcomes();
+    const { session } = openTransport({
+      ...transportInput(relay, hostId, relay.hostPqPublicKeyWire),
+      evidence,
+    });
+    session.start();
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    }, WAIT);
+
+    // A registry read now disagrees with the stored S: it refuses the host
+    // without closing anything, so only the check after the mint can stop it.
+    storedStaticKey = "cd".repeat(32);
+    await expect(applyHostKeyPins([keyedRow(relay, hostId)])).resolves.toEqual(
+      [],
+    );
+    expect(session.isClosed()).toBe(false);
+    mint.resolve(grantResponse());
+
+    await vi.waitFor(() => {
+      expect(warnings.join("\n")).toContain("host identity unavailable");
+    }, WAIT);
+    expect(relay.attachGrants).toEqual([]);
+    expect(outcomes).toEqual([]);
+    expect(session.isClosed()).toBe(false);
+  });
 });
 
 describe("a first K write that loses to another stored K", () => {
@@ -359,6 +408,7 @@ describe("a first K write that loses to another stored K", () => {
     const write = Promise.withResolvers<string>();
     const writeStarted = Promise.withResolvers<void>();
     installStore(relay, {
+      read: () => Promise.resolve(toHex(relay.hostStaticPublicKey)),
       readPq: () => Promise.resolve(null),
       pinPq: () => {
         writeStarted.resolve();
