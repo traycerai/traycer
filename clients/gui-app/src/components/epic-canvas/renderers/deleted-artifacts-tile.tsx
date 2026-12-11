@@ -31,6 +31,7 @@ import { HtmlArtifactFrame } from "@/components/html-artifact/html-artifact-fram
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { KeptFilesSection } from "@/components/epic-canvas/deleted-artifacts/kept-files-section";
 import { useDeletedArtifactKindSupport } from "@/hooks/epic/use-deleted-artifact-kind-support";
 import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts-available";
 import { useComputerNeededFor } from "@/hooks/host/use-computer-needed";
@@ -424,6 +425,16 @@ function DeletedArtifactsTileContent(props: {
             objectRestoreDates.current.set(variables, entry.deletedAt);
             reviveObject.mutate(variables);
           }}
+          // Until the deleted list answers, this layout may still give way to
+          // the records one, which would drop the section's open dialogs.
+          keptFiles={
+            deleted.data !== undefined || deleted.isError ? (
+              <KeptFilesSection
+                epicId={props.node.epicId}
+                canChange={canRestore}
+              />
+            ) : null
+          }
         />
         <DeletedArtifactPreviewPane
           epicId={props.node.epicId}
@@ -721,6 +732,10 @@ function RecordsDeletedArtifactsTile(props: {
               Load more
             </Button>
           ) : null}
+          <KeptFilesSection
+            epicId={props.epicId}
+            canChange={props.canRestore}
+          />
         </div>
         <RecordsDeletedPreview epicId={props.epicId} selected={selected} />
       </div>
@@ -923,6 +938,7 @@ function DeletedArtifactList(props: {
   readonly onRetry: () => void;
   readonly onSelect: (artifactId: string) => void;
   readonly onRestore: (entry: DeletedArtifactEntry) => void;
+  readonly keptFiles: ReactNode;
 }): ReactNode {
   const empty = !props.loading && !props.failed && props.entries.length === 0;
 
@@ -988,6 +1004,7 @@ function DeletedArtifactList(props: {
           );
         })}
       </div>
+      {props.keptFiles}
     </div>
   );
 }

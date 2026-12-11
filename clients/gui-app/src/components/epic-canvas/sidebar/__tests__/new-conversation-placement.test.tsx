@@ -949,7 +949,6 @@ vi.mock("@/stores/epics/canvas/store", async (importOriginal) => {
 vi.mock("@/stores/epics/initial-chat-handoff-store", () => ({
   // Saved, as the web always answers when the write does not throw.
   registerInitialChatHandoff: () => true,
-  registerFirstMessageHandoff: () => true,
   useInitialChatHandoffStore: {
     getState: () => ({
       register: vi.fn(),

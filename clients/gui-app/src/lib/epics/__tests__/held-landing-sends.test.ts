@@ -24,10 +24,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import type { HostStreamClientBinding } from "@/hooks/host/use-host-stream-client-for";
 import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
 import { UndeliveredSendsTestMain } from "@/lib/persist/__tests__/undelivered-sends-test-main";
-import {
-  nodeUndeliveredSendsFs,
-  UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
-} from "../../../../../desktop/src/electron-main/desktop-state/undelivered-sends-store";
+import { nodeUndeliveredSendsFs } from "../../../../../desktop/src/electron-main/desktop-state/undelivered-sends-store";
 import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { nextHandoffTransition } from "@/lib/chats/next-handoff-transition";
 import type { SelectionFleetMembership } from "@traycer-clients/shared/host-selection/selection-authority-contract";
@@ -613,7 +610,6 @@ async function stageLegacyPendingHandoff(
     service: main.service,
     clock: main.clock,
     fs: nodeUndeliveredSendsFs,
-    staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
   });
   stops.push(() => sends.store.dispose());
   const epicId = "legacy-epic";
@@ -1627,7 +1623,6 @@ describe("a landing Send on the desktop", () => {
         service: main.service,
         clock: main.clock,
         fs: nodeUndeliveredSendsFs,
-        staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
       });
       stops.push(() => sends.store.dispose());
       const client = heldHostClient();
