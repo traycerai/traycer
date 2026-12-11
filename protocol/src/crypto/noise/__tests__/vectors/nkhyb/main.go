@@ -3,9 +3,10 @@
 // and both messages, opens every field as the party that can, and writes the
 // final handshake hash, both split keys and both messages' digests to
 // expected.json, which noise-hybrid-vector.test.ts reads. Run it from this
-// directory; Go does not run in CI:
+// directory; Go does not run in CI. The file is replaced only when the run
+// succeeds, so a rejected vector.json leaves the recorded values in place:
 //
-//	go run . > expected.json
+//	go run . > expected.json.tmp && mv expected.json.tmp expected.json
 package main
 
 import (

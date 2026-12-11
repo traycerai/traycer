@@ -496,8 +496,9 @@ export function acquireRemoteSession<
   }
   if (entry === undefined) {
     // `identityCurrent` is the supersession mark alone: a held superseded
-    // entry stays open until its release, but must dial nothing more, while a
-    // current entry keeps dialing through its keep-warm linger.
+    // entry stays open until its release, or until its renewal is withheld,
+    // but must dial nothing more, while a current entry keeps dialing through
+    // its keep-warm linger.
     const session = createSession(
       () => entry !== undefined && !entry.superseded && entry.refCount > 0,
       () => entry !== undefined && !entry.superseded,
