@@ -1,4 +1,5 @@
 import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
+import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -143,6 +144,7 @@ vi.mock("sonner", () => ({
       });
     },
     success: () => undefined,
+    dismiss: () => undefined,
   },
 }));
 
@@ -265,7 +267,10 @@ describe("a refused epic.create repairs the host it was dispatched to", () => {
     // did not happen settles through `onSuccess` - asserting the resolution is
     // half the regression, since a future discriminated arm that threw would
     // silently move this whole path into `onError`.
-    await rendered.result.current.mutateAsync(CREATE_VARIABLES);
+    await rendered.result.current.mutateAsync({
+      request: CREATE_VARIABLES,
+      deadline: null,
+    });
 
     expect(toastErrorCalls).toHaveLength(1);
     // Indexed non-optionally: the length assertion above already establishes
@@ -319,7 +324,10 @@ describe("a refused epic.create repairs the host it was dispatched to", () => {
       wrapper: fixture.Wrapper,
     });
 
-    await rendered.result.current.mutateAsync(CREATE_VARIABLES);
+    await rendered.result.current.mutateAsync({
+      request: CREATE_VARIABLES,
+      deadline: null,
+    });
 
     expect(toastErrorCalls).toHaveLength(0);
     expect(useLocalStoreRepairStore.getState().pending).toBeNull();
@@ -597,9 +605,10 @@ describe("a missing-attachment-bytes refusal retries once under the same idempot
       wrapper: fixture.Wrapper,
     });
 
-    const result = await rendered.result.current.mutateAsync(
-      createVariablesWithHash(hash),
-    );
+    const result = await rendered.result.current.mutateAsync({
+      request: createVariablesWithHash(hash),
+      deadline: null,
+    });
 
     const putBlobCalls = fixture.putBlobCalls();
     const createCalls = fixture.createCalls();
@@ -629,7 +638,10 @@ describe("a missing-attachment-bytes refusal retries once under the same idempot
       wrapper: fixture.Wrapper,
     });
 
-    await rendered.result.current.mutateAsync(createVariablesWithHash(hash));
+    await rendered.result.current.mutateAsync({
+      request: createVariablesWithHash(hash),
+      deadline: null,
+    });
 
     expect(fixture.createCalls()).toHaveLength(2);
     expect(toastErrorCalls).toHaveLength(1);
@@ -689,7 +701,10 @@ describe("a missing-attachment-bytes refusal retries once under the same idempot
       wrapper: fixture.Wrapper,
     });
 
-    await rendered.result.current.mutateAsync(createVariablesWithHash(hash));
+    await rendered.result.current.mutateAsync({
+      request: createVariablesWithHash(hash),
+      deadline: null,
+    });
 
     // This hook's own `onSuccess` armed the entry's timer (it is unheld, so
     // that timer alone would eventually release it) but never called a
