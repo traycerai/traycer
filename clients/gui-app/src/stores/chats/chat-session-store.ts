@@ -4,6 +4,7 @@ import {
   currentDesktopClearRevision,
   type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
+import { personReactionOfContent } from "@traycer/protocol/host/courier/person-reaction";
 import {
   desktopLandingSends,
   consumeMainDraftHandBack,
@@ -3320,6 +3321,32 @@ function rejectionSurfaces(input: {
     return {
       failedSendRestoration: state.failedSendRestoration,
       errorNotices: state.errorNotices,
+      lastCopyPrompts: state.lastCopyPrompts,
+    };
+  }
+  // A person's reaction the host refused is said, and nothing comes back: it
+  // never was text in the message box, and its mark goes with its row.
+  if (
+    pending?.action === "send" &&
+    pending.restore !== null &&
+    personReactionOfContent(pending.restore.content) !== null
+  ) {
+    return {
+      failedSendRestoration: state.failedSendRestoration,
+      errorNotices: appendErrorNotice(
+        state.errorNotices,
+        {
+          code: frame.code ?? "ACTION_REJECTED",
+          message: rejectionReasonText(
+            frame.code,
+            frame.reason,
+            "Couldn't send the reaction.",
+          ),
+          severity: "warning",
+          clientActionId: frame.clientActionId,
+        },
+        state.deliveredNoticeActionIds,
+      ),
       lastCopyPrompts: state.lastCopyPrompts,
     };
   }

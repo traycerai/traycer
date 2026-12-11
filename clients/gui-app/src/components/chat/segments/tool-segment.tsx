@@ -1,4 +1,6 @@
 import type { AgentMessagePeerOrigin } from "@traycer/protocol/host/agent/message-peer";
+import { CourierPersonReactionLines } from "@/components/courier/courier-reaction-marks";
+import { useCourierSendReactions } from "@/components/courier/courier-reactions-context";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { Globe2, Wrench } from "lucide-react";
 import { useCallback, useMemo } from "react";
@@ -1043,6 +1045,7 @@ function PersonMessageSegment(
     showsFault,
   );
   const settled = badgeState === "end-state" && endState === null;
+  const reactions = useCourierSendReactions(id);
   return (
     <PersonMessageText
       message={send.message}
@@ -1059,6 +1062,12 @@ function PersonMessageSegment(
         refusal === null ? null : <A2ASendRefusalLine sentence={refusal} />
       }
       fault={showsFault ? error : null}
+      reactions={
+        <CourierPersonReactionLines
+          own={reactions.own}
+          others={reactions.others}
+        />
+      }
     />
   );
 }
@@ -1082,6 +1091,8 @@ function PersonMessageText(props: {
   readonly deliveryNote: ReactNode;
   readonly refusalLine: ReactNode;
   readonly fault: string | null;
+  /** The people's reactions to the message, one plain line each. */
+  readonly reactions: ReactNode;
 }): ReactNode {
   const statusLine =
     props.status === null && props.deliveryBadge === null ? null : (
@@ -1118,6 +1129,7 @@ function PersonMessageText(props: {
         </p>
       )}
       {props.expectReply ? <ReplyExpectedNote /> : null}
+      {props.reactions}
     </div>
   );
 }

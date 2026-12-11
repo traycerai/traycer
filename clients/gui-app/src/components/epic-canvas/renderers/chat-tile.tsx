@@ -218,6 +218,18 @@ import {
   ChatQuoteJumpContext,
   useChatQuoteJumpValue,
 } from "@/components/chat/chat-quote-jump";
+import { pairCourierReactions } from "@/components/courier/courier-reaction-pairing";
+import { chatSubscribeSupportsPersonReaction } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
+import { useNegotiatedStreamMethodVersion } from "@/hooks/host/use-host-supports-method";
+import { getNegotiatedStreamMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
+import {
+  CourierReactionsContext,
+  type CourierReactionsValue,
+} from "@/components/courier/courier-reactions-context";
+import {
+  personReactionContent,
+  type PersonReactionWrite,
+} from "@traycer/protocol/host/courier/person-reaction";
 import { foldBackgroundEventRows } from "@/stores/chats/background-event-fold";
 import type { ChatMessageActions } from "@/components/chat/chat-message";
 import type { NextStepActionHandler } from "@/components/chat/segments/next-steps-action-group";
@@ -2823,66 +2835,72 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                       <CourierJudgingApprovalsContext
                         value={judgingApprovalIds}
                       >
-                        <CourierWorkingContext value={courierWorking}>
-                          <ChatViewerContext
-                            value={view.lower.access.sandboxesReadOnly}
-                          >
-                            <ChatQuoteJumpContext value={quoteJump}>
-                              <ChatSessionMessagesSurface
-                                oldHistory={oldHistory}
-                                snapshotLoaded={view.transcriptLoaded}
-                                messageInput={view.lower.access.messageInput}
-                                thinkingTokensSource={view.handle.store}
-                                connectionStatus={view.connectionStatus}
-                                fatalClose={view.fatalClose}
-                                preSnapshotRetries={view.preSnapshotRetries}
-                                preSnapshotReloadStartedAt={
-                                  view.preSnapshotReloadStartedAt
-                                }
-                                onRetry={view.onChatRetryFromUser}
-                                preContent={view.preContent}
-                                restoreContext={view.restoreContext}
-                                node={view.node}
-                                taskTitle={view.taskTitle}
-                                epicId={view.currentEpicId}
-                                viewTabId={view.viewTabId}
-                                tabHostId={view.tabHostId}
-                                workspaceRoots={view.linkResolutionRoots}
-                                messages={view.messages}
-                                activeTurnId={view.activeTurnId}
-                                transcriptWindow={view.transcriptWindow}
-                                onVisibleOrdinalRangeChange={
-                                  onVisibleOrdinalRangeChange
-                                }
-                                onFindReadOrdinalChange={
-                                  onFindReadOrdinalChange
-                                }
-                                baselineEpoch={view.transcriptBaselineEpoch}
-                                layoutHandleRef={view.transcriptLayoutHandleRef}
-                                hydrationSequence={
-                                  view.transcriptHydrationSequence
-                                }
-                                coldRewrittenMessageIds={
-                                  view.coldRewrittenMessageIds
-                                }
-                                backgroundItems={view.lower.backgroundItems}
-                                scrollRequest={backgroundScrollRequest}
-                                onScrollRequestSettled={onScrollRequestSettled}
-                                surfaceVisible={view.surfaceVisible}
-                                systemOverlayActive={systemOverlayActive}
-                                getMessageActions={view.getMessageActions}
-                                nextStepActions={view.nextStepActions}
-                                planActions={view.planActions}
-                                composerOverlayHeight={
-                                  lowerSurfacesElement === null
-                                    ? 0
-                                    : lowerSurfacesHeight
-                                }
-                                subagentDrillIn={subagentDrillIn}
-                              />
-                            </ChatQuoteJumpContext>
-                          </ChatViewerContext>
-                        </CourierWorkingContext>
+                        <CourierReactionsContext value={view.reactions}>
+                          <CourierWorkingContext value={courierWorking}>
+                            <ChatViewerContext
+                              value={view.lower.access.sandboxesReadOnly}
+                            >
+                              <ChatQuoteJumpContext value={quoteJump}>
+                                <ChatSessionMessagesSurface
+                                  oldHistory={oldHistory}
+                                  snapshotLoaded={view.transcriptLoaded}
+                                  messageInput={view.lower.access.messageInput}
+                                  thinkingTokensSource={view.handle.store}
+                                  connectionStatus={view.connectionStatus}
+                                  fatalClose={view.fatalClose}
+                                  preSnapshotRetries={view.preSnapshotRetries}
+                                  preSnapshotReloadStartedAt={
+                                    view.preSnapshotReloadStartedAt
+                                  }
+                                  onRetry={view.onChatRetryFromUser}
+                                  preContent={view.preContent}
+                                  restoreContext={view.restoreContext}
+                                  node={view.node}
+                                  taskTitle={view.taskTitle}
+                                  epicId={view.currentEpicId}
+                                  viewTabId={view.viewTabId}
+                                  tabHostId={view.tabHostId}
+                                  workspaceRoots={view.linkResolutionRoots}
+                                  messages={view.messages}
+                                  activeTurnId={view.activeTurnId}
+                                  transcriptWindow={view.transcriptWindow}
+                                  onVisibleOrdinalRangeChange={
+                                    onVisibleOrdinalRangeChange
+                                  }
+                                  onFindReadOrdinalChange={
+                                    onFindReadOrdinalChange
+                                  }
+                                  baselineEpoch={view.transcriptBaselineEpoch}
+                                  layoutHandleRef={
+                                    view.transcriptLayoutHandleRef
+                                  }
+                                  hydrationSequence={
+                                    view.transcriptHydrationSequence
+                                  }
+                                  coldRewrittenMessageIds={
+                                    view.coldRewrittenMessageIds
+                                  }
+                                  backgroundItems={view.lower.backgroundItems}
+                                  scrollRequest={backgroundScrollRequest}
+                                  onScrollRequestSettled={
+                                    onScrollRequestSettled
+                                  }
+                                  surfaceVisible={view.surfaceVisible}
+                                  systemOverlayActive={systemOverlayActive}
+                                  getMessageActions={view.getMessageActions}
+                                  nextStepActions={view.nextStepActions}
+                                  planActions={view.planActions}
+                                  composerOverlayHeight={
+                                    lowerSurfacesElement === null
+                                      ? 0
+                                      : lowerSurfacesHeight
+                                  }
+                                  subagentDrillIn={subagentDrillIn}
+                                />
+                              </ChatQuoteJumpContext>
+                            </ChatViewerContext>
+                          </CourierWorkingContext>
+                        </CourierReactionsContext>
                       </CourierJudgingApprovalsContext>
                     </TranscriptQueuePauseReasonSupportContext>
                   </SandboxSetupTaskTranscript>
@@ -4389,6 +4407,13 @@ function useChatTileSessionViewModel(
     () => withholdUnpaintedRows(displayedMessages),
     [displayedMessages],
   );
+  // Reactions are paired before the list withholds their rows: a person's
+  // reaction is a row the list never draws, read here as a mark under the
+  // bot's bubble it names.
+  const reactions = useMemo(
+    () => pairCourierReactions(displayedMessages),
+    [displayedMessages],
+  );
   // The same renderer policy: background events the agent let pass fold into
   // the newest card from their source, and the rows they leave behind are
   // omitted the same way. Their neighbours are proven against the window's
@@ -5413,6 +5438,58 @@ function useChatTileSessionViewModel(
       submitThroughRebindGate,
     ],
   );
+  // A person's reaction to a bot's bubble: a send like a typed one, with the
+  // same right to write (`canSendNextStep`), whose content is the reaction
+  // (`personReactionContent`). Sent straight to the session, never through the
+  // folder rebind a typed send may carry and never naming the chat: it says
+  // nothing a title could come from. While a turn runs it waits for its next
+  // safe point, as a typed Enter does.
+  // Only a stream that speaks reactions takes one: an older host would run the
+  // reaction as a typed message. The chat's own serving host, read again at
+  // the send in case its line moved since this render.
+  const reactionHostId = handle.servingHostId ?? chatHostId;
+  const servesReactions = chatSubscribeSupportsPersonReaction(
+    useNegotiatedStreamMethodVersion(reactionHostId, "chat.subscribe"),
+  );
+  const sendReaction = useCallback(
+    (reaction: PersonReactionWrite): void => {
+      if (!canSendNextStep || profile === null) return;
+      if (
+        reactionHostId === null ||
+        !chatSubscribeSupportsPersonReaction(
+          getNegotiatedStreamMethodVersion(reactionHostId, "chat.subscribe"),
+        )
+      ) {
+        return;
+      }
+      const content = personReactionContent(reaction);
+      const { activeTurn } = handle.store.getState();
+      chatActions.sendMessage({
+        content,
+        sender: { type: "user", userId: profile.userId },
+        settings: nextStepSettings,
+        attachments: [],
+        deliveryPolicy: activeTurn === null ? "auto" : "after_safe_point",
+        restore: { content, browserAnnotations: [] },
+      });
+    },
+    [
+      canSendNextStep,
+      chatActions,
+      handle.store,
+      nextStepSettings,
+      profile,
+      reactionHostId,
+    ],
+  );
+  const reactionsValue = useMemo<CourierReactionsValue>(
+    () => ({
+      reactions,
+      viewerUserId: profile?.userId ?? null,
+      react: canSendNextStep && servesReactions ? sendReaction : null,
+    }),
+    [canSendNextStep, profile, reactions, sendReaction, servesReactions],
+  );
   const nextStepActions = useMemo(
     () => ({
       canSend: canSendNextStep,
@@ -6065,6 +6142,7 @@ function useChatTileSessionViewModel(
     onChatRetryFromUser: () => handle.store.getState().retryFromUser(),
     restoreContext,
     messages: pinnedTodoRenderState.messages,
+    reactions: reactionsValue,
     pendingInlineEditMessageId: uiState.inlineEdit?.pendingMessageId ?? null,
     reopenedInlineEditTargetMessageId:
       uiState.inlineEdit?.pendingMessageId &&

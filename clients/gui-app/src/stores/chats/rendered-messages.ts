@@ -120,6 +120,7 @@ import {
   singleSnapshotSourceBlockId,
 } from "@/lib/chat/snapshot-source-block-ids";
 import type { WorktreeBindingOwnerKind } from "@traycer/protocol/host/worktree-schemas";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import {
   buildSetupCardRows,
   type SetupCardRow,
@@ -2353,6 +2354,12 @@ interface AssistantTurnAccumulator {
    */
   turnMessageIds: string[] | null;
   /**
+   * Which record holds each of the turn's sends to the person, once a second
+   * record folds in; `null` while the turn has one. See
+   * `ChatMessage.sendRecordIds`.
+   */
+  sendRecordIds: Map<string, string> | null;
+  /**
    * The record's OWN `turnId`, not this turn's accumulator key.
    *
    * The two differ, and the difference is load-bearing: `assistantTurnKey`
@@ -3012,6 +3019,14 @@ function mergeBotRowFields(
   existing.repliesTo = existing.repliesTo ?? message.repliesTo ?? null;
 }
 
+/** A tool block that is one of the bot's messages to the person. */
+function isPersonSendBlock(block: OpenContentBlock): boolean {
+  return (
+    block.type === "tool_call" &&
+    block.agentMessageSend?.receiverAgentId === COURIER_PERSON_RECIPIENT
+  );
+}
+
 function addAssistantMessageToAccumulator(
   turnAccumulator: Map<string, AssistantTurnAccumulator>,
   message: OpenAssistantMessage,
@@ -3020,6 +3035,15 @@ function addAssistantMessageToAccumulator(
   const turnKey = assistantTurnKey(message);
   const existing = turnAccumulator.get(turnKey);
   if (existing !== undefined) {
+    // Every send to the person not mapped yet came from the record folded last:
+    // the earlier ones were mapped at their own merge.
+    const sendRecordIds = existing.sendRecordIds ?? new Map<string, string>();
+    for (const block of existing.blocks) {
+      if (isPersonSendBlock(block) && !sendRecordIds.has(block.blockId)) {
+        sendRecordIds.set(block.blockId, existing.messageId);
+      }
+    }
+    existing.sendRecordIds = sendRecordIds;
     ownedTurnBlocks(existing).push(...message.blocks);
     addAssistantImageProjection(
       existing,
@@ -3068,6 +3092,7 @@ function addAssistantMessageToAccumulator(
   const created: AssistantTurnAccumulator = {
     messageId: message.messageId,
     turnMessageIds: null,
+    sendRecordIds: null,
     turnId: message.turnId,
     sender: message.sender,
     startedAt: message.startedAt,
@@ -3882,6 +3907,9 @@ function renderAssistantTurnSlice(
     ...(input.acc.turnMessageIds === null
       ? {}
       : { turnMessageIds: input.acc.turnMessageIds }),
+    ...(input.acc.sendRecordIds === null
+      ? {}
+      : { sendRecordIds: input.acc.sendRecordIds }),
     // Spread rather than set: `turnId` is absent when the record carries none,
     // and an explicit `undefined` would be a present key whose value is the
     // one thing a reader must not treat as an identity.
@@ -4293,6 +4321,7 @@ function renderLiveAssistant(
   const acc: AssistantTurnAccumulator = {
     messageId: transientLiveAssistantMessageId(liveAssistant.turnId),
     turnMessageIds: null,
+    sendRecordIds: null,
     // The live row always has a real turn id - it is what the host is
     // streaming against - so no `ts:` synthetic can reach here.
     turnId: liveAssistant.turnId,
@@ -5522,6 +5551,9 @@ const BLOCK_HANDLERS: {
     ...(block.quotedPersonMessage === undefined
       ? {}
       : { quotedPersonMessage: block.quotedPersonMessage }),
+    ...(block.personReaction === undefined
+      ? {}
+      : { personReaction: block.personReaction }),
   }),
   file_change: (block) => ({
     kind: "file_change",

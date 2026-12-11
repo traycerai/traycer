@@ -1493,10 +1493,25 @@ function unfoldedTranscriptListRows(
     // Before the placeholder is chosen, so a held split-turn unit wins over
     // anything the carry still describes at its stale ordinals.
     if (suppressedOrdinals.has(ordinal)) continue;
+    // A person's reaction is a mark under a bot's bubble, never a row: held,
+    // `rowPaintsNothing` withholds it; cold, its entry says so.
+    if (skeletonEntryIsPersonReaction(window, ordinal)) continue;
     rows.push(placeholderAt(ordinal));
   }
   appendUnplacedRenderedRows(tail, rows);
   return expandAssistantTurnParts(splitLongTurns, rows);
+}
+
+/**
+ * Whether the skeleton names a person's reaction at `ordinal`: the authoritative
+ * entry, or the carried one standing in for it until it arrives.
+ */
+function skeletonEntryIsPersonReaction(
+  window: TranscriptWindow,
+  ordinal: number,
+): boolean {
+  const entry = window.skeleton[ordinal] ?? window.carriedSkeleton[ordinal];
+  return entry?.personReaction === true;
 }
 
 /** What {@link unplacedRenderedRows} decided, for the merge after the loop. */

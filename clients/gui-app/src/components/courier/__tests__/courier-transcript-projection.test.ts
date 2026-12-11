@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 import {
@@ -252,5 +253,55 @@ describe("projectCourierTranscript: the agent's own prose", () => {
       },
     ]);
     expect(courierSegmentTime(segments[0])).toBe(1);
+  });
+});
+
+describe("projectCourierTranscript: a person's reaction", () => {
+  const reactionRow: ChatMessage = {
+    ...makeMessage(5, "user"),
+    structuredContent: personReactionContent({
+      onMessageId: "record-1",
+      onBlockId: "send-1",
+      emoji: "👍",
+    }),
+  };
+
+  it("is never a bubble: the row is dropped and its neighbours stay", () => {
+    const send = sendToPerson({
+      id: "send-1",
+      message: "The tests pass.",
+      status: "completed",
+      parentId: null,
+    });
+    const messages = [...exchange([MAIN_TEXT, send]), reactionRow];
+
+    expect(drawn(messages)).toEqual([
+      "person: what changed?",
+      "send-1: The tests pass.",
+    ]);
+    expect(projected(messages).map((row) => row.id)).not.toContain(
+      reactionRow.id,
+    );
+  });
+
+  it("is dropped when it is a cleared reaction too", () => {
+    const cleared: ChatMessage = {
+      ...reactionRow,
+      structuredContent: personReactionContent({
+        onMessageId: "record-1",
+        onBlockId: "send-1",
+        emoji: null,
+      }),
+    };
+
+    expect(projected([cleared])).toEqual([]);
+  });
+
+  it("does not drop a typed message from the person", () => {
+    expect(
+      projected([{ ...makeMessage(6, "user"), content: "thanks" }]).map(
+        (row) => row.content,
+      ),
+    ).toEqual(["thanks"]);
   });
 });

@@ -1,3 +1,4 @@
+import { personReactionOfRow } from "@/components/courier/courier-reaction-pairing";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { ToolCallQuotedPersonMessage } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -113,7 +114,12 @@ function projectRow(
   row: ChatMessage,
   decision: RowDecision,
 ): ChatMessage | null {
-  if (row.role === "user") return row.agentSenderInfo === null ? row : null;
+  if (row.role === "user") {
+    // A person's reaction is a mark under the bot's bubble it names, never a
+    // message: no bubble, no reply count, no thread preview.
+    if (personReactionOfRow(row) !== null) return null;
+    return row.agentSenderInfo === null ? row : null;
+  }
   if (row.role !== "assistant") return null;
   const segments = row.segments.flatMap((segment) =>
     projectSegment(segment, row),

@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
 } from "react";
+import { personReactionOfRow } from "@/components/courier/courier-reaction-pairing";
 import { v4 as uuidv4 } from "uuid";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatMessageDelivery } from "@traycer/protocol/host/agent/gui/message-delivery";
@@ -553,6 +554,8 @@ export function useChatMessageActions(
       if (!canModifyMessages) return;
       if (message.persistentMessageId === null) return;
       if (message.structuredContent === null) return;
+      // A reaction is a mark, not a message: nothing about it is edited.
+      if (personReactionOfRow(message) !== null) return;
       const persistentMessageId = message.persistentMessageId;
       if (
         activeInlineEdit !== null &&

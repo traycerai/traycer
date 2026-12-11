@@ -87,6 +87,11 @@ import {
 import { courierSegmentKey } from "@/components/courier/courier-thread-marks";
 import { CourierBubbleQuote } from "@/components/courier/courier-bubble-quote";
 import {
+  CourierBotReactionCallLine,
+  CourierSendReactPicker,
+  CourierSendReactions,
+} from "@/components/courier/courier-reaction-marks";
+import {
   courierSegmentQuote,
   courierSegmentTime,
 } from "@/components/courier/courier-transcript-projection";
@@ -643,17 +648,20 @@ function CourierTextItem({
   const copyText = useCopyTextEntry(segment.markdown);
   const actions =
     scope === null || segment.isStreaming ? null : (
-      <CourierBubbleActions
-        scope={scope}
-        author={scope.botName}
-        more={[copyText]}
-        anchor={{
-          messageId: segment.id,
-          at: courierSegmentTime(segment) ?? sentAt,
-          text: segment.markdown,
-        }}
-        quoted={{ kind: "block", blockId: segment.id }}
-      />
+      <>
+        <CourierBubbleActions
+          scope={scope}
+          author={scope.botName}
+          more={[copyText]}
+          anchor={{
+            messageId: segment.id,
+            at: courierSegmentTime(segment) ?? sentAt,
+            text: segment.markdown,
+          }}
+          quoted={{ kind: "block", blockId: segment.id }}
+        />
+        <CourierSendReactPicker blockId={segment.id} />
+      </>
     );
   return (
     <div className="group/courier-bubble flex w-full min-w-0 flex-col items-start">
@@ -672,6 +680,7 @@ function CourierTextItem({
             />
           </CourierBotBubble>
         </ChatBlockNavigationAnchor>
+        <CourierSendReactions blockId={segment.id} />
         {scope === null ? null : (
           <CourierThreadChip
             scope={scope}
@@ -1827,6 +1836,11 @@ export function AssistantSegment({
             nextStepActions={nextStepActions}
             findUnitId={findUnitId}
           />
+        );
+      // The bot's reaction to the person's message: a plain line, never a card.
+      if (segment.personReaction !== undefined)
+        return (
+          <CourierBotReactionCallLine emoji={segment.personReaction.emoji} />
         );
       const isBackgroundRunning = backgroundToolBlockIds.has(segment.id);
       return (

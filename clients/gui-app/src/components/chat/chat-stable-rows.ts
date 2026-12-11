@@ -146,6 +146,8 @@ const CHAT_MESSAGE_FIELD_UNCHANGED: {
   // Rebuilt every pass for a multi-record turn, so compared by content: an
   // identity check would re-render that turn's rows on every token.
   turnMessageIds: (a, b) => sameMessageIds(a.turnMessageIds, b.turnMessageIds),
+  // Rebuilt by every fold pass, so compared by content.
+  sendRecordIds: (a, b) => sameSendRecordIds(a.sendRecordIds, b.sendRecordIds),
   senderLabel: (a, b) => a.senderLabel === b.senderLabel,
   // A member's picture can resolve after the row first painted.
   senderAvatarUrl: (a, b) => a.senderAvatarUrl === b.senderAvatarUrl,
@@ -346,4 +348,16 @@ export function computeStableTranscriptListRows(
   });
 
   return anyChanged ? { byKey: next, result } : previous;
+}
+
+function sameSendRecordIds(
+  a: ReadonlyMap<string, string> | undefined,
+  b: ReadonlyMap<string, string> | undefined,
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined || a.size !== b.size) return false;
+  for (const [blockId, recordId] of a) {
+    if (b.get(blockId) !== recordId) return false;
+  }
+  return true;
 }
