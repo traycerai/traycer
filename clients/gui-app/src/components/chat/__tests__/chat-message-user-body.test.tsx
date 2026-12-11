@@ -3119,7 +3119,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       expect(
         screen.queryByRole("button", { name: "Message details" }),
       ).toBeNull();
-      screen.getByRole("button", { name: "More" });
+      screen.getByRole("button", { name: "Copy text" });
     });
   });
 });
