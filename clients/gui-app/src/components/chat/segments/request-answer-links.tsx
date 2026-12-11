@@ -40,6 +40,16 @@ function segmentStamp(segment: MessageSegment): ChatRequestStamp | null {
   return null;
 }
 
+/** A text segment that draws nothing: empty, or only a zero-width space. */
+function isBlankText(segment: MessageSegment): boolean {
+  return segment.kind === "text" && !/[^\s\u200b]/.test(segment.markdown);
+}
+
+/** The row's last segment that draws something. */
+function lastDrawnSegment(row: ChatMessage): MessageSegment | undefined {
+  return row.segments.findLast((segment) => !isBlankText(segment));
+}
+
 /**
  * Each answered request's placement, from the rows this transcript holds
  * (`rows`, in order) and the ids of every row it has, loaded or not
@@ -65,11 +75,10 @@ export function requestAnswerPlacements(
     const requestId = requestIdOfAnswerMessage(row.id);
     if (row.role !== "user" || requestId === null) return;
     const before = index === 0 ? null : rows[index - 1];
-    const last = before?.segments.at(-1);
+    const last =
+      before?.role === "assistant" ? lastDrawnSegment(before) : undefined;
     const adjacent =
-      before?.role === "assistant" &&
-      last !== undefined &&
-      segmentStamp(last)?.requestId === requestId;
+      last !== undefined && segmentStamp(last)?.requestId === requestId;
     placements.set(requestId, adjacent ? "adjacent" : "apart");
   });
   for (const [requestId, placement] of placements) {

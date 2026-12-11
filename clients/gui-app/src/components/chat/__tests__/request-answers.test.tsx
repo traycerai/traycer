@@ -306,6 +306,29 @@ describe("which answer messages the transcript draws", () => {
     ).toEqual(apart);
   });
 
+  it("treats a turn's trailing blank text as nothing between the request and its answer", () => {
+    const asking = askingRow("a4", "r4", person);
+    const rows = [
+      {
+        ...asking,
+        segments: [
+          ...asking.segments,
+          {
+            id: "a4-tail",
+            kind: "text" as const,
+            markdown: "\u200b",
+            isStreaming: false,
+          },
+        ],
+      },
+      answerRow("r4"),
+    ];
+
+    expect(
+      withoutHiddenRequestAnswers(rows, requestAnswerPlacements(rows, null)),
+    ).toEqual([rows[0]]);
+  });
+
   it("drops an answer for a request the host settled", () => {
     const rows = [
       askingRow("a3", "r3", settlement({ outcome: "autoAllowed", by: "host" })),
