@@ -208,7 +208,7 @@ export function beginLandingSend(input: {
   };
   const result = stampLandingSend(input.draftId, stamp);
   if (result !== "stamped") return { kind: "refused", reason: result };
-  const disarm = armLandingSendDeadline(input.draftId, stamp);
+  const deadline = armLandingSendDeadline(input.draftId, stamp);
   // Under the draft's lock, the one the deadline settles under: an outcome
   // this window has is saved, retries and all, before the deadline can look.
   const settle = async (
@@ -220,7 +220,7 @@ export function beginLandingSend(input: {
       const result = await withLock(landingSendLock(input.draftId), null, () =>
         settleLandingSendOnce(input.draftId, stamp, outcome, null),
       );
-      disarm();
+      deadline.disarm();
       const settled = result === "settled" ? "settled" : "stale";
       apply(settled);
       return settled;
@@ -232,7 +232,7 @@ export function beginLandingSend(input: {
     kind: "send",
     send: {
       stamp,
-      pastDeadline: () => Date.now() >= deadlineOf(stamp),
+      pastDeadline: deadline.pastDeadline,
       settle: (outcome) => settle(outcome, () => undefined),
       land: async (apply) => {
         await settle("landed", apply);
@@ -247,13 +247,18 @@ export function beginLandingSend(input: {
 /**
  * Cancel this window's create of a stamped Send at the stamp's deadline;
  * from then on the send is the deadline's to settle. The create's signal
- * stays readable until the stamp is settled. Answers the disarm.
+ * stays readable until the stamp is settled.
  */
 function armLandingSendDeadline(
   draftId: string,
   stamp: LandingSendStamp,
-): () => void {
+): { disarm: () => void; pastDeadline: () => boolean } {
   const controller = new AbortController();
+  let expired = false;
+  const pastDeadline = (): boolean => {
+    expired ||= controller.signal.aborted || Date.now() >= deadlineOf(stamp);
+    return expired;
+  };
   deadlines.set(stamp.epicId, controller);
   const cancel = (): void => {
     controller.abort();
@@ -275,7 +280,7 @@ function armLandingSendDeadline(
     if (Date.now() >= deadlineOf(stamp)) cancel();
     disarm();
   });
-  return disarm;
+  return { disarm, pastDeadline };
 }
 
 function deadlineOf(stamp: LandingSendStamp): number {
