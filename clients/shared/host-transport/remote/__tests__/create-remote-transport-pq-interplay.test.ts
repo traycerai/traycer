@@ -18,6 +18,7 @@ import {
   NOISE_V2_MESSAGE0_BYTES,
 } from "@traycer/protocol/crypto/noise";
 import {
+  NOISE_HANDSHAKE_TIMEOUT_MS,
   RECONNECT_INITIAL_BACKOFF_MS,
   RELAY_DIAL_TIMEOUT_MS,
 } from "@traycer/protocol/host-transport/remote/config";
@@ -42,9 +43,15 @@ import {
   installHostKeyPinStore,
   type HostKeyPinStore,
 } from "../../../host-client/host-key-pin";
-import { retireAllRemoteSessions } from "../active-remote-sessions";
+import {
+  retireAllRemoteSessions,
+  retireRemoteSessionsExcept,
+} from "../active-remote-sessions";
+import type { StreamAuthRevalidator } from "../../../auth/bearer-revalidator";
 import type { IStreamWebSocketFactory } from "../../ws-stream-factory";
 import { cursorStreamRegistry } from "./cursor-stream-registry";
+import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
+import { SERVES_EVERY_INSTALLED_MAJOR } from "@traycer/protocol/framework/capability-manifest";
 import { createWhatwgStreamWebSocketFactoryWith } from "../../whatwg-stream-ws-factory";
 import { hostDialGate } from "../../ws-dial-gate";
 import {
@@ -96,6 +103,8 @@ interface TransportInput {
   readonly streamRegistry: VersionedStreamRpcRegistry;
   readonly opensReleasedWay: () => boolean;
   readonly confirmRow: (() => Promise<void>) | null;
+  readonly bearerSource: OpenFrameBearerSource;
+  readonly auth: StreamAuthRevalidator | null;
 }
 
 function transportInput(
@@ -114,6 +123,8 @@ function transportInput(
     streamRegistry,
     opensReleasedWay: () => false,
     confirmRow: null,
+    bearerSource: BEARER_SOURCE,
+    auth: null,
   };
 }
 
@@ -127,12 +138,12 @@ function buildTransport(input: TransportInput) {
     opensReleasedWay: input.opensReleasedWay,
     confirmRowBeforeSignIn: input.confirmRow,
     hostId,
-    userId: "user-pq-interplay",
+    userId: input.bearerSource.identity.userId,
     relayAttachUrl: input.relayAttachUrl,
     authnBaseUrl: "https://authn.invalid",
     hostPublicKey: toHex(relay.hostStaticPublicKey),
     hostPqPublicKey,
-    bearer: () => BEARER_SOURCE,
+    bearer: () => input.bearerSource,
     hostTokens: createHostTokenSource({
       persistence: createMemoryHostTokenPersistence(),
       mint: (): Promise<HostTokenMintOutcome> =>
@@ -144,7 +155,7 @@ function buildTransport(input: TransportInput) {
     showsNobodySignedIn: false,
     onState: () => undefined,
     cloudAuthorized: () => true,
-    auth: null,
+    auth: input.auth,
     clock: null,
     rpcRegistry,
     streamRegistry: input.streamRegistry,
@@ -863,6 +874,199 @@ describe("a leg already under way when its session is superseded", () => {
     expect(held.session.isClosed()).toBe(false);
     held.session.close();
     expect(held.session.isClosed()).toBe(true);
+  });
+
+  /** Every dial slot taken, so each leg started after this queues. */
+  async function holdTheGate(): Promise<{
+    readonly built: string[];
+    readonly factory: IStreamWebSocketFactory;
+    readonly freeOneSlot: () => void;
+  }> {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeNativeWebSocket);
+    const holders = await holdEveryGateSlot();
+    const built: string[] = [];
+    return {
+      built,
+      factory: createWhatwgStreamWebSocketFactoryWith((url) => {
+        built.push(url.split("?")[0] ?? url);
+        return new WebSocket(url);
+      }),
+      freeOneSlot: () => holders[0]?.fireOpen(),
+    };
+  }
+
+  /** A transport of its own host and route, through the gate. */
+  function gated(
+    name: string,
+    factory: IStreamWebSocketFactory,
+  ): TransportInput {
+    const relay = new FakeRelayHost();
+    return {
+      ...transportInput(relay, `host-${name}`, relay.hostPqPublicKeyWire),
+      relayAttachUrl: `wss://${name}.invalid/attach`,
+      webSocketFactory: factory,
+    };
+  }
+
+  /** Starts a view and waits for its leg to join the dial-slot queue. */
+  async function queueLeg(input: TransportInput) {
+    const queued = hostDialGate.stats().queued;
+    const view = openTransport(input);
+    view.session.start();
+    await advanceUntilSettled(() => hostDialGate.stats().queued === queued + 1);
+    return view;
+  }
+
+  it.each([
+    { sweep: "retireAllRemoteSessions", retire: retireAllRemoteSessions },
+    {
+      sweep: "retireRemoteSessionsExcept(null)",
+      retire: () => retireRemoteSessionsExcept(null),
+    },
+  ])(
+    "$sweep dials no queued leg of the sessions it retires",
+    async ({ retire }) => {
+      const gate = await holdTheGate();
+      const dialing = await queueLeg(gated("sweep-dialing", gate.factory));
+      const queued = await queueLeg(gated("sweep-queued", gate.factory));
+      gate.freeOneSlot();
+      await advanceUntilSettled(() => gate.built.length === 1);
+
+      retire();
+      await advanceSettling(5);
+
+      expect(gate.built).toEqual(["wss://sweep-dialing.invalid/attach"]);
+      expect(dialing.session.isClosed()).toBe(true);
+      expect(queued.session.isClosed()).toBe(true);
+    },
+  );
+
+  it("retireRemoteSessionsExcept withdraws only the retired user's queued legs", async () => {
+    const gate = await holdTheGate();
+    const kept: OpenFrameBearerSource = {
+      getBearerToken: () => "bearer-token",
+      identity: { userId: "user-kept" },
+    };
+    const dialing = await queueLeg(gated("departed-dialing", gate.factory));
+    const queued = await queueLeg(gated("departed-queued", gate.factory));
+    const staying = await queueLeg({
+      ...gated("staying-queued", gate.factory),
+      bearerSource: kept,
+    });
+    gate.freeOneSlot();
+    await advanceUntilSettled(() => gate.built.length === 1);
+
+    const retired = retireRemoteSessionsExcept("user-kept");
+    await advanceSettling(5);
+
+    expect(retired).toEqual(["host-departed-dialing", "host-departed-queued"]);
+    expect(gate.built).toEqual([
+      "wss://departed-dialing.invalid/attach",
+      "wss://staying-queued.invalid/attach",
+    ]);
+    expect(dialing.session.isClosed()).toBe(true);
+    expect(queued.session.isClosed()).toBe(true);
+    expect(staying.session.isClosed()).toBe(false);
+  });
+
+  it("superseding two keep-warm sessions together dials neither's queued leg", async () => {
+    const gate = await holdTheGate();
+    const durable = gated("lingering", gate.factory);
+    // The same route under the other recovery policy: a second, parallel entry.
+    const oneShot: TransportInput = {
+      ...durable,
+      auth: { revalidateForReconnect: () => Promise.resolve("rejected") },
+    };
+    const dialing = await queueLeg(durable);
+    const queued = await queueLeg(oneShot);
+    dialing.session.close();
+    queued.session.close();
+    gate.freeOneSlot();
+    await advanceUntilSettled(() => gate.built.length === 1);
+    expect(queued.session.isClosed()).toBe(false);
+
+    openTransport({ ...durable, relayAttachUrl: SECOND_ROUTE });
+    await advanceSettling(5);
+
+    expect(gate.built).toEqual(["wss://lingering.invalid/attach"]);
+    expect(dialing.session.isClosed()).toBe(true);
+    expect(queued.session.isClosed()).toBe(true);
+  });
+
+  /** A held view over a relay socket whose client closes are counted. */
+  function heldView(relay: FakeRelayHost, hostId: string) {
+    const socketCloses: Array<() => number> = [];
+    const parksEnded: string[] = [];
+    const { evidence, outcomes } = recordDialOutcomes();
+    const input: TransportInput = {
+      ...transportInput(relay, hostId, relay.hostPqPublicKeyWire),
+      streamRegistry: cursorStreamRegistry,
+      evidence: {
+        ...evidence,
+        reportHostAbsenceEnded: (_hostId, parkId) => parksEnded.push(parkId),
+      },
+      webSocketFactory: {
+        create: (url, priority) => {
+          const socket = relay.factory.create(url, priority);
+          const close = vi.spyOn(socket, "close");
+          socketCloses.push(() => close.mock.calls.length);
+          return socket;
+        },
+      },
+    };
+    const view = openTransport(input);
+    view.session.start();
+    return {
+      view,
+      outcomes,
+      parksEnded,
+      closes: () => socketCloses.map((count) => count()),
+      supersede: () =>
+        openTransport({ ...input, relayAttachUrl: SECOND_ROUTE }),
+    };
+  }
+
+  it("ends a superseded held session's parked leg without reporting the host absent again", async () => {
+    vi.useFakeTimers();
+    const relay = new FakeRelayHost();
+    relay.hostAvailable = false;
+    const hostId = "host-superseded-while-parked";
+    const held = heldView(relay, hostId);
+    await advanceUntilSettled(() => held.outcomes.length > 0);
+    expect(held.outcomes).toEqual(["host-absent"]);
+
+    held.supersede();
+    // Past several of the park's re-report intervals.
+    await advanceSettling((NOISE_HANDSHAKE_TIMEOUT_MS * 3) / 1_000);
+
+    expect(held.closes()).toEqual([1]);
+    expect(held.parksEnded).toHaveLength(1);
+    expect(held.outcomes).toEqual(["host-absent"]);
+    expect(withheldLines(hostId)).toHaveLength(1);
+    expect(held.view.session.isClosed()).toBe(false);
+  });
+
+  it("leaves a superseded held session's admitted leg alone", async () => {
+    const relay = new FakeRelayHost();
+    relay.streamManifest = buildStreamManifest(
+      cursorStreamRegistry,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    );
+    const held = heldView(relay, "host-superseded-admitted");
+    await vi.waitFor(() => {
+      expect(held.view.session.isReady()).toBe(true);
+    }, WAIT);
+
+    held.supersede();
+    held.view.session.subscribe("cursor.subscribe", { cursor: null });
+
+    await vi.waitFor(() => {
+      expect(relay.subscribeStreamIds).toHaveLength(1);
+    }, WAIT);
+    expect(held.closes()).toEqual([0]);
+    held.view.session.close();
+    expect(held.view.session.isClosed()).toBe(true);
   });
 
   // One hold per guard: the one before the open is read, and the one after
