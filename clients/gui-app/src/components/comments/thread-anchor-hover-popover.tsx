@@ -25,7 +25,7 @@ import { type MarkdownArtifactKind } from "@traycer/protocol/common/registry";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { cn } from "@/lib/utils";
-import { PersonAvatar } from "@/components/bots/bot-avatars";
+import { PersonAvatar } from "@/components/identity/person-avatar";
 import { usePersonIdentity } from "@/hooks/identity/use-person-identity";
 import { usePanePortalContainer } from "@/components/epic-tabs/pane-visibility-context";
 import type { HostRpcRegistry } from "@/lib/host";

@@ -1,0 +1,530 @@
+import { useEffect, useId, useMemo } from "react";
+import type { IntroDraft } from "@/components/task-bots/intro-drafts";
+import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
+import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
+import { hostTaskReadOf, type HostTaskRead } from "@/lib/epics/host-task-reads";
+import {
+  cloudTaskIdsForAccount,
+  readsForAccount,
+  readsOfHost,
+  useHostLocalTasksStore,
+  type TaskIdSet,
+} from "@/stores/layout/host-local-tasks-store";
+import type { HeaderTab } from "@/stores/tabs/types";
+import type { HeaderStripItem } from "@/stores/tabs/use-header-tabs";
+import type { StripRow, StripRowGroupStart } from "../tab-strip-rows";
+import {
+  groupInputFromTask,
+  groupInputInEnvironment,
+  localEnvironmentId,
+  TASK_LIST_PERSONAL_ID,
+  type TaskListEnvironmentOption,
+  type TaskListGroupInput,
+  type TaskListPlacementTarget,
+} from "./task-list-grouping";
+
+/**
+ * One open strip item as a row of the task list: a lone tab, or a split pair
+ * placed by its first tab. `id` is the task's id for a task's tab, and the
+ * tab's own id for any other.
+ */
+export interface TaskListTabRow extends TaskListGroupInput {
+  readonly itemId: string;
+  /** The item's index in the strip: its drop slot and reorder position. */
+  readonly stripIndex: number;
+  /** The tab whose task places the row. */
+  readonly tab: HeaderTab;
+  /** Every tab the item draws, a pair's left half first. */
+  readonly memberTabs: readonly HeaderTab[];
+  readonly split: boolean;
+  /** The tab group the item is in, drawn as a block around its run. */
+  readonly group: StripRowGroupStart | null;
+  /** The row is a draft not yet sent. */
+  readonly draft: boolean;
+}
+
+/** The task list's loaded pages, as the app's host lists them. */
+export interface TaskListing {
+  /** Each listed task's row, archived and deleted ones left out. */
+  readonly listed: ReadonlyMap<string, TaskListGroupInput>;
+  /** The listed tasks the listing shows kept in the cloud. */
+  readonly cloudHomedIds: ReadonlySet<string>;
+  /** The computer the list was read from. */
+  readonly listHostId: string | null;
+  readonly viewerId: string | null;
+}
+
+/** The task list's loaded pages, which other surfaces load too. */
+export function useTaskListing(): TaskListing {
+  const tasksQuery = useCloudEpicTasksQuery(LIST_CLOUD_TASKS_REQUEST, {
+    enabled: true,
+  });
+  const { listed, cloudHomedIds } = useMemo(() => {
+    const map = new Map<string, TaskListGroupInput>();
+    const cloud = new Set<string>();
+    for (const task of tasksQuery.tasks) {
+      const row = groupInputFromTask(task);
+      if (row === null) continue;
+      map.set(row.id, row);
+      if (task.home === "cloud") cloud.add(row.id);
+    }
+    return { listed: map, cloudHomedIds: cloud };
+  }, [tasksQuery.tasks]);
+  const listHostId = tasksQuery.hostId;
+  const viewerId = tasksQuery.currentUserId;
+  return useMemo(
+    () => ({ listed, cloudHomedIds, listHostId, viewerId }),
+    [cloudHomedIds, listHostId, listed, viewerId],
+  );
+}
+
+/**
+ * The listing's row for a task `hostId` serves, where the listing may speak
+ * for it: always for the list's own host, and for another host only when it
+ * shows the task kept in the cloud. That is the same task wherever it is
+ * served: task ids are minted once (a UUID at create) and promotion keeps
+ * the id, so a cloud row of id X is the task any host knows as X. Otherwise
+ * the listing's row is the list host's task of that id, and says nothing
+ * about this one.
+ */
+function listingRowFor(
+  listing: TaskListing,
+  id: string,
+  hostId: string | null,
+): TaskListGroupInput | undefined {
+  if (hostId !== listing.listHostId && !listing.cloudHomedIds.has(id)) {
+    return undefined;
+  }
+  return listing.listed.get(id);
+}
+
+/**
+ * Whether open task `id`, served by `hostId`, is read on that host: when no
+ * listing row that may speak for it names its kind.
+ */
+export function readsOnServingHost(
+  listing: TaskListing,
+  id: string,
+  hostId: string | null,
+): boolean {
+  return (
+    hostId !== null &&
+    (listingRowFor(listing, id, hostId)?.kind ?? null) === null
+  );
+}
+
+/**
+ * Where an open task stands, from what may speak for it and nothing else: the
+ * listing (`listingRowFor`) and the word of `hostId`, the host that serves
+ * its tab, never another host's row of the same id.
+ *
+ * Its row: the listing's, with a kind the host names filling a listed row
+ * that has none; else the host's own row. Where it is kept, highest first:
+ * in the cloud once anything trusted has said so (`cloudTaskIds`, or the
+ * listing now), for good; then the host's last word; then, for the list's
+ * own host, its listing's "local". A task another computer serves that
+ * nothing has spoken for yet (that computer has not answered, or its read
+ * failed) stays on that computer, never under Personal, until a word moves
+ * it. Before the listing has loaded, which computer is the list's is not
+ * known, and such a task stands under Personal as before.
+ */
+export function placedOpenTask(input: {
+  readonly id: string;
+  readonly hostId: string | null;
+  readonly listing: TaskListing;
+  readonly read: HostTaskRead | undefined;
+  readonly cloudTaskIds: TaskIdSet;
+}): {
+  readonly row: TaskListGroupInput | null;
+  readonly localHostId: string | null;
+} {
+  const { id, hostId, listing, read } = input;
+  const listedRow = listingRowFor(listing, id, hostId);
+  const hostRow =
+    read === undefined || read.row === null
+      ? null
+      : groupInputFromTask(read.row);
+  const row =
+    listedRow === undefined ? hostRow : kindFilled(listedRow, hostRow);
+  const cloud =
+    listing.cloudHomedIds.has(id) || Object.hasOwn(input.cloudTaskIds, id);
+  // Off the list's host the listing speaks only for a cloud task (`cloud`).
+  // Until the listing has loaded no host is known to be off it, so nothing is
+  // filed under a computer on that ground.
+  const local =
+    hostId !== null &&
+    !cloud &&
+    (read?.local ??
+      ((listing.listHostId !== null && hostId !== listing.listHostId) ||
+        listedRow?.homeLocal === true));
+  const localHostId = local ? hostId : null;
+  return {
+    row: row === null ? null : { ...row, homeLocal: local, localHostId },
+    localHostId,
+  };
+}
+
+/** `listed`, with the kind and colour of `read` where it names none itself. */
+function kindFilled(
+  listed: TaskListGroupInput,
+  read: TaskListGroupInput | null,
+): TaskListGroupInput {
+  if (listed.kind !== null || read === null || read.kind === null) {
+    return listed;
+  }
+  return { ...listed, kind: read.kind, badgeColor: read.badgeColor };
+}
+
+export interface OpenTaskFacts {
+  /** The open tasks the facts are about, sorted. */
+  readonly openEpicIds: readonly string[];
+  /** Each open task's row as the task list reads it, where a read has one. */
+  readonly byId: ReadonlyMap<string, TaskListGroupInput>;
+  /**
+   * The computer each open task is kept only on, as its own host says, for a
+   * task no read has a row for yet as well.
+   */
+  readonly localHostById: ReadonlyMap<string, string>;
+  /**
+   * The open tasks to read on the host that serves each, by that host: what
+   * each host's probe asks about (`HostLocalTasksProbes`).
+   */
+  readonly unkindedIdsByHost: ReadonlyMap<string, ReadonlyArray<string>>;
+  readonly viewerId: string | null;
+  /** The computer the list was read from, which serves a task it opens. */
+  readonly listHostId: string | null;
+}
+
+/**
+ * What may speak for each open task (`placedOpenTask`): the task list's
+ * loaded pages, which this never pages further, and the word of the host
+ * serving its tab (`servingHostById`, the list's host for the rest) for the
+ * signed-in account only, as that host's probe reported it. Nothing here
+ * reads a task through any other host.
+ */
+export function useOpenTaskFacts(
+  openEpicIds: readonly string[],
+  servingHostById: ReadonlyMap<string, string>,
+): OpenTaskFacts {
+  const listing = useTaskListing();
+  const { listHostId, viewerId } = listing;
+  const reads = useHostLocalTasksStore((state) =>
+    readsForAccount(state, viewerId),
+  );
+  const cloudTaskIds = useHostLocalTasksStore((state) =>
+    cloudTaskIdsForAccount(state, viewerId),
+  );
+  const servingHostOf = (id: string): string | null =>
+    servingHostById.get(id) ?? listHostId;
+  // Encoded so a new listing that asks the same leaves the probes alone.
+  const askKey = JSON.stringify(
+    openEpicIds.flatMap((id) => {
+      const hostId = servingHostOf(id);
+      return hostId !== null && readsOnServingHost(listing, id, hostId)
+        ? [[hostId, id]]
+        : [];
+    }),
+  );
+  const unkindedIdsByHost = useMemo(() => {
+    const byHost = new Map<string, string[]>();
+    for (const [hostId, id] of askPairs(askKey)) {
+      const ids = byHost.get(hostId);
+      if (ids === undefined) byHost.set(hostId, [id]);
+      else ids.push(id);
+    }
+    return byHost;
+  }, [askKey]);
+  const { byId, localHostById, cloudSaid } = useMemo(() => {
+    const rows = new Map<string, TaskListGroupInput>();
+    const local = new Map<string, string>();
+    const cloud: string[] = [];
+    for (const id of openEpicIds) {
+      const hostId = servingHostById.get(id) ?? listHostId;
+      const read = hostTaskReadOf(readsOfHost(reads, hostId), id);
+      const placement = placedOpenTask({
+        id,
+        hostId,
+        listing,
+        read,
+        cloudTaskIds,
+      });
+      if (placement.row !== null) rows.set(id, placement.row);
+      if (placement.localHostId !== null) local.set(id, placement.localHostId);
+      // What may say it is in the cloud: the listing, or its own serving
+      // host finding it and not keeping it only there. Never another host.
+      if (
+        listing.cloudHomedIds.has(id) ||
+        (read !== undefined && read.row !== null && read.local === false)
+      ) {
+        cloud.push(id);
+      }
+    }
+    return { byId: rows, localHostById: local, cloudSaid: cloud };
+  }, [cloudTaskIds, listHostId, listing, openEpicIds, reads, servingHostById]);
+  useKeptInCloud(viewerId, cloudSaid);
+  return {
+    openEpicIds,
+    byId,
+    localHostById,
+    unkindedIdsByHost,
+    viewerId,
+    listHostId,
+  };
+}
+
+/**
+ * Keeps, for the window's life, that open tasks were said to be kept in the
+ * cloud, so one whose listing row or host answer later goes is not filed
+ * under a computer again on an older word (`cloudTaskIds`).
+ */
+function useKeptInCloud(
+  viewerId: string | null,
+  taskIds: ReadonlyArray<string>,
+): void {
+  const markCloud = useHostLocalTasksStore((state) => state.markCloud);
+  useEffect(() => {
+    if (viewerId !== null && taskIds.length > 0) markCloud(viewerId, taskIds);
+  }, [markCloud, taskIds, viewerId]);
+}
+
+/** The `[hostId, taskId]` pairs `useOpenTaskFacts` encoded. */
+function askPairs(askKey: string): ReadonlyArray<readonly [string, string]> {
+  const parsed: unknown = JSON.parse(askKey);
+  if (!Array.isArray(parsed)) return [];
+  return parsed.flatMap((pair: unknown) =>
+    Array.isArray(pair) &&
+    typeof pair[0] === "string" &&
+    typeof pair[1] === "string"
+      ? [[pair[0], pair[1]] as const]
+      : [],
+  );
+}
+
+/**
+ * The task list's rows for the strip's open tabs, with the facts that placed
+ * them: each open task is read where its own tab's host serves it (the list's
+ * host where its session names none), and the environment switcher is told
+ * which computers have a group of tasks kept only on them. The list mounts
+ * `HostLocalTasksProbes` for `facts.unkindedIdsByHost`, which is how a host
+ * other than the list's answers.
+ */
+export function useTaskListRows(input: {
+  readonly tabs: ReadonlyArray<HeaderTab>;
+  readonly stripRows: readonly StripRow[];
+  readonly items: readonly HeaderStripItem[];
+  readonly introDrafts: readonly IntroDraft[];
+  readonly environments: readonly TaskListEnvironmentOption[];
+  readonly tickedIds: ReadonlySet<string>;
+}): {
+  readonly rows: readonly TaskListTabRow[];
+  readonly facts: OpenTaskFacts;
+} {
+  const { tabs, stripRows, items, introDrafts, environments, tickedIds } =
+    input;
+  const openEpicIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const tab of tabs) {
+      if (tab.kind === "epic") ids.add(tab.epicId);
+    }
+    return [...ids].sort();
+  }, [tabs]);
+  // The host each open task's tab is served from, where its session says.
+  const servingHostById = useMemo(() => {
+    const hosts = new Map<string, string>();
+    for (const tab of tabs) {
+      if (tab.kind === "epic" && tab.hostId !== null) {
+        hosts.set(tab.epicId, tab.hostId);
+      }
+    }
+    return hosts;
+  }, [tabs]);
+  const facts = useOpenTaskFacts(openEpicIds, servingHostById);
+  const rows = useMemo(
+    () =>
+      taskListTabRows({
+        stripRows,
+        items,
+        facts: facts.byId,
+        localHostById: facts.localHostById,
+        introDrafts,
+        environments,
+        tickedIds,
+        viewerId: facts.viewerId,
+      }),
+    [
+      environments,
+      facts.byId,
+      facts.localHostById,
+      facts.viewerId,
+      introDrafts,
+      items,
+      stripRows,
+      tickedIds,
+    ],
+  );
+  useLocalGroupHosts(rows);
+  return { rows, facts };
+}
+
+/**
+ * Tells the environment switcher which computers the list files tasks kept
+ * only on them under, so it lists a group for each, until the list unmounts.
+ */
+function useLocalGroupHosts(rows: ReadonlyArray<TaskListGroupInput>): void {
+  const hostIds = useMemo(
+    () =>
+      [
+        ...new Set(
+          rows.flatMap((row) =>
+            row.homeLocal && row.localHostId !== null ? [row.localHostId] : [],
+          ),
+        ),
+      ].sort(),
+    [rows],
+  );
+  const listId = useId();
+  const report = useHostLocalTasksStore((state) => state.reportLocalGroupHosts);
+  const forget = useHostLocalTasksStore((state) => state.forgetLocalGroupHosts);
+  useEffect(() => {
+    report(listId, hostIds);
+  }, [hostIds, listId, report]);
+  // A list that is gone files nothing.
+  useEffect(
+    () => () => {
+      forget(listId);
+    },
+    [forget, listId],
+  );
+}
+
+/**
+ * The strip's items in strip order, each with the facts that place it.
+ *
+ * A task's tab takes its task's row; one no read has a row for yet stands
+ * under the computer it is kept on (`localHostById`, which holds a task
+ * another computer serves until anything says otherwise), and under Personal
+ * otherwise. A new task or factory draft goes where it was
+ * started, and any other tab (a draft from elsewhere, a layout session) under
+ * the first ticked environment, as a new task would.
+ */
+export function taskListTabRows(input: {
+  readonly stripRows: readonly StripRow[];
+  readonly items: readonly HeaderStripItem[];
+  readonly facts: ReadonlyMap<string, TaskListGroupInput>;
+  /** The computer each open task is kept only on (`OpenTaskFacts`). */
+  readonly localHostById: ReadonlyMap<string, string>;
+  readonly introDrafts: readonly IntroDraft[];
+  readonly environments: readonly TaskListEnvironmentOption[];
+  readonly tickedIds: ReadonlySet<string>;
+  readonly viewerId: string | null;
+}): readonly TaskListTabRow[] {
+  const itemsById = new Map(input.items.map((item) => [item.id, item]));
+  const introById = new Map(
+    input.introDrafts.map((draft) => [draft.draftId, draft]),
+  );
+  const personal = input.environments.find(
+    (environment) => environment.id === TASK_LIST_PERSONAL_ID,
+  );
+  const firstTicked =
+    input.environments.find((environment) =>
+      input.tickedIds.has(environment.id),
+    ) ?? personal;
+  const rows: TaskListTabRow[] = [];
+  for (const stripRow of input.stripRows) {
+    const item = itemsById.get(stripRow.itemId);
+    if (item === undefined) continue;
+    const memberTabs = tabsOf(item);
+    const tab = memberTabs.at(0);
+    if (tab === undefined) continue;
+    const placed = factsOf(tab, {
+      facts: input.facts,
+      localHostById: input.localHostById,
+      introById,
+      personal: personal ?? null,
+      fallback: firstTicked ?? null,
+      viewerId: input.viewerId,
+    });
+    rows.push({
+      ...placed,
+      itemId: stripRow.itemId,
+      stripIndex: stripRow.stripIndex,
+      tab,
+      memberTabs,
+      split: item.kind === "split",
+      group: stripRow.group,
+      draft: tab.kind === "draft",
+    });
+  }
+  return rows;
+}
+
+function tabsOf(item: HeaderStripItem): readonly HeaderTab[] {
+  if (item.kind === "tab") return [item.tab];
+  const tabs: HeaderTab[] = [];
+  if (item.left.kind === "tab") tabs.push(item.left.tab);
+  if (item.right.kind === "tab") tabs.push(item.right.tab);
+  return tabs;
+}
+
+const PERSONAL_TARGET: TaskListPlacementTarget = {
+  id: TASK_LIST_PERSONAL_ID,
+  bucket: "personal",
+  ownerId: null,
+  hostId: null,
+};
+
+function factsOf(
+  tab: HeaderTab,
+  sources: {
+    readonly facts: ReadonlyMap<string, TaskListGroupInput>;
+    readonly localHostById: ReadonlyMap<string, string>;
+    readonly introById: ReadonlyMap<string, IntroDraft>;
+    readonly personal: TaskListEnvironmentOption | null;
+    readonly fallback: TaskListEnvironmentOption | null;
+    readonly viewerId: string | null;
+  },
+): TaskListGroupInput {
+  const { viewerId } = sources;
+  if (tab.kind === "epic") {
+    const known = sources.facts.get(tab.epicId);
+    if (known !== undefined) return known;
+    // No read has a row for it yet; its host may still have said it keeps it.
+    const localHostId = sources.localHostById.get(tab.epicId) ?? null;
+    return groupInputInEnvironment({
+      id: tab.epicId,
+      title: tab.name,
+      kind: null,
+      environment:
+        localHostId === null
+          ? (sources.personal ?? PERSONAL_TARGET)
+          : {
+              id: localEnvironmentId(localHostId),
+              bucket: "local",
+              ownerId: null,
+              hostId: localHostId,
+            },
+      viewerId,
+    });
+  }
+  const intro =
+    tab.kind === "draft" ? sources.introById.get(tab.id) : undefined;
+  if (intro !== undefined) {
+    return {
+      ...groupInputInEnvironment({
+        id: tab.id,
+        title: intro.kind === "factory" ? "New factory" : "New task",
+        kind: intro.kind,
+        environment: intro.environment,
+        viewerId,
+      }),
+      badgeColor: intro.badgeColor,
+    };
+  }
+  return groupInputInEnvironment({
+    id: tab.id,
+    title: tab.name,
+    kind: null,
+    environment: sources.fallback ?? PERSONAL_TARGET,
+    viewerId,
+  });
+}

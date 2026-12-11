@@ -277,7 +277,7 @@ describe("<PickerProviderAuthLine />", () => {
     expect(list).not.toBeNull();
     const items = Array.from(list?.querySelectorAll("li") ?? []);
     expect(items.map((item) => item.textContent)).toEqual([
-      "Choose “Set up in terminal” from an agent's model picker or the start page's. It opens Reasonix's setup wizard on the host that composer runs on.",
+      "Choose “Set up in terminal” from an agent's model picker or a new task's. It opens Reasonix's setup wizard on the host that composer runs on.",
       "Paste your provider API key when asked (DeepSeek by default).",
       "Refresh this list.",
     ]);
@@ -354,7 +354,7 @@ describe("<PickerProviderAuthLine />", () => {
     // no-surface sentence must not also render beside a real button.
     expect(
       screen.queryByText(
-        "Choose “Set up in terminal” from an agent's model picker or the start page's. It opens Reasonix's setup wizard on the host that composer runs on.",
+        "Choose “Set up in terminal” from an agent's model picker or a new task's. It opens Reasonix's setup wizard on the host that composer runs on.",
       ),
     ).toBeNull();
   });
@@ -387,11 +387,11 @@ describe("<PickerProviderAuthLine />", () => {
       screen.queryByRole("button", { name: /Set up in terminal/ }),
     ).toBeNull();
     // And not the "it's on another surface" copy either: that sentence names
-    // the start page as a place the button exists, which on this host it does
+    // a new task as a place the button exists, which on this host it does
     // not.
     expect(
       screen.queryByText(
-        "Choose \u201CSet up in terminal\u201D from an agent's model picker or the start page's. It opens Reasonix's setup wizard on the host that composer runs on.",
+        "Choose \u201CSet up in terminal\u201D from an agent's model picker or a new task's. It opens Reasonix's setup wizard on the host that composer runs on.",
       ),
     ).toBeNull();
     // The steps lead with the route this host DOES have - `@1.0` opens the
@@ -400,7 +400,7 @@ describe("<PickerProviderAuthLine />", () => {
     const note = screen.getByRole("note", { name: "Setup required" });
     const items = within(note).getAllByRole("listitem");
     expect(items.map((item) => item.textContent)).toEqual([
-      "Open an agent and choose \u201CSet up in terminal\u201D from its model picker. This host's version can open Reasonix's setup wizard from an agent, but not from the start page.",
+      "Open an agent and choose \u201CSet up in terminal\u201D from its model picker. This host's version can open Reasonix's setup wizard from an agent, but not from a new task.",
       "Paste your provider API key when asked (DeepSeek by default).",
       "Refresh this list.",
     ]);

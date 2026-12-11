@@ -1,5 +1,4 @@
 import { createRoot } from "react-dom/client";
-import { EllipsisVertical } from "lucide-react";
 import { LazyMotion, domMax } from "motion/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -17,9 +16,6 @@ import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { MobileCurrentTileBar } from "@/components/epic-canvas/mobile/mobile-current-tile-bar";
-import { BotChannelTitle } from "@/components/bots/bot-channel-level2";
-import { BotAvatar } from "@/components/bots/bot-avatars";
-import { Button } from "@/components/ui/button";
 import { ResolvedThemeContext } from "@/providers/use-resolved-theme";
 import { useTileMinimapStore } from "@/stores/tile-minimap";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
@@ -28,14 +24,11 @@ import "@/index.css";
 /**
  * THE LEVEL-2 MENU TRIGGER WITH A VERY LONG NAME.
  *
- * `?surface=tile` (default) mounts the production `MobileCurrentTileBar` as a
- * pane's header, its name the control that opens the sheet; `?surface=bot`
- * mounts the production `BotChannelTitle` with `level2="menu"` in a flex row
- * like the bot channel header's. Both sit in a container `?width=<px>` wide.
- * The claim is layout: a long name must truncate inside the trigger, not push
- * the row's other controls (the minimap button, the settings button) out of
- * the row or clip the trigger's chevron. jsdom lays nothing out, so a browser
- * decides.
+ * Mounts the production `MobileCurrentTileBar` as a pane's header, its name
+ * the control that opens the sheet, in a container `?width=<px>` wide. The
+ * claim is layout: a long name must truncate inside the trigger, not push the
+ * row's other controls (the minimap button) out of the row. jsdom lays
+ * nothing out, so a browser decides.
  *
  * The tile bar reads the epic projection and the host runtime, so the fixture
  * mounts the same real layers `canvas-tab-strip-overflow.tsx` documents: an
@@ -84,7 +77,6 @@ const RESOLVED_THEME = {
 
 const params = new URLSearchParams(window.location.search);
 const width = params.get("width");
-const surface = params.get("surface") ?? "tile";
 
 const TILE: EpicCanvasTileRef = {
   id: "fixture-spec",
@@ -113,38 +105,11 @@ export function TileBarSurface(): React.ReactElement {
     <MobileCurrentTileBar
       epicId={EPIC_ID}
       tabId="fixture-tab"
+      inHeader={false}
       tile={TILE}
       onSwitch={() => undefined}
       trailing={null}
     />
-  );
-}
-
-export function BotHeaderSurface(): React.ReactElement {
-  return (
-    <header
-      className="flex min-w-0 items-center gap-2 px-4 pt-3 pb-2"
-      data-testid="bot-header"
-    >
-      <BotAvatar size="sm" />
-      <BotChannelTitle
-        level2="menu"
-        title={LONG_NAME}
-        activeBotId="fixture-bot"
-        hostId={FIXTURE_HOST_ID}
-        threadsView={null}
-      />
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-sm"
-        aria-label="Channel settings"
-        data-testid="bot-header-neighbour"
-        className="ml-auto"
-      >
-        <EllipsisVertical aria-hidden="true" />
-      </Button>
-    </header>
   );
 }
 
@@ -194,11 +159,7 @@ createRoot(container).render(
                   style={width === null ? undefined : { width: `${width}px` }}
                   data-testid="fixture-container"
                 >
-                  {surface === "bot" ? (
-                    <BotHeaderSurface />
-                  ) : (
-                    <TileBarSurface />
-                  )}
+                  <TileBarSurface />
                 </div>
               </EpicSessionContext.Provider>
             </ResolvedThemeContext.Provider>

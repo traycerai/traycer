@@ -105,7 +105,8 @@ function closeFatally(callbacks: ChatStreamCallbacks, code: string): void {
       signInVerdict: null,
       details: {
         code,
-        reason: "Connection lost",
+        reason:
+          code === "CONNECTION_LOST" ? "Connection lost" : `${code}: stated`,
         incompatibleMethods: null,
         upgradeGuidance: null,
       },
@@ -181,5 +182,23 @@ describe("a chat session's fatal close notification", () => {
     closeFatally(session.callbacks(), "INCOMPATIBLE");
 
     expect(session.failureIds()).toEqual([failureId("host-1", "INCOMPATIBLE")]);
+  });
+
+  it("raises none for a chat its own host set aside, whose card says so with Report", () => {
+    const session = buildSession("host-1", {});
+
+    closeFatally(session.callbacks(), "CHAT_SET_ASIDE");
+
+    expect(session.failureIds()).toEqual([]);
+  });
+
+  it("still raises for another non-retryable close from the same host", () => {
+    const session = buildSession("host-1", {});
+
+    closeFatally(session.callbacks(), "CHAT_STORE_UNUSABLE");
+
+    expect(session.failureIds()).toEqual([
+      `stream.transport.error:host-1:chat-1:CHAT_STORE_UNUSABLE`,
+    ]);
   });
 });

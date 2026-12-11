@@ -5,12 +5,7 @@ import type { TabRef } from "@/stores/tabs/types";
 /** The screens that are not a task's tile. */
 type TopLevelScreenKind = Extract<
   VisibleScreenKind,
-  | "home"
-  | "new_task"
-  | "task_history"
-  | "tracy"
-  | "settings"
-  | "sample_workspace"
+  "home" | "new_task" | "task_history" | "settings" | "sample_workspace"
 >;
 
 /**
@@ -27,8 +22,6 @@ function screenKindOfTab(focused: TabRef | null): TopLevelScreenKind | "task" {
       return "new_task";
     case "epic":
       return "task";
-    case "tracy":
-      return "tracy";
     case "history":
       return "task_history";
     case "settings":

@@ -98,10 +98,12 @@ function TranscriptTimeline({
 }) {
   return (
     <ChatTimeline
+      oldHistory={null}
       rows={transcriptListRows({
         window: null,
         rendered: messages,
         splitLongTurns: true,
+        oldHistory: null,
       })}
       taskTitle="row height oscillation"
       backgroundToolBlockIds={new Set()}

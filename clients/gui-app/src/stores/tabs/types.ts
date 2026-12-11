@@ -96,23 +96,6 @@ export type HeaderTab = { readonly appearance?: HeaderTabAppearance | null } & (
       readonly canDuplicate: boolean;
       readonly canOpenInNewWindow: boolean;
     }
-  /**
-   * The one Tracy surface of the window (decision 150). Unlike the epic
-   * variant's projected `hostId`, this one IS the binding - the host the
-   * surface store holds and hands to the surface's `TabHostProvider`.
-   * `botId` is the selected channel, `null` for none; `route` follows it.
-   */
-  | {
-      readonly kind: "tracy";
-      readonly id: "tracy";
-      readonly hostId: string;
-      readonly botId: string | null;
-      readonly route: string;
-      readonly name: string;
-      readonly icon: TabIcon | null;
-      readonly canDuplicate: boolean;
-      readonly canOpenInNewWindow: boolean;
-    }
   | {
       readonly kind: "history";
       readonly id: "history";
@@ -196,12 +179,7 @@ export interface TabSurfaceCapabilities {
   readonly newWindow: "copy" | "move" | "none";
   readonly readinessScope: "none" | "default-host" | "tab-host";
   readonly durableState: {
-    readonly owner:
-      | "epic-canvas"
-      | "landing-draft"
-      | "tracy-surface"
-      | "tabs-store"
-      | "none";
+    readonly owner: "epic-canvas" | "landing-draft" | "tabs-store" | "none";
     readonly eviction: "reconstruct";
   };
 }

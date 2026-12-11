@@ -16,6 +16,8 @@ declare global {
     };
     __newDraftShortcut?: {
       readonly activeSurface: () => string | null;
+      readonly activeDraftIntro: () => string | null;
+      readonly closeActiveDraft: () => void;
       readonly editorText: (surface: string) => string | null;
       readonly heldOwnershipReads: () => number;
       readonly settleOwnershipReads: (
@@ -158,11 +160,26 @@ async function activeSurface(page: Page): Promise<string> {
   return surface;
 }
 
-/** Waits for the Start Page the shortcut opened and returns its surface. */
-async function newSurface(page: Page, previous: string): Promise<string> {
+/**
+ * Waits for the new task the shortcut opened and returns its surface: the
+ * focused one that is none of `previous`.
+ */
+async function newSurface(
+  page: Page,
+  ...previous: readonly string[]
+): Promise<string> {
   await expect
-    .poll(() => page.evaluate(() => window.__newDraftShortcut?.activeSurface()))
-    .not.toBe(previous);
+    .poll(async () => {
+      const surface = await page.evaluate(() =>
+        window.__newDraftShortcut?.activeSurface(),
+      );
+      return surface === undefined ||
+        surface === null ||
+        previous.includes(surface)
+        ? null
+        : surface;
+    })
+    .not.toBeNull();
   return activeSurface(page);
 }
 
@@ -278,11 +295,15 @@ test("the read settling mid-word and mid-composition loses, moves and doubles no
   await nextFrames(page, 2);
   expect(await textOf(page, surface)).toBe("hello!");
 
-  // A new Start Page reads again (the answer is not cached while held reads
-  // settle as personal only for the reads in flight), giving a read to settle
-  // in the middle of a composition.
+  // A new task reads again (the answer is not cached while held reads settle
+  // as personal only for the reads in flight), giving a read to settle in the
+  // middle of a composition. New task goes back to an open new task rather
+  // than opening another, so the first is put away (it keeps its text) first.
+  await page.evaluate(() => {
+    window.__newDraftShortcut?.closeActiveDraft();
+  });
   await queue(cdp, CTRL_N);
-  const second = await newSurface(page, surface);
+  const second = await newSurface(page, first, surface);
   await expect(
     page.locator(
       `[data-surface-ref="${second}"] [data-testid="composer-editor"]`,
@@ -378,4 +399,46 @@ test("a warm window: Enter on a typed Start Page sends", async ({ page }) => {
   await queue(cdp, ENTER);
 
   await expect.poll(() => createRequests(page)).toBe(1);
+});
+
+test("a warm window: the shortcut opens a new task, marked as one, with its bot's greeting", async ({
+  page,
+}) => {
+  const { cdp, first } = await open(page, "cached");
+  // The first page is a plain draft; the new one is drawn with the greeting.
+  await expect
+    .poll(() =>
+      page.evaluate(() => window.__newDraftShortcut?.activeDraftIntro()),
+    )
+    .toBeNull();
+
+  await queue(cdp, CTRL_N);
+
+  const surface = await newSurface(page, first);
+  await expect
+    .poll(() =>
+      page.evaluate(() => window.__newDraftShortcut?.activeDraftIntro()),
+    )
+    .toBe("task");
+  const greeting = page
+    .locator(`[data-surface-ref="${surface}"]`)
+    .getByTestId("intro-draft-hero");
+  await expect(greeting).toBeVisible();
+  await expect(greeting).toContainText("New bot");
+  await expect(page.getByText(/good (morning|afternoon|evening)/i)).toHaveCount(
+    0,
+  );
+});
+
+test("a warm window: the shortcut again goes back to the open new task and opens no second one", async ({
+  page,
+}) => {
+  const { cdp, first } = await open(page, "cached");
+  await queue(cdp, CTRL_N);
+  const surface = await newSurface(page, first);
+
+  await queue(cdp, CTRL_N);
+  await nextFrames(page, 10);
+
+  expect(await activeSurface(page)).toBe(surface);
 });

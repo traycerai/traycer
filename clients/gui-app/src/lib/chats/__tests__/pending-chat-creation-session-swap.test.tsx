@@ -290,6 +290,7 @@ describe("a pending chat row across an in-place session swap", () => {
       settings: SETTINGS,
       worktreeIntent: null,
       placement: null,
+      opensNewTask: false,
       messageId: "msg-swap",
       clientActionId: "cai-swap",
       createdAt: Date.now(),

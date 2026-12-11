@@ -222,6 +222,7 @@ function surfacesProps(patch: {
       isCopy: false,
       canAct: true,
       readOnlyNotice: null,
+      messageInput: true,
     },
     turn: {
       activeTurnStatus: null,

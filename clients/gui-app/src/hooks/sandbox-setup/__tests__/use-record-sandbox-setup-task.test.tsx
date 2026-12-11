@@ -62,7 +62,7 @@ vi.mock("@/lib/host/runtime", () => ({
   useOptionalHostClient: () => state.client,
 }));
 
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
     data: { environments: state.environments },
   }),

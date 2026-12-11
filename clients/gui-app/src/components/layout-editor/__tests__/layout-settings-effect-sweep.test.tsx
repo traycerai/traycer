@@ -169,6 +169,16 @@ const EXPECTED_SILENT: ReadonlyArray<SilentExemption> = [
     matches: (entry) => entry.id === "rail-structure:stack-below:railFileTree",
     why: "File Tree is off in the shipped layout, so joining it to the panel below leaves the stack with one shown member, which the rail draws standing alone",
   },
+  {
+    id: "home-tab-shown",
+    matches: (entry) => entry.id === "region-display:homeTab:shown",
+    why: "no strip draws Home: Shown decides where closing the last task lands, whether the Home command opens Home, and what shows with no task open, and each window here has a task open",
+  },
+  {
+    id: "side-tab-view-tabs-only",
+    matches: (entry) => entry.id === "surface-row:sideStripView:layered",
+    why: "the expanded task list draws neither view; only the collapsed rail and the phone layout's strip draw the Activity view's sections, and both windows here are the expanded list at a desktop width",
+  },
 ];
 
 // ── The sweep ───────────────────────────────────────────────────────────────
@@ -521,7 +531,9 @@ const DEFINITION_SWEEP: Record<
   topBar: heading("the Task tabs card; its rows are swept as themselves"),
   tabStripPlacement: SWEPT,
   sideStripView: SWEPT,
-  taskTabLayout: SWEPT,
+  taskTabLayout: notSwept(
+    "offered in no shell (neverOffered): no shell draws tabs across the top, so the row is never drawn and its stored value is only kept for older layouts",
+  ),
   sidebar: heading("the Sidebar card; its rows are swept as themselves"),
   sidebarSide: SWEPT,
   sidebarStartCollapsed: SWEPT,
@@ -574,7 +586,9 @@ const ARRANGEMENT_SWEEP: Record<keyof LayoutArrangement, Sweep | NotSwept> = {
   sidebarSide: SWEPT,
   sidebarStartCollapsed: SWEPT,
   sideStripView: SWEPT,
-  taskTabLayout: SWEPT,
+  taskTabLayout: notSwept(
+    "see the taskTabLayout row: nothing draws it or reads it, and it is kept so older layouts still load",
+  ),
   readingWidth: SWEPT,
   wideReadingWidthPx: SWEPT,
 };

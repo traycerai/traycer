@@ -5,6 +5,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import type { ReactNode } from "react";
 import type { ChatMessageActions } from "@/components/chat/chat-message";
 import type { NextStepActionHandler } from "@/components/chat/segments/next-steps-action-group";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
@@ -18,6 +19,14 @@ export interface ChatTimelineRowSharedState {
   ) => ChatMessageActions | null;
   readonly nextStepActions: NextStepActionHandler | null;
   readonly onRowMount: ((messageId: string) => void) | undefined;
+  /**
+   * The conversation's header (the bot's greeting) while the list anchors
+   * the conversation to the bottom, drawn above the first row: the list keeps
+   * its own header at the top, above the anchoring gap, where it would stand
+   * apart from the conversation it opens. `null` while the list's header
+   * carries it. Only the first row's header reads it; no row's share does.
+   */
+  readonly leadingHeader: ReactNode;
 }
 
 /**

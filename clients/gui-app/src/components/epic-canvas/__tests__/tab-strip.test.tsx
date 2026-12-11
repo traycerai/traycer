@@ -40,7 +40,7 @@ import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { LandingTerminalTabStrip } from "@/components/home/terminal-panel/landing-terminal-tab-strip";
 import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
-import type { BotMemberResolver } from "@/lib/bots/bot-member-names";
+import type { MemberResolver } from "@/lib/identity/member-directory";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type {
@@ -176,6 +176,12 @@ vi.mock("@/lib/epic-selectors", () => {
   };
 });
 
+// A thread's tab reads its name from the task's records; these tests render
+// outside an Epic session and open no thread.
+vi.mock("@/components/epic-canvas/canvas/use-thread-tab-title", () => ({
+  useThreadTabTitle: () => null,
+}));
+
 // TabItem resolves the tab's bound-host client for terminal renames; these
 // tests render outside a <HostRuntimeProvider>, so stub the host seam.
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
@@ -258,7 +264,7 @@ const terminalDirectory = new Map<
   string,
   { readonly displayName: string; readonly avatarUrl: string | null }
 >();
-const terminalDirectoryResolver: BotMemberResolver = (userId) =>
+const terminalDirectoryResolver: MemberResolver = (userId) =>
   terminalDirectory.get(userId) ?? null;
 
 const CHAT_TAB: EpicNodeRef = {

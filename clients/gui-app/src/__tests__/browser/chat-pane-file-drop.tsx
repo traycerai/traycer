@@ -304,7 +304,9 @@ export function Fixture(): ReactElement {
         >
           <>
             <ChatSessionMessagesSurface
+              oldHistory={null}
               snapshotLoaded={state.snapshotLoaded}
+              messageInput
               layoutHandleRef={null}
               thinkingTokensSource={handle.store}
               connectionStatus="open"

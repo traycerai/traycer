@@ -11,6 +11,10 @@
  * with nothing projecting that epic there is no table to make the chat visible
  * in, and the create is not a session-lifecycle event.
  */
+import {
+  forgetChatCreatedHere,
+  noteChatCreatedHere,
+} from "@/lib/bots-in-tasks/created-here";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import type { PendingChatCreation } from "@/stores/epics/open-epic/pending-chat-creations";
 
@@ -27,6 +31,7 @@ export function beginPendingChatCreation(
   epicId: string,
   pending: PendingChatCreation,
 ): void {
+  noteChatCreatedHere(pending.chatId);
   const handle = getOpenEpicRegistry().get(epicId);
   if (handle === null) return;
   handle.store.getState().beginPendingChatCreation(pending);
@@ -37,6 +42,7 @@ export function beginPendingChatCreation(
  * replace it. Idempotent, and safe for a chat that was never registered.
  */
 export function clearPendingChatCreation(epicId: string, chatId: string): void {
+  forgetChatCreatedHere(chatId);
   const handle = getOpenEpicRegistry().get(epicId);
   if (handle === null) return;
   handle.store.getState().clearPendingChatCreation(chatId);

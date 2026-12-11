@@ -8,10 +8,19 @@ import type {
   StripTabItemInput,
 } from "../use-strip-tab-item";
 import type { SideTabRowVariant } from "./side-tab-row";
-import type { StripSection, StripTabMember } from "./strip-sections";
+import type { StripTabMember } from "./strip-sections";
 
 /** Where a drop would land relative to one row. */
 export type DropIndicator = "before" | "after" | null;
+
+/** The layout session's own tab (L-163): filled while active, capped at rest. */
+export function sideTabSessionOf(
+  tab: HeaderTab,
+  isActive: boolean,
+): "active" | "rest" | null {
+  if (tab.kind !== "sample-workspace") return null;
+  return isActive ? "active" : "rest";
+}
 
 /** The insertion line on the row it lands before, or after the last row. */
 export function dropIndicatorOf(
@@ -52,10 +61,11 @@ export interface SideStripItemProps {
   /** The item sits in its group's block or column, which carries the group's colour. */
   readonly inBlock: boolean;
   /**
-   * The Activity view's section this item is in, which is also the lane it
-   * drags in: a drop outside it is never offered. `null` in the Layered view.
+   * The section this item is drawn in (the Activity view's, or the task
+   * list's), which is also the lane it drags in: a drop outside it is never
+   * offered. `null` in the Layered view.
    */
-  readonly lane: StripSection | null;
+  readonly lane: string | null;
   /** What each of the item's tabs draws in that section; `null` in the Layered view. */
   readonly members: ReadonlyArray<StripTabMember> | null;
   readonly handlers: SideStripHandlers;

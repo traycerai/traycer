@@ -317,7 +317,11 @@ describe.each(AUTHORITIES)(
       await writeThenDrop(
         authority,
         () =>
-          callHostRpcWithDispatch("bot.list", {}, CREATE_LIKE).then(
+          callHostRpcWithDispatch(
+            "agent.selectionGuide.getGlobal",
+            {},
+            CREATE_LIKE,
+          ).then(
             (value) => ({ ok: value }),
             (error: unknown) => ({ error }),
           ),
@@ -327,7 +331,9 @@ describe.each(AUTHORITIES)(
           expect(hostRpcWroteNoRequest(ended.error)).toBe(false);
           expect(ended.error).not.toBeInstanceOf(CliError);
           expect(mayHaveReachedHost(ended.error)).toBe(true);
-          expectRequestsOnAdmittedSocket(authority, ["bot.list"]);
+          expectRequestsOnAdmittedSocket(authority, [
+            "agent.selectionGuide.getGlobal",
+          ]);
         },
       );
     }, 20_000);
@@ -480,7 +486,7 @@ describe("a call on a door this client never handles (an agent session's capabil
         : undefined,
     );
     const ended = await callHostRpcWithAgentCredential(
-      "bot.list",
+      "agent.selectionGuide.getGlobal",
       {},
       credential,
       CREATE_LIKE,

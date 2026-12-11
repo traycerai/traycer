@@ -68,6 +68,9 @@ vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: <T,>(
     selector: (state: { artifacts: ArtifactsSlice }) => T,
   ): T => selector({ artifacts: mocks.artifacts }),
+  // No task session is mounted (the handle below is null), so the tolerant
+  // read answers its fallback, as the real hook does without a handle.
+  useMaybeEpicStore: <T,>(_selector: unknown, fallback: T): T => fallback,
 }));
 
 // Everything the shown tile's surroundings ask of a host runtime or of an epic

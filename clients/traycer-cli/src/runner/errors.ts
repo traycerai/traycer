@@ -39,6 +39,10 @@ export const CLI_ERROR_CODES = {
   // NOT the generic epic-access denial (whose "check Task access" guidance
   // would mislead here).
   ROLE_FORBIDDEN: "E_ROLE_FORBIDDEN",
+  // The receiving chat is closed to a person's message: an agent's chat, or
+  // one its host is still updating or could not check. The host's sentence
+  // names which.
+  CHAT_READ_ONLY: "E_CHAT_READ_ONLY",
 
   // --- Agent archive (`epic.setChatArchived`) ---
   // The host folds both conditions below into a generic `RPC_ERROR` with a
@@ -405,6 +409,7 @@ export const EXPECTED_CLI_ERROR_CODES: ReadonlySet<CliErrorCode> =
     CLI_ERROR_CODES.AGENT_NOT_FOUND,
     CLI_ERROR_CODES.AGENT_NOT_LOCAL,
     CLI_ERROR_CODES.ROLE_FORBIDDEN,
+    CLI_ERROR_CODES.CHAT_READ_ONLY,
     CLI_ERROR_CODES.AGENT_ARCHIVE_BUSY,
     CLI_ERROR_CODES.AGENT_RECORD_NOT_FOUND,
     CLI_ERROR_CODES.WORKTREE_MISSING,

@@ -10,6 +10,11 @@ import type { EpicTerminalRef } from "@/stores/epics/canvas/types";
 export interface TerminalTabControl {
   readonly mode: "unknown" | "legacy" | "capable";
   readonly displayTitle: string;
+  /**
+   * The program running in the terminal while its title is one the person
+   * gave it, which then does not name the program; `null` otherwise.
+   */
+  readonly hiddenProcessName: string | null;
   readonly canMutate: boolean;
   readonly rename: (title: string) => void;
 }
@@ -26,13 +31,18 @@ export function useTerminalTabControl(
   const controller = useEpicTerminalAuthority({ epicId, node: tab });
   const rename = controller.rename;
   const terminalId = tab.id;
+  const viewModel = controller.viewModel;
   const canMutate =
     controller.canMutate &&
     !controller.migrationPending &&
     controller.projection !== undefined;
   return {
     mode: controller.capability,
-    displayTitle: controller.viewModel?.displayTitle ?? tab.name,
+    displayTitle: viewModel?.displayTitle ?? tab.name,
+    hiddenProcessName:
+      (viewModel?.manualTitle?.trim() ?? "").length > 0
+        ? (viewModel?.activeProcessName ?? null)
+        : null,
     canMutate,
     rename: (title) => {
       if (!controller.canMutate) return;

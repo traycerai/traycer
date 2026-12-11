@@ -7,6 +7,7 @@ import {
   closePane,
   closeRightTabs,
   closeTab,
+  ensureEmptyCanvasPane,
   paneTabRefs,
   cloneEpicCanvasState,
   dropOnTabStrip,
@@ -15,6 +16,8 @@ import {
   findPaneTabByContentId,
   openBlankTabInPane,
   openTile,
+  openTileInBotsPane,
+  openTileInSidePane,
   placeTile,
   placeTileInBackgroundTab,
   placeTileInPane,
@@ -32,10 +35,16 @@ import {
   toggleSnapshotDiffBundleFileCollapsed,
   updateBrowserTileViewportPreset,
   updateGitDiffTileView,
+  withLegacyTaskPaneRoles,
 } from "@/stores/epics/canvas/actions";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
-import { collectPanes, findPaneById } from "@/stores/epics/canvas/tile-tree";
-import type { TilePane } from "@/stores/epics/canvas/tile-tree";
+import {
+  collectPanes,
+  findPaneById,
+  getTreeDepth,
+} from "@/stores/epics/canvas/tile-tree";
+import { MAX_TREE_DEPTH } from "@/stores/epics/canvas/tile-tree-constants";
+import type { TilePane, TilePaneRole } from "@/stores/epics/canvas/tile-tree";
 import type {
   BrowserSessionTileRef,
   EpicCanvasState,
@@ -61,6 +70,7 @@ import {
   TEST_HOST_ID,
   asPane,
   expectCanvasInvariants,
+  paneLayout,
   paneTabIds,
   rootGroup,
   rootPane,
@@ -1923,5 +1933,400 @@ describe("replaceTab (a published copy giving way to its live chat)", () => {
     expect(replaceTab(state, rootPane(state).id, "inst-missing", CHAT_A)).toBe(
       state,
     );
+  });
+});
+
+describe("withLegacyTaskPaneRoles (a layout saved before bots panes)", () => {
+  const BOT: EpicNodeRef = {
+    ...CHAT_A,
+    id: "chat-bot",
+    instanceId: "inst-bot",
+  };
+  const THREAD: EpicNodeRef = {
+    ...CHAT_A,
+    id: "chat-thread",
+    instanceId: "inst-thread",
+  };
+  const PANE_ROLES: Readonly<Record<string, TilePaneRole>> = {
+    [BOT.id]: "bots",
+    [THREAD.id]: "threads",
+  };
+  function roleOfChat(chatId: string): TilePaneRole | null {
+    return Object.hasOwn(PANE_ROLES, chatId) ? PANE_ROLES[chatId] : null;
+  }
+
+  /** A spec beside a preview bot; a thread; a child agent's chat. */
+  function legacyLayout(): EpicCanvasState {
+    let state = openPreview(openPinned(createEmptyCanvas(), SPEC_A), BOT);
+    const firstPaneId = rootPane(state).id;
+    state = splitPaneAtEdge(state, firstPaneId, "right", {
+      kind: "node",
+      node: THREAD,
+    });
+    state = splitPaneAtEdge(state, firstPaneId, "bottom", {
+      kind: "node",
+      node: CHAT_A,
+    });
+    return setActivePane(state, firstPaneId);
+  }
+
+  it("gives each pane the role of its chats and moves nothing", () => {
+    const state = legacyLayout();
+    const next = withLegacyTaskPaneRoles(state, roleOfChat);
+
+    expectCanvasInvariants(next);
+    const roleByTab = (canvas: EpicCanvasState) =>
+      collectPanes(canvas.root).map((pane) => [
+        paneTabIds(canvas, pane),
+        pane.role,
+      ]);
+    expect(roleByTab(next)).toEqual([
+      [[SPEC_A.id, BOT.id], "bots"],
+      [[CHAT_A.id], undefined],
+      [[THREAD.id], "threads"],
+    ]);
+    // Everything but the role is the saved layout's: the tabs, which is
+    // active, the preview, the splits and their sizes, the active pane.
+    const withoutRoles = collectPanes(next.root).map(
+      ({ role: _role, ...pane }) => pane,
+    );
+    expect(withoutRoles).toEqual(collectPanes(state.root));
+    expect(next.sizesByGroupId).toBe(state.sizesByGroupId);
+    expect(next.activePaneId).toBe(state.activePaneId);
+    expect(next.tilesByInstanceId).toBe(state.tilesByInstanceId);
+  });
+
+  it("reads a layout once: a pane with a role leaves the rest to the person", () => {
+    const upgraded = withLegacyTaskPaneRoles(legacyLayout(), roleOfChat);
+    // The person splits the bot out on its own: a free pane holding a bot.
+    const botPane = findPaneTabByContentId(upgraded, BOT.id);
+    if (botPane === null) throw new Error("expected the bot's pane");
+    const rearranged = splitPaneAtEdge(upgraded, botPane.pane.id, "left", {
+      kind: "tab",
+      sourcePaneId: botPane.pane.id,
+      tabId: botPane.instanceId,
+      node: BOT,
+    });
+    expect(
+      collectPanes(rearranged.root).some(
+        (pane) =>
+          pane.role === undefined &&
+          paneTabIds(rearranged, pane).includes(BOT.id),
+      ),
+    ).toBe(true);
+
+    expect(withLegacyTaskPaneRoles(rearranged, roleOfChat)).toBe(rearranged);
+  });
+
+  it("leaves a layout with no bot or thread in it as it is", () => {
+    const state = openPinned(openPinned(createEmptyCanvas(), SPEC_A), CHAT_A);
+
+    expect(withLegacyTaskPaneRoles(state, roleOfChat)).toBe(state);
+  });
+});
+
+describe("opening a thread or a bot into a canvas with no content", () => {
+  const BOT: EpicNodeRef = {
+    ...CHAT_A,
+    id: "chat-bot",
+    instanceId: "inst-bot",
+  };
+  const THREAD: EpicNodeRef = {
+    ...CHAT_A,
+    id: "chat-thread",
+    instanceId: "inst-thread",
+  };
+
+  /** A bot fills a one-pane canvas and its tab is closed, which leaves one empty pane. */
+  function canvasEmptiedOfItsBot(): EpicCanvasState {
+    const withBot = openTileInBotsPane(createEmptyCanvas(), BOT);
+    const closed = closeTab(withBot, rootPane(withBot).id, BOT.instanceId);
+    expect(paneLayout(closed)).toEqual([{ role: undefined, tabs: [] }]);
+    return closed;
+  }
+
+  it("puts a thread opened after the last bot closed in the one pane, as a threads pane", () => {
+    const next = openTileInSidePane(canvasEmptiedOfItsBot(), THREAD);
+
+    expect(paneLayout(next)).toEqual([{ role: "threads", tabs: [THREAD.id] }]);
+    expectCanvasInvariants(next);
+  });
+
+  it("puts a bot opened after the last bot closed in the one pane, as a bots pane", () => {
+    const next = openTileInBotsPane(canvasEmptiedOfItsBot(), BOT);
+
+    expect(paneLayout(next)).toEqual([{ role: "bots", tabs: [BOT.id] }]);
+    expectCanvasInvariants(next);
+  });
+
+  it("puts a thread opened on a task's first visit in the one pane, as a threads pane", () => {
+    const next = openTileInSidePane(
+      ensureEmptyCanvasPane(createEmptyCanvas()),
+      THREAD,
+    );
+
+    expect(paneLayout(next)).toEqual([{ role: "threads", tabs: [THREAD.id] }]);
+    expectCanvasInvariants(next);
+  });
+
+  it("puts a bot opened on a task's first visit in the one pane, as a bots pane", () => {
+    const next = openTileInBotsPane(
+      ensureEmptyCanvasPane(createEmptyCanvas()),
+      BOT,
+    );
+
+    expect(paneLayout(next)).toEqual([{ role: "bots", tabs: [BOT.id] }]);
+    expectCanvasInvariants(next);
+  });
+
+  it("opens a thread to the right of a bot's pane", () => {
+    const withBot = openTileInBotsPane(createEmptyCanvas(), BOT);
+
+    const next = openTileInSidePane(withBot, THREAD);
+
+    expect(paneLayout(next)).toEqual([
+      { role: "bots", tabs: [BOT.id] },
+      { role: "threads", tabs: [THREAD.id] },
+    ]);
+    expectCanvasInvariants(next);
+  });
+});
+
+describe("opening a thread in a layout saved with bots in more than one pane", () => {
+  const BOT_ONE: EpicNodeRef = {
+    ...CHAT_A,
+    id: "chat-bot-one",
+    instanceId: "inst-bot-one",
+  };
+  const BOT_TWO: EpicNodeRef = {
+    ...CHAT_A,
+    id: "chat-bot-two",
+    instanceId: "inst-bot-two",
+  };
+  const THREAD: EpicNodeRef = {
+    ...CHAT_A,
+    id: "chat-thread",
+    instanceId: "inst-thread",
+  };
+  const OLDER_THREAD: EpicNodeRef = {
+    ...CHAT_A,
+    id: "chat-older-thread",
+    instanceId: "inst-older-thread",
+  };
+  const ROLES: Readonly<Record<string, TilePaneRole>> = {
+    [BOT_ONE.id]: "bots",
+    [BOT_TWO.id]: "bots",
+    [OLDER_THREAD.id]: "threads",
+  };
+  function roleOfChat(chatId: string): TilePaneRole | null {
+    return Object.hasOwn(ROLES, chatId) ? ROLES[chatId] : null;
+  }
+
+  /** The first bot's pane, as a layout saved before the panes had roles. */
+  function firstBotPane(): EpicCanvasState {
+    return openPinned(createEmptyCanvas(), BOT_ONE);
+  }
+
+  /** The layout the update reads: every pane with a bot becomes a bots pane. */
+  function upgraded(state: EpicCanvasState): EpicCanvasState {
+    return withLegacyTaskPaneRoles(state, roleOfChat);
+  }
+
+  it("opens a thread after the last of two side-by-side bots panes", () => {
+    let state = firstBotPane();
+    state = splitPaneAtEdge(state, rootPane(state).id, "right", {
+      kind: "node",
+      node: BOT_TWO,
+    });
+    const before = upgraded(state);
+    expect(paneLayout(before)).toEqual([
+      { role: "bots", tabs: [BOT_ONE.id] },
+      { role: "bots", tabs: [BOT_TWO.id] },
+    ]);
+
+    const next = openTileInSidePane(before, THREAD);
+
+    expect(paneLayout(next)).toEqual([
+      { role: "bots", tabs: [BOT_ONE.id] },
+      { role: "bots", tabs: [BOT_TWO.id] },
+      { role: "threads", tabs: [THREAD.id] },
+    ]);
+    // One row of three, not a row inside a row.
+    const row = rootGroup(next);
+    expect(row.direction).toBe("horizontal");
+    expect(row.children.map((child) => child.kind)).toEqual([
+      "pane",
+      "pane",
+      "pane",
+    ]);
+    expectCanvasInvariants(next);
+  });
+
+  it("opens a thread after the last bots pane when a free pane sits between two", () => {
+    let state = firstBotPane();
+    const firstPaneId = rootPane(state).id;
+    state = splitPaneAtEdge(state, firstPaneId, "right", {
+      kind: "node",
+      node: BOT_TWO,
+    });
+    state = splitPaneAtEdge(state, firstPaneId, "right", {
+      kind: "node",
+      node: SPEC_A,
+    });
+    const before = upgraded(state);
+    expect(paneLayout(before)).toEqual([
+      { role: "bots", tabs: [BOT_ONE.id] },
+      { role: undefined, tabs: [SPEC_A.id] },
+      { role: "bots", tabs: [BOT_TWO.id] },
+    ]);
+
+    const next = openTileInSidePane(before, THREAD);
+
+    expect(paneLayout(next)).toEqual([
+      { role: "bots", tabs: [BOT_ONE.id] },
+      { role: undefined, tabs: [SPEC_A.id] },
+      { role: "bots", tabs: [BOT_TWO.id] },
+      { role: "threads", tabs: [THREAD.id] },
+    ]);
+    expect(rootGroup(next).direction).toBe("horizontal");
+    expectCanvasInvariants(next);
+  });
+
+  it("opens a thread to the right of two stacked bots panes, as a pane of its own", () => {
+    let state = firstBotPane();
+    state = splitPaneAtEdge(state, rootPane(state).id, "bottom", {
+      kind: "node",
+      node: BOT_TWO,
+    });
+    const before = upgraded(state);
+    expect(rootGroup(before).direction).toBe("vertical");
+
+    const next = openTileInSidePane(before, THREAD);
+
+    const root = rootGroup(next);
+    expect(root.direction).toBe("horizontal");
+    expect(root.children).toHaveLength(2);
+    const [stack, threads] = root.children;
+    if (stack.kind !== "group") throw new Error("expected the stack");
+    expect(stack.direction).toBe("vertical");
+    expect(collectPanes(stack).map((pane) => paneTabIds(next, pane))).toEqual([
+      [BOT_ONE.id],
+      [BOT_TWO.id],
+    ]);
+    expect(collectPanes(stack).map((pane) => pane.role)).toEqual([
+      "bots",
+      "bots",
+    ]);
+    expect(asPane(threads).role).toBe("threads");
+    expect(paneTabIds(next, asPane(threads))).toEqual([THREAD.id]);
+    expectCanvasInvariants(next);
+  });
+
+  it("opens a thread right of the last bots pane when the depth cap refuses a pane beside the whole stack", () => {
+    // One stack at the root holds both bots panes and a free subtree four
+    // levels deep, so a new pane beside the whole stack would nest too deep.
+    let state = firstBotPane();
+    const botsPaneId = rootPane(state).id;
+    state = splitPaneAtEdge(state, botsPaneId, "bottom", {
+      kind: "node",
+      node: SPEC_A,
+    });
+    const specAPaneId = collectPanes(state.root)[1].id;
+    state = splitPaneAtEdge(state, specAPaneId, "bottom", {
+      kind: "node",
+      node: BOT_TWO,
+    });
+    state = splitPaneAtEdge(state, specAPaneId, "right", {
+      kind: "node",
+      node: SPEC_B,
+    });
+    const specBPaneId = collectPanes(state.root)[2].id;
+    state = splitPaneAtEdge(state, specBPaneId, "bottom", {
+      kind: "node",
+      node: SPEC_C,
+    });
+    const before = upgraded(state);
+    expect(paneLayout(before)).toEqual([
+      { role: "bots", tabs: [BOT_ONE.id] },
+      { role: undefined, tabs: [SPEC_A.id] },
+      { role: undefined, tabs: [SPEC_B.id] },
+      { role: undefined, tabs: [SPEC_C.id] },
+      { role: "bots", tabs: [BOT_TWO.id] },
+    ]);
+    // The stack is the whole layout and sits at the depth cap.
+    expect(rootGroup(before).direction).toBe("vertical");
+    expect(getTreeDepth(rootGroup(before))).toBe(MAX_TREE_DEPTH);
+
+    const next = openTileInSidePane(before, THREAD);
+
+    expect(paneLayout(next)).toEqual([
+      { role: "bots", tabs: [BOT_ONE.id] },
+      { role: undefined, tabs: [SPEC_A.id] },
+      { role: undefined, tabs: [SPEC_B.id] },
+      { role: undefined, tabs: [SPEC_C.id] },
+      { role: "bots", tabs: [BOT_TWO.id] },
+      { role: "threads", tabs: [THREAD.id] },
+    ]);
+    // The thread sits in a row with the last bots pane, inside the stack.
+    const stack = rootGroup(next);
+    expect(stack.direction).toBe("vertical");
+    const lastChild = stack.children[stack.children.length - 1];
+    if (lastChild.kind !== "group") throw new Error("expected a row");
+    expect(lastChild.direction).toBe("horizontal");
+    expect(
+      lastChild.children.map((child) => paneTabIds(next, asPane(child))),
+    ).toEqual([[BOT_TWO.id], [THREAD.id]]);
+    expect(getTreeDepth(stack)).toBeLessThanOrEqual(MAX_TREE_DEPTH);
+    expectCanvasInvariants(next);
+  });
+
+  it("still opens a thread right next to a lone bots pane, ahead of the panes after it", () => {
+    let state = firstBotPane();
+    state = splitPaneAtEdge(state, rootPane(state).id, "right", {
+      kind: "node",
+      node: SPEC_A,
+    });
+    const before = upgraded(state);
+    expect(paneLayout(before)).toEqual([
+      { role: "bots", tabs: [BOT_ONE.id] },
+      { role: undefined, tabs: [SPEC_A.id] },
+    ]);
+
+    const next = openTileInSidePane(before, THREAD);
+
+    expect(paneLayout(next)).toEqual([
+      { role: "bots", tabs: [BOT_ONE.id] },
+      { role: "threads", tabs: [THREAD.id] },
+      { role: undefined, tabs: [SPEC_A.id] },
+    ]);
+    expectCanvasInvariants(next);
+  });
+
+  it("opens a thread in the threads pane that is already there, beside two bots panes", () => {
+    let state = firstBotPane();
+    const firstPaneId = rootPane(state).id;
+    state = splitPaneAtEdge(state, firstPaneId, "right", {
+      kind: "node",
+      node: BOT_TWO,
+    });
+    state = splitPaneAtEdge(state, firstPaneId, "right", {
+      kind: "node",
+      node: OLDER_THREAD,
+    });
+    const before = upgraded(state);
+    expect(paneLayout(before)).toEqual([
+      { role: "bots", tabs: [BOT_ONE.id] },
+      { role: "threads", tabs: [OLDER_THREAD.id] },
+      { role: "bots", tabs: [BOT_TWO.id] },
+    ]);
+
+    const next = openTileInSidePane(before, THREAD);
+
+    expect(paneLayout(next)).toEqual([
+      { role: "bots", tabs: [BOT_ONE.id] },
+      { role: "threads", tabs: [OLDER_THREAD.id, THREAD.id] },
+      { role: "bots", tabs: [BOT_TWO.id] },
+    ]);
+    expectCanvasInvariants(next);
   });
 });

@@ -35,6 +35,8 @@ import {
   useNodeIconDisplay,
   useTreeRowMotion,
 } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
+import { statedChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { displayTitle } from "@/lib/display-title";
 
 /**
  * One agent in this task that lives on a host this device cannot reach.
@@ -90,7 +92,9 @@ export function EpicSidebarCloudChatRow(
   props: EpicSidebarCloudChatRowProps,
 ): ReactNode {
   const { chat, hasChildren, expanded, expansionId, onToggleExpanded } = props;
-  const title = chat.title ?? "Untitled agent";
+  // Named by the kind its own computer stated: "New bot", "New thread",
+  // "Untitled agent".
+  const title = displayTitle(chat.title ?? "", statedChatTitleKind(chat));
   const placement = useColumnOverlayPlacement("row");
   const handleToggle = useCallback(
     (event: MouseEvent<HTMLSpanElement>) => {
@@ -370,7 +374,7 @@ function cloudRowAriaLabel(
   return `${title}${lock}${reach}`;
 }
 
-interface LockedRowCopy {
+export interface LockedRowCopy {
   readonly tooltip: string;
   readonly ariaLabel: string;
   /** Whether `ariaLabel` already says the owner is out of reach. */
@@ -412,7 +416,8 @@ function useCloudRowLockCopy(
  * their machine is never in this account's directory, so "offline" would be
  * read off a machine this device cannot observe, even while it runs.
  */
-function lockedRowCopy(
+// oxlint-disable-next-line react/only-export-components -- the task panel marks a teammate's chat with these same words.
+export function lockedRowCopy(
   ownerLabel: string,
   sandboxLine: string | null,
   collaborator: { readonly name: string | null } | null,

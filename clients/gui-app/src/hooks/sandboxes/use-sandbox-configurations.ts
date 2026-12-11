@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { sandboxCreateTeams } from "@/components/hosts/sandbox-create-model";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useTeamEnvironmentIds } from "@/hooks/sandboxes/use-team-environment-query";
 import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";

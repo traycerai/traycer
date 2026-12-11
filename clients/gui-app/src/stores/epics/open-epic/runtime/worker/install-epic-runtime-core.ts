@@ -93,6 +93,18 @@ export function buildProxiedRuntimeFactories(
         });
         if (!outcome.ok) throw new Error(outcome.reason);
       },
+      retryChatMigration: async () => {
+        const outcome = await host.main.call("main/lane-unary", {
+          kind: "retry-chat-migration",
+        });
+        if (!outcome.ok) throw new Error(outcome.reason);
+        if (outcome.kind !== "retry-chat-migration") {
+          throw new Error(
+            `epic.retryChatMigration answered a ${outcome.kind} outcome`,
+          );
+        }
+        return outcome.response;
+      },
     },
   });
 }
@@ -213,6 +225,7 @@ export function epicRuntimeCorePortSourceOf(
     discardUnsyncedEdits: () => runtime.discardUnsyncedEdits(),
     requestFreshSnapshot: () => runtime.requestFreshSnapshot(),
     retryMigration: () => runtime.retryMigration(),
+    retryChatMigration: () => runtime.retryChatMigration(),
     retryWriteCommand: (commandId) => runtime.retryWriteCommand(commandId),
     discardWriteCommand: (commandId) => runtime.discardWriteCommand(commandId),
     encodeRootState: () => runtime.encodeRootState(),

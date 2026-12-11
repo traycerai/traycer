@@ -19,6 +19,13 @@ export const SURFACE_FRAME = "[data-layout-column] main > div";
 export const STRIP_LIST =
   '[data-testid="side-tab-strip"] [data-strip-axis="y"]';
 
+/**
+ * The active task's own box in the strip: the task list's selected row, or
+ * the rail's active tile.
+ */
+export const ACTIVE_ROW =
+  '[data-testid="side-tab-strip"] :is([data-task-list-row][data-selected], [data-side-tab][data-active="true"])';
+
 const NO_INDICATOR = {
   unreadFailure: false,
   pendingFork: false,
@@ -73,14 +80,16 @@ export async function setActivity(page: Page): Promise<void> {
 }
 
 /**
- * The row of one tab (`epic:<id>`), by its close button's test id.
- * `null` when the strip has no such row.
+ * The row of one tab (`epic:<id>`): the task list's row, or the open-tabs row
+ * or rail tile, found by the tab element's test id (a rail tile is its own tab
+ * element) or its close button's. `null` when the strip has no such row.
  */
 export function rowRectOrNull(page: Page, key: string): Promise<Box | null> {
   const [kind, id] = key.split(":");
   return page.evaluate<Box | null>(`(() => {
-    const close = document.querySelector('[data-testid="tab-close-${kind}-${id}"]');
-    const row = close === null ? null : close.closest("[data-side-tab]");
+    const strip = document.querySelector('[data-testid="side-tab-strip"]');
+    const anchor = strip?.querySelector('[data-testid="tab-${kind}-${id}"]') ?? strip?.querySelector('[data-testid="tab-close-${kind}-${id}"]') ?? null;
+    const row = anchor === null ? null : anchor.closest("[data-task-list-row], [data-side-tab]");
     if (row === null) return null;
     const r = row.getBoundingClientRect();
     return { x: r.x, y: r.y, width: r.width, height: r.height, cx: r.x + r.width / 2, cy: r.y + r.height / 2 };
@@ -118,7 +127,6 @@ export interface ShellBoxes {
     readonly collapsed: string | null;
     readonly rect: FlipBox;
   } | null;
-  readonly rail: FlipBox | null;
   readonly panelWidth: number | null;
 }
 
@@ -134,13 +142,10 @@ const SHELL_PROBE = `(() => {
     return { x: r.x, y: r.y, width: r.width, height: r.height, right: r.right, bottom: r.bottom };
   };
   const q = (selector) => document.querySelector(selector);
-  // Whichever pane currently occupies the sidebar's screen position: the
-  // real panel when expanded, or its collapsed rail (a separate element)
-  // when not - the panel itself stays mounted at zero width while hidden.
-  const sidebarPane = [
-    q('[data-epic-sidebar-panel]'),
-    q('[data-fixture-collapsed-rail]'),
-  ].find((node) => node !== null && node.getBoundingClientRect().width > 0) ?? null;
+  // The panel while it is open; collapsed, it stays mounted at zero width
+  // and nothing takes its place.
+  const panelNode = q('[data-epic-sidebar-panel]');
+  const sidebarPane = panelNode !== null && panelNode.getBoundingClientRect().width > 0 ? panelNode : null;
   return {
     panel: box(sidebarPane),
     content: box(q('[data-epic-canvas-frame]')),
@@ -153,7 +158,6 @@ const SHELL_PROBE = `(() => {
       if (strip === null) return null;
       return { edge: strip.getAttribute("data-edge"), collapsed: strip.getAttribute("data-collapsed"), rect: box(strip) };
     })(),
-    rail: box(q("[data-fixture-collapsed-rail]")),
     panelWidth: q("[data-fixture-panel]")?.getBoundingClientRect().width ?? null,
   };
 })()`;

@@ -36,7 +36,10 @@ import {
 } from "@/stores/epics/sidebar-node-reveal-store";
 import { revealSidebarNode } from "./epic-sidebar-tree-shared";
 
-export { BrowsersPanelActions } from "./epic-browser-sidebar-header";
+export {
+  BrowsersPanelActions,
+  BrowsersPanelAdd,
+} from "./epic-browser-sidebar-header";
 
 export function BrowsersPanelBody(props: LeftPanelSlotProps) {
   return (
@@ -148,11 +151,8 @@ function BrowsersPanelList(props: LeftPanelSlotProps) {
       />
       <BrowserListFeedback
         model={model}
-        epicId={props.epicId}
-        tabId={props.tabId}
         query={searchQuery}
         onClearSearch={() => clearSearch(props.tabId, BROWSERS_PANEL_ID, "")}
-        onOpened={null}
       />
       <div
         ref={listRef}

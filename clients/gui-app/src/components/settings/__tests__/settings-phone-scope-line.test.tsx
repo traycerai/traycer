@@ -74,7 +74,7 @@ vi.mock("@/stores/settings/settings-environment-pick-store", () => ({
   useEnvironmentPick: () => reads.environment,
 }));
 
-vi.mock("@/hooks/bots/use-environment-list-query", async () => {
+vi.mock("@/hooks/environment/use-environment-list-query", async () => {
   const { useQuery } = await import("@tanstack/react-query");
   return {
     useEnvironmentListQuery: (enabled: boolean) =>

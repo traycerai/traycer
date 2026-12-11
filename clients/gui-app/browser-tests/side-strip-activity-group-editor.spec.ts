@@ -6,10 +6,17 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // split across Working and Idle, so it has a block (or a rail column) in each,
 // and the editor has to open on the one it was asked from. Where a popover
 // sits is real layout, and the right-click and the keys are real input.
+//
+// The blocks split across sections are the open tabs' rows', which the phone
+// shell's strip keeps (`form=expanded`); the desktop rail keeps its columns in
+// the same sections. The desktop task list files the group's tasks in one
+// block, in their category, whose label opens the same editor.
 
 test.use({ viewport: { width: 900, height: 900 } });
 
-const ACTIVITY = `${fixture("side-tab-strip")}?edge=left&scene=sections`;
+const SECTIONS = `${fixture("side-tab-strip")}?edge=left&scene=sections`;
+const ACTIVITY = `${SECTIONS}&form=expanded`;
+const RAIL = `${SECTIONS}&rail=1`;
 const GROUP = "fixture-group";
 
 async function openStrip(page: Page, url: string): Promise<void> {
@@ -121,7 +128,7 @@ test("opens a task's Edit group… at the label of that task's own block", async
 test("opens the editor on a right-click of a rail column outside its tiles, at that column", async ({
   page,
 }) => {
-  await openStrip(page, `${ACTIVITY}&rail=1`);
+  await openStrip(page, RAIL);
   const column = columnIn(page, "idle");
   const box = await column.boundingBox();
   if (box === null) throw new Error("no layout");
@@ -137,7 +144,7 @@ test("opens the editor on a right-click of a rail column outside its tiles, at t
 test("opens a rail tile's Edit group… at that tile's own column", async ({
   page,
 }) => {
-  await openStrip(page, `${ACTIVITY}&rail=1`);
+  await openStrip(page, RAIL);
   const column = columnIn(page, "idle");
   await column
     .getByTestId("tab-epic-fixture-launch")
@@ -147,4 +154,16 @@ test("opens a rail tile's Edit group… at that tile's own column", async ({
   await page.getByRole("menuitem", { name: "Edit group…" }).click();
 
   await expectAnchoredTo(page, column);
+});
+
+test("opens the editor on a right-click of the task list's group label, at that label", async ({
+  page,
+}) => {
+  await openStrip(page, SECTIONS);
+  const label = page.getByTestId(`side-tab-group-label-${GROUP}`);
+  await expect(label).toHaveCount(1);
+
+  await label.click({ button: "right" });
+
+  await expectAnchoredTo(page, label);
 });

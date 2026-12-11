@@ -5554,6 +5554,7 @@ describe("a row-targeted delta on the windowed line", () => {
         window: afterRename.transcriptWindow,
         rendered: renderedWorking(),
         splitLongTurns: true,
+        oldHistory: null,
       });
       expect(rowsAfterRename).toHaveLength(3);
       expect(rowsAfterRename[2]).toMatchObject({
@@ -5609,6 +5610,7 @@ describe("a row-targeted delta on the windowed line", () => {
         window: afterVoid,
         rendered: renderedWorking(),
         splitLongTurns: true,
+        oldHistory: null,
       });
       expect(rowsAfterVoid).toHaveLength(3);
       expect(rowsAfterVoid[2]).toMatchObject({

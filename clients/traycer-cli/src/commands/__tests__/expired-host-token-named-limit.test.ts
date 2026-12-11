@@ -10,10 +10,7 @@ import {
   type Member,
   type World,
 } from "./expired-host-token-harness";
-import {
-  BOT_CHECKINS,
-  WORKTREE_DELETE_BATCH,
-} from "./expired-host-token-members";
+import { WORKTREE_DELETE_BATCH } from "./expired-host-token-members";
 
 /**
  * A named limit: a held token past its end, the command line's mint
@@ -38,10 +35,6 @@ vi.mock("../../internal/host-rpc", async (importOriginal) => ({
     await importOriginal<typeof import("../../internal/host-rpc")>(),
   ),
   FRAME_TIMEOUT_MS: LIMIT_MS,
-}));
-vi.mock("../../internal/bot-host", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../internal/bot-host")>()),
-  BOT_SNAPSHOT_DEADLINE_MS: LIMIT_MS,
 }));
 vi.mock("../../internal/sign-in-environments", async (importOriginal) =>
   (await import("./expired-host-token-seams")).signInEnvironmentsModule(
@@ -75,7 +68,7 @@ afterEach(async () => {
   await world.close();
 });
 
-describe.each([WORKTREE_DELETE_BATCH, BOT_CHECKINS] as readonly Member[])(
+describe.each([WORKTREE_DELETE_BATCH] as readonly Member[])(
   "$title: a host that refuses the probe not_admitted",
   (member) => {
     it("writes no sign-in, prints no login line, and ends at its own bound", async () => {
@@ -97,19 +90,12 @@ describe.each([WORKTREE_DELETE_BATCH, BOT_CHECKINS] as readonly Member[])(
       expect(elapsed).toBeGreaterThanOrEqual(LIMIT_MS - 150);
       expect(elapsed).toBeLessThan(LIMIT_MS + 900);
       // The line the code gives at the bound.
-      if (member === WORKTREE_DELETE_BATCH) {
-        expect(outcome).toMatchObject({
-          code: "E_UNEXPECTED",
-          message: expect.stringContaining(
-            "worktree delete stream dropped before the host reported a result",
-          ),
-        });
-      } else {
-        expect(outcome).toMatchObject({
-          code: "E_HOST_UNREACHABLE",
-          message: expect.stringContaining("no answer in time"),
-        });
-      }
+      expect(outcome).toMatchObject({
+        code: "E_UNEXPECTED",
+        message: expect.stringContaining(
+          "worktree delete stream dropped before the host reported a result",
+        ),
+      });
     }, 20_000);
   },
 );

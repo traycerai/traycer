@@ -1,5 +1,4 @@
 import { useContext, useId, useMemo, useState, type ReactNode } from "react";
-import { BotShellOutputContext } from "@/components/bots/bot-shell-output-context";
 import {
   ChatStatusExtraRowsContext,
   ChatStatusFreshContext,
@@ -86,6 +85,8 @@ import {
   type BackgroundTreeNode,
   type RememberedBackgroundNode,
 } from "@/lib/chat/background-item-tree";
+import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
+import { chatNoun } from "@/lib/display-title";
 
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 const NO_MANAGED_COMMANDS: readonly ChatManagedCommand[] = [];
@@ -369,9 +370,9 @@ function HeldManagedCommandRow(props: {
   readonly onOpen: ManagedCommandDoor | null;
 }) {
   const { held, command, onOpen } = props;
+  const noun = chatNoun(useTileChatTitleKind());
   const shellHostId = command?.hostId ?? null;
   const readOnly = useContext(ChatStatusReadOnlyContext);
-  const openBotOutput = useContext(BotShellOutputContext);
   const content = (
     <>
       {command !== null && command.status.state === "running" ? (
@@ -416,19 +417,7 @@ function HeldManagedCommandRow(props: {
           className={CHAT_DOCK_PANEL_ROW}
           style={{ paddingLeft: chatDockPanelRowTreeInset(0) }}
         >
-          {openBotOutput === null ? (
-            <div className={CHAT_DOCK_PANEL_ROW_BUTTON}>{content}</div>
-          ) : (
-            <button
-              type="button"
-              className={CHAT_DOCK_PANEL_ROW_BUTTON}
-              onClick={(event) =>
-                openBotOutput(held.commandId, event.currentTarget)
-              }
-            >
-              {content}
-            </button>
-          )}
+          <div className={CHAT_DOCK_PANEL_ROW_BUTTON}>{content}</div>
         </div>
       </li>
     );
@@ -439,7 +428,7 @@ function HeldManagedCommandRow(props: {
         style={{ paddingLeft: chatDockPanelRowTreeInset(0) }}
       >
         <TooltipWrapper
-          label={`${held.description} — output that arrived as this agent was stopped is held back. It reaches the agent when the agent next wakes (a message or a resume), or right now with Deliver.`}
+          label={`${held.description} — output that arrived as this ${noun} was stopped is held back. It reaches the ${noun} when the ${noun} next wakes (a message or a resume), or right now with Deliver.`}
           side="top"
           sideOffset={undefined}
           align={undefined}
@@ -534,7 +523,6 @@ function ManagedCommandRow(props: {
   const effectiveHostId = shellHostId ?? hostId;
   const isStarting = command.starting === true;
   const readOnly = useContext(ChatStatusReadOnlyContext);
-  const openBotOutput = useContext(BotShellOutputContext);
   const title = managedCommandTitle(command);
   const tile = useMemo(
     () =>
@@ -602,19 +590,7 @@ function ManagedCommandRow(props: {
           className={CHAT_DOCK_PANEL_ROW}
           style={{ paddingLeft: chatDockPanelRowTreeInset(0) }}
         >
-          {openBotOutput === null ? (
-            <div className={CHAT_DOCK_PANEL_ROW_BUTTON}>{content}</div>
-          ) : (
-            <button
-              type="button"
-              className={CHAT_DOCK_PANEL_ROW_BUTTON}
-              onClick={(event) =>
-                openBotOutput(command.id, event.currentTarget)
-              }
-            >
-              {content}
-            </button>
-          )}
+          <div className={CHAT_DOCK_PANEL_ROW_BUTTON}>{content}</div>
         </div>
       </li>
     );
@@ -944,11 +920,12 @@ function BackgroundPanelActions(props: {
   readonly onDeliver: () => void;
   readonly onStopAll: () => void;
 }) {
+  const noun = chatNoun(useTileChatTitleKind());
   return (
     <>
       {!props.readOnly && props.heldCount > 0 ? (
         <TooltipWrapper
-          label="Wake the agent now with the output Stop held back. Otherwise it arrives when the agent next wakes (a message or a resume)."
+          label={`Wake the ${noun} now with the output Stop held back. Otherwise it arrives when the ${noun} next wakes (a message or a resume).`}
           side="top"
           sideOffset={undefined}
           align={undefined}

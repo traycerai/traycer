@@ -142,7 +142,6 @@
       "clients/gui-app/src/lib/windows/desktop-window-id.ts": 1,
       "clients/gui-app/src/lib/workspace/file-edit-recovery-store.ts": 1,
       "clients/gui-app/src/providers/host-trust-alert-bridge.tsx": 1,
-      "clients/gui-app/src/stores/bots/tracy-surface-store.ts": 1,
       "clients/gui-app/src/stores/chats/chat-tab-state-cache.ts": 1,
       "clients/gui-app/src/stores/composer/__tests__/composer-draft-store-browser-annotations.test.ts": 1,
       "clients/gui-app/src/stores/composer/composer-canvas-persistence.ts": 1,
@@ -181,7 +180,6 @@
       "clients/gui-app/src/stores/settings/settings-store.ts": 1,
       "clients/gui-app/src/stores/tabs/desktop-tabs-persistence.ts": 1,
       "clients/gui-app/src/stores/tabs/store.ts": 1,
-      "clients/gui-app/src/stores/tabs/tracy-layout-migration.ts": 1,
       "clients/mobile/src/push-registration.ts": 1,
       "clients/mobile/src/web/native-http-token.ts": 1,
       "clients/shared/auth/auth-validation.ts": 1,
@@ -255,7 +253,6 @@
     },
     "streamSubscriptionLifecycle": {
       "clients/gui-app/src/hooks/assets/use-file-asset.ts": 1,
-      "clients/gui-app/src/hooks/bots/use-bot-list-changed-subscription.ts": 1,
       "clients/gui-app/src/hooks/git/use-git-list-changed-files-subscription.ts": 1,
       "clients/gui-app/src/hooks/workspace/use-workspace-file-list-subscription.ts": 1
     }
