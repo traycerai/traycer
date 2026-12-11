@@ -10,13 +10,16 @@ title = "Traycer gitleaks config"
 useDefault = true
 
 [[allowlists]]
-description = "Hybrid Noise vector session keys derived from the fixed public test seeds in adjacent vector.json, not credentials. Scoped to the vector output path."
+description = "Hybrid Noise vector session keys derived from the fixed public test seeds in adjacent vector.json, not credentials. Scoped to the vector output path and exact values."
 condition = "AND"
-regexTarget = "line"
+regexTarget = "secret"
 paths = [
   '''^protocol/src/crypto/noise/__tests__/vectors/nkhyb/expected\.json$''',
 ]
-regexes = ['''"(?:initiator|responder)SendKey": "[0-9a-f]{64}"''']
+regexes = [
+  '''^e66d610fd6a6c153af7fd8547a82aeafb2a62e857cda09112eea52ccd7b92fe9$''',
+  '''^410d9659b72461faa30988d21a4cb87ab2b8b7d30a8e8d3cc4f3d418ec0d9aef$''',
+]
 
 [[allowlists]]
 description = "Stable scrollStateKey identifiers in the original and split chat-messages unit suites. These exact strings are cache-key test IDs, not credentials; require both the precise source path and value."
