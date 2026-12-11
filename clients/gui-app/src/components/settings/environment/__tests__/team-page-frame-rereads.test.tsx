@@ -18,7 +18,7 @@ import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
-import { TeamVariablesAndShells } from "@/components/settings/environment/team-variables-and-shells";
+import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-panel";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -197,7 +197,7 @@ describe("a team page under PersonalPageFrame", () => {
         "environment.host.list": () => ({ hosts: [] }),
         "environment.configuration.items": () => ({ items }),
       },
-      { section: "shell", element: <TeamVariablesAndShells /> },
+      { section: "shell", element: <ShellSettingsPanel /> },
     );
     const field = await screen.findByLabelText("Value for NODE_ENV");
     expect(field).toHaveProperty("value", "production");
@@ -297,7 +297,7 @@ describe("a team page under PersonalPageFrame", () => {
           return { outcome: "saved", revision: 5 };
         },
       },
-      { section: "shell", element: <TeamVariablesAndShells /> },
+      { section: "shell", element: <ShellSettingsPanel /> },
     );
     const user = userEvent.setup();
     const field = await screen.findByLabelText("Value for NODE_ENV");
