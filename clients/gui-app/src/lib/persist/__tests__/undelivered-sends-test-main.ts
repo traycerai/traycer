@@ -11,7 +11,6 @@ import {
 import { DESKTOP_STATE_ROUTES } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-routes";
 import {
   nodeUndeliveredSendsFs,
-  UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
   UndeliveredSendsStore,
   type UndeliveredSendsFs,
 } from "../../../../../desktop/src/electron-main/desktop-state/undelivered-sends-store";
@@ -99,22 +98,9 @@ export class UndeliveredSendsTestMain implements UndeliveredSendsIpcBridge {
   }
 
   /** A process start on `directory`, or on a new folder. */
-  static start(
+  static async start(
     directory: string | null,
     fs: UndeliveredSendsFs,
-  ): Promise<UndeliveredSendsTestMain> {
-    return UndeliveredSendsTestMain.startKeeping(
-      directory,
-      fs,
-      UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
-    );
-  }
-
-  /** A process start whose store keeps `staleTombstonesKept` for stale windows. */
-  static async startKeeping(
-    directory: string | null,
-    fs: UndeliveredSendsFs,
-    staleTombstonesKept: number,
   ): Promise<UndeliveredSendsTestMain> {
     const folder =
       directory ?? (await mkdtemp(join(tmpdir(), "traycer-sends-test-")));
@@ -132,7 +118,6 @@ export class UndeliveredSendsTestMain implements UndeliveredSendsIpcBridge {
       folder,
       clock,
       fs,
-      staleTombstonesKept,
     });
   }
 
@@ -141,16 +126,14 @@ export class UndeliveredSendsTestMain implements UndeliveredSendsIpcBridge {
     readonly folder: string;
     readonly clock: ManualSendsClock;
     readonly fs: UndeliveredSendsFs;
-    readonly staleTombstonesKept: number;
   }): Promise<UndeliveredSendsTestMain> {
-    const { service, folder, clock, fs, staleTombstonesKept } = input;
+    const { service, folder, clock, fs } = input;
     const store = new UndeliveredSendsStore({
       directory: folder,
       fs,
       clock,
       logger: quietLogger,
       ledger: service,
-      staleTombstonesKept,
     });
     store.load();
     // As desktop startup registers it.
@@ -248,7 +231,7 @@ export class UndeliveredSendsTestMain implements UndeliveredSendsIpcBridge {
   read(key: string): string | null {
     const answer = this.store.call(
       { kind: "get", key },
-      { windowId: null, liveWindowIds: [...this.windows.keys()] },
+      { windowId: null },
     ).response;
     if (answer.kind !== "value") throw new Error(`answered ${answer.kind}`);
     return answer.value;

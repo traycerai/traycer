@@ -37,7 +37,6 @@ import {
   ManualSendsClock,
   UndeliveredSendsTestMain,
 } from "./undelivered-sends-test-main";
-import { UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT } from "../../../../../desktop/src/electron-main/desktop-state/undelivered-sends-store";
 import {
   MESSAGE_CONTENT,
   pendingSend,
@@ -207,7 +206,6 @@ it.each(["closed", "open"] as const)(
       folder: main.directory,
       clock: ledger.clock,
       fs: sendsFs,
-      staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
     });
     try {
       const renderer = await openRendererBeforeSnapshot(
@@ -216,8 +214,6 @@ it.each(["closed", "open"] as const)(
         "sandbox-opening",
         sends,
       );
-      const { markMintedUndeliveredSend } =
-        await import("@/lib/persist/undelivered-sends-port");
       const draft = await seedMirroredModalDraft(renderer, "sandbox-modal");
       await main.flush();
       const capture: CanvasAnnotationRecord = {
@@ -254,7 +250,6 @@ it.each(["closed", "open"] as const)(
         persistKey(STORE_KEYS.pendingSandboxSend),
         sandboxSendId,
       );
-      markMintedUndeliveredSend(mailboxKey);
       const { usePendingSandboxSendStore } =
         await import("@/stores/sandboxes/pending-sandbox-send-store");
       usePendingSandboxSendStore.getState().add(
@@ -364,7 +359,6 @@ it("keeps a bound sandbox take and mailbox until the composer batch is durable",
     folder: main.directory,
     clock: ledger.clock,
     fs: new FaultyLandingSendsFs(),
-    staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
   });
   const renderer = await openRendererBeforeSnapshot(
     main,
@@ -380,8 +374,6 @@ it("keeps a bound sandbox take and mailbox until the composer batch is durable",
     main,
     renderer,
   );
-  const { markMintedUndeliveredSend } =
-    await import("@/lib/persist/undelivered-sends-port");
   const { usePendingSandboxSendStore } =
     await import("@/stores/sandboxes/pending-sandbox-send-store");
   const { persistKey, STORE_KEYS } = await import("@/lib/persist");
@@ -390,7 +382,6 @@ it("keeps a bound sandbox take and mailbox until the composer batch is durable",
     persistKey(STORE_KEYS.pendingSandboxSend),
     sandboxSendId,
   );
-  markMintedUndeliveredSend(mailboxKey);
   usePendingSandboxSendStore.getState().add(
     pendingSend({
       id: sandboxSendId,

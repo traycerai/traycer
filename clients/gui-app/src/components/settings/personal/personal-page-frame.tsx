@@ -1,4 +1,4 @@
-import { useContext, type ReactNode } from "react";
+import { useContext, useMemo, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentNotice } from "@traycer/protocol/host/environment-schemas";
 import {
@@ -9,7 +9,10 @@ import { PersonalPageNotices } from "@/components/settings/personal/personal-pag
 import { SecretsHeaderDetails } from "@/components/settings/secrets/secrets-header-details";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 import { TeamOwnedLine } from "@/components/settings/host-scope/team-owned-line";
-import { usePersonalHostScope } from "@/components/settings/host-scope/use-host-scope";
+import {
+  usePersonalHostScope,
+  type HostScope,
+} from "@/components/settings/host-scope/use-host-scope";
 import { HostMinimumVersionGate } from "@/components/settings/host-scope/host-scope-gate";
 import {
   PERMISSIONS_ITEM_KINDS,
@@ -27,7 +30,11 @@ import { useRereadConfigurationOnFocus } from "@/hooks/environment/use-reread-co
 import { useRereadHostReadsOnFocus } from "@/hooks/environment/use-reread-host-reads-on-focus";
 import { useRereadOnStaleWrite } from "@/hooks/environment/use-reread-on-stale-write";
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
-import type { HostRpcRegistry } from "@/lib/host";
+import {
+  HostRuntimeContext,
+  useHostBinding,
+  type HostRpcRegistry,
+} from "@/lib/host";
 import {
   SETTINGS_SECTIONS,
   type SettingsSectionId,
@@ -57,12 +64,22 @@ function useWindowHostEnvironmentState(
   kinds: ReadonlySet<string>,
 ): WindowHostEnvironment {
   const scope = usePersonalHostScope();
-  const status = useEnvironmentStatusRead(scope.client, scope.hostId, true);
+  return useHostEnvironmentState(scope, kinds, true);
+}
+
+function useHostEnvironmentState(
+  scope: HostScope,
+  kinds: ReadonlySet<string>,
+  enabled: boolean,
+): WindowHostEnvironment {
+  const status = useEnvironmentStatusRead(scope.client, scope.hostId, enabled);
   const state = personalHostStateOf(status);
   // Notices are the person's own settings' facts: none on a host without
   // them, or on a team's host.
   const personal =
-    state.kind === "ready" && state.status.principal?.kind === "personal";
+    enabled &&
+    state.kind === "ready" &&
+    state.status.principal?.kind === "personal";
   const notices = useEnvironmentNoticesRead(personal);
   return {
     state,
@@ -128,7 +145,10 @@ export function PersonalPageFrame(props: {
       </CloudPageFrame>
     );
   }
-  if (pick.kind === "personal" && CLOUD_ONLY_SECTIONS.has(props.section)) {
+  if (
+    pick.kind === "personal" &&
+    (CLOUD_ONLY_SECTIONS.has(props.section) || props.section === "permissions")
+  ) {
     return (
       <CloudPageFrame
         section={props.section}
@@ -326,6 +346,49 @@ function PermissionsFrame(props: {
     >
       {props.children}
     </PersonalPageContext.Provider>
+  );
+}
+
+/** Preserve the page while its proven Personal computer supplies notices. */
+export function PersonalPermissionsComputerStatus(props: {
+  readonly active: boolean;
+  readonly scope: HostScope;
+  readonly children: ReactNode;
+}): ReactNode {
+  const previous = useContext(PersonalPageContext);
+  const pick = useEnvironmentPick();
+  const binding = useHostBinding();
+  const environment = useHostEnvironmentState(
+    props.scope,
+    PERMISSIONS_ITEM_KINDS,
+    props.active,
+  );
+  const target = useMemo(
+    () =>
+      props.active &&
+      binding !== null &&
+      props.scope.client !== null &&
+      props.scope.hostId !== null
+        ? {
+            ...binding,
+            hostId: props.scope.hostId,
+            hostClient: props.scope.client,
+          }
+        : binding,
+    [binding, props.active, props.scope.client, props.scope.hostId],
+  );
+  return (
+    <HostRuntimeContext.Provider value={target}>
+      <PersonalPageContext.Provider
+        value={
+          props.active
+            ? { ...environment, section: "permissions", pick }
+            : previous
+        }
+      >
+        {props.children}
+      </PersonalPageContext.Provider>
+    </HostRuntimeContext.Provider>
   );
 }
 

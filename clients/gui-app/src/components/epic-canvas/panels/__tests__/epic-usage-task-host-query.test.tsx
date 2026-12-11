@@ -1,4 +1,11 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
@@ -126,7 +133,7 @@ it("holds one real task-host query across overview, selected detail and return",
         "epic.listTaskHosts": hostCalls,
         "host.usage.sandboxSummary": () => ({
           window: { fromAtMs: 0, toAtMs: 1 },
-          coverage: "unavailable",
+          coverage: "partial",
           sandboxes: [],
         }),
       },
@@ -180,6 +187,15 @@ it("holds one real task-host query across overview, selected detail and return",
   await waitFor(() => expect(sandboxes.hasAttribute("disabled")).toBe(false));
   await user.click(sandboxes);
   expect(await screen.findByRole("heading", { name: "Alpha" })).toBeDefined();
+  const dailyHeading = screen.getByRole("heading", {
+    name: "Daily sandbox cost",
+  });
+  const dailySection = dailyHeading.parentElement;
+  if (dailySection === null) throw new Error("missing daily sandbox cost");
+  expect(within(dailySection).getByText("Unavailable")).toBeDefined();
+  expect(
+    within(dailySection).getByText("Sandbox charges are still catching up."),
+  ).toBeDefined();
   expect(taskHostsQuery.getObserversCount()).toBe(1);
   expect(observerEvents).toEqual([
     { type: "observerAdded", observer: originalObserver },

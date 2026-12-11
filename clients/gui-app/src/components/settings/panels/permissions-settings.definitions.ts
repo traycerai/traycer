@@ -1,11 +1,10 @@
 import { alwaysAvailable } from "@/lib/settings/settings-availability";
 import { defineSettingsSection } from "@/lib/settings-search/settings-definitions";
 
-// No host-GATED element carries an anchor (SETTINGS.md § Search); a tab trigger
-// is not gated. The page's five tab triggers are always rendered - the tab bar
-// sits above `HostScopeGate`, which wraps only the Judge, Rules and Activity
-// BODIES - so each tab anchors on its trigger, and a search that lands there
-// opens the tab. Everything inside a gated body (a host that predates Auto
+// No host-gated element carries an anchor (SETTINGS.md § Search). Each visible
+// tab anchors on its trigger, above `HostScopeGate`. A selected environment
+// shows Judge only when the window's computer is known to run it. Everything
+// inside a gated body (a host that predates Auto
 // mode, or a scope that is connecting, unreachable or vanished, renders none of
 // it) contributes to its tab's trigger instead. The Modes row is the one row
 // with an anchor of its own: its tab is not gated, because the setting is
