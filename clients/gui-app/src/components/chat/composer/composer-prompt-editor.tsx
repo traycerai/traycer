@@ -43,7 +43,10 @@ import {
   handlePrimaryFocus,
   requestPrimaryFocusIfEligible,
 } from "@/lib/focus/primary-focus-coordinator";
-import { normalizeComposerContentWithSelection } from "@/lib/composer/composer-content-normalizer";
+import {
+  normalizeComposerContentWithSelection,
+  type NormalizedComposerContent,
+} from "@/lib/composer/composer-content-normalizer";
 import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-activation";
 import { usePaneFocusProbe } from "@/components/epic-tabs/pane-visibility-context";
 
@@ -110,6 +113,21 @@ function isEditorDomEligible(editor: Editor): boolean {
     editor.view.dom.isConnected &&
     editor.view.dom.closest('[aria-hidden="true"], [inert]') === null
   );
+}
+
+/** Compare only a legacy ID-boundary projection in the live editor schema. */
+function equivalentLegacyHostContent(
+  editor: Editor,
+  normalized: NormalizedComposerContent | null,
+  shouldCompare: boolean,
+): boolean | null {
+  if (!shouldCompare || normalized === null) return null;
+  try {
+    return editor.schema.nodeFromJSON(normalized.content).eq(editor.state.doc);
+  } catch {
+    // Let the normal projection handle invalid content.
+    return null;
+  }
 }
 
 function focusComposerAtEnd(
@@ -213,15 +231,16 @@ export interface ComposerPromptEditorHandle {
     content: JsonContent,
     selection: { readonly from: number; readonly to: number } | null,
   ) => void;
-  /** Apply an accepted host draft silently; undefined selection retains the live selection. */
+  /** Apply an accepted host draft without focusing, callbacks, or an undo step. */
   readonly projectHostDraft: (
     content: JsonContent,
-    selection:
-      | { readonly from: number; readonly to: number }
-      | null
-      | undefined,
+    selection: { readonly from: number; readonly to: number } | null,
     bodyChanged: boolean,
-    resetHistory: boolean,
+    options: {
+      readonly resetHistory: boolean;
+      readonly applySelection: boolean;
+      readonly applySelectionIfEquivalent: boolean;
+    },
   ) => boolean;
   /**
    * As {@link syncContent}, and the undo history starts again from this
@@ -972,59 +991,80 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   const projectHostDraft = useCallback(
     (
       content: JsonContent,
-      selection:
-        | { readonly from: number; readonly to: number }
-        | null
-        | undefined,
+      selection: { readonly from: number; readonly to: number } | null,
       bodyChanged: boolean,
-      resetHistory: boolean,
+      options: {
+        readonly resetHistory: boolean;
+        readonly applySelection: boolean;
+        readonly applySelectionIfEquivalent: boolean;
+      },
     ) => {
       if (editor === null || editor.isDestroyed) return false;
-      const needsLegacySelectionMapping =
-        !bodyChanged &&
+      const hasLegacyGroup =
         content.type === "doc" &&
         content.content?.[0]?.type === "attachmentGroup";
       const normalized =
-        bodyChanged || needsLegacySelectionMapping
-          ? normalizeComposerContentWithSelection(content, selection ?? null)
+        bodyChanged || hasLegacyGroup
+          ? normalizeComposerContentWithSelection(content, selection)
           : null;
+      const equivalentLegacy = equivalentLegacyHostContent(
+        editor,
+        normalized,
+        options.resetHistory && hasLegacyGroup,
+      );
+      const replaceBody =
+        equivalentLegacy === null ? bodyChanged : !equivalentLegacy;
       const targetSelection =
-        selection === undefined || normalized === null
-          ? selection
-          : normalized.selection;
-      if (bodyChanged || resetHistory) bumpComposerDraftGeneration(editor);
-      if (bodyChanged || targetSelection !== undefined)
-        caretPlacedRef.current = true;
+        normalized === null ? selection : normalized.selection;
+      const applySelection =
+        replaceBody ||
+        (equivalentLegacy
+          ? options.applySelectionIfEquivalent
+          : options.applySelection);
+      if (replaceBody || options.resetHistory)
+        bumpComposerDraftGeneration(editor);
+      if (applySelection) caretPlacedRef.current = true;
       let applied = false;
       withEditorGuard(projectingContentRef, () =>
         withEditorGuard(applyingContentRef, () => {
           const chain = editor.chain().command(({ tr }) => {
             tr.setMeta("addToHistory", false);
             tr.setMeta("preventUpdate", true);
-            if (!bodyChanged) tr.setMeta(skipTrailingNodeMeta, true);
+            if (!replaceBody) tr.setMeta(skipTrailingNodeMeta, true);
             return true;
           });
-          if (bodyChanged && normalized !== null)
+          if (replaceBody && normalized !== null)
             chain.setContent(normalized.content, { emitUpdate: false });
-          if (targetSelection === null) {
+          if (applySelection && targetSelection === null) {
             chain.command(({ tr }) => {
               tr.setSelection(Selection.atEnd(tr.doc));
               return true;
             });
           } else if (
-            targetSelection !== undefined &&
-            (bodyChanged ||
-              !resetHistory ||
+            applySelection &&
+            targetSelection !== null &&
+            (replaceBody ||
+              !options.resetHistory ||
               editor.state.selection.from !== targetSelection.from ||
               editor.state.selection.to !== targetSelection.to)
           ) {
             chain.setTextSelection(targetSelection);
           }
           applied = chain.run();
-          if (applied && resetHistory) {
-            const { doc, selection: appliedSelection, plugins } = editor.state;
+          if (applied && options.resetHistory) {
+            const {
+              doc,
+              selection: appliedSelection,
+              plugins,
+              storedMarks,
+            } = editor.state;
             editor.view.updateState(
-              EditorState.create({ doc, selection: appliedSelection, plugins }),
+              EditorState.create({
+                doc,
+                selection: appliedSelection,
+                plugins,
+                storedMarks,
+              }),
             );
           }
         }),

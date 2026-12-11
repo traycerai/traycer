@@ -46,6 +46,7 @@ import {
 import { newConversationSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { listDraftsOnHost } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { setMobileApp } from "@/lib/mobile-app";
+import { legacyAttachmentGroupContent } from "@/lib/composer/__tests__/legacy-attachment-group-fixtures";
 import {
   applyIncomingDraftDocument,
   bindNewChatDraftHost,
@@ -739,6 +740,332 @@ describe("new-conversation modal mounted editor host updates", () => {
       syncedGeneration: originalPatch.generation,
     });
     expect(collectDraftMirrorDirtyWrites(SESSION_HOST_ID)).toEqual([]);
+  });
+
+  it("preserves a collapsed Mod+I mark through an equal-body, equal-caret host re-key", async () => {
+    const originalDraftId = "italic-cross-id-original";
+    const replacementDraftId = "italic-cross-id-replacement";
+    const body = typed("body");
+    const caret = { from: 3, to: 3 };
+    const original = newChatDocument(1, body, originalDraftId);
+    bindNewChatDraftHost("epic-1", SESSION_HOST_ID);
+    await applyIncomingDraftDocument({
+      ...original,
+      portable: { ...original.portable, selection: caret },
+    });
+    await mountModal();
+
+    const mountedEditor = screen.getByTestId("composer-editor");
+    const editor = editorOf(mountedEditor);
+    act(() => {
+      editor.view.focus();
+      editor.commands.setTextSelection(caret.from);
+    });
+    await userEvent.keyboard("{Control>}i{/Control}");
+    expect(editor.state.selection.empty).toBe(true);
+    expect(
+      editor.state.storedMarks?.some((mark) => mark.type.name === "italic"),
+    ).toBe(true);
+
+    const replacement = newChatDocument(1, body, replacementDraftId);
+    await applyIncomingDraftDocument({
+      ...replacement,
+      portable: { ...replacement.portable, selection: caret },
+    });
+    expect(editorDocument()).toEqual(body);
+    expect(editor.state.selection).toMatchObject(caret);
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+    ).toMatchObject({ draftId: replacementDraftId, content: body });
+
+    await userEvent.keyboard("X");
+    const inserted = editorDocument();
+    const italicCharacter = inserted.content?.[0]?.content?.find(
+      (node) => node.type === "text" && node.text === "X",
+    );
+    expect(italicCharacter?.marks?.map((mark) => mark.type)).toContain(
+      "italic",
+    );
+    const nextWrite = collectDraftMirrorDirtyWrites(SESSION_HOST_ID).find(
+      ({ write }) => write.draftId === replacementDraftId,
+    );
+    if (nextWrite === undefined || nextWrite.write.kind !== "new-chat")
+      throw new Error("expected the italic replacement mirror write");
+    expect(nextWrite.write.portable.content).toEqual(inserted);
+  });
+
+  it("keeps the mounted mobile caret across a hash-only legacy re-key with null selection and persists the next edit", async () => {
+    const originalDraftId = "legacy-mobile-cross-id-original";
+    const replacementDraftId = "legacy-mobile-cross-id-replacement";
+    const body = legacyAttachmentGroupContent("abcdef");
+    const original = newChatDocument(1, body, originalDraftId);
+    bindNewChatDraftHost("epic-1", SESSION_HOST_ID);
+    await applyIncomingDraftDocument({
+      ...original,
+      portable: { ...original.portable, selection: null },
+    });
+    setMobileApp(true);
+    await mountModal();
+
+    const mountedEditor = screen.getByTestId("composer-editor");
+    const editor = editorOf(mountedEditor);
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+        ?.selection,
+    ).toBeNull();
+    expect(editor.state.selection.empty).toBe(true);
+    const initialLiveCaret = {
+      from: editor.state.selection.from,
+      to: editor.state.selection.to,
+    };
+    const parent = editor.state.selection.$from.parent;
+    const parentOffset = editor.state.selection.$from.parentOffset;
+    const textBeforeCaret = parent.textBetween(0, parentOffset, "", "");
+    const textAfterCaret = parent.textBetween(
+      parentOffset,
+      parent.content.size,
+      "",
+      "",
+    );
+    const editorHadFocusBeforeReplacement = editor.view.hasFocus();
+    const replacement = newChatDocument(1, body, replacementDraftId);
+    await applyIncomingDraftDocument({
+      ...replacement,
+      portable: { ...replacement.portable, selection: null },
+    });
+    expect(editor.state.selection).toMatchObject(initialLiveCaret);
+    expect(editor.view.hasFocus()).toBe(editorHadFocusBeforeReplacement);
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+    ).toMatchObject({
+      draftId: replacementDraftId,
+      selection: null,
+    });
+
+    mountedEditor.focus();
+    await userEvent.keyboard("X");
+    const nextWrite = collectDraftMirrorDirtyWrites(SESSION_HOST_ID).find(
+      ({ write }) => write.draftId === replacementDraftId,
+    );
+    if (nextWrite === undefined || nextWrite.write.kind !== "new-chat")
+      throw new Error("expected the legacy replacement mirror write");
+    expect(nextWrite.write.portable.content).toEqual(editorDocument());
+    const paragraph = nextWrite.write.portable.content.content?.find(
+      (node) => node.type === "paragraph",
+    );
+    expect(
+      paragraph?.content
+        ?.filter((node) => node.type === "text")
+        .map((node) => node.text)
+        .join(""),
+    ).toBe(`${textBeforeCaret}X${textAfterCaret}`);
+    expect(nextWrite.write.portable.selection).toEqual({
+      from: editor.state.selection.from,
+      to: editor.state.selection.to,
+    });
+  });
+
+  it("projects only the newest equivalent hash-only legacy re-key when the mounted editor becomes ready", async () => {
+    const originalDraftId = "legacy-mobile-ready-a";
+    const middleDraftId = "legacy-mobile-ready-b";
+    const newestDraftId = "legacy-mobile-ready-c";
+    const body = legacyAttachmentGroupContent("abcdef");
+    const original = newChatDocument(1, body, originalDraftId);
+    bindNewChatDraftHost("epic-1", SESSION_HOST_ID);
+    await applyIncomingDraftDocument({
+      ...original,
+      portable: { ...original.portable, selection: null },
+    });
+    setMobileApp(true);
+    await mountModal();
+
+    const mountedEditor = screen.getByTestId("composer-editor");
+    const editor = editorOf(mountedEditor);
+    const editorHandle = testState.editorRef?.current;
+    const ready = testState.handleEditorReady;
+    if (editorHandle === null || editorHandle === undefined || ready === null)
+      throw new Error("expected the mounted editor and ready callback");
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+        ?.selection,
+    ).toBeNull();
+    expect(editor.state.selection.empty).toBe(true);
+    const initialLiveCaret = {
+      from: editor.state.selection.from,
+      to: editor.state.selection.to,
+    };
+    const parent = editor.state.selection.$from.parent;
+    const parentOffset = editor.state.selection.$from.parentOffset;
+    const textBeforeCaret = parent.textBetween(0, parentOffset, "", "");
+    const textAfterCaret = parent.textBetween(
+      parentOffset,
+      parent.content.size,
+      "",
+      "",
+    );
+    const editorHadFocusBeforeReplacement = editor.view.hasFocus();
+    const originalEditorBody = editorDocument();
+    const editorGenerationBeforeProjection = editorHandle.draftGeneration();
+    const isReady = vi.spyOn(editorHandle, "isReady").mockReturnValue(false);
+    try {
+      for (const draftId of [middleDraftId, newestDraftId]) {
+        const incoming = newChatDocument(1, body, draftId);
+        await applyIncomingDraftDocument({
+          ...incoming,
+          portable: { ...incoming.portable, selection: null },
+        });
+      }
+      expect(editorDocument()).toEqual(originalEditorBody);
+      expect(editor.state.selection).toMatchObject(initialLiveCaret);
+      expect(
+        useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+      ).toMatchObject({
+        draftId: newestDraftId,
+        selection: null,
+      });
+
+      isReady.mockReturnValue(true);
+      act(() => ready());
+      expect(editorDocument()).toEqual(originalEditorBody);
+      expect(editorHandle.draftGeneration()).toBe(
+        editorGenerationBeforeProjection + 1,
+      );
+      expect(editor.state.selection).toMatchObject(initialLiveCaret);
+      expect(editor.view.hasFocus()).toBe(editorHadFocusBeforeReplacement);
+      expect(
+        useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+      ).toMatchObject({
+        draftId: newestDraftId,
+        selection: null,
+      });
+    } finally {
+      isReady.mockRestore();
+    }
+
+    mountedEditor.focus();
+    await userEvent.keyboard("X");
+    const nextWrite = collectDraftMirrorDirtyWrites(SESSION_HOST_ID).find(
+      ({ write }) => write.draftId === newestDraftId,
+    );
+    if (nextWrite === undefined || nextWrite.write.kind !== "new-chat")
+      throw new Error("expected the newest legacy mirror write");
+    expect(nextWrite.write.portable.content).toEqual(editorDocument());
+    const paragraph = nextWrite.write.portable.content.content?.find(
+      (node) => node.type === "paragraph",
+    );
+    expect(
+      paragraph?.content
+        ?.filter((node) => node.type === "text")
+        .map((node) => node.text)
+        .join(""),
+    ).toBe(`${textBeforeCaret}X${textAfterCaret}`);
+    expect(nextWrite.write.portable.selection).toEqual({
+      from: editor.state.selection.from,
+      to: editor.state.selection.to,
+    });
+  });
+
+  it("preserves a collapsed italic mark when the newest host body returns to the mounted body before readiness", async () => {
+    const originalDraftId = "italic-ready-a";
+    const middleDraftId = "italic-ready-b";
+    const newestDraftId = "italic-ready-c";
+    const body = typed("original body");
+    const changedBody = typed("changed host body");
+    const caret = { from: 4, to: 4 };
+    const original = newChatDocument(1, body, originalDraftId);
+    bindNewChatDraftHost("epic-1", SESSION_HOST_ID);
+    await applyIncomingDraftDocument({
+      ...original,
+      portable: { ...original.portable, selection: caret },
+    });
+    await mountModal();
+
+    const mountedEditor = screen.getByTestId("composer-editor");
+    const editor = editorOf(mountedEditor);
+    const editorHandle = testState.editorRef?.current;
+    const ready = testState.handleEditorReady;
+    if (editorHandle === null || editorHandle === undefined || ready === null)
+      throw new Error("expected the mounted editor and ready callback");
+    const mountedA = editorDocument();
+    act(() => {
+      editor.view.focus();
+      editor.commands.setTextSelection(caret.from);
+    });
+    await userEvent.keyboard("{Control>}i{/Control}");
+    expect(editor.state.selection.empty).toBe(true);
+    expect(
+      editor.state.storedMarks?.some((mark) => mark.type.name === "italic"),
+    ).toBe(true);
+    const editorGeneration = editorHandle.draftGeneration();
+    const isReady = vi.spyOn(editorHandle, "isReady").mockReturnValue(false);
+    try {
+      const middle = newChatDocument(1, changedBody, middleDraftId);
+      await applyIncomingDraftDocument({
+        ...middle,
+        portable: { ...middle.portable, selection: caret },
+      });
+      expect(
+        useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+      ).toMatchObject({
+        draftId: middleDraftId,
+        content: changedBody,
+        selection: caret,
+      });
+      expect(editorDocument()).toEqual(mountedA);
+      expect(
+        editor.state.storedMarks?.some((mark) => mark.type.name === "italic"),
+      ).toBe(true);
+      const newest = newChatDocument(1, mountedA, newestDraftId);
+      await applyIncomingDraftDocument({
+        ...newest,
+        portable: { ...newest.portable, selection: caret },
+      });
+      expect(editorDocument()).toEqual(mountedA);
+      expect(
+        useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+      ).toMatchObject({
+        draftId: newestDraftId,
+        content: mountedA,
+        selection: caret,
+        generation: 0,
+        syncedGeneration: 0,
+      });
+
+      isReady.mockReturnValue(true);
+      act(() => ready());
+      expect(editorDocument()).toEqual(mountedA);
+      expect(editor.state.selection).toMatchObject(caret);
+      expect(editorHandle.draftGeneration()).toBe(editorGeneration + 1);
+      expect(
+        editor.state.storedMarks?.some((mark) => mark.type.name === "italic"),
+      ).toBe(true);
+      expect(
+        useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+      ).toMatchObject({
+        draftId: newestDraftId,
+        content: mountedA,
+        selection: caret,
+        generation: 0,
+        syncedGeneration: 0,
+      });
+    } finally {
+      isReady.mockRestore();
+    }
+
+    await userEvent.keyboard("X");
+    const inserted = editorDocument();
+    const italicCharacter = inserted.content?.[0]?.content?.find(
+      (node) => node.type === "text" && node.text === "X",
+    );
+    expect(italicCharacter?.marks?.map((mark) => mark.type)).toContain(
+      "italic",
+    );
+    const nextWrite = collectDraftMirrorDirtyWrites(SESSION_HOST_ID).find(
+      ({ write }) => write.draftId === newestDraftId,
+    );
+    if (nextWrite === undefined || nextWrite.write.kind !== "new-chat")
+      throw new Error("expected the newest coalesced mirror write");
+    expect(nextWrite.write.portable.content).toEqual(inserted);
   });
 
   it("keeps a live mobile caret through equal-body null-selection replacement", async () => {

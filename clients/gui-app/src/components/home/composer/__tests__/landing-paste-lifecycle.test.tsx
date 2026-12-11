@@ -263,13 +263,13 @@ vi.mock(
         instance.setContent(content, selection),
       syncContent: (content, selection) =>
         instance.syncContent(content, selection),
-      projectHostDraft: (content, selection, bodyChanged, resetHistory) => {
+      projectHostDraft: (content, selection, bodyChanged, options) => {
         const activeBefore = document.activeElement;
         const applied = instance.projectHostDraft(
           content,
           selection,
           bodyChanged,
-          resetHistory,
+          options,
         );
         mocks.projectHostDraftFocus(activeBefore, document.activeElement);
         return applied;

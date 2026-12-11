@@ -949,7 +949,11 @@ function ComputerLandingComposer(
         snapshot.content,
         snapshot.selection,
         pending.bodyChanged || recoveryRevision !== undefined,
-        false,
+        {
+          resetHistory: false,
+          applySelection: true,
+          applySelectionIfEquivalent: true,
+        },
       )
     )
       return;

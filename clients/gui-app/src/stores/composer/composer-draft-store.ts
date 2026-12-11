@@ -1468,9 +1468,14 @@ function draftsWithHostDocument(
   ) {
     return null;
   }
-  // Preserve a clean local caret when the host content has not changed.
+  // Preserve a clean local caret only for an echo of the same draft.
   if (
-    composerKeepsLocalContent(drafts[key], current, document.portable.content)
+    composerKeepsLocalContent(
+      drafts[key],
+      current,
+      document.draftId,
+      document.portable.content,
+    )
   ) {
     return {
       key,
@@ -1509,15 +1514,18 @@ function draftsWithHostDocument(
   };
 }
 
-/** A dirty row wins; an unchanged host copy preserves the local caret. */
+/** A dirty row wins; an unchanged echo preserves the local caret. */
 function composerKeepsLocalContent(
   existing: DraftState | undefined,
   current: DraftState,
+  draftId: string,
   content: JsonContent,
 ): boolean {
   return (
     current.generation > current.syncedGeneration ||
-    (existing !== undefined && sameDraftHostContent(current.content, content))
+    (existing !== undefined &&
+      current.draftId === draftId &&
+      sameDraftHostContent(current.content, content))
   );
 }
 

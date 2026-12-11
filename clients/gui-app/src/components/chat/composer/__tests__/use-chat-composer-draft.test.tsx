@@ -1,10 +1,12 @@
-import { Profiler } from "react";
+import { Profiler, useMemo, useRef, useState } from "react";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   renderHook,
   screen,
+  waitFor,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -12,6 +14,7 @@ import { Editor } from "@tiptap/core";
 
 import {
   composerDraftRememberSynced,
+  recordComposerAuthoredEdit,
   readComposerDraftSnapshot,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
@@ -31,12 +34,107 @@ import {
 } from "../../quote/append-quote-to-draft";
 
 import { useChatComposerDraft } from "../use-chat-composer-draft";
-import type { ComposerPromptEditorHandle } from "../composer-prompt-editor";
+import {
+  ComposerPromptEditor,
+  type ComposerPromptEditorHandle,
+} from "../composer-prompt-editor";
 import { createFakeComposerPromptEditorHandle } from "./composer-prompt-editor-handle-fixtures";
 import { ComposerDraftEditorHarness } from "./composer-draft-test-support";
 import { composerHostDocument } from "./composer-host-document-fixture";
 import { editorOf } from "@/components/bots/__tests__/bot-box-test-support";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import { createComposerPickerStore } from "../picker/composer-picker-store";
+import {
+  useComposerHashPaste,
+  type ComposerFileRoute,
+} from "@/hooks/composer/use-composer-paste";
+import { ComposerAttachImageButton } from "@/components/home/toolbar/composer-attach-image-button";
+import type { IFileDropHost } from "@traycer-clients/shared/platform/runner-host";
+import {
+  okPut,
+  targetFor,
+} from "@/lib/composer/__tests__/file-attachment-fixtures";
+
+const NO_FILE_DROPS: IFileDropHost = {
+  resolveDroppedFilePaths: () => Promise.resolve([]),
+  copyDroppedFilePaths: (paths) => Promise.resolve([...paths]),
+  readNativeClipboardFilePaths: () => Promise.resolve([]),
+};
+
+function ChatDraftWithAttachHarness(props: {
+  readonly chatId: string;
+  readonly put: ComposerFileRoute["put"];
+}) {
+  const { chatId, put } = props;
+  const [editorReadyTick, setEditorReadyTick] = useState(0);
+  const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
+  const draft = useChatComposerDraft({
+    address: epic1Chat(chatId),
+    hostId: "host-1",
+    editorRef,
+    editorReadyTick,
+    chatTitle: null,
+    epicTitle: null,
+  });
+  const [pickerStore] = useState(() => createComposerPickerStore());
+  const route = useMemo<ComposerFileRoute>(
+    () => ({
+      target: targetFor("host-1"),
+      put,
+      settleDraft: () => undefined,
+    }),
+    [put],
+  );
+  const paste = useComposerHashPaste(editorRef, {
+    fileDrops: NO_FILE_DROPS,
+    mentionRoots: [],
+    fileRoute: route,
+    pathsReachTarget: false,
+  });
+
+  return (
+    <>
+      <ComposerPromptEditor
+        ref={(instance) => {
+          editorRef.current = instance;
+        }}
+        initialContent={draft.initialContent}
+        initialSelection={draft.initialSelection}
+        pickerStore={pickerStore}
+        placeholder="test"
+        editorClassName={undefined}
+        isActive={false}
+        disabled={false}
+        slashProviderId="claude"
+        hasPastedImageBytes={null}
+        ingestPastedComposerImages={null}
+        stabilizeImageAttachmentCaret={false}
+        onDocumentChange={draft.handleDocumentChange}
+        onAuthoredDocumentChange={() => {
+          recordComposerAuthoredEdit(epic1Chat(chatId));
+        }}
+        onSelectionChange={(selection, documentChanged) => {
+          draft.handleSelectionChange(selection, documentChanged);
+        }}
+        onSubmit={() => undefined}
+        onPaste={paste.onPaste}
+        onDragOver={paste.onDragOver}
+        onDrop={paste.onDrop}
+        onKeyDown={undefined}
+        onFocus={() => undefined}
+        onBlur={() => undefined}
+        onEditorReady={() => {
+          setEditorReadyTick((tick) => tick + 1);
+        }}
+      />
+      <ComposerAttachImageButton
+        onAttachImages={paste.attachImageFiles}
+        onAttachFiles={paste.attachFiles}
+      />
+      <span data-testid="attaching-file">{String(paste.isAttachingFiles)}</span>
+    </>
+  );
+}
 
 vi.mock("@/lib/composer/tiptap-json-content", async (importOriginal) => {
   const actual =
@@ -803,6 +901,128 @@ describe("useChatComposerDraft typing", () => {
     const movedRow = readComposerDraftSnapshot(epic1Chat(taskId));
     expect(movedRow.selection).toEqual({ from: 2, to: 2 });
     expect(movedRow.content).toEqual(typedRow.content);
+  });
+});
+
+describe("useChatComposerDraft accepted host re-key", () => {
+  it("drops a pending file read after an equal-body host re-key while preserving same-id caret echoes", async () => {
+    const chatId = "task-toolbar-host-rekey";
+    const address = epic1Chat(chatId);
+    const content = doc("body");
+    const initialSelection = { from: 2, to: 2 };
+    const put = okPut();
+    const original = composerHostDocument({
+      draftId: "chat-draft-toolbar-a",
+      chatId,
+      revision: 1,
+      content,
+      selection: initialSelection,
+    });
+    await act(async () => {
+      await applyIncomingDraftDocument(original);
+    });
+
+    const { container } = render(
+      <ChatDraftWithAttachHarness chatId={chatId} put={put} />,
+    );
+    const editable = await screen.findByRole("textbox", { name: "test" });
+    await waitFor(() => {
+      expect(readComposerDraftSnapshot(address).draftId).toBe(original.draftId);
+    });
+    const editor = editorOf(editable);
+    const fileInput =
+      container.querySelector<HTMLInputElement>('input[type="file"]');
+    if (fileInput === null) throw new Error("toolbar file picker missing");
+
+    const staleRead = Promise.withResolvers<void>();
+    const releaseStaleRead = Promise.withResolvers<void>();
+    const staleFile = new File(["old draft attachment"], "stale.pdf", {
+      type: "application/pdf",
+    });
+    const readStaleFile = staleFile.arrayBuffer.bind(staleFile);
+    Object.defineProperty(staleFile, "arrayBuffer", {
+      value: async () => {
+        staleRead.resolve();
+        await releaseStaleRead.promise;
+        return readStaleFile();
+      },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Attach" }));
+    fireEvent.change(fileInput, { target: { files: [staleFile] } });
+    expect(screen.getByTestId("attaching-file").textContent).toBe("true");
+    const replacement = {
+      ...composerHostDocument({
+        draftId: "chat-draft-toolbar-b",
+        chatId,
+        revision: 1,
+        content,
+        selection: initialSelection,
+      }),
+      supersedes: original.draftId,
+    };
+    try {
+      await staleRead.promise;
+      await act(async () => {
+        await applyIncomingDraftDocument(replacement);
+      });
+      await waitFor(() => {
+        expect(readComposerDraftSnapshot(address).draftId).toBe(
+          replacement.draftId,
+        );
+        expect(editor.getJSON()).toEqual(content);
+      });
+    } finally {
+      releaseStaleRead.resolve();
+    }
+    await waitFor(() => {
+      expect(screen.getByTestId("attaching-file").textContent).toBe("false");
+    });
+    expect(JSON.stringify(editor.getJSON())).not.toContain("stale.pdf");
+    expect(editor.getJSON()).toEqual(content);
+    expect(put).not.toHaveBeenCalled();
+
+    const liveSelection = { from: 4, to: 4 };
+    act(() => {
+      editor.commands.setTextSelection(liveSelection.from);
+    });
+    const sameIdRead = Promise.withResolvers<void>();
+    const releaseSameIdRead = Promise.withResolvers<void>();
+    const sameIdFile = new File(["current draft attachment"], "current.pdf", {
+      type: "application/pdf",
+    });
+    const readSameIdFile = sameIdFile.arrayBuffer.bind(sameIdFile);
+    Object.defineProperty(sameIdFile, "arrayBuffer", {
+      value: async () => {
+        sameIdRead.resolve();
+        await releaseSameIdRead.promise;
+        return readSameIdFile();
+      },
+    });
+    fireEvent.change(fileInput, { target: { files: [sameIdFile] } });
+    expect(screen.getByTestId("attaching-file").textContent).toBe("true");
+    try {
+      await sameIdRead.promise;
+      await act(async () => {
+        await applyIncomingDraftDocument(
+          composerHostDocument({
+            draftId: replacement.draftId,
+            chatId,
+            revision: 2,
+            content,
+            selection: initialSelection,
+          }),
+        );
+      });
+      expect(editor.state.selection.from).toBe(liveSelection.from);
+      expect(editor.state.selection.to).toBe(liveSelection.to);
+    } finally {
+      releaseSameIdRead.resolve();
+    }
+    await waitFor(() => {
+      expect(JSON.stringify(editor.getJSON())).toContain("current.pdf");
+    });
+    await waitFor(() => expect(put).toHaveBeenCalledOnce());
   });
 });
 

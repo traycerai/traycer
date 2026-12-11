@@ -401,6 +401,7 @@ type PendingHostDraftProjection = {
   readonly revision: number;
   readonly bodyChanged: boolean;
   readonly selectionChanged: boolean;
+  readonly independentSelectionChanged: boolean;
   readonly resetHistory: boolean;
 };
 
@@ -409,6 +410,54 @@ function sameDraftSelection(
   right: NewConversationModalDraftPatch["selection"],
 ): boolean {
   return left?.from === right?.from && left?.to === right?.to;
+}
+
+type HostSelectionIntent = {
+  readonly selectionNeedsProjection: boolean;
+  readonly independentSelectionNeedsProjection: boolean;
+};
+
+/** Carry selection work across a draft identity change. */
+function carriedHostSelection(
+  before: NewConversationModalDraftPatch | undefined,
+  pending: PendingHostDraftProjection | null,
+  identityChanged: boolean,
+): HostSelectionIntent {
+  const firstIdentity = before === undefined || before.draftId === null;
+  return {
+    selectionNeedsProjection:
+      identityChanged &&
+      (firstIdentity ||
+        pending?.bodyChanged === true ||
+        pending?.selectionChanged === true),
+    independentSelectionNeedsProjection:
+      identityChanged &&
+      (firstIdentity || pending?.independentSelectionChanged === true),
+  };
+}
+
+/** Merge a host selection change with work that has not reached the editor. */
+function mergedHostSelection(
+  before: NewConversationModalDraftPatch["selection"] | undefined,
+  after: NewConversationModalDraftPatch["selection"],
+  options: HostSelectionIntent & {
+    readonly pending: PendingHostDraftProjection | null;
+  },
+): {
+  readonly selectionChanged: boolean;
+  readonly independentSelectionChanged: boolean;
+} {
+  const selectionDiffers = !sameDraftSelection(before, after);
+  return {
+    selectionChanged:
+      options.selectionNeedsProjection ||
+      selectionDiffers ||
+      options.pending?.selectionChanged === true,
+    independentSelectionChanged:
+      options.independentSelectionNeedsProjection ||
+      selectionDiffers ||
+      options.pending?.independentSelectionChanged === true,
+  };
 }
 
 /** Keep a pending host body through metadata edits, but not a local body edit. */
@@ -443,14 +492,13 @@ function acceptedHostDraftProjection(
   before: NewConversationModalDraftPatch | undefined,
   after: NewConversationModalDraftPatch,
   fallbackContent: () => JsonContent,
-  options: {
+  options: HostSelectionIntent & {
     readonly pending: PendingHostDraftProjection | null;
-    readonly selectionNeedsProjection: boolean;
     readonly identityChanged: boolean;
   },
 ): PendingHostDraftProjection | null {
   if (!isAcceptedHostDraftTransition(before, after)) return null;
-  const { pending, selectionNeedsProjection, identityChanged } = options;
+  const { pending, identityChanged } = options;
   const previousContent =
     before?.draftId !== after.draftId
       ? fallbackContent()
@@ -458,10 +506,11 @@ function acceptedHostDraftProjection(
   const bodyChanged =
     !sameDraftHostContent(previousContent, after.content) ||
     pending?.bodyChanged === true;
-  const selectionChanged =
-    selectionNeedsProjection ||
-    !sameDraftSelection(before?.selection, after.selection) ||
-    pending?.selectionChanged === true;
+  const { selectionChanged, independentSelectionChanged } = mergedHostSelection(
+    before?.selection,
+    after.selection,
+    options,
+  );
   const resetHistory = identityChanged || pending?.resetHistory === true;
   if (!bodyChanged && !selectionChanged && !resetHistory) return null;
   return {
@@ -469,6 +518,7 @@ function acceptedHostDraftProjection(
     revision: after.revision,
     bodyChanged,
     selectionChanged,
+    independentSelectionChanged,
     resetHistory,
   };
 }
@@ -1740,11 +1790,13 @@ function ComputerNewConversationModalBody(
     if (
       editor.projectHostDraft(
         patch.content,
-        pending.bodyChanged || pending.selectionChanged
-          ? patch.selection
-          : undefined,
+        patch.selection,
         pending.bodyChanged,
-        pending.resetHistory,
+        {
+          resetHistory: pending.resetHistory,
+          applySelection: pending.selectionChanged,
+          applySelectionIfEquivalent: pending.independentSelectionChanged,
+        },
       ) &&
       hostDraftChanged.current === pending
     )
@@ -1764,12 +1816,11 @@ function ComputerNewConversationModalBody(
           return;
         }
         const identityChanged = before?.draftId !== after?.draftId;
-        const selectionNeedsProjection =
-          identityChanged &&
-          (before === undefined ||
-            before.draftId === null ||
-            hostDraftChanged.current?.bodyChanged === true ||
-            hostDraftChanged.current?.selectionChanged === true);
+        const selectionIntent = carriedHostSelection(
+          before,
+          hostDraftChanged.current,
+          identityChanged,
+        );
         if (identityChanged) hostDraftChanged.current = null;
         if (after === undefined) return;
         if (before !== undefined)
@@ -1787,7 +1838,7 @@ function ComputerNewConversationModalBody(
               : initialContent,
           {
             pending: hostDraftChanged.current,
-            selectionNeedsProjection,
+            ...selectionIntent,
             identityChanged,
           },
         );

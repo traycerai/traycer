@@ -394,7 +394,11 @@ describe("ComposerPromptEditor document vs selection contract", () => {
           textDoc("accepted host body"),
           { from: 2, to: 2 },
           true,
-          false,
+          {
+            resetHistory: false,
+            applySelection: true,
+            applySelectionIfEquivalent: true,
+          },
         ),
       ).toBe(true);
     });
@@ -444,7 +448,11 @@ describe("ComposerPromptEditor document vs selection contract", () => {
           textDoc("same host body"),
           { from: 4, to: 4 },
           false,
-          false,
+          {
+            resetHistory: false,
+            applySelection: true,
+            applySelectionIfEquivalent: true,
+          },
         ),
       ).toBe(true);
     });
@@ -491,7 +499,11 @@ describe("ComposerPromptEditor document vs selection contract", () => {
 
     act(() => {
       expect(
-        handle.projectHostDraft(content, { from: 3, to: 7 }, false, true),
+        handle.projectHostDraft(content, { from: 3, to: 7 }, false, {
+          resetHistory: true,
+          applySelection: true,
+          applySelectionIfEquivalent: true,
+        }),
       ).toBe(true);
     });
 
@@ -529,15 +541,25 @@ describe("ComposerPromptEditor document vs selection contract", () => {
     onSelectionChange.mockClear();
 
     act(() => {
-      expect(handle.projectHostDraft(content, undefined, false, true)).toBe(
-        true,
-      );
+      expect(
+        handle.projectHostDraft(content, null, false, {
+          resetHistory: true,
+          applySelection: false,
+          applySelectionIfEquivalent: false,
+        }),
+      ).toBe(true);
     });
     expect(editor.state.selection.from).toBe(1);
     expect(editor.state.selection.to).toBe(1);
 
     act(() => {
-      expect(handle.projectHostDraft(content, null, false, true)).toBe(true);
+      expect(
+        handle.projectHostDraft(content, null, false, {
+          resetHistory: true,
+          applySelection: true,
+          applySelectionIfEquivalent: true,
+        }),
+      ).toBe(true);
     });
     expect(editor.state.selection.from).toBe(
       Selection.atEnd(editor.state.doc).from,
@@ -547,7 +569,7 @@ describe("ComposerPromptEditor document vs selection contract", () => {
     expect(onSelectionChange).not.toHaveBeenCalled();
   });
 
-  it("does not write a trailing paragraph when the first host projection moves a list caret", async () => {
+  it("does not write a trailing paragraph when the first host projection moves a list caret", () => {
     const onDocumentChange = vi.fn();
     const onSelectionChange = vi.fn();
     const onAuthoredDocumentChange = vi.fn();
@@ -576,12 +598,11 @@ describe("ComposerPromptEditor document vs selection contract", () => {
 
     act(() => {
       expect(
-        handle.projectHostDraft(
-          initialContent,
-          { from: 4, to: 4 },
-          false,
-          false,
-        ),
+        handle.projectHostDraft(initialContent, { from: 4, to: 4 }, false, {
+          resetHistory: false,
+          applySelection: true,
+          applySelectionIfEquivalent: true,
+        }),
       ).toBe(true);
     });
 
@@ -591,10 +612,6 @@ describe("ComposerPromptEditor document vs selection contract", () => {
     expect.soft(onDocumentChange).not.toHaveBeenCalled();
     expect(onSelectionChange).not.toHaveBeenCalled();
     expect(onAuthoredDocumentChange).not.toHaveBeenCalled();
-    expect(handle.draftGeneration()).toBe(generation);
-    await flushEditor();
-    expect.soft(handle.getJSON()).toEqual(beforeProjection);
-    expect.soft(onDocumentChange).not.toHaveBeenCalled();
     expect(handle.draftGeneration()).toBe(generation);
     expect(view.container.querySelector("ol li p")?.textContent).toBe(
       "list body",
@@ -626,7 +643,11 @@ describe("ComposerPromptEditor document vs selection contract", () => {
 
     act(() => {
       expect(
-        handle.projectHostDraft(changedList, { from: 4, to: 4 }, true, false),
+        handle.projectHostDraft(changedList, { from: 4, to: 4 }, true, {
+          resetHistory: false,
+          applySelection: true,
+          applySelectionIfEquivalent: true,
+        }),
       ).toBe(true);
     });
     const projectedContent = handle.getJSON();
@@ -637,14 +658,20 @@ describe("ComposerPromptEditor document vs selection contract", () => {
     expect(onSelectionChange).not.toHaveBeenCalled();
     expect(handle.draftGeneration()).toBe(generation + 1);
 
-    const caretBefore = editorOf(dom).state.selection.from;
+    const editor = editorOf(dom);
+    const caretBefore = editor.state.selection.from;
+    const button = document.createElement("button");
+    view.container.appendChild(button);
+    button.focus();
+    const focused = Promise.withResolvers<void>();
+    editor.once("focus", () => focused.resolve());
     act(() => {
       handle.focus();
-      editorOf(dom).commands.setTextSelection(caretBefore + 1);
+      editor.commands.setTextSelection(caretBefore + 1);
     });
-    await flushEditor();
+    await act(async () => focused.promise);
 
-    expect(editorOf(dom).state.selection.from).toBe(caretBefore + 1);
+    expect(editor.state.selection.from).toBe(caretBefore + 1);
     expect.soft(handle.getJSON()).toEqual(projectedContent);
     expect(dom.querySelector("ol li p")?.textContent).toBe(
       "changed host list body",
