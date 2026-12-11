@@ -4130,6 +4130,32 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     // see F and project a signed-in session that recovery is about to delete.
     const path = credentialsPath();
     const metaPath = `${path}.meta.json`;
+    const reserveReady = Promise.withResolvers<void>();
+    diskWriteFault.afterUnlink = (removed) => {
+      if (removed === path + ".lock" && hasFullReserve(path)) {
+        diskWriteFault.afterUnlink = null;
+        reserveReady.resolve();
+      }
+      return Promise.resolve();
+    };
+    const warmup = makeStore();
+    try {
+      await warmup.get();
+      await reserveReady.promise;
+    } finally {
+      diskWriteFault.afterUnlink = null;
+      warmup.dispose();
+    }
+    const lock = await acquireCredentialsLock({
+      lockPath: path + ".lock",
+      reason: "finish credential reserve warmup",
+      waitMs: 2_000,
+      pollIntervalMs: 50,
+      signal: null,
+    });
+    if (!lock.acquired) throw new Error("Credential lock was not acquired");
+    await lock.handle.release();
+
     const parent = dirname(path);
     const { mkdirSync, writeFileSync } = await import("node:fs");
     mkdirSync(parent, { recursive: true });
