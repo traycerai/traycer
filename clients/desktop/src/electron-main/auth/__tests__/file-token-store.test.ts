@@ -24,6 +24,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import {
+  clearTimeout as clearRealTimeout,
+  setTimeout as setRealTimeout,
+} from "node:timers";
 import type { IpcMainInvokeEvent } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -3579,7 +3583,20 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           watcher.subscribe(retried.resolve);
           await holder.handle.release();
           await advanceCredentialWatchRetry(1_000);
-          expect((await retried.promise).present).toBe(false);
+          let retryTimeout: NodeJS.Timeout | null = null;
+          try {
+            const timeout = new Promise<never>((_resolve, reject) => {
+              retryTimeout = setRealTimeout(
+                () =>
+                  reject(new Error("Credential watch retry did not settle")),
+                5_000,
+              );
+            });
+            const retryChange = await Promise.race([retried.promise, timeout]);
+            expect(retryChange.present).toBe(false);
+          } finally {
+            if (retryTimeout !== null) clearRealTimeout(retryTimeout);
+          }
           expect(removal).not.toHaveBeenCalled();
         } finally {
           vi.useRealTimers();
