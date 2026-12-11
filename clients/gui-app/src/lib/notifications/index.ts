@@ -4,6 +4,7 @@ export {
   parseNotificationPayload,
   routeNotification,
   routeNotificationForHost,
+  withListedChatId,
   type ApprovalNotificationPayload,
   type ArtifactNotificationPayload,
   type ChatNotificationPayload,

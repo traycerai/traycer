@@ -4,6 +4,7 @@ import type {
 } from "@traycer/protocol/host/epic/communication-graph";
 import {
   compareCommGraphEvents,
+  withListedAgentIds,
   type CommGraphEvent,
   type CommGraphHostStatus,
   type CommGraphSnapshot,
@@ -769,7 +770,7 @@ function changedReadinessHostIds(
 export function normalizeCloudEvent(
   event: HostCommunicationGraphCloudFeedEvent,
 ): CommGraphEvent {
-  return {
+  return withListedAgentIds<CommGraphEvent>({
     id: event.originSequence,
     eventId: event.eventId,
     hostId: event.originHostId,
@@ -788,7 +789,7 @@ export function normalizeCloudEvent(
     originChatId: event.originChatId,
     originRefId: event.originRefId,
     peerEpicId: event.peerEpicId,
-  };
+  });
 }
 
 function isCursorAfter(

@@ -10,6 +10,28 @@
  * across hosts.
  */
 import type { EpicCommunicationGraphEvent } from "@traycer/protocol/host/epic/communication-graph";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
+
+/**
+ * `event` with each agent and chat it names as the agent is listed: one logged
+ * under an id from before the cloud held its chat (a v1 task chain's
+ * `<taskId>-phase-conversation`) by its cloud id, so the graph's nodes, edges
+ * and jumps meet the live agent.
+ */
+export function withListedAgentIds<Event extends EpicCommunicationGraphEvent>(
+  event: Event,
+): Event {
+  return {
+    ...event,
+    senderAgentId: listedIdOf(event.senderAgentId),
+    receiverAgentId: listedIdOf(event.receiverAgentId),
+    originChatId: listedIdOf(event.originChatId),
+  };
+}
+
+function listedIdOf(id: string | null): string | null {
+  return id === null ? null : cloudChatIdOf(id);
+}
 
 export type CommGraphEvent = EpicCommunicationGraphEvent & {
   /** Host whose log this row came from. Scopes `id` (and `sinceCursor`). */

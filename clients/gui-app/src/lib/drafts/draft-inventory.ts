@@ -1,6 +1,7 @@
 import type { LandingDraftRetirementMirror } from "@/lib/persist/landing-sends-port";
 import { landingDraftPresentation } from "./landing-draft-retirement";
 import { chatDraftAddressFromKey } from "@/lib/drafts/chat-draft-address";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
@@ -200,7 +201,11 @@ function chatRows(
       ...commonFields(draftId, draft.content, draft.lastTouchedAt, chatTitle),
       open: input.openChatDraftKeys.has(key),
       foreign: draft.origin === "replica",
-      chatId: address.chatId,
+      // The chat the row opens and writes to, as it is listed: a draft kept
+      // under an id from before the cloud held its chat (a v1 task chain's
+      // `<taskId>-phase-conversation`) belongs to its cloud id. The key, and
+      // the draft identity derived from it, stay as written.
+      chatId: cloudChatIdOf(address.chatId),
       epicId: address.epicId,
       ownerHostId,
       chatTitle,

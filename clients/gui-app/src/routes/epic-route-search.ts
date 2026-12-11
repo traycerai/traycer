@@ -1,3 +1,5 @@
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
+
 export interface EpicFocusSearch {
   readonly focusedAt: number | undefined;
   readonly focusArtifactId: string | undefined;
@@ -13,7 +15,7 @@ export function normalizeEpicFocusSearch(
 ): EpicFocusSearch {
   return {
     focusedAt: normalizeFocusedAt(search.focusedAt),
-    focusArtifactId: normalizeString(search.focusArtifactId),
+    focusArtifactId: normalizeFocusArtifactId(search.focusArtifactId),
     focusAgentPublicId: normalizeString(search.focusAgentPublicId),
     focusThreadId: normalizeString(search.focusThreadId),
     migrationSource: normalizeMigrationSource(search.migrationSource),
@@ -31,6 +33,16 @@ function normalizeFocusedAt(raw: unknown): number | undefined {
     if (Number.isFinite(parsed)) return parsed;
   }
   return undefined;
+}
+
+/**
+ * The focused node's id. A chat named under an id from before the cloud held
+ * it (a v1 task chain's `<taskId>-phase-conversation`) is focused by its cloud
+ * id, the id it is listed under; every other id is its own.
+ */
+function normalizeFocusArtifactId(raw: unknown): string | undefined {
+  const id = normalizeString(raw);
+  return id === undefined ? undefined : cloudChatIdOf(id);
 }
 
 function normalizeString(raw: unknown): string | undefined {

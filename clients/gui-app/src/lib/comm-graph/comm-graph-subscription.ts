@@ -25,6 +25,7 @@ import { appLogger } from "@/lib/logger";
 import {
   compareCommGraphEvents,
   mergeCommGraphEvents,
+  withListedAgentIds,
   type CommGraphEvent,
   type CommGraphHostSnapshotBoundary,
   type CommGraphHostState,
@@ -497,7 +498,10 @@ export class CommGraphSubscriptionManager {
   ): void {
     const accepted = events.flatMap((event) => {
       if (!this.accept(entry, event)) return [];
-      const row: CommGraphEvent = { ...event, hostId: entry.hostId };
+      const row: CommGraphEvent = withListedAgentIds({
+        ...event,
+        hostId: entry.hostId,
+      });
       // On the FIRST snapshot the boundary is still unset, so none of these
       // count - which is the point. On a reconnect gap snapshot the boundary is
       // already drawn and its rows appeared while we were away, so they do.
@@ -567,7 +571,10 @@ export class CommGraphSubscriptionManager {
     event: EpicCommunicationGraphEvent,
   ): void {
     if (!this.accept(entry, event)) return;
-    const next: CommGraphEvent = { ...event, hostId: entry.hostId };
+    const next: CommGraphEvent = withListedAgentIds({
+      ...event,
+      hostId: entry.hostId,
+    });
     this.noteArrival(entry, next);
     entry.events.push(next);
     // An `event` frame usually carries the newest row, so the append is O(1).

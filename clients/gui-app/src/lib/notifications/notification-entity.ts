@@ -3,6 +3,7 @@ import type {
   HostNotificationsEntityRef,
   HostNotificationsPresenceEntity,
 } from "@traycer/protocol/host/notifications/contracts";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 
 /**
  * The entity a HOST notification addresses, from the wire entry's typed
@@ -11,6 +12,10 @@ import type {
  * addresses its entity, and a payload cannot claim an entity its row does
  * not have. The payload-based reader below serves app-local notifications
  * only, whose payloads are renderer-typed.
+ *
+ * Both name a chat as it is listed: a row written under an id from before
+ * the cloud held the chat (a v1 task chain's `<taskId>-phase-conversation`)
+ * addresses it by its cloud id.
  */
 export function notificationEntityFromHostEntry(
   entry: HostNotificationCloudEntryV29,
@@ -18,7 +23,7 @@ export function notificationEntityFromHostEntry(
   if (entry.epicId === null) return null;
   return entry.chatId === null
     ? { epicId: entry.epicId }
-    : { epicId: entry.epicId, chatId: entry.chatId };
+    : { epicId: entry.epicId, chatId: cloudChatIdOf(entry.chatId) };
 }
 
 /** Returns the table entity addressed by an app-local notification payload. */
@@ -29,11 +34,14 @@ export function notificationEntityFromPayload(
   const record = payload;
   const epicId = readNonEmptyString(record.epicId);
   if (epicId === null) return null;
-  const chatId =
-    record.kind === "terminal"
-      ? readNonEmptyString(record.terminalId)
-      : readNonEmptyString(record.chatId);
-  return chatId === null ? { epicId } : { epicId, chatId };
+  if (record.kind === "terminal") {
+    const terminalId = readNonEmptyString(record.terminalId);
+    return terminalId === null ? { epicId } : { epicId, chatId: terminalId };
+  }
+  const chatId = readNonEmptyString(record.chatId);
+  return chatId === null
+    ? { epicId }
+    : { epicId, chatId: cloudChatIdOf(chatId) };
 }
 
 export function notificationEntitiesMatch(

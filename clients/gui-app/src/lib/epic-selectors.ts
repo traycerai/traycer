@@ -38,6 +38,7 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
 import type { GuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatRecordRemovalReason } from "@traycer/protocol/host/epic/chat-records";
@@ -973,8 +974,16 @@ export function useRetryChatMigration(): () => void {
   return useEpicStore((s) => s.retryChatMigration);
 }
 
+/**
+ * The persisted last focus, a chat in it named by its cloud id as
+ * `focusArtifactId` is (`normalizeEpicFocusSearch`).
+ */
 export function useEpicLastFocusedArtifactId(): string | null {
-  return useEpicStore((s) => s.lastFocusedArtifactId);
+  return useEpicStore((s) =>
+    s.lastFocusedArtifactId === null
+      ? null
+      : cloudChatIdOf(s.lastFocusedArtifactId),
+  );
 }
 
 /**

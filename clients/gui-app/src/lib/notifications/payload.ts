@@ -12,6 +12,7 @@ import {
   type NotificationEvent,
 } from "@traycer/protocol/notifications/notification-entry";
 import { parseKnownHostNotificationPayloadForKind } from "@traycer/protocol/host/notifications/contracts";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import { botIdSchema } from "@traycer/protocol/host/bot/schemas";
 import {
   existingEpicTabIntentWithNestedFocus,
@@ -195,6 +196,23 @@ function readString(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
 }
 
+/**
+ * A payload's chat id as the chat is listed: one written before the cloud held
+ * its chat (a v1 task chain's `<taskId>-phase-conversation`) by its cloud id.
+ */
+function readChatId(value: unknown): string | null {
+  const chatId = readString(value);
+  return chatId === null ? null : cloudChatIdOf(chatId);
+}
+
+/** `payload` with its chat named as {@link readChatId} names it. */
+export function withListedChatId(
+  payload: NotificationPayload,
+): NotificationPayload {
+  if (!("chatId" in payload) || payload.chatId === undefined) return payload;
+  return { ...payload, chatId: cloudChatIdOf(payload.chatId) };
+}
+
 function parseSessionPayload(
   value: Record<string, unknown>,
 ): SessionNotificationPayload | null {
@@ -239,7 +257,7 @@ function parseChatPayload(
   if (epicId === null) {
     return null;
   }
-  const chatId = readString(value.chatId);
+  const chatId = readChatId(value.chatId);
   const hostId = readString(value.hostId);
   const messageId = readString(value.messageId);
   const eventId = readString(value.eventId);
@@ -325,7 +343,7 @@ function parseApprovalPayload(
   value: Record<string, unknown>,
 ): ApprovalNotificationPayload | null {
   const epicId = readString(value.epicId);
-  const chatId = readString(value.chatId);
+  const chatId = readChatId(value.chatId);
   const sessionId = readString(value.sessionId);
   if (epicId === null && sessionId === null) {
     return null;
@@ -346,7 +364,7 @@ function parseInterviewPayload(
   value: Record<string, unknown>,
 ): InterviewNotificationPayload | null {
   const epicId = readString(value.epicId);
-  const chatId = readString(value.chatId);
+  const chatId = readChatId(value.chatId);
   if (epicId === null || chatId === null) {
     return null;
   }
@@ -363,7 +381,7 @@ function parseFeedbackDraftPayload(
   value: Record<string, unknown>,
 ): FeedbackDraftNotificationPayload | null {
   const epicId = readString(value.epicId);
-  const chatId = readString(value.chatId);
+  const chatId = readChatId(value.chatId);
   const blockId = readString(value.blockId);
   if (epicId === null || chatId === null || blockId === null) {
     return null;

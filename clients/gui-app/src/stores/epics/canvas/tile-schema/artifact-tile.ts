@@ -8,6 +8,7 @@ import { fileArtifactVersionSchema } from "@traycer/protocol/host/epic/file-arti
  * `isRecordBacked`: chat / agents / collab docs are Y.Doc-backed;
  * terminal / workspace-file are not.
  */
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import type { DesktopJsonValue } from "@/lib/windows/types";
 import { providerIdSchema } from "@traycer/protocol/host/provider-schemas";
 import { DEFAULT_TERMINAL_TITLE } from "@/lib/terminals/terminal-title";
@@ -268,7 +269,9 @@ export function parseEpicNodeRef(value: unknown): EpicNodeRef | null {
   const pinned = parsePinnedVersions(value);
   if (pinned === null) return null;
   return {
-    id: value.id,
+    // A chat saved under an id from before the cloud held it (a v1 task
+    // chain's `<taskId>-phase-conversation`) reopens as its cloud id.
+    id: value.type === "chat" ? cloudChatIdOf(value.id) : value.id,
     instanceId,
     type: value.type,
     name: value.name,

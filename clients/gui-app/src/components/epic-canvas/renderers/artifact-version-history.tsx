@@ -1,3 +1,4 @@
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
@@ -606,9 +607,11 @@ function ArtifactVersionHistoryPanel(props: {
 
   const openProvenanceChat = (chatId: string): void => {
     if (viewTabId === null) return;
+    // A version written by a chat named under an id from before the cloud held
+    // it (a v1 task chain's `<taskId>-phase-conversation`) opens its cloud id.
     const ref = epicNodeRefForNodeId(
       props.openEpicHandle.store.getState(),
-      chatId,
+      cloudChatIdOf(chatId),
       props.hostId,
     );
     if (ref === null) return;

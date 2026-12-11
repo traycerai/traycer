@@ -3,6 +3,7 @@
  * they reference file_change blocks or accumulated file paths by chat id,
  * then re-read before/after content from the chat session at render time.
  */
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import type { DesktopJsonValue } from "@/lib/windows/types";
 import {
   normalizeSnapshotBundleFilePaths,
@@ -28,6 +29,8 @@ function parseSnapshotDiffPayload(
 ): SnapshotDiffTilePayload | null {
   if (!isRecord(value)) return null;
   if (typeof value.chatId !== "string") return null;
+  // Named as the chat is listed, so the tile's id follows the chat's cloud id.
+  const chatId = cloudChatIdOf(value.chatId);
   if (value.kind === "snapshot-cumulative-bundle") {
     const filePaths = normalizeSnapshotBundleFilePaths(
       readStringArray(value.filePaths),
@@ -35,7 +38,7 @@ function parseSnapshotDiffPayload(
     if (filePaths.length === 0) return null;
     return {
       kind: "snapshot-cumulative-bundle",
-      chatId: value.chatId,
+      chatId,
       filePaths,
     };
   }
@@ -43,14 +46,14 @@ function parseSnapshotDiffPayload(
   if (value.kind === "snapshot-cumulative") {
     return {
       kind: "snapshot-cumulative",
-      chatId: value.chatId,
+      chatId,
       filePath: value.filePath,
     };
   }
   if (value.kind === "snapshot-hash") {
     return {
       kind: "snapshot-hash",
-      chatId: value.chatId,
+      chatId,
       filePath: value.filePath,
       beforeHash:
         typeof value.beforeHash === "string" ? value.beforeHash : null,
@@ -63,7 +66,7 @@ function parseSnapshotDiffPayload(
   if (sourceBlockIds === null) return null;
   return {
     kind: "snapshot-segment",
-    chatId: value.chatId,
+    chatId,
     sourceBlockIds,
     filePath: value.filePath,
     // Absent on every tile persisted before the captured endpoints existed.
