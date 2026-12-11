@@ -10,6 +10,13 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { CourierQuoteStrip } from "@/components/courier/courier-quote-strip";
+import {
+  courierReplyQuoteOf,
+  type CourierReplyQuote,
+} from "@/components/courier/courier-reply-quote";
+import type { QuoteJumpTarget } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
 import {
   use,
   useCallback,
@@ -487,6 +494,41 @@ function UserMessageDisplayBody(props: {
   );
 }
 
+/**
+ * The quote a reply leads with, at the top of the person's bubble: the bot's
+ * message it answers, found again by that message's text as the bot sent it,
+ * the send nearest the reply in time where the same text went more than once.
+ */
+function UserMessageReplyQuote(props: {
+  readonly quote: CourierReplyQuote | null;
+  readonly message: ChatMessageModel;
+}): ReactNode {
+  const { quote, message } = props;
+  const at = message.sentAt ?? message.createdAt;
+  const messageText = quote === null ? null : quote.lines.join("\n");
+  const target = useMemo<QuoteJumpTarget | null>(
+    () =>
+      messageText === null
+        ? null
+        : {
+            kind: "sent-message",
+            receiverAgentId: COURIER_PERSON_RECIPIENT,
+            messageText,
+            timestamp: at,
+          },
+    [at, messageText],
+  );
+  if (quote === null || target === null) return null;
+  return (
+    <CourierQuoteStrip
+      side="person"
+      author={quote.author}
+      text={quote.lines.find((line) => line.trim().length > 0) ?? ""}
+      target={target}
+    />
+  );
+}
+
 function UserMessageDisplayView({
   message,
   actions,
@@ -521,8 +563,18 @@ function UserMessageDisplayView({
     () => userMessageDisplayContent(message),
     [message],
   );
+  // A reply's quote is drawn as its own strip, a way to the message it
+  // answers, and the body below it is what the person wrote. Copying the
+  // message still copies both, as it was sent.
+  const replyQuote = useMemo(
+    () => courierReplyQuoteOf(displayContent),
+    [displayContent],
+  );
   const body = (
-    <UserMessageDisplayBody message={message} displayContent={displayContent} />
+    <UserMessageDisplayBody
+      message={message}
+      displayContent={replyQuote?.rest ?? displayContent}
+    />
   );
 
   const profileProvenance = useTombstonedProfileLabel(message.sessionAnchor);
@@ -586,6 +638,7 @@ function UserMessageDisplayView({
           <BrowserReferenceChips
             annotations={message.browserAnnotations ?? []}
           />
+          <UserMessageReplyQuote quote={replyQuote} message={message} />
           <div
             ref={contentRef}
             data-chat-find-unit={findUnitId}

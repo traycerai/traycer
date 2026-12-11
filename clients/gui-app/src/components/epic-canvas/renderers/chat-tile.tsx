@@ -206,6 +206,10 @@ import {
 } from "@/components/chat/chat-pinned-todos";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { withholdUnpaintedRows } from "@/components/chat/chat-special-segment";
+import {
+  ChatQuoteJumpContext,
+  type ChatQuoteJump,
+} from "@/components/chat/chat-quote-jump";
 import { foldBackgroundEventRows } from "@/stores/chats/background-event-fold";
 import type { ChatMessageActions } from "@/components/chat/chat-message";
 import type { NextStepActionHandler } from "@/components/chat/segments/next-steps-action-group";
@@ -323,6 +327,7 @@ import {
   landingBlockIdForJumpTarget,
   resolveApprovalJumpLanding,
   messageIdForTranscriptTarget,
+  quoteTargetIsGone,
   sentMessageAnchorId,
   TRANSCRIPT_JUMP_TTL_MS,
 } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
@@ -2626,6 +2631,34 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     [diffChatHostId, hostId, openTile, view.node.id, view.viewTabId],
   );
 
+  // A reply's quote takes the reader to the message it answers through this
+  // tile's own transcript jump, keyed as the tile consumes it, so the jump
+  // lands here and nowhere else the chat is open.
+  const requestTileJump = useChatTranscriptJumpStore((s) => s.requestTileJump);
+  const quoteJumpMessages = view.messages;
+  const quoteJumpWindow = view.transcriptWindow;
+  const quoteJump = useMemo<ChatQuoteJump>(
+    () => ({
+      jump: (target) => {
+        requestTileJump(hostId, view.node.id, view.node.instanceId, target);
+      },
+      isGone: (target) =>
+        quoteTargetIsGone({
+          target,
+          messages: quoteJumpMessages,
+          transcriptWindow: quoteJumpWindow,
+        }),
+    }),
+    [
+      hostId,
+      quoteJumpMessages,
+      quoteJumpWindow,
+      requestTileJump,
+      view.node.id,
+      view.node.instanceId,
+    ],
+  );
+
   // Where text typed while the window was starting can be delivered: this
   // tile, in this view. A chat open in two tiles is two different targets.
   const startupTile = useMemo<StartupChatTile>(
@@ -2642,248 +2675,256 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     <ChatAttachmentScopeContext.Provider value={attachmentScope}>
       <ChatDiffTargetContext.Provider value={diffOpener}>
         <ChatScrollToBlockContext.Provider value={scrollToBlock}>
-          <SubagentContinueAsChatContext.Provider
-            value={subagentContinueAsChat}
-          >
-            <div
-              data-testid="chat-tile"
-              data-node-id={view.node.id}
-              data-chat-keyboard-scroll-scope=""
-              data-active={props.isActive ? "true" : "false"}
-              className="flex h-full min-h-0 flex-col"
-              onPointerDownCapture={clearComposerHighlight}
+          <ChatQuoteJumpContext value={quoteJump}>
+            <SubagentContinueAsChatContext.Provider
+              value={subagentContinueAsChat}
             >
-              <CourierThreadHeader
-                taskId={view.currentEpicId}
-                chatId={view.node.id}
-                sessionHostId={hostId}
-                hasMessages={hasMessages}
-                tile={threadTile}
-              />
-              {/* A flex CONTAINER (not just an item): ChatSessionMessagesSurface's
-               * transcript root relies on `flex-1` from ITS immediate parent to
-               * get a definite height (h-full on LegendList needs a real
-               * containing block all the way up). The overlay dock below is
-               * absolutely positioned, so it does not participate in this flex
-               * layout regardless. The definite flex height also makes this a
-               * size container for the dock panel's proportional height. */}
-              <ComposerDropPane
-                data-chat-pane=""
-                className="relative flex min-h-0 flex-1 flex-col [container-type:size]"
+              <div
+                data-testid="chat-tile"
+                data-node-id={view.node.id}
+                data-chat-keyboard-scroll-scope=""
+                data-active={props.isActive ? "true" : "false"}
+                className="flex h-full min-h-0 flex-col"
+                onPointerDownCapture={clearComposerHighlight}
               >
-                <CourierSkinContext value={courierSkin}>
-                  <ChatSandboxDestroyedLine hostId={view.tabHostId} />
-                  <SandboxSetupTaskTranscript
-                    hostId={view.tabHostId}
-                    epicId={view.currentEpicId}
-                    chatId={view.node.id}
-                    visible={view.surfaceVisible}
-                    canAct={view.canUseSandboxSetup}
-                    worktreeBinding={view.worktreeBinding}
-                  >
-                    <TranscriptQueuePauseReasonSupportContext
-                      value={queuePauseReasonSupport}
+                <CourierThreadHeader
+                  taskId={view.currentEpicId}
+                  chatId={view.node.id}
+                  sessionHostId={hostId}
+                  hasMessages={hasMessages}
+                  tile={threadTile}
+                />
+                {/* A flex CONTAINER (not just an item): ChatSessionMessagesSurface's
+                 * transcript root relies on `flex-1` from ITS immediate parent to
+                 * get a definite height (h-full on LegendList needs a real
+                 * containing block all the way up). The overlay dock below is
+                 * absolutely positioned, so it does not participate in this flex
+                 * layout regardless. The definite flex height also makes this a
+                 * size container for the dock panel's proportional height. */}
+                <ComposerDropPane
+                  data-chat-pane=""
+                  className="relative flex min-h-0 flex-1 flex-col [container-type:size]"
+                >
+                  <CourierSkinContext value={courierSkin}>
+                    <ChatSandboxDestroyedLine hostId={view.tabHostId} />
+                    <SandboxSetupTaskTranscript
+                      hostId={view.tabHostId}
+                      epicId={view.currentEpicId}
+                      chatId={view.node.id}
+                      visible={view.surfaceVisible}
+                      canAct={view.canUseSandboxSetup}
+                      worktreeBinding={view.worktreeBinding}
                     >
-                      <CourierJudgingApprovalsContext
-                        value={judgingApprovalIds}
+                      <TranscriptQueuePauseReasonSupportContext
+                        value={queuePauseReasonSupport}
                       >
-                        <CourierWorkingContext value={courierWorking}>
-                          <ChatViewerContext
-                            value={view.lower.access.sandboxesReadOnly}
-                          >
-                            <ChatSessionMessagesSurface
-                              oldHistory={oldHistory}
-                              snapshotLoaded={view.transcriptLoaded}
-                              messageInput={view.lower.access.messageInput}
-                              thinkingTokensSource={view.handle.store}
-                              connectionStatus={view.connectionStatus}
-                              fatalClose={view.fatalClose}
-                              preSnapshotRetries={view.preSnapshotRetries}
-                              preSnapshotReloadStartedAt={
-                                view.preSnapshotReloadStartedAt
-                              }
-                              onRetry={view.onChatRetryFromUser}
-                              preContent={view.preContent}
-                              restoreContext={view.restoreContext}
-                              node={view.node}
-                              taskTitle={view.taskTitle}
-                              epicId={view.currentEpicId}
-                              viewTabId={view.viewTabId}
-                              tabHostId={view.tabHostId}
-                              workspaceRoots={view.linkResolutionRoots}
-                              messages={view.messages}
-                              activeTurnId={view.activeTurnId}
-                              transcriptWindow={view.transcriptWindow}
-                              onVisibleOrdinalRangeChange={
-                                onVisibleOrdinalRangeChange
-                              }
-                              onFindReadOrdinalChange={onFindReadOrdinalChange}
-                              baselineEpoch={view.transcriptBaselineEpoch}
-                              layoutHandleRef={view.transcriptLayoutHandleRef}
-                              hydrationSequence={
-                                view.transcriptHydrationSequence
-                              }
-                              coldRewrittenMessageIds={
-                                view.coldRewrittenMessageIds
-                              }
-                              backgroundItems={view.lower.backgroundItems}
-                              scrollRequest={backgroundScrollRequest}
-                              onScrollRequestSettled={onScrollRequestSettled}
-                              surfaceVisible={view.surfaceVisible}
-                              systemOverlayActive={systemOverlayActive}
-                              getMessageActions={view.getMessageActions}
-                              nextStepActions={view.nextStepActions}
-                              planActions={view.planActions}
-                              composerOverlayHeight={
-                                lowerSurfacesElement === null
-                                  ? 0
-                                  : lowerSurfacesHeight
-                              }
-                              subagentDrillIn={subagentDrillIn}
+                        <CourierJudgingApprovalsContext
+                          value={judgingApprovalIds}
+                        >
+                          <CourierWorkingContext value={courierWorking}>
+                            <ChatViewerContext
+                              value={view.lower.access.sandboxesReadOnly}
+                            >
+                              <ChatSessionMessagesSurface
+                                oldHistory={oldHistory}
+                                snapshotLoaded={view.transcriptLoaded}
+                                messageInput={view.lower.access.messageInput}
+                                thinkingTokensSource={view.handle.store}
+                                connectionStatus={view.connectionStatus}
+                                fatalClose={view.fatalClose}
+                                preSnapshotRetries={view.preSnapshotRetries}
+                                preSnapshotReloadStartedAt={
+                                  view.preSnapshotReloadStartedAt
+                                }
+                                onRetry={view.onChatRetryFromUser}
+                                preContent={view.preContent}
+                                restoreContext={view.restoreContext}
+                                node={view.node}
+                                taskTitle={view.taskTitle}
+                                epicId={view.currentEpicId}
+                                viewTabId={view.viewTabId}
+                                tabHostId={view.tabHostId}
+                                workspaceRoots={view.linkResolutionRoots}
+                                messages={view.messages}
+                                activeTurnId={view.activeTurnId}
+                                transcriptWindow={view.transcriptWindow}
+                                onVisibleOrdinalRangeChange={
+                                  onVisibleOrdinalRangeChange
+                                }
+                                onFindReadOrdinalChange={
+                                  onFindReadOrdinalChange
+                                }
+                                baselineEpoch={view.transcriptBaselineEpoch}
+                                layoutHandleRef={view.transcriptLayoutHandleRef}
+                                hydrationSequence={
+                                  view.transcriptHydrationSequence
+                                }
+                                coldRewrittenMessageIds={
+                                  view.coldRewrittenMessageIds
+                                }
+                                backgroundItems={view.lower.backgroundItems}
+                                scrollRequest={backgroundScrollRequest}
+                                onScrollRequestSettled={onScrollRequestSettled}
+                                surfaceVisible={view.surfaceVisible}
+                                systemOverlayActive={systemOverlayActive}
+                                getMessageActions={view.getMessageActions}
+                                nextStepActions={view.nextStepActions}
+                                planActions={view.planActions}
+                                composerOverlayHeight={
+                                  lowerSurfacesElement === null
+                                    ? 0
+                                    : lowerSurfacesHeight
+                                }
+                                subagentDrillIn={subagentDrillIn}
+                              />
+                            </ChatViewerContext>
+                          </CourierWorkingContext>
+                        </CourierJudgingApprovalsContext>
+                      </TranscriptQueuePauseReasonSupportContext>
+                    </SandboxSetupTaskTranscript>
+                    <CourierDetailedViewToggle
+                      chatId={view.node.id}
+                      hasMessages={hasMessages}
+                    />
+                    {/*
+                     * SurfaceActivityProvider narrows catalog/provider query subscriptions
+                     * to the one focused pane+tab. A visible split partner keeps rendering
+                     * its transcript and scroll state, but releases catalog/provider query
+                     * observers and cannot own palette/composer-global work.
+                     *
+                     * Absolutely overlays the transcript instead of
+                     * pushing its height via flex, so streamed replies flow visually
+                     * behind it; `lowerSurfacesHeight` (measured here) feeds the
+                     * transcript's bottom content inset. The full-width positioning
+                     * layer must remain both pointer- and paint-transparent so it
+                     * cannot cover the transcript scrollbar or its edge lanes.
+                     * Centered lower surfaces opt back into pointer handling and own
+                     * their opaque backplates (including the bottom seam seal), so
+                     * transcript content cannot show through the actual chrome.
+                     */}
+                    {view.snapshotLoaded ? (
+                      <div
+                        ref={setLowerSurfacesElement}
+                        className="pointer-events-none absolute inset-x-0 bottom-0 z-10"
+                        data-chat-lower-surfaces-overlay=""
+                      >
+                        <div className="pointer-events-none">
+                          <SurfaceActivityProvider active={view.surfaceFocused}>
+                            {/*
+                             * Above the dock and outside the lower surfaces: this row
+                             * is a turn-tail status line, not composer chrome, and it
+                             * belongs to the transcript side of the seam. It renders
+                             * `null` for every traversal state but `retrying`, so it
+                             * is mounted unconditionally and owns the predicate.
+                             */}
+                            <FallbackRetryRow
+                              pending={view.lower.fallback.pending}
+                              // The tile's one routed client, already resolved above
+                              // for attachments. Re-resolving it would add a second
+                              // directory-query subscription for the same answer.
+                              client={attachmentHostClient}
                             />
-                          </ChatViewerContext>
-                        </CourierWorkingContext>
-                      </CourierJudgingApprovalsContext>
-                    </TranscriptQueuePauseReasonSupportContext>
-                  </SandboxSetupTaskTranscript>
-                  <CourierDetailedViewToggle
-                    chatId={view.node.id}
-                    hasMessages={hasMessages}
-                  />
-                  {/*
-                   * SurfaceActivityProvider narrows catalog/provider query subscriptions
-                   * to the one focused pane+tab. A visible split partner keeps rendering
-                   * its transcript and scroll state, but releases catalog/provider query
-                   * observers and cannot own palette/composer-global work.
-                   *
-                   * Absolutely overlays the transcript instead of
-                   * pushing its height via flex, so streamed replies flow visually
-                   * behind it; `lowerSurfacesHeight` (measured here) feeds the
-                   * transcript's bottom content inset. The full-width positioning
-                   * layer must remain both pointer- and paint-transparent so it
-                   * cannot cover the transcript scrollbar or its edge lanes.
-                   * Centered lower surfaces opt back into pointer handling and own
-                   * their opaque backplates (including the bottom seam seal), so
-                   * transcript content cannot show through the actual chrome.
-                   */}
-                  {view.snapshotLoaded ? (
-                    <div
-                      ref={setLowerSurfacesElement}
-                      className="pointer-events-none absolute inset-x-0 bottom-0 z-10"
-                      data-chat-lower-surfaces-overlay=""
-                    >
-                      <div className="pointer-events-none">
-                        <SurfaceActivityProvider active={view.surfaceFocused}>
-                          {/*
-                           * Above the dock and outside the lower surfaces: this row
-                           * is a turn-tail status line, not composer chrome, and it
-                           * belongs to the transcript side of the seam. It renders
-                           * `null` for every traversal state but `retrying`, so it
-                           * is mounted unconditionally and owns the predicate.
-                           */}
-                          <FallbackRetryRow
-                            pending={view.lower.fallback.pending}
-                            // The tile's one routed client, already resolved above
-                            // for attachments. Re-resolving it would add a second
-                            // directory-query subscription for the same answer.
-                            client={attachmentHostClient}
-                          />
-                          <QueuedMessageStagesContext
-                            value={view.lower.queueStages}
-                          >
-                            {/* The working line above the box reads the
+                            <QueuedMessageStagesContext
+                              value={view.lower.queueStages}
+                            >
+                              {/* The working line above the box reads the
                                 same "bot is working" as the conversation. */}
-                            <CourierWorkingContext value={courierWorking}>
-                              <ChatReadOnlyReasonContext
-                                value={view.lower.readOnlyReason}
-                              >
-                                <ComposerStartupTileContext value={startupTile}>
-                                  <ChatLowerInteractionSurfaces
-                                    epicId={view.currentEpicId}
-                                    viewTabId={view.viewTabId}
-                                    chatId={view.node.id}
-                                    hostId={hostId}
-                                    runtime={view.lower.runtime}
-                                    access={view.lower.access}
-                                    turn={view.lower.turn}
-                                    interview={view.lower.interview}
-                                    approvals={view.lower.approvals}
-                                    queue={view.lower.queue}
-                                    composer={view.lower.composer}
-                                    todo={view.todo}
-                                    restoreContext={view.restoreContext}
-                                    providerFallback={view.lower.fallback}
-                                    backgroundItems={view.lower.backgroundItems}
-                                    backgroundStopPendingTaskIds={
-                                      view.lower.backgroundStopPendingTaskIds
-                                    }
-                                    backgroundStopAllPending={
-                                      view.lower.backgroundStopAllPending
-                                    }
-                                    backgroundSessionStopPending={
-                                      view.lower.backgroundSessionStopPending
-                                    }
-                                    onBackgroundItemClick={
-                                      scrollToBackgroundItem
-                                    }
-                                    subagentView={subagentDockView}
-                                  />
-                                </ComposerStartupTileContext>
-                              </ChatReadOnlyReasonContext>
-                            </CourierWorkingContext>
-                          </QueuedMessageStagesContext>
-                        </SurfaceActivityProvider>
+                              <CourierWorkingContext value={courierWorking}>
+                                <ChatReadOnlyReasonContext
+                                  value={view.lower.readOnlyReason}
+                                >
+                                  <ComposerStartupTileContext
+                                    value={startupTile}
+                                  >
+                                    <ChatLowerInteractionSurfaces
+                                      epicId={view.currentEpicId}
+                                      viewTabId={view.viewTabId}
+                                      chatId={view.node.id}
+                                      hostId={hostId}
+                                      runtime={view.lower.runtime}
+                                      access={view.lower.access}
+                                      turn={view.lower.turn}
+                                      interview={view.lower.interview}
+                                      approvals={view.lower.approvals}
+                                      queue={view.lower.queue}
+                                      composer={view.lower.composer}
+                                      todo={view.todo}
+                                      restoreContext={view.restoreContext}
+                                      providerFallback={view.lower.fallback}
+                                      backgroundItems={
+                                        view.lower.backgroundItems
+                                      }
+                                      backgroundStopPendingTaskIds={
+                                        view.lower.backgroundStopPendingTaskIds
+                                      }
+                                      backgroundStopAllPending={
+                                        view.lower.backgroundStopAllPending
+                                      }
+                                      backgroundSessionStopPending={
+                                        view.lower.backgroundSessionStopPending
+                                      }
+                                      onBackgroundItemClick={
+                                        scrollToBackgroundItem
+                                      }
+                                      subagentView={subagentDockView}
+                                    />
+                                  </ComposerStartupTileContext>
+                                </ChatReadOnlyReasonContext>
+                              </CourierWorkingContext>
+                            </QueuedMessageStagesContext>
+                          </SurfaceActivityProvider>
+                        </div>
                       </div>
-                    </div>
-                  ) : null}
-                </CourierSkinContext>
-              </ComposerDropPane>
-              <ChatTileErrorNoticeToasts handle={view.handle} />
-              <ChatTileRestoreResultToasts handle={view.handle} />
-              <RevertOnEditDialog
-                open={view.revertOnEdit.open}
-                shown={revertOnEditShown({
-                  courierSkin,
-                  oldHistory,
-                  edited: view.revertOnEdit.editedMessage,
-                  messages: view.messages,
-                  window: view.transcriptWindow,
-                })}
-                onOpenChange={view.revertOnEdit.onOpenChange}
-                revertArtifacts={view.revertOnEdit.revertArtifacts}
-                onRevertArtifactsChange={
-                  view.revertOnEdit.onRevertArtifactsChange
-                }
-                onRevert={view.revertOnEdit.onRevert}
-                onDontRevert={view.revertOnEdit.onDontRevert}
-                artifactCount={view.revertOnEdit.artifactCount}
-                queuedCount={view.revertOnEdit.queuedCount}
-              />
-              <SteerSettingsConflictDialog
-                open={view.steerRestart.open}
-                onOpenChange={view.steerRestart.onOpenChange}
-                onRestart={view.steerRestart.onRestart}
-                reasons={view.steerRestart.reasons}
-                changed={view.steerRestart.changed}
-              />
-              <TeardownCommitDialog
-                open={view.teardownCommit.open}
-                choice={view.teardownCommit.choice}
-                holders={view.teardownCommit.holders}
-                immediateDisabled={view.teardownCommit.immediateDisabled}
-                refusalReason={view.teardownCommit.refusalReason}
-                onImmediate={view.teardownCommit.onImmediate}
-                onDismiss={view.teardownCommit.onDismiss}
-              />
-              <ChatForkDialog
-                open={view.fork.open}
-                target={view.fork.target}
-                epicId={view.currentEpicId}
-                tabId={view.viewTabId}
-                onOpenChange={view.fork.onOpenChange}
-              />
-            </div>
-          </SubagentContinueAsChatContext.Provider>
+                    ) : null}
+                  </CourierSkinContext>
+                </ComposerDropPane>
+                <ChatTileErrorNoticeToasts handle={view.handle} />
+                <ChatTileRestoreResultToasts handle={view.handle} />
+                <RevertOnEditDialog
+                  open={view.revertOnEdit.open}
+                  shown={revertOnEditShown({
+                    courierSkin,
+                    oldHistory,
+                    edited: view.revertOnEdit.editedMessage,
+                    messages: view.messages,
+                    window: view.transcriptWindow,
+                  })}
+                  onOpenChange={view.revertOnEdit.onOpenChange}
+                  revertArtifacts={view.revertOnEdit.revertArtifacts}
+                  onRevertArtifactsChange={
+                    view.revertOnEdit.onRevertArtifactsChange
+                  }
+                  onRevert={view.revertOnEdit.onRevert}
+                  onDontRevert={view.revertOnEdit.onDontRevert}
+                  artifactCount={view.revertOnEdit.artifactCount}
+                  queuedCount={view.revertOnEdit.queuedCount}
+                />
+                <SteerSettingsConflictDialog
+                  open={view.steerRestart.open}
+                  onOpenChange={view.steerRestart.onOpenChange}
+                  onRestart={view.steerRestart.onRestart}
+                  reasons={view.steerRestart.reasons}
+                  changed={view.steerRestart.changed}
+                />
+                <TeardownCommitDialog
+                  open={view.teardownCommit.open}
+                  choice={view.teardownCommit.choice}
+                  holders={view.teardownCommit.holders}
+                  immediateDisabled={view.teardownCommit.immediateDisabled}
+                  refusalReason={view.teardownCommit.refusalReason}
+                  onImmediate={view.teardownCommit.onImmediate}
+                  onDismiss={view.teardownCommit.onDismiss}
+                />
+                <ChatForkDialog
+                  open={view.fork.open}
+                  target={view.fork.target}
+                  epicId={view.currentEpicId}
+                  tabId={view.viewTabId}
+                  onOpenChange={view.fork.onOpenChange}
+                />
+              </div>
+            </SubagentContinueAsChatContext.Provider>
+          </ChatQuoteJumpContext>
         </ChatScrollToBlockContext.Provider>
       </ChatDiffTargetContext.Provider>
     </ChatAttachmentScopeContext.Provider>

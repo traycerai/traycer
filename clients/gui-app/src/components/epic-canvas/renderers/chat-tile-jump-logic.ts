@@ -7,7 +7,10 @@ import type {
   ChatFileEditApprovalState,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { visibleComposerApprovals } from "@/components/epic-canvas/renderers/chat-approval-visibility";
-import type { TranscriptWindow } from "@/stores/chats/transcript-window";
+import {
+  unhydratedRowCount,
+  type TranscriptWindow,
+} from "@/stores/chats/transcript-window";
 import {
   segmentBlockChildren,
   segmentContainsBlockId,
@@ -463,4 +466,35 @@ export function hostLocatorForJumpTarget(input: {
     return placeable ? null : { kind: "message", messageId: target.messageId };
   }
   return null;
+}
+
+/** A reply's quote names the message it answers by one of these. */
+export type QuoteJumpTarget = Extract<
+  ChatTranscriptJumpTarget,
+  { readonly kind: "message" } | { readonly kind: "sent-message" }
+>;
+
+/**
+ * Whether the message a reply's quote names is known to be gone from this
+ * chat. Known only where every row is: on the legacy line, or a window with
+ * no row left unhydrated, neither the rendered rows nor the skeleton holding
+ * it. Anywhere else a miss may be a row not loaded yet, and the jump asks the
+ * host where it is (`hostLocatorForJumpTarget`).
+ */
+export function quoteTargetIsGone(input: {
+  readonly target: QuoteJumpTarget;
+  readonly messages: ReadonlyArray<ChatMessageModel>;
+  readonly transcriptWindow: TranscriptWindow | null;
+}): boolean {
+  const { target, messages, transcriptWindow } = input;
+  const found =
+    target.kind === "message"
+      ? messageIdForTranscriptTarget(messages, target.messageId) !== null ||
+        (transcriptWindow !== null &&
+          skeletonOrdinalOf(transcriptWindow, target.messageId) !== null)
+      : sentMessageAnchorId(messages, target) !== null;
+  if (found) return false;
+  return (
+    transcriptWindow === null || unhydratedRowCount(transcriptWindow) === 0
+  );
 }
