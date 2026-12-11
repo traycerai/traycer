@@ -1,9 +1,7 @@
 import {
   USER,
   SENDS,
-  STAGES,
   HANDOFFS,
-  SANDBOX_HOST,
   openWindow,
   handSend,
   created,
@@ -12,105 +10,27 @@ import {
   handoffFor,
   recordKey,
   stored,
-  mains,
   start,
-  tombstonesOnDisk,
 } from "./durable-undelivered-sends.fixture";
 
 /// <reference types="node" />
-import { rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
-import { z } from "zod";
-import type { UndeliveredSendWrite } from "@traycer-clients/shared/undelivered-sends-operations";
-import type { CreateChatCommand } from "@/lib/commands/actions/new-chat";
+import { describe, expect, it } from "vitest";
+import {
+  UNDELIVERED_SEND_TOMBSTONE,
+  type UndeliveredSendWrite,
+} from "@traycer-clients/shared/undelivered-sends-operations";
 import { nodeUndeliveredSendsFs } from "../../../../../desktop/src/electron-main/desktop-state/undelivered-sends-store";
-import { UndeliveredSendsTestMain } from "@/lib/persist/__tests__/undelivered-sends-test-main";
 import {
   MESSAGE_CONTENT,
-  PICKED_SETTINGS,
   pendingSend,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 
 describe("undelivered sends on the desktop", () => {
-  it("stays bounded while a second window never reloads; its first fresh send is taken, and it brings no removed send back", async () => {
-    // Main keeps 4 tombstones for a window that does not list again.
-    const main = await UndeliveredSendsTestMain.startKeeping(
-      null,
-      nodeUndeliveredSendsFs,
-      4,
-    );
-    mains.push(main);
-    const busy = await openWindow(main, "w1");
-    const stale = await openWindow(main, "w2");
-    // The second window hears nothing again.
-    main.hold("w2");
-    const delivered: string[] = [];
-    for (let index = 0; index < 20; index += 1) {
-      const id = handSend(busy, MESSAGE_CONTENT, true, 1_000 + index);
-      if (id === null) throw new Error(`send ${index} not handed`);
-      created(busy, id);
-      const chatId = `chat-${index}`;
-      expect(await claim(busy, id, chatId)).toBe(true);
-      const ownership = busy.ownership.holdPendingSandboxSendOwnership(id);
-      await ownership.ready;
-      expect(
-        busy.pending.usePendingSandboxSendStore
-          .getState()
-          .markDelivered(id, dispatchFor(chatId).delivery),
-      ).toBe(true);
-      ownership.release();
-      delivered.push(id);
-    }
-    // The delivered sends leave by name, as at sign-out.
-    busy.pending.usePendingSandboxSendStore.getState().clearDelivered();
-
-    // The window that never listed again sends: its first fresh send goes
-    // through on the first try.
-    const fresh = handSend(stale, MESSAGE_CONTENT, true, 2_000);
-    if (fresh === null) throw new Error("the fresh send was refused");
-    expect(stored(main, SENDS, fresh)).toMatchObject({ createdAt: 2_000 });
-    expect(
-      stored(main, STAGES, stale.pending.pendingSendSurfaceKey(fresh)),
-    ).not.toBeNull();
-    // Its commit reclaimed all but the tail main keeps for that window.
-    expect(await tombstonesOnDisk(main, SENDS)).toBeLessThanOrEqual(4);
-    expect(await tombstonesOnDisk(main, STAGES)).toBeLessThanOrEqual(4 + 1);
-
-    // The stale window still holds the first send's absence from its one
-    // list, and puts the send back as new.
-    const first = delivered[0];
-    expect(stored(main, SENDS, first)).toBeNull();
-    const reloaded = new Promise<void>((resolve) => {
-      const stop =
-        stale.pending.usePendingSandboxSendStore.persist.onFinishHydration(
-          () => {
-            stop();
-            resolve();
-          },
-        );
-    });
-    stale.pending.usePendingSandboxSendStore.setState((state) => ({
-      sends: {
-        ...state.sends,
-        [first]: pendingSend({ id: first, userId: USER }),
-      },
-    }));
-    expect(stored(main, SENDS, first)).toBeNull();
-    // Refused, it loads again and no longer holds it.
-    await reloaded;
-    expect(
-      stale.pending.usePendingSandboxSendStore.getState().sends[first],
-    ).toBeUndefined();
-  });
-
-  it("saves a first message from a window main has fenced, in a new or an existing epic, and refuses its stale write of a removed handoff and a delayed dispatch's handoff", async () => {
+  it("keeps a removed handoff marker against stale progress and allows a fresh handoff", async () => {
     const main = await start(null, nodeUndeliveredSendsFs);
     const writer = await openWindow(main, "w1");
     const stale = await openWindow(main, "w2");
-    const fenced = await openWindow(main, "w3");
     main.hold("w2");
-    main.hold("w3");
     const removed = handoffFor("epic-removed", "action-removed");
     expect(writer.handoffs.registerInitialChatHandoff(removed)).toBe(true);
     const removedRecord =
@@ -126,9 +46,9 @@ describe("undelivered sends on the desktop", () => {
       }),
     ).toMatchObject({ kind: "written" });
 
-    // A new epic: its handoff key is minted, and goes as a create.
+    // A new epic uses a handoff key the store has never held.
     expect(
-      stale.handoffs.registerMintedFirstMessageHandoff(
+      stale.handoffs.registerInitialChatHandoff(
         handoffFor("epic-new", "action-new"),
       ),
     ).toBe(true);
@@ -139,229 +59,43 @@ describe("undelivered sends on the desktop", () => {
         [`${USER}\x1fepic-removed`]: removedRecord,
       },
     }));
-    expect(
-      main.read(recordKey(HANDOFFS, `${USER}\x1fepic-removed`)),
-    ).toBeNull();
-
-    // A dispatch the host already accepted is not a gesture: one attempt.
-    expect(
-      fenced.handoffs.registerInitialChatHandoff(
-        handoffFor("epic-dispatched", "action-dispatched"),
-      ),
-    ).toBe(false);
-    expect(
-      main.read(recordKey(HANDOFFS, `${USER}\x1fepic-dispatched`)),
-    ).toBeNull();
-    // An existing epic, on the first gesture: the window lists again and
-    // decides once more.
-    expect(
-      fenced.handoffs.registerFirstMessageHandoff(
-        handoffFor("epic-existing", "action-existing"),
-      ),
-    ).toBe(true);
-    expect(
-      main.read(recordKey(HANDOFFS, `${USER}\x1fepic-existing`)),
-    ).not.toBeNull();
+    expect(main.read(recordKey(HANDOFFS, `${USER}\x1fepic-removed`))).toBe(
+      UNDELIVERED_SEND_TOMBSTONE,
+    );
   });
 
-  it("starts a new side chat in an existing epic on the first gesture after unrelated handoffs were reclaimed", async () => {
-    // Main keeps 4 tombstones for a window that does not list again.
-    const main = await UndeliveredSendsTestMain.startKeeping(
-      null,
-      nodeUndeliveredSendsFs,
-      4,
-    );
-    mains.push(main);
-    const busy = await openWindow(main, "w1");
-    await openWindow(main, "w2");
-    const { startSideChat } =
-      await import("@/lib/commands/actions/start-side-chat");
-    main.hold("w2");
-    for (let index = 0; index < 8; index += 1) {
-      const input = handoffFor(`other-epic-${index}`, `action-${index}`);
-      expect(busy.handoffs.registerInitialChatHandoff(input)).toBe(true);
-      busy.handoffs.useInitialChatHandoffStore.getState().consume(input);
-    }
-
-    const createChat = vi.fn<CreateChatCommand>();
-    const stop = startSideChat({
-      epicId: "existing-epic-with-no-prior-handoff",
-      tabId: "source-tab",
-      hostId: SANDBOX_HOST,
-      userId: USER,
-      sourceChatId: "source-chat",
-      sourceChatTitle: "",
-      sourceOwnerUserId: USER,
-      command: "btw",
-      content: MESSAGE_CONTENT,
-      settings: PICKED_SETTINGS,
-      accountContext: { type: "PERSONAL" },
-      worktreeIntent: null,
-      placement: null,
-      createChat,
-      onHistoryUnavailable: vi.fn(),
-    });
-    expect(stop).not.toBeNull();
-    expect(createChat).toHaveBeenCalledOnce();
-    expect(createChat.mock.calls[0]?.[0].initialMessage).not.toBeNull();
-  });
-
-  it("keeps no history of the handoffs a window consumed, and saves each epic's next one before and after main reclaims it", async () => {
-    const main = await UndeliveredSendsTestMain.startKeeping(
-      null,
-      nodeUndeliveredSendsFs,
-      4,
-    );
-    mains.push(main);
-    const bridgeFor = main.bridgeFor.bind(main);
-    let lists = 0;
-    const expectingTombstone = new Set<string>();
-    vi.spyOn(main, "bridgeFor").mockImplementation((windowId) => {
-      const bridge = bridgeFor(windowId);
-      return {
-        ...bridge,
-        call: (request) => {
-          if (request.kind === "list" && request.name === HANDOFFS) lists += 1;
-          if (request.kind === "write") {
-            for (const write of request.writes) {
-              if (write.kind === "put" && write.expected === "null")
-                expectingTombstone.add(write.key);
-            }
-          }
-          return bridge.call(request);
-        },
-      };
-    });
+  it("saves a new handoff after the renderer consumes the previous one for that epic", async () => {
+    const main = await start(null, nodeUndeliveredSendsFs);
     const window = await openWindow(main, "w1");
-    lists = 0;
-    const epics = Array.from({ length: 40 }, (_, index) => `epic-${index}`);
-    for (const epic of epics) {
-      const input = handoffFor(epic, `first-${epic}`);
-      expect(window.handoffs.registerFirstMessageHandoff(input)).toBe(true);
-      window.handoffs.useInitialChatHandoffStore.getState().consume(input);
-    }
-    // The last one's tombstone stands; the commits after the others took
-    // theirs. The window never listed again.
-    const last = recordKey(HANDOFFS, `${USER}\x1fepic-39`);
-    expect(main.read(last)).toBe("null");
-    expect(main.read(recordKey(HANDOFFS, `${USER}\x1fepic-0`))).toBeNull();
-    await Promise.resolve();
-    expect(lists).toBe(0);
+    const previous = handoffFor("epic-reused", "action-previous");
+    expect(window.handoffs.registerInitialChatHandoff(previous)).toBe(true);
+    window.handoffs.useInitialChatHandoffStore.getState().consume(previous);
 
-    for (const epic of epics) {
-      expect(
-        window.handoffs.registerFirstMessageHandoff(
-          handoffFor(epic, `again-${epic}`),
-        ),
-      ).toBe(true);
-    }
-    expect(expectingTombstone).toEqual(new Set());
-    expect(main.read(last)).not.toBe("null");
+    const next = handoffFor("epic-reused", "action-next");
+    expect(window.handoffs.registerInitialChatHandoff(next)).toBe(true);
+    expect(stored(main, HANDOFFS, `${USER}\x1fepic-reused`)).toMatchObject({
+      clientActionId: "action-next",
+    });
   });
 
-  it("saves a first message where a replay brought back a removal, before the window hears the reload, and refuses a dispatch's one attempt there", async () => {
-    const first = await start(null, nodeUndeliveredSendsFs);
-    await first.close();
-    const ledger = join(first.directory, "import.json");
-    await writeFile(ledger, "{ not json");
-    const main = await start(first.directory, nodeUndeliveredSendsFs);
-    expect(main.service.clearFence()).toBeNull();
+  it("lets a second window replace a handoff after listing its tombstone", async () => {
+    const main = await start(null, nodeUndeliveredSendsFs);
     const writer = await openWindow(main, "w1");
-    main.hold("w1");
-    // Held in the journal: handed off and consumed twice.
-    for (const action of ["first", "still-held"]) {
-      const input = handoffFor("epic-replay", action);
-      expect(writer.handoffs.registerFirstMessageHandoff(input)).toBe(true);
-      writer.handoffs.useInitialChatHandoffStore.getState().consume(input);
-    }
-    const key = recordKey(HANDOFFS, `${USER}\x1fepic-replay`);
-    expect(main.read(key)).toBe("null");
-    await rm(ledger);
-    await main.service.flush();
-    expect(main.service.clearFence()).not.toBeNull();
-    expect(main.read(key)).toBe("null");
+    const previous = handoffFor("epic-reused", "action-previous");
+    expect(writer.handoffs.registerInitialChatHandoff(previous)).toBe(true);
+    const second = await openWindow(main, "w2");
 
-    // A dispatch's one attempt, from the list before the replay, is refused.
-    expect(
-      writer.handoffs.registerInitialChatHandoff(
-        handoffFor("epic-replay", "dispatched"),
-      ),
-    ).toBe(false);
-    expect(main.read(key)).toBe("null");
-    // A person's first message lists the replayed store and is saved.
-    expect(
-      writer.handoffs.registerFirstMessageHandoff(
-        handoffFor("epic-replay", "first-after-replay"),
-      ),
-    ).toBe(true);
-    expect(stored(main, HANDOFFS, `${USER}\x1fepic-replay`)).toMatchObject({
-      clientActionId: "first-after-replay",
-    });
-  });
-
-  it("keeps the handoff another window saves between a stale refusal and the refresh", async () => {
-    const main = await UndeliveredSendsTestMain.startKeeping(
-      null,
-      nodeUndeliveredSendsFs,
-      4,
+    writer.handoffs.useInitialChatHandoffStore.getState().consume(previous);
+    expect(main.read(recordKey(HANDOFFS, `${USER}\x1fepic-reused`))).toBe(
+      UNDELIVERED_SEND_TOMBSTONE,
     );
-    mains.push(main);
-    const other = await openWindow(main, "w1");
-    const bridgeFor = main.bridgeFor.bind(main);
-    const epicId = "existing-epic-with-concurrent-handoff";
-    let sawStale = false;
-    let savedSibling = false;
-    // Another window saves its first message for the epic just before this
-    // window lists the handoffs again.
-    vi.spyOn(main, "bridgeFor").mockImplementation((windowId) => {
-      const bridge = bridgeFor(windowId);
-      if (windowId !== "w2") return bridge;
-      return {
-        ...bridge,
-        call: (request) => {
-          if (
-            sawStale &&
-            !savedSibling &&
-            request.kind === "list" &&
-            request.name === HANDOFFS
-          ) {
-            savedSibling = true;
-            expect(
-              other.handoffs.registerFirstMessageHandoff(
-                handoffFor(epicId, "sibling-action"),
-              ),
-            ).toBe(true);
-          }
-          const answer = bridge.call(request);
-          if (answer.kind === "written" && answer.outcomes.includes("stale"))
-            sawStale = true;
-          return answer;
-        },
-      };
-    });
-    const contender = await openWindow(main, "w2");
-    main.hold("w2");
-    for (let index = 0; index < 8; index += 1) {
-      const input = handoffFor(`other-epic-${index}`, `action-${index}`);
-      expect(other.handoffs.registerInitialChatHandoff(input)).toBe(true);
-      other.handoffs.useInitialChatHandoffStore.getState().consume(input);
-    }
+    await second.handoffs.useInitialChatHandoffStore.persist.rehydrate();
 
-    expect(
-      contender.handoffs.registerFirstMessageHandoff(
-        handoffFor(epicId, "contender-action"),
-      ),
-    ).toBe(false);
-    expect(savedSibling).toBe(true);
-    expect(
-      z
-        .object({ clientActionId: z.string() })
-        .parse(
-          JSON.parse(
-            main.read(recordKey(HANDOFFS, `${USER}\x1f${epicId}`)) ?? "null",
-          ),
-        ).clientActionId,
-    ).toBe("sibling-action");
+    const replacement = handoffFor("epic-reused", "action-replacement");
+    expect(second.handoffs.registerInitialChatHandoff(replacement)).toBe(true);
+    expect(stored(main, HANDOFFS, `${USER}\x1fepic-reused`)).toMatchObject({
+      clientActionId: "action-replacement",
+    });
   });
 
   it("tells the writing window what its cap evicted, and every other window all it changed", async () => {

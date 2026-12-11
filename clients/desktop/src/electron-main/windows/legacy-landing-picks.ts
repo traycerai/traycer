@@ -15,10 +15,7 @@ type LegacyLandingWindows = Pick<
 >;
 
 export type LandingPreferenceWindows = LegacyLandingWindows &
-  Pick<
-    PerWindowState,
-    "onDurableLandingLineage" | "clearLandingDrafts" | "on" | "off"
-  >;
+  Pick<PerWindowState, "onDurableLandingLineage" | "clearLandingDrafts">;
 
 const RETRY_DELAY_MS = 250;
 

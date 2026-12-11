@@ -36,12 +36,19 @@ import {
   type ArtifactReadSpan,
   type ArtifactReadSpanResult,
 } from "@/lib/sandbox/artifact-serving/artifact-server";
+import { MAX_ASSET_BYTES } from "@traycer/protocol/host/asset-stream-schemas";
 import { FileArtifactViewer } from "@/components/epic-canvas/renderers/file-artifact-viewer";
+import {
+  documentAssetKindOf,
+  isPreviewableAssetPath,
+} from "@/lib/assets/image-extension-allowlist";
 import { createAppQueryClient } from "@/lib/query-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const DOCX_MEDIA_TYPE =
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const PPTX_MEDIA_TYPE =
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation";
 
 const mocks = vi.hoisted(() => ({
   downloadBlobToDevice: vi.fn<(blob: Blob, name: string) => Promise<void>>(),
@@ -85,7 +92,7 @@ const mocks = vi.hoisted(() => ({
   revokedUrls: [] as string[],
 }));
 
-// The three previews have their own tests; what the viewer owns is which one
+// The previews have their own tests; what the viewer owns is which one
 // it mounts and what blob URL it hands them.
 vi.mock("@/components/epic-canvas/image-preview/image-preview", () => ({
   DEFAULT_ANIMATION_MS: 1,
@@ -101,6 +108,11 @@ vi.mock("@/components/epic-canvas/pdf-preview/pdf-preview-lazy", () => ({
 vi.mock("@/components/epic-canvas/docx-preview/docx-preview-lazy", () => ({
   DocxPreviewLazy: (props: { readonly url: string }) => (
     <div data-testid="docx-preview" data-url={props.url} />
+  ),
+}));
+vi.mock("@/components/epic-canvas/pptx-preview/pptx-preview-lazy", () => ({
+  PptxPreviewLazy: (props: { readonly url: string }) => (
+    <div data-testid="pptx-preview" data-url={props.url} />
   ),
 }));
 // Media never reads the object into a Blob: the native shell streams it through
@@ -312,6 +324,13 @@ describe("<FileArtifactViewer />", () => {
     ["an image", "photo.png", "image/png", "image-preview"],
     ["a PDF", "report.pdf", "application/pdf", "pdf-preview"],
     ["a Word document", "notes.docx", DOCX_MEDIA_TYPE, "docx-preview"],
+    ["a presentation", "deck.pptx", PPTX_MEDIA_TYPE, "pptx-preview"],
+    [
+      "a presentation stored as octet-stream",
+      "deck.pptx",
+      "application/octet-stream",
+      "pptx-preview",
+    ],
   ])(
     "hands %s to its preview with the downloaded blob's URL",
     async (_label, name, mediaType, testId) => {
@@ -324,6 +343,67 @@ describe("<FileArtifactViewer />", () => {
       expect(preview.getAttribute("data-url")).toBe(mocks.createdUrls.at(-1));
     },
   );
+
+  it.each([
+    ["a presentation", "deck.pptx", PPTX_MEDIA_TYPE],
+    ["a PDF", "report.pdf", "application/pdf"],
+  ])(
+    "reads nothing of %s over the preview size cap and still offers Download",
+    async (_label, name, mediaType) => {
+      const { readSpan, requests } = servingSpan(textBytes("unused"));
+      const oversized: ArtifactObjectRef = {
+        sha256: "a".repeat(64),
+        byteLength: MAX_ASSET_BYTES + 1,
+        mediaType,
+        status: "published",
+      };
+
+      renderViewer(name, oversized, readSpan);
+
+      expect(
+        await screen.findByText(
+          "This file is too large to preview. Save it to open it.",
+        ),
+      ).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Download" })).toBeTruthy();
+      expect(screen.queryByTestId("pptx-preview")).toBeNull();
+      expect(screen.queryByTestId("pdf-preview")).toBeNull();
+      expect(requests).toEqual([]);
+    },
+  );
+
+  it("never shows a Retry button on an oversized presentation after a failed Download", async () => {
+    const failingReadSpan: ArtifactReadSpan = vi
+      .fn<ArtifactReadSpan>()
+      .mockRejectedValue(new Error("read failed"));
+    const oversized: ArtifactObjectRef = {
+      sha256: "b".repeat(64),
+      byteLength: MAX_ASSET_BYTES + 1,
+      mediaType: PPTX_MEDIA_TYPE,
+      status: "published",
+    };
+
+    renderViewer("huge.pptx", oversized, failingReadSpan);
+    expect(
+      await screen.findByText(
+        "This file is too large to preview. Save it to open it.",
+      ),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Download" }));
+
+    expect(
+      await screen.findByText("Couldn't save this file. Please retry."),
+    ).toBeTruthy();
+    expect(failingReadSpan).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Download" })).toBeTruthy();
+  });
+
+  it("keeps presentations out of the workspace asset gate", () => {
+    expect(isPreviewableAssetPath("deck.pptx")).toBe(false);
+    expect(documentAssetKindOf("deck.pptx")).toBeNull();
+  });
 
   it("reads only the preview window of a large text file and says the preview is cut", async () => {
     const bytes = new Uint8Array(300_000).fill(97);

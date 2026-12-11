@@ -14,101 +14,7 @@ import {
   asWindowsHostStopWorker,
   isWindowsHostStopWorker,
   retryWindowsHostStopClaim,
-  windowsHostStopHandoffMode,
-  type WindowsHandoffMode,
-  type WindowsHostAncestry,
 } from "../windows-host-stop-handoff";
-
-describe("windowsHostStopHandoffMode", () => {
-  const PLATFORMS: readonly NodeJS.Platform[] = [
-    "win32",
-    "linux",
-    "darwin",
-    "freebsd",
-  ];
-
-  const probes = (
-    ancestry: WindowsHostAncestry | null,
-    restrictedJob: boolean,
-  ) => ({
-    host: vi.fn(() => Promise.resolve(ancestry)),
-    job: vi.fn(() => Promise.resolve(restrictedJob)),
-  });
-
-  const ASKS_JOB: readonly WindowsHostAncestry[] = [
-    "slot-parent",
-    "unknown",
-    "none",
-  ];
-
-  // ancestry x restrictive job: true / false / the probe throws.
-  it.each<{
-    readonly ancestry: WindowsHostAncestry | null;
-    readonly job: "restricted" | "open" | "throws";
-    readonly mode: WindowsHandoffMode | null;
-  }>([
-    { ancestry: null, job: "restricted", mode: null },
-    { ancestry: null, job: "open", mode: null },
-    { ancestry: null, job: "throws", mode: null },
-    { ancestry: "direct", job: "restricted", mode: null },
-    { ancestry: "direct", job: "open", mode: null },
-    { ancestry: "direct", job: "throws", mode: null },
-    { ancestry: "indirect", job: "restricted", mode: "exit" },
-    { ancestry: "indirect", job: "open", mode: "exit" },
-    { ancestry: "indirect", job: "throws", mode: "exit" },
-    { ancestry: "slot-parent", job: "restricted", mode: "exit" },
-    { ancestry: "slot-parent", job: "open", mode: null },
-    { ancestry: "slot-parent", job: "throws", mode: null },
-    { ancestry: "unknown", job: "restricted", mode: "exit" },
-    { ancestry: "unknown", job: "open", mode: null },
-    { ancestry: "unknown", job: "throws", mode: null },
-    { ancestry: "none", job: "restricted", mode: "wait" },
-    { ancestry: "none", job: "open", mode: null },
-    { ancestry: "none", job: "throws", mode: null },
-  ])(
-    "on Windows with host ancestry $ancestry and a job that is $job: $mode",
-    async ({ ancestry, job, mode }) => {
-      const { host } = probes(ancestry, false);
-      const probe = vi.fn(() =>
-        job === "throws"
-          ? Promise.reject(new Error("PowerShell could not start"))
-          : Promise.resolve(job === "restricted"),
-      );
-
-      await expect(
-        windowsHostStopHandoffMode("win32", host, probe),
-      ).resolves.toBe(mode);
-      expect(probe).toHaveBeenCalledTimes(
-        ancestry !== null && ASKS_JOB.includes(ancestry) ? 1 : 0,
-      );
-    },
-  );
-
-  it.each(PLATFORMS.filter((platform) => platform !== "win32"))(
-    "on %s the answer is local whatever the probes would say, and nothing is probed",
-    async (platform) => {
-      const { host, job } = probes("indirect", true);
-
-      await expect(
-        windowsHostStopHandoffMode(platform, host, job),
-      ).resolves.toBeNull();
-      expect(host).not.toHaveBeenCalled();
-      expect(job).not.toHaveBeenCalled();
-    },
-  );
-
-  it("surfaces a failed host probe instead of reading it as 'neither'", async () => {
-    const failure = new Error("the process table could not be read");
-
-    await expect(
-      windowsHostStopHandoffMode(
-        "win32",
-        () => Promise.reject(failure),
-        () => Promise.resolve(false),
-      ),
-    ).rejects.toBe(failure);
-  });
-});
 
 describe("retryWindowsHostStopClaim", () => {
   type Answer = { readonly denied: boolean };
@@ -159,7 +65,7 @@ describe("retryWindowsHostStopClaim", () => {
     const { claim, asked } = scripted([GRANTED]);
 
     await expect(
-      asWindowsHostStopWorker("exit", () =>
+      asWindowsHostStopWorker(() =>
         retryWindowsHostStopClaim(claim, isDenied, discard),
       ),
     ).resolves.toBe(GRANTED);
@@ -170,7 +76,7 @@ describe("retryWindowsHostStopClaim", () => {
     const { claim, asked } = scripted([DENIED, DENIED, DENIED, GRANTED]);
 
     await expect(
-      asWindowsHostStopWorker("exit", () =>
+      asWindowsHostStopWorker(() =>
         retryWindowsHostStopClaim(claim, isDenied, discard),
       ),
     ).resolves.toBe(GRANTED);
@@ -181,7 +87,7 @@ describe("retryWindowsHostStopClaim", () => {
     const { claim, asked } = scripted([DENIED]);
 
     await expect(
-      asWindowsHostStopWorker("exit", () =>
+      asWindowsHostStopWorker(() =>
         retryWindowsHostStopClaim(claim, isDenied, discard),
       ),
     ).resolves.toBe(DENIED);
@@ -193,17 +99,6 @@ describe("retryWindowsHostStopClaim", () => {
     expect(asked).toHaveLength(SETTLE_MS / 500);
   });
 
-  it("in a waiting worker, a denied claim is final: the foreground is still in its own terminal", async () => {
-    const { claim, asked } = scripted([DENIED, GRANTED]);
-
-    await expect(
-      asWindowsHostStopWorker("wait", () =>
-        retryWindowsHostStopClaim(claim, isDenied, discard),
-      ),
-    ).resolves.toBe(DENIED);
-    expect(asked).toHaveLength(1);
-  });
-
   it("keeps a denial when a subsequent claim fails", async () => {
     const claim = vi
       .fn<() => Promise<Answer>>()
@@ -211,7 +106,7 @@ describe("retryWindowsHostStopClaim", () => {
       .mockRejectedValueOnce(new Error("host disconnected"));
 
     await expect(
-      asWindowsHostStopWorker("exit", () =>
+      asWindowsHostStopWorker(() =>
         retryWindowsHostStopClaim(claim, isDenied, discard),
       ),
     ).resolves.toBe(DENIED);
@@ -227,7 +122,7 @@ describe("retryWindowsHostStopClaim", () => {
       .mockResolvedValueOnce(DENIED)
       .mockRejectedValueOnce(failure);
     await expect(
-      asWindowsHostStopWorker("exit", () =>
+      asWindowsHostStopWorker(() =>
         retryWindowsHostStopClaim(claim, isDenied, discard),
       ),
     ).rejects.toBe(failure);
@@ -239,7 +134,7 @@ describe("retryWindowsHostStopClaim", () => {
     let asked = 0;
 
     await expect(
-      asWindowsHostStopWorker("exit", () =>
+      asWindowsHostStopWorker(() =>
         retryWindowsHostStopClaim(
           () => {
             asked += 1;
@@ -261,7 +156,7 @@ describe("retryWindowsHostStopClaim", () => {
         return DENIED;
       });
     await expect(
-      asWindowsHostStopWorker("exit", () =>
+      asWindowsHostStopWorker(() =>
         retryWindowsHostStopClaim(claim, isDenied, discard),
       ),
     ).resolves.toBe(DENIED);
@@ -277,7 +172,7 @@ describe("retryWindowsHostStopClaim", () => {
         return DENIED;
       });
     await expect(
-      asWindowsHostStopWorker("exit", () =>
+      asWindowsHostStopWorker(() =>
         retryWindowsHostStopClaim(claim, isDenied, discard),
       ),
     ).resolves.toBe(DENIED);
@@ -296,7 +191,7 @@ describe("retryWindowsHostStopClaim", () => {
         return GRANTED;
       });
     await expect(
-      asWindowsHostStopWorker("exit", () =>
+      asWindowsHostStopWorker(() =>
         retryWindowsHostStopClaim(claim, isDenied, release),
       ),
     ).resolves.toBe(DENIED);
@@ -316,7 +211,7 @@ describe("retryWindowsHostStopClaim", () => {
       });
     const release = vi.fn(async () => false);
     await expect(
-      asWindowsHostStopWorker("exit", () =>
+      asWindowsHostStopWorker(() =>
         retryWindowsHostStopClaim(claim, isDenied, release),
       ),
     ).resolves.toBe(terminal);
@@ -326,7 +221,7 @@ describe("retryWindowsHostStopClaim", () => {
     const inside = scripted([DENIED]);
     const outside = scripted([DENIED]);
 
-    const worker = asWindowsHostStopWorker("exit", () =>
+    const worker = asWindowsHostStopWorker(() =>
       retryWindowsHostStopClaim(inside.claim, isDenied, discard),
     );
     const plain = retryWindowsHostStopClaim(outside.claim, isDenied, discard);
@@ -339,10 +234,9 @@ describe("retryWindowsHostStopClaim", () => {
 });
 
 describe("isWindowsHostStopWorker", () => {
-  it("is true only inside the worker's scope, in either mode", async () => {
+  it("is true only inside the worker's scope", async () => {
     expect(isWindowsHostStopWorker()).toBe(false);
-    expect(asWindowsHostStopWorker("exit", isWindowsHostStopWorker)).toBe(true);
-    expect(asWindowsHostStopWorker("wait", isWindowsHostStopWorker)).toBe(true);
+    expect(asWindowsHostStopWorker(isWindowsHostStopWorker)).toBe(true);
     expect(isWindowsHostStopWorker()).toBe(false);
   });
 });

@@ -1,5 +1,5 @@
 /**
- * `currentPageAmong` / `scrollTopForPage` (docx-page-position.ts): pure
+ * `currentPageAmong` / `scrollTopForPage` (document-page-position.ts): pure
  * geometry so the Word viewer's page tracking is testable without a real
  * layout engine. `currentPageAmong` follows pdf.js's own rule - the current
  * page sticks while it stays fully visible, otherwise the largest visible
@@ -12,7 +12,7 @@ import {
   currentPageAmong,
   scrollTopForPage,
   type VerticalExtent,
-} from "../docx-page-position";
+} from "../document-page-position";
 
 const VIEWPORT: VerticalExtent = { top: 0, bottom: 1000 };
 

@@ -294,7 +294,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
-  registerFirstMessageHandoff,
+  registerInitialChatHandoff,
   type RegisterInitialChatHandoffInput,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
@@ -572,7 +572,7 @@ function registerModalFirstMessage(handoff: ModalFirstMessageHandoff) {
     hostId === null || userId === null || draftDeliveries === undefined
       ? null
       : { hostId, accountId: userId, epicId, chatId };
-  const saved = registerFirstMessageHandoff(handoff);
+  const saved = registerInitialChatHandoff(handoff);
   const registered =
     saved &&
     trackDesktopChatDraftSend(scope, messageId, draftDeliveries, handoff);

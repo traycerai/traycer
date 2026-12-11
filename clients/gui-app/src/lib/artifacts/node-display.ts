@@ -121,9 +121,9 @@ export const EPIC_NODE_ICONS: Readonly<Record<EpicNodeKind, LucideIcon>> = {
 
 /**
  * A file artifact's glyph names the viewer it opens in, so a video reads as
- * playable before it is opened. PDF, Word and text keep the plain file: the
- * lined page is already the spec's glyph. A file whose viewer is not known
- * keeps `EPIC_NODE_ICONS.file`.
+ * playable before it is opened. PDF, Word, PowerPoint and text keep the plain
+ * file: the lined page is already the spec's glyph. A file whose viewer is not
+ * known keeps `EPIC_NODE_ICONS.file`.
  */
 export const FILE_ARTIFACT_VIEWER_ICONS: Readonly<
   Record<ArtifactFileViewer, LucideIcon>
@@ -133,6 +133,7 @@ export const FILE_ARTIFACT_VIEWER_ICONS: Readonly<
   image: FileImage,
   pdf: File,
   docx: File,
+  pptx: File,
   text: File,
 };
 

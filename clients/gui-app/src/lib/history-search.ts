@@ -88,6 +88,13 @@ export type HistorySearchPatch = Partial<
   readonly sortExplicit?: boolean;
 };
 
+export function isHistoryPath(pathname: string): boolean {
+  return pathname === "/epics" || pathname === "/epics/";
+}
+
+/** Delay before flushing typed `/epics` search queries into the URL and server request. */
+export const HISTORY_SEARCH_DEBOUNCE_MS = 250;
+
 export const DEFAULT_HISTORY_SEARCH: HistorySearchState = {
   labelNames: [],
   labelMode: "any",
