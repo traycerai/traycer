@@ -1391,7 +1391,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     }
   });
 
-  it("declines the legacy email bucket on cold upgrade after an offline desktop sign-out", async () => {
+  it("imports the legacy email bucket for a distinct account on cold upgrade after offline sign-out", async () => {
     const { createCredentialsMutationStore } =
       await import("@traycer/protocol/config/credentials-mutation");
     const path = credentialsPath();
@@ -1439,6 +1439,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     );
     const fixture = await registerAccountRetirement(makeStore(), null, {
       seedPicks: false,
+      readAccountRetirements: false,
     });
     try {
       fixture.session.set({
@@ -1471,8 +1472,14 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       );
       expect(loaded).toMatchObject({
         kind: "loaded",
-        records: { [fixture.key]: { value: null } },
-        retiredEmailKeys: expect.arrayContaining([fixture.key]),
+        records: {
+          [fixture.key]: {
+            value: {
+              version: 1,
+              state: { harness: "legacy A's settings" },
+            },
+          },
+        },
       });
     } finally {
       await fixture.dispose();
