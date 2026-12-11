@@ -832,6 +832,8 @@ function approvalLineSearchText(
 function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
   // A stamped setup card paints live setup state and is `data-find-skip`.
   if (segment.sandboxSetupProposal !== undefined) return [];
+  // The proposal card paints the catalogue name and is `data-find-skip`.
+  if (segment.connectorProposal !== undefined) return [];
   // So does a question card (`data-find-skip`): it folds and pages its fields.
   if (segment.request !== undefined) return [];
   // The sandbox card paints live state from the app's list, never the call's
