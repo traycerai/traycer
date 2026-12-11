@@ -148,26 +148,6 @@ export function OrderingDetail(props: {
   );
 }
 
-/**
- * The "how many filters are on" count that rides the corner of a view-menu
- * trigger, capped at `9+` so a wide count cannot stretch the icon button.
- *
- * `aria-hidden`: the trigger's own label already spells the count out, and a
- * screen reader reading a bare digit beside it would say the number twice.
- * Renders nothing at zero, so an unfiltered trigger is a plain icon.
- */
-export function ViewMenuBadge(props: { readonly filterCount: number }) {
-  if (props.filterCount <= 0) return null;
-  return (
-    <span
-      aria-hidden
-      className="pointer-events-none absolute -right-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-foreground px-0.5 text-micro leading-none font-semibold text-background ring-1 ring-background"
-    >
-      {props.filterCount > 9 ? "9+" : String(props.filterCount)}
-    </span>
-  );
-}
-
 /** Archive visibility: which of unarchived / archived / all chats to render. */
 export function ChatShowDetail(props: {
   readonly archiveVisibility: ChatArchiveVisibility;

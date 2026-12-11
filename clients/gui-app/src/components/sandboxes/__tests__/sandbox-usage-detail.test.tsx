@@ -427,6 +427,7 @@ describe("sandbox usage resource subscriptions", () => {
     await screen.findByText("Loading running processes…");
     expect(fake.streams).toHaveLength(1);
     const first = fake.streams[0];
+    act(() => first.options.callbacks.onConnectionStatus("open", null));
     act(() => first.options.callbacks.onSnapshot(emptyProjection));
     expect(screen.getByText("No tracked processes.")).toBeDefined();
     act(() => first.options.callbacks.onConnectionStatus("reconnecting", null));
@@ -1101,6 +1102,7 @@ describe("sandbox usage resource subscriptions", () => {
     mountUsage("a", false, "task");
     await waitFor(() => expect(fake.streams).toHaveLength(1));
     const first = fake.streams[0];
+    act(() => first.options.callbacks.onConnectionStatus("open", null));
     act(() => first.options.callbacks.onSnapshot(emptyProjection));
     expect(screen.getByText("No tracked processes.")).toBeDefined();
     act(() => first.options.callbacks.onConnectionStatus("reconnecting", null));

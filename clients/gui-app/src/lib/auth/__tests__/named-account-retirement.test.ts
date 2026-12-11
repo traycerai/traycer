@@ -8,6 +8,7 @@ import {
   AUTH_ERROR_SIGN_IN_FAILED,
   type AuthService,
 } from "@/lib/auth/auth-service";
+import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { worktreeIntentStagingKey } from "@/lib/persist";
 import { ACCOUNT_PREFERENCE_KEYS } from "@/lib/persist/routed-preference-keys";
 import {
@@ -298,13 +299,21 @@ async function openWindow(
   authSession: WindowAuthSession,
 ): Promise<OpenedWindow> {
   vi.resetModules();
-  const slot: { service: AuthService | null } = { service: null };
+  const slot: {
+    service: AuthService | null;
+    directory: HostDirectoryService | null;
+  } = { service: null, directory: null };
   vi.doMock("@/lib/host", () => ({
     useAuthService: () => {
       if (slot.service === null) {
         throw new Error("auth service is not ready");
       }
       return slot.service;
+    },
+    useHostDirectory: () => {
+      if (slot.directory === null)
+        throw new Error("host directory is not ready");
+      return slot.directory;
     },
   }));
   vi.doMock("@/providers/windows-bridge-context", () => ({
@@ -316,8 +325,23 @@ async function openWindow(
   const edge = await import("@/providers/account-preference-edge");
   const surface = await import("@/stores/host/surface-host-selection-store");
   const windows = await import("@/providers/windows-bridge-auth-session");
+  const { QueryClient, QueryClientProvider } =
+    await import("@tanstack/react-query");
+  const { createAuthBoundHostDirectory } =
+    await import("@/lib/host/auth-bound-host-directory");
   const service = new authModule.AuthService({ runnerHost: host });
   slot.service = service;
+  const directory = createAuthBoundHostDirectory({
+    auth: service,
+    runnerHost: host,
+    remoteFetcher: null,
+    localHostIdSeeder: () => Promise.resolve(null),
+    onRegistryPollTick: null,
+  });
+  slot.directory = directory;
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   await service.start();
   await storage.openDesktopPreferences(preferenceBridge);
   const stopEdge = edge.startAccountPreferenceEdge({
@@ -326,9 +350,13 @@ async function openWindow(
   let view: { unmount(): void } | null = null;
   act(() => {
     view = render(
-      createElement(windows.WindowsBridgeAuthSessionBridge, {
-        children: createElement("div"),
-      }),
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(windows.WindowsBridgeAuthSessionBridge, {
+          children: createElement("div"),
+        }),
+      ),
     );
   });
   await act(async () => {
@@ -343,6 +371,8 @@ async function openWindow(
     unmount: () => {
       stopEdge();
       view?.unmount();
+      directory.dispose();
+      queryClient.clear();
       service.dispose();
     },
   };
