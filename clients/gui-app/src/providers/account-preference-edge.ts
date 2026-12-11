@@ -1,9 +1,7 @@
-import { accountBucketHash } from "@traycer-clients/shared/auth/account-bucket-hash";
 import {
   composerHarnessMemoryKey,
   composerRunSettingsKey,
   githubMentionFiltersKey,
-  scopedPersistKey,
   surfaceHostSelectionKey,
   worktreeIntentMemoryKey,
   worktreeIntentStagingKey,
@@ -290,40 +288,6 @@ function discardRetiredLocalBuckets(
       });
     }
   });
-}
-
-/** A receipt names the same local buckets without making an auth transition. */
-export function releaseRetiredAccountByHash(hash: string): void {
-  const bound = boundAccountPreferences();
-  const profile = useAuthStore.getState().profile;
-  if (bound !== null && accountBucketHash(bound.accountId) === hash) {
-    discardRetiredLocalBuckets(bound.accountId, bound.legacyEmail);
-    return;
-  }
-  if (profile !== null && accountBucketHash(profile.userId) === hash) {
-    discardRetiredLocalBuckets(profile.userId, profile.email);
-    return;
-  }
-  // An account no window is on: its old staging bucket still names it.
-  const prefix = scopedPersistKey("worktree-intent-staging", "");
-  try {
-    const storage = window.localStorage;
-    for (let index = 0; index < storage.length; index += 1) {
-      const key = storage.key(index);
-      if (key === null || !key.startsWith(prefix)) continue;
-      const id = key.slice(prefix.length);
-      if (id === "anon" || accountBucketHash(id) !== hash) continue;
-      discardRetiredLocalBuckets(id, null);
-      return;
-    }
-  } catch (error) {
-    console.error(
-      "[preferences] could not find the retired account's buckets",
-      {
-        error,
-      },
-    );
-  }
 }
 
 /**
