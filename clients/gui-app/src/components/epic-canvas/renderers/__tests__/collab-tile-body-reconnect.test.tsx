@@ -1028,7 +1028,9 @@ function handoverClient(
   hostId: string,
   onCreate: ((request: CreateCommentThreadRequest) => void) | undefined,
   reply: Promise<CreateCommentThreadResponse> | undefined,
+  userId: string | undefined,
 ): HostClient<HostRpcRegistry> {
+  const requesterUserId = userId ?? TEST_USER_ID;
   const entry = { ...mockLocalHostEntry, hostId };
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -1056,8 +1058,8 @@ function handoverClient(
       origin: "renderer",
       bearerToken: "tok-test",
       identity: {
-        userId: TEST_USER_ID,
-        username: TEST_USER_ID,
+        userId: requesterUserId,
+        username: requesterUserId,
         providerHandle: null,
       },
     }),
@@ -1400,6 +1402,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         submitted.push(request);
       },
       reply,
+      undefined,
     );
     fixture.mountDraftPopover = true;
     await outgoing.announceEpoch("editor");
@@ -1408,7 +1411,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         {tileElement(
           outgoing.handle,
           COMMENT_NODE_A,
-          handoverClient(from, undefined, undefined),
+          handoverClient(from, undefined, undefined, undefined),
         )}
       </QueryClientProvider>,
     );
@@ -1512,6 +1515,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
       (request) => {
         submitted.push(request);
       },
+      undefined,
       undefined,
     );
     fixture.mountDraftPopover = true;
@@ -2324,7 +2328,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         {tileElement(
           rig.handle,
           COMMENT_NODE_A,
-          handoverClient("pool-html", undefined, undefined),
+          handoverClient("pool-html", undefined, undefined, undefined),
         )}
       </QueryClientProvider>,
     );
@@ -2438,7 +2442,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
           {tileElement(
             rig.handle,
             COMMENT_NODE_A,
-            handoverClient("pool-real-hook", undefined, undefined),
+            handoverClient("pool-real-hook", undefined, undefined, undefined),
           )}
         </QueryClientProvider>,
       );
@@ -2698,15 +2702,25 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
             "epic.fetchArtifactAttachment": { major: 1, minor: 1 },
           });
         imageOperations.prepareBytes.mockReset();
-        // The session is the one the image's owner finds in the registry once
-        // its tile is gone: same epic, same account, stamped with its client.
+        // Keep the session client addressable from the registered handle after
+        // the editor tile closes.
         const rig = createBodyRig(new Map([[NODE_A.id, seed]]), TEST_USER_ID);
         installTestOwedBodyWorkOwner(rig.handle);
         opened.push(rig.handle);
         await rig.announceEpoch("editor");
         const queryClient = createAppQueryClient();
-        const clientA = handoverClient("server-a", undefined, undefined);
-        const clientB = handoverClient("server-b", undefined, undefined);
+        const clientA = handoverClient(
+          "server-a",
+          undefined,
+          undefined,
+          undefined,
+        );
+        const clientB = handoverClient(
+          "server-b",
+          undefined,
+          undefined,
+          undefined,
+        );
         const registry = getOpenEpicRegistry();
         const controller = getEpicSessionController();
         const notifications = new Set<() => void>();
@@ -2781,8 +2795,8 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         };
         const endMove = (): void => setReconnecting(rig, false);
         // The move, with no tile left to re-render: only the session changes.
-        const moveSession = (): void => {
-          handleHostClients.set(rig.handle, clientB);
+        const moveSession = (client: HostClient<HostRpcRegistry>): void => {
+          handleHostClients.set(rig.handle, client);
           setReconnecting(rig, true);
           setReconnecting(rig, false);
           for (const notify of notifications) notify();
@@ -2790,13 +2804,13 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         const notifyController = (): void => {
           for (const notify of notifications) notify();
         };
-        const pasteImage = (): void => {
-          const image = new File([tinyPng], "shot.png", {
-            type: "image/png",
-          });
+        const pasteImages = (files: ReadonlyArray<File>): void => {
           fireEvent.paste(screen.getByTestId("editor-content"), {
-            clipboardData: clipboard({}, [image]),
+            clipboardData: clipboard({}, files),
           });
+        };
+        const pasteImage = (): void => {
+          pasteImages([new File([tinyPng], "shot.png", { type: "image/png" })]);
         };
         return {
           rig,
@@ -2811,6 +2825,9 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
           moveSession,
           notifyController,
           pasteImage,
+          pasteImages,
+          holdTask,
+          subscribe,
         };
       }
 
@@ -3023,7 +3040,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         expect(images(m.editor)).toHaveLength(1);
 
         m.view.unmount();
-        m.moveSession();
+        m.moveSession(m.clientB);
         oldFinish.reject(new Error("connection lost"));
 
         await waitFor(() =>
@@ -3036,6 +3053,83 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         );
         expect(sessionImages(m)).toHaveLength(1);
         expect(reportableErrorToast).not.toHaveBeenCalled();
+      });
+
+      it("finishes both accepted files after one paste when the tile closes", async () => {
+        const m = await mountMovable(plainSeed());
+        const oldFinishes = [
+          Promise.withResolvers<unknown>(),
+          Promise.withResolvers<unknown>(),
+        ];
+        let oldFinishCount = 0;
+        imageOperations.commit.mockImplementation((client: unknown) => {
+          if (client === m.clientA)
+            return oldFinishes[oldFinishCount++].promise;
+          return Promise.resolve({ committed: true });
+        });
+        m.pasteImages([
+          new File([tinyPng], "first.png", { type: "image/png" }),
+          new File([tinyPng], "second.png", { type: "image/png" }),
+        ]);
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledTimes(2),
+        );
+        m.view.unmount();
+        for (const finish of oldFinishes)
+          finish.reject(new Error("connection lost"));
+        await waitFor(() => expect(m.subscribe).toHaveBeenCalledTimes(1));
+        m.moveSession(m.clientB);
+
+        await waitFor(() =>
+          expect(
+            imageOperations.commit.mock.calls.filter(
+              ([client]) => client === m.clientB,
+            ),
+          ).toHaveLength(2),
+        );
+        expect(sessionImages(m)).toHaveLength(2);
+        expect(m.holdTask).toHaveBeenCalledTimes(1);
+        expect(m.subscribe).toHaveBeenCalledTimes(1);
+      });
+
+      it("does not send the image to a successor after sign-in changes", async () => {
+        const m = await mountMovable(plainSeed());
+        const oldFinish = Promise.withResolvers<unknown>();
+        const released = vi.fn();
+        m.holdTask.mockReturnValue(released);
+        const otherAccount = handoverClient(
+          "server-b",
+          undefined,
+          undefined,
+          "other-account",
+        );
+        imageOperations.commit.mockImplementation((client: unknown) =>
+          client === m.clientA
+            ? oldFinish.promise
+            : Promise.resolve({ committed: true }),
+        );
+        m.pasteImage();
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledTimes(1),
+        );
+        m.view.unmount();
+        useAuthStore.getState().setSignedIn(
+          {
+            userId: "other-account",
+            userName: "Other account",
+            email: "other@example.test",
+          },
+          { userId: "other-account", username: "other-account" },
+          [],
+        );
+        m.moveSession(otherAccount);
+        oldFinish.reject(new Error("connection lost"));
+        await waitFor(() => expect(released).toHaveBeenCalledTimes(1));
+
+        expect(imageOperations.prepareBytes.mock.calls).toHaveLength(1);
+        expect(imageOperations.commit.mock.calls).toHaveLength(1);
+        expect(imageOperations.prepareBytes.mock.calls[0][0]).toBe(m.clientA);
+        expect(imageOperations.commit.mock.calls[0][0]).toBe(m.clientA);
       });
 
       it("retries a closed tile's read-only Finish after the same session reconnects", async () => {
@@ -3106,7 +3200,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         );
         m.view.unmount();
         release();
-        m.moveSession();
+        m.moveSession(m.clientB);
         heldCommit.resolve({ status: "unknown-operation" });
         return m;
       }
@@ -3219,7 +3313,12 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
       "images/original.png",
     );
     const rig = rigUnderTestWithSeeds(new Map([[NODE_A.id, hostSeed]]));
-    const client = handoverClient("pool-textless", undefined, undefined);
+    const client = handoverClient(
+      "pool-textless",
+      undefined,
+      undefined,
+      undefined,
+    );
     await rig.announceEpoch("editor");
     const view = render(
       <QueryClientProvider client={createAppQueryClient()}>

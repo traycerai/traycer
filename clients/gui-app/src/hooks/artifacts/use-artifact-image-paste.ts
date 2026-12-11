@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import { Fragment, type Node as EditorNode } from "@tiptap/pm/model";
 import type { Editor } from "@tiptap/core";
 import type { Transaction } from "@tiptap/pm/state";
 import { Mapping } from "@tiptap/pm/transform";
@@ -64,6 +65,7 @@ interface PreparedArtifactImage {
   readonly bytes: Uint8Array;
   abortPending: boolean;
   inserted?: InsertedArtifactImage;
+  standaloneNode?: EditorNode;
   releaseSettlement?: () => void;
 }
 
@@ -92,16 +94,22 @@ function artifactImageElements(
 }
 
 /**
- * Removes every image showing `src`. `src` depends only on the bytes, so
- * these are every copy of one picture, and none of them renders unless the
- * server holds those bytes. Returns the elements removed.
+ * Removes matching images from this fragment. A supplied Yjs position
+ * restricts rollback to the insertion it identifies.
  */
 function removeArtifactImagesAt(
   fragment: Y.XmlFragment,
   src: string,
+  insertedOnly: Y.RelativePosition | undefined,
 ): Y.XmlElement[] {
   const removed: Y.XmlElement[] = [];
+  const own =
+    insertedOnly &&
+    fragment.doc &&
+    Y.createAbsolutePositionFromRelativePosition(insertedOnly, fragment.doc)
+      ?.type;
   for (const image of artifactImageElements(fragment)) {
+    if (insertedOnly && image !== own) continue;
     if (image.getAttribute("src") !== src) continue;
     const parent = image.parent;
     if (!(parent instanceof Y.XmlFragment || parent instanceof Y.XmlElement))
@@ -115,7 +123,7 @@ function removeArtifactImagesAt(
 }
 
 /** Whether a server holds an image's bytes for its artifact. */
-type AttachmentPresence = "present" | "missing" | "unknown";
+type AttachmentPresence = "present" | "missing" | "forbidden" | "unknown";
 
 /**
  * Asks `client`'s server for the bytes at the image's hash in its artifact.
@@ -147,7 +155,9 @@ async function attachmentPresence(
       (version.major > 1 || version.minor >= 1)
       ? "missing"
       : "unknown";
-  } catch {
+  } catch (error) {
+    if (error instanceof HostRpcError && error.code === "FORBIDDEN")
+      return "forbidden";
     return "unknown";
   }
 }
@@ -264,16 +274,14 @@ function forgetImageRestoration(undo: Y.UndoManager, id: Y.ID): void {
 }
 
 /**
- * Rolls back a refused image by the refusal rule: when the server may hold
- * its bytes, every image at its `src` renders and nothing goes; otherwise
- * every image at its `src` is removed from the body the editor shows now,
- * whichever document or element holds them, or from the body it entered
- * when that editor is gone.
+ * A definite missing attachment affects every node at its hash. When the
+ * read itself was forbidden, only the node this paste inserted can go.
  */
 function removeArtifactImage(
   editor: Editor | null,
   image: PreparedArtifactImage,
   heldFragment: Y.XmlFragment | null,
+  presence: "forbidden" | "missing",
 ): void {
   const inserted = image.inserted;
 
@@ -285,12 +293,17 @@ function removeArtifactImage(
     inserted?.fragment ??
     null;
   if (fragment === null) {
-    if (shown !== null) removeFromEditor(shown, image.src);
+    if (shown !== null) removeFromEditor(shown, image, presence);
     return;
   }
   let removed: Y.XmlElement[] = [];
   rollbackAdmittedBodyWrite(() => {
-    removed = removeArtifactImagesAt(fragment, image.src);
+    if (presence === "missing" || inserted)
+      removed = removeArtifactImagesAt(
+        fragment,
+        image.src,
+        presence === "forbidden" ? inserted?.position : undefined,
+      );
   });
   forgetRefusedImages(fragment.doc, inserted, removed);
 }
@@ -327,11 +340,19 @@ function forgetRefusedImages(
     for (const id of ids) forgetImageRestoration(undo, id);
 }
 
-/** Removes every image at `src` from an editor with no collaborative body. */
-function removeFromEditor(editor: Editor, src: string): void {
+/** The same rollback for an editor with no collaborative body. */
+function removeFromEditor(
+  editor: Editor,
+  image: PreparedArtifactImage,
+  presence: "missing" | "forbidden",
+): void {
   const positions: number[] = [];
   editor.state.doc.descendants((node, pos) => {
-    if (node.type.name === "image" && node.attrs.src === src)
+    if (
+      node.type.name === "image" &&
+      node.attrs.src === image.src &&
+      (presence === "missing" || node === image.standaloneNode)
+    )
       positions.push(pos);
     return true;
   });
@@ -371,29 +392,28 @@ function insertImages(
     fragment === null
       ? new Set<Y.XmlElement>()
       : new Set(artifactImageElements(fragment));
-  const imageContent = images.map((image) => ({
-    type: "image",
-    attrs: {
+  const imageContent = images.map((image) => {
+    const node = editor.schema.nodes.image.create({
       src: image.src,
       alt: image.alt,
       attachmentHash: image.attachmentHash,
       mediaType: image.mediaType,
-    },
-  }));
+    });
+    if (fragment === null) image.standaloneNode = node;
+    return node;
+  });
   const selectionParent = editor.state.selection.$from.parent;
   const replacesEmptyTextblock =
     editor.state.selection.empty &&
     selectionParent.isTextblock &&
     selectionParent.content.size === 0;
+  if (replacesEmptyTextblock)
+    imageContent.push(editor.schema.nodes.paragraph.create());
   const inserted = insertWithImageSettlement(editor, images, () =>
     editor
       .chain()
       .focus()
-      .insertContent(
-        replacesEmptyTextblock
-          ? [...imageContent, { type: "paragraph" }]
-          : imageContent,
-      )
+      .insertContent(Fragment.fromArray(imageContent))
       .run(),
   );
   if (inserted && fragment !== null) {
@@ -501,80 +521,105 @@ export function useArtifactImagePaste(
           return new Error("The artifact was deleted.");
         return null;
       };
-      const retry = async <T>(
-        signedIn: PasteSignIn,
+      const retry = async <Item, T>(
+        items: readonly Item[],
         signal: AbortSignal | null,
-        attempt: (client: NonNullable<ArtifactImageClient>) => Promise<T>,
+        attempt: (
+          client: NonNullable<ArtifactImageClient>,
+          item: Item,
+        ) => Promise<T>,
         {
+          signedIn,
           beforeWait,
           onRefusal,
         }: {
-          beforeWait: () => void;
-          onRefusal: (error: Error, client: ArtifactImageClient) => Promise<T>;
+          signedIn: PasteSignIn;
+          beforeWait: (pending: ReadonlySet<Item>) => void;
+          onRefusal: (
+            error: Error,
+            client: ArtifactImageClient,
+            item: Item,
+          ) => Promise<T>;
         },
-      ): Promise<T> => {
+      ): Promise<T[]> => {
+        const pending = new Set(items);
+        const answers: T[] = [];
+        let unsubscribe: (() => void) | undefined;
+        let wake: (() => void) | undefined;
         let delay = 2_000;
         const ended = () =>
           !signedIn(currentClient()) || accessRefusal() !== null;
-        for (;;) {
-          signal?.throwIfAborted();
-          const client = currentClient();
-          if (!signedIn(client))
-            throw new DOMException("Sign-in ended", "AbortError");
-          const refusal = accessRefusal();
-          if (refusal !== null) return onRefusal(refusal, client);
-          let mayRetry = () => ready() || ended();
-          let backoff: number | undefined;
-          if (client !== null && ready()) {
-            const epoch = admission.current.epoch;
-            const handle = registry.peek(epicId);
-            const moved = () =>
-              client !== currentClient() ||
-              handle !== registry.peek(epicId) ||
-              (mounted.current &&
-                (epoch !== admission.current.epoch ||
-                  !live.current.canInsert()));
-            let answer: { value: T } | undefined;
-            try {
-              answer = { value: await attempt(client) };
-            } catch (error) {
-              if (!moved() && refusesPicture(error)) {
-                answer = { value: await onRefusal(error, client) };
-              } else if (!moved()) {
+        try {
+          while (pending.size) {
+            signal?.throwIfAborted();
+            const client = currentClient();
+            if (!signedIn(client))
+              throw new DOMException("Sign-in ended", "AbortError");
+            const refusal = accessRefusal();
+            if (refusal !== null)
+              return await Promise.all(
+                [...pending].map((item) => onRefusal(refusal, client, item)),
+              );
+            let mayRetry = () => ready() || ended();
+            let backoff: number | undefined;
+            if (client !== null && ready()) {
+              const epoch = admission.current.epoch;
+              const handle = registry.peek(epicId);
+              const moved = () =>
+                client !== currentClient() ||
+                handle !== registry.peek(epicId) ||
+                (mounted.current &&
+                  (epoch !== admission.current.epoch ||
+                    !live.current.canInsert()));
+              await Promise.all(
+                [...pending].map(async (item) => {
+                  let answer: T;
+                  try {
+                    answer = await attempt(client, item);
+                  } catch (error) {
+                    if (moved() || !refusesPicture(error)) return;
+                    answer = await onRefusal(error, client, item);
+                  }
+                  if (moved()) return;
+                  answers.push(answer);
+                  pending.delete(item);
+                }),
+              );
+              if (!pending.size) break;
+              if (!moved()) {
                 mayRetry = () => moved() || ended();
                 backoff = delay;
                 delay = Math.min(delay * 2, 300_000);
               }
             }
-            if (answer && !moved()) return answer.value;
+            beforeWait(pending);
+            // A mounted tile forwards readiness changes. After it closes,
+            // the controller publishes the requester installed on the successor.
+            await new Promise<void>((resolve) => {
+              let timer: number | undefined;
+              const done = () => {
+                readinessWaiters.current.delete(check);
+                wake = undefined;
+                window.clearTimeout(timer);
+                signal?.removeEventListener("abort", done);
+                resolve();
+              };
+              const check = () => {
+                if (mayRetry() || signal?.aborted) done();
+                else if (signal === null && !mounted.current && !unsubscribe)
+                  unsubscribe = controller.subscribe(() => wake?.());
+              };
+              wake = check;
+              readinessWaiters.current.add(check);
+              signal?.addEventListener("abort", done);
+              if (backoff !== undefined)
+                timer = window.setTimeout(done, backoff);
+              check();
+            });
           }
-          beforeWait();
-          // A mounted tile forwards readiness changes. After it closes,
-          // the controller publishes the requester installed on the successor.
-          await new Promise<void>((resolve) => {
-            let stop: (() => void) | undefined;
-            let timer: number | undefined;
-            const done = () => {
-              readinessWaiters.current.delete(check);
-              stop?.();
-              window.clearTimeout(timer);
-              signal?.removeEventListener("abort", done);
-              resolve();
-            };
-            const check = () => {
-              if (mayRetry() || signal?.aborted) done();
-              else if (
-                signal === null &&
-                !mounted.current &&
-                stop === undefined
-              )
-                stop = controller.subscribe(check);
-            };
-            readinessWaiters.current.add(check);
-            signal?.addEventListener("abort", done);
-            if (backoff !== undefined) timer = window.setTimeout(done, backoff);
-            check();
-          });
+          return answers;
+        } finally {
+          unsubscribe?.();
         }
       };
 
@@ -585,8 +630,8 @@ export function useArtifactImagePaste(
         signedIn: PasteSignIn,
       ) => {
         let prepared: PreparedArtifactImage | null = null;
-        return retry(
-          signedIn,
+        const [result] = await retry(
+          [bytes],
           signal,
           async (client) => {
             const response = await prepareBytes(client, bytes);
@@ -601,6 +646,7 @@ export function useArtifactImagePaste(
             return prepared;
           },
           {
+            signedIn,
             beforeWait: () => {
               if (prepared !== null) void abortImage(prepared).catch(() => {});
               prepared = null;
@@ -608,28 +654,34 @@ export function useArtifactImagePaste(
             onRefusal: (error) => Promise.reject(error),
           },
         );
+        return result;
       };
 
-      const settle = async (image: PreparedArtifactImage) => {
+      const settle = async (images: readonly PreparedArtifactImage[]) => {
+        if (images.length === 0) return;
         const releaseTask = controller.holdOwedWrite(epicId);
-        const finishWait = () => {
+        const finishWait = (image: PreparedArtifactImage) => {
           releaseImageSettlement(image);
           void abortImage(image).catch(() => {});
         };
-        const presence = (client: NonNullable<ArtifactImageClient>) =>
+        const presence = (
+          client: NonNullable<ArtifactImageClient>,
+          image: PreparedArtifactImage,
+        ) =>
           attachmentPresence(client, epicId, artifactId, image.attachmentHash);
-        const refuse = async (error: Error, client: ArtifactImageClient) => {
+        const refuse = async (
+          error: Error,
+          client: ArtifactImageClient,
+          image: PreparedArtifactImage,
+        ) => {
           const handle = registry.peek(epicId);
           const stillHere = () =>
             client === currentClient() &&
             handle === registry.peek(epicId) &&
             image.signedIn(client);
           if (!stillHere()) return;
-          if (
-            client !== null &&
-            (await presence(client)) === "missing" &&
-            stillHere()
-          ) {
+          const bytes = client && (await presence(client, image));
+          if ((bytes === "forbidden" || bytes === "missing") && stillHere()) {
             const body =
               handle === null
                 ? null
@@ -643,6 +695,7 @@ export function useArtifactImagePaste(
                     mounted.current ? live.current.editor : null,
                     image,
                     body?.fragment ?? null,
+                    bytes,
                   );
                 return Promise.resolve();
               });
@@ -663,9 +716,9 @@ export function useArtifactImagePaste(
         };
         try {
           await retry(
-            image.signedIn,
+            images,
             null,
-            async (client) => {
+            async (client, image) => {
               if (client !== image.client || !image.abortPending) {
                 const next = await prepareBytes(client, image.bytes);
                 image.client = client;
@@ -712,7 +765,7 @@ export function useArtifactImagePaste(
                     image.signedIn(client) &&
                     client.getRequestContextUserId() !== null &&
                     authorizesCloudCapability(useAuthStore.getState().status) &&
-                    (await presence(client)) === "present"
+                    (await presence(client, image)) === "present"
                   )
                     return;
                 }
@@ -721,10 +774,17 @@ export function useArtifactImagePaste(
                 body?.release();
               }
             },
-            { beforeWait: finishWait, onRefusal: refuse },
+            {
+              signedIn: images[0].signedIn,
+              beforeWait: (pending) => {
+                images.forEach(releaseImageSettlement);
+                pending.forEach(finishWait);
+              },
+              onRefusal: refuse,
+            },
           );
         } finally {
-          finishWait();
+          images.forEach(finishWait);
           releaseTask();
         }
       };
@@ -781,7 +841,7 @@ export function useArtifactImagePaste(
         onSettled: async (accepted, converted) => {
           const inserted = new Set(accepted);
           await Promise.allSettled([
-            ...accepted.map(settle),
+            settle(accepted),
             ...converted
               .filter((image) => !inserted.has(image))
               .map(abortImage),

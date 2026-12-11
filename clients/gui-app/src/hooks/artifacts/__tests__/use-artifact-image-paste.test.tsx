@@ -1259,6 +1259,19 @@ describe("useArtifactImagePaste", () => {
     editor.destroy();
   });
 
+  it("removes only the new copy when both Finish and the attachment read are forbidden", async () => {
+    const editor = editorWithEarlierCopy();
+    const [earlier] = fragmentImageElements(editorFragment(editor));
+    serveAttachment(imageRefusal(), NEGOTIATED_1_1);
+    const { answer } = pasteWithHeldCommit(editor);
+    await waitFor(() => expect(commit).toHaveBeenCalledTimes(1));
+    expect(countImages(editor)).toBe(2);
+    answer.reject(imageRefusal());
+    await waitFor(() => expect(reportableErrorToast).toHaveBeenCalledTimes(1));
+    expect(fragmentImageElements(editorFragment(editor))).toEqual([earlier]);
+    editor.destroy();
+  });
+
   it("a refused first commit removes the image's replacement when the same document replaced its element with an equal one before the refusal landed", async () => {
     const editor = makeEditor();
     const fragment = editorFragment(editor);
@@ -1318,6 +1331,7 @@ describe("useArtifactImagePaste", () => {
 
   it.each([
     ["absent", ATTACHMENT_MISSING, 0],
+    ["forbidden", imageRefusal(), 1],
     ["present", { ok: true, bytesBase64: "AQID", mediaType: "image/png" }, 2],
   ] as const)(
     "with no collaborative body a refused first commit removes every image node at its src only when the attachment is %s",
