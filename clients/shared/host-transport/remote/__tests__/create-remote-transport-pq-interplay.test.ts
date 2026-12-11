@@ -1005,6 +1005,33 @@ describe("a leg already under way when its session is superseded", () => {
     ]);
   });
 
+  it("dials no superseded leg when a withdrawn session's listener frees a dial slot", async () => {
+    const gate = await holdTheGate();
+    const durable: TransportInput = {
+      ...gated("superseded-batch", gate.factory),
+      streamRegistry: cursorStreamRegistry,
+    };
+    const listening = await queueLeg(durable);
+    await queueLeg({
+      ...durable,
+      auth: { revalidateForReconnect: () => Promise.resolve("rejected") },
+    });
+    let frees = 0;
+    listening.session
+      .subscribe("cursor.subscribe", { cursor: null })
+      .onStatusChange(() => {
+        frees += 1;
+        gate.freeOneSlot();
+      });
+    expect(frees).toBe(0);
+
+    openTransport({ ...durable, relayAttachUrl: SECOND_ROUTE });
+    await advanceSettling(5);
+
+    expect(frees).toBeGreaterThan(0);
+    expect(gate.built).toEqual([]);
+  });
+
   it("superseding two keep-warm sessions together dials neither's queued leg", async () => {
     const gate = await holdTheGate();
     const durable = gated("lingering", gate.factory);
