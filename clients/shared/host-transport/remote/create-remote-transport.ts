@@ -234,6 +234,14 @@ export interface CreateRemoteTransportOptions<
    * inferred from `auth`.
    */
   readonly proactiveWakeEligible: boolean;
+  /**
+   * Read when a dial failure is logged. Not part of the session cache key:
+   * the first acquirer builds the session, and the callback reads the
+   * current initiator rather than the one that happened to construct it.
+   */
+  readonly dialInitiator?: () => string;
+  /** See {@link dialInitiator}. Same live-read rule for the directory verdict. */
+  readonly directoryVerdict?: () => string;
 }
 
 export interface RemoteHostTransport<
@@ -642,6 +650,8 @@ export function createRemoteHostTransport<
         // verdict; a composition that should not make silence claims (a
         // host-to-host dialer) passes `null` at its own constructor.
         livenessProbe: HOST_STATUS_LIVENESS_PROBE,
+        dialInitiator: options.dialInitiator,
+        directoryVerdict: options.directoryVerdict,
       });
       const stopRenewals = options.hostTokens.subscribe((change) => {
         if (
@@ -720,6 +730,10 @@ export interface CreatePoolTransportOptions<
    * shared session sets it for every consumer.
    */
   readonly readsTaskUnavailable: boolean;
+  /** See {@link CreateRemoteTransportOptions.dialInitiator}. */
+  readonly dialInitiator?: () => string;
+  /** See {@link CreateRemoteTransportOptions.directoryVerdict}. */
+  readonly directoryVerdict?: () => string;
 }
 
 /**
@@ -797,6 +811,8 @@ export function createPoolHostTransport<
         // `host.status` is one of the two floor methods the pool serves
         // genuinely, so the silence verdict works exactly as on a host.
         livenessProbe: HOST_STATUS_LIVENESS_PROBE,
+        dialInitiator: options.dialInitiator,
+        directoryVerdict: options.directoryVerdict,
       }),
   );
   return {

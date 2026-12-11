@@ -129,6 +129,11 @@ const anyRowListeners = new Set<() => void>();
 let source: HostConnectionRegistrySource | null = null;
 let sourceSubscriptions: Disposable[] = [];
 
+/** Whether a directory source is installed. A presence test, not a row. */
+export function hostConnectionRegistryHasSource(): boolean {
+  return source !== null;
+}
+
 /**
  * Installs the window's source. Called by `HostRuntime.start()`; calling it
  * again replaces the previous wiring (the HMR / re-mount case) without

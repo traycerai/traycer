@@ -58,6 +58,12 @@ import {
 import { draftKindIsHostBound } from "./draft-portability";
 import { cloudDraftIdentityKey } from "./cloud-draft-identity";
 import {
+  cancelAllQueuedCloudDraftReads,
+  cancelQueuedCloudDraftHeads,
+  resetCloudDraftReadAdmissionForTests,
+  setCloudDraftActiveDraftReader,
+} from "./cloud-draft-read-admission";
+import {
   forgetCloudDraftPayloadUnsupportedHost,
   rebindCloudDraftImageClientForHost,
   cloudDraftImageSourcesRecorded,
@@ -259,6 +265,10 @@ export function captureDraftMirrorApplyLifetime(): () => boolean {
   const lifetime = draftMirrorAccountLifetime;
   return () => draftMirrorAccountLifetime === lifetime;
 }
+
+setCloudDraftActiveDraftReader(
+  () => useLandingDraftStore.getState().activeDraftId ?? null,
+);
 
 export function subscribeDraftMirrorStopped(listener: () => void): () => void {
   const unsubscribe = subscribeDraftMirrorSessions(listener);
@@ -2351,6 +2361,7 @@ useAuthStore.subscribe((state, previous) => {
   const previousAccountId = previous.contextMetadata?.userId ?? null;
   if (accountId === previousAccountId) return;
   draftMirrorAccountLifetime += 1;
+  cancelAllQueuedCloudDraftReads();
   if (!landingDraftsUseDesktopProjection()) return;
   // Preserve reading claims until their own effect cleans up. Expiring
   // them here would let an old cleanup abandon a fresh reader of that head.
@@ -2453,6 +2464,10 @@ export function resetDraftMirrorCoordinatorForTests(): void {
   retiredStashIdsThisSession.clear();
   resetDraftBlobTransportForTests();
   resetCloudDraftImageRecoveryForTests();
+  resetCloudDraftReadAdmissionForTests();
+  setCloudDraftActiveDraftReader(
+    () => useLandingDraftStore.getState().activeDraftId ?? null,
+  );
   notifyCloudScopeListeners();
   notifySessionListeners();
   // Re-bind production listeners. Tests that install their own must not
@@ -3070,6 +3085,22 @@ export function beginCloudDraftHeadRead(summary: CloudChatSummary): void {
     mirrorId: null,
     imageHashes: [],
   });
+  cancelQueuedCloudDraftHeads({
+    identityKey: key,
+    exceptHeadSha256: summary.headSha256,
+  });
+}
+
+/**
+ * Whether `summary` lists an older head than the row's record. A queued read
+ * of that listing must not start.
+ */
+export function cloudDraftListingSuperseded(
+  summary: CloudChatSummary,
+): boolean {
+  const record = cloudDraftHeads.get(cloudDraftIdentityKey(summary));
+  if (record === undefined) return false;
+  return listingIsOlderThanRecord(record, summary);
 }
 
 /**
