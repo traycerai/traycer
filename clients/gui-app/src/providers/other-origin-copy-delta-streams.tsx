@@ -1,6 +1,16 @@
-import { useEffect, useSyncExternalStore, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { acquireHostConnection } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  hasReadyRemoteSession,
+  subscribeRemoteSessionReadiness,
+} from "@traycer-clients/shared/host-transport/remote/index";
+import { noteDialInitiator } from "@traycer-clients/shared/host-transport/remote/dial-initiator";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { HOST_NOTIFICATIONS_FEED_COPY_DELTA_MINOR } from "@traycer/protocol/host/notifications/contracts";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
@@ -14,6 +24,12 @@ import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
 import { signInRecoveryForStream } from "@/lib/host/stream-presents-sign-in";
 import { useStreamMethodSchemaVersionFor } from "@/lib/host/stream-runtime-context";
 import { remoteAwareOwnerIdentityKey } from "@/lib/host/transport-key";
+import {
+  holdsOtherOriginDial,
+  releaseOtherOriginDial,
+  subscribeOtherOriginDialAdmission,
+  tryAcquireOtherOriginDial,
+} from "@/providers/other-origin-feed-admission";
 import {
   selectCloudLaneServing,
   useCloudNotificationsStore,
@@ -143,9 +159,25 @@ function OtherOriginCopyDeltaStream(props: {
       isOriginStreamNotServed(ownerIdentity),
     () => false,
   );
+  const sessionReady = useSyncExternalStore(
+    subscribeRemoteSessionReadiness,
+    () => hasReadyRemoteSession(hostId),
+    () => false,
+  );
+  const wantsFeed =
+    client !== null &&
+    ownerIdentity !== null &&
+    mayOfferCopyDelta &&
+    !notServed;
+  const dialPermitted = useOtherOriginDialPermit(
+    hostId,
+    wantsFeed,
+    sessionReady,
+  );
   const authService = useAuthService();
   useEffect(() => {
     if (
+      !dialPermitted ||
       client === null ||
       ownerIdentity === null ||
       !mayOfferCopyDelta ||
@@ -153,6 +185,7 @@ function OtherOriginCopyDeltaStream(props: {
     ) {
       return undefined;
     }
+    noteDialInitiator(hostId, "other-origin-copy-delta");
     const connection = acquireHostConnection(hostId);
     const dispose = openHostNotificationsStream(
       connection.reconnect,
@@ -181,6 +214,7 @@ function OtherOriginCopyDeltaStream(props: {
       connection.release();
     };
   }, [
+    dialPermitted,
     client,
     ownerIdentity,
     mayOfferCopyDelta,
@@ -189,6 +223,44 @@ function OtherOriginCopyDeltaStream(props: {
     authService,
   ]);
   return null;
+}
+
+/**
+ * Ready sessions are permitted at once and do not take a dial slot.
+ * A feed that still has to dial takes one of the feed slots and waits
+ * for a release when they are full.
+ *
+ * The slot set is the permit. Reading it through the store, and taking
+ * it in a layout effect, means a grant is visible to the stream effect
+ * of the same commit: a session that was ready and then is not keeps its
+ * stream when a slot is free, and drops it when the slots are full.
+ */
+function useOtherOriginDialPermit(
+  hostId: string,
+  wantsFeed: boolean,
+  sessionReady: boolean,
+): boolean {
+  const holding = useSyncExternalStore(
+    subscribeOtherOriginDialAdmission,
+    () => holdsOtherOriginDial(hostId),
+    () => false,
+  );
+  useLayoutEffect(() => {
+    if (!wantsFeed || sessionReady) {
+      releaseOtherOriginDial(hostId);
+      return undefined;
+    }
+    const take = (): void => {
+      tryAcquireOtherOriginDial(hostId);
+    };
+    take();
+    const unsubscribe = subscribeOtherOriginDialAdmission(take);
+    return () => {
+      unsubscribe();
+      releaseOtherOriginDial(hostId);
+    };
+  }, [hostId, wantsFeed, sessionReady]);
+  return wantsFeed && (sessionReady || holding);
 }
 
 /** `feed.subscribe` is not known to fall below `@1.9`, the minor that

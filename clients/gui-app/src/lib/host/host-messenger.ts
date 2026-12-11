@@ -54,6 +54,7 @@ import { DEFAULT_DIAL_TIMEOUT_MS } from "@traycer-clients/shared/host-transport/
 import { createWhatwgStreamWebSocketFactory } from "@traycer-clients/shared/host-transport/whatwg-stream-ws-factory";
 import { createWhatwgWebSocketFactory } from "@traycer-clients/shared/host-transport/whatwg-ws-factory";
 import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
+import { dialTraceFor } from "@/lib/host/dial-trace";
 import { appServerClock } from "@/lib/clock/app-server-clock";
 import { getGuiClientIdentity } from "@/lib/host/client-identity";
 import {
@@ -198,6 +199,7 @@ export function buildRawHostMessengerForTarget<
       proactiveWakeEligible: true,
       // Same as the stream builder: whichever builds the session sets it.
       readsTaskUnavailable: true,
+      ...dialTraceFor(params.target.hostId, "pool"),
     });
     if (poolTransport === null) return null;
     return {
@@ -261,6 +263,7 @@ export function buildRawHostMessengerForTarget<
       // reconnect replay could double-execute. Messenger-only bindings are in
       // fact a case the process-wide sweep exists to reach.
       proactiveWakeEligible: true,
+      ...dialTraceFor(params.target.hostId, "host-messenger"),
     });
     if (remoteTransport === null) return null;
     return {

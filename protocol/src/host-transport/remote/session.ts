@@ -124,7 +124,7 @@ import {
   SESSION_LIVENESS_PROBE_TIMEOUT_MS,
   SESSION_SILENCE_TIMEOUT_MS,
 } from "./config";
-import { DialFailureLog } from "./dial-failure-log";
+import { DialFailureLog, mintDialSessionInstance } from "./dial-failure-log";
 import { resolveUnavailableMethodDegrade } from "./unavailable-method-degrade";
 import {
   CURRENT_MUX_VERSION,
@@ -624,6 +624,16 @@ interface SessionCommonOptions<
    * host rather than the transport layer alone).
    */
   readonly livenessProbe: SessionLivenessProbe | null;
+  /**
+   * Who asked for this dial, read when a failure is logged. Absent prints
+   * `unspecified`. Not part of the failure dedup key.
+   */
+  readonly dialInitiator?: () => string;
+  /**
+   * Directory verdict for this computer, read when a failure is logged.
+   * Absent prints `unknown`. Not part of the failure dedup key.
+   */
+  readonly directoryVerdict?: () => string;
 }
 
 /** A session to a host reached through the relay, over a Noise channel. */
@@ -1749,6 +1759,7 @@ export class RemoteSession<
       rpcSplit.optionalManifest,
     );
     this.clientIdentity = toClientHandshakeIdentity(options.clientIdentity);
+    const sessionInstance = mintDialSessionInstance();
     this.dialFailures = new DialFailureLog({
       label:
         this.dial.kind === "pool"
@@ -1761,6 +1772,11 @@ export class RemoteSession<
       // renderer console output into `traycer-desktop.log`.
       warn: (message) => console.warn(message),
       info: (message) => console.info(message),
+      attribution: () => ({
+        initiator: this.options.dialInitiator?.() ?? "unspecified",
+        directoryVerdict: this.options.directoryVerdict?.() ?? "unknown",
+        sessionInstance,
+      }),
     });
   }
 

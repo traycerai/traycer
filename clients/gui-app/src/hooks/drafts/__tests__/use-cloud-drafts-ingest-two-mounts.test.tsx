@@ -4,6 +4,7 @@ import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { DraftHeadReaderRecord } from "@traycer/protocol/persistence/draft/schemas";
 import { DRAFT_HEAD_DIALECT } from "@traycer/protocol/persistence/draft/version";
 import type { CloudDraftReadOutcome } from "@/lib/drafts/cloud-draft-reader";
+import { CLOUD_DRAFT_READ_ADMISSION_LIMIT } from "@/lib/drafts/cloud-draft-read-admission";
 import {
   cloudDraftHeadReading,
   cloudDraftHeadSettled,
@@ -695,10 +696,21 @@ describe("useCloudDraftsIngest across mounts, on the real coordinator", () => {
     await flushMicrotasks();
     await nextTick();
 
-    // The reads in flight were abandoned by the torn-down runs and read once
-    // more by the new runs: each head was resolved twice over its lifetime (the
-    // abandoned read plus one fresh read), never once more per mount.
-    expect(readMock.pending).toHaveLength(heads.length * 2);
+    // The torn-down reads are still on the wire, so they keep their
+    // admission slots. A fresh read starts only in a slot those leave.
+    const freshWhileAbandoned = Math.max(
+      0,
+      CLOUD_DRAFT_READ_ADMISSION_LIMIT - heads.length,
+    );
+    expect(readMock.pending).toHaveLength(heads.length + freshWhileAbandoned);
+
+    // Settling the abandoned reads installs nothing and frees the slots.
+    // Each head is then read once more, never once more per mount.
+    for (const head of heads) {
+      readsFor(head.identity.chatId)[0].resolve({ kind: "ok", record: HEAD });
+    }
+    await flushMicrotasks();
+    await nextTick();
     for (const head of heads) {
       expect(readsFor(head.identity.chatId)).toHaveLength(2);
       expect(cloudDraftHeadReading(head)).toBe(true);
@@ -706,9 +718,6 @@ describe("useCloudDraftsIngest across mounts, on the real coordinator", () => {
 
     // The fresh reads decide the heads; the abandoned ones install nothing
     // and add no read.
-    for (const head of heads) {
-      readsFor(head.identity.chatId)[0].resolve({ kind: "ok", record: HEAD });
-    }
     await afterInstalls();
     expect(landingIds()).toEqual([]);
     for (const head of heads) {

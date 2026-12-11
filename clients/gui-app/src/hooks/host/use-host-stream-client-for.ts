@@ -69,6 +69,7 @@ import {
 } from "@/stores/auth/auth-store";
 import { getHostBindingSnapshot, useHostBinding } from "@/lib/host/runtime";
 import { confirmRowWhenHidden } from "@/lib/host/hidden-window-row-confirm";
+import { dialTraceFor } from "@/lib/host/dial-trace";
 import { useRequestContextUserId } from "@/hooks/host/use-request-context-user-id";
 import { onHostDoorRetry } from "@/lib/host/host-door-retry";
 import { processReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
@@ -314,6 +315,7 @@ function buildSharedSessionTransport(
       proactiveWakeEligible: params.proactiveWakeEligible,
       // The task card names what opens a task the cloud cannot.
       readsTaskUnavailable: true,
+      ...dialTraceFor(params.target.hostId, "pool"),
     });
     if (poolTransport === null) return null;
     if (params.autoStart) {
@@ -374,6 +376,7 @@ function buildSharedSessionTransport(
       clientIdentity: getGuiClientIdentity(),
       windowLineageId: getWindowLineageId,
       proactiveWakeEligible: params.proactiveWakeEligible,
+      ...dialTraceFor(params.target.hostId, "host-stream"),
     });
     if (remoteTransport === null) return null;
     if (params.autoStart) {

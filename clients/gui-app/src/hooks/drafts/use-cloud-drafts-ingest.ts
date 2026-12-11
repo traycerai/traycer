@@ -27,6 +27,7 @@ import {
   cloudDraftHeadKey,
   cloudDraftHeadReading,
   cloudDraftHeadSettled,
+  cloudDraftListingSuperseded,
   flushAbsentOwnCloudDrafts,
   ingestCloudDraftSummary,
   noteCloudDraftHeadHost,
@@ -39,6 +40,12 @@ import {
   subscribeDraftMirrorSessions,
   sweepAbsentCloudDraftMirrors,
 } from "@/lib/drafts/draft-mirror-coordinator";
+import { cloudDraftIdentityKey } from "@/lib/drafts/cloud-draft-identity";
+import {
+  claimCloudDraftTurn,
+  cloudDraftWorkPriority,
+  waitCloudDraftTurn,
+} from "@/lib/drafts/cloud-draft-read-admission";
 import { useCloudDraftsDirectory } from "./use-cloud-drafts-directory";
 
 /**
@@ -252,6 +259,101 @@ export function useCloudDraftsIngest(
       const settle = (): void => {
         unsettledKeys.delete(key);
       };
+      const failureLabel = {
+        read: "[cloud-drafts] head read failed",
+        apply: "[cloud-drafts] head apply failed",
+      } as const;
+      // Teardown owns the claim once the scope is gone. While this mount is
+      // still current, a drop has to release the claim taken before the
+      // queue: a newer head already replaced the record (the digest does not
+      // match, so this is a no-op), and a drop of this head would otherwise
+      // leave the row "reading" with nobody to finish it.
+      const dropCancelledClaim = (): void => {
+        if (!readIsCurrent()) return;
+        settle();
+        abandonCloudDraftHeadRead(summary, "released");
+      };
+      // The store is the only projection this row has on this device, so a
+      // failed read or apply is retried on the same bounded schedule; nothing
+      // else would re-run this effect. Out of attempts, give the claim back
+      // so a later run asks again. Abandoned, not merely released: a mount
+      // bound to another host reads it through its own pipe now. This
+      // mount's own wake is ignored (`exhaustedKeys`).
+      const failAttempt = (
+        attempt: number,
+        error: unknown,
+        phase: keyof typeof failureLabel,
+      ): void => {
+        if (!readIsCurrent()) return;
+        const nextAttempt = attempt + 1;
+        if (nextAttempt >= MAX_HEAD_READ_ATTEMPTS) {
+          settle();
+          exhaustedKeys.add(exhaustedKeyOf(summary));
+          abandonCloudDraftHeadRead(summary, "exhausted");
+          appLogger.warn(failureLabel[phase], {
+            attempts: nextAttempt,
+            error: describeLogError(error),
+          });
+          return;
+        }
+        const timer = setTimeout(
+          () => {
+            pendingTimers.delete(timer);
+            void attemptRead(nextAttempt);
+          },
+          HEAD_READ_RETRY_BASE_MS * 2 ** attempt,
+        );
+        pendingTimers.add(timer);
+      };
+      const finishAdmittedRead = async (
+        outcome: CloudDraftReadOutcome,
+        attempt: number,
+        readAdmission:
+          | { readonly readOwner: string | null }
+          | { readonly readIsCurrent: () => boolean },
+      ): Promise<void> => {
+        if (!readIsCurrent()) return;
+        // A SETTLED refusal - unpublished, corrupt, needs-newer-app - is
+        // settled in the coordinator rather than retried: it is terminal for
+        // THIS head, and a head that later publishes arrives under a new
+        // `headSha256`, so it lands in this loop under a new key. Without the
+        // record every later mount would resolve the same head again for the
+        // same answer - for an app older than the heads it is shown, the
+        // whole fan-out over again. One kind is NOT about the head: an
+        // ambiguous identity is the server's precedence among rows for the
+        // viewer, which can change under the same sha, so that claim is
+        // released and every mount asks again at its next directory
+        // delivery, this one included. Released, not abandoned: a mount
+        // woken now would ask the same precedence
+        // milliseconds later and spend its one ask on the same answer, and
+        // the change that resolves the precedence - a row of the viewer's
+        // published, retracted or re-owned - is itself a directory change,
+        // so the delivery that carries it is the right time to ask.
+        if (outcome.kind !== "ok") {
+          if (outcome.kind === "ambiguous-identity") {
+            releaseCloudDraftHeadRead(summary);
+          } else {
+            settleCloudDraftHeadWithoutApply(summary);
+          }
+          settle();
+          return;
+        }
+        const document = draftDocumentFromCloudHead(summary, outcome.record);
+        // The key stays unsettled through the apply, so a teardown that
+        // interrupts it still abandons the claim. Called from the read's own
+        // continuation, so this starts before that continuation yields.
+        try {
+          await ingestCloudDraftSummary({
+            hostId,
+            summary,
+            document,
+            ...readAdmission,
+          });
+          if (readMaySettle()) settle();
+        } catch (error: unknown) {
+          failAttempt(attempt, error, "apply");
+        }
+      };
       const attemptRead = async (attempt: number): Promise<void> => {
         if (!readIsCurrent()) return;
         // A retry runs on a timer, and the claim it is retrying may be gone
@@ -282,108 +384,42 @@ export function useCloudDraftsIngest(
           accountLifetime === null
             ? { readOwner: currentDraftBlobOwnerId() }
             : { readIsCurrent };
+        const turnInput = {
+          chatId: summary.identity.chatId,
+          identityKey: cloudDraftIdentityKey(summary),
+          headSha256: summary.headSha256,
+          hash: null,
+          priority: cloudDraftWorkPriority({
+            chatId: summary.identity.chatId,
+            hash: null,
+          }),
+          isCurrent: () =>
+            readIsCurrent() && !cloudDraftListingSuperseded(summary),
+        };
+        // A free slot is taken here, so the read below starts on this turn.
+        const turn =
+          claimCloudDraftTurn(turnInput) ??
+          (await waitCloudDraftTurn(turnInput));
+        if (turn.status === "cancelled") {
+          dropCancelledClaim();
+          return;
+        }
         let outcome: CloudDraftReadOutcome;
         try {
+          // Awaited directly so the result is applied on the read's own
+          // turn. A wrapper promise lets a remount abandon the claim first.
           outcome = await readCloudDraft({
             identity: summary.identity,
             port,
             sha256Hex: webCryptoSha256Hex,
           });
         } catch (error: unknown) {
-          // Teardown owns the claim once the scope is aborted - see above.
-          if (!readIsCurrent()) return;
-          const nextAttempt = attempt + 1;
-          if (nextAttempt >= MAX_HEAD_READ_ATTEMPTS) {
-            // Out of attempts. Give the claim back so a later run of this
-            // effect can ask again, rather than leaving the row hidden for
-            // good. Abandoned in the coordinator, not merely released: a
-            // mount bound to another host reads it through its own pipe now.
-            // This mount's own wake is ignored (`exhaustedKeys`).
-            settle();
-            exhaustedKeys.add(exhaustedKeyOf(summary));
-            abandonCloudDraftHeadRead(summary, "exhausted");
-            appLogger.warn("[cloud-drafts] head read failed", {
-              attempts: nextAttempt,
-              error: describeLogError(error),
-            });
-            return;
-          }
-          const timer = setTimeout(
-            () => {
-              pendingTimers.delete(timer);
-              void attemptRead(nextAttempt);
-            },
-            HEAD_READ_RETRY_BASE_MS * 2 ** attempt,
-          );
-          pendingTimers.add(timer);
+          turn.release();
+          failAttempt(attempt, error, "read");
           return;
         }
-        if (!readIsCurrent()) return;
-        // A SETTLED refusal - unpublished, corrupt, needs-newer-app - is
-        // settled in the coordinator rather than retried: it is terminal for
-        // THIS head, and a head that later publishes arrives under a new
-        // `headSha256`, so it lands in this loop under a new key. Without the
-        // record every later mount would resolve the same head again for the
-        // same answer - for an app older than the heads it is shown, the
-        // whole fan-out over again. One kind is NOT about the head: an
-        // ambiguous identity is the server's precedence among rows for the
-        // viewer, which can change under the same sha, so that claim is
-        // released and every mount asks again at its next directory
-        // delivery, this one included. Released, not abandoned: a mount
-        // woken now would ask the same precedence
-        // milliseconds later and spend its one ask on the same answer, and
-        // the change that resolves the precedence - a row of the viewer's
-        // published, retracted or re-owned - is itself a directory change,
-        // so the delivery that carries it is the right time to ask.
-        if (outcome.kind !== "ok") {
-          if (outcome.kind === "ambiguous-identity") {
-            releaseCloudDraftHeadRead(summary);
-          } else {
-            settleCloudDraftHeadWithoutApply(summary);
-          }
-          settle();
-          return;
-        }
-        const document = draftDocumentFromCloudHead(summary, outcome.record);
-        // The key stays unsettled through the apply, so a teardown that
-        // interrupts it still abandons the claim.
-        try {
-          await ingestCloudDraftSummary({
-            hostId,
-            summary,
-            document,
-            ...readAdmission,
-          });
-          if (readMaySettle()) settle();
-        } catch (error: unknown) {
-          // Re-read through the scope: the earlier check narrowed the
-          // property, and the await above may have torn the effect down.
-          if (!readIsCurrent()) return;
-          // The store is the only projection this row has on this device, so
-          // a failed apply (a blob read or write that threw) is retried on
-          // the same bounded schedule as a failed head read; nothing else
-          // would re-run this effect. Out of attempts, give the claim back so
-          // a later run asks again.
-          const nextAttempt = attempt + 1;
-          if (nextAttempt >= MAX_HEAD_READ_ATTEMPTS) {
-            settle();
-            exhaustedKeys.add(exhaustedKeyOf(summary));
-            abandonCloudDraftHeadRead(summary, "exhausted");
-            appLogger.warn("[cloud-drafts] head apply failed", {
-              attempts: nextAttempt,
-              error: describeLogError(error),
-            });
-            return;
-          }
-          const timer = setTimeout(
-            () => {
-              pendingTimers.delete(timer);
-              void attemptRead(nextAttempt);
-            },
-            HEAD_READ_RETRY_BASE_MS * 2 ** attempt,
-          );
-          pendingTimers.add(timer);
-        }
+        turn.release();
+        await finishAdmittedRead(outcome, attempt, readAdmission);
       };
       void attemptRead(0);
     };
