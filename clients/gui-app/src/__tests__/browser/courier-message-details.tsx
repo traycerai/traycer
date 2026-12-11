@@ -43,7 +43,8 @@ import "@/index.css";
  * of a bot's conversation with a full turn record behind it, so the line
  * under it carries the "Message details" button. `?bubble=person` draws the
  * person's own bubble instead, on the right edge, through the real
- * `UserMessageBody`.
+ * `UserMessageBody`. `?long=1` gives the bot's turn a profile label of sixty
+ * characters with no spaces.
  */
 const EPIC_ID = "message-details-epic";
 const HOST_ID = "message-details-host";
@@ -135,10 +136,17 @@ const SEGMENTS: ReadonlyArray<MessageSegment> = [
   },
 ];
 
+/** `?long=1` gives the turn a profile label too long for the card's row, with no spaces to wrap at. */
+const LONG_PROFILE_LABEL = "abcdefghij".repeat(6);
+const PROFILE_LABEL =
+  new URLSearchParams(window.location.search).get("long") === "1"
+    ? LONG_PROFILE_LABEL
+    : "Work profile";
+
 const META: AssistantTurnMeta = {
   provider: "claude",
   providerLabel: "Claude Code",
-  profileLabel: "Work profile",
+  profileLabel: PROFILE_LABEL,
   envCredentialVar: null,
   modelLabel: "Opus 5",
   reasoningEffort: "high",

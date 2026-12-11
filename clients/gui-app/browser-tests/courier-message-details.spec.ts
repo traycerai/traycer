@@ -13,6 +13,8 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 const SHOTS_DIR = process.env.MESSAGE_DETAILS_SHOTS_DIR;
 const LINE = '[data-testid="courier-bubble-line"]';
 const CARD = '[data-testid="courier-message-details"]';
+/** The profile label `?long=1` gives the bot's turn: sixty characters, no spaces. */
+const LONG_PROFILE_LABEL = "abcdefghij".repeat(6);
 /** The room a card keeps from each screen edge. */
 const EDGE_GUTTER_PX = 8;
 
@@ -52,8 +54,11 @@ async function reachButton(
   page: Page,
   profile: Profile,
   bubble: Bubble,
+  longLabel: boolean,
 ): Promise<Locator> {
-  await page.goto(`${fixture("courier-message-details")}?bubble=${bubble}`);
+  await page.goto(
+    `${fixture("courier-message-details")}?bubble=${bubble}${longLabel ? "&long=1" : ""}`,
+  );
   const text = page.getByText(BUBBLE_TEXT[bubble]);
   await expect(text).toBeVisible();
   if (profile.touch) {
@@ -71,8 +76,9 @@ async function openCard(
   page: Page,
   profile: Profile,
   bubble: Bubble,
+  longLabel: boolean,
 ): Promise<Locator> {
-  const button = await reachButton(page, profile, bubble);
+  const button = await reachButton(page, profile, bubble, longLabel);
   if (profile.touch) {
     await button.tap();
   } else {
@@ -97,7 +103,7 @@ for (const profile of PROFILES) {
       test(`the open card on the ${bubble}'s bubble keeps its gutter from every screen edge`, async ({
         page,
       }) => {
-        const card = await openCard(page, profile, bubble);
+        const card = await openCard(page, profile, bubble, false);
         if (SHOTS_DIR !== undefined && shotWanted(bubble, profile.width)) {
           await page.screenshot({
             path: `${SHOTS_DIR}/message-details-${bubble}-${String(profile.width)}.png`,
@@ -119,7 +125,7 @@ for (const profile of PROFILES) {
     test("Open in Detailed view stays visible inside the bot's card", async ({
       page,
     }) => {
-      const card = await openCard(page, profile, "bot");
+      const card = await openCard(page, profile, "bot", false);
 
       const open = card.getByRole("button", { name: "Open in Detailed view" });
       await expect(open).toBeVisible();
@@ -136,7 +142,7 @@ for (const profile of PROFILES) {
     test("opening the card does not move the bubble's line", async ({
       page,
     }) => {
-      const button = await reachButton(page, profile, "bot");
+      const button = await reachButton(page, profile, "bot", false);
       const before = await box(page.locator(LINE));
 
       if (profile.touch) {
@@ -151,16 +157,37 @@ for (const profile of PROFILES) {
     });
 
     test("the model's name in the card can be selected", async ({ page }) => {
-      const card = await openCard(page, profile, "bot");
+      const card = await openCard(page, profile, "bot", false);
 
-      const userSelect = await card
-        .getByText("Opus 5")
-        .evaluate((node) => getComputedStyle(node).userSelect);
-      expect(userSelect).not.toBe("none");
+      // A triple-click through the mouse, which a touch context still accepts
+      // in Playwright: a programmatic touch gesture does not select reliably.
+      await card.getByText("Opus 5").click({ clickCount: 3 });
+
+      const selected = await page.evaluate(
+        () => window.getSelection()?.toString() ?? "",
+      );
+      expect(selected).toContain("Opus 5");
+    });
+
+    test("a profile label too long for its row wraps inside the card", async ({
+      page,
+    }) => {
+      const card = await openCard(page, profile, "bot", true);
+
+      const scrollRegion = card.locator(":scope > div > div").first();
+      const overflow = await scrollRegion.evaluate((node) => ({
+        scrollWidth: node.scrollWidth,
+        clientWidth: node.clientWidth,
+      }));
+      expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth);
+      const value = await box(card.getByText(LONG_PROFILE_LABEL));
+      const outer = await box(card);
+      expect(value.x).toBeGreaterThanOrEqual(outer.x);
+      expect(value.x + value.width).toBeLessThanOrEqual(outer.x + outer.width);
     });
 
     test("Escape closes the card", async ({ page }) => {
-      await openCard(page, profile, "bot");
+      await openCard(page, profile, "bot", false);
 
       await page.keyboard.press("Escape");
 
@@ -170,7 +197,7 @@ for (const profile of PROFILES) {
     test("Escape gives focus back to the Message details button", async ({
       page,
     }) => {
-      await openCard(page, profile, "bot");
+      await openCard(page, profile, "bot", false);
 
       await page.keyboard.press("Escape");
 

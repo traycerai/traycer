@@ -427,18 +427,23 @@ describe("a bot's bubble Message details", () => {
     mountBubble({ scrollToBlock: vi.fn(), inTile: true });
     const card = await openCard();
 
+    const toggle = screen.getByTestId("courier-detailed-view-toggle");
+    const focused = new Promise<void>((resolve) => {
+      toggle.addEventListener(
+        "focus",
+        () => {
+          resolve();
+        },
+        { once: true },
+      );
+    });
+
     await userEvent.click(
       within(card).getByRole("button", { name: "Open in Detailed view" }),
     );
-    await new Promise<void>((resolve) => {
-      requestAnimationFrame(() => {
-        resolve();
-      });
-    });
+    await focused;
 
-    expect(document.activeElement).toBe(
-      screen.getByTestId("courier-detailed-view-toggle"),
-    );
+    expect(document.activeElement).toBe(toggle);
   });
 
   it("offers no way into the Detailed view where no chat tile provides one", async () => {
