@@ -20,6 +20,7 @@ import {
   EpicSessionHostClientContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   ROW_QUERY_HANDLERS,
@@ -62,7 +63,14 @@ const VIEW_TAB_ID = "teammate-unlabelled-tab";
 const TOP_ID = "teammate-unlabelled-top";
 const CHILD_COUNT = 46;
 const UNARCHIVED_CHILDREN = 2;
+const VIEWER_ID = "viewer-1";
 const NOW = Date.now();
+
+// The cloud chat list is asked only for a signed-in viewer.
+useAuthStore.setState({
+  status: "signed-in",
+  contextMetadata: { userId: VIEWER_ID, username: VIEWER_ID },
+});
 
 function theirRow(
   chatId: string,
