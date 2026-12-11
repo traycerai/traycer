@@ -5,6 +5,7 @@ import {
   describeVersionSkew,
   hostAppVersionFromDirectoryEntry,
   hostIsBehindClient,
+  hostIsNotBehindClient,
 } from "@/lib/host/version-skew-copy";
 
 const HOST_UPGRADE = {
@@ -166,5 +167,29 @@ describe("hostIsBehindClient", () => {
         clientAppVersion: "1.3.0",
       }),
     ).toBe(false);
+  });
+});
+
+describe("hostIsNotBehindClient", () => {
+  it.each([
+    ["the same version", "1.3.0", "1.3.0"],
+    ["a newer host", "1.4.0", "1.3.0"],
+  ])("is true for %s", (_what, hostAppVersion, clientAppVersion) => {
+    expect(hostIsNotBehindClient({ hostAppVersion, clientAppVersion })).toBe(
+      true,
+    );
+  });
+
+  it.each([
+    ["a host behind the client", "1.2.0", "1.3.0"],
+    ["an unparseable host version", "not-a-version", "1.3.0"],
+    ["an unparseable client version", "1.3.0", "not-a-version"],
+    ["no host version", null, "1.3.0"],
+    ["no client version", "1.3.0", null],
+    ["neither version", null, null],
+  ])("is false for %s", (_what, hostAppVersion, clientAppVersion) => {
+    expect(hostIsNotBehindClient({ hostAppVersion, clientAppVersion })).toBe(
+      false,
+    );
   });
 });
