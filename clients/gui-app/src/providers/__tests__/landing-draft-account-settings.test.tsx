@@ -663,6 +663,19 @@ describe("landing draft settings", () => {
         landingDrafts: [draft],
       });
     }
+    const sharedCleanupCompleted =
+      Promise.withResolvers<ReadonlyArray<string>>();
+    const clearSharedSources = windows.clearLegacyLandingSources.bind(windows);
+    vi.spyOn(windows, "clearLegacyLandingSources").mockImplementation(
+      async (sources) => {
+        const matchingWindows = [...sources.entries()]
+          .filter(([, rows]) => rows.some((row) => row.id === draft.id))
+          .map(([windowId]) => windowId);
+        await clearSharedSources(sources);
+        if (matchingWindows.length > 0)
+          sharedCleanupCompleted.resolve(matchingWindows);
+      },
+    );
     const first = createDesktopPerWindowProjectionBridge({
       update: (patch) => windows.update("window-1", patch),
     });
@@ -680,18 +693,14 @@ describe("landing draft settings", () => {
       );
       await switchAccount(main, ALICE);
       expect(await screen.findByText("terra low")).toBeTruthy();
-      await waitFor(async () => {
-        await first.flush();
-        expect(windows.get("window-1").landingDrafts[0].settings).toBeNull();
-      });
+      const cleanedWindows = await sharedCleanupCompleted.promise;
+      expect([...cleanedWindows].sort()).toEqual(["window-1", "window-2"]);
+      expect(windows.get("window-1").landingDrafts[0].settings).toBeNull();
+      expect(windows.get("window-2").landingDrafts[0].settings).toBeNull();
       await switchAccount(main, BOB);
 
       setLandingDraftDesktopProjectionBridge(second);
       act(() => applyLandingDraftDesktopProjection(windows.get("window-2")));
-      await waitFor(async () => {
-        await second.flush();
-        expect(windows.get("window-2").landingDrafts[0].settings).toBeNull();
-      });
       expect(screen.getByText("default")).toBeTruthy();
       expect(savedDraft(draft.id).content).toEqual(draft.content);
     } finally {
@@ -735,6 +744,18 @@ describe("landing draft settings", () => {
       const restarted = new DesktopStateStore({ filePath, logger });
       await restarted.load();
       const reopened = new PerWindowState(restarted);
+      const cleanupCompleted = Promise.withResolvers<void>();
+      const clearReopenedSources =
+        reopened.clearLegacyLandingSources.bind(reopened);
+      vi.spyOn(reopened, "clearLegacyLandingSources").mockImplementation(
+        async (sources) => {
+          const includesDraft = sources
+            .get("window-1")
+            ?.some((row) => row.id === draft.id);
+          await clearReopenedSources(sources);
+          if (includesDraft) cleanupCompleted.resolve();
+        },
+      );
       main.attachSavedLandingWindows(reopened, restarted);
       stoppedCopy.resolve("stale");
 
@@ -742,9 +763,8 @@ describe("landing draft settings", () => {
       expect(screen.getByText("default")).toBeTruthy();
       await switchAccount(main, ALICE);
       expect(await screen.findByText("terra low")).toBeTruthy();
-      await waitFor(() =>
-        expect(reopened.get("window-1").landingDrafts[0].settings).toBeNull(),
-      );
+      await cleanupCompleted.promise;
+      expect(reopened.get("window-1").landingDrafts[0].settings).toBeNull();
       await switchAccount(main, BOB);
       expect(screen.getByText("default")).toBeTruthy();
     } finally {
