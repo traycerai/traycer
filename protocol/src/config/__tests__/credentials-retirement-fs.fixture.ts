@@ -50,7 +50,13 @@ const retirementFault = vi.hoisted(() => ({
   uncodedFailure: null as "scan" | "stage" | null,
   reserveRelease: null as {
     lockPath: string;
+    released: () => void;
     complete: () => Promise<void>;
+  } | null,
+  reserveFillGate: null as {
+    credentialsPath: string;
+    enter: () => void;
+    wait: Promise<void>;
   } | null,
   reportMalformedAfterUnlink: false,
   onQuarantineUnlinked: null as (() => void) | null,
@@ -91,21 +97,70 @@ function faultRetirementWrite(step: RetirementIoStep): void {
   });
 }
 
-export async function awaitCredentialReserve(
-  paths: { readonly credentialsPath: string; readonly lockPath: string },
+export function gateCredentialsReserveFill(credentialsPath: string): {
+  readonly entered: Promise<void>;
+  readonly release: () => void;
+  readonly hasEntered: () => boolean;
+  readonly clear: () => void;
+} {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let hasEntered = false;
+  const gate = {
+    credentialsPath,
+    enter: () => {
+      hasEntered = true;
+      entered.resolve();
+    },
+    wait: release.promise,
+  };
+  retirementFault.reserveFillGate = gate;
+  return {
+    entered: entered.promise,
+    release: () => release.resolve(),
+    hasEntered: () => hasEntered,
+    clear: () => {
+      if (retirementFault.reserveFillGate === gate)
+        retirementFault.reserveFillGate = null;
+    },
+  };
+}
+
+export async function awaitCredentialsLockRelease(
+  paths: { readonly lockPath: string },
   write: () => Promise<void>,
 ): Promise<void> {
+  const released = Promise.withResolvers<void>();
+  retirementFault.reserveRelease = {
+    lockPath: paths.lockPath,
+    released: () => released.resolve(),
+    complete: async () => {},
+  };
+  try {
+    await write();
+    await released.promise;
+  } finally {
+    retirementFault.reserveRelease = null;
+  }
+}
+
+export async function awaitCredentialReserve<T>(
+  paths: { readonly credentialsPath: string; readonly lockPath: string },
+  write: () => Promise<T>,
+): Promise<T> {
   const ready = Promise.withResolvers<void>();
   retirementFault.reserveRelease = {
     lockPath: paths.lockPath,
+    released: () => {},
     complete: async () => {
       if (await isCredentialsReserveComplete(paths.credentialsPath))
         ready.resolve();
     },
   };
   try {
-    await write();
+    const result = await write();
     await ready.promise;
+    return result;
   } finally {
     retirementFault.reserveRelease = null;
   }
@@ -165,6 +220,19 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         });
       }
       const handle = await actual.open(...args);
+      const reserveGate = retirementFault.reserveFillGate;
+      if (
+        reserveGate !== null &&
+        path === `${reserveGate.credentialsPath}.reserve.0` &&
+        args[1] === "wx"
+      ) {
+        const sync = handle.sync.bind(handle);
+        vi.spyOn(handle, "sync").mockImplementation(async () => {
+          reserveGate.enter();
+          await reserveGate.wait;
+          await sync();
+        });
+      }
       const write = retirementFault.transientWrite;
       if (write !== null) {
         if (isStage) {
@@ -229,8 +297,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       if (String(path).startsWith(retirementFault.metaPath + ".retirement-"))
         retirementFault.abandonedStage = true;
       const release = retirementFault.reserveRelease;
-      if (release !== null && String(path) === release.lockPath)
+      if (release !== null && String(path) === release.lockPath) {
         await release.complete();
+        release.released();
+      }
     }),
     writeFile: vi.fn(async (...args: Parameters<typeof actual.writeFile>) => {
       await actual.writeFile(...args);

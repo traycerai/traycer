@@ -1,5 +1,7 @@
 import {
   awaitCredentialReserve,
+  awaitCredentialsLockRelease,
+  gateCredentialsReserveFill,
   retirementFault,
 } from "./credentials-retirement-fs.fixture";
 import {
@@ -16,6 +18,7 @@ import {
   type StoredCredentials,
 } from "../credentials";
 import { withCredentialsLock } from "../credentials-lock";
+import { isCredentialsReserveComplete } from "../credentials-reserve";
 import { credentialsRetirementsPath } from "../credentials-retirements";
 import {
   credentialAccountHash,
@@ -42,6 +45,13 @@ describe("credentials mutation store", () => {
     next: StoredCredentials,
     replace: boolean,
   ): Promise<void> {
+    expect(await tryReleasedWrite(next, replace)).toBe(true);
+  }
+
+  async function tryReleasedWrite(
+    next: StoredCredentials,
+    replace: boolean,
+  ): Promise<boolean> {
     const result = await withCredentialsLock(
       {
         lockPath: fixture.lockPath,
@@ -78,7 +88,7 @@ describe("credentials mutation store", () => {
         });
       },
     );
-    expect(result.acquired).toBe(true);
+    return result.acquired;
   }
 
   it.each([
@@ -94,7 +104,7 @@ describe("credentials mutation store", () => {
     "reconciles a released writer after the named sign-out's %s boundary",
     async (phase, completed) => {
       const store = makeStore();
-      await seedSignedIn(store);
+      await awaitCredentialReserve(fixture, () => seedSignedIn(store));
       if (phase === "prepare-replacement") {
         const core = await readSidecar(fixture.metaPath);
         if (core.kind !== "present") throw new Error("Missing core WAL");
@@ -159,6 +169,65 @@ describe("credentials mutation store", () => {
       ).toBe(false);
     },
   );
+
+  it("waits for a gated reserve fill before a released unlink-boundary writer", async () => {
+    const store = makeStore();
+    await awaitCredentialReserve(fixture, () => seedSignedIn(store));
+    rmSync(`${fixture.credentialsPath}.reserve.0`, { force: true });
+    const gate = gateCredentialsReserveFill(fixture.credentialsPath);
+    retirementFault.credentialsPath = fixture.credentialsPath;
+    retirementFault.metaPath = fixture.metaPath;
+    retirementFault.journalPath = credentialsRetirementsPath(
+      fixture.credentialsPath,
+    );
+    retirementFault.phase = "unlink";
+    let lockReleased: Promise<void> | undefined;
+    try {
+      expect((await store.signOut(null, undefined)).outcome).toBe(
+        "commit-failed",
+      );
+      retirementFault.phase = "";
+      await gate.entered;
+      expect(JSON.parse(readFileSync(fixture.lockPath, "utf8")).reason).toBe(
+        "credentials-reserve",
+      );
+
+      expect(
+        await tryReleasedWrite(
+          { ...CREDS, token: "blocked-released-writer" },
+          true,
+        ),
+      ).toBe(false);
+
+      // Register the production lock-unlink/complete-reserve witness before
+      // releasing the real filler held at its first reserve-piece sync.
+      lockReleased = awaitCredentialsLockRelease(
+        { lockPath: fixture.lockPath },
+        async () => {},
+      );
+      gate.release();
+      await lockReleased;
+      expect(await isCredentialsReserveComplete(fixture.credentialsPath)).toBe(
+        true,
+      );
+      await releasedWrite(
+        { ...CREDS, token: "recovered-released-writer" },
+        true,
+      );
+    } finally {
+      retirementFault.phase = "";
+      gate.clear();
+      if (gate.hasEntered()) {
+        if (lockReleased === undefined)
+          lockReleased = awaitCredentialsLockRelease(
+            { lockPath: fixture.lockPath },
+            async () => {},
+          );
+        gate.release();
+        await lockReleased;
+      }
+    }
+  });
 
   it.each(["malformed", "missing", "rollback"] as const)(
     "holds a published retirement with %s core evidence",

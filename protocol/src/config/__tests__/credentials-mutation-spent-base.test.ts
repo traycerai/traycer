@@ -8,6 +8,12 @@ import {
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readCredentialsFile } from "../credentials";
+import { isCredentialsReserveComplete } from "../credentials-reserve";
+import {
+  awaitCredentialReserve,
+  awaitCredentialsLockRelease,
+  gateCredentialsReserveFill,
+} from "./credentials-retirement-fs.fixture";
 import { queryPidStartFingerprint } from "../credentials-lock";
 import {
   createCredentialsMutationStore,
@@ -529,12 +535,14 @@ describe("credentials mutation store", () => {
         const storeA = makeStore(
           refreshStub(() => ({ kind: "network-error" })).fn,
         );
-        const ambiguous = await storeA.migrateFirstWrite({
-          candidate: CANDIDATE,
-          identity: MIGRATED_IDENTITY,
-          expectedFile: null,
-          signal: null,
-        });
+        const ambiguous = await awaitCredentialReserve(fixture, () =>
+          storeA.migrateFirstWrite({
+            candidate: CANDIDATE,
+            identity: MIGRATED_IDENTITY,
+            expectedFile: null,
+            signal: null,
+          }),
+        );
         expect(ambiguous.outcome).toBe("refresh-network");
         // The candidate may have been consumed server-side: the marker stays.
         const marker = JSON.parse(readFileSync(markerPath(), "utf8")) as {
@@ -557,6 +565,79 @@ describe("credentials mutation store", () => {
         });
         expect(deferred.outcome).toBe("spend-pending");
         expect(stubB.calls()).toBe(0);
+      });
+
+      it("reports lock-busy while a real sibling reserve fill owns the lock", async () => {
+        const stubA = refreshStub(() => ({ kind: "network-error" }));
+        const storeA = makeStore(stubA.fn);
+        const gate = gateCredentialsReserveFill(credentialsPath);
+        let lockReleased: Promise<void> | undefined;
+        let storeB: ObservableCredentialsMutationStore | undefined;
+        let storeB2: ObservableCredentialsMutationStore | undefined;
+        try {
+          const ambiguousPromise = storeA.migrateFirstWrite({
+            candidate: CANDIDATE,
+            identity: MIGRATED_IDENTITY,
+            expectedFile: null,
+            signal: null,
+          });
+          await gate.entered;
+          const ambiguous = await ambiguousPromise;
+          expect(ambiguous.outcome).toBe("refresh-network");
+          expect(JSON.parse(readFileSync(lockPath, "utf8")).reason).toBe(
+            "credentials-reserve",
+          );
+
+          writeForeignMarker({ token: CANDIDATE.token, ageMs: 0 });
+          const stubB = refreshStub(rotateOk);
+          storeB = makeStore(stubB.fn);
+          const deferred = await storeB.migrateFirstWrite({
+            candidate: CANDIDATE,
+            identity: MIGRATED_IDENTITY,
+            expectedFile: null,
+            signal: null,
+          });
+          expect(deferred.outcome).toBe("lock-busy");
+          expect(stubB.calls()).toBe(0);
+          expect(existsSync(markerPath())).toBe(true);
+
+          storeB.dispose();
+          storeB = undefined;
+          lockReleased = awaitCredentialsLockRelease(
+            { lockPath },
+            async () => {},
+          );
+          gate.release();
+          await lockReleased;
+          expect(await isCredentialsReserveComplete(credentialsPath)).toBe(
+            true,
+          );
+          const stubB2 = refreshStub(rotateOk);
+          storeB2 = makeStore(stubB2.fn);
+          const spendPending = await storeB2.migrateFirstWrite({
+            candidate: CANDIDATE,
+            identity: MIGRATED_IDENTITY,
+            expectedFile: null,
+            signal: null,
+          });
+          expect(spendPending.outcome).toBe("spend-pending");
+          expect(stubB2.calls()).toBe(0);
+          expect(stubA.calls()).toBe(1);
+        } finally {
+          gate.clear();
+          if (gate.hasEntered()) {
+            if (lockReleased === undefined)
+              lockReleased = awaitCredentialsLockRelease(
+                { lockPath },
+                async () => {},
+              );
+            gate.release();
+            await lockReleased;
+          }
+          storeA.dispose();
+          storeB?.dispose();
+          storeB2?.dispose();
+        }
       });
 
       it.runIf(canForceCommitFailure)(
