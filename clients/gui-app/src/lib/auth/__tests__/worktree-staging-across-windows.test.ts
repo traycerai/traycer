@@ -20,6 +20,8 @@ import {
   type StagingWindow,
   closeWindows,
   bootOnAAlone,
+  local,
+  worktree,
 } from "./worktree-staging-across-windows.fixture";
 
 interface SharedStagedDraft {
@@ -36,6 +38,112 @@ interface SharedStagedDraft {
 
 describe("worktree staging across windows on main's record", () => {
   shared.setupMainRetirementSuite();
+
+  it(
+    "keeps both accounts' explicit modes on shared landing drafts across a switch and reopen",
+    async () => {
+      const pair = await bootOnAAlone();
+      const window = await openOnMain(pair, "mode-window", ready);
+      const windows = new PerWindowState(null);
+      pair.main.attachSavedLandingWindows(windows, null);
+      const a = landingDraft("mode-a2");
+      const b = landingDraft("mode-b2");
+      const folder = "/synthetic/shared-folder";
+      const bEntry = {
+        ...worktree(folder, true),
+        branch: {
+          type: "new" as const,
+          name: "explicit-b-choice",
+          source: "explicit-b-source",
+          carryUncommittedChanges: false,
+        },
+      };
+      try {
+        await windows.update("mode-window", {
+          landingDraftEdits: [a, b].map(({ draftId }) => ({
+            kind: "create" as const,
+            clearRevision: 0,
+            draft: {
+              id: draftId,
+              content: { type: "doc" },
+              selection: null,
+              lastTouchedAt: 0,
+              settings: null,
+              workspace: null,
+              closed: false,
+              namedHostId: a.hostId ?? undefined,
+            },
+          })),
+        });
+        window.opened.staging.useWorktreeIntentStagingStore
+          .getState()
+          .stageEntry(a, local(folder));
+        await vi.waitFor(async () => expect(await onDisk(pair)).toContain(folder));
+
+        await shared.signInAs(window.opened, pair.host, "account-b-token");
+        await vi.waitFor(() =>
+          expect(shared.windowFace(window.opened).userId).toBe(shared.ACCOUNT_B.id),
+        );
+        window.opened.staging.useWorktreeIntentStagingStore
+          .getState()
+          .stageEntry(b, bEntry);
+        await vi.waitFor(async () =>
+          expect(await shared.stagedOnDisk(pair.main, shared.ACCOUNT_B.id)).toContain(
+            "explicit-b-source",
+          ),
+        );
+
+        const bRecordEvents: string[] = [];
+        const stopRecording = pair.main.service.onChange((change) => {
+          if (
+            change.kind === "record" &&
+            change.id.key === shared.STAGING &&
+            change.id.accountId === shared.ACCOUNT_B.id
+          ) {
+            bRecordEvents.push(JSON.stringify(change.record.value));
+          }
+        });
+        await shared.signInAs(window.opened, pair.host, "account-a-token");
+        await vi.waitFor(() =>
+          expect(shared.windowFace(window.opened).userId).toBe(shared.ACCOUNT_A.id),
+        );
+        await pair.main.flush();
+        const aBeforePicker = await onDisk(pair);
+        const bBeforePicker = await shared.stagedOnDisk(pair.main, shared.ACCOUNT_B.id);
+        expect(aBeforePicker).toContain(folder);
+        expect(bBeforePicker).toContain("explicit-b-choice");
+        expect(bBeforePicker).toContain("explicit-b-source");
+
+        window.opened.unmount();
+        const reopened = await openOnMain(pair, "mode-window", ready);
+        expect(shown(reopened, a)).toContain(folder);
+        expect(await shared.stagedOnDisk(pair.main, shared.ACCOUNT_B.id)).toContain(
+          "explicit-b-source",
+        );
+        expect(bRecordEvents.every((record) => record.includes("explicit-b-source"))).toBe(true);
+        stopRecording();
+
+        // A real draft close remains allowed to retire its staging slot.
+        await windows.update("mode-window", {
+          landingDraftEdits: [{
+            kind: "set",
+            draftId: "mode-b2",
+            ownershipEpoch: null,
+            clearRevision: 0,
+            fields: { closed: true },
+          }],
+        });
+        await vi.waitFor(async () =>
+          expect(await shared.stagedOnDisk(pair.main, shared.ACCOUNT_B.id)).not.toContain(
+            "explicit-b-source",
+          ),
+        );
+      } finally {
+        await closeWindows();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
 
   /**
    * A landing draft open in two windows, the pinned one's pick on the
