@@ -4157,6 +4157,114 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     expect(existsSync(path)).toBe(false);
   });
 
+  it("get suppresses a pending sign-out while startup recovery is deferred by the credentials lock", async () => {
+    const path = credentialsPath();
+    const lock = await acquireCredentialsLock({
+      lockPath: `${path}.lock`,
+      reason: "defer startup recovery",
+      waitMs: 0,
+      pollIntervalMs: 50,
+      signal: null,
+    });
+    if (!lock.acquired) throw new Error("Credential lock was not acquired");
+
+    try {
+      await writeCredentialsFile(
+        path,
+        {
+          token: "pending-sign-out-token",
+          refreshToken: "pending-sign-out-refresh",
+          savedAt: "2026-01-01T00:00:00.000Z",
+          user: { ...IDENTITY },
+        },
+        0,
+      );
+      writeFileSync(
+        `${path}.meta.json`,
+        JSON.stringify({
+          epoch: 0,
+          lastMutation: null,
+          mtimeFloorMs: 0,
+          pending: {
+            op: "signOut",
+            nextEpoch: 1,
+            targetDigest: null,
+            floorCandidate: 0,
+          },
+        }),
+        { mode: 0o600 },
+      );
+      expect(existsSync(path)).toBe(true);
+
+      const store = makeStore();
+      const result = await store.get();
+
+      // Recovery could not get the held lock, but the pending sign-out still
+      // makes the existing credential unavailable to the auth consumer.
+      expect(existsSync(path)).toBe(true);
+      expect(result).toBeNull();
+
+      await lock.handle.release();
+      const recovered = makeStore();
+      expect(await recovered.get()).toBeNull();
+      expect(existsSync(path)).toBe(false);
+      await recovered.signIn(
+        { token: "after-recovered-sign-in", refreshToken: "new-refresh" },
+        IDENTITY,
+      );
+      expect((await store.get())?.token).toBe("after-recovered-sign-in");
+    } finally {
+      await lock.handle.release();
+    }
+  }, 15_000);
+
+  it("get still serves credentials when startup recovery is deferred without a pending sign-out", async () => {
+    const path = credentialsPath();
+    const lock = await acquireCredentialsLock({
+      lockPath: `${path}.lock`,
+      reason: "defer startup recovery without a sign-out",
+      waitMs: 0,
+      pollIntervalMs: 50,
+      signal: null,
+    });
+    if (!lock.acquired) throw new Error("Credential lock was not acquired");
+
+    try {
+      await writeCredentialsFile(
+        path,
+        {
+          token: "still-signed-in-token",
+          refreshToken: "still-signed-in-refresh",
+          savedAt: "2026-01-01T00:00:00.000Z",
+          user: { ...IDENTITY },
+        },
+        0,
+      );
+      writeFileSync(
+        `${path}.meta.json`,
+        JSON.stringify({
+          epoch: 0,
+          lastMutation: null,
+          mtimeFloorMs: 0,
+          pending: null,
+        }),
+        { mode: 0o600 },
+      );
+
+      const store = makeStore();
+      const result = await store.get();
+
+      expect(result).toEqual({
+        token: "still-signed-in-token",
+        refreshToken: "still-signed-in-refresh",
+        savedAt: "2026-01-01T00:00:00.000Z",
+        user: { ...IDENTITY },
+      });
+    } finally {
+      await lock.handle.release();
+    }
+  }, 15_000);
+
   describe("owned watcher (§4)", () => {
     const EXTERNAL: StoredCredentials = {
       token: "ext-token",

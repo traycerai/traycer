@@ -33,6 +33,7 @@ import { isDiskFullSignInError } from "@traycer-clients/shared/auth/sign-in-stor
 import { resolveWatchPath } from "@traycer-clients/shared/platform/watch-path";
 import {
   credentialAccountHash,
+  readSidecar,
   runInitGate,
   type CredentialRetirementHistory,
 } from "@traycer/protocol/config/credentials-wal";
@@ -554,12 +555,20 @@ export class FileTokenStore {
   /**
    * Current credentials (with the store's process-local commit-failed overlay),
    * or `null` when signed out. Never locks. Awaits the bounded init recovery
-   * gate first so a cold-start rehydration cannot race a mid-sign-out WAL
-   * completion (ghost sign-in). Rejects on a genuine I/O fault (EACCES, EIO, …);
+   * gate first and suppresses a pending sign-out if recovery was deferred.
+   * Rejects on a genuine I/O fault (EACCES, EIO, …);
    * the renderer maps that to a UI-only signed-out state and never a write.
    */
   get(): Promise<StoredCredentials | null> {
     return this.recoveryGate.then(async () => {
+      const sidecar = await readSidecar(
+        `${this.credentialsPath}.meta.json`,
+      ).catch(() => null);
+      if (
+        sidecar?.kind === "present" &&
+        sidecar.state.pending?.op === "signOut"
+      )
+        return null;
       const revision = ++this.nextObservation;
       const observation = await this.store.observe(null);
       if (
