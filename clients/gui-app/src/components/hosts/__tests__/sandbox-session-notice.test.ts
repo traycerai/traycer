@@ -378,13 +378,10 @@ describe("the state the caller resolved, not the summary's", () => {
     const fallback = summaryOf("awake", {
       operation: operationOf("awake", "started-from-saved-disk"),
     });
-    const ordinary = summaryOf("awake", {
-      operation: operationOf("awake", null),
-    });
     expect(sandboxSessionNotice(fallback, "awake", NOW, false)).toBe(
       "Your sandbox started from saved disk. Your files were kept. Running programs were lost.",
     );
-    expect(sandboxSessionNotice(ordinary, "awake", NOW, false)).toBeNull();
+    expect(sandboxSessionNotice(fallback, "resuming", NOW, false)).toBeNull();
   });
 
   it("takes the stopped loss sentence from the resolved state alone", () => {
