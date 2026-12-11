@@ -163,22 +163,46 @@ it("preserves B's stored pin when an effect from A's render runs after the switc
     useSelectionAuthorityStore.setState({
       attached: true,
       leases: boundary.leases,
+      fleetMembership: {
+        accountId: accountA.accountId,
+        complete: true,
+        hostIds: ["account-a-other-host"],
+      },
     });
-    const heldEffects: Array<() => void> = [];
-    boundary.heldEffects = heldEffects;
+    const accountAEffects: Array<() => void> = [];
+    boundary.heldEffects = accountAEffects;
     const { rerender } = renderHook(() => useSurfaceHostPin(surface));
-    expect(heldEffects).toHaveLength(1);
-    boundary.heldEffects = null;
-    boundary.leases = [ready("shared-host")];
-    useSelectionAuthorityStore.setState({ leases: boundary.leases });
+    expect(accountAEffects).toHaveLength(1);
+
+    const accountBEffects: Array<() => void> = [];
+    boundary.heldEffects = accountBEffects;
+    boundary.leases = [ready("account-b-other-host")];
+    useSelectionAuthorityStore.setState({
+      leases: boundary.leases,
+      fleetMembership: {
+        accountId: accountB.accountId,
+        complete: true,
+        hostIds: ["account-b-other-host"],
+      },
+    });
     act(() => setAccount(accountB));
     await act(() =>
-      vi.waitFor(() =>
-        expect(installedAccountPreferences()).toBe(accountB.accountId),
-      ),
+      vi.waitFor(() => {
+        expect(installedAccountPreferences()).toBe(accountB.accountId);
+        expect(
+          useSurfaceHostSelectionStore.getState().selections[surface],
+        ).toBe("shared-host");
+      }),
     );
     rerender();
-    act(() => heldEffects.forEach((effect) => effect()));
+    expect(accountBEffects.length).toBeGreaterThan(0);
+    expect(useSurfaceHostSelectionStore.getState().selections[surface]).toBe(
+      "shared-host",
+    );
+    act(() => accountAEffects.forEach((effect) => effect()));
+    expect(useSurfaceHostSelectionStore.getState().selections[surface]).toBe(
+      "shared-host",
+    );
     await main.flush();
     const reopened = await main.reopen();
     const b = await reopened.loadAccount({
