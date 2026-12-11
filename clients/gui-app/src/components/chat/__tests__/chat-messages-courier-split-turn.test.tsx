@@ -63,6 +63,8 @@ function subagentWithSend(
     stopped: false,
     startedAt: 1,
     durationMs: null,
+    spawnToolCallId: null,
+    parentId: null,
     workflowMeta: null,
     toolImageResults: [],
     children: [sendTool(sendId, message)],
