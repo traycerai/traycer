@@ -535,21 +535,13 @@ export function AssistantMessageBody({
                 segment={item.segment}
                 nextStepActions={nextStepActions}
                 sentAt={completedAt ?? elapsedStartedAt}
-                turnDetails={
-                  <AssistantMetaTooltip
-                    meta={meta}
-                    stopped={stopped}
-                    // An earlier slice of a finished turn carries neither the
-                    // turn's end nor a run state: its Timing would read as a
-                    // turn still running, so it states none.
-                    startedAt={
-                      completedAt === null && runState === null
-                        ? null
-                        : elapsedStartedAt
-                    }
-                    completedAt={completedAt}
-                  />
-                }
+                turnDetails={courierTurnDetails({
+                  meta,
+                  stopped,
+                  runState,
+                  elapsedStartedAt,
+                  completedAt,
+                })}
               />
             );
           }
@@ -631,6 +623,42 @@ export function AssistantMessageBody({
         ) : null}
       </div>
     </ChatRowTurnContext>
+  );
+}
+
+/**
+ * The turn's card a bot's bubble shows under "Turn": the Detailed view's own
+ * turn card, or `null` when it would state nothing, so the bubble's card
+ * draws no heading over an empty card.
+ */
+function courierTurnDetails(input: {
+  readonly meta: AssistantTurnMeta | null;
+  readonly stopped: ChatMessageStoppedInfo | null;
+  readonly runState: ChatMessageRunState | null;
+  readonly elapsedStartedAt: number;
+  readonly completedAt: number | null;
+}): ReactNode {
+  const { meta, stopped, completedAt } = input;
+  // An earlier slice of a finished turn carries neither the turn's end nor a
+  // run state: its Timing would read as a turn still running, so it states
+  // none.
+  const startedAt =
+    completedAt === null && input.runState === null
+      ? null
+      : input.elapsedStartedAt;
+  // The card's three sections: the agent's rows, Timing, and a stop's reason.
+  const statesNothing =
+    meta === null &&
+    startedAt === null &&
+    (stopped === null || stopped.reason === null);
+  if (statesNothing) return null;
+  return (
+    <AssistantMetaTooltip
+      meta={meta}
+      stopped={stopped}
+      startedAt={startedAt}
+      completedAt={completedAt}
+    />
   );
 }
 
