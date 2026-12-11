@@ -67,7 +67,7 @@ export const GENERAL = defineSettingsSection("general", {
     group: "chatComposer",
     search: { anchor: "general-steer-on-mod-enter" },
     label: `Steer with ${MOD_ENTER_LABEL}`,
-    description: `While a turn is running on a supported harness, ${MOD_ENTER_LABEL} sends the composer text as a same-turn steering message that jumps the queue. Plain Enter keeps queueing.`,
+    description: `While a turn is running on a supported harness, ${MOD_ENTER_LABEL} sends the composer text as a same-turn steering message that jumps the queue. Plain Enter keeps queueing, except in a bot's or a thread's chat outside Detailed view, where Enter steers too.`,
     availableWhen: alwaysAvailable,
     keywords: [
       "steer",
