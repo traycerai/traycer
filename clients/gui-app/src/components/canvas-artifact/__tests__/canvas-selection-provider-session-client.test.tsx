@@ -176,6 +176,7 @@ describe("<CanvasSelectionProvider /> under a chat tile bound to a computer", ()
             <EpicSessionHostClientContext.Provider value={pool.client}>
               <TabHostContext.Provider value={COMPUTER_HOST_ID}>
                 <CanvasSelectionProvider
+                  draftOwner="chat-tile"
                   epicId={EPIC_ID}
                   artifactId={ARTIFACT_ID}
                   artifactTitle="Site"

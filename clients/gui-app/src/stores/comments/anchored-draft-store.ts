@@ -28,9 +28,14 @@ export type AnchoredDraftAnchor =
       readonly endOffset: number;
     };
 
-export interface AnchoredCommentDraft {
-  readonly draftId: string;
+export interface AnchoredDraftOwner {
   readonly tileId: string;
+  /** A chat tile can show the same artifact in several tool-call cards. */
+  readonly commentCardId?: string;
+}
+
+export interface AnchoredCommentDraft extends AnchoredDraftOwner {
+  readonly draftId: string;
   readonly artifactId: string;
   readonly artifactType: "html" | "canvas";
   readonly anchor: AnchoredDraftAnchor;
@@ -44,6 +49,17 @@ export interface AnchoredCommentDraft {
   readonly submission?: CreateCommentThreadVariables;
   readonly content?: JsonContent;
 }
+
+export function ownsAnchoredDraft(
+  draft: AnchoredCommentDraft | undefined,
+  owner: AnchoredDraftOwner,
+): draft is AnchoredCommentDraft {
+  return (
+    draft?.tileId === owner.tileId &&
+    draft.commentCardId === owner.commentCardId
+  );
+}
+
 interface AnchoredDraftState {
   readonly byEpicId: Readonly<Record<string, AnchoredCommentDraft | undefined>>;
   readonly setDraft: (epicId: string, draft: AnchoredCommentDraft) => void;

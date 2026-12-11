@@ -366,6 +366,7 @@ export function CanvasSelectionFixture(): ReactNode {
   return (
     <div style={{ width: "100vw", height: "100vh" }}>
       <CanvasSelectionProvider
+        draftOwner="selection-tile"
         epicId={EPIC_ID}
         artifactId={ARTIFACT_ID}
         artifactTitle={artifact.title}

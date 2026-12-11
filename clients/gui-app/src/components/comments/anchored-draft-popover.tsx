@@ -45,8 +45,10 @@ import { useArtboardEdit } from "@/components/canvas-artifact/use-artboard-edit"
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import {
   registerOpenDraftDiscard,
+  ownsAnchoredDraft,
   useAnchoredDraftStore,
   type AnchoredCommentDraft,
+  type AnchoredDraftOwner,
 } from "@/stores/comments/anchored-draft-store";
 import {
   CommentComposer,
@@ -149,28 +151,29 @@ function draftEditorContent(draft: AnchoredCommentDraft): JsonContent | null {
   return draft.submission?.content ?? draft.content ?? null;
 }
 
-export function AnchoredDraftPopover(props: {
-  readonly epicId: string;
-  readonly artifactId: string;
-  readonly tileId: string;
-  readonly hostClient: HostClient<HostRpcRegistry> | null;
-  readonly onCreated: (threadId: string) => void;
-  readonly onClosed: () => void;
-  readonly captureFrameDocument?: (path: string) => () => boolean;
-  /** Lets the surface adopt a first comment's tid without reloading the board. */
-  readonly onTidInserted?: (
-    insertion: AnchoredDraftTidInsertion,
-  ) => Promise<void>;
-  /**
-   * Lets the box send its element and text to a chat instead of posting a
-   * thread; `null` on a surface that cannot capture elements.
-   */
-  readonly sendToChat: AnchoredDraftSendToChatSurface | null;
-}) {
-  const { epicId, artifactId, tileId, hostClient, onCreated, onClosed } = props;
+export function AnchoredDraftPopover(
+  props: AnchoredDraftOwner & {
+    readonly epicId: string;
+    readonly artifactId: string;
+    readonly hostClient: HostClient<HostRpcRegistry> | null;
+    readonly onCreated: (threadId: string) => void;
+    readonly onClosed: () => void;
+    readonly captureFrameDocument?: (path: string) => () => boolean;
+    /** Lets the surface adopt a first comment's tid without reloading the board. */
+    readonly onTidInserted?: (
+      insertion: AnchoredDraftTidInsertion,
+    ) => Promise<void>;
+    /**
+     * Lets the box send its element and text to a chat instead of posting a
+     * thread; `null` on a surface that cannot capture elements.
+     */
+    readonly sendToChat: AnchoredDraftSendToChatSurface | null;
+  },
+) {
+  const { epicId, artifactId, hostClient, onCreated, onClosed } = props;
   const stored = useAnchoredDraftStore((state) => state.byEpicId[epicId]);
   const draft =
-    stored?.artifactId === artifactId && stored.tileId === tileId
+    ownsAnchoredDraft(stored, props) && stored.artifactId === artifactId
       ? stored
       : null;
   const currentHostClient = useRef(hostClient);

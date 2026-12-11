@@ -158,7 +158,7 @@ function EditorInProvider() {
   );
 }
 
-function tree(draftOwner: string | undefined): ReactNode {
+function tree(draftOwner: string): ReactNode {
   return (
     <QueryClientProvider client={new QueryClient()}>
       <TooltipProvider>
@@ -201,7 +201,7 @@ function pane(): HTMLElement {
 }
 
 function openDirtyPin(): string {
-  render(tree(undefined));
+  render(tree("canvas-tile"));
   fireEvent.click(screen.getByRole("button", { name: /Comment/ }));
   fireEvent.click(pane());
   typeIntoEditor(composerEditorAt(0), "pinned words");

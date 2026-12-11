@@ -4,7 +4,10 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { readCanvasBoardDocument } from "@/components/canvas-artifact/canvas-board-document";
 import { canvasQueryKeys } from "@/lib/query-keys/canvas-query-keys";
-import type { AnchoredCommentDraft } from "@/stores/comments/anchored-draft-store";
+import type {
+  AnchoredCommentDraft,
+  AnchoredDraftOwner,
+} from "@/stores/comments/anchored-draft-store";
 import type { CanvasSelection } from "@/components/canvas-artifact/canvas-selection-store";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import {
@@ -13,18 +16,18 @@ import {
   literalCommentSelection,
 } from "./frame-comment-anchor";
 import {
+  ownsAnchoredDraft,
   useAnchoredDraftStore,
   yieldOpenDraft,
 } from "@/stores/comments/anchored-draft-store";
 
 function matchesDraft(
   current: AnchoredCommentDraft | undefined,
-  tileId: string,
+  owner: AnchoredDraftOwner,
   selection: CanvasSelection,
 ): current is AnchoredCommentDraft {
   return (
-    current !== undefined &&
-    current.tileId === tileId &&
+    ownsAnchoredDraft(current, owner) &&
     current.artifactId === selection.artifactId &&
     current.selection !== null &&
     current.selection.boardPath === selection.boardPath &&
@@ -68,17 +71,18 @@ async function readCommentDraftSource(
   return document.text;
 }
 
-export async function openFrameCommentDraft(args: {
-  readonly epicId: string;
-  readonly tileId: string;
-  readonly artifactType: "html" | "canvas";
-  readonly selection: CanvasSelection;
-  readonly bridge: SandboxBridgeHost;
-  readonly frame: HTMLIFrameElement;
-  readonly source: SandboxSource | null;
-  readonly queryClient: QueryClient;
-  readonly isCurrent: () => boolean;
-}): Promise<string | null> {
+export async function openFrameCommentDraft(
+  args: AnchoredDraftOwner & {
+    readonly epicId: string;
+    readonly artifactType: "html" | "canvas";
+    readonly selection: CanvasSelection;
+    readonly bridge: SandboxBridgeHost;
+    readonly frame: HTMLIFrameElement;
+    readonly source: SandboxSource | null;
+    readonly queryClient: QueryClient;
+    readonly isCurrent: () => boolean;
+  },
+): Promise<string | null> {
   if (
     useAnchoredDraftStore.getState().byEpicId[args.epicId]?.submitting === true
   )
@@ -101,13 +105,14 @@ export async function openFrameCommentDraft(args: {
   );
   const store = useAnchoredDraftStore.getState();
   const current = store.byEpicId[args.epicId];
-  const kept = matchesDraft(current, args.tileId, selection);
+  const kept = matchesDraft(current, args, selection);
   if (!yieldOpenDraft(args.epicId, kept)) return null;
   store.setDraft(args.epicId, {
     ...(kept
       ? { draftId: current.draftId, content: current.content }
       : { draftId: crypto.randomUUID() }),
     tileId: args.tileId,
+    commentCardId: args.commentCardId,
     artifactId: selection.artifactId,
     artifactType: args.artifactType,
     ...anchor,

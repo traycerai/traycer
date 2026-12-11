@@ -169,6 +169,7 @@ export function ObjectArtifactTile(props: {
     return (
       <HtmlArtifactLinks epicId={props.epicId} viewTabId={viewTabId}>
         <HtmlArtifactCommentSurface
+          draftOwner={props.node.instanceId}
           key={artifact.id}
           epicId={props.epicId}
           artifactId={artifact.id}

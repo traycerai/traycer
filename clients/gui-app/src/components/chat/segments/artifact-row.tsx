@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { use, useCallback, useMemo, useState, type ReactNode } from "react";
 import { PanelsTopLeft } from "lucide-react";
 import { ArtifactExpansion } from "@/components/artifacts/artifact-expansion";
 import type { ToolCallArtifactStamp } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -11,6 +11,7 @@ import { ArtifactPagesFrame } from "@/components/html-artifact/artifact-pages-fr
 import { HtmlArtifactCommentSurface } from "@/components/html-artifact/html-artifact-comment-surface";
 import { HtmlArtifactLinks } from "@/components/html-artifact/html-artifact-links";
 import { HtmlArtifactVersionPicker } from "@/components/html-artifact/html-artifact-version-picker";
+import { ChatFindForceTileInstanceIdContext } from "@/stores/chats/chat-find-force-store-context";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { HtmlArtifactDownloadButton } from "@/components/html-artifact/html-artifact-download-button";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
@@ -46,6 +47,7 @@ const MIN_PAGE_HEIGHT_PX = 80;
 const MAX_PAGE_HEIGHT_PX = 4000;
 
 export function ArtifactRow(props: {
+  readonly toolCallId: string;
   readonly artifact: ToolCallArtifactStamp;
   readonly fallback: ReactNode;
 }): ReactNode {
@@ -54,6 +56,7 @@ export function ArtifactRow(props: {
   return (
     <ShownArtifact
       key={props.artifact.artifactId}
+      toolCallId={props.toolCallId}
       stamp={props.artifact}
       scope={scope}
     />
@@ -181,6 +184,7 @@ function shownCardVersion(
 }
 
 function ShownArtifact(props: {
+  readonly toolCallId: string;
   readonly stamp: ToolCallArtifactStamp;
   readonly scope: ChatAttachmentScopeValue;
 }) {
@@ -282,6 +286,7 @@ function ShownArtifact(props: {
     content = (
       <CardPage
         key={generation}
+        toolCallId={props.toolCallId}
         stamp={stamp}
         scope={scope}
         viewTabId={viewTabId}
@@ -392,6 +397,7 @@ function useCardSource(props: {
  * nowhere for a comment to go, so it is the plain page with its actions.
  */
 function CardPage(props: {
+  readonly toolCallId: string;
   readonly stamp: ToolCallArtifactStamp;
   readonly scope: ChatAttachmentScopeValue;
   readonly viewTabId: string | null;
@@ -408,6 +414,7 @@ function CardPage(props: {
   readonly onPick: (version: HtmlArtifactVersionSelection | null) => void;
 }) {
   const { stamp, scope, viewTabId, source, selected } = props;
+  const tileInstanceId = use(ChatFindForceTileInstanceIdContext);
   const caption =
     props.captureMissing && props.pick.kind === "capture" ? (
       <figcaption className="mb-2 text-ui-xs text-muted-foreground">
@@ -422,7 +429,7 @@ function CardPage(props: {
       htmlVersion={selected}
     />
   );
-  if (viewTabId !== null) {
+  if (viewTabId !== null && tileInstanceId !== null) {
     // One surface whatever version is on show, so moving between versions,
     // by a pick or by a save that leaves the capture behind, never takes down
     // the raise or a draft. Comments anchor to the live page, as in the tile:
@@ -431,6 +438,8 @@ function CardPage(props: {
     return (
       <HtmlArtifactLinks epicId={scope.epicId} viewTabId={viewTabId}>
         <HtmlArtifactCommentSurface
+          draftOwner={tileInstanceId}
+          commentCardId={props.toolCallId}
           epicId={scope.epicId}
           artifactId={stamp.artifactId}
           artifactTitle={stamp.title}
