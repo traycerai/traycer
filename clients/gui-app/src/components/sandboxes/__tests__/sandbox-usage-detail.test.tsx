@@ -1933,6 +1933,9 @@ describe("sandbox usage while the window's resources streams are suspended", () 
       vi.advanceTimersByTime(5 * 60_000);
     });
     resumeResources();
+    // The reader's clock re-samples as the window is seen, before the resumed
+    // stream has opened to claim the reading.
+    expect(readout()).toBe("25");
     const second = fake.streams[1];
     act(() => second.options.callbacks.onConnectionStatus("open", null));
     expect(readout()).toBe("25");

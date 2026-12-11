@@ -16,7 +16,10 @@ import {
   readStreamClientViewer,
 } from "@/lib/host/stream-runtime-context";
 import { useGuestResourceReadings } from "@/stores/resources/guest-resource-readings";
-import { areResourcesSuspended } from "@/stores/resources/resources-window-suspension";
+import {
+  areResourcesSuspended,
+  subscribeResourcesSuspension,
+} from "@/stores/resources/resources-window-suspension";
 
 type Client = IHostStreamClient<HostStreamRpcRegistry>;
 interface Holder {
@@ -48,6 +51,28 @@ const guestPublishers = new Map<string, Entry[]>();
 // Hosts whose reading a suspension kept on screen, for the resumed stream's
 // publisher to take over.
 const keptThroughSuspension = new Set<string>();
+let stampingOnResume = false;
+
+/**
+ * On the suspension's resume edge, a kept reading is stamped as carried at
+ * once: a reader re-samples its clock the moment the window is seen again,
+ * before the resumed stream has opened and its publisher has claimed it. The
+ * closed entry is still the publisher, so its own token re-puts the reading.
+ */
+function stampKeptReadingsOnResume(): void {
+  if (stampingOnResume) return;
+  stampingOnResume = true;
+  subscribeResourcesSuspension(() => {
+    if (areResourcesSuspended()) return;
+    const readings = useGuestResourceReadings.getState();
+    for (const hostId of keptThroughSuspension) {
+      const reading = readings.byHost.get(hostId);
+      const publisher = readings.publishers.get(hostId);
+      if (reading === undefined || publisher === undefined) continue;
+      readings.put(hostId, { ...reading, carriedAt: Date.now() }, publisher);
+    }
+  });
+}
 
 function updateDemand(entry: Entry): void {
   const requested = [...entry.holders].some(
@@ -99,8 +124,10 @@ function releasePublisher(entry: Entry, keepReading: boolean): void {
       const next = publishers.at(-1) ?? null;
       if (current === entry && (next !== null || !keepReading))
         useGuestResourceReadings.getState().claim(entry.hostId, next, false);
-      if (keepReading && next === null) keptThroughSuspension.add(entry.hostId);
-      else keptThroughSuspension.delete(entry.hostId);
+      if (keepReading && next === null) {
+        keptThroughSuspension.add(entry.hostId);
+        stampKeptReadingsOnResume();
+      } else keptThroughSuspension.delete(entry.hostId);
     }
   }
   if (!keepReading) clearGuest(entry);
