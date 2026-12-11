@@ -28,8 +28,8 @@ export const DIAL_INITIATORS = [
 export type DialInitiator = (typeof DIAL_INITIATORS)[number];
 
 /**
- * How long an `explicit-open` note still names a dial when the attempt
- * never reports that it settled. One attempt is a relay dial, the Noise
+ * How long an `explicit-open` note still names a dial when no dial has
+ * reached the computer. One attempt is a relay dial, the Noise
  * handshake, the attach ack and the session open ack, plus one more dial
  * timeout for the grant mint that precedes them.
  */

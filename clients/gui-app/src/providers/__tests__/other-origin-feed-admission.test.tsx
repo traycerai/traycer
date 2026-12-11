@@ -463,6 +463,24 @@ describe("other-origin copy-delta feed admission", () => {
     expect(line).toContain("initiator=explicit-open");
     expect(line).not.toContain("other-origin-copy-delta");
   });
+
+  it("names an explicit open on the failure line written after its failed attempt is reported, and stops once a dial reaches the computer", () => {
+    noteDialInitiator("origin-00", "explicit-open");
+    transportEvidenceRelay.reportDialIndeterminate(
+      "origin-00",
+      "attempt-1",
+      "remote-relay",
+    );
+    expect(dialFailureLine("origin-00")).toContain("initiator=explicit-open");
+
+    transportEvidenceRelay.reportDialSuccess(
+      "origin-00",
+      "attempt-2",
+      "remote-relay",
+      undefined,
+    );
+    expect(dialFailureLine("origin-00")).toContain("initiator=host-stream");
+  });
 });
 
 function timesOpened(hostId: string): number {
