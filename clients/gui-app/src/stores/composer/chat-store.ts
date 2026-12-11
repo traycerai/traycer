@@ -61,6 +61,7 @@ import type {
   ToolInputDetail,
   WorkflowMeta,
 } from "@traycer/protocol/persistence/epic/content-blocks";
+import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import type { ParsedTaskTodo } from "@traycer/protocol/host/agent/gui/task-todo-tools";
 
 export type {
@@ -232,6 +233,9 @@ export interface ToolSegment {
   // other call). Routes the call to the draft's card.
   feedbackDraft: ToolCallFeedbackDraftStamp | null;
   readonly sandboxSetupProposal?: ToolCallSandboxSetupProposalStamp;
+  // A connector the host proposed on this call. Absent for every other call
+  // and from an older host. The card reads the catalogue id and dismissal.
+  readonly connectorProposal?: ConnectorProposalStamp;
   // The question or secret request this call raised for a person
   // (`chat.subscribe@1.54`); its `input` or its `secret` is never null here.
   // Absent for every other call and from an older host.
