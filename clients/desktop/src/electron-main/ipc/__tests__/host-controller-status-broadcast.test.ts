@@ -1,8 +1,8 @@
 import { createServer } from "node:http";
-import type { IncomingMessage, RequestOptions } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DesktopPublishedHostSnapshot } from "../../../ipc-contracts/host-types";
 import { HOST_ENDPOINT_CHECK_TIMEOUT_MS } from "../../host/host-endpoint-check-timeout";
+import type { LocalHostEndpointQuestion } from "../../host/local-host-endpoint";
 import type { IpcHostController } from "../runner-ipc-bridge";
 import type {
   HostControllerStatus,
@@ -23,8 +23,8 @@ vi.mock("../../app/logger", () => ({
 
 // The change check's two inputs, stubbed at their module seams so that one
 // check settles inside the fake clock's advance: `stat` answers from `files`
-// (a path not in it is missing), and the liveness request is answered by
-// scheme. `"real"` sends the request over the network instead.
+// (a path not in it is missing), and the shared endpoint probe resolves as
+// `answer` says. `"real"` runs the real probe against a real loopback server.
 type ProbeAnswer = "answers" | "refused" | "hangs" | "real";
 
 const statStub = vi.hoisted(() => ({
@@ -34,42 +34,18 @@ const statStub = vi.hoisted(() => ({
   >(),
 }));
 
+interface ProbeCall {
+  readonly url: string;
+  readonly question: LocalHostEndpointQuestion;
+  readonly timeoutMs: number;
+}
+
 const probeStub = vi.hoisted(
-  (): { http: ProbeAnswer; https: ProbeAnswer; requestCount: number } => ({
-    http: "answers",
-    https: "answers",
-    requestCount: 0,
+  (): { answer: ProbeAnswer; calls: ProbeCall[] } => ({
+    answer: "answers",
+    calls: [],
   }),
 );
-
-function stubRequest(
-  answer: ProbeAnswer,
-  options: RequestOptions,
-  onResponse: (response: { resume(): void }) => void,
-): {
-  on(event: "timeout" | "error", listener: () => void): void;
-  end(): void;
-  destroy(): void;
-} {
-  const listeners = new Map<"timeout" | "error", () => void>();
-  return {
-    on(event, listener): void {
-      listeners.set(event, listener);
-    },
-    end(): void {
-      probeStub.requestCount += 1;
-      if (answer === "hangs") {
-        setTimeout(() => listeners.get("timeout")?.(), options.timeout);
-        return;
-      }
-      void Promise.resolve().then(() => {
-        if (answer === "refused") listeners.get("error")?.();
-        else onResponse({ resume: () => undefined });
-      });
-    },
-    destroy(): void {},
-  };
-}
 
 vi.mock("node:fs/promises", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:fs/promises")>()),
@@ -82,27 +58,29 @@ vi.mock("node:fs/promises", async (importOriginal) => ({
   },
 }));
 
-vi.mock("node:http", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:http")>();
+vi.mock("../../host/local-host-endpoint", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../host/local-host-endpoint")>();
   return {
     ...actual,
-    request: (
-      options: RequestOptions,
-      onResponse: (response: IncomingMessage | { resume(): void }) => void,
-    ) =>
-      probeStub.http === "real"
-        ? actual.request(options, onResponse)
-        : stubRequest(probeStub.http, options, onResponse),
+    probeLocalHostEndpoint: (
+      url: string,
+      question: LocalHostEndpointQuestion,
+      timeoutMs: number,
+    ): Promise<boolean> => {
+      probeStub.calls.push({ url, question, timeoutMs });
+      if (probeStub.answer === "real") {
+        return actual.probeLocalHostEndpoint(url, question, timeoutMs);
+      }
+      if (probeStub.answer === "hangs") {
+        return new Promise((resolve) => {
+          setTimeout(() => resolve(false), timeoutMs);
+        });
+      }
+      return Promise.resolve(probeStub.answer === "answers");
+    },
   };
 });
-
-vi.mock("node:https", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:https")>()),
-  request: (
-    options: RequestOptions,
-    onResponse: (response: { resume(): void }) => void,
-  ) => stubRequest(probeStub.https, options, onResponse),
-}));
 
 // The broadcast's check interval: 5 s less one endpoint budget, so a hang
 // seen only by the check is published within 5 s plus one probe.
@@ -110,7 +88,7 @@ const CHANGE_CHECK_MS = 5_000 - HOST_ENDPOINT_CHECK_TIMEOUT_MS;
 const INSTALL_FILE = "/status/install.json";
 const STAGED_FILE = "/status/staged.json";
 const HOST_URL = "ws://127.0.0.1:4000/rpc";
-const SECURE_HOST_URL = "wss://127.0.0.1:4000/rpc";
+const LIVENESS_PATH = "/desktop-status-liveness";
 
 function snapshotAt(websocketUrl: string): DesktopPublishedHostSnapshot {
   return {
@@ -362,9 +340,8 @@ function nextPublication(
 
 function resetCheckStubs(): void {
   statStub.files.clear();
-  probeStub.http = "answers";
-  probeStub.https = "answers";
-  probeStub.requestCount = 0;
+  probeStub.answer = "answers";
+  probeStub.calls.length = 0;
 }
 
 // Lands the clock one liveness timeout after a check, so each following
@@ -643,8 +620,14 @@ describe("registerHostControllerStatusBroadcast", () => {
     await runCheck();
     await runCheck();
 
-    // The checks ran, and none of them found a reason to read.
-    expect(probeStub.requestCount).toBe(4);
+    // The checks ran, each asking the host's liveness path of the snapshot's
+    // URL within the endpoint budget, and none found a reason to read.
+    expect(probeStub.calls).toHaveLength(4);
+    expect(probeStub.calls[0]).toEqual({
+      url: HOST_URL,
+      question: { kind: "answer", path: LIVENESS_PATH },
+      timeoutMs: HOST_ENDPOINT_CHECK_TIMEOUT_MS,
+    });
     expect(hostController.readCount()).toBe(1);
     expect(bridge.fanOutCalls).toHaveLength(1);
     dispose(bridge);
@@ -846,7 +829,7 @@ describe("registerHostControllerStatusBroadcast: change check", () => {
       before: (): void => {},
       reachableBefore: true,
       after: (): void => {
-        probeStub.http = "refused";
+        probeStub.answer = "refused";
       },
       reachableAfter: false,
     },
@@ -856,7 +839,7 @@ describe("registerHostControllerStatusBroadcast: change check", () => {
       before: (): void => {},
       reachableBefore: true,
       after: (): void => {
-        probeStub.http = "hangs";
+        probeStub.answer = "hangs";
       },
       reachableAfter: false,
     },
@@ -864,27 +847,13 @@ describe("registerHostControllerStatusBroadcast: change check", () => {
       flip: "answers again",
       url: HOST_URL,
       before: (): void => {
-        probeStub.http = "refused";
+        probeStub.answer = "refused";
       },
       reachableBefore: false,
       after: (): void => {
-        probeStub.http = "answers";
+        probeStub.answer = "answers";
       },
       reachableAfter: true,
-    },
-    // A `wss` host is asked over TLS: the plain transport stays refused here,
-    // so only the TLS answer can move.
-    {
-      flip: "stops answering over TLS",
-      url: SECURE_HOST_URL,
-      before: (): void => {
-        probeStub.http = "refused";
-      },
-      reachableBefore: true,
-      after: (): void => {
-        probeStub.https = "refused";
-      },
-      reachableAfter: false,
     },
   ])(
     "re-reads once when the published host $flip, with no file changed",
@@ -963,7 +932,7 @@ describe("registerHostControllerStatusBroadcast: change check", () => {
     if (address === null || typeof address === "string") {
       throw new Error("expected a TCP address");
     }
-    probeStub.http = "real";
+    probeStub.answer = "real";
     const bridge = fakeBridge(fakeHostController(false));
     bridge.host.snapshot = snapshotAt(`ws://127.0.0.1:${address.port}/rpc`);
     registerHostControllerStatusBroadcast(bridge);
@@ -1049,7 +1018,7 @@ describe("registerHostControllerStatusBroadcast: what the old poll would have ca
       publishReachable(hostController, publishedReachable);
       const bridge = fakeBridge(hostController);
       bridge.host.snapshot = url === null ? null : snapshotAt(url);
-      probeStub.http = answer;
+      probeStub.answer = answer;
       registerHostControllerStatusBroadcast(bridge);
       await runFirstCheck();
       expect(hostController.readCount()).toBe(1);
@@ -1093,7 +1062,7 @@ describe("registerHostControllerStatusBroadcast: what the old poll would have ca
     bridge.host.snapshot = snapshotAt(HOST_URL);
     registerHostControllerStatusBroadcast(bridge);
     await runFirstCheck();
-    probeStub.http = "hangs";
+    probeStub.answer = "hangs";
 
     await vi.advanceTimersByTimeAsync(
       CHANGE_CHECK_MS - HOST_ENDPOINT_CHECK_TIMEOUT_MS,

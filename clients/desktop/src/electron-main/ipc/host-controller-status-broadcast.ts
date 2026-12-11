@@ -1,6 +1,4 @@
 import { stat } from "node:fs/promises";
-import { request as requestHttp, type RequestOptions } from "node:http";
-import { request as requestHttps } from "node:https";
 import { scrubSupportText } from "@traycer/protocol/utils/text/support-scrub";
 import { log } from "../app/logger";
 import { RunnerHostEvent } from "../../ipc-contracts/ipc-channels";
@@ -12,6 +10,7 @@ import type {
 } from "../host/host-controller-types";
 import type { IpcHostController, IpcHostLifecycle } from "./runner-ipc-bridge";
 import { HOST_ENDPOINT_CHECK_TIMEOUT_MS } from "../host/host-endpoint-check-timeout";
+import { probeLocalHostEndpoint } from "../host/local-host-endpoint";
 
 // A status is re-read (`getStatus`: the status files, a WebSocket upgrade
 // probe of the host and a `ps` for its identity) only when something it
@@ -193,49 +192,22 @@ async function fingerprintFiles(paths: readonly string[]): Promise<string> {
 type HostLiveness = "none" | "answering" | "silent";
 
 /**
- * Whether the published host's HTTP server answers at all. Any response is
- * an answer. The endpoint is authenticated by the pid-record contract, not a
- * public CA, so a `wss` host is asked over TLS without verifying its
- * certificate, as `canReachHostWebsocketUrl` does.
+ * Whether the published host's HTTP server answers at all: a `HEAD` of
+ * {@link LIVENESS_PATH} on this computer's own address
+ * ({@link probeLocalHostEndpoint}), where any response is an answer. The
+ * published `reachable` always comes from the full status read this check
+ * triggers, never from the check itself.
  */
-function probeHostLiveness(
+async function probeHostLiveness(
   snapshot: DesktopPublishedHostSnapshot | null,
 ): Promise<HostLiveness> {
-  if (snapshot === null) return Promise.resolve("none");
-  let url: URL;
-  try {
-    url = new URL(snapshot.websocketUrl);
-  } catch {
-    return Promise.resolve("silent");
-  }
-  const secure = url.protocol === "wss:";
-  const options: RequestOptions = {
-    method: "HEAD",
-    hostname: url.hostname.replace(/^\[(.*)\]$/, "$1"),
-    port: url.port === "" ? (secure ? 443 : 80) : Number(url.port),
-    path: LIVENESS_PATH,
-    agent: false,
-    timeout: LIVENESS_TIMEOUT_MS,
-  };
-  return new Promise((resolve) => {
-    let settled = false;
-    const onResponse = (response: { resume(): void }): void => {
-      response.resume();
-      settle("answering");
-    };
-    const request = secure
-      ? requestHttps({ ...options, rejectUnauthorized: false }, onResponse)
-      : requestHttp(options, onResponse);
-    function settle(liveness: HostLiveness): void {
-      if (settled) return;
-      settled = true;
-      request.destroy();
-      resolve(liveness);
-    }
-    request.on("timeout", () => settle("silent"));
-    request.on("error", () => settle("silent"));
-    request.end();
-  });
+  if (snapshot === null) return "none";
+  const answered = await probeLocalHostEndpoint(
+    snapshot.websocketUrl,
+    { kind: "answer", path: LIVENESS_PATH },
+    LIVENESS_TIMEOUT_MS,
+  );
+  return answered ? "answering" : "silent";
 }
 
 // Extra in-process listeners keyed by bridge instance, so main-process code
