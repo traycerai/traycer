@@ -119,7 +119,11 @@ import {
   createDefaultFallbackPolicy,
   type FallbackPolicy,
 } from "@traycer/protocol/host/fallback-policy";
-import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
+import type {
+  EnvironmentConfigurationItem,
+  EnvironmentConfigurationItemsResponse,
+  EnvironmentConfigurationItemWriteResponse,
+} from "@traycer/protocol/host/environment/configuration-contracts";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
@@ -142,6 +146,7 @@ import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import {
   createFakeEnvironmentAuthn,
   type FakeEnvironmentAuthn,
@@ -270,6 +275,7 @@ const SAVED_PERSONAL_POLICY: FallbackPolicy = {
 };
 
 interface Mounted {
+  readonly queryClient: QueryClient;
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
   readonly sent: (method: string) => unknown[];
   readonly rerender: () => void;
@@ -414,6 +420,7 @@ function mountSection(options: {
   );
   const rendered = render(view());
   return {
+    queryClient,
     messenger,
     rerender: () => rendered.rerender(view()),
     sent: (method) => [
@@ -560,6 +567,7 @@ describe("PersonalPageFrame's source, one per pick", () => {
   it("resets Personal model routing through its service policy action", async () => {
     physicalOwnership.hostId = HOST_ID;
     physicalOwnership.registry = "personal";
+    let policyExists = true;
     const mounted = mountSection({
       section: "fallback",
       page: <FallbackSettingsPanel />,
@@ -569,12 +577,12 @@ describe("PersonalPageFrame's source, one per pick", () => {
         environmentStatusFixture({ principal: { kind: "personal" } }),
       extraHandlers: {
         "environment.configuration.items": () => ({
-          items: [fallbackItem(SAVED_PERSONAL_POLICY, 7)],
+          items: policyExists ? [fallbackItem(SAVED_PERSONAL_POLICY, 7)] : [],
         }),
-        "environment.configuration.items.delete": () => ({
-          outcome: "saved",
-          revision: null,
-        }),
+        "environment.configuration.items.delete": () => {
+          policyExists = false;
+          return { outcome: "saved", revision: null };
+        },
       },
     });
 
@@ -604,6 +612,264 @@ describe("PersonalPageFrame's source, one per pick", () => {
       },
     ]);
     expect(mounted.sent("providers.fallbackPolicy.reset")).toHaveLength(0);
+    const addTier = await screen.findByRole("button", { name: "Add tier" });
+    expect(document.activeElement).toBe(addTier);
+    expect(mounted.sent("environment.configuration.items").at(-1)).toEqual({
+      environmentId: "env-personal",
+    });
+    expect(
+      screen.queryByRole("button", { name: "Reset model routing" }),
+    ).toBeNull();
+  });
+
+  it("does not steal focus when the Personal reset finishes after focus moves", async () => {
+    physicalOwnership.hostId = HOST_ID;
+    physicalOwnership.registry = "personal";
+    let holdNextItemsRead = false;
+    const heldItemsReadStarted = Promise.withResolvers<void>();
+    const heldItemsRead =
+      Promise.withResolvers<EnvironmentConfigurationItemsResponse>();
+    const mounted = mountSection({
+      section: "fallback",
+      page: (
+        <>
+          <FallbackSettingsPanel />
+          <button type="button">Other setting</button>
+        </>
+      ),
+      pick: { kind: "personal" },
+      methods: WINDOW_METHODS,
+      status: () =>
+        environmentStatusFixture({ principal: { kind: "personal" } }),
+      extraHandlers: {
+        "environment.configuration.items": () => {
+          if (holdNextItemsRead) {
+            holdNextItemsRead = false;
+            heldItemsReadStarted.resolve();
+            return heldItemsRead.promise;
+          }
+          return { items: [fallbackItem(SAVED_PERSONAL_POLICY, 7)] };
+        },
+        "environment.configuration.items.delete": () => {
+          holdNextItemsRead = true;
+          return { outcome: "saved", revision: null };
+        },
+      },
+    });
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Reset model routing" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Reset" }),
+    );
+    await heldItemsReadStarted.promise;
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    const otherSetting = screen.getByRole("button", { name: "Other setting" });
+    await userEvent.click(otherSetting);
+    await act(async () => {
+      heldItemsRead.resolve({ items: [] });
+      await heldItemsRead.promise;
+    });
+
+    expect(
+      await screen.findByRole("button", { name: "Add tier" }),
+    ).toBeTruthy();
+    expect(document.activeElement).toBe(otherSetting);
+    expect(mounted.sent("environment.configuration.items.delete")).toHaveLength(
+      1,
+    );
+  });
+
+  it("does not focus Add tier on a later empty read after reset rereads a recreated policy", async () => {
+    physicalOwnership.hostId = HOST_ID;
+    physicalOwnership.registry = "personal";
+    let itemState: "saved" | "recreated" | "missing" = "saved";
+    const mounted = mountSection({
+      section: "fallback",
+      page: <FallbackSettingsPanel />,
+      pick: { kind: "personal" },
+      methods: WINDOW_METHODS,
+      status: () =>
+        environmentStatusFixture({ principal: { kind: "personal" } }),
+      extraHandlers: {
+        "environment.configuration.items": () =>
+          itemState === "missing"
+            ? { items: [] }
+            : {
+                items: [
+                  fallbackItem(
+                    itemState === "recreated"
+                      ? { ...SAVED_PERSONAL_POLICY, enabled: true }
+                      : SAVED_PERSONAL_POLICY,
+                    itemState === "recreated" ? 8 : 7,
+                  ),
+                ],
+              },
+        "environment.configuration.items.delete": () => {
+          itemState = "recreated";
+          return { outcome: "saved", revision: null };
+        },
+      },
+    });
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Reset model routing" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Reset" }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole("switch", { name: "Route automatically" }),
+      ).toHaveProperty("ariaChecked", "true");
+    });
+
+    itemState = "missing";
+    await act(async () => {
+      await mounted.queryClient.invalidateQueries({
+        predicate: (query) =>
+          query.queryKey.includes("environment.configuration.items"),
+      });
+    });
+
+    const addTier = await screen.findByRole("button", { name: "Add tier" });
+    expect(document.activeElement).not.toBe(addTier);
+  });
+
+  it("restores reset focus after cancellation reverts to an invalidated background read", async () => {
+    physicalOwnership.hostId = HOST_ID;
+    physicalOwnership.registry = "personal";
+    const backgroundReadStarted = Promise.withResolvers<void>();
+    const backgroundRead =
+      Promise.withResolvers<EnvironmentConfigurationItemsResponse>();
+    const deleteStarted = Promise.withResolvers<void>();
+    const deleteResult =
+      Promise.withResolvers<EnvironmentConfigurationItemWriteResponse>();
+    const postDeleteReadStarted = Promise.withResolvers<void>();
+    const postDeleteRead =
+      Promise.withResolvers<EnvironmentConfigurationItemsResponse>();
+    let itemState: "saved" | "missing" = "saved";
+    let heldItemRead: "background" | "post-delete" | null = null;
+    const mounted = mountSection({
+      section: "fallback",
+      page: <FallbackSettingsPanel />,
+      pick: { kind: "personal" },
+      methods: WINDOW_METHODS,
+      status: () =>
+        environmentStatusFixture({ principal: { kind: "personal" } }),
+      extraHandlers: {
+        "environment.configuration.items": () => {
+          if (heldItemRead === "background") {
+            heldItemRead = null;
+            backgroundReadStarted.resolve();
+            return backgroundRead.promise;
+          }
+          if (heldItemRead === "post-delete") {
+            heldItemRead = null;
+            postDeleteReadStarted.resolve();
+            return postDeleteRead.promise;
+          }
+          if (itemState === "missing") return { items: [] };
+          return { items: [fallbackItem(SAVED_PERSONAL_POLICY, 7)] };
+        },
+        "environment.configuration.items.delete": () => {
+          deleteStarted.resolve();
+          return deleteResult.promise;
+        },
+      },
+    });
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Reset model routing" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Reset" }),
+    );
+    await deleteStarted.promise;
+
+    const routingQueryKey = environmentCloudQuery(
+      "environment.configuration.items",
+      { environmentId: "env-personal" },
+      "user-me",
+      ["model-routing"],
+    ).queryKey;
+    const routingQuery = mounted.queryClient.getQueryCache().find({
+      queryKey: routingQueryKey,
+      exact: true,
+    });
+    expect(routingQuery).toBeDefined();
+    const initialReadCount = routingQuery?.state.dataUpdateCount ?? 0;
+
+    const backgroundRefetch = { current: Promise.resolve() };
+    act(() => {
+      heldItemRead = "background";
+      backgroundRefetch.current = mounted.queryClient.invalidateQueries({
+        predicate: (query) =>
+          query.queryKey.includes("environment.configuration.items"),
+      });
+    });
+    await backgroundReadStarted.promise;
+    await act(async () => {
+      backgroundRead.resolve({
+        items: [fallbackItem(SAVED_PERSONAL_POLICY, 7)],
+      });
+      await backgroundRead.promise;
+      await backgroundRefetch.current;
+    });
+    const backgroundState = mounted.queryClient.getQueryState(routingQueryKey);
+    expect(backgroundState?.dataUpdateCount).toBeGreaterThan(initialReadCount);
+    const backgroundPolicy = mounted.queryClient.getQueryData<{
+      readonly revision: number | null;
+      readonly policy: FallbackPolicy;
+    }>(routingQueryKey);
+    expect(backgroundPolicy?.revision).toBe(7);
+
+    await act(async () => {
+      itemState = "missing";
+      heldItemRead = "post-delete";
+      deleteResult.resolve({ outcome: "saved", revision: null });
+      await deleteResult.promise;
+    });
+    await postDeleteReadStarted.promise;
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await act(async () => {
+      await mounted.queryClient.cancelQueries({
+        predicate: (query) =>
+          query.queryKey.includes("environment.configuration.items"),
+      });
+    });
+    const itemQuery = mounted.queryClient.getQueryCache().find({
+      queryKey: routingQueryKey,
+      exact: true,
+    });
+    expect(itemQuery?.state.isInvalidated).toBe(true);
+    const cachedPolicies = mounted.queryClient.getQueriesData<{
+      readonly revision: number | null;
+    }>({
+      predicate: (query) => query.queryKey.includes("model-routing"),
+    });
+    expect(cachedPolicies.some(([, data]) => data?.revision === 7)).toBe(true);
+
+    await act(async () => {
+      postDeleteRead.resolve({
+        items: [],
+      });
+      await postDeleteRead.promise;
+    });
+    await act(async () => {
+      await mounted.queryClient.invalidateQueries({
+        predicate: (query) =>
+          query.queryKey.includes("environment.configuration.items"),
+      });
+    });
+
+    const addTier = await screen.findByRole("button", { name: "Add tier" });
+    expect(document.activeElement).toBe(addTier);
   });
 
   it("shows the saved Personal policy after physical ownership makes an unsaved edit read-only", async () => {

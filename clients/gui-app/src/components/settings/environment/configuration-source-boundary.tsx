@@ -114,8 +114,7 @@ export function ConfigurationSourceBoundary(props: {
   const onTeamComputer =
     (props.section === "permissions" || props.section === "fallback"
       ? physicalOwnership
-      : windowOwnership) !==
-    "not-team";
+      : windowOwnership) !== "not-team";
   const list = useEnvironmentListQuery(true);
   const descriptor = list.data?.environments.find((entry) =>
     target.kind === "team"

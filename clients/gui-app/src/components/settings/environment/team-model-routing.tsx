@@ -10,7 +10,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryState } from "@tanstack/react-query";
 import { z } from "zod";
 import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
 import type {
@@ -28,6 +28,7 @@ import { FallbackBehaviorGroup } from "@/components/settings/panels/fallback/fal
 import { FallbackLadderEditor } from "@/components/settings/panels/fallback/fallback-ladder-editor";
 import { FallbackOverridesMatrix } from "@/components/settings/panels/fallback/fallback-overrides-matrix";
 import { FallbackTierGroupsEditor } from "@/components/settings/panels/fallback/fallback-tier-groups-editor";
+import { FALLBACK_ADD_GROUP_ATTRIBUTE } from "@/components/settings/panels/fallback/fallback-removal-focus";
 import { FallbackConflictAnnouncementsProvider } from "@/components/settings/panels/fallback/fallback-conflict-announcements-provider";
 import { FallbackPolicySummary } from "@/components/settings/panels/fallback/fallback-policy-summary";
 import { useFallbackCatalogOptionsForClient } from "@/components/settings/panels/fallback/fallback-catalog-options";
@@ -53,6 +54,7 @@ import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
 import { useConfigurationModelRoutingQuery } from "@/hooks/environment/team/use-model-routing-query";
 import { useConfigurationItemMutations } from "@/hooks/environment/team/use-configuration-item-mutations";
+import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import {
   FallbackTestModelButton,
   FallbackTestModelPanel,
@@ -124,8 +126,27 @@ type TeamRoutingSnapshot = {
   }[];
 };
 
+function resetReadback(
+  current: QueryState<{ revision: number | null }> | undefined,
+  updateCount: number,
+): "waiting" | "present" | "absent" {
+  if (
+    current === undefined ||
+    current.status !== "success" ||
+    current.fetchStatus !== "idle" ||
+    current.isInvalidated ||
+    current.dataUpdateCount <= updateCount ||
+    current.data === undefined
+  )
+    return "waiting";
+  return current.data.revision === null ? "absent" : "present";
+}
+
 export function TeamModelRouting(): ReactNode {
   const personal = useConfigurationIsPersonal();
+  const source = useConfigurationSource();
+  const viewerId = useCloudChatViewerId();
+  const queryClient = useQueryClient();
   const physicalBinding = useMatchingRoutingBinding();
   const query = useConfigurationModelRoutingQuery();
   const read = useBoundedRead(query);
@@ -133,6 +154,13 @@ export function TeamModelRouting(): ReactNode {
     useCloudProviderApiKeyQuery(useCloudProviderKeyScope()),
   );
   const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
+  const [focusAfterReset, setFocusAfterReset] = useState<{
+    readonly environmentId: string;
+    readonly viewerId: string;
+    readonly updateCount: number;
+  } | null>(null);
+  const handledReset = useRef<typeof focusAfterReset>(null);
+  const editorRef = useRef<HTMLDivElement | null>(null);
   let editor: ReactNode = null;
   if (query.data !== undefined && !records.waiting) {
     const snapshot: TeamRoutingSnapshot = {
@@ -152,10 +180,65 @@ export function TeamModelRouting(): ReactNode {
           snapshot={snapshot}
           onIssue={setIssue}
           physicalBinding={physicalBinding}
+          prepareResetFocus={(environmentId) => {
+            const key = environmentCloudQuery(
+              "environment.configuration.items",
+              { environmentId },
+              viewerId,
+              ["model-routing"],
+            ).queryKey;
+            const updateCount =
+              queryClient.getQueryState(key)?.dataUpdateCount ?? 0;
+            return () =>
+              setFocusAfterReset({ environmentId, viewerId, updateCount });
+          }}
         />
       </FallbackConflictAnnouncementsProvider>
     );
   }
+  useLayoutEffect(() => {
+    if (focusAfterReset === null || handledReset.current === focusAfterReset)
+      return;
+    if (
+      source.kind !== "pool" ||
+      source.environmentId !== focusAfterReset.environmentId ||
+      viewerId !== focusAfterReset.viewerId
+    ) {
+      handledReset.current = focusAfterReset;
+      return;
+    }
+    const key = environmentCloudQuery(
+      "environment.configuration.items",
+      { environmentId: focusAfterReset.environmentId },
+      focusAfterReset.viewerId,
+      ["model-routing"],
+    ).queryKey;
+    const answer = resetReadback(
+      queryClient.getQueryState<{ revision: number | null }>(key),
+      focusAfterReset.updateCount,
+    );
+    if (answer === "waiting") return;
+    if (answer === "present") {
+      handledReset.current = focusAfterReset;
+      return;
+    }
+    if (query.data?.revision !== null || records.waiting) return;
+    handledReset.current = focusAfterReset;
+    const active = document.activeElement;
+    if (active !== null && active !== document.body) return;
+    editorRef.current
+      ?.querySelector<HTMLButtonElement>(`[${FALLBACK_ADD_GROUP_ATTRIBUTE}]`)
+      ?.focus();
+  }, [
+    focusAfterReset,
+    query.dataUpdatedAt,
+    query.data?.revision,
+    query.isFetching,
+    queryClient,
+    records.waiting,
+    source,
+    viewerId,
+  ]);
   return (
     <RoutingPersonalComputerStatus physicalBinding={physicalBinding}>
       <SettingsPanelShell
@@ -174,7 +257,9 @@ export function TeamModelRouting(): ReactNode {
         {read.failed ? (
           <ConfigurationReadFailed page="model routing" onRetry={read.retry} />
         ) : null}
-        {editor}
+        <div ref={editorRef} className="contents">
+          {editor}
+        </div>
       </SettingsPanelShell>
     </RoutingPersonalComputerStatus>
   );
@@ -482,7 +567,6 @@ function validRoutingDraft(
   revision: number | null,
 ): boolean {
   return (
-    policy.tierGroups.length > 0 &&
     (revision !== null ||
       policy.tierGroups.some((group) => group.candidates.length > 0)) &&
     fallbackPolicySchema.safeParse(policy).success
@@ -506,16 +590,26 @@ function RoutingInFlightCount(props: {
   );
 }
 
+function useRoutingTestSession(hasBinding: boolean) {
+  const [testing, setTesting] = useState(false);
+  const [hadBinding, setHadBinding] = useState(hasBinding);
+  if (hasBinding !== hadBinding) {
+    setHadBinding(hasBinding);
+    if (!hasBinding) setTesting(false);
+  }
+  return { testing, setTesting };
+}
+
 function TeamRoutingEditor(props: {
   readonly snapshot: TeamRoutingSnapshot;
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
   readonly physicalBinding: HostRuntimeBinding<HostRpcRegistry> | null;
+  readonly prepareResetFocus: (environmentId: string) => () => void;
 }): ReactNode {
   const source = useConfigurationSource();
   const canEdit = useCanEditConfiguration();
   const { put, remove } = useConfigurationItemMutations();
   const isPending = put.isPending || remove.isPending;
-  const [testing, setTesting] = useState(false);
   const panelId = useId();
   const countId = useId();
   const testButton = useRef<HTMLButtonElement | null>(null);
@@ -540,6 +634,9 @@ function TeamRoutingEditor(props: {
   } = useRoutingComputerPreview(
     canEdit ? policy.tierGroups : props.snapshot.policy.tierGroups,
     props.physicalBinding,
+  );
+  const { testing, setTesting } = useRoutingTestSession(
+    physicalBinding !== null,
   );
   const inFlight =
     physicalBinding === null ? null : (
@@ -568,16 +665,25 @@ function TeamRoutingEditor(props: {
       setOrder([...defaults.ladder]);
       return;
     }
-    remove.mutate(
-      {
-        environmentId: source.environmentId,
-        kind: "fallback_policy",
-        key: "fallback",
-        os: null,
-        revision: props.snapshot.revision,
-      },
-      { onSuccess: (result) => props.onIssue(configurationWriteIssue(result)) },
-    );
+    const environmentId = source.environmentId;
+    const focusAfterSave = props.prepareResetFocus(environmentId);
+    void remove
+      .mutateAsync(
+        {
+          environmentId,
+          kind: "fallback_policy",
+          key: "fallback",
+          os: null,
+          revision: props.snapshot.revision,
+        },
+        {
+          onSuccess: (result) => props.onIssue(configurationWriteIssue(result)),
+        },
+      )
+      .then((result) => {
+        if (result.outcome === "saved") focusAfterSave();
+      })
+      .catch(ignoreError);
   };
   const save = (): void => {
     if (source.kind !== "pool") return;

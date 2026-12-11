@@ -901,9 +901,9 @@ use the configuration's serving tier. Writes capture the team id and check the
 required method capability at dispatch. Host-local writes refuse a host that
 no longer serves that team. The page refreshes the host list without reading
 native skills back from that host.
-First edits of an absent model-routing item
-start from the named host's seeded policy; Reset and Restore default tiers
-delete the team item. Host-source panels preserve their existing behavior.
+First edits of an absent model-routing item start from the selected
+environment's default draft. Resetting a saved policy deletes the item.
+Host-source panels preserve their existing behavior.
 
 Providers, on cloud-backed Personal or a team, lists every provider in the
 rail from `lg` up. Below `lg` that rail is one full-width `SettingsMasterSelect`

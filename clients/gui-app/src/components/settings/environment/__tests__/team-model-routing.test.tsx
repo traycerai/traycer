@@ -24,6 +24,7 @@ import {
   type ProvidersFallbackPolicyGetResponse,
 } from "@traycer/protocol/host/fallback-policy";
 import { guiHarnessOptionSchema } from "@traycer/protocol/host/index";
+import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
 import type {
   EnvironmentHostListResponseV12,
   EnvironmentHostReadResponseV11,
@@ -547,20 +548,19 @@ describe("TeamModelRouting", () => {
       ).toBe(true);
     });
     expect(screen.queryByRole("button", { name: "Test a model" })).toBeNull();
-    const bindingCalls = harness.paramsOf("environment.host.read").length;
     const nextBinding = Promise.withResolvers<EnvironmentHostReadResponseV11>();
-    readBinding = () => nextBinding.promise;
+    const nextBindingReadStarted = Promise.withResolvers<void>();
+    readBinding = () => {
+      nextBindingReadStarted.resolve();
+      return nextBinding.promise;
+    };
     physicalListed = true;
     await act(async () => {
       await harness.queryClient.invalidateQueries({
         predicate: (query) => query.queryKey.includes("environment.host.list"),
       });
     });
-    await waitFor(() => {
-      expect(harness.paramsOf("environment.host.read").length).toBeGreaterThan(
-        bindingCalls,
-      );
-    });
+    await nextBindingReadStarted.promise;
     expect(screen.queryByRole("button", { name: "Test a model" })).toBeNull();
     await act(async () => {
       nextBinding.resolve(bindingFor("env-a"));
@@ -671,6 +671,7 @@ describe("TeamModelRouting", () => {
       ).toBe(true);
       expect(screen.queryByRole("button", { name: "Test a model" })).toBeNull();
     });
+    expect(screen.queryByTestId("fallback-test-model-panel")).toBeNull();
     readBinding = () => Promise.resolve(bindingFor("env-a"));
     statusGeneration = 3;
     await act(async () => {
@@ -681,6 +682,9 @@ describe("TeamModelRouting", () => {
     expect(
       await screen.findByRole("button", { name: "Test a model" }),
     ).toBeTruthy();
+    expect(screen.queryByTestId("fallback-test-model-panel")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Test a model" }));
+    expect(screen.getByTestId("fallback-test-model-panel")).toBeTruthy();
     const pendingBinding =
       Promise.withResolvers<EnvironmentHostReadResponseV11>();
     readBinding = () => pendingBinding.promise;
@@ -1125,15 +1129,94 @@ describe("TeamModelRouting", () => {
     ).toHaveLength(0);
   });
 
-  it("rejects a competing first routing policy create at the missing revision", async () => {
+  it("saves a changed setting from the selected environment's saved empty-tier policy at its revision", async () => {
+    const emptyTierPolicy: FallbackPolicy = {
+      ...policyOf(false),
+      tierGroups: [],
+      defaultTierGroupId: null,
+    };
     const harness = mountTeamPage(poolSource("editor"), {
-      "environment.configuration.items": () => ({ items: [] }),
+      "environment.configuration.items": () => ({
+        items: [
+          configurationItem({
+            kind: "fallback_policy",
+            key: "fallback",
+            revision: 23,
+            value: { document: emptyTierPolicy },
+          }),
+        ],
+      }),
       "environment.host.list": () => ({ hosts: [] }),
       "environment.list": () => environmentList,
       "environment.configuration.items.put": () => ({
-        outcome: "conflict",
-        current: { revision: 1, changedBy: "Grace", changedAt: 2 },
+        outcome: "saved",
+        revision: 24,
       }),
+    });
+    render(<FallbackSettingsPanel />, { wrapper: harness.Wrapper });
+
+    const toggle = await screen.findByRole("switch", {
+      name: "Route automatically",
+    });
+    expect(toggle).toHaveProperty("ariaChecked", "false");
+    await userEvent.click(toggle);
+    expect(toggle).toHaveProperty("ariaChecked", "true");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
+      {
+        environmentId: "env-a",
+        kind: "fallback_policy",
+        key: "fallback",
+        os: null,
+        value: { document: { ...emptyTierPolicy, enabled: true } },
+        revision: 23,
+        from: null,
+      },
+    ]);
+  });
+
+  it("reloads the policy after a first-create conflict and saves at its revision", async () => {
+    const gracePolicy: FallbackPolicy = {
+      ...policyOf(false),
+      tierGroups: [
+        {
+          id: "grace",
+          candidates: [
+            {
+              harnessId: "claude",
+              modelFamily: "grace-only",
+              reasoningEffort: null,
+            },
+          ],
+        },
+      ],
+      defaultTierGroupId: "grace",
+    };
+    let currentItem: EnvironmentConfigurationItem | null = null;
+    let writes = 0;
+    const harness = mountTeamPage(poolSource("editor"), {
+      "environment.configuration.items": () => ({
+        items: currentItem === null ? [] : [currentItem],
+      }),
+      "environment.host.list": () => ({ hosts: [] }),
+      "environment.list": () => environmentList,
+      "environment.configuration.items.put": () => {
+        writes += 1;
+        if (writes === 1) {
+          currentItem = configurationItem({
+            kind: "fallback_policy",
+            key: "fallback",
+            revision: 1,
+            value: { document: gracePolicy },
+          });
+          return {
+            outcome: "conflict",
+            current: { revision: 1, changedBy: "Grace", changedAt: 2 },
+          };
+        }
+        return { outcome: "saved", revision: 2 };
+      },
     });
     render(<FallbackSettingsPanel />, { wrapper: harness.Wrapper });
 
@@ -1151,9 +1234,34 @@ describe("TeamModelRouting", () => {
     expect(
       await screen.findByText("Changed by Grace a moment ago"),
     ).toBeTruthy();
+    const toggle = screen.getByRole("switch", { name: "Route automatically" });
+    expect(toggle).toHaveProperty("ariaChecked", "false");
+    expect(
+      await screen.findByRole("combobox", { name: /grace-only/u }),
+    ).toBeTruthy();
+    await userEvent.click(toggle);
+    expect(toggle).toHaveProperty("ariaChecked", "true");
     expect(screen.getByRole("button", { name: "Save" })).toHaveProperty(
       "disabled",
       false,
     );
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    const [createRequest, updateRequest] = harness.paramsOf(
+      "environment.configuration.items.put",
+    );
+    expect(createRequest).toMatchObject({ revision: null });
+    expect(updateRequest).toMatchObject({
+      environmentId: "env-a",
+      kind: "fallback_policy",
+      key: "fallback",
+      revision: 1,
+      value: {
+        document: {
+          ...gracePolicy,
+          enabled: true,
+        },
+      },
+    });
   });
 });
