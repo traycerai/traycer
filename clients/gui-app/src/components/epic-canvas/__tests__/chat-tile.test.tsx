@@ -13714,14 +13714,22 @@ describe("<ChatTile />", () => {
       expect(screen.queryByText("Sending…")).toBeNull();
     });
 
-    it("splits a mixed queue: the person's waiting messages are sent messages, her paused message stays a row, an agent's waiting message is drawn nowhere", async () => {
+    it("splits a mixed queue: the person's waiting messages are sent messages, the person's paused message stays a row, an agent's waiting message is drawn nowhere", async () => {
       await openWith([
         ...TWO_WAITING,
         AGENT_PROMPT,
         waitingPrompt("paused", { status: "paused", createdAt: 5 }),
       ]);
 
-      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
+      const rows = screen.getAllByTestId("queued-message-row");
+      expect(rows).toHaveLength(1);
+      // The one row is the person's paused message: it names no sender, as an
+      // agent's message does, and it is the one held with Resume.
+      expect(
+        within(rows[0]).queryByTestId("queued-message-sender-badge"),
+      ).toBeNull();
+      expect(within(rows[0]).queryByText("Reviewer")).toBeNull();
+      expect(screen.getByRole("button", { name: /Resume/ })).toBeTruthy();
       expect(screen.getAllByText("Sending…")).toHaveLength(2);
     });
   });
