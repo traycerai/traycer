@@ -17,18 +17,72 @@ import {
 
 const STATE = "a".repeat(43);
 const HTTPS_URL = "https://accounts.example.com/oauth/authorize";
+const SERVER_ID = "550e8400-e29b-41d4-a716-446655440000";
+const INSTALL_KEY = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+const OWNERSHIP_GENERATION = "9b2f5c1e-3a4d-4e6f-8a7b-1c2d3e4f5a6b";
+const actionSnapshot = {
+  tools: { serverId: SERVER_ID, updatedAt: "2026-12-12T08:30:00.000Z" },
+  install: {
+    installKey: INSTALL_KEY,
+    ownershipGeneration: OWNERSHIP_GENERATION,
+    credentialRevision: 3,
+  },
+} as const;
+const noSnapshot = { tools: null, install: null } as const;
 
 describe("connector install action contracts", () => {
-  it("accepts an empty start request and rejects client-selected fields", () => {
-    expect(connectorInstallStartBodySchema.parse({})).toEqual({});
+  it("requires the observed action snapshot on start and rejects client-selected fields", () => {
+    expect(connectorInstallStartBodySchema.parse({ actionSnapshot })).toEqual({
+      actionSnapshot,
+    });
+    expect(
+      connectorInstallStartBodySchema.parse({ actionSnapshot: noSnapshot }),
+    ).toEqual({ actionSnapshot: noSnapshot });
     for (const body of [
-      { provider: "slack" },
-      { environmentId: "environment-1" },
-      { credentials: { token: "secret" } },
+      {},
+      { provider: "slack", actionSnapshot },
+      { environmentId: "environment-1", actionSnapshot },
+      { credentials: { token: "secret" }, actionSnapshot },
     ]) {
       expect(connectorInstallStartBodySchema.safeParse(body).success).toBe(
         false,
       );
+    }
+  });
+
+  it("requires a strict, well-formed action snapshot on start and disconnect", () => {
+    const { tools, install } = actionSnapshot;
+    const malformed = [
+      {},
+      { tools },
+      { install },
+      { ...actionSnapshot, environmentId: "environment-1" },
+      { tools: { ...tools, extra: true }, install },
+      { tools, install: { ...install, extra: true } },
+      { tools: { serverId: SERVER_ID }, install },
+      { tools: { ...tools, serverId: "mcp-server-1" }, install },
+      { tools: { ...tools, serverId: "" }, install },
+      { tools: { ...tools, updatedAt: "not-a-timestamp" }, install },
+      { tools: { ...tools, updatedAt: "2026-12-12T08:30:00" }, install },
+      // Otherwise valid: only the non-UTC offset is refused.
+      { tools: { ...tools, updatedAt: "2026-12-12T14:00:00+05:30" }, install },
+      { tools, install: { ...install, installKey: "slack:install:opaque" } },
+      { tools, install: { ...install, ownershipGeneration: "generation-1" } },
+      ...[0, -1, 1.5].map((credentialRevision) => ({
+        tools,
+        install: { ...install, credentialRevision },
+      })),
+    ];
+    for (const snapshot of malformed) {
+      expect(
+        connectorInstallStartBodySchema.safeParse({ actionSnapshot: snapshot })
+          .success,
+      ).toBe(false);
+      expect(
+        connectorServiceDisconnectBodySchema.safeParse({
+          actionSnapshot: snapshot,
+        }).success,
+      ).toBe(false);
     }
   });
 
@@ -210,11 +264,14 @@ describe("connector install action contracts", () => {
   });
 
   it("keeps direct disconnect request and response contracts closed", () => {
-    expect(connectorServiceDisconnectBodySchema.parse({})).toEqual({});
     expect(
-      connectorServiceDisconnectBodySchema.safeParse({ provider: "sentry" })
-        .success,
-    ).toBe(false);
+      connectorServiceDisconnectBodySchema.parse({ actionSnapshot }),
+    ).toEqual({ actionSnapshot });
+    for (const body of [{}, { provider: "sentry", actionSnapshot }]) {
+      expect(connectorServiceDisconnectBodySchema.safeParse(body).success).toBe(
+        false,
+      );
+    }
 
     expect(
       connectorServiceDisconnectResponseSchema.parse({

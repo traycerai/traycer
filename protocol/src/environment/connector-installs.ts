@@ -1,7 +1,31 @@
 import { z } from "zod";
 
-/** Interactive install starts carry no client-selected credential or target. */
-export const connectorInstallStartBodySchema = z.strictObject({});
+const connectorActionToolsSchema = z.strictObject({
+  serverId: z.string().uuid(),
+  updatedAt: z.string().datetime(),
+});
+const connectorActionInstallSchema = z.strictObject({
+  installKey: z.string().uuid(),
+  ownershipGeneration: z.string().uuid(),
+  credentialRevision: z.number().int().positive(),
+});
+/** Identifies the selected records against which an action must be checked. */
+export const connectorServiceActionSnapshotSchema = z.strictObject({
+  tools: connectorActionToolsSchema.nullable(),
+  install: connectorActionInstallSchema.nullable(),
+});
+const connectorServiceActionSnapshotReaderSchema =
+  connectorServiceActionSnapshotSchema.strip().extend({
+    tools: connectorActionToolsSchema.strip().nullable(),
+    install: connectorActionInstallSchema.strip().nullable(),
+  });
+export type ConnectorServiceActionSnapshot = z.infer<
+  typeof connectorServiceActionSnapshotSchema
+>;
+/** Starts are fenced to the records observed in the combined read. */
+export const connectorInstallStartBodySchema = z.strictObject({
+  actionSnapshot: connectorServiceActionSnapshotSchema,
+});
 export type ConnectorInstallStartBody = z.infer<
   typeof connectorInstallStartBodySchema
 >;
@@ -98,7 +122,12 @@ export type ConnectorInstallCallbackResponse = z.infer<
   typeof connectorInstallCallbackResponseSchema
 >;
 
-export const connectorServiceDisconnectBodySchema = z.strictObject({});
+export const connectorServiceDisconnectBodySchema = z.strictObject({
+  actionSnapshot: connectorServiceActionSnapshotSchema,
+});
+export type ConnectorServiceDisconnectBody = z.infer<
+  typeof connectorServiceDisconnectBodySchema
+>;
 export const connectorServiceDisconnectResponseSchema = z.strictObject({
   status: z.literal("disconnected"),
 });
@@ -216,32 +245,48 @@ const connectorBaseSchema = z.strictObject({
   catalogueId: z.string().min(1),
   tools: toolsSchema.nullable(),
   events: eventsSchema.nullable(),
+  actionSnapshot: connectorServiceActionSnapshotSchema,
 });
-function hasOfferedPart(connector: {
+function hasConsistentConnector(connector: {
   readonly catalogueId: string;
-  readonly tools: unknown;
+  readonly tools: { readonly serverId: string | null } | null;
   readonly events: {
     readonly status: string;
     readonly kind?: string | undefined;
+    readonly installs: readonly { readonly id: string }[];
   } | null;
+  readonly actionSnapshot: ConnectorServiceActionSnapshot;
 }): boolean {
+  const selectedServerId = connector.tools?.serverId;
+  const events = connector.events;
+  const selectedInstall = events?.installs[0];
   return (
-    (connector.tools !== null || connector.events !== null) &&
-    (connector.events?.kind !== "managed_elsewhere" ||
-      connector.catalogueId === "github")
+    (connector.tools !== null || events !== null) &&
+    (events?.kind !== "managed_elsewhere" ||
+      connector.catalogueId === "github") &&
+    (connector.catalogueId !== "github" ||
+      connector.actionSnapshot.install === null) &&
+    (selectedServerId == null ||
+      selectedServerId === connector.actionSnapshot.tools?.serverId) &&
+    (events === null ||
+      (selectedInstall === undefined
+        ? connector.actionSnapshot.install === null
+        : selectedInstall.id === connector.actionSnapshot.install?.installKey))
   );
 }
 
 /** Credential-free combined status; existing MCP server reads remain unchanged. */
-export const environmentConnectorSummarySchema =
-  connectorBaseSchema.refine(hasOfferedPart);
+export const environmentConnectorSummarySchema = connectorBaseSchema.refine(
+  hasConsistentConnector,
+);
 const environmentConnectorSummaryReaderSchema = connectorBaseSchema
   .strip()
   .extend({
     tools: toolsReaderSchema.nullable(),
     events: eventsReaderSchema.nullable(),
+    actionSnapshot: connectorServiceActionSnapshotReaderSchema,
   })
-  .refine(hasOfferedPart);
+  .refine(hasConsistentConnector);
 export type EnvironmentConnectorSummary = z.infer<
   typeof environmentConnectorSummarySchema
 >;
