@@ -163,10 +163,24 @@ for (const width of [360, 390] as const) {
   });
 }
 
-test.describe("a 390 window with a mouse, the terminal row's menu", () => {
+test.describe("a 390 window with a mouse", () => {
   test.use({ viewport: { width: 390, height: 740 } });
 
-  test("stays 24px, in a 28px row", async ({ page }) => {
+  test("an artifact row's menu is hidden until the row is hovered", async ({
+    page,
+  }) => {
+    await openPanel(page, "artifacts", true);
+    const row = page.locator(".group\\/artifact-row").first();
+    await expect(row).toBeVisible();
+
+    expect(await opacityOf(artifactMenu(page))).toBe(0);
+    await row.hover();
+    await expect.poll(() => opacityOf(artifactMenu(page))).toBe(1);
+  });
+
+  test("the terminal row's menu stays 24px, in a 28px row", async ({
+    page,
+  }) => {
     await openPanel(page, "open", true);
     await expect(terminalRow(page)).toBeVisible();
 

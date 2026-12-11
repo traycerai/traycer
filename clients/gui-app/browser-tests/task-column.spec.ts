@@ -203,3 +203,64 @@ test("the Threads panel says hover, and the Skills panel's footer says click", a
   await page.getByTestId("epic-rail-skills").click();
   await expect(page.getByText(SKILLS_FOOTER)).toBeVisible();
 });
+
+test("Artifacts: a nested artifact sits inside its parent's group, one level down", async ({
+  page,
+}) => {
+  await openColumn(page);
+  await page.getByTestId("epic-rail-bots").click();
+
+  const tree = page.getByRole("tree", { name: "Task artifacts tree" });
+  const plan = tree.getByRole("treeitem").filter({ hasText: "Release plan" });
+  const child = plan
+    .first()
+    .getByRole("group")
+    .getByRole("treeitem")
+    .filter({ hasText: "Rollback appendix" });
+  await expect(child).toBeVisible();
+  const planBox = await plan.first().getByText("Release plan").boundingBox();
+  const childBox = await child.getByText("Rollback appendix").boundingBox();
+  if (planBox === null || childBox === null) throw new Error("no layout");
+  expect(childBox.x).toBeGreaterThan(planBox.x);
+});
+
+test("Agents: a child agent is a level-2 row under its parent", async ({
+  page,
+}) => {
+  await openColumn(page);
+  // Agents is the panel a task opens on, and its icon is the one that is lit:
+  // pressing a lit icon would collapse the column.
+  await expect(panel(page)).toHaveAttribute("data-left-panel-id", "chats");
+
+  const parent = page.getByRole("treeitem", { level: 1 }).filter({
+    hasText: "Release helper",
+  });
+  const child = page.getByRole("treeitem", { level: 2 }).filter({
+    hasText: "Release reviewer",
+  });
+  await expect(parent).toBeVisible();
+  await expect(child).toBeVisible();
+  const parentBox = await parent.boundingBox();
+  const childBox = await child.boundingBox();
+  if (parentBox === null || childBox === null) throw new Error("no layout");
+  expect(childBox.y).toBeGreaterThan(parentBox.y);
+});
+
+test("a terminal row's actions wait for hover", async ({ page }) => {
+  await openColumn(page);
+  await page.getByTestId("epic-rail-terminals").click();
+
+  const row = page.locator("[data-terminal-status='running']").first();
+  await expect(row).toBeVisible();
+  const actions = page
+    .locator('[data-testid^="epic-terminal-sidebar-more-"]')
+    .first()
+    // The wrapper around the button is what fades in.
+    .locator("xpath=..");
+  const opacityOf = (): Promise<number> =>
+    actions.evaluate((node) => Number(getComputedStyle(node).opacity));
+
+  expect(await opacityOf()).toBe(0);
+  await row.hover();
+  await expect.poll(opacityOf).toBe(1);
+});

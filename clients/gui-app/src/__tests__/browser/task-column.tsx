@@ -167,6 +167,11 @@ function artifact(id: string, title: string, age: number): ArtifactProjection {
 const ARTIFACTS = [
   artifact("task-column-plan", "Release plan", 3_600_000),
   artifact("task-column-notes", "Rollout notes", 7_200_000),
+  // Nested under the plan, so the tree has a second level.
+  {
+    ...artifact("task-column-appendix", "Rollback appendix", 3_000_000),
+    parentId: "task-column-plan",
+  },
   // A skill: its file sits at `skills/<name>/SKILL.md`, which Skills lists and
   // Artifacts leaves out.
   {
@@ -175,29 +180,76 @@ const ARTIFACTS = [
   },
 ];
 
-// The Artifacts panel's tree reads the tree index, which the projector derives
-// from the task's documents; the two plain artifacts are its roots.
-const TREE_ARTIFACTS = ARTIFACTS.filter(
-  (entry) => entry.relativePath === undefined,
-);
+const CHATS = [
+  chatProjection("task-column-bot", {
+    title: "Release helper",
+    hostId: HOST_ID,
+    userId: OWNER_ID,
+    chatKind: "bot",
+    createdAt: NOW - 120_000,
+    updatedAt: NOW - 60_000,
+  }),
+  // An agent the bot started: a child row under it in the Agents tree.
+  chatProjection("task-column-agent", {
+    title: "Release reviewer",
+    hostId: HOST_ID,
+    userId: OWNER_ID,
+    chatKind: "agent",
+    parentId: "task-column-bot",
+    createdAt: NOW - 100_000,
+    updatedAt: NOW - 50_000,
+  }),
+];
+
+interface TreeEntry {
+  readonly id: string;
+  readonly parentId: string | null;
+  readonly title: string;
+  readonly type: "chat" | "spec";
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+// The Artifacts and Agents panels' trees read the tree index, which the
+// projector derives from the task's documents: the plain artifacts and the
+// chats, each under its parent.
+const TREE_ENTRIES: ReadonlyArray<TreeEntry> = [
+  ...ARTIFACTS.filter((entry) => entry.relativePath === undefined).map(
+    (entry): TreeEntry => ({
+      id: entry.id,
+      parentId: entry.parentId,
+      title: entry.title,
+      type: "spec",
+      createdAt: entry.createdAt,
+      updatedAt: entry.updatedAt,
+    }),
+  ),
+  ...CHATS.map((chat): TreeEntry => ({
+    id: chat.id,
+    parentId: chat.parentId,
+    title: chat.title,
+    type: "chat",
+    createdAt: chat.createdAt,
+    updatedAt: chat.updatedAt,
+  })),
+];
+
+function childIdsOf(parentId: string | null): ReadonlyArray<string> {
+  return TREE_ENTRIES.filter((entry) => entry.parentId === parentId).map(
+    (entry) => entry.id,
+  );
+}
 
 SESSION.store.setState({
   tree: {
-    rootIds: TREE_ARTIFACTS.map((entry) => entry.id),
-    childrenByParent: {},
+    rootIds: childIdsOf(null),
+    childrenByParent: Object.fromEntries(
+      TREE_ENTRIES.filter((entry) => childIdsOf(entry.id).length > 0).map(
+        (entry) => [entry.id, childIdsOf(entry.id)],
+      ),
+    ),
     nodeById: Object.fromEntries(
-      TREE_ARTIFACTS.map((entry) => [
-        entry.id,
-        {
-          id: entry.id,
-          parentId: null,
-          title: entry.title,
-          type: entry.kind,
-          status: null,
-          createdAt: entry.createdAt,
-          updatedAt: entry.updatedAt,
-        },
-      ]),
+      TREE_ENTRIES.map((entry) => [entry.id, { ...entry, status: null }]),
     ),
   },
   artifacts: {
@@ -205,17 +257,8 @@ SESSION.store.setState({
     byId: Object.fromEntries(ARTIFACTS.map((entry) => [entry.id, entry])),
   },
   chats: {
-    allIds: ["task-column-bot"],
-    byId: {
-      "task-column-bot": chatProjection("task-column-bot", {
-        title: "Release helper",
-        hostId: HOST_ID,
-        userId: OWNER_ID,
-        chatKind: "bot",
-        createdAt: NOW - 120_000,
-        updatedAt: NOW - 60_000,
-      }),
-    },
+    allIds: CHATS.map((chat) => chat.id),
+    byId: Object.fromEntries(CHATS.map((chat) => [chat.id, chat])),
   },
 });
 
