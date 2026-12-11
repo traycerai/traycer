@@ -7,10 +7,12 @@ import {
 } from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
-  acceptHostPqKeyForDial,
+  acceptHostPqKeyForPendingDial,
+  firstHostPqRead,
   admittedHostKeyIdentity,
   admittedHostKeySuite,
   observeHostPqKey,
+  observeHostPqKeyConflict,
   sameHostStaticKey,
 } from "../../host-client/host-key-pin";
 import type { TimerHandle } from "../timer-handle";
@@ -421,7 +423,7 @@ export function acquireRemoteSession<
 ): IRemoteSession<RpcRegistry, StreamRegistry> {
   if (
     identity.openAuth !== "pool-bearer" &&
-    !acceptHostPqKeyForDial(
+    !acceptHostPqKeyForPendingDial(
       identity.hostId,
       identity.hostPublicKey,
       identity.hostPqPublicKey,
@@ -435,7 +437,8 @@ export function acquireRemoteSession<
     entry !== undefined &&
     entry.identity.openAuth !== "pool-bearer" &&
     (entry.session.isReady() || entry.session.noiseSuite() !== null) &&
-    !suiteMatchesIdentity(entry);
+    (firstHostPqRead(identity.hostId, identity.hostPublicKey) !== null ||
+      !suiteMatchesIdentity(entry));
   if (
     entry !== undefined &&
     (entry.superseded || entry.session.isClosed() || wrongSuite)
@@ -984,6 +987,22 @@ export function retireKeylessHostSessions(
 observeHostPqKey((hostId, publicKey) =>
   retireKeylessHostSessions(hostId, publicKey, null),
 );
+
+observeHostPqKeyConflict((hostId, publicKey) => {
+  retireEntries(
+    [
+      ...entriesByKey,
+      ...[...displacedKeylessEntries].map(
+        ([entry, key]): [string, CacheEntry] => [key, entry],
+      ),
+    ].filter(
+      ([, entry]) =>
+        entry.identity.openAuth !== "pool-bearer" &&
+        entry.identity.hostId === hostId &&
+        sameHostStaticKey(hostId, entry.identity.hostPublicKey, publicKey),
+    ),
+  );
+});
 
 /**
  * Retires every remote session when the authorization context ends. A held

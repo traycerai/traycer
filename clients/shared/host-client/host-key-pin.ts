@@ -107,7 +107,15 @@ interface InstalledPinning {
 let installed: InstalledPinning | null = null;
 const heldPqKeys = new Map<string, string>();
 const conflictingPqKeys = new Set<string>();
-const pqReadsInFlight = new Map<string, Set<symbol>>();
+const rejectedStaticKeys = new Set<string>();
+interface FirstPqRead {
+  readonly read: Promise<string | null>;
+  readonly start: () => void;
+  readonly settled: Promise<void>;
+  readonly resolve: () => void;
+  readers: number;
+}
+const pqReadsInFlight = new Map<string, FirstPqRead>();
 const attemptedPqReads = new Set<string>();
 const validatedPqReads = new Set<string>();
 interface PqPinAttempt {
@@ -184,7 +192,7 @@ function persistPqKey(
         if (stored !== null) {
           decodeHostPqPublicKey(stored);
           if (held !== undefined && held !== stored) {
-            conflictingPqKeys.add(identity);
+            fenceHostPqKeyConflict(hostId, publicKey);
             finish();
             try {
               pinning.onMismatch(
@@ -220,8 +228,8 @@ function persistPqKey(
         finish();
         return;
       }
-      if (staticPin !== publicKey) {
-        conflictingPqKeys.add(identity);
+      if (!sameHostStaticKey(hostId, staticPin, publicKey)) {
+        fenceHostPqKeyConflict(hostId, publicKey);
         finish();
         try {
           pinning.onMismatch(
@@ -243,7 +251,7 @@ function persistPqKey(
         return;
       }
       if (effective !== key) {
-        conflictingPqKeys.add(identity);
+        fenceHostPqKeyConflict(hostId, publicKey);
         let pinnedKey = "invalid";
         try {
           pinnedKey = bytesToHex(pqDigest(effective));
@@ -281,6 +289,35 @@ function persistPqKey(
   else schedule();
 }
 const keyObservers = new Set<(hostId: string, publicKey: string) => void>();
+const conflictObservers = new Set<
+  (hostId: string, publicKey: string) => void
+>();
+
+/** Signals a durable conflict across process boundaries and retires its sessions. */
+export function fenceHostPqKeyConflict(
+  hostId: string,
+  publicKey: string,
+): void {
+  const identity = identityKey(hostId, publicKey);
+  if (conflictingPqKeys.has(identity)) return;
+  conflictingPqKeys.add(identity);
+  for (const listener of conflictObservers) {
+    try {
+      listener(hostId, publicKey);
+    } catch {
+      console.error("[host-key-pin] key conflict observer failed");
+    }
+  }
+}
+
+export function observeHostPqKeyConflict(
+  listener: (hostId: string, publicKey: string) => void,
+): () => void {
+  conflictObservers.add(listener);
+  return () => {
+    conflictObservers.delete(listener);
+  };
+}
 
 function identityKey(hostId: string, publicKey: string): string {
   try {
@@ -388,8 +425,31 @@ export function acceptHostPqKeyForDial(
   publicKey: string,
   pqPublicKey: string | null,
 ): boolean {
+  return acceptPqKey(hostId, publicKey, pqPublicKey, false);
+}
+
+/** Only for a session that waits for firstHostPqRead before requesting a grant. */
+export function acceptHostPqKeyForPendingDial(
+  hostId: string,
+  publicKey: string,
+  pqPublicKey: string | null,
+): boolean {
+  return acceptPqKey(hostId, publicKey, pqPublicKey, true);
+}
+
+function acceptPqKey(
+  hostId: string,
+  publicKey: string,
+  pqPublicKey: string | null,
+  allowPendingRead: boolean,
+): boolean {
   const identity = identityKey(hostId, publicKey);
-  if (conflictingPqKeys.has(identity) || pqReadsInFlight.has(identity))
+  if (
+    conflictingPqKeys.has(identity) ||
+    (rejectedStaticKeys.has(identity) &&
+      !(allowPendingRead && pqReadsInFlight.has(identity))) ||
+    (!allowPendingRead && pqReadsInFlight.has(identity))
+  )
     return false;
   const held = heldPqKeys.get(identity);
   if (pqPublicKey === null) return held === undefined;
@@ -399,8 +459,17 @@ export function acceptHostPqKeyForDial(
     return false;
   }
   if (held !== undefined && held !== pqPublicKey) return false;
+  if (allowPendingRead && pqReadsInFlight.has(identity)) return true;
   holdPqKey(hostId, publicKey, pqPublicKey);
   return heldPqKeys.get(identity) === pqPublicKey;
+}
+
+/** The first durable comparison, shared by all dials for this identity. */
+export function firstHostPqRead(
+  hostId: string,
+  publicKey: string,
+): Promise<void> | null {
+  return pqReadsInFlight.get(identityKey(hostId, publicKey))?.settled ?? null;
 }
 /**
  * Backs pinning with a shell's durable store. Until a shell installs one,
@@ -419,6 +488,7 @@ export function clearHostKeyPinStore(): void {
   installed = null;
   heldPqKeys.clear();
   conflictingPqKeys.clear();
+  rejectedStaticKeys.clear();
   pqReadsInFlight.clear();
   attemptedPqReads.clear();
   validatedPqReads.clear();
@@ -458,6 +528,39 @@ export async function applyHostKeyPinsGuarded(
     if (!isCurrent()) return { hosts: [...hosts], notify: () => undefined };
     const offered = host.pqPublicKey ?? null;
     const identity = identityKey(host.hostId, host.publicKey);
+    // Install the shared fence before awaiting the classical store: a dial
+    // using a previously cached row can arrive while that read is pending.
+    let firstRead: FirstPqRead | null = null;
+    if (pinning !== null && !attemptedPqReads.has(identity)) {
+      firstRead = pqReadsInFlight.get(identity) ?? null;
+      if (firstRead === null) {
+        const deferred = Promise.withResolvers<void>();
+        const result = Promise.withResolvers<string | null>();
+        let started = false;
+        firstRead = {
+          read: result.promise,
+          start: () => {
+            if (started) return;
+            started = true;
+            void Promise.resolve()
+              .then(() => pinning.store.readPq(host.hostId, host.publicKey))
+              .then(result.resolve, result.reject);
+          },
+          settled: deferred.promise,
+          resolve: deferred.resolve,
+          readers: 0,
+        };
+        pqReadsInFlight.set(identity, firstRead);
+      }
+      firstRead.readers += 1;
+    }
+    const finishFirstRead = (): void => {
+      if (firstRead !== null && --firstRead.readers === 0) {
+        if (pqReadsInFlight.get(identity) === firstRead)
+          pqReadsInFlight.delete(identity);
+        firstRead.resolve();
+      }
+    };
     const report = (pinnedKey: string, offeredKey: string): void => {
       if (pinning === null) {
         console.warn(
@@ -480,10 +583,15 @@ export async function applyHostKeyPinsGuarded(
         classical = await pinning.store.read(host.hostId);
       } catch (cause) {
         notices.push(() => pinning.onPinWriteFailed(host.hostId, cause));
+        rejectedStaticKeys.add(identity);
+        finishFirstRead();
         continue;
       }
       if (classical === null) {
-        if (!isCurrent()) return { hosts: [...hosts], notify: () => undefined };
+        if (!isCurrent()) {
+          finishFirstRead();
+          return { hosts: [...hosts], notify: () => undefined };
+        }
         // A failed first write is reported and retried; nothing was pinned.
         try {
           classical = await pinning.store.pin(host.hostId, host.publicKey);
@@ -491,10 +599,16 @@ export async function applyHostKeyPinsGuarded(
           notices.push(() => pinning.onPinWriteFailed(host.hostId, cause));
         }
       }
-      if (classical !== null && classical !== host.publicKey) {
+      if (
+        classical !== null &&
+        !sameHostStaticKey(host.hostId, classical, host.publicKey)
+      ) {
+        rejectedStaticKeys.add(identity);
         report(classical, host.publicKey);
+        finishFirstRead();
         continue;
       }
+      rejectedStaticKeys.delete(identity);
     }
     let offeredValid = true;
     if (offered !== null) {
@@ -504,25 +618,13 @@ export async function applyHostKeyPinsGuarded(
         offeredValid = false;
       }
     }
-    const readToken = Symbol();
-    if (pinning !== null && !attemptedPqReads.has(identity)) {
-      const reads = pqReadsInFlight.get(identity) ?? new Set<symbol>();
-      reads.add(readToken);
-      pqReadsInFlight.set(identity, reads);
-    }
-    if (
-      offered !== null &&
-      offeredValid &&
-      isCurrent() &&
-      !heldPqKeys.has(identity)
-    ) {
-      holdPqKey(host.hostId, host.publicKey, offered);
-    }
     let durable: string | null = null;
     let readFailed = false;
     if (pinning !== null) {
       try {
-        durable = await pinning.store.readPq(host.hostId, host.publicKey);
+        firstRead?.start();
+        durable = await (firstRead?.read ??
+          pinning.store.readPq(host.hostId, host.publicKey));
         if (durable !== null) decodeHostPqPublicKey(durable);
         validatedPqReads.add(identity);
       } catch {
@@ -534,9 +636,7 @@ export async function applyHostKeyPinsGuarded(
         );
       } finally {
         attemptedPqReads.add(identity);
-        const reads = pqReadsInFlight.get(identity);
-        reads?.delete(readToken);
-        if (reads?.size === 0) pqReadsInFlight.delete(identity);
+        finishFirstRead();
       }
     }
     // Re-read after the store awaits, then claim synchronously: a concurrent
@@ -548,7 +648,7 @@ export async function applyHostKeyPinsGuarded(
       durable !== null &&
       memoryHeld !== durable
     ) {
-      conflictingPqKeys.add(identity);
+      fenceHostPqKeyConflict(host.hostId, host.publicKey);
       report(bytesToHex(pqDigest(durable)), bytesToHex(pqDigest(memoryHeld)));
       continue;
     }
@@ -567,6 +667,7 @@ export async function applyHostKeyPinsGuarded(
       continue;
     }
     if (held !== null && offered !== null && held !== offered) {
+      holdPqKey(host.hostId, host.publicKey, held);
       report(bytesToHex(pqDigest(held)), bytesToHex(pqDigest(offered)));
       continue;
     }

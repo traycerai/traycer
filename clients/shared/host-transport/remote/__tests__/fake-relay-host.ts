@@ -172,8 +172,6 @@ export class FakeRelayHost {
   private readonly hostPqKeys = generateXWingKeyPair();
   /** Length of each Noise message 0 a client sent, in arrival order. */
   readonly firstMessageLengths: number[] = [];
-  /** The payload an old-handshake answer carries: the key digest of A2 rule 2. Null answers empty. */
-  v1ReplyPayload: Uint8Array | null = null;
   private readonly connections: FakeConnection[] = [];
   readonly attachGrants: string[] = [];
   readonly relayControlFrames: string[] = [];
@@ -527,11 +525,7 @@ export class FakeRelayHost {
             )
           : await createResponderHandshake(this.hostKeys, NOISE_PROLOGUE);
       await handshake.readMessage(data);
-      const msg1 = await handshake.writeMessage(
-        data.byteLength === NOISE_V2_MESSAGE0_BYTES
-          ? new Uint8Array(0)
-          : (this.v1ReplyPayload ?? new Uint8Array(0)),
-      );
+      const msg1 = await handshake.writeMessage(new Uint8Array(0));
       connection.handshake = handshake;
       connection.noise = NoiseSession.fromHandshake(
         handshake,
