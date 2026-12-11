@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DraftDocument } from "@traycer/protocol/host";
 import {
   applyComposerHostDocument,
@@ -366,14 +366,21 @@ describe("composer draft store: setSelection on an own row adopted by another ho
     const notified: string[] = [];
     setDraftLocalEditListener((draftId) => notified.push(draftId));
 
+    // A later clock, so a touch could not go unseen.
+    const now = vi
+      .spyOn(Date, "now")
+      .mockReturnValue(before.lastTouchedAt + 1_000);
+
     useComposerDraftStore
       .getState()
       .setSelection(epic1Chat(chatId), { from: 2, to: 4 }, "host-a");
+    now.mockRestore();
 
     const after =
       useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))];
     if (after === undefined) throw new Error("expected the row to remain");
     expect(after.selection).toEqual({ from: 2, to: 4 });
+    expect(after.lastTouchedAt).toBe(before.lastTouchedAt);
     expect(after.generation).toBe(before.generation);
     expect(notified).toEqual([]);
     expect(
@@ -382,7 +389,7 @@ describe("composer draft store: setSelection on an own row adopted by another ho
     expect(after.draftId).toBe(draftIdBefore);
   });
 
-  it("goes through the normal local-edit path when the tab's host is the row's own host", () => {
+  it("counts the caret move as a touch, and never a local edit, when the tab's host is the row's own host", () => {
     const chatId = "chat-own-adopted-elsewhere-own-host";
     seedOwnRowAdoptedElsewhere(chatId);
 
@@ -390,18 +397,26 @@ describe("composer draft store: setSelection on an own row adopted by another ho
       useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))];
     if (before === undefined) throw new Error("expected a seeded row");
 
+    const notified: string[] = [];
+    setDraftLocalEditListener((draftId) => notified.push(draftId));
+    const touchedAt = before.lastTouchedAt + 1_000;
+    const now = vi.spyOn(Date, "now").mockReturnValue(touchedAt);
+
     useComposerDraftStore
       .getState()
       .setSelection(epic1Chat(chatId), { from: 2, to: 4 }, "host-b");
+    now.mockRestore();
 
     const after =
       useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))];
     if (after === undefined) throw new Error("expected the row to remain");
     expect(after.selection).toEqual({ from: 2, to: 4 });
-    expect(after.generation).toBe(before.generation + 1);
+    expect(after.lastTouchedAt).toBe(touchedAt);
+    expect(after.generation).toBe(before.generation);
+    expect(notified).toEqual([]);
     expect(
       collectComposerDirtyWrites().map((entry) => entry.address.chatId),
-    ).toContain(chatId);
+    ).not.toContain(chatId);
   });
 });
 

@@ -220,7 +220,7 @@ export function DraftsDialog(props: {
                   }
                 />
                 <FilterOption
-                  label="Start pages"
+                  label="New tasks"
                   checked={filter.startPages}
                   onChange={(startPages) =>
                     changeFilter({ ...filter, startPages })

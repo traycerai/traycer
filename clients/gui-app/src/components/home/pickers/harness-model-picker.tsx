@@ -5,7 +5,10 @@ import {
   type MaxModeContext,
 } from "@/components/home/data/model-max-mode";
 
-import { Popover, PopoverTrigger } from "@/components/ui/popover";
+import {
+  PickerPopover,
+  PickerPopoverTrigger,
+} from "@/components/home/pickers/picker-popover";
 import { HarnessModelPickerTriggerTooltip } from "@/components/home/pickers/harness-model-picker-trigger-tooltip";
 import { Kbd } from "@/components/ui/kbd";
 import { ShortcutHint } from "@/components/ui/shortcut-hint";
@@ -1476,10 +1479,10 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   );
 
   return (
-    <Popover open={visibleOpen} onOpenChange={handleOpenChange}>
-      <PopoverTrigger asChild>
+    <PickerPopover open={visibleOpen} onOpenChange={handleOpenChange}>
+      <PickerPopoverTrigger asChild>
         {pickerFace(embedding, composerFace)}
-      </PopoverTrigger>
+      </PickerPopoverTrigger>
       <HarnessModelPickerPanel
         trimmedQuery={trimmedQuery}
         hasQuery={hasQuery}
@@ -1542,7 +1545,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         closeFocusesComposer={embedding === null}
         footer={seams.footer}
       />
-    </Popover>
+    </PickerPopover>
   );
 }
 

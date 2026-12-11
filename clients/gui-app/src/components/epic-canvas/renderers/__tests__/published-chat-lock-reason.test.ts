@@ -32,6 +32,7 @@ describe("publishedChatLockReason", () => {
       fidelityNotice: null,
       publishedAt: null,
       refresh: { kind: "idle" },
+      chatKind: "agent",
     });
 
     expect(reason).toContain("which lives on Ada's Mac");
@@ -53,6 +54,7 @@ describe("publishedChatLockReason", () => {
       fidelityNotice: null,
       publishedAt: null,
       refresh: { kind: "idle" },
+      chatKind: "agent",
     });
 
     expect(reason).toContain("last published copy");
@@ -81,6 +83,7 @@ describe("publishedChatLockReason", () => {
         fidelityNotice: null,
         publishedAt: null,
         refresh: { kind: "idle" },
+        chatKind: "agent",
       });
       expect(reason).toContain("which is offline");
       expect(reason).toContain("Sending resumes when that host is back.");
@@ -107,6 +110,7 @@ describe("publishedChatLockReason", () => {
         fidelityNotice: null,
         publishedAt: null,
         refresh: { kind: "idle" },
+        chatKind: "agent",
       });
       expect(reason).toContain("belongs to another collaborator");
       expect(reason).toContain("last published copy");
@@ -140,6 +144,7 @@ describe("publishedChatLockReason", () => {
           fidelityNotice: null,
           publishedAt: null,
           refresh: { kind: "idle" },
+          chatKind: "agent",
         }),
       ).toBe(line);
     }
@@ -159,6 +164,7 @@ describe("publishedChatLockReason", () => {
         fidelityNotice: null,
         publishedAt: null,
         refresh: { kind: "idle" },
+        chatKind: "agent",
       }),
     ).toBe(
       "This agent lives on Ada's Mac, which is offline — showing the last published copy. Sending resumes when that host is back.",
@@ -183,6 +189,7 @@ describe("publishedChatLockReason", () => {
         fidelityNotice: null,
         publishedAt: null,
         refresh: { kind: "idle" },
+        chatKind: "agent",
       });
       expect(reason).toBe(
         ownerIsReachable
@@ -227,6 +234,7 @@ describe("publishedChatLockReason", () => {
           fidelityNotice: null,
           publishedAt: null,
           refresh: { kind: "idle" },
+          chatKind: "agent",
         }),
       ).toBe(expected);
     },
@@ -246,6 +254,7 @@ describe("publishedChatLockReason", () => {
       fidelityNotice: null,
       publishedAt,
       refresh: { kind: "idle" },
+      chatKind: "agent",
     });
     expect(reason).toContain("belongs to another collaborator");
     expect(reason).toContain(
@@ -272,6 +281,7 @@ describe("publishedChatLockReason", () => {
         fidelityNotice: null,
         publishedAt: null,
         refresh: { kind: "idle" },
+        chatKind: "agent",
       }),
     ).toContain("2 items need a newer version of Traycer to render.");
     expect(
@@ -287,6 +297,7 @@ describe("publishedChatLockReason", () => {
         fidelityNotice: "1 attachment is unavailable.",
         publishedAt: null,
         refresh: { kind: "idle" },
+        chatKind: "agent",
       }),
     ).toContain("1 attachment is unavailable.");
   });
@@ -308,6 +319,7 @@ describe("publishedChatLockReason", () => {
         fidelityNotice: null,
         publishedAt: null,
         refresh: { kind: "idle" },
+        chatKind: "agent",
       });
 
       expect(reason).not.toContain("Published");
@@ -330,6 +342,7 @@ describe("publishedChatLockReason", () => {
         fidelityNotice: null,
         publishedAt,
         refresh: { kind: "idle" },
+        chatKind: "agent",
       });
 
       expect(reason).toContain(
@@ -353,6 +366,7 @@ describe("publishedChatLockReason", () => {
         fidelityNotice: null,
         publishedAt,
         refresh: { kind: "idle" },
+        chatKind: "agent",
       });
 
       const freshnessIndex = reason.indexOf(
@@ -379,6 +393,7 @@ describe("publishedChatLockReason", () => {
         fidelityNotice: "1 attachment is unavailable.",
         publishedAt,
         refresh: { kind: "idle" },
+        chatKind: "agent",
       });
 
       const freshnessIndex = reason.indexOf(
@@ -404,6 +419,7 @@ describe("publishedChatLockReason", () => {
         fidelityNotice: null,
         publishedAt: null,
         refresh: { kind: "idle" },
+        chatKind: "agent",
       });
       expect(reason).not.toContain("newer copy");
     });
@@ -421,6 +437,7 @@ describe("publishedChatLockReason", () => {
         fidelityNotice: null,
         publishedAt: null,
         refresh: { kind: "loading" },
+        chatKind: "agent",
       });
       expect(reason).toContain("A newer copy is being fetched.");
     });
@@ -438,6 +455,7 @@ describe("publishedChatLockReason", () => {
         fidelityNotice: null,
         publishedAt: null,
         refresh: { kind: "failed" },
+        chatKind: "agent",
       });
       expect(reason).toContain(
         "A newer copy could not be fetched; it will be retried on the next publication or when this agent is reopened.",
@@ -457,6 +475,7 @@ describe("publishedChatLockReason", () => {
         fidelityNotice: null,
         publishedAt: null,
         refresh: { kind: "refused", title: "Needs a newer app!" },
+        chatKind: "agent",
       });
       expect(reason).toContain(
         "A newer copy could not be read: needs a newer app.",
@@ -477,6 +496,7 @@ describe("publishedChatLockReason", () => {
         fidelityNotice: null,
         publishedAt,
         refresh: { kind: "loading" },
+        chatKind: "agent",
       });
       const publishedIndex = reason.indexOf(
         `Published ${formatAbsoluteDateTime(publishedAt)}.`,
@@ -504,6 +524,7 @@ describe("publishedChatLockReason", () => {
         fidelityNotice: "1 attachment is unavailable.",
         publishedAt,
         refresh: { kind: "failed" },
+        chatKind: "agent",
       });
       const refreshIndex = reason.indexOf(
         "A newer copy could not be fetched; it will be retried on the next publication or when this agent is reopened.",
@@ -528,6 +549,7 @@ describe("publishedChatLockReason", () => {
         fidelityNotice: null,
         publishedAt: null,
         refresh: { kind: "idle" },
+        chatKind: "agent",
       });
 
       expect(reason).toContain(
@@ -550,6 +572,7 @@ describe("publishedChatLockReason", () => {
         fidelityNotice: null,
         publishedAt: null,
         refresh: { kind: "idle" },
+        chatKind: "agent",
       });
 
       expect(reason).toContain("which lives on Ada's Mac");
@@ -574,6 +597,7 @@ describe("publishedChatLockReason", () => {
           fidelityNotice: null,
           publishedAt: null,
           refresh: { kind: "idle" },
+          chatKind: "agent",
         });
         expect(reason).toContain("which is offline");
         expect(reason).not.toContain("needs an update");
@@ -594,6 +618,7 @@ describe("publishedChatLockReason", () => {
           fidelityNotice: null,
           publishedAt: null,
           refresh: { kind: "idle" },
+          chatKind: "agent",
         });
         expect(reason).toContain("belongs to another collaborator");
         expect(reason).not.toContain("needs an update");
@@ -614,6 +639,7 @@ describe("replicaChatLockReason", () => {
       environmentOwned: false,
       ownerLabel: "Ada's Mac",
       unreadableCount: 0,
+      chatKind: "agent",
     });
 
     expect(reason).toContain("which lives on Ada's Mac");
@@ -632,6 +658,7 @@ describe("replicaChatLockReason", () => {
       environmentOwned: false,
       ownerLabel: "Ada's Mac",
       unreadableCount: 0,
+      chatKind: "agent",
     });
 
     expect(reason).toContain("synced copy of this agent");
@@ -662,6 +689,7 @@ describe("replicaChatLockReason", () => {
           environmentOwned: false,
           ownerLabel: "085b919a-f0a6-42e5-b05e-241738d3dd6a",
           unreadableCount: 0,
+          chatKind: "agent",
         }),
       ).toBe(line);
     }
@@ -678,6 +706,7 @@ describe("replicaChatLockReason", () => {
         environmentOwned: false,
         ownerLabel: "085b919a-f0a6-42e5-b05e-241738d3dd6a",
         unreadableCount: 0,
+        chatKind: "agent",
       });
       expect(reason).toContain("belongs to another collaborator");
       expect(reason).toContain("synced copy");
@@ -697,6 +726,7 @@ describe("replicaChatLockReason", () => {
         environmentOwned: true,
         ownerLabel: "Team computer",
         unreadableCount: 0,
+        chatKind: "agent",
       });
       expect(reason).toBe(
         ownerIsReachable
@@ -738,6 +768,7 @@ describe("replicaChatLockReason", () => {
           environmentOwned: true,
           ownerLabel: "Team computer",
           unreadableCount: 0,
+          chatKind: "agent",
         }),
       ).toBe(expected);
     },
@@ -754,6 +785,7 @@ describe("replicaChatLockReason", () => {
         environmentOwned: false,
         ownerLabel: "Ada's Mac",
         unreadableCount: 0,
+        chatKind: "agent",
       });
 
       expect(reason).toContain(
@@ -773,6 +805,7 @@ describe("replicaChatLockReason", () => {
         environmentOwned: false,
         ownerLabel: "Ada's Mac",
         unreadableCount: 0,
+        chatKind: "agent",
       });
 
       expect(reason).toContain("which lives on Ada's Mac");
@@ -792,6 +825,7 @@ describe("replicaChatLockReason", () => {
           environmentOwned: false,
           ownerLabel: "Ada's Mac",
           unreadableCount: 0,
+          chatKind: "agent",
         });
         expect(reason).toContain("which is offline");
         expect(reason).not.toContain("needs an update");
@@ -809,6 +843,7 @@ describe("replicaChatLockReason", () => {
           environmentOwned: false,
           ownerLabel: "085b919a-f0a6-42e5-b05e-241738d3dd6a",
           unreadableCount: 0,
+          chatKind: "agent",
         });
         expect(reason).toContain("belongs to another collaborator");
         expect(reason).not.toContain("needs an update");
@@ -816,4 +851,96 @@ describe("replicaChatLockReason", () => {
       }
     });
   });
+});
+
+describe("the lock reasons name the chat by its kind", () => {
+  const BASE = {
+    ownerIsReachable: true,
+    ownerRefusesStore: false,
+    ownerIsThisHost: true,
+    ownedByViewer: true,
+    ownerName: null,
+    environmentOwned: false,
+    ownerLabel: "Ada's Mac",
+    unreadableCount: 0,
+  } as const;
+  const PUBLISHED = {
+    ...BASE,
+    fidelityNotice: null,
+    publishedAt: null,
+    refresh: { kind: "idle" },
+  } as const;
+
+  it.each(["bot", "thread"] as const)(
+    "published: every sentence arm says 'this %s'",
+    (kind) => {
+      const lock = (
+        overrides: Partial<Parameters<typeof publishedChatLockReason>[0]>,
+      ): string =>
+        publishedChatLockReason({ ...PUBLISHED, ...overrides, chatKind: kind });
+      expect(lock({})).toContain(
+        `Showing the last published copy of this ${kind}. Its live history is no longer on this host.`,
+      );
+      expect(lock({ ownerIsThisHost: false })).toContain(
+        `Showing the last published copy of this ${kind}, which lives on Ada's Mac.`,
+      );
+      expect(lock({ ownerRefusesStore: true })).toContain(
+        `Showing the last published copy of this ${kind}. This host needs an update`,
+      );
+      expect(lock({ ownerIsReachable: false })).toContain(
+        `This ${kind} lives on Ada's Mac, which is offline`,
+      );
+      expect(
+        lock({ ownedByViewer: false, ownerName: "Ada Lovelace" }),
+      ).toContain(`This ${kind} belongs to Ada Lovelace`);
+      expect(
+        lock({ environmentOwned: true, ownerIsReachable: false }),
+      ).toContain(`This ${kind}'s host isn't available`);
+    },
+  );
+
+  it("published: the refresh tail names the kind when a newer copy could not be fetched", () => {
+    expect(
+      publishedChatLockReason({
+        ...PUBLISHED,
+        refresh: { kind: "failed" },
+        chatKind: "bot",
+      }),
+    ).toContain("or when this bot is reopened.");
+    expect(
+      publishedChatLockReason({
+        ...PUBLISHED,
+        refresh: { kind: "failed" },
+        chatKind: "chat",
+      }),
+    ).toContain("or when this agent is reopened.");
+  });
+
+  it.each(["bot", "thread"] as const)(
+    "replica: every sentence arm says 'this %s'",
+    (kind) => {
+      const lock = (
+        overrides: Partial<Parameters<typeof replicaChatLockReason>[0]>,
+      ): string =>
+        replicaChatLockReason({ ...BASE, ...overrides, chatKind: kind });
+      expect(lock({})).toContain(
+        `Showing this device's synced copy of this ${kind}. Its live history is no longer on this host.`,
+      );
+      expect(lock({ ownerIsThisHost: false })).toContain(
+        `Showing this device's synced copy of this ${kind}, which lives on Ada's Mac.`,
+      );
+      expect(lock({ ownerRefusesStore: true })).toContain(
+        `Showing this device's synced copy of this ${kind}. This host needs an update`,
+      );
+      expect(lock({ ownerIsReachable: false })).toContain(
+        `This ${kind} lives on Ada's Mac, which is offline`,
+      );
+      expect(lock({ ownedByViewer: false })).toContain(
+        `This ${kind} belongs to another collaborator`,
+      );
+      expect(
+        lock({ environmentOwned: true, ownerIsReachable: false }),
+      ).toContain(`This ${kind}'s host isn't available`);
+    },
+  );
 });

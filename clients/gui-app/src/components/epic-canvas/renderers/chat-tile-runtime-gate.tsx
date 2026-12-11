@@ -1,3 +1,4 @@
+import { CHAT_SET_ASIDE_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
 import { useContext, type ReactNode } from "react";
 import { AlertTriangle } from "lucide-react";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
@@ -11,6 +12,10 @@ import { useHostLease } from "@/hooks/host/use-host-lease";
 import { useDeadlineReached } from "@/hooks/use-deadline-reached";
 import { useEndedSandboxHost } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 import { CHAT_PENDING_MOVE_LINE } from "@/lib/chats/chat-pending-move-copy";
+import {
+  chatPowersNotice,
+  SET_ASIDE_REPORT_CONTEXT,
+} from "@/lib/bots-in-tasks/chat-powers";
 import {
   hostIsBehindClient,
   hostAppVersionFromDirectoryEntry,
@@ -37,6 +42,7 @@ import { useChatTileHostLabel } from "./use-chat-tile-host-label";
 import { ChatStateLineContext } from "./chat-state-line";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 
 // The chat tile's body before it has a transcript. Kept separate from
 // chat-tile.tsx so Fast Refresh stays intact: components only here. The arms
@@ -70,12 +76,15 @@ export interface ChatTilePreContentSession {
  * handle arriving restarts no deadline.
  */
 export function ChatTilePreContent(props: {
+  /** The chat loading, whose kind the body names it by ("this bot"). */
+  readonly chatId: string;
   readonly testId: string;
   readonly frame: ChatTilePreContentFrame;
   /** `null` while the tile has no session handle: no store, nothing to retry. */
   readonly session: ChatTilePreContentSession | null;
 }): ReactNode {
   const { frame, session } = props;
+  const chatKind = useChatTitleKind(props.chatId);
   const tabHostId = useTabHostId();
   const fromPool = frame.reachability.hostKind === "pool";
   const servingHostId = fromPool ? POOL_HOST_ID : tabHostId;
@@ -93,6 +102,7 @@ export function ChatTilePreContent(props: {
   const slow = useDeadlineReached(waitBeganAt + STALLED_CHAT_LOAD_ELAPSED_MS);
   const overdue = useDeadlineReached(waitBeganAt + CHAT_LOAD_DEADLINE_MS);
   const input: ChatPreContentInput = {
+    chatKind,
     session:
       session === null
         ? null
@@ -149,11 +159,10 @@ export function ChatTilePreContent(props: {
   if (frame.sandboxFooter) {
     return <div data-testid={props.testId} className="min-h-0 flex-1" />;
   }
-  // A sandbox a member destroyed is not a failed open: the pane's own line
-  // says who destroyed it, and there is nothing to try again.
-  if (ended !== null && session !== null && session.fatalClose !== null) {
-    return null;
-  }
+  const closed = closedNotFailed(session, ended !== null);
+  if (closed === "sandbox-ended") return null;
+  if (closed === "set-aside")
+    return <ChatTileSetAside chatId={props.chatId} testId={props.testId} />;
   const view = describeChatPreContent(input);
   const onTryAgain =
     session === null || !view.offersTryAgain
@@ -191,6 +200,23 @@ export function ChatTilePreContent(props: {
 }
 
 /**
+ * A fatal close that is not a failed open, or `null`. A sandbox a member
+ * destroyed: the pane's own line says who destroyed it, and there is nothing
+ * to try again. A chat its own host set aside: its data could not be
+ * converted, so it shows the set-aside card, with Report and no Try again,
+ * whatever host serves it.
+ */
+function closedNotFailed(
+  session: ChatTilePreContentSession | null,
+  sandboxEnded: boolean,
+): "sandbox-ended" | "set-aside" | null {
+  const fatalClose = session?.fatalClose ?? null;
+  if (fatalClose === null) return null;
+  if (sandboxEnded) return "sandbox-ended";
+  return fatalClose.code === CHAT_SET_ASIDE_CODE ? "set-aside" : null;
+}
+
+/**
  * The chat tile's body while the host converts the agent into this chat. It
  * holds no session; the tile becomes the live chat when the conversion ends.
  */
@@ -213,6 +239,35 @@ export function ChatTilePendingMove(props: {
       <p className="max-w-md text-ui-sm text-muted-foreground">
         {CHAT_PENDING_MOVE_LINE}
       </p>
+    </div>
+  );
+}
+
+/**
+ * A chat whose stored data could not be converted, in place of its
+ * conversation: it does not open, and Report is all it offers.
+ */
+export function ChatTileSetAside(props: {
+  /** The chat set aside, whose kind the notice names it by ("This bot …"). */
+  readonly chatId: string;
+  readonly testId: string;
+}): ReactNode {
+  const chatKind = useChatTitleKind(props.chatId);
+  return (
+    <div
+      data-testid={props.testId}
+      role="status"
+      aria-live="polite"
+      className="flex min-h-0 w-full flex-1 flex-col items-center justify-center gap-3 px-6 py-8 text-center"
+    >
+      <p className="max-w-md text-ui-sm text-muted-foreground">
+        {chatPowersNotice("set-aside", chatKind)}
+      </p>
+      <ReportIssueAction
+        context={SET_ASIDE_REPORT_CONTEXT}
+        presentation="text"
+        className={undefined}
+      />
     </div>
   );
 }

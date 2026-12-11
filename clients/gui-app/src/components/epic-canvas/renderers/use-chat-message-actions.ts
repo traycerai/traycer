@@ -259,6 +259,13 @@ export interface ChatMessageActionsInput {
   // picker so a fork starts from the same folders / worktree modes.
   readonly worktreeBinding: WorktreeBinding | null;
   readonly revertOnEditOpen: boolean;
+  /** The revert question's "Also revert artifacts" choice. */
+  readonly revertOnEditRevertArtifacts: boolean;
+  /**
+   * Whether a person may write to this chat at all: false for an agent's.
+   * An edit open when it turns false closes, with its revert question.
+   */
+  readonly messageInput: boolean;
   /**
    * Items currently parked in the message queue. They survive a history edit
    * untouched and send after the replacement turn; the revert-on-edit dialog
@@ -311,6 +318,9 @@ export interface ChatMessageActionsResult {
   readonly revertOnEdit: {
     readonly open: boolean;
     readonly onOpenChange: (open: boolean) => void;
+    /** "Also revert artifacts", as the tile's UI state holds it. */
+    readonly revertArtifacts: boolean;
+    readonly onRevertArtifactsChange: (revertArtifacts: boolean) => void;
     readonly onRevert: (revertArtifacts: boolean) => void;
     readonly onDontRevert: () => void;
     /**
@@ -321,6 +331,8 @@ export interface ChatMessageActionsResult {
      */
     readonly artifactCount: number | null;
     readonly queuedCount: number;
+    /** The message the open edit changes, or `null` while none is open. */
+    readonly editedMessage: ChatMessageModel | null;
   };
 }
 
@@ -447,7 +459,11 @@ export function useChatMessageActions(
     setForkTarget,
     worktreeBinding,
     getDraftBlobBridgeSupported,
+    messageInput,
+    revertOnEditOpen,
   } = input;
+  // The chat an inline edit is re-sent to; its @-menu leaves its own bot out.
+  const chatId = node.id;
 
   /**
    * What a revert from the message being edited would touch.
@@ -476,6 +492,16 @@ export function useChatMessageActions(
 
   /** See `LiveInlineEdit`: the authority for what a send would carry. */
   const liveInlineEditRef = useRef<LiveInlineEdit | null>(null);
+  // An agent's chat takes no person's edit: one open when the chat was
+  // labelled closes, and so does its revert question. Neither could send.
+  const agentClosesOpenEdit =
+    !messageInput && (activeInlineEdit !== null || revertOnEditOpen);
+  useEffect(() => {
+    if (!agentClosesOpenEdit) return;
+    liveInlineEditRef.current = null;
+    dispatchUi({ type: "clearInlineEdit" });
+    dispatchUi({ type: "setRevertOnEditOpen", open: false });
+  }, [agentClosesOpenEdit, dispatchUi]);
   /**
    * The last COMMITTED edit, and its ONLY job is to re-seed the live record.
    *
@@ -1118,6 +1144,7 @@ export function useChatMessageActions(
           mentionRoots,
           fallbackToGlobalMentionRoots,
           currentEpicId,
+          currentChatId: chatId,
           onSnapshot: updateInlineEdit,
           onSubmit: submitInlineEdit,
           onCancel: () => {
@@ -1153,6 +1180,7 @@ export function useChatMessageActions(
       canModifyMessages,
       confirmingDeleteMessageId,
       currentEpicId,
+      chatId,
       deleteMessageSuffix,
       dispatchUi,
       editSettings,
@@ -1178,6 +1206,12 @@ export function useChatMessageActions(
     },
     [dispatchUi],
   );
+  const handleRevertArtifactsChange = useCallback(
+    (revertArtifacts: boolean): void => {
+      dispatchUi({ type: "setRevertOnEditRevertArtifacts", revertArtifacts });
+    },
+    [dispatchUi],
+  );
 
   const revertOnEditArtifactCount = revertPromptArtifactCount(revertScope);
 
@@ -1195,11 +1229,14 @@ export function useChatMessageActions(
     revertOnEdit: {
       open: input.revertOnEditOpen,
       onOpenChange: handleRevertOnEditOpenChange,
+      revertArtifacts: input.revertOnEditRevertArtifacts,
+      onRevertArtifactsChange: handleRevertArtifactsChange,
       onRevert: (revertArtifacts: boolean) =>
         performEditSubmit(true, revertArtifacts),
       onDontRevert: () => performEditSubmit(false, true),
       artifactCount: revertOnEditArtifactCount,
       queuedCount: input.queuedCount,
+      editedMessage: activeInlineEdit?.originalMessage ?? null,
     },
   };
 }

@@ -213,3 +213,139 @@ describe("steerHintIsActive", () => {
     ).toBe(false);
   });
 });
+
+describe("resolveSubmitDeliveryPolicy in a chat that steers by default", () => {
+  const STEERED: ReadonlyArray<ChatActiveTurn["status"]> = [
+    "running",
+    "starting",
+  ];
+  const NOT_STEERED: ReadonlyArray<ChatActiveTurn["status"] | null> = [
+    null,
+    "stopping",
+    "completed",
+    "stopped",
+    "interrupted",
+    "errored",
+  ];
+
+  it.each(SOURCES)(
+    "steers a send from %s into a running or starting turn",
+    (source) => {
+      for (const activeTurnStatus of STEERED) {
+        expect(
+          resolveSubmitDeliveryPolicy({
+            source,
+            activeTurnStatus,
+            steerEnabled: true,
+            steerProtocolSupported: true,
+            steerByDefault: true,
+          }),
+          `status=${activeTurnStatus}`,
+        ).toBe("after_safe_point");
+      }
+    },
+  );
+
+  it.each(SOURCES)(
+    "sends %s as auto when no turn is running, or it is stopping or over",
+    (source) => {
+      for (const activeTurnStatus of NOT_STEERED) {
+        expect(
+          resolveSubmitDeliveryPolicy({
+            source,
+            activeTurnStatus,
+            steerEnabled: true,
+            steerProtocolSupported: true,
+            steerByDefault: true,
+          }),
+          `status=${String(activeTurnStatus)}`,
+        ).toBe("auto");
+      }
+    },
+  );
+
+  it.each(SOURCES)(
+    "sends %s as auto when the host's protocol does not speak the steer",
+    (source) => {
+      for (const activeTurnStatus of STEERED) {
+        expect(
+          resolveSubmitDeliveryPolicy({
+            source,
+            activeTurnStatus,
+            steerEnabled: true,
+            steerProtocolSupported: false,
+            steerByDefault: true,
+          }),
+        ).toBe("auto");
+      }
+    },
+  );
+
+  it.each(SOURCES)(
+    "does not read the stored Mod-Enter preference for %s",
+    (source) => {
+      expect(
+        resolveSubmitDeliveryPolicy({
+          source,
+          activeTurnStatus: "running",
+          steerEnabled: false,
+          steerProtocolSupported: true,
+          steerByDefault: true,
+        }),
+      ).toBe("after_safe_point");
+    },
+  );
+
+  it("is exactly the old rule when the flag is false or absent", () => {
+    for (const source of SOURCES) {
+      for (const activeTurnStatus of ACTIVE_TURN_STATUSES) {
+        for (const steerEnabled of BOOLS) {
+          for (const steerProtocolSupported of BOOLS) {
+            const base = {
+              source,
+              activeTurnStatus,
+              steerEnabled,
+              steerProtocolSupported,
+            };
+            const old = resolveSubmitDeliveryPolicy(base);
+            expect(
+              resolveSubmitDeliveryPolicy({ ...base, steerByDefault: false }),
+            ).toBe(old);
+          }
+        }
+      }
+    }
+  });
+});
+
+describe("steerHintIsActive in a chat that steers by default", () => {
+  it("is never active: there is no queue to tell a steer apart from", () => {
+    for (const activeTurnStatus of ACTIVE_TURN_STATUSES) {
+      for (const steerCapable of BOOLS) {
+        for (const steerEnabled of BOOLS) {
+          expect(
+            steerHintIsActive({
+              activeTurnStatus,
+              steerCapable,
+              steerEnabled,
+              steerProtocolSupported: true,
+              steerByDefault: true,
+            }),
+          ).toBe(false);
+        }
+      }
+    }
+  });
+
+  it("is unchanged when the flag is false", () => {
+    expect(
+      steerHintIsActive({
+        activeTurnStatus: "running",
+        steerCapable: true,
+        steerEnabled: true,
+        steerProtocolSupported: true,
+        steerByDefault: false,
+      }),
+    ).toBe(true);
+  });
+});

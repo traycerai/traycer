@@ -575,8 +575,25 @@ vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => ({
   }),
 }));
 
+// An empty task store: a chat's sentences read the chat's kind from it, and
+// this suite holds no chat there, so the kind stays "chat" ("agent").
+const epicHandleMock = vi.hoisted(() => {
+  const state = {
+    chats: { allIds: [], byId: {} },
+    artifacts: { allIds: [], byId: {} },
+    deletedArtifacts: { allIds: [], byId: {} },
+  };
+  return {
+    epicId: "epic-anchor",
+    store: {
+      getState: () => state,
+      subscribe: () => () => undefined,
+    },
+  };
+});
+
 vi.mock("@/providers/use-open-epic-handle", () => ({
-  useMaybeOpenEpicHandle: () => ({ epicId: EPIC_ID }),
+  useMaybeOpenEpicHandle: () => epicHandleMock,
 }));
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({

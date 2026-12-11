@@ -57,6 +57,7 @@ import {
   type LandingOwnerTeam,
 } from "@/components/home/composer/landing-owner-model";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
+import { olderComputerCreateRefusal } from "@/lib/bots-in-tasks/older-computer";
 import {
   applyWorktreeStagingWrite,
   type WorktreeStagingKey,
@@ -170,6 +171,21 @@ import {
   type LandingPlacementTarget,
 } from "@/lib/composer/landing-placement";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
+import {
+  introDraftAdmission,
+  introDraftNames,
+  introDraftPinsOwner,
+  isIntroDraft,
+  introDraftMarker,
+  introDraftMarkedAs,
+  landIntroDraft,
+  landIntroDraftWithoutChat,
+  type IntroAdmissionSandbox,
+  type IntroHostOwner,
+} from "@/components/task-bots/intro-drafts";
+import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { readHostMethodSupport } from "@/hooks/host/use-host-supports-method";
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type {
   PermissionMode,
   HarnessModelSelection,
@@ -268,6 +284,15 @@ export interface LandingComposerActions {
   readonly resolveOwnerForCreate: (
     owner: LandingOwnerTeam | null,
   ) => LandingOwnerTeam | null | Promise<LandingOwnerTeam | null>;
+  /**
+   * The refusal for a draft opened from the task list whose text is about to
+   * be sent, on the computer the task would be created on and the sandbox
+   * staged for it (`introDraftAdmission`); `null` for any other draft.
+   */
+  readonly admitIntroDraft: (
+    draftId: string | null,
+    sandbox: IntroAdmissionSandbox | null,
+  ) => LandingPlacementRefusal | null | Promise<LandingPlacementRefusal | null>;
   readonly submit: (
     args: LandingComposerSubmitArgs,
   ) => LandingPlacementRefusal | null;
@@ -453,6 +478,29 @@ export function useLandingComposerActions(
         ? owner
         : ownerForCreate(target.resolvedHostId, owner),
     [ownerForCreate, target.resolvedHostId],
+  );
+  // Who owns `hostId`, as a greeting's admission needs it: never guessed, so a
+  // read that has not answered is `unknown` rather than Personal.
+  const readHostOwner = useCallback(
+    (hostId: string): IntroHostOwner | Promise<IntroHostOwner> => {
+      const query = localOwnerQuery(hostId);
+      if (query === undefined) return directoryHostOwner(hostId);
+      const read = (): IntroHostOwner => {
+        const owner = query.state.data?.owner;
+        return query.state.status === "success" && owner !== undefined
+          ? owner
+          : UNKNOWN_HOST_OWNER;
+      };
+      if (
+        query.state.status === "pending" &&
+        query.state.fetchStatus === "fetching" &&
+        query.promise !== undefined
+      ) {
+        return query.promise.then(read, () => UNKNOWN_HOST_OWNER);
+      }
+      return read();
+    },
+    [localOwnerQuery],
   );
   const createEpic = useEpicCreateForClient(target.client);
   const attachClient = useEpicAttachmentClient(target.client);
@@ -805,6 +853,21 @@ export function useLandingComposerActions(
           sentAt: now,
         });
         if (landingSend === null) return;
+        // Read here, at the Send, before the owner below can wait: the draft
+        // can be marked again while its computer's owner is read, and what
+        // was sent stays what was typed. A new task or factory sent with one
+        // of its greeting's choices is named after it, and so is its first
+        // bot. Anything else is stored untitled; the displayed label is
+        // derived at render via `epicDisplayTitle`. The host generates a title
+        // only for an untitled epic or chat, so a name given here is never
+        // replaced.
+        const { task: epicTitle, bot: chatTitle } = introDraftNames(
+          attempt.draftId,
+          text,
+        );
+        // The marker this text is sent under: what the task lands as, however
+        // the draft is marked by the time the create answers.
+        const introAtSend = introDraftMarker(attempt.draftId);
 
         const stopBeforeDispatch = (): void => {
           if (!landingSend.pastDeadline()) void landingSend.settle("given-up");
@@ -881,6 +944,7 @@ export function useLandingComposerActions(
                 settings,
                 worktreeIntent: workspaceContext.worktreeIntent,
                 placement: null,
+                opensNewTask: true,
                 messageId,
                 clientActionId,
                 createdAt: now,
@@ -914,19 +978,16 @@ export function useLandingComposerActions(
               );
             });
             rememberLandingWorktreeIntent(workspaceContext, epicId, now);
-            // Stored untitled; the displayed label is derived at render via
-            // `epicDisplayTitle`.
-            const epicTitle = "";
             const tabId = uuidv4();
             // Spinner anchor is the pre-generation title (empty here); it clears once
             // a non-empty title is projected or the backstop fires.
             if (initialMessage !== null) {
               // Anchor the chat-title spinner on the empty store (mirrors the epic
-              // spinner above): the chat is created with
-              // an empty title, so the expected pre-generation value is `""`. The
-              // spinner shows while the projected title is still empty and clears once
-              // a non-empty AI title is projected (or the 30s backstop fires).
-              useEpicCanvasStore.getState().markChatTitlePending(chatId, "");
+              // spinner above): an untitled chat's expected pre-generation value
+              // is `""`. The spinner shows while the projected title is still
+              // empty and clears once a non-empty AI title is projected (or the
+              // 30s backstop fires).
+              markUntitledChatTitlePending(chatId, chatTitle);
             }
 
             if (landingSend.pastDeadline()) {
@@ -958,8 +1019,22 @@ export function useLandingComposerActions(
             const placeLandedEpic = (
               settlement: DraftSubmissionSettlement,
             ): void => {
+              // The draft goes with the epic only while it holds what was sent,
+              // its text and its marker: one marked anew since is still a new
+              // task or factory, and stays a draft with its newer marker. A draft
+              // that goes goes still marked, so it is never stored as a shared
+              // draft.
+              const asSent =
+                settlement.kind === "current" &&
+                introDraftMarkedAs(attempt.draftId, introAtSend);
+              landIntroDraft({
+                intro: introAtSend,
+                epicId,
+                chatId,
+                hostId: activeHostId,
+              });
               args.onCreated?.(epicId);
-              if (settlement.kind === "current") {
+              if (asSent) {
                 placeCreatedDraftEpic({
                   draftId: attempt.draftId,
                   epicId,
@@ -989,10 +1064,10 @@ export function useLandingComposerActions(
                 });
                 return;
               }
-              // Content changed after send: keep that later edit. A close during
-              // create used to be the same branch because close destroyed the row;
-              // now close retains, so `"closed"` must still delete, or
-              // the sent text stays as a draft alongside the new epic.
+              // Content or marker changed after send: keep that later edit. A
+              // close during create used to be the same branch because close
+              // destroyed the row; now close retains, so `"closed"` must still
+              // delete, or the sent text stays as a draft alongside the new epic.
               placeCreatedEpicInBackground(epicId, epicTitle);
               if (settlement.kind === "closed") {
                 useLandingDraftStore.getState().deleteDraft(attempt.draftId);
@@ -1057,9 +1132,10 @@ export function useLandingComposerActions(
                 chatId,
                 parentId: null,
                 hostId: activeHostId,
-                // Stored untitled; the "Untitled agent" / first-message fallback is a
-                // render concern, never baked into the stored title.
-                title: "",
+                // Untitled unless named above; the "Untitled agent" /
+                // first-message fallback is a render concern, never baked into
+                // the stored title.
+                title: chatTitle,
                 workspaceMode: workspaceContext.workspaceMode,
                 worktreeIntent: workspaceContext.worktreeIntent,
                 initialMessage,
@@ -1292,7 +1368,10 @@ export function useLandingComposerActions(
         };
         let owner: LandingOwnerTeam | null | Promise<LandingOwnerTeam | null>;
         try {
-          owner = ownerForCreate(activeHostId, args.owner);
+          owner =
+            landingOwnerStateOf(attempt.draftId) === "settled"
+              ? args.owner
+              : ownerForCreate(activeHostId, args.owner);
         } catch {
           ownerContinuationOwnsLaunch = true;
           stopBeforeDispatch();
@@ -1817,14 +1896,50 @@ export function useLandingComposerActions(
     );
   }, [target]);
 
+  const admitIntroDraft = useCallback(
+    (
+      draftId: string | null,
+      sandbox: IntroAdmissionSandbox | null,
+    ):
+      | LandingPlacementRefusal
+      | null
+      | Promise<LandingPlacementRefusal | null> => {
+      if (!isIntroDraft(draftId)) return null;
+      const placement = resolveAdmittedPlacement();
+      const decide = (owner: IntroHostOwner | null) => {
+        const message = introDraftAdmission({
+          draftId,
+          host:
+            owner === null || placement.kind === "refused"
+              ? null
+              : {
+                  hostId: placement.hostId,
+                  owner,
+                  isThisComputer: placement.hostId === localHostId,
+                  makesFactories: readHostMethodSupport(
+                    placement.hostId,
+                    "epic.setTaskKind",
+                  ),
+                },
+          sandbox,
+        });
+        return message === null ? null : { message };
+      };
+      if (placement.kind === "refused") return decide(null);
+      const owner = readHostOwner(placement.hostId);
+      return owner instanceof Promise ? owner.then(decide) : decide(owner);
+    },
+    [localHostId, readHostOwner, resolveAdmittedPlacement],
+  );
+
   const submit = useCallback(
     (args: LandingComposerSubmitArgs): LandingPlacementRefusal | null => {
       const placement = resolveAdmittedPlacement();
       if (placement.kind === "refused") {
         return { message: placement.message };
       }
-      const ownerRefusal = refuseTeamOwner(args.owner, placement.hostId);
-      if (ownerRefusal !== null) return ownerRefusal;
+      const hostRefusal = refuseTaskHost(args.owner, placement.hostId);
+      if (hostRefusal !== null) return hostRefusal;
       const workspaceContext = readLandingWorkspaceContext(
         args.draftId,
         queryClient,
@@ -1847,8 +1962,8 @@ export function useLandingComposerActions(
       if (placement.kind === "refused") {
         return { message: placement.message };
       }
-      const ownerRefusal = refuseTeamOwner(args.owner, placement.hostId);
-      if (ownerRefusal !== null) return ownerRefusal;
+      const hostRefusal = refuseTaskHost(args.owner, placement.hostId);
+      if (hostRefusal !== null) return hostRefusal;
       const attachTeamId =
         args.sandboxTeamId !== null && args.sandboxTeamId !== args.owner?.teamId
           ? args.sandboxTeamId
@@ -1869,6 +1984,12 @@ export function useLandingComposerActions(
       // The sign-in taken at the press.
       const operation = takeOperation === null ? null : takeOperation();
       const tabId = uuidv4();
+      // Named after its greeting's choice when it was sent with one.
+      const epicTitle = introDraftNames(args.draftId, args.text).task;
+      // The draft's row goes with its text as the task opens below: what
+      // marked it is carried from here, to land with the task or go back
+      // with the message.
+      const intro = introDraftMarker(args.draftId);
       // The task opens at once, with no agent yet: its first one is created
       // on the sandbox once the agent the person asked for is ready there.
       // The task itself lives on this placement, as an in-task agent on
@@ -1877,7 +1998,7 @@ export function useLandingComposerActions(
       const finishLaunch = openEpicBeforeCreate(navigate, {
         epicId,
         tabId,
-        epicTitle: "",
+        epicTitle,
         draftId: args.draftId,
       });
       // The sign-in, not only its account: signing in again ends it.
@@ -1893,6 +2014,7 @@ export function useLandingComposerActions(
         if (!sameAccount() || !handed.isCurrent()) return null;
         const returned = handed.giveBack();
         if (returned === null) return null;
+        // The returned draft already holds the marker the send carried.
         const { draftId } = returned;
         if (returned.kind === "opened") {
           openLandingDraft(navigate, draftId);
@@ -1930,7 +2052,7 @@ export function useLandingComposerActions(
       void createLandingEpic({
         epicId,
         hostId,
-        title: "",
+        title: epicTitle,
         initialUserPrompt: args.text,
         // The sandbox starts empty: the agent's first turn fetches the code.
         workspaceFolders: [],
@@ -1975,6 +2097,9 @@ export function useLandingComposerActions(
             }
           }
           if (sameAccount() && handed.isCurrent()) {
+            // Only now: until here the message can still be given back, and
+            // the draft that takes it keeps the greeting's kind and owner.
+            landIntroDraftWithoutChat({ intro, epicId, hostId });
             handed.confirm();
             finishLaunch();
             args.onCreated?.(epicId);
@@ -2002,6 +2127,7 @@ export function useLandingComposerActions(
   return useMemo(
     () => ({
       resolveOwnerForCreate,
+      admitIntroDraft,
       submit,
       startTaskOnStagedSandbox,
       placementAdmitsTask,
@@ -2019,6 +2145,7 @@ export function useLandingComposerActions(
       attachmentUpload,
     }),
     [
+      admitIntroDraft,
       attachmentUpload,
       attachEnvironment.isPending,
       createEpic.isPending,
@@ -2196,9 +2323,7 @@ function placeCreatedDraftEpic(input: {
     epicTabId: input.tabId,
     epicName: input.epicTitle,
   });
-  useEpicCanvasStore
-    .getState()
-    .markEpicTitlePending(input.epicId, input.epicTitle);
+  markUntitledEpicTitlePending(input.epicId, input.epicTitle);
   scheduleLandingImageReconcile();
 
   if (replaced === null) {
@@ -2219,10 +2344,31 @@ function placeCreatedDraftEpic(input: {
 }
 
 function placeCreatedEpicInBackground(epicId: string, epicTitle: string): void {
-  useEpicCanvasStore.getState().markEpicTitlePending(epicId, epicTitle);
+  markUntitledEpicTitlePending(epicId, epicTitle);
   scheduleLandingImageReconcile();
   useEpicCanvasStore.getState().openEpicTabInBackground(epicId, epicTitle);
   toast.info("Task created in the background.");
+}
+
+/**
+ * How a draft's create treats the owner it is sent: as it is for a draft whose
+ * owner was fixed when it opened (`introDraftPinsOwner`), otherwise resolved
+ * on the computer.
+ */
+function landingOwnerStateOf(draftId: string): "resolve" | "settled" {
+  return introDraftPinsOwner(draftId) ? "settled" : "resolve";
+}
+
+/** A title is generated only for a task created untitled, so only it waits for one. */
+function markUntitledEpicTitlePending(epicId: string, epicTitle: string): void {
+  if (epicTitle.length > 0) return;
+  useEpicCanvasStore.getState().markEpicTitlePending(epicId, epicTitle);
+}
+
+/** As {@link markUntitledEpicTitlePending}, for the task's first chat. */
+function markUntitledChatTitlePending(chatId: string, chatTitle: string): void {
+  if (chatTitle.length > 0) return;
+  useEpicCanvasStore.getState().markChatTitlePending(chatId, chatTitle);
 }
 
 function placementOwnedFocusedRoute(
@@ -2621,6 +2767,20 @@ function buildRepoIdentifiers(
 }
 
 /**
+ * The refusals of the computer a new task would be started on, before any
+ * frame and with the draft left as it is: one that runs an older Traycer,
+ * since nothing could be typed into its chat from here, then a team owner's.
+ */
+function refuseTaskHost(
+  owner: LandingOwnerTeam | null,
+  hostId: string,
+): LandingPlacementRefusal | null {
+  const olderMessage = olderComputerCreateRefusal(null, hostId);
+  if (olderMessage !== null) return { message: olderMessage };
+  return refuseTeamOwner(owner, hostId);
+}
+
+/**
  * The refusals for a team owner, before any frame and with the draft left as it
  * is: a host below `epic.create@1.3`, or no cloud authorization. Personal is
  * never refused here.
@@ -2636,4 +2796,21 @@ function refuseTeamOwner(
     cloudAuthorized: authorizesCloudCapability(useAuthStore.getState().status),
   });
   return message === null ? null : { message };
+}
+
+const UNKNOWN_HOST_OWNER: IntroHostOwner = { kind: "unknown" };
+
+/** A remote computer's owner, from the registry's row for it. */
+function directoryHostOwner(hostId: string): IntroHostOwner {
+  const entry = readHostDirectoryEntry(hostId);
+  if (entry === null) return UNKNOWN_HOST_OWNER;
+  if (entry.owner !== undefined && entry.owner !== null) return entry.owner;
+  const sandboxTeamId = isRemoteHostDirectoryEntry(entry)
+    ? (entry.sandbox?.ownerTeamId ?? null)
+    : null;
+  if (sandboxTeamId === null) return UNKNOWN_HOST_OWNER;
+  const team = useAuthStore
+    .getState()
+    .shareableTeams.find((candidate) => candidate.teamId === sandboxTeamId);
+  return { kind: "team", id: sandboxTeamId, name: team?.slug ?? "a team" };
 }

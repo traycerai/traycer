@@ -9,7 +9,8 @@ import { useState } from "react";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Editor } from "@tiptap/core";
-import { editorOf } from "@/components/bots/__tests__/bot-box-test-support";
+import { Selection, TextSelection } from "@tiptap/pm/state";
+import { editorOf } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
 import { fileNodeAttrs } from "@/lib/composer/__tests__/file-attachment-fixtures";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
@@ -31,6 +32,29 @@ function textDoc(text: string): JsonContent {
 
 function emptyDoc(): JsonContent {
   return { type: "doc", content: [{ type: "paragraph" }] };
+}
+
+function orderedListDoc(text: string): JsonContent {
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "orderedList",
+        attrs: { start: 1 },
+        content: [
+          {
+            type: "listItem",
+            content: [
+              {
+                type: "paragraph",
+                content: [{ type: "text", text }],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
 }
 
 interface HarnessProps {
@@ -336,6 +360,325 @@ describe("ComposerPromptEditor document vs selection contract", () => {
 
     expect(onDocumentChange).not.toHaveBeenCalled();
     expect(onSelectionChange.mock.calls).toEqual([[{ from: 8, to: 8 }, false]]);
+  });
+
+  it("projects a changed host body without focus, callbacks, or an undo step", async () => {
+    const onDocumentChange = vi.fn();
+    const onSelectionChange = vi.fn();
+    const ready = Promise.withResolvers<void>();
+    const handleRef: { current: ComposerPromptEditorHandle | null } = {
+      current: null,
+    };
+    const view = render(
+      <Harness
+        onEditorReady={ready.resolve}
+        handleRef={handleRef}
+        onDocumentChange={onDocumentChange}
+        onSelectionChange={onSelectionChange}
+        initialContent={emptyDoc()}
+        initialSelection={null}
+      />,
+    );
+    await act(async () => ready.promise);
+    const handle = handleRef.current;
+    const dom = mountedInput(view.container);
+    if (handle === null) throw new Error("editor handle or view missing");
+    const button = document.createElement("button");
+    document.body.appendChild(button);
+    button.focus();
+    const generation = handle.draftGeneration();
+
+    act(() => {
+      expect(
+        handle.projectHostDraft(
+          textDoc("accepted host body"),
+          { from: 2, to: 2 },
+          true,
+          {
+            resetHistory: false,
+            applySelection: true,
+            applySelectionIfEquivalent: true,
+          },
+        ),
+      ).toBe(true);
+    });
+    const activeAfterProjection = document.activeElement;
+    button.remove();
+
+    expect(activeAfterProjection).toBe(button);
+    expect(handle.draftGeneration()).toBe(generation + 1);
+    expect(onDocumentChange).not.toHaveBeenCalled();
+    expect(onSelectionChange).not.toHaveBeenCalled();
+    expect(JSON.stringify(handle.getJSON())).toContain("accepted host body");
+    act(() => {
+      editorOf(dom).commands.undo();
+    });
+    expect(JSON.stringify(handle.getJSON())).toContain("accepted host body");
+    button.remove();
+  });
+
+  it("projects a host selection without changing content generations", async () => {
+    const onDocumentChange = vi.fn();
+    const onSelectionChange = vi.fn();
+    const ready = Promise.withResolvers<void>();
+    const handleRef: { current: ComposerPromptEditorHandle | null } = {
+      current: null,
+    };
+    const view = render(
+      <Harness
+        onEditorReady={ready.resolve}
+        handleRef={handleRef}
+        onDocumentChange={onDocumentChange}
+        onSelectionChange={onSelectionChange}
+        initialContent={textDoc("same host body")}
+        initialSelection={{ from: 1, to: 1 }}
+      />,
+    );
+    await act(async () => ready.promise);
+    const handle = handleRef.current;
+    const dom = mountedInput(view.container);
+    if (handle === null) throw new Error("editor handle or view missing");
+    const generation = handle.draftGeneration();
+    onDocumentChange.mockClear();
+    onSelectionChange.mockClear();
+
+    act(() => {
+      expect(
+        handle.projectHostDraft(
+          textDoc("same host body"),
+          { from: 4, to: 4 },
+          false,
+          {
+            resetHistory: false,
+            applySelection: true,
+            applySelectionIfEquivalent: true,
+          },
+        ),
+      ).toBe(true);
+    });
+
+    expect(handle.draftGeneration()).toBe(generation);
+    expect(editorOf(dom).state.selection.from).toBe(4);
+    expect(editorOf(dom).state.selection.to).toBe(4);
+    expect(onDocumentChange).not.toHaveBeenCalled();
+    expect(onSelectionChange).not.toHaveBeenCalled();
+  });
+
+  it("preserves a backward selection when resetting history for the same host body", async () => {
+    const onDocumentChange = vi.fn();
+    const onSelectionChange = vi.fn();
+    const ready = Promise.withResolvers<void>();
+    const handleRef: { current: ComposerPromptEditorHandle | null } = {
+      current: null,
+    };
+    const content = textDoc("same host body");
+    const view = render(
+      <Harness
+        onEditorReady={ready.resolve}
+        handleRef={handleRef}
+        onDocumentChange={onDocumentChange}
+        onSelectionChange={onSelectionChange}
+        initialContent={content}
+        initialSelection={null}
+      />,
+    );
+    await act(async () => ready.promise);
+    const handle = handleRef.current;
+    if (handle === null) throw new Error("editor handle missing");
+    const editor = editorOf(mountedInput(view.container));
+    act(() => {
+      editor.view.dispatch(
+        editor.state.tr.setSelection(
+          TextSelection.create(editor.state.doc, 7, 3),
+        ),
+      );
+    });
+    onDocumentChange.mockClear();
+    onSelectionChange.mockClear();
+    const generation = handle.draftGeneration();
+
+    act(() => {
+      expect(
+        handle.projectHostDraft(content, { from: 3, to: 7 }, false, {
+          resetHistory: true,
+          applySelection: true,
+          applySelectionIfEquivalent: true,
+        }),
+      ).toBe(true);
+    });
+
+    expect(editor.state.selection.anchor).toBe(7);
+    expect(editor.state.selection.head).toBe(3);
+    expect(handle.draftGeneration()).toBe(generation + 1);
+    expect(handle.getJSON()).toEqual(content);
+    expect(onDocumentChange).not.toHaveBeenCalled();
+    expect(onSelectionChange).not.toHaveBeenCalled();
+  });
+
+  it("retains the caret for a history-only reset but applies an accepted null selection", async () => {
+    const onDocumentChange = vi.fn();
+    const onSelectionChange = vi.fn();
+    const ready = Promise.withResolvers<void>();
+    const handleRef: { current: ComposerPromptEditorHandle | null } = {
+      current: null,
+    };
+    const content = textDoc("same host body");
+    const view = render(
+      <Harness
+        onEditorReady={ready.resolve}
+        handleRef={handleRef}
+        onDocumentChange={onDocumentChange}
+        onSelectionChange={onSelectionChange}
+        initialContent={content}
+        initialSelection={{ from: 1, to: 1 }}
+      />,
+    );
+    await act(async () => ready.promise);
+    const handle = handleRef.current;
+    if (handle === null) throw new Error("editor handle missing");
+    const editor = editorOf(mountedInput(view.container));
+    onDocumentChange.mockClear();
+    onSelectionChange.mockClear();
+
+    act(() => {
+      expect(
+        handle.projectHostDraft(content, null, false, {
+          resetHistory: true,
+          applySelection: false,
+          applySelectionIfEquivalent: false,
+        }),
+      ).toBe(true);
+    });
+    expect(editor.state.selection.from).toBe(1);
+    expect(editor.state.selection.to).toBe(1);
+
+    act(() => {
+      expect(
+        handle.projectHostDraft(content, null, false, {
+          resetHistory: true,
+          applySelection: true,
+          applySelectionIfEquivalent: true,
+        }),
+      ).toBe(true);
+    });
+    expect(editor.state.selection.from).toBe(
+      Selection.atEnd(editor.state.doc).from,
+    );
+    expect(editor.state.selection.empty).toBe(true);
+    expect(onDocumentChange).not.toHaveBeenCalled();
+    expect(onSelectionChange).not.toHaveBeenCalled();
+  });
+
+  it("does not write a trailing paragraph when the first host projection moves a list caret", () => {
+    const onDocumentChange = vi.fn();
+    const onSelectionChange = vi.fn();
+    const onAuthoredDocumentChange = vi.fn();
+    const handleRef: { current: ComposerPromptEditorHandle | null } = {
+      current: null,
+    };
+    const initialContent = orderedListDoc("list body");
+    const view = render(
+      <Harness
+        onEditorReady={null}
+        handleRef={handleRef}
+        onDocumentChange={onDocumentChange}
+        onSelectionChange={onSelectionChange}
+        onAuthoredDocumentChange={onAuthoredDocumentChange}
+        initialContent={initialContent}
+        initialSelection={null}
+      />,
+    );
+    const handle = handleRef.current;
+    if (handle === null) throw new Error("editor handle missing");
+    const dom = mountedInput(view.container);
+    const generation = handle.draftGeneration();
+    const beforeProjection = handle.getJSON();
+    expect(beforeProjection.content?.at(-1)?.type).toBe("orderedList");
+    expect(onDocumentChange).not.toHaveBeenCalled();
+
+    act(() => {
+      expect(
+        handle.projectHostDraft(initialContent, { from: 4, to: 4 }, false, {
+          resetHistory: false,
+          applySelection: true,
+          applySelectionIfEquivalent: true,
+        }),
+      ).toBe(true);
+    });
+
+    expect.soft(handle.getJSON()).toEqual(beforeProjection);
+    expect(editorOf(dom).state.selection.from).toBe(4);
+    expect(editorOf(dom).state.selection.to).toBe(4);
+    expect.soft(onDocumentChange).not.toHaveBeenCalled();
+    expect(onSelectionChange).not.toHaveBeenCalled();
+    expect(onAuthoredDocumentChange).not.toHaveBeenCalled();
+    expect(handle.draftGeneration()).toBe(generation);
+    expect(view.container.querySelector("ol li p")?.textContent).toBe(
+      "list body",
+    );
+  });
+
+  it("keeps a changed host list projection silent through an ordinary caret move", async () => {
+    const onDocumentChange = vi.fn();
+    const onSelectionChange = vi.fn();
+    const handleRef: { current: ComposerPromptEditorHandle | null } = {
+      current: null,
+    };
+    const initialContent = orderedListDoc("initial list body");
+    const view = render(
+      <Harness
+        onEditorReady={null}
+        handleRef={handleRef}
+        onDocumentChange={onDocumentChange}
+        onSelectionChange={onSelectionChange}
+        initialContent={initialContent}
+        initialSelection={null}
+      />,
+    );
+    const handle = handleRef.current;
+    if (handle === null) throw new Error("editor handle missing");
+    const dom = mountedInput(view.container);
+    const changedList = orderedListDoc("changed host list body");
+    const generation = handle.draftGeneration();
+
+    act(() => {
+      expect(
+        handle.projectHostDraft(changedList, { from: 4, to: 4 }, true, {
+          resetHistory: false,
+          applySelection: true,
+          applySelectionIfEquivalent: true,
+        }),
+      ).toBe(true);
+    });
+    const projectedContent = handle.getJSON();
+    expect(JSON.stringify(projectedContent)).toContain(
+      "changed host list body",
+    );
+    expect(onDocumentChange).not.toHaveBeenCalled();
+    expect(onSelectionChange).not.toHaveBeenCalled();
+    expect(handle.draftGeneration()).toBe(generation + 1);
+
+    const editor = editorOf(dom);
+    const caretBefore = editor.state.selection.from;
+    const button = document.createElement("button");
+    view.container.appendChild(button);
+    button.focus();
+    const focused = Promise.withResolvers<void>();
+    editor.once("focus", () => focused.resolve());
+    act(() => {
+      handle.focus();
+      editor.commands.setTextSelection(caretBefore + 1);
+    });
+    await act(async () => focused.promise);
+
+    expect(editor.state.selection.from).toBe(caretBefore + 1);
+    expect.soft(handle.getJSON()).toEqual(projectedContent);
+    expect(dom.querySelector("ol li p")?.textContent).toBe(
+      "changed host list body",
+    );
+    expect(onSelectionChange).toHaveBeenCalled();
+    expect.soft(onDocumentChange).not.toHaveBeenCalled();
+    expect(handle.draftGeneration()).toBe(generation + 1);
   });
 
   it("resetContent starts a new undo history, so neither undo nor redo brings back what it replaced", async () => {

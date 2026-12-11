@@ -61,18 +61,6 @@ const censusRows: ReadonlyArray<{
     ],
   },
   {
-    firstId: 3,
-    route: "current-tasks-row-evidence",
-    sites: [
-      {
-        name: "Home Current Tasks Pin",
-        source: "src/components/home/current-tasks-section.tsx",
-        evidence:
-          "historyRowPeerId(listPeerId, peerId, historyRowEvidence(item), false)",
-      },
-    ],
-  },
-  {
     firstId: 4,
     route: "accepted-history-rows",
     sites: [
@@ -308,9 +296,10 @@ const censusRows: ReadonlyArray<{
     route: "task-session-queue",
     sites: [
       {
+        // The tree's row and the task panel's Artifacts tab share one hook.
         name: "Tree artifact Rename",
         source:
-          "src/components/epic-canvas/sidebar/epic-sidebar-artifact-tree.tsx",
+          "src/components/epic-canvas/sidebar/use-artifact-rename-delete.ts",
         evidence: "useEpicRenameArtifact(nodeId, true)",
       },
       {
@@ -340,7 +329,7 @@ const censusRows: ReadonlyArray<{
         name: "Root/sidebar drag reparent",
         source: "src/components/epic-canvas/dnd/root-dnd-commits.ts",
         evidence:
-          'kind: "reparent-artifact",\n      artifactId: input.sourceNodeId,',
+          'kind: "reparent-artifact",\n    artifactId: input.sourceNodeId,',
         relatedEvidence: ["submitWriteCommand({"],
       },
     ],
@@ -368,7 +357,7 @@ const censusRows: ReadonlyArray<{
       {
         name: "Tree artifact Delete",
         source:
-          "src/components/epic-canvas/sidebar/epic-sidebar-artifact-tree.tsx",
+          "src/components/epic-canvas/sidebar/use-artifact-rename-delete.ts",
         evidence: "deleteArtifact.mutate(",
       },
       {
@@ -1006,8 +995,11 @@ describe("T7 task-write dispatch census", () => {
   });
 
   it("generates one source-checkable entry for each audited send marker", () => {
+    // 3 was the old start page's Current tasks pin, removed with that page.
     expect(dispatchSites.map((site) => site.id)).toEqual(
-      Array.from({ length: 42 }, (_, index) => index + 1),
+      Array.from({ length: 42 }, (_, index) => index + 1).filter(
+        (id) => id !== 3,
+      ),
     );
 
     for (const site of dispatchSites) {
@@ -1241,7 +1233,6 @@ describe("T7 task-write dispatch census", () => {
     expect(routes).toEqual(
       new Set([
         "history-row-peer",
-        "current-tasks-row-evidence",
         "accepted-history-rows",
         "computer-worktree-census-and-cleanup",
         "named-creation-host",

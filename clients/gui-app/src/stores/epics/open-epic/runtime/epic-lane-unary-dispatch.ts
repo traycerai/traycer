@@ -77,5 +77,11 @@ async function send(
       await requester.request("epic.retryMigration", { epicId });
       return { ok: true, kind: "retry-migration" };
     }
+    case "retry-chat-migration": {
+      const response = await requester.request("epic.retryChatMigration", {
+        epicId,
+      });
+      return { ok: true, kind: "retry-chat-migration", response };
+    }
   }
 }

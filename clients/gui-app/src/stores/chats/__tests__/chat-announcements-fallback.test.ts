@@ -28,6 +28,7 @@ import {
   type RoutingCountdownPlan,
 } from "@/components/chat/fallback/fallback-state";
 import { fallbackResolvedIdentitySentence } from "@/components/chat/fallback/fallback-identity";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { formatClockTime, formatResetDateTime } from "@/lib/relative-time";
 import {
   createFallbackAnnouncementObserver,
@@ -252,6 +253,7 @@ describe("fallbackTraversalAnnouncement", () => {
         failedIdentity: FAILED_IDENTITY,
         targetIdentity: null,
         now: NOW,
+        chatKind: "agent",
       }),
     ).toBeNull();
     expect(
@@ -261,6 +263,7 @@ describe("fallbackTraversalAnnouncement", () => {
         failedIdentity: FAILED_IDENTITY,
         targetIdentity: null,
         now: NOW,
+        chatKind: "agent",
       }),
     ).toBeNull();
   });
@@ -283,6 +286,7 @@ describe("fallbackTraversalAnnouncement", () => {
       failedIdentity: FAILED_IDENTITY,
       targetIdentity: null,
       now: NOW,
+      chatKind: "agent",
     });
     expect(result).not.toBeNull();
     const text = result?.text ?? "";
@@ -318,6 +322,7 @@ describe("fallbackTraversalAnnouncement", () => {
       failedIdentity: FAILED_IDENTITY,
       targetIdentity: null,
       now: NOW,
+      chatKind: "agent",
     })?.text;
     expect(resumeText).toContain(
       `The agent will resume on ${FAILED_IDENTITY}.`,
@@ -341,6 +346,7 @@ describe("fallbackTraversalAnnouncement", () => {
       failedIdentity: FAILED_IDENTITY,
       targetIdentity: null,
       now: NOW,
+      chatKind: "agent",
     })?.text;
     // Wait-plan hold text names the FAILED provider and the real resume time.
     expect(waitText).toContain(
@@ -367,6 +373,7 @@ describe("fallbackTraversalAnnouncement", () => {
       failedIdentity: FAILED_IDENTITY,
       targetIdentity: null,
       now: NOW,
+      chatKind: "agent",
     })?.text;
     expect(text).toContain(
       "There's nowhere to route this agent. It will stop and keep the error visible.",
@@ -409,6 +416,7 @@ describe("fallbackTraversalAnnouncement", () => {
         failedIdentity: FAILED_IDENTITY,
         targetIdentity: destination,
         now: NOW,
+        chatKind: "agent",
       })?.text;
 
     expect(dueNow(TARGET_IDENTITY)).toContain("The switch is due now.");
@@ -431,6 +439,7 @@ describe("fallbackTraversalAnnouncement", () => {
         failedIdentity: FAILED_IDENTITY,
         targetIdentity: TARGET_IDENTITY,
         now: NOW,
+        chatKind: "agent",
       })?.text;
 
     const hold = pendingFallback({
@@ -513,6 +522,7 @@ describe("fallbackTraversalAnnouncement", () => {
         failedIdentity: FAILED_IDENTITY,
         targetIdentity: null,
         now: NOW,
+        chatKind: "agent",
       })?.text;
 
     // The refusal named is the one the card draws for THAT plan: a wait plan's
@@ -550,6 +560,7 @@ describe("fallbackTraversalAnnouncement", () => {
       failedIdentity: FAILED_IDENTITY,
       targetIdentity: null,
       now: NOW,
+      chatKind: "agent",
     })?.text;
     expect(exhausted).toContain(
       "There's nowhere to route this agent. It will stop and keep the error visible.",
@@ -578,6 +589,7 @@ describe("fallbackTraversalAnnouncement", () => {
       failedIdentity: FAILED_IDENTITY,
       targetIdentity: null,
       now: NOW,
+      chatKind: "agent",
     })?.text;
     expect(stillResolving).toContain("Working out where to route this agent…");
 
@@ -600,6 +612,7 @@ describe("fallbackTraversalAnnouncement", () => {
       failedIdentity: FAILED_IDENTITY,
       targetIdentity: null,
       now: NOW,
+      chatKind: "agent",
     })?.text;
     expect(unresolvedDestination).toContain(
       "The host is checking the next destination.",
@@ -627,6 +640,7 @@ describe("fallbackTraversalAnnouncement", () => {
       failedIdentity: FAILED_IDENTITY,
       targetIdentity: TARGET_IDENTITY,
       now: NOW,
+      chatKind: "agent",
     })?.text;
     expect(withTarget).toBe(`Switching this agent to ${TARGET_IDENTITY}.`);
 
@@ -647,6 +661,7 @@ describe("fallbackTraversalAnnouncement", () => {
       failedIdentity: FAILED_IDENTITY,
       targetIdentity: null,
       now: NOW,
+      chatKind: "agent",
     })?.text;
     expect(planOnly).toBe(`Switching this agent to ${TARGET_IDENTITY}.`);
 
@@ -665,6 +680,7 @@ describe("fallbackTraversalAnnouncement", () => {
       failedIdentity: FAILED_IDENTITY,
       targetIdentity: null,
       now: NOW,
+      chatKind: "agent",
     });
     expect(neither).toBeNull();
   });
@@ -704,6 +720,7 @@ describe("fallbackTraversalAnnouncement", () => {
       failedIdentity: FAILED_IDENTITY,
       targetIdentity: FAILED_IDENTITY,
       now: NOW,
+      chatKind: "agent",
     })?.text;
     expect(text).toBe(`Resuming this agent on ${FAILED_IDENTITY}.`);
     expect(text).not.toMatch(/Switching this agent/);
@@ -760,6 +777,7 @@ describe("fallbackTraversalAnnouncement", () => {
         failedIdentity: FAILED_IDENTITY,
         targetIdentity: null,
         now: NOW,
+        chatKind: "agent",
       });
       expect(result).toBeNull();
     }
@@ -778,6 +796,7 @@ describe("fallbackTraversalAnnouncement", () => {
       failedIdentity: FAILED_IDENTITY,
       targetIdentity: null,
       now: NOW,
+      chatKind: "agent",
     })?.text;
     expect(withDeadline).toBe(
       `Waiting for ${FAILED_IDENTITY}. Resuming at ${formatClockTime(NOW + 7_200_000)}. Select ${STOP_WAITING_LABEL} to cancel.`,
@@ -795,6 +814,7 @@ describe("fallbackTraversalAnnouncement", () => {
       failedIdentity: FAILED_IDENTITY,
       targetIdentity: null,
       now: NOW,
+      chatKind: "agent",
     })?.text;
     expect(withoutDeadline).toBe(
       `Waiting for ${FAILED_IDENTITY}. The host will resume when the verified reset is ready. Select ${STOP_WAITING_LABEL} to cancel.`,
@@ -821,6 +841,7 @@ describe("fallbackTraversalAnnouncement", () => {
       failedIdentity: FAILED_IDENTITY,
       targetIdentity: null,
       now: NOW,
+      chatKind: "agent",
     })?.text;
     // Falsification: `formatWaitTime` always returning `formatClockTime` -
     // this reads the bare clock time instead of the weekday-qualified form.
@@ -849,6 +870,7 @@ describe("fallbackTraversalAnnouncement", () => {
       failedIdentity: FAILED_IDENTITY,
       targetIdentity: null,
       now: NOW,
+      chatKind: "agent",
     })?.text;
     const resumesAtLabel = formatResetDateTime(farResumesAt);
     expect(text).toContain(`and resume at ${resumesAtLabel}.`);
@@ -873,10 +895,15 @@ describe("fallbackTraversalAnnouncement", () => {
       failedIdentity: FAILED_IDENTITY,
       targetIdentity: null,
     };
-    const first = fallbackTraversalAnnouncement({ ...base, now: NOW });
+    const first = fallbackTraversalAnnouncement({
+      ...base,
+      now: NOW,
+      chatKind: "agent",
+    });
     const laterTick = fallbackTraversalAnnouncement({
       ...base,
       now: NOW + 5_000,
+      chatKind: "agent",
     });
     expect(first?.semanticKey).toBe(laterTick?.semanticKey);
     // A DIFFERENT plan (planId changed) is a different semantic key even
@@ -890,6 +917,7 @@ describe("fallbackTraversalAnnouncement", () => {
         resumesAt: NOW + 60_000,
       }),
       now: NOW,
+      chatKind: "agent",
     });
     expect(differentPlan?.semanticKey).not.toBe(first?.semanticKey);
     // A DIFFERENT state (same plan) is also a different semantic key.
@@ -903,6 +931,7 @@ describe("fallbackTraversalAnnouncement", () => {
         queuedItemsMoving: 0,
       }),
       now: NOW,
+      chatKind: "agent",
     });
     expect(differentState?.semanticKey).not.toBe(first?.semanticKey);
   });
@@ -924,6 +953,7 @@ describe("fallbackTraversalAnnouncement", () => {
       failedIdentity: FAILED_IDENTITY,
       targetIdentity: FAILED_IDENTITY,
       now: NOW,
+      chatKind: "agent",
     });
     // The resumed attempt failed and the host entered its next rung while
     // still `switching` onto the resumed tuple (seen live).
@@ -945,6 +975,7 @@ describe("fallbackTraversalAnnouncement", () => {
       failedIdentity: FAILED_IDENTITY,
       targetIdentity: FAILED_IDENTITY,
       now: NOW,
+      chatKind: "agent",
     });
     expect(first?.text).toBe(`Resuming this agent on ${FAILED_IDENTITY}.`);
     expect(nextRung?.text).toBe(first?.text);
@@ -996,6 +1027,7 @@ describe("fallbackTraversalAnnouncement", () => {
         failedIdentity: input.failedIdentity,
         targetIdentity: input.targetIdentity,
         now: NOW,
+        chatKind: "agent",
       });
       if (result === null) {
         throw new Error("expected a traversal announcement");
@@ -1287,6 +1319,7 @@ describe("fallbackAnnouncementPlan: the announcer reads the frame the card reads
       failedIdentity: FAILED_IDENTITY,
       targetIdentity: destination,
       now,
+      chatKind: "agent",
     });
   }
 
@@ -2189,6 +2222,7 @@ describe("createFallbackAnnouncementObserver", () => {
         failedIdentity: FAILED_IDENTITY,
         targetIdentity,
         now: NOW,
+        chatKind: "agent",
       });
       if (result === null) {
         throw new Error("expected a waiting announcement");
@@ -2240,6 +2274,7 @@ describe("createFallbackAnnouncementObserver", () => {
         failedIdentity,
         targetIdentity: TARGET_IDENTITY,
         now: NOW,
+        chatKind: "agent",
       });
       if (result === null) {
         throw new Error("expected a hold announcement");
@@ -2290,6 +2325,7 @@ describe("createFallbackAnnouncementObserver", () => {
         failedIdentity: FAILED_IDENTITY,
         targetIdentity,
         now: NOW,
+        chatKind: "agent",
       });
       if (result === null) {
         throw new Error("expected a switching announcement");
@@ -3254,6 +3290,7 @@ describe("the fallback hold lifecycle across host frames", () => {
       failedIdentity: FAILED_IDENTITY,
       targetIdentity: identity,
       now,
+      chatKind: "agent",
     });
   }
 
@@ -3490,5 +3527,86 @@ describe("the fallback hold lifecycle across host frames", () => {
         (text) => text.includes("seconds") && text.includes(C_IDENTITY),
       ),
     ).toBe(false);
+  });
+});
+
+describe("fallbackTraversalAnnouncement names the chat by its kind", () => {
+  function announce(
+    state: PendingFallback["state"],
+    action: TestPlanAction,
+    chatKind: ChatTitleKind,
+  ): string | undefined {
+    const pending = pendingFallback({
+      state,
+      traversalId: "t1",
+      revision: 1,
+      deadline: NOW + 12_000,
+      queuedItemsMoving: 0,
+    });
+    return fallbackTraversalAnnouncement({
+      pending,
+      plan: plan({
+        planId: `plan-${action}`,
+        action,
+        destination: action === "switch" ? TARGET_IDENTITY : null,
+        resumesAt: action === "wait" ? NOW + 3_600_000 : null,
+      }),
+      failedIdentity: FAILED_IDENTITY,
+      targetIdentity: action === "switch" ? TARGET_IDENTITY : null,
+      now: NOW,
+      chatKind,
+    })?.text;
+  }
+
+  it.each(["bot", "thread"] as const)(
+    "hold: a switch plan says 'The %s will switch'",
+    (kind) => {
+      expect(announce("hold", "switch", kind)).toContain(
+        `The ${kind} will switch to ${TARGET_IDENTITY}.`,
+      );
+    },
+  );
+
+  it("hold: resume, wait, notify and deciding name the kind too", () => {
+    expect(announce("hold", "resume", "bot")).toContain(
+      `The bot will resume on ${FAILED_IDENTITY}.`,
+    );
+    expect(announce("hold", "wait", "thread")).toContain(
+      `The thread will wait for ${FAILED_IDENTITY} and resume at`,
+    );
+    expect(announce("hold", "notify", "bot")).toContain(
+      "There's nowhere to route this bot. It will stop and keep the error visible.",
+    );
+  });
+
+  it("choosing: the paused plan names the kind", () => {
+    expect(announce("choosing", "switch", "thread")).toContain(
+      `Countdown paused. The thread will switch to ${TARGET_IDENTITY}.`,
+    );
+  });
+
+  it("switching: 'Switching this bot to ...' and 'Resuming this thread on ...'", () => {
+    expect(announce("switching", "switch", "bot")).toBe(
+      `Switching this bot to ${TARGET_IDENTITY}.`,
+    );
+    expect(announce("switching", "resume", "thread")).toBe(
+      `Resuming this thread on ${FAILED_IDENTITY}.`,
+    );
+  });
+
+  it("an unsettled chat still says agent", () => {
+    expect(announce("switching", "switch", "chat")).toBe(
+      `Switching this agent to ${TARGET_IDENTITY}.`,
+    );
+    expect(announce("hold", "switch", "chat")).toContain(
+      `The agent will switch to ${TARGET_IDENTITY}.`,
+    );
+  });
+
+  it("the kind changes only the noun", () => {
+    const bot = announce("hold", "switch", "bot");
+    const thread = announce("hold", "switch", "thread");
+    expect(bot).not.toBe(thread);
+    expect(bot?.replace("bot", "thread")).toBe(thread);
   });
 });

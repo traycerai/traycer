@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildProtocolSurface } from "@traycer/protocol/framework/surface-build";
-import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
-import {
-  hostRpcRegistry,
-  hostStreamRpcRegistry,
-} from "@traycer/protocol/host/index";
+import { hostStreamRpcRegistry } from "@traycer/protocol/host/index";
 import {
   botSubscribeServerFrameSchema,
   botSurfaceActionStateSchema,
@@ -762,31 +757,6 @@ describe("bot.subscribe@1.4 member actions", () => {
     expect(parsed.notificationSubscriptions?.[0]?.digests).toBeNull();
     expect(parsed.stoppedNotificationWatches).toBeNull();
   });
-});
-
-describe("the member action unaries", () => {
-  it.each([
-    "bot.task.runNow",
-    "bot.task.setPaused",
-    "bot.task.stop",
-    "bot.notifications.stop",
-  ] as const)(
-    "registers %s at 1.0 off the released floor, negotiated away by a host without it",
-    (method) => {
-      const registered = hostRpcRegistry[method];
-      expect(registered[1].latestMinor).toBe(0);
-      expect(registered[1].versions[0].contract.method).toBe(method);
-      expect(registered.degrade).toEqual({ kind: "unsupported" });
-
-      const surface = buildProtocolSurface({
-        unary: { [method]: registered },
-        unaryFloorMethodNames: RELEASED_FLOOR_METHOD_NAMES,
-        stream: {},
-      });
-      expect(surface.optionalUnary).toHaveProperty(method);
-      expect(surface.unary).not.toHaveProperty(method);
-    },
-  );
 });
 
 describe("botTaskEntrySchema lastCheckin", () => {

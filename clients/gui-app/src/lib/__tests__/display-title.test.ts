@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   chatDisplayTitle,
+  chatNoun,
   displayTitle,
   epicDisplayTitle,
   UNTITLED_EPIC_TITLE,
@@ -82,5 +83,17 @@ describe("chatDisplayTitle", () => {
     expect(chatDisplayTitle({ title: "", firstUserMessage: "" })).toBe(
       "Untitled agent",
     );
+  });
+});
+
+describe("chatNoun", () => {
+  it("names a bot, a thread and an agent by their own word", () => {
+    expect(chatNoun("bot")).toBe("bot");
+    expect(chatNoun("thread")).toBe("thread");
+    expect(chatNoun("agent")).toBe("agent");
+  });
+
+  it("reads a chat of unsettled kind as an agent", () => {
+    expect(chatNoun("chat")).toBe("agent");
   });
 });

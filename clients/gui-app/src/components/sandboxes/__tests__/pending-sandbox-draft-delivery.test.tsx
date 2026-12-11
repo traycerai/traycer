@@ -161,7 +161,7 @@ it("keeps the modal take through sandbox creation and owes deletion after the fa
   if (first?.kind !== "send") throw new Error("expected fallback send");
   expect(first.accountContext).toEqual(accountContext);
   await act(async () => {
-    session.rejectSend(first.clientActionId, "Retry the message");
+    session.rejectSend(first.clientActionId, "Retry the message", null);
     await ledger.service.flush();
     ledger.clock.advance(1_000);
   });

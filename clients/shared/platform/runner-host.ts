@@ -74,25 +74,6 @@ import type {
   VoiceTrayAction,
 } from "../host-client/voice-sessions";
 import type {
-  SlackAppInstallUrlResult,
-  SlackAppManifestResult,
-  SlackAppReadResult,
-  SlackAppWriteResult,
-} from "../host-client/slack-app";
-import type {
-  SlackAppDmsRequest,
-  SlackAppRegisterRequest,
-} from "@traycer/protocol/host/slack-app";
-import type {
-  BotDeleteResult,
-  BotSetupWriteResult,
-} from "../host-client/bot-setup";
-import type {
-  BotDeleteRequest,
-  BotUpdateReplyModeRequest,
-  BotUpdateRunSettingsRequest,
-} from "@traycer/protocol/host/bot/schemas";
-import type {
   EnvironmentApiKeyReplaceRequest,
   EnvironmentApiKeyReplaceResult,
   EnvironmentProvidersFetchResult,
@@ -703,51 +684,6 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     bearerToken: string,
     target: SandboxAutomationOpenTarget | null,
   ): Promise<SandboxAutomationOpenFetchResult>;
-  /**
-   * A bot's Slack app (traycer-server `/api/slack/apps/*`) with the person's
-   * bearer, for its members: the app as they see it, the manifest it is
-   * created from, the credentials' registration, Slack's install URL, the
-   * disconnect and the DM setting. Same placement as the sandbox control
-   * plane above: desktop in Electron main, mobile through the native HTTP
-   * layer. See `host-client/slack-app.ts`. Never throw.
-   */
-  readSlackApp(bearerToken: string, botId: string): Promise<SlackAppReadResult>;
-  getSlackAppManifest(
-    bearerToken: string,
-    botId: string,
-  ): Promise<SlackAppManifestResult>;
-  registerSlackApp(
-    bearerToken: string,
-    request: SlackAppRegisterRequest,
-  ): Promise<SlackAppWriteResult>;
-  mintSlackAppInstallUrl(
-    bearerToken: string,
-    botId: string,
-  ): Promise<SlackAppInstallUrlResult>;
-  disconnectSlackApp(
-    bearerToken: string,
-    botId: string,
-  ): Promise<SlackAppWriteResult>;
-  setSlackAppDms(
-    bearerToken: string,
-    request: SlackAppDmsRequest,
-  ): Promise<SlackAppWriteResult>;
-  /**
-   * No host in the path. Never throws. Never
-   * throw.
-   */
-  updateBotRunSettings(
-    bearerToken: string,
-    request: BotUpdateRunSettingsRequest,
-  ): Promise<BotSetupWriteResult>;
-  updateBotReplyMode(
-    bearerToken: string,
-    request: BotUpdateReplyModeRequest,
-  ): Promise<BotSetupWriteResult>;
-  deleteBot(
-    bearerToken: string,
-    request: BotDeleteRequest,
-  ): Promise<BotDeleteResult>;
   /**
    * The secrets broker (authn), with the user's bearer: the grants one
    * sandbox host holds, and the answer to an agent's grant request. See

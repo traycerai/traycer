@@ -23,9 +23,8 @@ export type LandingPanelCoverages = LandingPaneAnchorState["panelCoverage"];
  * there takes: the ground the surface's BODY paints at that edge, read per
  * kind.
  *
- * - A task's body (its shell, whose status row is its top) is `--background`.
- *   Beside a side strip it shows its canvas, unless its panel is on that
- *   side: `useSideTabJoin` names the panel or its rail then.
+ * - A task paints its ground on every edge (`.task-ground-scope` in
+ *   `index.css`), its panel included, open or collapsed.
  * - A draft paints `--background`, under its terminal panel where one is
  *   rendered (`draftJoinPane`).
  * - Settings paints `--background`, with its rail (the sidebar's fill) down
@@ -36,8 +35,8 @@ export type LandingPanelCoverages = LandingPaneAnchorState["panelCoverage"];
  *
  * A side strip runs the whole length of the edge it joins, so a panel on that
  * side is what every row meets and the rule can name it. The top strip does
- * not: a panel that reaches the top edge (the task's sidebar, Settings' rail,
- * a docked terminal panel) is under only the tabs that happen to sit over it,
+ * not: a panel that reaches the top edge (Settings' rail, a docked terminal
+ * panel) is under only the tabs that happen to sit over it,
  * and a tab can straddle its edge. One fill cannot be both grounds and the
  * rule does not know where along the strip a tab is, so a top tab joins in the
  * body's ground wherever it sits. The palettes this app ships keep the sidebar
@@ -56,19 +55,11 @@ export function surfaceJoinPane(
 ): SheetJoinPane {
   switch (tab.kind) {
     case "epic":
-      return edge === "top" ? "surface" : "canvas";
+      return "task";
     case "draft":
       return draftJoinPane(landing.get(tab.id) ?? null, edge);
     case "settings":
       return edge === "left" ? "panel" : "surface";
-    // The Tracy surface's header band runs along its top in `--background`.
-    // Its channel column stands at its start edge in the sidebar's fill, as a
-    // task's panel does (`BotChannelColumn`), and the content pane fills the
-    // rest in canvas. The column is drawn only from the tab's `@3xl` width;
-    // narrower, the left edge shows the canvas and the join stays the panel.
-    case "tracy":
-      if (edge === "top") return "surface";
-      return edge === "left" ? "panel" : "canvas";
     case "home":
     case "history":
     case "sample-workspace":
@@ -93,20 +84,21 @@ function draftJoinPane(
 
 /**
  * A top split pair's surfaces share the sheet under the pair's one box, so
- * the pair joins in `--background` when either of them paints it along the top
- * and in the canvas otherwise. `members` are the sides that hold a tab: an
- * empty or unavailable side shows the slot chooser, which paints neither, so
- * History beside one keeps History's canvas.
+ * the pair joins in a task's ground when either side is a task, in
+ * `--background` when either paints it along the top, and in the canvas
+ * otherwise. `members` are the sides that hold a tab: an empty or unavailable
+ * side shows the slot chooser, which paints neither, so History beside one
+ * keeps History's canvas.
  */
 export function splitPairJoinPane(
   members: ReadonlyArray<TabRef>,
   landing: LandingPanelCoverages,
 ): SheetJoinPane {
-  return members.some(
-    (member) => surfaceJoinPane(member, "top", landing) === "surface",
-  )
-    ? "surface"
-    : "canvas";
+  const panes = members.map((member) =>
+    surfaceJoinPane(member, "top", landing),
+  );
+  if (panes.includes("task")) return "task";
+  return panes.includes("surface") ? "surface" : "canvas";
 }
 
 /** The pair's pane from the strip's own projection of it, which holds the tabs. */

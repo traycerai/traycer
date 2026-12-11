@@ -43,6 +43,18 @@ export interface FakeComposerPromptEditorHandleResult {
   readonly handle: ComposerPromptEditorHandle;
   readonly setContent: Mock<ContentMutator>;
   readonly syncContent: Mock<ContentMutator>;
+  readonly projectHostDraft: Mock<
+    (
+      content: JsonContent,
+      selection: FakeEditorSelection | null,
+      bodyChanged: boolean,
+      options: {
+        readonly resetHistory: boolean;
+        readonly applySelection: boolean;
+        readonly applySelectionIfEquivalent: boolean;
+      },
+    ) => boolean
+  >;
   readonly resetContent: Mock<ContentMutator>;
   readonly markReady: (ready: boolean) => void;
   readonly setReady: (ready: boolean) => void;
@@ -54,7 +66,7 @@ export interface FakeComposerPromptEditorHandleResult {
   readonly setContents: Array<{
     content: JsonContent;
     selection: FakeEditorSelection | null;
-    mode: "set" | "sync" | "reset";
+    mode: "set" | "sync" | "host" | "reset";
   }>;
   readonly clears: number[];
   readonly focuses: number[];
@@ -69,7 +81,7 @@ export function createFakeComposerPromptEditorHandle(
   const setContents: Array<{
     content: JsonContent;
     selection: FakeEditorSelection | null;
-    mode: "set" | "sync" | "reset";
+    mode: "set" | "sync" | "host" | "reset";
   }> = [];
   const clears: number[] = [];
   const focuses: number[] = [];
@@ -78,7 +90,7 @@ export function createFakeComposerPromptEditorHandle(
   const applyContent = (
     next: JsonContent,
     nextSelection: FakeEditorSelection | null,
-    mode: "set" | "sync" | "reset",
+    mode: "set" | "sync" | "host" | "reset",
   ): void => {
     content = next;
     selection = nextSelection;
@@ -91,6 +103,15 @@ export function createFakeComposerPromptEditorHandle(
   const syncContent: Mock<ContentMutator> = vi.fn((next, nextSelection) => {
     applyContent(next, nextSelection, "sync");
   });
+  const projectHostDraft: FakeComposerPromptEditorHandleResult["projectHostDraft"] =
+    vi.fn((next, nextSelection, bodyChanged, options) => {
+      applyContent(
+        next,
+        bodyChanged || options.applySelection ? nextSelection : selection,
+        "host",
+      );
+      return true;
+    });
   const resetContent: Mock<ContentMutator> = vi.fn((next, nextSelection) => {
     applyContent(next, nextSelection, "reset");
   });
@@ -119,6 +140,7 @@ export function createFakeComposerPromptEditorHandle(
     },
     setContent,
     syncContent,
+    projectHostDraft,
     resetContent,
     insertFileAttachment: () => false,
     settleFileAttachment: () => false,
@@ -141,6 +163,7 @@ export function createFakeComposerPromptEditorHandle(
     handle,
     setContent,
     syncContent,
+    projectHostDraft,
     resetContent,
     markReady: (next) => {
       ready = next;

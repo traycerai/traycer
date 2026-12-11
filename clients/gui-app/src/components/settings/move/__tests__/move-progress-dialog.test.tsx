@@ -213,10 +213,10 @@ const poolMock = vi.hoisted((): { readsPool: boolean } => ({
   readsPool: false,
 }));
 vi.mock(
-  "@/hooks/bots/use-host-environment-bindings-query",
+  "@/hooks/environment/use-host-environment-bindings-query",
   async (importOriginal) => ({
     ...(await importOriginal<
-      typeof import("@/hooks/bots/use-host-environment-bindings-query")
+      typeof import("@/hooks/environment/use-host-environment-bindings-query")
     >()),
     readsHostBindingsFromPool: () => poolMock.readsPool,
   }),

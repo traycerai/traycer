@@ -187,6 +187,7 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   managedCommands: "charged by chatWholeSetSliceBytes",
   heldUpdates: true,
   portForwards: true,
+  personWrite: true,
   pendingBackgroundStops: true,
   pendingBackgroundStopAll: true,
   pendingBackgroundSessionStop: true,
