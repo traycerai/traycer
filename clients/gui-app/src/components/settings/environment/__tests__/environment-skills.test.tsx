@@ -4,6 +4,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -21,6 +22,7 @@ import type {
 } from "@traycer/protocol/host/environment/configuration-contracts";
 import type { ProviderSkill } from "@traycer/protocol/host/provider-native-schemas";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
+import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
 import {
   EnvironmentProviderSkillsTab,
   EnvironmentSkillsPage,
@@ -1003,6 +1005,15 @@ describe("The Skills page", () => {
         hostSkills: [hostSkill("legacy", "shared")],
       }),
     );
+    const viewingHost = renderHook(() => useTeamViewingHost(), {
+      wrapper: harness.Wrapper,
+    });
+    await waitFor(() => {
+      expect(viewingHost.result.current.viewingHost?.hostId).toBe(
+        reachableHost.hostId,
+      );
+      expect(viewingHost.result.current.client).not.toBeNull();
+    });
     render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
 
     expect(
