@@ -52,6 +52,7 @@ import {
   toolCallArtifactStampSchema,
   toolCallQuotedPersonMessageSchema,
   toolCallPersonReactionSchema,
+  externalReplyStampSchema,
   workflowActivityEntrySchema,
   type AgentFailureReason,
 } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -629,11 +630,16 @@ export const toolCallCompletedEventSchemaPrePersonReaction = lazySchema(() =>
     quotedPersonMessage: toolCallQuotedPersonMessageSchema.optional(),
   }),
 );
-export const toolCallCompletedEventSchema = lazySchema(() =>
+export const toolCallCompletedEventSchemaPreExternalReply = lazySchema(() =>
   toolCallCompletedEventSchemaPrePersonReaction.extend({
     // The bot's reaction this call made, host-stamped on an accepted
     // `traycer_react` (`chat.subscribe@1.53`). Optional for the same reason.
     personReaction: toolCallPersonReactionSchema.optional(),
+  }),
+);
+export const toolCallCompletedEventSchema = lazySchema(() =>
+  toolCallCompletedEventSchemaPreExternalReply.extend({
+    externalReply: externalReplyStampSchema.optional(),
   }),
 );
 // Frozen through chat.subscribe@1.30.

@@ -227,7 +227,9 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 // 1.21 carries the request stamp (`request`) on a tool call, an approval and
 // a file change block, and the `request.*` chat-event types. No reader floor: an
 // older reader keeps the raw block and event and re-emits them verbatim.
-export const CHAT_SYNC_SCHEMA_VERSION = { major: 1, minor: 21 } as const;
+// 1.22 adds an external sender payload. Older readers must be gated when a
+// transcript or queue contains it because they cannot decode that union arm.
+export const CHAT_SYNC_SCHEMA_VERSION = { major: 1, minor: 22 } as const;
 
 export type ChatSyncSchemaVersion = typeof CHAT_SYNC_SCHEMA_VERSION;
 

@@ -18,3 +18,8 @@ export function connectorProviderLabel(id: string): string {
     ? CONNECTOR_PROVIDER_LABELS[id]
     : id;
 }
+
+/** Keep untrusted attribution on one line when it is rendered as a header. */
+export function connectorHeaderLabel(value: string): string {
+  return value.replace(/[\p{Cc}\s\u202a-\u202e\u2066-\u2069]+/gu, " ").trim();
+}

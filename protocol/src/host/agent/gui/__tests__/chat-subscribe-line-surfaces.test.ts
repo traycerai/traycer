@@ -128,10 +128,11 @@ const CLAUDE_PARITY_MINOR = 20;
 // open shells only, and shells on another host, `1.52` a tool call's
 // `quotedPersonMessage` and the snapshot's person-write answer, `1.53` a
 // bot's `personReaction` stamp and a user row's reaction flag, and `1.54` the
-// requests an agent raises (pinned below). Every earlier
+// requests an agent raises, `1.55` external messages and reply status (pinned
+// below). Every earlier
 // threshold still reads `>=` against the
 // live line.
-const LIVE_MINOR = 54;
+const LIVE_MINOR = 55;
 // `1.40`: `queueSteerNow.restartConfirmed` on the client frames and
 // `actionAck.steerRestartReasons` on the server frames.
 const STEER_RESTART_CONFIRM_MINOR = 40;

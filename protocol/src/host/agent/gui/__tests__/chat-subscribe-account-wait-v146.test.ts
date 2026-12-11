@@ -9,6 +9,7 @@ import {
   chatSubscribeV145,
   chatSubscribeV146,
   chatSubscribeV147,
+  chatSubscribeV153,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   projectChatServerFrameForVersion,
@@ -257,10 +258,10 @@ describe("chat.subscribe@1.46 account wait", () => {
     },
   );
 
-  it("registers 1.46 below the 1.54 head with the 1.44 open request and client frames", () => {
+  it("registers 1.46 below the 1.55 head with the 1.44 open request and client frames", () => {
     const stream = hostStreamRpcRegistry["chat.subscribe"][1];
 
-    expect(stream.latestMinor).toBe(54);
+    expect(stream.latestMinor).toBe(55);
     expect(stream.versions[46].contract).toBe(chatSubscribeV146);
     expect(chatSubscribeV146.openRequestSchema).toBe(
       chatSubscribeV144.openRequestSchema,
@@ -280,6 +281,29 @@ describe("chat.subscribe@1.46 account wait", () => {
       expect(
         Object.prototype.hasOwnProperty.call(bodyOf(parsed), "accountWait"),
       ).toBe(false);
+    },
+  );
+
+  it.each(FRAME_BUILDERS)(
+    "keeps the 1.46 accountWait field on %s in chat.subscribe@1.53",
+    (_name, frameOf) => {
+      const frame = projectedServerFrameSchema.parse(
+        chatSubscribeV153.serverFrameSchema.parse(
+          frameOf({ reason: "removed", source: SOURCE }),
+        ),
+      );
+      const projected = projectChatServerFrameForVersion(frame, {
+        major: 1,
+        minor: 53,
+      });
+
+      expect(bodyOf(projected).accountWait).toEqual({
+        reason: "removed",
+        source: SOURCE,
+      });
+      expect(
+        chatSubscribeV153.serverFrameSchema.safeParse(projected).success,
+      ).toBe(true);
     },
   );
 

@@ -1127,6 +1127,17 @@ export function accumulateEvent(
           ...withPersonReaction(
             event.personReaction ?? existing.personReaction,
           ),
+          ...(event.externalReply === undefined
+            ? {}
+            : {
+                externalReply:
+                  existing.externalReply?.sendId ===
+                    event.externalReply.sendId &&
+                  existing.externalReply.status !== "queued" &&
+                  event.externalReply.status === "queued"
+                    ? existing.externalReply
+                    : event.externalReply,
+              }),
         };
         return replaceBlock(blocks, event.blockId, updated);
       }
@@ -1165,6 +1176,9 @@ export function accumulateEvent(
           request: null,
           ...withQuotedPersonMessage(event.quotedPersonMessage),
           ...withPersonReaction(event.personReaction),
+          ...(event.externalReply === undefined
+            ? {}
+            : { externalReply: event.externalReply }),
         },
       ];
     }

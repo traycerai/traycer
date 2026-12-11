@@ -23,6 +23,10 @@
  * same code rather than two drifting copies.
  */
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
+import {
+  connectorHeaderLabel,
+  connectorProviderLabel,
+} from "@traycer/protocol/environment/connector-provider-labels";
 import type { ChatEvent } from "@traycer/protocol/persistence/epic/chat-events";
 import type { PermissionMode } from "@traycer/protocol/persistence/epic/foundation";
 import {
@@ -1087,6 +1091,98 @@ function projectPreSlackMessageFrame(
   return projectUserPayloadsInFrame(frame, projectSlackPayload);
 }
 
+/**
+ * External messages first ride chat.subscribe 1.55. This minor is unreleased:
+ * if main takes 1.55 first, renumber this line above it and move this threshold.
+ */
+export const CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR = 55;
+
+function projectExternalPayload(value: unknown): unknown {
+  if (!isRecord(value) || value.kind !== "external") return value;
+  const sender = isRecord(value.sender) ? value.sender : {};
+  const name =
+    typeof sender.displayName === "string" &&
+    connectorHeaderLabel(sender.displayName)
+      ? connectorHeaderLabel(sender.displayName)
+      : null;
+  const provider =
+    typeof sender.provider === "string" && sender.provider.trim()
+      ? connectorHeaderLabel(connectorProviderLabel(sender.provider.trim()))
+      : "an external conversation";
+  const content = isRecord(value.content) ? value.content : {};
+  const body = Array.isArray(content.content)
+    ? content.content.map(projectUnavailableAttachment)
+    : [];
+  const label = name === null ? `${provider} event` : `${name} in ${provider}`;
+  return {
+    kind: "user",
+    content: {
+      ...content,
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: `${label}:` }],
+        },
+        ...body,
+      ],
+    },
+    browserAnnotations: [],
+  };
+}
+
+function projectUnavailableAttachment(value: unknown): unknown {
+  if (!isRecord(value)) return value;
+  if (
+    value.type === "externalUnavailableAttachment" &&
+    isRecord(value.attrs) &&
+    typeof value.attrs.fileName === "string" &&
+    value.attrs.availability === "unavailable"
+  ) {
+    return { type: "text", text: `${value.attrs.fileName} unavailable` };
+  }
+  return Array.isArray(value.content)
+    ? { ...value, content: value.content.map(projectUnavailableAttachment) }
+    : value;
+}
+
+function projectPreExternalMessageFrame(
+  frame: ProjectedChatSubscribeServerFrame,
+  negotiated: SchemaVersion | null,
+): ProjectedChatSubscribeServerFrame {
+  if (
+    negotiated?.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR
+  )
+    return frame;
+  const projected = projectUserPayloadsInFrame(frame, projectExternalPayload);
+  if (
+    projected.kind === "blockDelta" &&
+    isRecord(projected.event) &&
+    "externalReply" in projected.event
+  ) {
+    const { externalReply: _externalReply, ...event } = projected.event;
+    return { ...projected, event };
+  }
+  return projectTranscriptRows(projected, (row) => {
+    if (
+      !isRecord(row) ||
+      row.role !== "assistant" ||
+      !Array.isArray(row.blocks)
+    )
+      return row;
+    const original = row.blocks;
+    const blocks = original.map((block) => {
+      if (!isRecord(block) || !("externalReply" in block)) return block;
+      const { externalReply: _externalReply, ...rest } = block;
+      return rest;
+    });
+    return blocks.every((block, index) => block === original[index])
+      ? row
+      : { ...row, blocks };
+  });
+}
+
 function stripAnswerSelection(value: unknown): unknown {
   if (!Array.isArray(value)) return value;
   return value.map((answer) => {
@@ -1292,7 +1388,10 @@ function projectChatServerFrameBeforeUltracode(
   // below meets only the payload kinds its line names.
   const preImportSafe = projectPreCanvasAnnotationFrame(
     projectPreSlackMessageFrame(
-      projectPreImportedFrame(bridgeProjected, negotiated),
+      projectPreExternalMessageFrame(
+        projectPreImportedFrame(bridgeProjected, negotiated),
+        negotiated,
+      ),
       negotiated,
     ),
     negotiated,
