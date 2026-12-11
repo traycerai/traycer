@@ -1,14 +1,19 @@
 import { pendingRemovalWrite } from "./main-owns-retirement-signout.fixture";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import * as shared from "./main-owns-retirement.fixture";
 import { RunnerHostInvoke } from "../../../../../desktop/src/ipc-contracts/ipc-channels";
 import {
   createSigningKey,
   userBearerClaims,
+  type BearerSigningKey,
 } from "../../../../../desktop/src/electron-main/auth/__tests__/jws-fixture";
 
 describe("main owns retirement: sign-out lifecycle", () => {
   shared.setupMainRetirementSuite();
+  let key: BearerSigningKey;
+  beforeAll(() => {
+    key = createSigningKey("pending-sign-in", "bearer");
+  });
 
   it(
     "3. cancels a first device credential without retiring its preferences",
@@ -127,7 +132,6 @@ describe("main owns retirement: sign-out lifecycle", () => {
   it.each(["the same store", "another store"] as const)(
     "a set that starts after pending A1 cancellation cannot restore the principal after %s saves A2",
     async (writer) => {
-      const key = createSigningKey("cancelled-pending-a1", "bearer");
       const a1 = key.sign(
         userBearerClaims("user-1", Date.now() + 60 * 60 * 1_000),
       );
@@ -189,7 +193,6 @@ describe("main owns retirement: sign-out lifecycle", () => {
   it(
     "a stale cancel keeps a credential already accepted by main",
     async () => {
-      const key = createSigningKey("accepted-pending", "bearer");
       const token = key.sign(
         userBearerClaims("user-1", Date.now() + 60 * 60 * 1_000),
       );
@@ -234,7 +237,6 @@ describe("main owns retirement: sign-out lifecycle", () => {
   it(
     "a superseded renderer save keeps the bearer another window adopted",
     async () => {
-      const key = createSigningKey("accepted-pending", "bearer");
       const token = key.sign(
         userBearerClaims("user-1", Date.now() + 60 * 60 * 1_000),
       );
@@ -306,7 +308,6 @@ describe("main owns retirement: sign-out lifecycle", () => {
   ] as const)(
     "a pending %s respects main adoption %s",
     async (kind, order) => {
-      const key = createSigningKey("pending-removal", "bearer");
       const token = key.sign(
         userBearerClaims("user-1", Date.now() + 60 * 60 * 1_000),
       );
