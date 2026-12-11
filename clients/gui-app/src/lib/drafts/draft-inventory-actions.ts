@@ -1,4 +1,3 @@
-import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import {
   blobClientOnPress,
   sendOnPress,
@@ -166,11 +165,7 @@ export function openChatDraftRow(
         // unreachable owner opens a live tile that reports its own
         // reachability, not the published copy.
         node: {
-          // The chat as it is listed: a draft kept under an id from before
-          // the cloud held its chat (a v1 task chain's
-          // `<taskId>-phase-conversation`) opens its cloud id. The row's own
-          // `chatId` stays the draft's stored address.
-          id: cloudChatIdOf(row.chatId),
+          id: row.chatId,
           instanceId: uuidv4(),
           type: "chat",
           name: row.chatTitle ?? "Agent",

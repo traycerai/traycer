@@ -234,29 +234,6 @@ describe("chat rows", () => {
     expect(rows.map((row) => row.id)).toEqual(["draft-sibling"]);
   });
 
-  it("lists a draft kept under a pre-cloud chat id by the id it is stored under", () => {
-    const writtenId = `${"t".repeat(36)}-phase-conversation`;
-    const rows = list({
-      scope: LANDING_SCOPE,
-      filter: "all",
-      composer: {
-        [chatDraftKey(epic1Chat(writtenId))]: chatDraft({
-          draftId: "draft-pre-cloud",
-        }),
-        [chatDraftKey(epic1Chat("chat-short"))]: chatDraft({
-          draftId: "draft-short",
-        }),
-      },
-    });
-
-    expect(rows.find((row) => row.id === "draft-pre-cloud")).toMatchObject({
-      chatId: writtenId,
-    });
-    expect(rows.find((row) => row.id === "draft-short")).toMatchObject({
-      chatId: "chat-short",
-    });
-  });
-
   it("never lists a chat row under `current`, whatever epic it belongs to", () => {
     const composer = {
       [chatDraftKey(epic1Chat("chat-here"))]: chatDraft({
