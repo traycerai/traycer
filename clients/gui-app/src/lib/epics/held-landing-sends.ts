@@ -337,38 +337,46 @@ function attemptDeliveryDelete(
     attached &&
     fleetMembershipMatchesAccount(fleetMembership, deleteTarget.accountId) &&
     fleetConfirmsHostAbsent(fleetMembership, deleteTarget.hostId);
-  if (!hostAbsent && deps.deleteClientFor !== undefined && client === null)
+  if (
+    !hostAbsent &&
+    deleteTarget.retract !== true &&
+    deps.deleteClientFor !== undefined &&
+    client === null
+  )
     return null;
   const retract = async () => {
-    if (
-      sendingAccount(deleteTarget) !== "signed-in" ||
-      !authorizesCloudCapability(useAuthStore.getState().status)
-    )
-      return "failed" as const;
     const servingHostId = servingPeerHostIdOf(
       useSelectionAuthorityStore.getState().servingPeer,
     );
-    for (const hostId of [landingPlacementHostId(), servingHostId]) {
+    for (const hostId of new Set([
+      deleteTarget.retract === true ? deleteTarget.hostId : null,
+      landingPlacementHostId(),
+      servingHostId,
+    ])) {
       if (hostId === null) continue;
+      if (
+        sendingAccount(deleteTarget) !== "signed-in" ||
+        !authorizesCloudCapability(useAuthStore.getState().status)
+      )
+        return "failed" as const;
       const servingClient = deps.deleteClientFor?.(hostId) ?? null;
       if (servingClient?.getRequestContextUserId() !== deleteTarget.accountId)
         continue;
-      return deleteDeliveredLandingDraft(
+      const outcome = await deleteDeliveredLandingDraft(
         { ...deleteTarget, hostId, retract: true },
         draftId,
         servingClient,
       );
+      if (outcome === "deleted" || outcome === "absent") return outcome;
     }
     return "failed" as const;
   };
-  const deletion = hostAbsent
-    ? retract()
-    : deleteDeliveredLandingDraft(deleteTarget, draftId, client).then(
-        (outcome) =>
-          outcome === "absent" && deleteTarget.retract !== true
-            ? retract()
-            : outcome,
-      );
+  const deletion =
+    hostAbsent || deleteTarget.retract === true
+      ? retract()
+      : deleteDeliveredLandingDraft(deleteTarget, draftId, client).then(
+          (outcome) => (outcome === "absent" ? retract() : outcome),
+        );
   return deletion.then((outcome) => {
     if (
       (outcome === "deleted" || outcome === "absent") &&

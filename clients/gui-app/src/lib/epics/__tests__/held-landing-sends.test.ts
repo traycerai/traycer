@@ -68,6 +68,7 @@ import { landingDraftRetirementKey } from "@/lib/persist/legacy-landing-draft-re
 const ALICE = "user-alice";
 const BOB = "user-bob";
 const HOST = "host-2";
+const SERVING_HOST = "host-serving-peer";
 const DRAFT = "draft-1";
 const DEADLINE_MS = 90_000;
 const SETTLE_RETRY_MS = 5_000;
@@ -150,6 +151,8 @@ interface MirrorHostModules {
 
 /** Holds the host's replies without changing its epic or draft rows. */
 class FakeHost {
+  hostId = HOST;
+
   reachable = true;
   refuseLookups = false;
   lookupReplyMs = 0;
@@ -172,6 +175,7 @@ class FakeHost {
   onRetractFailure: (() => void) | null = null;
   listCalls = 0;
   deleteBlocked = false;
+  retractBlocked = false;
   beforeDelete: Promise<void> | null = null;
   beforeRetract: Promise<void> | null = null;
   readonly deleteErrors = new Map<string, string>();
@@ -200,7 +204,7 @@ class FakeHost {
       async ({ draft }) => {
         this.upsertAttempts.add(draft.draftId);
         await this.beforeUpsert;
-        const row = adoptedOffer(draft.draftId, HOST);
+        const row = adoptedOffer(draft.draftId, this.hostId);
         this.rows.set(draft.draftId, row);
         return { draft: row };
       },
@@ -232,14 +236,14 @@ class FakeHost {
         this.retractAttempts.push(draftId);
         this.onDeleteAttempt?.(draftId);
         await this.beforeRetract;
-        if (this.deleteBlocked) {
+        if (this.deleteBlocked || this.retractBlocked) {
           this.onRetractFailure?.();
           throw new Error("retract blocked");
         }
         return { retracted: this.rows.delete(draftId) };
       },
     );
-    const entry = { ...mockLocalHostEntry, hostId: HOST };
+    const entry = { ...mockLocalHostEntry, hostId: this.hostId };
     const root = new modules.client.HostClient<HostRpcRegistry>({
       registry: hostRpcRegistry,
       invalidator: createHostQueryInvalidator(new QueryClient()),
@@ -350,6 +354,7 @@ interface SendWindow {
   /** Starts this window's driver, as the app mounts it. */
   readonly drive: () => void;
   readonly driveWithRetractRoute: () => void;
+  readonly driveWithRetractHosts: (otherHosts: ReadonlyArray<FakeHost>) => void;
   readonly driveWithoutMirror: () => () => void;
 }
 
@@ -446,20 +451,28 @@ async function openWindow(
     window.windowStartedAt === undefined
       ? {}
       : { windowStartedAt: window.windowStartedAt };
-  const startDeleteDriver = (includeStartup: boolean): (() => void) => {
-    if (window.userId === null || window.userId === undefined)
+  const startDeleteDriver = (
+    includeStartup: boolean,
+    routeHosts: ReadonlyArray<FakeHost>,
+  ): (() => void) => {
+    const userId = window.userId;
+    if (userId === null || userId === undefined)
       throw new Error("sign in before routing deletes");
-    const client = window.host.mirrorClient(window.userId, mirrorModules);
+    const clients = [window.host, ...routeHosts].map((host) => ({
+      hostId: host.hostId,
+      ...host.mirrorClient(userId, mirrorModules),
+    }));
     const stop = held.startHeldLandingSends({
       clientFor,
       ...subscriptions,
       ...(includeStartup ? startup : {}),
       deleteClientFor: (hostId) =>
-        hostId === HOST && window.hostClient?.ready !== false
-          ? client.requester
-          : null,
+        window.hostClient?.ready === false
+          ? null
+          : (clients.find((client) => client.hostId === hostId)?.requester ??
+            null),
     });
-    stops.push(client.dispose, stop);
+    stops.push(...clients.map(({ dispose }) => dispose), stop);
     return stop;
   };
   return {
@@ -490,9 +503,12 @@ async function openWindow(
       );
     },
     driveWithRetractRoute: () => {
-      startDeleteDriver(true);
+      startDeleteDriver(true, []);
     },
-    driveWithoutMirror: () => startDeleteDriver(false),
+    driveWithRetractHosts: (otherHosts) => {
+      startDeleteDriver(true, otherHosts);
+    },
+    driveWithoutMirror: () => startDeleteDriver(false, []),
   };
 }
 
@@ -2460,6 +2476,117 @@ describe("a landing Send on the desktop", () => {
     ]);
     localRetractAnswer.resolve(undefined);
     await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
+  });
+
+  it("retries a failed placement retract through the serving peer and waits for its answer", async () => {
+    const main = await startMain(null);
+    const placement = new FakeHost();
+    const serving = new FakeHost();
+    serving.hostId = SERVING_HOST;
+    const sender = await openWindow(main, {
+      id: "w1",
+      userId: BOB,
+      host: placement,
+    });
+    const { mountTestSelectionAuthority } =
+      await import("@/lib/host/test-support/selection-authority-fixture");
+    const selection = mountTestSelectionAuthority({
+      hosts: [fleetHost(HOST, "remote"), fleetHost(SERVING_HOST, "remote")],
+      savedPick: SERVING_HOST,
+      readyComputers: [SERVING_HOST],
+      pool: "disabled",
+    });
+    expect(selection.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: SERVING_HOST,
+    });
+    const { setLandingPlacementHostReader } =
+      await import("@/lib/drafts/draft-local-edits");
+    setLandingPlacementHostReader(() => HOST);
+    stops.push(() => setLandingPlacementHostReader(null));
+
+    const servingAnswer = deferred<void>();
+    stops.push(() => servingAnswer.resolve(undefined));
+    serving.beforeRetract = servingAnswer.promise;
+    serving.rows.set(DRAFT, adoptedOffer(DRAFT, SERVING_HOST));
+    placement.retractBlocked = true;
+    await applyIncoming(sender, adoptedOffer(DRAFT, HOST));
+    const send = await pressSend(sender, "epic-a", BOB, DRAFT);
+    if (send.kind !== "send") throw new Error(send.reason);
+    await send.send.settle("landed");
+    sender.driveWithRetractHosts([serving]);
+
+    await vi.waitFor(() =>
+      expect(main.view().deliveries).toMatchObject([
+        {
+          draftId: DRAFT,
+          final: true,
+          deleteTarget: { hostId: HOST, accountId: BOB },
+        },
+      ]),
+    );
+    await vi.waitFor(() => expect(placement.deleteAttempts).toEqual([DRAFT]));
+    await vi.waitFor(() => expect(placement.retractAttempts).toEqual([DRAFT]));
+    await vi.waitFor(() => expect(serving.retractAttempts).toEqual([DRAFT]));
+    expect(main.view().deliveries).toHaveLength(1);
+    expect(serving.rows.has(DRAFT)).toBe(true);
+
+    servingAnswer.resolve(undefined);
+    await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
+    expect(serving.rows.has(DRAFT)).toBe(false);
+    expect(placement.retractAttempts).toEqual([DRAFT]);
+    const saved: unknown = JSON.parse(
+      await readFile(join(main.directory, "landing-sends.json"), "utf8"),
+    );
+    expect(saved).toMatchObject({
+      body: { retirements: { entries: { [DRAFT]: {} } } },
+    });
+    expect(
+      typeof (
+        saved as {
+          body: {
+            retirements: {
+              entries: Record<string, { hostDeleteConfirmedAt: unknown }>;
+            };
+          };
+        }
+      ).body.retirements.entries[DRAFT]?.hostDeleteConfirmedAt,
+    ).toBe("number");
+  });
+
+  it("a replica Delete creates a retract target in the desktop ledger and waits for the host answer", async () => {
+    const main = await startMain(null);
+    const host = new FakeHost();
+    const retractAnswer = deferred<void>();
+    stops.push(() => retractAnswer.resolve(undefined));
+    host.beforeRetract = retractAnswer.promise;
+    host.rows.set(DRAFT, adoptedOffer(DRAFT, "host-owner"));
+    const window = await openWindow(main, { id: "w1", userId: BOB, host });
+    const offer = adoptedOffer(DRAFT, "host-owner");
+    window.bindMirror();
+    window.mirror.bindLandingAdoptionHost(HOST);
+    await applyIncoming(window, offer);
+    expect(shownDrafts(window)).toEqual([DRAFT]);
+    expect(main.view().deliveries).toEqual([]);
+
+    window.drafts.useLandingDraftStore.getState().deleteDraft(DRAFT);
+    await vi.waitFor(() =>
+      expect(main.view().deliveries).toMatchObject([
+        {
+          draftId: DRAFT,
+          deleteTarget: { hostId: HOST, accountId: BOB, retract: true },
+        },
+      ]),
+    );
+    await vi.waitFor(() => expect(host.retractAttempts).toEqual([DRAFT]));
+    expect(host.deleteAttempts).toEqual([]);
+    expect(main.view().deliveries).toHaveLength(1);
+    expect(main.store.retiredState(DRAFT)).toBe("retired");
+
+    retractAnswer.resolve(undefined);
+    await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
+    expect(host.rows.has(DRAFT)).toBe(false);
+    expect(host.retractAttempts).toEqual([DRAFT]);
   });
 
   it.each(["no mirror write", "mirror write after Send"] as const)(

@@ -1374,6 +1374,18 @@ export function retireDesktopDraftRunSelection(
     });
 }
 
+function retireDesktopDraftOnHost(
+  draft: LandingDraftTab,
+  hostId: string | null,
+): boolean {
+  const target =
+    hostId !== null &&
+    (draft.origin === "replica" || draft.ownerHostId !== hostId)
+      ? { hostId, retract: true as const }
+      : hostId;
+  return recordDesktopLandingDraftRetirement(draft.id, target, false);
+}
+
 function retireRemovedLandingDraft(
   draft: LandingDraftTab,
   routeHostDelete: boolean,
@@ -1384,7 +1396,13 @@ function retireRemovedLandingDraft(
     routeDelete && draft.adoption.state === "adopted"
       ? draft.adoption.hostId
       : null;
-  if (!retireLandingDraft(draft.id, hostId)) return false;
+  const retired = desktopLandingSends()
+    ? retireDesktopDraftOnHost(
+        draft,
+        routeHostDelete ? (hostId ?? landingPlacementHostId()) : null,
+      )
+    : retireLandingDraft(draft.id, hostId);
+  if (!retired) return false;
   if (!routeDelete && !desktopLandingSends())
     completeLandingDraftDelete(draft.id);
   if (routeHostDelete) retireDesktopDraftRunSelection(draft);
@@ -3485,7 +3503,12 @@ export function deleteLandingDraftOnHost(
   const { drafts, activeDraftId } = useLandingDraftStore.getState();
   const closing = drafts.find((d) => d.id === draftId);
   if (closing === undefined) return;
-  if (!retireLandingDraft(draftId, hostId)) return;
+  if (
+    !(desktopLandingSends()
+      ? retireDesktopDraftOnHost(closing, hostId)
+      : retireLandingDraft(draftId, hostId))
+  )
+    return;
   retireDesktopDraftRunSelection(closing);
   pruneRecoveryDraft(draftId);
   draftRuntimeRegistry.close(draftId);
