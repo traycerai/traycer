@@ -1279,6 +1279,18 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  "epic.keptFiles.list": { ...LATEST_SCHEDULING, poll: null },
+  "epic.keptFiles.read": { ...LATEST_SCHEDULING, poll: null },
+  "epic.keptFiles.restore": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "epic.keptFiles.remove": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "epic.artifactVersionSettings.get": { ...LATEST_SCHEDULING, poll: null },
   "epic.artifactVersionSettings.setEnabled": {
     mode: "fifo",
