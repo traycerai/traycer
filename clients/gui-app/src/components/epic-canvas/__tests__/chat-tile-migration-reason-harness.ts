@@ -15,7 +15,8 @@ import { CHAT_ARTIFACT, EPIC_ID } from "./chat-tile-queue-edit-harness";
 
 // What the chat tile's migration-reason tests share: the words a chat's notice
 // says, the lane's result, and the steps that put a tile in a state: its
-// conversation open, its record published, the lane's answer set.
+// conversation open, its record published, the lane's answer set. The
+// migration-read-only tests take the words and the lane's answer from here.
 
 export const UPDATING_NOTICE =
   "This bot is read-only until its update finishes.";
