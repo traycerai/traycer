@@ -1,4 +1,3 @@
-import { useCallback } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type {
@@ -12,20 +11,12 @@ import type {
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import {
-  dispatchHostMutation,
-  hostClientUnavailableError,
+  useHostMutationWithResponseTimeout,
   useHostMutation,
 } from "@/hooks/host/use-host-query";
-import {
-  PressLegs,
-  sendOnPress,
-  type WritePress,
-} from "@/hooks/use-write-press";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
-import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
 import { bytesToBase64 } from "@/lib/composer/image-base64";
 import { ARTIFACT_IMAGE_PREPARE_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/artifact-image-prepare-response-timeout";
-import { withHostMutationErrorBoundary } from "@/lib/query/host-query-error-boundary";
 import { epicMutationKeys } from "@/lib/query-keys";
 
 export const PREPARE_ARTIFACT_IMAGE_METHOD = "epic.prepareArtifactImage";
@@ -35,11 +26,6 @@ export type ArtifactImagePreparation = Extract<
   PrepareArtifactImageResponse,
   { readonly ok: true }
 >;
-
-const commitKey = (operationId: string, attempt: number): string =>
-  `artifact-image:${operationId}:commit:${String(attempt)}`;
-const abortKey = (operationId: string): string =>
-  `artifact-image:${operationId}:abort`;
 
 /** Why a server would not prepare an image, as it said. */
 type ArtifactImagePrepareState = Extract<
@@ -140,7 +126,9 @@ export function useArtifactImageOperations(
 ): ArtifactImageOperations {
   const client = useEpicSessionHostClient();
   const hostId = useEpicSessionHostId();
-  const prepareMutation = useHostMutation({
+  const prepareMutation = useHostMutationWithResponseTimeout({
+    responseTimeoutMs: ARTIFACT_IMAGE_PREPARE_RESPONSE_TIMEOUT_MS,
+    signalFor: null,
     client: (variables: PrepareImageVariables) => variables.client,
     method: PREPARE_ARTIFACT_IMAGE_METHOD,
     mapVariables: (variables: PrepareImageVariables) => variables.request,
@@ -164,154 +152,36 @@ export function useArtifactImageOperations(
     hostId,
     FINISH_ARTIFACT_IMAGE_METHOD,
   );
-  const prepare = useCallback(
-    async (
-      target: ArtifactImageClient,
-      source: PrepareArtifactImageRequest["source"],
-    ): Promise<ArtifactImagePreparation> => {
-      return preparedImage(
-        await prepareMutation.mutateAsync({
-          client: target,
-          request: { epicId, source },
-        }),
-      );
-    },
-    [epicId, prepareMutation],
-  );
-  const prepareBytes = useCallback(
-    (target: ArtifactImageClient, bytes: Uint8Array) =>
-      prepare(target, { kind: "bytes", base64: bytesToBase64(bytes) }),
-    [prepare],
-  );
-  const prepareRemote = useCallback(
-    (target: ArtifactImageClient, url: string) =>
-      prepare(target, { kind: "remote", url }),
-    [prepare],
-  );
-  const commit = useCallback(
-    async (
-      target: ArtifactImageClient,
-      artifactId: string,
-      operationId: string,
-      attempt: number,
-    ): Promise<CommitArtifactImageResponse> => {
-      return commitAnswer(
-        await finishMutation.mutateAsync({
-          client: target,
-          request: { epicId, artifactId, operationId, commit: true },
-          idempotencyKey: commitKey(operationId, attempt),
-        }),
-      );
-    },
-    [epicId, finishMutation],
-  );
-  const abort = useCallback(
-    async (
-      target: ArtifactImageClient,
-      artifactId: string,
-      operationId: string,
-    ): Promise<AbortArtifactImageResponse> => {
-      return abortAnswer(
-        await finishMutation.mutateAsync({
-          client: target,
-          request: { epicId, artifactId, operationId, commit: false },
-          idempotencyKey: abortKey(operationId),
-        }),
-      );
-    },
-    [epicId, finishMutation],
-  );
+  const prepare = (
+    target: ArtifactImageClient,
+    source: PrepareArtifactImageRequest["source"],
+  ) =>
+    prepareMutation
+      .mutateAsync({ client: target, request: { epicId, source } })
+      .then(preparedImage);
+  const finish = (
+    target: ArtifactImageClient,
+    artifactId: string,
+    operationId: string,
+    attempt: number | null,
+  ) =>
+    finishMutation.mutateAsync({
+      client: target,
+      request: { epicId, artifactId, operationId, commit: attempt !== null },
+      idempotencyKey:
+        attempt === null
+          ? `artifact-image:${operationId}:abort`
+          : `artifact-image:${operationId}:commit:${String(attempt)}`,
+    });
   return {
     supported: prepareSupported && finishSupported,
     client,
-    prepareBytes,
-    prepareRemote,
-    commit,
-    abort,
+    prepareBytes: (target, bytes) =>
+      prepare(target, { kind: "bytes", base64: bytesToBase64(bytes) }),
+    prepareRemote: (target, url) => prepare(target, { kind: "remote", url }),
+    commit: (target, artifactId, operationId, attempt) =>
+      finish(target, artifactId, operationId, attempt).then(commitAnswer),
+    abort: (target, artifactId, operationId) =>
+      finish(target, artifactId, operationId, null).then(abortAnswer),
   };
 }
-
-/** The client an owed image is sent on, and the account that pasted it. */
-export interface OwedImageSender {
-  readonly client: ArtifactImageClient;
-  readonly owner: string | null;
-}
-
-/**
- * An owed image's Prepare and Finish have no press behind them: each is a
- * write queued to finish later, so it goes out only as the account that
- * pasted the image (`sendsAsQueueOwner`), asked at every send, retries
- * included. It tells no page.
- */
-function owedImageWrite({ client, owner }: OwedImageSender): WritePress {
-  return {
-    signIn: { isCurrent: () => sendsAsQueueOwner(client, owner) },
-    notice: { shows: () => false, hold: (dismiss) => dismiss() },
-    legs: new PressLegs(),
-  };
-}
-
-/**
- * The same Prepare and Finish for a caller outside React: an image already in
- * a body whose bytes are owed after the task moved, which outlives its tile.
- */
-export const artifactImageOperationsOutsideReact = {
-  /** On the extended Prepare budget: the bytes may take minutes to send. */
-  prepareBytes: (
-    sender: OwedImageSender,
-    epicId: string,
-    bytes: Uint8Array,
-  ): Promise<ArtifactImagePreparation> =>
-    withHostMutationErrorBoundary(PREPARE_ARTIFACT_IMAGE_METHOD, () => {
-      const { client } = sender;
-      return client === null
-        ? Promise.reject(
-            hostClientUnavailableError(PREPARE_ARTIFACT_IMAGE_METHOD),
-          )
-        : sendOnPress(
-            owedImageWrite(sender),
-            PREPARE_ARTIFACT_IMAGE_METHOD,
-            null,
-            () =>
-              client.requestWithResponseTimeout(
-                PREPARE_ARTIFACT_IMAGE_METHOD,
-                {
-                  epicId,
-                  source: { kind: "bytes", base64: bytesToBase64(bytes) },
-                },
-                ARTIFACT_IMAGE_PREPARE_RESPONSE_TIMEOUT_MS,
-              ),
-          );
-    }).then(preparedImage),
-  commit: (
-    sender: OwedImageSender,
-    request: { readonly epicId: string; readonly artifactId: string },
-    operationId: string,
-    attempt: number,
-  ): Promise<CommitArtifactImageResponse> =>
-    dispatchHostMutation(
-      {
-        client: sender.client,
-        method: FINISH_ARTIFACT_IMAGE_METHOD,
-        mapVariables: (finish: FinishArtifactImageRequest) => finish,
-        idempotencyKey: () => commitKey(operationId, attempt),
-      },
-      { ...request, operationId, commit: true },
-      { write: owedImageWrite(sender), settings: null },
-    ).then(commitAnswer),
-  abort: (
-    sender: OwedImageSender,
-    request: { readonly epicId: string; readonly artifactId: string },
-    operationId: string,
-  ): Promise<AbortArtifactImageResponse> =>
-    dispatchHostMutation(
-      {
-        client: sender.client,
-        method: FINISH_ARTIFACT_IMAGE_METHOD,
-        mapVariables: (finish: FinishArtifactImageRequest) => finish,
-        idempotencyKey: () => abortKey(operationId),
-      },
-      { ...request, operationId, commit: false },
-      { write: owedImageWrite(sender), settings: null },
-    ).then(abortAnswer),
-};
