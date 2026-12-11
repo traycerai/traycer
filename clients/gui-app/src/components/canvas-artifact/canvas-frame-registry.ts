@@ -30,7 +30,17 @@ const EMPTY_FRAME: CanvasSelectionFrame = {
 
 export interface CanvasCommentView {
   readonly tool: CanvasTool;
+  /**
+   * A played document covers the whole surface: a full screen board, or an
+   * html page being read.
+   */
   readonly play: boolean;
+  /**
+   * The board being tried out: the full screen board, else the one playing in
+   * place on the canvas, or the html page being read. Its pins wait for
+   * comment mode, since they would cover it.
+   */
+  readonly playedBoard: string | null;
   readonly commenting: boolean;
   readonly setCommenting: (enabled: boolean) => void;
   readonly order: readonly string[];

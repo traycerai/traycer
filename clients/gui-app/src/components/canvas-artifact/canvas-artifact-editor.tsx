@@ -1030,6 +1030,7 @@ function CanvasEditorSurface({
       // Only fullscreen covers the canvas; an in-place playing board leaves
       // the rest of the page editable, pasting included.
       play: activeFullscreen !== null,
+      playedBoard: activeFullscreen ?? playingBoard,
       commenting,
       setCommenting,
       order: snapshot.order,
@@ -1043,6 +1044,7 @@ function CanvasEditorSurface({
     frameEvents,
     tool,
     activeFullscreen,
+    playingBoard,
     commenting,
     readOnly,
     snapshot.order,
@@ -1703,7 +1705,7 @@ function CanvasEditorSurface({
                             commenting={commenting}
                             trailing={
                               <>
-                                {frameEvents?.renderToolbarControls?.()}
+                                {frameEvents?.renderToolbarControls?.(null)}
                                 <ArtifactExpandButton />
                               </>
                             }

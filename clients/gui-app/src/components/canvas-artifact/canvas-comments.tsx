@@ -33,7 +33,10 @@ import { useOrderedFrameThreads } from "@/components/comments/use-ordered-frame-
 import { ToolbarActionButton } from "@/editor-core/toolbar/toolbar-action-button";
 import { COMMENT_OPENER } from "@/lib/comments/comment-opener";
 import type { CanvasAnnotationScope } from "./canvas-annotation-action";
-import type { CanvasFrameRegistry } from "./canvas-frame-registry";
+import type {
+  CanvasCommentView,
+  CanvasFrameRegistry,
+} from "./canvas-frame-registry";
 import { useCanvasBoardDocument } from "./use-canvas-board-document";
 import { readCanvasBoardDocument } from "./canvas-board-document";
 import {
@@ -107,6 +110,14 @@ export function CanvasCommentAction(
   );
 }
 
+/**
+ * A board being tried out keeps its pins for comment mode; every other board
+ * shows them whatever the mode, since a pin is the only sign feedback is there.
+ */
+function boardPinsShown(view: CanvasCommentView | null, path: string): boolean {
+  return view === null || view.commenting || view.playedBoard !== path;
+}
+
 export function CanvasCommentPins(props: {
   readonly scope: CanvasAnnotationScope;
   readonly boardPath: string;
@@ -139,9 +150,8 @@ export function CanvasCommentPins(props: {
     props.scope.artifactType,
   );
   const activate = useActivateCommentThread(props.scope);
-  const commenting = useSyncExternalStore(
-    props.registry.subscribe,
-    () => props.registry.view?.commenting === true,
+  const shown = useSyncExternalStore(props.registry.subscribe, () =>
+    boardPinsShown(props.registry.view, props.boardPath),
   );
   const activeThreadId = useActiveThreadId(props.scope.epicId);
   const targetId = threads.find((thread) => thread.threadId === activeThreadId)
@@ -150,13 +160,10 @@ export function CanvasCommentPins(props: {
   // entry object: geometry updates rebuild that object on every size or
   // frame change and must not re-run the reveal.
   const { bridge, sha256, page } = entry;
+  // An opened thread brings its element into view and outlines it, wherever
+  // its pin shows.
   useEffect(() => {
-    if (
-      !commenting ||
-      targetId === undefined ||
-      bridge === null ||
-      sha256 === null
-    )
+    if (!shown || targetId === undefined || bridge === null || sha256 === null)
       return;
     if (
       useCanvasSelectionStore.getState().selection?.artifactId ===
@@ -183,7 +190,7 @@ export function CanvasCommentPins(props: {
       active = false;
     };
   }, [
-    commenting,
+    shown,
     targetId,
     bridge,
     sha256,
@@ -191,7 +198,7 @@ export function CanvasCommentPins(props: {
     props.scope.artifactId,
     props.boardPath,
   ]);
-  if (!commenting) return null;
+  if (!shown) return null;
   return (
     <FrameCommentPins
       epicId={props.scope.epicId}
@@ -209,7 +216,10 @@ export function CanvasCommentPins(props: {
   );
 }
 
-/** The canvas-space pins outside every board, on the page being shown. */
+/**
+ * The canvas-space pins outside every board, on the page being shown, in
+ * either mode. Full screen shows none of them (`canvas-artifact-editor.tsx`).
+ */
 export function CanvasCommentPointPins(props: {
   readonly scope: CanvasAnnotationScope;
   readonly page: string;
@@ -218,9 +228,8 @@ export function CanvasCommentPointPins(props: {
     readonly y: number;
     readonly zoom: number;
   };
-  readonly registry: CanvasFrameRegistry;
 }) {
-  const { scope, page, viewport, registry } = props;
+  const { scope, page, viewport } = props;
   const threads = useFrameCommentThreads(
     scope.epicId,
     scope.artifactId,
@@ -235,12 +244,7 @@ export function CanvasCommentPointPins(props: {
     ...scope,
     artifactType: "canvas",
   });
-  const commenting = useSyncExternalStore(
-    registry.subscribe,
-    () => registry.view?.commenting === true,
-  );
   const activeThreadId = useActiveThreadId(scope.epicId);
-  if (!commenting) return null;
   const pins =
     threads?.filter(
       (thread) =>
@@ -366,7 +370,6 @@ export function CanvasCommentIndex(props: {
           (candidate) => candidate.threadId === threadId,
         );
         if (thread === undefined) return false;
-        view.setCommenting(true);
         if (thread.data.anchorKind === "canvas-point") {
           return thread.data.page !== undefined &&
             thread.data.x !== undefined &&
@@ -386,7 +389,17 @@ export function CanvasCommentIndex(props: {
             useCanvasSelectionStore.getState().clear();
           return true;
         }
-        return view.revealBoard(thread.data.artboard);
+        // Opening a thread leaves the mode as it was, except on a board being
+        // tried out: its pins wait for comment mode, and someone who asked to
+        // see a comment is no longer trying it out. A played document shows
+        // the thread's board in its place, so any thread counts there.
+        const revealed = view.revealBoard(thread.data.artboard);
+        if (
+          revealed &&
+          (view.play || view.playedBoard === thread.data.artboard)
+        )
+          view.setCommenting(true);
+        return revealed;
       },
     });
   }, [scope.epicId, scope.artifactId, editorId, focused, threads, view]);
@@ -394,15 +407,33 @@ export function CanvasCommentIndex(props: {
 }
 
 export function CanvasCommentsControl(props: {
+  readonly scope: CanvasAnnotationScope;
   readonly registry: CanvasFrameRegistry;
+  /** The board this control's full screen header shows, if it is in one. */
+  readonly fullscreenBoard: string | null;
 }) {
   const view = useSyncExternalStore(
     props.registry.subscribe,
     () => props.registry.view,
   );
+  const threads = useFrameCommentThreads(
+    props.scope.epicId,
+    props.scope.artifactId,
+    "canvas",
+  );
+  // Full screen hides the board's pins until comment mode is on, so the
+  // button says how much feedback is waiting there.
+  const hidden = view?.commenting === true ? null : props.fullscreenBoard;
+  const openCount =
+    hidden === null
+      ? 0
+      : (threads?.filter(
+          (thread) => !thread.resolved && thread.data.artboard === hidden,
+        ).length ?? 0);
   return (
     <FrameCommentsToolbar
       active={view?.commenting === true}
+      openCount={openCount}
       onToggle={() => view?.setCommenting(!view.commenting)}
     />
   );
