@@ -10,9 +10,10 @@ import {
  * Suspending and resuming is not free: the return re-subscribes every stream
  * in the window, and the host takes a sample at once and a follow-up a second
  * later. For a cycle of V s seen and H s hidden, the host's census count per
- * cycle is (V + H) / 5 with the streams kept open, and 2 + V / 5 with them
- * suspended, so suspending saves only once H passes 10 s. A shorter hide -
- * switching to another app and back - keeps every stream as it was.
+ * cycle is (V + H) / 5 with the streams kept open, and (V + 10) / 5 + 2 with
+ * them suspended after this grace, so a hide breaks even at 20 s and saves
+ * beyond it, while a shorter one - switching to another app and back - keeps
+ * every stream as it was.
  */
 export const RESOURCES_SUSPEND_GRACE_MS = 10_000;
 

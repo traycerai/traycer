@@ -1911,6 +1911,44 @@ describe("sandbox usage while the window's resources streams are suspended", () 
     act(() => second.options.callbacks.onUpdate(guestFrame(40)));
     expect(readout()).toBe("40");
   });
+
+  it("keeps a carried reading through a suspension longer than the reading's freshness bound, and drops it a minute after it was carried", () => {
+    vi.useFakeTimers();
+    render(
+      <>
+        <GlobalResourcesStreamMount interactive />
+        <GuestReadout />
+      </>,
+    );
+    const first = fake.streams[0];
+    act(() => {
+      first.options.callbacks.onConnectionStatus("open", null);
+      first.options.callbacks.onSnapshot(guestFrame(25));
+    });
+    const readout = () => screen.getByTestId("guest-readout").textContent;
+    expect(readout()).toBe("25");
+
+    suspendResources();
+    act(() => {
+      vi.advanceTimersByTime(5 * 60_000);
+    });
+    resumeResources();
+    const second = fake.streams[1];
+    act(() => second.options.callbacks.onConnectionStatus("open", null));
+    expect(readout()).toBe("25");
+    act(() => second.options.callbacks.onSnapshot(emptyProjection));
+    expect(readout()).toBe("25");
+
+    // No fresh reading replaces it: it is aged from the resume, not the sample.
+    act(() => {
+      vi.advanceTimersByTime(59_000);
+    });
+    expect(readout()).toBe("25");
+    act(() => {
+      vi.advanceTimersByTime(61_000);
+    });
+    expect(readout()).toBe("Unavailable");
+  });
 });
 
 const openedStores: OpenedStoreForTest[] = [];

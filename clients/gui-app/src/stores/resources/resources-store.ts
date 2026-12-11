@@ -388,7 +388,8 @@ export function createResourcesStore(
 ): ResourcesStoreHandle {
   let disposed = false;
   // A store built while the window's streams are suspended opens nothing
-  // until they resume.
+  // until its owner calls `resume`: the registry does, on the suspension's
+  // resume edge, for every store it holds.
   let suspended = areResourcesSuspended();
   let streamClient: ResourcesStreamClientHandle | null = null;
   // Each opened client's callbacks carry the generation they were opened

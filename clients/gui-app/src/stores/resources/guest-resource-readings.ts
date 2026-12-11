@@ -9,6 +9,13 @@ export interface GuestResourceReading {
   readonly trackedCount: number;
   /** Earlier of host sample and local receipt, so transit cannot extend freshness. */
   readonly receivedAt: number;
+  /**
+   * When a resumed stream's publisher took this reading over from before its
+   * window's suspension (`claim`'s `carryReading`), or `null`. The reader ages
+   * a carried reading from here, so the hide's own length does not expire it
+   * before the resumed stream's first reading replaces it.
+   */
+  readonly carriedAt: number | null;
   readonly guest: GuestResourceSnapshotWire;
 }
 
@@ -44,7 +51,7 @@ export const useGuestResourceReadings = create<State>((set) => ({
       if (token === null) publishers.delete(hostId);
       else publishers.set(hostId, token);
       if (token !== null && carryReading && kept !== undefined)
-        byHost.set(hostId, { ...kept, token });
+        byHost.set(hostId, { ...kept, token, carriedAt: Date.now() });
       else byHost.delete(hostId);
       return { publishers, byHost };
     }),

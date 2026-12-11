@@ -608,6 +608,7 @@ describe("the sandbox card of a create call", () => {
       transportIdentity: remoteAwareOwnerIdentity(CARD_HOST, "u1"),
       token,
       receivedAt: NOW,
+      carriedAt: null,
       trackedCount: 2,
       guest: {
         sampledAt: NOW,

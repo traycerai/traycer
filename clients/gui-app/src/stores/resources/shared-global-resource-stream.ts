@@ -145,6 +145,7 @@ function publishGuest(entry: Entry, value: ResourcesProjectionPayload): void {
       transportIdentity: entry.transportIdentity,
       token: entry,
       receivedAt: entry.guestReceivedAt,
+      carriedAt: null,
       guest,
       trackedCount: value.owners.filter((owner) => owner.processCount > 0)
         .length,
