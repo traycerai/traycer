@@ -320,6 +320,7 @@ export interface CredentialsStoreObservation {
     | "unavailable";
   readonly file: StoredCredentials | null;
   readonly served: StoredCredentials | null;
+  readonly pendingSignOut?: true;
   readonly accountRetirement?: CredentialAccountRetirement;
   readonly retirementHistory?: CredentialRetirementHistory;
   readonly retirementReadDeferred?: true;
@@ -1119,9 +1120,16 @@ export function createCredentialsMutationStore(
         absence && precedingToken !== null
           ? await readSidecar(paths.metaPath)
           : await readSidecar(paths.metaPath).catch(() => null);
+      const pendingSignOut =
+        (before?.kind === "present" &&
+          before.state.pending?.op === "signOut") ||
+        (after?.kind === "present" && after.state.pending?.op === "signOut");
+      const current = pendingSignOut
+        ? { ...observed, pendingSignOut: true as const }
+        : observed;
       if (isDeepStrictEqual(before, after)) {
         if (after !== null && after.kind !== "malformed") {
-          const attached = await attachRetirementEvidence(observed, after);
+          const attached = await attachRetirementEvidence(current, after);
           if (
             attached !== null &&
             !(
@@ -1132,14 +1140,14 @@ export function createCredentialsMutationStore(
           )
             return attached;
           if (observed.kind !== "absent" || precedingToken === null)
-            return observed;
+            return current;
         } else if (!absence || precedingToken === null) {
-          return observed;
+          return current;
         }
         break;
       }
       if (attempt === WATCH_OBSERVATION_ATTEMPTS - 1 && !absence)
-        return observed;
+        return current;
       before = after;
     }
     return { kind: "unresolved-absence", file: null, served: null };

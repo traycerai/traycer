@@ -33,7 +33,6 @@ import { isDiskFullSignInError } from "@traycer-clients/shared/auth/sign-in-stor
 import { resolveWatchPath } from "@traycer-clients/shared/platform/watch-path";
 import {
   credentialAccountHash,
-  readSidecar,
   runInitGate,
   type CredentialRetirementHistory,
 } from "@traycer/protocol/config/credentials-wal";
@@ -561,14 +560,6 @@ export class FileTokenStore {
    */
   get(): Promise<StoredCredentials | null> {
     return this.recoveryGate.then(async () => {
-      const sidecar = await readSidecar(
-        `${this.credentialsPath}.meta.json`,
-      ).catch(() => null);
-      if (
-        sidecar?.kind === "present" &&
-        sidecar.state.pending?.op === "signOut"
-      )
-        return null;
       const revision = ++this.nextObservation;
       const observation = await this.store.observe(null);
       if (
@@ -577,6 +568,7 @@ export class FileTokenStore {
       ) {
         throw new Error("credentials file is unavailable");
       }
+      if (observation.pendingSignOut) return null;
       if (observation.kind === "present") {
         if (observation.retirementHistory === undefined) {
           // A previously unknown identity can be served without retirement

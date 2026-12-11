@@ -4265,6 +4265,65 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     }
   }, 15_000);
 
+  it("get suppresses a sign-out that appears after its initial WAL sample fails", async () => {
+    const path = credentialsPath();
+    const metaPath = `${path}.meta.json`;
+    await writeCredentialsFile(
+      path,
+      {
+        token: "sample-race-token",
+        refreshToken: "sample-race-refresh",
+        savedAt: "2026-01-01T00:00:00.000Z",
+        user: { ...IDENTITY },
+      },
+      0,
+    );
+    writeFileSync(
+      metaPath,
+      JSON.stringify({
+        epoch: 0,
+        lastMutation: null,
+        mtimeFloorMs: 0,
+        pending: null,
+      }),
+      { mode: 0o600 },
+    );
+
+    const store = makeStoreWithoutWatchDelivery();
+    expect((await store.get())?.token).toBe("sample-race-token");
+
+    let failedInitialSample = false;
+    diskWriteFault.beforeRead = (file) => {
+      if (file !== metaPath || failedInitialSample) return;
+      failedInitialSample = true;
+      writeFileSync(
+        metaPath,
+        JSON.stringify({
+          epoch: 0,
+          lastMutation: null,
+          mtimeFloorMs: 0,
+          pending: {
+            op: "signOut",
+            nextEpoch: 1,
+            targetDigest: null,
+            floorCandidate: 0,
+          },
+        }),
+        { mode: 0o600 },
+      );
+      throw Object.assign(new Error("transient WAL sample failure"), {
+        code: "EIO",
+      });
+    };
+    try {
+      expect(await store.get()).toBeNull();
+      expect(failedInitialSample).toBe(true);
+      expect(existsSync(path)).toBe(true);
+    } finally {
+      diskWriteFault.beforeRead = null;
+    }
+  });
+
   describe("owned watcher (§4)", () => {
     const EXTERNAL: StoredCredentials = {
       token: "ext-token",
