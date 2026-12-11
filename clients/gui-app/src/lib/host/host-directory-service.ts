@@ -9,11 +9,17 @@ import {
   type PoolHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/host-directory";
 import { hostDirectoryEntryEquals } from "@traycer-clients/shared/host-client/host-connection-registry";
-import { applyHostKeyPinsGuarded } from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  applyHostKeyPinsGuarded,
+  observeHostPqKeySignals,
+  sameHostStaticKey,
+  type HostPqKeySignal,
+} from "@traycer-clients/shared/host-client/host-key-pin";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/host-runtime";
 import {
   fetchRemoteHosts,
+  isRemoteHostDirectoryEntry,
   type RemoteHostFetchOutcome,
   type RemoteHostFetcher,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
@@ -201,6 +207,7 @@ export class HostDirectoryService implements IHostDirectoryService {
   /** `IRunnerHost.hasLocalHost`, fixed for the life of the shell. */
   private readonly hasLocalHost: boolean;
   private remoteEntries: readonly HostDirectoryEntry[] = [];
+  private stopPqSignals: (() => void) | null = null;
   private snapshotCache: {
     readonly local: LocalHostDirectoryEntry | null;
     readonly remote: readonly HostDirectoryEntry[];
@@ -487,6 +494,9 @@ export class HostDirectoryService implements IHostDirectoryService {
       return;
     }
     this.started = true;
+    this.stopPqSignals = observeHostPqKeySignals((signal) => {
+      this.applyPqSignalToCachedRows(signal);
+    });
     this.hasObservedRemoteListing = false;
     this.hasConcludedRemoteAttempt = false;
     this.concludedUnderIdentity = null;
@@ -1009,7 +1019,34 @@ export class HostDirectoryService implements IHostDirectoryService {
     };
   }
 
+  private applyPqSignalToCachedRows(signal: HostPqKeySignal): void {
+    if (!this.started || this.lastCommitIdentity !== this.authContextId())
+      return;
+    const next = this.remoteEntries.flatMap((entry) => {
+      if (
+        !isRemoteHostDirectoryEntry(entry) ||
+        entry.hostId !== signal.hostId ||
+        !sameHostStaticKey(entry.hostId, entry.publicKey, signal.publicKey)
+      )
+        return [entry];
+      if (signal.kind === "conflict") {
+        return [];
+      }
+      if (entry.pqPublicKey !== null) return [entry];
+      return [{ ...entry, pqPublicKey: signal.pqPublicKey }];
+    });
+    if (
+      next.length === this.remoteEntries.length &&
+      next.every((entry, index) => entry === this.remoteEntries[index])
+    )
+      return;
+    this.remoteEntries = next;
+    this.emit();
+  }
+
   dispose(): void {
+    this.stopPqSignals?.();
+    this.stopPqSignals = null;
     if (this.localSubscription !== null) {
       this.localSubscription.dispose();
       this.localSubscription = null;
