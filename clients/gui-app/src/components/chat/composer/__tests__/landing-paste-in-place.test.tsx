@@ -21,6 +21,7 @@ import {
 import { bytesToBase64 } from "@/lib/composer/image-base64";
 import {
   deleteImageBytesUnchecked,
+  hasLandingImageBytes,
   imageHashKeys,
   startImageWrite,
   releaseSession,
@@ -166,7 +167,7 @@ describe("landing paste in-place pending nodes", () => {
     (flavor) => {
       mocks.draftImageStoreUnavailable = true;
       const jobs: Array<Promise<void>> = [];
-      const { editor, unmount } = makeUnreadLandingEditor(jobs);
+      const { editor, unmount } = makeUnreadLandingEditor(jobs, null);
       editor.commands.setContent({
         type: "doc",
         content: [
@@ -202,7 +203,7 @@ describe("landing paste in-place pending nodes", () => {
     (flavor) => {
       mocks.draftImageStoreUnavailable = true;
       const jobs: Array<Promise<void>> = [];
-      const { editor, unmount } = makeUnreadLandingEditor(jobs);
+      const { editor, unmount } = makeUnreadLandingEditor(jobs, null);
       editor.commands.setContent({
         type: "doc",
         content: [
@@ -243,10 +244,78 @@ describe("landing paste in-place pending nodes", () => {
     },
   );
 
+  it.each(["structured", "html"] as const)(
+    "preserves selected text when %s paste loses both an inline and a cold hash image",
+    (flavor) => {
+      mocks.draftImageStoreUnavailable = true;
+      const jobs: Array<Promise<void>> = [];
+      const isImageAvailable = vi.fn(hasLandingImageBytes);
+      const { editor, unmount } = makeUnreadLandingEditor(
+        jobs,
+        isImageAvailable,
+      );
+      editor.commands.setContent({
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "abcdefgh" }],
+          },
+        ],
+      });
+      editor.commands.setTextSelection({ from: 3, to: 6 });
+
+      pasteContent(editor, flavor, contentWithUnavailableImages(null));
+
+      expect(editor.state.doc.textContent).toBe("abcdefgh");
+      expect(
+        editor.state.doc.textBetween(
+          editor.state.selection.from,
+          editor.state.selection.to,
+        ),
+      ).toBe("cde");
+      expect(imageSnapshots(editor)).toEqual([]);
+      expect(isImageAvailable).toHaveBeenCalledWith("cold-hash-not-present");
+      expect(mocks.reportableErrorToast).toHaveBeenCalled();
+      unmount();
+    },
+  );
+
+  it.each(["structured", "html"] as const)(
+    "pastes text when %s paste loses both an inline and a cold hash image",
+    (flavor) => {
+      mocks.draftImageStoreUnavailable = true;
+      const jobs: Array<Promise<void>> = [];
+      const isImageAvailable = vi.fn(hasLandingImageBytes);
+      const { editor, unmount } = makeUnreadLandingEditor(
+        jobs,
+        isImageAvailable,
+      );
+      editor.commands.setContent({
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "abcdefgh" }],
+          },
+        ],
+      });
+      editor.commands.setTextSelection({ from: 3, to: 6 });
+
+      pasteContent(editor, flavor, contentWithUnavailableImages("PASTE"));
+
+      expect(editor.state.doc.textContent).toBe("abPASTEfgh");
+      expect(imageSnapshots(editor)).toEqual([]);
+      expect(isImageAvailable).toHaveBeenCalledWith("cold-hash-not-present");
+      expect(mocks.reportableErrorToast).toHaveBeenCalled();
+      unmount();
+    },
+  );
+
   // Mixed content keeps exact document order; rewrite flips in place.
   it("structured JSON mixed paste keeps text/image order and rewrites b64→hash in place", async () => {
     const jobs: Array<Promise<void>> = [];
-    const editor = makeLandingEditor(jobs, undefined);
+    const editor = makeLandingEditor(jobs, undefined, null);
     const bytes1 = bytesOf([1, 1, 1]);
     const bytes2 = bytesOf([2, 2, 2]);
     const hash1 = await sha256Hex(bytes1);
@@ -316,7 +385,7 @@ describe("landing paste in-place pending nodes", () => {
       ),
     );
 
-    const editor = makeLandingEditor(jobs, undefined);
+    const editor = makeLandingEditor(jobs, undefined, null);
     fireEvent.paste(editor.view.dom, {
       clipboardData: {
         files: [],
@@ -371,7 +440,7 @@ describe("landing paste in-place pending nodes", () => {
       ),
     );
 
-    const editor = makeLandingEditor(jobs, undefined);
+    const editor = makeLandingEditor(jobs, undefined, null);
     fireEvent.paste(editor.view.dom, {
       clipboardData: {
         files: [],
@@ -409,7 +478,7 @@ describe("landing paste in-place pending nodes", () => {
       ),
     );
 
-    const editor = makeLandingEditor(jobs, undefined);
+    const editor = makeLandingEditor(jobs, undefined, null);
     editor.commands.setContent({
       type: "doc",
       content: [
@@ -459,7 +528,7 @@ describe("landing paste in-place pending nodes", () => {
   // Two image-only rapid pastes keep paste order regardless of IDB order.
   it("two rapid image-only pastes keep document order = paste order under reverse IDB completion", async () => {
     const jobs: Array<Promise<void>> = [];
-    const editor = makeLandingEditor(jobs, undefined);
+    const editor = makeLandingEditor(jobs, undefined, null);
     const firstBytes = bytesOf([31, 31, 31]);
     const secondBytes = bytesOf([32, 32, 32]);
     const firstHash = await sha256Hex(firstBytes);
@@ -500,7 +569,7 @@ describe("landing paste in-place pending nodes", () => {
   // Failed ingest: image write rejects → remove pending node + toast + reconcile.
   it("failed an image write removes the pending node, toasts, and schedules reconcile", async () => {
     const jobs: Array<Promise<void>> = [];
-    const editor = makeLandingEditor(jobs, undefined);
+    const editor = makeLandingEditor(jobs, undefined, null);
     const bytes = bytesOf([77, 77, 77]);
     const hash = await sha256Hex(bytes);
 
@@ -583,7 +652,10 @@ function makeLandingIngest(
     });
 }
 
-function makeUnreadLandingEditor(jobs: Array<Promise<void>>): {
+function makeUnreadLandingEditor(
+  jobs: Array<Promise<void>>,
+  hasPastedImageBytes: ((hash: string) => boolean) | null,
+): {
   readonly editor: Editor;
   readonly unmount: () => void;
 } {
@@ -602,6 +674,7 @@ function makeUnreadLandingEditor(jobs: Array<Promise<void>>): {
   const editor = makeLandingEditor(
     jobs,
     mounted.result.current.ingestPastedComposerImages,
+    hasPastedImageBytes,
   );
   editorRef.current = {
     isReady: () => !editor.isDestroyed,
@@ -650,6 +723,7 @@ function makeLandingEditor(
         images: ReadonlyArray<PastedComposerImage>,
       ) => ReadonlyArray<PastedComposerImageOutcome>)
     | undefined,
+  hasPastedImageBytes: ((hash: string) => boolean) | null,
 ): Editor {
   let editorRef: Editor | null = null;
   const element = document.createElement("div");
@@ -662,7 +736,7 @@ function makeLandingEditor(
       getPlaceholder: () => "test",
       onSubmit: { current: () => undefined },
       slashProviderId: "claude",
-      getHasPastedImageBytes: () => null,
+      getHasPastedImageBytes: () => hasPastedImageBytes,
       getIngestPastedComposerImages: () => {
         if (editorRef === null) return null;
         if (ingestOverride !== undefined) return ingestOverride;
@@ -782,6 +856,40 @@ function imageOnlyContent(b64: string, fileName: string): JsonContent {
               id: `src-${fileName}`,
               fileName,
               b64content: b64,
+              mimeType: "image/png",
+              size: 3,
+            },
+          },
+        ],
+      },
+    ],
+  };
+}
+
+function contentWithUnavailableImages(text: string | null): JsonContent {
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          ...(text === null ? [] : [{ type: "text", text }]),
+          {
+            type: "imageAttachment",
+            attrs: {
+              id: "src-refused-inline",
+              fileName: "refused.png",
+              b64content: bytesToBase64(bytesOf([7, 8, 9])),
+              mimeType: "image/png",
+              size: 3,
+            },
+          },
+          {
+            type: "imageAttachment",
+            attrs: {
+              id: "src-cold-hash",
+              fileName: "cold.png",
+              hash: "cold-hash-not-present",
               mimeType: "image/png",
               size: 3,
             },

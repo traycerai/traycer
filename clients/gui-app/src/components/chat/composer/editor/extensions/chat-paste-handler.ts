@@ -115,11 +115,16 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
           content,
           availableHashes,
         );
-        const pasted = pasteComposerContent(view, filtered.content);
         if (filtered.removedCount > 0) {
           showUnavailablePastedImageToast(filtered.removedCount);
+          const remaining = composerContentSlice(
+            view.state.schema,
+            filtered.content,
+          );
+          if (remaining !== null && !fragmentHasLeaf(remaining.content))
+            return true;
         }
-        return pasted;
+        return pasteComposerContent(view, filtered.content);
       };
       const pasteWithValidatedImages = (
         view: EditorView,
@@ -227,11 +232,11 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
           workingSlice,
           availableHashes,
         );
-        const pasted = dispatchSlice(filtered.slice);
         if (filtered.removedCount > 0) {
           showUnavailablePastedImageToast(filtered.removedCount);
+          if (!fragmentHasLeaf(filtered.slice.content)) return true;
         }
-        return pasted;
+        return dispatchSlice(filtered.slice);
       };
       return [
         new Plugin({
