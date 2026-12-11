@@ -701,6 +701,95 @@ describe("retiring a session whose key can no longer be dialed", () => {
   });
 });
 
+describe("a released sign-in attach during the first stored-K read", () => {
+  beforeEach(() => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    stubGrantMint(() => Promise.resolve(grantResponse()));
+    countWebCrypto();
+  });
+
+  afterEach(resetSharedState);
+
+  /** A released host: refuses the host-only token's `authz`, takes a sign-in. */
+  function releasedHost(): FakeRelayHost {
+    const relay = new FakeRelayHost();
+    relay.decideOpen = (_bearer, openIndex) =>
+      relay.openAuthz[openIndex] === null
+        ? { kind: "ack" }
+        : { kind: "fatal", details: RELEASED_REFUSAL };
+    return relay;
+  }
+
+  function releasedInput(
+    relay: FakeRelayHost,
+    hostId: string,
+    row: { released: boolean },
+    confirmRow: () => Promise<void>,
+  ): TransportInput {
+    return {
+      ...transportInput(relay, hostId, relay.hostPqPublicKeyWire),
+      opensReleasedWay: () => row.released,
+      confirmRow,
+    };
+  }
+
+  it.each([
+    { read: "finds the row still the person's", stillReleased: true },
+    { read: "finds the row moved off", stillReleased: false },
+  ])(
+    "reads the row first and sends the sign-in only if it allows, when that read $read",
+    async ({ stillReleased }) => {
+      const hostId = `host-released-pending-${stillReleased}`;
+      const row = { released: true };
+      // The host takes the sign-in once, so this process remembers it does.
+      const first = releasedHost();
+      const earlier = openTransport(
+        releasedInput(first, hostId, row, () => Promise.resolve()),
+      );
+      earlier.session.start();
+      await vi.waitFor(() => {
+        expect(earlier.session.isReady()).toBe(true);
+      }, WAIT);
+      expect(first.openBearers).toEqual(["", "bearer-token"]);
+      retireAllRemoteSessions();
+      clearHostKeyPinStore();
+
+      const relay = releasedHost();
+      const stored = Promise.withResolvers<string | null>();
+      const readStarted = Promise.withResolvers<void>();
+      installStore(relay, {
+        read: () => Promise.resolve(toHex(relay.hostStaticPublicKey)),
+        readPq: () => {
+          readStarted.resolve();
+          return stored.promise;
+        },
+        pinPq: (_hostId, _publicKey, key) => Promise.resolve(key),
+      });
+      const admission = applyHostKeyPins([keyedRow(relay, hostId)]);
+      await readStarted.promise;
+      let rowReads = 0;
+      const { session } = openTransport(
+        releasedInput(relay, hostId, row, () => {
+          rowReads += 1;
+          row.released = stillReleased;
+          return Promise.resolve();
+        }),
+      );
+      session.start();
+      await settleNoise();
+      stored.resolve(relay.hostPqPublicKeyWire);
+      await expect(admission).resolves.toHaveLength(1);
+
+      await vi.waitFor(() => {
+        expect(relay.openBearers.length).toBeGreaterThanOrEqual(1);
+      }, WAIT);
+      expect(rowReads).toBeGreaterThanOrEqual(1);
+      expect(relay.openBearers[0]).toBe(stillReleased ? "bearer-token" : "");
+    },
+    TEST_BUDGET_MS,
+  );
+});
+
 describe("withheld attaches and the reconnect schedule", () => {
   afterEach(resetSharedState);
 
