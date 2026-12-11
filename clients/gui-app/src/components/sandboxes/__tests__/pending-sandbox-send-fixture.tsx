@@ -869,8 +869,8 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   };
 });
 
-vi.mock("@/lib/host", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/host")>();
+vi.mock("@/lib/host/runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/host/runtime")>();
   return {
     ...actual,
     useHostClient: () =>
