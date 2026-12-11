@@ -1,0 +1,354 @@
+/**
+ * `PptxPreview` end to end (pptx-preview.tsx + pptx-dom-renderer.ts +
+ * shadow-document-viewer.tsx) over a real `zipSync`-built `.pptx`: slides are
+ * built node by node inside a shadow root, deck text can never become markup,
+ * embedded images (SVG included) only ever appear as `<img src="blob:...">`,
+ * links route through the app's link policy or the slide navigator, and every
+ * blob URL is revoked on unmount. Only `fetch`, `ResizeObserver`, the blob URL
+ * functions and the CSS Custom Highlight API are faked - jsdom has none.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  type RenderResult,
+  waitFor,
+} from "@testing-library/react";
+import { strToU8 } from "fflate";
+import type { DocumentViewerProps } from "@/components/epic-canvas/document-preview/lazy-document-viewer";
+import type { OpenLink } from "@/lib/links/open-link";
+
+const state = vi.hoisted(() => ({
+  openLink: vi.fn<OpenLink>(),
+  warn: vi.fn<
+    (message: string, fields: Readonly<Record<string, unknown>>) => void
+  >(),
+}));
+
+vi.mock("@/lib/logger", () => ({
+  appLogger: {
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: state.warn,
+    error: vi.fn(),
+    errorSummary: vi.fn(),
+  },
+}));
+
+vi.mock("@/lib/links/open-link", () => ({
+  useOpenLink: () => state.openLink,
+}));
+
+import PptxPreview from "../pptx-preview";
+import {
+  BASE_DECK,
+  BASE_SLIDE,
+  buildPptx,
+  paragraphXml,
+  pictureXml,
+  pngHeader,
+  relationship,
+  runXml,
+  shapeXml,
+  xfrmXml,
+  type DeckSpec,
+} from "./pptx-fixtures";
+
+const INJECTION = "<img src=x onerror=alert(1)>";
+const SVG_WITH_SCRIPT =
+  '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><rect width="1" height="1"/></svg>';
+
+const BOX = xfrmXml({ xPx: 48, yPx: 48, widthPx: 400, heightPx: 80 });
+
+function textShape(id: number, runs: string, cNvPrChildren: string): string {
+  return shapeXml({
+    id,
+    box: BOX,
+    preset: "rect",
+    spPrExtra: "",
+    cNvPrChildren,
+    bodyPrAttrs: "",
+    paragraphs: paragraphXml("", runs),
+  });
+}
+
+function imageRel(id: string, target: string): string {
+  return relationship({ id, type: "image", target, external: false });
+}
+
+const DECK: DeckSpec = {
+  ...BASE_DECK,
+  media: {
+    "ppt/media/image1.png": pngHeader(10, 10),
+    "ppt/media/image2.svg": strToU8(SVG_WITH_SCRIPT),
+  },
+  slides: [
+    {
+      ...BASE_SLIDE,
+      shapes:
+        textShape(2, runXml(INJECTION, ""), "") +
+        textShape(
+          3,
+          runXml("Open the ", "") +
+            runXml("report", '<a:hlinkClick r:id="rIdExternal"/>'),
+          "",
+        ) +
+        textShape(4, runXml("Go to the end", ""), "").replace(
+          "</p:cNvPr>",
+          '<a:hlinkClick r:id="" action="ppaction://hlinkshowjump?jump=lastslide"/></p:cNvPr>',
+        ) +
+        pictureXml({
+          id: 5,
+          relId: "rIdPng",
+          box: xfrmXml({ xPx: 500, yPx: 48, widthPx: 100, heightPx: 100 }),
+          nvPrChildren: "",
+        }) +
+        pictureXml({
+          id: 6,
+          relId: "rIdSvg",
+          box: xfrmXml({ xPx: 620, yPx: 48, widthPx: 100, heightPx: 100 }),
+          nvPrChildren: "",
+        }),
+      rels: [
+        relationship({
+          id: "rIdExternal",
+          type: "hyperlink",
+          target: "https://example.com/report",
+          external: true,
+        }),
+        imageRel("rIdPng", "../media/image1.png"),
+        imageRel("rIdSvg", "../media/image2.svg"),
+      ],
+    },
+    {
+      ...BASE_SLIDE,
+      shapes: textShape(
+        2,
+        runXml("ne", "") + runXml("edle in a haystack", ""),
+        "",
+      ),
+    },
+    {
+      ...BASE_SLIDE,
+      shapes: textShape(2, runXml("another needle", ""), ""),
+    },
+  ],
+};
+
+interface CreatedUrl {
+  readonly url: string;
+  readonly type: string;
+}
+
+const created: CreatedUrl[] = [];
+const revoked: string[] = [];
+
+class StubResizeObserver implements ResizeObserver {
+  observe(): void {}
+  unobserve(): void {}
+  disconnect(): void {}
+}
+
+function stubFetchWith(bytes: Uint8Array): void {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() =>
+      Promise.resolve({
+        blob: () => Promise.resolve(new Blob([bytes.slice()])),
+      }),
+    ),
+  );
+}
+
+function baseProps(
+  overrides: Partial<DocumentViewerProps>,
+): DocumentViewerProps {
+  return {
+    url: "blob:deck",
+    fileName: "deck.pptx",
+    compact: false,
+    toolbarActions: null,
+    onRenderFailure: vi.fn(),
+    ...overrides,
+  };
+}
+
+function shadowRootOf(): ShadowRoot {
+  const root = screen.getByTestId("pptx-preview-host").shadowRoot;
+  if (root === null) throw new Error("missing pptx shadow root");
+  return root;
+}
+
+async function renderDeck(
+  deck: DeckSpec,
+  overrides: Partial<DocumentViewerProps>,
+): Promise<RenderResult> {
+  stubFetchWith(buildPptx(deck));
+  const view = render(<PptxPreview {...baseProps(overrides)} />);
+  await screen.findByText(`/ ${deck.slides.length}`);
+  return view;
+}
+
+beforeEach(() => {
+  created.length = 0;
+  revoked.length = 0;
+  vi.stubGlobal("ResizeObserver", StubResizeObserver);
+  vi.stubGlobal("CSS", { highlights: new Map() });
+  vi.stubGlobal(
+    "Highlight",
+    class {
+      readonly ranges: readonly Range[];
+      constructor(...ranges: readonly Range[]) {
+        this.ranges = ranges;
+      }
+    },
+  );
+  Object.defineProperty(URL, "createObjectURL", {
+    configurable: true,
+    value: (blob: Blob) => {
+      const url = `blob:test/${created.length}`;
+      created.push({ url, type: blob.type });
+      return url;
+    },
+  });
+  Object.defineProperty(URL, "revokeObjectURL", {
+    configurable: true,
+    value: (url: string) => {
+      revoked.push(url);
+    },
+  });
+  state.openLink.mockReset();
+  state.openLink.mockResolvedValue(undefined);
+  state.warn.mockReset();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe("<PptxPreview />", () => {
+  it("renders every slide inside the shadow root and labels the toolbar for slides", async () => {
+    const onRenderFailure = vi.fn();
+    await renderDeck(DECK, { onRenderFailure });
+
+    const host = screen.getByTestId("pptx-preview-host");
+    expect(
+      host.shadowRoot?.querySelectorAll("section.pptx-slide"),
+    ).toHaveLength(3);
+    // The deck lives behind the shadow boundary.
+    expect(host.querySelector("section")).toBeNull();
+    expect(
+      screen.getByRole("toolbar", { name: "Presentation preview controls" }),
+    ).toBeTruthy();
+    for (const name of ["Previous slide", "Next slide", "Search slides"]) {
+      expect(screen.getByRole("button", { name })).toBeTruthy();
+    }
+    expect(screen.getByLabelText<HTMLInputElement>("Slide number").value).toBe(
+      "1",
+    );
+    expect(onRenderFailure).not.toHaveBeenCalled();
+  });
+
+  it("shows deck text that looks like HTML as literal text and never builds an element from it", async () => {
+    await renderDeck(DECK, {});
+    const root = shadowRootOf();
+
+    expect(root.textContent).toContain(INJECTION);
+    expect(root.querySelector("[onerror]")).toBeNull();
+    expect(root.querySelector('img[src="x"]')).toBeNull();
+    expect(root.querySelector("script")).toBeNull();
+  });
+
+  it("renders embedded PNG and SVG only as <img src=blob:> and revokes every blob URL on unmount", async () => {
+    const view = await renderDeck(DECK, {});
+    const root = shadowRootOf();
+
+    await waitFor(() =>
+      expect(root.querySelectorAll('img[src^="blob:"]')).toHaveLength(2),
+    );
+    expect(created.map((entry) => entry.type).sort()).toEqual([
+      "image/png",
+      "image/svg+xml",
+    ]);
+    // An embedded SVG is never parsed into the page, so its script cannot run.
+    expect(root.querySelector("svg script")).toBeNull();
+    expect(root.querySelector("script")).toBeNull();
+    expect(revoked).toEqual([]);
+
+    view.unmount();
+
+    expect([...revoked].sort()).toEqual(
+      created.map((entry) => entry.url).sort(),
+    );
+  });
+
+  it("finds text across runs and counts matches across slides", async () => {
+    await renderDeck(DECK, {});
+    fireEvent.click(screen.getByRole("button", { name: "Search slides" }));
+    const input = screen.getByLabelText<HTMLInputElement>("Find in document");
+
+    vi.useFakeTimers();
+    fireEvent.change(input, { target: { value: "needle" } });
+    act(() => {
+      vi.advanceTimersByTime(250);
+    });
+
+    // "ne" + "edle ..." on slide 2 spans two runs; slide 3 has it in one.
+    expect(screen.getByText("1 / 2")).toBeTruthy();
+  });
+
+  it("opens an external hyperlink through the markdown link policy", async () => {
+    await renderDeck(DECK, {});
+    const anchor = shadowRootOf().querySelector<HTMLAnchorElement>(
+      'a[href="https://example.com/report"]',
+    );
+    if (anchor === null) throw new Error("missing hyperlink");
+
+    fireEvent.click(anchor);
+
+    expect(state.openLink).toHaveBeenCalledWith(
+      "https://example.com/report",
+      "markdown",
+      expect.objectContaining({ button: 0 }),
+    );
+  });
+
+  it("navigates to the target slide when an internal slide-jump link is clicked", async () => {
+    await renderDeck(DECK, {});
+    const jump = shadowRootOf().querySelector<HTMLAnchorElement>(
+      'a[data-slide-target="3"]',
+    );
+    if (jump === null) throw new Error("missing slide-jump link");
+
+    fireEvent.click(jump);
+
+    expect(screen.getByLabelText<HTMLInputElement>("Slide number").value).toBe(
+      "3",
+    );
+    expect(state.openLink).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["bytes that are not a ZIP", strToU8("this is not a presentation")],
+    [
+      "a legacy .ppt container",
+      Uint8Array.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0, 0]),
+    ],
+  ])("reports a render failure for %s", async (_label, bytes) => {
+    stubFetchWith(bytes);
+    const onRenderFailure = vi.fn();
+
+    render(<PptxPreview {...baseProps({ onRenderFailure })} />);
+
+    await waitFor(() => expect(onRenderFailure).toHaveBeenCalledTimes(1));
+    expect(state.warn).toHaveBeenCalledWith(
+      "pptx-preview: document failed to open",
+      { error: "Presentation is not a valid .pptx ZIP package" },
+    );
+  });
+});

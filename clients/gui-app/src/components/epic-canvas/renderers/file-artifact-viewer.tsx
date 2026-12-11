@@ -3,6 +3,7 @@ import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { MediaArtifactContent } from "./media-artifact-content";
 import { useEffect, useState, type ReactNode } from "react";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import { MAX_ASSET_BYTES } from "@traycer/protocol/host/asset-stream-schemas";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
 import type { IFileSaveHost } from "@traycer-clients/shared/platform/runner-host";
 import { Button } from "@/components/ui/button";
@@ -12,6 +13,7 @@ import {
 } from "@/components/epic-canvas/image-preview/image-preview";
 import { PdfPreviewLazy } from "@/components/epic-canvas/pdf-preview/pdf-preview-lazy";
 import { DocxPreviewLazy } from "@/components/epic-canvas/docx-preview/docx-preview-lazy";
+import { PptxPreviewLazy } from "@/components/epic-canvas/pptx-preview/pptx-preview-lazy";
 import { useBlobObjectUrl } from "@/hooks/files/use-blob-object-url";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useFileSaveHost } from "@/hooks/files/use-file-save-host";
@@ -36,6 +38,65 @@ import { hostQueryKeys } from "@/lib/query-keys";
 import { stampHostRpcMethod } from "@/lib/host-rpc-policy/host-method-policy-table";
 import type { ArtifactReadSpan } from "@/lib/sandbox/artifact-serving/artifact-server";
 
+function isTooLargeForPreview(
+  kind: ArtifactFileViewer | null,
+  byteLength: number,
+): boolean {
+  // Full-blob viewers buffer the entire file in renderer memory; cap them at
+  // the same byte limit as the asset stream so a large artifact (up to 1 GiB)
+  // never OOMs the tab on open. Download stays available.
+  return (
+    kind !== null &&
+    kind !== "audio" &&
+    kind !== "video" &&
+    kind !== "text" &&
+    byteLength > MAX_ASSET_BYTES
+  );
+}
+
+function previewFallbackMessage(
+  tooLargeForPreview: boolean,
+  kind: ArtifactFileViewer | null,
+): string {
+  if (tooLargeForPreview) {
+    return "This file is too large to preview. Save it to open it.";
+  }
+  if (kind === null) {
+    return "No preview is available. Save the file to open it.";
+  }
+  return "Loading file…";
+}
+
+function FileArtifactStatusFallback(props: {
+  readonly name: string;
+  readonly actions: ReactNode;
+  readonly isError: boolean;
+  readonly tooLargeForPreview: boolean;
+  readonly kind: ArtifactFileViewer | null;
+  readonly onRetry: () => void;
+}) {
+  return (
+    <>
+      <FileArtifactHeader name={props.name} actions={props.actions} />
+      <div
+        role="status"
+        className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-muted-foreground"
+      >
+        {props.isError ? (
+          <>
+            <p>Couldn't load this file.</p>
+            <Button variant="outline" size="sm" onClick={props.onRetry}>
+              Retry
+            </Button>
+          </>
+        ) : (
+          <p>{previewFallbackMessage(props.tooLargeForPreview, props.kind)}</p>
+        )}
+      </div>
+    </>
+  );
+}
+
 export function FileArtifactViewer(props: {
   readonly epicId: string;
   readonly hostId: string;
@@ -49,6 +110,7 @@ export function FileArtifactViewer(props: {
   const viewerUserId = useCloudChatViewerId();
   const kind = artifactFileViewer(name, object.mediaType);
   const mediaKind = kind === "audio" || kind === "video" ? kind : null;
+  const tooLargeForPreview = isTooLargeForPreview(kind, object.byteLength);
   const fileSave = useFileSaveHost();
   const queryClient = useQueryClient();
   const [saving, setSaving] = useState(false);
@@ -96,7 +158,7 @@ export function FileArtifactViewer(props: {
           : fullBlobOptions.queryKey,
       queryFn: previewQueryFn,
       meta: stampHostRpcMethod(undefined, "epic.readArtifactObject"),
-      enabled: kind !== null && mediaKind === null,
+      enabled: kind !== null && mediaKind === null && !tooLargeForPreview,
       staleTime: Infinity,
       gcTime: 60_000,
       retry: false,
@@ -187,7 +249,7 @@ export function FileArtifactViewer(props: {
         </>
       )}
       {mediaKind === null &&
-        (query.data !== undefined && kind !== null ? (
+        (query.data !== undefined && kind !== null && !tooLargeForPreview ? (
           <FileContent
             key={object.sha256}
             blob={query.data}
@@ -197,37 +259,18 @@ export function FileArtifactViewer(props: {
             actions={actions}
           />
         ) : (
-          <>
-            <FileArtifactHeader name={name} actions={actions} />
-            <div
-              role="status"
-              className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-muted-foreground"
-            >
-              {query.isError ? (
-                <>
-                  <p>Couldn't load this file.</p>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      if (showHostUpdateNeededForGesture(props.hostId)) return;
-                      redialHostForRetry(props.hostId);
-                      void query.refetch();
-                    }}
-                  >
-                    Retry
-                  </Button>
-                </>
-              ) : null}
-              {!query.isError && (
-                <p>
-                  {kind === null
-                    ? "No preview is available. Save the file to open it."
-                    : "Loading file…"}
-                </p>
-              )}
-            </div>
-          </>
+          <FileArtifactStatusFallback
+            name={name}
+            actions={actions}
+            isError={query.isError}
+            tooLargeForPreview={tooLargeForPreview}
+            kind={kind}
+            onRetry={() => {
+              if (showHostUpdateNeededForGesture(props.hostId)) return;
+              redialHostForRetry(props.hostId);
+              void query.refetch();
+            }}
+          />
         ))}
     </div>
   );
@@ -334,18 +377,18 @@ function FileContent(props: {
         Loading file…
       </div>
     );
-  if (!failed && (kind === "pdf" || kind === "docx")) {
-    const Viewer = kind === "pdf" ? PdfPreviewLazy : DocxPreviewLazy;
-    return (
-      <Viewer
-        url={url}
-        fileName={name}
-        compact={false}
-        toolbarActions={actions}
-        onRenderFailure={fail}
-        onUnavailable={fail}
-      />
-    );
+  if (!failed && (kind === "pdf" || kind === "docx" || kind === "pptx")) {
+    const commonProps = {
+      url,
+      fileName: name,
+      compact: false,
+      toolbarActions: actions,
+      onRenderFailure: fail,
+      onUnavailable: fail,
+    };
+    if (kind === "pdf") return <PdfPreviewLazy {...commonProps} />;
+    if (kind === "docx") return <DocxPreviewLazy {...commonProps} />;
+    return <PptxPreviewLazy {...commonProps} />;
   }
   if (!failed && kind === "image") {
     return (
