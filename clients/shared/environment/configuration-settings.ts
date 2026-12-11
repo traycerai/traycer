@@ -34,6 +34,7 @@ import {
   authnItemsResponseSchema,
   authnManagedProfileBindingSchema,
   authnMcpServerDeleteResponseSchema,
+  authnMcpServerConnectResponseSchema,
   authnMcpServerItemValueSchema,
   authnMcpServerResponseSchema,
   authnMcpServersResponseSchema,
@@ -396,6 +397,14 @@ function listedCredential(
   secretName: string | null;
   owned: boolean;
 } {
+  if (
+    !server.credentials.customHeaders.present &&
+    (server.authType === "OAUTH" ||
+      (server.authType === undefined && server.credentials.oauth.present)) &&
+    (server.status === "CONNECTED" || !server.credentials.pat.present)
+  ) {
+    return { kind: "oauth", secretId: null, secretName: null, owned: false };
+  }
   // The applier's order: custom headers, else the PAT.
   const held = server.credentials.customHeaders.present
     ? server.credentials.customHeaders
@@ -411,9 +420,6 @@ function listedCredential(
       secretName: secret?.name ?? null,
       owned: secret !== undefined && ownCopyOf(server, secret),
     };
-  }
-  if (server.credentials.oauth.present) {
-    return { kind: "oauth", secretId: null, secretName: null, owned: false };
   }
   return { kind: "none", secretId: null, secretName: null, owned: false };
 }
@@ -449,10 +455,17 @@ function mcpServerItemValue(
     : { mcpServerId, toolToggles, offFor: [...offFor] };
 }
 
+export type ConfigurationConnectorServer =
+  EnvironmentConfigurationMcpServersListResponse["servers"][number] & {
+    authType: "NO_AUTH" | "PAT" | "OAUTH" | null;
+    oauthConnected: boolean;
+    oauthPresent: boolean;
+  };
+
 export async function listConfigurationMcpServers(
   cloud: EnvironmentCloud,
   environmentId: string,
-): Promise<EnvironmentConfigurationMcpServersListResponse> {
+): Promise<{ servers: ConfigurationConnectorServer[] }> {
   const path = environmentPath(environmentId);
   const [listed, items, secrets] = await Promise.all([
     sendSettings(cloud, "GET", `${path}/mcp-servers`, null).then((answer) =>
@@ -480,6 +493,14 @@ export async function listConfigurationMcpServers(
         command: server.command,
         args: server.args,
         env: server.env,
+        authType: server.authType ?? null,
+        oauthPresent: server.credentials.oauth.present,
+        oauthConnected:
+          server.status === "CONNECTED" &&
+          server.authType === "OAUTH" &&
+          server.credentials.oauth.present &&
+          server.credentials.pat.present &&
+          !server.credentials.customHeaders.present,
         credential: listedCredential(server, secretsById),
         item:
           item === undefined
@@ -618,6 +639,83 @@ export async function putConfigurationMcpServer(
         : (errorBodyCode(itemAnswer.body) ?? "item_refused"),
     serverId: null,
   };
+}
+
+export async function connectConfigurationMcpServer(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  serverId: string,
+): Promise<{ authorizationUrl: string | null; reason: string | null }> {
+  const answer = await sendSettings(
+    cloud,
+    "POST",
+    `${environmentPath(environmentId)}/mcp-servers/${encodeURIComponent(serverId)}/connect`,
+    null,
+  );
+  if (answer.status === 409) {
+    const reason = errorBodyCode(answer.body);
+    if (
+      reason === "connector_credential_conflict" ||
+      reason === "oauth_client_unconfigured"
+    ) {
+      return { authorizationUrl: null, reason };
+    }
+  }
+  return {
+    authorizationUrl: parseSettings(answer, authnMcpServerConnectResponseSchema)
+      .authorizationUrl,
+    reason: null,
+  };
+}
+
+/** OAuth rows stay off computers until authn commits their item on callback. */
+export async function createConfigurationOAuthMcpServer(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  name: string,
+  url: string,
+  catalogueId: string,
+): Promise<EnvironmentConfigurationMcpServerPutResponseV11> {
+  const answer = await sendSettings(
+    cloud,
+    "POST",
+    `${environmentPath(environmentId)}/mcp-servers`,
+    {
+      name,
+      transport: "http",
+      url,
+      command: null,
+      args: [],
+      env: [],
+      toolToggles: {},
+      pat: null,
+      customHeaders: null,
+      oauth: true,
+      catalogueId,
+    },
+  );
+  const result = mutationOutcome(answer);
+  if (result.outcome !== "saved") return { ...result, serverId: null };
+  return {
+    ...result,
+    serverId: parseSettings(answer, authnMcpServerResponseSchema).server.id,
+  };
+}
+
+export async function disconnectConfigurationMcpServer(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  serverId: string,
+): Promise<void> {
+  parseSettings(
+    await sendSettings(
+      cloud,
+      "POST",
+      `${environmentPath(environmentId)}/mcp-servers/${encodeURIComponent(serverId)}/disconnect`,
+      null,
+    ),
+    authnMcpServerResponseSchema,
+  );
 }
 
 export async function deleteConfigurationMcpServer(
