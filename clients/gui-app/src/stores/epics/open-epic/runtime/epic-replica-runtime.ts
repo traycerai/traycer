@@ -43,7 +43,7 @@ import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runt
  */
 import * as Y from "yjs";
 import type { Awareness } from "y-protocols/awareness";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import type {
@@ -360,7 +360,7 @@ export interface EpicReplicaRuntime {
 
   // ── Record channels ─────────────────────────────────────────────────────
   applyChatRecords(
-    records: readonly ChatRecordSummaryV17[],
+    records: readonly CompatibleChatRecordSummary[],
     issuedAtSeq: number | null,
   ): void;
   /**

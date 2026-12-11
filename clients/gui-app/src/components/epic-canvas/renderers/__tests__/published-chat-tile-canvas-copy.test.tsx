@@ -4,9 +4,16 @@ import {
   installPublishedChatTileHooks,
   mountPublishedChatCanvas,
   fixtureState,
+  transcriptQueryTestState,
 } from "./published-chat-tile-test-support";
 
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { servingBehaviour } from "@traycer-clients/shared/cloud-chat/__tests__/__fixtures__/published-cloud-chat";
 import {
@@ -24,6 +31,7 @@ import { POOL_HOST_ID as POOL_ID } from "@traycer-clients/shared/host-client/hos
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 installPublishedChatTileHooks();
 
@@ -61,17 +69,106 @@ describe("TabGroupView with the live and published chat renderers", () => {
     mountPoolSession,
     openCanvasChat,
     OWNER_NODE,
+    publishedCanvasChat,
     renderCanvas,
     renderCanvasWithCloudChatRow,
     renegotiateCurrentPoolSession,
     restoreCanvasOwner,
     retirePoolSessionFixtures,
     seedOwnerRecord,
+    setChatProjectionsForTest,
     startDeferredPoolCopyRead,
     TAB_ID,
     TASK_ID,
     waitForCanvasHandle,
   } = canvas;
+
+  function setThreadAuthority(
+    hostId: string | null,
+    userId: string | null,
+  ): void {
+    const parentId = "published-thread-parent";
+    const parent: ChatProjection = {
+      id: parentId,
+      title: "Published thread parent",
+      parentId: null,
+      chatKind: "bot",
+      createdAt: 1,
+      updatedAt: 2,
+      userId,
+      ownedByViewer: false,
+      hostId,
+      isTitleEditedByUser: false,
+      docResident: null,
+      settings: null,
+      archivedAt: null,
+      pendingMove: false,
+    };
+    const thread: ChatProjection = {
+      id: OWNER_NODE.id,
+      title: "Internal thread title",
+      parentId,
+      threadOf: parentId,
+      chatKind: "thread",
+      external: {
+        provider: "slack",
+        conversationId: "C-published",
+        title: "Published discussion",
+        url: "https://slack.com/archives/C-published/p123",
+      },
+      createdAt: 1,
+      updatedAt: 2,
+      userId,
+      ownedByViewer: false,
+      hostId,
+      isTitleEditedByUser: false,
+      docResident: null,
+      settings: null,
+      archivedAt: null,
+      pendingMove: false,
+    };
+    act(() => setChatProjectionsForTest([thread, parent]));
+  }
+
+  it("keeps a published copy from borrowing same-id thread facts from another host or owner", async () => {
+    const publishedNode = {
+      ...publishedCanvasChat(POOL_ID),
+      instanceId: "published-thread-authority",
+    };
+    transcriptQueryTestState.useRealChatSessionView = true;
+    openCanvasChat(publishedNode);
+    renderCanvas();
+    await advanceLegendListTime(0);
+    await screen.findByTestId("chat-tile");
+    setThreadAuthority("live-host-a", "u-1");
+    expect(screen.queryByTestId("courier-thread-header")).toBeNull();
+
+    act(() => setThreadAuthority(OWNER_NODE.hostId, "another-owner"));
+    expect(screen.queryByTestId("courier-thread-header")).toBeNull();
+
+    act(() => setThreadAuthority(OWNER_NODE.hostId, "u-1"));
+    const header = await screen.findByTestId("courier-thread-header");
+    expect(header.textContent).toContain("Published discussion");
+    expect(
+      within(header).getByRole("button", { name: "Open in Slack" }),
+    ).not.toBeNull();
+  });
+
+  it("withholds a published header when the legacy owner host is empty and the projected row has no host", async () => {
+    const publishedNode = {
+      ...publishedCanvasChat(POOL_ID),
+      instanceId: "published-thread-without-owner-host",
+      ownerHostId: "",
+    };
+    transcriptQueryTestState.useRealChatSessionView = true;
+    openCanvasChat(publishedNode);
+    renderCanvas();
+    await advanceLegendListTime(0);
+    await screen.findByTestId("chat-tile");
+    setThreadAuthority(null, "u-1");
+
+    expect(screen.queryByTestId("courier-thread-header")).toBeNull();
+  });
 
   it("reads the clicked owner on a cold off-switch, rejects the other row, and opens windows after reopening", async () => {
     createCanvasAuthority("dead");

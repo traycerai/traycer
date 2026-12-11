@@ -488,6 +488,8 @@ export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
  */
 export interface EpicRuntimeProjection
   extends EpicRecordsProjection, EpicRoomsProjection, EpicControlProjection {
+  /** Viewer generation whose full chat-record answer reached this worker. */
+  readonly externalFactsEpoch?: number | null;
   readonly poolTaskStatus:
     | "status-ready"
     | "failed"

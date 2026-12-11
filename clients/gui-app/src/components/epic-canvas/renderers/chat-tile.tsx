@@ -624,6 +624,7 @@ interface ChatTileProps {
 
 interface ChatTileSessionViewProps {
   readonly titleOwner?: ChatTitleOwner;
+  readonly taggedOwnerId?: string | undefined;
   readonly cloudChat?: CloudChatSummary;
   readonly ownerHostId?: string;
   readonly restingSandbox?: RestingChatSandbox;
@@ -658,6 +659,43 @@ interface ChatTileSessionViewProps {
    * synthesized loaded and never waits.
    */
   readonly preContent: ChatTilePreContentFrame | null;
+}
+
+function chatTileOwnerTag(node: EpicNodeRef): string | undefined {
+  return node.type === "chat" ? node.ownerUserId : undefined;
+}
+
+function ScopedCourierThreadHeader(props: {
+  readonly taskId: string;
+  readonly chatId: string;
+  readonly servingHostId: string;
+  readonly ownerHostId: string | undefined;
+  readonly ownerUserId: string | undefined;
+  readonly isLiveSession: boolean;
+  readonly hasMessages: boolean;
+  readonly tile: { readonly tabId: string; readonly instanceId: string };
+}) {
+  if (
+    !props.isLiveSession &&
+    (props.ownerHostId === undefined ||
+      props.ownerHostId.length === 0 ||
+      props.ownerUserId === undefined)
+  )
+    return null;
+  return (
+    <CourierThreadHeader
+      taskId={props.taskId}
+      chatId={props.chatId}
+      sessionHostId={
+        props.isLiveSession
+          ? props.servingHostId
+          : (props.ownerHostId ?? props.servingHostId)
+      }
+      ownerUserId={props.ownerUserId}
+      hasMessages={props.hasMessages}
+      tile={props.tile}
+    />
+  );
 }
 
 /**
@@ -1303,6 +1341,7 @@ function LiveChatTile(props: ChatTileProps) {
                 <ChatLoadAutofocusContext value={loadFocusHold.loadAutofocus}>
                   <ChatTileSessionView
                     titleOwner={titleOwner}
+                    taggedOwnerId={chatTileOwnerTag(node)}
                     handle={handle}
                     node={node}
                     viewTabId={viewTabId}
@@ -2653,10 +2692,13 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
               className="flex h-full min-h-0 flex-col"
               onPointerDownCapture={clearComposerHighlight}
             >
-              <CourierThreadHeader
+              <ScopedCourierThreadHeader
                 taskId={view.currentEpicId}
                 chatId={view.node.id}
-                sessionHostId={hostId}
+                servingHostId={hostId}
+                ownerHostId={props.ownerHostId}
+                ownerUserId={props.taggedOwnerId}
+                isLiveSession={props.isLiveSession}
                 hasMessages={hasMessages}
                 tile={threadTile}
               />

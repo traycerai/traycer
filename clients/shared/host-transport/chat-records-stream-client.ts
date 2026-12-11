@@ -2,12 +2,14 @@ import {
   hostChatRecordsSubscribeServerFrameSchemaV16,
   hostChatRecordsSubscribeServerFrameSchemaV17,
   hostChatRecordsSubscribeServerFrameSchemaV19,
+  hostChatRecordsSubscribeServerFrameSchemaV110,
   type ChatRecordRemovalReason,
   type ChatRecordSummaryStreamV16,
-  type ChatRecordSummaryStreamV19,
+  type ChatRecordSummaryStreamV110,
   type HostChatRecordsSubscribeServerFrameV16,
   type HostChatRecordsSubscribeServerFrameV17,
   type HostChatRecordsSubscribeServerFrameV19,
+  type HostChatRecordsSubscribeServerFrameV110,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list-revision";
@@ -51,12 +53,13 @@ export type ChatRecordDelta =
        *
        * `publicId` is required on the `@1.7` wire and absent below it, so the
        * key's presence says the frame stated it. The bot facts come from
-       * `@1.9`; on an older stream they are absent.
+       * `@1.9`; on an older stream they are absent. External conversation
+       * metadata first arrives on `@1.10`.
        */
       readonly record: ChatRecordSummaryStreamV16 &
         Partial<
           Pick<
-            ChatRecordSummaryStreamV19,
+            ChatRecordSummaryStreamV110,
             | "publicId"
             | "appearance"
             | "threadOf"
@@ -64,6 +67,7 @@ export type ChatRecordDelta =
             | "anchorAt"
             | "chatKind"
             | "oldHistory"
+            | "external"
           >
         >;
     }
@@ -114,7 +118,8 @@ type ParsedFrame =
       readonly data:
         | HostChatRecordsSubscribeServerFrameV16
         | HostChatRecordsSubscribeServerFrameV17
-        | HostChatRecordsSubscribeServerFrameV19;
+        | HostChatRecordsSubscribeServerFrameV19
+        | HostChatRecordsSubscribeServerFrameV110;
     }
   | { readonly success: false };
 
@@ -129,7 +134,7 @@ type ParsedFrame =
  * package, and `prepareStreamSubscribeRequest` declares `min(mine, theirs)` off
  * the registry with no reference to this file.
  */
-export const CHAT_RECORDS_STREAM_PARSED_MINOR_CEILING = 9;
+export const CHAT_RECORDS_STREAM_PARSED_MINOR_CEILING = 10;
 
 function parseNegotiatedFrame(
   negotiated: SchemaVersion | null,
@@ -151,7 +156,10 @@ function parseNegotiatedFrame(
   }
   // EXACT minors, never `>=`. An unsettled handshake (`null`) parses at
   // `@1.6`, the floor, which states no public id and no bot facts. `@1.9`
-  // adds the bot facts to the chat row.
+  // adds the bot facts; `@1.10` adds external conversation metadata.
+  if (negotiated !== null && negotiated.minor === 10) {
+    return hostChatRecordsSubscribeServerFrameSchemaV110.safeParse(envelope);
+  }
   if (negotiated !== null && negotiated.minor === 9) {
     return hostChatRecordsSubscribeServerFrameSchemaV19.safeParse(envelope);
   }

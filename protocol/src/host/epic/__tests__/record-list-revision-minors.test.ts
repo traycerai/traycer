@@ -1,15 +1,23 @@
 import { describe, expect, it } from "vitest";
 import {
+  epicListChatRecordsUpgradeV110ToV111,
+  epicListChatRecordsV110,
+  epicListChatRecordsV111,
   epicListChatRecordsUpgradeV17ToV18,
   epicListChatRecordsV17,
   epicListChatRecordsV18,
 } from "@traycer/protocol/host/epic/contracts";
 import {
+  chatRecordSummaryV110Schema,
+  chatRecordSummaryV111Schema,
   chatRecordSummaryV17Schema,
+  externalThreadOriginSchema,
   hostChatRecordsSubscribeServerFrameSchemaV16,
   hostChatRecordsSubscribeServerFrameSchemaV17,
   hostChatRecordsSubscribeV16,
   hostChatRecordsSubscribeV17,
+  listChatRecordsResponseV110Schema,
+  listChatRecordsResponseV111Schema,
   listChatRecordsResponseV17Schema,
   listChatRecordsResponseV18Schema,
 } from "@traycer/protocol/host/epic/chat-records";
@@ -153,12 +161,130 @@ describe("epic.listChatRecords@1.8 publicId", () => {
       minor: 8,
     });
     const line = hostRpcRegistry["epic.listChatRecords"][1];
-    expect(line.latestMinor).toBe(10);
+    expect(line.latestMinor).toBe(11);
     expect(line.versions[7]?.contract).toBe(epicListChatRecordsV17);
     expect(line.versions[8]?.contract).toBe(epicListChatRecordsV18);
     expect(line.versions[8]?.upgradeFromPreviousVersion).toBe(
       epicListChatRecordsUpgradeV17ToV18,
     );
+  });
+});
+
+describe("epic.listChatRecords@1.11 external thread metadata", () => {
+  const external = {
+    provider: "slack",
+    conversationId: "conversation-1",
+    title: "Release discussion",
+    url: "https://app.slack.com/archives/C123/p456",
+  } as const;
+  const threadRow = {
+    ...row,
+    publicId: null,
+    threadOf: "bot-chat-1",
+    chatKind: "thread",
+    external,
+  } as const;
+  const snapshot = {
+    kind: "snapshot" as const,
+    listStamp: stamp,
+    chats: [threadRow],
+    publicationRedirectRevision: null,
+  };
+
+  it("preserves public HTTPS metadata on @1.11 and strips only external on @1.10", () => {
+    expect(externalThreadOriginSchema.parse(external)).toEqual(external);
+    const current = listChatRecordsResponseV111Schema.parse(snapshot);
+    if (current.kind !== "snapshot") throw new Error("expected a snapshot");
+    expect(current.chats[0]).toEqual(threadRow);
+
+    const previous = listChatRecordsResponseV110Schema.parse(snapshot);
+    if (previous.kind !== "snapshot") throw new Error("expected a snapshot");
+    const { external: _external, ...legacyThreadRow } = threadRow;
+    expect(previous.chats).toEqual([legacyThreadRow]);
+    expect(previous.chats[0]?.threadOf).toBe("bot-chat-1");
+    expect(previous.chats[0]).not.toHaveProperty("external");
+    expect(previous.chats[0]).not.toHaveProperty("anchorMessageId");
+    expect(previous.chats[0]).not.toHaveProperty("anchorAt");
+  });
+
+  it("keeps external optional and registers the @1.11 list minor", () => {
+    const { external: _external, ...withoutExternal } = threadRow;
+    expect(chatRecordSummaryV111Schema.parse(withoutExternal)).toEqual(
+      withoutExternal,
+    );
+    expect(chatRecordSummaryV110Schema.parse(threadRow)).toEqual(
+      withoutExternal,
+    );
+
+    const line = hostRpcRegistry["epic.listChatRecords"][1];
+    expect(epicListChatRecordsV111.schemaVersion).toEqual({
+      major: 1,
+      minor: 11,
+    });
+    expect(line.latestMinor).toBe(11);
+    expect(line.versions[10]?.contract).toBe(epicListChatRecordsV110);
+    expect(line.versions[11]?.contract).toBe(epicListChatRecordsV111);
+    expect(line.versions[11]?.upgradeFromPreviousVersion).toBe(
+      epicListChatRecordsUpgradeV110ToV111,
+    );
+  });
+
+  it("accepts only credential-free HTTPS permalinks without query or fragment", () => {
+    for (const url of [
+      "https://user:pass@app.slack.com/archives/C123/p456",
+      "https://app.slack.com/archives/C123/p456?key=value",
+      "https://app.slack.com/archives/C123/p456#signature",
+    ]) {
+      expect(
+        externalThreadOriginSchema.safeParse({ ...external, url }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("accepts a webhook external origin whose URL is unavailable", () => {
+    const webhookExternal = {
+      ...external,
+      provider: "webhook",
+      url: null,
+    } as const;
+    const webhookRow = { ...threadRow, external: webhookExternal };
+
+    expect(externalThreadOriginSchema.parse(webhookExternal)).toEqual(
+      webhookExternal,
+    );
+    const response = listChatRecordsResponseV111Schema.parse({
+      ...snapshot,
+      chats: [webhookRow],
+    });
+    if (response.kind !== "snapshot") throw new Error("expected a snapshot");
+    expect(response.chats[0]?.external?.url).toBeNull();
+  });
+
+  it("requires external metadata to remain an unanchored thread of its bot", () => {
+    const { threadOf: _threadOf, ...withoutParent } = threadRow;
+    expect(
+      listChatRecordsResponseV111Schema.safeParse({
+        ...snapshot,
+        chats: [withoutParent],
+      }).success,
+    ).toBe(false);
+    for (const anchor of [{ anchorMessageId: "message-1" }, { anchorAt: 1 }]) {
+      expect(
+        listChatRecordsResponseV111Schema.safeParse({
+          ...snapshot,
+          chats: [{ ...threadRow, ...anchor }],
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("rejects external metadata on a non-thread chat kind", () => {
+    expect(
+      listChatRecordsResponseV111Schema.safeParse({
+        ...snapshot,
+        chats: [{ ...threadRow, chatKind: "bot" }],
+      }).success,
+    ).toBe(false);
   });
 });
 
@@ -208,7 +334,7 @@ describe("host.chatRecords.subscribe@1.7 publicId", () => {
     expect(Object.hasOwn(v16.record, "publicId")).toBe(false);
     expect(v16.record.pendingMove).toBe(true);
     const line = hostStreamRpcRegistry["host.chatRecords.subscribe"][1];
-    expect(line.latestMinor).toBe(9);
+    expect(line.latestMinor).toBe(10);
     expect(line.versions[6]?.contract).toBe(hostChatRecordsSubscribeV16);
     expect(line.versions[7]?.contract).toBe(hostChatRecordsSubscribeV17);
   });

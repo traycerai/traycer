@@ -508,8 +508,8 @@ export function createEpicSessionHandle(
         awarenessOut: (docKey, frame, localClientId, docGuid) => {
           runtimeWorker.awarenessOut(docKey, frame, localClientId, docGuid);
         },
-        currentUser: (nextUserId) => {
-          runtimeWorker.currentUser(nextUserId);
+        currentUser: (nextUserId, viewerEpoch) => {
+          runtimeWorker.currentUser(nextUserId, viewerEpoch);
         },
         detach: () => {
           runtimeWorker.detach();
