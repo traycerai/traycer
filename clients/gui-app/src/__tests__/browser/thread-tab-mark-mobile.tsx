@@ -106,10 +106,24 @@ const CHATS: ReadonlyArray<ChatProjection> = [
     chatKind: "thread",
     threadOf: "bot",
   }),
+  // An archived chat that states no kind, kept by a team computer: a
+  // conversation by that alone, which the open-tabs menu lists beside the
+  // task's tabs wearing its mascot.
+  chat("bot-legacy", "Legacy bot", {
+    archivedAt: NOW - 1_000,
+    userId: "env_team",
+    hostId: "host-team",
+  }),
 ];
 
 function chatTile(id: string, name: string): EpicCanvasTileRef {
-  return { id, instanceId: id, type: "chat", name, hostId: HOST_ID };
+  return {
+    id,
+    instanceId: id,
+    type: "chat",
+    name,
+    hostId: id === "bot-legacy" ? "host-team" : HOST_ID,
+  };
 }
 
 const PUBLISHED: EpicCanvasTileRef = {
@@ -130,6 +144,7 @@ const TILES: ReadonlyArray<EpicCanvasTileRef> = [
   chatTile("thread-archived", "Archived thread"),
   chatTile("thread-orphan", "Orphan thread"),
   chatTile("thread-legacy", "Legacy thread"),
+  chatTile("bot-legacy", "Legacy bot"),
   PUBLISHED,
 ];
 
