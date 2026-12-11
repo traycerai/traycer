@@ -1,5 +1,4 @@
 import { loggableIpcError } from "./desktop-state-fault";
-import type { AccountCacheAuthority } from "../auth/account-caches";
 import { type SandboxSetupBuildCalls } from "./sandbox-setup-builds";
 import type { HostOwnershipResult } from "../host-client/host-ownership";
 import type { EnvironmentTransport } from "../environment/environment-cloud";
@@ -799,11 +798,6 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
   readonly deviceFlow: IDeviceFlowHost;
 
   readonly secureStorage: ISecureStorage;
-  /**
-   * The desktop main process's authority over account caches, or `null` in a
-   * shell whose caches have one lifetime for the device.
-   */
-  readonly accountCaches: AccountCacheAuthority | null;
   readonly notifications: INotificationHost;
   readonly tray: ITrayState;
   readonly workspaceFolders: IWorkspaceFoldersHost;
