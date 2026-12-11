@@ -162,7 +162,7 @@ describe("direct saves hand over", () => {
   it("MCP save waits for authn and then for the host", async () => {
     const { answerWrite, answerHost, hostSent, request } = holdAnswers();
     const { result } = renderHook(
-      () => useConfigurationMcpServerSave(() => ({ kind: "none" })),
+      () => useConfigurationMcpServerSave(() => ({ kind: "none" }), false),
       { wrapper },
     );
     const save = mcpServerSave(
@@ -198,6 +198,7 @@ describe("direct saves hand over", () => {
       outcome: "forbidden",
       reason: null,
       serverId: null,
+      enableOutcome: null,
     });
   });
 
@@ -209,7 +210,7 @@ describe("direct saves hand over", () => {
       const { result } = renderHook(
         () => ({
           undo: useEnvironmentUndoMutation(),
-          mcp: useConfigurationMcpServerSave(() => ({ kind: "none" })),
+          mcp: useConfigurationMcpServerSave(() => ({ kind: "none" }), false),
         }),
         { wrapper },
       );

@@ -15,10 +15,6 @@ import {
 import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
 import type { NotificationShowOutcome } from "@traycer-clients/shared/platform/runner-host";
 
-vi.mock("next-themes", () => ({
-  useTheme: () => ({ theme: "dark" }),
-}));
-
 const NOTIFICATION: MergedNotificationRow = {
   feedId: "host:n-1",
   source: "host",

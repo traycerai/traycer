@@ -284,9 +284,7 @@ function ReportOnlyEpicUsageContent(props: EpicUsageContentProps): ReactNode {
     membershipKey: null,
   });
   const summary =
-    query.isError || query.isFetching || query.data?.coverage === "unavailable"
-      ? null
-      : (query.data ?? null);
+    query.isError || query.isFetching ? null : (query.data ?? null);
   return (
     <EpicUsageContentBody
       {...props}
@@ -316,10 +314,7 @@ function TaskAwareEpicUsageContent(props: EpicUsageContentProps): ReactNode {
     membershipKey,
   });
   const summary =
-    membershipFresh &&
-    !query.isError &&
-    !query.isFetching &&
-    query.data?.coverage !== "unavailable"
+    membershipFresh && !query.isError && !query.isFetching
       ? (query.data ?? null)
       : null;
   return (
@@ -363,17 +358,7 @@ function EpicUsageContentBody(
             loading={props.reportLoading}
             model={props.query.isError ? null : (props.query.data ?? null)}
             canSelect={props.onOverview !== null}
-            {...(props.taskData === null
-              ? {}
-              : {
-                  taskRows:
-                    props.taskData.membershipResolved &&
-                    props.taskData.listAvailable
-                      ? props.taskData.taskRows
-                      : null,
-                  taskHosts: props.taskData.hosts,
-                  sandboxRows: props.taskData.rows,
-                })}
+            {...taskSandboxOverviewRows(props.taskData)}
           />
           <EpicUsageDialogBody
             hostId={props.hostId}
@@ -398,13 +383,35 @@ function EpicUsageContentBody(
             props.windowDays,
             props.timezone,
           )}
-          lifetimeAwakeMinutes={
-            props.summary?.sandboxes.find((row) => row.sandboxId === id)
-              ?.lifetimeAwakeMinutes ?? null
-          }
+          lifetimeAwakeMinutes={selectedLifetimeAwake(props.summary, id)}
         />
       )}
     </div>
+  );
+}
+
+function taskSandboxOverviewRows(taskData: TaskSandboxRows | null): {
+  readonly taskRows?: readonly SandboxSummary[] | null;
+  readonly taskHosts?: TaskSandboxRows["hosts"];
+  readonly sandboxRows?: readonly SandboxSummary[];
+} {
+  if (taskData === null) return {};
+  const listKnown = taskData.membershipResolved && taskData.listAvailable;
+  return {
+    taskRows: listKnown ? taskData.taskRows : null,
+    taskHosts: taskData.hosts,
+    sandboxRows: taskData.listAvailable ? taskData.rows : undefined,
+  };
+}
+
+function selectedLifetimeAwake(
+  summary: HostSandboxUsageSummaryResponse | null,
+  sandboxId: string,
+): number | null {
+  if (summary === null || summary.coverage === "unavailable") return null;
+  return (
+    summary.sandboxes.find((row) => row.sandboxId === sandboxId)
+      ?.lifetimeAwakeMinutes ?? null
   );
 }
 

@@ -135,7 +135,7 @@ describe("Layout section placement and digit reassignment", () => {
     );
     expect(environment.map((section) => section.label)).toEqual([
       "Providers",
-      "MCP servers",
+      "Connectors",
       "Skills",
       "Permissions",
       "Memories",

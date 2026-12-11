@@ -1,16 +1,17 @@
 /**
- * In-document search for the rendered Word document, painted with the CSS
- * Custom Highlight API (the same mechanism as `lib/find-engine`, with
- * per-viewer highlight ownership so searches never repaint each other).
+ * In-document search for shadow-DOM document viewers (Word and PowerPoint),
+ * painted with the CSS Custom Highlight API (the same mechanism as
+ * `lib/find-engine`, with per-viewer highlight ownership so searches never
+ * repaint each other).
  *
- * Unlike `FindEngine`, matches may SPAN text nodes. Word splits a paragraph
- * into runs at every formatting or revision boundary - "Hel" + "lo world"
- * is an ordinary paragraph, not an edge case - and docx-preview renders each
- * run as its own `<span>`, so a per-node search would miss most phrases.
- * The engine flattens each block's text nodes into one string, searches
- * that, and maps hits back onto the nodes they cover. Blocks (paragraphs,
- * table cells) are separated by a newline so a phrase never matches across
- * a paragraph boundary.
+ * Unlike `FindEngine`, matches may SPAN text nodes. Office documents split a
+ * paragraph into runs at every formatting or revision boundary - "Hel" +
+ * "lo world" is an ordinary paragraph, not an edge case - and both renderers
+ * emit each run as its own `<span>`, so a per-node search would miss most
+ * phrases. The engine flattens each block's text nodes into one string,
+ * searches that, and maps hits back onto the nodes they cover. Blocks
+ * (paragraphs, table cells) are separated by a newline so a phrase never
+ * matches across a paragraph boundary.
  */
 import { findTextMatches } from "@/lib/find-engine/find-text";
 import { RangeHighlighter } from "@/lib/find-engine/range-highlighter";
@@ -18,7 +19,7 @@ import { RangeHighlighter } from "@/lib/find-engine/range-highlighter";
 /** Selector for the elements whose text is searched as one unit. */
 const BLOCK_SELECTOR = "p, td, th, li, h1, h2, h3, h4, h5, h6";
 
-export interface DocxFindResult {
+export interface ShadowDocumentFindResult {
   readonly current: number;
   readonly total: number;
 }
@@ -47,15 +48,17 @@ function flattenText(root: Node): FlattenedText {
   const parts: string[] = [];
   const segments: TextSegment[] = [];
   let offset = 0;
+  let hasPreviousBlock = false;
   let previousBlock: Element | null = null;
   let node = walker.nextNode();
   while (node !== null) {
     const textNode = node as Text;
     const block = textNode.parentElement?.closest(BLOCK_SELECTOR) ?? null;
-    if (previousBlock !== null && block !== previousBlock) {
+    if (hasPreviousBlock && block !== previousBlock) {
       parts.push("\n");
       offset += 1;
     }
+    hasPreviousBlock = true;
     previousBlock = block;
     segments.push({ node: textNode, start: offset });
     parts.push(textNode.data);
@@ -96,7 +99,7 @@ function rangeFor(
   return range;
 }
 
-export class DocxFindEngine {
+export class ShadowDocumentFindEngine {
   private readonly root: HTMLElement;
   private ranges: Range[] = [];
   private activeIndex = 0;
@@ -137,7 +140,7 @@ export class DocxFindEngine {
     this.paint();
   }
 
-  result(): DocxFindResult | null {
+  result(): ShadowDocumentFindResult | null {
     if (this.ranges.length === 0) return null;
     return { current: this.activeIndex + 1, total: this.ranges.length };
   }
