@@ -10,7 +10,7 @@ import {
   CHAT_POWERS_ROW_LINE,
   SET_ASIDE_REPORT_CONTEXT,
 } from "@/lib/bots-in-tasks/chat-powers";
-import { useChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
+import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { cloudChatLastActiveAt } from "@/lib/chats/unified-chat-list";
 import { displayTitle } from "@/lib/display-title";
 import { useSampledNow } from "@/lib/relative-time";
@@ -269,7 +269,7 @@ function AgentRow(props: {
   const { agent } = props;
   const { chat } = agent;
   const title = displayTitle(chat.title, "agent");
-  const powers = useChatPowers(chat.id, chat.hostId);
+  const powers = useChatRowPowers(chat.id, chat.hostId);
   const inFront = useInFrontOnCanvas([chat.id]);
   // Set aside: it does not open, and Report is all it offers, as a thread's
   // row in the Threads tab.
