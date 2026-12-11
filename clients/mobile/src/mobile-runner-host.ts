@@ -104,7 +104,10 @@ import {
   relayFleetRoute,
   type HostListFetchResult,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
-import { applyHostKeyPinsGuarded } from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  applyHostKeyPinsGuarded,
+  isHostKeyRowAdmitted,
+} from "@traycer-clients/shared/host-client/host-key-pin";
 import {
   updateHostVersionPolicyViaHttp,
   type UpdateHostVersionPolicyFetchResult,
@@ -276,13 +279,29 @@ export interface FleetHostRow {
   readonly route: HostFleetRoute;
 }
 
+type RegistryFleetHostRow = FleetHostRow & {
+  readonly hostKey?: {
+    readonly publicKey: string;
+    readonly pqPublicKey: string | null;
+  };
+};
+
+type MobileFleetRead = {
+  readonly rows: readonly RegistryFleetHostRow[];
+  readonly registryHostIds: readonly string[] | null;
+};
+
 /** The fleet rows one registry listing describes. */
 function fleetRowsOfListing(
   response: HostListResponse,
-): readonly FleetHostRow[] {
+): readonly RegistryFleetHostRow[] {
   const nowMs = Date.now();
   return response.hosts.map((host) => ({
     hostId: host.hostId,
+    hostKey: {
+      publicKey: host.publicKey,
+      pqPublicKey: host.pqPublicKey ?? null,
+    },
     sandbox: host.kind === "sandbox",
     teamOwned: host.owner?.kind === "team",
     route: relayFleetRoute(
@@ -561,6 +580,10 @@ export class MobileRunnerHost implements IRunnerHost {
    * takes its acknowledgement with it; see `fleetHoldsListing`.
    */
   private readonly adoptedListings = new WeakMap<HostListResponse, number>();
+  private readonly listingRegistryHostIds = new WeakMap<
+    HostListResponse,
+    readonly string[]
+  >();
   /**
    * The in-window selection authority (the "shell with no main process"
    * binding the contract names): the SAME engine desktop mounts in Electron
@@ -745,9 +768,9 @@ export class MobileRunnerHost implements IRunnerHost {
   async refreshHostFleet(): Promise<FleetRefreshOutcome> {
     const identity = this.selectionIdentity.current();
     const read = this.startFleetRead();
-    let rows: readonly FleetHostRow[] | null;
+    let fleetRead: MobileFleetRead | null;
     try {
-      rows = await this.resolveFleetHostIds();
+      fleetRead = await this.resolveFleetHostIds();
     } catch {
       if (this.selectionIdentity.current().generation !== identity.generation)
         return { kind: "superseded" };
@@ -756,10 +779,15 @@ export class MobileRunnerHost implements IRunnerHost {
     if (this.selectionIdentity.current().generation !== identity.generation) {
       return { kind: "superseded" };
     }
-    if (rows === null) {
+    if (fleetRead === null) {
       return { kind: "unavailable" };
     }
-    this.publishFleetRead(read, identity.generation, rows);
+    this.publishFleetRead(
+      read,
+      identity.generation,
+      fleetRead.rows,
+      fleetRead.registryHostIds,
+    );
     return { kind: "published" };
   }
 
@@ -778,25 +806,47 @@ export class MobileRunnerHost implements IRunnerHost {
   private publishFleetRead(
     read: number,
     generation: number,
-    rows: readonly FleetHostRow[],
+    rows: readonly RegistryFleetHostRow[],
+    registryHostIds: readonly string[] | null,
   ): void {
     if (read < this.newestPublishedFleetRead) return;
     this.newestPublishedFleetRead = read;
-    const hosts = rows.map((row) => ({
-      hostId: row.hostId,
-      kind: row.sandbox ? ("sandbox" as const) : ("remote" as const),
-      teamOwned: row.teamOwned,
-      route: row.route,
-    }));
+    const hosts = rows
+      .filter(
+        (row) =>
+          row.hostKey === undefined ||
+          isHostKeyRowAdmitted(
+            row.hostId,
+            row.hostKey.publicKey,
+            row.hostKey.pqPublicKey,
+          ),
+      )
+      .map((row) => ({
+        hostId: row.hostId,
+        kind: row.sandbox ? ("sandbox" as const) : ("remote" as const),
+        teamOwned: row.teamOwned,
+        route: row.route,
+      }));
     const current = this.selectionFleet.snapshot();
+    const registryIds =
+      registryHostIds === null ? null : [...new Set(registryHostIds)].sort();
+    const sameRegistry =
+      registryIds === null
+        ? current.registryComplete === false
+        : current.registryComplete === true &&
+          current.registryHostIds?.length === registryIds.length &&
+          registryIds.every(
+            (hostId, index) => current.registryHostIds?.[index] === hostId,
+          );
     if (
       current.identityGeneration === generation &&
       current.localHostId === null &&
-      sameFleetHosts(current.hosts, hosts)
+      sameFleetHosts(current.hosts, hosts) &&
+      sameRegistry
     ) {
       return;
     }
-    this.selectionFleet.publish(generation, null, hosts);
+    this.selectionFleet.publishRegistry(generation, null, hosts, registryIds);
   }
 
   /**
@@ -811,23 +861,27 @@ export class MobileRunnerHost implements IRunnerHost {
     return null;
   }
 
-  private async resolveFleetHostIds(): Promise<readonly FleetHostRow[] | null> {
+  private async resolveFleetHostIds(): Promise<MobileFleetRead | null> {
     if (this.fleetHostIds !== null) {
       // The dev entry's discovery: its loopback host plus the registry's.
-      return this.fleetHostIds(await this.tokenStore.get());
+      const rows = await this.fleetHostIds(await this.tokenStore.get());
+      return rows === null ? null : { rows, registryHostIds: null };
     }
     const identity = this.selectionIdentity.current();
     const stored = await this.tokenStore.get();
     if (stored === null) {
       // Signed out is an answer, not a failure: an empty fleet is what lets
       // the engine retire a previous account's derivation.
-      return [];
+      return { rows: [], registryHostIds: null };
     }
     const result = await this.readAcceptedListing(stored.token, identity);
     if (result.kind !== "ok") {
       return null;
     }
-    return fleetRowsOfListing(result.response);
+    return {
+      rows: fleetRowsOfListing(result.response),
+      registryHostIds: this.listingRegistryHostIds.get(result.response) ?? null,
+    };
   }
 
   beginAuthAttempt(): void {
@@ -908,10 +962,12 @@ export class MobileRunnerHost implements IRunnerHost {
     if (!isCurrent()) return { kind: "network-error" };
     admitted.notify();
     if (!isCurrent()) return { kind: "network-error" };
-    return {
-      kind: "ok",
-      response: { ...result.response, hosts: admitted.hosts },
-    };
+    const response = { ...result.response, hosts: admitted.hosts };
+    this.listingRegistryHostIds.set(
+      response,
+      result.response.hosts.map((host) => host.hostId),
+    );
+    return { kind: "ok", response };
   }
 
   /**
@@ -945,11 +1001,22 @@ export class MobileRunnerHost implements IRunnerHost {
       read,
       identity.generation,
       fleetRowsOfListing(response),
+      this.listingRegistryHostIds.get(response) ?? null,
     );
     // Recorded whether the rows published, matched the fleet, or lost to a
     // later read that already published: in each case the authority holds
     // this identity's fleet at least as new as this listing.
-    this.adoptedListings.set(response, identity.generation);
+    if (
+      response.hosts.every((host) =>
+        isHostKeyRowAdmitted(
+          host.hostId,
+          host.publicKey,
+          host.pqPublicKey ?? null,
+        ),
+      )
+    ) {
+      this.adoptedListings.set(response, identity.generation);
+    }
   }
 
   /**

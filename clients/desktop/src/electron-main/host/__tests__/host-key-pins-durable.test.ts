@@ -18,7 +18,17 @@ import {
 } from "../host-key-pins";
 
 const electronState = vi.hoisted(() => ({ userDataPath: "" }));
-const writeFault = vi.hoisted(() => ({ failOnce: false }));
+const writeFault = vi.hoisted(() => ({
+  failOnce: false,
+  failSync: false,
+  writes: 0,
+  completedSyncs: 0,
+}));
+const installedStore = vi.hoisted(() => ({
+  current: null as
+    | import("@traycer-clients/shared/host-client/host-key-pin").HostKeyPinStore
+    | null,
+}));
 const logger = vi.hoisted(() => ({
   info: vi.fn(),
   warn: vi.fn(),
@@ -34,6 +44,25 @@ vi.mock("../../app/logger", () => ({
   describeLogError: (error: unknown) => String(error),
 }));
 
+vi.mock(
+  "@traycer-clients/shared/host-client/host-key-pin",
+  async (importOriginal) => {
+    const original =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/host-client/host-key-pin")
+      >();
+    return {
+      ...original,
+      installHostKeyPinStore: (
+        pinning: Parameters<typeof original.installHostKeyPinStore>[0],
+      ) => {
+        installedStore.current = pinning.store;
+        original.installHostKeyPinStore(pinning);
+      },
+    };
+  },
+);
+
 vi.mock("../../app/durable-file-write", async (importOriginal) => {
   const original =
     await importOriginal<typeof import("../../app/durable-file-write")>();
@@ -42,11 +71,18 @@ vi.mock("../../app/durable-file-write", async (importOriginal) => {
     writeFileDurably: async (
       ...args: Parameters<typeof original.writeFileDurably>
     ) => {
+      writeFault.writes += 1;
       if (writeFault.failOnce) {
         writeFault.failOnce = false;
         throw new Error("injected first write failure");
       }
       return original.writeFileDurably(...args);
+    },
+    syncDirectory: async (path: string) => {
+      if (writeFault.failSync)
+        throw new Error("injected directory sync failure");
+      await original.syncDirectory(path);
+      writeFault.completedSyncs += 1;
     },
   };
 });
@@ -81,6 +117,9 @@ beforeEach(() => {
   logger.warn.mockClear();
   logger.error.mockClear();
   writeFault.failOnce = false;
+  writeFault.failSync = false;
+  writeFault.writes = 0;
+  writeFault.completedSyncs = 0;
   installDesktopHostKeyPins();
 });
 
@@ -91,6 +130,30 @@ afterEach(() => {
 });
 
 describe("desktop host key pins with the real JSON file store", () => {
+  it.each(["static", "pq"] as const)(
+    "retries a failed directory sync for an incumbent %s pin without rewriting",
+    async (kind) => {
+      const store = installedStore.current;
+      if (store === null) throw new Error("pin store was not installed");
+      const hostId = "sync-host";
+      const staticKey = staticKeyHex("sync-host-s");
+      const pqKey = pqKeyWire("sync-host-k");
+      if (kind === "pq") await store.pin(hostId, staticKey);
+      const pin = () =>
+        kind === "static"
+          ? store.pin(hostId, staticKey)
+          : store.pinPq(hostId, staticKey, pqKey);
+      writeFault.failSync = true;
+      await expect(pin()).rejects.toThrow("injected directory sync failure");
+      const writesAfterRename = writeFault.writes;
+      await expect(pin()).rejects.toThrow("injected directory sync failure");
+      expect(writeFault.writes).toBe(writesAfterRename);
+      writeFault.failSync = false;
+      await expect(pin()).resolves.toBe(kind === "static" ? staticKey : pqKey);
+      await expect(pin()).resolves.toBe(kind === "static" ? staticKey : pqKey);
+      expect(writeFault.writes).toBe(writesAfterRename);
+    },
+  );
   it("retries a failed first save when the pin file did not exist", async () => {
     const row = hostRow(null);
     writeFault.failOnce = true;
@@ -115,9 +178,10 @@ describe("desktop host key pins with the real JSON file store", () => {
     expect(first.map((row) => row.pqPublicKey)).toEqual([key]);
 
     const filePath = join(directoryPath, "host-key-pins.json");
-    await vi.waitFor(() => {
-      expect(readFileSync(filePath, "utf8")).toContain(key);
-    });
+    // S and K are separate saves; the second completes only after the real
+    // parent-directory sync, not merely after the renamed file is visible.
+    await vi.waitFor(() => expect(logger.info).toHaveBeenCalledTimes(2));
+    expect(writeFault.completedSyncs).toBe(2);
     const saved = JSON.parse(readFileSync(filePath, "utf8")) as {
       pins: Record<string, string>;
       pqPins: Record<string, { publicKey: string }>;

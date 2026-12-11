@@ -33,7 +33,11 @@ import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { MobileSandboxArtifacts } from "../src/sandbox-artifacts-plugin";
 import { deleteConfigurationMcpServer } from "@traycer-clients/shared/environment/configuration-settings";
-import { clearHostKeyPinStore } from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  applyHostPqKeySignal,
+  clearHostKeyPinStore,
+  observeHostPqKeySignals,
+} from "@traycer-clients/shared/host-client/host-key-pin";
 import {
   pqKeyWire,
   staticKeyHex,
@@ -1936,6 +1940,148 @@ describe("MobileRunnerHost", () => {
     await expect(older).resolves.toEqual({ kind: "published" });
 
     expect(fleetRoutes(host)).toEqual([["a-host", "relay"]]);
+  });
+
+  const PREFERRED_KEY = "traycer.mobile.preferred-host.user-1";
+
+  describe("a host turned away for its K", () => {
+    afterEach(() => {
+      clearHostKeyPinStore();
+      window.localStorage.removeItem(PREFERRED_KEY);
+    });
+
+    it("stays preferred while a listing withholds its row, and is cleared once one omits it", async () => {
+      window.localStorage.setItem(PREFERRED_KEY, "preferred-host");
+      const preferred: HostListItem = {
+        ...registryRow("preferred-host", "connectable", null),
+        publicKey: staticKeyHex("mobile-preferred"),
+        pqPublicKey: pqKeyWire("mobile-preferred"),
+      };
+      const other = registryRow("a-host", "connectable", null);
+      const { host, setRegistry } = await signedInOverRegistry([
+        preferred,
+        other,
+      ]);
+      expect(window.localStorage.getItem(PREFERRED_KEY)).toBe("preferred-host");
+
+      // Registered, but listed without the K this process holds: not absent.
+      setRegistry([{ ...preferred, pqPublicKey: null }, other]);
+      await host.refreshHostFleet();
+
+      expect(fleetRoutes(host)).toEqual([["a-host", "relay"]]);
+      expect(window.localStorage.getItem(PREFERRED_KEY)).toBe("preferred-host");
+
+      setRegistry([other]);
+      await host.refreshHostFleet();
+
+      expect(window.localStorage.getItem(PREFERRED_KEY)).toBeNull();
+    });
+
+    it.each(["conflict", "held"] as const)(
+      "listRegisteredHosts does not publish a host that a %s signal turns away while the stored credential is re-read",
+      async (kind) => {
+        const turnedAway = staticKeyHex("mobile-turned-away");
+        const row = (connectivity: HostConnectivity): HostListItem => ({
+          ...registryRow("b-host", connectivity, null),
+          publicKey: turnedAway,
+          // A held K turns a keyless row away; a conflict, a keyed one too.
+          pqPublicKey: kind === "held" ? null : pqKeyWire("mobile-turned-away"),
+        });
+        const { host, setRegistry } = await signedInOverRegistry([
+          registryRow("a-host", "offline", null),
+        ]);
+        setRegistry([
+          registryRow("a-host", "connectable", null),
+          row("unknown"),
+        ]);
+        const stored = await host.tokenStore.get();
+        const reread = Promise.withResolvers<StoredCredentials | null>();
+        const get = vi
+          .spyOn(host.tokenStore, "get")
+          .mockResolvedValueOnce(stored)
+          .mockReturnValueOnce(reread.promise);
+
+        const listing = host.listRegisteredHosts("access-token");
+        // The listing is admitted; its adoption waits on the credential.
+        await vi.waitFor(() => {
+          expect(get).toHaveBeenCalledTimes(2);
+        });
+        const identity = { hostId: "b-host", publicKey: turnedAway };
+        applyHostPqKeySignal(
+          kind === "conflict"
+            ? { kind, ...identity }
+            : {
+                kind,
+                ...identity,
+                pqPublicKey: pqKeyWire("mobile-turned-away"),
+              },
+        );
+        reread.resolve(stored);
+        await listing;
+
+        expect(fleetRoutes(host)).toEqual([["a-host", "relay"]]);
+      },
+    );
+
+    /*
+     * The refresh path has no seam between its admitted listing and its publish,
+     * only microtask turns. The fence is landed a counted number of turns after
+     * admission, for every count across that gap, and judged by what is published
+     * once it has landed. A count past the publish proves nothing either way.
+     */
+    it.each([0, 1, 2, 3, 4, 5, 6, 7, 8])(
+      "refreshHostFleet publishes no host fenced %i turns after its listing was admitted",
+      async (turns) => {
+        const fencedKey = staticKeyHex("mobile-fenced");
+        const { host, setRegistry } = await signedInOverRegistry([
+          registryRow("a-host", "offline", null),
+        ]);
+        setRegistry([
+          registryRow("a-host", "connectable", null),
+          { ...registryRow("b-host", "unknown", null), publicKey: fencedKey },
+          // Admitted last: the first sight of its K marks the end of admission.
+          {
+            ...registryRow("c-host", "unknown", null),
+            publicKey: staticKeyHex("mobile-last"),
+            pqPublicKey: pqKeyWire("mobile-last"),
+          },
+        ]);
+        let fenced = false;
+        const landed = Promise.withResolvers<void>();
+        const publishedFenced: string[] = [];
+        const published = host.selectionFleet.onChanged((snapshot) => {
+          if (!fenced) return;
+          publishedFenced.push(...snapshot.hosts.map((entry) => entry.hostId));
+        });
+        const fence = (remaining: number): void => {
+          if (remaining > 0) {
+            queueMicrotask(() => fence(remaining - 1));
+            return;
+          }
+          fenced = true;
+          applyHostPqKeySignal({
+            kind: "conflict",
+            hostId: "b-host",
+            publicKey: fencedKey,
+          });
+          landed.resolve();
+        };
+        const stop = observeHostPqKeySignals((signal) => {
+          if (signal.hostId === "c-host") fence(turns);
+        });
+
+        try {
+          await host.refreshHostFleet();
+          // A long count lands after the refresh has already resolved.
+          await landed.promise;
+
+          expect(publishedFenced).not.toContain("b-host");
+        } finally {
+          stop();
+          published.dispose();
+        }
+      },
+    );
   });
 
   it("listRegisteredHosts publishes nothing for a listing that matches the fleet", async () => {

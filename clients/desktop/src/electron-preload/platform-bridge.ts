@@ -1,4 +1,3 @@
-import type { HostPqKeySignal } from "@traycer-clients/shared/host-client/host-key-pin";
 import { invokeRunnerHost } from "./runner-host-invoke";
 import type { WindowCaptureRect } from "../ipc-contracts/window-capture-types";
 import {
@@ -15,6 +14,7 @@ import type {
   LogLevel,
   LogLevelScope,
   HostKeyPinMismatch,
+  HostPqKeySignal,
   LogLevelsSnapshot,
   PendingCertificateError,
   ProcessMetricsSnapshot,

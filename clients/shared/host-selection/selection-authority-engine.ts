@@ -2150,6 +2150,14 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     ) {
       return false;
     }
+    // A registered host can be withheld from routing by key admission. That
+    // is not evidence that it was deregistered.
+    if (
+      this.fleet.registryHostIds?.includes(preferredHostId) === true &&
+      !this.fleet.hosts.some((entry) => entry.hostId === preferredHostId)
+    ) {
+      return false;
+    }
     this.preferredHostId = null;
     this.options.preferredStore.save(this.identityKey, null);
     return true;
@@ -3240,14 +3248,19 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   private selectionFleetMembership(): {
     fleetMembership?: SelectionFleetMembership;
   } {
-    const { registryComplete, hosts } = this.fleet;
+    const { registryComplete, registryHostIds, hosts } = this.fleet;
     return registryComplete === undefined
       ? {}
       : {
           fleetMembership: {
             accountId: this.identityKey,
             complete: registryComplete,
-            hostIds: hosts.map(({ hostId }) => hostId).sort(),
+            hostIds: [
+              ...new Set([
+                ...hosts.map(({ hostId }) => hostId),
+                ...(registryHostIds ?? []),
+              ]),
+            ].sort(),
           },
         };
   }

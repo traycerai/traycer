@@ -226,6 +226,7 @@ vi.mock("../../app/json-file-store", () => ({
       storeState.payload = { pins: { ...payload.pins } };
       return Promise.resolve();
     },
+    syncPendingStrict: () => Promise.resolve(),
     // `save` swallows a persist failure; `saveStrict` is the one the pin
     // store must use, so the fake distinguishes them.
     saveStrict: (payload: {
@@ -806,6 +807,10 @@ describe("desktop host post-quantum key pins", () => {
     await saveSettled(1);
     expect(surfaced).toEqual([]);
     expect(storeState.payload.pqPins).toBeUndefined();
+    expect(storeState.rawFile).toEqual({
+      pins: { "host-1": "pk-S2" },
+      pqPins: { "host-1": remembered("pk-S1", pqKeyWire("pq-UNDER-S1")) },
+    });
 
     // Nothing from the failed attempt was kept: the retry still sees the old
     // entry as another S's, replaces it, and persists.

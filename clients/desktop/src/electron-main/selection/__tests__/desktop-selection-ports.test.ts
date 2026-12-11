@@ -9,7 +9,18 @@ import type {
   HostFleetSnapshot,
   SelectionSubscription,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
-import type { AuthorityLog } from "@traycer-clients/shared/host-selection/selection-authority-engine";
+import { fleetConfirmsHostAbsent } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import {
+  createIncrementingIncarnationIds,
+  SelectionAuthorityEngineImpl,
+  type AuthorityLog,
+} from "@traycer-clients/shared/host-selection/selection-authority-engine";
+import {
+  inertLocalHostOutageSignal,
+  InMemoryPreferredHostStore,
+  unavailableLocalHostEnsurePort,
+} from "@traycer-clients/shared/host-selection/in-process-selection-authority";
+import { createFakeAuthorityClock } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
 import type { HostListFetchResult } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type {
   HostConnectivity,
@@ -3102,6 +3113,84 @@ describe("DesktopHostFleetSource projects a held K onto retained rows only", () 
         .hosts.map((entry) => entry.hostId)
         .sort(),
     ).toEqual(["keyless-host", "local-host", "pushed-host"]);
+    fleet.dispose();
+  });
+});
+
+describe("a preferred host whose row is withheld for its K", () => {
+  afterEach(() => {
+    clearHostKeyPinStore();
+  });
+
+  it("stays preferred while a listing withholds its row, and is cleared once one omits it", async () => {
+    const dir = await makeTempDir();
+    const authSession = new DesktopAuthSession();
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    const host = new FakeHostLifecycle();
+    host.identityEnrollmentFile = await writeEnrollment(dir, "local-host");
+    const keyed: HostListItem = {
+      ...buildHostListItem("preferred-host"),
+      publicKey: staticKeyHex("preferred-host"),
+      pqPublicKey: pqKeyWire("preferred-host"),
+    };
+    const other = buildHostListItem("other-host");
+    let rows: HostListItem[] = [keyed, other];
+    const identity = new FakeIdentitySource("user-a", 0);
+    const fleet = buildFleetSource({
+      identity,
+      authSession,
+      host,
+      listRegisteredHosts: async () => ({
+        kind: "ok",
+        response: { hosts: rows },
+      }),
+    });
+    const preferredStore = new InMemoryPreferredHostStore();
+    preferredStore.save("user-a", "preferred-host");
+    const engine = new SelectionAuthorityEngineImpl({
+      fleet,
+      identity,
+      localHostEnsure: unavailableLocalHostEnsurePort,
+      localOutage: inertLocalHostOutageSignal,
+      preferredStore,
+      clock: createFakeAuthorityClock(1_000),
+      newIncarnationId: createIncrementingIncarnationIds(),
+      log: silentLog,
+      poolConfigured: false,
+    });
+    await fleet.refresh();
+    expect(preferredStore.load("user-a")).toBe("preferred-host");
+
+    // Registered, but listed without the K this process holds: not absent.
+    rows = [{ ...keyed, pqPublicKey: null }, other];
+    await fleet.refresh();
+
+    // The withheld row is not offered to anyone to dial.
+    expect(fleet.snapshot().hosts.map((entry) => entry.hostId)).not.toContain(
+      "preferred-host",
+    );
+    expect(engine.snapshot().fleetMembership?.hostIds).toContain(
+      "preferred-host",
+    );
+    expect(
+      fleetConfirmsHostAbsent(
+        engine.snapshot().fleetMembership,
+        "preferred-host",
+      ),
+    ).toBe(false);
+    expect(preferredStore.load("user-a")).toBe("preferred-host");
+
+    rows = [other];
+    await fleet.refresh();
+
+    expect(
+      fleetConfirmsHostAbsent(
+        engine.snapshot().fleetMembership,
+        "preferred-host",
+      ),
+    ).toBe(true);
+    expect(preferredStore.load("user-a")).toBeNull();
+    engine.dispose();
     fleet.dispose();
   });
 });
