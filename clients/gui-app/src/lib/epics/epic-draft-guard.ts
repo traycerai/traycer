@@ -26,11 +26,7 @@
  * None of those touch the epic store, so `canPark`'s data-loss gate reads a
  * perfectly clean epic and the park destroys the text.
  *
- * One holder is not text: an image pasted into an artifact whose bytes no
- * server has committed yet (`lib/artifacts/owed-artifact-images.ts`), while a
- * session that can take them serves. The node is in the body, so the store
- * reads clean, but the bytes exist only in this app, and a park would leave
- * every other device showing a picture with nothing behind it.
+ * A running image paste also holds its task until the bytes are saved.
  *
  * ## Why a registry rather than a store projection
  *

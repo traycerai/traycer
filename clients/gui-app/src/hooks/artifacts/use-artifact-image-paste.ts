@@ -1,10 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-} from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import type { Editor } from "@tiptap/core";
 import type { Transaction } from "@tiptap/pm/state";
 import { Mapping } from "@tiptap/pm/transform";
@@ -13,10 +7,8 @@ import * as Y from "yjs";
 import { yUndoPluginKey } from "@tiptap/y-tiptap";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
-import { toastIndeterminateHostWrite } from "@/lib/owner-host-write-error-toast";
 import { useComposerPasteEvents } from "@/hooks/composer/use-composer-paste";
 import type {
   ComposerImageConversionResult,
@@ -38,29 +30,32 @@ import { commitArtifactImageWithRetry } from "./commit-artifact-image-with-retry
 import {
   useArtifactImageOperations,
   type ArtifactImageClient,
-  type ArtifactImageOperations,
-  type ArtifactImagePreparation,
+  ArtifactImagePrepareRefusal,
 } from "./use-artifact-image-operations";
 import { beginArtifactImageSettlement } from "./artifact-image-settlement-barrier";
 import { editorYjsBinding } from "@/editor-core/yjs-editor-positions";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import {
-  artifactImageElements,
-  artifactImageRefusal,
-  attachmentHeldBy,
-  finishOwedArtifactImage,
-  finishOwedArtifactImageAfterReadOnly,
-  removeArtifactImagesAt,
-  reportArtifactImageFailure,
-  type OwedArtifactImage,
-} from "@/lib/artifacts/owed-artifact-images";
+  getOpenEpicRegistry,
+  getEpicSessionHandleHostClient,
+} from "@/lib/registries/epic-session-registry";
+import {
+  holdArtifactBody,
+  type ArtifactBodyHold,
+} from "@/lib/epic-replica-reads";
+import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
+import { reportableErrorToast } from "@/lib/reportable-error-toast";
+import { useWritePress, writePressEnded } from "@/hooks/use-write-press";
 
-export interface PreparedArtifactImage {
+type PasteSignIn = (client: ArtifactImageClient) => boolean;
+
+interface PreparedArtifactImage {
   /** Replaced when the server that holds the task now prepares the bytes. */
   operationId: string;
   /** The session client `operationId` was prepared on. */
   client: ArtifactImageClient;
   /** The account that pasted it. */
-  readonly userId: string | null;
+  readonly signedIn: PasteSignIn;
   readonly src: string;
   readonly alt: string;
   readonly attachmentHash: string;
@@ -68,6 +63,8 @@ export interface PreparedArtifactImage {
   /** Kept until committed, so the next server can prepare the same image. */
   readonly bytes: Uint8Array;
   abortPending: boolean;
+  inserted?: InsertedArtifactImage;
+  releaseSettlement?: () => void;
 }
 
 export interface ArtifactImagePasteResult {
@@ -79,26 +76,109 @@ export interface ArtifactImagePasteResult {
 interface LiveImageState {
   readonly editor: Editor | null;
   readonly client: ArtifactImageClient;
-  readonly hostId: string | null;
   readonly canInsert: () => boolean;
-  readonly operations: ArtifactImageOperations;
+}
+
+function artifactImageElements(
+  parent: Y.XmlFragment | Y.XmlElement,
+): Y.XmlElement[] {
+  const images: Y.XmlElement[] = [];
+  for (const child of parent.toArray()) {
+    if (!(child instanceof Y.XmlElement)) continue;
+    if (child.nodeName === "image") images.push(child);
+    images.push(...artifactImageElements(child));
+  }
+  return images;
 }
 
 /**
- * One first commit, on the server the tile prepared on. `moved`: the bytes
- * are still owed and go to the owner, which commits them on whichever server
- * holds the task next.
+ * Removes every image showing `src`. `src` depends only on the bytes, so
+ * these are every copy of one picture, and none of them renders unless the
+ * server holds those bytes. Returns the elements removed.
  */
-type ImageCommitOutcome =
-  | { readonly kind: "committed" }
-  | { readonly kind: "moved" }
-  /** The server does not let this account write the task. */
-  | { readonly kind: "read-only" }
-  | { readonly kind: "refused"; readonly error: Error };
+function removeArtifactImagesAt(
+  fragment: Y.XmlFragment,
+  src: string,
+): Y.XmlElement[] {
+  const removed: Y.XmlElement[] = [];
+  for (const image of artifactImageElements(fragment)) {
+    if (image.getAttribute("src") !== src) continue;
+    const parent = image.parent;
+    if (!(parent instanceof Y.XmlFragment || parent instanceof Y.XmlElement))
+      continue;
+    const index = parent.toArray().indexOf(image);
+    if (index < 0) continue;
+    parent.delete(index, 1);
+    removed.push(image);
+  }
+  return removed;
+}
 
-const COMMITTED: ImageCommitOutcome = { kind: "committed" };
-const MOVED: ImageCommitOutcome = { kind: "moved" };
-const READ_ONLY: ImageCommitOutcome = { kind: "read-only" };
+/** Whether a server holds an image's bytes for its artifact. */
+type AttachmentPresence = "present" | "missing" | "unknown";
+
+/**
+ * Asks `client`'s server for the bytes at the image's hash in its artifact.
+ * `missing` is definite only from a server that tells it apart from bytes it
+ * is still fetching (`1.1`); a `1.0` server, or a read that failed, says
+ * nothing either way. It reads the bytes themselves, as no call answers
+ * existence alone, which is why only a refusal or a lost answer asks.
+ */
+async function attachmentPresence(
+  client: NonNullable<ArtifactImageClient>,
+  epicId: string,
+  artifactId: string,
+  hash: string,
+): Promise<AttachmentPresence> {
+  const hostId = client.getActiveHostId();
+  try {
+    const response = await client.request("epic.fetchArtifactAttachment", {
+      epicId,
+      artifactId,
+      hash,
+    });
+    if (response.ok || response.reason === "downloading") return "present";
+    const version =
+      hostId === null
+        ? null
+        : readNegotiatedMethodVersion(hostId, "epic.fetchArtifactAttachment");
+    return version !== null &&
+      version !== false &&
+      (version.major > 1 || version.minor >= 1)
+      ? "missing"
+      : "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+function refusesPicture(error: unknown): error is Error {
+  if (error instanceof ArtifactImagePrepareRefusal)
+    return error.state !== "budget-exceeded" && error.state !== "io-error";
+  return (
+    error instanceof HostRpcError &&
+    (error.code === "FORBIDDEN" || error.code === "E_INVALID_ARGUMENT")
+  );
+}
+
+function reportArtifactImageFailure(
+  error: unknown,
+  id: string | undefined,
+): void {
+  reportableErrorToast(
+    "Couldn't add the image to this artifact.",
+    {
+      id,
+      description: error instanceof Error ? error.message : "Please try again.",
+    },
+    {
+      title: "Could not add artifact image",
+      message: error instanceof Error ? error.message : null,
+      code: null,
+      source: "Artifact editor",
+    },
+  );
+}
 
 interface InsertedArtifactImage {
   readonly position: Y.RelativePosition;
@@ -108,14 +188,6 @@ interface InsertedArtifactImage {
   readonly undo: Y.UndoManager | null;
 }
 
-const insertedArtifactImages = new WeakMap<
-  PreparedArtifactImage,
-  InsertedArtifactImage
->();
-const pendingImageSettlements = new WeakMap<
-  PreparedArtifactImage,
-  () => void
->();
 const bodyUndoManagers = new WeakMap<Y.Doc, Set<Y.UndoManager>>();
 function editorUndoManager(editor: Editor): Y.UndoManager | null {
   return (
@@ -144,10 +216,8 @@ function registerBodyUndoManager(editor: Editor): () => void {
 }
 
 function releaseImageSettlement(image: PreparedArtifactImage): void {
-  const release = pendingImageSettlements.get(image);
-  if (release === undefined) return;
-  pendingImageSettlements.delete(image);
-  release();
+  image.releaseSettlement?.();
+  delete image.releaseSettlement;
 }
 
 function insertWithImageSettlement(
@@ -155,14 +225,14 @@ function insertWithImageSettlement(
   images: ReadonlyArray<PreparedArtifactImage>,
   insert: () => boolean,
 ): boolean {
-  const image = images[0];
-  pendingImageSettlements.set(image, beginArtifactImageSettlement(editor));
+  for (const image of images)
+    image.releaseSettlement = beginArtifactImageSettlement(editor);
   let inserted = false;
   try {
     inserted = insert();
     return inserted;
   } finally {
-    if (!inserted) releaseImageSettlement(image);
+    if (!inserted) images.forEach(releaseImageSettlement);
   }
 }
 
@@ -200,17 +270,17 @@ function forgetImageRestoration(undo: Y.UndoManager, id: Y.ID): void {
  * whichever document or element holds them, or from the body it entered
  * when that editor is gone.
  */
-async function removeArtifactImage(
+function removeArtifactImage(
   editor: Editor | null,
   image: PreparedArtifactImage,
-  attachmentHeld: () => Promise<boolean>,
-): Promise<void> {
-  const inserted = insertedArtifactImages.get(image);
-  insertedArtifactImages.delete(image);
-  if (await attachmentHeld()) return;
+  heldFragment: Y.XmlFragment | null,
+): void {
+  const inserted = image.inserted;
+
   const shown = editor === null || editor.isDestroyed ? null : editor;
   // The body the editor shows now; with no editor, the one it entered.
   const fragment =
+    heldFragment ??
     (shown === null ? null : collaborationFragment(shown)) ??
     inserted?.fragment ??
     null;
@@ -274,36 +344,16 @@ function removeFromEditor(editor: Editor, src: string): void {
   });
 }
 
-/**
- * Whether a failed commit is the server refusing the image. An answer that
- * may have been lost, an operation the server lost, a send that never left,
- * and a server that does not let this account write the task all leave the
- * bytes owed instead.
- */
-/** Images whose first commit their tile gave up to the owner when it closed. */
-const handedOverImages = new WeakSet<PreparedArtifactImage>();
-
-function owedImage(
-  epicId: string,
-  artifactId: string,
-  image: PreparedArtifactImage,
-): OwedArtifactImage {
-  return {
-    epicId,
-    artifactId,
-    userId: image.userId,
-    bytes: image.bytes,
-    src: image.src,
-    attachmentHash: image.attachmentHash,
-  };
-}
-
 /** The editor an image may enter now, or null while it may not. */
-function admittedBody(state: LiveImageState): Editor | null {
+function admittedBody(
+  state: LiveImageState,
+  images: readonly PreparedArtifactImage[],
+): Editor | null {
   const { editor } = state;
   if (
     isUnsyncedExitFenceHeld() ||
     !state.canInsert() ||
+    images.some((image) => !image.signedIn(state.client)) ||
     editor === null ||
     editor.isDestroyed ||
     !editor.isEditable
@@ -353,12 +403,12 @@ function insertImages(
       .forEach((image, index) => {
         const prepared = images[index];
         if (image.doc !== null)
-          insertedArtifactImages.set(prepared, {
+          prepared.inserted = {
             doc: image.doc,
             fragment,
             position: Y.createRelativePositionFromTypeIndex(image, 0),
             undo: editorUndoManager(editor),
-          });
+          };
       });
   }
   return inserted ? images.length : 0;
@@ -379,38 +429,30 @@ export function useArtifactImagePaste(
     return registerBodyUndoManager(editor);
   });
   const runnerHost = useRunnerHost();
+  const capturePress = useWritePress();
   const operations = useArtifactImageOperations(epicId);
   const client = useEpicSessionHostClient();
-  const hostId = useEpicSessionHostId();
   // An image can wait for a move, and the task can reach another server and
   // the editor be rebuilt meanwhile, so each step reads these when it runs.
   const live = useRef<LiveImageState>({
     editor,
     client,
-    hostId,
     canInsert,
-    operations,
   });
   useLayoutEffect(() => {
-    live.current = { editor, client, hostId, canInsert, operations };
+    live.current = { editor, client, canInsert };
   });
-  const inFlight = useRef(new Set<PreparedArtifactImage>());
-  // A tile that closes while an image's first commit runs here hands the
-  // image to the owner, so neither the commit nor the rollback it may need is
-  // left to an editor that is gone. The owner commits it again: one commit
-  // serves every copy, and a refusal removes nothing a commit put there.
-  useEffect(() => {
-    const images = inFlight.current;
-    return () => {
-      for (const image of images) {
-        handedOverImages.add(image);
-        void finishOwedArtifactImage(owedImage(epicId, artifactId, image));
-      }
-      images.clear();
-    };
-  }, [artifactId, epicId]);
+  const mounted = useRef(true);
   const admission = useRef({ ready: false, epoch: 0 });
   const readinessWaiters = useRef(new Set<() => void>());
+  useLayoutEffect(() => {
+    mounted.current = true;
+    const waiters = readinessWaiters.current;
+    return () => {
+      mounted.current = false;
+      for (const wake of Array.from(waiters)) wake();
+    };
+  }, []);
   const updateAdmission = useCallback(() => {
     const ready = canInsert();
     if (admission.current.ready && !ready) admission.current.epoch += 1;
@@ -427,189 +469,263 @@ export function useArtifactImagePaste(
 
   const imageIngest =
     useMemo((): ComposerImageIngest<PreparedArtifactImage> => {
-      const insertable = (): boolean =>
-        live.current.client !== null && live.current.canInsert();
-      // Settles on the readiness edge, never on a timer; rejects when `signal`
-      // ends, which is the tile closing.
-      const untilInsertable = async (signal: AbortSignal): Promise<void> => {
-        signal.throwIfAborted();
-        if (insertable()) return;
-        await new Promise<void>((resolve) => {
-          const stop = (): void => {
-            readinessWaiters.current.delete(wake);
-            signal.removeEventListener("abort", stop);
-            resolve();
-          };
-          const wake = (): void => {
-            if (insertable()) stop();
-          };
-          readinessWaiters.current.add(wake);
-          signal.addEventListener("abort", stop, { once: true });
-        });
-        signal.throwIfAborted();
+      const { prepareBytes } = operations;
+      const controller = getEpicSessionController();
+      const registry = getOpenEpicRegistry();
+      const currentClient = (): ArtifactImageClient => {
+        if (mounted.current) return live.current.client;
+        const handle = registry.peek(epicId);
+        return handle === null ? null : getEpicSessionHandleHostClient(handle);
       };
-      const readinessDroppedSince = (epoch: number): boolean =>
-        admission.current.epoch !== epoch || !live.current.canInsert();
-      // A failure belongs to the move, not to the image, when the task has left
-      // the server that answered, or its transport failed while it moved.
-      const movedFrom = (
-        sent: ArtifactImageClient,
-        epoch: number,
-        cause: unknown,
-      ): boolean =>
-        live.current.client !== sent ||
-        (cause instanceof HostRpcError &&
-          hostWriteFailureOutcome(cause, sent?.getActiveHostId() ?? null) !==
-            "refused" &&
-          readinessDroppedSince(epoch));
       const abortImage = async (
         image: PreparedArtifactImage,
       ): Promise<void> => {
-        await live.current.operations.abort(
-          image.client,
-          artifactId,
-          image.operationId,
-        );
+        if (!image.abortPending || !image.signedIn(image.client)) return;
         image.abortPending = false;
+        await operations.abort(image.client, artifactId, image.operationId);
       };
-      const rollBack = (image: PreparedArtifactImage): Promise<void> =>
-        removeArtifactImage(live.current.editor, image, () =>
-          attachmentHeldBy(image.client, {
-            epicId,
-            artifactId,
-            attachmentHash: image.attachmentHash,
-          }),
-        );
-      const verifyPoolAttachment = async (
-        sent: ArtifactImageClient,
-        hash: string,
-        userId: string | null,
-      ): Promise<boolean> => {
+      // Prepare and Finish follow the same serving changes. The former stops
+      // with the tile; after insertion only the paste's original sign-in matters.
+      const ready = () =>
+        currentClient() !== null &&
+        (!mounted.current || live.current.canInsert());
+      const accessRefusal = (): Error | null => {
+        const state = registry.peek(epicId)?.store.getState();
+        if (!state) return null;
+        if (state.accessLost)
+          return new Error("You no longer have access to this task.");
         if (
-          userId === null ||
-          !authorizesCloudCapability(useAuthStore.getState().status) ||
-          sent?.getActiveHostId() !== POOL_HOST_ID ||
-          sent.getRequestContextUserId() !== userId
+          state.epicDeleted !== null ||
+          Object.hasOwn(state.deletedArtifacts.byId, artifactId)
         )
-          return false;
-        return sent
-          .request("epic.fetchArtifactAttachment", {
-            epicId,
-            artifactId,
-            hash,
-          })
-          .then(
-            (response) => response.ok,
-            () => false,
-          );
+          return new Error("The artifact was deleted.");
+        return null;
       };
-      const prepareOn = (
-        sent: ArtifactImageClient,
-        bytes: Uint8Array,
-      ): Promise<ArtifactImagePreparation> =>
-        live.current.operations.prepareBytes(sent, bytes);
-      // A move during preparation leaves that operation to its old server and
-      // prepares the same bytes on the next one.
+      const retry = async <T>(
+        signedIn: PasteSignIn,
+        signal: AbortSignal | null,
+        attempt: (client: NonNullable<ArtifactImageClient>) => Promise<T>,
+        {
+          beforeWait,
+          onRefusal,
+        }: {
+          beforeWait: () => void;
+          onRefusal: (error: Error, client: ArtifactImageClient) => Promise<T>;
+        },
+      ): Promise<T> => {
+        let delay = 2_000;
+        const ended = () =>
+          !signedIn(currentClient()) || accessRefusal() !== null;
+        for (;;) {
+          signal?.throwIfAborted();
+          const client = currentClient();
+          if (!signedIn(client))
+            throw new DOMException("Sign-in ended", "AbortError");
+          const refusal = accessRefusal();
+          if (refusal !== null) return onRefusal(refusal, client);
+          let mayRetry = () => ready() || ended();
+          let backoff: number | undefined;
+          if (client !== null && ready()) {
+            const epoch = admission.current.epoch;
+            const handle = registry.peek(epicId);
+            const moved = () =>
+              client !== currentClient() ||
+              handle !== registry.peek(epicId) ||
+              (mounted.current &&
+                (epoch !== admission.current.epoch ||
+                  !live.current.canInsert()));
+            let answer: { value: T } | undefined;
+            try {
+              answer = { value: await attempt(client) };
+            } catch (error) {
+              if (!moved() && refusesPicture(error)) {
+                answer = { value: await onRefusal(error, client) };
+              } else if (!moved()) {
+                mayRetry = () => moved() || ended();
+                backoff = delay;
+                delay = Math.min(delay * 2, 300_000);
+              }
+            }
+            if (answer && !moved()) return answer.value;
+          }
+          beforeWait();
+          // A mounted tile forwards readiness changes. After it closes,
+          // the controller publishes the requester installed on the successor.
+          await new Promise<void>((resolve) => {
+            let stop: (() => void) | undefined;
+            let timer: number | undefined;
+            const done = () => {
+              readinessWaiters.current.delete(check);
+              stop?.();
+              window.clearTimeout(timer);
+              signal?.removeEventListener("abort", done);
+              resolve();
+            };
+            const check = () => {
+              if (mayRetry() || signal?.aborted) done();
+              else if (
+                signal === null &&
+                !mounted.current &&
+                stop === undefined
+              )
+                stop = controller.subscribe(check);
+            };
+            readinessWaiters.current.add(check);
+            signal?.addEventListener("abort", done);
+            if (backoff !== undefined) timer = window.setTimeout(done, backoff);
+            check();
+          });
+        }
+      };
+
       const prepareWhenInsertable = async (
         bytes: Uint8Array,
         alt: string,
         signal: AbortSignal,
-      ): Promise<PreparedArtifactImage> => {
-        for (;;) {
-          await untilInsertable(signal);
-          const epoch = admission.current.epoch;
-          const sent = live.current.client;
-          let response: ArtifactImagePreparation;
-          try {
-            response = await prepareOn(sent, bytes);
-          } catch (cause) {
-            if (movedFrom(sent, epoch, cause)) continue;
-            throw cause;
+        signedIn: PasteSignIn,
+      ) => {
+        let prepared: PreparedArtifactImage | null = null;
+        return retry(
+          signedIn,
+          signal,
+          async (client) => {
+            const response = await prepareBytes(client, bytes);
+            prepared = {
+              ...response,
+              bytes,
+              client,
+              alt,
+              signedIn,
+              abortPending: true,
+            };
+            return prepared;
+          },
+          {
+            beforeWait: () => {
+              if (prepared !== null) void abortImage(prepared).catch(() => {});
+              prepared = null;
+            },
+            onRefusal: (error) => Promise.reject(error),
+          },
+        );
+      };
+
+      const settle = async (image: PreparedArtifactImage) => {
+        const releaseTask = controller.holdOwedWrite(epicId);
+        const finishWait = () => {
+          releaseImageSettlement(image);
+          void abortImage(image).catch(() => {});
+        };
+        const presence = (client: NonNullable<ArtifactImageClient>) =>
+          attachmentPresence(client, epicId, artifactId, image.attachmentHash);
+        const refuse = async (error: Error, client: ArtifactImageClient) => {
+          const handle = registry.peek(epicId);
+          const stillHere = () =>
+            client === currentClient() &&
+            handle === registry.peek(epicId) &&
+            image.signedIn(client);
+          if (!stillHere()) return;
+          if (
+            client !== null &&
+            (await presence(client)) === "missing" &&
+            stillHere()
+          ) {
+            const body =
+              handle === null
+                ? null
+                : await holdArtifactBody(handle, artifactId, "linger").catch(
+                    () => null,
+                  );
+            try {
+              await runEpicWrite(() => {
+                if (stillHere())
+                  removeArtifactImage(
+                    mounted.current ? live.current.editor : null,
+                    image,
+                    body?.fragment ?? null,
+                  );
+                return Promise.resolve();
+              });
+            } finally {
+              body?.release();
+            }
           }
-          const image: PreparedArtifactImage = {
-            operationId: response.operationId,
-            client: sent,
-            userId: useAuthStore.getState().profile?.userId ?? null,
-            src: response.src,
-            alt,
-            attachmentHash: response.attachmentHash,
-            mediaType: response.mediaType,
-            bytes,
-            abortPending: true,
-          };
-          if (live.current.client === sent && !readinessDroppedSince(epoch))
-            return image;
-          void abortImage(image).catch(() => {});
-        }
-      };
-      // What a Finish that did not answer committed means for the image.
-      const failedCommit = async (
-        image: PreparedArtifactImage,
-        sentAs: { readonly epoch: number; readonly userId: string | null },
-        cause: unknown,
-      ): Promise<ImageCommitOutcome> => {
-        const sent = image.client;
-        const sentHostId = sent?.getActiveHostId() ?? null;
-        if (movedFrom(sent, sentAs.epoch, cause)) return MOVED;
-        if (
-          cause instanceof HostRpcError &&
-          cause.code === "E_EPIC_READ_ONLY"
-        ) {
-          void abortImage(image).catch(() => {});
-          return READ_ONLY;
-        }
-        if (artifactImageRefusal({ error: cause }) === null) {
-          // Not a refusal: the answer was lost, the server lost the operation
-          // or failed, or the commit did not converge in time. The bytes may
-          // be there. Verify through the requester that sent Finish;
-          // otherwise the owner commits them, which is harmless if they
-          // landed.
-          const unknownOnPool =
-            sentHostId === POOL_HOST_ID &&
-            cause instanceof HostRpcError &&
-            hostWriteFailureOutcome(cause, sentHostId) === "unknown";
-          return unknownOnPool &&
-            (await verifyPoolAttachment(
-              sent,
-              image.attachmentHash,
-              sentAs.userId,
-            ))
-            ? COMMITTED
-            : MOVED;
-        }
-        void abortImage(image).catch(() => {});
-        return {
-          kind: "refused",
-          error:
-            cause instanceof Error
-              ? cause
-              : new Error("The artifact image could not be committed."),
+          if (stillHere())
+            reportArtifactImageFailure(
+              error,
+              JSON.stringify([
+                "artifact-image",
+                epicId,
+                artifactId,
+                image.attachmentHash,
+              ]),
+            );
         };
-      };
-      const commitImage = async (
-        image: PreparedArtifactImage,
-      ): Promise<ImageCommitOutcome> => {
-        const sent = image.client;
-        if (live.current.client !== sent) {
-          void abortImage(image).catch(() => {});
-          return MOVED;
-        }
-        const sentAs = {
-          epoch: admission.current.epoch,
-          userId: sent?.getRequestContextUserId() ?? null,
-        };
-        const { operations } = live.current;
         try {
-          await commitArtifactImageWithRetry((attempt) =>
-            operations.commit(sent, artifactId, image.operationId, attempt),
+          await retry(
+            image.signedIn,
+            null,
+            async (client) => {
+              if (client !== image.client || !image.abortPending) {
+                const next = await prepareBytes(client, image.bytes);
+                image.client = client;
+                image.operationId = next.operationId;
+                image.abortPending = true;
+              }
+              const handle = registry.peek(epicId);
+              let body: ArtifactBodyHold | null = null;
+              try {
+                if (handle !== null)
+                  body = await holdArtifactBody(handle, artifactId, "linger");
+                if (
+                  client !== currentClient() ||
+                  handle !== registry.peek(epicId)
+                )
+                  return;
+                await runEpicWrite(() =>
+                  commitArtifactImageWithRetry((attempt) => {
+                    if (
+                      !image.signedIn(client) ||
+                      client !== currentClient() ||
+                      handle !== registry.peek(epicId)
+                    )
+                      throw new DOMException("Paste interrupted", "AbortError");
+                    return operations.commit(
+                      client,
+                      artifactId,
+                      image.operationId,
+                      attempt,
+                    );
+                  }),
+                );
+                image.abortPending = false;
+              } catch (error) {
+                if (
+                  error instanceof HostRpcError &&
+                  hostWriteFailureOutcome(error, client.getActiveHostId()) ===
+                    "unknown"
+                ) {
+                  // This Finish may have committed. Leave its operation alone.
+                  image.abortPending = false;
+                  if (
+                    client.getActiveHostId() === POOL_HOST_ID &&
+                    image.signedIn(client) &&
+                    client.getRequestContextUserId() !== null &&
+                    authorizesCloudCapability(useAuthStore.getState().status) &&
+                    (await presence(client)) === "present"
+                  )
+                    return;
+                }
+                throw error;
+              } finally {
+                body?.release();
+              }
+            },
+            { beforeWait: finishWait, onRefusal: refuse },
           );
-          image.abortPending = false;
-          // Committed on a server the task has left: the next one may not
-          // hold those bytes yet, so the owner commits them there too.
-          return live.current.client === sent ? COMMITTED : MOVED;
-        } catch (cause) {
-          image.abortPending = false;
-          return failedCommit(image, sentAs, cause);
+        } finally {
+          finishWait();
+          releaseTask();
         }
       };
       return {
@@ -617,6 +733,14 @@ export function useArtifactImagePaste(
           files,
           signal,
         ): Promise<ComposerImageConversionResult<PreparedArtifactImage>> => {
+          const press = capturePress();
+          const owner =
+            useAuthStore.getState().profile?.userId ??
+            currentClient()?.getRequestContextUserId() ??
+            null;
+          const signedIn: PasteSignIn = (client) =>
+            !writePressEnded(press) &&
+            (client === null || client.getRequestContextUserId() === owner);
           const prepared: PreparedArtifactImage[] = [];
           try {
             for (const file of files) {
@@ -634,6 +758,7 @@ export function useArtifactImagePaste(
                   bytes,
                   file.name || "Image",
                   signal,
+                  signedIn,
                 ),
               );
               signal.throwIfAborted();
@@ -655,81 +780,27 @@ export function useArtifactImagePaste(
         },
         onSettled: async (accepted, converted) => {
           const inserted = new Set(accepted);
-          const abortUninserted = Promise.allSettled(
-            converted.filter((image) => !inserted.has(image)).map(abortImage),
-          );
-          if (accepted.length === 0) {
-            await abortUninserted;
-            return;
-          }
-          // While their first commit runs here, closing the tile hands these
-          // to the owner, which then settles them instead of this tile.
-          for (const image of accepted) inFlight.current.add(image);
-          const ownedHere = (image: PreparedArtifactImage): boolean =>
-            !handedOverImages.has(image);
-          // Insertion and settlement start in the same turn. Register the
-          // dependent commit and any rollback before a seal can be requested.
-          const outcomes = await runEpicWrite(async () => {
-            await abortUninserted;
-            const settled = await Promise.all(accepted.map(commitImage));
-            for (const [index, outcome] of settled.entries()) {
-              const image = accepted[index];
-              if (ownedHere(image) && outcome.kind === "refused")
-                await rollBack(image);
-            }
-            return settled;
-          }).finally(() => {
-            for (const image of accepted) inFlight.current.delete(image);
-            releaseImageSettlement(accepted[0]);
-          });
-          // The settlement is released first: a move waits for it before it
-          // carries the body, and these images wait for the move.
-          outcomes.forEach((outcome, index) => {
-            const image = accepted[index];
-            if (!ownedHere(image)) return;
-            if (outcome.kind === "moved")
-              void finishOwedArtifactImage(
-                owedImage(epicId, artifactId, image),
-              );
-            // That session is not tried again for these bytes.
-            if (outcome.kind === "read-only")
-              void finishOwedArtifactImageAfterReadOnly(
-                owedImage(epicId, artifactId, image),
-                image.client,
-              );
-          });
-          const failure = outcomes.find(
-            (
-              outcome,
-              index,
-            ): outcome is Extract<ImageCommitOutcome, { kind: "refused" }> =>
-              outcome.kind === "refused" && ownedHere(accepted[index]),
-          );
-          if (failure !== undefined) throw failure.error;
+          await Promise.allSettled([
+            ...accepted.map(settle),
+            ...converted
+              .filter((image) => !inserted.has(image))
+              .map(abortImage),
+          ]);
         },
         onRejected: (error, aborted) => {
-          const currentHostId = live.current.hostId;
-          if (
-            currentHostId === POOL_HOST_ID &&
-            error instanceof HostRpcError &&
-            hostWriteFailureOutcome(error, currentHostId) === "unknown"
-          ) {
-            toastIndeterminateHostWrite();
-            return;
-          }
           if (
             aborted ||
             (error instanceof DOMException && error.name === "AbortError")
           )
             return;
-          reportArtifactImageFailure(error);
+          reportArtifactImageFailure(error, undefined);
         },
       };
-    }, [artifactId, epicId]);
+    }, [artifactId, epicId, capturePress, operations]);
 
   const insertAttrs = useCallback(
     (images: ReadonlyArray<PreparedArtifactImage>): number => {
-      const body = admittedBody(live.current);
+      const body = admittedBody(live.current, images);
       return body === null ? 0 : insertImages(body, images);
     },
     [],
@@ -761,7 +832,7 @@ export function useArtifactImagePaste(
       };
       return {
         insert: (images) => {
-          const body = admittedBody(live.current);
+          const body = admittedBody(live.current, images);
           if (body === null) {
             release();
             return 0;

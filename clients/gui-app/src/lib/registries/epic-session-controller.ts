@@ -1,3 +1,4 @@
+import { setEpicDraftHeld } from "@/lib/epics/epic-draft-guard";
 import {
   createReturnPauseLifecycle,
   type ReturnPauseHost,
@@ -1668,6 +1669,10 @@ function createEpicSessionController(): EpicSessionController {
   }
 
   function holdOwedWrite(epicId: string): () => void {
+    // The node may already be synced while the paste alone holds the bytes.
+    // Keep the task out of the hidden-tab park for the life of its write.
+    const holdId = crypto.randomUUID();
+    setEpicDraftHeld(epicId, holdId, true);
     owedWrites.set(epicId, owedWriteCount(epicId) + 1);
     const entry = entries.get(epicId);
     if (entry !== undefined && !isEpicParked(epicId)) {
@@ -1682,6 +1687,7 @@ function createEpicSessionController(): EpicSessionController {
       const remaining = owedWriteCount(epicId) - 1;
       if (remaining > 0) owedWrites.set(epicId, remaining);
       else owedWrites.delete(epicId);
+      setEpicDraftHeld(epicId, holdId, false);
       requestReconcile(epicId);
     };
   }
@@ -2374,10 +2380,8 @@ function createEpicSessionController(): EpicSessionController {
       present(entry, "ready", targetHostId);
       return;
     }
-    // A hidden session keeps its warm handle and takes the safe re-point arm
-    // when a surface attaches - a derivation move is not a reason to churn
-    // every hidden session's transport, and it never was: an unmounted
-    // provider re-pointed nothing.
+    // An inserted picture can still need its successor after the last pane
+    // closes. Other hidden sessions keep their warm handle until shown.
     if (!inputs.mounted && owedWriteCount(entry.epicId) === 0) return;
     startRepoint({
       entry,
