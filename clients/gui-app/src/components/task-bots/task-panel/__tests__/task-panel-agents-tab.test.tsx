@@ -874,9 +874,9 @@ describe("the Agents tab's list", () => {
     await waitFor(() => expect(document.activeElement).not.toBe(control));
     chatTreeLayout.scrollTo(4_800);
 
-    expect(rowIds()).not.toEqual(
-      expect.arrayContaining(["agent-019", "agent-020", "agent-021"]),
-    );
+    expect(rowIds()).not.toContain("agent-019");
+    expect(rowIds()).not.toContain("agent-020");
+    expect(rowIds()).not.toContain("agent-021");
   });
 
   it("keeps keyboard focus on its agent row while scrolling the virtual window", async () => {
@@ -1469,15 +1469,26 @@ describe("an agent the task's chats are being updated under", () => {
       .getAllByTestId("task-panel-bot-row")
       .find((row) => row.dataset.chatId === "bot-050");
     if (botRow === undefined) throw new Error("set-aside bot row is missing");
-    await handoff("bots", botRow, "threads");
+    await handoff("bots", botRow, "bots");
 
+    chatTreeLayout.scrollTo(0);
+    expect(
+      screen
+        .getAllByTestId("task-panel-bot-row")
+        .some((row) => row.dataset.chatId === "bot-000"),
+    ).toBe(true);
     chatTreeLayout.scrollTo(1_400);
-    const threadRow = screen
-      .getAllByTestId("task-panel-threads-row")
+    const botsRegion = screen.getByTestId("task-panel-bots");
+    const threadRow = within(botsRegion)
+      .getAllByTestId("task-panel-thread-row")
       .find((row) => row.textContent.includes("Thread 050"));
     if (threadRow === undefined)
-      throw new Error("set-aside thread row is missing");
-    await handoff("threads", threadRow, "agents");
+      throw new Error("followed thread under its bot is missing");
+    const threadShell = threadRow.closest<HTMLElement>("[data-row-key]");
+    if (threadShell === null)
+      throw new Error("the followed thread has no virtual row");
+    expect(threadShell.dataset.rowKey).toBe("thread:thread-050");
+    await handoff("bots", threadRow, "agents");
 
     chatTreeLayout.scrollTo(2_400);
     const agent = agentRow("agent-050");

@@ -6,8 +6,29 @@ declare global {
     __taskPanelResizeProbe?: {
       readonly ready: boolean;
       readonly widths: number[];
+      frames?: ResizeFrameSample[];
+      finished?: boolean;
     };
   }
+}
+
+interface ResizeFrameSample {
+  readonly width: number;
+  readonly intersectingChatId: string | null;
+  readonly hitChatIds: ReadonlyArray<string | null>;
+  readonly anchorIntersects: boolean;
+  readonly anchorHeight: number | null;
+  readonly anchorRelativeTop: number | null;
+}
+
+interface BottomScrollGeometry {
+  readonly scrollTop: number;
+  readonly maxScrollTop: number;
+  readonly scrollHeight: number;
+  readonly clientHeight: number;
+  readonly anchorHeight: number;
+  readonly anchorRelativeTop: number;
+  readonly anchorIntersects: boolean;
 }
 
 test.use({ viewport: { width: 420, height: 560 }, deviceScaleFactor: 1 });
@@ -120,6 +141,156 @@ async function archivedRowAtTopEdge(scrollport: Locator): Promise<TopEdgeRow> {
     throw new Error("no archived bot intersects the scrollport's top edge");
   }
   return row;
+}
+
+async function widenAndObserveFrames(
+  page: Page,
+  scrollport: Locator,
+  anchorChatId: string,
+): Promise<ReadonlyArray<ResizeFrameSample>> {
+  await scrollport.evaluate((element, chatId) => {
+    const probe: {
+      readonly ready: boolean;
+      readonly widths: number[];
+      frames: ResizeFrameSample[];
+      finished: boolean;
+    } = { ready: true, widths: [], frames: [], finished: false };
+    window.__taskPanelResizeProbe = probe;
+    let previousHeight: number | null = null;
+    let previousRelativeTop: number | null = null;
+    let stableFrames = 0;
+    const visibleRow = (
+      rows: ReadonlyArray<HTMLElement>,
+      viewportTop: number,
+      viewportBottom: number,
+    ): HTMLElement | undefined =>
+      rows.find((row) => {
+        const rect = row.getBoundingClientRect();
+        return rect.top < viewportBottom && rect.bottom > viewportTop;
+      });
+    const hitTargets = (
+      row: HTMLElement | undefined,
+      port: DOMRect,
+      viewportTop: number,
+      viewportBottom: number,
+    ): ReadonlyArray<string | null> => {
+      if (row === undefined) return [null, null, null];
+      const rect = row.getBoundingClientRect();
+      const visibleMidpoint =
+        (Math.max(rect.top, viewportTop) +
+          Math.min(rect.bottom, viewportBottom)) /
+        2;
+      return [0.2, 0.5, 0.8].map((portion) => {
+        const x =
+          port.left + element.clientLeft + element.clientWidth * portion;
+        return (
+          document
+            .elementFromPoint(x, visibleMidpoint)
+            ?.closest<HTMLElement>(
+              '[data-testid="task-panel-archived-bot-row"]',
+            )?.dataset.chatId ?? null
+        );
+      });
+    };
+    const frameSample = (): ResizeFrameSample => {
+      const port = element.getBoundingClientRect();
+      const viewportTop = port.top + element.clientTop;
+      const viewportBottom = viewportTop + element.clientHeight;
+      const rows = Array.from(
+        element.querySelectorAll<HTMLElement>(
+          '[data-testid="task-panel-archived-bot-row"]',
+        ),
+      );
+      const intersecting = visibleRow(rows, viewportTop, viewportBottom);
+      const anchor = rows.find((row) => row.dataset.chatId === chatId);
+      const anchorRect = anchor?.getBoundingClientRect() ?? null;
+      const anchorHeight = anchorRect?.height ?? null;
+      const anchorRelativeTop =
+        anchorRect === null ? null : anchorRect.top - port.top;
+      return {
+        width: port.width,
+        intersectingChatId: intersecting?.dataset.chatId ?? null,
+        hitChatIds: hitTargets(intersecting, port, viewportTop, viewportBottom),
+        anchorIntersects:
+          anchorRect !== null &&
+          anchorRect.top < viewportBottom &&
+          anchorRect.bottom > viewportTop,
+        anchorHeight,
+        anchorRelativeTop,
+      };
+    };
+    const sample = (): void => {
+      const frame = frameSample();
+      probe.frames.push(frame);
+      if (
+        Math.abs(frame.width - 540) < 0.5 &&
+        frame.anchorHeight !== null &&
+        frame.anchorHeight === previousHeight &&
+        frame.anchorRelativeTop !== null &&
+        frame.anchorRelativeTop === previousRelativeTop
+      ) {
+        stableFrames += 1;
+      } else {
+        stableFrames = 0;
+      }
+      previousHeight = frame.anchorHeight;
+      previousRelativeTop = frame.anchorRelativeTop;
+      if (stableFrames >= 3 || probe.frames.length >= 60) {
+        probe.finished = true;
+        return;
+      }
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+    element.style.width = "540px";
+  }, anchorChatId);
+  await page.waitForFunction(
+    () => window.__taskPanelResizeProbe?.finished === true,
+  );
+  return page.evaluate(() => window.__taskPanelResizeProbe?.frames ?? []);
+}
+
+async function bottomScrollGeometry(
+  scrollport: Locator,
+  anchorChatId: string,
+): Promise<BottomScrollGeometry> {
+  return scrollport.evaluate((element, chatId) => {
+    const row = element.querySelector<HTMLElement>(
+      `[data-testid="task-panel-archived-bot-row"][data-chat-id="${chatId}"]`,
+    );
+    if (row === null) throw new Error("the last archived bot row is missing");
+    const port = element.getBoundingClientRect();
+    const rowBox = row.getBoundingClientRect();
+    const viewportTop = port.top + element.clientTop;
+    const viewportBottom = viewportTop + element.clientHeight;
+    return {
+      scrollTop: element.scrollTop,
+      maxScrollTop: element.scrollHeight - element.clientHeight,
+      scrollHeight: element.scrollHeight,
+      clientHeight: element.clientHeight,
+      anchorHeight: rowBox.height,
+      anchorRelativeTop: rowBox.top - port.top,
+      anchorIntersects:
+        rowBox.top < viewportBottom && rowBox.bottom > viewportTop,
+    };
+  }, anchorChatId);
+}
+
+function expectEveryFrameToRetainRows(
+  frames: ReadonlyArray<ResizeFrameSample>,
+): void {
+  expect(frames.length).toBeGreaterThanOrEqual(3);
+  expect(frames.length).toBeLessThan(60);
+  expect(frames.every((frame) => frame.intersectingChatId !== null)).toBe(true);
+  expect(
+    frames.every(
+      (frame) =>
+        frame.hitChatIds.length === 3 &&
+        frame.hitChatIds.every(
+          (hitChatId) => hitChatId === frame.intersectingChatId,
+        ),
+    ),
+  ).toBe(true);
 }
 
 test("wrapped archived bot heights remeasure after width and root-size changes without moving the visible anchor", async ({
@@ -345,4 +516,132 @@ test("two rapid width changes keep the final wrapped-row geometry", async ({
   expect(
     browserErrors.filter((message) => message.includes("ResizeObserver loop")),
   ).toEqual([]);
+});
+
+test("widening a wrapped archived row keeps the 460px viewport painted and hit-testable on every frame", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 700, height: 560 });
+  const scrollport = await open(page);
+  await scrollport.evaluate((element) => {
+    element.style.width = "220px";
+  });
+  await nextFrames(page, 3);
+  const anchor = await scrollToBot(page, scrollport, 40);
+  await alignBotAtClientTop(page, scrollport, anchor);
+  const narrowHeight = await anchor.evaluate(
+    (element) => element.getBoundingClientRect().height,
+  );
+  expect(narrowHeight).toBeGreaterThan(48);
+
+  const relativeTopBefore = await relativeTop(scrollport, anchor);
+  const frames = await widenAndObserveFrames(
+    page,
+    scrollport,
+    "task-panel-resize-archived-040",
+  );
+  expectEveryFrameToRetainRows(frames);
+  expect(frames.every((frame) => frame.anchorIntersects)).toBe(true);
+  expect(frames.at(-1)?.anchorRelativeTop).not.toBeNull();
+  expect(frames.at(-1)?.anchorRelativeTop).toBeCloseTo(relativeTopBefore, 0);
+
+  const wideHeight = await anchor.evaluate(
+    (element) => element.getBoundingClientRect().height,
+  );
+  expect(wideHeight).toBeLessThan(narrowHeight);
+  const hitChatIds = await scrollport.evaluate((element, chatId) => {
+    const row = element.querySelector<HTMLElement>(
+      `[data-testid="task-panel-archived-bot-row"][data-chat-id="${chatId}"]`,
+    );
+    if (row === null) return [];
+    const port = element.getBoundingClientRect();
+    const rowBox = row.getBoundingClientRect();
+    const y = rowBox.top + rowBox.height / 2;
+    return [0.2, 0.5, 0.8].map((portion) => {
+      const x = port.left + element.clientLeft + element.clientWidth * portion;
+      return (
+        document
+          .elementFromPoint(x, y)
+          ?.closest<HTMLElement>('[data-testid="task-panel-archived-bot-row"]')
+          ?.dataset.chatId ?? null
+      );
+    });
+  }, "task-panel-resize-archived-040");
+  expect(hitChatIds).toEqual([
+    "task-panel-resize-archived-040",
+    "task-panel-resize-archived-040",
+    "task-panel-resize-archived-040",
+  ]);
+});
+
+test("widening at the near-bottom viewport edge keeps the final archived row visible", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 700, height: 560 });
+  const scrollport = await open(page);
+  await scrollport.evaluate((element) => {
+    element.style.width = "220px";
+  });
+  await nextFrames(page, 3);
+  const anchor = await scrollToBot(page, scrollport, 89);
+  await scrollport.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await nextFrames(page, 2);
+  await expect(anchor).toBeVisible();
+  const beforeWiden = await bottomScrollGeometry(
+    scrollport,
+    "task-panel-resize-archived-089",
+  );
+  expect(beforeWiden.scrollTop).toBeCloseTo(beforeWiden.maxScrollTop, 0);
+  expect(beforeWiden.anchorIntersects).toBe(true);
+
+  const frames = await widenAndObserveFrames(
+    page,
+    scrollport,
+    "task-panel-resize-archived-089",
+  );
+  expectEveryFrameToRetainRows(frames);
+  expect(frames.every((frame) => frame.anchorIntersects)).toBe(true);
+  const afterWiden = await bottomScrollGeometry(
+    scrollport,
+    "task-panel-resize-archived-089",
+  );
+  await test.info().attach("near-bottom-widen-geometry.json", {
+    body: JSON.stringify({ beforeWiden, afterWiden, frames }, null, 2),
+    contentType: "application/json",
+  });
+  expect(afterWiden.scrollTop).toBeCloseTo(afterWiden.maxScrollTop, 0);
+  expect(afterWiden.anchorIntersects).toBe(true);
+  expect(afterWiden.anchorHeight).toBeLessThan(beforeWiden.anchorHeight);
+  expect(afterWiden.anchorRelativeTop).toBeGreaterThan(
+    beforeWiden.anchorRelativeTop,
+  );
+  await expect(anchor).toBeVisible();
+  const hitChatIds = await scrollport.evaluate((element, chatId) => {
+    const row = element.querySelector<HTMLElement>(
+      `[data-testid="task-panel-archived-bot-row"][data-chat-id="${chatId}"]`,
+    );
+    if (row === null) return [];
+    const port = element.getBoundingClientRect();
+    const rowBox = row.getBoundingClientRect();
+    const y = Math.min(
+      rowBox.bottom - 1,
+      Math.max(rowBox.top + 1, port.top + element.clientTop + 20),
+    );
+    return [0.2, 0.5, 0.8].map((portion) => {
+      const x = port.left + element.clientLeft + element.clientWidth * portion;
+      return (
+        document
+          .elementFromPoint(x, y)
+          ?.closest<HTMLElement>('[data-testid="task-panel-archived-bot-row"]')
+          ?.dataset.chatId ?? null
+      );
+    });
+  }, "task-panel-resize-archived-089");
+  expect(hitChatIds).toEqual([
+    "task-panel-resize-archived-089",
+    "task-panel-resize-archived-089",
+    "task-panel-resize-archived-089",
+  ]);
 });

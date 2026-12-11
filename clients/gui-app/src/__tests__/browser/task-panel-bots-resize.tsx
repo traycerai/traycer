@@ -80,7 +80,7 @@ SESSION.store.setState({
         id,
         chatProjection(id, {
           title:
-            index === 40 || index === 60
+            index === 40 || index === 60 || index === 89
               ? `Archived helper ${String(index).padStart(3, "0")} with a naturally wrapping title ${"for the weekly release notes ".repeat(5)}`
               : `Archived helper ${String(index).padStart(3, "0")}`,
           chatKind: "bot",

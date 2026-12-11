@@ -12,6 +12,7 @@ import {
   measureElement,
   useVirtualizer,
   type Range,
+  type VirtualItem,
   type Virtualizer,
 } from "@tanstack/react-virtual";
 import { revealSidebarNode } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
@@ -74,6 +75,53 @@ interface WidthAnchor {
 interface QueuedWidthAnchor {
   readonly anchor: WidthAnchor | null;
   readonly resample: boolean;
+}
+
+interface WidthWindow {
+  readonly first: number;
+  readonly last: number;
+}
+
+function viewportWindow(
+  instance: Virtualizer<HTMLElement, HTMLDivElement>,
+  offset: number,
+  height: number,
+): WidthWindow | null {
+  const first = instance.getVirtualItemForOffset(offset)?.index;
+  if (first === undefined) return null;
+  const end = Math.max(offset, offset + height - 0.001);
+  const last = instance.getVirtualItemForOffset(end)?.index ?? first;
+  return { first, last };
+}
+
+function coversWindow(
+  items: readonly VirtualItem[],
+  window: WidthWindow,
+): boolean {
+  const indexes = new Set(items.map((item) => item.index));
+  for (let index = window.first; index <= window.last; index += 1)
+    if (!indexes.has(index)) return false;
+  return true;
+}
+
+function includeWindows(
+  instance: Virtualizer<HTMLElement, HTMLDivElement>,
+  items: VirtualItem[],
+  windows: readonly (WidthWindow | null)[],
+): VirtualItem[] {
+  if (windows.every((window) => window === null)) return items;
+  const byIndex = new Map(items.map((item) => [item.index, item]));
+  for (const window of windows) {
+    if (window === null) continue;
+    const first = Math.max(0, window.first - 8);
+    const last = Math.min(
+      instance.measurementsCache.length - 1,
+      window.last + 8,
+    );
+    for (let index = first; index <= last; index += 1)
+      byIndex.set(index, instance.measurementsCache[index]);
+  }
+  return [...byIndex.values()].sort((a, b) => a.index - b.index);
 }
 
 /** Resample from shell starts when a scroll overtakes a queued resize. */
@@ -153,11 +201,16 @@ export function TaskPanelVirtualList(props: {
   const rowWidth = useRef<number | null>(null);
   const widthAnchor = useRef<WidthAnchor | null>(null);
   const queuedWidthAnchor = useRef<QueuedWidthAnchor | null>(null);
+  const [plannedWindow, setPlannedWindow] = useState<WidthWindow | null>(null);
+  const [restoredWindow, setRestoredWindow] = useState<WidthWindow | null>(
+    null,
+  );
   const supersedeWidthAnchor = useCallback((): void => {
     const queued = queuedWidthAnchor.current;
     if (queued !== null)
       queuedWidthAnchor.current = { ...queued, resample: true };
     widthAnchor.current = null;
+    setPlannedWindow(null);
   }, []);
   const [pins] = useState(createVirtualRowPinStore);
   const pinnedKeys = usePinnedRowKeys(pins);
@@ -366,7 +419,11 @@ export function TaskPanelVirtualList(props: {
       rowWidth.current = null;
     };
   }, [supersedeWidthAnchor, region, scroller, virtualizer]);
-  const items = virtualizer.getVirtualItems();
+  const normalItems = virtualizer.getVirtualItems();
+  const items = includeWindows(virtualizer, normalItems, [
+    plannedWindow,
+    restoredWindow,
+  ]);
   const totalSize = virtualizer.getTotalSize();
   const tabId = useEpicViewTabId();
   const request = useSidebarNodeRevealRequest(tabId ?? "");
@@ -416,6 +473,23 @@ export function TaskPanelVirtualList(props: {
     supersedeWidthAnchor,
   ]);
   useLayoutEffect(() => {
+    if (
+      restoredWindow === null ||
+      scroller === null ||
+      scroller.clientHeight === 0 ||
+      virtualizer.scrollOffset === null ||
+      Math.abs(virtualizer.scrollOffset - scroller.scrollTop) > 0.5
+    )
+      return;
+    const visible = viewportWindow(
+      virtualizer,
+      scroller.scrollTop,
+      scroller.clientHeight,
+    );
+    if (visible !== null && coversWindow(normalItems, visible))
+      setRestoredWindow(null);
+  }, [normalItems, restoredWindow, scroller, virtualizer]);
+  useLayoutEffect(() => {
     const anchor = widthAnchor.current;
     if (anchor === null) return;
     if (
@@ -425,28 +499,39 @@ export function TaskPanelVirtualList(props: {
     )
       return;
     if (virtualizer.getTotalSize() !== totalSize) return;
-    if (anchor.key === null) {
-      widthAnchor.current = null;
-      if (scroller.scrollTop !== 0)
-        virtualizer.scrollToOffset(0, { align: "start" });
-      return;
+    let target = 0;
+    if (anchor.key !== null) {
+      const index = indexByKey.get(anchor.key);
+      const item =
+        index === undefined
+          ? undefined
+          : virtualizer.measurementsCache.at(index);
+      if (item === undefined) {
+        widthAnchor.current = null;
+        setPlannedWindow(null);
+        return;
+      }
+      target = item.start + Math.min(anchor.offset, item.size - 1);
     }
-    const index = indexByKey.get(anchor.key);
-    if (index === undefined) {
-      widthAnchor.current = null;
-      return;
-    }
-    // Ref measurements may have changed offsets during this commit. Wait for
-    // their sizer to render before writing an offset the browser could clamp.
-    const item = virtualizer.measurementsCache.at(index);
-    if (item === undefined) {
-      widthAnchor.current = null;
+    target = Math.max(
+      0,
+      Math.min(target, scroller.scrollHeight - scroller.clientHeight),
+    );
+    const window = viewportWindow(virtualizer, target, scroller.clientHeight);
+    if (window !== null && !coversWindow(items, window)) {
+      setPlannedWindow((current) =>
+        current?.first === window.first && current.last === window.last
+          ? current
+          : window,
+      );
       return;
     }
     widthAnchor.current = null;
-    const withinRow = Math.min(anchor.offset, item.size - 1);
-    virtualizer.scrollToOffset(item.start + withinRow, { align: "start" });
-  });
+    setRestoredWindow(window);
+    setPlannedWindow(null);
+    if (target !== scroller.scrollTop)
+      virtualizer.scrollToOffset(target, { align: "start" });
+  }, [indexByKey, items, scroller, totalSize, virtualizer]);
 
   return (
     <VirtualRowPinContext.Provider value={pins}>
