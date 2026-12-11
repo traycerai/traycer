@@ -825,6 +825,7 @@ export interface OpenEpicState {
   readonly retainedUnsyncedEdits: { readonly liveIsDirty: boolean } | null;
   readonly localRootEditRevision: number;
   readonly localBodyEditRevision: number;
+  readonly locallyDivergentRoomIds: readonly string[] | null;
   readonly dirtyWatermarkStateVectorBase64: string | null;
   readonly latestHostStateVectorBase64: string | null;
   readonly unsyncedQueueSize: number;
@@ -1613,6 +1614,7 @@ export interface OpenEpicStoreHandle {
   readonly observeBodyCuts?: (
     observer: (event: RendererBodyCutEvent) => void,
   ) => () => void;
+  readonly hasUnattributedWork?: () => boolean;
   readonly readOwedBodyCuts?: (
     artifactId: string | undefined,
   ) => readonly RendererBodyCutRef[];
@@ -6947,6 +6949,15 @@ export function createOpenEpicStore(
       resolveBodyWork = resolve;
     },
     observeBodyCuts: (observer) => namedBodies.observeBodyCuts(observer),
+    hasUnattributedWork: () => {
+      return (
+        (workerReplicaIsDirty &&
+          !store.getState().locallyDivergentRoomIds?.length) ||
+        refusedBodyUpdateDocKeys.size > 0 ||
+        pendingBodyUpdateCallCountByGeneration.size > 0 ||
+        namedBodies.hasUncapturedRendererWork(() => true)
+      );
+    },
     readOwedBodyCuts: (artifactId) => namedBodies.readOwedBodyCuts(artifactId),
     onHeldBodyReopen: (reopen) => {
       reopenHeldBody = reopen;

@@ -59,22 +59,18 @@ export interface ClaimedBody {
 
 interface JournalObserver {
   writerReleased(account: string, epic: string): void;
+  stored(): void;
   cleared(): void;
 }
 
 export interface HeldBodyJournal {
   /** Keep `cut` on the device: the registry owes it from this turn. */
-  hold(
-    accountSubject: string,
-    epicId: string,
-    cut: RendererBodyCutRef,
-    owed: () => readonly RendererBodyCutRef[],
-  ): void;
+  hold(accountSubject: string, epicId: string, cut: RendererBodyCutRef): void;
+  isStored(cut: RendererBodyCutRef): boolean;
   /** A server covered `cut`, or the person discarded it. */
   release(cut: RendererBodyCutRef): void;
   releaseEpic(accountSubject: string, epicId: string): void;
   purgeEpic(account: string, epic: string): void;
-  flushed(): Promise<boolean>;
   closeTask(account: string, epic: string, keepHeld: boolean): void;
   observe(listener: JournalObserver): () => void;
   take(accountSubject: string, epicId: string): Promise<readonly ClaimedBody[]>;
@@ -454,6 +450,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
         if (open.get(path) === batch) open.delete(path);
       }
     }
+    for (const listener of listeners) listener.stored();
   }
 
   function scheduleDrain(): void {
@@ -563,60 +560,59 @@ function createHeldBodyJournal(): HeldBodyJournal {
   }
 
   return {
-    hold(account, epic, latest, owed) {
-      if (!browser.indexedDB || entries.has(latest) || !latest.readHeld) return;
+    hold(account, epic, cut) {
+      if (!browser.indexedDB || entries.has(cut)) return;
+      const held = cut.readHeld?.();
+      if (!held) return;
       const writerId = localWriter(account, epic);
-      const scope = JSON.stringify([account, epic, latest.artifactId]);
-      const append = (cut: RendererBodyCutRef) => {
-        const held = cut.readHeld?.();
-        if (!held) return;
-        let batch = open.get(scope);
-        const frames =
-          batch?.tail &&
-          batch.key[3] === writerId &&
-          batch.data.edits.length < BATCH_LIMIT &&
-          batch.data.docGuid === held.docGuid &&
-          batch.data.attachment === cut.attachment
-            ? framesSince(held.basis, batch.tail)
-            : null;
-        if (batch === undefined || frames === null) {
-          batch = {
-            // The same first cut can be saved again while its old batch is being deleted.
-            key: [account, epic, cut.artifactId, writerId, crypto.randomUUID()],
-            storedCount: 0,
-            clearRevision: currentClearRevision(),
-            generation,
-            data: {
-              version: RECORD_VERSION,
-              basis: encodeRendererBasis(held.basis),
-              docGuid: held.docGuid,
-              attachment: cut.attachment,
-              edits: [],
-            },
-            tail: null,
-            custody: "held",
-          };
-          batches.set(JSON.stringify(batch.key), batch);
-          open.set(scope, batch);
-        }
-        batch.tail = held.basis;
-        entries.set(cut, { batch, index: batch.data.edits.length });
-        batch.data.edits.push({
-          sequence: cut.sequence,
-          frames: frames ?? [],
-          update: held.update,
-          pending: true,
-        });
-        mark(batch);
-      };
-      // A new edit after Discard saves the document's still-owed cuts together.
-      if (!open.get(scope)?.tail) {
-        for (const prior of owed()) {
-          const ref = entries.get(prior);
-          if (ref && !ref.batch.data.edits[ref.index].pending) append(prior);
-        }
+      const scope = JSON.stringify([account, epic, cut.artifactId]);
+      let batch = open.get(scope);
+      const frames =
+        batch?.tail &&
+        batch.key[3] === writerId &&
+        batch.data.edits.length < BATCH_LIMIT &&
+        batch.data.docGuid === held.docGuid &&
+        batch.data.attachment === cut.attachment
+          ? framesSince(held.basis, batch.tail)
+          : null;
+      if (batch === undefined || frames === null) {
+        batch = {
+          key: [account, epic, cut.artifactId, writerId, cut.cutId],
+          storedCount: 0,
+          clearRevision: currentClearRevision(),
+          generation,
+          data: {
+            version: RECORD_VERSION,
+            basis: encodeRendererBasis(held.basis),
+            docGuid: held.docGuid,
+            attachment: cut.attachment,
+            edits: [],
+          },
+          tail: null,
+          custody: "held",
+        };
+        batches.set(JSON.stringify(batch.key), batch);
+        open.set(scope, batch);
       }
-      append(latest);
+      batch.tail = held.basis;
+      entries.set(cut, { batch, index: batch.data.edits.length });
+      batch.data.edits.push({
+        sequence: cut.sequence,
+        frames: frames ?? [],
+        update: held.update,
+        pending: true,
+      });
+      mark(batch);
+    },
+
+    isStored(cut) {
+      const ref = entries.get(cut);
+      return (
+        !!ref &&
+        ref.index < ref.batch.storedCount &&
+        ref.batch.data.edits[ref.index].pending &&
+        !dirty.has(ref.batch)
+      );
     },
 
     release(cut) {
@@ -624,8 +620,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
       if (ref === undefined) return;
       entries.delete(cut);
       const edit = ref.batch.data.edits[ref.index];
-      if (ref.batch.custody === "claimed") return;
-      if (!edit.pending && !dirty.has(ref.batch)) return;
+      if (ref.batch.custody === "claimed" || !edit.pending) return;
       edit.pending = false;
       if (!ref.batch.data.edits.some((e) => e.pending)) ref.batch.tail = null;
       mark(ref.batch);
@@ -653,11 +648,6 @@ function createHeldBodyJournal(): HeldBodyJournal {
       });
       scheduleDrain();
       closeTask(account, epic, false);
-    },
-
-    async flushed() {
-      await chain;
-      return dirty.size === 0 && purges.size === 0;
     },
 
     closeTask,

@@ -115,6 +115,7 @@ describe("records given back unplaced: at a leave, and into a replaced session",
     expect(second.rig.snapshot().shown).toEqual(line(MORE));
 
     // A's discard takes W with it: only C's words are left on the device.
+    first.registry.discardEpicDeviceCopy(first.epicId);
     first.registry.drainEpicUnsyncedEdits(first.epicId);
     await second.rig.drive();
     endProcess();

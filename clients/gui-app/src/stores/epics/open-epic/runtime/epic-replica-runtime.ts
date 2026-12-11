@@ -884,7 +884,7 @@ export function createEpicReplicaRuntime(
     send: (request) => {
       sendOutbound(request);
     },
-    hasRoomDivergence: () => tier.hasDivergence(),
+    divergentRoomIds: () => tier.divergentRoomIds(),
     isDisposed,
     commandIdFactory,
     onCommandReconciled: (commandId, outcome, via) => {

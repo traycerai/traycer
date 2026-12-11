@@ -221,6 +221,7 @@ export interface EpicRecordsProjection extends EpicProjectedSlices {
    * host's own durability (that is {@link EpicControlProjection.rootDirty}).
    */
   readonly isDirty: boolean;
+  readonly locallyDivergentRoomIds: readonly string[] | null;
   readonly localRootEditRevision: number;
   readonly dirtyWatermarkStateVectorBase64: string | null;
   readonly latestHostStateVectorBase64: string | null;
@@ -244,6 +245,7 @@ export const EMPTY_RECORDS_PROJECTION: EpicRecordsProjection = Object.freeze({
   snapshotMeta: null,
   snapshotLoaded: false,
   isDirty: false,
+  locallyDivergentRoomIds: [],
   localRootEditRevision: 0,
   dirtyWatermarkStateVectorBase64: null,
   latestHostStateVectorBase64: null,

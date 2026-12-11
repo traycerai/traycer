@@ -105,14 +105,7 @@ export class UnsyncedExitGate {
       });
     const read = (fenceId: string | undefined) =>
       this.bridge.requestWindowUnsyncedSnapshots(windowId, scope.timeoutMs, {
-        reviewOnly:
-          fenceId === undefined ||
-          ((record) =>
-            !approved?.some(
-              ({ owner, decision }) =>
-                owner.record.window === record.window &&
-                decision === "userConfirmedDiscard",
-            )),
+        reviewOnly: true,
         ...(fenceId === undefined ? {} : { fenceId }),
       });
     return {
@@ -126,11 +119,9 @@ export class UnsyncedExitGate {
           proceed,
         ),
       seal: async () => {
-        let fenceId: string | undefined;
-        const release = () => {
-          if (fenceId !== undefined)
-            this.bridge.releaseUnsyncedExitFence(windowId, fenceId);
-        };
+        const fenceId = randomUUID();
+        const release = () =>
+          this.bridge.releaseUnsyncedExitFence(windowId, fenceId);
         let nativeClose = false;
         const held = await this.runWithDecision(
           windowId,
@@ -143,7 +134,6 @@ export class UnsyncedExitGate {
                 approved = await this.ask(scope, review);
                 continue;
               }
-              fenceId = randomUUID();
               const snapshots = await read(fenceId);
               const sampled = new Set(
                 snapshots.map(({ record }) => record.window),

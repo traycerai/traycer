@@ -78,12 +78,14 @@ describe("the person's discard and the release of a task", () => {
     20_000,
   );
 
-  it("Discard from the quit sheet removes the device copy", async () => {
+  it("Discard on closing the last task tab removes its device copy", async () => {
     const name = nextName();
     const first = await startWorld({ name, userId: FIRST_ACCOUNT });
     await typeAndNeverConfirm(first);
 
-    first.registry.drainEpicUnsyncedEdits(first.epicId);
+    expect(first.registry.epicHasUnsyncedEdits(first.epicId)).toBe(true);
+    first.registry.discardEpicDeviceCopyOnClose(first.epicId, `tab-${name}`);
+    first.closeTab();
     await waitFor(async () => expect(await journalKeys()).toEqual([]));
     endProcess();
 

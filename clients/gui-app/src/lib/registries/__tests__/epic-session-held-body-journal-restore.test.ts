@@ -27,7 +27,7 @@ import {
   installHeldBodyJournalSuiteHooks,
 } from "@/lib/registries/test-support/held-body-journal-suite";
 import { captureTimeouts } from "@/lib/registries/test-support/captured-timeouts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { journalKeys } from "@/lib/persist/test-support/held-body-journal-reader";
 import { waitFor } from "@testing-library/react";
 
@@ -128,37 +128,70 @@ describe("words kept on the device and restored where they were typed", () => {
     expect(second.rig.snapshot().pool).toEqual(together);
   }, 20_000);
 
-  it("kept words read in time are placed by the first install however late it comes", async () => {
+  it("a readable seed whose first placement misses the deadline stays editable and restores on reopen", async () => {
     const name = nextName();
-    const dead = await startWorld({ name, userId: FIRST_ACCOUNT });
-    await typeAndNeverConfirm(dead);
+    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await typeAndNeverConfirm(first);
     endProcess();
 
+    let refusePlacement = true;
+    let refusals = 0;
+    vi.spyOn(performance, "now").mockReturnValue(1_000);
+    vi.doMock(
+      "@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay",
+      async (importOriginal) => {
+        const actual =
+          await importOriginal<
+            typeof import("@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay")
+          >();
+        return {
+          ...actual,
+          stageBodyObligation: (
+            input: Parameters<typeof actual.stageBodyObligation>[0],
+          ) => {
+            if (refusePlacement && input.edits.length > 0) {
+              refusals += 1;
+              throw new Error("test refuses first restored placement");
+            }
+            return actual.stageBodyObligation(input);
+          },
+        };
+      },
+    );
     const held = (suite.timeouts ??= captureTimeouts(
       [RESTORE_HOLD_MS],
       "open-epic/session-registry.ts",
     ));
-    const gate = Promise.withResolvers<void>();
     const opening = startWorld({
+      startsOnPool: true,
       name,
       userId: FIRST_ACCOUNT,
-      seedGate: gate.promise,
     });
-    // The read answered: the records are this window's. The first install is
-    // still waiting for the body when the bound passes.
-    await waitFor(() =>
-      expect(held.pending(RESTORE_HOLD_MS)).toBeGreaterThan(0),
-    );
-    held.fire(RESTORE_HOLD_MS);
-    gate.resolve();
-    const second = await opening;
-    await waitFor(() =>
-      expect(second.rig.snapshot().shown).toEqual(line(WORDS)),
-    );
-    await second.rig.poolAnswers(undefined, undefined);
-    const end = second.rig.snapshot();
-    expect(end.pool).toEqual(line(WORDS));
-    expect(second.occurrences(end.shown ?? [], WORDS)).toBe(1);
+    try {
+      await waitFor(() => expect(refusals).toBeGreaterThan(0));
+      await waitFor(() =>
+        expect(held.pending(RESTORE_HOLD_MS)).toBeGreaterThan(0),
+      );
+      held.fire(RESTORE_HOLD_MS);
+      const second = await opening;
+      await waitFor(() => expect(second.rig.snapshot().shown).toEqual(line()));
+
+      await second.rig.type(second.edits.append(0, MORE));
+      expect(second.rig.snapshot().shown).toEqual(line(MORE));
+      refusePlacement = false;
+      second.closeTab();
+      const reopened = await second.open();
+      await waitFor(() =>
+        expect(second.occurrences(reopened.snapshot().shown ?? [], WORDS)).toBe(
+          1,
+        ),
+      );
+    } finally {
+      vi.doUnmock(
+        "@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay",
+      );
+      vi.restoreAllMocks();
+    }
   }, 20_000);
 
   it("a take that answers after the bound places nothing in this open, and the next open places the words once", async () => {

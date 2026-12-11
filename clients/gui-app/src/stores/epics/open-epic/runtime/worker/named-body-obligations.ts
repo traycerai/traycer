@@ -66,12 +66,6 @@ export interface RestoredBodyEdits {
    * when the room ends, or an edit is retired, before that.
    */
   readonly placed: Promise<boolean>;
-  /**
-   * Whether the body was shown when they were restored: it installs again to
-   * stage them, and takes no typing until then. A body not shown yet stages
-   * them in its first install.
-   */
-  readonly shown: boolean;
 }
 
 export interface StagedBodySettlement {
@@ -864,8 +858,14 @@ export function createNamedBodyObligations(options: Options) {
     // A restored edit retired before any install staged it was not placed.
     for (const placement of room.placements.filter((at) =>
       at.unstaged.has(edit),
-    ))
+    )) {
       endPlacement(room, placement, false);
+      if (!room.displayed && !room.placements.length && room.holders.size) {
+        // Retry the readable first seed after the unplaced edits are withdrawn.
+        room.cursor++;
+        drive(room);
+      }
+    }
     edit.releaseCut?.();
     options.docs.settleCutBasis(room.key, room.edits.size === 0);
     if (edit.cut !== undefined) publishCut({ kind: "covered", cut: edit.cut });
@@ -1441,7 +1441,6 @@ export function createNamedBodyObligations(options: Options) {
       return {
         cuts: edits.map(() => null),
         placed: Promise.resolve(false),
-        shown: false,
       };
     const room = roomFor(key);
     const remembered: RendererEdit[] = [];
@@ -1453,14 +1452,13 @@ export function createNamedBodyObligations(options: Options) {
       return cut ?? null;
     });
     workChanged();
-    const shown = room.displayed !== null;
     if (remembered.length === 0)
-      return { cuts, placed: Promise.resolve(false), shown };
+      return { cuts, placed: Promise.resolve(false) };
     const { promise, resolve } = Promise.withResolvers<boolean>();
     room.placements.push({ unstaged: new Set(remembered), settle: resolve });
-    if (shown) room.cursor += 1;
+    if (room.displayed !== null) room.cursor += 1;
     drive(room);
-    return { cuts, placed: promise, shown };
+    return { cuts, placed: promise };
   }
 
   async function acquire(

@@ -176,7 +176,6 @@ export class FakeRenderer {
    * busy): main falls back to the rows it last received by ambient push.
    */
   suppressFreshReply = false;
-  suppressDeviceDiscardReply = false;
   readonly quitQuestions: string[] = [];
   /** The `kind` each question carried, `null` for one that carried none. */
   readonly quitKinds: Array<string | null> = [];
@@ -295,12 +294,6 @@ export class FakeRenderer {
       const fenceId: unknown = Reflect.get(payload, "fenceId");
       const sealing = this.fenceCapable && typeof fenceId === "string";
       if (sealing) this.heldFences.add(fenceId);
-      if (
-        sealing &&
-        Reflect.get(payload, "reviewOnly") === false &&
-        this.suppressDeviceDiscardReply
-      )
-        return;
       void Promise.resolve().then(async () => {
         const snapshot = this.rows;
         const sealTyped = sealing ? this.typeAfterSealReply : null;

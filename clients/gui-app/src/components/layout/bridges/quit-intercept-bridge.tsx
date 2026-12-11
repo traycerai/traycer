@@ -206,43 +206,35 @@ export function QuitInterceptBridge(): null | React.ReactElement {
         fences.set(fenceId, snapshot);
       return snapshot;
     };
-    const releaseFence = (id: string) => {
-      fences.delete(id);
-      releaseUnsyncedExitFence(id);
-    };
-    const releaseSubscription =
-      appLifecycle.onReleaseUnsyncedExitFence?.(releaseFence);
+    const releaseSubscription = appLifecycle.onReleaseUnsyncedExitFence?.(
+      (id) => {
+        fences.delete(id);
+        releaseUnsyncedExitFence(id);
+      },
+    );
     const subscription = onGet((request) => {
-      const { fenceId } = request;
-      if (fenceId !== undefined && releaseSubscription !== undefined) {
-        holdUnsyncedExitFence(fenceId);
-        if (!fences.has(fenceId)) fences.set(fenceId, null);
+      if (request.fenceId !== undefined && releaseSubscription !== undefined) {
+        holdUnsyncedExitFence(request.fenceId);
+        if (!fences.has(request.fenceId)) fences.set(request.fenceId, null);
       }
       cancelAmbientPushRef.current();
-      const reply = async (): Promise<void> => {
-        const snapshot = exitSnapshot(fenceId);
-        const ready =
-          fenceId === undefined ||
-          request.reviewOnly !== false ||
-          !fences.has(fenceId) ||
-          (await registry.discardDeviceCopiesForExit(snapshot));
-        await respond({
+      const reply = (): Promise<void> =>
+        respond({
           requestId: request.requestId,
           ...(releaseSubscription === undefined
             ? {}
             : { supportsExitFence: true }),
-          ...(ready && fenceId !== undefined && fences.has(fenceId)
-            ? { heldFenceId: fenceId }
+          ...(request.fenceId !== undefined && fences.has(request.fenceId)
+            ? { heldFenceId: request.fenceId }
             : {}),
           snapshot:
             releaseSubscription === undefined
               ? registry.getUnsyncedEdits()
-              : snapshot,
+              : exitSnapshot(request.fenceId),
         });
-      };
-      if (request.reviewOnly === true || fenceId !== undefined) {
+      if (request.reviewOnly === true) {
         const settled =
-          fenceId === undefined
+          request.fenceId === undefined
             ? Promise.resolve()
             : settleAdmittedEpicWrites();
         void settled.then(reply).catch((error: unknown) => {
@@ -276,7 +268,7 @@ export function QuitInterceptBridge(): null | React.ReactElement {
     return () => {
       subscription.dispose();
       releaseSubscription?.dispose();
-      for (const id of fences.keys()) releaseFence(id);
+      for (const id of fences.keys()) releaseUnsyncedExitFence(id);
     };
   }, [appLifecycle, registry]);
 
