@@ -219,6 +219,9 @@ import {
   useChatQuoteJumpValue,
 } from "@/components/chat/chat-quote-jump";
 import { pairCourierReactions } from "@/components/courier/courier-reaction-pairing";
+import { chatLineServesReactions } from "@/components/courier/courier-reactions";
+import { useNegotiatedStreamMethodVersion } from "@/hooks/host/use-host-supports-method";
+import { getNegotiatedStreamMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import {
   CourierReactionsContext,
   type CourierReactionsValue,
@@ -5441,9 +5444,24 @@ function useChatTileSessionViewModel(
   // folder rebind a typed send may carry and never naming the chat: it says
   // nothing a title could come from. While a turn runs it waits for its next
   // safe point, as a typed Enter does.
+  // Only a stream that speaks reactions takes one: an older host would run the
+  // reaction as a typed message. The chat's own serving host, read again at
+  // the send in case its line moved since this render.
+  const reactionHostId = handle.servingHostId ?? chatHostId;
+  const servesReactions = chatLineServesReactions(
+    useNegotiatedStreamMethodVersion(reactionHostId, "chat.subscribe"),
+  );
   const sendReaction = useCallback(
     (reaction: PersonReaction): void => {
       if (!canSendNextStep || profile === null) return;
+      if (
+        reactionHostId === null ||
+        !chatLineServesReactions(
+          getNegotiatedStreamMethodVersion(reactionHostId, "chat.subscribe"),
+        )
+      ) {
+        return;
+      }
       const content = personReactionContent(reaction);
       const { activeTurn } = handle.store.getState();
       chatActions.sendMessage({
@@ -5455,15 +5473,22 @@ function useChatTileSessionViewModel(
         restore: { content, browserAnnotations: [] },
       });
     },
-    [canSendNextStep, chatActions, handle.store, nextStepSettings, profile],
+    [
+      canSendNextStep,
+      chatActions,
+      handle.store,
+      nextStepSettings,
+      profile,
+      reactionHostId,
+    ],
   );
   const reactionsValue = useMemo<CourierReactionsValue>(
     () => ({
       reactions,
       viewerUserId: profile?.userId ?? null,
-      react: canSendNextStep ? sendReaction : null,
+      react: canSendNextStep && servesReactions ? sendReaction : null,
     }),
-    [canSendNextStep, profile, reactions, sendReaction],
+    [canSendNextStep, profile, reactions, sendReaction, servesReactions],
   );
   const nextStepActions = useMemo(
     () => ({
