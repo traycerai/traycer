@@ -237,6 +237,7 @@ describe("acquireCredentialsLock", () => {
     lockRead.code = "EPERM";
     lockRead.onRefused = null;
     Object.defineProperty(process, "platform", ORIGINAL_PLATFORM_DESCRIPTOR);
+    vi.useRealTimers();
     vi.restoreAllMocks();
     rmSync(workDir, { recursive: true, force: true });
   });
@@ -450,10 +451,12 @@ describe("acquireCredentialsLock", () => {
     stubPlatform("win32");
     const refused = deferred();
     refuseLockReads(lockPath, "EPERM", 1, refused.resolve);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 
     const waiter = acquireCredentialsLock(opts({ waitMs: 5_000 }));
     await refused.promise;
     rmSync(lockPath);
+    await vi.advanceTimersByTimeAsync(25);
 
     const result = await waiter;
     if (!result.acquired) throw new Error("the lock was not acquired");
@@ -468,7 +471,7 @@ describe("acquireCredentialsLock", () => {
     stubPlatform("win32");
     refuseLockReads(lockPath, "EACCES", Number.POSITIVE_INFINITY, null);
 
-    const result = await acquireCredentialsLock(opts({ waitMs: 150 }));
+    const result = await acquireCredentialsLock(opts({ waitMs: 0 }));
 
     expect(result).toEqual({ acquired: false });
     expect(JSON.parse(readFileSync(lockPath, "utf8")).acquisitionNonce).toBe(
