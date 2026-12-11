@@ -1293,8 +1293,6 @@ function CanvasEditorSurface({
     setChosenPage(id);
     setInteractions({});
   };
-  const moveOrder = (path: string, before: string | null): void =>
-    store.moveBoardOrder(path, before);
   // Arming a tool never stops play; only the stop icon, Escape with nothing
   // more local to do, a play elsewhere, a link hop or a page switch does.
   const chooseTool = (next: CanvasTool): void => {
@@ -1689,7 +1687,6 @@ function CanvasEditorSurface({
                                   }}
                                   onRemove={(id) => store.removePage(id)}
                                   onCenterBoard={centerBoard}
-                                  onMoveBoard={moveOrder}
                                 />
                               }
                             />
