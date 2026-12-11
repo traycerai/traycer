@@ -225,8 +225,6 @@ export interface UndeliveredSendsAnswer {
   readonly evictedKeys: readonly string[];
 }
 
-const NO_RETIRED_ACCOUNTS: ReadonlySet<string> = new Set();
-
 /**
  * The desktop's only copy of a message a person sent before it was
  * delivered: initial-chat handoffs, staged sandbox creates and pending
@@ -248,8 +246,6 @@ export class UndeliveredSendsStore {
   private expiry: DesktopStateTimer | null = null;
   private readonly retiredAccounts = new Set<string>();
   private accountEvidenceReady = (): boolean => true;
-  private legacyRetiredAccounts: () => ReadonlySet<string> = () =>
-    NO_RETIRED_ACCOUNTS;
   private retryAttempt = 0;
   private unreadableJournalReported = false;
   private writeFailures = 0;
@@ -319,12 +315,8 @@ export class UndeliveredSendsStore {
     });
   }
 
-  setAccountRetirementEvidence(
-    ready: () => boolean,
-    retiredAccounts: () => ReadonlySet<string>,
-  ): void {
+  setAccountRetirementEvidence(ready: () => boolean): void {
     this.accountEvidenceReady = ready;
-    this.legacyRetiredAccounts = retiredAccounts;
   }
 
   accountRetirementEvidenceChanged(): void {
@@ -611,27 +603,16 @@ export class UndeliveredSendsStore {
     offered: Readonly<Record<string, string>>,
   ): Readonly<Record<string, string>> | null {
     if (!this.accountEvidenceReady()) return null;
-    const { entries, accounts } = this.legacyEntries(offered);
-    if (accounts.size > 0 && orphanedSendKeys(entries, new Set()).size > 0) {
-      const live = this.readLive();
-      if (live.kind === "error") throw live.error;
-      if (this.state.kind !== "ready" || live.text !== this.text) this.load();
-      if (this.state.kind !== "ready") return null;
-      const { parents } = this.sendCopyEvidence(this.state.entries, entries);
-      for (const key of orphanedSendKeys(entries, parents)) entries.delete(key);
-    }
+    const { entries } = this.legacyEntries(offered);
     return Object.fromEntries(entries);
   }
 
   private legacyEntries(offered: Readonly<Record<string, string>>): {
     readonly entries: Map<string, string>;
-    readonly accounts: ReadonlySet<string>;
   } {
     const entries = new Map(Object.entries(offered));
     normalizeLegacySendHeaders(entries);
-    const accounts = this.legacyRetiredAccounts();
-    for (const key of accountSendKeys(entries, accounts)) entries.delete(key);
-    return { entries, accounts };
+    return { entries };
   }
 
   private retiredEntry(key: string, value: string): boolean {

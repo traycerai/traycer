@@ -2632,10 +2632,6 @@ describe("a landing Send on the desktop", () => {
     await elapse(SETTLE_RETRY_MS);
     expect(await landed(initialDelete.promise)).toBe(DRAFT);
 
-    const stop = main.service.onAccountRetirementCleanup((hash, fence) =>
-      main.store.retireAccount(hash, fence),
-    );
-    stops.push(stop);
     await landed(
       main.service.retireAccount({
         requestId: "sign-out-a",

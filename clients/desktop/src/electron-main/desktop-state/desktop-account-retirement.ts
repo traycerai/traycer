@@ -20,9 +20,7 @@ export function bindDesktopAccountRetirement(
   },
 ): () => void {
   const ready = (): boolean => service.sharedAccountRecordsReady();
-  records.undelivered.setAccountRetirementEvidence(ready, () =>
-    service.legacySendAccountsToRetire(),
-  );
+  records.undelivered.setAccountRetirementEvidence(ready);
   records.landing.setAccountRetirementEvidence(ready);
   records.landing.bindDraftAccountSession(session);
   records.windows.setAccountRetirementEvidence(ready);
@@ -39,8 +37,6 @@ export function bindDesktopAccountRetirement(
       return;
     }
     const hash = credentialAccountHash(projection.profile.userId);
-    records.undelivered.resumeAccount(hash);
-    records.landing.resumeAccount(hash);
     records.windows.resumeAccount(hash);
   };
   let wasReady = ready();
@@ -57,23 +53,9 @@ export function bindDesktopAccountRetirement(
     records.liveWindows()?.accountRetirementEvidenceChanged();
   });
   const stop = service.onAccountRetirementCleanup(
-    async (hash, fence, stagedSends) => {
-      const results = await Promise.allSettled([
-        Promise.resolve().then(() =>
-          records.undelivered.retireAccount(hash, fence, stagedSends),
-        ),
-        Promise.resolve().then(() =>
-          records.landing.retireAccount(hash, fence),
-        ),
-        Promise.resolve().then(
-          () =>
-            records.liveWindows()?.retireAccount(hash) ??
-            records.windows.retireAccount(hash),
-        ),
-      ]);
-      for (const result of results)
-        if (result.status === "rejected") throw result.reason;
-    },
+    (hash) =>
+      records.liveWindows()?.retireAccount(hash) ??
+      records.windows.retireAccount(hash),
   );
   const change = (projection: VerifiedDesktopAuthSessionSnapshot): void => {
     if (ready()) resume(projection);

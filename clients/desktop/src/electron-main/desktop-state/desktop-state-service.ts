@@ -15,10 +15,6 @@ import {
   prepareDraftTake,
   type DraftTakeSlot,
 } from "./draft-takes";
-import {
-  accountSendKeys,
-  normalizeLegacySendHeaders,
-} from "./undelivered-send-retirement";
 import { hasLegacySendPayload } from "@traycer-clients/shared/undelivered-sends-operations";
 import {
   type DesktopDraftDelivery,
@@ -95,10 +91,7 @@ import { parseJsonValue } from "../../ipc-contracts/window-state-parsers";
 import { PENDING_INDEX_WRITE_ID } from "./pending-index-write";
 import { syncDirectory, writeFileDurably } from "../app/durable-file-write";
 import { DRAFT_IMAGES_DIRECTORY_NAME } from "../draft-images/draft-image-store";
-import {
-  UNDELIVERED_SENDS_CLEARED_BY_STORE,
-  type UndeliveredSendsClearFence,
-} from "./undelivered-sends-store";
+import { UNDELIVERED_SENDS_CLEARED_BY_STORE } from "./undelivered-sends-store";
 import { LANDING_SENDS_CLEARED_BY_STORE } from "./landing-send-store";
 import {
   DESKTOP_STATE_FAULT_LOG_EVERY,
@@ -475,11 +468,6 @@ export type LegacyStage =
   | { readonly kind: "unread" }
   | { readonly kind: "undecodable" };
 
-interface StagedLegacySends {
-  readonly entries: Readonly<Record<string, string>>;
-  readonly generation: number;
-}
-
 /** A family whose mark is committed and whose stage is not yet proven gone. */
 interface LegacyPending {
   readonly stage: LegacyStage;
@@ -513,11 +501,7 @@ export type AccountPreferenceFence =
   | { readonly kind: "retirement"; readonly accountHash: string }
   | { readonly kind: "evidence-changed" };
 
-type AccountRetirementCleanup = (
-  hash: string,
-  fence: UndeliveredSendsClearFence,
-  stagedSends: Map<string, string>,
-) => Promise<void> | void;
+type AccountRetirementCleanup = (hash: string) => Promise<void> | void;
 
 interface ScopedDelete {
   readonly units: readonly RecordUnit[];
@@ -1951,8 +1935,7 @@ export class DesktopStateService {
         covered.push(deletion);
         continue;
       }
-      if (!(await this.cleanupSharedAccountRecords(account.hash, previous)))
-        continue;
+      if (!(await this.cleanupSharedAccountRecords(account.hash))) continue;
       covered.push(deletion);
       accountChoiceCutoffs.set(account.hash, generation);
       if (account.receipt !== undefined)
@@ -2047,26 +2030,10 @@ export class DesktopStateService {
     return () => this.accountRetirementCleanups.delete(cleanup);
   }
 
-  private async cleanupSharedAccountRecords(
-    hash: string,
-    cutoffs: Cutoffs,
-  ): Promise<boolean> {
-    const fence = {
-      revision: this.clearRevision,
-      generation: cutoffs.clearGeneration,
-      cutoff: cutoffs.clearCutoff,
-    };
+  private async cleanupSharedAccountRecords(hash: string): Promise<boolean> {
     try {
-      const pending = await this.readStagedLegacySendsForRetirement();
-      const stagedSends = new Map(Object.entries(pending?.entries ?? {}));
-      normalizeLegacySendHeaders(stagedSends);
-      for (const key of accountSendKeys(stagedSends, new Set([hash])))
-        stagedSends.delete(key);
       await this.removeAccountFileCopies(hash);
-      for (const cleanup of this.accountRetirementCleanups)
-        await cleanup(hash, fence, stagedSends);
-      if (pending !== null)
-        await this.saveRetiredLegacySends(pending, stagedSends);
+      for (const cleanup of this.accountRetirementCleanups) await cleanup(hash);
       return true;
     } catch (error) {
       this.noteOutcome(this.ledger, IMPORT_FILE_NAME, {
@@ -2078,14 +2045,12 @@ export class DesktopStateService {
   }
 
   private async removeAccountFileCopies(hash: string): Promise<void> {
-    const sendPrefix = `${legacyStem("sends")}.`;
     const prefixes = [...this.routesByKey.values()]
       .filter(({ scope }) => scope === "account")
       .map(({ file }) => `${file}.${hash}.`);
     let removed = false;
     for (const name of await this.listDirectory()) {
       if (
-        (name.startsWith(sendPrefix) && name.endsWith(".tmp")) ||
         prefixes.some(
           (prefix) =>
             name.startsWith(prefix) &&
@@ -2166,15 +2131,6 @@ export class DesktopStateService {
 
   sharedAccountRecordsReady(): boolean {
     return this.accountCutoffsReadable() && this.accountFences.size === 0;
-  }
-
-  /** Legacy sends can have arrived before a known retirement. */
-  legacySendAccountsToRetire(): ReadonlySet<string> {
-    const { accountChoiceCutoffs, accountRetirements } = this.ledger.cutoffs;
-    return new Set([
-      ...accountChoiceCutoffs.keys(),
-      ...accountRetirements.keys(),
-    ]);
   }
 
   private accountCutoffsReadable(): boolean {
@@ -2623,10 +2579,7 @@ export class DesktopStateService {
       }
       if (
         deletion.account !== null &&
-        !(await this.cleanupSharedAccountRecords(
-          deletion.account.hash,
-          beforeCleanup,
-        ))
+        !(await this.cleanupSharedAccountRecords(deletion.account.hash))
       )
         return false;
       const previous = this.ledger.cutoffs;
@@ -3044,72 +2997,6 @@ export class DesktopStateService {
       this.noteOutcome(this.legacyWork, "legacy", { kind: "committed" });
       cancelRetry(this.legacyWork);
     }
-  }
-
-  private async readStagedLegacySendsForRetirement(): Promise<StagedLegacySends | null> {
-    if (!this.legacyStagesRead || this.ledger.syncOwed !== null)
-      throw new Error("the sends import decision is unproven");
-    const stem = legacyStem("sends");
-    const held = this.legacyPending.get("sends");
-    if (held === undefined) {
-      if (
-        !this.ledger.cutoffs.legacyMarks.has("sends") &&
-        (await this.readEnvelope(this.pathOf(stem))).kind !== "missing"
-      )
-        await this.unlinkRevokedSendsStage(stem);
-      return null;
-    }
-    const pending = await this.readPendingStage("sends", held);
-    if (pending === "gone") {
-      this.settleLegacy("sends");
-      return null;
-    }
-    if (pending === null || pending.stage.kind === "unread")
-      throw new Error("the legacy sends stage is not read");
-    if (pending.stage.kind === "undecodable") {
-      // A missing stage under an import mark tells Chromium to delete its source.
-      if (!(await this.unmarkLegacy("sends")))
-        throw new Error("could not prove the legacy sends stage was unmarked");
-      await this.unlinkRevokedSendsStage(stem);
-      return null;
-    }
-    return {
-      entries: legacyBatchSchemas.sends.parse(pending.stage.batch).entries,
-      generation: pending.generation,
-    };
-  }
-
-  private async saveRetiredLegacySends(
-    pending: StagedLegacySends,
-    entries: ReadonlyMap<string, string>,
-  ): Promise<void> {
-    const previous = Object.entries(pending.entries);
-    if (
-      entries.size === previous.length &&
-      previous.every(([key, value]) => entries.get(key) === value)
-    )
-      return;
-    const batch = { entries: Object.fromEntries(entries) };
-    const outcome = await this.writeStemFile(
-      legacyStem("sends"),
-      envelopeText(stagedBatchBody(batch), false, null, pending.generation),
-    );
-    if (outcome.kind !== "committed")
-      throw new Error("could not retire staged legacy sends", {
-        cause: outcome.error,
-      });
-    this.legacyPending.set("sends", {
-      generation: pending.generation,
-      stage: { kind: "read", batch },
-    });
-  }
-
-  private async unlinkRevokedSendsStage(stem: string): Promise<void> {
-    const removed = await this.unlinkStemFile(this.pathOf(stem));
-    if (removed.kind !== "committed")
-      throw new Error("could not remove the legacy sends stage", {
-        cause: removed.error,
-      });
   }
 
   /**
