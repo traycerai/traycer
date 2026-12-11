@@ -7,20 +7,17 @@ import type { DesktopStateStore } from "../windows/desktop-state-store";
 import type { PerWindowState } from "../windows/per-window-state";
 import type { DesktopStateService } from "./desktop-state-service";
 import type { LandingSendStore } from "./landing-send-store";
-import type { UndeliveredSendsStore } from "./undelivered-sends-store";
 
 export function bindDesktopAccountRetirement(
   service: DesktopStateService,
   session: DesktopAuthSession,
   records: {
-    readonly undelivered: UndeliveredSendsStore;
     readonly landing: LandingSendStore;
     readonly windows: DesktopStateStore;
     readonly liveWindows: () => PerWindowState | null;
   },
 ): () => void {
   const ready = (): boolean => service.sharedAccountRecordsReady();
-  records.undelivered.setAccountRetirementEvidence(ready);
   records.landing.setAccountRetirementEvidence(ready);
   records.landing.bindDraftAccountSession(session);
   records.windows.setAccountRetirementEvidence(ready);
@@ -37,6 +34,7 @@ export function bindDesktopAccountRetirement(
       return;
     }
     const hash = credentialAccountHash(projection.profile.userId);
+    records.landing.resumeAccount(hash);
     records.windows.resumeAccount(hash);
   };
   let wasReady = ready();
@@ -48,15 +46,21 @@ export function bindDesktopAccountRetirement(
       sessionChangedWhileHeld = false;
       resume(session.get());
     }
-    records.undelivered.accountRetirementEvidenceChanged();
     records.landing.accountRetirementEvidenceChanged();
     records.liveWindows()?.accountRetirementEvidenceChanged();
   });
-  const stop = service.onAccountRetirementCleanup(
-    (hash) =>
-      records.liveWindows()?.retireAccount(hash) ??
-      records.windows.retireAccount(hash),
-  );
+  const stop = service.onAccountRetirementCleanup(async (hash, fence) => {
+    const results = await Promise.allSettled([
+      Promise.resolve().then(() => records.landing.retireAccount(hash, fence)),
+      Promise.resolve().then(
+        () =>
+          records.liveWindows()?.retireAccount(hash) ??
+          records.windows.retireAccount(hash),
+      ),
+    ]);
+    for (const result of results)
+      if (result.status === "rejected") throw result.reason;
+  });
   const change = (projection: VerifiedDesktopAuthSessionSnapshot): void => {
     if (ready()) resume(projection);
     else sessionChangedWhileHeld = true;

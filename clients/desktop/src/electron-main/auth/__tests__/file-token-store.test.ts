@@ -549,7 +549,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     await windows.load();
     const liveWindows = new PerWindowState(windows);
     const stop = bindDesktopAccountRetirement(state, session, {
-      undelivered,
       landing,
       windows,
       liveWindows: () => liveWindows,
@@ -1158,7 +1157,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       expect(
         readFileSync(join(homeDir, "desktop-windows.json"), "utf8"),
       ).not.toContain(`"${IDENTITY.id}"`);
-      expect(current.shared?.landing.view()?.stamps).toHaveProperty(
+      expect(current.shared?.landing.view()?.stamps).not.toHaveProperty(
         "active-draft",
       );
       expect(current.shared?.landing.view()?.deliveries).toMatchObject([
@@ -1171,7 +1170,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         join(homeDir, "desktop-state", LANDING_SENDS_FILE_NAME),
         "utf8",
       );
-      expect(landingFile).toContain("active-epic");
+      expect(landingFile).not.toContain("active-epic");
       const nextToken = "verified-again";
       await auth.signIn(
         { token: nextToken, refreshToken: "next-token" },

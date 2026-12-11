@@ -91,7 +91,10 @@ import { parseJsonValue } from "../../ipc-contracts/window-state-parsers";
 import { PENDING_INDEX_WRITE_ID } from "./pending-index-write";
 import { syncDirectory, writeFileDurably } from "../app/durable-file-write";
 import { DRAFT_IMAGES_DIRECTORY_NAME } from "../draft-images/draft-image-store";
-import { UNDELIVERED_SENDS_CLEARED_BY_STORE } from "./undelivered-sends-store";
+import {
+  UNDELIVERED_SENDS_CLEARED_BY_STORE,
+  type UndeliveredSendsClearFence,
+} from "./undelivered-sends-store";
 import { LANDING_SENDS_CLEARED_BY_STORE } from "./landing-send-store";
 import {
   DESKTOP_STATE_FAULT_LOG_EVERY,
@@ -501,7 +504,10 @@ export type AccountPreferenceFence =
   | { readonly kind: "retirement"; readonly accountHash: string }
   | { readonly kind: "evidence-changed" };
 
-type AccountRetirementCleanup = (hash: string) => Promise<void> | void;
+type AccountRetirementCleanup = (
+  hash: string,
+  fence: UndeliveredSendsClearFence,
+) => Promise<void> | void;
 
 interface ScopedDelete {
   readonly units: readonly RecordUnit[];
@@ -1935,7 +1941,8 @@ export class DesktopStateService {
         covered.push(deletion);
         continue;
       }
-      if (!(await this.cleanupSharedAccountRecords(account.hash))) continue;
+      if (!(await this.cleanupSharedAccountRecords(account.hash, previous)))
+        continue;
       covered.push(deletion);
       accountChoiceCutoffs.set(account.hash, generation);
       if (account.receipt !== undefined)
@@ -2030,10 +2037,19 @@ export class DesktopStateService {
     return () => this.accountRetirementCleanups.delete(cleanup);
   }
 
-  private async cleanupSharedAccountRecords(hash: string): Promise<boolean> {
+  private async cleanupSharedAccountRecords(
+    hash: string,
+    cutoffs: Cutoffs,
+  ): Promise<boolean> {
+    const fence = {
+      revision: this.clearRevision,
+      generation: cutoffs.clearGeneration,
+      cutoff: cutoffs.clearCutoff,
+    };
     try {
       await this.removeAccountFileCopies(hash);
-      for (const cleanup of this.accountRetirementCleanups) await cleanup(hash);
+      for (const cleanup of this.accountRetirementCleanups)
+        await cleanup(hash, fence);
       return true;
     } catch (error) {
       this.noteOutcome(this.ledger, IMPORT_FILE_NAME, {
@@ -2579,7 +2595,10 @@ export class DesktopStateService {
       }
       if (
         deletion.account !== null &&
-        !(await this.cleanupSharedAccountRecords(deletion.account.hash))
+        !(await this.cleanupSharedAccountRecords(
+          deletion.account.hash,
+          beforeCleanup,
+        ))
       )
         return false;
       const previous = this.ledger.cutoffs;
