@@ -715,7 +715,7 @@ export function CanvasSelectionProvider(
             {props.children}
           </CanvasClipboardBoundary>
         )}
-        <CanvasCommentIndex scope={scope} {...owner} registry={registry} />
+        <CanvasCommentIndex scope={scope} registry={registry} />
         {commentMessage === null ? null : (
           <div
             role="status"

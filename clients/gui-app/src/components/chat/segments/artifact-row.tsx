@@ -1,4 +1,4 @@
-import { use, useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { PanelsTopLeft } from "lucide-react";
 import { ArtifactExpansion } from "@/components/artifacts/artifact-expansion";
 import type { ToolCallArtifactStamp } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -11,7 +11,7 @@ import { ArtifactPagesFrame } from "@/components/html-artifact/artifact-pages-fr
 import { HtmlArtifactCommentSurface } from "@/components/html-artifact/html-artifact-comment-surface";
 import { HtmlArtifactLinks } from "@/components/html-artifact/html-artifact-links";
 import { HtmlArtifactVersionPicker } from "@/components/html-artifact/html-artifact-version-picker";
-import { ChatFindForceTileInstanceIdContext } from "@/stores/chats/chat-find-force-store-context";
+import { useChatCollapsibleTileInstanceId } from "@/stores/chats/chat-find-force-store-context";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { HtmlArtifactDownloadButton } from "@/components/html-artifact/html-artifact-download-button";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
@@ -414,7 +414,7 @@ function CardPage(props: {
   readonly onPick: (version: HtmlArtifactVersionSelection | null) => void;
 }) {
   const { stamp, scope, viewTabId, source, selected } = props;
-  const tileInstanceId = use(ChatFindForceTileInstanceIdContext);
+  const tileInstanceId = useChatCollapsibleTileInstanceId();
   const caption =
     props.captureMissing && props.pick.kind === "capture" ? (
       <figcaption className="mb-2 text-ui-xs text-muted-foreground">
@@ -429,7 +429,7 @@ function CardPage(props: {
       htmlVersion={selected}
     />
   );
-  if (viewTabId !== null && tileInstanceId !== null) {
+  if (viewTabId !== null) {
     // One surface whatever version is on show, so moving between versions,
     // by a pick or by a save that leaves the capture behind, never takes down
     // the raise or a draft. Comments anchor to the live page, as in the tile:

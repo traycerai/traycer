@@ -386,6 +386,13 @@ function renderRow(
         fallback={<div data-testid="fallback">fallback</div>}
       />
     </ChatAttachmentScopeContext.Provider>,
+    {
+      wrapper: ({ children }) => (
+        <ChatFindForceTileInstanceIdContext value="chat-tile">
+          {children}
+        </ChatFindForceTileInstanceIdContext>
+      ),
+    },
   );
 }
 

@@ -4,10 +4,6 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { readCanvasBoardDocument } from "@/components/canvas-artifact/canvas-board-document";
 import { canvasQueryKeys } from "@/lib/query-keys/canvas-query-keys";
-import type {
-  AnchoredCommentDraft,
-  AnchoredDraftOwner,
-} from "@/stores/comments/anchored-draft-store";
 import type { CanvasSelection } from "@/components/canvas-artifact/canvas-selection-store";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import {
@@ -16,6 +12,8 @@ import {
   literalCommentSelection,
 } from "./frame-comment-anchor";
 import {
+  type AnchoredCommentDraft,
+  type AnchoredDraftOwner,
   ownsAnchoredDraft,
   useAnchoredDraftStore,
   yieldOpenDraft,

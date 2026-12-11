@@ -4,7 +4,13 @@ import {
 } from "@/stores/comments/comment-threads-store";
 import type { AnchoredDraftOwner } from "@/stores/comments/anchored-draft-store";
 import { FrameCommentsToolbar } from "@/components/comments/frame-comments";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   queryOptions,
   useQueries,
@@ -295,17 +301,12 @@ export function CanvasCommentPointPins(props: {
 }
 
 /** Includes unloaded boards: virtualization must not make their anchors missing. */
-export function CanvasCommentIndex(
-  props: AnchoredDraftOwner & {
-    readonly scope: CanvasAnnotationScope;
-    readonly registry: CanvasFrameRegistry;
-  },
-) {
+export function CanvasCommentIndex(props: {
+  readonly scope: CanvasAnnotationScope;
+  readonly registry: CanvasFrameRegistry;
+}) {
   const { scope, registry } = props;
-  const editorId =
-    props.commentCardId === undefined
-      ? props.tileId
-      : JSON.stringify([props.tileId, props.commentCardId]);
+  const editorId = useId();
   const view = useSyncExternalStore(registry.subscribe, () => registry.view);
   const threads = useFrameCommentThreads(
     scope.epicId,
