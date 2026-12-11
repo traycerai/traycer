@@ -25,7 +25,7 @@ function readAttempt(key: string): number | null {
   try {
     const raw = localStorage.getItem(key);
     if (raw === null) return 0;
-    return parseAttempt(raw)?.attempt ?? null;
+    return parseAttempt(raw)?.attempt ?? 0;
   } catch {
     return null;
   }

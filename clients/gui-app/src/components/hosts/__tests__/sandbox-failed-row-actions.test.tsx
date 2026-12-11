@@ -755,6 +755,104 @@ describe("SandboxFailedRowActions Retry", () => {
     view.unmount();
   });
 
+  it.each([
+    ["malformed JSON", "{"],
+    ["schema-invalid JSON", JSON.stringify({ attempt: -1, writtenAt: 1 })],
+  ] as const)(
+    "replaces a %s attempt record after a terminal Retry",
+    async (_case, invalidRecord) => {
+      const storageKey = sandboxFailedRowRetryStorageKey(
+        `account-a:${FAILED_SANDBOX_ID}`,
+      );
+      window.localStorage.setItem(storageKey, invalidRecord);
+      const binding = createFakeSandboxBinding();
+      binding.auth.createSandbox.mockResolvedValue(refusedCreate());
+      const view = renderFailedRow(
+        binding,
+        PERSONAL_CONFIGURATION,
+        "editor",
+        createQueryClient(),
+      );
+      let unmountFreshView: (() => void) | null = null;
+      try {
+        const retry = await screen.findByRole("button", { name: "Retry" });
+        act(() => signInAs("account-a"));
+        expect(useAuthStore.getState().contextMetadata?.userId).toBe(
+          "account-a",
+        );
+        await userEvent.click(retry);
+        await waitFor(() =>
+          expect(binding.auth.createSandbox).toHaveBeenCalledTimes(1),
+        );
+        const firstKey =
+          binding.auth.createSandbox.mock.calls[0]?.[0].clientRequestId;
+        await waitFor(() =>
+          expect(screen.getByRole("button", { name: "Retry" })).toHaveProperty(
+            "disabled",
+            false,
+          ),
+        );
+        const persisted = JSON.parse(
+          window.localStorage.getItem(storageKey) ?? "null",
+        ) as { attempt: number };
+        expect(persisted.attempt).toBe(1);
+        binding.auth.createSandbox.mockResolvedValue({
+          kind: "network-error",
+          detail: "timeout",
+        });
+        await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+        await waitFor(() =>
+          expect(binding.auth.createSandbox).toHaveBeenCalledTimes(2),
+        );
+        const recoveredKey =
+          binding.auth.createSandbox.mock.calls[1]?.[0].clientRequestId;
+        expect(recoveredKey).not.toBe(firstKey);
+        await waitFor(() =>
+          expect(screen.getByRole("button", { name: "Retry" })).toHaveProperty(
+            "disabled",
+            false,
+          ),
+        );
+
+        const freshWindow = await importRetryWindow();
+        const freshBinding = freshWindow.createFakeSandboxBinding();
+        freshBinding.auth.createSandbox.mockResolvedValue({
+          kind: "network-error",
+          detail: "timeout",
+        });
+        const freshView = renderRetryWindow(
+          freshWindow,
+          freshBinding,
+          "invalid-record-recovery",
+        );
+        unmountFreshView = () => freshView.unmount();
+        const freshRetry = await within(freshView.container).findByRole(
+          "button",
+          { name: "Retry" },
+        );
+        act(() => signInRetryWindow(freshWindow, "account-a"));
+        expect(
+          freshWindow.useAuthStore.getState().contextMetadata?.userId,
+        ).toBe("account-a");
+        await userEvent.click(freshRetry);
+        await waitFor(() =>
+          expect(freshBinding.auth.createSandbox).toHaveBeenCalledTimes(1),
+        );
+        const freshKey =
+          freshBinding.auth.createSandbox.mock.calls[0]?.[0].clientRequestId;
+        expect(freshKey).toBe(recoveredKey);
+        await waitFor(() =>
+          expect(
+            within(freshView.container).getByRole("button", { name: "Retry" }),
+          ).toHaveProperty("disabled", false),
+        );
+      } finally {
+        view.unmount();
+        unmountFreshView?.();
+      }
+    },
+  );
+
   it("publishes a recovered write-fallback attempt for a fresh window", async () => {
     const storageKey = sandboxFailedRowRetryStorageKey(
       `account-a:${FAILED_SANDBOX_ID}`,
