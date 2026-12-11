@@ -1,4 +1,7 @@
 import "fake-indexeddb/auto";
+import { mkdtemp, mkdir, rename, rmdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createElement, type ReactNode } from "react";
 import {
   MutationCache,
@@ -10,7 +13,12 @@ import { expect, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { IHostMessenger } from "@traycer-clients/shared/host-transport/host-messenger";
-import { HELD_LANDING_SEND_DEADLINE_MS } from "@traycer-clients/shared/landing-send-operations";
+import {
+  HELD_LANDING_SEND_DEADLINE_MS,
+  type LandingSendSettlement,
+  type LandingSendStamp,
+  type LandingSendsView,
+} from "@traycer-clients/shared/landing-send-operations";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import type {
@@ -25,11 +33,15 @@ import {
   beginLandingSend,
   landingSendDeadlineSignal,
   type LandingSend,
+  type LandingSendStart,
 } from "@/lib/epics/held-landing-sends";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
-import { installDesktopLandingSends } from "@/lib/persist/landing-sends-port";
+import {
+  installDesktopLandingSends,
+  useLandingSendStamps,
+} from "@/lib/persist/landing-sends-port";
 import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -45,8 +57,9 @@ const USER_ID = "user-deadline";
 const DEADLINE_IN_MS = 5_000;
 
 export interface CapturedCreateDeadline {
-  readonly signal: AbortSignal;
+  readonly signal: AbortSignal | undefined;
   readonly pastDeadline: () => boolean;
+  readonly canDispatch: () => boolean;
 }
 
 export interface DeadlineWindow {
@@ -55,6 +68,26 @@ export interface DeadlineWindow {
    * deadline for it, {@link DEADLINE_IN_MS} from now.
    */
   readonly stamp: (epicId: string) => Promise<void>;
+  /** Allocate a real main-owned draft ID while the import index is unread. */
+  readonly stampFreshDraft: (epicId: string) => Promise<string>;
+  /** Settle synchronously while main answers the origin's stamp IPC. */
+  readonly stampAndSettleDuringStamp: (
+    epicId: string,
+    duringStamp: (stamp: LandingSendStamp) => void,
+  ) => Promise<void>;
+  /** Settle through a second real main-process window. */
+  readonly settleFromSibling: (
+    draftId: string,
+    stamp: LandingSendStamp,
+    outcome: LandingSendSettlement,
+  ) => void;
+  /** Clear the main ledger through its desktop state service. */
+  readonly clear: () => Promise<void>;
+  /** Recover a startup import index that this fixture held unread. */
+  readonly restoreStartupImportIndex: () => Promise<void>;
+  readonly startupImportIndexAllowsSends: () => boolean;
+  readonly currentView: () => LandingSendsView | null;
+  readonly authoritativeView: () => LandingSendsView;
   /** Run the clock to the deadline of the Send stamped for `epicId`. */
   readonly passDeadline: (epicId: string) => Promise<void>;
   readonly deadlineAt: (epicId: string) => number | null;
@@ -64,6 +97,18 @@ export interface DeadlineWindow {
 
 /** A desktop window over a fresh main, on a fake clock. */
 export async function openDeadlineWindow(): Promise<DeadlineWindow> {
+  return openDeadlineWindowFor({ startupImportIndexHeld: false });
+}
+
+export async function openDeadlineWindowWithStartupIndexHeld(): Promise<
+  DeadlineWindow
+> {
+  return openDeadlineWindowFor({ startupImportIndexHeld: true });
+}
+
+async function openDeadlineWindowFor(options: {
+  readonly startupImportIndexHeld: boolean;
+}): Promise<DeadlineWindow> {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   useAuthStore
     .getState()
@@ -72,9 +117,39 @@ export async function openDeadlineWindow(): Promise<DeadlineWindow> {
       { userId: USER_ID, username: "U" },
       [],
     );
-  const main = await LandingSendsTestMain.start(null);
+  const directory = options.startupImportIndexHeld
+    ? await mkdtemp(join(tmpdir(), "traycer-deadline-index-held-"))
+    : null;
+  const importIndexDirectory =
+    directory === null ? null : join(directory, "import.json");
+  const savedImportIndex =
+    directory === null ? null : join(directory, "import.json.saved");
+  let main = await LandingSendsTestMain.start(directory);
+  if (importIndexDirectory !== null && savedImportIndex !== null) {
+    await main.service.clear({ requestId: "deadline-seed-import-index" });
+    await main.close();
+    await rename(importIndexDirectory, savedImportIndex);
+    await mkdir(importIndexDirectory);
+    main = await LandingSendsTestMain.start(directory);
+  }
   const sends = new Map<string, LandingSend>();
-  const preload = main.openWindow("w1");
+  const sibling = main.openWindow("w2");
+  const origin = main.openWindow("w1");
+  const originalCall = (request: Parameters<typeof origin.landingSends.call>[0]) =>
+    origin.landingSends.call(request);
+  let duringStamp: ((stamp: LandingSendStamp) => void) | undefined;
+  const preload = {
+    ...origin,
+    landingSends: {
+      ...origin.landingSends,
+      call: (request: Parameters<typeof originalCall>[0]) => {
+        const answer = originalCall(request);
+        if (request.kind === "stamp" && answer.kind === "stamped")
+          duringStamp?.(request.stamp);
+        return answer;
+      },
+    },
+  };
   installDesktopLandingSends(preload.landingSends);
   setLandingDraftDesktopProjectionBridge(
     createDesktopPerWindowProjectionBridge({
@@ -83,25 +158,72 @@ export async function openDeadlineWindow(): Promise<DeadlineWindow> {
   );
   applyLandingDraftDesktopProjection(preload.firstSnapshot());
   preload.onSnapshot(applyLandingDraftDesktopProjection);
-  const window: DeadlineWindow = {
-    stamp: async (epicId) => {
-      const draftId = `draft-${epicId}`;
+  const stamp = async (
+    epicId: string,
+    atStamp: ((stamp: LandingSendStamp) => void) | undefined,
+    allocateFreshDraft: boolean,
+  ): Promise<string> => {
+    const draftId = allocateFreshDraft
+      ? useLandingDraftStore.getState().createDraft(null)
+      : `draft-${epicId}`;
+    if (!allocateFreshDraft)
       useLandingDraftStore.getState().createDraftWithId(draftId, null);
-      const projected = flushLandingDraftProjection();
-      await main.disk.flush();
-      await projected;
-      const started = beginLandingSend({
+    const projected = flushLandingDraftProjection();
+    await main.disk.flush();
+    await projected;
+    duringStamp = atStamp;
+    let started: LandingSendStart;
+    try {
+      started = beginLandingSend({
         draftId,
         epicId,
         hostId: mockLocalHostEntry.hostId,
         accountId: USER_ID,
         sentAt: Date.now() - HELD_LANDING_SEND_DEADLINE_MS + DEADLINE_IN_MS,
       });
-      if (started.kind !== "send")
-        throw new Error("expected the landing Send to be stamped");
-      sends.set(epicId, started.send);
-      expect(landingSendDeadlineSignal(epicId)?.aborted).toBe(false);
+    } finally {
+      duringStamp = undefined;
+    }
+    if (started.kind !== "send")
+      throw new Error("expected the landing Send to be stamped");
+    sends.set(epicId, started.send);
+    return draftId;
+  };
+  const window: DeadlineWindow = {
+    stamp: async (epicId) => {
+      await stamp(epicId, undefined, false);
     },
+    stampFreshDraft: (epicId) => stamp(epicId, undefined, true),
+    stampAndSettleDuringStamp: async (epicId, callback) => {
+      await stamp(epicId, callback, false);
+    },
+    settleFromSibling: (draftId, stamp, outcome) => {
+      const answer = sibling.landingSends.call({
+        kind: "settle",
+        draftId,
+        epicId: stamp.epicId,
+        sentAt: stamp.sentAt,
+        outcome,
+      });
+      if (answer.kind !== "settled")
+        throw new Error(
+          `sibling settlement returned ${answer.kind}${
+            answer.kind === "unavailable" ? `: ${answer.reason}` : ""
+          }`,
+        );
+    },
+    clear: async () => {
+      await main.service.clear({ requestId: "deadline-test-clear" });
+    },
+    restoreStartupImportIndex: async () => {
+      if (importIndexDirectory === null || savedImportIndex === null) return;
+      await rmdir(importIndexDirectory);
+      await rename(savedImportIndex, importIndexDirectory);
+      await main.service.flush();
+    },
+    startupImportIndexAllowsSends: () => main.service.unreadIndexAllowsSends(),
+    currentView: () => useLandingSendStamps.getState().view,
+    authoritativeView: () => main.view(),
     passDeadline: async (epicId) => {
       const signal = landingSendDeadlineSignal(epicId);
       await vi.advanceTimersByTimeAsync(DEADLINE_IN_MS);
@@ -113,11 +235,13 @@ export async function openDeadlineWindow(): Promise<DeadlineWindow> {
       return send.stamp.sentAt + HELD_LANDING_SEND_DEADLINE_MS;
     },
     captureDeadline: (epicId) => {
-      const signal = landingSendDeadlineSignal(epicId);
       const send = sends.get(epicId);
-      return signal === undefined || send === undefined
-        ? null
-        : { signal, pastDeadline: () => send.pastDeadline() };
+      if (send === undefined) return null;
+      return {
+        signal: landingSendDeadlineSignal(epicId),
+        pastDeadline: () => send.pastDeadline(),
+        canDispatch: () => send.canDispatch(),
+      };
     },
     close: async () => {
       vi.useRealTimers();
