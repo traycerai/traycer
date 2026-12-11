@@ -4,9 +4,20 @@ import { teammateTaskBots, type TeammateTaskBot } from "../teammate-task-chats";
 
 const STATED = { statesKinds: true, artifactIds: [] } as const;
 
+interface TaskFacts {
+  readonly statesKinds: boolean;
+  readonly artifactIds: ReadonlyArray<string> | null;
+}
+
 function listBots(
   rows: ReadonlyArray<CloudChatSummaryV13>,
-  task: Parameters<typeof teammateTaskBots>[1] = STATED,
+): ReadonlyArray<TeammateTaskBot> {
+  return teammateTaskBots(rows, STATED);
+}
+
+function listBotsWith(
+  rows: ReadonlyArray<CloudChatSummaryV13>,
+  task: TaskFacts,
 ): ReadonlyArray<TeammateTaskBot> {
   return teammateTaskBots(rows, task);
 }
@@ -106,7 +117,7 @@ describe("teammateTaskBots", () => {
   describe("what is not listed", () => {
     it("a chat whose computer stated no kind, from a list that states none", () => {
       expect(
-        listBots(
+        listBotsWith(
           [
             row({ chatId: "unsorted" }),
             row({ chatId: "also-unsorted", threadOf: undefined }),
@@ -276,11 +287,39 @@ describe("teammateTaskBots", () => {
 
     it("does not list a row whose parent is an artifact", () => {
       expect(
-        listBots([row({ chatId: "under-artifact", parentId: "artifact-1" })], {
-          statesKinds: true,
-          artifactIds: ["artifact-1"],
-        }),
+        listBotsWith(
+          [row({ chatId: "under-artifact", parentId: "artifact-1" })],
+          {
+            statesKinds: true,
+            artifactIds: ["artifact-1"],
+          },
+        ),
       ).toEqual([]);
+    });
+
+    it("lists a row whose parent is an artifact no longer among the task's, live or deleted, as a bot", () => {
+      expect(
+        ids(
+          listBotsWith(
+            [row({ chatId: "under-purged", parentId: "artifact-purged" })],
+            { statesKinds: true, artifactIds: ["artifact-other"] },
+          ),
+        ),
+      ).toEqual(["under-purged"]);
+    });
+
+    it("lists no unlabelled row while the task's artifacts are not known, and still lists a stated bot", () => {
+      const bots = listBotsWith(
+        [
+          row({ chatId: "top" }),
+          row({ chatId: "under-artifact", parentId: "artifact-1" }),
+          row({ chatId: "stated", kind: "bot", createdAt: 300 }),
+        ],
+        { statesKinds: true, artifactIds: null },
+      );
+
+      expect(ids(bots)).toEqual(["stated"]);
+      expect(bots[0]?.unlabelled).toBe(false);
     });
 
     it("does not list an archived top-level one", () => {
@@ -288,7 +327,7 @@ describe("teammateTaskBots", () => {
     });
 
     it("lists nothing unlabelled from a list that states no kinds, and still lists a stated bot", () => {
-      const bots = listBots(
+      const bots = listBotsWith(
         [
           row({ chatId: "top" }),
           row({ chatId: "stated", kind: "bot", createdAt: 300 }),

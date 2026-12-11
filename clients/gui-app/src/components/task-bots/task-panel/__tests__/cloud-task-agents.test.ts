@@ -98,7 +98,7 @@ function place(input: {
   readonly localBotOf?: ReadonlyMap<string, string>;
   readonly teammateBots?: ReadonlyArray<TeammateTaskBot>;
   readonly statesKinds?: boolean;
-  readonly artifactIds?: ReadonlyArray<string>;
+  readonly artifactIds?: ReadonlyArray<string> | null;
 }): CloudTaskAgents {
   const localBotOf = input.localBotOf ?? localBots(["bot-1", "bot-1"]);
   return cloudTaskAgents({
@@ -106,7 +106,7 @@ function place(input: {
     localBotOf,
     teammateBots: input.teammateBots ?? [],
     statesKinds: input.statesKinds ?? true,
-    artifactIds: input.artifactIds ?? [],
+    artifactIds: input.artifactIds === undefined ? [] : input.artifactIds,
     ownChatIds: [...localBotOf.keys()],
   });
 }
@@ -498,6 +498,34 @@ describe("cloudTaskAgents: chats their computer has not labelled yet", () => {
       cloudRows: [danaRow("under-artifact", "artifact-1", {})],
       localBotOf: localBots(),
       artifactIds: ["artifact-1"],
+    });
+
+    expect(placed.others).toEqual([]);
+    expect(placed.byTeammateBot.size).toBe(0);
+  });
+
+  it("places no unlabelled row while the task's artifacts are not known, and still places a stated agent", () => {
+    const bot = unlabelledBot("top");
+    const placed = place({
+      artifactIds: null,
+      cloudRows: [
+        danaRow("top", null, {}),
+        danaRow("child", "top", { createdAt: 200 }),
+        theirs("stated", "top", { createdAt: 300 }),
+      ],
+      localBotOf: localBots(),
+      teammateBots: [bot],
+    });
+
+    expect(idsOf(placed.byTeammateBot.get(bot.key))).toEqual([["stated", 0]]);
+    expect(placed.others).toEqual([]);
+  });
+
+  it("treats a parent that is an artifact the task no longer holds as a missing parent: a bot, so no agent", () => {
+    const placed = place({
+      artifactIds: ["artifact-other"],
+      cloudRows: [danaRow("under-purged", "artifact-purged", {})],
+      localBotOf: localBots(),
     });
 
     expect(placed.others).toEqual([]);
