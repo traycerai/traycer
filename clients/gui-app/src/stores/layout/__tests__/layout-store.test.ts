@@ -872,7 +872,8 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
       style: "ring",
       pinBreakdown: true,
       pinnedFields: ["used", "output"],
-      compactButton: "hidden",
+      // The v1.4.0 composer record above also stores `compactButton:
+      // "hidden"`; the button is gone, so nothing of it is carried.
     },
     changedFiles: { size: "chip" },
     runningAgents: { size: "chip" },
@@ -1115,6 +1116,65 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
     const { state } = await relaunchStore();
 
     expect(state().overrides).toEqual(FILE_TREE_SHOWN);
+    // An untouched v1.4.0 `"text"` is what v1.4.0 drew, not a pick: it gets
+    // today's Default, the gauge alone.
+    expect(
+      effectiveLayoutValues("default", state().overrides).contextUsage.style,
+    ).toBe("ring-only");
+  });
+
+  describe("the context usage style against what v1.4.0 drew", () => {
+    async function stateForStyle(contextIndicatorStyle: string) {
+      writeLayoutRecordAtVersion(
+        {
+          statusBar: { placement: "status-bar" },
+          composer: {},
+        },
+        1,
+      );
+      writeSettingsRecord({ contextIndicatorStyle });
+      const { state } = await relaunchStore();
+      return state();
+    }
+
+    it("carries no override for the untouched text style, and draws the gauge alone", async () => {
+      const snapshot = await stateForStyle("text");
+
+      expect(snapshot.overrides.contextUsage).toBeUndefined();
+      expect(
+        effectiveLayoutValues("default", snapshot.overrides).contextUsage.style,
+      ).toBe("ring-only");
+    });
+
+    it("keeps the ring style a person picked as an override", async () => {
+      const snapshot = await stateForStyle("ring");
+
+      expect(snapshot.overrides.contextUsage).toEqual({ style: "ring" });
+      expect(
+        effectiveLayoutValues("default", snapshot.overrides).contextUsage.style,
+      ).toBe("ring");
+    });
+
+    it("keeps the ring-only style a person picked as an override", async () => {
+      const snapshot = await stateForStyle("ring-only");
+
+      expect(snapshot.overrides.contextUsage).toEqual({ style: "ring-only" });
+    });
+  });
+
+  it("ignores the composer's retired compact button without error and records nothing about it", async () => {
+    writeLayoutRecordAtVersion(
+      {
+        statusBar: { placement: "status-bar" },
+        composer: { compactButton: "hidden" },
+      },
+      1,
+    );
+
+    const { state } = await relaunchStore();
+
+    expect(JSON.stringify(state().overrides)).not.toContain("compactButton");
+    expect(state().overrides.contextUsage).toBeUndefined();
   });
 });
 
@@ -1351,6 +1411,73 @@ describe("the defaults that changed for a new install only", () => {
     expect(first.arrangement.rail).not.toEqual(ARRANGED_V10_RAIL);
     expect(second).toEqual(first);
     expect(storedLayoutVersion()).toBe(11);
+  });
+
+  describe("the context usage style a stored record carries into the gauge Default", () => {
+    function styleAfterRelaunch(state: LayoutSnapshot): unknown {
+      return effectiveLayoutValues(state.basePreset, state.overrides)
+        .contextUsage.style;
+    }
+
+    it.each([
+      { version: 10, label: "version-10" },
+      { version: LAYOUT_VERSION, label: "current-version" },
+    ])(
+      "keeps a text style picked in a $label record, and draws it as text",
+      async ({ version }) => {
+        writeLayoutRecordAtVersion(
+          {
+            basePreset: "default",
+            overrides: { contextUsage: { style: "text" } },
+            arrangement: DEFAULT_ARRANGEMENT,
+          },
+          version,
+        );
+
+        const state = (await relaunchStore()).state();
+
+        expect(state.overrides.contextUsage).toEqual({ style: "text" });
+        expect(styleAfterRelaunch(state)).toBe("text");
+      },
+    );
+
+    it("still moves a version-10 shipped rail to today's default beside a kept text style", async () => {
+      writeLayoutRecordAtVersion(
+        {
+          basePreset: "default",
+          overrides: { contextUsage: { style: "text" } },
+          arrangement: { ...DEFAULT_ARRANGEMENT, rail: VERSION_9_RAIL },
+        },
+        10,
+      );
+
+      const state = (await relaunchStore()).state();
+
+      expect(state.overrides.contextUsage).toEqual({ style: "text" });
+      expect(state.arrangement.rail).toEqual(DEFAULT_RAIL);
+    });
+
+    it.each([
+      { version: 10, label: "version-10" },
+      { version: LAYOUT_VERSION, label: "current-version" },
+    ])(
+      "draws the gauge alone for a $label record with no style pick",
+      async ({ version }) => {
+        writeLayoutRecordAtVersion(
+          {
+            basePreset: "default",
+            overrides: {},
+            arrangement: DEFAULT_ARRANGEMENT,
+          },
+          version,
+        );
+
+        const state = (await relaunchStore()).state();
+
+        expect(state.overrides.contextUsage).toBeUndefined();
+        expect(styleAfterRelaunch(state)).toBe("ring-only");
+      },
+    );
   });
 
   /** The arrangement fields a pre-change install holds, whatever else its record says. */

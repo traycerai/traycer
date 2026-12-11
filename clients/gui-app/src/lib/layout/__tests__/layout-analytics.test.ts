@@ -231,10 +231,9 @@ describe("the layout payloads survive the analytics sanitizer", () => {
         railComments: { shown: "hidden" },
         model: { style: "bars-text", reasoningControl: "list" },
         contextUsage: {
-          style: "ring-only",
+          style: "ring",
           pinBreakdown: true,
           pinnedFields: ["cacheRead"],
-          compactButton: "hidden",
         },
         usageLimits: { amount: "remaining", density: "compact" },
         resourceMonitor: { memory: true, cpu: false },
@@ -255,7 +254,7 @@ describe("the layout payloads survive the analytics sanitizer", () => {
     expect(properties.layout_model_reasoning_control).toBe("list");
     expect(properties.layout_rail_agents_shown).toBe("hidden");
     expect(properties.layout_rail_comments_shown).toBe("hidden");
-    expect(properties.layout_context_usage_style).toBe("ring-only");
+    expect(properties.layout_context_usage_style).toBe("ring");
     expect(properties.layout_context_usage_pinned_fields).toBe("changed");
     expect(properties.layout_usage_limits_amount).toBe("remaining");
     expect(properties.layout_running_agents_size).toBe("chip");
