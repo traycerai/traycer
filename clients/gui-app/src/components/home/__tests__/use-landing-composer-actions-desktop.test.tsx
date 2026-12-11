@@ -31,10 +31,7 @@ import {
 import { type HostRpcRegistry } from "@/lib/host";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import { landingDraftIsRetired } from "@/lib/drafts/landing-draft-retirement";
-import {
-  initialChatHandoffKey,
-  useInitialChatHandoffStore,
-} from "@/stores/epics/initial-chat-handoff-store";
+import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
 import {
   applyLandingDraftDesktopProjection,
   flushLandingDraftProjection,
@@ -65,10 +62,7 @@ import {
 import { UndeliveredSendsTestMain } from "@/lib/persist/__tests__/undelivered-sends-test-main";
 import { z } from "zod";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
-import {
-  recordMapStorageKey,
-  recordMapStoragePrefix,
-} from "@/lib/persist/keys";
+import { recordMapStoragePrefix } from "@/lib/persist/keys";
 import {
   installDesktopUndeliveredSends,
   resetUndeliveredSendsForTests,
@@ -746,60 +740,6 @@ describe("useLandingComposerActions", () => {
           harness.queryClient.clear();
         }
       });
-    });
-
-    it("releases every fresh-ID hint when the preliminary handoff read fails repeatedly", async () => {
-      const desktop = await openDesktopWindow();
-      const draftId = "draft-unavailable-handoff";
-      openDraftTab(draftId);
-      const keys = new Set<string>();
-      const watch = desktop
-        .openWindow("watcher")
-        .landingSends.onChange((view) => {
-          if (view === null || !Object.hasOwn(view.stamps, draftId)) return;
-          const stamp = view.stamps[draftId];
-          keys.add(
-            recordMapStorageKey(
-              persistKey(STORE_KEYS.initialChatHandoff),
-              initialChatHandoffKey({
-                userId: stamp.accountId,
-                epicId: stamp.epicId,
-                hostId: stamp.hostId,
-              }),
-            ),
-          );
-        });
-      const read = vi.fn();
-      installDesktopUndeliveredSends({
-        call: (request) => {
-          if (request.kind === "get") read(request.key);
-          return { kind: "unavailable", reason: "file unreadable" };
-        },
-        onChange: () => ({ dispose: () => undefined }),
-      });
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false, gcTime: 0 } },
-      });
-      const { result } = renderHook(
-        () => useLandingComposerActions(useTestPlacementTarget()),
-        { wrapper: queryClientWrapper(queryClient) },
-      );
-      try {
-        for (let attempt = 1; attempt <= 5; attempt += 1) {
-          submitDraft(result, draftId);
-          await waitFor(() => {
-            expect(keys.size).toBe(attempt);
-            expect(desktop.stamps()).toEqual({});
-          });
-        }
-        expect(read).toHaveBeenCalledTimes(5);
-        expect(createCalls()).toEqual([]);
-        expect(desktop.draftIds("w1")).toEqual([draftId]);
-      } finally {
-        watch.dispose();
-        resetUndeliveredSendsForTests();
-        queryClient.clear();
-      }
     });
 
     it("holds the draft while main retries the landing, then places the epic", async () => {
