@@ -375,19 +375,33 @@ describe("history search state hooks", () => {
       expect(committedQuery(router.state.location.search)).toBe("external");
     });
 
-    it("an external /epics filter navigation cancels a pending draft even when query stays empty", async () => {
-      const { router, latest, type, advance } = await mountRouteSearch();
+    it("an external /epics filter navigation cancels a pending draft before its loader finishes", async () => {
+      const { router, loader, latest, type, holdNextLoader } =
+        await mountRouteSearch();
 
       type("draft");
+      const held = holdNextLoader();
+      let navigationPromise: Promise<void> | null = null;
       await act(async () => {
-        await router.navigate({ href: "/epics?historyOwnership=shared" });
+        navigationPromise = router.navigate({
+          href: "/epics?historyOwnership=shared",
+        });
+        await held.entered;
       });
+      const loaderCallsWhileHeld = loader.mock.calls.length;
 
-      expect(latest().search).toMatchObject({
-        query: "",
-        ownershipScopes: ["shared"],
+      // Advance past the debounce while the external route is still loading;
+      // cancellation must have happened in `onBeforeNavigate`, not on render.
+      act(() => {
+        vi.advanceTimersByTime(HISTORY_SEARCH_DEBOUNCE_MS * 2);
       });
-      await advance(HISTORY_SEARCH_DEBOUNCE_MS * 2);
+      expect(loader).toHaveBeenCalledTimes(loaderCallsWhileHeld);
+      expect(latest().search.query).toBe("");
+
+      await act(async () => {
+        held.release();
+        await navigationPromise;
+      });
       expect(latest().search).toMatchObject({
         query: "",
         ownershipScopes: ["shared"],
@@ -397,6 +411,65 @@ describe("history search state hooks", () => {
         query: "",
         ownershipScopes: ["shared"],
       });
+    });
+
+    it("an external /epics?historySort=recent navigation cancels a pending draft", async () => {
+      const { router, latest, type, advance } = await mountRouteSearch();
+
+      type("draft");
+      await act(async () => {
+        await router.navigate({ href: "/epics?historySort=recent" });
+      });
+
+      expect(latest().search).toMatchObject({
+        query: "",
+        sort: "recent",
+        sortExplicit: true,
+      });
+      await advance(HISTORY_SEARCH_DEBOUNCE_MS * 2);
+      expect(latest().search).toMatchObject({
+        query: "",
+        sort: "recent",
+        sortExplicit: true,
+      });
+      expect(router.state.location.search).not.toHaveProperty("historyQuery");
+    });
+
+    it("Back to an earlier /epics entry cancels an uncommitted draft matching an in-flight write", async () => {
+      const { router, latest, type, advance, holdNextLoader } =
+        await mountRouteSearch();
+
+      await act(async () => {
+        await router.navigate({ href: "/epics?historyQuery=ab" });
+      });
+      // Separate the two `/epics` entries so persistent-history adjacent-duplicate
+      // collapse does not merge the in-flight `replace` into the earlier entry.
+      await act(async () => {
+        await router.navigate({ href: TARGET_ROUTE });
+      });
+      await act(async () => {
+        await router.navigate({ href: "/epics" });
+      });
+
+      type("ab");
+      const held = holdNextLoader();
+      await act(async () => {
+        vi.advanceTimersByTime(HISTORY_SEARCH_DEBOUNCE_MS);
+        await held.entered;
+      });
+      type("abc");
+      expect(latest().search.query).toBe("abc");
+
+      await act(async () => {
+        router.history.go(-2);
+        held.release();
+        await router.latestLoadPromise;
+      });
+      expect(latest().search.query).toBe("ab");
+
+      await advance(HISTORY_SEARCH_DEBOUNCE_MS * 2);
+      expect(committedQuery(router.state.location.search)).toBe("ab");
+      expect(latest().search.query).toBe("ab");
     });
 
     it("typing during an in-flight debounced navigation is not clobbered", async () => {

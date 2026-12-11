@@ -41,8 +41,17 @@ type RouteSearchAction =
   | { readonly kind: "patch"; readonly patch: HistorySearchPatch }
   | { readonly kind: "clear" };
 
+function withRefFlag<T>(flagRef: { current: boolean }, fn: () => T): T {
+  flagRef.current = true;
+  try {
+    return fn();
+  } finally {
+    flagRef.current = false;
+  }
+}
+
 function historySearchKey(state: HistorySearchState): string {
-  return JSON.stringify(historySearchToParams(state));
+  return JSON.stringify([historySearchToParams(state), state.sortExplicit]);
 }
 
 function isQueryOnlyPatch(
@@ -90,9 +99,7 @@ export function useRouteHistorySearchState(
   const routeKeyRef = useRef(routeKey);
   const nextWriteIdRef = useRef(0);
   const inFlightWritesRef = useRef<ReadonlyArray<InFlightSearchWrite>>([]);
-  const pendingOwnNavigationsRef = useRef<ReadonlyArray<InFlightSearchWrite>>(
-    [],
-  );
+  const dispatchingOwnNavigationRef = useRef(false);
 
   let activeDraft = draft;
   if (draft !== null && routeKey !== draft.baseRouteKey) {
@@ -101,7 +108,7 @@ export function useRouteHistorySearchState(
     );
     if (matchIndex === -1) {
       // External navigation (Back/Forward or deep link) changed the route's
-      // history search params, even if `query` stayed the same.
+      // history search state, even if `query` stayed the same.
       activeDraft = null;
       setDraft(null);
     } else {
@@ -138,44 +145,21 @@ export function useRouteHistorySearchState(
     }
   }, [cancelPendingTimer, hasActiveDraft, routeKey, routeSearch.query]);
 
-  // `HistorySurface` stays mounted inside `TopLevelTabHost` keep-alive when the
-  // user navigates away from `/epics`; drop any pending debounce immediately on
-  // departure or on any external `/epics` navigation that changes history
-  // search params (even when `query` is unchanged), so a queued timer can never
-  // overwrite another route or an externally selected `/epics` filter URL.
+  // Any navigation not dispatched by this hook — leaving `/epics` (where
+  // `HistorySurface` stays mounted inside `TopLevelTabHost` keep-alive),
+  // Back/Forward history traversal, or an external `/epics?...` deep link —
+  // must cancel any pending debounce and drop the local draft immediately so a
+  // queued timer can never overwrite another route or an externally selected
+  // history entry, even if the destination shares the same canonical key.
   useEffect(() => {
-    const unsubscribe = router.subscribe("onBeforeNavigate", (event) => {
-      if (!isHistoryPath(event.toLocation.pathname)) {
-        cancelPendingTimer();
-        latestDraftQueryRef.current = null;
-        inFlightWritesRef.current = [];
-        pendingOwnNavigationsRef.current = [];
-        setDraft(null);
+    const unsubscribe = router.subscribe("onBeforeNavigate", () => {
+      if (dispatchingOwnNavigationRef.current) {
         return;
       }
-
-      const toKey = historySearchKey(
-        parseHistorySearch(event.toLocation.search),
-      );
-      const ownIndex = pendingOwnNavigationsRef.current.findIndex(
-        (write) => write.key === toKey,
-      );
-      if (ownIndex !== -1) {
-        pendingOwnNavigationsRef.current = [
-          ...pendingOwnNavigationsRef.current.slice(0, ownIndex),
-          ...pendingOwnNavigationsRef.current.slice(ownIndex + 1),
-        ];
-        return;
-      }
-
-      if (
-        toKey !== routeKeyRef.current &&
-        !inFlightWritesRef.current.some((write) => write.key === toKey)
-      ) {
-        cancelPendingTimer();
-        latestDraftQueryRef.current = null;
-        setDraft(null);
-      }
+      cancelPendingTimer();
+      latestDraftQueryRef.current = null;
+      inFlightWritesRef.current = [];
+      setDraft(null);
     });
     return () => {
       unsubscribe();
@@ -205,7 +189,11 @@ export function useRouteHistorySearchState(
       const expectedState =
         action.kind === "clear"
           ? DEFAULT_HISTORY_SEARCH
-          : patchHistorySearch(currentSearch, action.patch);
+          : parseHistorySearch(
+              historySearchToParams(
+                patchHistorySearch(currentSearch, action.patch),
+              ),
+            );
       const expectedKey = historySearchKey(expectedState);
       const writeId = nextWriteIdRef.current + 1;
       nextWriteIdRef.current = writeId;
@@ -213,10 +201,6 @@ export function useRouteHistorySearchState(
       const priorInFlight = inFlightWritesRef.current;
 
       inFlightWritesRef.current = [...priorInFlight, entry];
-      pendingOwnNavigationsRef.current = [
-        ...pendingOwnNavigationsRef.current,
-        entry,
-      ];
 
       if (trackedQuery !== null) {
         latestDraftQueryRef.current = trackedQuery;
@@ -236,8 +220,8 @@ export function useRouteHistorySearchState(
         );
       }
 
-      void router
-        .navigate({
+      const navigatePromise = withRefFlag(dispatchingOwnNavigationRef, () =>
+        router.navigate({
           to: ".",
           replace: true,
           search: (prev) => {
@@ -253,32 +237,35 @@ export function useRouteHistorySearchState(
               ...historySearchToParams(next),
             };
           },
-        })
-        .finally(() => {
-          inFlightWritesRef.current = inFlightWritesRef.current.filter(
-            (write) => write.id !== writeId,
-          );
-          pendingOwnNavigationsRef.current =
-            pendingOwnNavigationsRef.current.filter(
-              (write) => write.id !== writeId,
-            );
-          setDraft((prev) => {
-            if (prev === null) return null;
-            const remaining = prev.inFlightWrites.filter(
-              (write) => write.id > writeId,
-            );
-            if (
-              remaining.length === 0 &&
-              pendingQueryRef.current === null &&
-              parseHistorySearch(router.state.location.search).query ===
-                prev.value &&
-              routeQueryRef.current === prev.value
-            ) {
-              return null;
-            }
+        }),
+      );
+
+      void navigatePromise.finally(() => {
+        inFlightWritesRef.current = inFlightWritesRef.current.filter(
+          (write) => write.id !== writeId,
+        );
+        setDraft((prev) => {
+          if (
+            prev === null ||
+            !prev.inFlightWrites.some((write) => write.id === writeId)
+          ) {
             return prev;
-          });
+          }
+          const remaining = prev.inFlightWrites.filter(
+            (write) => write.id > writeId,
+          );
+          if (
+            remaining.length === 0 &&
+            pendingQueryRef.current === null &&
+            parseHistorySearch(router.state.location.search).query ===
+              prev.value &&
+            routeQueryRef.current === prev.value
+          ) {
+            return null;
+          }
+          return prev;
         });
+      });
     },
     [router],
   );
