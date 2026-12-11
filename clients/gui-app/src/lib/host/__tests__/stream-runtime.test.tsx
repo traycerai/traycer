@@ -1,4 +1,8 @@
 import {
+  keylessDirectoryPq,
+  keylessSessionPq,
+} from "@traycer-clients/shared/test-fixtures/remote-host-identity";
+import {
   afterEach,
   beforeEach,
   describe,
@@ -397,6 +401,7 @@ const RELAY_URL = "wss://relay.test/attach";
 
 function remoteTarget(publicKey: string): RemoteHostDirectoryEntry {
   return {
+    ...keylessDirectoryPq,
     hostId: "remote-host-a",
     label: "remote-host-a",
     kind: "remote",
@@ -502,6 +507,7 @@ const FIXTURE_AUTH_EPOCH = "lease-fixture-1";
 
 function remoteIdentity(publicKey: string): RemoteSessionIdentity {
   return {
+    ...keylessSessionPq,
     hostId: "remote-host-a",
     userId: FIXTURE_USER_ID,
     hostPublicKey: publicKey,
@@ -531,6 +537,7 @@ function installRemoteTransport(sessionsByKey: {
     }) => {
       const session = acquireRemoteSession(
         {
+          ...keylessSessionPq,
           hostId: options.hostId,
           userId: options.userId,
           hostPublicKey: options.hostPublicKey,
@@ -1280,7 +1287,7 @@ describe("HostStreamProvider", () => {
     }
 
     it("keeps its session and its stream, unprobed, when the host reports another version", () => {
-      const tab = mountTab("pubkey-version");
+      const tab = mountTab("11".repeat(32));
       expect(tab.streams).toHaveLength(1);
 
       tab.publish({
@@ -1299,7 +1306,7 @@ describe("HostStreamProvider", () => {
     });
 
     it("still redials the session when the host changes owner", () => {
-      const tab = mountTab("pubkey-owner");
+      const tab = mountTab("22".repeat(32));
 
       tab.publish({
         ...tab.row,

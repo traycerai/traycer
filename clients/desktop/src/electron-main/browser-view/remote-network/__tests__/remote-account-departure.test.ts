@@ -79,7 +79,8 @@ function identity(hostId: string, userId: string): RemoteSessionIdentity {
   return {
     hostId,
     userId,
-    hostPublicKey: `pubkey-${hostId}`,
+    hostPublicKey: "11".repeat(32),
+    hostPqPublicKey: null,
     relayAttachUrl: "wss://relay.test/attach",
     authRecovery: "revalidate",
     authEpoch: "lease-1",

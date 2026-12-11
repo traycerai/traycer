@@ -521,6 +521,7 @@ function acquirePersonalRemoteTransport(
     relayAttachUrl: target.websocketUrl,
     authnBaseUrl: deps.authnBaseUrl(),
     hostPublicKey: target.publicKey,
+    hostPqPublicKey: target.pqPublicKey,
     bearer: deps.bearer,
     hostTokens: deps.hostTokens,
     opensReleasedWay: () => {

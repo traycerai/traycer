@@ -1,3 +1,4 @@
+import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import {
   afterAll,
   afterEach,
@@ -366,6 +367,7 @@ function ownableTeamSandbox(): RemoteHostDirectoryEntry {
 
 function remoteTarget(publicKey: string): RemoteHostDirectoryEntry {
   return {
+    ...keylessDirectoryPq,
     hostId: REMOTE_HOST_ID,
     label: REMOTE_HOST_ID,
     kind: "remote",

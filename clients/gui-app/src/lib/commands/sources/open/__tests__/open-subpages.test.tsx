@@ -1,3 +1,4 @@
+import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1247,6 +1248,7 @@ describe("Agents opener sub-page", () => {
 
   it("opens the creator's environment-owned cloud summary on its sleeping team sandbox with the owner key", () => {
     const owner: RemoteHostDirectoryEntry = {
+      ...keylessDirectoryPq,
       hostId: "team-sandbox",
       label: "Team sandbox",
       kind: "remote",

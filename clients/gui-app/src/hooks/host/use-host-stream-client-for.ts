@@ -126,6 +126,12 @@ function remotePublicKeyOf(target: HostDirectoryEntry | null): string | null {
     : null;
 }
 
+function remotePqPublicKeyOf(target: HostDirectoryEntry | null): string | null {
+  return target !== null && isRemoteHostDirectoryEntry(target)
+    ? target.pqPublicKey
+    : null;
+}
+
 export interface HostStreamClientBinding {
   readonly client: IHostStreamClient<HostStreamRpcRegistry>;
   /**
@@ -339,6 +345,7 @@ function buildSharedSessionTransport(
       relayAttachUrl: params.target.websocketUrl,
       authnBaseUrl: params.authnBaseUrl,
       hostPublicKey: params.target.publicKey,
+      hostPqPublicKey: params.target.pqPublicKey,
       bearer: params.bearer,
       hostTokens: params.hostTokens,
       opensReleasedWay: liveOpensReleasedWay(
@@ -672,6 +679,7 @@ export function useHostStreamClientBindingFor(
   const endpointKind = target?.kind ?? null;
   const endpointVersion = target?.version ?? null;
   const endpointPublicKey = remotePublicKeyOf(target);
+  const endpointPqPublicKey = remotePqPublicKeyOf(target);
   // Null while nothing can be dialed; otherwise the user, the host, its address
   // and its owner.
   const dialKey = hostStreamTransportKeyFor(target, userId);
@@ -726,6 +734,7 @@ export function useHostStreamClientBindingFor(
       authnBaseUrl,
       dialKey,
       endpointPublicKey,
+      endpointPqPublicKey,
       globalClient,
       hostTokens,
       releaseHeldLease,
@@ -788,6 +797,7 @@ export function useHostStreamClientBindingFor(
             version: null,
             transportDialability: "dialable",
             publicKey: endpointPublicKey,
+            pqPublicKey: endpointPqPublicKey,
             remoteStatus: PLACEHOLDER_REMOTE_STATUS,
             // Fabricated endpoint, not a directory verdict: never in fuse grace.
             relayFuseGrace: false,
@@ -875,6 +885,7 @@ export function useHostStreamClientBindingFor(
     endpointHostId,
     endpointKind,
     endpointPublicKey,
+    endpointPqPublicKey,
     endpointVersion,
     endpointWebsocketUrl,
     globalClient,

@@ -331,6 +331,7 @@ export async function openTaskPlacement(
     relayAttachUrl: config.relayBaseUrl,
     authnBaseUrl: auth.authnBaseUrl,
     hostPublicKey: entry.publicKey,
+    hostPqPublicKey: entry.pqPublicKey,
     mintSignal: lifetime.signal,
     sendGrant: async (token, send, sequence, stillAsked) => {
       try {

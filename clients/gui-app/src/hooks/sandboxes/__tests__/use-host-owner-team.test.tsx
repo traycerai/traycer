@@ -1,3 +1,4 @@
+import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -49,6 +50,7 @@ function useOwnerProjection(hostId: string | null): OwnerProjection {
 
 function physicalHost(owner: HostOwnerPrincipal): RemoteHostDirectoryEntry {
   return {
+    ...keylessDirectoryPq,
     hostId: HOST_ID,
     label: "Physical host",
     kind: "remote",

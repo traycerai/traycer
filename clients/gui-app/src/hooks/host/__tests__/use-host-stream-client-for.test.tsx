@@ -1,3 +1,4 @@
+import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useEffect } from "react";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
@@ -292,6 +293,7 @@ function controllableSession(): ControllableSession {
 }
 
 const FROZEN_SANDBOX_TARGET: RemoteHostDirectoryEntry = {
+  ...keylessDirectoryPq,
   hostId: "sandbox-frozen-1",
   label: "Frozen sandbox",
   kind: "remote",

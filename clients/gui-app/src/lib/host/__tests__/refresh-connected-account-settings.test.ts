@@ -1,3 +1,7 @@
+import {
+  keylessDirectoryPq,
+  keylessSessionPq,
+} from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -29,13 +33,14 @@ import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { refreshConnectedAccountSettings } from "@/lib/host/refresh-connected-account-settings";
 
 const remoteHost = {
+  ...keylessDirectoryPq,
   hostId: "remote-in-fleet",
   label: "Remote computer",
   kind: "remote",
   websocketUrl: "wss://relay.example.test/attach",
   version: "1.0.0",
   transportDialability: "dialable",
-  publicKey: "public-key",
+  publicKey: "11".repeat(32),
   owner: null,
   relayFuseGrace: false,
   sandbox: null,
@@ -69,6 +74,7 @@ function remoteIdentity(userId: string): RemoteSessionIdentity {
   const hostPublicKey = remoteHost.publicKey;
   const relayAttachUrl = remoteHost.websocketUrl;
   return {
+    ...keylessSessionPq,
     hostId: remoteHost.hostId,
     userId,
     hostPublicKey,

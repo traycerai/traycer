@@ -17,11 +17,17 @@ import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   createResponderHandshake,
+  createResponderHandshakeV2,
   DEFAULT_REPLAY_WINDOW_SIZE,
   generateStaticKeyPair,
+  NOISE_V2_MESSAGE0_BYTES,
   NoiseSession,
   type NoiseKeyPair,
 } from "@traycer/protocol/crypto/noise";
+import {
+  generateXWingKeyPair,
+  xwingDecapsulate,
+} from "@traycer/protocol/crypto/pq";
 import {
   ChunkReassembler,
   OutboundChunkSource,
@@ -51,6 +57,10 @@ import {
 import { remoteOpenAuthFor } from "../open-auth";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { hostListItemToDirectoryEntry } from "../../../host-client/remote-fetcher";
+import {
+  acceptHostPqKeyForDial,
+  clearHostKeyPinStore,
+} from "../../../host-client/host-key-pin";
 import { retireAllRemoteSessions } from "../active-remote-sessions";
 import { subscribeTeamMemberRemovedClose } from "../../team-member-removed-close";
 import { TEAM_MEMBER_REMOVED_FATAL_CODE } from "../../../host-client/host-connection-reconnect-engine";
@@ -58,6 +68,10 @@ import { credentialUpdateOf, FakeRelayHost } from "./fake-relay-host";
 import { advanceFeedingHost } from "./reauth-test-support";
 import { RECONNECT_MAX_BACKOFF_MS } from "@traycer/protocol/host-transport/remote/config";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
+import {
+  MALFORMED_PQ_KEYS,
+  pqKeyWire,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import {
   countWebCrypto,
   settleNoise,
@@ -80,6 +94,7 @@ const emptyStreamRegistry: VersionedStreamRpcRegistry =
 // 32 bytes of hex - a well-formed host static key, so the bearer gate under
 // test is what decides the outcome, not key parsing.
 const VALID_PUBLIC_KEY = "ab".repeat(32);
+const VALID_PQ_KEY = pqKeyWire("create-remote-transport");
 
 interface Deferred<T> {
   readonly promise: Promise<T>;
@@ -122,6 +137,7 @@ function transportFor(bearerSource: OpenFrameBearerSource | null) {
     relayAttachUrl: "wss://relay.invalid/attach",
     authnBaseUrl: "https://authn.invalid",
     hostPublicKey: VALID_PUBLIC_KEY,
+    hostPqPublicKey: VALID_PQ_KEY,
     bearer: () => bearerSource,
     ...doorOptions(),
     // This suite is about the BUILD-TIME bearer gate, which runs before any
@@ -187,6 +203,75 @@ describe("createRemoteHostTransport bearer gate", () => {
     expect(built).not.toBeNull();
     built?.session.close();
   });
+});
+
+describe("createRemoteHostTransport unusable host key K", () => {
+  afterEach(() => {
+    retireAllRemoteSessions();
+    clearHostKeyPinStore();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    ...MALFORMED_PQ_KEYS.map((key, index) => ({ key, index, held: null })),
+    { key: null, index: 100, held: VALID_PQ_KEY },
+    { key: pqKeyWire("changed-key"), index: 101, held: VALID_PQ_KEY },
+  ])(
+    "refuses an unusable, missing or changed K (case $index) before bearer, grant or socket",
+    ({ key, index, held }) => {
+      const hostId = `host-unusable-k-${index}`;
+      if (held !== null)
+        expect(acceptHostPqKeyForDial(hostId, VALID_PUBLIC_KEY, held)).toBe(
+          true,
+        );
+      const fetchMock = vi.fn<typeof fetch>();
+      vi.stubGlobal("fetch", fetchMock);
+      const socketsCreated: string[] = [];
+      const bearerReads: number[] = [];
+      const built = createRemoteHostTransport<
+        VersionedRpcRegistry,
+        VersionedStreamRpcRegistry
+      >({
+        clientIdentity: TEST_CLIENT_IDENTITY,
+        opensReleasedWay: () => false,
+        confirmRowBeforeSignIn: null,
+        hostId,
+        userId: "user-unusable-k",
+        relayAttachUrl: "wss://relay.invalid/attach",
+        authnBaseUrl: "https://authn.invalid",
+        hostPublicKey: VALID_PUBLIC_KEY,
+        hostPqPublicKey: key,
+        bearer: () => {
+          bearerReads.push(1);
+          return {
+            getBearerToken: () => "bearer-token",
+            identity: { userId: "user-unusable-k" },
+          };
+        },
+        ...doorOptions(),
+        cloudAuthorized: () => true,
+        auth: null,
+        clock: null,
+        rpcRegistry: emptyRpcRegistry,
+        streamRegistry: emptyStreamRegistry,
+        webSocketFactory: {
+          create: (url) => {
+            socketsCreated.push(url);
+            return new InertFakeSocket();
+          },
+        },
+        requestId: () => "req-unusable-k",
+        proactiveWakeEligible: true,
+        evidence: NO_TRANSPORT_EVIDENCE,
+      });
+
+      expect(built).toBeNull();
+      expect(bearerReads).toEqual([]);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(socketsCreated).toEqual([]);
+    },
+  );
 });
 
 // ── Option D: `cloudAuthorized` gates ONLY the attach-grant mint closure ──
@@ -291,6 +376,7 @@ describe("createRemoteHostTransport cloudAuthorized gate (Option D — mint-only
         relayAttachUrl: "wss://relay.invalid/attach",
         authnBaseUrl: "https://authn.invalid",
         hostPublicKey: VALID_PUBLIC_KEY,
+        hostPqPublicKey: VALID_PQ_KEY,
         bearer: () => bearerSource,
         ...doorOptions(),
         cloudAuthorized,
@@ -408,6 +494,7 @@ describe("createRemoteHostTransport cloudAuthorized gate (Option D — mint-only
         relayAttachUrl: "wss://relay.invalid/attach",
         authnBaseUrl: "https://authn.invalid",
         hostPublicKey: VALID_PUBLIC_KEY,
+        hostPqPublicKey: VALID_PQ_KEY,
         bearer: () => bearerSource,
         ...doorOptions(),
         cloudAuthorized,
@@ -598,8 +685,10 @@ class E17RelaySocket implements StreamWebSocketLike {
  */
 class E17RemovalRelayHost {
   readonly hostKeys: NoiseKeyPair = generateStaticKeyPair();
+  readonly hostPqKeys = generateXWingKeyPair();
   /** Unexpected harness-side failures; asserted empty by the tests. */
   readonly errors: unknown[] = [];
+  readonly firstMessageLengths: number[] = [];
   openFramesSeen = 0;
 
   private readonly fatal: FatalErrorDetails;
@@ -610,6 +699,10 @@ class E17RemovalRelayHost {
 
   get hostPublicKeyHex(): string {
     return e17Hex(this.hostKeys.publicKey);
+  }
+
+  get hostPqPublicKeyWire(): string {
+    return btoa(String.fromCharCode(...this.hostPqKeys.publicKey));
   }
 
   readonly factory: IStreamWebSocketFactory = {
@@ -626,10 +719,24 @@ class E17RemovalRelayHost {
         queue = queue
           .then(async () => {
             if (noise === null) {
-              const handshake = await createResponderHandshake(
-                this.hostKeys,
-                NOISE_PROLOGUE,
-              );
+              this.firstMessageLengths.push(data.byteLength);
+              const handshake =
+                data.byteLength === NOISE_V2_MESSAGE0_BYTES
+                  ? await createResponderHandshakeV2(
+                      this.hostKeys,
+                      {
+                        publicKey: this.hostPqKeys.publicKey,
+                        decapsulate: (ciphertext) =>
+                          Promise.resolve(
+                            xwingDecapsulate(this.hostPqKeys.seed, ciphertext),
+                          ),
+                      },
+                      NOISE_PROLOGUE,
+                    )
+                  : await createResponderHandshake(
+                      this.hostKeys,
+                      NOISE_PROLOGUE,
+                    );
               await handshake.readMessage(data);
               const msg1 = await handshake.writeMessage(new Uint8Array(0));
               noise = NoiseSession.fromHandshake(
@@ -744,6 +851,7 @@ describe("createRemoteHostTransport reports a TEAM_MEMBER_REMOVED session close"
       relayAttachUrl: "wss://relay.invalid/attach",
       authnBaseUrl: "https://authn.invalid",
       hostPublicKey: relay.hostPublicKeyHex,
+      hostPqPublicKey: relay.hostPqPublicKeyWire,
       bearer: () => bearerSource,
       ...doorOptions(),
       cloudAuthorized: () => true,
@@ -793,6 +901,7 @@ describe("createRemoteHostTransport reports a TEAM_MEMBER_REMOVED session close"
         );
         expect(second.session.isClosed()).toBe(true);
         expect(relay.openFramesSeen).toBe(1);
+        expect(relay.firstMessageLengths).toEqual([NOISE_V2_MESSAGE0_BYTES]);
         expect(relay.errors).toEqual([]);
 
         expect(reported.mock.calls).toEqual([["host-e17-removed"]]);
@@ -914,6 +1023,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       relayAttachUrl: "wss://relay.invalid/attach",
       authnBaseUrl: "https://authn.invalid",
       hostPublicKey: VALID_PUBLIC_KEY,
+      hostPqPublicKey: VALID_PQ_KEY,
       bearer: () => ({
         getBearerToken: () => currentToken,
         identity: { userId },
@@ -1280,6 +1390,8 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       authnBaseUrl: "https://authn.invalid",
       hostPublicKey:
         relay === null ? VALID_PUBLIC_KEY : e17Hex(relay.hostStaticPublicKey),
+      hostPqPublicKey:
+        relay === null ? VALID_PQ_KEY : relay.hostPqPublicKeyWire,
       bearer: () => bearerSource,
       hostTokens: tokens,
       ...(tokenSource.mintSignal === undefined
@@ -1514,6 +1626,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       relayAttachUrl: "wss://relay.invalid/attach",
       authnBaseUrl: "https://authn.invalid",
       hostPublicKey: VALID_PUBLIC_KEY,
+      hostPqPublicKey: VALID_PQ_KEY,
       bearer: () => bearerSource,
       hostTokens: tokens,
       door: null,
@@ -2464,6 +2577,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       relayAttachUrl: "wss://relay.invalid/attach",
       authnBaseUrl: "https://authn.invalid",
       hostPublicKey: VALID_PUBLIC_KEY,
+      hostPqPublicKey: VALID_PQ_KEY,
       bearer: () => bearerSource,
       hostTokens: tokens,
       door: null,
