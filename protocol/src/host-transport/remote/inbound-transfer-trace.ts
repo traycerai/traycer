@@ -110,6 +110,8 @@ interface TransferTotals {
   inflateMax: number;
   dispatchMax: number;
   creditGrants: number;
+  /** Grants counted on this message that have not reached the socket. */
+  unsentCreditGrants: number;
   creditMaxMs: number;
   creditTotalMs: number;
   subscribeQueuedAt: number;
@@ -117,6 +119,8 @@ interface TransferTotals {
   /** Set while the completing message's consumer is still running. */
   completing: boolean;
   settled: boolean;
+  /** The summary string was already built. Later credit sends do not rewrite it. */
+  lineEmitted: boolean;
   verdict: InboundTransferVerdict;
   finishedAt: number;
 }
@@ -125,6 +129,8 @@ interface PendingCredit {
   readonly streamId: number;
   readonly queuedAt: number;
   counted: boolean;
+  /** The message that earned this grant. A later message on the stream does not take its send. */
+  owner: TransferTotals | null;
 }
 
 /**
@@ -132,17 +138,33 @@ interface PendingCredit {
  * entry is freed.
  */
 export class InboundTransferTraces {
+  /** The in-flight message on each stream. A settled message is not stored here. */
   private readonly traces = new Map<number, TransferTotals>();
+  /**
+   * One settled message per stream whose credit grant has not reached the
+   * socket. It is not in {@link traces}, so the next message starts fresh.
+   * A second settle on that stream emits the one already waiting, then
+   * takes this slot.
+   */
+  private readonly waiting = new Map<number, TransferTotals>();
+  /**
+   * Credit grants in scheduler order. A grant stays until its CREDIT frame
+   * is sent or the connection tears down. Removing one would time a later
+   * send against the wrong stream.
+   */
   private readonly pendingCredits: PendingCredit[] = [];
-  private readonly pendingCreditCount = new Map<number, number>();
-  private readonly waitingForCredit = new Set<number>();
+  /** Set when a waiting message's own grants have all been sent. */
+  private creditReady: TransferTotals | null = null;
   private lastBulkAt: number | null = null;
 
   /** How many streams currently hold a per-chunk timing record. */
   perChunkRecordCount(): number {
     let count = 0;
     for (const trace of this.traces.values()) {
-      if (trace.phases !== null) count += 1;
+      if (trace.phases !== null && !trace.lineEmitted) count += 1;
+    }
+    for (const trace of this.waiting.values()) {
+      if (trace.phases !== null && !trace.lineEmitted) count += 1;
     }
     return count;
   }
@@ -206,16 +228,18 @@ export class InboundTransferTraces {
   }
 
   callerCloseSuppressed(streamId: number): boolean {
+    // The live message only. A settled one waiting on credit is not this close.
     return this.traces.get(streamId)?.completing === true;
   }
 
   noteCreditQueued(streamId: number, queuedAt: number): void {
-    const grant: PendingCredit = { streamId, queuedAt, counted: false };
-    this.pendingCredits.push(grant);
-    this.pendingCreditCount.set(
+    const grant: PendingCredit = {
       streamId,
-      (this.pendingCreditCount.get(streamId) ?? 0) + 1,
-    );
+      queuedAt,
+      counted: false,
+      owner: null,
+    };
+    this.pendingCredits.push(grant);
     this.countGrant(grant);
   }
 
@@ -226,15 +250,21 @@ export class InboundTransferTraces {
   noteCreditSent(sentAt: number): number | null {
     const grant = this.pendingCredits.shift();
     if (grant === undefined) return null;
-    const left = (this.pendingCreditCount.get(grant.streamId) ?? 1) - 1;
-    if (left <= 0) this.pendingCreditCount.delete(grant.streamId);
-    else this.pendingCreditCount.set(grant.streamId, left);
-    const trace = this.traces.get(grant.streamId);
-    if (trace !== undefined) {
+    const trace = grant.owner;
+    if (trace !== null) {
       const duration = sentAt - grant.queuedAt;
       const ms = duration > 0 ? duration : 0;
       if (ms > trace.creditMaxMs) trace.creditMaxMs = ms;
       trace.creditTotalMs += ms;
+      if (trace.unsentCreditGrants > 0) trace.unsentCreditGrants -= 1;
+      if (
+        trace.unsentCreditGrants === 0 &&
+        trace.settled &&
+        !trace.lineEmitted &&
+        reports(trace)
+      ) {
+        this.creditReady = trace;
+      }
     }
     return grant.streamId;
   }
@@ -273,23 +303,24 @@ export class InboundTransferTraces {
     trace.settled = true;
     trace.verdict = verdict;
     trace.finishedAt = now;
+    this.traces.delete(streamId);
     if (!reports(trace)) {
-      this.drop(streamId);
+      // Close frees the live message and the one already waiting on credit.
+      if (verdict === "close") return this.emitWaiting(streamId);
       return null;
     }
-    if ((this.pendingCreditCount.get(streamId) ?? 0) > 0) {
-      this.waitingForCredit.add(streamId);
-      return null;
-    }
-    return this.emit(streamId);
+    // One settled message per stream waits on credit. A second settle emits
+    // the one already waiting, then takes its slot.
+    if (trace.unsentCreditGrants > 0) return this.parkWaiting(trace);
+    return this.emitTrace(trace);
   }
 
-  /** The summary for a transfer that was waiting on its credit send, if that send just happened. */
+  /** The summary for a transfer whose own credit grants were just sent. */
   takeReadyLine(streamId: number): string | null {
-    if (!this.waitingForCredit.has(streamId)) return null;
-    if ((this.pendingCreditCount.get(streamId) ?? 0) > 0) return null;
-    this.waitingForCredit.delete(streamId);
-    return this.emit(streamId);
+    const ready = this.creditReady;
+    this.creditReady = null;
+    if (ready === null || ready.streamId !== streamId) return null;
+    return this.emitTrace(ready);
   }
 
   /** Connection teardown: one line per transfer we were reporting, then drop the rest. */
@@ -297,19 +328,20 @@ export class InboundTransferTraces {
     const lines: string[] = [];
     for (const streamId of [...this.traces.keys()]) {
       const line = this.finish(streamId, verdict, now);
-      if (line !== null) {
-        lines.push(line);
-        continue;
-      }
-      if (this.waitingForCredit.has(streamId)) {
-        this.waitingForCredit.delete(streamId);
-        const forced = this.emit(streamId);
-        if (forced !== null) lines.push(forced);
-      }
+      if (line !== null) lines.push(line);
+    }
+    for (const trace of [...this.waiting.values()]) {
+      const line = this.emitTrace(trace);
+      if (line !== null) lines.push(line);
+    }
+    const ready = this.creditReady;
+    this.creditReady = null;
+    if (ready !== null) {
+      const line = this.emitTrace(ready);
+      if (line !== null) lines.push(line);
     }
     this.pendingCredits.length = 0;
-    this.pendingCreditCount.clear();
-    this.waitingForCredit.clear();
+    this.waiting.clear();
     this.traces.clear();
     return lines;
   }
@@ -336,12 +368,14 @@ export class InboundTransferTraces {
       inflateMax: 0,
       dispatchMax: 0,
       creditGrants: 0,
+      unsentCreditGrants: 0,
       creditMaxMs: 0,
       creditTotalMs: 0,
       subscribeQueuedAt: 0,
       subscribeSentAt: 0,
       completing: false,
       settled: false,
+      lineEmitted: false,
       verdict: "complete",
       finishedAt: 0,
     };
@@ -370,27 +404,38 @@ export class InboundTransferTraces {
   private countGrant(grant: PendingCredit): void {
     if (grant.counted) return;
     const trace = this.traces.get(grant.streamId);
-    if (trace === undefined) return;
+    if (trace === undefined || trace.settled || trace.lineEmitted) return;
     grant.counted = true;
+    grant.owner = trace;
     trace.creditGrants += 1;
+    trace.unsentCreditGrants += 1;
   }
 
-  private emit(streamId: number): string | null {
-    const trace = this.traces.get(streamId);
-    if (trace === undefined) return null;
-    this.traces.delete(streamId);
-    this.waitingForCredit.delete(streamId);
+  /**
+   * Keeps `trace` as the one settled message waiting on credit for its
+   * stream. The message already in that slot is emitted now.
+   */
+  private parkWaiting(trace: TransferTotals): string | null {
+    const displaced = this.emitWaiting(trace.streamId);
+    this.waiting.set(trace.streamId, trace);
+    return displaced;
+  }
+
+  private emitWaiting(streamId: number): string | null {
+    const waiting = this.waiting.get(streamId);
+    if (waiting === undefined) return null;
+    return this.emitTrace(waiting);
+  }
+
+  private emitTrace(trace: TransferTotals): string | null {
+    if (trace.lineEmitted) return null;
+    trace.lineEmitted = true;
+    if (this.waiting.get(trace.streamId) === trace) {
+      this.waiting.delete(trace.streamId);
+    }
+    if (this.creditReady === trace) this.creditReady = null;
     if (!reports(trace)) return null;
     return formatLine(trace, this.lastBulkAt);
-  }
-
-  private drop(streamId: number): void {
-    this.traces.delete(streamId);
-    this.waitingForCredit.delete(streamId);
-    // The grant stays in `pendingCredits` until its CREDIT frame is sent.
-    // That queue is paired in order with the frames the scheduler still has;
-    // removing one would time a later send against the wrong stream.
-    this.pendingCreditCount.delete(streamId);
   }
 }
 

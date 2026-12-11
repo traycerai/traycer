@@ -7,8 +7,15 @@
  * Mirrors the host-side `UplinkFailureLog` suite - the two halves of the
  * tunnel log under the same contract.
  */
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { DialFailureLog } from "../dial-failure-log";
+import {
+  EXPLICIT_OPEN_DIAL_NOTE_MS,
+  noteDialInitiator,
+  readDialInitiator,
+  resetDialInitiatorsForTests,
+  setDialInitiatorClockForTests,
+} from "../dial-initiator";
 
 interface Captured {
   readonly warns: string[];
@@ -50,6 +57,10 @@ function build(): {
 }
 
 describe("DialFailureLog", () => {
+  afterEach(() => {
+    resetDialInitiatorsForTests();
+  });
+
   it("logs the first failure with its cause and retry delay", () => {
     const { log, captured } = build();
     log.recordFailure({
@@ -287,5 +298,45 @@ describe("DialFailureLog", () => {
     // repeat of the one that already ended.
     expect(captured.warns).toHaveLength(2);
     expect(captured.warns[1]).toContain("is down");
+  });
+
+  it("stops naming an explicit-open note once the dial it was written for could have settled", () => {
+    let now = 1_000;
+    setDialInitiatorClockForTests(() => now);
+    noteDialInitiator("h-1", "explicit-open");
+    const warns: string[] = [];
+    const log = new DialFailureLog({
+      label: "remote session (host h-1)",
+      now: () => now,
+      repeatIntervalMs: REPEAT_MS,
+      warn: (message) => {
+        warns.push(message);
+      },
+      info: () => undefined,
+      attribution: () => ({
+        initiator: readDialInitiator("h-1"),
+        directoryVerdict: "reachable",
+        sessionInstance: "a".repeat(16),
+      }),
+    });
+    log.recordFailure({
+      cause: "the relay socket closed (code=1006)",
+      context: "",
+      retryInMs: 1000,
+    });
+    expect(warns).toHaveLength(1);
+    expect(warns[0]).toContain("initiator=explicit-open");
+
+    // The note covers one full attempt. The next failure is a different dial.
+    now += EXPLICIT_OPEN_DIAL_NOTE_MS;
+    log.recordFailure({
+      cause: "could not mint an attach grant: authn answered HTTP 500",
+      context: "",
+      retryInMs: 1000,
+    });
+    expect(warns).toHaveLength(2);
+    expect(warns[1]).toContain("initiator=unspecified");
+    expect(warns[1]).not.toContain("explicit-open");
+    expect(warns[1]).not.toContain("initiator=redacted");
   });
 });

@@ -10,7 +10,10 @@ import {
   hasReadyRemoteSession,
   subscribeRemoteSessionReadiness,
 } from "@traycer-clients/shared/host-transport/remote/index";
-import { noteDialInitiator } from "@traycer-clients/shared/host-transport/remote/dial-initiator";
+import {
+  clearDialInitiator,
+  noteDialInitiator,
+} from "@traycer-clients/shared/host-transport/remote/dial-initiator";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { HOST_NOTIFICATIONS_FEED_COPY_DELTA_MINOR } from "@traycer/protocol/host/notifications/contracts";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
@@ -212,6 +215,7 @@ function OtherOriginCopyDeltaStream(props: {
     return () => {
       dispose();
       connection.release();
+      clearDialInitiator(hostId, "other-origin-copy-delta");
     };
   }, [
     dialPermitted,
@@ -227,13 +231,15 @@ function OtherOriginCopyDeltaStream(props: {
 
 /**
  * Ready sessions are permitted at once and do not take a dial slot.
- * A feed that still has to dial takes one of the feed slots and waits
- * for a release when they are full.
+ * A feed that still has to dial takes one of the feed slots, or waits
+ * in the order it started waiting.
  *
  * The slot set is the permit. Reading it through the store, and taking
  * it in a layout effect, means a grant is visible to the stream effect
  * of the same commit: a session that was ready and then is not keeps its
  * stream when a slot is free, and drops it when the slots are full.
+ * Releasing here, including when the feed no longer wants a dial, drops
+ * the slot and any queue entry.
  */
 function useOtherOriginDialPermit(
   hostId: string,

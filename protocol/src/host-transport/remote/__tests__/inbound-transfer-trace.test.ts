@@ -32,6 +32,7 @@ import {
 import {
   decodeMuxFrame,
   encodeMuxFrame,
+  FINE_INBOUND_CREDIT_GRANT_BATCH,
   MuxFrameType,
   QosClass,
   SESSION_CONTROL_STREAM_ID,
@@ -308,6 +309,38 @@ async function microtasks(turns: number): Promise<void> {
   }
 }
 
+/**
+ * The credit pump is queued while these inbound continuations run, so one
+ * turn accepts every frame delivered so far and does not send the CREDIT yet.
+ */
+async function acceptQueuedFrames(): Promise<void> {
+  await Promise.resolve();
+}
+
+function deliverAll(peer: PoolPeer, frames: readonly Uint8Array[]): void {
+  for (const frame of frames) {
+    peer.deliver(frame);
+  }
+}
+
+/** Grants a session-wide bulk counter would record for each message, in order. */
+function grantsFor(frameCounts: readonly number[]): number[] {
+  let consumed = 0;
+  const grants: number[] = [];
+  for (const count of frameCounts) {
+    let got = 0;
+    for (let index = 0; index < count; index += 1) {
+      consumed += 1;
+      if (consumed >= FINE_INBOUND_CREDIT_GRANT_BATCH) {
+        got += 1;
+        consumed = 0;
+      }
+    }
+    grants.push(got);
+  }
+  return grants;
+}
+
 async function until(done: () => boolean, label: string): Promise<void> {
   for (let turn = 0; turn < 80; turn += 1) {
     if (done()) {
@@ -343,6 +376,17 @@ function numeric(fields: Record<string, string>, name: string): number {
   const value = Number(fields[name]);
   expect(Number.isFinite(value), `${name}=${fields[name]}`).toBe(true);
   return value;
+}
+
+function summaryForChunks(lines: readonly string[], chunks: number): string {
+  const found = lines.find(
+    (line) => numeric(parseSummary(line), "chunks") === chunks,
+  );
+  expect(found, lines.join("\n")).toBeTypeOf("string");
+  if (found === undefined) {
+    throw new Error(`missing summary with chunks=${chunks}`);
+  }
+  return found;
 }
 
 async function openReady(): Promise<{ session: Session; peer: PoolPeer }> {
@@ -627,6 +671,185 @@ describe("inbound transfer summaries", () => {
     await microtasks(20);
     expect(session.inboundPerChunkRecordCountForTests()).toBe(0);
     expect(transferLines()).toEqual([]);
+  });
+
+  it("logs a second message on the same stream with its own counters while the first credit is unsent", async () => {
+    const { peer } = await openReady();
+    const streamId = peer.subscribeIds[0];
+    if (streamId === undefined) {
+      throw new Error("missing subscribe id");
+    }
+    const first = peer.encode(streamFrame(streamId, new Uint8Array(SIX_MIB)));
+    const second = peer.encode(
+      streamFrame(streamId, new Uint8Array(INBOUND_TRANSFER_TRACE_MIN_BYTES)),
+    );
+    expect(first.frames.length).toBeGreaterThan(
+      FINE_INBOUND_CREDIT_GRANT_BATCH,
+    );
+    expect(second.frames.length).toBeGreaterThan(
+      FINE_INBOUND_CREDIT_GRANT_BATCH,
+    );
+    expect(second.plaintextBytes).not.toBe(first.plaintextBytes);
+    const grantCounts = grantsFor([first.frames.length, second.frames.length]);
+    const firstGrants = grantCounts[0];
+    const secondGrants = grantCounts[1];
+    if (firstGrants === undefined || secondGrants === undefined) {
+      throw new Error("missing grant counts");
+    }
+    expect(firstGrants).toBeGreaterThan(0);
+    expect(secondGrants).toBeGreaterThan(0);
+
+    deliverAll(peer, first.frames);
+    deliverAll(peer, second.frames);
+    await acceptQueuedFrames();
+    await until(
+      () => transferLines().length === 2,
+      "two messages on one stream did not log two summaries",
+    );
+    expect(transferLines()).toHaveLength(2);
+
+    const firstLine = summaryForChunks(transferLines(), first.frames.length);
+    const secondLine = summaryForChunks(transferLines(), second.frames.length);
+    expect(parseSummary(firstLine).verdict).toBe("complete");
+    expect(parseSummary(secondLine).verdict).toBe("complete");
+    expect(parseSummary(firstLine).outcome).toBe("complete");
+    expect(parseSummary(secondLine).outcome).toBe("complete");
+    expect(parseSummary(firstLine).stream).toBe(`${STREAM_METHOD}#${streamId}`);
+    expect(parseSummary(secondLine).stream).toBe(
+      `${STREAM_METHOD}#${streamId}`,
+    );
+    expect(numeric(parseSummary(firstLine), "wireBytes")).toBe(
+      sentTotals(first.frames).wireBytes,
+    );
+    expect(numeric(parseSummary(secondLine), "wireBytes")).toBe(
+      sentTotals(second.frames).wireBytes,
+    );
+    expect(numeric(parseSummary(firstLine), "plaintextBytes")).toBe(
+      first.plaintextBytes,
+    );
+    expect(numeric(parseSummary(secondLine), "plaintextBytes")).toBe(
+      second.plaintextBytes,
+    );
+    expect(numeric(parseSummary(firstLine), "creditGrants")).toBe(firstGrants);
+    expect(numeric(parseSummary(secondLine), "creditGrants")).toBe(
+      secondGrants,
+    );
+  });
+
+  it("logs the stalled second message while the first credit is still unsent", async () => {
+    const { peer } = await openReady();
+    const streamId = peer.subscribeIds[0];
+    if (streamId === undefined) {
+      throw new Error("missing subscribe id");
+    }
+    const first = peer.encode(streamFrame(streamId, new Uint8Array(SIX_MIB)));
+    const second = peer.encode(
+      streamFrame(streamId, new Uint8Array(2 * BULK_CHUNK_SIZE_BYTES + 1)),
+    );
+    expect(second.frames.length).toBeGreaterThan(2);
+    const partial = second.frames.slice(0, 2);
+    expect(first.frames.length).toBeGreaterThan(
+      FINE_INBOUND_CREDIT_GRANT_BATCH,
+    );
+
+    deliverAll(peer, first.frames);
+    deliverAll(peer, partial);
+    await acceptQueuedFrames();
+    // Frames are accepted and the first message is still waiting on its
+    // credit send. Pongs have to be answered before the stall advance, or
+    // the pool keepalive tears the session down ahead of the watchdog.
+    expect(transferLines()).toEqual([]);
+
+    await until(
+      () => transferLines().length === 1,
+      "the completed message did not log while its credit was sent",
+    );
+    await vi.advanceTimersByTimeAsync(REASSEMBLY_PROGRESS_TIMEOUT_MS);
+    await until(
+      () => transferLines().length === 2,
+      "the stalled second message did not log its own summary",
+    );
+
+    const stalled = summaryForChunks(transferLines(), partial.length);
+    const completed = summaryForChunks(transferLines(), first.frames.length);
+    const stalledFields = parseSummary(stalled);
+    const completedFields = parseSummary(completed);
+    expect(stalledFields.verdict).toBe("reassembly-stalled");
+    expect(stalledFields.outcome).toBe("abandoned");
+    expect(numeric(stalledFields, "wireBytes")).toBe(
+      sentTotals(partial).wireBytes,
+    );
+    expect(numeric(stalledFields, "plaintextBytes")).toBe(
+      sentTotals(partial).plaintextBytes,
+    );
+    expect(completedFields.verdict).toBe("complete");
+    expect(numeric(completedFields, "plaintextBytes")).toBe(
+      first.plaintextBytes,
+    );
+    expect(numeric(completedFields, "wireBytes")).toBe(
+      sentTotals(first.frames).wireBytes,
+    );
+    const firstGrants = grantsFor([first.frames.length])[0];
+    if (firstGrants === undefined) {
+      throw new Error("missing grant count");
+    }
+    expect(numeric(completedFields, "creditGrants")).toBe(firstGrants);
+  });
+
+  it("a caller close of the next message is not hidden by the completed message", async () => {
+    const { session, peer } = await openReady();
+    const streamId = peer.subscribeIds[0];
+    if (streamId === undefined) {
+      throw new Error("missing subscribe id");
+    }
+    const first = peer.encode(streamFrame(streamId, new Uint8Array(SIX_MIB)));
+    const second = peer.encode(
+      streamFrame(streamId, new Uint8Array(INBOUND_TRANSFER_TRACE_MIN_BYTES)),
+    );
+    const partial = second.frames.slice(0, -1);
+    expect(partial.length).toBeGreaterThan(FINE_INBOUND_CREDIT_GRANT_BATCH);
+    const partialTotals = sentTotals(partial);
+
+    deliverAll(peer, first.frames);
+    deliverAll(peer, partial);
+    await acceptQueuedFrames();
+    expect(transferLines()).toEqual([]);
+
+    session.closeStream(streamId, "caller");
+    await until(
+      () =>
+        transferLines().some((line) => parseSummary(line).verdict === "close"),
+      "caller close of the second message logged no summary",
+    );
+
+    const closed = transferLines().find(
+      (line) => parseSummary(line).verdict === "close",
+    );
+    if (closed === undefined) {
+      throw new Error("missing close summary");
+    }
+    const closedFields = parseSummary(closed);
+    expect(closedFields.outcome).toBe("abandoned");
+    expect(numeric(closedFields, "chunks")).toBe(partial.length);
+    expect(numeric(closedFields, "wireBytes")).toBe(partialTotals.wireBytes);
+    expect(numeric(closedFields, "plaintextBytes")).toBe(
+      partialTotals.plaintextBytes,
+    );
+    expect(closedFields.stream).toBe(`${STREAM_METHOD}#${streamId}`);
+
+    await until(
+      () => transferLines().length >= 2,
+      "the completed message logged no summary after the close",
+    );
+    const completed = summaryForChunks(transferLines(), first.frames.length);
+    const completedFields = parseSummary(completed);
+    expect(completedFields.verdict).toBe("complete");
+    expect(numeric(completedFields, "plaintextBytes")).toBe(
+      first.plaintextBytes,
+    );
+    expect(numeric(completedFields, "wireBytes")).toBe(
+      sentTotals(first.frames).wireBytes,
+    );
   });
 
   it("names the stream as method and id, with no host, user, email, or account id", async () => {

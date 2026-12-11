@@ -31,6 +31,7 @@ import {
   type NotificationFeedItem,
   type NotificationFeedRowItem,
 } from "@/lib/notifications/notification-feed-window-model";
+import { cn } from "@/lib/utils";
 import { type MergedNotificationRow } from "@/stores/notifications/merged-notifications";
 
 type FeedVirtualizer = Virtualizer<HTMLDivElement, HTMLLIElement>;
@@ -44,7 +45,10 @@ const SEPARATOR_CLASS =
  * margin is the separator's own box, `py-1` plus the micro line height, not
  * the 28px row estimate: a taller pull covers the row underneath.
  */
-const STUCK_SEPARATOR_CLASS = `${SEPARATOR_CLASS} -mx-4 -mb-[calc(0.5rem+var(--text-micro--line-height))]`;
+const STUCK_SEPARATOR_CLASS = cn(
+  SEPARATOR_CLASS,
+  "-mx-4 -mb-[calc(0.5rem+var(--text-micro--line-height))]",
+);
 
 const NO_MOUNTED_KEYS: ReadonlySet<string> = new Set();
 
