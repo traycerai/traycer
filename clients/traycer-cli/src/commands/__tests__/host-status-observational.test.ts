@@ -49,6 +49,7 @@ const mocks = vi.hoisted(() => ({
   createServiceControllerMock: vi.fn(),
   readHostLifecycleSnapshotMock: vi.fn(),
   readUpdateAttemptRecordMock: vi.fn(),
+  readHandoffFailureMock: vi.fn(),
   hostHome: "",
   hostInstallRecordPathValue: "",
 }));
@@ -124,6 +125,11 @@ vi.mock("../../host/provision", () => ({
 
 vi.mock("../../service", () => ({
   createServiceController: mocks.createServiceControllerMock,
+}));
+
+// The receipt a handed-off command leaves when it did not finish.
+vi.mock("../../service/windows-host-stop", () => ({
+  readWindowsHostHandoffFailure: mocks.readHandoffFailureMock,
 }));
 
 // Only `readUpdateAttemptRecord` is stubbed - everything else (types,
@@ -314,6 +320,7 @@ beforeEach(() => {
   mocks.readBootstrapLogTailMock.mockResolvedValue("");
   mocks.isProcessAliveMock.mockReturnValue(false);
   mocks.readHostLifecycleSnapshotMock.mockResolvedValue(lifecycleSnapshot);
+  mocks.readHandoffFailureMock.mockResolvedValue(null);
   // No update attempt record by default - most of these tests are about the
   // pre-existing payload shape and must not gain a hidden dependency on it.
   mocks.readUpdateAttemptRecordMock.mockResolvedValue({ kind: "absent" });
@@ -369,6 +376,60 @@ describe("hostStatusCommand - observational (CLI-001)", () => {
       true,
     );
     expect(result.exitCode).toBe(0);
+  });
+
+  describe("the last handed-off command", () => {
+    const FAILED = {
+      command: "host restart",
+      message: "The host has work in progress.",
+    };
+
+    it("shows one line, and carries the receipt in the payload, when it did not finish", async () => {
+      mocks.readHandoffFailureMock.mockResolvedValue(FAILED);
+
+      const result = await hostStatusCommand(makeCtx(makeRuntime({})));
+
+      expect(result.data).toMatchObject({ lastHandoffFailure: FAILED });
+      const lines = (result.human ?? "")
+        .split("\n")
+        .filter((line) => line.includes("did not finish"));
+      expect(lines).toEqual([
+        "The last `traycer host restart` did not finish: The host has work in progress.",
+      ]);
+    });
+
+    it("reports a completed command that did not relaunch without calling it unfinished", async () => {
+      const receipt = {
+        kind: "no-relaunch",
+        command: "host restart",
+        message: "host is now down pending activation",
+      };
+      mocks.readHandoffFailureMock.mockResolvedValue(receipt);
+      const result = await hostStatusCommand(makeCtx(makeRuntime({})));
+      expect(result.data).toMatchObject({ lastHandoffFailure: receipt });
+      expect(result.human).toContain(
+        "finished without relaunching: host is now down pending activation",
+      );
+      expect(result.human).not.toContain("did not finish");
+    });
+
+    it("shows nothing, in the text or the payload, when the last one ran or none was handed off", async () => {
+      const result = await hostStatusCommand(makeCtx(makeRuntime({})));
+
+      expect(result.human).not.toContain("did not finish");
+      expect(result.data).not.toHaveProperty("lastHandoffFailure");
+    });
+
+    it("is cleared by the next successful hand-off, which removes the receipt", async () => {
+      mocks.readHandoffFailureMock.mockResolvedValueOnce(FAILED);
+      const before = await hostStatusCommand(makeCtx(makeRuntime({})));
+      mocks.readHandoffFailureMock.mockResolvedValueOnce(null);
+
+      const after = await hostStatusCommand(makeCtx(makeRuntime({})));
+
+      expect(before.human).toContain("did not finish");
+      expect(after.human).not.toContain("did not finish");
+    });
   });
 
   it("completes with exit 0 even when nothing is installed (pidMetadata null, not running)", async () => {
@@ -459,7 +520,7 @@ describe("hostStatusCommand - observational (CLI-001)", () => {
     } as const;
     const write = (
       attempt: Omit<HostUpdateLastAttempt, "recordedAt">,
-    ): Promise<void> =>
+    ): Promise<boolean> =>
       writeHostUpdateLastAttempt(hostHomeDir("production"), attempt, {
         info: vi.fn(),
       });

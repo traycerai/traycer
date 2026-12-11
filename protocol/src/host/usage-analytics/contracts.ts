@@ -5,6 +5,8 @@ import {
   type DowngradeResult,
 } from "@traycer/protocol/framework/index";
 import {
+  hostSandboxUsageSummaryRequestSchema,
+  hostSandboxUsageSummaryResponseSchema,
   hostUsageSummaryRequestSchema,
   hostUsageSummaryRequestSchemaV10,
   hostUsageSummaryRequestSchemaV30,
@@ -275,4 +277,11 @@ export const hostUsageSummaryDowngradeV40ToV10 = defineDowngradePath<
       : older;
   },
   downgradeResponse: (response) => ({ ok: true, value: response }),
+});
+
+export const hostSandboxUsageSummaryV10 = defineRpcContract({
+  method: "host.usage.sandboxSummary",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: hostSandboxUsageSummaryRequestSchema,
+  responseSchema: hostSandboxUsageSummaryResponseSchema,
 });

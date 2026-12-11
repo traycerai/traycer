@@ -8623,7 +8623,7 @@ describe("<ChatTile />", () => {
     { role: "viewer", ownsChat: true, rest: "stopped" },
     { role: "viewer", ownsChat: false, rest: "suspended" },
   ] as const)(
-    "keeps the resting tile sendable only for the owner, and its agent's sandboxes Open only for a viewer ($role, owns chat: $ownsChat, $rest)",
+    "keeps the resting tile sendable only for the owner and limits sandbox actions for viewers ($role, owns chat: $ownsChat, $rest)",
     async ({ role, ownsChat, rest }) => {
       if (!ownsChat) {
         useAuthStore.setState({
@@ -8713,8 +8713,8 @@ describe("<ChatTile />", () => {
       expect(document.body.textContent).not.toContain("is offline");
       const offered =
         role === "owner"
-          ? ["Open box-made", "Suspend box-made", "Destroy box-made"]
-          : ["Open box-made"];
+          ? ["View usage for box-made", "Actions for box-made"]
+          : ["View usage for box-made"];
       await expandDockSandboxes();
       await waitFor(() => {
         for (const surface of ["sandbox-created-card", "chat-sandboxes-row"]) {
@@ -8757,7 +8757,7 @@ describe("<ChatTile />", () => {
     },
   );
 
-  it("offers Open on created sandboxes to owners and viewers, with Suspend, Resume, Start and Destroy available only to the owner", async () => {
+  it("offers usage on created sandboxes to owners and viewers, with lifecycle menus only for owners", async () => {
     // The binding carries the sandbox verbs a Suspend is sent through. Its list
     // read has to answer, or a row reads as kept from before a failed one.
     poolChatRoutingTestState.directoryEnabled = true;
@@ -8811,14 +8811,10 @@ describe("<ChatTile />", () => {
       );
     type Offered = Record<(typeof states)[number], string[]>;
     const ownerActions: Offered = {
-      awake: ["Open box-awake", "Suspend box-awake", "Destroy box-awake"],
-      suspended: [
-        "Open box-suspended",
-        "Resume box-suspended",
-        "Destroy box-suspended",
-      ],
-      stopped: ["Open box-stopped", "Start box-stopped", "Destroy box-stopped"],
-      failed: ["Open box-failed", "Destroy box-failed"],
+      awake: ["View usage for box-awake", "Actions for box-awake"],
+      suspended: ["View usage for box-suspended", "Actions for box-suspended"],
+      stopped: ["View usage for box-stopped", "Actions for box-stopped"],
+      failed: ["View usage for box-failed", "Actions for box-failed"],
     };
     /** The cards come in call order; the dock's rows, made together, by id. */
     const expectOffered = (offered: Offered): void => {
@@ -8831,9 +8827,13 @@ describe("<ChatTile />", () => {
     };
     const pressSuspend = async (): Promise<void> => {
       const [awakeCard] = screen.getAllByTestId("sandbox-created-card");
-      fireEvent.click(
-        within(awakeCard).getByRole("button", { name: "Suspend box-awake" }),
+      fireEvent.pointerDown(
+        within(awakeCard).getByRole("button", {
+          name: "Actions for box-awake",
+        }),
+        { button: 0 },
       );
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Suspend" }));
       await screen.findByTestId("sandbox-confirm-suspend");
     };
 
@@ -8877,14 +8877,24 @@ describe("<ChatTile />", () => {
       expectOffered({
         ...ownerActions,
         awake: [
-          "Open box-awake",
-          "Resume box-awake",
-          "Destroy box-awake",
+          "View usage for box-awake",
+          "Actions for box-awake",
           "Retry",
           "Details",
         ],
       }),
     );
+    const [suspendedCard] = screen.getAllByTestId("sandbox-created-card");
+    fireEvent.pointerDown(
+      within(suspendedCard).getByRole("button", {
+        name: "Actions for box-awake",
+      }),
+      { button: 0 },
+    );
+    expect(
+      await screen.findByRole("menuitem", { name: "Resume" }),
+    ).toBeDefined();
+    fireEvent.keyDown(document, { key: "Escape" });
     await listAnswers(listed);
     await waitFor(() => expectOffered(suspendFailed));
 
@@ -8894,10 +8904,10 @@ describe("<ChatTile />", () => {
     await waitFor(() => {
       expect(screen.queryByTestId("sandbox-confirm-suspend")).toBeNull();
       expectOffered({
-        awake: ["Open box-awake"],
-        suspended: ["Open box-suspended"],
-        stopped: ["Open box-stopped"],
-        failed: ["Open box-failed"],
+        awake: ["View usage for box-awake"],
+        suspended: ["View usage for box-suspended"],
+        stopped: ["View usage for box-stopped"],
+        failed: ["View usage for box-failed"],
       });
     });
   });

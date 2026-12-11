@@ -47,7 +47,9 @@ import {
   type DataLocationRecord,
   type DataRootResolution,
 } from "@traycer/protocol/config/data-root";
-import { isErrnoException } from "../../runner/errors";
+import { isErrnoException, toCliError } from "../../runner/errors";
+import type { WindowsHandoffRequest } from "../../service/windows-handoff-record";
+import type { WindowsHostStopHandoff } from "../../service/platforms/windows-handoff";
 import { planGitWorktreeRelocation } from "../external-actions/git-worktree-actions";
 import {
   assertSourceUnchanged,
@@ -447,7 +449,9 @@ export async function inspectMigrationReadonly(
         engineBlocker(
           "migration-active",
           selector.record.activeMigrationId,
-          "a Traycer data migration is already in progress; recover it first",
+          activeMigrationMessage(
+            active.kind === "valid" ? active.record.phase : undefined,
+          ),
         ),
       );
     }
@@ -595,7 +599,9 @@ export async function startMigration(
           "blocked",
           "migration-active",
           activeId,
-          "a Traycer data migration is already in progress; recover it first",
+          activeMigrationMessage(
+            active.kind === "valid" ? active.record.phase : undefined,
+          ),
         );
       }
       const previous = resumeSession(deps, lock, bootstrapDir, active.record);
@@ -651,6 +657,12 @@ export async function startMigration(
       impactAcceptanceOf(input),
     );
   });
+}
+
+function activeMigrationMessage(phase: MigrationPhase | undefined): string {
+  return phase === "planned"
+    ? "An earlier move is still planned. Run `traycer data recover --rollback` to discard it."
+    : "A Traycer data migration is already in progress. Run `traycer data recover`.";
 }
 
 // ---- Recovery -------------------------------------------------------------------
@@ -800,6 +812,51 @@ export async function resumeMigration(
   });
 }
 
+export async function resumeHandedOffMigration(
+  deps: MigrationEngineDeps,
+  request: Extract<WindowsHandoffRequest, { kind: "move" }>,
+): Promise<EngineResult> {
+  return withCoordinatorLock(deps, async ({ lock, bootstrapDir }) => {
+    const journal = loadActiveJournal(bootstrapDir);
+    if (
+      journal === null ||
+      journal.id !== request.id ||
+      journal.revision !== request.revision ||
+      (journal.phase !== "planned" && journal.phase !== "quiescing")
+    ) {
+      throw stopWith(
+        "conflict",
+        "move-changed",
+        request.id,
+        "The move changed before it could start. Run `traycer data status`.",
+      );
+    }
+    const session = resumeSession(deps, lock, bootstrapDir, journal);
+    const result = await runForwardAndLand(deps, session, bootstrapDir, {
+      digest: request.acceptedDigest,
+      review: false,
+      expectedDigest: request.plannedDigest,
+    });
+    if (result.kind !== "stopped" || session.journal.phase !== "planned")
+      return result;
+    const first = result.blockers[0];
+    const notes =
+      first === undefined
+        ? []
+        : await recordMoveReason(bootstrapDir, request.id, first);
+    const discard = await guarded(session, () => discardPlan(session));
+    return {
+      ...result,
+      journal: session.journal,
+      blockers: [
+        ...result.blockers,
+        ...notes,
+        ...(discard.kind === "stopped" ? discard.blockers : []),
+      ],
+    };
+  });
+}
+
 /** Explicit pre-activation rollback (or discarding a plan). Refused from `activated` on. */
 export async function rollbackMigration(
   deps: MigrationEngineDeps,
@@ -926,6 +983,7 @@ type ImpactAcceptance = {
   readonly digest: Sha256Digest | null;
   /** A person is present and must see the report even when acceptance is not required. */
   readonly review: boolean;
+  readonly expectedDigest?: Sha256Digest | null;
 };
 
 function impactAcceptanceOf(input: {
@@ -1176,17 +1234,38 @@ async function runForward(
   bootstrapDir: string,
   accepted: ImpactAcceptance,
 ): Promise<EngineResult> {
+  const beganQuiescing = session.journal.phase === "quiescing";
   for (;;) {
     const phase: MigrationPhase = session.journal.phase;
     deps.progress({ kind: "phase", phase });
     if (rollbackAllowedFrom(phase)) checkMoveCancellation(deps.signal);
     switch (phase) {
-      case "planned":
-        await forwardPlanned(deps, session, accepted);
+      case "planned": {
+        const handoff = await forwardPlanned(deps, session, accepted);
+        if (handoff !== null)
+          return { kind: "done", journal: session.journal, handoff };
         break;
-      case "quiescing":
+      }
+      case "quiescing": {
+        if (beganQuiescing) {
+          const handoff = await handoffMove(
+            deps,
+            session.journal,
+            session.journal.acceptedSessionImpactDigest,
+          );
+          if (handoff !== null)
+            return { kind: "done", journal: session.journal, handoff };
+          const id = session.journal.id;
+          if (
+            readMoveReason(bootstrapDir, id)?.code === "move-handoff-refused"
+          ) {
+            session.coordinatorLock.assertHeld();
+            await removeMoveReason(bootstrapDir, id);
+          }
+        }
         await forwardQuiescing(deps, session);
         break;
+      }
       case "copying":
         await forwardCopying(deps, session);
         break;
@@ -1231,7 +1310,7 @@ async function durableReview(
     await session.advance({ impactReviewRequested: true });
   }
   return {
-    digest: accepted.digest,
+    ...accepted,
     review: session.journal.impactReviewRequested,
   };
 }
@@ -1240,7 +1319,7 @@ async function forwardPlanned(
   deps: MigrationEngineDeps,
   session: JournalSession,
   requested: ImpactAcceptance,
-): Promise<void> {
+): Promise<WindowsHostStopHandoff | null> {
   const accepted = await durableReview(session, requested);
   const journal = session.journal;
   if (
@@ -1269,6 +1348,17 @@ async function forwardPlanned(
   // Provisional while live; recomputed authoritatively after quiescence.
   const response = await runMaintenance(deps, session, "inventory", null);
   const impact = presentImpact(impactReportOf(session.journal, response));
+  if (
+    accepted.expectedDigest !== undefined &&
+    accepted.expectedDigest !== impact.digest
+  ) {
+    throw stopWith(
+      "session-impact-changed",
+      "session-impact-changed",
+      impact.digest,
+      "The sessions affected by the move changed. Run the move again to review them.",
+    );
+  }
   // A writer proven running is the one condition the cooperative stop below
   // resolves, so it alone defers to the quiesced re-inventory, which refuses
   // on ANY blocker. Everything else (ambiguous liveness, owed transactional
@@ -1319,6 +1409,12 @@ async function forwardPlanned(
     quiescePlan.actions,
   );
   checkMoveCancellation(deps.signal);
+  const handoff = await handoffMove(
+    deps,
+    session.journal,
+    mustAccept ? impact.digest : null,
+  );
+  if (handoff !== null) return handoff;
   const bootstrapDir = dataBootstrapDir(deps.homeDir);
   await deps.moveTask?.arm(
     session.coordinatorLock,
@@ -1326,9 +1422,11 @@ async function forwardPlanned(
     quiescePlan.actions,
     { ...rootsOf(journal), bootstrapDir },
   );
+  // Arming clears every earlier reason, this move's own included, so any
+  // reason recorded after it is this run's.
   try {
     for (const id of listMigrationJournalIdsSync(bootstrapDir)) {
-      if (id !== journal.id) await removeMoveReason(bootstrapDir, id);
+      await removeMoveReason(bootstrapDir, id);
     }
   } catch {
     // Retiring diagnostics must not prevent an armed move from starting.
@@ -1338,6 +1436,34 @@ async function forwardPlanned(
     acceptedSessionImpactDigest: mustAccept ? impact.digest : null,
     actions,
   });
+  return null;
+}
+
+async function handoffMove(
+  deps: MigrationEngineDeps,
+  journal: MigrationJournal,
+  acceptedDigest: Sha256Digest | null,
+): Promise<WindowsHostStopHandoff | null> {
+  if (deps.handoffMove === undefined) return null;
+  try {
+    return await deps.handoffMove(
+      {
+        kind: "move",
+        id: journal.id,
+        revision: journal.revision,
+        acceptedDigest,
+        plannedDigest: journal.sessionImpactDigest,
+      },
+      journal.source.path,
+    );
+  } catch (error) {
+    throw stopWith(
+      "blocked",
+      "move-handoff-refused",
+      journal.id,
+      toCliError(error).message,
+    );
+  }
 }
 
 async function drainAdmittedProcesses(
