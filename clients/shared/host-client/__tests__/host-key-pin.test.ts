@@ -1037,3 +1037,71 @@ describe("a host fenced by a conflict signal", () => {
     }
   });
 });
+
+describe("a conflict signal that lands during a registry read's store awaits", () => {
+  it("drops a row admitted earlier in the same read", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { store } = memoryStore({ "host-a": "pk-a", "host-b": "pk-b" }, {});
+    const reading = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<string | null>();
+    installHostKeyPinStore({
+      store: {
+        ...store,
+        readPq: (hostId, publicKey) => {
+          if (hostId !== "host-b") return store.readPq(hostId, publicKey);
+          reading.resolve();
+          return release.promise;
+        },
+      },
+      onMismatch: () => undefined,
+      onPinWriteFailed: () => undefined,
+    });
+    try {
+      const read = applyHostKeyPins([
+        item("host-a", "pk-a", pqKeyWire("fenced-mid-read-a")),
+        item("host-b", "pk-b", pqKeyWire("fenced-mid-read-b")),
+      ]);
+      await reading.promise;
+      applyHostPqKeySignal({
+        kind: "conflict",
+        hostId: "host-a",
+        publicKey: "pk-a",
+      });
+      release.resolve(null);
+
+      expect((await read).map((host) => host.hostId)).toEqual(["host-b"]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("writes no static pin when it lands during the static read", async () => {
+    const { store, pins } = memoryStore({}, {});
+    const reading = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<string | null>();
+    installHostKeyPinStore({
+      store: {
+        ...store,
+        read: () => {
+          reading.resolve();
+          return release.promise;
+        },
+      },
+      onMismatch: () => undefined,
+      onPinWriteFailed: () => undefined,
+    });
+    const read = applyHostKeyPins([
+      item("host-1", "pk-1", pqKeyWire("fenced-mid-static-read")),
+    ]);
+    await reading.promise;
+    applyHostPqKeySignal({
+      kind: "conflict",
+      hostId: "host-1",
+      publicKey: "pk-1",
+    });
+    release.resolve(null);
+
+    await expect(read).resolves.toEqual([]);
+    expect(pins).toEqual({});
+  });
+});
