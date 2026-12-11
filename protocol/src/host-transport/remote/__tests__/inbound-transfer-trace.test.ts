@@ -52,7 +52,10 @@ import {
   RECONNECT_INITIAL_BACKOFF_MS,
   SESSION_SILENCE_TIMEOUT_MS,
 } from "../config";
-import { INBOUND_TRANSFER_TRACE_MIN_BYTES } from "../inbound-transfer-trace";
+import {
+  INBOUND_TRANSFER_TRACE_MIN_BYTES,
+  InboundTransferTraces,
+} from "../inbound-transfer-trace";
 import { RemoteSession } from "../session";
 
 /**
@@ -860,5 +863,33 @@ describe("inbound transfer summaries", () => {
     expect(stalled.line.startsWith("[remote-session] inbound transfer ")).toBe(
       true,
     );
+  });
+});
+
+describe("inbound transfer summary held for its credit send", () => {
+  it("does not count bulk traffic that arrives after the transfer ended", () => {
+    const traces = new InboundTransferTraces();
+    traces.noteBulk(1_000);
+    traces.noteChunk({
+      streamId: 7,
+      method: "cursor.subscribe",
+      socketAtMs: 1_000,
+      wireBytes: 64,
+      plaintextBytes: 64,
+      waitMs: 0,
+      decryptMs: 0,
+      inflateMs: 0,
+    });
+    traces.noteCreditQueued(7, 1_000);
+    expect(traces.finish(7, "reassembly-stalled", 22_000)).toBeNull();
+
+    traces.noteBulk(23_000);
+    expect(traces.noteCreditSent(23_500)).toBe(7);
+    const line = traces.takeReadyLine(7);
+
+    expect(line).not.toBeNull();
+    const fields = parseSummary(line ?? "");
+    expect(numeric(fields, "lastChunkAgeMs")).toBe(21_000);
+    expect(numeric(fields, "bulkInFinal20s")).toBe(0);
   });
 });

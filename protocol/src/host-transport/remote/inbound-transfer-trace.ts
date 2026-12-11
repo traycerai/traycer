@@ -123,6 +123,8 @@ interface TransferTotals {
   lineEmitted: boolean;
   verdict: InboundTransferVerdict;
   finishedAt: number;
+  /** The session's last bulk frame as of `finishedAt`. Later traffic does not move it. */
+  lastBulkAtFinish: number | null;
 }
 
 interface PendingCredit {
@@ -303,6 +305,7 @@ export class InboundTransferTraces {
     trace.settled = true;
     trace.verdict = verdict;
     trace.finishedAt = now;
+    trace.lastBulkAtFinish = this.lastBulkAt;
     this.traces.delete(streamId);
     if (!reports(trace)) {
       // Close frees the live message and the one already waiting on credit.
@@ -378,6 +381,7 @@ export class InboundTransferTraces {
       lineEmitted: false,
       verdict: "complete",
       finishedAt: 0,
+      lastBulkAtFinish: null,
     };
     this.traces.set(streamId, trace);
     return trace;
@@ -435,7 +439,7 @@ export class InboundTransferTraces {
     }
     if (this.creditReady === trace) this.creditReady = null;
     if (!reports(trace)) return null;
-    return formatLine(trace, this.lastBulkAt);
+    return formatLine(trace);
   }
 }
 
@@ -452,7 +456,7 @@ function larger(current: number, sample: number): number {
   return value > current ? value : current;
 }
 
-function formatLine(trace: TransferTotals, lastBulkAt: number | null): string {
+function formatLine(trace: TransferTotals): string {
   const phases = trace.phases;
   // Completion, not the later credit send. Credit delay is creditMaxMs.
   const endedAt = trace.finishedAt;
@@ -460,6 +464,7 @@ function formatLine(trace: TransferTotals, lastBulkAt: number | null): string {
     trace.firstSocketAt === 0 ? 0 : Math.max(0, endedAt - trace.firstSocketAt);
   const lastChunkAgeMs =
     trace.lastSocketAt === 0 ? 0 : Math.max(0, endedAt - trace.lastSocketAt);
+  const lastBulkAt = trace.lastBulkAtFinish;
   const bulkInFinal20s =
     lastBulkAt !== null && endedAt - lastBulkAt <= INBOUND_TRANSFER_GAP_20_MS
       ? 1
