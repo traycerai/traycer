@@ -1017,21 +1017,27 @@ describe("credentials store disk pressure", () => {
       false,
       null,
     );
-    const savingFailure = saving.then(
-      (): { ok: true } => ({ ok: true }),
-      (error: unknown): { ok: false; error: unknown } => ({ ok: false, error }),
+    const savingSettlement = saving.then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error }),
     );
     const writeWait = Promise.race([
-      writeIsWaiting,
-      savingFailure.then((result) => {
-        if (result.ok) return new Promise<void>(() => {});
-        throw result.error;
-      }),
+      writeIsWaiting.then(() => ({ kind: "waiting" as const })),
+      savingSettlement.then((settlement) => ({
+        kind: "settled" as const,
+        settlement,
+      })),
     ]);
     // The sleep also clears its own timer when it fires, so only a check made
     // before any turn passes shows that the write ended it.
     expect(clearedTimers).toContain(pollTimer);
-    await writeWait;
+    const first = await writeWait;
+    if (first.kind === "settled") {
+      if (!first.settlement.ok) throw first.settlement.error;
+      throw new Error(
+        `sign-in settled before waiting for the lock: ${first.settlement.value.outcome}`,
+      );
+    }
 
     expect(filesystemMock.reserveLockLinkAttempts).toBe(
       reserveAttemptsAtWriteStart,
