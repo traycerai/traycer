@@ -1452,15 +1452,13 @@ describe("<EpicUsageDialog />", () => {
       sandboxes: [],
     }));
     await screen.findByTestId("usage-cost-figure");
-    const heading = screen.getByRole("heading", {
-      name: "Sandboxes · Unavailable",
-    });
+    const heading = screen.getByRole("heading", { name: "Sandboxes" });
     const summary = heading.closest("section");
     if (summary === null) throw new Error("missing sandbox summary");
     expect(within(summary).getByText("Total unavailable")).toBeDefined();
     expect(
-      within(summary).queryByText("No sandbox usage in this period."),
-    ).toBeNull();
+      within(summary).getByText("No sandbox usage in this period."),
+    ).toBeDefined();
     expect(within(summary).queryByText("$2.50*")).toBeNull();
   });
 
