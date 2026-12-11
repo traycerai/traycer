@@ -124,6 +124,7 @@ function TaskSkillRowView(props: {
   const inFront = useInFrontOnCanvas([skill.artifact.id]);
   return (
     <PanelRow
+      notice={null}
       subtitleLines="two"
       drag={null}
       testId="task-panel-skill-row"

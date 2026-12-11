@@ -16,6 +16,7 @@ import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { ChatSearchBaseRequest } from "@/hooks/chats/use-chat-search-query";
 import { useOpenTaskChatSearchHit } from "@/hooks/chats/use-open-task-chat-search-hit";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -51,8 +52,9 @@ import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 import { openAgentChat, openBotTab } from "./task-panel-open";
 import { PanelGroupHeading } from "./task-panel-parts";
 import {
+  NotUpdatedLine,
   TeammateLine,
-  TeammateNotUpdatedLine,
+  useNotUpdatedWords,
 } from "./task-panel-teammate-rows";
 import {
   useOpenCloudTaskChat,
@@ -367,6 +369,8 @@ function SearchResultRow(props: RowProps): ReactNode {
           line={null}
           lineNamesKind={false}
           openable
+          notice={null}
+          lineWraps={false}
         />
       );
   }
@@ -411,6 +415,8 @@ function OwnResultRow(
       line={powers === "full" ? kindLine : CHAT_POWERS_ROW_LINE[powers]}
       lineNamesKind={powers === "full"}
       openable={powers !== "set-aside"}
+      notice={null}
+      lineWraps={false}
     />
   );
 }
@@ -480,8 +486,8 @@ function ownKindLabel(
 
 /**
  * A teammate's bot or thread, read-only and marked as theirs; a bot their
- * computer has not labelled yet carries the list's "Not updated yet" mark,
- * whose notice the list row shows in full in the phone's drawer.
+ * computer has not labelled yet carries the list's "Not updated yet" mark and
+ * notice, in full in the phone's drawer.
  */
 function TeammateResultRow(
   props: RowProps & {
@@ -493,6 +499,12 @@ function TeammateResultRow(
 ): ReactNode {
   const { subject } = props;
   const line = useTeammateChatLine(props.epicId, subject.chat);
+  const inDrawer = useTaskPanelDrawerClose() !== null;
+  const words = useNotUpdatedWords(
+    props.epicId,
+    subject.chat,
+    isUnlabelledCloudChat(subject.chat),
+  );
   return (
     <ResultRowView
       {...props}
@@ -512,19 +524,35 @@ function TeammateResultRow(
         subject.kind === "teammate-bot" ? "Teammate's bot" : "Teammate's thread"
       }
       line={
-        isUnlabelledCloudChat(subject.chat) ? (
-          <TeammateNotUpdatedLine
-            epicId={props.epicId}
-            chat={subject.chat}
-            inDrawer={false}
-          />
-        ) : (
+        words === null ? (
           <TeammateLine line={line} />
+        ) : (
+          <NotUpdatedLine words={words} inDrawer={inDrawer} />
         )
       }
       lineNamesKind={false}
       openable
+      notice={words === null || inDrawer ? null : words.notice}
+      lineWraps={words !== null && inDrawer}
     />
+  );
+}
+
+/** `children`, with `notice` on its hover and keyboard focus when there is one. */
+function ResultButtonNotice(props: {
+  readonly notice: string | null;
+  readonly children: ReactNode;
+}): ReactNode {
+  if (props.notice === null) return props.children;
+  return (
+    <TooltipWrapper
+      label={props.notice}
+      side="right"
+      sideOffset={undefined}
+      align="start"
+    >
+      {props.children}
+    </TooltipWrapper>
   );
 }
 
@@ -538,6 +566,12 @@ function ResultRowView(
     /** The line only repeats `kindLabel`, so it is not read again. */
     readonly lineNamesKind: boolean;
     readonly openable: boolean;
+    /**
+     * A notice the result's hover and keyboard focus show (`PanelRow`'s);
+     * `null` for none. A line that says it in full wraps (`lineWraps`).
+     */
+    readonly notice: string | null;
+    readonly lineWraps: boolean;
   },
 ): ReactNode {
   const { result, onOpen, openable } = props;
@@ -549,34 +583,39 @@ function ResultRowView(
       data-testid="task-panel-bots-search-result"
       data-result-kind={subject.kind}
     >
-      <button
-        type="button"
-        disabled={!openable}
-        className="flex w-full min-w-0 items-start gap-2.5 rounded-lg px-2 py-1.5 text-start outline-none enabled:hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-11"
-        onClick={() => {
-          onOpen(subject, match === null ? null : match.best.messageId);
-        }}
-      >
-        {props.lead === null ? null : (
-          <span className="mt-0.5 flex shrink-0 text-muted-foreground">
-            {props.lead}
-          </span>
-        )}
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="min-w-0 truncate text-ui-sm text-foreground">
-            <span className="sr-only">{`${props.kindLabel}: `}</span>
-            {props.title}
-          </span>
-          {props.line === null ? null : (
-            <span
-              aria-hidden={props.lineNamesKind ? true : undefined}
-              className="min-w-0 truncate text-ui-xs text-muted-foreground"
-            >
-              {props.line}
+      <ResultButtonNotice notice={props.notice}>
+        <button
+          type="button"
+          disabled={!openable}
+          className="flex w-full min-w-0 items-start gap-2.5 rounded-lg px-2 py-1.5 text-start outline-none enabled:hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-11"
+          onClick={() => {
+            onOpen(subject, match === null ? null : match.best.messageId);
+          }}
+        >
+          {props.lead === null ? null : (
+            <span className="mt-0.5 flex shrink-0 text-muted-foreground">
+              {props.lead}
             </span>
           )}
-        </span>
-      </button>
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="min-w-0 truncate text-ui-sm text-foreground">
+              <span className="sr-only">{`${props.kindLabel}: `}</span>
+              {props.title}
+            </span>
+            {props.line === null ? null : (
+              <span
+                aria-hidden={props.lineNamesKind ? true : undefined}
+                className={cn(
+                  "min-w-0 text-ui-xs text-muted-foreground",
+                  !props.lineWraps && "truncate",
+                )}
+              >
+                {props.line}
+              </span>
+            )}
+          </span>
+        </button>
+      </ResultButtonNotice>
       {match === null ? null : (
         <ResultMessages
           epicId={props.epicId}

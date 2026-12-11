@@ -38,7 +38,7 @@ import { PanelEmpty, PanelRow } from "./task-panel-parts";
 import {
   NotUpdatedLine,
   TeammateChatLine,
-  TeammateNotUpdatedLine,
+  useNotUpdatedWords,
 } from "./task-panel-teammate-rows";
 import { botStateLine, panelTimeLabel } from "./task-thread-state";
 import { useOpenCloudTaskChat } from "./use-open-cloud-task-chat";
@@ -305,6 +305,7 @@ function AgentRow(props: {
   return (
     <NestedRow depth={props.depth} chatId={chat.id} powers={powers}>
       <PanelRow
+        notice={null}
         subtitleLines="two"
         drag={null}
         testId="task-panel-agent-row"
@@ -358,6 +359,7 @@ function CloudAgentRowView(props: {
   const title = displayTitle(agent.chat.title ?? "", "agent");
   const inFront = useInFrontOnCanvas([agent.chat.identity.chatId]);
   const inDrawer = useTaskPanelDrawerClose() !== null;
+  const words = useNotUpdatedWords(props.epicId, agent.chat, agent.unlabelled);
   return (
     <NestedRow
       depth={props.depth}
@@ -365,7 +367,8 @@ function CloudAgentRowView(props: {
       powers={undefined}
     >
       <PanelRow
-        subtitleLines={agent.unlabelled && inDrawer ? "all" : "two"}
+        notice={words === null || inDrawer ? null : words.notice}
+        subtitleLines={words !== null && inDrawer ? "all" : "two"}
         drag={null}
         testId="task-panel-cloud-agent-row"
         nodeId={null}
@@ -373,11 +376,11 @@ function CloudAgentRowView(props: {
         title={title}
         bold={false}
         subtitle={
-          <CloudAgentLine
-            epicId={props.epicId}
-            agent={agent}
-            inDrawer={inDrawer}
-          />
+          words !== null ? (
+            <NotUpdatedLine words={words} inDrawer={inDrawer} />
+          ) : agent.theirs ? (
+            <TeammateChatLine epicId={props.epicId} chat={agent.chat} />
+          ) : null
         }
         right={<span>{props.time}</span>}
         active={inFront}
@@ -387,33 +390,4 @@ function CloudAgentRowView(props: {
       />
     </NestedRow>
   );
-}
-
-/**
- * A cloud agent's mark: a teammate's as theirs, and one its own computer has
- * not labelled yet as not updated; none for another of the person's own
- * computers' labelled agent.
- */
-function CloudAgentLine(props: {
-  readonly epicId: string;
-  readonly agent: CloudAgentRow;
-  readonly inDrawer: boolean;
-}): ReactNode {
-  const { agent } = props;
-  if (agent.theirs && agent.unlabelled) {
-    return (
-      <TeammateNotUpdatedLine
-        epicId={props.epicId}
-        chat={agent.chat}
-        inDrawer={props.inDrawer}
-      />
-    );
-  }
-  if (agent.theirs) {
-    return <TeammateChatLine epicId={props.epicId} chat={agent.chat} />;
-  }
-  if (agent.unlabelled) {
-    return <NotUpdatedLine notice={null} inDrawer={props.inDrawer} />;
-  }
-  return null;
 }

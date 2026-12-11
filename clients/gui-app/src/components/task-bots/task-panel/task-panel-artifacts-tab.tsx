@@ -317,6 +317,7 @@ function TaskArtifactRowView(props: {
   const inFront = useInFrontOnCanvas([artifact.id]);
   return (
     <PanelRow
+      notice={null}
       subtitleLines="two"
       drag={null}
       testId="task-panel-artifact-row"

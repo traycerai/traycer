@@ -2,12 +2,22 @@ import { use, type ReactNode } from "react";
 import { Lock } from "lucide-react";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import { CHAT_POWERS_ROW_LINE } from "@/lib/bots-in-tasks/chat-powers";
+import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
+import {
+  useHostReportsCurrentTraycer,
+  useHostReportsOlderTraycer,
+} from "@/lib/bots-in-tasks/older-computer-version";
 import {
   NOT_UPDATED_ROW_LINE,
+  ownUnlabelledNotice,
   teammateUnlabelledNotice,
 } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
+import { cloudChatOpensLive } from "@/lib/chats/chat-open-tile-ref";
+import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
+import { hostNameFromLabel } from "@/lib/host/host-name";
 import { cloudChatLastActiveAt } from "@/lib/chats/unified-chat-list";
 import { displayTitle } from "@/lib/display-title";
 import { useSampledNow } from "@/lib/relative-time";
@@ -58,9 +68,11 @@ function TeammateBotRow(props: {
   const title = displayTitle(chat.title ?? "", "bot");
   const inFront = useInFrontOnCanvas([chat.identity.chatId]);
   const inDrawer = useTaskPanelDrawerClose() !== null;
+  const words = useNotUpdatedWords(props.epicId, chat, unlabelled);
   return (
     <PanelRow
-      subtitleLines={unlabelled && inDrawer ? "all" : "two"}
+      notice={words === null || inDrawer ? null : words.notice}
+      subtitleLines={words !== null && inDrawer ? "all" : "two"}
       drag={null}
       testId="task-panel-teammate-bot-row"
       nodeId={null}
@@ -70,14 +82,10 @@ function TeammateBotRow(props: {
       title={title}
       bold={false}
       subtitle={
-        unlabelled ? (
-          <TeammateNotUpdatedLine
-            epicId={props.epicId}
-            chat={chat}
-            inDrawer={inDrawer}
-          />
-        ) : (
+        words === null ? (
           <TeammateChatLine epicId={props.epicId} chat={chat} />
+        ) : (
+          <NotUpdatedLine words={words} inDrawer={inDrawer} />
         )
       }
       right={null}
@@ -147,6 +155,7 @@ function TeammateThreadRow(props: {
   const inFront = useInFrontOnCanvas([chat.identity.chatId]);
   return (
     <PanelRow
+      notice={null}
       subtitleLines="two"
       drag={null}
       testId="task-panel-teammate-thread-row"
@@ -172,67 +181,92 @@ export function TeammateChatLine(props: {
   return <TeammateLine line={useTeammateChatLine(props.epicId, props.chat)} />;
 }
 
-/**
- * A teammate's chat their computer has not labelled yet: "Not updated yet",
- * with what to ask of them on hover, said in full in the phone's drawer.
- */
-export function TeammateNotUpdatedLine(props: {
-  readonly epicId: string;
-  readonly chat: CloudChatSummaryV13;
-  readonly inDrawer: boolean;
-}): ReactNode {
-  const ownerName = useCollaboratorDisplayName(
-    props.epicId,
-    props.chat.identity.ownerUserId,
-  );
-  return (
-    <NotUpdatedLine
-      notice={teammateUnlabelledNotice(ownerName)}
-      inDrawer={props.inDrawer}
-    />
-  );
+/** What a row says of a chat its own computer has not labelled yet. */
+export interface NotUpdatedWords {
+  /** The row's short line. */
+  readonly line: string;
+  /** Why, and what makes it a bot or an agent of one. */
+  readonly notice: string;
 }
 
 /**
- * A row's mark for a chat its own computer has not labelled yet, and why, on
- * hover and read out, or under it where there is no hover. `notice` is
- * `null` where there is nothing to add to the mark.
+ * The words for a cloud-listed chat's row while its own computer has not
+ * labelled it (`unlabelled`), else `null`.
+ *
+ * A teammate's names its owner and both steps, since their computer's version
+ * is not visible from here. The person's own names its computer and says only
+ * the step that applies: on an older Traycer by the computers list, the update
+ * there ({@link olderComputerNotice}); offline and on a current Traycer,
+ * opening the task there, since its copy opens here; otherwise no step, since
+ * opening it here reaches its computer, which labels it then, or nothing says
+ * which step it needs.
+ */
+export function useNotUpdatedWords(
+  epicId: string,
+  chat: CloudChatSummaryV13,
+  unlabelled: boolean,
+): NotUpdatedWords | null {
+  const theirs = !chat.isOwnedByViewer;
+  const ownerName = useCollaboratorDisplayName(
+    unlabelled && theirs ? epicId : "",
+    chat.identity.ownerUserId,
+  );
+  const hostId = unlabelled && !theirs ? chat.ownerHostId : null;
+  const entry = useHostDirectoryEntry(hostId);
+  const older = useHostReportsOlderTraycer(hostId);
+  const current = useHostReportsCurrentTraycer(hostId);
+  const servingWitnessPresent = use(ChatServingWitnessContext) !== null;
+  if (!unlabelled) return null;
+  if (theirs) {
+    return {
+      line: NOT_UPDATED_ROW_LINE,
+      notice: teammateUnlabelledNotice(ownerName),
+    };
+  }
+  const computerName = hostNameFromLabel(
+    entry?.label ?? null,
+    chat.ownerHostId,
+  );
+  if (older) {
+    return {
+      line: CHAT_POWERS_ROW_LINE.older,
+      notice: olderComputerNotice(computerName, "agent"),
+    };
+  }
+  return {
+    line: NOT_UPDATED_ROW_LINE,
+    notice: ownUnlabelledNotice({
+      computerName,
+      opensCopy: !cloudChatOpensLive(entry, servingWitnessPresent),
+      current,
+    }),
+  };
+}
+
+/**
+ * A row's mark for a chat its own computer has not labelled yet: a lock and
+ * its short line, with the notice read out; under it where there is no hover
+ * (the phone's drawer), else on the row's own hover and focus (`PanelRow`'s
+ * `notice`).
  */
 export function NotUpdatedLine(props: {
-  readonly notice: string | null;
+  readonly words: NotUpdatedWords;
   readonly inDrawer: boolean;
 }): ReactNode {
-  const { notice } = props;
-  const mark = (
-    <span
-      className="flex min-w-0 items-start gap-1.5"
-      data-testid="task-panel-not-updated"
-    >
-      <Lock className="mt-0.5 size-3 shrink-0" aria-hidden />
-      <span className="min-w-0">{NOT_UPDATED_ROW_LINE}</span>
-    </span>
-  );
-  if (notice === null) return mark;
-  if (props.inDrawer) {
-    return (
-      <span className="flex min-w-0 flex-col gap-0.5">
-        {mark}
-        <span className="min-w-0">{notice}</span>
-      </span>
-    );
-  }
+  const { words } = props;
   return (
-    <TooltipWrapper
-      label={notice}
-      side="top"
-      sideOffset={undefined}
-      align={undefined}
-    >
-      <span className="flex min-w-0">
-        {mark}
-        <span className="sr-only">{notice}</span>
+    <span className="flex min-w-0 flex-col gap-0.5">
+      <span
+        className="flex min-w-0 items-start gap-1.5"
+        data-testid="task-panel-not-updated"
+      >
+        <Lock className="mt-0.5 size-3 shrink-0" aria-hidden />
+        <span className="min-w-0">{words.line}</span>
       </span>
-    </TooltipWrapper>
+      <span className={props.inDrawer ? "min-w-0" : "sr-only"}>
+        {words.notice}
+      </span>
+    </span>
   );
 }
 

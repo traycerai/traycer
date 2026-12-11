@@ -143,3 +143,20 @@ export function teammateUnlabelledNotice(ownerName: string | null): string {
  * the task opens there.
  */
 export const OPEN_TASK_THERE_SENTENCE = "Open this task there to update it.";
+
+/**
+ * What a row of the person's own agent says while its computer, named
+ * `computerName`, has not labelled it and is not known to run an older
+ * Traycer: the step it needs only where one is known to apply, the task
+ * opened on that computer, when it opens here as its copy (`opensCopy`) and
+ * that computer runs a current Traycer (`current`).
+ */
+export function ownUnlabelledNotice(input: {
+  readonly computerName: string;
+  readonly opensCopy: boolean;
+  readonly current: boolean;
+}): string {
+  return input.opensCopy && input.current
+    ? `This agent is on ${input.computerName}, which is offline. ${OPEN_TASK_THERE_SENTENCE}`
+    : `This agent is on ${input.computerName} and hasn't been updated yet.`;
+}
