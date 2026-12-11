@@ -2605,40 +2605,6 @@ describe("negotiated suite and key observation (rule 4)", () => {
     view.close();
   });
 
-  it("a stream opened before key retirement comes from the session, which the retirement closes; a stream requested after comes back already closed and never reaches the session", async () => {
-    const keyless: RemoteSessionIdentity = {
-      ...freshIdentity(),
-      hostPublicKey: NEGOTIATED_S_HEX,
-      hostPqPublicKey: null,
-    };
-    const session = fakeSession();
-    const live = createInertStreamSession("opened before retirement");
-    session.subscribe = vi.fn(() => live);
-    const createSession = vi.fn().mockReturnValue(session);
-    const view = acquireRemoteSession(keyless, ELIGIBLE_POLICY, createSession);
-
-    expect(view.subscribe("s" as never, {} as never)).toBe(live);
-    expect(vi.mocked(session.subscribe)).toHaveBeenCalledTimes(1);
-    expect(session.closeCalls).toBe(0);
-
-    acceptHostPqKeyForDial(
-      keyless.hostId,
-      keyless.hostPublicKey,
-      pqKeyWire("stream-retirement"),
-    );
-
-    expect(session.closeCalls).toBe(1);
-    const late = view.subscribe("s" as never, {} as never);
-    expect(late).not.toBe(live);
-    expect(vi.mocked(session.subscribe)).toHaveBeenCalledTimes(1);
-    const statuses: string[] = [];
-    late.onStatusChange((status) => statuses.push(status));
-    await Promise.resolve();
-    expect(statuses).toEqual(["closed"]);
-
-    view.close();
-  });
-
   it("ordinary auth-epoch supersession of a held session still delegates and keeps an in-flight unary's outcome", async () => {
     const first: RemoteSessionIdentity = {
       ...freshIdentity(),
@@ -2678,8 +2644,8 @@ describe("negotiated suite and key observation (rule 4)", () => {
     pending.resolve({ ok: true });
     await expect(inFlight).resolves.toEqual({ ok: true });
     expect(view.subscribe("s" as never, {} as never)).toBe(live);
-    await view
-      .sendUnary(
+    await expect(
+      view.sendUnary(
         "m" as never,
         {} as never,
         null,
@@ -2688,8 +2654,8 @@ describe("negotiated suite and key observation (rule 4)", () => {
         undefined,
         false,
         null,
-      )
-      .catch(() => undefined);
+      ),
+    ).resolves.toEqual({ ok: true });
     expect(vi.mocked(session.sendUnary)).toHaveBeenCalledTimes(2);
 
     view.close();

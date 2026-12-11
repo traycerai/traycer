@@ -350,6 +350,10 @@ export class FakeRelayHost {
     if (connection === undefined) {
       throw new Error("no live connection to drop");
     }
+    this.dropConnection(connection);
+  }
+
+  private dropConnection(connection: FakeConnection): void {
     connection.closed = true;
     connection.socket.onclose?.({
       code: 1006,
@@ -533,7 +537,7 @@ export class FakeRelayHost {
         await handshake.readMessage(data);
       } catch (error) {
         if (!this.releasedResponder) throw error;
-        this.dropCurrentConnection();
+        this.dropConnection(connection);
         return;
       }
       const msg1 = await handshake.writeMessage(new Uint8Array(0));

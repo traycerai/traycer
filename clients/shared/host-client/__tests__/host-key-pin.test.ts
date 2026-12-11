@@ -479,6 +479,7 @@ describe("host post-quantum identity key pin", () => {
       result.response.hosts.map((host) => [host.hostId, host.pqPublicKey]),
     );
     expect(byId.has("host-1")).toBe(false);
+    expect(byId.has("host-2")).toBe(true);
     expect(byId.get("host-2") ?? null).toBeNull();
     expect(mismatches.map((error) => error.hostId)).toEqual(["host-1"]);
   });
