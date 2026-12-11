@@ -62,6 +62,7 @@ interface HostSectionProps {
 
 interface WorkspaceHostSwitcherProps extends HostSectionProps {
   readonly surface: Extract<HostSwitcherSurface, "field" | "inline">;
+  readonly onPickerOpenChange?: (open: boolean) => void;
 }
 
 export function WorkspaceHostSwitcher(
@@ -104,6 +105,7 @@ export function WorkspaceHostSwitcher(
       onRetryLists={props.onRetryLists}
       updateViewForHost={null}
       composer={props.composer}
+      onPickerOpenChange={props.onPickerOpenChange}
       environmentLabelForHost={null}
       disabled={props.disabled}
     />

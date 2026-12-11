@@ -563,11 +563,15 @@ export function ActiveHostWorkspaceControls(
     localHost: hostOptions.localHost,
     surface: props.stagingKey.surface,
   });
+  const [hostPickerOpen, setHostPickerOpen] = useState(false);
+  const readsDefaultsWhileClosed =
+    props.layout !== "inline" || props.stagingKey.surface !== "landing";
   const staging = useSandboxStaging({
     surface: props.sandboxStaging,
     memoryHostId: activeHostId,
     hosts: hostOptions.hosts,
     forkOnNew: null,
+    readsNewSandboxDefaults: readsDefaultsWhileClosed || hostPickerOpen,
   });
   const visibleHostOptions = hostPickerOptionsForScope(
     props.hostScope,
@@ -706,6 +710,7 @@ export function ActiveHostWorkspaceControls(
       listsFailed={hostOptions.listsFailed}
       onRetryLists={hostOptions.retryLists}
       composer={stagingComposer(staging)}
+      onPickerOpenChange={setHostPickerOpen}
       surface="inline"
     />
   );

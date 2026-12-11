@@ -252,6 +252,12 @@ vi.mock("@/hooks/auth/use-auth-user-query", () => ({
 vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
   useSandboxCatalogue: () => ({ data: undefined }),
 }));
+const sandboxDefaultsLookup = vi.hoisted(() =>
+  vi.fn((_enabled: boolean) => () => null),
+);
+vi.mock("@/hooks/sandboxes/use-sandbox-defaults", () => ({
+  useSandboxDefaultsLookup: sandboxDefaultsLookup,
+}));
 
 vi.mock("@/components/ui/select", () => ({
   Select: (props: { readonly children: ReactNode }) => (
@@ -299,7 +305,11 @@ vi.mock("@/lib/host", () => {
   >;
   return {
     useHostBinding: () => ({
-      directory: { selectById: mocks.selectHost, ...reads },
+      directory: {
+        selectById: mocks.selectHost,
+        refresh: () => undefined,
+        ...reads,
+      },
     }),
     useHostClient: () => mocks.hostClient.current,
     // The SPINE, a separate export.
@@ -718,6 +728,7 @@ function successfulRecentRecordResponse(): unknown {
 
 describe("landing workspace summary empty state", () => {
   beforeEach(() => {
+    sandboxDefaultsLookup.mockClear();
     // The submit this suite drives is an epic create, admitted for a session
     // holding a cloud verdict (an unverified one needs the host's local-first
     // line, which this suite does not model).
@@ -765,6 +776,31 @@ describe("landing workspace summary empty state", () => {
     useSettingsStore.setState({
       worktreeBranchPrefix: DEFAULT_WORKTREE_BRANCH_PREFIX,
     });
+  });
+
+  it("observes sandbox defaults when the landing computer picker is open", () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <HostWorkspaceSelector
+            surface={{ kind: "home", draftId: null }}
+            disabled={false}
+          />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(sandboxDefaultsLookup).toHaveBeenLastCalledWith(false);
+    fireEvent.click(screen.getByTestId("settings-host-switcher"));
+    expect(screen.queryByTestId("settings-host-switcher-list")).not.toBeNull();
+    expect(sandboxDefaultsLookup).toHaveBeenLastCalledWith(true);
+    fireEvent.keyDown(document, {
+      key: "Escape",
+    });
+    expect(sandboxDefaultsLookup).toHaveBeenLastCalledWith(false);
   });
 
   afterEach(() => {

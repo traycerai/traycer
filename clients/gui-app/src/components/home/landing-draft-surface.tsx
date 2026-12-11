@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import { FirstTaskLandingGuide } from "@/components/onboarding/first-task-guide";
 import { useRouterState } from "@tanstack/react-router";
 import {
@@ -97,7 +104,7 @@ export function LandingDraftSurface() {
       document.removeEventListener("focus", rememberFocusedElement, true);
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const newlyFocused =
       surfaceEffectivelyFocused && !previouslyEffectivelyFocusedRef.current;
     previouslyEffectivelyFocusedRef.current = surfaceEffectivelyFocused;
@@ -108,6 +115,8 @@ export function LandingDraftSurface() {
     if (!newlyFocused || paneActivationFocusIntent.shouldYieldAutoFocus()) {
       return;
     }
+    // The draft editor registers during this layout commit. Return focus before
+    // passive workspace and query observers run, so the next key can target it.
     // The surface becoming focused is not a user gesture, and on the installed
     // mobile app that alone must not raise the software keyboard - the same
     // rule the composer's own autofocus obeys, restated here because this path
