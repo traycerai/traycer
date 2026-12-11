@@ -1234,11 +1234,11 @@ describe("TeamModelRouting", () => {
     expect(
       await screen.findByText("Changed by Grace a moment ago"),
     ).toBeTruthy();
-    const toggle = screen.getByRole("switch", { name: "Route automatically" });
+    await screen.findByRole("combobox", { name: /grace-only/u });
+    const toggle = await screen.findByRole("switch", {
+      name: "Route automatically",
+    });
     expect(toggle).toHaveProperty("ariaChecked", "false");
-    expect(
-      await screen.findByRole("combobox", { name: /grace-only/u }),
-    ).toBeTruthy();
     await userEvent.click(toggle);
     expect(toggle).toHaveProperty("ariaChecked", "true");
     expect(screen.getByRole("button", { name: "Save" })).toHaveProperty(

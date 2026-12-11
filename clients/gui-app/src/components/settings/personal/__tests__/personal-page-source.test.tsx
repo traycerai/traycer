@@ -625,6 +625,7 @@ describe("PersonalPageFrame's source, one per pick", () => {
   it("does not steal focus when the Personal reset finishes after focus moves", async () => {
     physicalOwnership.hostId = HOST_ID;
     physicalOwnership.registry = "personal";
+    let itemState: "saved" | "missing" = "saved";
     let holdNextItemsRead = false;
     const heldItemsReadStarted = Promise.withResolvers<void>();
     const heldItemsRead =
@@ -648,15 +649,28 @@ describe("PersonalPageFrame's source, one per pick", () => {
             heldItemsReadStarted.resolve();
             return heldItemsRead.promise;
           }
+          if (itemState === "missing") return { items: [] };
           return { items: [fallbackItem(SAVED_PERSONAL_POLICY, 7)] };
         },
         "environment.configuration.items.delete": () => {
+          itemState = "missing";
           holdNextItemsRead = true;
           return { outcome: "saved", revision: null };
         },
       },
     });
 
+    const routingQueryKey = environmentCloudQuery(
+      "environment.configuration.items",
+      { environmentId: "env-personal" },
+      "user-me",
+      ["model-routing"],
+    ).queryKey;
+    const initialReadCount =
+      mounted.queryClient.getQueryState(routingQueryKey)?.dataUpdateCount ?? 0;
+    const savedAddTier = await screen.findByRole("button", {
+      name: "Add tier",
+    });
     await userEvent.click(
       await screen.findByRole("button", { name: "Reset model routing" }),
     );
@@ -673,10 +687,22 @@ describe("PersonalPageFrame's source, one per pick", () => {
       heldItemsRead.resolve({ items: [] });
       await heldItemsRead.promise;
     });
+    await waitFor(() => {
+      expect(
+        mounted.queryClient.getQueryState(routingQueryKey)?.dataUpdateCount,
+      ).toBeGreaterThan(initialReadCount);
+      expect(
+        mounted.queryClient.getQueryData<{
+          readonly revision: number | null;
+        }>(routingQueryKey)?.revision,
+      ).toBeNull();
+    });
 
-    expect(
-      await screen.findByRole("button", { name: "Add tier" }),
-    ).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Add tier" })).not.toBe(
+        savedAddTier,
+      );
+    });
     expect(document.activeElement).toBe(otherSetting);
     expect(mounted.sent("environment.configuration.items.delete")).toHaveLength(
       1,
@@ -727,6 +753,9 @@ describe("PersonalPageFrame's source, one per pick", () => {
         screen.getByRole("switch", { name: "Route automatically" }),
       ).toHaveProperty("ariaChecked", "true");
     });
+    const recreatedAddTier = screen.getByRole("button", {
+      name: "Add tier",
+    });
 
     itemState = "missing";
     await act(async () => {
@@ -736,7 +765,12 @@ describe("PersonalPageFrame's source, one per pick", () => {
       });
     });
 
-    const addTier = await screen.findByRole("button", { name: "Add tier" });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Add tier" })).not.toBe(
+        recreatedAddTier,
+      );
+    });
+    const addTier = screen.getByRole("button", { name: "Add tier" });
     expect(document.activeElement).not.toBe(addTier);
   });
 
@@ -752,8 +786,11 @@ describe("PersonalPageFrame's source, one per pick", () => {
     const postDeleteReadStarted = Promise.withResolvers<void>();
     const postDeleteRead =
       Promise.withResolvers<EnvironmentConfigurationItemsResponse>();
+    const absentReadStarted = Promise.withResolvers<void>();
+    const absentRead =
+      Promise.withResolvers<EnvironmentConfigurationItemsResponse>();
     let itemState: "saved" | "missing" = "saved";
-    let heldItemRead: "background" | "post-delete" | null = null;
+    let heldItemRead: "background" | "post-delete" | "absent" | null = null;
     const mounted = mountSection({
       section: "fallback",
       page: <FallbackSettingsPanel />,
@@ -772,6 +809,11 @@ describe("PersonalPageFrame's source, one per pick", () => {
             heldItemRead = null;
             postDeleteReadStarted.resolve();
             return postDeleteRead.promise;
+          }
+          if (heldItemRead === "absent") {
+            heldItemRead = null;
+            absentReadStarted.resolve();
+            return absentRead.promise;
           }
           if (itemState === "missing") return { items: [] };
           return { items: [fallbackItem(SAVED_PERSONAL_POLICY, 7)] };
@@ -854,22 +896,51 @@ describe("PersonalPageFrame's source, one per pick", () => {
       predicate: (query) => query.queryKey.includes("model-routing"),
     });
     expect(cachedPolicies.some(([, data]) => data?.revision === 7)).toBe(true);
-
+    const resetTrigger = screen.getByRole("button", {
+      name: "Reset model routing",
+    });
+    expect(document.activeElement).toBe(resetTrigger);
+    const cachedAddTier = screen.getByRole("button", { name: "Add tier" });
     await act(async () => {
       postDeleteRead.resolve({
         items: [],
       });
       await postDeleteRead.promise;
     });
-    await act(async () => {
-      await mounted.queryClient.invalidateQueries({
+    const absentRefetch = { current: Promise.resolve() };
+    act(() => {
+      heldItemRead = "absent";
+      absentRefetch.current = mounted.queryClient.invalidateQueries({
         predicate: (query) =>
           query.queryKey.includes("environment.configuration.items"),
       });
     });
+    await absentReadStarted.promise;
+    expect(
+      mounted.queryClient.getQueryState(routingQueryKey)?.fetchStatus,
+    ).toBe("fetching");
+    expect(
+      mounted.queryClient.getQueryData<{
+        readonly revision: number | null;
+      }>(routingQueryKey)?.revision,
+    ).toBe(7);
+    expect(document.activeElement).toBe(resetTrigger);
+    await act(async () => {
+      absentRead.resolve({ items: [] });
+      await absentRead.promise;
+      await absentRefetch.current;
+    });
 
-    const addTier = await screen.findByRole("button", { name: "Add tier" });
-    expect(document.activeElement).toBe(addTier);
+    await waitFor(() => {
+      expect(
+        mounted.queryClient.getQueryData<{
+          readonly revision: number | null;
+        }>(routingQueryKey)?.revision,
+      ).toBeNull();
+      const addTier = screen.getByRole("button", { name: "Add tier" });
+      expect(addTier).not.toBe(cachedAddTier);
+      expect(document.activeElement).toBe(addTier);
+    });
   });
 
   it("shows the saved Personal policy after physical ownership makes an unsaved edit read-only", async () => {
