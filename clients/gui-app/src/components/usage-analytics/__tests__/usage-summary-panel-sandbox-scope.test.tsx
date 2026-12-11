@@ -294,7 +294,7 @@ describe("account sandbox usage scope", () => {
     expect(await screen.findByText("$16.75*")).toBeDefined();
   });
 
-  it("labels a model estimate plus known partial sandbox charges without inventing unknown zeros", async () => {
+  it("shows available sandbox charges while the report is catching up without inventing unknown zeros", async () => {
     const { queryClient, setSandboxReply } = renderPanel(null);
     await screen.findByRole("heading", { name: "Sandboxes · $1.25" });
     const known = {
@@ -320,13 +320,14 @@ describe("account sandbox usage scope", () => {
     }));
     await act(() => queryClient.invalidateQueries());
     const heading = await screen.findByRole("heading", {
-      name: "Sandboxes · $1.25 known (partial)",
+      name: "Sandboxes · $1.25",
     });
     const summary = heading.closest("section");
     if (summary === null) throw new Error("missing sandbox summary");
     expect(
-      within(summary).getByText("Known subtotal · $5.25* (partial)"),
+      within(summary).getByText("Sandbox charges are still catching up."),
     ).toBeDefined();
+    expect(within(summary).getByText("$5.25*")).toBeDefined();
     expect(
       within(summary).getByText(/model usage if billed at full API rate/),
     ).toBeDefined();
@@ -341,14 +342,32 @@ describe("account sandbox usage scope", () => {
     }));
     await act(() => queryClient.invalidateQueries());
     expect(await within(summary).findByText("Total unavailable")).toBeDefined();
-    expect(within(summary).queryByText(/Known subtotal/)).toBeNull();
+    expect(
+      within(summary).getByText("Sandbox charges are still catching up."),
+    ).toBeDefined();
     const unknownRow = within(summary).getByRole("row", { name: /Beta/ });
     expect(within(unknownRow).getAllByText("Unavailable")).toHaveLength(3);
     expect(unknownRow.textContent).not.toContain("$0.00");
+
+    setSandboxReply(() => ({
+      window: { fromAtMs: 0, toAtMs: 1 },
+      coverage: "partial",
+      sandboxes: [],
+    }));
+    await act(() => queryClient.invalidateQueries());
+    expect(
+      await within(summary).findByRole("heading", {
+        name: "Sandboxes · Unavailable",
+      }),
+    ).toBeDefined();
+    expect(within(summary).getByText("Total unavailable")).toBeDefined();
+    expect(
+      within(summary).getByText("Sandbox charges are still catching up."),
+    ).toBeDefined();
   });
 
   it.each(["unpriced", "partial", "absent"] as const)(
-    "does not combine a known sandbox subtotal with %s model coverage",
+    "does not combine available sandbox amounts with %s model coverage",
     async (kind) => {
       const { queryClient, setModelReply, setSandboxReply } = renderPanel(null);
       await screen.findByRole("heading", { name: "Sandboxes · $1.25" });
@@ -387,12 +406,14 @@ describe("account sandbox usage scope", () => {
       }));
       await act(() => queryClient.invalidateQueries());
       const heading = await screen.findByRole("heading", {
-        name: "Sandboxes · $1.25 known (partial)",
+        name: "Sandboxes · $1.25",
       });
       const summary = heading.closest("section");
       if (summary === null) throw new Error("missing sandbox summary");
       expect(within(summary).getByText("Total unavailable")).toBeDefined();
-      expect(within(summary).queryByText(/Known subtotal/)).toBeNull();
+      expect(
+        within(summary).getByText("Sandbox charges are still catching up."),
+      ).toBeDefined();
     },
   );
 

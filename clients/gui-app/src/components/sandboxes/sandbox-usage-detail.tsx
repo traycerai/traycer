@@ -410,7 +410,7 @@ function SelectedSandboxContent(
         ) : (
           <div className="flex flex-wrap gap-4 text-ui-sm">
             <div>
-              Latest daily estimate (UTC)
+              Estimated today
               <br />
               {formatSandboxMillicredits(cost.data.todayMillicredits)}
             </div>
@@ -480,10 +480,12 @@ function GuestMetricValues(props: {
 
 export interface SandboxDailyCharges {
   readonly coverage: "complete" | "partial";
-  readonly days: readonly {
-    readonly date: string;
-    readonly settledAmountMc: number;
-  }[];
+  readonly days:
+    | readonly {
+        readonly date: string;
+        readonly settledAmountMc: number;
+      }[]
+    | null;
   readonly windowDays: number;
   readonly timezone: string;
   readonly fromAtMs: number;
@@ -508,6 +510,7 @@ function SandboxDailyChargeChart(props: {
     );
   if (
     charges === null ||
+    charges.days === null ||
     charges.toAtMs <= charges.fromAtMs ||
     !Number.isFinite(new Date(charges.fromAtMs).getTime()) ||
     !Number.isFinite(new Date(charges.toAtMs - 1).getTime())
@@ -515,6 +518,11 @@ function SandboxDailyChargeChart(props: {
     return (
       <div>
         <h4 className="text-ui-sm font-semibold">Daily sandbox cost</h4>
+        {charges?.coverage === "partial" ? (
+          <p className="text-ui-sm text-muted-foreground">
+            Sandbox charges are still catching up.
+          </p>
+        ) : null}
         <p className="text-ui-sm text-muted-foreground">Unavailable</p>
       </div>
     );
@@ -549,7 +557,9 @@ function SandboxDailyChargeChart(props: {
     <section className="space-y-2">
       <h4 className="text-ui-sm font-semibold">Daily sandbox cost</h4>
       {charges.coverage === "partial" ? (
-        <p className="text-ui-sm text-muted-foreground">Partial coverage</p>
+        <p className="text-ui-sm text-muted-foreground">
+          Sandbox charges are still catching up.
+        </p>
       ) : null}
       <UsageDailyChart
         columns={columns}

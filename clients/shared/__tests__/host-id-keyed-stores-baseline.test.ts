@@ -86,12 +86,6 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason:
       "This window's count of failures still to follow sessions that outlived its sleep; each is used by the next failure and the host's next session clears it",
   },
-  "desktop/src/electron-main/account-caches/account-cache-authority.ts::named":
-    {
-      class: "NOT-AN-ANSWER",
-      reason:
-        "Local cache bucket names with live desktop leases during a sweep",
-    },
   "desktop/src/electron-main/app/support.ts::frozenEvidenceByKey": {
     class: "NOT-AN-ANSWER",
     reason:
