@@ -61,6 +61,65 @@ import {
   type PoolTaskTransportSpy,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
 
+interface ActScope {
+  /** Bodies started under the scope that it has not yet waited for. */
+  readonly running: Set<Promise<unknown>>;
+  accepting: boolean;
+  readonly ended: Promise<void>;
+}
+
+let openScope: ActScope | null = null;
+
+/**
+ * Runs `body` under the rig's one async `act` scope, sharing the scope with
+ * every body started while it is open. A scope ends by restoring the depth it
+ * saw on entry, so when two async scopes overlap and the first to open is the
+ * first to end, the second leaves the depth above zero: every later `act` in
+ * the worker is then a nested one, which neither flushes nor removes React's
+ * queue, and nothing renders again. A single scope that outlives the bodies
+ * sharing it has no order to get wrong, and the bodies still overlap.
+ */
+async function inActScope<T>(body: () => Promise<T>): Promise<T> {
+  for (;;) {
+    const scope = openScope;
+    if (scope === null) return openActScope(body);
+    if (scope.accepting) {
+      const joined = body();
+      scope.running.add(joined);
+      return joined;
+    }
+    // The scope is already ending, so nothing would wait for a body begun now.
+    await scope.ended;
+  }
+}
+
+async function openActScope<T>(body: () => Promise<T>): Promise<T> {
+  const ended = Promise.withResolvers<void>();
+  const scope: ActScope = {
+    running: new Set(),
+    accepting: true,
+    ended: ended.promise,
+  };
+  openScope = scope;
+  try {
+    return await act(async () => {
+      const own = body();
+      scope.running.add(own);
+      // A body can join while the others are awaited.
+      while (scope.running.size > 0) {
+        const running = [...scope.running];
+        scope.running.clear();
+        await Promise.allSettled(running);
+      }
+      scope.accepting = false;
+      return own;
+    });
+  } finally {
+    openScope = null;
+    ended.resolve();
+  }
+}
+
 /** The paragraphs of a server's copy of the document. */
 export function paragraphBodyDoc(
   artifactId: string,
@@ -724,7 +783,7 @@ export async function openReleaseRig(
 
   const flushAll = async () => {
     for (let pass = 0; pass < 6; pass += 1)
-      await act(async () => {
+      await inActScope(async () => {
         for (const worker of spy.workers) await worker.flush();
       });
     followTile();
@@ -828,7 +887,7 @@ export async function openReleaseRig(
   const confirmedSourceUpdates: Uint8Array[] = [];
   let returnedComputerSeedUpdate: Uint8Array | null = null;
   let successorAcks = 0;
-  await act(async () => {
+  await inActScope(async () => {
     sendDoc(source.lane, source.guid, sourceDoc, {
       position: options.sourcePosition,
       receipt: undefined,
@@ -858,7 +917,7 @@ export async function openReleaseRig(
       base + 10,
       true,
     );
-    await act(async () => {
+    await inActScope(async () => {
       sendDoc(opened.lane, opened.guid, poolDoc, {
         position: 70,
         receipt: undefined,
@@ -932,7 +991,7 @@ export async function openReleaseRig(
       computerRef.taken = lane.updates.length;
       for (const { update } of writes) Y.applyUpdate(doc, update);
       if (!computerRef.answers) continue;
-      await act(async () => {
+      await inActScope(async () => {
         sendAck(lane, computerRef.guid, doc, undefined);
         await worker.flush();
       });
@@ -961,7 +1020,7 @@ export async function openReleaseRig(
     computerRef.taken = 0;
     computerRef.answers = secondPoolAnswers;
     computerRef.position = position;
-    await act(async () => {
+    await inActScope(async () => {
       sendDoc(next.lane, next.guid, doc, { position, receipt: undefined });
       await next.worker.flush();
     });
@@ -1041,7 +1100,7 @@ export async function openReleaseRig(
         return match.success;
       }),
     publishSourcePosition: async (position) => {
-      await act(async () => {
+      await inActScope(async () => {
         sendUpdate(
           source.lane,
           source.guid,
@@ -1065,7 +1124,7 @@ export async function openReleaseRig(
       let taken = 0;
       return {
         deliverSeed: async () => {
-          await act(async () => {
+          await inActScope(async () => {
             sendDoc(next.lane, next.guid, doc, seed);
             await next.worker.flush();
           });
@@ -1073,7 +1132,7 @@ export async function openReleaseRig(
         readerUpdates: async (edit, position) => {
           const before = Y.encodeStateVector(doc);
           edit(bodyOf(doc));
-          await act(async () => {
+          await inActScope(async () => {
             sendUpdate(
               next.lane,
               next.guid,
@@ -1090,7 +1149,7 @@ export async function openReleaseRig(
           if (writes.length > 0) {
             taken += writes.length;
             for (const { update } of writes) Y.applyUpdate(doc, update);
-            await act(async () => {
+            await inActScope(async () => {
               sendAck(next.lane, next.guid, doc, undefined);
               await next.worker.flush();
             });
@@ -1111,7 +1170,7 @@ export async function openReleaseRig(
     },
     flushComputerWorker: async () => {
       assertTestFixture(computerRef.worker, "the computer has no worker");
-      await act(async () => computerRef.worker?.flush());
+      await inActScope(async () => computerRef.worker?.flush());
     },
     type: async (edit) => {
       edit(shownFragment());
@@ -1143,7 +1202,7 @@ export async function openReleaseRig(
       );
       poolTaken += writes.length;
       for (const { update } of writes) Y.applyUpdate(poolDoc, update);
-      await act(async () => {
+      await inActScope(async () => {
         sendAck(pool().lane, pool().guid, poolDoc, position);
         await pool().worker.flush();
       });
@@ -1192,7 +1251,7 @@ export async function openReleaseRig(
         computerRef.taken = 0;
       }
       computerRef.answers = autoAnswer !== false;
-      await act(async () => {
+      await inActScope(async () => {
         lane.callbacks.onConnectionStatus("open", null, null, null);
         sendDoc(lane, computerRef.guid, doc, { position, receipt: undefined });
         await worker.flush();
@@ -1241,7 +1300,7 @@ export async function openReleaseRig(
         assertTestFixture(reopened, "expected the reopened body lane");
         computerRef.lane = reopened;
         computerRef.taken = 0;
-        await act(async () => {
+        await inActScope(async () => {
           sendDoc(reopened, computerRef.guid, doc, {
             position: computerRef.position,
             receipt: undefined,
@@ -1264,7 +1323,7 @@ export async function openReleaseRig(
       assertTestFixture(doc, "expected the current server document");
       assertTestFixture(worker, "expected the current server worker");
       computerRef.answers = true;
-      await act(async () => {
+      await inActScope(async () => {
         sendAck(lane, computerRef.guid, doc, undefined);
         await worker.flush();
       });
@@ -1280,7 +1339,7 @@ export async function openReleaseRig(
         confirmedSourceUpdates.push(update);
       }
       sourceTaken = source.lane.updates.length;
-      await act(async () => {
+      await inActScope(async () => {
         sendAck(source.lane, source.guid, sourceDoc, undefined);
         await source.worker.flush();
       });
@@ -1338,7 +1397,7 @@ export async function openReleaseRig(
       computerRef.taken = 0;
       computerRef.answers = answerSuccessor;
       computerRef.position = undefined;
-      await act(async () => {
+      await inActScope(async () => {
         sendDoc(next.lane, returnedGuid, returned, {
           position: undefined,
           receipt: undefined,
@@ -1378,7 +1437,7 @@ export async function openReleaseRig(
       const update = lane.updates.at(-1)?.update;
       assertTestFixture(update, "the successor has no observed body update");
       Y.applyUpdate(doc, update);
-      await act(async () => {
+      await inActScope(async () => {
         sendAck(lane, computerRef.guid, doc, undefined);
         await worker.flush();
       });
@@ -1394,7 +1453,7 @@ export async function openReleaseRig(
       assertTestFixture(lane, "the computer has no body lane");
       assertTestFixture(worker, "the computer has no worker");
       Y.applyUpdate(doc, update);
-      await act(async () => {
+      await inActScope(async () => {
         sendUpdate(lane, computerRef.guid, update, undefined);
         await worker.flush();
       });
@@ -1440,7 +1499,7 @@ export async function openReleaseRig(
     },
     sealPool: async () => {
       const { lane, guid, worker, handle } = pool();
-      await act(async () => {
+      await inActScope(async () => {
         sendDoc(lane, guid, poolDoc, {
           position: 72,
           receipt: undefined,
@@ -1468,7 +1527,7 @@ export async function openReleaseRig(
       });
       if (frame.kind !== "permissionChanged")
         throw new Error("expected permission change");
-      await act(async () => {
+      await inActScope(async () => {
         session.status.onTransition(frame, true);
         await worker.flush();
       });
@@ -1507,7 +1566,7 @@ export async function openReleaseRig(
         seed.typedBeforeSeed(shownFragment());
         await flushAll();
       }
-      await act(async () => {
+      await inActScope(async () => {
         sendDoc(seedLane, seedGuid, doc, {
           position: seed.position,
           receipt: poolCoverage(seed.receipt),
@@ -1556,7 +1615,7 @@ export async function openReleaseRig(
       computerRef.taken = 0;
       computerRef.answers = true;
       computerRef.position = seed.position;
-      await act(async () => {
+      await inActScope(async () => {
         sendDoc(next.lane, next.guid, doc, {
           position: seed.position,
           receipt: undefined,
@@ -1578,7 +1637,7 @@ export async function openReleaseRig(
       computerRef.worker = next.worker;
       computerRef.epoch = next.epoch;
       computerRef.guid = next.guid;
-      await act(async () => {
+      await inActScope(async () => {
         sendDoc(next.lane, next.guid, doc, {
           position: seed.position,
           receipt: poolCoverage(seed.receipt),
@@ -1596,7 +1655,7 @@ export async function openReleaseRig(
       edit(bodyOf(doc));
       const update = Y.encodeStateAsUpdate(doc, before);
       if (delivery === "now") {
-        await act(async () => {
+        await inActScope(async () => {
           sendUpdate(lane, computerRef.guid, update, position);
           await worker.flush();
         });
