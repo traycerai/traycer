@@ -1,3 +1,4 @@
+import { areResourcesSuspended } from "@/stores/resources/resources-window-suspension";
 import { create, type StoreApi, type UseBoundStore } from "zustand";
 import type {
   StreamCloseReason,
@@ -386,7 +387,9 @@ export function createResourcesStore(
   options: ResourcesStoreOptions,
 ): ResourcesStoreHandle {
   let disposed = false;
-  let suspended = false;
+  // A store built while the window's streams are suspended opens nothing
+  // until they resume.
+  let suspended = areResourcesSuspended();
   let streamClient: ResourcesStreamClientHandle | null = null;
   // Each opened client's callbacks carry the generation they were opened
   // under, so a closed client's late frames and its own close are ignored.
@@ -469,7 +472,7 @@ export function createResourcesStore(
   // state object the initializer's own `return` then overwrites - and a
   // terminal close has nothing following it to republish the verdict, so the
   // surface waits forever on a host that already answered.
-  open();
+  if (!suspended) open();
 
   return {
     key,

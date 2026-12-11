@@ -47,6 +47,8 @@ import { ChatViewerContext } from "@/components/chat/chat-status-capabilities";
 import { SandboxUsageDetail } from "@/components/sandboxes/sandbox-usage-detail";
 import { GlobalResourcesStreamMount } from "@/providers/resources-stream-mount";
 import { resourcesRegistry } from "@/stores/resources/resources-registry";
+import { RESOURCES_SUSPEND_GRACE_MS } from "@/stores/resources/resources-window-suspension";
+import { setDesktopWindowOnScreen } from "@/lib/dom/document-visibility";
 import { useSandboxGuestReading } from "@/hooks/sandboxes/use-sandbox-guest-reading";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSandboxUsageNavigation } from "@/stores/sandboxes/sandbox-usage-navigation";
@@ -1805,6 +1807,109 @@ describe("sandbox usage resource subscriptions", () => {
     ).toBeDefined();
     expect(screen.queryByText("No tracked processes.")).toBeNull();
     expect(fake.streams).toHaveLength(0);
+  });
+});
+
+// The shared global stream and its readers once the window has been unseen for
+// the resources grace.
+describe("sandbox usage while the window's resources streams are suspended", () => {
+  afterEach(() => {
+    cleanup();
+    resourcesRegistry.disposeAll();
+    setDesktopWindowOnScreen(true);
+  });
+
+  function suspendResources(): void {
+    act(() => {
+      setDesktopWindowOnScreen(false);
+      vi.advanceTimersByTime(RESOURCES_SUSPEND_GRACE_MS);
+    });
+  }
+
+  function resumeResources(): void {
+    act(() => setDesktopWindowOnScreen(true));
+  }
+
+  function guestFrame(cpuPercent: number): ResourcesProjectionPayload {
+    return {
+      ...emptyProjection,
+      guest: {
+        sampledAt: Date.now(),
+        cpuPercent,
+        memoryUsedBytes: 1024,
+        memoryTotalBytes: 2048,
+      },
+    };
+  }
+
+  it("closes the panel's stream and keeps its rows until the resumed stream's snapshot", async () => {
+    mountUsage("a", false, "task");
+    await waitFor(() => expect(fake.streams).toHaveLength(1));
+    const first = fake.streams[0];
+    act(() =>
+      first.options.callbacks.onSnapshot({
+        ...emptyProjection,
+        owners: [
+          ownerRow("terminal", "terminal-1", {
+            activeProcessName: "vitest",
+          }),
+        ],
+      }),
+    );
+    expect(screen.getByText("vitest")).toBeDefined();
+    vi.useFakeTimers();
+
+    suspendResources();
+
+    expect(first.close).toHaveBeenCalledTimes(1);
+    expect(fake.streams).toHaveLength(1);
+    expect(screen.getByText("vitest")).toBeDefined();
+
+    resumeResources();
+
+    expect(fake.streams).toHaveLength(2);
+    const second = fake.streams[1];
+    expect(second.setDemand).toHaveBeenLastCalledWith("interactive");
+    act(() => second.options.callbacks.onConnectionStatus("open", null));
+    expect(screen.getByText("vitest")).toBeDefined();
+    act(() => second.options.callbacks.onSnapshot(emptyProjection));
+    expect(screen.getByText("No tracked processes.")).toBeDefined();
+    expect(screen.queryByText("vitest")).toBeNull();
+  });
+
+  it("keeps a row's guest reading through the suspend and the reopen, until the new stream's first one", () => {
+    vi.useFakeTimers();
+    render(
+      <>
+        <GlobalResourcesStreamMount interactive />
+        <GuestReadout />
+      </>,
+    );
+    expect(fake.streams).toHaveLength(1);
+    const first = fake.streams[0];
+    act(() => {
+      first.options.callbacks.onConnectionStatus("open", null);
+      first.options.callbacks.onSnapshot(guestFrame(25));
+    });
+    const readout = () => screen.getByTestId("guest-readout").textContent;
+    expect(readout()).toBe("25");
+
+    suspendResources();
+    expect(first.close).toHaveBeenCalledTimes(1);
+    expect(readout()).toBe("25");
+
+    resumeResources();
+    expect(fake.streams).toHaveLength(2);
+    const second = fake.streams[1];
+    expect(readout()).toBe("25");
+    act(() => second.options.callbacks.onConnectionStatus("open", null));
+    expect(readout()).toBe("25");
+    // The host's first snapshot is taken before it hears the demand, so it
+    // carries no guest reading.
+    act(() => second.options.callbacks.onSnapshot(emptyProjection));
+    expect(readout()).toBe("25");
+    act(() => second.options.callbacks.onUpdate(guestFrame(40)));
+    expect(readout()).toBe("40");
   });
 });
 

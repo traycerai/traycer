@@ -617,7 +617,7 @@ describe("the sandbox card of a create call", () => {
       },
     };
     act(() => {
-      useGuestResourceReadings.getState().claim("host-first", token);
+      useGuestResourceReadings.getState().claim("host-first", token, false);
       useGuestResourceReadings.getState().put("host-first", reading, token);
     });
     expect(

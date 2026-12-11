@@ -1,9 +1,9 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { create, useStore } from "zustand";
 import {
-  isDocumentVisible,
-  subscribeDocumentVisibility,
-} from "@/lib/dom/document-visibility";
+  areResourcesSuspended,
+  subscribeResourcesSuspension,
+} from "@/stores/resources/resources-window-suspension";
 import type { ResourceOwnerKindWireV14 } from "@traycer/protocol/host/resources/subscribe";
 import type { ResourcesScopeSupport } from "@traycer-clients/shared/host-transport/resources-stream-client";
 import {
@@ -101,14 +101,13 @@ class ResourcesRegistry {
   /** Holders currently asking for interactive global cadence. */
   private interactiveGlobalDemands = 0;
   /**
-   * Every store is suspended while this window cannot be seen
-   * (`isDocumentVisible`: covered, minimised, hidden or on another Space; a
-   * visible window without focus still counts as seen). No frame arrives and
-   * the host holds no sampling for it, the last projection stays on screen,
-   * and the window's return reopens each stream, whose snapshot replaces it.
+   * Every store is suspended while this window's resources streams are
+   * (`resources-window-suspension.ts`: the window unseen for its grace). No
+   * frame arrives and the host holds no sampling for it, the last projection
+   * stays on screen, and the resume reopens each stream, whose snapshot
+   * replaces it.
    */
-  private windowVisible = true;
-  private stopVisibilityTracking: (() => void) | null = null;
+  private stopSuspensionTracking: (() => void) | null = null;
   private globalProjectionCache: {
     readonly version: number;
     readonly projection: GlobalResourceProjection;
@@ -471,33 +470,28 @@ class ResourcesRegistry {
     this.notifyGlobal();
   }
 
-  private trackVisibility(): void {
-    if (this.stopVisibilityTracking !== null) return;
-    this.windowVisible = isDocumentVisible();
-    this.stopVisibilityTracking = subscribeDocumentVisibility(() => {
-      const visible = isDocumentVisible();
-      if (visible === this.windowVisible) return;
-      this.windowVisible = visible;
-      const handles = [...this.entries.values()].map((entry) => entry.handle);
-      if (this.globalEntry !== null) handles.push(this.globalEntry.handle);
-      for (const handle of handles) {
-        if (visible) handle.resume();
-        else handle.suspend();
-      }
-    });
-  }
-
-  /** A store built for an entry starts suspended in a window nobody sees. */
+  /**
+   * Starts following the window's suspension for this entry's store. A store
+   * built while suspended already starts suspended (`createResourcesStore`).
+   */
   private adopt(handle: ResourcesStoreHandle): ResourcesStoreHandle {
-    this.trackVisibility();
-    if (!this.windowVisible) handle.suspend();
+    if (this.stopSuspensionTracking === null) {
+      this.stopSuspensionTracking = subscribeResourcesSuspension(() => {
+        const suspend = areResourcesSuspended();
+        const handles = [...this.entries.values()].map((entry) => entry.handle);
+        if (this.globalEntry !== null) handles.push(this.globalEntry.handle);
+        for (const handle of handles) {
+          if (suspend) handle.suspend();
+          else handle.resume();
+        }
+      });
+    }
     return handle;
   }
 
   disposeAll(): void {
-    this.stopVisibilityTracking?.();
-    this.stopVisibilityTracking = null;
-    this.windowVisible = true;
+    this.stopSuspensionTracking?.();
+    this.stopSuspensionTracking = null;
     if (this.entries.size === 0 && this.globalEntry === null) return;
     for (const entry of this.entries.values()) {
       entry.unsubscribeStore();

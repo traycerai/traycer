@@ -1,6 +1,5 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  __resetDocumentVisibilitySubscribersForTests,
   __setBrowserDocumentHiddenForTests,
   setDesktopWindowOnScreen,
 } from "@/lib/dom/document-visibility";
@@ -24,6 +23,7 @@ import {
   type ResourcesStreamClientFactory,
 } from "@/stores/resources/resources-store";
 import { resourcesRegistry } from "@/stores/resources/resources-registry";
+import { RESOURCES_SUSPEND_GRACE_MS } from "@/stores/resources/resources-window-suspension";
 
 function makeProcess(
   over: Partial<ResourceProcessSnapshotWireV15>,
@@ -192,16 +192,21 @@ function makeFakeClient(): FakeClient {
   };
 }
 
+interface ReopeningClient {
+  readonly factory: ResourcesStreamClientFactory;
+  readonly opened: {
+    readonly callbacks: ResourcesStreamCallbacks;
+    readonly demands: string[];
+    closed: boolean;
+  }[];
+}
+
 /**
  * A factory that records every client it opens. A client reports its own close
  * on the way out, as the stream does.
  */
-function makeReopeningClient() {
-  const opened: {
-    readonly callbacks: ResourcesStreamCallbacks;
-    readonly demands: string[];
-    closed: boolean;
-  }[] = [];
+function makeReopeningClient(): ReopeningClient {
+  const opened: ReopeningClient["opened"] = [];
   const factory: ResourcesStreamClientFactory = (_scope, callbacks) => {
     const client = {
       callbacks,
@@ -294,17 +299,22 @@ describe("createResourcesStore suspend and resume", () => {
   });
 });
 
-describe("resourcesRegistry follows the window's visibility", () => {
+describe("resourcesRegistry follows the window's resources suspension", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
   afterEach(() => {
     resourcesRegistry.disposeAll();
     __setBrowserDocumentHiddenForTests(false);
-    __resetDocumentVisibilitySubscribersForTests();
+    setDesktopWindowOnScreen(true);
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
-  function acquireEpic(epicId: string) {
+  function acquireEpic(epicId: string, clientToken: string) {
     const fake = makeReopeningClient();
-    resourcesRegistry.acquire(epicId, "token", "host-a", () =>
+    resourcesRegistry.acquire(epicId, clientToken, "host-a", () =>
       createResourcesStore({
         scope: { kind: "epic", epicId },
         streamClientFactory: fake.factory,
@@ -313,15 +323,25 @@ describe("resourcesRegistry follows the window's visibility", () => {
     return fake;
   }
 
-  function acquireGlobal() {
+  function acquireGlobal(clientToken: string) {
     const fake = makeReopeningClient();
-    resourcesRegistry.acquireGlobal("token", "host-a", () =>
+    resourcesRegistry.acquireGlobal(clientToken, "host-a", () =>
       createResourcesStore({
         scope: { kind: "global" },
         streamClientFactory: fake.factory,
       }),
     );
     return fake;
+  }
+
+  /** Per store, whether each client it opened is closed. */
+  function clients(fakes: ReadonlyArray<ReopeningClient>) {
+    return fakes.map((fake) => fake.opened.map((c) => c.closed));
+  }
+
+  function hidePastGrace(): void {
+    __setBrowserDocumentHiddenForTests(true);
+    vi.advanceTimersByTime(RESOURCES_SUSPEND_GRACE_MS);
   }
 
   it.each([
@@ -331,23 +351,20 @@ describe("resourcesRegistry follows the window's visibility", () => {
       (hidden: boolean) => setDesktopWindowOnScreen(!hidden),
     ],
   ])(
-    "suspends the global and every epic entry while %s says hidden",
+    "suspends the global and every epic entry once %s has said hidden for the grace, and resumes them",
     (_input, setHidden) => {
       const fakes = [
-        acquireGlobal(),
-        acquireEpic("epic-1"),
-        acquireEpic("epic-2"),
+        acquireGlobal("token"),
+        acquireEpic("epic-1", "token"),
+        acquireEpic("epic-2", "token"),
       ];
 
       setHidden(true);
-      expect(fakes.map((fake) => fake.opened.map((c) => c.closed))).toEqual([
-        [true],
-        [true],
-        [true],
-      ]);
+      vi.advanceTimersByTime(RESOURCES_SUSPEND_GRACE_MS);
+      expect(clients(fakes)).toEqual([[true], [true], [true]]);
 
       setHidden(false);
-      expect(fakes.map((fake) => fake.opened.map((c) => c.closed))).toEqual([
+      expect(clients(fakes)).toEqual([
         [true, false],
         [true, false],
         [true, false],
@@ -355,39 +372,85 @@ describe("resourcesRegistry follows the window's visibility", () => {
     },
   );
 
-  it("starts a store acquired in a hidden window suspended", () => {
+  it("leaves every stream as it was for a hide shorter than the grace", () => {
+    const fakes = [acquireGlobal("token"), acquireEpic("epic-1", "token")];
+
     __setBrowserDocumentHiddenForTests(true);
-
-    const global = acquireGlobal();
-    const epic = acquireEpic("epic-1");
-
-    expect(global.opened.map((c) => c.closed)).toEqual([true]);
-    expect(epic.opened.map((c) => c.closed)).toEqual([true]);
+    vi.advanceTimersByTime(RESOURCES_SUSPEND_GRACE_MS - 1);
     __setBrowserDocumentHiddenForTests(false);
-    expect(global.opened.map((c) => c.closed)).toEqual([true, false]);
-    expect(epic.opened.map((c) => c.closed)).toEqual([true, false]);
+    vi.advanceTimersByTime(RESOURCES_SUSPEND_GRACE_MS);
+
+    expect(clients(fakes)).toEqual([[false], [false]]);
+  });
+
+  it("opens no stream for a store acquired while suspended, until the window is seen", () => {
+    acquireGlobal("token");
+    hidePastGrace();
+
+    const epic = acquireEpic("epic-1", "token");
+    expect(epic.opened).toHaveLength(0);
+
+    __setBrowserDocumentHiddenForTests(false);
+    expect(clients([epic])).toEqual([[false]]);
+  });
+
+  it("rebuilds an entry for a new client without opening it while suspended", () => {
+    acquireGlobal("token");
+    acquireEpic("epic-1", "token");
+    hidePastGrace();
+
+    const rebuilt = [acquireGlobal("next"), acquireEpic("epic-1", "next")];
+    expect(clients(rebuilt)).toEqual([[], []]);
+
+    __setBrowserDocumentHiddenForTests(false);
+    expect(clients(rebuilt)).toEqual([[false], [false]]);
+  });
+
+  it("states an interactive demand taken while suspended on the resumed stream", () => {
+    const global = acquireGlobal("token");
+    hidePastGrace();
+
+    const release = resourcesRegistry.holdInteractiveGlobalDemand();
+    __setBrowserDocumentHiddenForTests(false);
+
+    expect(global.opened[1].demands).toEqual(["interactive"]);
+    release();
+  });
+
+  it("leaves the resumed stream at background for a demand released while suspended", () => {
+    const release = resourcesRegistry.holdInteractiveGlobalDemand();
+    const global = acquireGlobal("token");
+    expect(global.opened[0].demands).toEqual(["interactive"]);
+    hidePastGrace();
+
+    release();
+    __setBrowserDocumentHiddenForTests(false);
+
+    // A new client starts at background, so nothing is stated.
+    expect(global.opened[1].demands).toEqual([]);
   });
 
   it("keeps the streams of a visible window that has no focus", () => {
     vi.spyOn(document, "hasFocus").mockReturnValue(false);
-    const global = acquireGlobal();
+    const global = acquireGlobal("token");
 
     window.dispatchEvent(new Event("blur"));
     document.dispatchEvent(new Event("visibilitychange"));
+    vi.advanceTimersByTime(RESOURCES_SUSPEND_GRACE_MS);
 
-    expect(global.opened.map((c) => c.closed)).toEqual([false]);
+    expect(clients([global])).toEqual([[false]]);
   });
 
-  it("reads the window afresh for the first entry after disposeAll", () => {
-    acquireGlobal();
+  it("follows the suspension again for the first entry after disposeAll", () => {
+    acquireGlobal("token");
     resourcesRegistry.disposeAll();
-    __setBrowserDocumentHiddenForTests(true);
+    hidePastGrace();
 
-    const next = acquireGlobal();
+    const next = acquireGlobal("token");
+    expect(next.opened).toHaveLength(0);
 
-    expect(next.opened.map((c) => c.closed)).toEqual([true]);
     __setBrowserDocumentHiddenForTests(false);
-    expect(next.opened.map((c) => c.closed)).toEqual([true, false]);
+    expect(clients([next])).toEqual([[false]]);
   });
 });
 
