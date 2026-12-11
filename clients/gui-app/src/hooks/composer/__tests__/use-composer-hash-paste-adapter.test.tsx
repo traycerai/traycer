@@ -1,10 +1,7 @@
 /**
  * The hash-only paste adapter (`useComposerHashPasteAdapter`/
- * `useComposerHashPaste`), the sibling of `useComposerPasteAdapter` that
- * stores a pasted/dropped/picked image content-addressed and inserts a
- * `{ hash }` node, instead of inline base64. `useComposerPasteAdapter` itself
- * is untouched and stays covered by `use-composer-paste.test.tsx`; this file
- * is its hash-only twin.
+ * `useComposerHashPaste`), which stores a pasted/dropped/picked image
+ * content-addressed and inserts a `{ hash }` node instead of inline base64.
  */
 import {
   act,

@@ -12,6 +12,7 @@ import {
   type ComposerToolbarStore,
 } from "@/stores/composer/composer-toolbar-store";
 import { readStagedWorktreeIntent } from "@/stores/worktree/worktree-intent-staging-store";
+import { useIsCourierChat } from "@/components/courier/use-courier-chat";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import {
   memo,
@@ -43,6 +44,7 @@ import type {
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
+import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
 
 import {
   composerAttachmentsHoldSend,
@@ -67,6 +69,11 @@ import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { ComposerShell } from "@/components/home/composer/composer-shell";
+import {
+  useIntroChoiceSubmit,
+  type IntroSendGate,
+} from "@/components/task-bots/intro-choices";
+import { composerModelUnresolved } from "@/lib/chats/composer-send-gates";
 import { ComposerWorkspaceRow } from "@/components/home/composer/composer-workspace-mode-row";
 import type { ModelOption } from "@/components/home/data/landing-options";
 import { useComposerToolbarStore } from "@/components/home/hooks/use-composer-toolbar-store";
@@ -1039,6 +1046,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     selectedModel,
   );
   const unsupportedImagesMessage = imageAttachmentWarning(imagesUnsupported);
+  const tileChatKind = useTileChatTitleKind();
 
   // The side-chat command is offered exactly where it can be honored: stamped
   // with the current harness so its chip matches a provider command's.
@@ -1046,8 +1054,8 @@ function ChatComposerImpl(props: ChatComposerProps) {
     () =>
       onSideChat === null
         ? NO_LOCAL_SLASH_COMMANDS
-        : sideChatSlashCommands(harnessId),
-    [harnessId, onSideChat],
+        : sideChatSlashCommands(harnessId, tileChatKind),
+    [harnessId, onSideChat, tileChatKind],
   );
   useComposerPickerItems({
     pickerStore,
@@ -1056,6 +1064,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     profileId,
     mentionRoots: resolvedMentionRoots,
     currentEpicId,
+    currentChatId: taskId,
     isActive: focused,
     localSlashCommands,
   });
@@ -1140,6 +1149,21 @@ function ChatComposerImpl(props: ChatComposerProps) {
   );
 
   const steerEnabled = useSettingsStore((s) => s.steerOnModEnterEnabled);
+  // A bot's or a thread's chat has no queue to choose: a send while a turn
+  // runs is steered into it, from Enter as from Mod-Enter, and the stored
+  // Mod-Enter preference is not read there.
+  const steerByDefault = useIsCourierChat(taskId);
+  const hasStagedWorktreeIntent = useCallback(
+    () =>
+      readStagedWorktreeIntent({
+        surface: "owner",
+        hostId: tabHostId,
+        epicId: currentEpicId,
+        ownerKind: "chat",
+        ownerId: taskId,
+      }) !== null,
+    [currentEpicId, tabHostId, taskId],
+  );
   const { submitDraft, steerConflict, annotationPreparationPending } =
     useChatComposerSubmit({
       taskId,
@@ -1150,6 +1174,8 @@ function ChatComposerImpl(props: ChatComposerProps) {
       activeTurnStatus,
       steerCapable,
       steerEnabled,
+      steerByDefault,
+      hasStagedWorktreeIntent,
       steerProtocolSupported,
       getActiveTurnForSteer,
       hasPendingApprovals,
@@ -1189,6 +1215,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     steerCapable,
     steerEnabled,
     steerProtocolSupported,
+    steerByDefault,
   });
   const queueEditNote = queueEditNoteFor({
     queueEditChangesWorkspace,
@@ -1243,6 +1270,24 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const handleSubmitFromButton = useCallback((): void => {
     handleSubmitDraft("enter");
   }, [handleSubmitDraft]);
+  // The model gate `canSubmit` leaves out, so a choice made while the
+  // catalog loads waits for it instead of being refused at dispatch.
+  const introSendGate = useMemo<IntroSendGate>(
+    () => ({
+      open: () =>
+        !composerModelUnresolved(toolbarStore.getState().selection.modelSlug),
+      subscribe: (onChange) => toolbarStore.subscribe(onChange),
+    }),
+    [toolbarStore],
+  );
+  const introPlaceholder = useIntroChoiceSubmit({
+    key: taskId,
+    editorRef,
+    canSubmit,
+    editorReadyTick,
+    sendGate: introSendGate,
+    submit: handleSubmitFromButton,
+  });
 
   return (
     <>
@@ -1355,6 +1400,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
                   attachmentsStrip={
                     <ChatComposerDraftAttachmentsStrip
                       draftAddress={draftAddress}
+                      hostId={tabHostId}
                       editingQueueItemId={editingQueueItemId}
                       onCancelQueueEdit={onCancelQueueEdit}
                       queueEditNote={queueEditNote}
@@ -1365,6 +1411,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
                     <ComposerStartupTextContext value={startupText}>
                       <ChatComposerEditorSlot
                         ref={editorRef}
+                        chatId={taskId}
                         pickerStore={pickerStore}
                         initialContent={initialContent}
                         initialSelection={initialSelection}
@@ -1379,6 +1426,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
                         onSelectionChange={handleSelectionChange}
                         onSubmit={handleSubmitDraft}
                         steerHintActive={steerHintActive}
+                        introPlaceholder={introPlaceholder}
                         onPaste={onPaste}
                         onDragOver={onDragOver}
                         onDrop={onDrop}

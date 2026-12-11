@@ -112,6 +112,7 @@ describe("record table retained-row accounting", () => {
         candidate.revision > held.revision,
       supersedesOnUpsert: (candidate, held) =>
         candidate.revision > held.revision,
+      landedRow: (candidate) => candidate,
       recency: null,
       buildSlice: (rows) => rows,
       slicesEq: (left, right) => left.length === right.length,

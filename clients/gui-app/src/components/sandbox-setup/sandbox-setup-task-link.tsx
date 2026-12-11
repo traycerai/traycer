@@ -2,7 +2,6 @@ import type { ReactNode } from "react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
-import { useTracyTranscriptOrigin } from "@/components/bots/tracy-transcript-origin-context";
 import { useEpicGetTaskContextsForClient } from "@/hooks/epic/use-epic-get-task-contexts-query";
 import { openEpicFromList } from "@/lib/commands/actions/open-epic-from-list";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -44,7 +43,6 @@ export function SandboxSetupTaskLink(props: {
   });
   const navigate = useNavigate();
   const router = useRouter();
-  const tracyOrigin = useTracyTranscriptOrigin();
   if (taskId === undefined) return props.children;
   return (
     <Card size="sm">
@@ -65,7 +63,6 @@ export function SandboxSetupTaskLink(props: {
                 {
                   title: tasksById.get(taskId)?.epic?.light?.title ?? undefined,
                   source: "message_task_chip",
-                  tracyOrigin,
                 },
               )
             }

@@ -8,6 +8,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
+import { chatNoun } from "@/lib/display-title";
 
 interface SteerSettingsConflictDialogProps {
   readonly open: boolean;
@@ -24,6 +26,7 @@ interface SteerSettingsConflictDialogProps {
 function reasonSentence(
   reason: ChatQueueSteerRestartReason,
   changed: ReadonlyArray<string>,
+  noun: string,
 ): string {
   switch (reason) {
     case "settings":
@@ -31,9 +34,9 @@ function reasonSentence(
         ? `This message uses a different ${changed.join(", ")}.`
         : "This message uses different settings.";
     case "harness":
-      return "This agent can't take a message while its turn is running.";
+      return `This ${noun} can't take a message while its turn is running.`;
     case "images":
-      return "This agent can't take images while its turn is running.";
+      return `This ${noun} can't take images while its turn is running.`;
     case "slash_command":
       return "A slash command can't run inside a turn that is already running.";
     case "skills":
@@ -56,6 +59,7 @@ export function SteerSettingsConflictDialog(
   props: SteerSettingsConflictDialogProps,
 ) {
   const { changed, onOpenChange, onRestart, open, reasons } = props;
+  const noun = chatNoun(useTileChatTitleKind());
   const changeList = changed.length > 0 ? changed.join(", ") : "settings";
   const settingsOnly = reasons.length === 1 && reasons[0] === "settings";
   return (
@@ -91,7 +95,7 @@ export function SteerSettingsConflictDialog(
           <DialogDescription>
             {settingsOnly
               ? `The current turn is running with different ${changeList}. Sending this message now will end the current turn and re-send it under the new settings.`
-              : `${reasons.map((reason) => reasonSentence(reason, changed)).join(" ")} Sending it now will end the current turn and start a new one with this message.`}
+              : `${reasons.map((reason) => reasonSentence(reason, changed, noun)).join(" ")} Sending it now will end the current turn and start a new one with this message.`}
           </DialogDescription>
         </div>
 

@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { AutonomousResumeTrigger } from "@traycer/protocol/persistence/epic/content-blocks";
+import type {
+  AutonomousResumeTrigger,
+  ToolCallFeedbackDraftStamp,
+} from "@traycer/protocol/persistence/epic/content-blocks";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import {
   chatTimelineKeySequence,
@@ -8,11 +11,26 @@ import {
   EMPTY_STABLE_CHAT_TIMELINE_ROWS_STATE,
   type StableChatTimelineRowsState,
 } from "@/components/chat/chat-stable-rows";
-import {
-  PENDING,
-  SOURCE,
-} from "@/components/bots/__tests__/bot-feedback-draft-card-test-support";
 import { makeMessage } from "./chat-message-fixtures";
+
+const SOURCE = {
+  hostId: "host-1",
+  epicId: "epic-1",
+  chatId: "chat-1",
+  blockId: "block-1",
+};
+
+const PENDING: ToolCallFeedbackDraftStamp = {
+  category: "tool_problem",
+  toolName: "traycer_run_shell",
+  goal: "Restart a shell with a new working directory.",
+  observed: "The process kept the old directory.",
+  suggestion: null,
+  suggestDiagnostics: false,
+  state: "pending",
+  decidedAt: null,
+  failureReason: null,
+};
 
 function cloneMessage(message: ChatMessage): ChatMessage {
   return { ...message };

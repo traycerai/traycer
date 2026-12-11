@@ -37,6 +37,7 @@ function makeHandoff(
     },
     worktreeIntent: null,
     placement: null,
+    opensNewTask: false,
     clientActionId: null,
     messageId: null,
     failureReason: null,

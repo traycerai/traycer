@@ -43,9 +43,12 @@ const BADGE_TRANSITION = { duration: 0.14, ease: "easeOut" } as const;
  * The center's Popover wiring is `useNotificationCenter`'s, shared with the
  * strip's Notifications drawer; this owns the bell trigger and its badge, so
  * `NotificationsPopover` stays purely presentational.
+ *
+ * In the side strip it sits in the top controls, so its center opens toward
+ * the content from its top edge.
  */
 export function NotificationsBell() {
-  const placement = useColumnOverlayPlacement("foot");
+  const placement = useColumnOverlayPlacement("top");
   const {
     open,
     setOpen,
@@ -119,6 +122,8 @@ export function NotificationsBell() {
               className="size-4 text-muted-foreground group-hover/button:text-foreground"
               aria-hidden
             />
+            {/* Every mark reaches 2px past the bell's right edge and no
+                further, the room the task list leaves before History. */}
             <AnimatePresence initial={false}>
               {mark === "needsYou" ? (
                 <m.span
@@ -129,7 +134,7 @@ export function NotificationsBell() {
                   animate={BADGE_PRESENT}
                   exit={badgeExit}
                   transition={BADGE_TRANSITION}
-                  className="absolute -right-1 -top-1 flex h-4 min-w-4 origin-bottom-left items-center justify-center rounded-md bg-warning px-1 text-overline font-semibold leading-none text-black tabular-nums shadow-sm ring-2 ring-background"
+                  className="absolute -right-0.5 -top-1 flex h-4 min-w-4 origin-bottom-left items-center justify-center rounded-md bg-warning px-1 text-overline font-semibold leading-none text-black tabular-nums shadow-sm ring-2 ring-background"
                 >
                   <RollingNumber
                     value={needsYouCount}
@@ -147,7 +152,7 @@ export function NotificationsBell() {
                   animate={BADGE_PRESENT}
                   exit={badgeExit}
                   transition={BADGE_TRANSITION}
-                  className="absolute -right-1 -top-1 flex h-4 min-w-4 origin-bottom-left items-center justify-center rounded-md bg-destructive px-1 text-overline font-semibold leading-none text-destructive-foreground tabular-nums shadow-sm ring-2 ring-background"
+                  className="absolute -right-0.5 -top-1 flex h-4 min-w-4 origin-bottom-left items-center justify-center rounded-md bg-destructive px-1 text-overline font-semibold leading-none text-destructive-foreground tabular-nums shadow-sm ring-2 ring-background"
                 >
                   <RollingNumber
                     value={bellState.count}

@@ -154,7 +154,9 @@ export function ComposerSlotApprovalQueue(
         />
       ) : null}
       {awaitingJudgeOnly ? null : (
-        <div className="flex items-center gap-2">
+        // Wraps, so on a narrow pane the bulk buttons drop below the labels
+        // instead of running past the card.
+        <div className="flex flex-wrap items-center gap-2">
           <ShieldAlert
             className="size-3.5 shrink-0 text-warning-foreground"
             aria-hidden

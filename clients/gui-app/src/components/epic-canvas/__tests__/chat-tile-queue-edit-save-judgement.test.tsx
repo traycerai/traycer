@@ -10,6 +10,7 @@ import {
   LOCAL_FOLDER,
   hostState,
   resetQueueEditTileTest,
+  chatIsClassic,
   cleanUpQueueEditTileTest,
   WORKTREE_A,
   LOCAL_PICK,
@@ -27,7 +28,12 @@ import {
   queueEditFrames,
 } from "./chat-tile-queue-edit-harness";
 
-beforeEach(resetQueueEditTileTest);
+beforeEach(() => {
+  resetQueueEditTileTest();
+  // A queued message is a row of the queue panel, with Edit, in a chat that is
+  // not a bot's or a thread's; a bot's chat draws it as a sent message.
+  chatIsClassic(true);
+});
 afterEach(cleanUpQueueEditTileTest);
 
 describe("chat-tile saving a queued message's folders while a chat shell runs where the chat is bound", () => {

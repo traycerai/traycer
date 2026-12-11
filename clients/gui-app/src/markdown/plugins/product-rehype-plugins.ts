@@ -1,5 +1,4 @@
 import type { PluggableList } from "unified";
-import { rehypeBotMentions } from "./rehype-bot-mentions";
 import { rehypeBracketedHostLinks } from "./rehype-bracketed-host-links";
 import { rehypeCustomMermaid } from "./rehype-custom-mermaid";
 import { rehypeCustomWireframe } from "./rehype-custom-wireframe";
@@ -24,11 +23,10 @@ export const PRODUCT_REHYPE_PLUGINS: PluggableList = [
   rehypeTraycerTicket,
 ];
 
-// Mentions and artifact paths first: both carry UUIDs that the agent-reference
-// pass would otherwise chip as standalone ids. Shared by `AgentReferenceMarkdown`
-// and boundary-row speech projection so both recognize the same tokens.
+// Artifact paths first: they carry UUIDs that the agent-reference pass would
+// otherwise chip as standalone ids. Shared by `AgentReferenceMarkdown` and
+// boundary-row speech projection so both recognize the same tokens.
 export const AGENT_REFERENCE_REHYPE_PLUGINS: PluggableList = [
-  rehypeBotMentions,
   rehypeTraycerArtifactReferences,
   rehypeTraycerAgentReferences,
 ];

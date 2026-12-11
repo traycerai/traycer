@@ -168,7 +168,7 @@ export function readCachedLocatedAgentLabel(args: {
     isError: query?.state.status === "error",
     data: query?.state.data,
   });
-  return agent === null ? null : titleOrUntitled(agent.title);
+  return agent === null ? null : titleOrUntitled(agent.title, "agent");
 }
 
 /**

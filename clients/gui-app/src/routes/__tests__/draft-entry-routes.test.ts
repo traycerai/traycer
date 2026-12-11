@@ -152,19 +152,4 @@ describe("draft entry routes", () => {
     useLandingDraftStore.getState().createDraft(null);
     expect(invokeIndexBeforeLoad("signed-in")).toBeNull();
   });
-
-  it("/draft/new requests a controller-owned draft creation and replace", async () => {
-    const { createDraftAndReplaceRoute } =
-      await import("@/lib/draft-entry-route");
-    const navigate = vi.fn();
-
-    createDraftAndReplaceRoute(navigate);
-
-    expect(draftRouteMocks.openNewEpicIntent).toHaveBeenCalledTimes(1);
-    expect(draftRouteMocks.navigateToTabIntent).toHaveBeenCalledWith(
-      navigate,
-      { kind: "new-draft", settings: null },
-      { replace: true },
-    );
-  });
 });

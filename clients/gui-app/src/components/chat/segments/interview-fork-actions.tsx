@@ -2,6 +2,8 @@ import { MessageSquareQuote, Split } from "lucide-react";
 import type { ChatForkMode } from "@/components/chat/chat-message";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
+import { chatNoun } from "@/lib/display-title";
 
 interface InterviewForkActionsProps {
   readonly onFork: (mode: ChatForkMode) => void;
@@ -12,10 +14,11 @@ interface InterviewForkActionsProps {
 /** Fork actions shared by pending questions and resolved Q&A rows. */
 export function InterviewForkActions(props: InterviewForkActionsProps) {
   const iconOnly = props.display === "icons";
+  const noun = chatNoun(useTileChatTitleKind());
   return (
     <div className="flex shrink-0 items-center gap-1">
       <TooltipWrapper
-        label="Fork on this agent's folder from this Q&A checkpoint"
+        label={`Fork on this ${noun}'s folder from this Q&A checkpoint`}
         side="top"
         sideOffset={undefined}
         align={undefined}

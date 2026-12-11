@@ -9,6 +9,7 @@ afterEach(cleanup);
 const AGENT: StripAgent = {
   id: "a1",
   title: "Runs",
+  titleKind: "agent",
   status: "turn",
   kind: "running",
   since: 0,

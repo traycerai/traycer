@@ -272,7 +272,7 @@ function buildTrigger(
   if (selected === null) {
     return {
       label: "Select folder",
-      secondaryLabel: "Choose a bound folder",
+      secondaryLabel: "Choose a folder",
       fileChangeCount: null,
       moduleChangeCount: null,
       unavailable: false,

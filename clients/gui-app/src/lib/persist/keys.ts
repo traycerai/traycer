@@ -112,14 +112,6 @@ export const settingsEnvironmentPickKey = (
     encodeURIComponent(windowId),
   );
 
-// What each bot channel's and thread's box holds unsent, by account. A box can
-// hold a member's private answer to a team bot's question, moved there when a
-// teammate answered first, so another account signed in on this profile never
-// reads it. Unlike the stores above, signing out keeps the bucket: a draft is
-// its only copy, and it comes back when its account signs in again.
-export const botBoxDraftsKey = (identity: string | null): string =>
-  scopedPersistKey(STORE_KEYS.botBoxDrafts, scopeBucket(identity));
-
 // The hostId this machine's OWN local host last published. Unscoped and
 // identity-free like the picker memory: it is a fact about this machine, not
 // about who is signed in. The directory uses it to keep the machine's own
@@ -322,11 +314,6 @@ export const PERSIST_STORES = [
     leaf: "settings-environment-pick",
     kind: "scoped",
   },
-  // What each bot channel's and thread's message box holds unsent, by
-  // account (`botBoxDraftsKey`), kept on this device across closing Tracy and
-  // restarting (`bot-drafts-store.ts`). Image bytes live in the composer image
-  // store; the drafts name their hashes.
-  { camelName: "botBoxDrafts", leaf: "bot-box-drafts", kind: "scoped" },
 
   // ── Scoped non-zustand key families ──────────────────────────────────────
   {
@@ -492,6 +479,13 @@ export const PERSIST_STORES = [
   // Global across windows and kept outside the layout arrangement, so a drag
   // of the handle is not a layout change.
   { camelName: "sideTabStrip", leaf: "side-tab-strip", kind: "static" },
+  // Which bot chats this device shows in Detailed view, the full transcript,
+  // rather than as a conversation. Device-local, like the layout.
+  {
+    camelName: "courierDetailedView",
+    leaf: "courier-detailed-view",
+    kind: "static",
+  },
   // When this device last sent the `layout_snapshot` analytics event. Read and
   // written as one synchronous compare-and-set, so two windows launching
   // together cannot both count the same device (L-54).
@@ -566,6 +560,13 @@ export const PERSIST_STORES = [
     leaf: "share-on-x-nudge",
     kind: "static",
   },
+  // The bots whose Slack connection was asked for on this device, keyed by
+  // the bot's chat id (`bot-slack-store.ts`).
+  {
+    camelName: "taskBotSlackWanted",
+    leaf: "task-bot-slack-wanted",
+    kind: "static",
+  },
   // The tasks whose mirror line each person has seen, keyed by viewer and
   // epic inside the record (`composer-mirror-line-seen-store.ts`).
   {
@@ -608,35 +609,25 @@ export const PERSIST_STORES = [
     leaf: "claim-notices-told",
     kind: "static",
   },
-  // The Tracy surface: whether it is open, the host it is bound to and its
-  // selected channel (`tracy-surface-store.ts`; version 1 held one record per
-  // bot tab). A bot id is a cloud entity, so no host scoping on the key; the
-  // host rides in the value instead.
+  // Per device, per signed-in person, per thread chat: whether the person
+  // follows it and when they last saw it (`thread-read-store.ts`).
   {
-    camelName: "botTabs",
-    leaf: "bot-tabs",
+    camelName: "taskThreadReads",
+    leaf: "task-thread-reads",
     kind: "static",
   },
-  // The bot tab's channel sidebar and thread panel widths, one pair per
-  // device (`bot-pane-widths-store.ts`).
+  // The chats this device started with a bot's greeting, by chat id: which
+  // greeting and when (`chat-greeting-store.ts`).
   {
-    camelName: "botPaneWidths",
-    leaf: "bot-pane-widths",
+    camelName: "chatGreetings",
+    leaf: "chat-greetings",
     kind: "static",
   },
-  // The channel column's arrangement, one per device: the sections' order,
-  // each section's channels' order, the collapsed sections
-  // (`bot-column-layout-store.ts`).
+  // A new factory's kind and look not yet written on its task, by task id, so
+  // a reload finishes making it a factory (`factory-landing.ts`).
   {
-    camelName: "botColumnLayout",
-    leaf: "bot-column-layout",
-    kind: "static",
-  },
-  // The last searches of the Tracy surface, one list per device
-  // (`bot-search-store.ts`).
-  {
-    camelName: "botSearchRecents",
-    leaf: "bot-search-recents",
+    camelName: "factoryLandings",
+    leaf: "factory-landings",
     kind: "static",
   },
 

@@ -31,6 +31,7 @@ import {
 import * as copy from "@/components/chat/fallback/fallback-copy";
 import { QUEUE_PAUSED_AFTER_ERROR_TOOLTIP } from "@/components/chat/fallback/fallback-copy";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { QueueMessageInputContext } from "@/components/chat/queue-message-input-context";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import { optimisticQueuedItemId } from "@/stores/chats/optimistic-queue";
 import {
@@ -462,6 +463,32 @@ describe("<QueuedMessagePanel />", () => {
     const revealSlot = editButton.parentElement;
     expect(revealSlot?.className).not.toContain("absolute");
     expect(revealSlot?.className).not.toContain("opacity-0");
+  });
+
+  it("offers no Edit or Steer in a chat that takes no person's message, and keeps Delete", () => {
+    render(
+      <QueueMessageInputContext.Provider value={false}>
+        <TooltipProvider delayDuration={0}>
+          <StatefulQueuePanel
+            input={{
+              queue: queueState([
+                queuedItem("queue-1", "First queued prompt", "pending"),
+              ]),
+              readOnly: false,
+              canAct: true,
+              onReorder: null,
+            }}
+          />
+        </TooltipProvider>
+      </QueueMessageInputContext.Provider>,
+    );
+
+    const row = screen.getByTestId("queued-message-row");
+    expect(
+      within(row)
+        .getAllByRole("button")
+        .map((button) => button.getAttribute("aria-label")),
+    ).toEqual(["Delete queued message"]);
   });
 
   it("places locked row status in the sticky row chrome", () => {

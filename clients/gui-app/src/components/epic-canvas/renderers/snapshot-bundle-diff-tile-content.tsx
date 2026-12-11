@@ -7,7 +7,10 @@ import type {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { DiffViewerPreferences } from "@/lib/diff/diff-viewer-preferences";
-import { makeSnapshotCumulativeDiffTile } from "@/lib/chat/snapshot-diff-tile";
+import {
+  makeSnapshotCumulativeDiffTile,
+  withSnapshotDiffChatHost,
+} from "@/lib/chat/snapshot-diff-tile";
 import {
   FILE_EDIT_REASON_COPY,
   documentFileDiffCopy,
@@ -216,11 +219,14 @@ function SnapshotBundleFileSection(props: {
   );
 
   const handleOpenFileTile = useCallback(() => {
-    const tile = makeSnapshotCumulativeDiffTile({
-      hostId: props.node.hostId,
-      chatId: props.node.diff.chatId,
-      filePath: props.entry.filePath,
-    });
+    const tile = withSnapshotDiffChatHost(
+      makeSnapshotCumulativeDiffTile({
+        hostId: props.node.hostId,
+        chatId: props.node.diff.chatId,
+        filePath: props.entry.filePath,
+      }),
+      props.node.chatHostId ?? props.node.hostId,
+    );
     openTile(
       tileIntent(tile, { tabId: props.viewTabId }, "explicit", "direct_ui"),
       "user",
@@ -229,6 +235,7 @@ function SnapshotBundleFileSection(props: {
     openTile,
     props.entry.filePath,
     props.node.hostId,
+    props.node.chatHostId,
     props.node.diff.chatId,
     props.viewTabId,
   ]);

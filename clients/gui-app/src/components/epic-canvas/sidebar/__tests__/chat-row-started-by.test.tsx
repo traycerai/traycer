@@ -38,7 +38,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import type { TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
 import type { HostReachability } from "@/hooks/agent/use-host-reachability";
 import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
-import type { BotMemberResolver } from "@/lib/bots/bot-member-names";
+import type { MemberResolver } from "@/lib/identity/member-directory";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import {
   reachSentence,
@@ -150,7 +150,7 @@ const directoryPeople = new Map<
   string,
   { readonly displayName: string; readonly avatarUrl: string | null }
 >();
-const resolveDirectoryPerson: BotMemberResolver = (userId) =>
+const resolveDirectoryPerson: MemberResolver = (userId) =>
   directoryPeople.get(userId) ?? null;
 
 function hostRow(

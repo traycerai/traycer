@@ -805,6 +805,7 @@ function registerResumedOpenings(
         settings: PICKED_SETTINGS,
         worktreeIntent: null,
         placement: null,
+        opensNewTask: false,
         createdAt: sentAt,
       };
       const attachHandoffs = (

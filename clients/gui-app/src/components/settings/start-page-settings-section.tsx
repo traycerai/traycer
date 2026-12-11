@@ -107,22 +107,15 @@ function usePendingCuratedId(): string | null {
 }
 
 /**
- * Settings > Appearance > Start page. Plain rows like every other group in the
+ * Settings > Appearance > Wallpaper. Plain rows like every other group in the
  * panel; each one writes straight through to the settings store (autosave).
- * There is no standalone preview card: the start page itself is the preview,
+ * There is no standalone preview card: the draft surface it draws behind is
+ * the preview,
  * and the curated tiles render under the current effect so they preview it too.
  */
 export function StartPageSettingsSection() {
   const wallpaper = useSettingsStore((state) => state.startPageWallpaper);
   const setWallpaper = useSettingsStore((state) => state.setStartPageWallpaper);
-  const showGreeting = useSettingsStore((state) => state.showGreeting);
-  const setShowGreeting = useSettingsStore((state) => state.setShowGreeting);
-  const showRecentHistory = useSettingsStore(
-    (state) => state.showRecentHistory,
-  );
-  const setShowRecentHistory = useSettingsStore(
-    (state) => state.setShowRecentHistory,
-  );
   const image = useStartPageWallpaperImage();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [busy, setBusy] = useState(false);
@@ -411,33 +404,6 @@ export function StartPageSettingsSection() {
           )}
         </>
       )}
-
-      <SettingsRow
-        row={APPEARANCE.definitions.showGreeting}
-        control={
-          <Switch
-            checked={showGreeting}
-            onCheckedChange={(next) => {
-              trackSettingChanged("appearance", "showGreeting");
-              setShowGreeting(next);
-            }}
-            aria-label="Show greeting"
-          />
-        }
-      />
-      <SettingsRow
-        row={APPEARANCE.definitions.showRecentTasks}
-        control={
-          <Switch
-            checked={showRecentHistory}
-            onCheckedChange={(next) => {
-              trackSettingChanged("appearance", "showRecentHistory");
-              setShowRecentHistory(next);
-            }}
-            aria-label="Show tasks on the start page"
-          />
-        }
-      />
     </SettingsGroup>
   );
 }

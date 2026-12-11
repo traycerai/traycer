@@ -159,16 +159,6 @@ const VERIFIED_ALTERNATE_GATE: Readonly<Record<string, string>> = {
     "same cloud-feed-gated path as host.notifications.cloudFeed.markRead",
   "host.notifications.cloudFeed.clearAll":
     "same cloud-feed-gated path as host.notifications.cloudFeed.markRead",
-  // The `bot.*` namespace is registered as one block whose own comment says a
-  // host that predates bots advertises none of it, so one presence gate on
-  // `bot.list` stands for the family: the sibling-method proxy pattern of
-  // worktree.setAutoCleanupPolicy above.
-  "bot.create":
-    "sibling-method proxy gate: CreateBotForm renders only inside HomeBotsSection (home-bots-group.tsx), which gates on bot.list (home-bots-section.tsx), and inside the Tracy surface's channel sidebar (bot-channel-sidebar.tsx), which BotTabSurface draws only under bot.open of the same block (bot-tab-surface.tsx); onError toasts an E_HOST_UNSUPPORTED like any other refusal (use-bot-mutations.ts)",
-  "bot.updateTitle":
-    "same bot.list proxy as bot.create: a bot's channel is opened only from HomeBotRow and CreateBotForm under that gate (home-bot-row.tsx, create-bot-form.tsx), and BotTabSurface re-checks bot.open - the newest method of the same block - on its own host before drawing any control (bot-tab-surface.tsx), so a surface restored from tracy-surface-store onto a host without bots shows the update notice; documented no-toast: the Settings panel states the refusal inline (use-bot-mutations.ts, bot-settings-panel.tsx)",
-  "bot.conversation.send":
-    "same bot.list proxy as bot.updateTitle; documented no-toast: the composer states the refusal inline under the field (use-bot-mutations.ts, bot-message-composer.tsx)",
 };
 
 /**

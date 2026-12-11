@@ -27,6 +27,10 @@ import {
  */
 import type { SendOutcome } from "@traycer-clients/shared/replica-runtime/adapter";
 import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import {
+  createChatThreadSchema,
+  type CreateChatThread,
+} from "@traycer/protocol/host/epic/unary-schemas";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import type { ArtifactRoomColdState } from "../artifact-room-tier";
@@ -229,6 +233,7 @@ export interface EpicRuntimeCorePortSource {
   discardUnsyncedEdits(): void;
   requestFreshSnapshot(): void;
   retryMigration(): void;
+  retryChatMigration(): void;
   retryWriteCommand(commandId: string): void;
   discardWriteCommand(commandId: string): void;
   encodeRootState(): Promise<Uint8Array>;
@@ -261,7 +266,28 @@ function readPendingChatCreation(value: unknown): PendingChatCreation | null {
   // the registry drops that registration itself. Anything else is a foreign
   // payload rather than an absent one.
   if (ownerUserId !== null && typeof ownerUserId !== "string") return null;
-  return { chatId, hostId, parentChatId, title, ownerUserId };
+  const thread = readPendingThread(Reflect.get(value, "thread"));
+  if (thread === null) return null;
+  return {
+    chatId,
+    hostId,
+    parentChatId,
+    title,
+    ownerUserId,
+    ...(thread === undefined ? {} : { thread }),
+  };
+}
+
+/**
+ * A pending creation's thread: absent for every chat but a thread, and a
+ * malformed one (`null`) drops the payload like any other foreign field.
+ */
+function readPendingThread(
+  value: unknown,
+): CreateChatThread | undefined | null {
+  if (value === undefined) return undefined;
+  const parsed = createChatThreadSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
 }
 
 /**
@@ -1165,7 +1191,8 @@ type ControlCommand = Extract<
       | "republish-records-for-current-user"
       | "reproject-for-viewer-change"
       | "request-fresh-snapshot"
-      | "retry-migration";
+      | "retry-migration"
+      | "retry-chat-migration";
   }
 >;
 
@@ -1206,6 +1233,7 @@ function isControlCommand(command: RuntimeCommand): command is ControlCommand {
     case "reproject-for-viewer-change":
     case "request-fresh-snapshot":
     case "retry-migration":
+    case "retry-chat-migration":
       return true;
     default:
       return false;
@@ -1257,6 +1285,9 @@ function applyControlCommand(
       return;
     case "retry-migration":
       source.retryMigration();
+      return;
+    case "retry-chat-migration":
+      source.retryChatMigration();
       return;
   }
 }

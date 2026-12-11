@@ -931,169 +931,7 @@ describe("merged notifications feed", () => {
     expect(row.payload).toBeNull();
   });
 
-  describe("a bot's answer", () => {
-    function verdictEntry(
-      readAt: number | null,
-      operation: string,
-    ): HostNotificationFeedEntry {
-      return {
-        id: `${operation}:reply-1`,
-        updatedAt: 10,
-        readAt,
-        kind: "host.operation.finished",
-        sourceRef: "reply-1",
-        severity: "done",
-        outcome: "completed",
-        epicId: "bot-1",
-        chatId: "thread-1",
-        payload: {
-          kind: "bot_thread_verdict",
-          operation,
-          title: "Tracy answered",
-          message: "Your question about the release",
-          botId: "bot-1",
-          threadId: "thread-1",
-          replyMessageId: "reply-1",
-        },
-      };
-    }
-
-    function cloudRowOf(
-      entry: HostNotificationFeedEntry,
-    ): HostNotificationsCloudFeedRowV19 {
-      return {
-        entryId: entry.id,
-        originHostId: "host-a",
-        coalesceKey: entry.id,
-        entry,
-        presentation: { epicTitle: null, chatTitle: null },
-      };
-    }
-
-    it.each([
-      {
-        plane: "host feed",
-        rowOf: (entry: HostNotificationFeedEntry) => rowFromHostEntry(entry),
-      },
-      {
-        plane: "cloud feed",
-        rowOf: (entry: HostNotificationFeedEntry) =>
-          rowFromCloudFeedRow(cloudRowOf(entry)),
-      },
-    ])(
-      "is Attention's answer class while unread and Recent once read, from the $plane",
-      ({ rowOf }) => {
-        const unread = rowOf(verdictEntry(null, "bot.thread.verdict"));
-        const read = rowOf(verdictEntry(5, "bot.thread.verdict"));
-
-        expect(unread.botAnswer).toBe(true);
-        expect(classifyNotificationLifecycle(unread)).toEqual({
-          section: "attention",
-          tier: "answer",
-        });
-        expect(classifyNotificationLifecycle(read)).toEqual({
-          section: "recent",
-        });
-      },
-    );
-
-    it("is no answer when the finished operation is another one", () => {
-      const row = rowFromHostEntry(verdictEntry(null, "testbox.provision"));
-
-      expect(row.botAnswer).toBe(false);
-      expect(classifyNotificationLifecycle(row)).toEqual({
-        section: "recent",
-      });
-    });
-  });
-
-  describe("a bot's conversation row", () => {
-    function conversationEntry(
-      readAt: number | null,
-      operation: string,
-      mention: boolean,
-    ): HostNotificationFeedEntry {
-      return {
-        id: `${operation}:row-1`,
-        updatedAt: 10,
-        readAt,
-        kind: "host.operation.finished",
-        sourceRef: "row-1",
-        severity: "done",
-        outcome: "completed",
-        epicId: "bot-1",
-        chatId: "thread-1",
-        payload: {
-          kind: "bot_conversation",
-          operation,
-          title: "Tracy",
-          message: "Something in the thread",
-          botId: "bot-1",
-          threadId: "thread-1",
-          messageId: "row-1",
-          mention,
-        },
-      };
-    }
-
-    const planes = [
-      {
-        plane: "host feed",
-        rowOf: (entry: HostNotificationFeedEntry) => rowFromHostEntry(entry),
-      },
-      {
-        plane: "cloud feed",
-        rowOf: (entry: HostNotificationFeedEntry) =>
-          rowFromCloudFeedRow({
-            entryId: entry.id,
-            originHostId: "host-a",
-            coalesceKey: entry.id,
-            entry,
-            presentation: { epicTitle: null, chatTitle: null },
-          }),
-      },
-    ];
-
-    it.each(planes)(
-      "files an unread reply in a followed thread under Attention's answer class, and Recent once read, from the $plane",
-      ({ rowOf }) => {
-        const unread = rowOf(conversationEntry(null, "bot.reply", false));
-        const read = rowOf(conversationEntry(5, "bot.reply", false));
-
-        expect(classifyNotificationLifecycle(unread)).toEqual({
-          section: "attention",
-          tier: "answer",
-        });
-        expect(classifyNotificationLifecycle(read)).toEqual({
-          section: "recent",
-        });
-      },
-    );
-
-    it.each(planes)(
-      "files an unread row that mentions the person under Attention's answer class, from the $plane",
-      ({ rowOf }) => {
-        expect(
-          classifyNotificationLifecycle(
-            rowOf(conversationEntry(null, "bot.post", true)),
-          ),
-        ).toEqual({ section: "attention", tier: "answer" });
-      },
-    );
-
-    it.each(planes)(
-      "leaves a post that mentions no one under Recent, from the $plane",
-      ({ rowOf }) => {
-        expect(
-          classifyNotificationLifecycle(
-            rowOf(conversationEntry(null, "bot.post", false)),
-          ),
-        ).toEqual({ section: "recent" });
-      },
-    );
-  });
-
-  describe("a bot's row opens the bot's tab", () => {
+  describe("a bot's row", () => {
     function botEntry(
       payload: HostNotificationFeedEntry["payload"],
     ): HostNotificationFeedEntry {
@@ -1153,16 +991,11 @@ describe("merged notifications feed", () => {
     ];
 
     it.each(planes)(
-      "opens the thread on the answer a verdict row names, with the row's own copy, from the $plane",
+      "reads a verdict row with its own copy and opens nothing, from the $plane",
       ({ rowOf }) => {
         const row = rowOf(botEntry(verdict));
 
-        expect(row.payload).toEqual({
-          kind: "chat",
-          epicId: "bot-1",
-          chatId: "thread-1",
-          bot: { botId: "bot-1", threadId: "thread-1", messageId: "reply-1" },
-        });
+        expect(row.payload).toBeNull();
         expect(row).toMatchObject({
           title: "Tracy answered",
           body: "Your question about the release",
@@ -1171,40 +1004,14 @@ describe("merged notifications feed", () => {
     );
 
     it.each(planes)(
-      "opens the thread on the row a conversation reply names, from the $plane",
+      "reads a conversation row with its own copy and opens nothing, from the $plane",
       ({ rowOf }) => {
         const row = rowOf(botEntry(conversation));
 
-        expect(row.payload).toEqual({
-          kind: "chat",
-          epicId: "bot-1",
-          chatId: "thread-1",
-          bot: { botId: "bot-1", threadId: "thread-1", messageId: "message-1" },
-        });
+        expect(row.payload).toBeNull();
         expect(row).toMatchObject({
           title: "Tracy",
           body: "Something in the thread",
-        });
-      },
-    );
-
-    it.each(planes)(
-      "opens the channel on a post that is in no thread, from the $plane",
-      ({ rowOf }) => {
-        const row = rowOf(
-          botEntry({
-            ...conversation,
-            event: "bot.post",
-            operation: "bot.post",
-            threadId: null,
-          }),
-        );
-
-        expect(row.payload).toEqual({
-          kind: "chat",
-          epicId: "bot-1",
-          chatId: "conversation-1",
-          bot: { botId: "bot-1", threadId: null, messageId: "message-1" },
         });
       },
     );

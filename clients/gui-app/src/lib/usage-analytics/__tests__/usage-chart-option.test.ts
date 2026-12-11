@@ -156,6 +156,41 @@ describe("buildUsageChartOption", () => {
     expect(defaultFormat(12.345, 0, undefined)).toBe("$12.35");
   });
 
+  it("keeps the default model tooltip's zero suppression and value formatting", () => {
+    const tooltip = Array.isArray(option.tooltip)
+      ? option.tooltip[0]
+      : option.tooltip;
+    const format = tooltip?.formatter;
+    if (typeof format !== "function")
+      throw new Error("missing model tooltip formatter");
+    const point = {
+      componentType: "series",
+      componentSubType: "line",
+      componentIndex: 0,
+      seriesName: "claude",
+      name: "Aug 1",
+      dataIndex: 0,
+      data: 12.345,
+      value: 12.345,
+      color: "var(--usage-series-1)",
+      $vars: [],
+    };
+    const mixed = format(
+      [point, { ...point, seriesName: "codex", data: 0, value: 0 }],
+      "",
+      () => undefined,
+    );
+    expect(mixed).toContain("$12.35");
+    expect(mixed).not.toContain("codex");
+    const empty = format(
+      [{ ...point, data: 0, value: 0 }],
+      "",
+      () => undefined,
+    );
+    expect(empty).toContain("No usage");
+    expect(empty).not.toContain("$0.00");
+  });
+
   it("labels the x-axis with formatted day labels", () => {
     const { xAxis } = option;
     const axis = Array.isArray(xAxis) ? xAxis[0] : xAxis;

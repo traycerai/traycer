@@ -45,6 +45,53 @@ export function isManagedCommandQueueItem(
 }
 
 /**
+ * A person's message that has not reached its turn yet: sent while a turn
+ * ran, waiting for a safe point in it or for the next turn. In a bot's or a
+ * thread's chat it is drawn as a sent message with its status line, not as a
+ * queue row (`splitWaitingPersonSends`). Not one that is paused (Stop, a
+ * sign-out or a restart parked it; its queue row keeps Resume) nor one the
+ * host has delivered.
+ */
+export function isWaitingPersonSend(
+  item: OpenChatQueuedItem,
+): item is OpenChatQueuedPromptItem {
+  return (
+    item.kind === "prompt" &&
+    item.sender.type === "user" &&
+    item.message.kind === "user" &&
+    item.status !== "paused" &&
+    item.status !== "injected"
+  );
+}
+
+/**
+ * In a bot's or a thread's chat, the person's waiting messages, which the
+ * transcript draws, apart from the rest of the queue, which the queue panel
+ * keeps: agents' and commands' deliveries, and the person's paused messages.
+ * Any other chat keeps its whole queue in the panel.
+ */
+export function splitWaitingPersonSends(
+  queue: OpenChatQueueState,
+  steerByDefault: boolean,
+): {
+  readonly waiting: ReadonlyArray<OpenChatQueuedPromptItem>;
+  readonly panel: OpenChatQueueState;
+} {
+  if (!steerByDefault) return { waiting: NO_WAITING_SENDS, panel: queue };
+  const waiting = queue.items.filter(isWaitingPersonSend);
+  if (waiting.length === 0) return { waiting: NO_WAITING_SENDS, panel: queue };
+  return {
+    waiting,
+    panel: {
+      ...queue,
+      items: queue.items.filter((item) => !isWaitingPersonSend(item)),
+    },
+  };
+}
+
+const NO_WAITING_SENDS: ReadonlyArray<OpenChatQueuedPromptItem> = [];
+
+/**
  * Prompt ids the host still holds in the queue.
  *
  * While one of these ids is queued, that queue row is the prompt's only

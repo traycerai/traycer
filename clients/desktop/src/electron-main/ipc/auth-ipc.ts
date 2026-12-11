@@ -88,19 +88,6 @@ import {
   fetchSandboxGrantsViaHttp,
   fetchTeamEnvironmentViaHttp,
 } from "@traycer-clients/shared/host-client/sandbox-secrets";
-import {
-  disconnectSlackAppViaHttp,
-  fetchSlackAppManifestViaHttp,
-  mintSlackAppInstallUrlViaHttp,
-  readSlackAppViaHttp,
-  registerSlackAppViaHttp,
-  setSlackAppDmsViaHttp,
-} from "@traycer-clients/shared/host-client/slack-app";
-import {
-  deleteBotViaHttp,
-  updateBotReplyModeViaHttp,
-  updateBotRunSettingsViaHttp,
-} from "@traycer-clients/shared/host-client/bot-setup";
 import { config } from "../../config";
 import {
   createCachedIapTokenProvider,
@@ -111,9 +98,6 @@ import {
   assertNumber,
   assertNullableString,
   assertString,
-  parseBotDeleteRequest,
-  parseBotUpdateReplyModeRequest,
-  parseBotUpdateRunSettingsRequest,
   parseMintHostCredentialRequest,
   parseRequiredId,
   parseSandboxAutomationEnvironmentId,
@@ -123,9 +107,6 @@ import {
   parseSandboxVerbGesture,
   parseSandboxPatchRequest,
   parseSecretRequestDecision,
-  parseSlackAppBotId,
-  parseSlackAppDmsRequest,
-  parseSlackAppRegisterRequest,
   parseUpdateHostVersionPolicyInput,
 } from "./ipc-parsers";
 import type { RunnerIpcBridge } from "./runner-ipc-bridge";
@@ -1054,105 +1035,6 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
         bearerToken,
         await iapProxyToken(),
         parsedTarget,
-      );
-    },
-  );
-
-  // A bot's Slack app, on the same server and with the same proxy token.
-  const slackAppBotCalls = [
-    [RunnerHostInvoke.readSlackApp, readSlackAppViaHttp],
-    [RunnerHostInvoke.getSlackAppManifest, fetchSlackAppManifestViaHttp],
-    [RunnerHostInvoke.mintSlackAppInstallUrl, mintSlackAppInstallUrlViaHttp],
-    [RunnerHostInvoke.disconnectSlackApp, disconnectSlackAppViaHttp],
-  ] as const;
-  for (const [channel, viaHttp] of slackAppBotCalls) {
-    bridge.handleInvoke(
-      channel,
-      async (_event, bearerToken: unknown, botId: unknown) => {
-        assertString(bearerToken, `${channel}.bearerToken`);
-        const parsedBotId = parseSlackAppBotId(botId, `${channel}.botId`);
-        return viaHttp(
-          config.serverBaseUrl,
-          bearerToken,
-          await iapProxyToken(),
-          parsedBotId,
-        );
-      },
-    );
-  }
-
-  bridge.handleInvoke(
-    RunnerHostInvoke.registerSlackApp,
-    async (_event, bearerToken: unknown, request: unknown) => {
-      assertString(bearerToken, "registerSlackApp.bearerToken");
-      const parsedRequest = parseSlackAppRegisterRequest(request);
-      // The app's secrets ride in the body: sent once, following no redirect.
-      return registerSlackAppViaHttp(
-        config.serverBaseUrl,
-        bearerToken,
-        await iapProxyToken(),
-        fetchEnvironmentTransport,
-        parsedRequest,
-      );
-    },
-  );
-
-  bridge.handleInvoke(
-    RunnerHostInvoke.setSlackAppDms,
-    async (_event, bearerToken: unknown, request: unknown) => {
-      assertString(bearerToken, "setSlackAppDms.bearerToken");
-      const parsedRequest = parseSlackAppDmsRequest(request);
-      return setSlackAppDmsViaHttp(
-        config.serverBaseUrl,
-        bearerToken,
-        await iapProxyToken(),
-        parsedRequest,
-      );
-    },
-  );
-
-  // The same server and proxy token, through the transport that follows no redirect.
-  bridge.handleInvoke(
-    RunnerHostInvoke.updateBotRunSettings,
-    async (_event, bearerToken: unknown, request: unknown) => {
-      assertString(bearerToken, "updateBotRunSettings.bearerToken");
-      const parsedRequest = parseBotUpdateRunSettingsRequest(request);
-      return updateBotRunSettingsViaHttp(
-        config.serverBaseUrl,
-        bearerToken,
-        await iapProxyToken(),
-        fetchEnvironmentTransport,
-        parsedRequest,
-      );
-    },
-  );
-
-  bridge.handleInvoke(
-    RunnerHostInvoke.updateBotReplyMode,
-    async (_event, bearerToken: unknown, request: unknown) => {
-      assertString(bearerToken, "updateBotReplyMode.bearerToken");
-      const parsedRequest = parseBotUpdateReplyModeRequest(request);
-      return updateBotReplyModeViaHttp(
-        config.serverBaseUrl,
-        bearerToken,
-        await iapProxyToken(),
-        fetchEnvironmentTransport,
-        parsedRequest,
-      );
-    },
-  );
-
-  bridge.handleInvoke(
-    RunnerHostInvoke.deleteBot,
-    async (_event, bearerToken: unknown, request: unknown) => {
-      assertString(bearerToken, "deleteBot.bearerToken");
-      const parsedRequest = parseBotDeleteRequest(request);
-      return deleteBotViaHttp(
-        config.serverBaseUrl,
-        bearerToken,
-        await iapProxyToken(),
-        fetchEnvironmentTransport,
-        parsedRequest,
       );
     },
   );

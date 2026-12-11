@@ -312,7 +312,6 @@ function createCall(sandbox: ToolCallSandboxCreated | null): ReactNode {
       agentMessageSend={null}
       agentMessageReceipt={null}
       agentMessageDelivery={null}
-      botSendReceipt={null}
       isStreaming={false}
       endState={null}
       stopped={false}

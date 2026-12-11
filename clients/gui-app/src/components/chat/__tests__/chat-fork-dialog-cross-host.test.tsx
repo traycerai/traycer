@@ -940,7 +940,7 @@ describe("ChatForkDialog cross-host routing", () => {
     renderDialog(abForkTarget(), ignoreOpenChange);
 
     const secondChat = screen.getByText(
-      "Creates a second agent there. This one stays where it is.",
+      "Creates a second bot there. This one stays where it is.",
     );
     expect(secondChat.tagName).toBe("P");
     expect(secondChat.nextElementSibling).toBe(
