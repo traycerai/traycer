@@ -88,6 +88,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,
+  useHostDirectoryEntryForHostId: () => null,
 }));
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
