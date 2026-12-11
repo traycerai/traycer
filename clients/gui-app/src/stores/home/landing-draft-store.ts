@@ -1388,16 +1388,11 @@ function retireDesktopDraftOnHost(
 }
 
 function desktopRetractionPending(draftId: string): boolean {
-  return (
-    desktopLandingSends() &&
-    (useLandingSendStamps
-      .getState()
-      .view?.deliveries.some(
-        (delivery) =>
-          delivery.draftId === draftId &&
-          delivery.deleteTarget?.retract === true,
-      ) ??
-      false)
+  if (!desktopLandingSends()) return false;
+  const deliveries = useLandingSendStamps.getState().view?.deliveries ?? [];
+  return deliveries.some(
+    (delivery) =>
+      delivery.draftId === draftId && delivery.deleteTarget?.retract === true,
   );
 }
 
@@ -1412,17 +1407,7 @@ function retireRemovedLandingDraft(
       ? draft.adoption.hostId
       : null;
   const retired = desktopLandingSends()
-    ? retireDesktopDraftOnHost(
-        draft,
-        routeHostDelete
-          ? (hostId ??
-              landingPlacementHostId() ??
-              draft.ownerHostId ??
-              (draft.adoption.state === "adopted"
-                ? draft.adoption.hostId
-                : null))
-          : null,
-      )
+    ? retireDesktopDraftOnHost(draft, hostId)
     : retireLandingDraft(draft.id, hostId);
   if (!retired) return false;
   if (!routeDelete && !desktopLandingSends())

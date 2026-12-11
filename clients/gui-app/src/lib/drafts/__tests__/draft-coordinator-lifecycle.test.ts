@@ -1601,14 +1601,12 @@ describe("session/write plane: fork carries supersedes", () => {
     try {
       await vi.waitFor(() => expect(calls).toEqual([`delete:${id}`]));
       notifyDraftLocalDelete(id, null);
-      await Promise.resolve();
-      expect(calls).toEqual([`delete:${id}`]);
-
-      deleteAnswer.resolve({ deleted: true });
-      await expect(deleting).resolves.toBe("deleted");
       await vi.waitFor(() =>
         expect(calls).toEqual([`delete:${id}`, `retract:${id}`]),
       );
+
+      deleteAnswer.resolve({ deleted: true });
+      await expect(deleting).resolves.toBe("deleted");
       expect(pendingLandingDraftDeleteHostId(id)).toBe(hostId);
 
       retractAnswer.resolve({ retracted: true });

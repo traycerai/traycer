@@ -935,14 +935,7 @@ export class DraftMirrorSession {
     const pending = this.sendChain.get(draftId);
     if (pending !== undefined) pending.next = null;
     const outstanding = this.deleteChain.get(draftId);
-    if (outstanding !== undefined) {
-      if (outstanding.operation === operation) return outstanding.promise;
-      return outstanding.promise.then(() => {
-        if (this.deleteChain.get(draftId) === outstanding)
-          this.deleteChain.delete(draftId);
-        return this.removeOnHost(draftId, operation, run);
-      });
-    }
+    if (outstanding?.operation === operation) return outstanding.promise;
     const removing = run();
     const entry = { operation, promise: removing };
     const release = (): void => {

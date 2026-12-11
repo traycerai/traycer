@@ -2597,7 +2597,7 @@ describe("a landing Send on the desktop", () => {
     main.hold("w2");
     const stopAcknowledgmentDriver = window.drive();
 
-    window.drafts.useLandingDraftStore.getState().deleteDraft(DRAFT);
+    window.drafts.deleteLandingDraftOnHost(DRAFT, HOST);
     await vi.waitFor(() =>
       expect(main.view().deliveries).toMatchObject([
         {
@@ -2639,53 +2639,6 @@ describe("a landing Send on the desktop", () => {
     await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
     expect(driverHost.rows.has(DRAFT)).toBe(false);
     expect(driverHost.retractAttempts).toEqual([DRAFT]);
-  });
-
-  it("uses a replica's known owner host for a retract target when placement is unbound", async () => {
-    const main = await startMain(null);
-    const legacyHost = new FakeHost();
-    legacyHost.retractBlocked = true;
-    const driverHost = new FakeHost();
-    driverHost.hostId = "host-owner";
-    const retractAnswer = deferred<void>();
-    stops.push(() => retractAnswer.resolve(undefined));
-    driverHost.beforeRetract = retractAnswer.promise;
-    driverHost.rows.set(DRAFT, adoptedOffer(DRAFT, "host-owner"));
-    const window = await openWindow(main, {
-      id: "w1",
-      userId: BOB,
-      host: legacyHost,
-    });
-    window.bindMirror();
-    const offer = {
-      ...adoptedOffer(DRAFT, "host-owner"),
-      adoption: { state: "adopted" as const, hostId: HOST },
-    };
-    await applyIncoming(window, offer);
-    expect(shownDrafts(window)).toEqual([DRAFT]);
-    window.driveWithRetractHosts([driverHost]);
-
-    window.drafts.useLandingDraftStore.getState().deleteDraft(DRAFT);
-    await vi.waitFor(() =>
-      expect(main.view().deliveries).toMatchObject([
-        {
-          draftId: DRAFT,
-          deleteTarget: {
-            hostId: "host-owner",
-            accountId: BOB,
-            retract: true,
-          },
-        },
-      ]),
-    );
-    await vi.waitFor(() => expect(driverHost.retractAttempts).toEqual([DRAFT]));
-    expect(legacyHost.deleteAttempts).toEqual([]);
-    expect(legacyHost.retractAttempts).toEqual([]);
-    expect(main.view().deliveries).toHaveLength(1);
-
-    retractAnswer.resolve(undefined);
-    await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
-    expect(driverHost.rows.has(DRAFT)).toBe(false);
   });
 
   it.each(["no mirror write", "mirror write after Send"] as const)(
@@ -3073,7 +3026,7 @@ describe("a landing Send on the desktop", () => {
     const reloaded = await openWindow(main, { id: "w1", userId: ALICE, host });
     expect(host.rows.has(DRAFT)).toBe(true);
     reloaded.bindMirror();
-    reloaded.drive();
+    reloaded.driveWithRetractRoute();
     await vi.waitFor(() => expect(host.rows.has(DRAFT)).toBe(false));
     await applyIncoming(reloaded, offer);
     expect(shownDrafts(reloaded)).toEqual([]);
