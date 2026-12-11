@@ -6,11 +6,24 @@ import "./courier-bubble-stamp.css";
 
 /**
  * What a bubble's corner reads: the time it was sent, or, while the person's
- * message is not with the model yet, its status in the time's place.
+ * message is not with the model yet, its status in the time's place, with the
+ * time it will show once it is, where it is known.
  */
 export type CourierBubbleMark =
   | { readonly kind: "time"; readonly time: CourierBubbleTime }
-  | { readonly kind: "status"; readonly label: string };
+  | {
+      readonly kind: "status";
+      readonly label: string;
+      readonly time: CourierBubbleTime | null;
+    };
+
+/**
+ * The least room the person's bubble keeps for its corner, as wide as the
+ * widest status it shows there ("Setting up…", 5.3em in the app's type) with
+ * a margin for a fallback face. A status and the time after it then take the
+ * same room, so the swap moves no line.
+ */
+const PERSON_STAMP_MIN = "5.75em";
 
 /**
  * A bubble's content with its time in the bubble's bottom-right corner, in
@@ -23,10 +36,13 @@ export type CourierBubbleMark =
  * The Layout setting that hides message times hides it; a status shows
  * whatever that setting says, as the transcript's sender line does. The time
  * is a `<time>` naming the full instant, after the text in reading order.
+ * `faded` draws the content fainter, as the person's message is until the
+ * host accepts it, and leaves the corner at full strength.
  */
 export function CourierStampedBubble(props: {
   readonly side: "bot" | "person";
   readonly mark: CourierBubbleMark | null;
+  readonly faded: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const { mark } = props;
@@ -35,7 +51,6 @@ export function CourierStampedBubble(props: {
     mark?.kind === "time" ? mark.time.at : Number.NaN,
   );
   const stamped = mark !== null && (mark.kind === "status" || timeDrawn);
-  const label = stamped ? stampLabel(mark) : null;
   // The same elements with or without a stamp, so the content is never
   // remounted when one comes or goes.
   return (
@@ -43,19 +58,34 @@ export function CourierStampedBubble(props: {
       data-courier-stamp-frame={stamped ? "" : undefined}
       className="relative"
       style={
-        label === null
-          ? undefined
-          : ({ "--courier-stamp": JSON.stringify(label) } as CSSProperties)
+        stamped
+          ? ({
+              "--courier-stamp": JSON.stringify(roomLabel(mark)),
+              // The person's side keeps room for its widest status as well.
+              "--courier-stamp-min":
+                props.side === "person" ? PERSON_STAMP_MIN : "0",
+            } as CSSProperties)
+          : undefined
       }
     >
-      <div data-courier-stamp-body="">{props.children}</div>
+      <div
+        data-courier-stamp-body=""
+        className={props.faded ? "opacity-55" : undefined}
+      >
+        {props.children}
+      </div>
       {stamped ? <BubbleStamp side={props.side} mark={mark} /> : null}
     </div>
   );
 }
 
-function stampLabel(mark: CourierBubbleMark): string {
-  return mark.kind === "time" ? mark.time.label : mark.label;
+/**
+ * The label the last line of text keeps room for: the time's, the one a
+ * status gives way to included, so the swap keeps the room.
+ */
+function roomLabel(mark: CourierBubbleMark): string {
+  if (mark.kind === "time") return mark.time.label;
+  return mark.time?.label ?? mark.label;
 }
 
 /**

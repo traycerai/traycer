@@ -754,6 +754,7 @@ function CourierTextItem({
             <CourierStampedBubble
               side="bot"
               mark={time === null ? null : { kind: "time", time }}
+              faded={false}
             >
               {quote === null ? null : <CourierBubbleQuote quote={quote} />}
               <TextSegment

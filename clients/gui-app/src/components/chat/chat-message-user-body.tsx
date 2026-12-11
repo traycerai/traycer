@@ -815,12 +815,13 @@ function UserMessageDisplayView({
         // 4.5:1 in every preset.
         tabIndex={courierSkin ? -1 : undefined}
         style={{ "--qc": quoteColor } as CSSProperties}
-        className={userBubbleFrameClass(courierSkin, sending)}
+        className={userBubbleFrameClass(courierSkin)}
       >
         <UserMessageBubble>
           <UserMessageStamp
             messageId={message.id}
             status={userRowStatusLabel(message, actions)}
+            sending={sending}
           >
             <UserMessageAttachmentGallery
               attachments={message.attachments}
@@ -895,15 +896,11 @@ function UserMessageDisplayView({
 
 /**
  * The frame around the person's bubble. In a bot's conversation it narrows the
- * bubble and draws a reply's quote; a message the host has not accepted yet is
- * drawn fainter there until it is.
+ * bubble and draws a reply's quote.
  */
-function userBubbleFrameClass(courierSkin: boolean, sending: boolean): string {
+function userBubbleFrameClass(courierSkin: boolean): string {
   if (!courierSkin) return "relative min-w-0 max-w-full";
-  return cn(
-    "relative min-w-0 max-w-[86%] outline-none [&_blockquote]:-mx-2 [&_blockquote]:-mt-1 [&_blockquote]:mb-2 [&_blockquote]:flex [&_blockquote]:flex-col [&_blockquote]:gap-px [&_blockquote]:rounded-md [&_blockquote]:border-l-3 [&_blockquote]:border-(--qc) [&_blockquote]:bg-background [&_blockquote]:px-2.5 [&_blockquote]:py-1.5 [&_blockquote]:text-ui-sm [&_blockquote>*]:truncate [&_blockquote>*:nth-child(n+3)]:hidden",
-    sending && "opacity-55",
-  );
+  return "relative min-w-0 max-w-[86%] outline-none [&_blockquote]:-mx-2 [&_blockquote]:-mt-1 [&_blockquote]:mb-2 [&_blockquote]:flex [&_blockquote]:flex-col [&_blockquote]:gap-px [&_blockquote]:rounded-md [&_blockquote]:border-l-3 [&_blockquote]:border-(--qc) [&_blockquote]:bg-background [&_blockquote]:px-2.5 [&_blockquote]:py-1.5 [&_blockquote]:text-ui-sm [&_blockquote>*]:truncate [&_blockquote>*:nth-child(n+3)]:hidden";
 }
 
 interface UserMessageActionsInput {
@@ -938,12 +935,15 @@ function UserMessageCornerActions(props: UserMessageActionsInput): ReactNode {
 /**
  * In a bot's conversation, the bubble's content with its time in the corner,
  * or, until the model has the message, its one status in the time's place, as
- * the transcript's sender line has it; the content alone anywhere else.
+ * the transcript's sender line has it; the content alone anywhere else. Until
+ * the host accepts the message its content is drawn fainter there, and the
+ * status, which is what the person reads then, is not.
  */
 function UserMessageStamp(props: {
   readonly messageId: string;
   /** Its one status until the model has it, or `null` once it is a message. */
   readonly status: string | null;
+  readonly sending: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const courierSkin = useCourierSkin();
@@ -953,6 +953,7 @@ function UserMessageStamp(props: {
     <CourierStampedBubble
       side="person"
       mark={userMessageMark(props.status, time ?? null)}
+      faded={props.sending}
     >
       {props.children}
     </CourierStampedBubble>
@@ -963,7 +964,7 @@ function userMessageMark(
   status: string | null,
   time: CourierBubbleTime | null,
 ): CourierBubbleMark | null {
-  if (status !== null) return { kind: "status", label: `${status}…` };
+  if (status !== null) return { kind: "status", label: `${status}…`, time };
   return time === null ? null : { kind: "time", time };
 }
 
@@ -1215,7 +1216,9 @@ function ShowMoreToggle({
   readonly onToggle: () => void;
 }): ReactNode {
   return (
-    <div className="mt-1 flex justify-center">
+    // The time in a bot's conversation takes its own line after it, and the
+    // room the text keeps for the time stays whether it is drawn or not.
+    <div data-courier-stamp-skip="" className="mt-1 flex justify-center">
       <Button
         type="button"
         variant="muted"
