@@ -62,6 +62,7 @@ interface FakeSession extends IRemoteSession<
    */
   readonly wakeProbes: ReadonlyArray<WakeProbeTuning | null>;
   ready: boolean;
+  suite: 1 | 2 | null;
   /**
    * Mirrors a session-level fatal: the real `RemoteSession` flips itself to
    * closed IN PLACE (no consumer called the view's `close()`), which is
@@ -94,6 +95,7 @@ function fakeSession(): FakeSession {
     // Mirrors the real `RemoteSession`: not ready until it has actually
     // connected, so a fresh fake never masquerades as evidence of liveness.
     ready: false,
+    suite: 1,
     closedUnderneath: false,
     fatalCode: null,
     silentFor: false,
@@ -103,7 +105,10 @@ function fakeSession(): FakeSession {
     start: vi.fn(),
     isClosed: () => closeCalls > 0 || session.closedUnderneath,
     isReady: () => session.ready,
-    noiseSuite: () => (session.ready ? 1 : null),
+    noiseSuite: () =>
+      session.ready && closeCalls === 0 && !session.closedUnderneath
+        ? session.suite
+        : null,
     isSilentFor: () => session.silentFor,
     sendUnary: vi.fn(async () => ({}) as never),
     subscribe: vi.fn(() => {
@@ -1060,6 +1065,7 @@ describe("auth-recovery policy is part of the session identity", () => {
       openAuth: "pool-bearer",
     };
     const poolSession = fakeSession();
+    poolSession.suite = null;
     poolSession.ready = false;
     let builds = 0;
     acquireRemoteSession(pool, ELIGIBLE_POLICY, () => {
@@ -1086,7 +1092,9 @@ describe("auth-recovery policy is part of the session identity", () => {
       ...stale,
       openAuth: "pool-bearer",
     };
-    acquireRemoteSession(pool, ELIGIBLE_POLICY, () => fakeSession());
+    const poolSession = fakeSession();
+    poolSession.suite = null;
+    acquireRemoteSession(pool, ELIGIBLE_POLICY, () => poolSession);
 
     // Held, so the sweep leaves it alone, but it no longer answers for the host.
     expect(staleSession.closeCalls).toBe(0);
