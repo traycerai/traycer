@@ -5394,13 +5394,6 @@ function toolCallArtifactStamp(
 }
 
 /**
- * A tool block field the shallow parse path may hand over absent, as `null`,
- * normalizing older records that omit the field. Used for the agent-message
- * fields a sent-message card reads: each is defaulted `null` by the schema, and
- * the card treats anything but `null` as present, so an absent one would be
- * read as a value and throw.
- */
-/**
  * A transcript names an agent by the id it was written under. One from before
  * the cloud held the agent's chat (a v1 task chain's
  * `<taskId>-phase-conversation`) is shown by its cloud id, the id it is listed
@@ -5420,6 +5413,13 @@ function listedReceipt(
     : { ...receipt, receiverAgentId: cloudChatIdOf(receipt.receiverAgentId) };
 }
 
+/**
+ * A tool block field the shallow parse path may hand over absent, as `null`,
+ * normalizing older records that omit the field. Used for the agent-message
+ * fields a sent-message card reads: each is defaulted `null` by the schema, and
+ * the card treats anything but `null` as present, so an absent one would be
+ * read as a value and throw.
+ */
 function absentAsNull<T>(value: T | null): T | null {
   // Read through `unknown` for the reason `assistantImageResolutions` gives.
   const read: unknown = value;
