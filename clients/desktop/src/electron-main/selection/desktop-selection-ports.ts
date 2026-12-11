@@ -21,9 +21,9 @@ import {
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   applyHostKeyPinsGuarded,
+  heldHostPqKey,
   isHostKeyRowAdmitted,
-  sameHostStaticKey,
-  snapshotHostPqKeySignals,
+  observeHostPqKeySignals,
 } from "@traycer-clients/shared/host-client/host-key-pin";
 import type { FleetRefreshOutcome } from "@traycer-clients/shared/platform/runner-host";
 import type {
@@ -545,6 +545,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
         null,
         { personal: [], team: [] },
         readAtMs,
+        null,
       );
       return this.fleetOutcome(generation, REGISTRY_SCOPES);
     }
@@ -742,38 +743,47 @@ export class DesktopHostFleetSource implements HostFleetSource {
         return;
       }
     }
-    this.pruneUntrustedRows();
-    admitted = {
-      personal:
-        admitted.personal === null ? null : admittedRows(admitted.personal),
-      team: admitted.team === null ? null : admittedRows(admitted.team),
-    };
-    this.options.publishRegistryResponse({
-      identityKey: identity.identityKey,
-      response: stillCurrent
-        ? {
-            hosts: [
-              ...(admitted.personal ?? this.rows.personal),
-              ...(admitted.team ?? this.rows.team),
-            ],
-          }
-        : { hosts: [...(personal?.hosts ?? []), ...(team?.hosts ?? [])] },
-    });
-    if (!isCurrent()) return;
-    this.pruneUntrustedRows();
-    admitted = {
-      personal:
-        admitted.personal === null ? null : admittedRows(admitted.personal),
-      team: admitted.team === null ? null : admittedRows(admitted.team),
-    };
-    this.applyFetched(
-      generation,
-      seq,
-      identitySeq,
-      localHostId,
-      admitted,
-      readAtMs,
-    );
+    const heldKeys = new Map<HostListItem, string | null>();
+    // A synchronous publication callback may learn or fence a key. Keep the
+    // per-row lookup cache only while the shared pin state is unchanged.
+    const stopObserving = observeHostPqKeySignals(() => heldKeys.clear());
+    try {
+      this.pruneUntrustedRows(heldKeys);
+      admitted = {
+        personal:
+          admitted.personal === null ? null : admittedRows(admitted.personal),
+        team: admitted.team === null ? null : admittedRows(admitted.team),
+      };
+      this.options.publishRegistryResponse({
+        identityKey: identity.identityKey,
+        response: stillCurrent
+          ? {
+              hosts: [
+                ...(admitted.personal ?? this.rows.personal),
+                ...(admitted.team ?? this.rows.team),
+              ],
+            }
+          : { hosts: [...(personal?.hosts ?? []), ...(team?.hosts ?? [])] },
+      });
+      if (!isCurrent()) return;
+      this.pruneUntrustedRows(heldKeys);
+      admitted = {
+        personal:
+          admitted.personal === null ? null : admittedRows(admitted.personal),
+        team: admitted.team === null ? null : admittedRows(admitted.team),
+      };
+      this.applyFetched(
+        generation,
+        seq,
+        identitySeq,
+        localHostId,
+        admitted,
+        readAtMs,
+        heldKeys,
+      );
+    } finally {
+      stopObserving();
+    }
   }
 
   /**
@@ -897,7 +907,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
     this.adoptedLocalIdentitySeq = identitySeq;
     if (localHostId === this.localHostId) return;
     this.localHostId = localHostId;
-    this.publishAt(generation);
+    this.publishAt(generation, null);
   }
 
   /**
@@ -919,7 +929,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
     this.adoptedLocalIdentitySeq = identitySeq;
     if (localHostId === this.localHostId) return;
     this.localHostId = localHostId;
-    this.publishAt(generation);
+    this.publishAt(generation, null);
   }
 
   private readLocalHostId(): Promise<string | null> {
@@ -945,6 +955,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
     localHostId: string | null,
     scoped: ScopedRows,
     readAtMs: number,
+    heldKeys: Map<HostListItem, string | null> | null,
   ): void {
     if (this.disposed) return;
     if (generation !== this.options.identity.current().generation) {
@@ -1010,7 +1021,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
         adopted: this.adoptedLocalIdentitySeq,
       });
     }
-    this.publishAt(generation);
+    this.publishAt(generation, heldKeys);
   }
 
   /**
@@ -1045,11 +1056,14 @@ export class DesktopHostFleetSource implements HostFleetSource {
 
   /** Publishes under the generation that is current right now. */
   private publish(): void {
-    this.publishAt(this.options.identity.current().generation);
+    this.publishAt(this.options.identity.current().generation, null);
   }
 
-  private publishAt(generation: number): void {
-    this.pruneUntrustedRows();
+  private publishAt(
+    generation: number,
+    heldKeys: Map<HostListItem, string | null> | null,
+  ): void {
+    this.pruneUntrustedRows(heldKeys ?? new Map());
     this.publishSnapshot(
       generation,
       this.localHostId,
@@ -1060,9 +1074,9 @@ export class DesktopHostFleetSource implements HostFleetSource {
     );
   }
 
-  private pruneUntrustedRows(): void {
-    this.rows.personal = retainedRows(this.rows.personal);
-    this.rows.team = retainedRows(this.rows.team);
+  private pruneUntrustedRows(heldKeys: Map<HostListItem, string | null>): void {
+    this.rows.personal = retainedRows(this.rows.personal, heldKeys);
+    this.rows.team = retainedRows(this.rows.team, heldKeys);
   }
 
   private publishSnapshot(
@@ -1133,23 +1147,20 @@ function admittedRows(rows: readonly HostListItem[]): HostListItem[] {
   );
 }
 
-function retainedRows(rows: readonly HostListItem[]): HostListItem[] {
-  const held = snapshotHostPqKeySignals().filter(
-    (signal) => signal.kind === "held",
-  );
+function retainedRows(
+  rows: readonly HostListItem[],
+  heldKeys: Map<HostListItem, string | null>,
+): HostListItem[] {
   return rows.flatMap((row) => {
-    const matching =
-      row.pqPublicKey == null
-        ? held.find(
-            (signal) =>
-              signal.hostId === row.hostId &&
-              sameHostStaticKey(row.hostId, row.publicKey, signal.publicKey),
-          )
-        : undefined;
+    let matching: string | null = null;
+    if (row.pqPublicKey == null) {
+      if (!heldKeys.has(row)) {
+        heldKeys.set(row, heldHostPqKey(row.hostId, row.publicKey));
+      }
+      matching = heldKeys.get(row) ?? null;
+    }
     const candidate =
-      matching === undefined
-        ? row
-        : { ...row, pqPublicKey: matching.pqPublicKey };
+      matching === null ? row : { ...row, pqPublicKey: matching };
     return isHostKeyRowAdmitted(
       candidate.hostId,
       candidate.publicKey,
