@@ -330,10 +330,19 @@ describe("TaskPanelBotsTab task search", () => {
   it("leaves Escape in an empty field to the element around the panel", async () => {
     const user = userEvent.setup();
     const heard = vi.fn<(key: string) => void>();
-    const { container } = render(<Panel />, { wrapper: Providers });
-    container.addEventListener("keydown", (event) => {
-      heard(event.key);
-    });
+    render(
+      <div
+        role="toolbar"
+        aria-label="Panel host"
+        tabIndex={-1}
+        onKeyDown={(event) => {
+          heard(event.key);
+        }}
+      >
+        <Panel />
+      </div>,
+      { wrapper: Providers },
+    );
     searchInput().focus();
     await user.keyboard("{Escape}");
     expect(heard).toHaveBeenCalledWith("Escape");

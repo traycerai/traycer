@@ -14,11 +14,11 @@ description: "Apply a Default, Compact or Detailed preset, and set up the status
 | Usage limit readings | Percentage, label, reset timer and mini bar | Percentage only | Percentage, label, reset timer and mini bar |
 | Resource monitor metrics | CPU, Processes | CPU | CPU, Memory, Processes, RAM share |
 | **Files changed**, **Active agents**, **Background**, **Access** | Visible | Compact | Visible |
-| **Microphone**, **Compact conversation** | Visible | Hidden | Visible |
+| **Microphone** | Visible | Hidden | Visible |
 | **Attach** | Visible | Visible | Visible |
 | **Reasoning level** | Text | Bars | Bars + text |
 | **Pin context breakdown** | Off | Off | On, every field |
-| **Context indicator** | Text | Ring only | Text |
+| **Context indicator** | Ring only | Ring only | Text |
 | **Resource chips on sidebar rows** | None | None | CPU, Memory, Processes |
 
 - The selected preset shows **Modified** when a display value differs from that preset. Changing placement, order or which panels show does not mark the preset as modified.
@@ -91,7 +91,6 @@ These rows change the controls around the composer. Rows set to **Compact** keep
 | **Attach** | Visible, Hidden | Removes the button. Pasting or dropping an image still attaches it. |
 | **Access** | Visible, Compact | Shows the permission mode as its icon alone, with the name on hover. |
 | **Microphone** | Visible, Hidden | Removes the button. The dictation shortcut still starts voice input; this doesn't turn **Voice input** off in [General](/settings/general). |
-| **Compact conversation** | Visible, Hidden | Removes the button beside the context reading. The command palette and `/compact` still compact a conversation. |
 
 Two more rows set how reasoning effort is shown:
 
@@ -111,7 +110,7 @@ A preview at the top of the group shows the context reading.
 | Setting | Default | What it does |
 | --- | --- | --- |
 | **Pin context breakdown** | Off | Keeps the context window breakdown visible near the composer when usage data is available. **Fields** chooses what it shows: **Used**, **Fresh**, **Cache read**, **Cache write** and **Output**. The remaining percentage always comes first, and at least one field stays selected. |
-| **Context indicator** | Text | How the chip beside the composer shows the context left while the breakdown isn't pinned: **Text**, **Ring**, or **Ring only**. |
+| **Context indicator** | Ring only | How the chip beside the composer shows the context left while the breakdown isn't pinned: **Text**, **Ring**, or **Ring only**. |
 | **Minimap position** | Right | Where minimaps appear: **Right**, **Left**, or **Hidden**. Minimaps are compact overviews for moving through conversations and artifacts. |
 
 ## Sidebar

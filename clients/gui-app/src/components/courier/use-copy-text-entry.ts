@@ -1,3 +1,4 @@
+import type { CourierBubbleMoreEntry } from "@/components/courier/courier-bubble-actions";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 
@@ -10,16 +11,6 @@ function reportCopyError(): void {
     code: null,
     source: "Clipboard",
   });
-}
-
-/**
- * An entry of a bubble's More: copying the bubble's text, with whether a copy
- * just landed.
- */
-export interface CourierBubbleMoreEntry {
-  readonly kind: "copy-text";
-  readonly copied: boolean;
-  readonly onCopy: () => void;
 }
 
 /** The More entry that copies `text` as plain text. */

@@ -59,12 +59,13 @@ export const SHIPPED_DEFAULT_VALUES: LayoutValues = {
     density: "auto",
   },
   minimap: { shown: "shown" },
+  // The gauge alone, as Compact draws it: the percentage left is in its
+  // tooltip and accessible name, and the sentence is one Chip style away.
   contextUsage: {
     shown: "shown",
-    style: "text",
+    style: "ring-only",
     pinBreakdown: false,
     pinnedFields: CONTEXT_USAGE_ROW_KEYS,
-    compactButton: "shown",
   },
   toolActivity: { size: "chip" },
   thinking: { shown: "shown", size: "chip" },
@@ -108,8 +109,8 @@ export const SHIPPED_DEFAULT_VALUES: LayoutValues = {
  * The usage reading keeps its percentage and drops the three things that make
  * it long (the mode word, the bar, the countdown). The composer folds its dock
  * rows and its access picker to chips - each keeps every verb it had - and
- * hides the two elements that have a full route elsewhere: the dictation chord
- * starts voice input, and the palette and `/compact` compact a conversation.
+ * hides the Microphone, whose job has a full route elsewhere: the dictation
+ * chord starts voice input.
  *
  * Attach stays shown, alone among the composer's buttons: paste and
  * drag-drop both need the file already in hand, so hiding the button would
@@ -144,7 +145,6 @@ const COMPACT_VALUES: LayoutValues = {
     // read while the pin is on, so narrowing them here would be a change
     // nothing on screen shows and one a user would meet later, unexplained.
     pinnedFields: CONTEXT_USAGE_ROW_KEYS,
-    compactButton: "hidden",
   },
   // Reasoning is commentary on work the transcript already shows, and the
   // time on each message is the last reading in it with no job to do while
@@ -193,7 +193,6 @@ const DETAILED_VALUES: LayoutValues = {
     style: "text",
     pinBreakdown: true,
     pinnedFields: CONTEXT_USAGE_ROW_KEYS,
-    compactButton: "shown",
   },
   // Every thinking level spelled out by name, which is what the list does.
   model: {

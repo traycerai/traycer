@@ -77,11 +77,9 @@ In the mobile app on Android or iOS 16 and later, long-press text in an assistan
 
 ## Context Usage
 
-When the coding agent reports it, a chip beside the composer shows how much of the context window is left, for example "62% context left". Click it to open the breakdown: **Used**, **Fresh**, **Cache read**, **Cache write**, and **Output**. **Pin breakdown** keeps a summary strip visible near the composer.
+When the coding agent reports it, a ring beside the composer shows how much of the context window is left. Hover it to read the percentage, for example "62% context left", or click it to open the breakdown: **Used**, **Fresh**, **Cache read**, **Cache write**, and **Output**. **Pin breakdown** keeps a summary strip visible near the composer.
 
-The icon next to the chip, **Compact conversation**, summarizes the conversation to free space. It appears when the coding agent supports compacting on request. Progress and the resulting token counts appear in the transcript. If a turn is running, compaction is queued to run next.
-
-<FeatureVideo src="https://assets.traycer.ai/docs/videos/context-usage-compact.mp4" label="Inspect context usage and compact a conversation" />
+To summarize the conversation and free space, type the coding agent's compact command, such as `/compact`, in the composer. Progress and the resulting token counts appear in the transcript.
 
 ## Expand The Composer On A Phone
 
@@ -101,7 +99,7 @@ The new-agent dialog, and editing an earlier message, don't expand this way.
 | Setting                                                               | What it changes                                                                                                                     |
 | --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | [General](/settings/general) › **Messages & composer**                    | **Voice input**, **Quote reply on text selection**, and **Steer with ⌘+Enter** (**Steer with Ctrl+Enter** on Windows and Linux).   |
-| [Layout](/settings/layout) › **Composer**                             | Fold the **Files changed**, **Active agents**, and **Background** panels into chips; hide the **Attach**, **Microphone**, and **Compact conversation** buttons; show **Access** (the permission picker) as an icon only; choose how the model chip shows thinking effort, and whether the model picker offers it as a slider or a list. |
+| [Layout](/settings/layout) › **Composer**                             | Fold the **Files changed**, **Active agents**, and **Background** panels into chips; hide the **Attach** and **Microphone** buttons; show **Access** (the permission picker) as an icon only; choose how the model chip shows thinking effort, and whether the model picker offers it as a slider or a list. |
 | [Layout](/settings/layout) › **Agent** › **Pin context breakdown**     | Keep the context breakdown visible, and choose which figures it shows.                                                               |
 
 While an agent is running, use the [Message queue](/panels/agents/message-queue) to prepare follow-ups or steer the current turn.

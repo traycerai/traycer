@@ -397,7 +397,6 @@ export function SampleWorkspaceBody() {
                             <span />
                             <ContextUsageChip
                               usage={CONTEXT_USAGE_PREVIEW_SAMPLE}
-                              onCompact={sampleNoop}
                             />
                           </>
                         }

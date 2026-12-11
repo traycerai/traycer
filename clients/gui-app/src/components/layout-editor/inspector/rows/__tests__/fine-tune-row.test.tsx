@@ -132,10 +132,8 @@ describe("a row's own dependency (Breakdown rows needs Pin breakdown)", () => {
         .closest("[data-layout-form-row]")
         ?.getAttribute("data-row-depth"),
     ).toBe("1");
-    // Pin breakdown itself, and the unrelated Compact conversation button
-    // row, are never gated by it.
+    // Pin breakdown itself is never gated by it.
     expect(controlGroup("Pin breakdown").disabled).toBe(false);
-    expect(controlGroup("Compact conversation button").disabled).toBe(false);
   });
 
   it("becomes operable once Pin breakdown is switched on", () => {
@@ -272,5 +270,17 @@ describe("Breakdown rows' order (C2)", () => {
     expect(
       useLayoutStore.getState().overrides.contextUsage?.pinnedFields,
     ).toBeUndefined();
+  });
+});
+
+describe("the context usage region's rows", () => {
+  it("holds no Compact conversation button row, in the registry or on screen", () => {
+    expect(CONTEXT_USAGE_ROWS.map((row) => row.label)).not.toContain(
+      "Compact conversation button",
+    );
+    renderContextUsageRows();
+
+    expect(screen.queryByText("Compact conversation button")).toBeNull();
+    expect(screen.getByText("Pin breakdown")).toBeTruthy();
   });
 });

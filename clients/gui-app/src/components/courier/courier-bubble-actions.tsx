@@ -18,7 +18,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import type { CourierBubbleMoreEntry } from "@/components/courier/use-copy-text-entry";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   createBotThread,
@@ -175,6 +174,16 @@ function CourierBubbleLineContent(props: {
       )}
     </>
   );
+}
+
+/**
+ * An entry of a bubble's More: copying the bubble's text, with whether a copy
+ * just landed.
+ */
+export interface CourierBubbleMoreEntry {
+  readonly kind: "copy-text";
+  readonly copied: boolean;
+  readonly onCopy: () => void;
 }
 
 /**
