@@ -13,7 +13,7 @@ import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
 import { TeamProviders } from "@/components/settings/environment/team-providers";
-import { TeamSkillsPage } from "@/components/settings/environment/team-skills";
+import { EnvironmentSkillsPage } from "@/components/settings/environment/environment-skills";
 import { PermissionsSettingsPanel } from "@/components/settings/panels/permissions-settings-panel";
 import { BrowserAgentAccessGroup } from "@/components/settings/panels/browser-agent-access-group";
 import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-panel";
@@ -149,7 +149,7 @@ describe("Environment page subtitles", () => {
     },
     {
       pageName: "Skills",
-      page: <TeamSkillsPage key="s" />,
+      page: <EnvironmentSkillsPage key="s" />,
       team: "Instructions agents follow for a kind of task. Acme's skills reach every provider on its hosts.",
       personal:
         "Instructions agents follow for a kind of task. Personal's skills reach every provider on every computer and sandbox running Personal.",
@@ -196,7 +196,7 @@ describe("Environment page subtitles", () => {
     {
       pageTitle: "Skills",
       section: "skills",
-      page: <TeamSkillsPage key="skills" />,
+      page: <EnvironmentSkillsPage key="skills" />,
       source: poolSource("editor"),
       pick: { kind: "team", environmentId: "env-a" },
       environmentName: "Acme",
@@ -207,7 +207,7 @@ describe("Environment page subtitles", () => {
     {
       pageTitle: "Skills",
       section: "skills",
-      page: <TeamSkillsPage key="skills-personal" />,
+      page: <EnvironmentSkillsPage key="skills-personal" />,
       source: personalPoolSource(),
       pick: { kind: "personal" },
       environmentName: "Personal",

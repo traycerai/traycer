@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { EnvironmentOs } from "@traycer/protocol/host/environment-schemas";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { configurationTextValueSchema } from "@/hooks/environment/team/configuration-item-values";
@@ -19,6 +19,7 @@ import {
   type ConfigurationItemWrites,
   type PendingItemWrite,
   type ConfigurationItemWriteFailure,
+  type ConfigurationWriteScope,
 } from "./configuration-item-writes";
 import {
   ConfigurationItemWriteError,
@@ -97,6 +98,36 @@ interface VariableEditorProps {
   readonly renderDetails: (item: ConfigurationItem) => ReactNode;
 }
 
+function useCreateDraftSelection(
+  props: VariableEditorProps,
+  scope: ConfigurationWriteScope,
+  freshAddOpen: boolean,
+) {
+  const createDrafts = props.writes.drafts.filter(
+    (draft) =>
+      draft.original === null &&
+      scope(draft) &&
+      draft.os === props.os &&
+      !props.items.some((item) => sameConfigurationItemAddress(item, draft)),
+  );
+  const draftIdentity = (draft: ConfigurationItemWrite): string =>
+    JSON.stringify([props.kind, props.os, props.providerId, identity(draft)]);
+  const [selected, setSelected] = useState<string | null>(null);
+  const draft = freshAddOpen
+    ? null
+    : (createDrafts.find((entry) => draftIdentity(entry) === selected) ??
+      createDrafts.at(0) ??
+      null);
+  const visibleIdentity = draft === null ? null : draftIdentity(draft);
+  if (selected !== visibleIdentity) setSelected(visibleIdentity);
+  return {
+    draft,
+    visibleIdentity,
+    select: (write: ConfigurationItemWrite) =>
+      setSelected(draftIdentity(write)),
+  };
+}
+
 export function ConfigurationVariableEditor(
   props: VariableEditorProps,
 ): ReactNode {
@@ -124,16 +155,12 @@ export function ConfigurationVariableEditor(
       inventory.push(original);
   }
   const items = inventory.filter(scope);
-  const newDraft =
-    props.writes.drafts.find(
-      (draft) =>
-        draft.original === null && scope(draft) && draft.os === props.os,
-    ) ?? null;
-  const visibleNewDraft =
-    newDraft !== null &&
-    !props.items.some((item) => sameConfigurationItemAddress(item, newDraft))
-      ? newDraft
-      : null;
+  const [freshAddOpen, setFreshAddOpen] = useState(false);
+  const {
+    draft: visibleNewDraft,
+    visibleIdentity,
+    select: selectNewDraft,
+  } = useCreateDraftSelection(props, scope, freshAddOpen);
   const findItem = (entry: EnvOverrideValue | null): ConfigurationItem | null =>
     entry?.sourceItem ?? null;
   const makeWrite = (
@@ -159,6 +186,7 @@ export function ConfigurationVariableEditor(
   if (acceptedNew !== null) overrides.unshift(acceptedNew);
   return (
     <EnvOverrideEditor
+      onFreshAddOpenChange={setFreshAddOpen}
       overrides={overrides}
       disabled={props.writes.pending !== null}
       namePlaceholder="NODE_ENV"
@@ -167,7 +195,12 @@ export function ConfigurationVariableEditor(
       staleRefusal={null}
       service={{
         canEdit,
-        scopeKey: JSON.stringify([props.kind, props.os, props.providerId]),
+        scopeKey: JSON.stringify([
+          props.kind,
+          props.os,
+          props.providerId,
+          visibleIdentity,
+        ]),
         renderDetails: (entry) => {
           const item = findItem(entry);
           return item === null ? null : props.renderDetails(item);
@@ -175,6 +208,7 @@ export function ConfigurationVariableEditor(
         onCommit: (original, key, value) => {
           const write = makeWrite(original, key, value ?? "", "put");
           const item = findItem(original);
+          if (item === null) selectNewDraft(write);
           const draft =
             item === null
               ? visibleNewDraft
@@ -203,7 +237,9 @@ export function ConfigurationVariableEditor(
           <>
             <ConfigurationPendingWriteStatus
               write={
-                pending?.accepted === null && pending.write.original === null
+                pending?.accepted === null &&
+                pending.write.original === null &&
+                pending.write.os === props.os
                   ? pending.write
                   : null
               }
@@ -236,7 +272,7 @@ export function ConfigurationVariableEditor(
           const item = findItem(original);
           const draft =
             item === null
-              ? newDraft
+              ? visibleNewDraft
               : configurationItemDraft(props.writes, item);
           if (draft !== null) props.writes.discardDraft(draft);
         },
