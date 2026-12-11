@@ -4,6 +4,8 @@ import type { LiveRestoredComposerSlot } from "./restored-chat-composer";
 
 export interface RestoredComposerOwner {
   readonly binding: BoundRestoredChatDraft;
+  readonly acceptsLiveSlot: boolean;
+  readonly pending: boolean;
   readonly dock: HTMLDivElement | null;
   readonly dockRows: HTMLDivElement | null;
   readonly update: (slot: LiveRestoredComposerSlot) => void;

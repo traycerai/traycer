@@ -513,12 +513,18 @@ function HostReadinessControllerContents(props: {
   );
 }
 
-/** Leaving the restored tile while the host starts must keep the app mounted. */
+/** Keep the app mounted across selection and startup failures for this account. */
 function useRestoredEditorWait(admitted: boolean, waitEnded: boolean): boolean {
-  const [waiting, setWaiting] = useState(false);
-  const nextWaiting = !waitEnded && (waiting || admitted);
-  if (waiting !== nextWaiting) setWaiting(nextWaiting);
-  return nextWaiting;
+  const account = useAuthStore((state) =>
+    admitsLocalPlane(state.status) ? (state.profile?.userId ?? null) : null,
+  );
+  const [waitingAccount, setWaitingAccount] = useState<string | null>(null);
+  const nextWaitingAccount =
+    !waitEnded && (admitted || waitingAccount === account) ? account : null;
+  if (waitingAccount !== nextWaitingAccount) {
+    setWaitingAccount(nextWaitingAccount);
+  }
+  return nextWaitingAccount !== null;
 }
 
 /**

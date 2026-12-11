@@ -2,10 +2,18 @@ import { use, useLayoutEffect } from "react";
 import { reportChatTileComposing } from "@/components/chat/composer/composer-composition";
 import { RestoredComposerContext } from "@/components/chat/composer/restored-chat-composer-context";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import {
+  getTileSurfaceEnvironment,
   publishTileSurfaceEnvironment,
+  retractTileSurfacePresentation,
   resetTileSurfaceEnvironmentRegistryForTesting,
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import { resetTileSurfaceMembershipForTesting } from "@/components/epic-canvas/surface-host/tile-surface-membership";
@@ -16,23 +24,36 @@ import {
 } from "@/components/epic-canvas/surface-host/__tests__/synthetic-tile-surface-fixture";
 import {
   SelectedRestoredChatDraftContext,
+  useClaimedRestoredChatDraft,
   type BoundRestoredChatDraft,
 } from "@/lib/composer/restored-chat-draft";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import {
   pane,
   TEST_HOST_ID,
 } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 
-// The restored editor's body: this suite asks whether the hosted body
-// survives, not what the composer draws.
+// A native input makes remounts observable without a host composer stack.
 vi.mock("@/components/chat/composer/chat-composer", () => ({
-  ChatComposer: () => null,
+  ChatComposer: (props: { readonly sendDisabled: boolean }) => (
+    <textarea
+      aria-label="Restored editor"
+      data-send-disabled={String(props.sendDisabled)}
+    />
+  ),
 }));
 
 const CHAT_ID = "chat-1";
 const VIEW_TAB_ID = "tab-1";
+const parking = vi.hoisted(() => ({ parked: false }));
+
+vi.mock("@/lib/epics/epic-parking", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/epics/epic-parking")>()),
+  isEpicParked: (epicId: string) => epicId === "epic-1" && parking.parked,
+}));
 
 beforeEach(() => {
   useEpicCanvasStore.setState({
@@ -65,6 +86,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  parking.parked = false;
+  vi.restoreAllMocks();
   reportChatTileComposing(CHAT_ID, false);
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
@@ -130,6 +153,184 @@ function ConfirmedBody() {
   }, [owner]);
   return <div data-testid="confirmed-hosted-body" />;
 }
+
+function RoutedBody(props: { readonly hostId: string }) {
+  const owner = use(RestoredComposerContext);
+  useLayoutEffect(() => {
+    // An unrelated route cannot settle the window's pending local editor.
+    if (props.hostId !== TEST_HOST_ID) owner?.settle(false);
+  }, [owner, props.hostId]);
+  return <div data-testid="routed-body" />;
+}
+
+function ClaimedRestore(props: { readonly binding: BoundRestoredChatDraft }) {
+  const claimed = useClaimedRestoredChatDraft(props.binding);
+  return (
+    <SelectedRestoredChatDraftContext value={claimed}>
+      <StableTileSurfaceHost
+        renderRecordBody={(environment) => (
+          <RoutedBody hostId={environment.identity.hostId} />
+        )}
+      />
+    </SelectedRestoredChatDraftContext>
+  );
+}
+
+function addRetainedPeer(): void {
+  const canvas = useEpicCanvasStore.getState();
+  const peerTab = canvas.openEpicTab("peer-task", "Peer task");
+  canvas.openTileInTab(peerTab, {
+    id: "peer-chat",
+    instanceId: "peer-chat",
+    type: "chat",
+    name: "Peer chat",
+    hostId: TEST_HOST_ID,
+  });
+  const tabs = useTabsStore.getState();
+  tabs.ensurePresent({ kind: "epic", id: peerTab });
+  tabs.focusRef({ kind: "epic", id: VIEW_TAB_ID });
+}
+
+it.each(["reassignment", "tab close"] as const)(
+  "keeps the editor through a routing gap and alternate host, then drops it on %s",
+  (end) => {
+    addRetainedPeer();
+    const tile = {
+      epicId: "epic-1",
+      chatId: CHAT_ID,
+      viewTabId: VIEW_TAB_ID,
+      tileInstanceId: CHAT_ID,
+    };
+    const readTile = () =>
+      useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]
+        ?.tilesByInstanceId[CHAT_ID];
+    const ownsDraft = () => {
+      const current = readTile();
+      return (
+        useEpicCanvasStore.getState().openTabOrder.includes(VIEW_TAB_ID) &&
+        current?.type === "chat" &&
+        current.ownerUserId === undefined
+      );
+    };
+    let claimed = true;
+    const controller = getEpicSessionController();
+    const snapshot = controller.readTabSnapshot(tile.epicId, VIEW_TAB_ID);
+    vi.spyOn(controller, "readTabSnapshot").mockImplementation(() => ({
+      ...snapshot,
+      desktopOwnershipClaimed: claimed,
+    }));
+    const claimRestoredTab = vi
+      .spyOn(controller, "claimRestoredTab")
+      .mockImplementation(() => undefined);
+    const binding: BoundRestoredChatDraft = {
+      tile,
+      hostId: TEST_HOST_ID,
+      canRetain: ownsDraft,
+      mayConfirm: ownsDraft,
+      mayEdit: ownsDraft,
+    };
+    function publish(hostId: string): HTMLElement {
+      const environment = buildSyntheticTileSurfaceEnvironment(CHAT_ID, {
+        identity: {
+          instanceId: CHAT_ID,
+          tileKind: "chat",
+          contentId: CHAT_ID,
+          epicId: tile.epicId,
+          hostId,
+        },
+        placement: {
+          epicId: tile.epicId,
+          viewTabId: VIEW_TAB_ID,
+          paneId: "p1",
+          hostId,
+        },
+      });
+      act(() => publishTileSurfaceEnvironment(environment));
+      return environment.services.geometryAnchorElement;
+    }
+    const originalAnchor = publish(TEST_HOST_ID);
+    const tree = () => (
+      <WindowsBridgeContext
+        value={{
+          bridge: null,
+          hasHydrated: true,
+          restoredChat: { tile, localHostId: TEST_HOST_ID },
+        }}
+      >
+        <ClaimedRestore binding={binding} />
+      </WindowsBridgeContext>
+    );
+    const view = render(tree());
+    const record = screen.getByTestId(`stable-tile-surface-record-${CHAT_ID}`);
+    const peer = screen.getByTestId("stable-tile-surface-record-peer-chat");
+    expect(record.nextElementSibling).toBe(peer);
+    const editor = screen.getByRole<HTMLTextAreaElement>("textbox");
+    editor.focus();
+    fireEvent.input(editor, { target: { value: "window-local words" } });
+
+    act(() => retractTileSurfacePresentation(CHAT_ID, originalAnchor));
+    expect(screen.getByRole("textbox")).toBe(editor);
+    expect(document.activeElement).toBe(editor);
+    expect(editor.closest("[inert]")).toBeNull();
+    fireEvent.input(editor, {
+      target: { value: "window-local words, continued" },
+    });
+
+    // Registry eviction both deletes the environment and resets the claim.
+    claimed = false;
+    parking.parked = true;
+    act(() => {
+      void useEpicCanvasStore.setState({ activeTabId: VIEW_TAB_ID });
+    });
+    view.rerender(tree());
+    expect(getTileSurfaceEnvironment(CHAT_ID)).toBeNull();
+    expect(record.nextElementSibling).toBe(peer);
+    expect(editor.dataset.sendDisabled).toBe("true");
+    expect(screen.getByRole("textbox")).toBe(editor);
+    expect(editor.value).toBe("window-local words, continued");
+    expect(claimRestoredTab).toHaveBeenCalledWith(tile.epicId, VIEW_TAB_ID);
+    parking.parked = false;
+    claimed = true;
+    act(() => {
+      void useEpicCanvasStore.setState({ activeTabId: VIEW_TAB_ID });
+    });
+    view.rerender(tree());
+
+    publish("provisional-cloud-host");
+    expect(screen.getByRole("textbox")).toBe(editor);
+    expect(editor.dataset.sendDisabled).toBe("true");
+    publish("provisional-computer");
+    expect(screen.getByRole("textbox")).toBe(editor);
+    publish(TEST_HOST_ID);
+    expect(screen.getByRole("textbox")).toBe(editor);
+    expect(editor.value).toBe("window-local words, continued");
+
+    act(() => {
+      if (end === "tab close") {
+        useEpicCanvasStore.setState({ openTabOrder: [], activeTabId: null });
+        return;
+      }
+      const canvas = useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID];
+      const previous = readTile();
+      if (canvas === undefined || previous?.type !== "chat")
+        throw new Error("Missing restored chat");
+      useEpicCanvasStore.setState((state) => ({
+        canvasByTabId: {
+          ...state.canvasByTabId,
+          [VIEW_TAB_ID]: {
+            ...canvas,
+            tilesByInstanceId: {
+              ...canvas.tilesByInstanceId,
+              [CHAT_ID]: { ...previous, ownerUserId: "new-owner" },
+            },
+          },
+        },
+      }));
+    });
+    expect(editor.isConnected).toBe(false);
+    expect(screen.queryByRole("textbox")).toBeNull();
+  },
+);
 
 it("lets a composing restored record and its dock finish before applying inert", () => {
   const binding: BoundRestoredChatDraft = {

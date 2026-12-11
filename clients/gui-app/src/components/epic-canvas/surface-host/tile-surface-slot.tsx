@@ -54,6 +54,14 @@ export interface TileSurfaceSlotProps {
   readonly restoreGeometryOnly?: boolean;
 }
 
+function hasConnectedLiveAnchor(instanceId: string): boolean {
+  const environment = getTileSurfaceEnvironment(instanceId);
+  return (
+    hasLiveTileEnvironment(environment) &&
+    environment.services.geometryAnchorElement.isConnected
+  );
+}
+
 export function TileSurfaceSlot(props: TileSurfaceSlotProps): ReactNode {
   const { node, epicId, paneId, viewTabId, tabSelected, canvasPaneActive } =
     props;
@@ -86,7 +94,7 @@ export function TileSurfaceSlot(props: TileSurfaceSlotProps): ReactNode {
         localRestore.tile.chatId !== node.id ||
         localRestore.hostId !== node.hostId ||
         !localRestore.mayEdit() ||
-        hasLiveTileEnvironment(getTileSurfaceEnvironment(node.instanceId)))
+        hasConnectedLiveAnchor(node.instanceId))
     )
       return;
     if (!geometryOnly && openEpicHandle === null) return;

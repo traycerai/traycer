@@ -98,6 +98,16 @@ import {
 import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 import { claimHostedPaneActivation } from "@/components/epic-canvas/pane-activation";
 import { useChatTileComposing } from "@/components/chat/composer/composer-composition";
+import { isChatRemoteDeleted } from "@/components/epic-canvas/surface-host/remote-deleted-chat-registry";
+import { useRestoredWindowChat } from "@/providers/windows-bridge-context";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { subscribeAccountPreferences } from "@/lib/persist/preference-storage";
+import { HostRuntimeContext } from "@/lib/host/runtime";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useTabsStore } from "@/stores/tabs/store";
 
 export interface StableTileSurfaceHostProps {
   readonly renderRecordBody: (
@@ -114,6 +124,30 @@ export function StableTileSurfaceHost(
     getTileSurfaceMembership,
     getTileSurfaceMembership,
   );
+  const restoredTile = useRestoredWindowChat()?.tile;
+  // A parked or repointing session can drop its hosted body. The window's
+  // restored tile is still the same placement until its canvas ref leaves.
+  const restoredInstanceId = useEpicCanvasStore((state) => {
+    if (restoredTile === undefined) return null;
+    const { epicId, viewTabId, tileInstanceId, chatId } = restoredTile;
+    const tile =
+      state.canvasByTabId[viewTabId]?.tilesByInstanceId[tileInstanceId];
+    return state.openTabOrder.includes(viewTabId) &&
+      state.tabsById[viewTabId]?.epicId === epicId &&
+      tile?.type === "chat" &&
+      tile.id === chatId
+      ? tileInstanceId
+      : null;
+  });
+  const recordInstanceIds =
+    restoredInstanceId === null || isChatRemoteDeleted(restoredInstanceId)
+      ? memberInstanceIds
+      : [
+          restoredInstanceId,
+          ...Array.from(memberInstanceIds).filter(
+            (instanceId) => instanceId !== restoredInstanceId,
+          ),
+        ];
   const registerHostElement = useCallback(
     (element: HTMLDivElement | null): (() => void) | undefined => {
       if (element === null) return undefined;
@@ -160,7 +194,7 @@ export function StableTileSurfaceHost(
         aria-hidden
         className="invisible absolute left-0 top-0 h-0 w-0"
       />
-      {Array.from(memberInstanceIds, (instanceId) => (
+      {Array.from(recordInstanceIds, (instanceId) => (
         <TileSurfaceRecord
           key={instanceId}
           instanceId={instanceId}
@@ -240,13 +274,15 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
     return applied !== null && isUsableTileSurfaceRect(applied);
   }, []);
   const [canMountBody, setCanMountBody] = useState(false);
-  const { binding: restored, ownsDock } = useRecordRestoredDraft(
-    props.restored,
-    environment,
-    canMountBody,
-  );
+  const {
+    binding: restored,
+    ownsDock,
+    restoreFocused,
+    restoreMayConfirm,
+  } = useRecordRestoredDraft(props.restored, canMountBody);
   const slotElement = environment?.services.geometryAnchorElement ?? null;
-  const visible = isTileSurfacePresented(environment);
+  const presented = isTileSurfacePresented(environment);
+  const visible = presented || restoreFocused;
 
   useLayoutEffect(() => {
     if (slotElement === null) return undefined;
@@ -327,7 +363,7 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
         // inset so panel height units resolve against the same content box.
         ownsDock &&
           "[anchor-scope:--restored-chat-pane] [&:has([data-chat-pane].pt-12)>[data-restored-chat-dock-pane]]:pt-12",
-        hasLiveTileEnvironment(environment)
+        presented && hasLiveTileEnvironment(environment)
           ? "pointer-events-auto"
           : "pointer-events-none",
         // `visibility: hidden` can leave independently composited descendant
@@ -353,12 +389,15 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
           }
         : {})}
     >
-      {canMountBody && environment !== null ? (
+      {canMountBody && (environment !== null || ownsDock) ? (
         <HostedTileRecordBody
           instanceId={instanceId}
           environment={environment}
           restored={restored}
           ownsDock={ownsDock}
+          presented={presented}
+          restoreFocused={restoreFocused}
+          restoreMayConfirm={restoreMayConfirm}
           composing={composing}
           appliedRectHasArea={appliedRectHasArea}
           renderBody={props.renderBody}
@@ -370,36 +409,121 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
 
 function useRecordRestoredDraft(
   candidate: BoundRestoredChatDraft | null,
-  environment: TileSurfaceEnvironment,
   bodyMounted: boolean,
 ) {
   const [owned, setOwned] = useState<BoundRestoredChatDraft | null>(null);
   if (owned === null && !bodyMounted && candidate?.mayEdit() === true) {
     setOwned(candidate);
   }
-  const binding =
-    owned !== null &&
-    environment !== null &&
-    owned.canRetain() &&
-    environment.identity.contentId === owned.tile.chatId &&
-    environment.identity.hostId === owned.hostId &&
-    environment.placement.epicId === owned.tile.epicId &&
-    environment.placement.viewTabId === owned.tile.viewTabId
-      ? owned
-      : null;
-  return { binding, ownsDock: owned !== null };
+  const directory =
+    owned === null ? undefined : use(HostRuntimeContext)?.directory;
+  const subscribeToOwner = useCallback(
+    (notify: () => void) => {
+      if (owned === null) return () => undefined;
+      const draftKey = chatDraftKey(owned.tile);
+      const directorySubscription = directory?.onChange(notify);
+      const unsubscribe = [
+        useTabsStore.subscribe(notify),
+        useEpicCanvasStore.subscribe(notify),
+        useAuthStore.subscribe(notify),
+        subscribeAccountPreferences(notify),
+        getEpicSessionController().subscribe(notify),
+        useComposerDraftStore.subscribe((next, previous) => {
+          if (next.drafts[draftKey] !== previous.drafts[draftKey]) notify();
+        }),
+      ];
+      return () => {
+        directorySubscription?.dispose();
+        unsubscribe.forEach((dispose) => dispose());
+      };
+    },
+    [owned, directory],
+  );
+  const readOwner = useCallback(() => {
+    if (owned === null || !owned.canRetain()) return "retired";
+    if (owned.mayEdit())
+      return owned.mayConfirm() ? "focused" : "focused-pending";
+    return owned.mayConfirm() ? "background" : "background-pending";
+  }, [owned]);
+  const owner = useSyncExternalStore(subscribeToOwner, readOwner, readOwner);
+  return {
+    binding: owner === "retired" ? null : owned,
+    ownsDock: owned !== null,
+    restoreFocused: owner === "focused" || owner === "focused-pending",
+    restoreMayConfirm: owner === "focused" || owner === "background",
+  };
 }
 
-function HostedTileRecordBody(props: {
+function matchesRestoredRoute(
+  environment: TileSurfaceEnvironment,
+  restored: BoundRestoredChatDraft,
+): boolean {
+  return (
+    environment !== null &&
+    environment.identity.contentId === restored.tile.chatId &&
+    environment.identity.hostId === restored.hostId &&
+    environment.placement.epicId === restored.tile.epicId &&
+    environment.placement.viewTabId === restored.tile.viewTabId
+  );
+}
+
+interface HostedTileRecordBodyProps {
   readonly instanceId: string;
-  readonly environment: NonNullable<TileSurfaceEnvironment>;
+  readonly environment: TileSurfaceEnvironment;
   readonly restored: BoundRestoredChatDraft | null;
   readonly ownsDock: boolean;
+  readonly presented: boolean;
+  readonly restoreFocused: boolean;
+  readonly restoreMayConfirm: boolean;
   readonly composing: boolean;
   readonly appliedRectHasArea: () => boolean;
   readonly renderBody: StableTileSurfaceHostProps["renderRecordBody"];
-}): ReactNode {
-  const { environment, restored, instanceId } = props;
+}
+
+function useHostedDockPresentation(props: HostedTileRecordBodyProps) {
+  const { environment, restored, presented, restoreFocused } = props;
+  const liveRouteMatches =
+    restored === null || matchesRestoredRoute(environment, restored);
+  const liveEnvironment =
+    presented &&
+    liveRouteMatches &&
+    (restored === null || props.restoreMayConfirm)
+      ? environment
+      : null;
+  const focused =
+    presented &&
+    environment?.presentation.topLevelFocused === true &&
+    environment.canvasActivity.canvasPaneActive;
+  return {
+    activity: {
+      visible: presented || restoreFocused,
+      focused: focused || restoreFocused,
+    },
+    ...useHostedDockContexts(liveEnvironment, restored?.mayEdit),
+    liveRouteMatches,
+  };
+}
+
+function useHostedDockContexts(
+  environment: TileSurfaceEnvironment,
+  restoreProbe: (() => boolean) | undefined,
+) {
+  const inheritedFocusIntent = use(PaneActivationFocusIntentContext);
+  const inheritedFocusProbe = use(PaneFocusProbeContext);
+  return {
+    focusProbe:
+      environment?.services.isPaneFocusedNow ??
+      restoreProbe ??
+      inheritedFocusProbe,
+    panePortal: environment?.services.panePortalContainer ?? null,
+    focusIntent:
+      environment?.paneActivation.focusIntent ?? inheritedFocusIntent,
+  };
+}
+
+function HostedTileRecordBody(props: HostedTileRecordBodyProps): ReactNode {
+  const { environment, restored, instanceId, presented } = props;
+  const dock = useHostedDockPresentation(props);
   // Catch failures in lazy bodies and reset only when their anchor changes.
   const body = hasLiveTileEnvironment(environment) ? (
     <HostedTileBodyBoundary
@@ -414,29 +538,29 @@ function HostedTileRecordBody(props: {
   // The record chose its placement before the live body mounted. Keep that
   // body's tree position even when the restored draft loses its binding.
   if (!props.ownsDock) return body;
-  const visible = isTileSurfacePresented(environment);
-  const readOnly = environment.presentation.readOnly === true;
-  const inert = readOnly && !props.composing;
-  const focused =
-    visible &&
-    environment.presentation.topLevelFocused &&
-    environment.canvasActivity.canvasPaneActive;
+  const readOnly = environment?.presentation.readOnly === true;
+  const inert = !presented || (readOnly && !props.composing);
   return (
-    <PaneSurfaceActivityContext value={{ visible, focused }}>
-      <PaneFocusProbeContext value={environment.services.isPaneFocusedNow}>
-        <PanePortalContainerContext
-          value={environment.services.panePortalContainer}
-        >
-          <PaneActivationFocusIntentContext
-            value={environment.paneActivation.focusIntent}
-          >
+    <PaneSurfaceActivityContext value={dock.activity}>
+      <PaneFocusProbeContext value={dock.focusProbe}>
+        <PanePortalContainerContext value={dock.panePortal}>
+          <PaneActivationFocusIntentContext value={dock.focusIntent}>
             <RestoredChatComposerOwner
               binding={restored}
-              showPending={focused}
+              showPending={dock.activity.focused}
+              liveRouteMatches={dock.liveRouteMatches}
+              livePresented={presented}
+              maySettle={props.restoreMayConfirm}
               liveReadOnly={readOnly}
               composing={props.composing}
             >
-              <div className="relative h-full min-h-0" inert={inert}>
+              <div
+                className={cn(
+                  "relative h-full min-h-0",
+                  !presented && "invisible",
+                )}
+                inert={inert}
+              >
                 {body}
               </div>
             </RestoredChatComposerOwner>
