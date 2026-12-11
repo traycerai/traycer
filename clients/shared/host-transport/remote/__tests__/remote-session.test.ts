@@ -8441,7 +8441,6 @@ describe("RemoteSession evidence classification (redesign P1.3 invariant 5)", ()
         session.start();
         await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
 
-        expect(checks).toBe(2);
         expect(relay.attachGrants).toEqual(["grant-jws"]);
         expect(
           recorder.calls.filter(

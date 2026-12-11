@@ -887,67 +887,74 @@ function closeSupersededIdentities(
             )))
     );
   });
-  retireEntries(keyChanges);
-  for (const [key, entry] of snapshot) {
-    if (entriesByKey.get(key) !== entry) continue;
-    if (key === currentKey) {
-      continue;
-    }
-    if (entry.identity.hostId !== identity.hostId) {
-      // A different host: an independent session, and not ours to judge.
-      continue;
-    }
-    if (
-      entry.identity.userId === identity.userId &&
-      (identity.openAuth === "pool-bearer" ||
+  const parallelToAcquirer = (entry: CacheEntry): boolean =>
+    // Same user, same physical identity AND the same auth context. A key
+    // other than `currentKey` therefore differs ONLY in `authRecovery` - the
+    // deliberate one-shot/durable split, both current, neither superseding
+    // the other.
+    //
+    // Every one of those equalities has to hold for that reasoning to apply.
+    // Two entries from DIFFERENT auth contexts are not parallel: the older
+    // one belongs to a signed-out session whose credential lease is gone.
+    // Leaving it current would reproduce, through the auth dimension,
+    // exactly what supersession fixes for a rotated key -
+    // `hasReadyRemoteSession` matches on `hostId` alone, so the retired
+    // entry would report the host Online and pass its scope gate while the
+    // live context is still dialing or has already failed, and would hold
+    // an obsolete authenticated connection open for the rest of the window.
+    //
+    // A different USER is that same retirement one dimension over. This
+    // process has a single signed-in user at a time, so an entry under
+    // another `userId` was necessarily built by a sign-in that has since
+    // ended - never a live parallel context. `userId` sits in THIS guard
+    // rather than the host skip so the verdict does not ride on the epoch
+    // label alone: even if two contexts' epoch labels ever read equal, the
+    // user mismatch still retires the entry.
+    //
+    // While the first stored-K read is pending, it may also differ in K
+    // alone; see `keysAwaitRead`.
+    entry.identity.userId === identity.userId &&
+    (identity.openAuth === "pool-bearer" ||
+      admittedHostKeyIdentity(
+        identity.hostId,
+        entry.identity.hostPublicKey,
+        entry.identity.hostPqPublicKey,
+      ) ===
         admittedHostKeyIdentity(
           identity.hostId,
+          identity.hostPublicKey,
+          identity.hostPqPublicKey,
+        ) ||
+      (keysAwaitRead &&
+        entry.identity.openAuth !== "pool-bearer" &&
+        sameHostStaticKey(
+          identity.hostId,
           entry.identity.hostPublicKey,
-          entry.identity.hostPqPublicKey,
-        ) ===
-          admittedHostKeyIdentity(
-            identity.hostId,
-            identity.hostPublicKey,
-            identity.hostPqPublicKey,
-          ) ||
-        (keysAwaitRead &&
-          entry.identity.openAuth !== "pool-bearer" &&
-          sameHostStaticKey(
-            identity.hostId,
-            entry.identity.hostPublicKey,
-            identity.hostPublicKey,
-          ))) &&
-      entry.identity.relayAttachUrl === identity.relayAttachUrl &&
-      entry.identity.authEpoch === identity.authEpoch &&
-      entry.identity.openAuth === identity.openAuth
-    ) {
-      // Same user, same physical identity AND the same auth context.
-      // `key !== currentKey` therefore means it differs ONLY in `authRecovery`
-      // - the deliberate one-shot/durable split, both current, neither
-      // superseding the other.
-      //
-      // Every one of those equalities has to hold for that reasoning to apply.
-      // Two entries from DIFFERENT auth contexts are not parallel: the older
-      // one belongs to a signed-out session whose credential lease is gone.
-      // Leaving it current would reproduce, through the auth dimension,
-      // exactly what supersession fixes for a rotated key -
-      // `hasReadyRemoteSession` matches on `hostId` alone, so the retired
-      // entry would report the host Online and pass its scope gate while the
-      // live context is still dialing or has already failed, and would hold
-      // an obsolete authenticated connection open for the rest of the window.
-      //
-      // A different USER is that same retirement one dimension over. This
-      // process has a single signed-in user at a time, so an entry under
-      // another `userId` was necessarily built by a sign-in that has since
-      // ended - never a live parallel context. `userId` sits in THIS guard
-      // rather than the skip above so the verdict does not ride on the epoch
-      // label alone: even if two contexts' epoch labels ever read equal, the
-      // user mismatch still retires the entry.
-      //
-      // While the first stored-K read is pending, it may also differ in K
-      // alone; see `keysAwaitRead`.
-      continue;
+          identity.hostPublicKey,
+        ))) &&
+    entry.identity.relayAttachUrl === identity.relayAttachUrl &&
+    entry.identity.authEpoch === identity.authEpoch &&
+    entry.identity.openAuth === identity.openAuth;
+  const superseded = snapshot.filter(
+    ([key, entry]) =>
+      key !== currentKey &&
+      // A different host: an independent session, and not ours to judge.
+      entry.identity.hostId === identity.hostId &&
+      !keyChanges.some(([changed]) => changed === key) &&
+      !parallelToAcquirer(entry),
+  );
+  // Before anything below closes: a close can free a dial slot, which the
+  // gate hands on at once, so a held leg still queued for one would dial for
+  // the identity being superseded. It is withdrawn first.
+  for (const [, entry] of superseded) {
+    if (entry.refCount > 0) {
+      entry.superseded = true;
+      entry.session.withdrawUndialedLeg?.();
     }
+  }
+  retireEntries(keyChanges);
+  for (const [key, entry] of superseded) {
+    if (entriesByKey.get(key) !== entry) continue;
     // The MARK alone changes this host's answer: a superseded entry stops
     // counting for `hasReadyRemoteSession` whether or not it can be closed
     // yet, so the notify belongs here and not only on the close path below.
@@ -983,6 +990,15 @@ function retireEntries(retired: Array<[string, CacheEntry]>): void {
     entry.closeAfterPark = null;
     stopParkObservation?.();
     entry.disposeReadinessWiring();
+  }
+  // Every queued leg is withdrawn before any session closes: a close can free
+  // a dial slot, and the gate would hand it to a leg about to be retired.
+  for (const [, entry] of retired) {
+    try {
+      entry.session.withdrawUndialedLeg?.();
+    } catch (error) {
+      console.error("[remote-session] withdrawing a retired leg failed", error);
+    }
   }
   for (const [, entry] of retired) {
     try {

@@ -778,6 +778,11 @@ export interface IRemoteSession<
   isClosed(): boolean;
   /** Reports a parked relay leg and withdraws it before an ordinary retry. */
   observeRelayPark?(listener: (parked: boolean) => void): () => void;
+  /**
+   * Withdraws a leg still queued for a dial slot, for an owner that has just
+   * retired the identity it was granted for: see the implementation.
+   */
+  withdrawUndialedLeg?(): void;
   isReady(): boolean;
   /** Identity and capabilities of this pool's current ready handshake. */
   getReadyPoolStreamHandshake?(): ReadonlyMap<string, SchemaVersion> | null;
@@ -1801,6 +1806,47 @@ export class RemoteSession<
   }
 
   private parkObserver: ((parked: boolean) => void) | null = null;
+
+  /**
+   * Withdraws the current leg if its socket is still queued for a dial slot:
+   * the socket is dequeued unbuilt, so its grant never leaves, and the attach
+   * is withheld with no outcome. A leg already dialing is left to the gate
+   * before its `open`; nothing an admitted session carries is touched.
+   */
+  withdrawUndialedLeg(): void {
+    const connection = this.connection;
+    if (
+      connection === null ||
+      this.phase === "closed" ||
+      connection.socket.hasDialStarted()
+    ) {
+      return;
+    }
+    const { generation } = connection;
+    if (connection.relinking) {
+      connection.activeClaimDial = null;
+      this.clearPhaseTimer();
+      this.leaveLeg(connection);
+      this.onGrantNotIssued(generation, IDENTITY_WITHHELD);
+      return;
+    }
+    this.withholdUnadmittedLeg();
+  }
+
+  /**
+   * Ends a fresh leg that has not been admitted, because its owner retired
+   * the identity it was dialed for: nothing it carries reached the host's
+   * session, so this is the withheld attach, with no outcome.
+   */
+  private withholdUnadmittedLeg(): void {
+    this.dropConnection(
+      `withheld an attach: ${IDENTITY_WITHHELD.detail}`,
+      null,
+      false,
+      null,
+    );
+    this.retryWithheldAttach(IDENTITY_WITHHELD.detail);
+  }
 
   observeRelayPark(listener: (parked: boolean) => void): () => void {
     this.parkObserver = listener;
@@ -3904,6 +3950,10 @@ export class RemoteSession<
     generation: number,
     connection: ActiveConnection,
   ): void {
+    if (this.dial.kind === "relay" && !this.dial.identityAdmitted()) {
+      this.withholdUnadmittedLeg();
+      return;
+    }
     const openAuth = this.readOpenAuth(connection);
     if (openAuth === null) {
       // No bearer to present → cannot authenticate the session; stay in
@@ -7713,6 +7763,17 @@ export class RemoteSession<
       throw cause;
     }
     if (!current()) {
+      return;
+    }
+    // An `open` sealed while its identity was retired is not sent, and its
+    // leg ends withheld; a credential update of an admitted session is.
+    if (
+      sealedBearer !== null &&
+      !connection.admitted &&
+      this.dial.kind === "relay" &&
+      !this.dial.identityAdmitted()
+    ) {
+      this.withholdUnadmittedLeg();
       return;
     }
     // A sealed `open` or credential update can be neither read again nor
