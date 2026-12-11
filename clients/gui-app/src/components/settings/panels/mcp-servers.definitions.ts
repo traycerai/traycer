@@ -4,10 +4,11 @@ import { defineSettingsSection } from "@/lib/settings-search/settings-definition
 export const MCP_SERVERS = defineSettingsSection("mcp-servers", {
   page: {
     availableWhen: alwaysAvailable,
-    label: "MCP servers",
-    description: "The MCP servers each coding agent can use.",
+    label: "Connectors",
+    description: "Connect services for agents.",
     keywords: [
       "mcp",
+      "mcp servers",
       "model context protocol",
       "server",
       "tools",

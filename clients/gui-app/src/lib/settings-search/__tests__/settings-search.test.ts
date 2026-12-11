@@ -181,7 +181,7 @@ describe("settings search", () => {
   it("reaches a bespoke page through the vocabulary it is really about", () => {
     // Providers and Worktrees have no indexable rows — they are per-provider
     // and per-worktree at runtime — so their reachability IS their keywords.
-    expect(labelsFor("mcp", DESKTOP)).toContain("MCP servers");
+    expect(labelsFor("mcp", DESKTOP)).toContain("Connectors");
     expect(labelsFor("api key", DESKTOP)).toContain("API key");
     expect(labelsFor("rate limit", DESKTOP)).toContain("Profiles & limits");
   });
@@ -280,7 +280,7 @@ describe("settings search", () => {
       ["Variables & shells", "shell", "Variables & shells"],
       ["Agents", "agents", "Agents"],
       ["Secrets", "secrets", "Secrets"],
-      ["MCP servers", "mcp-servers", "MCP servers"],
+      ["Connectors", "mcp-servers", "Connectors"],
       ["Skills", "skills", "Skills"],
       ["Providers", "providers", "Providers"],
       ["Permissions", "permissions", "Permissions"],
@@ -311,7 +311,8 @@ describe("settings search", () => {
     expect(landingFor("secrets", DESKTOP)).toBe("secrets#<top>");
   });
 
-  it("opens MCP servers on its own words, and Agent definitions on Agents", () => {
+  it("opens Connectors on its own words, and Agent definitions on Agents", () => {
+    expect(landingFor("connectors", DESKTOP)).toBe("mcp-servers#<top>");
     expect(landingFor("mcp servers", DESKTOP)).toBe("mcp-servers#<top>");
     expect(landingFor("agent definitions", DESKTOP)).toBe("agents#<top>");
   });

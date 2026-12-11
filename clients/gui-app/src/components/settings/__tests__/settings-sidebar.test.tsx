@@ -1128,7 +1128,7 @@ describe("<SettingsSidebar /> Environment pick", () => {
 
   const PERSONAL_ROWS = [
     "Providers",
-    "MCP servers",
+    "Connectors",
     "Skills",
     "Permissions",
     "Memories",
@@ -1150,7 +1150,7 @@ describe("<SettingsSidebar /> Environment pick", () => {
     expect(present("credits")).toBe(true);
   });
 
-  it("keeps MCP servers, Skills, Sandboxes and Storage visible under a Local pick, and hides Members", async () => {
+  it("keeps Connectors, Skills, Sandboxes and Storage visible under a Local pick, and hides Members", async () => {
     useSettingsEnvironmentPickStore.setState({
       pick: { kind: "local", hostId: "host-old", hostName: "Old laptop" },
     });
