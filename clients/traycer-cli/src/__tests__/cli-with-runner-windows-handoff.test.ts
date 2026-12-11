@@ -365,10 +365,12 @@ describe("withRunner - Windows host-stop hand-off", () => {
     it("refuses an empty baked policy before hand-off, relocation or update work", async () => {
       const originalMldsaKeys = config.hostTrustedMldsaPubkeys;
       config.hostTrustedMldsaPubkeys = [];
+      handoffSpy.mockResolvedValue(null);
       try {
         await run([
           "host",
           "update",
+          "--force",
           "--require-mldsa-host-update",
           "--json",
         ]);
@@ -402,6 +404,7 @@ describe("withRunner - Windows host-stop hand-off", () => {
         await run([
           "host",
           "update",
+          "--force",
           "--require-mldsa-host-update",
           "--json",
         ]);

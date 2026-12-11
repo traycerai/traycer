@@ -8,6 +8,8 @@ const state = vi.hoisted(() => ({
   done: Promise.withResolvers<unknown>(),
   before: [] as object[],
   calls: [] as string[],
+  args: null as string[] | null,
+  updateBuilderCalls: 0,
   commandExit: 0,
   command: "host restart" as "host restart" | "host update",
   fatalOnRefusal: false,
@@ -29,7 +31,7 @@ vi.mock("../service/windows-host-stop", async (importOriginal) => ({
         const result = await execute({
           kind: "host",
           command: state.command,
-          args: state.command.split(" "),
+          args: state.args ?? state.command.split(" "),
           cwd: process.cwd(),
         });
         if (state.holdPublication) {
@@ -112,7 +114,10 @@ vi.mock("../commands/host-restart", () => ({
   buildHostRestartCommand: () => runBody,
 }));
 vi.mock("../commands/host-update", () => ({
-  buildHostUpdateCommand: () => runBody,
+  buildHostUpdateCommand: () => {
+    state.updateBuilderCalls += 1;
+    return runBody;
+  },
 }));
 
 const originalArgv = [...process.argv];
@@ -120,6 +125,8 @@ const originalExit = process.exitCode;
 afterEach(() => {
   vi.useRealTimers();
   state.holdPublication = false;
+  state.args = null;
+  state.updateBuilderCalls = 0;
   process.argv = originalArgv;
   process.exitCode = originalExit;
   for (const event of ["uncaughtException", "unhandledRejection"] as const) {
@@ -128,6 +135,76 @@ afterEach(() => {
         process.removeListener(event, listener);
   }
   vi.restoreAllMocks();
+});
+
+it("a handed-off forced update with no baked ML-DSA key fails before its update body", async () => {
+  vi.resetModules();
+  state.done = Promise.withResolvers<unknown>();
+  state.calls = [];
+  state.command = "host update";
+  state.args = [
+    "host",
+    "update",
+    "--force",
+    "--require-mldsa-host-update",
+    "--json",
+  ];
+  state.updateBuilderCalls = 0;
+  state.fatalOnRefusal = false;
+  state.before = [
+    ...process.listeners("uncaughtException"),
+    ...process.listeners("unhandledRejection"),
+  ];
+
+  const originalPlatform = Object.getOwnPropertyDescriptor(
+    process,
+    "platform",
+  );
+  if (originalPlatform === undefined) throw new Error("no platform");
+  Object.defineProperty(process, "platform", {
+    ...originalPlatform,
+    value: "win32",
+  });
+  process.argv = [
+    process.execPath,
+    "traycer",
+    "--windows-host-stop-worker",
+    "77777777-7777-4777-8777-777777777777",
+  ];
+  vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+
+  const { config } = await import("../config");
+  const originalMldsaKeys = config.hostTrustedMldsaPubkeys;
+  config.hostTrustedMldsaPubkeys = [];
+  const cgroupRelocationModule = await import("../host/cgroup-relocation");
+  const relocationSpy = vi
+    .spyOn(cgroupRelocationModule, "relocateOutOfHostCgroupIfNeeded")
+    .mockResolvedValue({ kind: "not-needed" });
+  const windowsHostStopModule = await import("../service/windows-host-stop");
+  const handoffSpy = vi
+    .spyOn(windowsHostStopModule, "handoffWindowsHostStop")
+    .mockResolvedValue(null);
+
+  try {
+    await import("../index");
+
+    await expect(state.done.promise).resolves.toMatchObject({
+      exitCode: 1,
+      error: {
+        code: "E_HOST_VERIFY_FAILED",
+        message:
+          "This CLI cannot verify the host update. Update the Traycer CLI and try again.",
+      },
+    });
+    expect(state.updateBuilderCalls).toBe(0);
+    expect(state.calls).toEqual([]);
+    expect(handoffSpy).not.toHaveBeenCalled();
+    expect(relocationSpy).not.toHaveBeenCalled();
+  } finally {
+    config.hostTrustedMldsaPubkeys = originalMldsaKeys;
+    Object.defineProperty(process, "platform", originalPlatform);
+  }
 });
 
 it.each([0, 1])(
