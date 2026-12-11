@@ -256,7 +256,11 @@ const censusRows: ReadonlyArray<{
           {
             source: "src/components/comments/floating-draft-popover.tsx",
             evidence:
-              ".mutateAsync({\n          epicId,\n          artifactType,\n          artifactId,\n          content,",
+              "const submission = draftSubmission(current, {\n        epicId,\n        artifactType,\n        artifactId,\n        content,",
+          },
+          {
+            source: "src/components/comments/floating-draft-popover.tsx",
+            evidence: "createThread.mutateAsync(submission)",
           },
         ],
       },

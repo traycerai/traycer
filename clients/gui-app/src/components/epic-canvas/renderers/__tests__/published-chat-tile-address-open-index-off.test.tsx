@@ -30,7 +30,7 @@ installPublishedChatTileHooks();
 
 const FATAL_REASON_OFF = "off";
 const LIVE_TEXT = "The live window after the retry";
-const FATAL_TITLE = "This agent could not be opened.";
+const FATAL_TITLE = "This bot could not be opened.";
 const PUBLIC_ID = "agt-public-1";
 
 /**
@@ -204,7 +204,7 @@ describe("an open by address whose pool close is CHAT_INDEX_UNAVAILABLE", () => 
     );
     await waitFor(() =>
       expect(document.body.textContent).toContain(
-        "This agent could not be identified",
+        "This bot could not be identified",
       ),
     );
     expect(cloudResolverRequests).toContainEqual({

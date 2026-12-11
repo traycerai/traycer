@@ -100,7 +100,8 @@ export async function startWorldWhileJournalHeld(
     "open-epic/session-registry.ts",
   ));
   const opening = startWorld(options);
-  await waitFor(() => expect(held.pending(RESTORE_HOLD_MS)).toBeGreaterThan(0));
+  await held.firstCaptured;
+  expect(held.pending(RESTORE_HOLD_MS)).toBeGreaterThan(0);
   held.fire(RESTORE_HOLD_MS);
   return { world: await opening, release };
 }
