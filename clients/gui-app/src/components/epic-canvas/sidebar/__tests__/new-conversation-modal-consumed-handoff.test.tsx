@@ -149,7 +149,7 @@ async function openModalWindow(served: UndeliveredSendsTestMain) {
     /** A first message in another epic, from another surface. */
     handOffElsewhere: () => {
       expect(
-        handoffs.registerFirstMessageHandoff({
+        handoffs.registerInitialChatHandoff({
           hostId: "host-a",
           userId: USER,
           epicId: "epic-2",

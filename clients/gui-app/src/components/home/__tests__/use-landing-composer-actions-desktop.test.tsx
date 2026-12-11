@@ -63,14 +63,15 @@ import {
   LandingSendsTestMain,
 } from "@/lib/persist/__tests__/landing-sends-test-main";
 import { UndeliveredSendsTestMain } from "@/lib/persist/__tests__/undelivered-sends-test-main";
-import { UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT } from "../../../../../desktop/src/electron-main/desktop-state/undelivered-sends-store";
 import { z } from "zod";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
-import { recordMapStorageKey } from "@/lib/persist/keys";
+import {
+  recordMapStorageKey,
+  recordMapStoragePrefix,
+} from "@/lib/persist/keys";
 import {
   installDesktopUndeliveredSends,
   resetUndeliveredSendsForTests,
-  takeMintedUndeliveredSend,
 } from "@/lib/persist/undelivered-sends-port";
 import { installDesktopLandingSends } from "@/lib/persist/landing-sends-port";
 import {
@@ -175,7 +176,6 @@ describe("useLandingComposerActions", () => {
           service: desktop.service,
           clock: desktop.clock,
           fs: new FaultyLandingSendsFs(),
-          staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
         });
         let resetSibling: () => void = () => undefined;
         try {
@@ -209,8 +209,6 @@ describe("useLandingComposerActions", () => {
           let settlementCalls = 0;
           let senderSettlementCalls = 0;
           let stampCalls = 0;
-          let registrationReads = 0;
-          let submitted = false;
           observeLandingCall = (kind) => {
             if (kind === "settle") senderSettlementCalls += 1;
             if (kind === "stamp") stampCalls += 1;
@@ -218,29 +216,29 @@ describe("useLandingComposerActions", () => {
           installDesktopUndeliveredSends({
             ...sender,
             call: (request) => {
-              if (
-                submitted &&
-                request.kind === "get" &&
-                request.key === persistKey(STORE_KEYS.initialChatHandoff)
-              )
-                registrationReads += 1;
               if (request.kind !== "write" || intercepted)
                 return sender.call(request);
-              const creation = request.writes.find(
+              const registration = request.writes.find(
                 (write) =>
-                  write.kind === "create" &&
+                  write.kind === "put" &&
+                  write.expected === null &&
                   write.key.startsWith(
-                    persistKey(STORE_KEYS.initialChatHandoff),
+                    recordMapStoragePrefix(
+                      persistKey(STORE_KEYS.initialChatHandoff),
+                    ),
                   ),
               );
-              if (creation === undefined || creation.kind !== "create")
+              if (
+                registration === undefined ||
+                registration.kind !== "put" ||
+                registration.expected !== null
+              )
                 return sender.call(request);
               intercepted = true;
-              handoffKey.resolve(creation.key);
+              handoffKey.resolve(registration.key);
               expect(stampCalls).toBe(1);
-              expect(registrationReads).toBeGreaterThan(0);
               expect(createCalls()).toEqual([]);
-              expect(sends.read(creation.key)).toBeNull();
+              expect(sends.read(registration.key)).toBeNull();
               const stamp = Object.entries(desktop.stamps()).find(
                 ([id]) => id === draftId,
               )?.[1];
@@ -272,16 +270,16 @@ describe("useLandingComposerActions", () => {
                     chatId: z.string(),
                     clientActionId: z.string(),
                   })
-                  .parse(JSON.parse(creation.value));
-                siblingSends.call({ kind: "get", key: creation.key });
+                  .parse(JSON.parse(registration.value));
+                siblingSends.call({ kind: "get", key: registration.key });
                 const changed = siblingSends.call({
                   kind: "write",
                   clearRevision: request.clearRevision,
                   writes: [
                     {
                       kind: "put",
-                      key: creation.key,
-                      expected: creation.value,
+                      key: registration.key,
+                      expected: registration.value,
                       value: JSON.stringify({ ...original, status: "sending" }),
                     },
                   ],
@@ -303,7 +301,6 @@ describe("useLandingComposerActions", () => {
             () => useLandingComposerActions(useTestPlacementTarget()),
             { wrapper: queryClientWrapper(queryClient) },
           );
-          submitted = true;
           submitDraft(result, draftId);
           await waitFor(() => expect(intercepted).toBe(true));
           await waitFor(() =>
@@ -798,7 +795,6 @@ describe("useLandingComposerActions", () => {
         expect(read).toHaveBeenCalledTimes(5);
         expect(createCalls()).toEqual([]);
         expect(desktop.draftIds("w1")).toEqual([draftId]);
-        expect([...keys].filter(takeMintedUndeliveredSend)).toEqual([]);
       } finally {
         watch.dispose();
         resetUndeliveredSendsForTests();

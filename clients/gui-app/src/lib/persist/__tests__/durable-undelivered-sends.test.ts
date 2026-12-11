@@ -557,7 +557,7 @@ describe("undelivered sends on the desktop", () => {
     const main = await start(null, fs);
     const window = await openWindow(main, "w1");
     expect(
-      window.handoffs.registerMintedFirstMessageHandoff(
+      window.handoffs.registerInitialChatHandoff(
         handoffFor("epic-saved", "action-saved"),
       ),
     ).toBe(true);
@@ -567,7 +567,7 @@ describe("undelivered sends on the desktop", () => {
 
     fault = "sync";
     expect(
-      window.handoffs.registerMintedFirstMessageHandoff(
+      window.handoffs.registerInitialChatHandoff(
         handoffFor("epic-unproven", "action-unproven"),
       ),
     ).toBe(false);

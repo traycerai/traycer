@@ -31,8 +31,7 @@ export interface UndeliveredSendsIpcBridge {
  * One synchronous channel for every read and write of the undelivered sends.
  * A change reaches every other window as its keys. The writer already holds
  * the answer for what it put, and hears only what the delivered cap evicted,
- * its own puts included: it lists them, so its view of them is current and
- * its observation stops holding back their tombstones.
+ * its own puts included, so it can reload them.
  */
 export function registerUndeliveredSendsIpc(
   bridge: UndeliveredSendsIpcBridge,
@@ -51,7 +50,6 @@ export function registerUndeliveredSendsIpc(
       const windows = bridge.windowRegistry.records();
       const answer = store.call(request.data, {
         windowId: writer,
-        liveWindowIds: windows.map(({ windowId }) => windowId),
       });
       if (answer.changedKeys.length > 0) {
         for (const { windowId } of windows) {
