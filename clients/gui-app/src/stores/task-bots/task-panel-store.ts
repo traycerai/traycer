@@ -155,6 +155,36 @@ function viewForLeftPanel(panelId: LeftPanelId): TaskPanelView {
   }
 }
 
+/**
+ * The sidebar panel that shows what a panel view does, for a desktop column
+ * drawn from the rail: Changes is Git Diff's stack, Open is Terminals', and
+ * Agents is the task's whole chat tree.
+ */
+export function leftPanelForTaskPanelView(view: TaskPanelView): LeftPanelId {
+  switch (view) {
+    case "bots":
+      return "bots";
+    case "agents":
+      return "chats";
+    case "artifacts":
+      return "artifacts";
+    case "skills":
+      return "skills";
+    case "threads":
+      return "threads";
+    case "changes":
+      return "git-diff";
+    case "open":
+      return "terminals";
+    case "files":
+      return "file-tree";
+    case "comments":
+      return "comments";
+    case "sharing":
+      return "sharing";
+  }
+}
+
 export function showTaskPanelViewForLeftPanel(
   tabId: string,
   panelId: LeftPanelId,

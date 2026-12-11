@@ -55,12 +55,10 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { SoundtrackMenuItems } from "@/components/soundtrack/soundtrack-playback-controls";
 import { FactoryMenuItem } from "@/components/task-bots/factory-offer-dialog";
-import { useListedTask } from "@/components/task-bots/listed-task";
 import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
 import type { LeftPanelId } from "@/lib/left-panel-ids";
 import { LinkTargetProvider } from "@/lib/links/link-target-provider";
 import { cn } from "@/lib/utils";
-import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   horizontalScrollFadeClass,
   useHorizontalScrollEdges,
@@ -75,7 +73,6 @@ import {
   TASK_PANEL_TABS,
   useTaskPanelStore,
   useTaskPanelView,
-  useTaskThreadFilter,
   type TaskPanelTab,
   type TaskPanelView,
 } from "@/stores/task-bots/task-panel-store";
@@ -84,6 +81,7 @@ import { TaskPanelArtifactsTab } from "./task-panel-artifacts-tab";
 import { TaskPanelBotsTab } from "./task-panel-bots-tab";
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 import { PanelFooter } from "./task-panel-parts";
+import { useTaskPanelFooterText } from "./task-panel-footer-text";
 import {
   TaskChangesFooter,
   TaskPanelChangesTab,
@@ -495,12 +493,18 @@ type TaskPanelDialog = "usage" | "sweep" | "write-commands";
  * while either applies; then Files, Comments, Sharing and the factory; then
  * Usage, worktree cleanup and archived bots; then the music. A status that
  * wants a person to look marks the button too.
+ *
+ * The desktop column draws Files, Comments and Sharing on its rail, so there
+ * the menu is the upkeep alone (`moreRegion` null).
  */
-function TaskPanelMoreMenu(props: {
+export function TaskPanelMoreMenu(props: {
   readonly epicId: string;
   readonly tabId: string;
-  /** The body a chosen view shows in, which takes the focus the menu gives back. */
-  readonly moreRegion: RefObject<HTMLElement | null>;
+  /**
+   * The body a chosen view shows in, which takes the focus the menu gives
+   * back; null where the menu offers no views.
+   */
+  readonly moreRegion: RefObject<HTMLElement | null> | null;
 }): ReactNode {
   // Usage and cleanup read host data the snapshot makes valid, and before it
   // loads the durability legs are unset: "Storage status unknown" for the
@@ -528,7 +532,7 @@ function TaskPanelMoreMenu(props: {
 function TaskPanelMoreMenuBody(props: {
   readonly epicId: string;
   readonly tabId: string;
-  readonly moreRegion: RefObject<HTMLElement | null>;
+  readonly moreRegion: RefObject<HTMLElement | null> | null;
   readonly snapshotLoaded: boolean;
   readonly status: EpicConnectionStatus;
 }): ReactNode {
@@ -586,7 +590,7 @@ function TaskPanelMoreMenuBody(props: {
             // than crossing the icon row, whose tabs show what they focus.
             if (!chose.current) return;
             chose.current = false;
-            const region = props.moreRegion.current;
+            const region = props.moreRegion?.current ?? null;
             if (region === null) return;
             event.preventDefault();
             region.focus();
@@ -598,7 +602,7 @@ function TaskPanelMoreMenuBody(props: {
           />
           {snapshotLoaded ? <EpicDurabilityRemediesMenuItem /> : null}
           <DropdownMenuSeparator />
-          {MORE_VIEW_ORDER.map((view) => {
+          {(props.moreRegion === null ? [] : MORE_VIEW_ORDER).map((view) => {
             const { label, icon: Icon } = MORE_VIEWS[view];
             return (
               <DropdownMenuItem
@@ -665,6 +669,7 @@ function ShowArchivedBotsItem(props: {
   readonly tabId: string;
 }): ReactNode {
   const { epicId, tabId } = props;
+  const inDrawer = useTaskPanelDrawerClose() !== null;
   const showing =
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
   const archivedCount = useArchivedTaskBots().length;
@@ -681,7 +686,11 @@ function ShowArchivedBotsItem(props: {
               ? CHAT_ARCHIVE_VISIBILITY.All
               : CHAT_ARCHIVE_VISIBILITY.Unarchived,
           );
-        if (checked) useTaskPanelStore.getState().showView(tabId, "bots");
+        if (!checked) return;
+        // The drawer shows its Bots view; the desktop column its Bots panel.
+        if (inDrawer) useTaskPanelStore.getState().showView(tabId, "bots");
+        else
+          useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, "bots");
       }}
     >
       Show archived bots
@@ -719,50 +728,12 @@ function TaskPanelFooter(props: {
   readonly tabId: string;
   readonly view: TaskPanelView;
 }): ReactNode {
-  const threadFilter = useTaskThreadFilter(props.tabId);
-  const factory = useListedTask(props.epicId).row?.kind === "factory";
-  // The phone shows one tile, so nothing opens beside the chat there.
-  const oneTile = useIsMobileViewport();
+  const text = useTaskPanelFooterText(props.epicId, props.tabId, props.view);
   if (props.view === "changes") {
     return <TaskChangesFooter epicId={props.epicId} />;
   }
-  const text = footerText(
-    props.view,
-    threadFilter === "mine",
-    factory,
-    oneTile,
-  );
   if (text === null) return null;
   return <PanelFooter>{text}</PanelFooter>;
-}
-
-function footerText(
-  view: TaskPanelView,
-  myThreads: boolean,
-  factory: boolean,
-  oneTile: boolean,
-): string | null {
-  switch (view) {
-    case "artifacts":
-      return oneTile
-        ? "What the bots made in this task. Choose one to open it."
-        : "What the bots made in this task. Click one to open it beside the chat.";
-    case "skills":
-      return `What every bot in this ${factory ? "factory" : "task"} knows how to do. ${oneTile ? "Choose" : "Click"} one to read or change it.`;
-    case "threads":
-      return myThreads
-        ? "Threads you follow."
-        : "Every thread in this task, followed or not.";
-    case "open":
-      return "Terminals, browsers and simulators in this task.";
-    case "bots":
-    case "agents":
-    case "changes":
-    case "files":
-    case "comments":
-    case "sharing":
-      return null;
-  }
 }
 
 /**

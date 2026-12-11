@@ -6,6 +6,11 @@ import { isCommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
 import { pruneRecoveryTiles } from "@/lib/tab-recovery/history";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import {
+  BotsRailBody,
+  SkillsRailBody,
+  ThreadsRailBody,
+} from "@/components/task-bots/task-panel/task-rail-bodies";
 /**
  * This is the main orchestrator that composes extracted sub-components:
  * - epic-sidebar-header.tsx: header with collapse/drag
@@ -560,20 +565,21 @@ const emptyLoadingSlots = (
 });
 
 /**
- * Bots, Threads and Skills have no sidebar body of their own: the task panel
- * (`TaskPanel`) draws them, and no task mounts this host. Until one does, the
- * host would show them loading rather than an empty state that claims the task
- * has none.
+ * Bots, Threads and Skills draw the task's bots lists, which read what the
+ * column computes for them once (`TaskRailBotsContext`). Before the session
+ * opens they load like any panel.
  */
-const TASK_PANEL_ONLY_SLOTS: LeftPanelModeSlots = {
-  live: emptyLoadingSlots(GenericLoadingPanelBody),
+const botsRailSlots = (
+  Body: ComponentType<LeftPanelSlotProps>,
+): LeftPanelModeSlots => ({
+  live: emptyLoadingSlots(Body),
   loading: emptyLoadingSlots(GenericLoadingPanelBody),
-};
+});
 
 const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
-  bots: TASK_PANEL_ONLY_SLOTS,
-  threads: TASK_PANEL_ONLY_SLOTS,
-  skills: TASK_PANEL_ONLY_SLOTS,
+  bots: botsRailSlots(BotsRailBody),
+  threads: botsRailSlots(ThreadsRailBody),
+  skills: botsRailSlots(SkillsRailBody),
   chats: {
     live: {
       Body: ChatsPanelBody,

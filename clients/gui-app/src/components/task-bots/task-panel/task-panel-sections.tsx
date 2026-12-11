@@ -200,7 +200,7 @@ function useTaskPullRequestCount(epicId: string): number {
  * most recent one), which opens: the folder joins that bot's folders as one
  * added from its box would. None when no bot of the person's can take it.
  */
-function useAddFolderAction(props: {
+export function useAddFolderAction(props: {
   readonly epicId: string;
   readonly sessionHostId: string;
   readonly bots: ReadonlyArray<TaskBotSummary>;
