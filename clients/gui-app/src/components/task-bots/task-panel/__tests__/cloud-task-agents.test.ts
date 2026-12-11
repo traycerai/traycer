@@ -197,6 +197,21 @@ describe("cloudTaskAgents: the person's own agents", () => {
     ]);
   });
 
+  it("draws an agent under an archived agent as a root, after the roots created before it", () => {
+    const placed = place({
+      cloudRows: [
+        mine("agent-p", "bot-1", { createdAt: 10, isArchived: true }),
+        mine("agent-q", "bot-1", { createdAt: 20 }),
+        mine("agent-r", "agent-p", { createdAt: 30 }),
+      ],
+    });
+
+    expect(idsOf(placed.byLocalBot.get("bot-1"))).toEqual([
+      ["agent-q", 0],
+      ["agent-r", 0],
+    ]);
+  });
+
   it("puts an agent whose parent the task holds no bot for among the others, at depth 0 whatever its chain", () => {
     const placed = place({
       cloudRows: [
