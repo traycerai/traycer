@@ -146,6 +146,21 @@ function blockDeltaFrame(withReaction: boolean): Record<string, unknown> {
   };
 }
 
+/** `frame` with the reaction's emoji replaced by `emoji`. */
+function withEmoji(
+  frame: Record<string, unknown>,
+  emoji: string,
+): Record<string, unknown> {
+  return asRecord(
+    JSON.parse(
+      JSON.stringify(frame).replace(
+        JSON.stringify(REACTION.emoji),
+        JSON.stringify(emoji),
+      ),
+    ),
+  );
+}
+
 type Carrier = readonly [
   name: string,
   frameOf: (withReaction: boolean) => Record<string, unknown>,
@@ -212,16 +227,33 @@ describe.each(CARRIERS)("the reaction on %s", (_name, frameOf, holderOf) => {
     });
   });
 
-  it("refuses an emoji outside the set on a 1.53 client", () => {
-    const bad = JSON.parse(
-      JSON.stringify(frameOf(true)).replace(
-        JSON.stringify(REACTION.emoji),
-        JSON.stringify("\u{1F44E}"),
-      ),
+  it("carries an emoji outside the six to a 1.53 client: the wire takes any short string", () => {
+    const parsed = chatSubscribeV153.serverFrameSchema.parse(
+      withEmoji(frameOf(true), "\u{1F44E}"),
     );
-    expect(chatSubscribeV153.serverFrameSchema.safeParse(bad).success).toBe(
-      false,
-    );
+    expect(holderOf(parsed).personReaction).toEqual({
+      messageId: REACTION.messageId,
+      emoji: "\u{1F44E}",
+    });
+  });
+
+  it.each([
+    ["an empty emoji", ""],
+    ["an emoji over 16 characters", "x".repeat(17)],
+  ])("refuses %s on a 1.53 client", (_title, emoji) => {
+    expect(
+      chatSubscribeV153.serverFrameSchema.safeParse(
+        withEmoji(frameOf(true), emoji),
+      ).success,
+    ).toBe(false);
+  });
+
+  it("accepts an emoji of exactly 16 characters on a 1.53 client", () => {
+    expect(
+      chatSubscribeV153.serverFrameSchema.safeParse(
+        withEmoji(frameOf(true), "x".repeat(16)),
+      ).success,
+    ).toBe(true);
   });
 
   it("is absent for a 1.53 client reading an old host's frame without it", () => {

@@ -4554,14 +4554,8 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                   "anyOf": [
                                                     {
                                                       "type": "string",
-                                                      "enum": [
-                                                        "👍",
-                                                        "👀",
-                                                        "✅",
-                                                        "🎉",
-                                                        "❤️",
-                                                        "😄"
-                                                      ]
+                                                      "minLength": 1,
+                                                      "maxLength": 16
                                                     },
                                                     {
                                                       "type": "null"

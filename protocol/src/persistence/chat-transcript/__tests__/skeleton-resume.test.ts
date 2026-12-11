@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { rowSkeletonEntriesForLine } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import {
   rowSkeletonEntrySchema,
+  rowSkeletonEntrySchemaV153,
   type RowSkeletonEntry,
 } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
@@ -281,7 +283,7 @@ describe("cross-connection digests fail safe", () => {
       contextBaselineTokens: { ...usage, contextBaselineTokens: undefined },
       costUsd: { ...usage, costUsd: undefined },
     };
-    expect(Object.keys(rowSkeletonEntrySchema.shape).sort()).toEqual(
+    expect(Object.keys(rowSkeletonEntrySchemaV153.shape).sort()).toEqual(
       Object.keys(entryVariants).sort(),
     );
     expect(Object.keys(tokenUsageSchema.shape).sort()).toEqual(
@@ -348,6 +350,34 @@ describe("cross-connection digests fail safe", () => {
         skeletonResumeBlockDigest([row]),
       );
     });
+  });
+
+  it("a block holding a reaction row digests, projected for a 1.52 line, as a 1.52 reader digests the entries it received", () => {
+    const held = [
+      ...skeleton(BLOCK - 1),
+      { ...entry(BLOCK - 1, "reaction-row"), personReaction: true as const },
+    ];
+    const projected = rowSkeletonEntriesForLine(held, { major: 1, minor: 52 });
+    // What the 1.52 client holds: the projected frame after the wire and its
+    // frozen entry schema.
+    const reader = projected.map((value) =>
+      rowSkeletonEntrySchema.parse(JSON.parse(JSON.stringify(value))),
+    );
+
+    expect(skeletonResumeBlockDigest(projected)).toBe(
+      skeletonResumeBlockDigest(reader),
+    );
+    // The flag moves the digest, so the unprojected entries would never
+    // match the block that reader claims.
+    expect(skeletonResumeBlockDigest(held)).not.toBe(
+      skeletonResumeBlockDigest(reader),
+    );
+    // At 1.53 the reader holds the flag and the digest agrees with it.
+    expect(
+      skeletonResumeBlockDigest(
+        rowSkeletonEntriesForLine(held, { major: 1, minor: 53 }),
+      ),
+    ).toBe(skeletonResumeBlockDigest(held));
   });
 
   it("a host on another derivation, or another block size, ignores the claim", () => {

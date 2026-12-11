@@ -10,7 +10,7 @@ import {
   personReactionContent,
   personReactionEmojiSchema,
   personReactionOfContent,
-  type PersonReaction,
+  type PersonReactionWrite,
 } from "@traycer/protocol/host/courier/person-reaction";
 
 /**
@@ -22,13 +22,30 @@ import {
 
 const ON = { onMessageId: "assistant-1", onBlockId: "block-1" } as const;
 
-function reaction(emoji: PersonReaction["emoji"]): PersonReaction {
+function reaction(emoji: PersonReactionWrite["emoji"]): PersonReactionWrite {
   return { ...ON, emoji };
 }
 
+/** A well-formed node: its text child is exactly its emoji, none for a clear. */
 const node = (emoji: string | null): JsonContent => ({
   type: PERSON_REACTION_NODE_TYPE,
   attrs: { ...ON, emoji },
+  ...(emoji === null ? {} : { content: [{ type: "text", text: emoji }] }),
+});
+
+/** A node whose attrs say `emoji` and whose children are `content`. */
+const nodeWith = (
+  emoji: string | null,
+  content: JsonContent[] | undefined,
+): JsonContent => ({
+  type: PERSON_REACTION_NODE_TYPE,
+  attrs: { ...ON, emoji },
+  ...(content === undefined ? {} : { content }),
+});
+const text = (value: string, marks?: JsonContent["marks"]): JsonContent => ({
+  type: "text",
+  text: value,
+  ...(marks === undefined ? {} : { marks }),
 });
 
 const doc = (...paragraphs: JsonContent[]): JsonContent => ({
@@ -132,7 +149,6 @@ describe("personReactionContent / personReactionOfContent", () => {
   });
 
   it.each([
-    ["an emoji outside the set", node("\u{1F44E}")],
     ["an empty emoji", node("")],
     [
       "a number for the emoji",
@@ -160,6 +176,45 @@ describe("personReactionContent / personReactionOfContent", () => {
     ],
   ])("is not a reaction: %s", (_name, inner) => {
     expect(personReactionOfContent(doc(paragraph(inner)))).toBeNull();
+  });
+
+  it("reads an emoji outside the six and keeps its value: the reader is lenient", () => {
+    expect(personReactionOfContent(doc(paragraph(node("\u{1F44E}"))))).toEqual({
+      ...ON,
+      emoji: "\u{1F44E}",
+    });
+  });
+
+  it.each([
+    [
+      "text that differs from its emoji",
+      nodeWith("\u{1F44D}", [text("\u{1F440}")]),
+    ],
+    ["no text for an emoji", nodeWith("\u{1F44D}", undefined)],
+    [
+      "marks on its text",
+      nodeWith("\u{1F44D}", [text("\u{1F44D}", [{ type: "bold" }])]),
+    ],
+    [
+      "two text children",
+      nodeWith("\u{1F44D}", [text("\u{1F44D}"), text("\u{1F44D}")]),
+    ],
+    [
+      "nested content under its text",
+      nodeWith("\u{1F44D}", [
+        { type: "text", text: "\u{1F44D}", content: [text("x")] },
+      ]),
+    ],
+    ["text on a clear", nodeWith(null, [text("\u{1F44D}")])],
+    ["empty text on a clear", nodeWith(null, [text("")])],
+  ])("is not a reaction with %s", (_name, inner) => {
+    expect(personReactionOfContent(doc(paragraph(inner)))).toBeNull();
+  });
+
+  it("reads a clear with an empty children list", () => {
+    expect(personReactionOfContent(doc(paragraph(nodeWith(null, []))))).toEqual(
+      { ...ON, emoji: null },
+    );
   });
 
   it.each([

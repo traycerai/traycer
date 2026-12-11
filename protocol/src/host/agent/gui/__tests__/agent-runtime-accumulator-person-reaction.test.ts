@@ -78,4 +78,23 @@ describe("accumulateEvent personReaction", () => {
     const block = onlyToolCall(completed([], undefined));
     expect(Object.hasOwn(block, "personReaction")).toBe(false);
   });
+
+  it("carries a clear: a completion whose reaction has a null emoji", () => {
+    const clear: ToolCallPersonReaction = {
+      messageId: "person-msg-1",
+      emoji: null,
+    };
+    const block = onlyToolCall(completed(started([]), clear));
+    expect(block.personReaction).toEqual(clear);
+  });
+
+  it("replaces the old reaction when a re-completion carries a different one", () => {
+    const other: ToolCallPersonReaction = {
+      messageId: "person-msg-2",
+      emoji: "\u{1F440}",
+    };
+    const first = completed(started([]), REACTION);
+    const block = onlyToolCall(completed(first, other));
+    expect(block.personReaction).toEqual(other);
+  });
 });

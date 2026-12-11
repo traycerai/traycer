@@ -26,6 +26,7 @@ import {
 import {
   ROW_SKELETON_PREVIEW_MAX_CHARS,
   rowSkeletonEntrySchema,
+  rowSkeletonEntrySchemaV153,
   type RowSkeletonEntry,
 } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 
@@ -707,7 +708,16 @@ describe("a person's reaction to one of the bot's sends", () => {
     if (entry === undefined) throw new Error("expected an entry");
     expect(entry.personReaction).toBe(true);
     expect(entry.preview).toBe("\u{1F44D}");
-    expect(rowSkeletonEntrySchema.parse(entry)).toEqual(entry);
+    expect(rowSkeletonEntrySchemaV153.parse(entry)).toEqual(entry);
+  });
+
+  it("is stripped of the flag by the frozen entry schema every line below 1.53 binds", () => {
+    const [entry] = skeletonOf([userRow("m-react", REACTION)]);
+
+    if (entry === undefined) throw new Error("expected an entry");
+    const frozen = rowSkeletonEntrySchema.parse(entry);
+    expect(Object.hasOwn(frozen, "personReaction")).toBe(false);
+    expect(frozen).toEqual({ ...entry, personReaction: undefined });
   });
 
   it("flags a clear, which has no emoji to preview", () => {
