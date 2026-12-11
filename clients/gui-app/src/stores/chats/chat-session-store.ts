@@ -319,6 +319,7 @@ import type {
   ChatErrorNotice,
   ChatFileEditApprovalState,
   ChatPendingInterviewState,
+  ChatRequest,
   OpenChatQueuedItem,
   OpenChatQueuedPromptItem,
   ChatQueueDeliveryPolicy,
@@ -347,6 +348,7 @@ import type {
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { RestoreResultEntry } from "@traycer/protocol/persistence/epic/checkpoint-manifests";
+import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
 import type {
   ChatRunSettingsPreUltracode,
   PermissionMode,
@@ -452,6 +454,7 @@ export type ChatStreamClientHandle = Pick<
       // fixture that predates it.
       | "autoPermissionModeProtocolSupported"
       | "ultracodeProtocolSupported"
+      | "requestsProtocolSupported"
       // Optional, and absent reads as `null`, for the same reason.
       | "queuePauseReasonProtocolSupported"
       | "managedCommandsOpenOnlyProtocolSupported"
@@ -469,6 +472,11 @@ type ChatOwnerActionFrame = Exclude<
   ChatSubscribeClientFrame,
   { readonly kind: "ping" }
 >;
+
+export type RequestDecision = Extract<
+  ChatOwnerActionFrame,
+  { readonly kind: "requestDecide" }
+>["decision"];
 
 /** See `readLocalHostIdSnapshot`: stamped beside `accountContext` at send time. */
 function sentFromHostIdSnapshot(): string | null {
@@ -717,6 +725,8 @@ type SendActionInput = {
   readonly pendingUserMessage: PendingUserMessage | null;
   readonly retriesActionId?: string;
   readonly dispatchIsCurrent?: () => boolean;
+  /** Settles a request whose responders the host checks; see `sendAction`. */
+  readonly responderAction?: true;
 };
 
 /**
@@ -931,6 +941,13 @@ export interface PendingChatAction {
    * second one (`existingApprovalActionId`).
    */
   readonly approvalId?: string;
+  /**
+   * For `requestAnswer`, `requestDecide` and `requestProvideSecret`, the
+   * request it settles, and for `requestInterruptNow` the request it
+   * hurries; absent for every other action. While a settling one is in flight or accepted, the request takes
+   * no second one (`existingRequestActionId`).
+   */
+  readonly requestId?: string;
   readonly messageId: string | null;
   readonly restore: ChatSendRestore | null;
   /**
@@ -1164,6 +1181,8 @@ export interface AcceptedChatAction {
   readonly interviewDeliveryRetry: InterviewDeliveryRetryIdentity | null;
   /** See {@link PendingChatAction.approvalId}. */
   readonly approvalId?: string;
+  /** See {@link PendingChatAction.requestId}. */
+  readonly requestId?: string;
   readonly messageId: string | null;
   readonly acceptedAt: number;
   /** Original Enter time, retained across acknowledgement. */
@@ -1612,6 +1631,12 @@ export interface ChatSessionState {
   readonly autoPermissionModeProtocolSupported: boolean | null;
   readonly ultracodeProtocolSupported: boolean;
   /**
+   * Whether THIS tab's line carries requests an agent raised
+   * (`chat.subscribe@1.54`). `false` until `open` and on any other status: it
+   * gates what this client sends (`requestAnswer`, `attention`).
+   */
+  readonly requestsProtocolSupported: boolean;
+  /**
    * Whether THIS tab's line lets an edit of a queued message carry the folders
    * it should run in (`chat.subscribe@1.47`). `null` until `open` and on any
    * other status, while the session cannot say. The picker stays read-only
@@ -1653,6 +1678,17 @@ export interface ChatSessionState {
   readonly pendingApprovals: ReadonlyArray<ChatApprovalState>;
   readonly pendingFileEditApprovals: ReadonlyArray<ChatFileEditApprovalState>;
   readonly pendingInterviews: ReadonlyArray<ChatPendingInterviewState>;
+  /**
+   * The chat's open requests, and the settled ones whose answer has not
+   * reached the agent yet (`chat.subscribe@1.54`). Empty on an older line.
+   */
+  readonly pendingRequests: ReadonlyArray<ChatRequest>;
+  /**
+   * Requests whose "Interrupt now" the host refused: there was no turn left to
+   * end. Only a refusal drops the button, so a reconnect that lost the
+   * interrupt's ack leaves it for another press.
+   */
+  readonly refusedInterruptRequestIds: ReadonlyArray<string>;
   readonly accumulatedFileChanges: ReadonlyArray<ChatAccumulatedFileChange>;
   /**
    * The transcript index and whichever bodies are hydrated, on the windowed
@@ -2487,6 +2523,37 @@ export interface ChatSessionState {
     reason: string,
     draftAnswers: ReadonlyArray<InterviewAnswer> | undefined,
   ) => string | null;
+  /**
+   * Answers a question an agent raised, or skips it with `null`. One answer
+   * per request; nothing is sent below `chat.subscribe@1.54`.
+   */
+  requestAnswer: (
+    requestId: string,
+    answers: ChatRequestSettlement["answers"] | null,
+  ) => string | null;
+  /**
+   * Decides a permission an agent raised; `note` rides a denial only. One
+   * decision per request, as `requestAnswer`.
+   */
+  decideRequest: (
+    requestId: string,
+    decision: RequestDecision,
+    note: string | null,
+  ) => string | null;
+  /**
+   * Saves the secret a request asked for, or skips it with `null`. One per
+   * request, as `requestAnswer`. The value rides the frame only: no state
+   * here keeps it.
+   */
+  provideRequestSecret: (
+    requestId: string,
+    value: string | null,
+  ) => string | null;
+  /**
+   * Ends the running turn so the agent takes a settled request's answer now.
+   * One in flight per request; the host rejects it when nothing runs.
+   */
+  interruptRequestNow: (requestId: string) => string | null;
   interviewDeliveryRetry: (
     identity: InterviewDeliveryRetryIdentity,
   ) => string | null;
@@ -2742,6 +2809,12 @@ export interface ChatSessionStoreHandle {
    */
   readonly setSurfaceVisibility: (surfaceId: string, visible: boolean) => void;
   readonly clearSurfaceVisibility: (surfaceId: string) => void;
+  /**
+   * Whether one surface shows this chat in a visible, focused window. The
+   * chat attends while ANY surface does; the host is told on each change and
+   * on each connection (`attention`, never below `chat.subscribe@1.54`).
+   */
+  readonly setSurfaceAttending: (surfaceId: string, attending: boolean) => void;
   readonly dispose: () => void;
 }
 
@@ -3315,7 +3388,10 @@ function rejectionSurfaces(input: {
       null ||
     // A steer refused for want of confirmation is asked about by the queue's
     // confirm dialog (`steerRestartRefusals`), not reported as a failure.
-    frame.code === QUEUE_STEER_RESTART_UNCONFIRMED_CODE
+    frame.code === QUEUE_STEER_RESTART_UNCONFIRMED_CODE ||
+    // An interrupt refused for want of a turn to end is no failure: the
+    // request's card drops its button.
+    pending?.action === "requestInterruptNow"
   ) {
     return {
       failedSendRestoration: state.failedSendRestoration,
@@ -3331,7 +3407,14 @@ function rejectionSurfaces(input: {
     displaced: state.failedSendRestoration !== null,
     account,
   };
-  const notice = rejectionNotice(noticeInput);
+  const notice: ChatErrorNotice = lostRequestRace(pending, frame.code)
+    ? {
+        code: "REQUEST_ALREADY_ANSWERED",
+        message: "This was already answered.",
+        severity: "info",
+        clientActionId: frame.clientActionId,
+      }
+    : rejectionNotice(noticeInput);
   if (isRemovedProfileRefusalCode(frame.code)) {
     input.lineBreakNotices.add(notice);
   }
@@ -3354,6 +3437,23 @@ function rejectionSurfaces(input: {
       rejectionLastCopySend(noticeInput),
     ),
   };
+}
+
+/**
+ * Whether a refused answer to a request lost the race to another window's or
+ * a teammate's. Nothing failed, so it is said calmly, with nothing to report,
+ * and the host's own warning for it is not shown.
+ */
+function lostRequestRace(
+  pending: PendingChatAction | null,
+  code: string | null,
+): boolean {
+  return (
+    (pending?.action === "requestAnswer" ||
+      pending?.action === "requestDecide" ||
+      pending?.action === "requestProvideSecret") &&
+    (code === "REQUEST_SETTLED" || code === "REQUEST_NOT_FOUND")
+  );
 }
 
 /**
@@ -3876,6 +3976,7 @@ function chatSlicesOf(state: ChatSessionState): ChatWholeSetSlices {
     pendingApprovals: state.pendingApprovals,
     pendingFileEditApprovals: state.pendingFileEditApprovals,
     pendingInterviews: state.pendingInterviews,
+    pendingRequests: state.pendingRequests,
     backgroundItems: state.backgroundItems,
     managedCommands: state.managedCommands,
   };
@@ -3985,6 +4086,10 @@ export function createChatSessionStoreWithNotificationDependencies(
   let recencyStamp = 0;
   let disposed = false;
   let streamClient: ChatStreamClientHandle | null = null;
+  // The surfaces attending this chat (`setSurfaceAttending`), and what this
+  // connection last sent: `null` until it sends one, so each connection is told.
+  const attendingSurfaces = new Set<string>();
+  let attendingSent: boolean | null = null;
   // Assigned synchronously inside the `create()` initializer below, where the
   // delta buffer lives; read by the handle's surface-visibility rollup.
   let flushLease: StreamFlushLease | null = null;
@@ -4265,6 +4370,39 @@ export function createChatSessionStoreWithNotificationDependencies(
     unconfirmedSendTimers.add(timer);
   };
 
+  const flushAttention = (get: () => ChatSessionState): void => {
+    const client = streamClient;
+    const attending = attendingSurfaces.size > 0;
+    if (
+      disposed ||
+      client === null ||
+      !get().requestsProtocolSupported ||
+      attendingSent === attending
+    ) {
+      return;
+    }
+    attendingSent = attending;
+    client.sendAction({
+      kind: "attention",
+      hasBinaryPayload: false,
+      epicId: options.epicId,
+      chatId: options.chatId,
+      attending,
+    });
+  };
+
+  const requestsSupportedOn = (status: StreamConnectionStatus): boolean =>
+    status === "open" && streamClient?.requestsProtocolSupported?.() === true;
+
+  // A new connection is told the current attention once it opens.
+  const noteAttentionConnection = (
+    status: StreamConnectionStatus,
+    get: () => ChatSessionState,
+  ): void => {
+    if (status === "open") flushAttention(get);
+    else attendingSent = null;
+  };
+
   const canSendAction = (get: () => ChatSessionState): boolean => {
     if (disposed) return false;
     if (streamClient === null) return false;
@@ -4272,8 +4410,18 @@ export function createChatSessionStoreWithNotificationDependencies(
     return state.connectionStatus === "open" && state.access?.canAct === true;
   };
 
+  // A question opened to members is answerable by a viewer who cannot
+  // otherwise act; the host checks the request's responders.
+  const canSendResponderAction = (get: () => ChatSessionState): boolean =>
+    !disposed && streamClient !== null && get().connectionStatus === "open";
+
+  const canSendInput = (input: SendActionInput): boolean =>
+    input.responderAction === true
+      ? canSendResponderAction(input.get)
+      : canSendAction(input.get);
+
   const sendAction = (input: SendActionInput): string | null => {
-    if (!canSendAction(input.get) || input.dispatchIsCurrent?.() === false)
+    if (!canSendInput(input) || input.dispatchIsCurrent?.() === false)
       return null;
     const client = streamClient;
     if (client === null) return null;
@@ -4898,6 +5046,8 @@ export function createChatSessionStoreWithNotificationDependencies(
     if (streamClient === null) return;
     const client = streamClient;
     streamClient = null;
+    // The replacement is a new connection, which must be told the attention.
+    attendingSent = null;
     if (notificationAttempt !== null) notificationAttempt.open = false;
     streamGuard.next();
     // A replaced client is a new connection - the old one's `closed` status
@@ -5050,7 +5200,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       // and a deferral resolves on the next range response that hydrates the
       // tail. On a live chat the streaming row IS the tail, so a catch-up
       // demotion of that row can re-open the deferral for one more answer;
-      // that is bounded by `MAX_PROVISIONAL_CATCH_UP_ROUNDS`, and the repair
+      // that is bounded by `MAX_PROVISIONAL_CATCH_UP_ROUNDS`, and the range
       // seat drains this buffer itself before it looks at the served body.
       if (deferredWindowedSnapshot !== null) return;
       const batch = bufferedDeltas;
@@ -7120,28 +7270,22 @@ export function createChatSessionStoreWithNotificationDependencies(
         markIsCurrent,
         deferred: deferredWindowedSnapshot !== null,
       });
-      if (repairsUnsoundBody) {
-        // Drain the coalescing buffer BEFORE seating, so the window this answer
-        // folds into is what the client has actually received rather than what
-        // the flush coordinator has got round to applying.
-        //
-        // Everywhere else the two can differ harmlessly, because the active
-        // arm keeps the held copy and the buffered delta lands on it a tick
-        // later. This path is the exception: it hands the served body the seat,
-        // and a delta still sitting in the buffer is then applied on top of a
-        // body the host had ALREADY applied it to - the same text twice. The
-        // mark cannot see that either, since it counts a write when the frame
-        // arrives and the buffer is exactly the gap between arriving and being
-        // applied.
-        //
-        // The deferred-snapshot state is excluded by the gate above rather than
-        // here: that is the one state `applyBufferedDeltas` refuses to drain in
-        // (there is no seated row for a delta to attach to yet, and forcing it
-        // would discard the batch), so taking the repair arm there would seat a
-        // served body with the buffer still full - the same double-apply by
-        // another route.
-        applyBufferedDeltas();
-      }
+      // Drain the coalescing buffer BEFORE seating, as the snapshot path does,
+      // so the window this answer folds into is what the client has actually
+      // received rather than what the flush coordinator has got round to
+      // applying. Any seat that hands the served body the row - the repair
+      // arm, or a held copy the served one is ahead of - would otherwise have
+      // a delta still in the buffer applied on top of a body the host had
+      // ALREADY applied it to: a block twice, and a `blocksVersion` ahead of
+      // the host's that refuses every later serve of the row. Drained first,
+      // a served body that covers the deltas ties the held copy, and an older
+      // one is behind it and kept out by the held-copy rules. The mark cannot
+      // see the gap either, since it counts a write when the frame arrives.
+      //
+      // `applyBufferedDeltas` holds the buffer while a snapshot is deferred,
+      // so the repair arm is gated off that state above: seating a served body
+      // with the buffer still full is the same double-apply by another route.
+      applyBufferedDeltas();
       const before = get().transcriptWindow;
       const activeTurnId = get().activeTurn?.turnId ?? null;
       const seated = applyRangeResponse(
@@ -7893,6 +8037,8 @@ export function createChatSessionStoreWithNotificationDependencies(
           // but a LATER re-upgrade must start from the same blank state a
           // fresh store does.
           accumulatedFileChangeCount: 0,
+          // A line below requests cannot answer one the newer line opened.
+          pendingRequests: [],
           coldRewrittenMessageIds: EMPTY_COLD_REWRITTEN_IDS,
           jumpTargetOrdinal: null,
           findReadOrdinal: null,
@@ -7968,8 +8114,11 @@ export function createChatSessionStoreWithNotificationDependencies(
      * submission the record states the refusal, with the text or the settings
      * it concerns, and may be gone by the time that notice lands. A send
      * refused for an evicted chat is stated by the rejection's own surfaces,
-     * and the notice would repeat it in the host's words. Asked at the ack,
-     * while the record and the pending action still answer for the id.
+     * and the notice would repeat it in the host's words. An interrupt is
+     * refused when there is nothing left to interrupt, which is no failure:
+     * its card drops the button and says nothing. An answer that lost a race
+     * is said calmly by the ack ({@link lostRequestRace}). Asked at the ack, while the
+     * record and the pending action still answer for the id.
      */
     const ackStatesItsRefusal = (frame: ChatActionAckFrame): boolean => {
       if (frame.status !== "rejected") return false;
@@ -7981,6 +8130,8 @@ export function createChatSessionStoreWithNotificationDependencies(
         return true;
       }
       const pending = pendingActionForId(get().pendingActions, clientActionId);
+      if (pending?.action === "requestInterruptNow") return true;
+      if (lostRequestRace(pending, frame.code)) return true;
       return pending?.action === "send" && isEvictedChatRefusal(frame.code);
     };
     const clearSuppressedNotices = (): void => {
@@ -9523,6 +9674,9 @@ export function createChatSessionStoreWithNotificationDependencies(
           personWrite: personWriteOf(frame.snapshot),
           ...poolSnapshotProof(snapshotAccepted),
           transcriptDerived: frame.snapshot.derived,
+          // Seated at arrival on both paths: a card reads its block from the
+          // transcript, so an entry ahead of its row draws nothing.
+          pendingRequests: frame.snapshot.pendingRequests,
           accumulatedFileChangeCount: frame.snapshot.accumulatedFileChangeCount,
           // A rebase replaces the coordinate space, so a pending "this row was
           // rewritten while cold" note is about rows that no longer exist under
@@ -10302,6 +10456,10 @@ export function createChatSessionStoreWithNotificationDependencies(
               connectionEpoch,
             ),
             unconfirmedSendActionIds: nextUnconfirmedSends,
+            refusedInterruptRequestIds: refusedInterruptsAfterRejection(
+              state.refusedInterruptRequestIds,
+              pending,
+            ),
             evictedSendRefusal:
               pending?.action === "send" && isEvictedChatRefusal(frame.code)
                 ? { clientActionId: frame.clientActionId }
@@ -10871,6 +11029,31 @@ export function createChatSessionStoreWithNotificationDependencies(
           ),
         }));
       },
+      onRequestFrame: (frame) => {
+        if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
+          return;
+        }
+        set((state) => {
+          if (frame.kind === "requestClosed") {
+            return {
+              pendingRequests: state.pendingRequests.filter(
+                (request) => request.id !== frame.requestId,
+              ),
+            };
+          }
+          const next = frame.request;
+          return {
+            pendingRequests: state.pendingRequests.some(
+              (request) => request.id === next.id,
+            )
+              ? state.pendingRequests.map((request) =>
+                  request.id === next.id ? next : request,
+                )
+              : [...state.pendingRequests, next],
+          };
+        });
+        commitWholeSetSliceBudget();
+      },
       onFileEditApprovalRequested: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
@@ -11395,6 +11578,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             ultracodeProtocolSupported:
               status === "open" &&
               streamClient?.ultracodeProtocolSupported?.() === true,
+            requestsProtocolSupported: requestsSupportedOn(status),
             queuedWorktreeIntentProtocolSupported:
               status === "open"
                 ? (streamClient?.queuedWorktreeIntentProtocolSupported?.() ??
@@ -11411,6 +11595,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             preSnapshotRetries: resolvePreSnapshotRetries(),
           };
         });
+        noteAttentionConnection(status, get);
         if (
           isUnauthorizedClose(status, reason) &&
           options.onAuthError !== null
@@ -11565,6 +11750,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         onPersonWriteChanged: guarded(callbacks.onPersonWriteChanged),
         onPortForwardsChanged: guarded(callbacks.onPortForwardsChanged),
         onThinkingTokens: guarded(callbacks.onThinkingTokens),
+        onRequestFrame: guarded(callbacks.onRequestFrame),
         // Guarded like every frame above rather than passed through: whatever
         // binds these must not apply a hydration response from a stream
         // generation this store has already replaced.
@@ -11698,6 +11884,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         interviewDeliveryRetryProtocolSupported: false,
         autoPermissionModeProtocolSupported: null,
         ultracodeProtocolSupported: false,
+        requestsProtocolSupported: false,
         queuedWorktreeIntentProtocolSupported: null,
         queuePauseReasonProtocolSupported: null,
         managedCommandsOpenOnly: null,
@@ -11826,6 +12013,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       // decides alone rather than the mode being vetoed before a handshake.
       autoPermissionModeProtocolSupported: null,
       ultracodeProtocolSupported: false,
+      requestsProtocolSupported: false,
       queuedWorktreeIntentProtocolSupported: null,
       queuePauseReasonProtocolSupported: null,
       managedCommandsOpenOnly: null,
@@ -11843,6 +12031,8 @@ export function createChatSessionStoreWithNotificationDependencies(
       pendingApprovals: [],
       pendingFileEditApprovals: [],
       pendingInterviews: [],
+      pendingRequests: [],
+      refusedInterruptRequestIds: [],
       accumulatedFileChanges: [],
       transcriptWindow: emptyTranscriptWindow(),
       transcriptDerived: null,
@@ -13306,6 +13496,103 @@ export function createChatSessionStoreWithNotificationDependencies(
         });
         return sentClientActionId;
       },
+      requestAnswer: (requestId, answers) => {
+        if (!get().requestsProtocolSupported) return null;
+        const existing = existingRequestActionId(get(), requestId);
+        if (existing !== null) return existing;
+        const clientActionId = uuidv4();
+        return sendAction({
+          set,
+          get,
+          frame: {
+            kind: "requestAnswer",
+            hasBinaryPayload: false,
+            epicId: options.epicId,
+            chatId: options.chatId,
+            clientActionId,
+            requestId,
+            answers: answers === null ? null : [...answers],
+          },
+          pending: {
+            ...basicPending(clientActionId, "requestAnswer"),
+            requestId,
+          },
+          pendingUserMessage: null,
+          responderAction: true,
+        });
+      },
+      decideRequest: (requestId, decision, note) => {
+        if (!get().requestsProtocolSupported) return null;
+        const existing = existingRequestActionId(get(), requestId);
+        if (existing !== null) return existing;
+        const clientActionId = uuidv4();
+        return sendAction({
+          set,
+          get,
+          frame: {
+            kind: "requestDecide",
+            hasBinaryPayload: false,
+            epicId: options.epicId,
+            chatId: options.chatId,
+            clientActionId,
+            requestId,
+            decision,
+            note,
+          },
+          pending: {
+            ...basicPending(clientActionId, "requestDecide"),
+            requestId,
+          },
+          pendingUserMessage: null,
+        });
+      },
+      provideRequestSecret: (requestId, value) => {
+        if (!get().requestsProtocolSupported) return null;
+        const existing = existingRequestActionId(get(), requestId);
+        if (existing !== null) return existing;
+        const clientActionId = uuidv4();
+        return sendAction({
+          set,
+          get,
+          frame: {
+            kind: "requestProvideSecret",
+            hasBinaryPayload: false,
+            epicId: options.epicId,
+            chatId: options.chatId,
+            clientActionId,
+            requestId,
+            value,
+          },
+          pending: {
+            ...basicPending(clientActionId, "requestProvideSecret"),
+            requestId,
+          },
+          pendingUserMessage: null,
+        });
+      },
+      interruptRequestNow: (requestId) => {
+        if (!get().requestsProtocolSupported) return null;
+        const existing = pendingRequestInterruptId(get(), requestId);
+        if (existing !== null) return existing;
+        const clientActionId = uuidv4();
+        return sendAction({
+          set,
+          get,
+          frame: {
+            kind: "requestInterruptNow",
+            hasBinaryPayload: false,
+            epicId: options.epicId,
+            chatId: options.chatId,
+            clientActionId,
+            requestId,
+          },
+          pending: {
+            ...basicPending(clientActionId, "requestInterruptNow"),
+            requestId,
+          },
+          pendingUserMessage: null,
+        });
+      },
       interviewSkip: (blockId, reason, draftAnswers) => {
         const existing = existingInterviewActionId(get(), blockId);
         if (existing !== null) return existing;
@@ -13812,6 +14099,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           interviewDeliveryRetryProtocolSupported: false,
           autoPermissionModeProtocolSupported: null,
           ultracodeProtocolSupported: false,
+          requestsProtocolSupported: false,
           queuedWorktreeIntentProtocolSupported: null,
           queuePauseReasonProtocolSupported: null,
           managedCommandsOpenOnly: null,
@@ -13964,6 +14252,11 @@ export function createChatSessionStoreWithNotificationDependencies(
       if (surfaceVisibility.get(surfaceId) === visible) return;
       surfaceVisibility.set(surfaceId, visible);
       pushSurfaceVisibility();
+    },
+    setSurfaceAttending: (surfaceId, attending) => {
+      if (attending) attendingSurfaces.add(surfaceId);
+      else attendingSurfaces.delete(surfaceId);
+      flushAttention(store.getState);
     },
     clearSurfaceVisibility: (surfaceId) => {
       if (!surfaceVisibility.delete(surfaceId)) return;
@@ -14628,6 +14921,17 @@ function restoredSendOwnership(
   };
 }
 
+/** A refused interrupt is recorded against its request; nothing else is. */
+function refusedInterruptsAfterRejection(
+  refused: ReadonlyArray<string>,
+  pending: PendingChatAction | null,
+): ReadonlyArray<string> {
+  return pending?.action === "requestInterruptNow" &&
+    pending.requestId !== undefined
+    ? [...refused, pending.requestId]
+    : refused;
+}
+
 /** Cancel success or a terminal send refusal discharges only its own Stop. */
 function heldStopAfterActionAck(
   state: ChatSessionState,
@@ -15210,6 +15514,39 @@ function existingApprovalActionId(
     ...Object.values(state.pendingActions),
     ...Object.values(state.acceptedActions),
   ].find((candidate) => candidate.approvalId === approvalId);
+  return action?.clientActionId ?? null;
+}
+
+/**
+ * The client action id of an in-flight or accepted answer or decision to
+ * `requestId`, or null: the one settlement that request takes. A card reads it
+ * as its busy gate.
+ */
+export function existingRequestActionId(
+  state: Pick<ChatSessionState, "pendingActions" | "acceptedActions">,
+  requestId: string,
+): string | null {
+  const action = [
+    ...Object.values(state.pendingActions),
+    ...Object.values(state.acceptedActions),
+  ].find(
+    (candidate) =>
+      candidate.requestId === requestId &&
+      candidate.action !== "requestInterruptNow",
+  );
+  return action?.clientActionId ?? null;
+}
+
+/** The client action id of an interrupt for `requestId` still in flight. */
+export function pendingRequestInterruptId(
+  state: Pick<ChatSessionState, "pendingActions">,
+  requestId: string,
+): string | null {
+  const action = Object.values(state.pendingActions).find(
+    (candidate) =>
+      candidate.requestId === requestId &&
+      candidate.action === "requestInterruptNow",
+  );
   return action?.clientActionId ?? null;
 }
 

@@ -104,6 +104,7 @@ function sendSnapshot(callbacks: ChatStreamCallbacks): void {
     epicId: EPIC_ID,
     chatId: CHAT_ID,
     snapshot: {
+      pendingRequests: [],
       chat: {
         id: CHAT_ID,
         parentId: null,

@@ -6,6 +6,16 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { createMemoryHistory } from "@tanstack/react-router";
+import { routerAdapterFor } from "@/lib/keybindings/router-adapter";
+import { useTabRecoveryHistory } from "@/lib/tab-recovery/history";
+import { reopenClosedTab } from "@/lib/tab-recovery/reopen";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
+import {
+  resetTabsStoreForTest,
+  seedActiveEpicTabInTabsStore,
+} from "@/stores/tabs/test-support/tabs-store-fixtures";
 import { useGuestFramePressRelay } from "@/hooks/ui/use-guest-frame-press-relay";
 import {
   act,
@@ -298,15 +308,22 @@ function commentHostClient(): HostClient<HostRpcRegistry> {
   return client;
 }
 
-function commentTile(onDownload: () => void) {
+const DRAFT_TILE = "00000000-0000-4000-8000-000000000001";
+
+function commentTile(
+  onDownload: () => void,
+  draftOwner: string,
+  viewTabId: string,
+) {
   return (
     <Providers>
       <HtmlArtifactCommentSurface
+        draftOwner={draftOwner}
         epicId="epic-1"
         artifactId="html-1"
         artifactTitle="Site"
         hostId="host-1"
-        viewTabId="tab-1"
+        viewTabId={viewTabId}
         source={sourceNamed("html-1")}
         caption={null}
         height={null}
@@ -358,6 +375,23 @@ function markReady(): void {
   });
 }
 
+function guestPicker(hit: CanvasElement | null): () => Promise<void> {
+  const bridge = realBridge();
+  frames.bridge = bridge;
+  const listeners = new Set<(activity: CanvasPageActivity) => void>();
+  vi.spyOn(bridge, "onPageActivity").mockImplementation((listener) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  });
+  vi.spyOn(bridge, "describeElement").mockResolvedValue(null);
+  vi.spyOn(bridge, "hitTest").mockResolvedValue(hit);
+  return () =>
+    act(async () => {
+      for (const listener of listeners) listener({ kind: "pick", x: 5, y: 6 });
+      await settle();
+    });
+}
+
 function overlays(): number {
   return document.querySelectorAll("[data-canvas-selection-overlay]").length;
 }
@@ -365,7 +399,7 @@ function overlays(): number {
 describe("an expanded html artifact keeps the controls its tile passed in", () => {
   it("lets the reader switch versions from the version picker, whose menu opens inside the raised surface", async () => {
     const user = userEvent.setup();
-    render(commentTile(vi.fn()));
+    render(commentTile(vi.fn(), DRAFT_TILE, "tab-1"));
     const dialog = expand();
 
     await user.click(
@@ -387,7 +421,7 @@ describe("an expanded html artifact keeps the controls its tile passed in", () =
 
   it("runs the caller's rows in More actions from the expanded surface", () => {
     const download = vi.fn();
-    render(commentTile(download));
+    render(commentTile(download, DRAFT_TILE, "tab-1"));
     const dialog = expand();
 
     fireEvent.pointerDown(
@@ -407,7 +441,7 @@ describe("an expanded html artifact is the same surface the tile rendered", () =
     const bridge = realBridge();
     frames.bridge = bridge;
     const setMode = vi.spyOn(bridge, "setMode");
-    render(commentTile(vi.fn()));
+    render(commentTile(vi.fn(), DRAFT_TILE, "tab-1"));
     const dialog = expand();
     markReady();
 
@@ -425,7 +459,7 @@ describe("an expanded html artifact is the same surface the tile rendered", () =
     const bridge = realBridge();
     frames.bridge = bridge;
     const setMode = vi.spyOn(bridge, "setMode");
-    render(commentTile(vi.fn()));
+    render(commentTile(vi.fn(), DRAFT_TILE, "tab-1"));
     const pressed = (scope: HTMLElement): string | null =>
       within(scope)
         .getByRole("button", { name: "Comments" })
@@ -448,6 +482,98 @@ describe("an expanded html artifact is the same surface the tile rendered", () =
     expect(setMode).toHaveBeenLastCalledWith("edit");
     expect(frames.mounts).toBe(1);
   });
+});
+
+it("reopens a closed task's HTML tile and starts a fresh comment without asking to discard its old draft", async () => {
+  const previousCanvas = useEpicCanvasStore.getState();
+  const previousHistory = useTabRecoveryHistory.getState();
+  onTestFinished(() => {
+    resetTabsStoreForTest();
+    useEpicCanvasStore.setState(previousCanvas, true);
+    useTabRecoveryHistory.setState(previousHistory, true);
+  });
+  useTabRecoveryHistory.setState({ entries: [], ready: true });
+  const canvas = useEpicCanvasStore.getState();
+  const tabId = canvas.openEpicTab("epic-1", "Task");
+  const tile = {
+    type: "html",
+    id: "html-1",
+    instanceId: "html-tile",
+    name: "Site",
+    hostId: "host-1",
+  } as const;
+  canvas.openTileInTab(tabId, tile);
+  seedActiveEpicTabInTabsStore(tabId);
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  const renderTile = (instanceId: string, marker: number) => {
+    const pick = guestPicker(
+      canvasElement({ tid: `element-${marker}`, marker }),
+    );
+    const view = render(commentTile(vi.fn(), instanceId, tabId));
+    markReady();
+    fireEvent.click(screen.getByRole("button", { name: "Comments" }));
+    return { view, pick };
+  };
+  const first = renderTile(tile.instanceId, 1);
+  await first.pick();
+  typeIntoEditor(composerEditorAt(0), "draft from the closed task");
+  const oldDraft = useAnchoredDraftStore.getState().byEpicId["epic-1"];
+  expect(oldDraft?.content).toBeDefined();
+
+  act(() => {
+    expect(
+      tabCommandCoordinator.closeRefAfterConfirmed({ kind: "epic", id: tabId }),
+    ).toBe(true);
+  });
+  first.view.unmount();
+  const draftAfterClose = useAnchoredDraftStore.getState().byEpicId["epic-1"];
+  await act(() =>
+    reopenClosedTab(
+      routerAdapterFor({
+        state: { location: { pathname: "/" } },
+        history: createMemoryHistory(),
+        navigate: vi.fn(),
+      }),
+    ),
+  );
+  const restoredTile =
+    useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
+      tile.instanceId
+    ];
+  if (!restoredTile)
+    throw new Error("tab recovery did not reopen the HTML tile");
+  const reopened = renderTile(restoredTile.instanceId, 2);
+  expect(screen.queryByRole("dialog", { name: "New comment" })).toBeNull();
+  await reopened.pick();
+
+  expect(confirm).not.toHaveBeenCalled();
+  expect(draftAfterClose).toBeUndefined();
+  expect(composerEditorAt(0).getText()).toBe("");
+  expect(useAnchoredDraftStore.getState().byEpicId["epic-1"]?.draftId).not.toBe(
+    oldDraft?.draftId,
+  );
+});
+
+it("restores the typed comment when the same HTML tile remounts in the open task", async () => {
+  const previousCanvas = useEpicCanvasStore.getState();
+  onTestFinished(() => {
+    useEpicCanvasStore.setState(previousCanvas, true);
+  });
+  const tabId = previousCanvas.openEpicTab("epic-1", "Task");
+  const pick = guestPicker(canvasElement({ tid: "heading", marker: 1 }));
+  const tile = () => commentTile(vi.fn(), DRAFT_TILE, tabId);
+  const first = render(tile());
+  markReady();
+  fireEvent.click(screen.getByRole("button", { name: "Comments" }));
+  await pick();
+  typeIntoEditor(composerEditorAt(0), "keep this HTML comment");
+
+  first.unmount();
+  expect(screen.queryByRole("dialog", { name: "New comment" })).toBeNull();
+  render(tile());
+
+  expect(screen.getByRole("dialog", { name: "New comment" })).toBeTruthy();
+  expect(composerEditorAt(0).getText()).toBe("keep this HTML comment");
 });
 
 describe("expanding does not become a way around a gate", () => {
@@ -524,12 +650,8 @@ describe("one expansion at a time", () => {
   });
 });
 
-const DRAFT_TILE = "00000000-0000-4000-8000-000000000001";
-
-/** The selection provider owns the draft under a generated id; pin it. */
 function startDraft(): void {
-  vi.spyOn(crypto, "randomUUID").mockReturnValue(DRAFT_TILE);
-  render(commentTile(vi.fn()));
+  render(commentTile(vi.fn(), DRAFT_TILE, "tab-1"));
 }
 
 function openDraft(): void {
@@ -614,13 +736,12 @@ describe("the comment draft of an expanded html artifact", () => {
     function paneTile(focused: boolean) {
       return (
         <SurfacePresentationBoundary visible focused={focused}>
-          {commentTile(vi.fn())}
+          {commentTile(vi.fn(), DRAFT_TILE, "tab-1")}
         </SurfacePresentationBoundary>
       );
     }
 
     it("conceals the raised draft and blurs its editor, keeping what was typed, and gives it back with the pane", () => {
-      vi.spyOn(crypto, "randomUUID").mockReturnValue(DRAFT_TILE);
       const view = render(paneTile(true));
       expand();
       openDraft();
@@ -680,17 +801,17 @@ describe("the comment draft of an expanded html artifact", () => {
 });
 
 describe("Escape in a pane that holds two cards", () => {
-  const SECOND_DRAFT_TILE = "00000000-0000-4000-8000-000000000002";
-
-  function card(artifactId: string, title: string): ReactNode {
+  function card(title: string, commentCardId: string): ReactNode {
     return (
       <HtmlArtifactCommentSurface
+        draftOwner={DRAFT_TILE}
+        commentCardId={commentCardId}
         epicId="epic-1"
-        artifactId={artifactId}
+        artifactId="html-a"
         artifactTitle={title}
         hostId="host-1"
         viewTabId="tab-1"
-        source={sourceNamed(artifactId)}
+        source={sourceNamed("html-a")}
         caption={null}
         height={null}
         className="h-full w-full"
@@ -708,39 +829,39 @@ describe("Escape in a pane that holds two cards", () => {
     return (
       <Providers>
         <SurfacePresentationBoundary visible focused>
-          {card("html-a", "First")}
-          {withSecond ? card("html-b", "Second") : null}
+          {card("First", "call-a")}
+          {withSecond ? card("Second", "call-b") : null}
         </SurfacePresentationBoundary>
       </Providers>
     );
   }
 
-  /** First mounts with a real draft owner; the second pins its own. */
-  function mountBoth() {
-    const view = render(pane(false));
-    vi.spyOn(crypto, "randomUUID").mockReturnValue(SECOND_DRAFT_TILE);
-    view.rerender(pane(true));
-    return view;
-  }
-
-  it("goes to a later raised card's dirty draft, asking to discard it, though an earlier card shares its pane", () => {
+  it("goes to a later raised card's dirty draft, asking to discard it, though an earlier card shows the same artifact in the same chat tile", async () => {
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-    mountBoth();
+    const pick = guestPicker(canvasElement({ tid: "second-el", marker: 2 }));
+    render(pane(true));
     const [, secondExpand] = screen.getAllByRole("button", { name: "Expand" });
     fireEvent.click(secondExpand);
-    act(() =>
-      useAnchoredDraftStore.getState().setDraft("epic-1", {
-        draftId: "draft-b",
-        tileId: SECOND_DRAFT_TILE,
-        artifactId: "html-b",
-        artifactType: "html",
-        anchor: { kind: "artifact" },
-        quotedText: "",
-        rect: { x: 10, y: 10, width: 100, height: 20 },
-        selection: null,
-        retargeted: false,
-      }),
+    fireEvent.click(
+      within(screen.getByRole("dialog", { name: "Second" })).getByRole(
+        "button",
+        { name: "Comments" },
+      ),
     );
+    markReady();
+    await pick();
+    expect(useAnchoredDraftStore.getState().byEpicId["epic-1"]).toMatchObject({
+      tileId: DRAFT_TILE,
+      commentCardId: "call-b",
+    });
+    const drafts = screen.getAllByRole("dialog", {
+      name: "New comment",
+      hidden: true,
+    });
+    expect(drafts).toHaveLength(1);
+    expect(
+      screen.getByRole("dialog", { name: "Second" }).contains(drafts[0]),
+    ).toBe(true);
     typeIntoEditor(composerEditorAt(0), "unsent words");
     const escape = new KeyboardEvent("keydown", {
       key: "Escape",
@@ -757,13 +878,13 @@ describe("Escape in a pane that holds two cards", () => {
 
   it("goes to a lone raised card's dirty draft, asking to discard it", () => {
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-    vi.spyOn(crypto, "randomUUID").mockReturnValue(SECOND_DRAFT_TILE);
     render(pane(false));
     fireEvent.click(screen.getByRole("button", { name: "Expand" }));
     act(() =>
       useAnchoredDraftStore.getState().setDraft("epic-1", {
         draftId: "draft-a",
-        tileId: SECOND_DRAFT_TILE,
+        tileId: DRAFT_TILE,
+        commentCardId: "call-a",
         artifactId: "html-a",
         artifactType: "html",
         anchor: { kind: "artifact" },
@@ -806,6 +927,7 @@ describe("the comment draft of a card that comments only while raised", () => {
         <SurfacePresentationBoundary visible focused>
           <div data-message-id="m-1" data-row-key="row-1">
             <HtmlArtifactCommentSurface
+              draftOwner={DRAFT_TILE}
               epicId="epic-1"
               artifactId="html-1"
               artifactTitle="Site"
@@ -843,7 +965,6 @@ describe("the comment draft of a card that comments only while raised", () => {
   it("stays mounted with its text, concealed and out of the way, when a blocker lowers the card, and returns when the card is raised again", () => {
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     onApprove.mockClear();
-    vi.spyOn(crypto, "randomUUID").mockReturnValue(DRAFT_TILE);
     render(transcriptCard());
     fireEvent.click(within(expand()).getByRole("button", { name: "Comments" }));
     openDraft();
@@ -889,6 +1010,7 @@ describe("a first comment whose stamp moves the artifact past the page on show",
     return (
       <Providers>
         <HtmlArtifactCommentSurface
+          draftOwner={DRAFT_TILE}
           epicId="epic-1"
           artifactId="html-1"
           artifactTitle="Site"
@@ -917,7 +1039,6 @@ describe("a first comment whose stamp moves the artifact past the page on show",
     recordNegotiatedHostManifest("host-1", {
       "epic.createCommentThread": { major: 1, minor: 2 },
     });
-    vi.spyOn(crypto, "randomUUID").mockReturnValue(DRAFT_TILE);
     const view = render(raisedCard(true));
     fireEvent.click(within(expand()).getByRole("button", { name: "Comments" }));
     markReady();
@@ -992,9 +1113,14 @@ describe("a card whose draft a blocker has parked", () => {
   const DISCARD_QUESTION =
     "Discard this comment draft? Unsaved text will be lost.";
 
-  function card(artifactId: string, title: string): ReactNode {
+  function card(
+    artifactId: string,
+    title: string,
+    draftOwner: string,
+  ): ReactNode {
     return (
       <HtmlArtifactCommentSurface
+        draftOwner={draftOwner}
         epicId="epic-1"
         artifactId={artifactId}
         artifactTitle={title}
@@ -1018,7 +1144,7 @@ describe("a card whose draft a blocker has parked", () => {
     return (
       <Providers>
         <SurfacePresentationBoundary visible focused>
-          {card("html-a", "First")}
+          {card("html-a", "First", FIRST_TILE)}
           {second}
         </SurfacePresentationBoundary>
       </Providers>
@@ -1027,17 +1153,7 @@ describe("a card whose draft a blocker has parked", () => {
 
   /** The first card raised with Comments on, beside `second`. */
   function raiseFirstCard(second: ReactNode): void {
-    const randomUUID = vi.spyOn(crypto, "randomUUID");
-    randomUUID.mockReturnValue(FIRST_TILE);
-    const view = render(
-      <Providers>
-        <SurfacePresentationBoundary visible focused>
-          {card("html-a", "First")}
-        </SurfacePresentationBoundary>
-      </Providers>,
-    );
-    randomUUID.mockReturnValue(SECOND_TILE);
-    view.rerender(pane(second));
+    render(pane(second));
     const [firstExpand] = screen.getAllByRole("button", { name: "Expand" });
     fireEvent.click(firstExpand);
     fireEvent.click(
@@ -1118,7 +1234,10 @@ describe("a card whose draft a blocker has parked", () => {
   describe("a second card starting a comment while the first card's draft is parked", () => {
     it("asks before dropping the parked draft's text, and keeps the draft and its text when the reader says no", async () => {
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-      parkFirstCardsDraft("unsent words", card("html-b", "Second"));
+      parkFirstCardsDraft(
+        "unsent words",
+        card("html-b", "Second", SECOND_TILE),
+      );
       const editor = composerEditorAt(0);
 
       await startSecondCardsComment();
@@ -1131,7 +1250,10 @@ describe("a card whose draft a blocker has parked", () => {
 
     it("opens the second card's draft in its place when the reader agrees to discard", async () => {
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
-      parkFirstCardsDraft("unsent words", card("html-b", "Second"));
+      parkFirstCardsDraft(
+        "unsent words",
+        card("html-b", "Second", SECOND_TILE),
+      );
 
       await startSecondCardsComment();
 
@@ -1146,7 +1268,7 @@ describe("a card whose draft a blocker has parked", () => {
 
     it("replaces an empty parked draft without asking", async () => {
       const confirm = vi.spyOn(window, "confirm");
-      parkFirstCardsDraft(null, card("html-b", "Second"));
+      parkFirstCardsDraft(null, card("html-b", "Second", SECOND_TILE));
 
       await startSecondCardsComment();
 
@@ -1188,16 +1310,6 @@ describe("a card whose draft a blocker has parked", () => {
   }
 
   describe("a press and a pick in a frame over a dirty draft", () => {
-    function guestPick(
-      listeners: ((activity: CanvasPageActivity) => void)[],
-    ): Promise<void> {
-      return act(async () => {
-        for (const listener of listeners)
-          listener({ kind: "pick", x: 5, y: 6 });
-        await settle();
-      });
-    }
-
     function frameElement(): HTMLIFrameElement {
       const frame = document.querySelector("iframe");
       if (frame === null) throw new Error("no frame element");
@@ -1208,19 +1320,11 @@ describe("a card whose draft a blocker has parked", () => {
       text: string | null,
       hit: CanvasElement | null,
     ) {
-      const bridge = realBridge();
-      frames.bridge = bridge;
-      const listeners: ((activity: CanvasPageActivity) => void)[] = [];
-      vi.spyOn(bridge, "onPageActivity").mockImplementation((listener) => {
-        listeners.push(listener);
-        return () => undefined;
-      });
-      vi.spyOn(bridge, "describeElement").mockResolvedValue(null);
-      vi.spyOn(bridge, "hitTest").mockResolvedValue(hit);
+      const pick = guestPicker(hit);
       openFirstElementDraft(text, null);
       markReady();
       await settle();
-      return listeners;
+      return pick;
     }
 
     /** The press as the relay delivers it: focus moved into the frame. */
@@ -1234,7 +1338,7 @@ describe("a card whose draft a blocker has parked", () => {
 
     it("marks the frame as a comment opener while comments are on, so its press asks nothing and its pick asks once, each pick again", async () => {
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-      const listeners = await raiseWithDraft(
+      const pick = await raiseWithDraft(
         "unsent words",
         canvasElement({ tid: "y-el", marker: 2 }),
       );
@@ -1245,14 +1349,14 @@ describe("a card whose draft a blocker has parked", () => {
       expect(confirm).not.toHaveBeenCalled();
       expect(openDraftId()).toBe("draft-x");
 
-      await guestPick(listeners);
+      await pick();
 
       expect(confirm).toHaveBeenCalledExactlyOnceWith(DISCARD_QUESTION);
       expect(openDraftId()).toBe("draft-x");
       expect(composerEditorAt(0).getText()).toBe("unsent words");
 
       // The frame still has focus: this pick reaches the parent as no press.
-      await guestPick(listeners);
+      await pick();
 
       expect(confirm).toHaveBeenCalledTimes(2);
       expect(openDraftId()).toBe("draft-x");
@@ -1261,10 +1365,10 @@ describe("a card whose draft a blocker has parked", () => {
 
     it("leaves the draft and its text open when the press's pick resolves to nothing", async () => {
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-      const listeners = await raiseWithDraft("unsent words", null);
+      const pick = await raiseWithDraft("unsent words", null);
 
       pressInFrame();
-      await guestPick(listeners);
+      await pick();
 
       expect(confirm).not.toHaveBeenCalled();
       expect(openDraftId()).toBe("draft-x");
@@ -1273,10 +1377,10 @@ describe("a card whose draft a blocker has parked", () => {
 
     it("leaves even an empty draft open when the press's pick resolves to nothing", async () => {
       const confirm = vi.spyOn(window, "confirm");
-      const listeners = await raiseWithDraft(null, null);
+      const pick = await raiseWithDraft(null, null);
 
       pressInFrame();
-      await guestPick(listeners);
+      await pick();
 
       expect(confirm).not.toHaveBeenCalled();
       expect(openDraftId()).toBe("draft-x");
@@ -1284,7 +1388,6 @@ describe("a card whose draft a blocker has parked", () => {
 
     it("still asks about a press on the frame when only the guest's own document carries the mark", () => {
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-      vi.spyOn(crypto, "randomUUID").mockReturnValue(FIRST_TILE);
       render(pane(null));
       fireEvent.click(screen.getByRole("button", { name: "Expand" }));
       const frame = frameElement();
@@ -1459,6 +1562,7 @@ describe("a card whose draft a blocker has parked", () => {
     function canvasProvider(): ReactNode {
       return (
         <CanvasSelectionProvider
+          draftOwner={SECOND_TILE}
           epicId="epic-1"
           artifactId="canvas-1"
           artifactTitle="Board"

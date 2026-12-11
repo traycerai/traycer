@@ -1,15 +1,19 @@
 import {
+  ArrowUp,
   Check,
   ChevronDown,
   ChevronUp,
   Copy,
   ImagePlus,
+  Info,
   MoreHorizontal,
   Pencil,
   SendHorizontal,
   Trash2,
   X,
 } from "lucide-react";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { useSampledNow } from "@/lib/relative-time";
 import { CourierQuoteStrip } from "@/components/courier/courier-quote-strip";
 import {
   COURIER_PERSON_REPLY_AUTHOR,
@@ -141,6 +145,17 @@ import {
   ReplyExpectedNote,
 } from "./segments/reply-expected";
 import { SegmentCard } from "./segments/segment-card";
+import { InterviewMarkdown } from "./segments/interview-visuals";
+import { OutcomeLine } from "./segments/request-shell";
+import { outcomeLook } from "./segments/request-look";
+import {
+  requestIdOfAnswerMessage,
+  useRecordedRequest,
+  type RecordedRequest,
+} from "./segments/use-request-session";
+import { requestDayWord } from "./segments/request-answer-links";
+import { settledAnswerLines } from "./segments/request-question-values";
+import { useRequestJump } from "./use-open-chat-requests";
 import { useTombstonedProfileLabel } from "./use-tombstoned-profile-label";
 import { AccentDot } from "@/components/providers/accent-dot";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
@@ -256,6 +271,18 @@ export function UserMessageBody({
     );
   }
 
+  if (message.agentSenderInfo?.agentId === TRAYCER_SYSTEM_SENDER_AGENT_ID) {
+    const answeredRequestId = requestIdOfAnswerMessage(message.id);
+    return answeredRequestId === null ? (
+      <TraycerNoticeLine
+        messageText={message.content}
+        sentAt={message.sentAt ?? message.createdAt}
+      />
+    ) : (
+      <RequestAnswerBubble requestId={answeredRequestId} />
+    );
+  }
+
   if (message.agentSenderInfo !== null) {
     return (
       <>
@@ -277,6 +304,154 @@ export function UserMessageBody({
   }
 
   return <UserMessageDisplayView message={message} actions={actions} />;
+}
+
+/**
+ * The message Traycer sent the agent with a person's answer to one of its
+ * requests, drawn as the person's own message: a link up to the request, then
+ * the answer in the person's words, never the words written for the agent.
+ * Until the asking block is loaded it names only that it answers an earlier
+ * request.
+ */
+function RequestAnswerBubble(props: { readonly requestId: string }): ReactNode {
+  const recorded = useRecordedRequest(props.requestId);
+  const courierSkin = useCourierSkin();
+  const jump = useRequestJump();
+  const now = useSampledNow();
+  return (
+    <div
+      className="flex w-full min-w-0 flex-col items-end"
+      data-user-message-display=""
+      data-request-answer=""
+    >
+      <div className={userBubbleFrameClass(courierSkin, false)}>
+        <UserMessageBubble>
+          {recorded === null ? (
+            <p className="m-0 text-ui-xs text-muted-foreground">
+              Your answer to an earlier request
+            </p>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => jump(recorded.blockId)}
+                className="mb-1.5 flex w-full items-center gap-1.5 rounded-sm border-b border-foreground/15 pb-1.5 text-left text-ui-xs text-muted-foreground outline-none pointer-fine:hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/40"
+              >
+                <ArrowUp className="size-3 shrink-0" aria-hidden />
+                {`${ANSWER_KIND_LABEL[recorded.kind]} from ${requestDayWord(recorded.askedAt, now)}`}
+              </button>
+              <RequestAnswerWords recorded={recorded} />
+            </>
+          )}
+        </UserMessageBubble>
+      </div>
+    </div>
+  );
+}
+
+const ANSWER_KIND_LABEL: Record<RecordedRequest["kind"], string> = {
+  question: "Question",
+  permission: "Permission",
+  secret: "Secret",
+};
+
+/** A name or command inside the person's answer, set apart in mono. */
+function AnswerChip(props: { readonly children: string }): ReactNode {
+  return (
+    <span className="rounded-sm bg-foreground/8 px-1.5 py-px font-mono text-code-sm [overflow-wrap:anywhere]">
+      {props.children}
+    </span>
+  );
+}
+
+/** The answer as the person gave it, by the kind of request. */
+function RequestAnswerWords(props: {
+  readonly recorded: RecordedRequest;
+}): ReactNode {
+  const { recorded } = props;
+  const { settlement } = recorded;
+  const verdict = outcomeLook(settlement.outcome).verdict;
+  switch (recorded.kind) {
+    case "question": {
+      if (settlement.outcome !== "answered") {
+        return (
+          <>
+            {settledAnswerLines(recorded.input, settlement).map((line) => (
+              <p
+                key={line.key}
+                className="m-0 text-ui-sm text-muted-foreground"
+              >
+                {line.asked}
+              </p>
+            ))}
+            <p className="m-0">{verdict}</p>
+          </>
+        );
+      }
+      return settledAnswerLines(recorded.input, settlement).map((line) => (
+        <div key={line.key} className="flex min-w-0 flex-col">
+          <p className="m-0 text-ui-sm text-muted-foreground">{line.asked}</p>
+          <p className="m-0">{line.answer}</p>
+        </div>
+      ));
+    }
+    case "permission":
+      return (
+        <div className="flex min-w-0 flex-col gap-1">
+          <p className="m-0">{verdict}</p>
+          <p className="m-0">
+            <AnswerChip>{recorded.subject}</AnswerChip>
+          </p>
+          {settlement.outcome === "denied" && settlement.note !== null ? (
+            <p className="m-0 whitespace-pre-wrap">{settlement.note}</p>
+          ) : null}
+        </div>
+      );
+    case "secret":
+      return (
+        <p className="m-0">
+          {settlement.outcome === "provided" ? "Saved" : "Skipped"}{" "}
+          <AnswerChip>{recorded.name}</AnswerChip>
+        </p>
+      );
+  }
+}
+
+/**
+ * Any other message Traycer sent the agent (a call held for the person, a
+ * delivery it could not make). Its words are written for the agent, so the
+ * line only says the agent was told, and opens to what it was told.
+ */
+function TraycerNoticeLine(props: {
+  readonly messageText: string;
+  readonly sentAt: number;
+}): ReactNode {
+  return (
+    <div className="w-full min-w-0">
+      <OutcomeLine
+        initiallyOpen={false}
+        findUnitId={null}
+        icon={Info}
+        tone="muted"
+        verdict="Told the agent"
+        subject={null}
+        mono={false}
+        at={props.sentAt}
+        details={<ToldText messageText={props.messageText} />}
+        notice={null}
+      />
+    </div>
+  );
+}
+
+/** What Traycer told the agent, under an opened line. */
+function ToldText(props: { readonly messageText: string }): ReactNode {
+  return (
+    <InterviewMarkdown
+      markdown={props.messageText}
+      className="text-ui-xs text-muted-foreground"
+    />
+  );
 }
 
 /**

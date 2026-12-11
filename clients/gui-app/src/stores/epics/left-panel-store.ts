@@ -444,7 +444,7 @@ function filterActiveByEpic<T>(
 }
 
 /**
- * The nine rail regions' show/hide, for this store's OWN activation guard.
+ * The rail regions' show/hide, for this store's OWN activation guard.
  *
  * A read, deliberately not a write: the rail's shape belongs to the layout
  * store and `lib/layout/rail-view.ts` owns the writers. What this

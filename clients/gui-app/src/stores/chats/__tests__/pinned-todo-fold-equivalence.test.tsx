@@ -126,6 +126,7 @@ function taskCreateBlock(
     artifact: null,
     mcpApp: null,
     feedbackDraft: null,
+    request: null,
     progress: null,
     backgroundOutput: null,
     startedAt: null,

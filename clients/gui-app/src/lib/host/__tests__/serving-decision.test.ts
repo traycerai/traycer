@@ -1,3 +1,4 @@
+import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { afterEach, describe, expect, it } from "vitest";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { poolHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -36,6 +37,7 @@ const teamComputer: HostDirectoryEntry = {
   owner: { kind: "team", id: "team-1", name: "Team" },
 };
 const legacyTeamSandbox: RemoteHostDirectoryEntry = {
+  ...keylessDirectoryPq,
   hostId: "legacy-team-sandbox",
   label: "Legacy team sandbox",
   kind: "remote",

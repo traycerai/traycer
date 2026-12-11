@@ -189,7 +189,6 @@ export interface ContextUsageValues extends ShownValues {
   readonly style: ContextStyle;
   readonly pinBreakdown: boolean;
   readonly pinnedFields: ReadonlyArray<ContextBreakdownField>;
-  readonly compactButton: Visibility;
 }
 
 /**
@@ -229,7 +228,10 @@ export interface LayoutValues {
   readonly access: AccessValues;
   readonly model: ModelValues;
   readonly mic: ShownValues;
+  readonly railBots: ShownValues;
   readonly railAgents: ShownValues;
+  readonly railThreads: ShownValues;
+  readonly railSkills: ShownValues;
   readonly railTerminals: ShownValues;
   readonly railBrowsers: ShownValues;
   readonly railSimulators: AutoRailValues;

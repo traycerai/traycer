@@ -559,7 +559,21 @@ const emptyLoadingSlots = (
   Subtitle: null,
 });
 
+/**
+ * Bots, Threads and Skills have no sidebar body of their own: the task panel
+ * (`TaskPanel`) draws them, and no task mounts this host. Until one does, the
+ * host would show them loading rather than an empty state that claims the task
+ * has none.
+ */
+const TASK_PANEL_ONLY_SLOTS: LeftPanelModeSlots = {
+  live: emptyLoadingSlots(GenericLoadingPanelBody),
+  loading: emptyLoadingSlots(GenericLoadingPanelBody),
+};
+
 const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
+  bots: TASK_PANEL_ONLY_SLOTS,
+  threads: TASK_PANEL_ONLY_SLOTS,
+  skills: TASK_PANEL_ONLY_SLOTS,
   chats: {
     live: {
       Body: ChatsPanelBody,

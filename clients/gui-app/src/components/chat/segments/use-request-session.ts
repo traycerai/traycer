@@ -1,0 +1,348 @@
+import { use, useEffect } from "react";
+import { create, useStore } from "zustand";
+import { useShallow } from "zustand/react/shallow";
+import type { OpenContentBlock } from "@traycer/protocol/host/agent/gui/open-harness-wire";
+import type {
+  ChatRequestInput,
+  ChatRequestSettlement,
+} from "@traycer/protocol/persistence/epic/content-blocks";
+import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
+import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
+import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
+import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
+import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
+import {
+  existingRequestActionId,
+  isChatRunInProgress,
+  pendingRequestInterruptId,
+  type ChatSessionState,
+} from "@/stores/chats/chat-session-store";
+
+/**
+ * The id of the message Traycer sends an agent a person's answer to request
+ * `requestId` under (the host's `requestAnswerMessageId`).
+ */
+export function requestAnswerMessageId(requestId: string): string {
+  return `${REQUEST_ANSWER_MESSAGE_PREFIX}${requestId}`;
+}
+
+/** The request an answer message delivers, or `null` for any other id. */
+export function requestIdOfAnswerMessage(messageId: string): string | null {
+  return messageId.startsWith(REQUEST_ANSWER_MESSAGE_PREFIX)
+    ? messageId.slice(REQUEST_ANSWER_MESSAGE_PREFIX.length)
+    : null;
+}
+
+const REQUEST_ANSWER_MESSAGE_PREFIX = "request-answer:";
+
+/**
+ * A settled request as its asking block records it, for the person's answer
+ * bubble: which block asked and when, and what the answer was about.
+ */
+export type RecordedRequest = {
+  readonly blockId: string;
+  readonly askedAt: number;
+  readonly settlement: ChatRequestSettlement;
+} & (
+  | { readonly kind: "question"; readonly input: ChatRequestInput }
+  /** `subject`: the command, an edit's path, or the call. */
+  | { readonly kind: "permission"; readonly subject: string }
+  | { readonly kind: "secret"; readonly name: string }
+);
+
+/**
+ * The settled request `requestId` from the block that raised it, in the
+ * transcript this client holds; `null` while it is open or not loaded.
+ */
+export function useRecordedRequest(requestId: string): RecordedRequest | null {
+  const scope = useChatAttachmentScope();
+  const handle = useExistingChatSessionHandle(
+    scope?.epicId ?? "",
+    scope?.chatId ?? "",
+    scope?.hostId ?? null,
+  );
+  const store = handle === null ? noSessionSlice : handle.store;
+  return useStore(
+    store,
+    useShallow((state) => {
+      for (const message of state.messages) {
+        if (message.role !== "assistant") continue;
+        for (const block of message.blocks) {
+          const recorded = recordedRequestOf(block, requestId);
+          if (recorded !== null) return recorded;
+        }
+      }
+      return null;
+    }),
+  );
+}
+
+function recordedRequestOf(
+  block: OpenContentBlock,
+  requestId: string,
+): RecordedRequest | null {
+  if (
+    block.type !== "tool_call" &&
+    block.type !== "approval" &&
+    block.type !== "file_change"
+  ) {
+    return null;
+  }
+  const stamp = block.request;
+  if (stamp === null || stamp.requestId !== requestId) return null;
+  const settlement = stamp.settlement;
+  if (settlement === null) return null;
+  const asked = {
+    blockId: block.blockId,
+    askedAt:
+      block.type === "tool_call"
+        ? (block.startedAt ?? block.timestamp)
+        : block.timestamp,
+    settlement,
+  };
+  if (block.type === "file_change") {
+    return { ...asked, kind: "permission", subject: block.filePath };
+  }
+  if (stamp.secret !== null) {
+    return { ...asked, kind: "secret", name: stamp.secret.name };
+  }
+  if (stamp.input !== null) {
+    return { ...asked, kind: "question", input: stamp.input };
+  }
+  const subject =
+    block.inputDetail?.kind === "command"
+      ? block.inputDetail.command
+      : (block.inputSummary ?? block.toolName ?? "Permission");
+  return { ...asked, kind: "permission", subject };
+}
+
+/** What the person has chosen for one field, before it is sent. */
+export interface FieldDraft {
+  readonly optionIds: ReadonlyArray<string>;
+  readonly text: string;
+  readonly otherSelected: boolean;
+}
+
+/** A request's choices in this window, by field id, and whether they went out. */
+interface RequestDraft {
+  readonly fields: Readonly<Record<string, FieldDraft>>;
+  readonly sent: boolean;
+}
+
+/**
+ * Choices by request id. Outside the card because the windowed transcript
+ * unmounts a row scrolled far away; a draft is the person's work. A request
+ * with no entry here has not been touched. A card that unmounts once its
+ * request is no longer open drops the entry.
+ */
+const useRequestDraftStore = create<{
+  readonly drafts: Readonly<Record<string, RequestDraft>>;
+}>()(() => ({ drafts: {} }));
+
+function dropRequestDraft(requestId: string): void {
+  useRequestDraftStore.setState((state) => {
+    if (!Object.hasOwn(state.drafts, requestId)) return state;
+    return {
+      drafts: Object.fromEntries(
+        Object.entries(state.drafts).filter(([id]) => id !== requestId),
+      ),
+    };
+  });
+}
+
+/** An `update` that returns the draft it was given writes nothing. */
+export function updateRequestDraft(
+  requestId: string,
+  update: (current: RequestDraft) => RequestDraft,
+): void {
+  useRequestDraftStore.setState((state) => {
+    const current = Object.hasOwn(state.drafts, requestId)
+      ? state.drafts[requestId]
+      : { fields: {}, sent: false };
+    const next = update(current);
+    return next === current
+      ? state
+      : { drafts: { ...state.drafts, [requestId]: next } };
+  });
+}
+
+type CardSessionSlice = Pick<
+  ChatSessionState,
+  | "pendingRequests"
+  | "pendingActions"
+  | "acceptedActions"
+  | "access"
+  | "runStatus"
+  | "requestsProtocolSupported"
+  | "requestAnswer"
+  | "decideRequest"
+  | "provideRequestSecret"
+  | "interruptRequestNow"
+  | "refusedInterruptRequestIds"
+  | "messages"
+  | "worktreeBinding"
+>;
+const noSessionSlice = create<CardSessionSlice>()(() => ({
+  pendingRequests: [],
+  pendingActions: {},
+  acceptedActions: {},
+  access: null,
+  runStatus: "idle",
+  requestsProtocolSupported: false,
+  requestAnswer: () => null,
+  decideRequest: () => null,
+  provideRequestSecret: () => null,
+  interruptRequestNow: () => null,
+  refusedInterruptRequestIds: [],
+  messages: [],
+  worktreeBinding: null,
+}));
+
+/** What the chat's live session says about one request, for its card. */
+export interface RequestSession<K extends ChatRequest["kind"]> {
+  readonly live: Extract<ChatRequest, { kind: K }> | null;
+  /** An answer or decision from here is in flight or accepted. */
+  readonly busy: boolean;
+  /** An interrupt for this request is in flight. */
+  readonly interrupting: boolean;
+  /** The host refused an interrupt for this request: no turn to end. */
+  readonly interruptRefused: boolean;
+  readonly isOwner: boolean;
+  readonly ownerName: string | null;
+  readonly running: boolean;
+  readonly supported: boolean;
+  readonly requestAnswer: ChatSessionState["requestAnswer"];
+  readonly decideRequest: ChatSessionState["decideRequest"];
+  readonly provideRequestSecret: ChatSessionState["provideRequestSecret"];
+  readonly interruptRequestNow: ChatSessionState["interruptRequestNow"];
+  readonly worktreeBinding: ChatSessionState["worktreeBinding"];
+  /**
+   * When the answer reached the agent, as the message Traycer sent it with
+   * shows it in the transcript this client holds; `null` until then.
+   */
+  readonly toldAt: number | null;
+  /** The transcript rows this client holds, read when asked. */
+  readonly readMessages: () => ChatSessionState["messages"];
+  readonly draft: RequestDraft | null;
+}
+
+/**
+ * Keeps a request's draft honest: an answer that went out but is neither in
+ * flight nor accepted (`busy`) while the request is still open was refused
+ * and can be sent again, and a card that unmounts once its request is no
+ * longer open drops the draft.
+ */
+function useRequestDraftUpkeep(input: {
+  readonly store: { getState(): Pick<ChatSessionState, "pendingRequests"> };
+  readonly requestId: string;
+  readonly draft: RequestDraft | null;
+  readonly busy: boolean;
+  readonly live: ChatRequest | null;
+}): void {
+  const { store, requestId, draft, busy, live } = input;
+  const refused =
+    draft !== null && draft.sent && !busy && live?.settlement === null;
+  useEffect(() => {
+    if (refused) {
+      updateRequestDraft(requestId, (current) => ({ ...current, sent: false }));
+    }
+  }, [refused, requestId]);
+  useEffect(
+    () => () => {
+      const open = store
+        .getState()
+        .pendingRequests.some(
+          (request) => request.id === requestId && request.settlement === null,
+        );
+      if (!open) dropRequestDraft(requestId);
+    },
+    [store, requestId],
+  );
+}
+
+/**
+ * A request card's view of its chat: the live request when it is still on the
+ * stream (narrowed to `kind`), who may act on it, and the actions.
+ */
+export function useRequestSession<K extends ChatRequest["kind"]>(
+  requestId: string,
+  kind: K,
+): RequestSession<K> {
+  const scope = useChatAttachmentScope();
+  const readOnly = use(ChatStatusReadOnlyContext);
+  const handle = useExistingChatSessionHandle(
+    scope?.epicId ?? "",
+    scope?.chatId ?? "",
+    scope === null || readOnly ? null : scope.hostId,
+  );
+  const store = handle === null ? noSessionSlice : handle.store;
+  const live = useStore(
+    store,
+    (state) =>
+      state.pendingRequests.find((request) => request.id === requestId) ?? null,
+  );
+  const busy = useStore(
+    store,
+    (state) => existingRequestActionId(state, requestId) !== null,
+  );
+  const access = useStore(store, (state) => state.access);
+  const running = useStore(store, (state) =>
+    isChatRunInProgress(state.runStatus),
+  );
+  const interrupting = useStore(
+    store,
+    (state) => pendingRequestInterruptId(state, requestId) !== null,
+  );
+  const interruptRefused = useStore(store, (state) =>
+    state.refusedInterruptRequestIds.includes(requestId),
+  );
+  const supported = useStore(store, (state) => state.requestsProtocolSupported);
+  const requestAnswer = useStore(store, (state) => state.requestAnswer);
+  const decideRequest = useStore(store, (state) => state.decideRequest);
+  const provideRequestSecret = useStore(
+    store,
+    (state) => state.provideRequestSecret,
+  );
+  const interruptRequestNow = useStore(
+    store,
+    (state) => state.interruptRequestNow,
+  );
+  const worktreeBinding = useStore(store, (state) => state.worktreeBinding);
+  const toldAt = useStore(store, (state) => {
+    const id = requestAnswerMessageId(requestId);
+    const told = state.messages.find(
+      (message) => message.role === "user" && message.messageId === id,
+    );
+    return told === undefined ? null : told.timestamp;
+  });
+  const draft = useRequestDraftStore((state) =>
+    Object.hasOwn(state.drafts, requestId) ? state.drafts[requestId] : null,
+  );
+  useRequestDraftUpkeep({ store, requestId, draft, busy, live });
+  const isOwner = access?.role === "owner";
+  const ownerName = useCollaboratorDisplayName(
+    isOwner || scope === null ? "" : scope.epicId,
+    access?.ownerUserId ?? null,
+  );
+  const isKind = (
+    request: ChatRequest,
+  ): request is Extract<ChatRequest, { kind: K }> => request.kind === kind;
+  return {
+    live: live !== null && isKind(live) ? live : null,
+    busy,
+    interrupting,
+    interruptRefused,
+    isOwner,
+    ownerName,
+    running,
+    supported,
+    requestAnswer,
+    decideRequest,
+    provideRequestSecret,
+    interruptRequestNow,
+    worktreeBinding,
+    toldAt,
+    readMessages: () => store.getState().messages,
+    draft,
+  };
+}

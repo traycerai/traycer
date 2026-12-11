@@ -97,7 +97,7 @@ describe("Windows: buildScheduledTaskXml and buildWindowsHiddenHostLauncher (win
     expect(xml).toBe(golden("task.xml"));
   });
 
-  it("matches emitter-goldens/hidden-host-launcher.vbs byte-for-byte", async () => {
+  it("matches the retrying hidden launcher golden byte-for-byte", async () => {
     const { buildWindowsHiddenHostLauncher } = await import("../windows");
 
     const vbs = buildWindowsHiddenHostLauncher(windowsCli, productionLabel);

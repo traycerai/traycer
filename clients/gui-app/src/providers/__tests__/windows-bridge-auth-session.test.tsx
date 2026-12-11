@@ -1,5 +1,6 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { WindowsBridgeAuthSessionBridge } from "@/providers/windows-bridge-auth-session";
 import type {
   AuthSessionSnapshot,
@@ -34,7 +35,11 @@ vi.mock("@/lib/host/wake-reconnect", () => ({
 }));
 
 const mockUseAuthService = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/host", () => ({ useAuthService: mockUseAuthService }));
+const mockUseHostDirectory = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/host", () => ({
+  useAuthService: mockUseAuthService,
+  useHostDirectory: mockUseHostDirectory,
+}));
 
 const mockUseWindowsBridge = vi.hoisted(() => vi.fn());
 vi.mock("@/providers/windows-bridge-context", () => ({
@@ -171,7 +176,16 @@ function renderWithFakes(
   const ingestRevoked = vi.fn(
     (_rejectedToken: string, _revocation: RevocationScope): void => undefined,
   );
+  mockUseHostDirectory.mockReturnValue({
+    isRefreshing: () => false,
+    hasFailedDiscovery: () => false,
+    refreshForEra: () => Promise.resolve([]),
+  });
   mockUseAuthService.mockReturnValue({
+    currentAuthEra: () => ({
+      identity: currentSession.profile?.userId ?? null,
+      credentialGeneration: 0,
+    }),
     onSessionSnapshotChange: (
       handler: (snapshot: AuthSessionSnapshot) => void,
     ) => {
@@ -265,10 +279,13 @@ function renderWithFakes(
     },
   });
 
+  const queryClient = new QueryClient();
   const rendered = render(
-    <WindowsBridgeAuthSessionBridge>
-      <div>content</div>
-    </WindowsBridgeAuthSessionBridge>,
+    <QueryClientProvider client={queryClient}>
+      <WindowsBridgeAuthSessionBridge>
+        <div>content</div>
+      </WindowsBridgeAuthSessionBridge>
+    </QueryClientProvider>,
   );
 
   return {

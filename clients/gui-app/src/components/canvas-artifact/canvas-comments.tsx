@@ -2,8 +2,15 @@ import {
   useActiveThreadId,
   useCommentThreadsStore,
 } from "@/stores/comments/comment-threads-store";
+import type { AnchoredDraftOwner } from "@/stores/comments/anchored-draft-store";
 import { FrameCommentsToolbar } from "@/components/comments/frame-comments";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   queryOptions,
   useQueries,
@@ -35,12 +42,13 @@ import {
   type CanvasSelection,
 } from "./canvas-selection-store";
 
-export function CanvasCommentAction(props: {
-  readonly scope: CanvasAnnotationScope;
-  readonly tileId: string;
-  readonly selection: CanvasSelection;
-  readonly registry: CanvasFrameRegistry;
-}) {
+export function CanvasCommentAction(
+  props: AnchoredDraftOwner & {
+    readonly scope: CanvasAnnotationScope;
+    readonly selection: CanvasSelection;
+    readonly registry: CanvasFrameRegistry;
+  },
+) {
   const enabled = useFrameCommentsEnabled();
   const queryClient = useQueryClient();
   const [message, setMessage] = useState<string | null>(null);
@@ -66,6 +74,7 @@ export function CanvasCommentAction(props: {
           void openFrameCommentDraft({
             epicId: props.scope.epicId,
             tileId: props.tileId,
+            commentCardId: props.commentCardId,
             artifactType: props.scope.artifactType,
             selection: props.selection,
             bridge: entry.bridge,
@@ -294,10 +303,10 @@ export function CanvasCommentPointPins(props: {
 /** Includes unloaded boards: virtualization must not make their anchors missing. */
 export function CanvasCommentIndex(props: {
   readonly scope: CanvasAnnotationScope;
-  readonly tileId: string;
   readonly registry: CanvasFrameRegistry;
 }) {
-  const { scope, registry, tileId } = props;
+  const { scope, registry } = props;
+  const editorId = useId();
   const view = useSyncExternalStore(registry.subscribe, () => registry.view);
   const threads = useFrameCommentThreads(
     scope.epicId,
@@ -349,7 +358,7 @@ export function CanvasCommentIndex(props: {
     return registerCommentEditor({
       epicId: scope.epicId,
       artifactId: scope.artifactId,
-      tileId,
+      tileId: editorId,
       isActive: focused,
       reveal: (threadId) => {
         if (!focused) return false;
@@ -380,7 +389,7 @@ export function CanvasCommentIndex(props: {
         return view.revealBoard(thread.data.artboard);
       },
     });
-  }, [scope.epicId, scope.artifactId, tileId, focused, threads, view]);
+  }, [scope.epicId, scope.artifactId, editorId, focused, threads, view]);
   return null;
 }
 

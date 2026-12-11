@@ -9,9 +9,14 @@ import { PermissionsPicker } from "@/components/home/pickers/permissions-picker"
 import {
   PERMISSION_MODE_DETAILS,
   PERMISSION_OPTIONS,
-  type PermissionOption,
+  type SelectablePermissionOption,
 } from "@/components/home/data/landing-options";
+import {
+  REMOVED_PERMISSION_MODES_NOTICE,
+  useRemovedPermissionModesNotice,
+} from "@/components/home/pickers/use-removed-permission-modes-notice";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { PERMISSIONS } from "@/components/settings/panels/permissions-settings.definitions";
 import { trackSettingChanged } from "@/lib/analytics";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -60,8 +65,23 @@ export function ModesTab(): ReactNode {
       onOpenPermissionSettings={null}
     />
   );
+  const dismissRemovedModesNotice = useRemovedPermissionModesNotice({
+    enabled: true,
+    currentMode: null,
+  });
   return (
     <div className="flex flex-col gap-5">
+      {dismissRemovedModesNotice === null ? null : (
+        <div
+          className="flex flex-wrap items-center gap-3 rounded-lg border border-info/30 bg-info/10 px-4 py-3 text-ui-sm text-info-foreground"
+          data-testid="removed-permission-modes-notice"
+        >
+          <p className="min-w-0 flex-1">{REMOVED_PERMISSION_MODES_NOTICE}</p>
+          <Button variant="ghost" size="sm" onClick={dismissRemovedModesNotice}>
+            Got it
+          </Button>
+        </div>
+      )}
       <SettingsGroup
         group={PERMISSIONS.definitions.startingMode}
         showTitle={false}
@@ -97,7 +117,7 @@ export function ModesTab(): ReactNode {
 }
 
 function PermissionModeCard(props: {
-  readonly option: PermissionOption;
+  readonly option: SelectablePermissionOption;
 }): ReactNode {
   const { option } = props;
   const Icon = option.icon;

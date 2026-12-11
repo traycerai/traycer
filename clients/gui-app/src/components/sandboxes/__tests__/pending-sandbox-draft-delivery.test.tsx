@@ -8,6 +8,7 @@ import {
   CODEX_READY,
   deferred,
   mocks,
+  getFixtureHostBinding,
   answerHost,
   mount,
   waitForCreateChats,
@@ -51,19 +52,24 @@ import {
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { createMessageSessionHarness } from "./message-session-harness";
 
-// The handoff driver sends on the window's host client, as its owner.
-vi.mock("@/lib/host/runtime", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
-  useHostBinding: () => ({
-    hostClient: { getRequestContextUserId: () => "user-1" },
-  }),
-}));
+vi.mock("@/lib/host/runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/host/runtime")>();
+  return {
+    ...actual,
+    useHostBinding: () =>
+      mocks.useRuntimeBinding
+        ? actual.useHostBinding()
+        : getFixtureHostBinding(),
+  };
+});
 
 it("keeps the modal take through sandbox creation and owes deletion after the fallback is returned", async () => {
   const ledger = await LandingSendsTestMain.start(null);
   onTestFinished(() => ledger.remove());
   installDesktopLandingSends(ledger.openWindow("renderer").landingSends);
   const userId = "user-1";
+  // The handoff driver sends on the window's host client, as its owner.
+  mocks.hostClient = { getRequestContextUserId: () => userId };
   const task = "epic-1";
   const surface = "new-agent-test";
   const modal = useNewConversationModalStore.getState();

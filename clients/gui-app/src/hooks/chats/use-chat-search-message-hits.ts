@@ -23,6 +23,7 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import {
   CHAT_SEARCH_MAX_QUERY_CHARS,
   type ChatSearchMessageMatch,
+  type ChatSearchTier,
 } from "@traycer/protocol/host/chat-search/schemas";
 import { useChatSearchHost } from "@/hooks/chats/use-chat-search-host";
 import { useComputerNeededFor } from "@/hooks/host/use-computer-needed";
@@ -94,15 +95,42 @@ interface Paging {
 
 const INITIAL_PAGING: Paging = { key: "", cursors: EMPTY_CURSORS };
 
-export function useChatSearchMessageHits(args: {
+interface MessageHitsArgs {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly hostId: string | null;
   /** Raw, as typed: the trim, cap and debounce are this hook's. */
   readonly query: string;
   /** `null` while the surface has no scope to search - absent, not empty. */
   readonly scope: ChatSearchSurfaceScope | null;
-}): ChatSearchMessageHitsStatus {
-  const { client, hostId, query, scope } = args;
+}
+
+export function useChatSearchMessageHits(
+  args: MessageHitsArgs,
+): ChatSearchMessageHitsStatus {
+  return useChatSearchMessageHitsIn({ ...args, tiers: null }).status;
+}
+
+/** Message hits in `tiers`, and whether the host cannot search messages. */
+export interface ChatSearchMessageHitsIn {
+  readonly status: ChatSearchMessageHitsStatus;
+  /**
+   * The host does not serve `chat.search`: its handshake left it out, or it
+   * refused the request. `status` reads `absent` either way.
+   */
+  readonly unsupported: boolean;
+}
+
+/**
+ * {@link useChatSearchMessageHits} for a surface that searches only some
+ * kinds of text (`tiers`; `null` is the host's default corpus) and says so
+ * when the host cannot search messages at all.
+ */
+export function useChatSearchMessageHitsIn(
+  args: MessageHitsArgs & {
+    readonly tiers: ReadonlyArray<ChatSearchTier> | null;
+  },
+): ChatSearchMessageHitsIn {
+  const { client, hostId, query, scope, tiers } = args;
   const { hostReachable, methodUnsupported } = useChatSearchHost(
     hostId,
     client,
@@ -127,13 +155,13 @@ export function useChatSearchMessageHits(args: {
     return {
       query: debouncedQuery,
       scope,
-      tiers: null,
+      tiers: tiers === null ? null : [...tiers],
       roleFilter: "any",
       dateRange: null,
       harness: null,
       mode: "ranked",
     };
-  }, [debouncedQuery, hostReachable, methodUnsupported, scope]);
+  }, [debouncedQuery, hostReachable, methodUnsupported, scope, tiers]);
   // The host is part of the request's identity: a cursor is the answering
   // host's, so a host switch under an unchanged query must reset paging.
   const baseKey = base === null ? "" : JSON.stringify([hostId, base]);
@@ -168,7 +196,7 @@ export function useChatSearchMessageHits(args: {
 
   const asked =
     scope !== null && debouncedQuery.length >= CHAT_SEARCH_BODY_MIN_QUERY_CHARS;
-  return useMemo<ChatSearchMessageHitsStatus>(() => {
+  const hits = useMemo<ChatSearchMessageHitsStatus>(() => {
     if (computerNeeded) return asked ? COMPUTER_NEEDED : { kind: "absent" };
     switch (status.kind) {
       // No request in flight, and a host that answered `E_HOST_UNSUPPORTED` is
@@ -198,4 +226,6 @@ export function useChatSearchMessageHits(args: {
       }
     }
   }, [asked, base, computerNeeded, nextCursor, showMore, status]);
+  const unsupported = methodUnsupported || status.kind === "unsupported";
+  return useMemo(() => ({ status: hits, unsupported }), [hits, unsupported]);
 }

@@ -310,7 +310,12 @@ const PENDING_CLAUDE_WAKE: ClaudePendingWake = {
 
 interface Harness {
   readonly handle: ChatSessionStoreHandle;
-  readonly sent: ChatSubscribeClientFrame[];
+  /** Every outbound frame but `attention`, which carries no action id. */
+  readonly sent: Array<
+    Exclude<ChatSubscribeClientFrame, { readonly kind: "attention" }>
+  >;
+  /** What each `attention` frame said, in order. */
+  readonly attention: boolean[];
   callbacks(): ChatStreamCallbacks;
 }
 
@@ -434,7 +439,8 @@ class ProtocolMockWsStreamClient extends WsStreamClient<HostStreamRpcRegistry> {
 }
 
 function createHarness(): Harness {
-  const sent: ChatSubscribeClientFrame[] = [];
+  const sent: Harness["sent"] = [];
+  const attention: boolean[] = [];
   let callbacks: ChatStreamCallbacks | null = null;
   const handle = createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
@@ -450,7 +456,8 @@ function createHarness(): Harness {
       callbacks = nextCallbacks;
       return {
         sendAction: (frame) => {
-          sent.push(frame);
+          if (frame.kind === "attention") attention.push(frame.attending);
+          else sent.push(frame);
         },
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => true,
@@ -463,6 +470,7 @@ function createHarness(): Harness {
   return {
     handle,
     sent,
+    attention,
     callbacks: () => {
       if (callbacks === null) throw new Error("Expected callbacks");
       return callbacks;
@@ -827,6 +835,7 @@ function emitSnapshotFrame(input: SnapshotFrameInput): Chat {
       activeTurn: input.activeTurn ?? null,
       pendingApprovals: [],
       pendingInterviews: [...(input.pendingInterviews ?? [])],
+      pendingRequests: [],
       worktreeBinding: null,
       missingWorktreePaths: [],
       pendingFileEditApprovals: [...input.pendingFileEditApprovals],
@@ -881,6 +890,7 @@ function emitSnapshotWithWorktree(
       activeTurn: null,
       pendingApprovals: [],
       pendingInterviews: [],
+      pendingRequests: [],
       pendingFileEditApprovals: [],
       accumulatedFileChanges: [],
       managedCommands: [],
@@ -11274,6 +11284,7 @@ describe("createChatSessionStore", () => {
         },
         pendingApprovals: [],
         pendingInterviews: [],
+        pendingRequests: [],
         worktreeBinding: null,
         missingWorktreePaths: [],
         pendingFileEditApprovals: [],
@@ -11447,6 +11458,7 @@ describe("createChatSessionStore", () => {
         },
         pendingApprovals: [],
         pendingInterviews: [],
+        pendingRequests: [],
         worktreeBinding: null,
         missingWorktreePaths: [],
         pendingFileEditApprovals: [],

@@ -1,3 +1,4 @@
+import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { describe, expect, it } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -54,6 +55,7 @@ function remoteClientAddressing(
   overrides: Partial<RemoteHostDirectoryEntry>,
 ): HostClient<HostRpcRegistry> {
   const activeHost: RemoteHostDirectoryEntry = {
+    ...keylessDirectoryPq,
     hostId: "host-a",
     label: "Remote Mac",
     kind: "remote",

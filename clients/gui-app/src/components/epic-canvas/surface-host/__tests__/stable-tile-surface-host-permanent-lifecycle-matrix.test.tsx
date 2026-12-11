@@ -591,6 +591,7 @@ function emitChatSnapshot(
       activeTurn: null,
       pendingApprovals: [],
       pendingInterviews: [],
+      pendingRequests: [],
       worktreeBinding: { entries: [] },
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],

@@ -144,6 +144,9 @@ const WINDOWED_FRAME_ROUTES: WindowedFrameRoutes = {
   heldUpdatesChanged: (cb, frame) => cb.onHeldUpdatesChanged(frame),
   personWriteChanged: (cb, frame) => cb.onPersonWriteChanged(frame),
   thinkingTokens: (cb, frame) => cb.onThinkingTokens(frame),
+  requestOpened: (cb, frame) => cb.onRequestFrame(frame),
+  requestChanged: (cb, frame) => cb.onRequestFrame(frame),
+  requestClosed: (cb, frame) => cb.onRequestFrame(frame),
   pong: () => undefined,
 };
 

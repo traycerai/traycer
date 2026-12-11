@@ -264,7 +264,10 @@ function mountProviderInPane(
     <PaneSurfaceActivityContext value={{ visible: true, focused }}>
       <QueryClientProvider client={queryClient}>
         <CanvasFrameEventsContext value={parentEvents}>
-          <CanvasSelectionProvider {...scope(artifactId)}>
+          <CanvasSelectionProvider
+            {...scope(artifactId)}
+            draftOwner={artifactId}
+          >
             <Probe />
           </CanvasSelectionProvider>
         </CanvasFrameEventsContext>

@@ -58,6 +58,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import {
   HOST_CAPABILITY_HOST_START_ADOPTION_V2,
+  HOST_CAPABILITY_HOST_START_RETRY,
   HOST_CAPABILITY_SERVICE_LABEL,
 } from "../../host/capabilities";
 import {
@@ -1802,7 +1803,7 @@ function onceOnly(callback: (() => void) | null): (() => void) | null {
 // not a mechanism - a process spawned after the snapshot is in no ordering of
 // this list, and what actually catches it is the victim carry-over below.
 // `TerminateProcess` on a parent leaves its children running, the VBS launcher
-// re-runs the host only on exit 75 (the refreshed-slot signal) and never after a
+// re-runs the host only on exit 75 or 80 and never after a
 // kill, and the CLI-side supervisor is already silenced by the stop intent
 // written before any of this.
 //
@@ -4527,6 +4528,15 @@ function buildHiddenHostLauncher(
   ]
     .map(quoteWindowsArg)
     .join(" ");
+  const retryCapabilityProbe = [
+    ...invocation,
+    "host",
+    "capabilities",
+    "--has",
+    HOST_CAPABILITY_HOST_START_RETRY,
+  ]
+    .map(quoteWindowsArg)
+    .join(" ");
   return [
     "Option Explicit",
     "Dim shell",
@@ -4534,13 +4544,22 @@ function buildHiddenHostLauncher(
     "Dim commandLine",
     "Dim probeStatus",
     "Dim adoptionCapabilityStatus",
+    "Dim retryCapabilityStatus",
+    "Dim retryAllowed",
     "Dim fileSystem",
     "Dim nonceFile",
     "Dim nonceStatus",
     "Dim nonceStream",
     "Dim adoptionNonce",
     "Dim noncePattern",
+    "Dim attempts",
     'Set shell = CreateObject("WScript.Shell")',
+    "attempts = 0",
+    "Do",
+    'nonceFile = ""',
+    "Set nonceStream = Nothing",
+    'adoptionNonce = ""',
+    "retryAllowed = False",
     `commandLine = ${quoteVbsString(commandLine)}`,
     "On Error Resume Next",
     `probeStatus = shell.Run(${quoteVbsString(capabilityProbe)}, 0, True)`,
@@ -4548,7 +4567,6 @@ function buildHiddenHostLauncher(
     "Err.Clear",
     "On Error Goto 0",
     "If probeStatus = 0 Then",
-    '  adoptionNonce = ""',
     "  On Error Resume Next",
     `  adoptionCapabilityStatus = shell.Run(${quoteVbsString(adoptionCapabilityProbe)}, 0, True)`,
     "  If Err.Number <> 0 Then adoptionCapabilityStatus = 1",
@@ -4556,9 +4574,11 @@ function buildHiddenHostLauncher(
     "  If adoptionCapabilityStatus = 0 Then",
     '    Set fileSystem = CreateObject("Scripting.FileSystemObject")',
     '    nonceFile = fileSystem.BuildPath(fileSystem.GetParentFolderName(WScript.ScriptFullName), "host-start-nonce-" & fileSystem.GetTempName)',
+    '    If Err.Number = 0 And nonceFile <> "" Then',
     `    nonceStatus = shell.Run(${quoteVbsString(adoptionNonceRedirectStart)} & Chr(34) & nonceFile & Chr(34) & " 2>NUL" & Chr(34), 0, True)`,
     "    If Err.Number = 0 And nonceStatus = 0 Then",
     "      Set nonceStream = fileSystem.OpenTextFile(nonceFile, 1)",
+    "      If Err.Number = 0 Then",
     // The CLI prints the nonce with a trailing newline. VBScript `Trim`
     // strips SPACES only, and a VBScript RegExp `$` (no Multiline) does not
     // match before a trailing LF, so `Trim(...)` alone left a 37-char string
@@ -4569,8 +4589,10 @@ function buildHiddenHostLauncher(
     // LF explicitly; `$(...)` does this for free on the POSIX launchers.
     '      adoptionNonce = Trim(Replace(Replace(nonceStream.ReadAll, vbCr, ""), vbLf, ""))',
     "      nonceStream.Close",
+    "      End If",
     "    End If",
     "    fileSystem.DeleteFile nonceFile, True",
+    "    End If",
     "  End If",
     "  Err.Clear",
     "  On Error Goto 0",
@@ -4580,6 +4602,17 @@ function buildHiddenHostLauncher(
     `    commandLine = ${quoteVbsString(labelledCommandLine)} & " --adoption-nonce " & Chr(34) & adoptionNonce & Chr(34)`,
     "  Else",
     `    commandLine = ${quoteVbsString(labelledCommandLine)}`,
+    "    If attempts < 2 Then",
+    "    On Error Resume Next",
+    `    retryCapabilityStatus = shell.Run(${quoteVbsString(retryCapabilityProbe)}, 0, True)`,
+    "    If Err.Number <> 0 Then retryCapabilityStatus = 1",
+    "    Err.Clear",
+    "    On Error Goto 0",
+    "    If retryCapabilityStatus = 0 Then",
+    '      commandLine = commandLine & " --launcher-retry"',
+    "      retryAllowed = True",
+    "    End If",
+    "    End If",
     "  End If",
     "End If",
     // Exit 75 is the CLI's restart-into-refreshed-slot signal (see
@@ -4592,13 +4625,11 @@ function buildHiddenHostLauncher(
     // launcher handles its own restart: bounded, because the refreshed slot
     // reports itself current on the very next run, so a second 75 in a row
     // means the refresh is NOT converging and looping on it would burn a
-    // ~100 MB copy per lap with the host never up.
-    "Dim attempts",
-    "attempts = 0",
-    "Do",
+    // ~100 MB copy per lap with the host never up. Exit 80 also retries so the
+    // launcher can read a nonce published after the previous invocation.
     "  exitCode = shell.Run(commandLine, 0, True)",
     "  attempts = attempts + 1",
-    "Loop While exitCode = 75 And attempts < 3",
+    "Loop While (exitCode = 75 Or (exitCode = 80 And retryAllowed)) And attempts < 3",
     "WScript.Quit exitCode",
     "",
   ].join("\r\n");

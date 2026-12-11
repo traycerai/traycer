@@ -490,7 +490,9 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
       const overlayTokens = classTokens(overlayClasses);
 
       // Outer absolute positioning layer is pointer- and paint-transparent
-      // across the full pane width (including the scrollbar edge lanes).
+      // across the full pane width (including the scrollbar edge lanes), and
+      // reserves the transcript's scrollbar gutter so the message box shares
+      // the transcript's column.
       expect(overlayTokens).toEqual(
         new Set([
           "pointer-events-none",
@@ -498,6 +500,8 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
           "inset-x-0",
           "bottom-0",
           "z-10",
+          "overflow-hidden",
+          "[scrollbar-gutter:stable]",
         ]),
       );
       expect(overlayClasses).not.toMatch(/(?:^|\s)(?:after:)?bg-/);

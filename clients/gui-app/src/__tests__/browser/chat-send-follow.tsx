@@ -382,6 +382,7 @@ function open(kind: ScenarioKind): void {
       activeTurn,
       pendingApprovals: [],
       pendingInterviews: [],
+      pendingRequests: [],
       worktreeBinding: null,
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],

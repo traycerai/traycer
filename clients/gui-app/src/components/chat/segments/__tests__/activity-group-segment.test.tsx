@@ -565,7 +565,7 @@ describe("<ActivityGroupSegment /> live window", () => {
         inputDetail: null,
         decision: { approved: true, reason: null },
       },
-      /bash/,
+      /bun test/,
     ],
   ] as const)(
     "unfolds a promoted %s row in the open group",
@@ -1060,7 +1060,7 @@ describe("<ActivityGroupSegment /> shared child ids", () => {
     fireEvent.click(screen.getByRole("button", { name: /Ran 1 command/ }));
 
     expect(screen.getByText("echo tool-row-text")).toBeTruthy();
-    expect(screen.getByText("Approved")).toBeTruthy();
+    expect(screen.getByText("Allowed once")).toBeTruthy();
     const sameKey = errors.mock.calls.filter((call) =>
       call.some((arg) => typeof arg === "string" && arg.includes("same key")),
     );
