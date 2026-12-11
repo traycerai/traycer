@@ -21,7 +21,10 @@ import {
 } from "@/components/home/toolbar/composer-mic-button";
 import { DictationRecordingBar } from "@/components/home/toolbar/dictation-recording-bar";
 import { ComposerAttachImageButton } from "@/components/home/toolbar/composer-attach-image-button";
-import { ToolbarPillButton } from "@/components/home/toolbar/toolbar-buttons";
+import {
+  ToolbarLoadingButton,
+  ToolbarPillButton,
+} from "@/components/home/toolbar/toolbar-buttons";
 import type { DictationPreparingStatus } from "@/hooks/composer/use-dictation-availability";
 import type { ChatActiveTurn } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
@@ -43,6 +46,7 @@ interface ComposerMobileToolbarProps {
   readonly dictation: ComposerDictationControl | null;
   readonly dictationPreparing: DictationPreparingStatus | null;
   readonly settingsLocked: boolean;
+  readonly settingsPending?: boolean;
   /** The host "Add a profile" creates on - see `HarnessModelPicker`. */
   readonly createProfileHostId: string | null;
   readonly runTargetHostId: string | null;
@@ -81,6 +85,7 @@ function ComposerMobileToolbarImpl(props: ComposerMobileToolbarProps) {
     dictation,
     dictationPreparing,
     settingsLocked,
+    settingsPending = false,
     createProfileHostId,
     runTargetHostId,
     terminalLoginSurface,
@@ -214,36 +219,44 @@ function ComposerMobileToolbarImpl(props: ComposerMobileToolbarProps) {
           own - where the editor never opens (the width gate is 1100px) and the
           only thing a smaller box changes is how easy the control is to hit
           with a thumb. */}
-        <ToolbarPillButton
-          aria-label={`Permissions: ${permissionLabel}`}
-          data-testid="composer-mobile-options-trigger"
-          className="size-8 shrink-0 justify-center px-0"
-          onClick={() => {
-            setOptionsOpen(true);
-          }}
-        >
-          <PermissionIcon className="size-4 shrink-0" />
-        </ToolbarPillButton>
+        {settingsPending ? (
+          <ToolbarLoadingButton label="Permissions" className="size-8" />
+        ) : (
+          <ToolbarPillButton
+            aria-label={`Permissions: ${permissionLabel}`}
+            data-testid="composer-mobile-options-trigger"
+            className="size-8 shrink-0 justify-center px-0"
+            onClick={() => {
+              setOptionsOpen(true);
+            }}
+          >
+            <PermissionIcon className="size-4 shrink-0" />
+          </ToolbarPillButton>
+        )}
       </div>
       <div className="ml-auto flex min-w-0 shrink items-center gap-1">
         <div hidden={focusRow} className="contents">
-          <HarnessModelPicker
-            withUltracode
-            store={store}
-            maxModeContext={maxModeContext}
-            withServiceTier
-            withReasoning
-            disabled={settingsLocked}
-            registerActivation
-            createProfileHostId={createProfileHostId}
-            runTargetHostId={runTargetHostId}
-            terminalLoginSurface={terminalLoginSurface}
-            profileAdmission={null}
-            // Model name only: the row has room for it, but the thinking-effort
-            // suffix the desktop pill adds reads as clutter at this width.
-            labelDisplay="model-only"
-            embedding={null}
-          />
+          {settingsPending ? (
+            <ToolbarLoadingButton label="Model" />
+          ) : (
+            <HarnessModelPicker
+              withUltracode
+              store={store}
+              maxModeContext={maxModeContext}
+              withServiceTier
+              withReasoning
+              disabled={settingsLocked}
+              registerActivation
+              createProfileHostId={createProfileHostId}
+              runTargetHostId={runTargetHostId}
+              terminalLoginSurface={terminalLoginSurface}
+              profileAdmission={null}
+              // Model name only: the row has room for it, but the thinking-effort
+              // suffix the desktop pill adds reads as clutter at this width.
+              labelDisplay="model-only"
+              embedding={null}
+            />
+          )}
           {/* The slot, not the bare button: it is what honours Layout's
           Microphone switch, which this row used to ignore. */}
           <ComposerMicSlot
@@ -262,7 +275,7 @@ function ComposerMobileToolbarImpl(props: ComposerMobileToolbarProps) {
         />
       </div>
       <ComposerOptionsSheet
-        open={optionsOpen}
+        open={settingsPending ? false : optionsOpen}
         onOpenChange={setOptionsOpen}
         permission={permission}
         onPermissionChange={setPermission}

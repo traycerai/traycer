@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { ComposerAttachImageButton } from "@/components/home/toolbar/composer-attach-image-button";
 import { ComposerMicSlot } from "@/components/home/toolbar/composer-mic-button";
 import { ComposerModelPicker } from "@/components/home/toolbar/composer-model-picker";
+import { ToolbarLoadingButton } from "@/components/home/toolbar/toolbar-buttons";
 import type { ComposerDictationControl } from "@/components/home/toolbar/composer-mic-button";
 import { PermissionsPicker } from "@/components/home/pickers/permissions-picker";
 import type { PermissionMode } from "@/components/home/data/landing-options";
@@ -32,6 +33,7 @@ export interface ComposerToolbarItemsProps {
   readonly judgeBilling: AutoJudgeBilling | null;
   readonly onOpenPermissionSettings: (() => void) | null;
   readonly settingsLocked: boolean;
+  readonly settingsPending?: boolean;
   readonly store: ComposerToolbarStore;
   readonly createProfileHostId: string | null;
   readonly runTargetHostId: string | null;
@@ -64,6 +66,8 @@ export function renderToolbarItem(
         />
       );
     case "access":
+      if (props.settingsPending === true)
+        return <ToolbarLoadingButton label="Permissions" />;
       return (
         <PermissionsPicker
           value={props.permission}
@@ -81,7 +85,11 @@ export function renderToolbarItem(
         />
       );
     case "model":
-      return <ComposerModelPicker {...props} />;
+      return props.settingsPending === true ? (
+        <ToolbarLoadingButton label="Model" />
+      ) : (
+        <ComposerModelPicker {...props} />
+      );
     case "mic":
       return (
         <ComposerMicSlot

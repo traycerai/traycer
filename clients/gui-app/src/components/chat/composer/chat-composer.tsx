@@ -1546,6 +1546,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
                       dictation={dictationControl}
                       dictationPreparing={dictationPreparing}
                       settingsLocked={false}
+                      settingsPending={restoredDraft !== undefined}
                       createProfileHostId={tabHostId}
                       runTargetHostId={tabHostId}
                       terminalLoginSurface={terminalLoginSurface}

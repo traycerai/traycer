@@ -465,6 +465,7 @@ function restoredComposerInput(options: {
     restoredDraft: pendingDraft,
     sendDisabled: true,
     onSubmitMessage: null,
+    onSettingsChange: null,
   };
 }
 
