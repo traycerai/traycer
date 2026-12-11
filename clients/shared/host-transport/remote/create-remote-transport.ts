@@ -556,15 +556,18 @@ export function createRemoteHostTransport<
             options.hostPublicKey,
             effectivePqKey,
           );
-        // An attach whose identity is no longer admitted reads no row: a held
-        // superseded session would otherwise read one on every retry.
+        // A superseded session reads no row: it would otherwise read one on
+        // every retry. Only supersession skips the read, because it is final
+        // and its attach can never be granted; the key check is not asked
+        // here, as it is briefly false during a first stored-K read that can
+        // still settle in this attach's favour, sign-in and all.
         const confirmRowBeforeSignIn = options.confirmRowBeforeSignIn;
-        const confirmRowWhileAdmitted =
+        const confirmRowWhileCurrent =
           confirmRowBeforeSignIn === null
             ? null
             : (attach: RowConfirmationAttach): Promise<unknown> => {
                 const current = (): boolean =>
-                  attach.current() && identityAdmitted();
+                  attach.current() && identityCurrent();
                 return current()
                   ? confirmRowBeforeSignIn({ current })
                   : Promise.resolve();
@@ -688,7 +691,7 @@ export function createRemoteHostTransport<
             forgetHeldRefusal: () => undefined,
             hosts: processReleasedHosts,
             opensReleasedWay: options.opensReleasedWay,
-            confirmRow: confirmRowWhileAdmitted,
+            confirmRow: confirmRowWhileCurrent,
           },
           // The SAME read the grant provider above uses, now also reported to the
           // host at the far end. The mint gate decides whether this client may
