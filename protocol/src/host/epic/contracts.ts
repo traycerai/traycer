@@ -272,6 +272,14 @@ import {
   artifactVersionSettingsCommandResponseSchema,
 } from "@traycer/protocol/host/epic/artifact-versions";
 import {
+  keptFileRequestSchema,
+  keptFilesListRequestSchema,
+  keptFilesListResponseSchema,
+  keptFilesReadResponseSchema,
+  keptFilesRemoveResponseSchema,
+  keptFilesRestoreResponseSchema,
+} from "@traycer/protocol/host/epic/kept-files";
+import {
   fetchArtifactAttachmentRequestSchema,
   fetchArtifactAttachmentResponseSchema,
   fetchArtifactAttachmentResponseSchemaV10,
@@ -2324,6 +2332,34 @@ export const epicDeletedArtifactsReviveUpgradeV10ToV20 = defineUpgradePath<
   to: epicDeletedArtifactsReviveV20.schemaVersion,
   upgradeRequest: (request) => ({ ...request, deleteId: null }),
   upgradeResponse: (response) => ({ ...response, source: "legacy" }),
+});
+
+export const epicKeptFilesListV10 = defineRpcContract({
+  method: "epic.keptFiles.list",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: keptFilesListRequestSchema,
+  responseSchema: keptFilesListResponseSchema,
+});
+
+export const epicKeptFilesReadV10 = defineRpcContract({
+  method: "epic.keptFiles.read",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: keptFileRequestSchema,
+  responseSchema: keptFilesReadResponseSchema,
+});
+
+export const epicKeptFilesRestoreV10 = defineRpcContract({
+  method: "epic.keptFiles.restore",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: keptFileRequestSchema,
+  responseSchema: keptFilesRestoreResponseSchema,
+});
+
+export const epicKeptFilesRemoveV10 = defineRpcContract({
+  method: "epic.keptFiles.remove",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: keptFileRequestSchema,
+  responseSchema: keptFilesRemoveResponseSchema,
 });
 
 export const epicArtifactVersionSettingsGetV10 = defineRpcContract({

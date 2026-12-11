@@ -1,4 +1,11 @@
-import { useEffect, useMemo } from "react";
+import {
+  createContext,
+  createElement,
+  useContext,
+  useEffect,
+  useMemo,
+  type ReactNode,
+} from "react";
 import {
   selectMobileSecondaryTile,
   selectMobileTile,
@@ -9,12 +16,15 @@ import {
   useChatFailures,
   type ChatFailureEntity,
 } from "@/components/notifications/notification-indicator-context";
-import { useInstalledAppTileForm } from "@/hooks/ui/use-installed-app-level2-form";
-import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { useInstalledAppTileFormWhen } from "@/hooks/ui/use-installed-app-level2-form";
+import { useIsMobileViewportWhen } from "@/hooks/ui/use-mobile-viewport";
+import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { taskArtifactIds } from "@/lib/bots-in-tasks";
+import { isPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { ChatsSlice } from "@/stores/epics/open-epic/types";
 import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import {
   isPublishedChatTileRef,
@@ -22,6 +32,8 @@ import {
   type MobileSecondaryTile,
 } from "@/stores/epics/canvas/types";
 import { useNeedsYouPrompts } from "@/stores/task-bots/needs-you-prompts";
+import type { NeedsYouPrompt } from "@/stores/task-bots/needs-you-prompts";
+import type { NeedsYouReason } from "@/stores/notifications/needs-you-items";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import {
   archivedTaskBots,
@@ -41,15 +53,118 @@ import {
   writtenThreadsOnly,
 } from "./task-bots-model";
 
+const rowsByChats = new WeakMap<ChatsSlice, ReadonlyArray<TaskChatRow>>();
+const entitiesByRows = new WeakMap<
+  ReadonlyArray<TaskChatRow>,
+  Map<string, ReadonlyArray<ChatFailureEntity>>
+>();
+const NO_FAILURE_ENTITIES: ReadonlyArray<ChatFailureEntity> = [];
+const needsYouByPrompts = new WeakMap<
+  ReadonlyArray<NeedsYouPrompt>,
+  Map<string, ReadonlyMap<string, NeedsYouReason>>
+>();
+const needsYouByRows = new WeakMap<
+  ReadonlyArray<TaskChatRow>,
+  Map<string, ReadonlyMap<string, NeedsYouReason>>
+>();
+
+function sameNeedsYou(
+  left: ReadonlyMap<string, NeedsYouReason>,
+  right: ReadonlyMap<string, NeedsYouReason>,
+): boolean {
+  if (left === right) return true;
+  if (left.size !== right.size) return false;
+  for (const [id, reason] of left) {
+    if (right.get(id) !== reason) return false;
+  }
+  return true;
+}
+
+function useTaskNeedsYou(
+  taskId: string,
+  rows: ReadonlyArray<TaskChatRow>,
+): ReadonlyMap<string, NeedsYouReason> {
+  const prompts = useNeedsYouPrompts();
+  const result = useMemo(() => {
+    if (rows.length === 0) return needsYouByChat(prompts, taskId);
+    let byTask = needsYouByPrompts.get(prompts);
+    if (byTask === undefined) {
+      byTask = new Map();
+      needsYouByPrompts.set(prompts, byTask);
+    }
+    let next = byTask.get(taskId);
+    if (next === undefined) {
+      next = needsYouByChat(prompts, taskId);
+      byTask.set(taskId, next);
+    }
+    let shared = needsYouByRows.get(rows);
+    if (shared === undefined) {
+      shared = new Map();
+      needsYouByRows.set(rows, shared);
+    }
+    const previous = shared.get(taskId);
+    if (previous !== undefined && sameNeedsYou(previous, next)) return previous;
+    shared.set(taskId, next);
+    return next;
+  }, [prompts, rows, taskId]);
+  return useStableValue(result, sameNeedsYou);
+}
+const summariesByRows = new WeakMap<
+  ReadonlyArray<TaskChatRow>,
+  {
+    readonly inputs: readonly unknown[];
+    readonly result: ReadonlyArray<TaskBotSummary>;
+  }
+>();
+const agentsByRows = new WeakMap<
+  ReadonlyArray<TaskChatRow>,
+  {
+    readonly inputs: readonly unknown[];
+    readonly result: ReadonlyArray<TaskBotAgents>;
+  }
+>();
+const outsideByRows = new WeakMap<
+  ReadonlyArray<TaskChatRow>,
+  {
+    readonly inputs: readonly unknown[];
+    readonly result: ReadonlyArray<TaskAgentRow>;
+  }
+>();
+
+function sharedTaskDerivation<T>(
+  cache: WeakMap<
+    ReadonlyArray<TaskChatRow>,
+    { readonly inputs: readonly unknown[]; readonly result: T }
+  >,
+  rows: ReadonlyArray<TaskChatRow>,
+  inputs: readonly unknown[],
+  derive: () => T,
+): T {
+  if (rows.length === 0) return derive();
+  const cached = cache.get(rows);
+  if (
+    cached !== undefined &&
+    inputs.every((input, index) => Object.is(input, cached.inputs[index]))
+  ) {
+    return cached.result;
+  }
+  const result = derive();
+  cache.set(rows, { inputs, result });
+  return result;
+}
+
 /** The open task's chats, as rows. */
 export function useOpenTaskChatRows(): ReadonlyArray<TaskChatRow> {
   const chats = useEpicStore((state) => state.chats);
   return useMemo(() => {
+    const cached = rowsByChats.get(chats);
+    if (cached !== undefined) return cached;
     const rows: TaskChatRow[] = [];
     for (const id of chats.allIds) {
       if (!Object.hasOwn(chats.byId, id)) continue;
       rows.push(taskChatRowOf(chats.byId[id]));
     }
+    rowsByChats.set(chats, rows);
     return rows;
   }, [chats]);
 }
@@ -70,15 +185,23 @@ export function useTaskChatFailures(
   taskId: string,
   chats: ReadonlyArray<TaskChatRow>,
 ): ReadonlyMap<string, boolean> {
-  const entities = useMemo(
-    () =>
-      chats.flatMap((chat): ChatFailureEntity[] =>
-        chat.hostId === null
-          ? []
-          : [{ epicId: taskId, chatId: chat.id, originHostId: chat.hostId }],
-      ),
-    [chats, taskId],
-  );
+  const entities = useMemo(() => {
+    if (chats.length === 0) return NO_FAILURE_ENTITIES;
+    let byTask = entitiesByRows.get(chats);
+    if (byTask === undefined) {
+      byTask = new Map();
+      entitiesByRows.set(chats, byTask);
+    }
+    const cached = byTask.get(taskId);
+    if (cached !== undefined) return cached;
+    const result = chats.flatMap((chat): ChatFailureEntity[] =>
+      chat.hostId === null
+        ? []
+        : [{ epicId: taskId, chatId: chat.id, originHostId: chat.hostId }],
+    );
+    byTask.set(taskId, result);
+    return result;
+  }, [chats, taskId]);
   return useChatFailures(entities);
 }
 
@@ -89,34 +212,51 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
   const artifacts = useEpicStore((state) => state.artifacts);
   const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
   const activity = useEpicAgentActivity(epicId);
-  const needsYouPrompts = useNeedsYouPrompts();
+  const needsYou = useTaskNeedsYou(epicId, rows);
   const failures = useTaskChatFailures(epicId, rows);
-  const bots = useMemo(() => {
-    const anchoredIds = new Set(
-      chats.allIds.filter(
-        (id) =>
-          Object.hasOwn(chats.byId, id) &&
-          (chats.byId[id].anchorMessageId ?? "").length > 0,
+  const bots = useMemo(
+    () =>
+      sharedTaskDerivation(
+        summariesByRows,
+        rows,
+        [
+          activity,
+          artifacts,
+          chats,
+          deletedArtifacts,
+          epicId,
+          failures,
+          needsYou,
+        ],
+        () => {
+          const anchoredIds = new Set(
+            chats.allIds.filter(
+              (id) =>
+                Object.hasOwn(chats.byId, id) &&
+                (chats.byId[id].anchorMessageId ?? "").length > 0,
+            ),
+          );
+          const summaries = summarizeTaskBots({
+            chats: rows,
+            artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
+            activity,
+            needsYou,
+            failures,
+          });
+          return writtenThreadsOnly(summaries, anchoredIds);
+        },
       ),
-    );
-    const summaries = summarizeTaskBots({
-      chats: rows,
-      artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
+    [
       activity,
-      needsYou: needsYouByChat(needsYouPrompts, epicId),
+      artifacts,
+      chats,
+      deletedArtifacts,
+      epicId,
       failures,
-    });
-    return writtenThreadsOnly(summaries, anchoredIds);
-  }, [
-    activity,
-    artifacts,
-    chats,
-    deletedArtifacts,
-    epicId,
-    failures,
-    needsYouPrompts,
-    rows,
-  ]);
+      needsYou,
+      rows,
+    ],
+  );
   useMeetThreads(bots);
   return bots;
 }
@@ -134,18 +274,32 @@ export function useOpenTaskBotAgents(
   const artifacts = useEpicStore((state) => state.artifacts);
   const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
   const activity = useEpicAgentActivity(epicId);
-  const needsYouPrompts = useNeedsYouPrompts();
+  const needsYou = useTaskNeedsYou(epicId, rows);
   const failures = useTaskChatFailures(epicId, rows);
   return useMemo(
     () =>
-      taskBotAgents({
-        bots,
-        chats: rows,
-        artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
-        activity,
-        needsYou: needsYouByChat(needsYouPrompts, epicId),
-        failures,
-      }),
+      sharedTaskDerivation(
+        agentsByRows,
+        rows,
+        [
+          activity,
+          artifacts,
+          bots,
+          deletedArtifacts,
+          epicId,
+          failures,
+          needsYou,
+        ],
+        () =>
+          taskBotAgents({
+            bots,
+            chats: rows,
+            artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
+            activity,
+            needsYou,
+            failures,
+          }),
+      ),
     [
       activity,
       artifacts,
@@ -153,7 +307,7 @@ export function useOpenTaskBotAgents(
       deletedArtifacts,
       epicId,
       failures,
-      needsYouPrompts,
+      needsYou,
       rows,
     ],
   );
@@ -171,25 +325,39 @@ export function useOpenTaskAgentsOutsideBots(
   const artifacts = useEpicStore((state) => state.artifacts);
   const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
   const activity = useEpicAgentActivity(epicId);
-  const needsYouPrompts = useNeedsYouPrompts();
+  const needsYou = useTaskNeedsYou(epicId, rows);
   const failures = useTaskChatFailures(epicId, rows);
   return useMemo(
     () =>
-      taskAgentsOutsideBots({
-        placed,
-        chats: rows,
-        artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
-        activity,
-        needsYou: needsYouByChat(needsYouPrompts, epicId),
-        failures,
-      }),
+      sharedTaskDerivation(
+        outsideByRows,
+        rows,
+        [
+          activity,
+          artifacts,
+          deletedArtifacts,
+          epicId,
+          failures,
+          needsYou,
+          placed,
+        ],
+        () =>
+          taskAgentsOutsideBots({
+            placed,
+            chats: rows,
+            artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
+            activity,
+            needsYou,
+            failures,
+          }),
+      ),
     [
       activity,
       artifacts,
       deletedArtifacts,
       epicId,
       failures,
-      needsYouPrompts,
+      needsYou,
       placed,
       rows,
     ],
@@ -234,11 +402,27 @@ export function useActiveBotGroup(botId: string): BotGroup {
  */
 type CanvasScreen = "panes" | "one-tile" | "two-tiles";
 
-function useCanvasScreen(): CanvasScreen {
-  const phone = useIsMobileViewport();
-  const twoTilesFit = useInstalledAppTileForm(2)?.tiles === 2;
+function useCanvasScreen(enabled: boolean): CanvasScreen {
+  const phone = useIsMobileViewportWhen(enabled);
+  const twoTilesFit = useInstalledAppTileFormWhen(2, enabled)?.tiles === 2;
   if (!phone) return "panes";
   return twoTilesFit ? "two-tiles" : "one-tile";
+}
+
+const CanvasScreenContext = createContext<CanvasScreen | null>(null);
+
+export function TaskPanelCanvasScreenProvider(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  const screen = useCanvasScreen(true);
+  return createElement(CanvasScreenContext, { value: screen }, props.children);
+}
+
+function usePanelCanvasScreen(): CanvasScreen {
+  const inherited = useContext(CanvasScreenContext);
+  const useLiveScreen = inherited === null || isPhoneLayoutOnly();
+  const fallback = useCanvasScreen(useLiveScreen);
+  return useLiveScreen ? fallback : inherited;
 }
 
 /** The tiles on screen when `screen` draws `canvas`, each with its pane. */
@@ -271,7 +455,7 @@ function tilesInFront(
  */
 export function useInFrontOnCanvas(nodeIds: ReadonlyArray<string>): boolean {
   const tabId = useEpicViewTabId();
-  const screen = useCanvasScreen();
+  const screen = usePanelCanvasScreen();
   return useEpicCanvasStore((state) => {
     if (tabId === null || nodeIds.length === 0) return false;
     const canvas = state.canvasByTabId[tabId];
@@ -288,7 +472,7 @@ export function useInFrontOnCanvas(nodeIds: ReadonlyArray<string>): boolean {
 
 /** The chat whose tab from the task's bots pane is on screen, if any. */
 export function useFrontBotChatId(tabId: string): string | null {
-  const screen = useCanvasScreen();
+  const screen = usePanelCanvasScreen();
   return useEpicCanvasStore((state) => {
     const canvas = state.canvasByTabId[tabId];
     if (canvas === undefined) return null;

@@ -271,29 +271,26 @@ describe("runSignInPreflight policy", () => {
   });
 
   describe("in a handed-off command's worker", () => {
-    it.each(["exit", "wait"] as const)(
-      "%s: a signed-out install is refused instead of prompting, whatever the terminal",
-      async (mode) => {
-        mocks.resolveHostAuthMock.mockResolvedValue(null);
+    it("a signed-out install is refused instead of prompting", async () => {
+      mocks.resolveHostAuthMock.mockResolvedValue(null);
 
-        await expect(
-          asWindowsHostStopWorker(mode, () =>
-            runSignInPreflight(fakeCtx(INTERACTIVE), false),
-          ),
-        ).rejects.toMatchObject({
-          code: CLI_ERROR_CODES.INVALID_ARGUMENT,
-          message:
-            "This command needs input and must be run from a terminal outside Traycer.",
-        });
-        expect(mocks.runDeviceAuthFlowMock).not.toHaveBeenCalled();
-      },
-    );
+      await expect(
+        asWindowsHostStopWorker(() =>
+          runSignInPreflight(fakeCtx(INTERACTIVE), false),
+        ),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+        message:
+          "This command needs input and must be run from a terminal outside Traycer.",
+      });
+      expect(mocks.runDeviceAuthFlowMock).not.toHaveBeenCalled();
+    });
 
     it("a signed-in install proceeds as it always does", async () => {
       mocks.resolveHostAuthMock.mockResolvedValue(storedAuth());
 
       await expect(
-        asWindowsHostStopWorker("exit", () =>
+        asWindowsHostStopWorker(() =>
           runSignInPreflight(fakeCtx(INTERACTIVE), false),
         ),
       ).resolves.toEqual({ state: "signed-in", reason: null });
@@ -306,36 +303,33 @@ describe("runSignInPreflight policy", () => {
         .mockResolvedValue(storedAuth());
 
       await expect(
-        asWindowsHostStopWorker("exit", () =>
+        asWindowsHostStopWorker(() =>
           runSignInPreflight(fakeCtx(INTERACTIVE), false),
         ),
       ).rejects.toMatchObject({ code: CLI_ERROR_CODES.INVALID_ARGUMENT });
       expect(mocks.runDeviceAuthFlowMock).not.toHaveBeenCalled();
     });
 
-    it.each(["exit", "wait"] as const)(
-      "%s: an account mode that cannot be read refuses instead of continuing unconfirmed",
-      async (mode) => {
-        mocks.authMode.value = "unreadable";
+    it("an account mode that cannot be read refuses instead of continuing unconfirmed", async () => {
+      mocks.authMode.value = "unreadable";
 
-        await expect(
-          asWindowsHostStopWorker(mode, () =>
-            runSignInPreflight(fakeCtx(INTERACTIVE), false),
-          ),
-        ).rejects.toMatchObject({
-          code: CLI_ERROR_CODES.INVALID_ARGUMENT,
-          message:
-            "This command needs input and must be run from a terminal outside Traycer.",
-        });
-        expect(mocks.resolveHostAuthMock).not.toHaveBeenCalled();
-      },
-    );
+      await expect(
+        asWindowsHostStopWorker(() =>
+          runSignInPreflight(fakeCtx(INTERACTIVE), false),
+        ),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+        message:
+          "This command needs input and must be run from a terminal outside Traycer.",
+      });
+      expect(mocks.resolveHostAuthMock).not.toHaveBeenCalled();
+    });
 
     it("a managed slot needs no credential in the worker", async () => {
       mocks.authMode.value = "managed";
 
       await expect(
-        asWindowsHostStopWorker("exit", () =>
+        asWindowsHostStopWorker(() =>
           runSignInPreflight(fakeCtx(INTERACTIVE), false),
         ),
       ).resolves.toEqual({ state: "managed", reason: null });
