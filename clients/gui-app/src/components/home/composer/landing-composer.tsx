@@ -48,10 +48,12 @@ import {
 } from "@/lib/composer/landing-image-store";
 import { useDraftFirstImageFetcher } from "@/lib/attachments/use-draft-image-fetcher";
 import { markLandingEditorMounted } from "@/lib/composer/landing-image-gc";
-import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
-import { useComposerPickerItems } from "@/components/chat/composer/picker/use-composer-picker-items";
+import {
+  useComposerPickerItems,
+  type UseComposerPickerItemsParams,
+} from "@/components/chat/composer/picker/use-composer-picker-items";
 import { NO_LOCAL_SLASH_COMMANDS } from "@/hooks/composer/use-slash-commands";
 import { useProfileRateLimitSwitchPrompt } from "@/components/chat/composer/use-profile-rate-limit-switch-prompt";
 import { ProfileRateLimitSwitchBanner } from "@/components/chat/composer/profile-rate-limit-switch-banner";
@@ -189,7 +191,10 @@ import {
 } from "@/components/home/composer/composer-host-notice";
 import { LandingTeamChatLine } from "@/components/home/composer/landing-team-chat-line";
 import { useLandingOwner } from "@/hooks/home/use-landing-owner";
-import { useIntroChoiceSubmit } from "@/components/task-bots/intro-choices";
+import {
+  hasHeldIntroChoice,
+  useIntroChoiceSubmit,
+} from "@/components/task-bots/intro-choices";
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import {
   introDraftMarker,
@@ -540,15 +545,30 @@ function ComputerLandingComposer(
     })),
   );
   const runtimeStore = runtime?.store ?? unboundRuntime;
-  const runtimeState = useStore(runtimeStore);
-  const [initialContent] = useState<JsonContent>(() => runtimeState.content);
+  const {
+    content: runtimeContent,
+    isSubmitting: runtimeSubmitting,
+    recoveryRevision,
+  } = useStore(
+    runtimeStore,
+    useShallow(({ content, isSubmitting, recoveryRevision }) => ({
+      content,
+      isSubmitting,
+      recoveryRevision,
+    })),
+  );
   // Restore the caret to where it was when the draft was last persisted (decision
   // A3). Read once at mount; the composer is keyed by draft id, so each draft
   // mounts fresh and `composer-prompt-editor` applies `initialSelection` once.
-  const [initialSelection] = useState<DraftSelection | null>(
-    () => runtimeState.selection,
-  );
-  const initialContentRevision = useRef(runtimeState.contentRevision);
+  const [{ initialContent, initialSelection, initialContentRevision }] =
+    useState(() => {
+      const { content, selection, contentRevision } = runtimeStore.getState();
+      return {
+        initialContent: content,
+        initialSelection: selection,
+        initialContentRevision: contentRevision,
+      };
+    });
   const draftId = props.draftId;
   // Phones collapse the composer toolbar into a single options-sheet trigger.
   // Only the toolbar slot swaps, so the editor keeps its position in the tree
@@ -797,20 +817,6 @@ function ComputerLandingComposer(
     activityEnabled,
   );
   const mentionRoots = useLandingComposerMentionRoots(draftId);
-  useComposerPickerItems({
-    pickerStore,
-    hostClient,
-    harnessId,
-    profileId,
-    mentionRoots,
-    currentEpicId: null,
-    currentChatId: null,
-    // Mirror the chat editor's activity (see `isActive` below): skip the eager
-    // catalog fetch when the landing surface is occluded.
-    isActive: activityEnabled,
-    // No chat exists yet, so there is nothing a `/btw` could fork.
-    localSlashCommands: NO_LOCAL_SLASH_COMMANDS,
-  });
 
   // Hoisted from below so `isSubmitting` can read it. The create observers
   // live in here, which is what actually mutates. This surface used to build a
@@ -821,13 +827,13 @@ function ComputerLandingComposer(
   // they could not give.
   const actions = useLandingComposerActions(submitTarget);
   const isSubmitting = landingDraftSubmitting(
-    runtimeState.isSubmitting,
+    runtimeSubmitting,
     actions.isPending,
     useLandingDraftStamped(draftId),
   );
   const mutationsDisabled = isSubmitting;
 
-  const hasSubmittableContent = contentIsSubmittable(runtimeState.content);
+  const hasSubmittableContent = contentIsSubmittable(runtimeContent);
   const prestart = useLandingNewChatPrestart({
     // The id the first edit creates the draft under (`ensureBoundDraftId`).
     draftKey: draftId ?? props.pendingCreateId,
@@ -1013,30 +1019,28 @@ function ComputerLandingComposer(
     } else if (
       !runtime.hasPendingRecovery() &&
       appliedRecoveryRevision.current !== current.contentRevision &&
-      (current.contentRevision !== initialContentRevision.current ||
-        !sameSelection)
+      (current.contentRevision !== initialContentRevision || !sameSelection)
     ) {
       runtime.queueHostProjection(
-        current.contentRevision !== initialContentRevision.current,
+        current.contentRevision !== initialContentRevision,
       );
       syncHostProjection();
     }
     return stop;
-  }, [initialSelection, runtime, syncHostProjection]);
+  }, [initialContentRevision, initialSelection, runtime, syncHostProjection]);
   useLayoutEffect(() => {
     if (runtime === null || runtime.pendingHostProjection() === null)
       syncRecoveredContent();
-  }, [runtime, syncRecoveredContent, runtimeState.recoveryRevision]);
-  // Counts editor-ready transitions, so a greeting's choice made before the
-  // editor was ready is taken once it is.
+  }, [runtime, syncRecoveredContent, recoveryRevision]);
   const [editorReadyTick, setEditorReadyTick] = useState(0);
   const handleEditorReady = useCallback((): void => {
     syncHostProjection();
     if (runtime === null || runtime.pendingHostProjection() === null)
       syncRecoveredContent();
     reingestPendingImages();
-    setEditorReadyTick((tick) => tick + 1);
+    if (hasHeldIntroChoice(draftId)) setEditorReadyTick((tick) => tick + 1);
   }, [
+    draftId,
     runtime,
     syncRecoveredContent,
     syncHostProjection,
@@ -1044,7 +1048,7 @@ function ComputerLandingComposer(
   ]);
   const attachmentPending = composerAttachmentsHoldSend(
     paste,
-    containsPendingFileAttachment(runtimeState.content),
+    containsPendingFileAttachment(runtimeContent),
   );
   // Send-time gate for the selected provider's managed binary pack. Folded
   // into `canSubmit` rather than checked separately at submit, so the button
@@ -1813,7 +1817,7 @@ function ComputerLandingComposer(
         }
         attachmentsStrip={
           <LandingComposerAttachmentStrip
-            content={runtimeState.content}
+            content={runtimeContent}
             onRemoveImage={handleRemoveImage}
             hostId={resolvedHostId}
           />
@@ -1836,8 +1840,27 @@ function ComputerLandingComposer(
         onAuthoredDocumentChange={prestart.noteEdit}
         onSelectionChange={handleSelectionChange}
       />
+      <LandingComposerPickerItems
+        pickerStore={pickerStore}
+        hostClient={hostClient}
+        harnessId={harnessId}
+        profileId={profileId}
+        mentionRoots={mentionRoots}
+        currentEpicId={null}
+        currentChatId={null}
+        isActive={activityEnabled}
+        localSlashCommands={NO_LOCAL_SLASH_COMMANDS}
+      />
     </ComposerStagedSurfaceKeyProvider>
   );
+}
+
+/** Picker results go to its own store. The editor and Start Page need no rerender. */
+function LandingComposerPickerItems(
+  params: UseComposerPickerItemsParams,
+): null {
+  useComposerPickerItems(params);
+  return null;
 }
 
 /**

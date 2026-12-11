@@ -28,6 +28,11 @@ type HeldChoice =
 
 const heldChoices = new Map<string, HeldChoice>();
 
+/** Whether editor readiness needs to retry a greeting action. */
+export function hasHeldIntroChoice(key: string | null): boolean {
+  return key !== null && heldChoices.has(key);
+}
+
 /** How many greetings under each key are on screen. */
 const shownGreetings = new Map<string, number>();
 
