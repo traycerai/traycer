@@ -60,6 +60,7 @@ import {
   todoBlockSchema,
   toolCallBlockSchema,
   toolCallBlockSchemaPreExternalReply,
+  toolCallBlockSchemaPreConnectorProposal,
   toolCallBlockSchemaPreFeedbackOrigin,
   toolCallBlockSchemaPreRemoteShell,
   toolCallBlockSchemaPreQuotedPerson,
@@ -344,6 +345,16 @@ const openContentBlockSchemaPreExternalReply = lazySchema(() =>
   z.discriminatedUnion("type", [
     ...openBlockOptionsBeforeToolCall,
     toolCallBlockSchemaPreExternalReply,
+    ...openBlockOptionsBeforeApproval,
+    approvalBlockSchema,
+    ...openBlockOptionsAfterApproval,
+  ]),
+);
+const openContentBlockSchemaPreConnectorProposal = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    openTextBlockSchema,
+    reasoningBlockSchema,
+    toolCallBlockSchemaPreConnectorProposal,
     ...openBlockOptionsBeforeApproval,
     approvalBlockSchema,
     ...openBlockOptionsAfterApproval,
@@ -687,6 +698,14 @@ export const openMessageSchemaPreExternal = lazySchema(() =>
     openUserMessageSchemaPreExternal,
     openAssistantMessageSchema.extend({
       blocks: z.array(openContentBlockSchemaPreExternalReply),
+    }),
+  ]),
+);
+export const openMessageSchemaPreConnectorProposal = lazySchema(() =>
+  z.discriminatedUnion("role", [
+    openUserMessageSchema,
+    openAssistantMessageSchema.extend({
+      blocks: z.array(openContentBlockSchemaPreConnectorProposal),
     }),
   ]),
 );

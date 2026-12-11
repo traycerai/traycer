@@ -24,6 +24,7 @@ import {
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { personReactionEmojiWireSchema } from "@traycer/protocol/host/courier/person-reaction";
 import { jsonObjectSchema } from "@traycer/protocol/persistence/chat-sync/json";
+import { connectorProposalStampSchema } from "./connector-proposal";
 
 /**
  * Discriminated union of content blocks rendered inside an assistant
@@ -1470,9 +1471,15 @@ export const toolCallBlockSchemaPreExternalReply = lazySchema(() =>
   }),
 );
 
-export const toolCallBlockSchema = lazySchema(() =>
+export const toolCallBlockSchemaPreConnectorProposal = lazySchema(() =>
   toolCallBlockSchemaPreExternalReply.extend({
     externalReply: externalReplyStampSchema.optional(),
+  }),
+);
+
+export const toolCallBlockSchema = lazySchema(() =>
+  toolCallBlockSchemaPreConnectorProposal.extend({
+    connectorProposal: connectorProposalStampSchema.optional(),
   }),
 );
 

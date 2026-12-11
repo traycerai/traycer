@@ -135,6 +135,7 @@ import {
   openRuntimeEventSchemaPreRequestStamped,
   openRuntimeEventSchemaPrePersonReaction,
   openRuntimeEventSchemaPreExternalReply,
+  openRuntimeEventSchemaPreConnectorProposal,
   openRuntimeEventSchemaPreSandboxSetupProposal,
   openRuntimeEventSchemaPreSandbox,
   openRuntimeEventSchemaPreNotApplied,
@@ -190,6 +191,7 @@ import {
   chatTranscriptWindowSchemaPreMessageDelivery,
   openChatRangeResponseSchema,
   openChatRangeResponseSchemaPreExternal,
+  openChatRangeResponseSchemaPreConnectorProposal,
   openChatRangeResponseSchemaPreRemoteShell,
   openChatRangeResponseSchemaPreQuotedPerson,
   openChatRangeResponseSchemaPreRequest,
@@ -211,6 +213,7 @@ import {
   openChatTranscriptWindowSchemaPreMcpApp,
   openChatTranscriptWindowSchema,
   openChatTranscriptWindowSchemaPreExternal,
+  openChatTranscriptWindowSchemaPreConnectorProposal,
   openChatTranscriptWindowSchemaPreRemoteShell,
   openChatTranscriptWindowSchemaPreQuotedPerson,
   openChatTranscriptWindowSchemaPreRequest,
@@ -9787,6 +9790,25 @@ const openChatSubscribeWindowedServerFrameSchemaV154 = lazySchema(() =>
   ]),
 );
 
+const openChatSubscribeWindowedServerFrameSchemaV155 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...composeOpenChatWindowedServerFrameSchema({
+      snapshot: openChatWindowedSnapshotSchema.extend({
+        tail: openChatTranscriptWindowSchemaPreConnectorProposal,
+        ...pendingRequestsFields,
+      }),
+      turnState: chatSubscribeTurnStateChangedServerFrameSchemaV146,
+      range: openChatRangeResponseSchemaPreConnectorProposal,
+      runtimeEvent: openRuntimeEventSchemaPreConnectorProposal,
+      managedCommandsChanged:
+        chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV155,
+      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
+      indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
+    }).options,
+    chatSubscribePersonWriteChangedServerFrameSchema,
+  ]),
+);
 export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...composeOpenChatWindowedServerFrameSchema({
@@ -10290,8 +10312,17 @@ export const chatSubscribeV155 = defineStreamRpcContract({
   method: "chat.subscribe",
   schemaVersion: { major: 1, minor: 55 } as const,
   openRequestSchema: chatSubscribeV154.openRequestSchema,
-  serverFrameSchema: openChatSubscribeWindowedServerFrameSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV155,
   clientFrameSchema: chatSubscribeV154.clientFrameSchema,
+});
+
+/** A connector proposal on a tool completion and its transcript row. */
+export const chatSubscribeV156 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: 56 } as const,
+  openRequestSchema: chatSubscribeV155.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchema,
+  clientFrameSchema: chatSubscribeV155.clientFrameSchema,
 });
 
 // The closed live common frames: the 1.54 action set and the request frames.

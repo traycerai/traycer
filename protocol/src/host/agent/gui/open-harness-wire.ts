@@ -97,6 +97,7 @@ import {
   todoUpdatedEventSchema,
   toolCallCompletedEventSchema,
   toolCallCompletedEventSchemaPreExternalReply,
+  toolCallCompletedEventSchemaPreConnectorProposal,
   toolCallCompletedEventSchemaPreRemoteShell,
   toolCallCompletedEventSchemaPreQuotedPerson,
   toolCallCompletedEventSchemaPrePersonReaction,
@@ -146,6 +147,7 @@ export {
   openHarnessIdSchema,
   openMessageSchema,
   openMessageSchemaPreExternal,
+  openMessageSchemaPreConnectorProposal,
   openMessageSchemaPreRemoteShell,
   openMessageSchemaPreQuotedPerson,
   openMessageSchemaPreRequest,
@@ -406,7 +408,8 @@ function openRuntimeEvents<
     | typeof toolCallCompletedEventSchemaPreRemoteShell
     | typeof toolCallCompletedEventSchemaPreQuotedPerson
     | typeof toolCallCompletedEventSchemaPrePersonReaction
-    | typeof toolCallCompletedEventSchemaPreExternalReply,
+    | typeof toolCallCompletedEventSchemaPreExternalReply
+    | typeof toolCallCompletedEventSchemaPreConnectorProposal,
 >(toolCallCompleted: T) {
   return [
     textDeltaEventSchema,
@@ -500,6 +503,12 @@ export const openRuntimeEventSchemaPreRequestStamped = lazySchema(() =>
 export const openRuntimeEventSchemaPreExternalReply = lazySchema(() =>
   z.discriminatedUnion("type", [
     ...openRuntimeEvents(toolCallCompletedEventSchemaPreExternalReply),
+    requestStampedEventSchema,
+  ]),
+);
+export const openRuntimeEventSchemaPreConnectorProposal = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    ...openRuntimeEvents(toolCallCompletedEventSchemaPreConnectorProposal),
     requestStampedEventSchema,
   ]),
 );

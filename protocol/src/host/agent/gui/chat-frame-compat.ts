@@ -2275,6 +2275,38 @@ function projectQueuedWorktreeIntentFrame(
     : { ...frame, snapshot: { ...frame.snapshot, queue } };
 }
 
+function projectConnectorProposalFrame(
+  frame: ProjectedChatSubscribeServerFrame,
+  negotiated: SchemaVersion | null,
+): ProjectedChatSubscribeServerFrame {
+  if (negotiated?.major === 1 && negotiated.minor >= 56) return frame;
+  if (
+    frame.kind === "blockDelta" &&
+    isRecord(frame.event) &&
+    "connectorProposal" in frame.event
+  ) {
+    const { connectorProposal: _proposal, ...event } = frame.event;
+    return { ...frame, event };
+  }
+  return projectTranscriptRows(frame, (row) => {
+    if (
+      !isRecord(row) ||
+      row.role !== "assistant" ||
+      !Array.isArray(row.blocks)
+    )
+      return row;
+    const original = row.blocks;
+    const blocks = original.map((block) => {
+      if (!isRecord(block) || !("connectorProposal" in block)) return block;
+      const { connectorProposal: _proposal, ...rest } = block;
+      return rest;
+    });
+    return blocks.every((block, index) => block === original[index])
+      ? row
+      : { ...row, blocks };
+  });
+}
+
 export function projectChatServerFrameForVersion(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
@@ -2286,7 +2318,10 @@ export function projectChatServerFrameForVersion(
           projectQueuedWorktreeIntentFrame(
             projectSandboxSetupProposalFrame(
               projectSandboxFrame(
-                projectRemoteShellsFrame(frame, negotiated),
+                projectRemoteShellsFrame(
+                  projectConnectorProposalFrame(frame, negotiated),
+                  negotiated,
+                ),
                 negotiated,
               ),
               negotiated,
