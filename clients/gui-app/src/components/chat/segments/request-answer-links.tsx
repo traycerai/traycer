@@ -51,7 +51,7 @@ function lastDrawnSegment(row: ChatMessage): MessageSegment | undefined {
 }
 
 /**
- * Each answered request's placement, from the rows this transcript holds
+ * Each answered request's placement, from the rows the view draws
  * (`rows`, in order) and the ids of every row it has, loaded or not
  * (`rowIds`, from the windowed index; `null` when every row is loaded).
  */

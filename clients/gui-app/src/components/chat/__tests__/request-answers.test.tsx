@@ -15,6 +15,7 @@ import {
   withoutHiddenRequestAnswers,
 } from "@/components/chat/segments/request-answer-links";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import {
   chatTranscriptJumpKey,
@@ -327,6 +328,41 @@ describe("which answer messages the transcript draws", () => {
     expect(
       withoutHiddenRequestAnswers(rows, requestAnswerPlacements(rows, null)),
     ).toEqual([rows[0]]);
+  });
+
+  it("drops an answer whose only rows in between are ones the bot view does not draw", () => {
+    const asked = askingRow("a5", "r5", person);
+    const decided = {
+      ...asked,
+      segments: asked.segments.map((segment) =>
+        segment.kind === "approval"
+          ? { ...segment, decision: { approved: true, reason: null } }
+          : segment,
+      ),
+    };
+    const rows = [
+      decided,
+      row("a5-prose", "assistant", [
+        {
+          id: "a5-prose-text",
+          kind: "text",
+          markdown: "Running it now.",
+          isStreaming: false,
+        },
+      ]),
+      answerRow("r5"),
+    ];
+    const drawn = projectCourierTranscript({
+      messages: rows,
+      judgingApprovalIds: new Set(),
+    });
+
+    expect(
+      withoutHiddenRequestAnswers(drawn, requestAnswerPlacements(drawn, null)),
+    ).toEqual([rows[0]]);
+    expect(
+      withoutHiddenRequestAnswers(rows, requestAnswerPlacements(rows, null)),
+    ).toEqual(rows);
   });
 
   it("drops an answer for a request the host settled", () => {

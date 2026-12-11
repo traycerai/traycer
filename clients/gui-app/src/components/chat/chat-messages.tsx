@@ -2597,42 +2597,40 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       isOldHistoryRow(oldHistoryCutNow, message),
     [oldHistoryCutNow, oldHistoryOpen],
   );
-  // Where each person's answer to a request sits against the request, which
-  // decides whether the answer draws and whether the request links to it.
+  // The rows this view draws, before the answers that draw nothing are taken
+  // out: a bot view draws its projection, the detailed view every row.
+  const viewMessages = useMemo(
+    () =>
+      courierSkin
+        ? courierRenderedMessages({
+            messages,
+            judgingApprovalIds,
+            cut: oldHistoryCutNow,
+          })
+        : messages,
+    [courierSkin, judgingApprovalIds, messages, oldHistoryCutNow],
+  );
+  // Where each person's answer to a request sits against the request in what
+  // this view draws, which decides whether the answer draws and whether the
+  // request links to it.
   const requestAnswers = useMemo(
     () =>
       requestAnswerPlacements(
-        messages,
+        viewMessages,
         transcriptWindow === null
           ? null
           : transcriptWindow.skeleton.flatMap((entry) =>
               entry === undefined ? [] : [entry.rowId],
             ),
       ),
-    [messages, transcriptWindow],
+    [viewMessages, transcriptWindow],
   );
   // What the list draws. Every part-key lookup (the reader anchor, block
   // jumps, activity-group reveal) reads this same sequence so a bot view's
   // split turns resolve to the parts the list actually built.
   const renderedMessages = useMemo(
-    () =>
-      withoutHiddenRequestAnswers(
-        courierSkin
-          ? courierRenderedMessages({
-              messages,
-              judgingApprovalIds,
-              cut: oldHistoryCutNow,
-            })
-          : messages,
-        requestAnswers,
-      ),
-    [
-      courierSkin,
-      judgingApprovalIds,
-      messages,
-      oldHistoryCutNow,
-      requestAnswers,
-    ],
+    () => withoutHiddenRequestAnswers(viewMessages, requestAnswers),
+    [viewMessages, requestAnswers],
   );
   // Every row of the chat. The list is given a slice of these (`listRows`
   // below); anything that reasons about the whole chat reads this.
