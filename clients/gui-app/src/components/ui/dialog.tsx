@@ -12,10 +12,324 @@ import { useOverlayDragSuppressionRef } from "@/stores/layout/title-bar-drag-sto
 import { useDialogSurfaceRef } from "@/components/ui/dialog-surfaces";
 import { useOverlayFocusReturn } from "@/components/ui/overlay-focus-return";
 
+const OPEN_OVERLAY_SELECTOR = [
+  '[role="dialog"][data-state="open"]',
+  '[role="alertdialog"][data-state="open"]',
+  'dialog[open]:not([data-state="closed"])',
+  '[role="menu"][data-state="open"]',
+  '[role="listbox"][data-state="open"]',
+  '[data-radix-menu-content]:not([data-state="closed"])',
+  '[data-slot="popover-content"]:not([data-state="closed"])',
+  '[data-slot="select-content"]:not([data-state="closed"])',
+  '[data-slot="dropdown-menu-content"]:not([data-state="closed"])',
+  '[data-slot="dropdown-menu-sub-content"]:not([data-state="closed"])',
+  '[data-slot="context-menu-content"]:not([data-state="closed"])',
+  '[data-slot="context-menu-sub-content"]:not([data-state="closed"])',
+  '[data-slot="hover-card-content"][data-state="open"]',
+  '[data-slot="sheet-content"]:not([data-state="closed"])',
+  '[data-slot="drawer-content"]:not([data-state="closed"])',
+].join(", ");
+
+const DialogDismissContext = React.createContext<(() => void) | null>(null);
+
+interface PreArmMountPhase {
+  readonly node: HTMLDivElement;
+  readonly stage: "mounted" | "arming";
+}
+
+interface PreArmEntry {
+  readonly node: HTMLDivElement;
+  readonly handleEscape: (event: KeyboardEvent) => void;
+}
+
+const activePreArmEntries: PreArmEntry[] = [];
+
+function removePreArmEntry(entry: PreArmEntry): void {
+  const index = activePreArmEntries.lastIndexOf(entry);
+  if (index !== -1) {
+    activePreArmEntries.splice(index, 1);
+  }
+}
+
+function isOverlayAbove(baseNode: Element, candidateNode: Element): boolean {
+  if (candidateNode === baseNode) return false;
+  if (baseNode.contains(candidateNode)) return true;
+  return (
+    (baseNode.compareDocumentPosition(candidateNode) &
+      Node.DOCUMENT_POSITION_FOLLOWING) !==
+    0
+  );
+}
+
+function findSupersedingPreArmEntry(
+  currentNode: HTMLDivElement,
+  ownerDocument: Document,
+): PreArmEntry | null {
+  for (let i = activePreArmEntries.length - 1; i >= 0; i -= 1) {
+    const entry = activePreArmEntries[i];
+    if (entry.node.ownerDocument !== ownerDocument) continue;
+    if (
+      !entry.node.isConnected ||
+      entry.node.getAttribute("data-state") !== "open"
+    ) {
+      continue;
+    }
+    if (!isOverlayAbove(currentNode, entry.node)) continue;
+    return entry;
+  }
+  return null;
+}
+
+function isTargetInOtherOverlay(
+  contentNode: HTMLElement,
+  target: EventTarget | null,
+): boolean {
+  if (!(target instanceof Element)) return false;
+  const targetOverlay = target.closest(OPEN_OVERLAY_SELECTOR);
+  return targetOverlay !== null && targetOverlay !== contentNode;
+}
+
+function hasNestedOpenOverlay(contentNode: HTMLElement): boolean {
+  const overlays = contentNode.ownerDocument.querySelectorAll(
+    OPEN_OVERLAY_SELECTOR,
+  );
+  for (const overlay of overlays) {
+    if (isOverlayAbove(contentNode, overlay)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function shouldDismissAfterCallerHandler(
+  event: KeyboardEvent,
+  onEscapeKeyDown: ((event: KeyboardEvent) => void) | undefined,
+): boolean {
+  onEscapeKeyDown?.(event);
+  return !event.defaultPrevented;
+}
+
+/**
+ * Bridges the mount-to-arm window in Radix's `DismissableLayer`.
+ *
+ * When another `DismissableLayer` is already present (e.g. a fading tooltip or
+ * an outer dialog), `DismissableLayer` registers its capture-phase `Escape`
+ * listener only on its third commit (`ref` -> `setNode` -> `context.layers.add`
+ * + `dispatchUpdate` -> `isHighestLayer` effect), whereas `FocusScope` focuses
+ * the dialog before that third commit. A key pressed in between would either be
+ * dropped or caught by an already-armed outer dialog.
+ *
+ * This hook attaches a bubble-phase `keydown` fallback synchronously on content
+ * mount, tracks active pre-arm dialogs so an already-armed outer dialog
+ * delegates capture-phase `Escape` to a newly mounted inner dialog (and yields
+ * to any newer open overlay above it), and advances a two-step phase
+ * (`mounted` -> `arming`) in passive effects so the fallback detaches right
+ * after Radix arms. Events already handled by Radix or by pre-arm delegation
+ * are tracked in WeakSets so caller `onEscapeKeyDown` and dismissal never fire
+ * twice.
+ */
+function usePreArmEscapeDismiss(options: {
+  readonly contentRef: React.RefCallback<HTMLDivElement>;
+  readonly onEscapeKeyDown: ((event: KeyboardEvent) => void) | undefined;
+  readonly requestClose: (() => void) | null;
+}): {
+  readonly ref: React.RefCallback<HTMLDivElement>;
+  readonly onEscapeKeyDown: (event: KeyboardEvent) => void;
+} {
+  const onEscapeKeyDownRef = React.useRef(options.onEscapeKeyDown);
+  const requestCloseRef = React.useRef(options.requestClose);
+  React.useLayoutEffect(() => {
+    onEscapeKeyDownRef.current = options.onEscapeKeyDown;
+    requestCloseRef.current = options.requestClose;
+  }, [options.onEscapeKeyDown, options.requestClose]);
+
+  const currentNodeRef = React.useRef<HTMLDivElement | null>(null);
+  const handledByRadixRef = React.useRef<WeakSet<KeyboardEvent>>(new WeakSet());
+  const handledByPreArmRef = React.useRef<WeakSet<KeyboardEvent>>(
+    new WeakSet(),
+  );
+  const disarmedNodesRef = React.useRef<WeakSet<HTMLDivElement>>(new WeakSet());
+  const lastStartedNodeRef = React.useRef<HTMLDivElement | null>(null);
+  const detachPreArmRef = React.useRef<(() => void) | null>(null);
+  const [phase, setPhase] = React.useState<PreArmMountPhase | null>(null);
+
+  React.useEffect(() => () => detachPreArmRef.current?.(), []);
+
+  const handleRadixEscapeKeyDown = React.useCallback((event: KeyboardEvent) => {
+    const currentNode = currentNodeRef.current;
+    if (currentNode !== null) {
+      const supersedingEntry = findSupersedingPreArmEntry(
+        currentNode,
+        currentNode.ownerDocument,
+      );
+      if (supersedingEntry !== null) {
+        supersedingEntry.handleEscape(event);
+        event.preventDefault();
+        return;
+      }
+      if (
+        isTargetInOtherOverlay(currentNode, event.target) ||
+        hasNestedOpenOverlay(currentNode)
+      ) {
+        event.preventDefault();
+        return;
+      }
+    }
+    handledByRadixRef.current.add(event);
+    onEscapeKeyDownRef.current?.(event);
+  }, []);
+
+  const registerPreArmNode = React.useCallback((node: HTMLDivElement) => {
+    if (
+      disarmedNodesRef.current.has(node) ||
+      requestCloseRef.current === null
+    ) {
+      return () => undefined;
+    }
+
+    detachPreArmRef.current?.();
+    const doc = node.ownerDocument;
+    const handlePreArmKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (event.isComposing) return;
+      if (event.defaultPrevented) return;
+      if (handledByRadixRef.current.has(event)) return;
+      if (handledByPreArmRef.current.has(event)) return;
+      if (!node.isConnected || node.getAttribute("data-state") !== "open") {
+        return;
+      }
+      if (isTargetInOtherOverlay(node, event.target)) return;
+      if (hasNestedOpenOverlay(node)) return;
+
+      handledByPreArmRef.current.add(event);
+      if (shouldDismissAfterCallerHandler(event, onEscapeKeyDownRef.current)) {
+        event.preventDefault();
+        requestCloseRef.current?.();
+      }
+    };
+
+    const entry: PreArmEntry = {
+      node,
+      handleEscape: handlePreArmKeyDown,
+    };
+    activePreArmEntries.push(entry);
+    doc.addEventListener("keydown", handlePreArmKeyDown);
+    const detach = () => {
+      removePreArmEntry(entry);
+      doc.removeEventListener("keydown", handlePreArmKeyDown);
+      if (detachPreArmRef.current === detach) {
+        detachPreArmRef.current = null;
+      }
+    };
+    detachPreArmRef.current = detach;
+
+    if (lastStartedNodeRef.current !== node) {
+      lastStartedNodeRef.current = node;
+      setPhase({ node, stage: "mounted" });
+    }
+
+    return detach;
+  }, []);
+
+  React.useEffect(() => {
+    if (phase === null || !phase.node.isConnected) return;
+    if (phase.stage === "mounted") {
+      let cancelled = false;
+      const targetNode = phase.node;
+      queueMicrotask(() => {
+        if (cancelled || !targetNode.isConnected) return;
+        setPhase({ node: targetNode, stage: "arming" });
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+    disarmedNodesRef.current.add(phase.node);
+    detachPreArmRef.current?.();
+  }, [phase]);
+
+  const { contentRef } = options;
+  const composedRef = React.useCallback(
+    (node: HTMLDivElement | null) => {
+      if (node === null) {
+        currentNodeRef.current = null;
+        detachPreArmRef.current?.();
+        return contentRef(null);
+      }
+      currentNodeRef.current = node;
+      const releaseContent = contentRef(node);
+      const releasePreArm = registerPreArmNode(node);
+      return () => {
+        if (currentNodeRef.current === node) {
+          currentNodeRef.current = null;
+        }
+        releasePreArm();
+        if (typeof releaseContent === "function") {
+          releaseContent();
+        } else {
+          contentRef(null);
+        }
+      };
+    },
+    [contentRef, registerPreArmNode],
+  );
+
+  return {
+    ref: composedRef,
+    onEscapeKeyDown: handleRadixEscapeKeyDown,
+  };
+}
+
 function Dialog({
+  open,
+  defaultOpen = false,
+  onOpenChange,
   ...props
-}: React.ComponentProps<typeof DialogPrimitive.Root>) {
-  return <DialogPrimitive.Root data-slot="dialog" {...props} />;
+}: Omit<React.ComponentProps<typeof DialogPrimitive.Root>, "onOpenChange"> & {
+  onOpenChange?: (open: boolean) => void;
+}) {
+  const controlled = open !== undefined;
+  const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen);
+  const isOpen = controlled ? open : uncontrolledOpen;
+
+  const isOpenRef = React.useRef(isOpen);
+  const onOpenChangeRef = React.useRef(onOpenChange);
+  React.useLayoutEffect(() => {
+    isOpenRef.current = isOpen;
+    onOpenChangeRef.current = onOpenChange;
+  }, [isOpen, onOpenChange]);
+
+  const handleOpenChange = React.useCallback(
+    (next: boolean) => {
+      if (!controlled) {
+        if (next === isOpenRef.current) return;
+        isOpenRef.current = next;
+        setUncontrolledOpen(next);
+      }
+      onOpenChangeRef.current?.(next);
+    },
+    [controlled],
+  );
+
+  const requestClose = React.useCallback(() => {
+    if (!isOpenRef.current) return;
+    if (!controlled) {
+      isOpenRef.current = false;
+      setUncontrolledOpen(false);
+    }
+    onOpenChangeRef.current?.(false);
+  }, [controlled]);
+
+  return (
+    <DialogDismissContext.Provider value={requestClose}>
+      <DialogPrimitive.Root
+        data-slot="dialog"
+        {...props}
+        open={isOpen}
+        onOpenChange={handleOpenChange}
+      />
+    </DialogDismissContext.Provider>
+  );
 }
 
 function DialogTrigger({
@@ -61,6 +375,7 @@ function DialogContent({
   showCloseButton = true,
   layout = "padded",
   onCloseAutoFocus,
+  onEscapeKeyDown,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean;
@@ -91,15 +406,22 @@ function DialogContent({
   // keeps its open state and the owner keeps any staged form state, ready to
   // re-present when the region returns.
   const concealed = usePortalConcealed();
+  const requestClose = React.useContext(DialogDismissContext);
   const contentRef = useDialogSurfaceRef(useOverlayDragSuppressionRef(ref));
   const { ref: focusReturnRef, onCloseAutoFocus: returnFocusOnClose } =
     useOverlayFocusReturn(contentRef, handleCloseAutoFocus);
+  const { ref: preArmContentRef, onEscapeKeyDown: handleRadixEscapeKeyDown } =
+    usePreArmEscapeDismiss({
+      contentRef: focusReturnRef,
+      onEscapeKeyDown,
+      requestClose,
+    });
   if (!paneFocused || concealed) return null;
   return (
     <DialogPortal>
       <DialogOverlay />
       <DialogPrimitive.Content
-        ref={focusReturnRef}
+        ref={preArmContentRef}
         data-slot="dialog-content"
         data-layout={layout}
         data-close-button={showCloseButton ? "true" : "false"}
@@ -142,6 +464,7 @@ function DialogContent({
         onOpenAutoFocus={declineListSearchAutoFocus}
         onCloseAutoFocus={returnFocusOnClose}
         {...props}
+        onEscapeKeyDown={handleRadixEscapeKeyDown}
       >
         {children}
         {showCloseButton ? (
