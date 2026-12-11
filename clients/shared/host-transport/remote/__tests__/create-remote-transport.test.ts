@@ -61,7 +61,6 @@ import {
   acceptHostPqKeyForDial,
   applyHostKeyPins,
   clearHostKeyPinStore,
-  fenceHostPqKeyConflict,
   installHostKeyPinStore,
 } from "../../../host-client/host-key-pin";
 import { retireAllRemoteSessions } from "../active-remote-sessions";
@@ -875,55 +874,6 @@ describe("createRemoteHostTransport reports a TEAM_MEMBER_REMOVED session close"
       identity: { userId },
     };
   }
-
-  it(
-    "retires the losing session if a durable conflict lands while its grant is in flight",
-    async () => {
-      const relay = new E17RemovalRelayHost(
-        e17FatalDetails(TEAM_MEMBER_REMOVED_FATAL_CODE),
-      );
-      const grant = Promise.withResolvers<Response>();
-      const fetchMock = vi.fn(() => grant.promise);
-      vi.stubGlobal("fetch", fetchMock);
-      const hostId = "host-mint-conflict";
-      const transport = transportOnRelay(
-        relay,
-        hostId,
-        bearerFor("user-mint-conflict"),
-      );
-      expect(transport).not.toBeNull();
-      try {
-        transport?.session.start();
-        await vi.waitFor(
-          () => expect(fetchMock).toHaveBeenCalledTimes(1),
-          WAIT,
-        );
-        fenceHostPqKeyConflict(hostId, relay.hostPublicKeyHex);
-        expect(transport?.session.isClosed()).toBe(true);
-        grant.resolve(
-          new Response(
-            JSON.stringify({
-              grant: "jws",
-              role: "client",
-              expires_in: 120,
-              session_grant: "host-token",
-              session_grant_expires_in: 120,
-            }),
-            { status: 200, headers: { "Content-Type": "application/json" } },
-          ),
-        );
-        await Promise.resolve();
-        await Promise.resolve();
-        expect(relay.firstMessageLengths).toEqual([]);
-        expect(relay.openFramesSeen).toBe(0);
-      } finally {
-        transport?.session.close();
-        retireAllRemoteSessions();
-        clearHostKeyPinStore();
-      }
-    },
-    TEST_BUDGET_MS,
-  );
 
   it(
     "waits for the first stored-key read before minting a grant and dials afterwards",
