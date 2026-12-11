@@ -108,6 +108,8 @@ export const RunnerHostInvoke = {
   saveAutoPolicy: "runnerHost:autoPolicy:save",
   // A task's team-environment attachment (`/api/tasks/environment-attachment`), same reason.
   attachTaskEnvironment: "runnerHost:tasks:attachEnvironment",
+  // A bot's connector settings (`/api/connector-bindings/**`), same reason.
+  botConnectorSettings: "runnerHost:bots:connectorSettings",
   getSandboxCosts: "runnerHost:sandboxes:costs",
   getSandboxCost: "runnerHost:sandboxes:cost",
   getSandbox: "runnerHost:sandboxes:get",

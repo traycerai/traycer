@@ -1,0 +1,628 @@
+import { useState } from "react";
+import {
+  useQueryClient,
+  type QueryClient,
+  type UseQueryResult,
+} from "@tanstack/react-query";
+import type {
+  ConnectorBotAudience,
+  ConnectorBotAudienceResponse,
+} from "@traycer/protocol/environment/connector-bot-audience";
+import type {
+  ConnectorBindingRead,
+  ConnectorBotKey,
+  SlackBotChannel,
+  SlackConnectedChannel,
+} from "@traycer/protocol/environment/connector-bot-settings";
+import {
+  BotConnectorSettingsError,
+  sendBotConnectorCall,
+  useBotConnectorViewer,
+  type BotConnectorViewer,
+} from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { useBotAudienceQuery } from "@/hooks/bot-connectors/use-bot-audience-query";
+import { useBotChannelsQuery } from "@/hooks/bot-connectors/use-bot-channels-query";
+import { useSlackChannelBindingsQuery } from "@/hooks/bot-connectors/use-slack-channel-bindings-query";
+import {
+  useSlackChannelOptionsQuery,
+  type SlackChannelOptions,
+} from "@/hooks/bot-connectors/use-slack-channel-options-query";
+import { botConnectorQueryKeys } from "@/lib/query-keys";
+import {
+  DEFAULT_SLACK_CHANNEL_SELECTION,
+  handleOfInput,
+  isValidHandle,
+  isValidSelection,
+  prefillHandle,
+  sameTriggers,
+  selectionOfTriggers,
+  triggersOfSelection,
+  type SlackChannelSelection,
+} from "@/components/task-bots/bot-channels/slack-channel-model";
+
+/** One field's write on the bot settings Save; answers whether it landed. */
+export interface BotSettingsFieldWrite {
+  readonly field: string;
+  readonly write: () => Promise<boolean>;
+}
+
+/** A channel row as the form shows it: stored, or added and not yet saved. */
+export interface SlackChannelRow {
+  readonly id: string;
+  readonly scopeKey: string;
+  readonly selection: SlackChannelSelection;
+}
+
+/**
+ * The bound-channel list's read: drawn only once it has answered; an outage
+ * offers a retry, and a refusal draws nothing.
+ */
+export type ChannelListStatus = "pending" | "ready" | "outage" | "refused";
+
+interface AddedChannel {
+  /** Minted once, so a Save that is retried returns the row it stored. */
+  readonly id: string;
+  readonly scopeKey: string;
+}
+
+type ChannelEdit = SlackChannelSelection | "removed";
+type ChannelEdits = Readonly<Record<string, ChannelEdit>>;
+
+/** What the person changed, for one bot under one viewer. */
+interface Draft {
+  readonly stamp: string;
+  readonly handleEdit: string | null;
+  /** The rename Slack refused as taken, while the field still shows it. */
+  readonly refusedRename: string | null;
+  readonly edits: ChannelEdits;
+  readonly added: ReadonlyArray<AddedChannel>;
+  readonly audienceEdit: ConnectorBotAudience | null;
+}
+
+export interface BotChannelsForm {
+  readonly bot: ConnectorBotKey;
+  readonly canEdit: boolean;
+  readonly channels: UseQueryResult<ReadonlyArray<SlackBotChannel>>;
+  /** The connected Slack install, when the server reported one. */
+  readonly slack: SlackConnectedChannel | null;
+  readonly options: UseQueryResult<SlackChannelOptions>;
+  /** The handle field's text: the person's edit, else Slack's, else the prefill. */
+  readonly handleText: string;
+  readonly setHandleText: (text: string) => void;
+  /** Whether Slack refused the handle the field shows as taken. */
+  readonly handleTaken: boolean;
+  readonly channelList: ChannelListStatus;
+  /** A read of the bound channels is in flight, a retry's included. */
+  readonly channelListFetching: boolean;
+  readonly retryChannelList: () => void;
+  readonly rows: ReadonlyArray<SlackChannelRow>;
+  readonly addChannel: (scopeKey: string) => void;
+  readonly removeChannel: (id: string) => void;
+  readonly setSelection: (id: string, selection: SlackChannelSelection) => void;
+  readonly audienceValue: ConnectorBotAudience | null;
+  readonly setAudience: (audience: ConnectorBotAudience) => void;
+  /** What Save writes for this section, in the order they are listed. */
+  readonly writes: ReadonlyArray<BotSettingsFieldWrite>;
+  /** A pick Save cannot send; Save stays off until it is fixed. */
+  readonly saveBlocked: boolean;
+}
+
+const HANDLE_FIELD = "Handle";
+const CHANNELS_FIELD = "Channels";
+const AUDIENCE_FIELD = "Who can message";
+
+function emptyDraft(stamp: string): Draft {
+  return {
+    stamp,
+    handleEdit: null,
+    refusedRename: null,
+    edits: {},
+    added: [],
+    audienceEdit: null,
+  };
+}
+
+/**
+ * The bot's Channels section: its Slack handle, the channels it listens in
+ * and what starts it there, and who may message it. Reads are the server's
+ * answers for the bot's full key; edits wait for the settings Save, except
+ * Connect and Disconnect, which act at once. Edits belong to the bot and
+ * the viewer they were made for: another bot or account starts clean.
+ */
+export function useBotChannelsForm(args: {
+  readonly bot: ConnectorBotKey;
+  readonly botName: string;
+  readonly canEdit: boolean;
+}): BotChannelsForm {
+  const { bot } = args;
+  const viewer = useBotConnectorViewer();
+  const queryClient = useQueryClient();
+  const channels = useBotChannelsQuery(bot);
+  const slack = connectedSlack(channels.data);
+  const installKey = slack === null ? null : slack.installKey;
+  const bindings = useSlackChannelBindingsQuery(bot, installKey);
+  const options = useSlackChannelOptionsQuery(bot, installKey);
+  const audience = useBotAudienceQuery(bot, (channels.data ?? []).length > 0);
+
+  const stamp = JSON.stringify([
+    bot.taskId,
+    bot.botOwnerKey,
+    bot.botChatId,
+    viewer.userId,
+  ]);
+  const [held, setHeld] = useState<Draft>(() => emptyDraft(stamp));
+  // Another bot or viewer drops the held draft for good, so switching back
+  // does not bring it back.
+  if (held.stamp !== stamp) setHeld(emptyDraft(stamp));
+  const draft = held.stamp === stamp ? held : emptyDraft(stamp);
+  // A change lands on the draft of the bot and viewer it was made for; one
+  // answered after a switch to another changes nothing.
+  const update = (change: (current: Draft) => Draft): void =>
+    setHeld((current) => {
+      if (current.stamp === stamp) return change(current);
+      return change(emptyDraft(stamp));
+    });
+  const updateLater = (change: (current: Draft) => Draft): void =>
+    setHeld((current) => (current.stamp === stamp ? change(current) : current));
+
+  const channelList = channelListStatus(bindings);
+  const rows =
+    channelList === "ready"
+      ? channelRows(bindings.data ?? [], draft.edits, draft.added)
+      : [];
+  const handle = handleDraft(slack, draft.handleEdit, args.botName);
+  const writes =
+    args.canEdit && !channels.isError
+      ? sectionWrites({
+          context: { viewer, queryClient, bot, update: updateLater },
+          slack,
+          rename: handle.rename,
+          stored: channelList === "ready" ? (bindings.data ?? []) : null,
+          draft,
+          audience: audience.data,
+        })
+      : [];
+
+  return {
+    bot,
+    canEdit: args.canEdit,
+    channels,
+    slack,
+    options,
+    handleText: handle.text,
+    setHandleText: (text) =>
+      update((current) => ({ ...current, handleEdit: text })),
+    handleTaken: isHandleTaken(slack, draft, handle.text),
+    channelList,
+    channelListFetching: bindings.isFetching,
+    retryChannelList: () => void bindings.refetch(),
+    rows,
+    addChannel: (scopeKey) => {
+      if (channelList !== "ready") return;
+      if (rows.some((row) => row.scopeKey === scopeKey)) return;
+      const id = crypto.randomUUID();
+      update((current) => ({
+        ...current,
+        added: [...current.added, { id, scopeKey }],
+      }));
+    },
+    removeChannel: (id) =>
+      update((current) => ({
+        ...current,
+        edits: { ...current.edits, [id]: "removed" },
+      })),
+    setSelection: (id, selection) =>
+      update((current) => ({
+        ...current,
+        edits: { ...current.edits, [id]: selection },
+      })),
+    audienceValue: draft.audienceEdit ?? audience.data?.audience ?? null,
+    setAudience: (audienceEdit) =>
+      update((current) => ({ ...current, audienceEdit })),
+    writes,
+    saveBlocked:
+      (handle.rename !== null && !isValidHandle(handle.rename)) ||
+      rows.some((row) => !isValidSelection(row.selection)),
+  };
+}
+
+/** The one connected Slack install the list names; null for any other answer. */
+function connectedSlack(
+  channels: ReadonlyArray<SlackBotChannel> | undefined,
+): SlackConnectedChannel | null {
+  const entry = channels === undefined ? undefined : channels.at(0);
+  return entry !== undefined && entry.state === "connected" ? entry : null;
+}
+
+function channelListStatus(
+  bindings: UseQueryResult<ReadonlyArray<ConnectorBindingRead>>,
+): ChannelListStatus {
+  if (bindings.isError) {
+    return bindings.error instanceof BotConnectorSettingsError &&
+      bindings.error.failure.kind !== "unavailable"
+      ? "refused"
+      : "outage";
+  }
+  return bindings.isSuccess ? "ready" : "pending";
+}
+
+/**
+ * The handle field's text (the person's edit, else Slack's, else the
+ * prefill) and, while the handle is live, the rename it asks for.
+ */
+function handleDraft(
+  slack: SlackConnectedChannel | null,
+  edit: string | null,
+  botName: string,
+): { readonly text: string; readonly rename: string | null } {
+  const text = edit ?? slack?.handle ?? prefillHandle(botName);
+  if (slack === null || !slack.enabled || edit === null) {
+    return { text, rename: null };
+  }
+  const handle = handleOfInput(text);
+  return { text, rename: handle === slack.handle ? null : handle };
+}
+
+/**
+ * A taken mark belongs to the handle it was given for: a refused rename while
+ * the field still shows it, or the server's stored refusal until the person
+ * edits the field.
+ */
+function isHandleTaken(
+  slack: SlackConnectedChannel | null,
+  draft: Draft,
+  text: string,
+): boolean {
+  if (draft.refusedRename !== null) {
+    return handleOfInput(text) === draft.refusedRename;
+  }
+  return slack?.refusal === "handle_taken" && draft.handleEdit === null;
+}
+
+function editOf(edits: ChannelEdits, id: string): ChannelEdit | null {
+  return Object.hasOwn(edits, id) ? edits[id] : null;
+}
+
+/** The stored rows with the person's edits, then the rows they added. */
+function channelRows(
+  stored: ReadonlyArray<ConnectorBindingRead>,
+  edits: ChannelEdits,
+  added: ReadonlyArray<AddedChannel>,
+): SlackChannelRow[] {
+  const storedIds = new Set(stored.map((binding) => binding.id));
+  const rows: SlackChannelRow[] = [];
+  for (const binding of stored) {
+    const edit = editOf(edits, binding.id);
+    if (edit === "removed") continue;
+    rows.push({
+      id: binding.id,
+      scopeKey: binding.scopeKey,
+      selection: edit ?? selectionOfTriggers(binding.triggers),
+    });
+  }
+  for (const channel of added) {
+    const edit = editOf(edits, channel.id);
+    if (storedIds.has(channel.id) || edit === "removed") continue;
+    rows.push({
+      id: channel.id,
+      scopeKey: channel.scopeKey,
+      selection: edit ?? DEFAULT_SLACK_CHANNEL_SELECTION,
+    });
+  }
+  return rows;
+}
+
+interface WriteContext {
+  readonly viewer: BotConnectorViewer;
+  readonly queryClient: QueryClient;
+  readonly bot: ConnectorBotKey;
+  /** Changes the draft these writes were made from, and no later one. */
+  readonly update: (change: (current: Draft) => Draft) => void;
+}
+
+function sectionWrites(args: {
+  readonly context: WriteContext;
+  readonly slack: SlackConnectedChannel | null;
+  readonly rename: string | null;
+  readonly stored: ReadonlyArray<ConnectorBindingRead> | null;
+  readonly draft: Draft;
+  readonly audience: ConnectorBotAudienceResponse | undefined;
+}): BotSettingsFieldWrite[] {
+  const { context, slack, draft } = args;
+  return [
+    ...handleWrites(context, slack, args.rename),
+    ...channelWrites(context, {
+      installKey: slack === null ? null : slack.installKey,
+      stored: args.stored,
+      edits: draft.edits,
+      added: draft.added,
+    }),
+    ...audienceWrites(context, args.audience, draft.audienceEdit),
+  ];
+}
+
+function channelsKey(context: WriteContext): readonly unknown[] {
+  return botConnectorQueryKeys.channels(
+    context.viewer.client,
+    context.viewer.userId,
+    context.bot,
+  );
+}
+
+function isStale(error: unknown): boolean {
+  return (
+    error instanceof BotConnectorSettingsError && error.failure.kind === "stale"
+  );
+}
+
+/** A rename of the live handle; Connect and Disconnect act outside Save. */
+function handleWrites(
+  context: WriteContext,
+  slack: SlackConnectedChannel | null,
+  handle: string | null,
+): BotSettingsFieldWrite[] {
+  if (slack === null || handle === null || !isValidHandle(handle)) return [];
+  return [
+    {
+      field: HANDLE_FIELD,
+      write: () => writeHandle(context, slack.installKey, handle),
+    },
+  ];
+}
+
+async function writeHandle(
+  context: WriteContext,
+  installKey: string,
+  handle: string,
+): Promise<boolean> {
+  const { viewer, queryClient, bot } = context;
+  try {
+    const answer = await sendBotConnectorCall(viewer.client, {
+      op: "channels.update",
+      write: { ...bot, provider: "slack", installKey, enabled: true, handle },
+    });
+    queryClient.setQueryData<ReadonlyArray<SlackBotChannel>>(
+      channelsKey(context),
+      [answer.channel],
+    );
+    return true;
+  } catch (error: unknown) {
+    const refusal =
+      error instanceof BotConnectorSettingsError &&
+      error.failure.kind === "channel_refused"
+        ? error.failure.code
+        : null;
+    if (refusal === null) {
+      await queryClient.invalidateQueries({ queryKey: channelsKey(context) });
+      return false;
+    }
+    if (refusal === "handle_taken") {
+      context.update((current) => ({ ...current, refusedRename: handle }));
+    }
+    // Nothing changed in Slack; the refusal is shown on the channel.
+    queryClient.setQueryData<ReadonlyArray<SlackBotChannel>>(
+      channelsKey(context),
+      (current) =>
+        current?.map((channel) =>
+          channel.state === "connected" && channel.installKey === installKey
+            ? { ...channel, refusal }
+            : channel,
+        ),
+    );
+    return false;
+  }
+}
+
+function audienceWrites(
+  context: WriteContext,
+  read: ConnectorBotAudienceResponse | undefined,
+  audience: ConnectorBotAudience | null,
+): BotSettingsFieldWrite[] {
+  if (read === undefined || audience === null || audience === read.audience) {
+    return [];
+  }
+  return [
+    {
+      field: AUDIENCE_FIELD,
+      write: () => writeAudience(context, audience, read),
+    },
+  ];
+}
+
+async function writeAudience(
+  context: WriteContext,
+  audience: ConnectorBotAudience,
+  read: ConnectorBotAudienceResponse,
+): Promise<boolean> {
+  const { viewer, queryClient, bot } = context;
+  const key = botConnectorQueryKeys.audience(viewer.client, viewer.userId, bot);
+  try {
+    const answer = await sendBotConnectorCall(viewer.client, {
+      op: "audience.update",
+      write: { ...bot, audience, updatedAt: read.updatedAt },
+    });
+    queryClient.setQueryData(key, answer.audience);
+    return true;
+  } catch (error: unknown) {
+    // Someone else changed it since it was read: show theirs rather than
+    // write over it on the next Save.
+    if (isStale(error)) {
+      context.update((current) => ({ ...current, audienceEdit: null }));
+    }
+    await queryClient.invalidateQueries({ queryKey: key });
+    return false;
+  }
+}
+
+/** One binding call, and what a stale answer to it undoes in the draft. */
+interface ChannelCall {
+  readonly send: () => Promise<unknown>;
+  readonly onStale: ((current: Draft) => Draft) | null;
+}
+
+/**
+ * Every binding write as one Save field: they land or fail as "Channels".
+ * Removals go first, so a channel removed and added again in one Save is
+ * free before it is bound again.
+ */
+function channelWrites(
+  context: WriteContext,
+  draft: {
+    readonly installKey: string | null;
+    readonly stored: ReadonlyArray<ConnectorBindingRead> | null;
+    readonly edits: ChannelEdits;
+    readonly added: ReadonlyArray<AddedChannel>;
+  },
+): BotSettingsFieldWrite[] {
+  if (draft.installKey === null || draft.stored === null) return [];
+  const stored = storedChannelCalls(context, draft.stored, draft.edits);
+  const created = addedChannelCalls(context, {
+    installKey: draft.installKey,
+    stored: draft.stored,
+    edits: draft.edits,
+    added: draft.added,
+  });
+  const later = [...stored.updates, ...created];
+  if (stored.removals.length + later.length === 0) return [];
+  const { viewer, queryClient, bot } = context;
+  return [
+    {
+      field: CHANNELS_FIELD,
+      write: async () => {
+        const removed = await Promise.all(
+          stored.removals.map((call) => landed(context, call)),
+        );
+        const rest = await Promise.all(
+          later.map((call) => landed(context, call)),
+        );
+        await queryClient.invalidateQueries({
+          queryKey: botConnectorQueryKeys.bindings(
+            viewer.client,
+            viewer.userId,
+            bot,
+          ),
+        });
+        return [...removed, ...rest].every(Boolean);
+      },
+    },
+  ];
+}
+
+async function landed(
+  context: WriteContext,
+  call: ChannelCall,
+): Promise<boolean> {
+  try {
+    await call.send();
+    return true;
+  } catch (error: unknown) {
+    const onStale = call.onStale;
+    if (onStale !== null && isStale(error)) context.update(onStale);
+    return false;
+  }
+}
+
+function withoutEdit(id: string): (current: Draft) => Draft {
+  return (current) => ({
+    ...current,
+    edits: Object.fromEntries(
+      Object.entries(current.edits).filter(([key]) => key !== id),
+    ),
+  });
+}
+
+/** Updates and removals of rows the server holds. */
+function storedChannelCalls(
+  context: WriteContext,
+  stored: ReadonlyArray<ConnectorBindingRead>,
+  edits: ChannelEdits,
+): { readonly removals: ChannelCall[]; readonly updates: ChannelCall[] } {
+  const { viewer, bot } = context;
+  const removals: ChannelCall[] = [];
+  const updates: ChannelCall[] = [];
+  for (const binding of stored) {
+    const edit = editOf(edits, binding.id);
+    if (edit === null) continue;
+    if (edit === "removed") {
+      removals.push({
+        send: () =>
+          sendBotConnectorCall(viewer.client, {
+            op: "bindings.remove",
+            query: { ...bot, bindingId: binding.id },
+          }),
+        onStale: null,
+      });
+      continue;
+    }
+    const triggers = triggersOfSelection(edit, binding.triggers);
+    if (sameTriggers(triggers, binding.triggers)) continue;
+    // `updatedAt` stays the version read: the server's compare-and-set
+    // token. A stale answer drops the edit so the fresh row shows.
+    updates.push({
+      send: () =>
+        sendBotConnectorCall(viewer.client, {
+          op: "bindings.update",
+          binding: { ...binding, triggers },
+        }),
+      onStale: withoutEdit(binding.id),
+    });
+  }
+  return { removals, updates };
+}
+
+/** Creates of rows the person added and the server does not hold yet. */
+function addedChannelCalls(
+  context: WriteContext,
+  draft: {
+    readonly installKey: string;
+    readonly stored: ReadonlyArray<ConnectorBindingRead>;
+    readonly edits: ChannelEdits;
+    readonly added: ReadonlyArray<AddedChannel>;
+  },
+): ChannelCall[] {
+  const { viewer, bot } = context;
+  const userId = viewer.userId;
+  const storedIds = new Set(draft.stored.map((binding) => binding.id));
+  const calls: ChannelCall[] = [];
+  for (const channel of draft.added) {
+    const edit = editOf(draft.edits, channel.id);
+    if (storedIds.has(channel.id) || edit === "removed") continue;
+    if (userId === null) {
+      calls.push({
+        send: () =>
+          Promise.reject(
+            new BotConnectorSettingsError({ kind: "unauthorized" }),
+          ),
+        onStale: null,
+      });
+      continue;
+    }
+    const triggers = triggersOfSelection(
+      edit ?? DEFAULT_SLACK_CHANNEL_SELECTION,
+      [],
+    );
+    calls.push({
+      send: () => {
+        // The server sets the creator and both times itself; the strict
+        // wire still names them.
+        const now = new Date().toISOString();
+        return sendBotConnectorCall(viewer.client, {
+          op: "bindings.create",
+          binding: {
+            id: channel.id,
+            provider: "slack",
+            installKey: draft.installKey,
+            ...bot,
+            scopeKey: channel.scopeKey,
+            triggers,
+            createdByUserId: userId,
+            createdAt: now,
+            updatedAt: now,
+          },
+        });
+      },
+      onStale: null,
+    });
+  }
+  return calls;
+}

@@ -7,6 +7,10 @@ import type {
   TaskEnvironmentAttachmentRequest,
   TaskEnvironmentAttachmentResult,
 } from "../host-client/task-environment-attachment";
+import type {
+  BotConnectorSettingsRequest,
+  BotConnectorSettingsResult,
+} from "../host-client/bot-connector-settings";
 import type { EnvironmentDirectoryResult } from "../host-client/environment-directory";
 import type { HostTokenSource } from "../auth/host-token-source";
 import type {
@@ -582,6 +586,14 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     bearerToken: string,
     request: TaskEnvironmentAttachmentRequest,
   ): Promise<TaskEnvironmentAttachmentResult>;
+  /**
+   * One call to a bot's connector settings on traycer-server
+   * (`/api/connector-bindings/**`) with the user bearer. Never throws.
+   */
+  botConnectorSettings(
+    bearerToken: string,
+    request: BotConnectorSettingsRequest,
+  ): Promise<BotConnectorSettingsResult>;
   getSandboxCosts(bearerToken: string): Promise<SandboxCostsFetchResult>;
   getSandboxCost(
     bearerToken: string,
