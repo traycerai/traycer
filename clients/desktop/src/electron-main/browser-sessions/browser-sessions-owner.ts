@@ -65,7 +65,10 @@ import type {
   BrowserSessionsHostDirectory,
   BrowserSessionsHostTransport,
 } from "./browser-sessions-transport";
-import { browserSessionsOwnerKey } from "./browser-sessions-transport";
+import {
+  browserSessionsOwnerKey,
+  browserSessionsTransportKey,
+} from "./browser-sessions-transport";
 
 /**
  * Bound on one final capture at a window's close or at quit, end to end: the
@@ -1153,6 +1156,7 @@ class BrowserSessionsStream {
   private openedUserId: string | null = null;
   /** The trusted directory owner this subscription and its frames belong to. */
   private openedOwnerKey: string | null = null;
+  private openedTransportKey: string | null = null;
   /** Whether that owner is this machine's own host. */
   private openedLocally: boolean | null = null;
   /** Whether the route is authorized for primary-jar frames (`local` or personal physical remote). */
@@ -1189,8 +1193,13 @@ class BrowserSessionsStream {
       entry !== null &&
       !hostDirectoryEntryNeedsUpdate(entry, MINIMUM_HOST_VERSION) &&
       browserSessionsOwnerKey(entry) === this.openedOwnerKey
-    )
+    ) {
+      if (browserSessionsTransportKey(entry) !== this.openedTransportKey) {
+        this.restart();
+        return false;
+      }
       return true;
+    }
     this.failToOpen("This host cannot be dialed.");
     return false;
   }
@@ -1346,6 +1355,7 @@ class BrowserSessionsStream {
           return;
         }
         this.openedOwnerKey = browserSessionsOwnerKey(target);
+        this.openedTransportKey = browserSessionsTransportKey(target);
         this.openedLocally = target.kind === "local";
         this.openedJarAuthorized =
           target.kind === "local"
@@ -2121,6 +2131,7 @@ class BrowserSessionsStream {
     this.notifyPreparationsUnavailable();
     this.generation += 1;
     this.openedOwnerKey = null;
+    this.openedTransportKey = null;
     this.openedLocally = null;
     this.openedJarAuthorized = false;
     this.openedOwnedByUser = false;

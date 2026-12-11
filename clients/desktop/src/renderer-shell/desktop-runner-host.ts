@@ -1,4 +1,5 @@
 import { type SandboxSetupBuildCalls } from "@traycer-clients/shared/platform/sandbox-setup-builds";
+import { fenceHostPqKeyConflict } from "@traycer-clients/shared/host-client/host-key-pin";
 import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import type { HostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
@@ -756,6 +757,11 @@ export interface DesktopPlatformBridge {
     onMismatch(handler: (entry: HostKeyPinMismatch) => void): {
       dispose: () => void;
     };
+    onPqConflict(
+      handler: (entry: { hostId: string; publicKey: string }) => void,
+    ): {
+      dispose: () => void;
+    };
   };
   display: {
     list(): Promise<DisplayTopology>;
@@ -1060,6 +1066,11 @@ export class DesktopRunnerHost implements IRunnerHost {
     this.globalShortcuts = options.bridge.globalShortcuts;
     this.support = options.bridge.support;
     this.platform = options.bridge.platform;
+    this.bridgeSubscriptions.push(
+      this.platform.hostKeyPin.onPqConflict(({ hostId, publicKey }) => {
+        fenceHostPqKeyConflict(hostId, publicKey);
+      }),
+    );
     const badgeApp = options.bridge.platform.app;
     this.appIconBadge = {
       countSource: "bell",

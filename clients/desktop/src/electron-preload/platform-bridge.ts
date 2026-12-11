@@ -116,6 +116,9 @@ export interface PlatformBridgeSurface {
   hostKeyPin: {
     /** Fires when main refused a host whose static key changed (H11). */
     onMismatch(handler: Listener<HostKeyPinMismatch>): Disposable;
+    onPqConflict(
+      handler: Listener<{ hostId: string; publicKey: string }>,
+    ): Disposable;
   };
   display: {
     list(): Promise<DisplayTopology>;
@@ -315,6 +318,8 @@ export function buildPlatformBridge(): PlatformBridgeSurface {
     hostKeyPin: {
       onMismatch: (handler) =>
         subscribe(RunnerHostEvent.hostKeyPinMismatch, handler),
+      onPqConflict: (handler) =>
+        subscribe(RunnerHostEvent.hostPqKeyConflict, handler),
     },
     display: {
       list: () =>
