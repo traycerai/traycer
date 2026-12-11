@@ -1301,6 +1301,18 @@ function ComposerSurface(props: {
   // connects flush underneath.
   const belowSpacing: ChatLowerSurfaceTopSpacing =
     escapeHatch === null ? layout.topSpacing : "connected";
+  function renderComposer(topSpacing: ChatLowerSurfaceTopSpacing): ReactNode {
+    return (
+      <ComposerCompositionContext value={composition.report}>
+        <LiveChatComposer
+          model={model}
+          topSpacing={topSpacing}
+          hasPendingApprovals={model.hasPendingApprovals}
+          heldForComposition={heldForComposition}
+        />
+      </ComposerCompositionContext>
+    );
+  }
   // A bot's simple question stands above the message box, as its approvals
   // do, so the person can write to the bot instead of picking.
   if (courierQuestion !== null) {
@@ -1311,12 +1323,7 @@ function ComposerSurface(props: {
           {courierQuestion}
         </ComposerSlotShell>
         {model.access.messageInput ? (
-          <LiveChatComposer
-            model={model}
-            topSpacing="connected"
-            hasPendingApprovals={model.hasPendingApprovals}
-            heldForComposition={heldForComposition}
-          />
+          renderComposer("connected")
         ) : (
           <AgentChatNotice
             topSpacing="connected"
@@ -1402,14 +1409,7 @@ function ComposerSurface(props: {
   return (
     <>
       {escapeHatch}
-      <ComposerCompositionContext value={composition.report}>
-        <LiveChatComposer
-          model={model}
-          topSpacing={belowSpacing}
-          hasPendingApprovals={model.hasPendingApprovals}
-          heldForComposition={heldForComposition}
-        />
-      </ComposerCompositionContext>
+      {renderComposer(belowSpacing)}
     </>
   );
 }

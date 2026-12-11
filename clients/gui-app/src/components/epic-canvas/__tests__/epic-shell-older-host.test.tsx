@@ -1198,6 +1198,38 @@ describe("a task tab whose computer falls below the minimum host version", () =>
     }
   });
 
+  it("shows no computer update row when Traycer cloud serves the task", async () => {
+    const endpoint = new FakePoolEndpoint("wss://pool.test/task", {
+      omittedStreamMethods: [],
+      acknowledgeOpen: true,
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    seams.effectiveHostId = POOL_HOST_ID;
+    installPoolEndpoint(endpoint);
+    renderFollowingTab(queryClient);
+    const socket = await waitFor(() => {
+      const socket = endpoint.sockets.at(0);
+      assertTestFixture(socket, "expected a pool socket");
+      expect(socket.subscriptions.map(({ method }) => method)).toEqual(
+        expect.arrayContaining([
+          "epic.status.subscribe",
+          "epic.state.subscribe",
+        ]),
+      );
+      return socket;
+    });
+    sendPoolTaskSnapshots(socket, "pool-authority", "Pool task");
+    await waitForTaskShown();
+    act(() => {
+      recordNegotiatedHostManifest(POOL_HOST_ID, {
+        "epic.listChatRecords": { major: 1, minor: 0 },
+      });
+    });
+    expect(screen.queryByTestId("chat-migration-row")).toBeNull();
+  });
+
   it("keeps a mounted pool pane and its draft through a retryable grant pause", async () => {
     const endpoint = new FakePoolEndpoint("wss://pool.test/grant-renewal", {
       omittedStreamMethods: [],
