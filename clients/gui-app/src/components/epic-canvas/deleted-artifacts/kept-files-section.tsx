@@ -296,7 +296,12 @@ function KeptFilesList(props: {
         ))}
       </ul>
       <KeptFilesMore
-        failedPage={pages.find((page) => page.isError) ?? null}
+        // A later page the host can't serve now gets the same Retry as a failed one.
+        failedPage={
+          pages.find(
+            (page) => page.isError || page.data?.state === "unavailable",
+          ) ?? null
+        }
         loading={pages.some((page) => page.isFetching)}
         nextCursor={view.nextCursor}
         onLoadMore={loadMore}

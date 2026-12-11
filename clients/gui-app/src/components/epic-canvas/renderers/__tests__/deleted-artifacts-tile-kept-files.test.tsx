@@ -558,6 +558,31 @@ describe("the Kept files section of the Deleted tile", () => {
     expect(listCursors()).toEqual([null, "after-notes"]);
   });
 
+  it("offers a Retry when the next page is unavailable and asks for the same cursor again", async () => {
+    state.lists.set(null, listed([NOTES], "after-notes", null));
+    state.lists.set("after-notes", {
+      state: "unavailable",
+      reason: "not-held",
+    });
+    await renderTile();
+    press(await findRegion(), "Load more");
+    const failed = await screen.findByText("Couldn't load more kept files.");
+    const region = screen.getByRole("region", { name: "Kept files" });
+    expect(region.contains(failed)).toBe(true);
+    expect(
+      within(region).queryByRole("button", { name: "Load more" }),
+    ).toBeNull();
+
+    state.lists.set("after-notes", listed([PLAN], null, null));
+    press(region, "Retry");
+    await waitFor(() =>
+      expect(
+        openCopyLabels(screen.getByRole("region", { name: "Kept files" })),
+      ).toEqual(["Open copy of Notes.md", "Open copy of Plan.md"]),
+    );
+    expect(listCursors()).toEqual([null, "after-notes", "after-notes"]);
+  });
+
   it("lists kept files again when the deleted-artifacts slice changes", async () => {
     state.lists.set(null, listed([NOTES], null, null));
     await renderTile();
