@@ -1492,29 +1492,6 @@ export const useWorktreeIntentStagingStore =
         api.subscribe(() => {
           windowSlotsOwner = api.persist.getOptions().name;
         });
-        const releaseObserved = (slot: string, onCleared: () => void): void => {
-          const state = get();
-          const expected = state.intentByKey[slot];
-          if (expected === undefined) return;
-          // A slot only this window keeps is its own to clear.
-          const persistable = isPersistableStagingKey(slot);
-          const changed = stageOperation(
-            {
-              kind: "staging-release-observed",
-              slot,
-              expected,
-              expectedConsumeId: null,
-            },
-            (current) => clearStagingSlots(current, [slot]),
-            persistable
-              ? (result) => {
-                  if (result.outcome === "applied") onCleared();
-                }
-              : null,
-          );
-          if (changed && !persistable) onCleared();
-        };
-
         return {
           intentByKey: {},
           consumeIdBySlot: {},
@@ -1726,7 +1703,21 @@ export const useWorktreeIntentStagingStore =
             if (!changed) set((state) => clearStagingSlots(state, [slot]));
           },
           releaseRepointedLandingDraft: (key, onCleared) => {
-            releaseObserved(worktreeStagingKeyString(key), onCleared);
+            const slot = worktreeStagingKeyString(key);
+            const expected = get().intentByKey[slot];
+            if (expected === undefined) return;
+            stageOperation(
+              {
+                kind: "staging-release-observed",
+                slot,
+                expected,
+                expectedConsumeId: null,
+              },
+              (current) => clearStagingSlots(current, [slot]),
+              (result) => {
+                if (result.outcome === "applied") onCleared();
+              },
+            );
           },
           consumeForDispatch: (key, clientActionId) => {
             const slot = worktreeStagingKeyString(key);
