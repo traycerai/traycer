@@ -15,15 +15,12 @@ import {
 //
 //   1. Drain                   — drain any pending projection push (so the
 //      unload-time flush can't resurrect the snapshot we're about to clear).
-//   2. Preference files        — the desktop main process deletes the files
-//      the routed preference stores keep. Absent on the web and the phone.
-//      It can refuse, so it runs before anything is deleted.
-//   3. Host clear              — the authoritative host `clear` RPC. On a
+//   2. Host clear              — the authoritative host `clear` RPC. On a
 //      shell without the RPC the drain IS the degraded fallback; in web mode
 //      the caller passes `null`.
-//   4. Blanket-prefix sweep    — remove every `traycer-gui-app:`-prefixed key
-//      from BOTH localStorage and sessionStorage. Auth (`traycer.`) and any
-//      non-`traycer-gui-app:` key survive.
+//   3. Preference files        — after local teardown, clear routed files.
+//   4. Blanket-prefix sweep    — remove `traycer-gui-app:` keys and manual
+//      rate-limit read marks from both localStorage and sessionStorage.
 //   5. Drop renderer dbs       — delete every per-window IndexedDB partition
 //      for pasted image bytes, their measured sizes and file-edit recovery
 //      drafts, the desktop main process's draft images, plus the
@@ -92,7 +89,11 @@ function sweepStorage(storage: Storage): number {
   const keysToRemove: string[] = [];
   for (let index = 0; index < storage.length; index += 1) {
     const key = storage.key(index);
-    if (key !== null && key.startsWith(PERSIST_KEY_BOUNDARY)) {
+    if (
+      key !== null &&
+      (key.startsWith(PERSIST_KEY_BOUNDARY) ||
+        key.startsWith("traycer.rateLimits.manualRead."))
+    ) {
       keysToRemove.push(key);
     }
   }
@@ -224,16 +225,30 @@ async function deleteRendererDatabases(): Promise<void> {
 async function clearSharedStores(args: {
   hostClear: (() => Promise<void>) | null;
 }): Promise<void> {
-  // 2. Preference files. The main process can refuse the clear before
-  //    accepting it (its ledger unreadable, its folder unlistable), so it
-  //    runs before every destructive step below: a refused clear deletes
-  //    nothing. Main replies only once its ledger holding the clear is
-  //    proven on disk, so nothing below deletes before that; the wait holds
-  //    no account retirement lock, so a sign-out in another window is not
-  //    held behind it. A clear it replied to has already reset every window's
-  //    choices; if a later step then fails, Settings reports it and a second
-  //    Clear finishes the rest. Main retries file cleanup independently of
-  //    the renderer sweep.
+  await withAccountStorageLock(async () => {
+    // The host clear is authoritative where the RPC exists.
+    if (args.hostClear !== null) {
+      try {
+        await args.hostClear();
+      } catch (error) {
+        appLogger.warn("[persist] host-side state clear failed", {
+          error: loggableDesktopStateIpcError(error),
+        });
+        throw error;
+      }
+    } else {
+      appLogger.info("[persist] host-side state clear unavailable", {});
+    }
+
+    await resetTabRecoveryHistory();
+    await retireCanvasBrowserStorage();
+
+    // Stop writes before the sweep removes their journal.
+    await fileEditRuntimeRegistry.teardown();
+  });
+
+  // Clear files after the preceding steps succeed, without holding the
+  // account retirement lock while waiting for main's durable proof.
   let cleared: ProvenDesktopClear | null;
   try {
     cleared = await requestDesktopClear();
@@ -241,37 +256,11 @@ async function clearSharedStores(args: {
     appLogger.warn("[persist] preference files clear failed", {
       error: loggableDesktopStateIpcError(error),
     });
-    // The main process's reason is for the log; the person is told only
-    // that local app state was not cleared.
     throw new Error("", { cause: error });
   }
   const { localStorageCount, sessionStorageCount } =
-    await withAccountStorageLock(async () => {
+    await withAccountStorageLock(() => {
       applyDesktopClear(cleared);
-
-      // 3. The authoritative host clear when the RPC exists. On a shell
-      //    without it (older preload) the drain above is the degraded
-      //    fallback; in web mode `hostClear` is null.
-      if (args.hostClear !== null) {
-        try {
-          await args.hostClear();
-        } catch (error) {
-          appLogger.warn("[persist] host-side state clear failed", {
-            error: loggableDesktopStateIpcError(error),
-          });
-          throw error;
-        }
-      } else {
-        appLogger.info("[persist] host-side state clear unavailable", {});
-      }
-
-      await resetTabRecoveryHistory();
-      await retireCanvasBrowserStorage();
-
-      // Stop writes only after the authoritative clears succeed. A failed
-      // clear leaves the mounted editors and draft writers usable. The sweep
-      // below can now remove their journal without a pagehide write recreating it.
-      await fileEditRuntimeRegistry.teardown();
 
       // 4. Sweep before writers under the new clear revision take the lock.
       return {
@@ -298,7 +287,7 @@ async function clearSharedStores(args: {
   await viewReplicaStore.evict({ kind: "identity-retired" });
   await deleteRendererDatabases();
   // Desktop keeps draft images in the main process, which deletes them once
-  // it accepts the clear (step 2) and retries until it has, at the next start
+  // it accepts the clear (step 3) and retries until it has, at the next start
   // too. Waited for like the partitions above, and best-effort like them.
   await desktopDraftImages()
     ?.clearCompleted()
@@ -335,11 +324,11 @@ export async function clearAllPersistedStores(args: {
       error: loggableDesktopStateIpcError(error),
     });
   });
-  // 2–5 run under one Clear-wide lock, from main's Clear through the last
+  // 2–5 run under one Clear-wide lock, through the last
   //    shared deletion: a Clear another window asks meanwhile is asked only
   //    after this one's sweep, so no sweep runs under an older proof than
-  //    the newest. It is not the account retirement lock, which step 4
-  //    takes alone, so a sign-out never waits on a Clear's proof.
+  //    the newest. The account retirement lock is released while waiting
+  //    for main's proof, so a sign-out does not wait on it.
   await withDesktopClearLock(() => clearSharedStores(args));
 
   // 6. Reload last.

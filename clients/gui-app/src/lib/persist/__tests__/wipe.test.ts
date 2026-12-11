@@ -848,6 +848,7 @@ const ROUTE_STEMS: ReadonlySet<string> = new Set(
 
 interface RoutedWindow {
   readonly preferenceStorage: PreferenceStorage;
+  readonly fileEditRuntimeRegistry: { teardown(): Promise<void> };
   readonly openDesktopPreferences: (
     bridge: DesktopPreferenceBridge,
   ) => Promise<void>;
@@ -977,6 +978,17 @@ class FakeClock implements DesktopStateClock {
     return this.timers.some((timer) => !timer.cancelled && timer.at === at);
   }
 
+  advanceToNextTimer(): boolean {
+    let next: ScheduledTimer | null = null;
+    for (const timer of this.timers) {
+      if (timer.cancelled) continue;
+      if (next === null || timer.at < next.at) next = timer;
+    }
+    if (next === null) return false;
+    this.advance(Math.max(0, next.at - this.timeMs));
+    return true;
+  }
+
   advance(ms: number): void {
     const target = this.timeMs + ms;
     for (;;) {
@@ -1007,6 +1019,24 @@ function isDueBefore(
   if (timer.cancelled || timer.at > target) return false;
   if (next === null || timer.at < next.at) return true;
   return timer.at === next.at && timer.id < next.id;
+}
+
+async function settleClearWipe(args: {
+  readonly clock: FakeClock;
+  readonly service: DesktopStateService;
+  readonly wiping: Promise<void>;
+}): Promise<void> {
+  while (args.service.publishedClearRevision() === 0) {
+    if (!args.clock.advanceToNextTimer()) {
+      await args.service.flush();
+      if (args.service.publishedClearRevision() === 0) {
+        throw new Error("main Clear had no retry scheduled before proof");
+      }
+      continue;
+    }
+    await args.service.flush();
+  }
+  await args.wiping;
 }
 
 /**
@@ -1260,10 +1290,12 @@ async function loadWipeWindow(): Promise<RoutedWindow> {
   vi.resetModules();
   const preferences = await import("@/lib/persist/preference-storage");
   const wipe = await import("@/lib/persist/wipe");
+  const runtime = await import("@/lib/workspace/file-edit-runtime-registry");
   return {
     preferenceStorage: preferences.preferenceStorage,
     openDesktopPreferences: preferences.openDesktopPreferences,
     clearAllPersistedStores: wipe.clearAllPersistedStores,
+    fileEditRuntimeRegistry: runtime.fileEditRuntimeRegistry,
   };
 }
 
@@ -1344,7 +1376,7 @@ describe("clearAllPersistedStores — preference files", () => {
     }
   });
 
-  it("waits for main's Clear proof without holding the account storage lock", async () => {
+  it("requests main's Clear without holding the account storage lock", async () => {
     let failSync = false;
     const fs: DesktopStateFs = {
       ...nodeDesktopStateFs,
@@ -1354,40 +1386,70 @@ describe("clearAllPersistedStores — preference files", () => {
           : nodeDesktopStateFs.syncDirectory(path),
     };
     const clock = new FakeClock(1_000);
-    const { service, gui } = await openWindow(directory, fs, clock);
-    const locked: string[] = [];
+    const { service, gui, bridge } = await openWindow(directory, fs, clock);
+    const lockRequests: string[] = [];
+    const activeLocks = new Set<string>();
     const locks = Object.getOwnPropertyDescriptor(navigator, "locks");
     Object.defineProperty(navigator, "locks", {
       configurable: true,
       value: {
-        request: (name: string, run: () => unknown) => {
-          locked.push(name);
-          return Promise.resolve(run());
+        request: async (name: string, run: () => unknown) => {
+          lockRequests.push(name);
+          activeLocks.add(name);
+          try {
+            return await run();
+          } finally {
+            activeLocks.delete(name);
+          }
         },
       },
     });
+    const clearRequested = Promise.withResolvers<void>();
+    const clearRequest = bridge.clear.bind(bridge);
+    vi.spyOn(bridge, "clear").mockImplementation((request) => {
+      clearRequested.resolve();
+      return clearRequest(request);
+    });
+    failSync = true;
+    const wiping = gui.clearAllPersistedStores({ hostClear: null });
+    let wipeError: unknown;
+    let activeWhileWaitingForProof: string[] = [];
+    let lockRequestsWhileWaitingForProof: string[] = [];
+    void wiping.catch((error: unknown) => {
+      wipeError = error;
+    });
     try {
-      // The Clear's ledger rename lands; its folder sync fails.
-      failSync = true;
-      const wiping = gui.clearAllPersistedStores({ hostClear: null });
-      await service.flush();
-      // A sign-out's retirement in another window can take its lock now.
-      expect(locked).toEqual(["traycer-desktop-clear"]);
-
-      failSync = false;
-      for (let step = 0; step < 5; step += 1) {
-        clock.advance(60_000);
-        await service.flush();
-      }
-      await wiping;
-      expect(locked).toEqual([
-        "traycer-desktop-clear",
-        "traycer-account-retirement",
+      const clearState = await Promise.race([
+        clearRequested.promise.then(() => "requested" as const),
+        wiping.then(
+          () => "finished-before-request" as const,
+          () => "failed-before-request" as const,
+        ),
       ]);
+      expect(clearState).toBe("requested");
+      await service.flush();
+      expect(service.clearAwaitingProof()).toBe(true);
+      activeWhileWaitingForProof = [...activeLocks].sort();
+      lockRequestsWhileWaitingForProof = [...lockRequests];
     } finally {
-      if (locks === undefined) Reflect.deleteProperty(navigator, "locks");
-      else Object.defineProperty(navigator, "locks", locks);
+      try {
+        failSync = false;
+        await settleClearWipe({ clock, service, wiping });
+      } catch (error) {
+        wipeError ??= error;
+      } finally {
+        if (locks === undefined) Reflect.deleteProperty(navigator, "locks");
+        else Object.defineProperty(navigator, "locks", locks);
+      }
     }
+
+    expect(wipeError).toBeUndefined();
+    expect(activeWhileWaitingForProof).toEqual(["traycer-desktop-clear"]);
+    expect(lockRequestsWhileWaitingForProof).toEqual([
+      "traycer-desktop-clear",
+      "traycer-account-retirement",
+    ]);
+    expect(activeLocks.size).toBe(0);
   });
 
   it("asks main for a second window's Clear only after the first window's shared sweep", async () => {
@@ -1444,8 +1506,8 @@ describe("clearAllPersistedStores — preference files", () => {
       expect(order).toEqual([
         "A host clear",
         "Clear lock released",
-        "B asks main",
         "B host clear",
+        "B asks main",
         "Clear lock released",
       ]);
     } finally {
@@ -1824,13 +1886,15 @@ describe("clearAllPersistedStores — preference files", () => {
     );
   });
 
-  it("reports a tab-recovery failure after an accepted clear, and a second Clear finishes", async () => {
+  it("keeps preferences when tab-recovery reset fails, and a second Clear finishes", async () => {
     const { service, gui } = await openWindow(
       directory,
       nodeDesktopStateFs,
       systemDesktopStateClock,
     );
     writeEveryRoutedChoice(gui.preferenceStorage);
+    const settings = gui.preferenceStorage.getItem(SETTINGS_KEY);
+    if (settings === null) throw new Error("settings were not written");
     await service.flush();
     resetTabRecoveryHistory.mockRejectedValueOnce(
       new Error("tab recovery reset failed"),
@@ -1840,7 +1904,10 @@ describe("clearAllPersistedStores — preference files", () => {
       gui.clearAllPersistedStores({ hostClear: null }),
     ).rejects.toThrow("tab recovery reset failed");
 
-    expectDefaultReads(gui.preferenceStorage);
+    expect(gui.preferenceStorage.getItem(SETTINGS_KEY)).toBe(settings);
+    expect(await routedFileNames(directory)).toContain(
+      fileNameForKey(SETTINGS_KEY),
+    );
     expect(localStorageMock.getItem("traycer-gui-app:open-epic:u1:e1")).toBe(
       "{}",
     );
@@ -1848,6 +1915,7 @@ describe("clearAllPersistedStores — preference files", () => {
 
     await gui.clearAllPersistedStores({ hostClear: null });
 
+    expect(gui.preferenceStorage.getItem(SETTINGS_KEY)).toBeNull();
     expect(
       localStorageMock.getItem("traycer-gui-app:open-epic:u1:e1"),
     ).toBeNull();
@@ -1988,12 +2056,50 @@ describe("clearAllPersistedStores — preference files", () => {
   it("sweeps and reloads when an accepted clear still owes a file deletion", async () => {
     const clock = new FakeClock(1_700_000_000_000);
     const fs = new SettingsUnlinkFs();
-    const { service, gui } = await openWindow(directory, fs, clock);
+    const { service, gui, bridge } = await openWindow(directory, fs, clock);
     const stored = routedChoice(SETTINGS_KEY);
     gui.preferenceStorage.setItem(SETTINGS_KEY, stored);
     await service.flush();
+    const order: string[] = [];
+    resetTabRecoveryHistory.mockImplementation(() => {
+      order.push("tab recovery");
+      return Promise.resolve();
+    });
+    retireCanvasBrowserStorage.mockImplementation(() => {
+      order.push("canvas retirement");
+      return Promise.resolve();
+    });
+    vi.spyOn(gui.fileEditRuntimeRegistry, "teardown").mockImplementation(() => {
+      order.push("file editor teardown");
+      return Promise.resolve();
+    });
+    const clearPreferenceRequest = bridge.clear.bind(bridge);
+    vi.spyOn(bridge, "clear").mockImplementation((request) => {
+      order.push("desktop preference clear");
+      return clearPreferenceRequest(request);
+    });
+    const sweepKey = "traycer-gui-app:open-epic:u1:e1";
+    const removeItem = localStorageMock.removeItem.bind(localStorageMock);
+    vi.spyOn(localStorageMock, "removeItem").mockImplementation((key) => {
+      if (key === sweepKey) order.push("browser storage sweep");
+      removeItem(key);
+    });
 
-    await gui.clearAllPersistedStores({ hostClear: null });
+    await gui.clearAllPersistedStores({
+      hostClear: () => {
+        order.push("host clear");
+        return Promise.resolve();
+      },
+    });
+
+    expect(order).toEqual([
+      "host clear",
+      "tab recovery",
+      "canvas retirement",
+      "file editor teardown",
+      "desktop preference clear",
+      "browser storage sweep",
+    ]);
 
     expect(gui.preferenceStorage.getItem(SETTINGS_KEY)).toBeNull();
     expect(await routedFileNames(directory)).toContain("settings.json");
@@ -2025,9 +2131,8 @@ describe("clearAllPersistedStores — preference files", () => {
     gui.preferenceStorage.setItem(SETTINGS_KEY, stored);
     await service.flush();
 
-    const runtime = await import("@/lib/workspace/file-edit-runtime-registry");
     const teardown = vi
-      .spyOn(runtime.fileEditRuntimeRegistry, "teardown")
+      .spyOn(gui.fileEditRuntimeRegistry, "teardown")
       .mockResolvedValue(undefined);
 
     await expectPreferenceClearHidesItsReason(
@@ -2035,7 +2140,7 @@ describe("clearAllPersistedStores — preference files", () => {
       "desktop state cannot save retired keys; not cleared",
     );
 
-    expect(teardown).not.toHaveBeenCalled();
+    expect(teardown).toHaveBeenCalledOnce();
     expect(gui.preferenceStorage.getItem(SETTINGS_KEY)).toBe(stored);
     expect(await routedFileNames(directory)).toContain(
       fileNameForKey(SETTINGS_KEY),
@@ -2075,31 +2180,37 @@ describe("clearAllPersistedStores — preference files", () => {
     expect(reloadSpy).not.toHaveBeenCalled();
   });
 
-  it("keeps the invoking window's tabs and drafts when the preference clear is refused", async () => {
-    const { service, gui } = await openWindow(
+  it("runs host cleanup before a refused preference clear and preserves browser storage", async () => {
+    const { service, gui, bridge } = await openWindow(
       directory,
       new RefusingFs("folder"),
       systemDesktopStateClock,
     );
     gui.preferenceStorage.setItem(SETTINGS_KEY, routedChoice(SETTINGS_KEY));
     await service.flush();
-    // The window's projection as main holds it; the per-window clear empties it.
-    const projection = { landingDrafts: ["draft-1"], epicTabs: ["tab-1"] };
-    const hostClear = vi.fn(() => {
-      projection.landingDrafts = [];
-      projection.epicTabs = [];
-      return Promise.resolve();
+    const order: string[] = [];
+    const clearPreferenceRequest = bridge.clear.bind(bridge);
+    vi.spyOn(bridge, "clear").mockImplementation((request) => {
+      order.push("desktop preference clear");
+      return clearPreferenceRequest(request);
     });
+    const hostClear = () => {
+      order.push("host clear");
+      return Promise.resolve();
+    };
+    const sweepKey = "traycer-gui-app:open-epic:u1:e1";
 
     await expectPreferenceClearHidesItsReason(
       gui.clearAllPersistedStores({ hostClear }),
       "desktop state cannot list its folder; not cleared",
     );
 
-    expect(projection).toEqual({
-      landingDrafts: ["draft-1"],
-      epicTabs: ["tab-1"],
-    });
+    expect(order).toEqual(["host clear", "desktop preference clear"]);
+    expect(localStorageMock.getItem(sweepKey)).toBe("{}");
+    expect(sessionStorageMock.getItem("traycer-gui-app:tabs")).toBe("{}");
+    expect(await routedFileNames(directory)).toContain(
+      fileNameForKey(SETTINGS_KEY),
+    );
     expect(reloadSpy).not.toHaveBeenCalled();
   });
 
@@ -2133,17 +2244,19 @@ describe("clearAllPersistedStores — preference files", () => {
     expect(reloadSpy).not.toHaveBeenCalled();
   });
 
-  it("keeps the rate-limit read ledger, as Clear always has", async () => {
+  it("sweeps manual rate-limit read marks from both browser storages", async () => {
     const gui = await loadWipeWindow();
-    const ledgerKey =
+    const localLedgerKey =
       "traycer.rateLimits.manualRead.host-1:provider-1:profile-1";
-    localStorageMock.setItem(ledgerKey, "1");
-    sessionStorageMock.setItem(ledgerKey, "1");
+    const sessionLedgerKey =
+      "traycer.rateLimits.manualRead.host-2:provider-2:profile-2";
+    localStorageMock.setItem(localLedgerKey, "1");
+    sessionStorageMock.setItem(sessionLedgerKey, "2");
 
     await gui.clearAllPersistedStores({ hostClear: null });
 
-    expect(localStorageMock.getItem(ledgerKey)).toBe("1");
-    expect(sessionStorageMock.getItem(ledgerKey)).toBe("1");
+    expect(localStorageMock.getItem(localLedgerKey)).toBeNull();
+    expect(sessionStorageMock.getItem(sessionLedgerKey)).toBeNull();
     expect(localStorageMock.getItem("traycer.token")).toBe("secret-auth-token");
     expect(sessionStorageMock.getItem("traycer.session")).toBe(
       "secret-session",
