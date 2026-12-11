@@ -219,7 +219,7 @@ import {
   useChatQuoteJumpValue,
 } from "@/components/chat/chat-quote-jump";
 import { pairCourierReactions } from "@/components/courier/courier-reaction-pairing";
-import { chatLineServesReactions } from "@/components/courier/courier-reactions";
+import { chatSubscribeSupportsPersonReaction } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import { useNegotiatedStreamMethodVersion } from "@/hooks/host/use-host-supports-method";
 import { getNegotiatedStreamMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import {
@@ -228,7 +228,7 @@ import {
 } from "@/components/courier/courier-reactions-context";
 import {
   personReactionContent,
-  type PersonReaction,
+  type PersonReactionWrite,
 } from "@traycer/protocol/host/courier/person-reaction";
 import { foldBackgroundEventRows } from "@/stores/chats/background-event-fold";
 import type { ChatMessageActions } from "@/components/chat/chat-message";
@@ -5448,15 +5448,15 @@ function useChatTileSessionViewModel(
   // reaction as a typed message. The chat's own serving host, read again at
   // the send in case its line moved since this render.
   const reactionHostId = handle.servingHostId ?? chatHostId;
-  const servesReactions = chatLineServesReactions(
+  const servesReactions = chatSubscribeSupportsPersonReaction(
     useNegotiatedStreamMethodVersion(reactionHostId, "chat.subscribe"),
   );
   const sendReaction = useCallback(
-    (reaction: PersonReaction): void => {
+    (reaction: PersonReactionWrite): void => {
       if (!canSendNextStep || profile === null) return;
       if (
         reactionHostId === null ||
-        !chatLineServesReactions(
+        !chatSubscribeSupportsPersonReaction(
           getNegotiatedStreamMethodVersion(reactionHostId, "chat.subscribe"),
         )
       ) {

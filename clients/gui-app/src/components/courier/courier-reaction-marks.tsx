@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { isPersonReactionEmoji } from "@traycer/protocol/host/courier/person-reaction";
 import { cn } from "@/lib/utils";
 import {
   COURIER_REACTION_EMOJI,
@@ -235,15 +236,21 @@ export function CourierReactionLine(props: {
   );
 }
 
-/** The bot's `traycer_react` call in the Detailed view, in place of its card. */
+/**
+ * The bot's `traycer_react` call in the Detailed view, in place of its card.
+ * A reaction with an emoji outside the six this app draws (a newer client's,
+ * or a malformed one) draws nothing at all.
+ */
 export function CourierBotReactionCallLine(props: {
-  readonly emoji: CourierReactionEmoji | null;
+  readonly emoji: string | null;
 }): ReactNode {
+  const { emoji } = props;
+  if (emoji !== null && !isPersonReactionEmoji(emoji)) return null;
   return (
     <CourierReactionLine
       lead="Reacted to your message with"
       cleared="Took back its reaction to your message"
-      emoji={props.emoji}
+      emoji={emoji}
     />
   );
 }

@@ -1,7 +1,7 @@
 import { createContext, useContext, useMemo } from "react";
 import type {
-  PersonReaction,
   PersonReactionEmoji,
+  PersonReactionWrite,
 } from "@traycer/protocol/host/courier/person-reaction";
 import {
   courierSendKey,
@@ -21,7 +21,7 @@ export interface CourierReactionsValue {
    * where they may not write to this chat: then no bubble offers one and their
    * own mark is only a picture.
    */
-  readonly react: ((reaction: PersonReaction) => void) | null;
+  readonly react: ((reaction: PersonReactionWrite) => void) | null;
 }
 
 const NO_REACTIONS_VALUE: CourierReactionsValue = {

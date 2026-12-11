@@ -128,6 +128,7 @@ function isQueuedPersonReaction(
 ): item is OpenChatQueuedPromptItem {
   return (
     item.kind === "prompt" &&
+    item.sender.type === "user" &&
     item.message.kind === "user" &&
     personReactionOfContent(item.message.content) !== null
   );

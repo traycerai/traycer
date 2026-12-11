@@ -1,20 +1,29 @@
 import {
+  isPersonReactionEmoji,
   personReactionOfContent,
   type PersonReaction,
   type PersonReactionEmoji,
 } from "@traycer/protocol/host/courier/person-reaction";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import {
+  segmentBlockChildren,
+  type SegmentBlockNode,
+} from "@/stores/chats/segment-block-ids";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 
 /**
  * The person's reaction a row carries, or `null` for every other row. A
- * reaction is a person send whose content is one `personReaction` node: it is
- * a mark under the bot's bubble it names, never a bubble of its own.
+ * reaction is a PERSON's send whose content is one `personReaction` node: it
+ * is a mark under the bot's bubble it names, never a bubble of its own. A row
+ * another agent sent is never one, whatever its content: the node says nothing
+ * about who sent it.
  */
 export function personReactionOfRow(
   model: ChatMessageModel,
 ): PersonReaction | null {
   if (model.role !== "user" || model.structuredContent === null) return null;
+  if (model.agentSenderInfo !== null) return null;
   return personReactionOfContent(model.structuredContent);
 }
 
@@ -91,7 +100,7 @@ export function pairCourierReactions(
 function botReactionsOf(
   messages: ReadonlyArray<ChatMessageModel>,
 ): ReadonlyMap<string, PersonReactionEmoji> {
-  const latest = new Map<string, PersonReactionEmoji | null>();
+  const latest = new Map<string, string | null>();
   for (const message of messages) {
     if (message.role !== "assistant") continue;
     for (const segment of message.segments) {
@@ -111,13 +120,17 @@ function botReactionsOf(
 function personReactionsOf(
   messages: ReadonlyArray<ChatMessageModel>,
 ): ReadonlyMap<string, ReadonlyMap<string, PersonReactionEmoji>> {
-  const latest = new Map<string, Map<string, PersonReactionEmoji | null>>();
+  const sends = personSendKeysOf(messages);
+  const latest = new Map<string, Map<string, string | null>>();
   for (const message of messages) {
     const reaction = personReactionOfRow(message);
     if (reaction === null) continue;
     const key = courierSendKey(reaction.onMessageId, reaction.onBlockId);
-    const byPerson =
-      latest.get(key) ?? new Map<string, PersonReactionEmoji | null>();
+    // A reaction names a bubble only by its address, which nothing checked
+    // where an older host stored it: one that names no send to the person
+    // here is dropped.
+    if (!sends.has(key)) continue;
+    const byPerson = latest.get(key) ?? new Map<string, string | null>();
     // Re-set so a later reaction moves the person to the end, in reaction order.
     byPerson.delete(message.senderUserId ?? VIEWER_REACTION_KEY);
     byPerson.set(message.senderUserId ?? VIEWER_REACTION_KEY, reaction.emoji);
@@ -131,13 +144,44 @@ function personReactionsOf(
   return bySend;
 }
 
-/** The entries still holding a reaction: a clear (`null`) removes its key. */
+/**
+ * Every bot send to the person the rows hold, by {@link courierSendKey}: the
+ * bubbles a person's reaction may name. Sends inside a subagent's card count,
+ * as the conversation draws them.
+ */
+function personSendKeysOf(
+  messages: ReadonlyArray<ChatMessageModel>,
+): ReadonlySet<string> {
+  const keys = new Set<string>();
+  for (const message of messages) {
+    if (message.role !== "assistant") continue;
+    const visit = (node: SegmentBlockNode): void => {
+      if (
+        "kind" in node &&
+        node.kind === "tool" &&
+        node.agentMessageSend?.receiverAgentId === COURIER_PERSON_RECIPIENT
+      ) {
+        const record = sendRecordIdOf(message, node.id);
+        if (record !== null) keys.add(courierSendKey(record, node.id));
+      }
+      for (const child of segmentBlockChildren(node)) visit(child);
+    };
+    for (const segment of message.segments) visit(segment);
+  }
+  return keys;
+}
+
+/**
+ * The entries still holding a reaction a person can see: a clear (`null`)
+ * removes its key, and so does an emoji outside the six this app draws (a
+ * newer client's, or a malformed row's), which stands but is drawn as nothing.
+ */
 function standing<K>(
-  latest: ReadonlyMap<K, PersonReactionEmoji | null>,
+  latest: ReadonlyMap<K, string | null>,
 ): ReadonlyMap<K, PersonReactionEmoji> {
   const left = new Map<K, PersonReactionEmoji>();
   for (const [key, emoji] of latest) {
-    if (emoji !== null) left.set(key, emoji);
+    if (isPersonReactionEmoji(emoji)) left.set(key, emoji);
   }
   return left;
 }
