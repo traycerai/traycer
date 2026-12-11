@@ -45,6 +45,7 @@ import { readHostPidMetadataEvidence } from "../host/pid-metadata";
 import { readSupervisorRecordProvingAbsence } from "../host/lifecycle-files";
 import { removeAbandonedSupervisorLock } from "../host/supervisor-lock";
 import { hostHomeDir } from "../store/paths";
+import { isWindowsHostStopWorker } from "../host/windows-host-stop-handoff";
 import {
   earlierTeardownEvidenceUnavailable,
   exactTeardownProcess,
@@ -481,6 +482,7 @@ async function runHostUninstallWithActuators(
     });
     const controller = deps.createServiceController();
     const label = serviceLabelFor(ctx.environment);
+    const transferred = isWindowsHostStopWorker();
     if (args.all) {
       // Deregister BEFORE waiting for the process to exit. On macOS the
       // running job stays under launchd's `KeepAlive` supervision until
@@ -494,6 +496,7 @@ async function runHostUninstallWithActuators(
       await actuators.uninstall(controller, {
         label,
         leaveForegroundRun: null,
+        ...(transferred && args.force ? { force: true } : {}),
       });
       serviceUninstalled = true;
       ctx.logger.info("Host uninstall service deregistered", {
@@ -523,6 +526,13 @@ async function runHostUninstallWithActuators(
         }
       },
     );
+    if (
+      transferred &&
+      !args.force &&
+      stopError instanceof CliError &&
+      stopError.code === CLI_ERROR_CODES.HOST_BUSY
+    )
+      throw stopError;
     // The resolved `stop()` is necessary but NOT sufficient - see
     // `findLiveHost`. Both halves are required: a stop that threw means the
     // host was never asked/consented to die, and a probe that still finds one

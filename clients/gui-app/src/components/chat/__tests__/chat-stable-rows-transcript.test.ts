@@ -291,6 +291,7 @@ describe("stable rows across a send's void", () => {
         window: before,
         rendered: [],
         splitLongTurns: true,
+        oldHistory: null,
       }),
       EMPTY_STABLE_TRANSCRIPT_LIST_ROWS_STATE,
     );
@@ -308,6 +309,7 @@ describe("stable rows across a send's void", () => {
         window: voided,
         rendered: [],
         splitLongTurns: true,
+        oldHistory: null,
       }),
       held,
     );
@@ -327,6 +329,7 @@ describe("stable rows across a send's void", () => {
     const replaced = computeStableTranscriptListRows(
       transcriptListRows({
         splitLongTurns: true,
+        oldHistory: null,
         window: skeletonChunk(voided, ["a", "b", "c", "d"]),
         rendered: [],
       }),

@@ -46,8 +46,8 @@ function armTimeoutKillEscalation(
  * UTF-8 decode of that is what reached the log and the host-start dialog);
  * everywhere else it is UTF-8, unchanged.
  */
-function decodeOutput(bytes: Buffer): Promise<string> {
-  return process.platform === "win32"
+function decodeOutput(bytes: Buffer, asUtf8: boolean): Promise<string> {
+  return process.platform === "win32" && !asUtf8
     ? decodeChildOutput(bytes, systemOemCodePage)
     : Promise.resolve(bytes.toString("utf8"));
 }
@@ -62,22 +62,14 @@ export interface RunOptions {
   readonly env: NodeJS.ProcessEnv | undefined;
   readonly cwd: string | undefined;
   readonly timeoutMs: number;
+  /** Write UTF-8 input and close the pipe. An empty string sends EOF immediately. */
+  readonly stdin?: string;
+  /** Machine replies in ASCII need no subprocess to look up the OEM codepage. */
+  readonly decodeAsUtf8?: true;
   // When true, a non-zero exit code resolves rather than rejects. Use
   // for commands like `launchctl bootout` whose non-zero exit is an
   // expected "already gone" signal.
   readonly tolerateNonZeroExit: boolean;
-}
-
-/**
- * {@link RunOptions} for a command that must never wait on its stdin:
- * `runCommand` ends the child's stdin as soon as it is spawned, so a prompt
- * the command may print reads EOF and returns at once instead of holding the
- * call until its timeout. `schtasks /Create` without `/F` is the one user: on
- * a task that already exists it refuses, and a build that asked "overwrite?
- * (Y/N)" first would otherwise wait on the open pipe `execFile` leaves.
- */
-export interface EndedStdinRunOptions extends RunOptions {
-  readonly endStdin: true;
 }
 
 // Promisified `child_process.execFile` with consistent error semantics
@@ -114,7 +106,11 @@ export function runCommand(
         disarmEscalation();
         // A decode that throws must still settle the call: nothing awaits
         // this chain, so a rejection here would hang it and crash Node.
-        Promise.all([decodeOutput(stdout), decodeOutput(stderr)])
+        const asUtf8 = options.decodeAsUtf8 === true;
+        Promise.all([
+          decodeOutput(stdout, asUtf8),
+          decodeOutput(stderr, asUtf8),
+        ])
           .then(([stdoutStr, stderrStr]) => {
             settle(err, stdoutStr, stderrStr);
           })
@@ -201,8 +197,9 @@ export function runCommand(
     child.once("spawn", () => {
       spawned = true;
     });
-    if ("endStdin" in options && options.endStdin === true) {
-      child.stdin?.end();
+    if (options.stdin !== undefined) {
+      child.stdin?.once("error", reject);
+      child.stdin?.end(options.stdin);
     }
     disarmEscalation = armTimeoutKillEscalation(child, options.timeoutMs);
   });
@@ -230,7 +227,7 @@ export interface RunBytesResult {
 export function runCommandForBytes(
   command: string,
   args: readonly string[],
-  options: Omit<RunOptions, "tolerateNonZeroExit">,
+  options: Omit<RunOptions, "tolerateNonZeroExit" | "stdin">,
 ): Promise<RunBytesResult> {
   return new Promise((resolve, reject) => {
     // Assigned once `execFile` returns; the callback always runs later.
@@ -248,7 +245,7 @@ export function runCommandForBytes(
       },
       (err, stdout, stderr) => {
         disarmEscalation();
-        decodeOutput(stderr)
+        decodeOutput(stderr, options.decodeAsUtf8 === true)
           .then((stderrText) => {
             if (err === null) {
               resolve({ stdout, stderr: stderrText, exitCode: 0 });

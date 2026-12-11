@@ -59,6 +59,10 @@ import {
 } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
+import { EpicConnectionStatusReader } from "@/components/epic-canvas/panels/epic-connection-pill";
+import { useEpicDurabilityPlane } from "@/components/epic-canvas/panels/epic-durability-plane";
+import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { CommentThreadCard } from "@/components/comments/comment-thread-card";
 import { WindowHostModalHost } from "@/components/layout/dialogs/window-host-modal-host";
 import { HostReadinessControllerContext } from "@/components/layout/host-readiness-controller-context";
@@ -518,6 +522,28 @@ function SessionRequestClientProbe(): ReactNode {
   );
 }
 
+/**
+ * The task's link status as the task panel's More menu reads it: the shell's
+ * status row moved there, and the panel is mounted around the shell, not in
+ * it. Mounted, as the panel is, once the task's session is open.
+ */
+function TaskLinkStatusProbe(): ReactNode {
+  return useMaybeOpenEpicHandle() === null ? null : <TaskLinkStatusLine />;
+}
+
+function TaskLinkStatusLine(): ReactNode {
+  const snapshotLoaded = useEpicSnapshotLoaded();
+  const durability = useEpicDurabilityPlane();
+  return (
+    <EpicConnectionStatusReader
+      epicId={EPIC_ID}
+      durability={snapshotLoaded ? durability : null}
+    >
+      {(status) => <span data-testid="task-link-status">{status.text}</span>}
+    </EpicConnectionStatusReader>
+  );
+}
+
 let previousWorkerFactory: (() => RuntimeWorkerLike) | null = null;
 let routedTaskHostClient: HostClient<HostRpcRegistry> | null = null;
 let originalTaskRemoteSession: RemoteSession<
@@ -798,6 +824,7 @@ function renderFollowingTab(queryClient: QueryClient): {
             {seams.showRequestClientProbe ? (
               <SessionRequestClientProbe />
             ) : null}
+            {seams.showRealConnectionPill ? <TaskLinkStatusProbe /> : null}
           </>
         </TestEpicSessionTab>
       </TooltipProvider>
@@ -818,6 +845,11 @@ function renderFollowingTab(queryClient: QueryClient): {
       });
     },
   };
+}
+
+/** The task's link status as {@link TaskLinkStatusProbe} reads it. */
+function taskLinkStatus(): string {
+  return screen.getByTestId("task-link-status").textContent;
 }
 
 async function waitForTaskShown(): Promise<void> {
@@ -1513,9 +1545,7 @@ describe("a task tab whose computer falls below the minimum host version", () =>
       });
       streams.deliverSnapshot(streams.currentIndex());
       await waitFor(() => {
-        expect(screen.getByTestId("epic-connection-pill").textContent).toBe(
-          "Connected",
-        );
+        expect(taskLinkStatus()).toBe("Connected");
       });
 
       useSelectionAuthorityStore.getState().applyKernelSnapshot({
@@ -1544,9 +1574,7 @@ describe("a task tab whose computer falls below the minimum host version", () =>
       expect(controller.readTabSnapshot(EPIC_ID, TAB_ID).sessionHostId).toBe(
         WINDOW_HOST_ID,
       );
-      expect(screen.getByTestId("epic-connection-pill").textContent).toBe(
-        "Connected",
-      );
+      expect(taskLinkStatus()).toBe("Connected");
 
       act(() => streams.setStatus(streams.currentIndex(), "reconnecting"));
       const epicHandle = __getOpenEpicRegistryForTests().get(EPIC_ID);
@@ -1558,9 +1586,7 @@ describe("a task tab whose computer falls below the minimum host version", () =>
         );
       });
       await waitFor(() => {
-        expect(
-          screen.getByTestId("epic-connection-pill").textContent,
-        ).toContain("Connecting…");
+        expect(taskLinkStatus()).toContain("Connecting…");
       });
       expect(
         controller.readTabSnapshot(EPIC_ID, TAB_ID).presentation.kind,
@@ -1569,9 +1595,7 @@ describe("a task tab whose computer falls below the minimum host version", () =>
 
       act(() => streams.setStatus(streams.currentIndex(), "closed"));
       await waitFor(() => {
-        expect(screen.getByTestId("epic-connection-pill").textContent).toBe(
-          "Offline",
-        );
+        expect(taskLinkStatus()).toBe("Offline");
       });
       expect(
         controller.readTabSnapshot(EPIC_ID, TAB_ID).presentation.kind,

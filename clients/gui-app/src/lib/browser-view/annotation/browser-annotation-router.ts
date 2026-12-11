@@ -5,6 +5,8 @@ import type {
 import type { BrowserViewTileKey } from "@traycer-clients/shared/platform/browser-view";
 import { displayTitle } from "@/lib/display-title";
 import type { ChatsSlice } from "@/stores/epics/open-epic/types";
+import { chatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { censusOf } from "@/lib/bots-in-tasks/classify-task-chat";
 
 export type AnnotationRoute = Omit<
   BrowserAnnotationSetTargetChatLabelInput,
@@ -27,6 +29,12 @@ interface ResolveAnnotationRouteInput {
 export function resolveAnnotationRoute(
   input: ResolveAnnotationRouteInput,
 ): AnnotationRoute {
+  // The task's artifacts are not known here; the panel's own reading of a
+  // chat under an unknown parent (an artifact's) applies.
+  const census = censusOf({
+    chatIds: input.chats.allIds,
+    artifactIds: null,
+  });
   const targets: BrowserAnnotationTargetOption[] = input.orderedChatIds.flatMap(
     (chatId) => {
       if (!Object.hasOwn(input.chats.byId, chatId)) return [];
@@ -38,7 +46,7 @@ export function resolveAnnotationRoute(
       return [
         {
           chatId,
-          label: displayTitle(chat.title, "agent"),
+          label: displayTitle(chat.title, chatTitleKind(chat, census)),
         },
       ];
     },

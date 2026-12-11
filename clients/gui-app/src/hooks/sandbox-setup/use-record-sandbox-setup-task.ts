@@ -4,7 +4,7 @@ import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control
 import type { SandboxSetupRecordTaskStartedRequest } from "@traycer/protocol/host/sandbox-setup";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { setupErrorText } from "@/components/sandbox-setup/sandbox-setup-error-text";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { buildDialableHostClient } from "@/hooks/host/use-host-client-for";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { useHostMutation } from "@/hooks/host/use-host-query";

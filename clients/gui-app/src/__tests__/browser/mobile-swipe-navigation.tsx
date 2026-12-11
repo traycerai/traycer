@@ -55,7 +55,11 @@ export function Fixture() {
         Canvas
       </div>
       <div data-testid="history-location">{history.location.pathname}</div>
-      <MobileNavDrawerSurface open={open} onOpenChange={setOpen}>
+      <MobileNavDrawerSurface
+        open={open}
+        onOpenChange={setOpen}
+        widthClassName="w-3/4"
+      >
         <p>Tasks</p>
       </MobileNavDrawerSurface>
       {transition}

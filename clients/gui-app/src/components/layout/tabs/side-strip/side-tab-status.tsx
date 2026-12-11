@@ -6,6 +6,7 @@ import { sideTabWaitingLabel, tabWaitingReason } from "../tab-waiting";
 import { SideTabMeter, type SideTabLiveAgents } from "./agent-meter";
 import { railBadgeOf } from "./rail-badge-kind";
 import type { SideTabRowStatus } from "./side-tab-row";
+import { SideTabFailedChip } from "./side-tab-failed-chip";
 import { sideTabAgentsAreFloor } from "./side-tab-live-agents";
 
 /**
@@ -38,14 +39,7 @@ export function sideTabStatusOf(input: {
     };
   }
   if (hasUnreadNonTerminalFailure(indicator)) {
-    return {
-      yieldsToClose: false,
-      node: (
-        <Badge variant="destructive" data-testid="side-tab-failed-chip">
-          Failed
-        </Badge>
-      ),
-    };
+    return { yieldsToClose: false, node: <SideTabFailedChip /> };
   }
   const several =
     agents.turn + agents.background > 1 || sideTabAgentsAreFloor(agents);

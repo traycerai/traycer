@@ -44,9 +44,7 @@ import { selectWorktreeCleanupView } from "@/stores/settings/worktree-cleanup-vi
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { markOptionalFocusRequest } from "@/lib/optional-focus-requests";
-import { openBotChannel } from "@/lib/bots/open-bot-channel";
-import { tracySurfaceHostId } from "@/stores/bots/tracy-surface-store";
-import type { BotTabLanding } from "@/stores/bots/bot-tab-landing-store";
+import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 
 export type NotificationPayloadKind =
   | "session"
@@ -101,23 +99,10 @@ export interface FeedbackDraftNotificationPayload {
   readonly blockId: string;
 }
 
-/**
- * A bot's conversation a notification is about (a push of the bot's
- * channel, Tracy Bots VN4): the bot, the thread of it, and the row.
- */
-export interface BotNotificationTarget {
-  readonly botId: string;
-  /** `null` for a row of the channel no thread hangs off. */
-  readonly threadId: string | null;
-  readonly messageId: string | null;
-}
-
 export interface ChatNotificationPayload {
   readonly kind: "chat";
   readonly epicId: string;
   readonly chatId: string | undefined;
-  /** Opens the bot's tab rather than the chat, where a bot is named. */
-  readonly bot?: BotNotificationTarget;
   /** Durable host binding of the chat itself. This may differ from the host
    * that authored the notification feed row. */
   readonly hostId?: string;
@@ -247,49 +232,6 @@ function parseEpicPayload(
   return { kind: "epic", epicId };
 }
 
-/** A present bot target is never discarded in favour of generic chat routing. */
-function readBotNotificationTarget(
-  value: Record<string, unknown>,
-  nested: boolean,
-): BotNotificationTarget | null {
-  const botId = readString(value.botId);
-  if (botId === null) return null;
-  const threadId = readString(value.threadId);
-  const messageId = readString(value.messageId);
-  if (
-    threadId === null &&
-    value.threadId !== null &&
-    (nested || Object.hasOwn(value, "threadId"))
-  )
-    return null;
-  if (
-    messageId === null &&
-    value.messageId !== null &&
-    (nested || Object.hasOwn(value, "messageId"))
-  )
-    return null;
-  if (threadId !== null && messageId === null) return null;
-  return { botId, threadId, messageId };
-}
-
-/** Native envelopes carry a nested target; mobile and older callers carry flat fields. */
-function parseBotNotificationTarget(
-  value: Record<string, unknown>,
-): BotNotificationTarget | null | undefined {
-  if (!Object.hasOwn(value, "bot")) {
-    return Object.hasOwn(value, "botId")
-      ? readBotNotificationTarget(value, false)
-      : undefined;
-  }
-  if (!isRecord(value.bot) || Array.isArray(value.bot)) return null;
-  const nested = readBotNotificationTarget(value.bot, true);
-  if (nested === null) return null;
-  for (const key of ["botId", "threadId", "messageId"] as const) {
-    if (Object.hasOwn(value, key) && value[key] !== nested[key]) return null;
-  }
-  return nested;
-}
-
 function parseChatPayload(
   value: Record<string, unknown>,
 ): ChatNotificationPayload | null {
@@ -301,8 +243,6 @@ function parseChatPayload(
   const hostId = readString(value.hostId);
   const messageId = readString(value.messageId);
   const eventId = readString(value.eventId);
-  const bot = parseBotNotificationTarget(value);
-  if (bot === null) return null;
   const scrollToEnd =
     value.outcome === "completed" && value.backgroundWorkRunning !== true;
   const includeTranscriptAnchor = !scrollToEnd;
@@ -310,7 +250,6 @@ function parseChatPayload(
     kind: "chat",
     epicId,
     chatId: chatId === null ? undefined : chatId,
-    ...(bot === undefined ? {} : { bot }),
     ...(hostId === null ? {} : { hostId }),
     messageId:
       includeTranscriptAnchor && messageId !== null ? messageId : undefined,
@@ -551,8 +490,9 @@ export function isNotificationPayloadRoutable(
   switch (payload.kind) {
     // `hostSurface` is always routable: the surface needs no ids to resolve,
     // and its focus hint is allowed to miss.
-    case "epic":
     case "chat":
+      return !isBotChat(payload);
+    case "epic":
     case "interview":
     case "feedbackDraft":
     case "terminal":
@@ -1036,10 +976,8 @@ function parkChatTranscriptJump(
 }
 
 /**
- * A chat row: the Tracy surface on the bot's channel where the chat is a
- * bot's, else the chat. A bot's
- * chat never opens as an epic: its container id is the bot id, so the epic
- * route would open a tab named after it.
+ * A chat row: the chat. A bot's chat opens nothing: its container id is the
+ * bot id, so the epic route would open a tab named after it.
  */
 function routeChatNotification(
   navigate: NotificationNavigate,
@@ -1048,8 +986,7 @@ function routeChatNotification(
   context: NotificationHostRouteContext,
 ): boolean {
   const { originHostId, effectiveHostId } = context;
-  const bot = botTargetOf(payload);
-  if (bot !== null) return routeBotNotification(navigate, bot, effectiveHostId);
+  if (isBotChat(payload)) return false;
   return routeEpicChatNotification(navigate, payload, receivedAt, {
     targetHostId: payload.hostId ?? originHostId,
     effectiveHostId,
@@ -1058,97 +995,9 @@ function routeChatNotification(
   });
 }
 
-/** A bot's channel to open, and where to land it. */
-interface BotOpenTarget {
-  readonly botId: string;
-  readonly landing: BotTabLanding;
-}
-
-/**
- * The bot a chat row opens: the one the row names, landed on its thread or
- * channel, else the bot whose container the chat lives in (a chat search hit,
- * a session link), landed on that chat, which the tab resolves to its channel,
- * a thread or a session. `null` for an epic's chat.
- */
-function botTargetOf(payload: ChatNotificationPayload): BotOpenTarget | null {
-  const { bot } = payload;
-  if (bot !== undefined) {
-    return {
-      botId: bot.botId,
-      landing: {
-        kind: "thread",
-        threadId: bot.threadId,
-        messageId: bot.messageId,
-      },
-    };
-  }
-  if (!botIdSchema.safeParse(payload.epicId).success) return null;
-  if (payload.chatId === undefined) {
-    return {
-      botId: payload.epicId,
-      landing: { kind: "thread", threadId: null, messageId: null },
-    };
-  }
-  return {
-    botId: payload.epicId,
-    landing: {
-      kind: "chat",
-      chatId: payload.chatId,
-      messageId: payload.messageId ?? null,
-      sendPostId: null,
-    },
-  };
-}
-
-/**
- * Whether routing `payload` would open nothing because it is a bot's chat and
- * the window has no device to open the Tracy surface on: the surface is
- * closed and there is no effective host. An open surface reads any bot's
- * channel through its own host, whether or not that channel was shown.
- */
-export function isBotChatWithoutDevice(
-  payload: NotificationPayload,
-  effectiveHostId: string | null,
-): boolean {
-  if (payload.kind !== "chat") return false;
-  return (
-    botTargetOf(payload) !== null &&
-    (tracySurfaceHostId() ?? effectiveHostId) === null
-  );
-}
-
-/**
- * The bot a chat row opens and the host its Tracy surface reads through: the
- * open surface's own, else the effective host a closed one would bind to.
- * `null` for any other row, or while the window has no such host.
- */
-export function botNotificationDestination(
-  payload: NotificationPayload,
-  effectiveHostId: string | null,
-): { readonly botId: string; readonly hostId: string } | null {
-  if (payload.kind !== "chat") return null;
-  const bot = botTargetOf(payload);
-  const hostId = tracySurfaceHostId() ?? effectiveHostId;
-  return bot === null || hostId === null ? null : { botId: bot.botId, hostId };
-}
-
-/**
- * Opens the Tracy surface on the bot's channel, landed where `target` asks
- * once the channel can: the landing is asked for before the navigation. An
- * open surface keeps its host, and a closed one is bound to the window's.
- * `false`, with nothing opened, while the window has no host to open it on.
- */
-function routeBotNotification(
-  navigate: NotificationNavigate,
-  target: BotOpenTarget,
-  effectiveHostId: string | null,
-): boolean {
-  if ((tracySurfaceHostId() ?? effectiveHostId) === null) return false;
-  return openBotChannel(navigate, target.botId, {
-    landing: target.landing,
-    isConnectable: null,
-    onRejected: null,
-  });
+/** A chat that lives in a bot's container rather than a task's. */
+function isBotChat(payload: ChatNotificationPayload): boolean {
+  return botIdSchema.safeParse(payload.epicId).success;
 }
 
 function routeEpicChatNotification(
@@ -1260,7 +1109,9 @@ function routeChatOnTargetHost(
           id: chatId,
           instanceId: uuidv4(),
           type: "chat",
-          name: bystander?.name ?? displayTitle("", "agent"),
+          name:
+            bystander?.name ??
+            displayTitle("", chatTitleKindForTask(payload.epicId, chatId)),
           hostId: targetHostId,
         }),
         gesture: "explicit",

@@ -247,6 +247,70 @@ describe("<ComposerSlotApprovalQueue />", () => {
     ).toBe("alert");
   });
 
+  it("Approve all skips a cautious and a judge-held row; Deny all takes the cautious one and skips the judge-held one", () => {
+    const onDecision = vi.fn();
+    const approvals = [
+      approval({ approvalId: "answerable-a" }),
+      approval({ approvalId: "answerable-b" }),
+      approval({ approvalId: "cautious", cautious: true }),
+      approval({ approvalId: "with-judge", reviewing: "reviewing" }),
+    ];
+    render(
+      <ComposerSlotApprovalQueue
+        approvals={approvals}
+        canAct
+        onDecision={onDecision}
+        highlightedApprovalId={null}
+        ruleDraftWorkspace={UNKNOWN_WORKSPACE}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Approve all/ }));
+    expect(onDecision.mock.calls).toEqual([
+      ["answerable-a", true],
+      ["answerable-b", true],
+    ]);
+
+    onDecision.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: /Deny all/ }));
+    expect(onDecision.mock.calls).toEqual([
+      ["answerable-a", false],
+      ["answerable-b", false],
+      ["cautious", false],
+    ]);
+  });
+
+  it("disables every button for a person who cannot act, and a press decides nothing", () => {
+    const onDecision = vi.fn();
+    render(
+      <ComposerSlotApprovalQueue
+        approvals={[
+          approval({ approvalId: "answerable-a" }),
+          approval({ approvalId: "answerable-b" }),
+        ]}
+        canAct={false}
+        onDecision={onDecision}
+        highlightedApprovalId={null}
+        ruleDraftWorkspace={UNKNOWN_WORKSPACE}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    const buttons = [
+      screen.getByRole("button", { name: /Approve all/ }),
+      screen.getByRole("button", { name: /Deny all/ }),
+      ...screen.getAllByRole("button", { name: "Approve" }),
+      ...screen.getAllByRole("button", { name: "Deny" }),
+    ];
+    expect(buttons).toHaveLength(6);
+    for (const button of buttons) {
+      expect(button).toHaveProperty("disabled", true);
+      fireEvent.click(button);
+    }
+    expect(onDecision).not.toHaveBeenCalled();
+  });
+
   it("hides the bulk actions when fewer than two rows are actionable", () => {
     render(
       <ComposerSlotApprovalQueue
@@ -495,6 +559,7 @@ describe("<ComposerSlotApprovalQueue /> tier line", () => {
 
   it("opens a drafted 'allow' rule with the full narrowing template on click", () => {
     const onOpenSettings = vi.fn<(opts: TabHostSettingsOpts) => void>();
+    const onDecision = vi.fn();
     render(
       <ComposerSlotApprovalQueue
         approvals={[
@@ -509,7 +574,7 @@ describe("<ComposerSlotApprovalQueue /> tier line", () => {
           }),
         ]}
         canAct
-        onDecision={vi.fn()}
+        onDecision={onDecision}
         highlightedApprovalId={null}
         ruleDraftWorkspace={{
           remote: "traycerai/traycer",
@@ -531,6 +596,9 @@ describe("<ComposerSlotApprovalQueue /> tier line", () => {
         text: "In traycerai/traycer: Force push for `git push --force` on branch feature/x",
       },
     });
+    // Drafting the rule answers nothing: the request stays pending.
+    expect(onDecision).not.toHaveBeenCalled();
+    expect(screen.getByTestId("approval-row")).toBeTruthy();
   });
 
   it("drafts the minimal template when neither remote nor branch is known", () => {

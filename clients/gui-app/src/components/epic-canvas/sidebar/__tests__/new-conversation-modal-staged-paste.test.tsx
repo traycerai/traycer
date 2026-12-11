@@ -17,7 +17,7 @@ import type { DraftDocument } from "@traycer/protocol/host";
 import { SurfacePresentationBoundary } from "@/components/layout/surface-presentation-boundary";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
-import { editorOf } from "@/components/bots/__tests__/bot-box-test-support";
+import { editorOf } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
 import { putOnlyRequester } from "@/lib/composer/__tests__/file-attachment-fixtures";
 import {
   attachedFileNames,
@@ -111,6 +111,26 @@ function typed(text: string): JsonContent {
   return {
     type: "doc",
     content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  };
+}
+
+function inlineHashImageContent(
+  textBefore: string,
+  textAfter: string,
+  hash: string,
+): JsonContent {
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          { type: "text", text: textBefore },
+          { type: "imageAttachment", attrs: { hash } },
+          { type: "text", text: textAfter },
+        ],
+      },
+    ],
   };
 }
 
@@ -1065,6 +1085,191 @@ describe("new-conversation modal mounted editor host updates", () => {
     );
     if (nextWrite === undefined || nextWrite.write.kind !== "new-chat")
       throw new Error("expected the newest coalesced mirror write");
+    expect(nextWrite.write.portable.content).toEqual(inserted);
+  });
+
+  it("retains the live caret when a null-selection host body returns to A before readiness", async () => {
+    const originalDraftId = "null-selection-ready-a";
+    const middleDraftId = "null-selection-ready-b";
+    const newestDraftId = "null-selection-ready-c";
+    const body = typed("stable host body");
+    const changedBody = typed("changed host body");
+    const original = newChatDocument(1, body, originalDraftId);
+    bindNewChatDraftHost("epic-1", SESSION_HOST_ID);
+    await applyIncomingDraftDocument({
+      ...original,
+      portable: { ...original.portable, selection: null },
+    });
+    setMobileApp(true);
+    await mountModal();
+
+    const mountedEditor = screen.getByTestId("composer-editor");
+    const editor = editorOf(mountedEditor);
+    const editorHandle = testState.editorRef?.current;
+    const ready = testState.handleEditorReady;
+    if (editorHandle === null || editorHandle === undefined || ready === null)
+      throw new Error("expected the mounted editor and ready callback");
+    const liveCaret = {
+      from: editor.state.selection.from,
+      to: editor.state.selection.to,
+    };
+    expect(liveCaret).toEqual({ from: 1, to: 1 });
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+    ).toMatchObject({
+      draftId: originalDraftId,
+      selection: null,
+      generation: 0,
+      syncedGeneration: 0,
+    });
+    const mountedA = editorDocument();
+    const editorGeneration = editorHandle.draftGeneration();
+    const isReady = vi.spyOn(editorHandle, "isReady").mockReturnValue(false);
+    try {
+      const middle = newChatDocument(1, changedBody, middleDraftId);
+      await applyIncomingDraftDocument({
+        ...middle,
+        portable: { ...middle.portable, selection: null },
+      });
+      expect(
+        useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+      ).toMatchObject({
+        draftId: middleDraftId,
+        content: changedBody,
+        selection: null,
+      });
+      expect(editorDocument()).toEqual(mountedA);
+      expect(editor.state.selection).toMatchObject(liveCaret);
+
+      const newest = newChatDocument(1, mountedA, newestDraftId);
+      await applyIncomingDraftDocument({
+        ...newest,
+        portable: { ...newest.portable, selection: null },
+      });
+      expect(editorDocument()).toEqual(mountedA);
+      expect(editor.state.selection).toMatchObject(liveCaret);
+      expect(
+        useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+      ).toMatchObject({
+        draftId: newestDraftId,
+        content: mountedA,
+        selection: null,
+        generation: 0,
+        syncedGeneration: 0,
+      });
+
+      isReady.mockReturnValue(true);
+      act(() => ready());
+      expect(editorHandle.draftGeneration()).toBe(editorGeneration + 1);
+      expect(editorDocument()).toEqual(mountedA);
+      expect(editor.state.selection).toMatchObject(liveCaret);
+      expect(
+        useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+      ).toMatchObject({
+        draftId: newestDraftId,
+        content: mountedA,
+        selection: null,
+        generation: 0,
+        syncedGeneration: 0,
+      });
+      expect(collectDraftMirrorDirtyWrites(SESSION_HOST_ID)).toEqual([]);
+    } finally {
+      isReady.mockRestore();
+    }
+
+    mountedEditor.focus();
+    await userEvent.keyboard("X");
+    const inserted = editorDocument();
+    const nextWrite = collectDraftMirrorDirtyWrites(SESSION_HOST_ID).find(
+      ({ write }) => write.draftId === newestDraftId,
+    );
+    if (nextWrite === undefined || nextWrite.write.kind !== "new-chat")
+      throw new Error("expected the newest null-selection mirror write");
+    expect(nextWrite.write.portable.content).toEqual(inserted);
+    expect(
+      inserted.content?.[0]?.content?.find(
+        (node) => node.type === "text" && node.text?.includes("X"),
+      )?.text,
+    ).toBe("Xstable host body");
+  });
+
+  it("retains the live caret across an equivalent inline hash-image re-key with omitted defaults", async () => {
+    const originalDraftId = "inline-hash-image-a";
+    const replacementDraftId = "inline-hash-image-b";
+    const hash = "a".repeat(64);
+    const body = inlineHashImageContent("left", "right", hash);
+    const original = newChatDocument(1, body, originalDraftId);
+    bindNewChatDraftHost("epic-1", SESSION_HOST_ID);
+    await applyIncomingDraftDocument({
+      ...original,
+      portable: { ...original.portable, selection: null },
+    });
+    setMobileApp(true);
+    await mountModal();
+
+    const mountedEditor = screen.getByTestId("composer-editor");
+    const editor = editorOf(mountedEditor);
+    const liveCaret = {
+      from: editor.state.selection.from,
+      to: editor.state.selection.to,
+    };
+    expect(liveCaret).toEqual({ from: 1, to: 1 });
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+    ).toMatchObject({
+      draftId: originalDraftId,
+      selection: null,
+      generation: 0,
+      syncedGeneration: 0,
+    });
+    const mountedA = editorDocument();
+    expect(mountedA).toMatchObject({
+      content: [
+        {
+          content: [
+            { type: "text" },
+            { type: "imageAttachment", attrs: { hash, b64content: null } },
+            { type: "text" },
+          ],
+        },
+      ],
+    });
+    const replacement = newChatDocument(1, body, replacementDraftId);
+    await applyIncomingDraftDocument({
+      ...replacement,
+      portable: { ...replacement.portable, selection: null },
+    });
+
+    expect(editorDocument()).toEqual(mountedA);
+    expect(editor.state.selection).toMatchObject(liveCaret);
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+    ).toMatchObject({
+      draftId: replacementDraftId,
+      content: body,
+      selection: null,
+    });
+
+    mountedEditor.focus();
+    await userEvent.keyboard("X");
+    const inserted = editorDocument();
+    expect(inserted).toMatchObject({
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "Xleft" },
+            { type: "imageAttachment", attrs: { hash } },
+            { type: "text", text: "right" },
+          ],
+        },
+      ],
+    });
+    const nextWrite = collectDraftMirrorDirtyWrites(SESSION_HOST_ID).find(
+      ({ write }) => write.draftId === replacementDraftId,
+    );
+    if (nextWrite === undefined || nextWrite.write.kind !== "new-chat")
+      throw new Error("expected the inline-image mirror write");
     expect(nextWrite.write.portable.content).toEqual(inserted);
   });
 

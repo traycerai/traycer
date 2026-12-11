@@ -73,6 +73,10 @@ import {
   isWritablePermissionRole,
 } from "./session-facts";
 import { deriveClassFreshness } from "./plane-freshness";
+import {
+  applyChatMigrationChange,
+  EMPTY_CHAT_MIGRATION_SLICE,
+} from "./chat-migration-slice";
 
 export const EPIC_CONTROL_PLANE_ID = "epic-control";
 
@@ -240,6 +244,17 @@ export interface EpicControlReplica extends Replica<
    */
   markMigrationRetryRefused(retryToken: number): void;
   migrationStatus(): EpicMigrationStatus;
+  /**
+   * Show a Try again of the chat migration as pending, and return the binding
+   * it was sent on; `null` while one is already out on this binding.
+   */
+  beginChatMigrationRetry(): number | null;
+  /**
+   * The Try again sent on `binding` was answered. Its pending state ends only
+   * if that binding is still the current one: a binding lost meanwhile has
+   * already ended it, and a later press on the new binding is its own.
+   */
+  settleChatMigrationRetry(binding: number): void;
   /** The transport leg, published so `isClean()` can read it after a detach. */
   noteTransportDetached(): void;
 }
@@ -331,6 +346,51 @@ export function createEpicControlReplica(
   let hasFreshCloudSyncStatus = false;
   /** Counts publishes that touch the migration slice; see {@link publish}. */
   let migrationEventSeq = 0;
+  /**
+   * Advances every time the status lane's binding is lost (a new control
+   * subscription, an in-band authority or security replacement, or a fresh
+   * cycle) and every time a held socket ends a pending Try again. A Try
+   * again's answer is taken only while this is the number it was sent under.
+   */
+  let chatMigrationBinding = 0;
+
+  /**
+   * The chat migration as the status socket's transition leaves it. A socket
+   * going down HELD keeps its subscription, and its frames go on in order if
+   * it resumes, so the reasons and the row stand: they are still the last the
+   * host said. Only a pending Try again ends, so the button is not stuck, and
+   * its answer, which may still come, ends no later press. A socket going
+   * down with its subscription gone loses the binding at once, rather than at
+   * the next open; that open is a fresh cycle and restates.
+   */
+  function chatMigrationAcrossSocketStatus(
+    event: Extract<EpicControlEvent, { kind: "transport-status" }>,
+  ): Partial<
+    Pick<EpicControlProjection, "chatMigration" | "chatMigrationRetryPending">
+  > | null {
+    if (event.status === "open") return null;
+    if (event.continuity === "held") {
+      chatMigrationBinding += 1;
+      return { chatMigrationRetryPending: false };
+    }
+    return loseChatMigrationBinding();
+  }
+
+  /**
+   * The chat migration as a lost binding leaves it: nothing known and nothing
+   * pending. The row and every reason are drawn again from the new binding's
+   * snapshot and restatement.
+   */
+  function loseChatMigrationBinding(): Pick<
+    EpicControlProjection,
+    "chatMigration" | "chatMigrationRetryPending"
+  > {
+    chatMigrationBinding += 1;
+    return {
+      chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
+      chatMigrationRetryPending: false,
+    };
+  }
   let currentStatus: StreamConnectionStatus = "connecting";
   // Flips true on the first successful connect so a later drop reads as
   // "reconnecting" rather than the bootstrap-only "connecting".
@@ -527,7 +587,10 @@ export function createEpicControlReplica(
     // a peer that negotiated @1.4 or @1.5 can still report durability and
     // its initial silence is therefore not legacy reassurance.
     durabilityStatusNegotiated = event.durabilityStatusNegotiated;
-    return resetDurabilityProofForOpenCycle();
+    return {
+      ...resetDurabilityProofForOpenCycle(),
+      ...loseChatMigrationBinding(),
+    };
   }
 
   /**
@@ -561,11 +624,11 @@ export function createEpicControlReplica(
     if (ownsControlCycle && continuity === null) {
       hasFreshRootSnapshotForOpenCycle = false;
     }
-    publish(
-      cycleDurabilityState === null
-        ? connectionStateSlice()
-        : { ...cycleDurabilityState, ...connectionStateSlice() },
-    );
+    publish({
+      ...cycleDurabilityState,
+      ...connectionStateSlice(),
+      ...(ownsControlCycle ? chatMigrationAcrossSocketStatus(event) : null),
+    });
     // Convert a fatal close into the modal's error state, but only when a
     // migration had actually started - a fatal close before any
     // `migrationStarted` is a normal connection error owned by
@@ -841,6 +904,12 @@ export function createEpicControlReplica(
         case "migration":
           applyMigration(event.migration);
           break;
+        case "chat-migration": {
+          const held = sink.read().chatMigration;
+          const next = applyChatMigrationChange(held, event.change);
+          if (next !== held) publish({ chatMigration: next });
+          break;
+        }
         case "transport-status":
           applyTransportStatus(event);
           break;
@@ -907,6 +976,7 @@ export function createEpicControlReplica(
         hasConnectedOnce,
       );
       observedAtMs = null;
+      chatMigrationBinding += 1;
       const held = sink.read();
       sink.publish({
         ...INITIAL_CONTROL_PROJECTION,
@@ -977,6 +1047,7 @@ export function createEpicControlReplica(
         // will re-emit `migrationStarted` if the new subscription still hits
         // the migration path.
         migration: IDLE_MIGRATION_SLICE,
+        ...loseChatMigrationBinding(),
       });
     },
 
@@ -995,6 +1066,7 @@ export function createEpicControlReplica(
         // The replacement snapshot the host sends next restarts the migration
         // story exactly as a re-subscribe would.
         migration: IDLE_MIGRATION_SLICE,
+        ...loseChatMigrationBinding(),
       });
     },
 
@@ -1032,6 +1104,17 @@ export function createEpicControlReplica(
     },
 
     migrationStatus: () => sink.read().migration.status,
+
+    beginChatMigrationRetry(): number | null {
+      if (sink.read().chatMigrationRetryPending) return null;
+      publish({ chatMigrationRetryPending: true });
+      return chatMigrationBinding;
+    },
+
+    settleChatMigrationRetry(binding: number): void {
+      if (binding !== chatMigrationBinding) return;
+      publish({ chatMigrationRetryPending: false });
+    },
 
     noteTransportDetached(): void {
       // The PUBLISHED leg only. `isClean()` and the sync pill read it, and the

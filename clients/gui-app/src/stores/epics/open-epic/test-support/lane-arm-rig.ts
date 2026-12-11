@@ -5,8 +5,11 @@
  * serving host is the helper's own, never the pool's.
  */
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
-import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
-import type { EpicStatusSnapshotFrame } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
+import { epicStatusSubscribeServerFrameSchemaV13 } from "@traycer/protocol/host/epic/status-subscribe";
+import type {
+  EpicStatusSnapshotFrame,
+  EpicStatusTransitionFrame,
+} from "@traycer-clients/shared/host-transport/epic-status-stream-client";
 import type {
   EpicStateDeltaFrame,
   EpicStateSnapshotFrame,
@@ -47,6 +50,24 @@ export interface LaneRig {
     authorityEpoch: string,
     facts: LaneStatusFacts,
   ) => void;
+  /**
+   * An editor's `@1.3` status snapshot whose chat migration results belong to
+   * `generation`, on the LATEST factory call.
+   */
+  readonly deliverChatMigrationSnapshot: (
+    authorityEpoch: string,
+    generation: string,
+  ) => void;
+  /** Deliver a status transition frame on the LATEST factory call. */
+  readonly deliverStatusTransition: (frame: EpicStatusTransitionFrame) => void;
+  /** The status socket drops and comes back as a new subscription. */
+  readonly reconnectStatusLane: () => void;
+  /** The status socket drops with its subscription gone, and nothing has reopened it yet. */
+  readonly dropStatusLane: () => void;
+  /** The status socket drops, its subscription held for a resume. */
+  readonly holdStatusLane: () => void;
+  /** The dropped status socket resumes its subscription. */
+  readonly resumeStatusLane: () => void;
   /** Deliver a state snapshot at the given epoch/basis/position. */
   readonly deliverStateSnapshot: (
     authorityEpoch: string,
@@ -100,8 +121,9 @@ export const EDITOR_OF_LIVE_TASK: LaneStatusFacts = {
 function statusSnapshot(
   authorityEpoch: string,
   facts: LaneStatusFacts,
+  chatMigrationGeneration: string | null,
 ): EpicStatusSnapshotFrame {
-  const parsed = epicStatusSubscribeServerFrameSchemaV11.parse({
+  const parsed = epicStatusSubscribeServerFrameSchemaV13.parse({
     kind: "snapshot",
     hasBinaryPayload: false,
     authorityEpoch,
@@ -124,6 +146,7 @@ function statusSnapshot(
     dirty: false,
     migration: null,
     deletion: facts.deletion,
+    ...(chatMigrationGeneration === null ? {} : { chatMigrationGeneration }),
   });
   if (parsed.kind !== "snapshot") {
     throw new Error(`expected a status snapshot, got ${parsed.kind}`);
@@ -226,7 +249,50 @@ export function openLaneRig(options: LaneRigOptions): LaneRig {
     if (statusCallbacks === null) {
       throw new Error("the status lane factory was not invoked");
     }
-    statusCallbacks.onSnapshot(statusSnapshot(authorityEpoch, facts), true);
+    statusCallbacks.onSnapshot(
+      statusSnapshot(authorityEpoch, facts, null),
+      true,
+    );
+  }
+
+  function deliverChatMigrationSnapshot(
+    authorityEpoch: string,
+    generation: string,
+  ): void {
+    if (statusCallbacks === null) {
+      throw new Error("the status lane factory was not invoked");
+    }
+    statusCallbacks.onSnapshot(
+      statusSnapshot(authorityEpoch, EDITOR_OF_LIVE_TASK, generation),
+      true,
+    );
+  }
+
+  function dropStatusLane(): void {
+    if (statusCallbacks === null) {
+      throw new Error("the status lane factory was not invoked");
+    }
+    statusCallbacks.onConnectionStatus("reconnecting", null, null, null);
+  }
+
+  function holdStatusLane(): void {
+    statusCallbacks?.onConnectionStatus("reconnecting", null, null, "held");
+  }
+
+  function resumeStatusLane(): void {
+    statusCallbacks?.onConnectionStatus("open", null, null, "continued");
+  }
+
+  function reconnectStatusLane(): void {
+    dropStatusLane();
+    statusCallbacks?.onConnectionStatus("open", null, null, null);
+  }
+
+  function deliverStatusTransition(frame: EpicStatusTransitionFrame): void {
+    if (statusCallbacks === null) {
+      throw new Error("the status lane factory was not invoked");
+    }
+    statusCallbacks.onTransition(frame, true);
   }
 
   function deliverStateSnapshot(
@@ -285,6 +351,12 @@ export function openLaneRig(options: LaneRigOptions): LaneRig {
     handle,
     openLaneSockets,
     deliverStatusSnapshot,
+    deliverChatMigrationSnapshot,
+    deliverStatusTransition,
+    reconnectStatusLane,
+    dropStatusLane,
+    holdStatusLane,
+    resumeStatusLane,
     deliverStateSnapshot,
     deliverStateTombstones,
     deliverStateDelta,

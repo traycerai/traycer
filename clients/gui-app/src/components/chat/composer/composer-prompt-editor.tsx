@@ -115,19 +115,30 @@ function isEditorDomEligible(editor: Editor): boolean {
   );
 }
 
-/** Compare only a legacy ID-boundary projection in the live editor schema. */
-function equivalentLegacyHostContent(
+/** Compare an ID-boundary projection in the live editor schema when needed. */
+function equivalentHostContent(
   editor: Editor,
   normalized: NormalizedComposerContent | null,
   shouldCompare: boolean,
 ): boolean | null {
-  if (!shouldCompare || normalized === null) return null;
+  if (!shouldCompare) return null;
+  if (normalized === null) return true;
   try {
     return editor.schema.nodeFromJSON(normalized.content).eq(editor.state.doc);
   } catch {
     // Let the normal projection handle invalid content.
     return null;
   }
+}
+
+/** Place an accepted null caret after all appended document transactions. */
+function placeHostCaretAtEnd(editor: Editor): void {
+  const transaction = editor.state.tr;
+  transaction.setMeta("addToHistory", false);
+  transaction.setMeta("preventUpdate", true);
+  transaction.setMeta(skipTrailingNodeMeta, true);
+  transaction.setSelection(Selection.atEnd(transaction.doc));
+  editor.view.dispatch(transaction);
 }
 
 function focusComposerAtEnd(
@@ -1007,18 +1018,17 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
         bodyChanged || hasLegacyGroup
           ? normalizeComposerContentWithSelection(content, selection)
           : null;
-      const equivalentLegacy = equivalentLegacyHostContent(
+      const equivalent = equivalentHostContent(
         editor,
         normalized,
-        options.resetHistory && hasLegacyGroup,
+        options.resetHistory,
       );
-      const replaceBody =
-        equivalentLegacy === null ? bodyChanged : !equivalentLegacy;
+      const replaceBody = equivalent === null ? bodyChanged : !equivalent;
       const targetSelection =
         normalized === null ? selection : normalized.selection;
       const applySelection =
         replaceBody ||
-        (equivalentLegacy
+        (equivalent
           ? options.applySelectionIfEquivalent
           : options.applySelection);
       if (replaceBody || options.resetHistory)
@@ -1030,17 +1040,16 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
           const chain = editor.chain().command(({ tr }) => {
             tr.setMeta("addToHistory", false);
             tr.setMeta("preventUpdate", true);
-            if (!replaceBody) tr.setMeta(skipTrailingNodeMeta, true);
+            if (!replaceBody) {
+              tr.setMeta(skipTrailingNodeMeta, true);
+              if (applySelection && targetSelection === null)
+                tr.setSelection(Selection.atEnd(tr.doc));
+            }
             return true;
           });
           if (replaceBody && normalized !== null)
             chain.setContent(normalized.content, { emitUpdate: false });
-          if (applySelection && targetSelection === null) {
-            chain.command(({ tr }) => {
-              tr.setSelection(Selection.atEnd(tr.doc));
-              return true;
-            });
-          } else if (
+          if (
             applySelection &&
             targetSelection !== null &&
             (replaceBody ||
@@ -1051,6 +1060,13 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
             chain.setTextSelection(targetSelection);
           }
           applied = chain.run();
+          if (
+            applied &&
+            replaceBody &&
+            applySelection &&
+            targetSelection === null
+          )
+            placeHostCaretAtEnd(editor);
           if (applied && options.resetHistory) {
             const {
               doc,

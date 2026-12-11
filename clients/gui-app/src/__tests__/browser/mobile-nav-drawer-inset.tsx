@@ -25,7 +25,11 @@ export function Drawer(): ReactElement {
   }, []);
   return (
     <LazyMotion features={domMax}>
-      <MobileNavDrawerSurface open={open} onOpenChange={setOpen}>
+      <MobileNavDrawerSurface
+        open={open}
+        onOpenChange={setOpen}
+        widthClassName="w-3/4"
+      >
         <div>Menu</div>
       </MobileNavDrawerSurface>
     </LazyMotion>

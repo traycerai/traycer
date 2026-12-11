@@ -19,11 +19,17 @@
  * Do not duplicate the hook-level numeric sequences; only real-library wiring
  * proofs belong here.
  */
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { createRef, type ReactNode, type RefObject } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LegendListRef } from "@legendapp/list/react";
 import { ChatTimeline } from "@/components/chat/chat-timeline";
+import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
+import {
+  CourierChatScopeContext,
+  type CourierChatScope,
+} from "@/components/courier/courier-chat-scope";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import {
   CHAT_TIMELINE_SCROLLER_MOVED_EVENT,
   moveChatTimelineScroller,
@@ -33,7 +39,22 @@ import {
   transcriptListRows,
   type TranscriptListRow,
 } from "@/stores/chats/transcript-list-rows";
+import {
+  emptyTranscriptWindow,
+  type TranscriptWindow,
+} from "@/stores/chats/transcript-window";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
+import type { ChatMessageUserActions } from "@/components/chat/chat-message";
+import {
+  CourierPullRequestCardsContext,
+  CourierThreadContext,
+  type CourierPullRequestCards,
+} from "@/components/courier/courier-thread-context";
+import type { PrLightItem } from "@traycer/protocol/host/pr-schemas";
+import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
+import { CourierThreadProvider } from "@/components/courier/courier-thread-provider";
+import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import { makeMessage, makeMessages } from "./chat-message-fixtures";
 import {
   advanceLegendListFrames,
@@ -43,6 +64,15 @@ import {
   setLegendListScrollContainerScrollHeightOverride,
   settleLegendList,
 } from "./legend-list-test-environment";
+
+/** The pull requests a conversation's chat opened, as its query answers. */
+const prQuery = vi.hoisted(() => ({
+  items: new Array<PrLightItem>(),
+}));
+
+vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
+  useOwnerPrItems: () => prQuery.items,
+}));
 
 const VIEWPORT_HEIGHT_PX = 700;
 const VIEWPORT_WIDTH_PX = 800;
@@ -239,11 +269,26 @@ interface RenderTimelineOptions {
   readonly contentInsetEndAdjustment: number | undefined;
   readonly onItemSizeChanged: (() => void) | undefined;
   readonly onListMetricsChange:
-    | ((metrics: {
-        readonly headerSize: number;
-        readonly footerSize: number;
-      }) => void)
+    | ((metrics: { readonly topOffsetAdjustment: number }) => void)
     | undefined;
+  /** A bot's conversation (the bubble view) rather than an agent's. */
+  readonly courierSkin: boolean | undefined;
+  /** The conversation's header: a greeting, a thread's start. */
+  readonly header: ReactNode | undefined;
+  /** The bot chat or thread the conversation is, `null` outside one. */
+  readonly courierScope: CourierChatScope | null | undefined;
+  /** What the person's own rows offer; the bot's rows offer nothing here. */
+  readonly userMessageActions: ChatMessageUserActions | null | undefined;
+  /** The conversation's runs and separators, which draw its rows as bubbles. */
+  readonly courierMarks: CourierThreadMarks | null | undefined;
+  /** Where the conversation's pull request cards go. */
+  readonly pullRequestCards: CourierPullRequestCards | null | undefined;
+  /**
+   * A bot conversation as the app draws one: `messages` are its transcript,
+   * projected by the bot view's projection, and the real provider places its
+   * marks and pull request cards.
+   */
+  readonly courierThread: boolean | undefined;
   readonly onFollowIntentChange: ((isFollowing: boolean) => void) | undefined;
   readonly followLatchRef:
     | RefObject<ChatTimelineFollowLatch | null>
@@ -258,6 +303,11 @@ interface RerenderTimelineOptions {
 
 interface RenderTimelineResult {
   readonly listRef: RefObject<LegendListRef | null>;
+  /** Draws `messages` in `transcriptWindow`'s ordinal space, with its placeholders. */
+  readonly rerenderWindow: (
+    transcriptWindow: TranscriptWindow | null,
+    messages: ReadonlyArray<ChatMessageModel>,
+  ) => void;
   readonly rerenderMessages: (
     messages: ReadonlyArray<ChatMessageModel>,
     next: RerenderTimelineOptions | undefined,
@@ -271,27 +321,31 @@ function renderTimeline(
   },
 ): RenderTimelineResult {
   const listRef = options.listRef ?? createRef<LegendListRef | null>();
+  let currentWindow: TranscriptWindow | null = null;
 
   const jsx = (
     messages: ReadonlyArray<ChatMessageModel>,
     contentInsetEndAdjustment: number,
     initialScrollAtEnd: boolean,
-  ): ReactNode => (
-    <div
-      style={{
-        height: VIEWPORT_HEIGHT_PX,
-        width: VIEWPORT_WIDTH_PX,
-      }}
-    >
+  ): ReactNode => {
+    const courierThread = options.courierThread ?? false;
+    const rows = transcriptListRows({
+      window: currentWindow,
+      rendered: courierThread
+        ? projectCourierTranscript({ messages, judgingApprovalIds: new Set() })
+        : messages,
+      splitLongTurns: true,
+      oldHistory: null,
+    });
+    const timeline = (
       <ChatTimeline
-        rows={transcriptListRows({
-          window: null,
-          rendered: messages,
-          splitLongTurns: true,
-        })}
+        oldHistory={null}
+        rows={rows}
         taskTitle="follow-latch integration"
         backgroundToolBlockIds={new Set()}
-        getMessageActions={() => null}
+        getMessageActions={(message) =>
+          message.role === "user" ? (options.userMessageActions ?? null) : null
+        }
         nextStepActions={null}
         listRef={listRef}
         isTranscriptWindowInvalidated={false}
@@ -304,8 +358,43 @@ function renderTimeline(
         followLatchRef={options.followLatchRef}
         isReattachSuppressed={options.isReattachSuppressed}
       />
-    </div>
-  );
+    );
+    return (
+      <CourierSkinContext value={options.courierSkin ?? false}>
+        <CourierChatScopeContext value={options.courierScope ?? null}>
+          <CourierThreadContext value={options.courierMarks ?? null}>
+            <CourierPullRequestCardsContext
+              value={options.pullRequestCards ?? null}
+            >
+              <ChatTimelineHeaderContext value={options.header ?? null}>
+                <div
+                  style={{
+                    height: VIEWPORT_HEIGHT_PX,
+                    width: VIEWPORT_WIDTH_PX,
+                  }}
+                >
+                  {courierThread ? (
+                    <CourierThreadProvider
+                      isOldMessage={null}
+                      rows={rows}
+                      sourceRows={messages}
+                      epicId="task"
+                      hostId="host"
+                      chatId="thread"
+                    >
+                      {timeline}
+                    </CourierThreadProvider>
+                  ) : (
+                    timeline
+                  )}
+                </div>
+              </ChatTimelineHeaderContext>
+            </CourierPullRequestCardsContext>
+          </CourierThreadContext>
+        </CourierChatScopeContext>
+      </CourierSkinContext>
+    );
+  };
 
   let currentInset = options.contentInsetEndAdjustment ?? 0;
   let currentInitialScrollAtEnd = options.initialScrollAtEnd ?? true;
@@ -317,6 +406,10 @@ function renderTimeline(
   return {
     listRef,
     unmount: result.unmount,
+    rerenderWindow: (transcriptWindow, messages) => {
+      currentWindow = transcriptWindow;
+      result.rerender(jsx(messages, currentInset, currentInitialScrollAtEnd));
+    },
     rerenderMessages: (
       messages: ReadonlyArray<ChatMessageModel>,
       next: RerenderTimelineOptions | undefined,
@@ -329,6 +422,136 @@ function renderTimeline(
       }
       result.rerender(jsx(messages, currentInset, currentInitialScrollAtEnd));
     },
+  };
+}
+
+function pullRequestItem(prNumber: number): PrLightItem {
+  return {
+    githubHost: "github.com",
+    base: { owner: "acme", repo: "app", prNumber },
+    prUrl: `https://github.com/acme/app/pull/${String(prNumber)}`,
+    state: "open",
+    liveness: "live",
+    observedAt: 1_000,
+    isDraft: false,
+    title: `Pull request ${String(prNumber)}`,
+    baseRefName: "main",
+    headRefName: "feature",
+    additions: 1,
+    deletions: 0,
+    checksRollup: null,
+    reviewDecision: null,
+    commentCount: 0,
+    updatedAt: null,
+    repoIdentifier: { owner: "acme", repo: "app" },
+    repoRole: "superproject",
+    linkGroupKey: null,
+    owners: [],
+  };
+}
+
+/**
+ * Where the pull request card titled `title` is drawn: whether in the row of
+ * `messageId`, and whether before the row's `text`. `null` when either is
+ * not drawn.
+ */
+function cardPlacement(
+  title: string,
+  messageId: string,
+  text: string,
+): { readonly inRow: boolean; readonly before: boolean } | null {
+  const card = screen
+    .getAllByTestId("courier-pull-request")
+    .find((node) => node.textContent.includes(title));
+  const row = document.querySelector<HTMLElement>(
+    `[data-message-id="${messageId}"][data-row-key]`,
+  );
+  if (card === undefined || row === null) return null;
+  const body = within(row).getByText(text);
+  return {
+    inRow: row.contains(card),
+    before:
+      (card.compareDocumentPosition(body) &
+        Node.DOCUMENT_POSITION_FOLLOWING) !==
+      0,
+  };
+}
+
+/**
+ * A windowed transcript of `rowIds` whose rows from `loadedFrom` on are
+ * loaded; the ones before it stand in the list as placeholders.
+ */
+function windowOver(
+  rowIds: ReadonlyArray<string>,
+  loadedFrom: number,
+): TranscriptWindow {
+  return {
+    ...emptyTranscriptWindow(),
+    epoch: 1,
+    rowCount: rowIds.length,
+    indexRevision: 1,
+    indexRevisionRebuilding: false,
+    skeleton: rowIds.map((rowId) => ({
+      rowId,
+      createdAt: 1,
+      role: "assistant",
+      byteLength: 32,
+      bodyDigest: `d-${rowId}`,
+    })),
+    skeletonComplete: true,
+    skeletonStreamCoveredThrough: rowIds.length,
+    spans: [
+      {
+        fromOrdinal: loadedFrom,
+        rowIds: rowIds.slice(loadedFrom),
+        messageIds: [],
+        eventIds: [],
+        rowContext: {},
+        contextBytes: 0,
+      },
+    ],
+    clock: 1,
+  };
+}
+
+/** Another agent's message into the chat, which the bot view does not draw. */
+function fromAnotherAgent(id: string, content: string): ChatMessageModel {
+  return {
+    ...makeMessage(0, "user"),
+    id,
+    content,
+    agentSenderInfo: {
+      agentId: "agent-other",
+      senderTitle: "Another agent",
+      expectReply: false,
+      responseId: null,
+    },
+  };
+}
+
+/** A bot turn that opened a pull request and said so only in its own prose. */
+function openedPullRequestInProse(id: string): ChatMessageModel {
+  return {
+    ...makeMessage(1, "assistant"),
+    id,
+    segments: [
+      {
+        id: "open-pr",
+        kind: "command",
+        command: "gh pr create --fill",
+        cwd: null,
+        exitCode: 0,
+        isStreaming: false,
+        endState: null,
+        progress: null,
+        startedAt: 1,
+        backgroundTask: false,
+        stopped: false,
+        parentId: null,
+      },
+      { id: "prose", kind: "text", markdown: "Opened it.", isStreaming: false },
+    ],
+    completedAt: 2,
   };
 }
 
@@ -384,6 +607,7 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
       },
     });
     controllableObservers = [];
+    prQuery.items = [];
   });
 
   // -----------------------------------------------------------------------
@@ -729,6 +953,301 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
   // -----------------------------------------------------------------------
   // 2. Core no-rerender proof
   // -----------------------------------------------------------------------
+
+  it("holds a bot's short conversation at the pane's bottom and reports the pad above it until the conversation fills the pane", async () => {
+    setLegendListScrollContainerScrollHeightOverride(VIEWPORT_HEIGHT_PX);
+    const onListMetricsChange = vi.fn();
+    const { rerenderMessages } = renderTimeline({
+      messages: makeMessages(2),
+      courierSkin: true,
+      onListMetricsChange,
+    });
+    await settleLegendList();
+
+    // Everything above the first row - the header and the pad - leaves the
+    // two rows ending exactly at the pane's bottom.
+    expect(onListMetricsChange).toHaveBeenLastCalledWith({
+      topOffsetAdjustment: VIEWPORT_HEIGHT_PX - 2 * ITEM_HEIGHT_PX,
+    });
+
+    const rowCount = 40;
+    setLegendListScrollContainerScrollHeightOverride(
+      LEGEND_LIST_HEADER_PX + rowCount * ITEM_HEIGHT_PX,
+    );
+    rerenderMessages(makeMessages(rowCount), undefined);
+    await settleLegendList();
+
+    expect(onListMetricsChange).toHaveBeenLastCalledWith({
+      topOffsetAdjustment: LEGEND_LIST_HEADER_PX,
+    });
+  });
+
+  it("keeps the room a person's line opens in, in a bot's conversation, while the Detailed view holds a delete and an edit for that message", async () => {
+    setLegendListScrollContainerScrollHeightOverride(VIEWPORT_HEIGHT_PX);
+    const content: JsonContent = {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "Fix it." }] },
+      ],
+    };
+    const waiting: ChatMessageUserActions = {
+      type: "user",
+      deliveryPhase: null,
+      enabled: true,
+      confirmingDelete: true,
+      editing: {
+        isActive: true,
+        initialContent: content,
+        currentContent: content,
+        pending: false,
+        canSubmit: true,
+        slashProviderId: "claude",
+        slashProfileId: null,
+        mentionRoots: [],
+        fallbackToGlobalMentionRoots: true,
+        currentEpicId: "epic-1",
+        currentChatId: "chat-1",
+        onSnapshot: () => undefined,
+        onSubmit: () => undefined,
+        onCancel: () => undefined,
+      },
+      onEdit: () => undefined,
+      onDeleteRequest: () => undefined,
+      onDeleteConfirm: () => undefined,
+      onDeleteCancel: () => undefined,
+    };
+    const messages = [makeMessage(0, "user"), makeMessage(1, "assistant")];
+    renderTimeline({
+      messages,
+      courierSkin: true,
+      userMessageActions: waiting,
+      courierMarks: {
+        dayBefore: new Map(),
+        botBubbleTime: new Map(),
+        runEnd: new Set(),
+        cardRunTime: new Map(),
+        unreadFrom: null,
+      },
+    });
+    await settleLegendList();
+
+    const row = document.querySelector<HTMLElement>(
+      `[data-message-id="${messages[0].id}"][data-row-key]`,
+    );
+    expect(row?.className).toContain("pb-6.5");
+    expect(screen.queryByLabelText("Confirm delete")).toBeNull();
+    expect(screen.queryByLabelText("Send edit")).toBeNull();
+  });
+
+  it("draws a bot's short conversation's header directly above its first row, below the pad that holds it at the bottom", async () => {
+    setLegendListScrollContainerScrollHeightOverride(VIEWPORT_HEIGHT_PX);
+    const messages = makeMessages(2);
+    renderTimeline({
+      messages,
+      courierSkin: true,
+      header: <div data-testid="timeline-header-probe" />,
+    });
+    await settleLegendList();
+
+    const header = screen.getByTestId("timeline-header-probe");
+    expect(header.nextElementSibling?.getAttribute("data-message-id")).toBe(
+      messages[0].id,
+    );
+  });
+
+  it("draws a pull request card placed above the first row before that row's message, and one placed at a row's end after its message", async () => {
+    setLegendListScrollContainerScrollHeightOverride(VIEWPORT_HEIGHT_PX);
+    const messages = [makeMessage(0, "user"), makeMessage(1, "user")];
+    renderTimeline({
+      messages,
+      courierSkin: true,
+      courierMarks: {
+        dayBefore: new Map(),
+        botBubbleTime: new Map(),
+        runEnd: new Set(),
+        cardRunTime: new Map(),
+        unreadFrom: null,
+      },
+      pullRequestCards: {
+        byBubble: new Map(),
+        byMessageId: new Map([[messages[1].id, [pullRequestItem(43)]]]),
+        aboveMessageId: new Map([[messages[0].id, [pullRequestItem(42)]]]),
+        standalone: [],
+        open: () => undefined,
+      },
+    });
+    await settleLegendList();
+
+    expect(
+      cardPlacement("Pull request 42", messages[0].id, "User message 0"),
+    ).toEqual({ inRow: true, before: true });
+    expect(
+      cardPlacement("Pull request 43", messages[1].id, "User message 1"),
+    ).toEqual({ inRow: true, before: false });
+  });
+
+  it("draws one pull request card on its own in a conversation with no row, and still one once the person's message places it", async () => {
+    setLegendListScrollContainerScrollHeightOverride(VIEWPORT_HEIGHT_PX);
+    prQuery.items = [pullRequestItem(42)];
+    // Another agent started the thread; the bot opened the pull request and
+    // answered only in its own prose, which the bot view does not draw.
+    const started: ReadonlyArray<ChatMessageModel> = [
+      {
+        ...makeMessage(0, "user"),
+        content: "Open a PR for the flaky test.",
+        agentSenderInfo: {
+          agentId: "agent-other",
+          senderTitle: "Another agent",
+          expectReply: false,
+          responseId: null,
+        },
+      },
+      {
+        ...makeMessage(1, "assistant"),
+        segments: [
+          {
+            id: "open-pr",
+            kind: "command",
+            command: "gh pr create --fill",
+            cwd: null,
+            exitCode: 0,
+            isStreaming: false,
+            endState: null,
+            progress: null,
+            startedAt: 1,
+            backgroundTask: false,
+            stopped: false,
+            parentId: null,
+          },
+          {
+            id: "prose",
+            kind: "text",
+            markdown: "Opened it.",
+            isStreaming: false,
+          },
+        ],
+        completedAt: 2,
+      },
+    ];
+    const { rerenderMessages } = renderTimeline({
+      messages: started,
+      courierSkin: true,
+      courierThread: true,
+    });
+    await settleLegendList();
+
+    expect(document.querySelectorAll("[data-row-key]")).toHaveLength(0);
+    expect(screen.getAllByTestId("courier-pull-request")).toHaveLength(1);
+
+    const replied = [
+      ...started,
+      { ...makeMessage(2, "user"), content: "Thanks. What's in it?" },
+    ];
+    rerenderMessages(replied, undefined);
+    await settleLegendList();
+
+    expect(screen.getAllByTestId("courier-pull-request")).toHaveLength(1);
+    expect(
+      cardPlacement("Pull request 42", replied[2].id, "Thanks. What's in it?"),
+    ).toEqual({ inRow: true, before: true });
+  });
+
+  it("draws one pull request card after the placeholders of history not loaded yet, keeps it as they load into rows the bot view does not draw, and places it with the first drawn row", async () => {
+    setLegendListScrollContainerScrollHeightOverride(VIEWPORT_HEIGHT_PX);
+    prQuery.items = [pullRequestItem(42)];
+    const rowIds = ["earlier-person", "earlier-agent", "started", "opened"];
+    const tail = [
+      fromAnotherAgent("started", "Open a PR for the flaky test."),
+      openedPullRequestInProse("opened"),
+    ];
+    const listOf = (messages: ReadonlyArray<ChatMessageModel>, from: number) =>
+      transcriptListRows({
+        window: windowOver(rowIds, from),
+        rendered: projectCourierTranscript({
+          messages,
+          judgingApprovalIds: new Set(),
+        }),
+        splitLongTurns: true,
+        oldHistory: null,
+      }).map((row) => row.kind);
+    const standaloneCards = () =>
+      document.querySelectorAll(
+        '[data-testid="courier-standalone-pull-requests"] [data-testid="courier-pull-request"]',
+      ).length;
+
+    // Only the tail is loaded, and the bot view draws none of it.
+    expect(listOf(tail, 2)).toEqual(["placeholder", "placeholder"]);
+    const { rerenderWindow } = renderTimeline({
+      messages: [],
+      courierSkin: true,
+      courierThread: true,
+    });
+    rerenderWindow(windowOver(rowIds, 2), tail);
+    await settleLegendList();
+    expect(screen.getAllByTestId("courier-pull-request")).toHaveLength(1);
+    expect(standaloneCards()).toBe(1);
+
+    // An earlier row loads as another agent's message, which is not drawn.
+    const moreLoaded = [
+      fromAnotherAgent("earlier-agent", "Look at the flaky test."),
+      ...tail,
+    ];
+    expect(listOf(moreLoaded, 1)).toEqual(["placeholder"]);
+    rerenderWindow(windowOver(rowIds, 1), moreLoaded);
+    await settleLegendList();
+    expect(screen.getAllByTestId("courier-pull-request")).toHaveLength(1);
+    expect(standaloneCards()).toBe(1);
+
+    // The first row loads as the person's message, which is drawn: the card
+    // goes with it.
+    const allLoaded = [
+      { ...makeMessage(0, "user"), id: "earlier-person", content: "Hi there." },
+      ...moreLoaded,
+    ];
+    expect(listOf(allLoaded, 0)).toEqual(["hydrated"]);
+    rerenderWindow(windowOver(rowIds, 0), allLoaded);
+    await settleLegendList();
+    expect(standaloneCards()).toBe(0);
+    // This harness's list does not draw an item that replaces a placeholder
+    // in place, so the loaded transcript is drawn afresh to read where the
+    // card went.
+    cleanup();
+    const loaded = renderTimeline({
+      messages: [],
+      courierSkin: true,
+      courierThread: true,
+    });
+    loaded.rerenderWindow(windowOver(rowIds, 0), allLoaded);
+    await settleLegendList();
+    expect(screen.getAllByTestId("courier-pull-request")).toHaveLength(1);
+    expect(standaloneCards()).toBe(0);
+    expect(
+      cardPlacement("Pull request 42", "earlier-person", "Hi there."),
+    ).toEqual({ inRow: true, before: false });
+  });
+
+  it("reads a thread from the top, with no pad under its start for a short thread", async () => {
+    setLegendListScrollContainerScrollHeightOverride(VIEWPORT_HEIGHT_PX);
+    const onListMetricsChange = vi.fn();
+    renderTimeline({
+      messages: [makeMessage(0, "assistant"), makeMessage(1, "assistant")],
+      courierSkin: true,
+      courierScope: {
+        taskId: "task",
+        chatId: "thread",
+        hostId: null,
+        botChatId: "bot",
+        botName: "Theme",
+        canCreateThread: false,
+      },
+      onListMetricsChange,
+    });
+    await settleLegendList();
+
+    expect(onListMetricsChange).toHaveBeenLastCalledWith({
+      topOffsetAdjustment: LEGEND_LIST_HEADER_PX,
+    });
+  });
 
   describe("silent detach then layout callbacks with no ChatTimeline rerender", () => {
     it("attaches the latch when an initially empty transcript receives its first rows", async () => {
@@ -1513,6 +2032,7 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
         window: null,
         rendered: messages,
         splitLongTurns: true,
+        oldHistory: null,
       });
     }
 
@@ -1525,6 +2045,7 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
       return (
         <div style={{ height: VIEWPORT_HEIGHT_PX, width: VIEWPORT_WIDTH_PX }}>
           <ChatTimeline
+            oldHistory={null}
             rows={rows}
             taskTitle="layout hold"
             backgroundToolBlockIds={new Set()}

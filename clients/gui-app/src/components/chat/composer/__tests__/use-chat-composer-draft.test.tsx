@@ -41,7 +41,7 @@ import {
 import { createFakeComposerPromptEditorHandle } from "./composer-prompt-editor-handle-fixtures";
 import { ComposerDraftEditorHarness } from "./composer-draft-test-support";
 import { composerHostDocument } from "./composer-host-document-fixture";
-import { editorOf } from "@/components/bots/__tests__/bot-box-test-support";
+import { editorOf } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { createComposerPickerStore } from "../picker/composer-picker-store";
 import {
@@ -1014,6 +1014,7 @@ describe("useChatComposerDraft accepted host re-key", () => {
           }),
         );
       });
+      expect(readComposerDraftSnapshot(address).hostRevision).toBe(2);
       expect(editor.state.selection.from).toBe(liveSelection.from);
       expect(editor.state.selection.to).toBe(liveSelection.to);
     } finally {

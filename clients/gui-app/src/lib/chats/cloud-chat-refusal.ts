@@ -1,4 +1,6 @@
 import type { CloudChatReadOutcome } from "@traycer-clients/shared/cloud-chat/cloud-chat-reader";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { chatNoun } from "@/lib/display-title";
 
 /**
  * The states in which a cloud chat does NOT render, as something a surface can
@@ -31,14 +33,16 @@ export type CloudChatRefusal = {
 
 export function describeCloudChatRefusal(
   outcome: CloudChatReadOutcome,
+  chatKind: ChatTitleKind,
 ): CloudChatRefusal | null {
+  const noun = chatNoun(chatKind);
   switch (outcome.kind) {
     case "ok":
       return null;
     case "unpublished":
       return {
         title: "Not published yet",
-        body: "This agent has not been published to the cloud. It will appear here once the device that owns it syncs.",
+        body: `This ${noun} has not been published to the cloud. It will appear here once the device that owns it syncs.`,
         isRetryable: false,
       };
     case "needs-newer-app":
@@ -51,7 +55,7 @@ export function describeCloudChatRefusal(
       };
     case "ambiguous-identity":
       return {
-        title: "This agent could not be identified",
+        title: `This ${noun} could not be identified`,
         // Deliberately does NOT name the resolved owner. Chat ids are
         // host-minted and can collide, so the row that came back belongs to
         // someone else - and telling this reader whose is a disclosure the
@@ -61,7 +65,7 @@ export function describeCloudChatRefusal(
       };
     case "corrupt":
       return {
-        title: "This agent could not be opened",
+        title: `This ${noun} could not be opened`,
         // The protocol's fixed per-reason phrase. The diagnostic - digests,
         // parser complaints - is host-internal and is logged, never rendered.
         body: outcome.message,

@@ -107,6 +107,7 @@ import type {
   OpenEpicStoreHandle,
   SnapshotFetchError,
 } from "@/stores/epics/open-epic/store";
+import type { ChatMigrationSlice } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type {
   HeldArtifactBody,
   OpenEpicSessionRegistry,
@@ -128,6 +129,14 @@ import {
   hasUnprovenArtifactBody,
 } from "@/stores/epics/open-epic/types";
 import { isChatPendingMove } from "@/stores/epics/open-epic/projection-helpers";
+import {
+  chatTitleKind,
+  type ChatTitleKind,
+} from "@/lib/bots-in-tasks/chat-title-kind";
+import {
+  chatTitleKindIn,
+  taskChatCensus,
+} from "@/lib/bots-in-tasks/task-chat-census";
 
 // ─── Type re-exports ──────────────────────────────────────────────────────
 
@@ -946,6 +955,24 @@ export function useEpicRetryMigration(): () => void {
   return useEpicStore((s) => s.retryMigration);
 }
 
+/**
+ * The task's chat migration on the status lane's host: the reasons M6d's
+ * read-only state reads (`result`), and the row's last finished result.
+ */
+export function useChatMigrationState(): ChatMigrationSlice {
+  return useEpicStore((s) => s.chatMigration);
+}
+
+/** Whether a Try again sent on the current binding is still unanswered. */
+export function useChatMigrationRetryPending(): boolean {
+  return useEpicStore((s) => s.chatMigrationRetryPending);
+}
+
+/** The chat migration's Try again. */
+export function useRetryChatMigration(): () => void {
+  return useEpicStore((s) => s.retryChatMigration);
+}
+
 export function useEpicLastFocusedArtifactId(): string | null {
   return useEpicStore((s) => s.lastFocusedArtifactId);
 }
@@ -1142,16 +1169,20 @@ function recordForArtifact(
 function recordForChat(
   c: ChatProjection,
   fallbackHostId: string,
+  titleKind: ChatTitleKind,
 ): EpicTreeRecord {
   const hostId = c.hostId ?? fallbackHostId;
+  // An untitled row is named by its kind ("New bot", "New thread", "Untitled
+  // agent"), which rests on the task's other chats as well as this one.
+  const name = displayTitle(c.title, titleKind);
   const cached = chatRecordCache.get(c);
-  if (cached !== undefined && cached.hostId === hostId) return cached;
+  if (cached !== undefined && cached.hostId === hostId && cached.name === name)
+    return cached;
   const record: EpicTreeRecord = {
     id: c.id,
     parentId: c.parentId,
-    // Durable Agent tree row: an untitled Chat-interface Agent falls back to
-    // "Untitled agent"; `type` stays the interface discriminator.
-    name: displayTitle(c.title, "agent"),
+    // `type` stays the interface discriminator.
+    name,
     type: "chat",
     status: null,
     hostId,
@@ -1166,7 +1197,11 @@ export function epicTreeRecordForNodeId(
   fallbackHostId: string,
 ): EpicTreeRecord | null {
   if (Object.hasOwn(state.chats.byId, nodeId)) {
-    return recordForChat(state.chats.byId[nodeId], fallbackHostId);
+    return recordForChat(
+      state.chats.byId[nodeId],
+      fallbackHostId,
+      chatTitleKindIn(state, nodeId),
+    );
   }
   if (Object.hasOwn(state.artifacts.byId, nodeId)) {
     return recordForArtifact(state.artifacts.byId[nodeId], fallbackHostId);
@@ -1211,8 +1246,12 @@ export function useEpicArtifactRecords(): ReadonlyArray<EpicTreeRecord> {
         return EMPTY_RECORDS;
       }
       const records: EpicTreeRecord[] = [];
+      const census = taskChatCensus(s);
       for (const id of s.chats.allIds) {
-        records.push(recordForChat(s.chats.byId[id], fallbackHostId));
+        const chat = s.chats.byId[id];
+        records.push(
+          recordForChat(chat, fallbackHostId, chatTitleKind(chat, census)),
+        );
       }
       for (const id of s.artifacts.allIds) {
         records.push(recordForArtifact(s.artifacts.byId[id], fallbackHostId));
@@ -2014,6 +2053,7 @@ export function useEpicTabDisplayTitle(
     isTerminal ? node.hostId : null,
   );
   const liveManagedCommandTitle = useManagedCommandOutputTitle(node, epicId);
+  const snapshotName = useChatTabSnapshotName(node);
   if (node.titleOwner.withheld) {
     return { display: node.name, saveable: node.name };
   }
@@ -2034,7 +2074,7 @@ export function useEpicTabDisplayTitle(
           ),
         },
   );
-  const fallback = liveTerminalTitle ?? liveManagedCommandTitle ?? node.name;
+  const fallback = liveTerminalTitle ?? liveManagedCommandTitle ?? snapshotName;
   return {
     display:
       chatSources.find((source) => source?.verdict.show === true)?.title ??
@@ -2043,6 +2083,49 @@ export function useEpicTabDisplayTitle(
       chatSources.find((source) => source?.verdict.save === true)?.title ??
       fallback,
   };
+}
+
+/**
+ * The tab's saved name, except that a chat tab saved under an untitled name -
+ * "Untitled agent" from before a bot or thread had its own, or another kind's
+ * - reads its kind's name now.
+ *
+ * Only where this task holds the chat, its own record is still untitled, and
+ * its kind is settled. The saved name alone cannot tell an untitled chat from
+ * one a person named "New bot"; its record can, since a typed title lives
+ * there. A chat with no row here - before the task's chats load, after a host
+ * restart, a teammate's or a cloud-only chat - keeps its saved name, which was
+ * chosen from what was known of it when it was opened.
+ */
+function useChatTabSnapshotName(node: EpicTabDisplayTitleNode): string {
+  return useMaybeEpicStore<string>(
+    (s) => untitledChatTabName(s, node) ?? node.name,
+    node.name,
+  );
+}
+
+function untitledChatTabName(
+  state: OpenEpicState,
+  node: EpicTabDisplayTitleNode,
+): string | null {
+  if (node.type !== "chat" || !isUntitledChatName(node.name)) return null;
+  if (!Object.hasOwn(state.chats.byId, node.id)) return null;
+  if (state.chats.byId[node.id].title.length > 0) return null;
+  const kind = chatTitleKindIn(state, node.id);
+  return kind === "chat" ? null : displayTitle("", kind);
+}
+
+/** Whether a chat tab's saved name is an untitled fallback rather than a title. */
+function isUntitledChatName(name: string): boolean {
+  return (
+    name === displayTitle("", "agent") ||
+    name === displayTitle("", "bot") ||
+    name === displayTitle("", "thread") ||
+    // The fallback older clients saved.
+    name === "Untitled chat" ||
+    // The name the drafts list opens an untitled chat under.
+    name === "Agent"
+  );
 }
 
 /**

@@ -100,6 +100,157 @@ export interface EpicConnectionPillProps {
 }
 
 export function EpicConnectionPill(props: EpicConnectionPillProps) {
+  const { state, selected, rawSelected, linkDownTooLong } =
+    usePillReading(props);
+  const { indicator } = selected;
+
+  return (
+    <>
+      {/*
+       * Below the pill, like every other control in this row. The status row
+       * is the topmost content row in the window, so a `top` tooltip has
+       * nowhere to go but up into the title bar, where it covers the
+       * minimize/maximize/close buttons. `end` alignment keeps the wider
+       * multi-plane copy from running off the right edge.
+       */}
+      <TooltipWrapper
+        label={tooltipFor(rawSelected)}
+        side="bottom"
+        sideOffset={undefined}
+        align="end"
+      >
+        <button
+          type="button"
+          data-testid="epic-connection-pill"
+          data-status={state}
+          data-source={selected.source}
+          aria-label={buttonNameFor(indicator.label, rawSelected)}
+          className={cn(
+            "inline-flex min-w-0 items-center gap-1 text-ui-xs font-medium text-current focus:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+            indicator.containerClassName,
+          )}
+        >
+          <ConnectionPillDot indicator={indicator} />
+          {/* What gives way in a short row, every other item being a control.
+              The tooltip and the button's name keep the whole of it. */}
+          {indicator.label === null ? null : (
+            <span className="truncate">{indicator.label}</span>
+          )}
+        </button>
+      </TooltipWrapper>
+      <span className="sr-only" role="status" aria-live="polite">
+        {warningAnnouncement(state, rawSelected, linkDownTooLong)}
+      </span>
+    </>
+  );
+}
+
+/** The pill's reading, for a surface that says it in words instead. */
+export interface EpicConnectionStatus {
+  /** What the pill says: its label, or its sentence where it shows a dot alone. */
+  readonly text: string;
+  /** The pill's hover: each reported plane's sentence, the shown one first. */
+  readonly sentences: ReadonlyArray<string>;
+  readonly severity: EpicConnectionSeverity;
+  /** What the pill's live region says now; null while it says nothing. */
+  readonly announcement: string | null;
+}
+
+/** Calm is `steady` or `activity`; `warning` and `danger` ask a person to look. */
+export type EpicConnectionSeverity = PillIndicator["severity"];
+
+/**
+ * Hands {@link EpicConnectionPill}'s reading to `children`, for a surface that
+ * says it in words rather than drawing the pill.
+ */
+export function EpicConnectionStatusReader(
+  props: EpicConnectionPillProps & {
+    readonly children: (status: EpicConnectionStatus) => ReactNode;
+  },
+): ReactNode {
+  const { state, selected, rawSelected, linkDownTooLong } =
+    usePillReading(props);
+  return props.children({
+    text: selected.indicator.label ?? selected.indicator.ariaLabel,
+    sentences: [rawSelected.indicator, ...rawSelected.alsoReported].map(
+      (indicator) => indicator.tooltip ?? indicator.ariaLabel,
+    ),
+    severity: selected.indicator.severity,
+    announcement: warningAnnouncement(state, rawSelected, linkDownTooLong),
+  });
+}
+
+const STATUS_DOT_CLASS: Readonly<Record<EpicConnectionSeverity, string>> = {
+  steady: "bg-success",
+  activity: "bg-muted-foreground",
+  warning: "bg-warning",
+  danger: "bg-destructive",
+};
+
+/** A solid dot of a severity's colour; `className` places it. */
+export function EpicConnectionStatusDot(props: {
+  readonly severity: EpicConnectionSeverity;
+  readonly className: string;
+  readonly testId: string | undefined;
+}): ReactNode {
+  return (
+    <span
+      aria-hidden
+      data-testid={props.testId}
+      className={cn(
+        "size-1.5 shrink-0 rounded-full",
+        STATUS_DOT_CLASS[props.severity],
+        props.className,
+      )}
+    />
+  );
+}
+
+/**
+ * {@link EpicConnectionStatus} as a line of text: a dot of its colour, what
+ * the pill says, and the pill's hover beneath. It is read, not pressed.
+ */
+export function EpicConnectionStatusLine(props: {
+  readonly status: EpicConnectionStatus;
+}): ReactNode {
+  const { status } = props;
+  const sentences = status.sentences.filter(
+    (sentence) => sentence !== status.text,
+  );
+  return (
+    <div
+      data-testid="epic-connection-status"
+      data-severity={status.severity}
+      className="flex min-w-0 items-start gap-2 px-1.5 py-1 text-ui-sm"
+    >
+      <EpicConnectionStatusDot
+        severity={status.severity}
+        className="mt-1.5"
+        testId={undefined}
+      />
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <span className="text-foreground">{status.text}</span>
+        {sentences.map((sentence) => (
+          <span key={sentence} className="text-ui-xs text-muted-foreground">
+            {sentence}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+interface PillReading {
+  /** The settled verdict the pill draws. */
+  readonly state: EpicSyncPillState;
+  /** The plane the pill draws, from the settled verdict. */
+  readonly selected: SelectedIndicator;
+  /** The plane the hover and the live region speak for, from the graced verdict. */
+  readonly rawSelected: SelectedIndicator;
+  readonly linkDownTooLong: boolean;
+}
+
+function usePillReading(props: EpicConnectionPillProps): PillReading {
   const derived = useEpicSyncPillState();
   const hostTransportStatus = useEpicHostTransportStatus();
   // A cloud-only drop (host reachable, edits durable on the host) reads as
@@ -164,47 +315,7 @@ export function EpicConnectionPill(props: EpicConnectionPillProps) {
     artifactIndicator: indicatorFor(graced, linkDownTooLong),
     ...secondarySignals,
   });
-  const { indicator } = selected;
-
-  return (
-    <>
-      {/*
-       * Below the pill, like every other control in this row. The status row
-       * is the topmost content row in the window, so a `top` tooltip has
-       * nowhere to go but up into the title bar, where it covers the
-       * minimize/maximize/close buttons. `end` alignment keeps the wider
-       * multi-plane copy from running off the right edge.
-       */}
-      <TooltipWrapper
-        label={tooltipFor(rawSelected)}
-        side="bottom"
-        sideOffset={undefined}
-        align="end"
-      >
-        <button
-          type="button"
-          data-testid="epic-connection-pill"
-          data-status={state}
-          data-source={selected.source}
-          aria-label={buttonNameFor(indicator.label, rawSelected)}
-          className={cn(
-            "inline-flex min-w-0 items-center gap-1 text-ui-xs font-medium text-current focus:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-            indicator.containerClassName,
-          )}
-        >
-          <ConnectionPillDot indicator={indicator} />
-          {/* What gives way in a short row, every other item being a control.
-              The tooltip and the button's name keep the whole of it. */}
-          {indicator.label === null ? null : (
-            <span className="truncate">{indicator.label}</span>
-          )}
-        </button>
-      </TooltipWrapper>
-      <span className="sr-only" role="status" aria-live="polite">
-        {warningAnnouncement(state, rawSelected, linkDownTooLong)}
-      </span>
-    </>
-  );
+  return { state, selected, rawSelected, linkDownTooLong };
 }
 
 function warningAnnouncement(

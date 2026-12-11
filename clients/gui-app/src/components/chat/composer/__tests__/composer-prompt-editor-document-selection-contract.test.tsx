@@ -10,7 +10,7 @@ import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Editor } from "@tiptap/core";
 import { Selection, TextSelection } from "@tiptap/pm/state";
-import { editorOf } from "@/components/bots/__tests__/bot-box-test-support";
+import { editorOf } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
 import { fileNodeAttrs } from "@/lib/composer/__tests__/file-attachment-fixtures";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 

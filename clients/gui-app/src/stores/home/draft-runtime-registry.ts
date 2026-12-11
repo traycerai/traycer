@@ -552,6 +552,11 @@ export class DraftRuntimeRegistry {
     if (runtime.canDispose()) this.runtimes.delete(draftId);
   }
 
+  /** Writes every draft's debounced edit now, as a close does for its own. */
+  flushAll(): void {
+    for (const runtime of this.runtimes.values()) runtime.flush();
+  }
+
   applyRecoveryUpgrade(
     draftId: string,
     previousFingerprint: string,
@@ -658,6 +663,19 @@ export class DraftRuntimeRegistry {
 }
 
 export const draftRuntimeRegistry = new DraftRuntimeRegistry();
+
+// A reload or a closing window inside the write debounce keeps the last typed
+// text: every draft's pending edit is written before the page goes, as closing
+// its tab writes it. Installed with the registry, so it runs before the
+// persistence flushes the window installs later (the desktop projection, the
+// draft mirror), which then carry what it wrote.
+if (typeof window !== "undefined") {
+  const drain = (): void => {
+    draftRuntimeRegistry.flushAll();
+  };
+  window.addEventListener("pagehide", drain);
+  window.addEventListener("beforeunload", drain);
+}
 
 export function imageHashes(content: JsonContent): Set<string> {
   const hashes = new Set<string>();

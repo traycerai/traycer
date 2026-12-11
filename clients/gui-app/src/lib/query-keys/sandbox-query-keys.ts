@@ -60,6 +60,18 @@ export const sandboxQueryKeys = {
     sandboxId,
   ],
   endMissing: (): readonly unknown[] => ["auth", "sandbox", "end", "missing"],
+  detail: (
+    authService: object | null,
+    userId: string | null,
+    sandboxId: string,
+  ): readonly unknown[] => [
+    "auth",
+    "sandbox",
+    "detail",
+    authService,
+    userId,
+    sandboxId,
+  ],
   // Under `registeredHostsAll` like the list: the Automations row is a host
   // list row once it exists, so the same tick and the same invalidation
   // refresh it.

@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useLayoutEffect } from "react";
 import {
   type RouterHistory,
   type UseNavigateResult,
@@ -8,6 +8,7 @@ import {
   navigateNestedFocus,
   type NavigateNestedFocus,
 } from "@/lib/epic-nested-focus-navigation";
+import { registerNestedFocusNavigation } from "@/lib/nested-focus-navigation-ref";
 
 interface NestedFocusRouterLike {
   readonly history: RouterHistory;
@@ -22,7 +23,7 @@ interface NestedFocusRouterLike {
 
 export function useEpicNestedFocusNavigation(): NavigateNestedFocus {
   const router: unknown = useRouter({ warn: false });
-  return useCallback(
+  const navigate: NavigateNestedFocus = useCallback(
     (targetEpicId, targetTabId, prepare, provenance) => {
       if (!isNestedFocusRouterLike(router)) {
         const target = prepare();
@@ -44,6 +45,10 @@ export function useEpicNestedFocusNavigation(): NavigateNestedFocus {
     },
     [router],
   );
+  useLayoutEffect(() => {
+    registerNestedFocusNavigation(navigate);
+  }, [navigate]);
+  return navigate;
 }
 
 function isNestedFocusRouterLike(

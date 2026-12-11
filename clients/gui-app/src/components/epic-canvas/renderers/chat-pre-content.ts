@@ -23,6 +23,8 @@ import {
 } from "@/lib/report-issue-context";
 import type { PreSnapshotRetryEvidence } from "@/stores/chats/chat-session-store";
 import { tileDeadMessage, tileHostName } from "./tile-host-load-copy";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { chatNoun } from "@/lib/display-title";
 
 /**
  * Everything the chat tile shows before it has a transcript, as pure
@@ -273,6 +275,8 @@ export interface ChatPreContentSession {
 }
 
 export interface ChatPreContentInput {
+  /** The chat's kind, which the body names it by ("Loading this bot …"). */
+  readonly chatKind: ChatTitleKind;
   /** `null` while the tile has no session handle: no store, no stream. */
   readonly session: ChatPreContentSession | null;
   readonly lease: HostLeaseSnapshot | null;
@@ -484,7 +488,7 @@ export function describeChatPreContent(
   switch (kind) {
     case "failed":
     case "failed-host-update":
-      return failedView(kind, fatalCloseOf(input), hasHandle);
+      return failedView(kind, fatalCloseOf(input), hasHandle, input.chatKind);
     case "host-gone":
       return {
         kind,
@@ -503,7 +507,7 @@ export function describeChatPreContent(
         kind,
         headline: input.hostBehindClient
           ? HOST_UPDATE_SKEW_COPY.title
-          : "This agent hasn't loaded yet.",
+          : `This ${chatNoun(input.chatKind)} hasn't loaded yet.`,
         detail: takingTooLongDetail(axes, input, host),
         settled: false,
         // Loading continues underneath, unless the store is closed with
@@ -518,7 +522,12 @@ export function describeChatPreContent(
     case "waiting-for-host":
       return {
         kind,
-        headline: waitingForHostHeadline(axes, input.hostKind, host),
+        headline: waitingForHostHeadline(
+          axes,
+          input.hostKind,
+          host,
+          input.chatKind,
+        ),
         detail: axes.elapsed !== "early" && hasHandle ? KEEPS_RETRYING : null,
         settled: false,
         // Under an offline strip with no handle nothing is running: the tile
@@ -533,7 +542,7 @@ export function describeChatPreContent(
     case "loading":
       return {
         kind,
-        headline: `Loading this agent from ${host}…`,
+        headline: `Loading this ${chatNoun(input.chatKind)} from ${host}…`,
         detail:
           axes.elapsed === "early" ? null : loadingDetail(axes.evidence, host),
         settled: false,
@@ -552,8 +561,13 @@ function failedView(
   kind: "failed" | "failed-host-update",
   fatal: ChatTileFatalDetails,
   hasHandle: boolean,
+  chatKind: ChatTitleKind,
 ): ChatPreContentView {
-  const copy = describeFatalCopy(fatal, kind === "failed-host-update");
+  const copy = describeFatalCopy(
+    fatal,
+    kind === "failed-host-update",
+    chatKind,
+  );
   return {
     kind,
     headline: copy.paneTitle,
@@ -587,6 +601,7 @@ export function chatPreContentReport(
       title: describeFatalCopy(
         fatalClose,
         chatPreContentAxes(input).fatal === "host-update",
+        input.chatKind,
       ).reportTitle,
       message: "The agent could not be opened.",
       code: fatalClose.code,
@@ -659,12 +674,13 @@ function waitingForHostHeadline(
   axes: ChatPreContentAxes,
   hostKind: HostReachabilityHostKind,
   host: string,
+  chatKind: ChatTitleKind,
 ): string {
   if (axes.strip === "starting") {
-    return `This agent will open once ${host} is ready.`;
+    return `This ${chatNoun(chatKind)} will open once ${host} is ready.`;
   }
   if (axes.strip === "offline") {
-    return `This agent will open once ${host} is available.`;
+    return `This ${chatNoun(chatKind)} will open once ${host} is available.`;
   }
   switch (axes.host) {
     case "restarting":
@@ -686,7 +702,7 @@ function waitingForHostHeadline(
  * Arm 3's second line: what the reader can do about a remote host that is
  * offline. The other machine is the one that needs a person, and the strip
  * above is where this one continues - offered only while that strip draws
- * Clone agent. A local host's own recovery, and a removed or incompatible
+ * Clone. A local host's own recovery, and a removed or incompatible
  * host, keep the headline alone. So does a host this client holds a ready
  * live session to: that machine is already on and running Traycer, and only
  * the lease has not caught up.
@@ -794,6 +810,7 @@ interface ChatTileFatalCopy {
 function describeFatalCopy(
   details: ChatTileFatalDetails,
   offersHostUpdate: boolean,
+  chatKind: ChatTitleKind,
 ): ChatTileFatalCopy {
   // The reason's `CODE: ` prefix repeats the code the report carries.
   const reason = details.reason.replace(/^[A-Z_]+:\s*/, "");
@@ -817,7 +834,7 @@ function describeFatalCopy(
     };
   }
   return {
-    paneTitle: "This agent could not be opened.",
+    paneTitle: `This ${chatNoun(chatKind)} could not be opened.`,
     detail: reason,
     reportTitle: "This agent could not be opened",
     offersHostUpdate: false,

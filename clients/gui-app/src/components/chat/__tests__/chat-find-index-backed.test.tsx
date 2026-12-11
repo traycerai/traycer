@@ -520,6 +520,7 @@ function renderFind(input: {
           window: transcript.window,
           rendered: transcript.messages,
           splitLongTurns: true,
+          oldHistory: null,
         }),
       );
     }, [transcript]);
@@ -613,7 +614,6 @@ function mountRow(scroller: HTMLElement, message: ChatMessageModel): string {
     hideReasoning: false,
     queuePauseReasonProtocolSupported: null,
     splitLongTurns: true,
-    botSendQuestionStates: null,
   });
   const element = document.createElement("div");
   element.dataset.messageId = message.id;

@@ -25,6 +25,7 @@ import {
   teamContinueCautionSeen,
   useTeamContinueCautionSeenStore,
 } from "@/stores/chats/team-continue-caution-seen-store";
+import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
 
 /**
  * Above a chat's composer in a team's task, when the chat runs on a host no
@@ -72,6 +73,7 @@ function TeamEpicPersonalLineBody(props: {
   readonly onContinue: (teamHostIds: ReadonlySet<string>) => void;
 }): ReactNode {
   const viewerUserId = useAuthStore((s) => s.contextMetadata?.userId ?? "");
+  const chatKind = useTileChatTitleKind();
   const seen = useTeamContinueCautionSeenStore((s) => s.seen);
   const markSeen = useTeamContinueCautionSeenStore((s) => s.markSeen);
   const registry = useRegisteredHosts().data ?? null;
@@ -121,7 +123,7 @@ function TeamEpicPersonalLineBody(props: {
           <DialogHeader>
             <DialogTitle>{label}</DialogTitle>
             <DialogDescription>
-              {teamEpicContinueCaution(props.slug)}
+              {teamEpicContinueCaution(props.slug, chatKind)}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

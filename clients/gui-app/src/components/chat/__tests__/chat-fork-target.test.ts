@@ -1,13 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   BOUNDARY_SYNCING_NOTICE,
-  CHAT_BACKUP_HALTED_NOTICE,
-  CHAT_BACKUP_UNAVAILABLE_NOTICE,
-  CHAT_DELETED_NOTICE,
   CHAT_FORK_NEEDS_UPDATE_WORD,
-  CHAT_LINEAGE_SUPERSEDED_NOTICE,
-  CHAT_NOT_BACKED_UP_NOTICE,
+  CHAT_FORK_SECOND_CHAT_NOTICE,
   chatForkHostRefusals,
+  chatForkLatestDescription,
+  chatNotBackedUpNotice,
+  chatPublicationDefinitiveNotice,
   chatForkTargetSupport,
   chatForkTargetVerdict,
   chatForkRemoteClassState,
@@ -89,6 +88,7 @@ describe("chatForkHostRefusals", () => {
     const refusals = chatForkHostRefusals({
       versionByHostId,
       sourceHostId: "source-host",
+      olderHostIds: new Set(),
     });
     expect(refusals.has("source-host")).toBe(false);
     expect(refusals.get("old-host")).toBe(CHAT_FORK_NEEDS_UPDATE_WORD);
@@ -102,6 +102,7 @@ describe("chatForkHostRefusals", () => {
     const refusals = chatForkHostRefusals({
       versionByHostId,
       sourceHostId: null,
+      olderHostIds: new Set(),
     });
     expect(refusals.get("source-host")).toBe(CHAT_FORK_NEEDS_UPDATE_WORD);
   });
@@ -117,6 +118,19 @@ const UNPUBLISHED: ChatForkPublicationState = { kind: "unpublished" };
 const BOUNDARY_UNCOVERED: ChatForkPublicationState = {
   kind: "boundaryUncovered",
 };
+
+// The literal sentences for an "agent", written out so a rewording is a
+// visible change here and not an echo of the function under test.
+const CHAT_NOT_BACKED_UP_NOTICE =
+  "This agent hasn't been backed up yet, so another computer can't read its history. It backs up automatically — try again shortly.";
+const CHAT_DELETED_NOTICE =
+  "This agent was deleted on its host, so its history can't be forked to another computer.";
+const CHAT_LINEAGE_SUPERSEDED_NOTICE =
+  "Another copy of this agent took over its cloud backup, so this one's history can't be forked to another computer. Fork from that copy instead.";
+const CHAT_BACKUP_HALTED_NOTICE =
+  "This agent's cloud backup has stopped, so this turn can't be forked to another computer. Waiting won't restart it — restarting the host might.";
+const CHAT_BACKUP_UNAVAILABLE_NOTICE =
+  "This agent's cloud backup can't finish, so this turn can't be forked to another computer. Waiting won't change that.";
 
 const ALLOWED: ChatForkTargetVerdict = { kind: "allowed" };
 const UNPUBLISHED_VERDICT: ChatForkTargetVerdict = {
@@ -220,6 +234,7 @@ describe("chatForkTargetVerdict", () => {
         isCrossHost: true,
         version,
         publication,
+        chatKind: "agent",
       }),
     ).toEqual(expected);
   });
@@ -232,6 +247,7 @@ describe("chatForkTargetVerdict", () => {
         isCrossHost: true,
         version: UNKNOWN,
         publication: UNPUBLISHED,
+        chatKind: "agent",
       }),
     ).toEqual(UNPUBLISHED_VERDICT);
   });
@@ -242,6 +258,7 @@ describe("chatForkTargetVerdict", () => {
         isCrossHost: true,
         version: UNKNOWN,
         publication: PUB_UNKNOWN,
+        chatKind: "agent",
       }),
     ).toEqual(ALLOWED);
   });
@@ -254,6 +271,7 @@ describe("chatForkTargetVerdict", () => {
         isCrossHost: false,
         version: REFUSED,
         publication: UNPUBLISHED,
+        chatKind: "agent",
       }),
     ).toEqual(ALLOWED);
   });
@@ -265,21 +283,24 @@ describe("publication gate treatment follows how long the condition lasts", () =
       isCrossHost: true,
       version: SUPPORTED,
       publication: UNPUBLISHED,
+      chatKind: "agent",
     });
     const syncing = chatForkTargetVerdict({
       isCrossHost: true,
       version: SUPPORTED,
       publication: BOUNDARY_UNCOVERED,
+      chatKind: "agent",
     });
     const refused = chatForkTargetVerdict({
       isCrossHost: true,
       version: REFUSED,
       publication: COVERED,
+      chatKind: "agent",
     });
 
     expect(unpublished.kind).toBe("chatUnpublished");
     expect(
-      remoteClassIsUnreachable(chatForkRemoteClassState(UNPUBLISHED)),
+      remoteClassIsUnreachable(chatForkRemoteClassState(UNPUBLISHED, "agent")),
     ).toBe(true);
     expect(verdictAllowsSubmit(unpublished)).toBe(false);
     expect(verdictNotice(unpublished)).toBe(CHAT_NOT_BACKED_UP_NOTICE);
@@ -296,15 +317,17 @@ describe("publication gate treatment follows how long the condition lasts", () =
     // `true`.
     expect(syncing.kind).toBe("boundarySyncing");
     expect(
-      remoteClassIsUnreachable(chatForkRemoteClassState(BOUNDARY_UNCOVERED)),
+      remoteClassIsUnreachable(
+        chatForkRemoteClassState(BOUNDARY_UNCOVERED, "agent"),
+      ),
     ).toBe(false);
     expect(verdictAllowsSubmit(syncing)).toBe(false);
     expect(verdictNotice(syncing)).toBe(BOUNDARY_SYNCING_NOTICE);
 
     expect(refused.kind).toBe("hostRefused");
-    expect(remoteClassIsUnreachable(chatForkRemoteClassState(COVERED))).toBe(
-      false,
-    );
+    expect(
+      remoteClassIsUnreachable(chatForkRemoteClassState(COVERED, "agent")),
+    ).toBe(false);
     expect(verdictAllowsSubmit(refused)).toBe(false);
     expect(verdictNotice(refused)).toBeNull();
   });
@@ -480,12 +503,15 @@ describe("chatForkTargetVerdict with a definitively unavailable publication", ()
         isCrossHost: true,
         version: SUPPORTED,
         publication,
+        chatKind: "agent",
       });
       expect(verdict).toEqual({ kind: "chatUnavailable", notice });
       expect(verdictAllowsSubmit(verdict)).toBe(false);
       expect(verdictNotice(verdict)).toBe(notice);
       expect(
-        remoteClassIsUnreachable(chatForkRemoteClassState(publication)),
+        remoteClassIsUnreachable(
+          chatForkRemoteClassState(publication, "agent"),
+        ),
       ).toBe(true);
     },
   );
@@ -495,6 +521,7 @@ describe("chatForkTargetVerdict with a definitively unavailable publication", ()
       isCrossHost: true,
       version: REFUSED,
       publication: DEFINITIVELY_DELETED,
+      chatKind: "agent",
     });
     expect(verdict.kind).toBe("chatUnavailable");
   });
@@ -527,6 +554,7 @@ describe("verdictAllowsSubmit is true only for the allowed verdict", () => {
           isCrossHost: true,
           version: SUPPORTED,
           publication: PUB_UNKNOWN,
+          chatKind: "agent",
         }),
       ),
     ).toBe(true);
@@ -536,8 +564,122 @@ describe("verdictAllowsSubmit is true only for the allowed verdict", () => {
           isCrossHost: true,
           version: UNKNOWN,
           publication: PUB_UNKNOWN,
+          chatKind: "agent",
         }),
       ),
     ).toBe(true);
+  });
+});
+
+describe("the fork notices name the source chat by its kind", () => {
+  const DELETED: ChatForkPublicationState = {
+    kind: "definitivelyUnavailable",
+    reason: "chat-deleted",
+  };
+
+  it("names a bot and a thread in the not-backed-up notice", () => {
+    expect(chatNotBackedUpNotice("bot")).toBe(
+      "This bot hasn't been backed up yet, so another computer can't read its history. It backs up automatically — try again shortly.",
+    );
+    expect(chatNotBackedUpNotice("thread")).toBe(
+      "This thread hasn't been backed up yet, so another computer can't read its history. It backs up automatically — try again shortly.",
+    );
+  });
+
+  it("reads an unsettled chat as an agent", () => {
+    expect(chatNotBackedUpNotice("chat")).toBe(chatNotBackedUpNotice("agent"));
+    expect(chatNotBackedUpNotice("chat")).toContain("This agent hasn't");
+  });
+
+  it.each([
+    {
+      reason: "chat-deleted" as const,
+      bot: "This bot was deleted on its host, so its history can't be forked to another computer.",
+      thread:
+        "This thread was deleted on its host, so its history can't be forked to another computer.",
+    },
+    {
+      reason: "lineage-superseded" as const,
+      bot: "Another copy of this bot took over its cloud backup, so this one's history can't be forked to another computer. Fork from that copy instead.",
+      thread:
+        "Another copy of this thread took over its cloud backup, so this one's history can't be forked to another computer. Fork from that copy instead.",
+    },
+    {
+      reason: "backup-halted" as const,
+      bot: "This bot's cloud backup has stopped, so this turn can't be forked to another computer. Waiting won't restart it — restarting the host might.",
+      thread:
+        "This thread's cloud backup has stopped, so this turn can't be forked to another computer. Waiting won't restart it — restarting the host might.",
+    },
+    {
+      reason: "unexplained" as const,
+      bot: "This bot's cloud backup can't finish, so this turn can't be forked to another computer. Waiting won't change that.",
+      thread:
+        "This thread's cloud backup can't finish, so this turn can't be forked to another computer. Waiting won't change that.",
+    },
+  ])("names the kind in the $reason definitive notice", (row) => {
+    expect(chatPublicationDefinitiveNotice(row.reason, "bot")).toBe(row.bot);
+    expect(chatPublicationDefinitiveNotice(row.reason, "thread")).toBe(
+      row.thread,
+    );
+  });
+
+  it("carries the kind through the verdict and the remote class state", () => {
+    expect(
+      chatForkTargetVerdict({
+        isCrossHost: true,
+        version: SUPPORTED,
+        publication: UNPUBLISHED,
+        chatKind: "bot",
+      }),
+    ).toEqual({
+      kind: "chatUnpublished",
+      notice: chatNotBackedUpNotice("bot"),
+    });
+    expect(
+      chatForkTargetVerdict({
+        isCrossHost: true,
+        version: SUPPORTED,
+        publication: DELETED,
+        chatKind: "thread",
+      }),
+    ).toEqual({
+      kind: "chatUnavailable",
+      notice: chatPublicationDefinitiveNotice("chat-deleted", "thread"),
+    });
+    expect(chatForkRemoteClassState(UNPUBLISHED, "thread")).toEqual({
+      kind: "unpublished",
+      notice: chatNotBackedUpNotice("thread"),
+    });
+    expect(chatForkRemoteClassState(DELETED, "bot")).toEqual({
+      kind: "unavailable",
+      notice: chatPublicationDefinitiveNotice("chat-deleted", "bot"),
+    });
+  });
+
+  it("names the original chat in the latest-point description", () => {
+    expect(
+      chatForkLatestDescription({ crossHost: false, chatKind: "bot" }),
+    ).toBe(
+      "The fork uses the latest saved checkpoint available when you click Fork. The original bot continues working.",
+    );
+    expect(
+      chatForkLatestDescription({ crossHost: true, chatKind: "thread" }),
+    ).toBe(
+      "The fork uses the latest usable cloud backup available when you click Fork. Work still in progress may not be included. The original thread continues working.",
+    );
+    expect(
+      chatForkLatestDescription({ crossHost: false, chatKind: "chat" }),
+    ).toContain("The original agent continues working.");
+  });
+});
+
+describe("the second-chat fork notice", () => {
+  it("says a fork is a second bot, whatever the source chat is", () => {
+    expect(CHAT_FORK_SECOND_CHAT_NOTICE).toBe(
+      "Creates a second bot there. This one stays where it is.",
+    );
+    expect(CHAT_FORK_SECOND_CHAT_NOTICE).not.toMatch(
+      /second (agent|thread|chat)/,
+    );
   });
 });

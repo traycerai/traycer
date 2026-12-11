@@ -213,6 +213,8 @@ function agentsNotInFrame(
     left.set(epicId, {
       working,
       turn: new Set([...bucket.turn].filter((id) => working.has(id))),
+      // A doing line is a working agent's, so it goes with the agent.
+      doing: new Map([...bucket.doing].filter(([id]) => working.has(id))),
     });
   }
   return left.size === 0 ? null : left;
@@ -685,6 +687,29 @@ export function useAttestedEpicsWorkingCounts(
           selectEpicAgentActivity(attestedActivityHosts(state.byHost), epicId)
             .working.size,
       ),
+    ),
+  );
+}
+
+/**
+ * Working-agent counts for many epics, unioned across hosts the way a single
+ * epic's `useEpicAgentActivity` is, of the agents `counts` admits. One
+ * subscription, so a list of every task does not mount a hook per row.
+ */
+export function useEpicsWorkingCounts(
+  epicIds: ReadonlyArray<string>,
+  counts: (epicId: string, agentId: string) => boolean,
+): ReadonlyArray<number> {
+  return useAgentActivityStore(
+    useShallow((state) =>
+      epicIds.map((epicId) => {
+        let count = 0;
+        const { working } = selectEpicAgentActivity(state.byHost, epicId);
+        for (const agentId of working) {
+          if (counts(epicId, agentId)) count += 1;
+        }
+        return count;
+      }),
     ),
   );
 }

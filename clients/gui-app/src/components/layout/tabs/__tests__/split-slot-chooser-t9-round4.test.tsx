@@ -256,7 +256,7 @@ describe("SplitSlotChooserContent grouped destinations", () => {
     expect(screen.getByRole("button", { name: "Reusable Epic" })).toBeDefined();
   });
 
-  it("detects visible Start Page tabs from authoritative grouped items", async () => {
+  it("detects visible draft tabs from authoritative grouped items", async () => {
     seedStartPageLayoutWithStaleLegacyOrder();
     await renderChooser({
       splitId: "split-a",
@@ -268,7 +268,7 @@ describe("SplitSlotChooserContent grouped destinations", () => {
 
     const startPageButtons = within(
       screen.getByTestId("split-open-tabs"),
-    ).getAllByRole("button", { name: "Start Page" });
+    ).getAllByRole("button", { name: "New task" });
     expect(startPageButtons).toHaveLength(2);
     expect(screen.getByRole("button", { name: "New Task" })).toBeDefined();
 

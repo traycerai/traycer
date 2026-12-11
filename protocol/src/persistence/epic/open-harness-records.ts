@@ -57,6 +57,7 @@ import {
   toolCallBlockSchema,
   toolCallBlockSchemaPreFeedbackOrigin,
   toolCallBlockSchemaPreRemoteShell,
+  toolCallBlockSchemaPreQuotedPerson,
   toolCallBlockSchemaPreSandboxSetupProposal,
   toolCallBlockSchemaPreSandbox,
   toolCallBlockSchemaPreArtifact,
@@ -281,6 +282,13 @@ const openContentBlockSchemaPreRemoteShell = lazySchema(() =>
   z.discriminatedUnion("type", [
     ...openBlockOptionsBeforeToolCall,
     toolCallBlockSchemaPreRemoteShell,
+    ...openBlockOptionsAfterToolCall,
+  ]),
+);
+const openContentBlockSchemaPreQuotedPerson = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    ...openBlockOptionsBeforeToolCall,
+    toolCallBlockSchemaPreQuotedPerson,
     ...openBlockOptionsAfterToolCall,
   ]),
 );
@@ -550,6 +558,7 @@ export const openMessageSchemaPreSandboxSetupProposal = lazySchema(() =>
     }),
   ]),
 );
+/** The open rows `chat.subscribe@1.48` and `@1.49` ship: no sandbox created stamp, no quoted person message. */
 export const openMessageSchemaPreSandbox = lazySchema(() =>
   z.discriminatedUnion("role", [
     openUserMessageSchema,
@@ -558,12 +567,21 @@ export const openMessageSchemaPreSandbox = lazySchema(() =>
     }),
   ]),
 );
-/** The open rows `chat.subscribe@1.50` ships: the shell stamp names no host. */
+/** The open rows `chat.subscribe@1.50` ships: the shell stamp names no host, and no quoted person message. */
 export const openMessageSchemaPreRemoteShell = lazySchema(() =>
   z.discriminatedUnion("role", [
     openUserMessageSchema,
     openAssistantMessageSchema.extend({
       blocks: z.array(openContentBlockSchemaPreRemoteShell),
+    }),
+  ]),
+);
+/** The open rows `chat.subscribe@1.51` ships: shell stamps that name their host, and no quoted person message. */
+export const openMessageSchemaPreQuotedPerson = lazySchema(() =>
+  z.discriminatedUnion("role", [
+    openUserMessageSchema,
+    openAssistantMessageSchema.extend({
+      blocks: z.array(openContentBlockSchemaPreQuotedPerson),
     }),
   ]),
 );

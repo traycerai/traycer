@@ -83,6 +83,8 @@ interface RecordedHostRequest {
 const host = vi.hoisted(() => ({
   toolbar: null as ComposerToolbarStore | null,
   editContent: null as ComposerBodyProps["onDocumentChange"] | null,
+  /** What the editor holds when it is not the default text; `null` is `TYPED`. */
+  content: null as JsonContent | null,
   installEditor: null as (() => void) | null,
   noteAuthoredEdit: null as (() => void) | null,
   codexAvailable: false,
@@ -247,7 +249,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     hasFocus: () => false,
     focus: () => undefined,
     focusAtEnd: () => undefined,
-    getJSON: () => TYPED,
+    getJSON: () => host.content ?? TYPED,
     isEmpty: () => false,
     clear: () => undefined,
     setContent: () => undefined,
@@ -658,14 +660,17 @@ vi.mock("@/hooks/host/use-host-client-for", async (importOriginal) => ({
   >()),
   buildDialableHostClient: () => host.originClient,
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/bots/use-environment-list-query")
-  >()),
-  useEnvironmentListQuery: () => ({
-    data: { environments: host.environments },
+vi.mock(
+  "@/hooks/environment/use-environment-list-query",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/environment/use-environment-list-query")
+    >()),
+    useEnvironmentListQuery: () => ({
+      data: { environments: host.environments },
+    }),
   }),
-}));
+);
 vi.mock(
   "@/components/chat/composer/use-profile-rate-limit-switch-prompt",
   () => ({
@@ -934,6 +939,16 @@ export function typeComposerContent(): void {
   });
 }
 
+/** The person changes what the box holds to `content`, after it was typed. */
+export function editComposerContent(content: JsonContent): void {
+  const editContent = host.editContent;
+  if (editContent === null) throw new Error("the composer did not mount");
+  host.content = content;
+  act(() => {
+    editContent(content, { from: 1, to: 1 });
+  });
+}
+
 /** The person types: the editor reports the document and that the edit is theirs. */
 export function authorComposerContent(): void {
   typeComposerContent();
@@ -946,12 +961,17 @@ export function authorComposerContent(): void {
 
 export async function prepareComposerContent(): Promise<void> {
   typeComposerContent();
-  await waitFor(() => {
-    const button = screen.getByRole<HTMLButtonElement>("button", {
-      name: "Submit landing",
-    });
-    expect(button.disabled).toBe(false);
-  });
+  // Waits for the condition, not for a time: a loaded machine takes longer
+  // than the default second to enable Send.
+  await waitFor(
+    () => {
+      const button = screen.getByRole<HTMLButtonElement>("button", {
+        name: "Submit landing",
+      });
+      expect(button.disabled).toBe(false);
+    },
+    { timeout: 15_000 },
+  );
 }
 
 export async function clickComposerSend(): Promise<void> {
@@ -994,6 +1014,7 @@ beforeEach(() => {
   host.hostlessSource = false;
   host.toolbar = null;
   host.editContent = null;
+  host.content = null;
   host.installEditor = null;
   host.noteAuthoredEdit = null;
   host.codexAvailable = false;

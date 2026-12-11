@@ -523,7 +523,8 @@ export async function requireHostRpcCapabilityAtEndpoint(
   }
 }
 
-async function callHostRpcAtExplicitEndpoint<
+/** Apply caller-specified dispatch controls to the captured local endpoint. */
+export async function callHostRpcAtExplicitEndpoint<
   Method extends keyof HostRpcRegistry & string,
 >(
   method: Method,
@@ -569,12 +570,11 @@ async function callHostRpcAtExplicitEndpoint<
     );
     throw hostNotRunningCliError();
   }
-  return requestAtEndpoint(
+  return callHostRpcAtResolvedEndpoint(
     method,
     params,
     endpoint,
     auth,
-    DEFAULT_TRANSPORT_RETRY_POLICY,
     dispatch,
   );
 }
@@ -1695,6 +1695,21 @@ function mapHostRpcError(err: HostRpcError): CliError {
   if (err.code === "E_AGENT_NOT_LOCAL") {
     return cliError({
       code: CLI_ERROR_CODES.AGENT_NOT_LOCAL,
+      message: `traycer: ${err.message}`,
+      details: null,
+      exitCode: 1,
+    });
+  }
+  // A person's message refused by the chat it was sent to: an agent's chat,
+  // or one its host is still updating or could not check. The host's
+  // sentence says which; it is the person's answer, not a CLI defect.
+  if (
+    err.code === "AGENT_CHAT_READ_ONLY" ||
+    err.code === "CHAT_BEING_UPDATED" ||
+    err.code === "CHAT_NOT_CHECKED"
+  ) {
+    return cliError({
+      code: CLI_ERROR_CODES.CHAT_READ_ONLY,
       message: `traycer: ${err.message}`,
       details: null,
       exitCode: 1,

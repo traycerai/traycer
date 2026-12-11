@@ -169,7 +169,12 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
   getHostBindingSnapshot: () => ({
-    hostClient: { getActiveHostId: landingMocks.getActiveHostId },
+    // No requester for a named host: a factory landing's kind write finds no
+    // client and offers its retry, rather than reaching a transport.
+    hostClient: {
+      getActiveHostId: landingMocks.getActiveHostId,
+      createRequesterForHostId: () => null,
+    },
     // The create stamps `sentFromHostId` from the directory's local host at
     // submit - see `landingMocks.getLocalHostId` for the default and the
     // sender-host-placement cases below for the assertions.

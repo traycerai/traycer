@@ -42,7 +42,7 @@ vi.mock("@/hooks/host/use-requester-host-id", () => ({
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostMethodSupport: () => route.bindingSupport,
 }));
-vi.mock("@/hooks/bots/use-environment-host-read-query", () => ({
+vi.mock("@/hooks/environment/use-environment-host-read-query", () => ({
   useEnvironmentHostReadQuery: (
     _client: null,
     _hostId: string,

@@ -73,7 +73,7 @@ import {
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
-import { editorOf } from "@/components/bots/__tests__/bot-box-test-support";
+import { editorOf } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
 import { DraftSurfaceProvider } from "@/providers/draft-surface-provider";
 import type { FileAttachmentUploadClient } from "@/lib/composer/file-attachment-upload";
 import { putOnlyRequester } from "@/lib/composer/__tests__/file-attachment-fixtures";
@@ -496,6 +496,7 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", () => {
 vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
   useLandingComposerActions: () => ({
     submit: mocks.submit,
+    admitIntroDraft: () => null,
     attachmentUpload: null,
   }),
 }));
@@ -774,8 +775,8 @@ afterEach(() => {
 /**
  * Pre-mint only — covers the null→id seam for real Tiptap (the draft is
  * created under the SAME id used as the `pendingCreateId` mount key, so the
- * editor is not remounted). Bound→null rotation is pinned against production
- * HomePage in home-page.test.tsx (not duplicated here).
+ * editor is not remounted). Bound→null rotation is pinned against the
+ * production landing-draft-surface-integration.test.tsx (not duplicated here).
  */
 function KeyedLandingComposerHarness(): ReactElement {
   const draftId = useLandingDraftStore((state) => state.activeDraftId);
@@ -796,6 +797,29 @@ function typed(text: string): JsonContent {
   return {
     type: "doc",
     content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  };
+}
+
+function orderedListContent(text: string): JsonContent {
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "orderedList",
+        attrs: { start: 1 },
+        content: [
+          {
+            type: "listItem",
+            content: [
+              {
+                type: "paragraph",
+                content: [{ type: "text", text }],
+              },
+            ],
+          },
+        ],
+      },
+    ],
   };
 }
 
@@ -1704,6 +1728,77 @@ describe("mounted landing editor host body updates", () => {
     expect(
       JSON.stringify(collectDraftMirrorDirtyWrites("host-test")),
     ).toContain("body C typed again");
+  });
+
+  it("places a null host caret at the end of the paragraph appended after a changed list", async () => {
+    resetDraftMirrorCoordinatorForTests();
+    bindLandingAdoptionHost("host-test");
+    const draftId = "landing-host-list-with-null-caret";
+    const initialBase = landingDocument(draftId, 1, typed("body A"));
+    const initial = {
+      ...initialBase,
+      portable: { ...initialBase.portable, selection: null },
+    };
+    await applyIncomingDraftDocument(initial);
+    mocks.deferEditorReady = true;
+
+    render(
+      <LandingComposer
+        draftId={draftId}
+        pendingCreateId={null}
+        initialSettings={null}
+        workspaceControls={() => null}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("composer-editor")).toBeTruthy();
+      expect(mocks.capturedHandle.current?.isReady()).toBe(false);
+      expect(mocks.deferredEditorReady).not.toBeNull();
+    });
+
+    const hostList = orderedListContent("host list body");
+    const acceptedBase = landingDocument(draftId, 2, hostList);
+    await applyIncomingDraftDocument({
+      ...acceptedBase,
+      portable: { ...acceptedBase.portable, selection: null },
+    });
+    expect(editorDocument()).toEqual(initial.portable.content);
+
+    const ready = mocks.deferredEditorReady;
+    mocks.deferEditorReady = false;
+    if (ready === null) throw new Error("expected deferred editor readiness");
+    act(() => ready());
+    await waitForEditorReady();
+
+    const editor = editorOf(
+      screen.getByRole("textbox", {
+        name: "Ask Traycer anything. @ mention for context",
+      }),
+    );
+    const mountedContent = editorDocument();
+    expect(mountedContent.content?.map((node) => node.type)).toEqual([
+      "orderedList",
+      "paragraph",
+    ]);
+    expect(mountedContent.content?.[0]?.type).toBe("orderedList");
+    expect(JSON.stringify(mountedContent.content?.[0])).toContain(
+      "host list body",
+    );
+    expect(mountedContent.content?.at(-1)).toMatchObject({
+      type: "paragraph",
+    });
+    expect(mountedContent.content?.at(-1)?.content).toBeUndefined();
+    expect(editor.state.selection.empty).toBe(true);
+    expect(editor.state.selection.$from.parent.type.name).toBe("paragraph");
+    expect(editor.state.selection.$from.parent.content.size).toBe(0);
+    expect(editor.state.selection.from).toBe(editor.state.doc.content.size - 1);
+    act(() => draftRuntimeRegistry.flush(draftId));
+    expect(
+      useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === draftId),
+    ).toMatchObject({ content: hostList, selection: null, hostRevision: 2 });
+    expect(collectDraftMirrorDirtyWrites("host-test")).toEqual([]);
   });
 
   it("applies the final caret from a batched A-to-B-to-A host listing without changing Send validity", async () => {

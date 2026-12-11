@@ -1254,7 +1254,7 @@ describe("the defaults that changed for a new install only", () => {
     expect(state().arrangement).toMatchObject({
       tabStripPlacement: "left",
       minimapSide: "right",
-      sidebarSide: "right",
+      sidebarSide: "left",
       sidebarStartCollapsed: false,
       sideStripView: "activity",
     });
@@ -1265,6 +1265,18 @@ describe("the defaults that changed for a new install only", () => {
     ]);
     expect(fileTreeShown(state())).toBe("hidden");
     expect(storedLayoutVersion()).toBe(10);
+  });
+
+  it("keeps the right-hand panel a version-9 record holds, whether picked or written while it was the default", async () => {
+    writeLayoutRecord({
+      basePreset: "default",
+      overrides: {},
+      arrangement: { ...DEFAULT_ARRANGEMENT, sidebarSide: "right" },
+    });
+
+    const { state } = await relaunchStore();
+
+    expect(state().arrangement.sidebarSide).toBe("right");
   });
 
   it.each([

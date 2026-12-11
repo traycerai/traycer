@@ -60,7 +60,7 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
 }));
 
 // These picker fixtures do not connect to a host to read its environment.
-vi.mock("@/hooks/bots/use-host-environment-bindings-query", () => ({
+vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
   useHostEnvironmentBindings: () => ({
     ownSettingsHostIds: [],
     byHostId: new Map(),
