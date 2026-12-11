@@ -90,11 +90,10 @@ export function createMainProjectionAccount(): {
 } {
   const values = new Map<string, TrackedValue>();
   const nodes = new WeakMap<object, ObjectNode>();
-  const keySizes = new Map<string, number>();
   let rawBytes = 0;
   let estimatedHeapBytes = 0;
 
-  const sizeOfKey = (key: string): number => {
+  const sizeOfKey = (key: string, keySizes: Map<string, number>): number => {
     const cached = keySizes.get(key);
     if (cached !== undefined) return cached;
     const size = stringSize(key).rawBytes;
@@ -102,7 +101,10 @@ export function createMainProjectionAccount(): {
     return size;
   };
 
-  const nodeFor = (value: object): ObjectNode => {
+  const nodeFor = (
+    value: object,
+    keySizes: Map<string, number>,
+  ): ObjectNode => {
     const cached = nodes.get(value);
     if (cached !== undefined) return cached;
 
@@ -151,7 +153,7 @@ export function createMainProjectionAccount(): {
         if (entry === undefined) continue;
         if (included > 0) ownRawBytes += 1;
         included += 1;
-        ownRawBytes += sizeOfKey(key) + 1;
+        ownRawBytes += sizeOfKey(key, keySizes) + 1;
         if (typeof entry === "object" && entry !== null) {
           children.push(entry);
         } else {
@@ -174,31 +176,34 @@ export function createMainProjectionAccount(): {
     // Cache the raw size of this JSON subtree. A changed root can then count
     // every serialized alias without re-encoding unchanged row text.
     for (const child of children) {
-      node.serializedRawBytes += nodeFor(child).serializedRawBytes;
+      node.serializedRawBytes += nodeFor(child, keySizes).serializedRawBytes;
     }
     return node;
   };
 
-  const attachObject = (value: object): void => {
-    const node = nodeFor(value);
+  const attachObject = (value: object, keySizes: Map<string, number>): void => {
+    const node = nodeFor(value, keySizes);
     node.references += 1;
     if (node.references !== 1) return;
     estimatedHeapBytes += node.ownSize.estimatedHeapBytes;
-    for (const child of node.children) attachObject(child);
+    for (const child of node.children) attachObject(child, keySizes);
   };
 
-  const detachObject = (value: object): void => {
-    const node = nodeFor(value);
+  const detachObject = (value: object, keySizes: Map<string, number>): void => {
+    const node = nodeFor(value, keySizes);
     node.references -= 1;
     if (node.references !== 0) return;
     estimatedHeapBytes -= node.ownSize.estimatedHeapBytes;
-    for (const child of node.children) detachObject(child);
+    for (const child of node.children) detachObject(child, keySizes);
   };
 
-  const attach = (tracked: TrackedValue): void => {
+  const attach = (
+    tracked: TrackedValue,
+    keySizes: Map<string, number>,
+  ): void => {
     if (typeof tracked.value === "object" && tracked.value !== null) {
-      rawBytes += nodeFor(tracked.value).serializedRawBytes;
-      attachObject(tracked.value);
+      rawBytes += nodeFor(tracked.value, keySizes).serializedRawBytes;
+      attachObject(tracked.value, keySizes);
       return;
     }
     if (tracked.primitiveSize === null) return;
@@ -206,10 +211,13 @@ export function createMainProjectionAccount(): {
     estimatedHeapBytes += tracked.primitiveSize.estimatedHeapBytes;
   };
 
-  const detach = (tracked: TrackedValue): void => {
+  const detach = (
+    tracked: TrackedValue,
+    keySizes: Map<string, number>,
+  ): void => {
     if (typeof tracked.value === "object" && tracked.value !== null) {
-      rawBytes -= nodeFor(tracked.value).serializedRawBytes;
-      detachObject(tracked.value);
+      rawBytes -= nodeFor(tracked.value, keySizes).serializedRawBytes;
+      detachObject(tracked.value, keySizes);
       return;
     }
     if (tracked.primitiveSize === null) return;
@@ -238,10 +246,11 @@ export function createMainProjectionAccount(): {
         added.push(next);
       }
       if (added.length === 0) return null;
+      const keySizes = new Map<string, number>();
       // Attach new roots first. Unchanged rows still referenced by old roots
       // never drop to zero and their cached children need no revisit.
-      for (const value of added) attach(value);
-      for (const value of replaced) detach(value);
+      for (const value of added) attach(value, keySizes);
+      for (const value of replaced) detach(value, keySizes);
       return {
         rawBytes,
         estimatedHeapBytes:

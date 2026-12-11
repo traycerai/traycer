@@ -24,6 +24,7 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { EMPTY_CHATS_SLICE } from "@/stores/epics/open-epic/types";
 import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
@@ -44,6 +45,7 @@ import {
 } from "@/stores/agent-activity-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import {
+  chatFailureKey,
   selectCloudNotificationIndicatorProjection,
   type CloudIndicatorRow,
 } from "@/stores/notifications/notification-indicator-state";
@@ -60,6 +62,8 @@ import {
   useFrontBotChatId,
   useInFrontOnCanvas,
   useOpenTaskBots,
+  useOpenTaskChatRows,
+  useTaskChatFailures,
 } from "../use-task-bots";
 
 const viewport = vi.hoisted(() => ({
@@ -315,6 +319,122 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
       useAppLocalNotificationsStore.getState().deactivateIdentity();
     });
     useAgentActivityStore.getState().resetHost(HOST_A);
+  });
+
+  it("does not add per-task Map entries for empty tasks sharing the empty rows", () => {
+    const taskIds = Array.from(
+      { length: 20 },
+      (_, index) => `empty-task-cache-${index}`,
+    );
+    const mapSet = vi.spyOn(Map.prototype, "set");
+    let sharedRows: ReadonlyArray<TaskChatRow> | null = null;
+    try {
+      for (const taskId of taskIds) {
+        warmEpic(taskId, []);
+        const handle = __getOpenEpicRegistryForTests().peek(taskId);
+        if (handle === null) throw new Error(`${taskId} is not warm`);
+        handle.store.setState({ chats: EMPTY_CHATS_SLICE });
+        mapSet.mockClear();
+        function Session(props: { readonly children: ReactNode }): ReactNode {
+          return (
+            <NotificationIndicatorsContext.Provider value={indicators}>
+              <EpicSessionContext.Provider value={handle}>
+                {props.children}
+              </EpicSessionContext.Provider>
+            </NotificationIndicatorsContext.Provider>
+          );
+        }
+        const { result, unmount } = renderHook(
+          () => {
+            const rows = useOpenTaskChatRows();
+            useOpenTaskBots(taskId);
+            return rows;
+          },
+          { wrapper: Session },
+        );
+        const rows = result.current;
+        if (sharedRows === null) {
+          sharedRows = rows;
+        } else {
+          expect(rows).toBe(sharedRows);
+        }
+        const taskCacheWrites = mapSet.mock.calls.filter(
+          ([key]) => key === taskId,
+        );
+        expect(taskCacheWrites).toHaveLength(0);
+        unmount();
+      }
+    } finally {
+      mapSet.mockRestore();
+    }
+  });
+
+  it("gives a late failure subscriber the same map after an unrelated notice", () => {
+    const chats = [taskChatRowOf(bot(CHAT_ID, HOST_A))];
+    function FailureScope(props: { readonly children: ReactNode }): ReactNode {
+      return (
+        <NotificationIndicatorsContext.Provider value={indicators}>
+          {props.children}
+        </NotificationIndicatorsContext.Provider>
+      );
+    }
+
+    act(() => {
+      useAppLocalNotificationsStore.getState().activateIdentity("user-1");
+      useAppLocalNotificationsStore.getState().upsert({
+        id: "task-chat-failure",
+        originHostId: HOST_A,
+        updatedAt: 1,
+        readAt: null,
+        kind: "host.error",
+        sourceRef: null,
+        payload: { kind: "chat", epicId: EPIC_ID, chatId: CHAT_ID },
+        message: "Task chat failed",
+        detail: null,
+      });
+    });
+
+    const first = renderHook(() => useTaskChatFailures(EPIC_ID, chats), {
+      wrapper: FailureScope,
+    });
+    const firstAnswer = first.result.current;
+    expect(firstAnswer.get(chatFailureKey(HOST_A, CHAT_ID))).toBe(true);
+
+    act(() => {
+      useAppLocalNotificationsStore.getState().upsert({
+        id: "unrelated-task-failure",
+        originHostId: HOST_A,
+        updatedAt: 2,
+        readAt: null,
+        kind: "host.error",
+        sourceRef: null,
+        payload: { kind: "epic", epicId: "another-task" },
+        message: "Unrelated failure",
+        detail: null,
+      });
+    });
+
+    expect(first.result.current).toBe(firstAnswer);
+    const unrelatedProjection = selectCloudNotificationIndicatorProjection(
+      {},
+      ["another-epic"],
+      ["another-chat"],
+    );
+    act(() => {
+      indicators.setState(
+        {
+          ...unrelatedProjection.aggregate,
+          byOriginHostId: unrelatedProjection.byOriginHostId,
+        },
+        true,
+      );
+    });
+    expect(first.result.current).toBe(firstAnswer);
+
+    const late = renderHook(() => useTaskChatFailures(EPIC_ID, chats), {
+      wrapper: FailureScope,
+    });
+    expect(late.result.current).toBe(firstAnswer);
   });
 
   it("reads Failed, with no time, for an unread failed turn of the bot's chat", () => {

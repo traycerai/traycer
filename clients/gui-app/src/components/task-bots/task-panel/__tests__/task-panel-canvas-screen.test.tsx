@@ -10,11 +10,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import {
   TaskPanelCanvasScreenProvider,
+  useFrontBotChatId,
   useInFrontOnCanvas,
 } from "@/components/task-bots/task-panel/use-task-bots";
 import { setMobileAppPlatform, setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 
 const viewport = { width: 450, height: 800 };
 let activeResizeObservers = 0;
@@ -172,6 +174,7 @@ beforeEach(() => {
   document.documentElement.style.setProperty("--safe-area-inset-left", "0px");
   document.documentElement.style.setProperty("--safe-area-inset-right", "0px");
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useSideTabStripStore.setState({ collapsed: false, dragCollapsed: null });
 });
 
 afterEach(() => {
@@ -245,5 +248,52 @@ describe("TaskPanelCanvasScreenProvider", () => {
 
     expect(activeResizeObservers).toBe(0);
     expect(observedTargets.size).toBe(0);
+  });
+
+  it("reads the installed phone's current width inside and outside the provider before resize observation", () => {
+    setPhoneLayoutOnly(true);
+    setMobileAppPlatform("android");
+    setScreenOrientation("landscape-primary");
+    setViewport(1100, 800);
+    const tabId = openTaskCanvas();
+    act(() => {
+      useEpicCanvasStore.getState().setMobileSecondaryTile(tabId, {
+        instanceId: BOT.instanceId,
+        transient: false,
+      });
+    });
+
+    const standaloneBot = renderHook(() => useInFrontOnCanvas([BOT.id]), {
+      wrapper: outsideWrapper(tabId),
+    });
+    const panelBot = renderHook(() => useInFrontOnCanvas([BOT.id]), {
+      wrapper: panelWrapper(tabId),
+    });
+    const standaloneFrontBot = renderHook(() => useFrontBotChatId(tabId));
+    const panelFrontBot = renderHook(() => useFrontBotChatId(tabId), {
+      wrapper: panelWrapper(tabId),
+    });
+
+    expect(standaloneBot.result.current).toBe(true);
+    expect(panelBot.result.current).toBe(true);
+    expect(standaloneFrontBot.result.current).toBe(BOT.id);
+    expect(panelFrontBot.result.current).toBe(BOT.id);
+
+    viewport.width = 900;
+    viewport.height = 800;
+    root.getBoundingClientRect = () => new DOMRect(0, 0, 900, 800);
+    act(() => {
+      standaloneBot.rerender();
+      panelBot.rerender();
+      standaloneFrontBot.rerender();
+      panelFrontBot.rerender();
+    });
+
+    expect(standaloneBot.result.current).toBe(false);
+    expect(panelBot.result.current).toBe(standaloneBot.result.current);
+    expect(standaloneFrontBot.result.current).toBeNull();
+    expect(panelFrontBot.result.current).toBe(
+      standaloneFrontBot.result.current,
+    );
   });
 });

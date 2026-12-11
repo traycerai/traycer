@@ -190,12 +190,14 @@ export interface HostChatEntity {
 }
 
 const localChatFailuresCache = new WeakMap<
-  ReadonlyArray<HostChatEntity>,
-  {
-    readonly byId: AppLocalNotificationsState["byId"];
-    readonly result: ReadonlyArray<UnreadLocalFailures>;
-  }
+  AppLocalNotificationsState["byId"],
+  WeakMap<ReadonlyArray<HostChatEntity>, ReadonlyArray<UnreadLocalFailures>>
 >();
+const lastLocalChatFailures = new WeakMap<
+  ReadonlyArray<HostChatEntity>,
+  ReadonlyArray<UnreadLocalFailures>
+>();
+const NO_CHAT_FAILURES: ReadonlyArray<UnreadLocalFailures> = [];
 
 /**
  * {@link selectUnreadLocalFailures} for each of `entities`, from one pass over
@@ -207,8 +209,14 @@ export function selectUnreadLocalChatFailures(
   state: Pick<AppLocalNotificationsState, "byId">,
   entities: ReadonlyArray<HostChatEntity>,
 ): ReadonlyArray<UnreadLocalFailures> {
-  const cached = localChatFailuresCache.get(entities);
-  if (cached?.byId === state.byId) return cached.result;
+  if (entities.length === 0) return NO_CHAT_FAILURES;
+  let byEntities = localChatFailuresCache.get(state.byId);
+  if (byEntities === undefined) {
+    byEntities = new WeakMap();
+    localChatFailuresCache.set(state.byId, byEntities);
+  }
+  const cached = byEntities.get(entities);
+  if (cached !== undefined) return cached;
   const byChat = new Map<string, { terminal: boolean; nonTerminal: boolean }>();
   for (const entry of Object.values(state.byId)) {
     if (entry.readAt !== null) continue;
@@ -235,13 +243,15 @@ export function selectUnreadLocalChatFailures(
     }
     return LOCAL_FAILURES_NON_TERMINAL;
   });
+  const previous = lastLocalChatFailures.get(entities);
   const stable =
-    cached !== undefined &&
-    cached.result.length === result.length &&
-    result.every((item, index) => item === cached.result[index])
-      ? cached.result
+    previous !== undefined &&
+    previous.length === result.length &&
+    result.every((item, index) => item === previous[index])
+      ? previous
       : result;
-  localChatFailuresCache.set(entities, { byId: state.byId, result: stable });
+  byEntities.set(entities, stable);
+  lastLocalChatFailures.set(entities, stable);
   return stable;
 }
 

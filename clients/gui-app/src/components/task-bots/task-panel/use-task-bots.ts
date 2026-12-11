@@ -21,6 +21,7 @@ import { useIsMobileViewportWhen } from "@/hooks/ui/use-mobile-viewport";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { taskArtifactIds } from "@/lib/bots-in-tasks";
+import { isPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { ChatsSlice } from "@/stores/epics/open-epic/types";
@@ -57,6 +58,7 @@ const entitiesByRows = new WeakMap<
   ReadonlyArray<TaskChatRow>,
   Map<string, ReadonlyArray<ChatFailureEntity>>
 >();
+const NO_FAILURE_ENTITIES: ReadonlyArray<ChatFailureEntity> = [];
 const needsYouByPrompts = new WeakMap<
   ReadonlyArray<NeedsYouPrompt>,
   Map<string, ReadonlyMap<string, NeedsYouReason>>
@@ -84,6 +86,7 @@ function useTaskNeedsYou(
 ): ReadonlyMap<string, NeedsYouReason> {
   const prompts = useNeedsYouPrompts();
   const result = useMemo(() => {
+    if (rows.length === 0) return needsYouByChat(prompts, taskId);
     let byTask = needsYouByPrompts.get(prompts);
     if (byTask === undefined) {
       byTask = new Map();
@@ -182,6 +185,7 @@ export function useTaskChatFailures(
   chats: ReadonlyArray<TaskChatRow>,
 ): ReadonlyMap<string, boolean> {
   const entities = useMemo(() => {
+    if (chats.length === 0) return NO_FAILURE_ENTITIES;
     let byTask = entitiesByRows.get(chats);
     if (byTask === undefined) {
       byTask = new Map();
@@ -415,8 +419,9 @@ export function TaskPanelCanvasScreenProvider(props: {
 
 function usePanelCanvasScreen(): CanvasScreen {
   const inherited = useContext(CanvasScreenContext);
-  const fallback = useCanvasScreen(inherited === null);
-  return inherited ?? fallback;
+  const useLiveScreen = inherited === null || isPhoneLayoutOnly();
+  const fallback = useCanvasScreen(useLiveScreen);
+  return useLiveScreen ? fallback : inherited;
 }
 
 /** The tiles on screen when `screen` draws `canvas`, each with its pane. */

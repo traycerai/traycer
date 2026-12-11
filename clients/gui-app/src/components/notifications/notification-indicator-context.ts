@@ -108,9 +108,16 @@ const chatFailuresCache = new WeakMap<
   ReadonlyArray<ChatFailureEntity>,
   WeakMap<
     object,
-    WeakMap<SurfaceNotificationIndicators, ReadonlyMap<string, boolean>>
+    {
+      readonly byIndicators: WeakMap<
+        SurfaceNotificationIndicators,
+        ReadonlyMap<string, boolean>
+      >;
+      last: ReadonlyMap<string, boolean> | null;
+    }
   >
 >();
+const EMPTY_CHAT_FAILURES: ReadonlyMap<string, boolean> = new Map();
 
 /**
  * Whether each of `entities` shows the classic per-chat failure: what
@@ -135,17 +142,18 @@ export function useChatFailures(
     (
       indicators: SurfaceNotificationIndicators,
     ): ReadonlyMap<string, boolean> => {
+      if (held.length === 0) return EMPTY_CHAT_FAILURES;
       let byLocal = chatFailuresCache.get(held);
       if (byLocal === undefined) {
         byLocal = new WeakMap();
         chatFailuresCache.set(held, byLocal);
       }
-      let byIndicators = byLocal.get(localFailures);
-      if (byIndicators === undefined) {
-        byIndicators = new WeakMap();
-        byLocal.set(localFailures, byIndicators);
+      let scope = byLocal.get(localFailures);
+      if (scope === undefined) {
+        scope = { byIndicators: new WeakMap(), last: null };
+        byLocal.set(localFailures, scope);
       }
-      const cached = byIndicators.get(indicators);
+      const cached = scope.byIndicators.get(indicators);
       if (cached !== undefined) return cached;
       const failures = new Map<string, boolean>();
       held.forEach((entity, index) => {
@@ -162,8 +170,13 @@ export function useChatFailures(
           showsFailureTone(state),
         );
       });
-      byIndicators.set(indicators, failures);
-      return failures;
+      const stable =
+        scope.last !== null && sameFailures(scope.last, failures)
+          ? scope.last
+          : failures;
+      scope.byIndicators.set(indicators, stable);
+      scope.last = stable;
+      return stable;
     },
     [held, localFailures],
   );

@@ -72,6 +72,42 @@ describe("main projection memory account", () => {
     });
   });
 
+  it("recomputes a dynamic key size on each patch and preserves accounting", () => {
+    const account = createMainProjectionAccount();
+    const dynamicKey = "lane-two-dynamic-key-size";
+    const set = vi.spyOn(Map.prototype, "set");
+    try {
+      const firstRoot = { [dynamicKey]: "first" };
+      const firstSize = retainedValueSize(firstRoot);
+      expect(account.recordPatch({ slice: firstRoot })).toEqual({
+        rawBytes: firstSize.rawBytes,
+        estimatedHeapBytes:
+          firstSize.estimatedHeapBytes + MAIN_PROJECTION_BOOKKEEPING_HEAP_BYTES,
+      });
+      expect(
+        set.mock.calls.filter(
+          ([key, value]) => key === dynamicKey && typeof value === "number",
+        ),
+      ).toHaveLength(1);
+
+      set.mockClear();
+      const nextRoot = { [dynamicKey]: "second" };
+      const nextSize = retainedValueSize(nextRoot);
+      expect(account.recordPatch({ slice: nextRoot })).toEqual({
+        rawBytes: nextSize.rawBytes,
+        estimatedHeapBytes:
+          nextSize.estimatedHeapBytes + MAIN_PROJECTION_BOOKKEEPING_HEAP_BYTES,
+      });
+      expect(
+        set.mock.calls.filter(
+          ([key, value]) => key === dynamicKey && typeof value === "number",
+        ),
+      ).toHaveLength(1);
+    } finally {
+      set.mockRestore();
+    }
+  });
+
   it("does not re-encode an unchanged large row when one byId row changes", () => {
     const account = createMainProjectionAccount();
     const largeBody = "sibling-body/".repeat(80_000);
