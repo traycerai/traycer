@@ -911,6 +911,7 @@ describe("RunnerIpcBridge", () => {
           // write (§13, T16) run in main for the renderer-origin CORS reason.
           RunnerHostInvoke.deregisterHostFromAccount,
           RunnerHostInvoke.listRegisteredHosts,
+          RunnerHostInvoke.hostPqKeySignalsSnapshot,
           RunnerHostInvoke.updateHostVersionPolicy,
           RunnerHostInvoke.updateSandboxVersionPolicy,
           // The sandbox control plane, for traycer-server's CORS reason.

@@ -19,7 +19,12 @@ import {
   relayFleetRoute,
   type HostListFetchResult,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
-import { applyHostKeyPinsGuarded } from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  applyHostKeyPinsGuarded,
+  isHostKeyRowAdmitted,
+  sameHostStaticKey,
+  snapshotHostPqKeySignals,
+} from "@traycer-clients/shared/host-client/host-key-pin";
 import type { FleetRefreshOutcome } from "@traycer-clients/shared/platform/runner-host";
 import type {
   HostListItem,
@@ -737,6 +742,12 @@ export class DesktopHostFleetSource implements HostFleetSource {
         return;
       }
     }
+    this.pruneUntrustedRows();
+    admitted = {
+      personal:
+        admitted.personal === null ? null : admittedRows(admitted.personal),
+      team: admitted.team === null ? null : admittedRows(admitted.team),
+    };
     this.options.publishRegistryResponse({
       identityKey: identity.identityKey,
       response: stillCurrent
@@ -749,6 +760,12 @@ export class DesktopHostFleetSource implements HostFleetSource {
         : { hosts: [...(personal?.hosts ?? []), ...(team?.hosts ?? [])] },
     });
     if (!isCurrent()) return;
+    this.pruneUntrustedRows();
+    admitted = {
+      personal:
+        admitted.personal === null ? null : admittedRows(admitted.personal),
+      team: admitted.team === null ? null : admittedRows(admitted.team),
+    };
     this.applyFetched(
       generation,
       seq,
@@ -1032,6 +1049,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
   }
 
   private publishAt(generation: number): void {
+    this.pruneUntrustedRows();
     this.publishSnapshot(
       generation,
       this.localHostId,
@@ -1040,6 +1058,11 @@ export class DesktopHostFleetSource implements HostFleetSource {
         this.options.now(),
       ),
     );
+  }
+
+  private pruneUntrustedRows(): void {
+    this.rows.personal = retainedRows(this.rows.personal);
+    this.rows.team = retainedRows(this.rows.team);
   }
 
   private publishSnapshot(
@@ -1103,6 +1126,39 @@ function projectFleetRows(
  * row carries one, a `team` arm being the only way a row says a team owns it.
  */
 type RegistryScope = "personal" | "team";
+
+function admittedRows(rows: readonly HostListItem[]): HostListItem[] {
+  return rows.filter((row) =>
+    isHostKeyRowAdmitted(row.hostId, row.publicKey, row.pqPublicKey ?? null),
+  );
+}
+
+function retainedRows(rows: readonly HostListItem[]): HostListItem[] {
+  const held = snapshotHostPqKeySignals().filter(
+    (signal) => signal.kind === "held",
+  );
+  return rows.flatMap((row) => {
+    const matching =
+      row.pqPublicKey == null
+        ? held.find(
+            (signal) =>
+              signal.hostId === row.hostId &&
+              sameHostStaticKey(row.hostId, row.publicKey, signal.publicKey),
+          )
+        : undefined;
+    const candidate =
+      matching === undefined
+        ? row
+        : { ...row, pqPublicKey: matching.pqPublicKey };
+    return isHostKeyRowAdmitted(
+      candidate.hostId,
+      candidate.publicKey,
+      candidate.pqPublicKey ?? null,
+    )
+      ? [candidate]
+      : [];
+  });
+}
 
 const REGISTRY_SCOPES: readonly RegistryScope[] = ["personal", "team"];
 const PUSH_SCOPES: readonly RegistryScope[] = ["personal"];

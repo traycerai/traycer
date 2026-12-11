@@ -45,6 +45,7 @@ import type {
 } from "../../../ipc-contracts/host-types";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import {
+  applyHostPqKeySignal,
   clearHostKeyPinStore,
   installHostKeyPinStore,
 } from "@traycer-clients/shared/host-client/host-key-pin";
@@ -2939,6 +2940,168 @@ describe("DesktopHostFleetSource fences a read on its credential", () => {
       { identityKey: "user-a", response: { hosts: [row] } },
     ]);
     expect(hostIds(fleet)).toContain("remote-host");
+    fleet.dispose();
+  });
+});
+
+describe("DesktopHostFleetSource rechecks one scope after admitting the other", () => {
+  afterEach(() => {
+    clearHostKeyPinStore();
+  });
+
+  it.each([
+    { signal: "conflict" as const, offeredPqKey: pqKeyWire("personal-host") },
+    // This answer's own keyless row is dropped, never given the held K.
+    { signal: "held" as const, offeredPqKey: null },
+  ])(
+    "neither publishes nor keeps a personal row overtaken by a $signal signal while the team rows are admitted",
+    async ({ signal, offeredPqKey }) => {
+      const dir = await makeTempDir();
+      const authSession = new DesktopAuthSession();
+      setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+      const host = new FakeHostLifecycle();
+      host.identityEnrollmentFile = await writeEnrollment(dir, "local-host");
+      const personal: HostListItem = {
+        ...buildHostListItem("personal-host"),
+        publicKey: staticKeyHex("personal-host"),
+        pqPublicKey: offeredPqKey,
+      };
+      const team: HostListItem = {
+        ...buildTeamHostListItem("team-host"),
+        publicKey: staticKeyHex("team-host"),
+        pqPublicKey: pqKeyWire("team-host"),
+      };
+      let holdTeamRead = false;
+      const teamRead = deferred<string | null>();
+      const teamReadStarted = deferred<void>();
+      installHostKeyPinStore({
+        store: {
+          read: async (hostId) => staticKeyHex(hostId),
+          pin: async (_hostId, publicKey) => publicKey,
+          readPq: (hostId) => {
+            if (!holdTeamRead || hostId !== "team-host") {
+              return Promise.resolve(null);
+            }
+            teamReadStarted.resolve();
+            return teamRead.promise;
+          },
+          pinPq: async (_hostId, _publicKey, key) => key,
+          describeLocation: () => "test host-key pins",
+        },
+        onMismatch: () => undefined,
+        onPinWriteFailed: () => undefined,
+      });
+      const { fleet, published } = buildFleetSourceWithPublisher({
+        identity: new FakeIdentitySource("user-a", 0),
+        authSession,
+        host,
+        listRegisteredHosts: async () => ({
+          kind: "ok",
+          response: { hosts: [personal, team] },
+        }),
+      });
+      const hostIds = (): string[] =>
+        fleet
+          .snapshot()
+          .hosts.map((entry) => entry.hostId)
+          .sort();
+
+      await fleet.refresh();
+      expect(hostIds()).toEqual(["local-host", "personal-host", "team-host"]);
+
+      holdTeamRead = true;
+      const refreshing = fleet.refresh();
+      // The personal rows have already passed admission for this read.
+      await teamReadStarted.promise;
+      const identity = {
+        hostId: personal.hostId,
+        publicKey: personal.publicKey,
+      };
+      applyHostPqKeySignal(
+        signal === "conflict"
+          ? { kind: signal, ...identity }
+          : {
+              kind: signal,
+              ...identity,
+              pqPublicKey: pqKeyWire("personal-host"),
+            },
+      );
+      teamRead.resolve(null);
+      await refreshing;
+
+      expect(published).toHaveLength(2);
+      expect(published[1]?.response.hosts.map((row) => row.hostId)).toEqual([
+        "team-host",
+      ]);
+      expect(hostIds()).toEqual(["local-host", "team-host"]);
+      fleet.dispose();
+    },
+  );
+});
+
+describe("DesktopHostFleetSource projects a held K onto retained rows only", () => {
+  afterEach(() => {
+    clearHostKeyPinStore();
+  });
+
+  it("gives a retained keyless row the held K, and drops a retained row keyed otherwise", async () => {
+    const dir = await makeTempDir();
+    const authSession = new DesktopAuthSession();
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    const host = new FakeHostLifecycle();
+    host.identityEnrollmentFile = await writeEnrollment(dir, "local-host");
+    const keyless: HostListItem = {
+      ...buildTeamHostListItem("keyless-host"),
+      publicKey: staticKeyHex("keyless-host"),
+    };
+    const keyedOtherwise: HostListItem = {
+      ...buildTeamHostListItem("keyed-host"),
+      publicKey: staticKeyHex("keyed-host"),
+      pqPublicKey: pqKeyWire("keyed-host-on-the-row"),
+    };
+    const pushed = buildHostListItem("pushed-host");
+    const { fleet, published } = buildFleetSourceWithPublisher({
+      identity: new FakeIdentitySource("user-a", 0),
+      authSession,
+      host,
+      listRegisteredHosts: async () => ({
+        kind: "ok",
+        response: { hosts: [keyless, keyedOtherwise] },
+      }),
+    });
+    await fleet.refresh();
+
+    // The process now holds only these, which differ from what is retained.
+    clearHostKeyPinStore();
+    for (const [row, name] of [
+      [keyless, "keyless-host-held"],
+      [keyedOtherwise, "keyed-host-held"],
+    ] as const) {
+      applyHostPqKeySignal({
+        kind: "held",
+        hostId: row.hostId,
+        publicKey: row.publicKey,
+        pqPublicKey: pqKeyWire(name),
+      });
+    }
+    // A push speaks for the personal rows alone, so the team rows are retained.
+    await fleet.acceptPushedRows({
+      response: { hosts: [pushed] },
+      readAtMs: 1_000,
+      openedAtGeneration: 0,
+    });
+
+    expect(published).toHaveLength(2);
+    expect(published[1]?.response.hosts).toEqual([
+      pushed,
+      { ...keyless, pqPublicKey: pqKeyWire("keyless-host-held") },
+    ]);
+    expect(
+      fleet
+        .snapshot()
+        .hosts.map((entry) => entry.hostId)
+        .sort(),
+    ).toEqual(["keyless-host", "local-host", "pushed-host"]);
     fleet.dispose();
   });
 });
