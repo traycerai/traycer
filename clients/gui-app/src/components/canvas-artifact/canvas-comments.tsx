@@ -242,7 +242,7 @@ export function CanvasCommentPointPins(props: {
     ) ?? [];
   return (
     <div
-      className="pointer-events-none absolute inset-0 z-30 overflow-hidden"
+      className="pointer-events-none absolute inset-0 z-30"
       data-slot="canvas-point-pins"
     >
       {pins.map((thread) => {
