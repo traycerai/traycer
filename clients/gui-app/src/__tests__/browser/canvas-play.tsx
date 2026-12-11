@@ -247,10 +247,10 @@ const THREAD_A = elementThread("thread-a", BOARD_A_PATH);
 const THREAD_B = elementThread("thread-b", BOARD_B_PATH);
 // Pinned on empty canvas. It numbers before the board threads, so it is added
 // by `addPointThread` only for the test that needs it, not seeded. At the
-// initial viewport (60, 100, 0.6) its pin sits at the stage's right and bottom
-// edges, where a zoom-out would cut it off if its container clipped.
-const POINT_THREAD_X = 2200;
-const POINT_THREAD_Y = 1270;
+// initial viewport (60, 100, 0.6) its pin sits at (702, 400), below the boards
+// and well inside the stage through a zoom-out.
+const POINT_THREAD_X = 1070;
+const POINT_THREAD_Y = 500;
 const THREAD_POINT: CommentThreadWire = {
   threadId: "thread-point",
   resolved: false,

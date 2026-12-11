@@ -134,7 +134,11 @@ function ZoomMenu(props: {
           // Changes on every frame of a zoom gesture; see `canvas-moving-layer.tsx`.
           data-touch-map-on-clock=""
         >
-          <span className="tabular-nums">{percent}%</span>
+          {/* As wide as "100%" whatever it shows, so the toolbar does not
+              shift as a zoom gesture runs the percent across 100. */}
+          <span className="min-w-[4.5ch] text-right tabular-nums">
+            {percent}%
+          </span>
           <ChevronDown />
         </Button>
       </DropdownMenuTrigger>

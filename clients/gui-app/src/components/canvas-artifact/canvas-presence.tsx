@@ -111,7 +111,10 @@ export function CanvasCursors({
     store.getSnapshot,
   );
   return (
-    <div className="pointer-events-none absolute inset-0" aria-hidden="true">
+    <div
+      className="pointer-events-none absolute inset-0 overflow-hidden"
+      aria-hidden="true"
+    >
       {cursors.map((cursor) => (
         <div
           key={cursor.key}
