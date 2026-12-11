@@ -197,7 +197,10 @@ export function EpicUsageDialog(props: EpicUsageDialogProps): ReactNode {
               {/* `sm:mr-auto` splits the band: export actions lead, the
                   Settings hand-off keeps the trailing primary slot. On the
                   sheet tier the footer column-reverses, so this group
-                  stacks below it, full width like its sibling. */}
+                  stacks below it, full width like its sibling. Stacked, on
+                  touch, each is finger-tall: the touch scope's slop would
+                  otherwise fill the gap between two, and a tap just under
+                  one would land on the next. */}
               {exportReady ? (
                 <div className="flex gap-2 max-[28rem]:flex-col sm:mr-auto">
                   <UsageExportImageActions
@@ -208,7 +211,7 @@ export function EpicUsageDialog(props: EpicUsageDialogProps): ReactNode {
                     downloadImage={downloadImage}
                     testIdPrefix="epic-usage"
                     variant="labelled"
-                    buttonClassName="max-[28rem]:w-full"
+                    buttonClassName="max-[28rem]:w-full max-[28rem]:pointer-coarse:min-h-11"
                   />
                 </div>
               ) : null}
@@ -216,7 +219,7 @@ export function EpicUsageDialog(props: EpicUsageDialogProps): ReactNode {
                 type="button"
                 variant="outline"
                 size="sm"
-                className="max-[28rem]:w-full"
+                className="max-[28rem]:w-full max-[28rem]:pointer-coarse:min-h-11"
                 data-testid="epic-usage-view-full-dashboard"
                 onClick={() => {
                   onOpenChange(false);
