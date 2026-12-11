@@ -844,8 +844,11 @@ describe("createRemoteHostTransport reports a TEAM_MEMBER_REMOVED session close"
   afterEach(() => {
     // Every case closes its sessions in `finally`; this is the backstop that
     // keeps the process-wide session cache from leaking a keep-warm entry (and
-    // its listeners) into the next case or suite.
+    // its listeners) into the next case or suite. The process-wide pin state
+    // is reset here too, never from a case, whose late `finally` could reach
+    // into the case after it.
     retireAllRemoteSessions();
+    clearHostKeyPinStore();
     unsubscribe?.();
     unsubscribe = null;
     vi.unstubAllGlobals();
@@ -968,10 +971,8 @@ describe("createRemoteHostTransport reports a TEAM_MEMBER_REMOVED session close"
       } finally {
         first?.session.close();
         second?.session.close();
-        // No crypto of this case may run on into the next; the cache itself
-        // is the `afterEach`'s to retire, which a late `finally` never is.
+        // No crypto of this case may run on into the next.
         await relay.drained();
-        clearHostKeyPinStore();
       }
     },
     TEST_BUDGET_MS,

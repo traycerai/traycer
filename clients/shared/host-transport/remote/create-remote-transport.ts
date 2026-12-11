@@ -572,13 +572,27 @@ export function createRemoteHostTransport<
         };
         // The row this session was built for must still be current, and its
         // keys still admitted: a superseded entry lingers only for its holder.
-        const identityAdmitted = (): boolean =>
-          identityCurrent() &&
-          acceptHostPqKeyForDial(
+        //
+        // A superseded session is neither renewed nor redialed, never: the
+        // first refusal on that account at any gate - the grant's, or the
+        // session's own before a socket, a relink, an `open` or a re-auth -
+        // ends it, so its holder releases it and builds on the identity that
+        // replaced it. Its work in flight has drained until then. It ends
+        // once the gate that asked has settled its own refusal. A refusal of
+        // the keys alone keeps the ordinary retry.
+        const identityAdmitted = (): boolean => {
+          if (!identityCurrent()) {
+            queueMicrotask(() => {
+              if (!sessionClosed) created.close();
+            });
+            return false;
+          }
+          return acceptHostPqKeyForDial(
             options.hostId,
             options.hostPublicKey,
             effectivePqKey,
           );
+        };
         // A superseded session reads no row: it would otherwise read one on
         // every retry. Only supersession skips the read, because it is final
         // and its attach can never be granted; the key check is not asked
@@ -610,16 +624,11 @@ export function createRemoteHostTransport<
           const stillAsked = (): boolean =>
             !sessionClosed && attempt.current() && identityAdmitted();
           // Every refusal by `stillAsked` is the client's own: the host was
-          // not dialed, so it is no evidence about the host. A superseded
-          // session is neither renewed nor redialed, never: the first attach
-          // it is refused, a re-auth's or a redial's, ends it, so its holder
-          // releases it and builds on the identity that replaced it. Its work
-          // in flight has drained until then.
-          const withhold = (): AttachGrantWithheld => {
-            if (!sessionClosed && attempt.current() && !identityCurrent())
-              created.close();
-            return { kind: "withheld", detail: "host identity unavailable" };
-          };
+          // not dialed, so it is no evidence about the host.
+          const withhold = (): AttachGrantWithheld => ({
+            kind: "withheld",
+            detail: "host identity unavailable",
+          });
           if (!readCompleted || !stillAsked()) return withhold();
           if (options.beforeGrant !== undefined) {
             const allowed = await options

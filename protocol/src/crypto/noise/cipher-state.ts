@@ -51,8 +51,12 @@ export class CipherState {
     let next = key;
     if (this.key !== null && this.key !== key) {
       // A new key that shares bytes with the old one is copied out first, or
-      // clearing the old key would clear it too.
-      if (sharesBytes(this.key, key)) next = Uint8Array.from(key);
+      // clearing the old key would clear it too; the cipher owns what it was
+      // handed, so the handed slice is cleared as well as the old key.
+      if (sharesBytes(this.key, key)) {
+        next = Uint8Array.from(key);
+        key.fill(0);
+      }
       this.key.fill(0);
     }
     this.key = next;
