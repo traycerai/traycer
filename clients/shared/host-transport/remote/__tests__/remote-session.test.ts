@@ -573,6 +573,25 @@ function sessionAuth(
   };
 }
 
+/**
+ * The reasons of every "redialing now" line the session logs as it brings an
+ * armed wait to zero: its own record that the next dial waits out no rung.
+ * Read instead of a wall clock, which a loaded runner stretches.
+ */
+function watchRedialsNow(): {
+  readonly reasons: string[];
+  readonly restore: () => void;
+} {
+  const reasons: string[] = [];
+  const info = vi
+    .spyOn(console, "info")
+    .mockImplementation((...args: unknown[]) => {
+      const match = /redialing now \((.*)\)$/.exec(String(args[0]));
+      if (match !== null) reasons.push(match[1]);
+    });
+  return { reasons, restore: () => info.mockRestore() };
+}
+
 function buildSession(
   relay: FakeRelayHost,
   lease: MutableBearerLease,
@@ -1779,20 +1798,16 @@ describe("RemoteSession unary in flight at a connection drop", () => {
           WAIT,
         );
 
-        const droppedAt = Date.now();
         relay.dropCurrentConnection();
         const error = await settled;
 
         // Unkeyed, so the outcome is ambiguous and the class says so. What
-        // this pins is WHEN it arrives, and the message says it was the drop
-        // and not the response timeout that ended it.
+        // this pins is WHEN it arrives: the message says it was the drop that
+        // ended it, not the response timeout.
         expect(error).toBeInstanceOf(HostTransportFailureError);
         expect(error).not.toBeInstanceOf(RetryableTransportError);
         expect(error instanceof Error ? error.message : "").toContain(
           "dropped before the response arrived",
-        );
-        expect(Date.now() - droppedAt).toBeLessThan(
-          UNARY_RESPONSE_TIMEOUT_MS / 10,
         );
       } finally {
         session.close();
@@ -4979,6 +4994,7 @@ describe("RemoteSession wake", () => {
         ? { kind: "fatal", details: retryableDropDetails() }
         : { kind: "ack" };
     const session = buildSession(relay, lease, null);
+    const redials = watchRedialsNow();
     try {
       session.start();
       await vi.waitFor(() => expect(session.isReady()).toBe(true), {
@@ -4992,19 +5008,24 @@ describe("RemoteSession wake", () => {
         immediateRedialOnFailure: true,
       });
       await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(redials.reasons).toEqual([]);
       // The socket dies with an ORDINARY close (1006 server-drop), before
       // the arm's own deadline. That close is negative wake-probe evidence
       // all the same - the user is still watching - so it inherits the arm's
-      // policy rather than being reserved for the synthetic timeout tuple.
+      // policy rather than being reserved for the synthetic timeout tuple:
+      // its escalated rung is pulled to zero, and the fourth open is that
+      // dial.
       relay.dropCurrentConnection();
-      await vi.waitFor(() => expect(relay.openBearers).toHaveLength(4), {
-        timeout: 900,
-        interval: 25,
-      });
+      await vi.waitFor(
+        () => expect(redials.reasons).toEqual(["wake-probe-failed"]),
+        WAIT,
+      );
+      await vi.waitFor(() => expect(relay.openBearers).toHaveLength(4), WAIT);
       await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
       expect(relay.errors).toEqual([]);
     } finally {
       session.close();
+      redials.restore();
     }
   }, 15_000); /**
    * A one-method registry for the `sendUnary` case below, which needs a
@@ -5255,6 +5276,7 @@ describe("RemoteSession forceReconnect", () => {
     session.subscribeReadinessLost(() => {
       readinessLost += 1;
     });
+    const redials = watchRedialsNow();
     try {
       session.start();
       await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
@@ -5264,15 +5286,14 @@ describe("RemoteSession forceReconnect", () => {
       // no backoff draw. A `wake` on the same healthy session provably dials
       // nothing (see the wake suite); this MUST dial, that is the contract
       // difference.
-      await vi.waitFor(() => expect(relay.openBearers).toHaveLength(2), {
-        timeout: 800,
-        interval: 25,
-      });
+      expect(redials.reasons).toEqual(["user-retry"]);
+      await vi.waitFor(() => expect(relay.openBearers).toHaveLength(2), WAIT);
       await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
       expect(readinessLost).toBeGreaterThanOrEqual(1);
       expect(relay.errors).toEqual([]);
     } finally {
       session.close();
+      redials.restore();
     }
   }, 10_000);
 
@@ -5386,6 +5407,7 @@ describe("RemoteSession forceReconnect", () => {
         ? { kind: "fatal", details: retryableDropDetails() }
         : { kind: "ack" };
     const session = buildSession(relay, lease, null);
+    const redials = watchRedialsNow();
     try {
       session.start();
       await vi.waitFor(() => expect(relay.openBearers).toHaveLength(3), {
@@ -5393,19 +5415,18 @@ describe("RemoteSession forceReconnect", () => {
         interval: 50,
       });
       await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(relay.openBearers).toHaveLength(3);
       session.forceReconnect("network-path-changed");
-      // A wake's collapse draw is bounded BELOW by 500ms (half the initial
-      // backoff); the forced redial is not a draw at all. Landing the fourth
-      // open inside 450ms is therefore only reachable through the forced
-      // path.
-      await vi.waitFor(() => expect(relay.openBearers).toHaveLength(4), {
-        timeout: 450,
-        interval: 10,
-      });
+      // A wake's collapse draws a jittered delay; the forced redial is not a
+      // draw at all: the armed 4s wait is pulled to zero, and that is the
+      // dial the fourth open comes from.
+      expect(redials.reasons).toEqual(["network-path-changed"]);
+      await vi.waitFor(() => expect(relay.openBearers).toHaveLength(4), WAIT);
       await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
       expect(relay.errors).toEqual([]);
     } finally {
       session.close();
+      redials.restore();
     }
   }, 15_000);
 
@@ -5444,6 +5465,7 @@ describe("RemoteSession forceReconnect", () => {
         ? { kind: "fatal", details: retryableDropDetails() }
         : { kind: "ack" };
     const session = buildSession(relay, lease, null);
+    const redials = watchRedialsNow();
     try {
       session.start();
       await vi.waitFor(() => expect(relay.openBearers).toHaveLength(1), WAIT);
@@ -5452,21 +5474,22 @@ describe("RemoteSession forceReconnect", () => {
       // neither drop (nothing attached) nor hurry it - but it must not
       // evaporate either.
       session.forceReconnect("network-path-changed");
+      expect(redials.reasons).toEqual([]);
       relay.stallOpens = false;
-      const releasedAt = Date.now();
       await relay.releaseStalledOpens();
       // The stalled attempt fails; without the retained intent the loss
-      // would arm the first rung (jittered floor 500ms). The retained force
-      // pulls exactly that wait to zero.
-      await vi.waitFor(() => expect(relay.openBearers).toHaveLength(2), {
-        timeout: 400,
-        interval: 10,
-      });
-      expect(Date.now() - releasedAt).toBeLessThan(400);
+      // would wait the first rung. The retained force pulls exactly that wait
+      // to zero, and the second open is that dial.
+      await vi.waitFor(
+        () => expect(redials.reasons).toEqual(["pending-forced-redial"]),
+        WAIT,
+      );
+      await vi.waitFor(() => expect(relay.openBearers).toHaveLength(2), WAIT);
       await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
       expect(relay.errors).toEqual([]);
     } finally {
       session.close();
+      redials.restore();
     }
   }, 10_000);
 
@@ -5526,25 +5549,27 @@ describe("RemoteSession forceReconnect", () => {
         };
       },
     });
+    const redials = watchRedialsNow();
     try {
       session.start();
       await vi.waitFor(() => expect(mintIndex).toBe(1), WAIT);
       // The demand lands while the mint is still in flight - same iOS
       // ordering as the stalled-attach case, different failure lander.
       session.forceReconnect("network-path-changed");
-      const releasedAt = Date.now();
       releaseFirstMint();
-      // The failed mint arms the first rung (jittered floor 500ms); the
-      // retained force must pull that wait to zero from THIS lander too.
-      await vi.waitFor(() => expect(mintIndex).toBe(2), {
-        timeout: 400,
-        interval: 10,
-      });
-      expect(Date.now() - releasedAt).toBeLessThan(400);
+      // The failed mint arms the first rung; the retained force must pull
+      // that wait to zero from THIS lander too, and the second mint is that
+      // dial's.
+      await vi.waitFor(
+        () => expect(redials.reasons).toEqual(["pending-forced-redial"]),
+        WAIT,
+      );
+      await vi.waitFor(() => expect(mintIndex).toBe(2), WAIT);
       await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
       expect(relay.errors).toEqual([]);
     } finally {
       session.close();
+      redials.restore();
     }
   }, 10_000);
 
@@ -5572,21 +5597,22 @@ describe("RemoteSession forceReconnect", () => {
         };
       },
     });
+    const redials = watchRedialsNow();
     try {
       session.start();
       await vi.waitFor(() => expect(mintIndex).toBe(1), WAIT);
       session.forceReconnect("network-path-changed");
-      const releasedAt = Date.now();
       releaseFirstMint();
-      await vi.waitFor(() => expect(mintIndex).toBe(2), {
-        timeout: 400,
-        interval: 10,
-      });
-      expect(Date.now() - releasedAt).toBeLessThan(400);
+      await vi.waitFor(
+        () => expect(redials.reasons).toEqual(["pending-forced-redial"]),
+        WAIT,
+      );
+      await vi.waitFor(() => expect(mintIndex).toBe(2), WAIT);
       await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
       expect(relay.errors).toEqual([]);
     } finally {
       session.close();
+      redials.restore();
     }
   }, 10_000);
 
@@ -5606,17 +5632,20 @@ describe("RemoteSession forceReconnect", () => {
         ? { kind: "fatal", details: retryableDropDetails() }
         : { kind: "ack" };
     const session = buildSession(relay, lease, null);
+    const redials = watchRedialsNow();
     try {
       session.start();
       await vi.waitFor(() => expect(relay.openBearers).toHaveLength(1), WAIT);
       session.forceReconnect("network-path-changed");
       relay.stallOpens = false;
       await relay.releaseStalledOpens();
-      // The forced skip: the second dial lands immediately.
-      await vi.waitFor(() => expect(relay.openBearers).toHaveLength(2), {
-        timeout: 400,
-        interval: 10,
-      });
+      // The forced skip: the first failure's wait is pulled to zero, and the
+      // second dial is that one.
+      await vi.waitFor(
+        () => expect(redials.reasons).toEqual(["pending-forced-redial"]),
+        WAIT,
+      );
+      await vi.waitFor(() => expect(relay.openBearers).toHaveLength(2), WAIT);
       // Its failure was UNFORCED, and the first failure already spent attempt
       // #1 - so this wait is deterministically rung 1 = 1500ms. A helper that
       // pardoned `reconnectAttempt` when spending the force would wait
@@ -5631,10 +5660,13 @@ describe("RemoteSession forceReconnect", () => {
       });
       expect(relay.openBearers).toHaveLength(3);
       expect(Date.now() - secondFailureAt).toBeGreaterThanOrEqual(1_400);
+      // The only pull was the one force's: the third dial waited its rung.
+      expect(redials.reasons).toEqual(["pending-forced-redial"]);
       expect(relay.errors).toEqual([]);
     } finally {
       session.close();
       randomSpy.mockRestore();
+      redials.restore();
     }
   }, 15_000);
 
@@ -5706,6 +5738,7 @@ describe("RemoteSession forceReconnect", () => {
         ? { kind: "fatal", details: retryableDropDetails() }
         : { kind: "ack" };
     const session = buildSession(relay, lease, null);
+    const redials = watchRedialsNow();
     try {
       session.start();
       await vi.waitFor(() => expect(relay.openBearers).toHaveLength(1), WAIT);
@@ -5714,17 +5747,20 @@ describe("RemoteSession forceReconnect", () => {
       session.forceReconnect("network-path-changed");
       relay.stallOpens = false;
       await relay.releaseStalledOpens();
-      await vi.waitFor(() => expect(relay.openBearers).toHaveLength(2), {
-        timeout: 400,
-        interval: 10,
-      });
+      await vi.waitFor(
+        () => expect(redials.reasons).toEqual(["pending-forced-redial"]),
+        WAIT,
+      );
+      await vi.waitFor(() => expect(relay.openBearers).toHaveLength(2), WAIT);
       await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
       // One skip, one redial - a burst of demands is not a dial storm.
       await new Promise((resolve) => setTimeout(resolve, 300));
       expect(relay.openBearers).toHaveLength(2);
+      expect(redials.reasons).toEqual(["pending-forced-redial"]);
       expect(relay.errors).toEqual([]);
     } finally {
       session.close();
+      redials.restore();
     }
   }, 10_000);
 
@@ -5753,6 +5789,7 @@ describe("RemoteSession forceReconnect", () => {
           return outcome;
         },
       });
+      const redials = watchRedialsNow();
       try {
         session.start();
         await vi.waitFor(() => expect(relay.openBearers).toHaveLength(1), WAIT);
@@ -5760,17 +5797,19 @@ describe("RemoteSession forceReconnect", () => {
         // the connection first). A resume/network force lands here.
         await new Promise((resolve) => setTimeout(resolve, 100));
         session.forceReconnect("network-path-changed");
-        const releasedAt = Date.now();
         releaseRevalidation();
-        await vi.waitFor(() => expect(relay.openBearers).toHaveLength(2), {
-          timeout: 400,
-          interval: 10,
-        });
-        expect(Date.now() - releasedAt).toBeLessThan(400);
+        // Either outcome arms its redial, and the retained force pulls that
+        // wait to zero: the second open is that dial.
+        await vi.waitFor(
+          () => expect(redials.reasons).toEqual(["pending-forced-redial"]),
+          WAIT,
+        );
+        await vi.waitFor(() => expect(relay.openBearers).toHaveLength(2), WAIT);
         await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
         expect(relay.errors).toEqual([]);
       } finally {
         session.close();
+        redials.restore();
       }
     }
   }, 20_000);
@@ -9050,7 +9089,6 @@ describe("RemoteSession reconnect backoff ladder (T5, B6)", () => {
       // which is not the reconnect timer under test.
       setTimeoutSpy.mockClear();
       armedSince = 0;
-      const droppedAt = Date.now();
       relay.dropCurrentConnection();
       await vi.waitFor(
         () => expect(redialTimestamps.length).toBeGreaterThanOrEqual(2),
@@ -9068,9 +9106,6 @@ describe("RemoteSession reconnect backoff ladder (T5, B6)", () => {
         ),
       ).toHaveLength(1);
       expect(armedBeforeRedial[1]).not.toContain(0);
-      // Rung 0: the redial after losing a HEALTHY session is immediate -
-      // allow scheduling jitter, not a full second.
-      expect(redialTimestamps[0] - droppedAt).toBeLessThan(200);
     } finally {
       session.close();
       setTimeoutSpy.mockRestore();
