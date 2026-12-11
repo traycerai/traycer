@@ -158,7 +158,14 @@ describe("subscribeAgentActivityPlaneHealth", () => {
     // predicate, and this subscription is not the one that reports it.
     __setHostAgentActivityHealthForTests(HOST_A, {
       byEpic: new Map([
-        ["epic-1", { working: new Set(["agent-1"]), turn: new Set<string>() }],
+        [
+          "epic-1",
+          {
+            working: new Set(["agent-1"]),
+            turn: new Set<string>(),
+            doing: new Map<string, string>(),
+          },
+        ],
       ]),
     });
     expect(callCount).toBe(1);

@@ -642,7 +642,7 @@ describe("deriveInterviewReviewModel", () => {
       ),
     ).toMatchObject({
       outcome: "carried",
-      summary: "Question carried from the original agent — not answered here",
+      summary: "Question carried from the original — not answered here",
     });
 
     expect(

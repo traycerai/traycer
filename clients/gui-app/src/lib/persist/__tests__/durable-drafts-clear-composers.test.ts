@@ -1,19 +1,12 @@
 import {
-  ACCOUNT_A,
-  BOT,
-  ANCHOR,
   ADDRESS,
   OTHER_ADDRESS,
-  IMAGE_HASH,
   doc,
-  imageDoc,
   launchMain,
   openDraftWindow,
   openDraftWindowLateAttach,
   renderLateComposer,
   relaunchAfterChromiumLoss,
-  readAccountBoxes,
-  typeInBoxAt,
   composerText,
   typeThroughClearBeforeAttach,
 } from "./durable-drafts.fixture";
@@ -62,60 +55,13 @@ describe("Clear local app state", () => {
       clearRevision: revision,
       edit: {
         version: 1,
-        fields: [{ kind: "set", path: ["showGreeting"], value: false }],
+        fields: [{ kind: "set", path: ["pointerCursors"], value: false }],
       },
     });
 
     await late.attach();
-    expect(useSettingsStore.getState().showGreeting).toBe(false);
+    expect(useSettingsStore.getState().pointerCursors).toBe(false);
     expect(useSettingsStore.getState().theme).toBe("system");
-  });
-
-  it("reads a bot box written after a clear when the window's read began before it and its retry snapshot tells it of the clear", async () => {
-    const main = await launchMain();
-    const late = await openDraftWindowLateAttach(main, "w2", (bridge) => {
-      bridge.holdCleared = true;
-    });
-    const { botBoxDraftsKey } = await import("@/lib/persist");
-    const bots = late.window.bots.useBotDraftsStore;
-    bots.persist.setOptions({ name: botBoxDraftsKey(ACCOUNT_A) });
-    void bots.persist.rehydrate();
-    const { revision } = await main.service.clear({ requestId: "clear" });
-    await main.service.setItem({
-      requestId: "sibling-box-after-the-clear",
-      id: { key: "traycer-gui-app:bot-box-drafts-by-account", accountId: null },
-      clearRevision: revision,
-      edit: {
-        version: 1,
-        fields: [],
-        operation: {
-          kind: "bot-box-write",
-          account: ACCOUNT_A,
-          forgetBots: [],
-          boxes: [
-            {
-              botId: BOT,
-              key: ANCHOR,
-              next: JSON.stringify({
-                text: "written after the clear",
-                content: null,
-                seedId: 0,
-                replyTo: null,
-              }),
-              when: { kind: "always" },
-            },
-          ],
-        },
-      },
-    });
-
-    await late.attach();
-    await vi.waitFor(() => {
-      expect(bots.getState().ownDraftsRead).toBe(true);
-    });
-    expect(bots.getState().threadBoxes[BOT]?.[ANCHOR]?.text).toBe(
-      "written after the clear",
-    );
   });
 
   it("drops what a window held through a clear its retry snapshot tells it of first, and applies that clear once", async () => {
@@ -335,50 +281,5 @@ describe("Clear local app state", () => {
     });
     expect(editor.syncContent).toHaveBeenLastCalledWith(doc("after"), null);
     view.unmount();
-  });
-
-  it("ends a read of a box the clear removed, whose image arrives after it, with no box", async () => {
-    window.localStorage.setItem(
-      `traycer-gui-app:bot-box-drafts:${ACCOUNT_A}`,
-      JSON.stringify({
-        state: {
-          threadBoxes: {
-            [BOT]: {
-              [ANCHOR]: {
-                text: "see",
-                content: imageDoc(IMAGE_HASH, "w2"),
-                seedId: 0,
-                replyTo: null,
-              },
-            },
-          },
-        },
-        version: 1,
-      }),
-    );
-    const main = await launchMain();
-    const sibling = await openDraftWindow(main, "w2");
-    const imageStore = await import("@/lib/composer/landing-image-store");
-    const image = Promise.withResolvers<undefined>();
-    const imageAsked = Promise.withResolvers<undefined>();
-    vi.spyOn(imageStore, "getImageBytes").mockImplementation(() => {
-      imageAsked.resolve(undefined);
-      return image.promise;
-    });
-    const read = readAccountBoxes(sibling, ACCOUNT_A);
-    await imageAsked.promise;
-
-    await main.service.clear({ requestId: "clear" });
-    image.resolve(undefined);
-    await read;
-    const store = sibling.bots.useBotDraftsStore.getState();
-    expect(store.threadBoxes).toEqual({});
-    expect(store.boxesReading).toEqual({});
-
-    await typeInBoxAt(sibling, ANCHOR, "typed after the clear");
-    await main.flush();
-    const next = await relaunchAfterChromiumLoss(main, "w1");
-    const boxes = await readAccountBoxes(next.window, ACCOUNT_A);
-    expect(boxes[BOT]?.[ANCHOR]?.text).toBe("typed after the clear");
   });
 });

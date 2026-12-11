@@ -19,6 +19,7 @@ import type { BrowserSessionsState } from "@/components/epic-canvas/renderers/br
 import { SwitcherBrowsersList } from "@/components/epic-canvas/mobile/switcher-browsers-list";
 import {
   BrowsersPanelActions,
+  BrowsersPanelAdd,
   BrowsersPanelBody,
 } from "@/components/epic-canvas/sidebar/epic-browser-sidebar";
 import { SidebarProvider } from "@/components/ui/sidebar";
@@ -50,7 +51,7 @@ import "@/index.css";
 /**
  * THE GROUPED BROWSER LIST, in real Chrome.
  *
- * The real task browsers panel (`BrowsersPanelActions` + `BrowsersPanelBody`),
+ * The real task browsers panel (`BrowsersPanelAdd`, `BrowsersPanelActions` and `BrowsersPanelBody`),
  * or with `?surface=mobile` the real task switcher list, over a seeded
  * catalog inventory of three devices: this computer, a device with a long
  * name and a lab device with long titles and URLs. `?width=` sets the column
@@ -306,6 +307,9 @@ function Panel(): ReactNode {
             data-testid="fixture-search-slot"
           />
         ) : null}
+        {/* As the panel header draws its slots: the add control, then the
+            other actions. */}
+        <BrowsersPanelAdd epicId={EPIC_ID} tabId={TAB_ID} />
         <BrowsersPanelActions epicId={EPIC_ID} tabId={TAB_ID} />
       </div>
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">

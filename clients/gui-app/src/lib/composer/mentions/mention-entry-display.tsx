@@ -6,6 +6,7 @@ import {
   GitBranch,
   Globe2,
   Layers,
+  MessagesSquare,
   type LucideIcon,
 } from "lucide-react";
 import type { ReactElement } from "react";
@@ -23,8 +24,6 @@ import type {
 } from "@/lib/composer/types";
 import { dirnameOfPath, mentionPathTree } from "@/lib/path";
 import { hostNameFromLabel } from "@/hooks/agent/use-host-reachability";
-import { NamedBotAvatar } from "@/components/bots/bot-avatars";
-import { TracyGlyph } from "@/components/bots/tracy-glyph";
 
 /**
  * Row-display mapping for @mention suggestion entries: the picker's
@@ -132,13 +131,6 @@ export function previewForSuggestion(
         secondary: entry.url,
         mono: false,
       };
-    case "bot":
-      return {
-        kind: "text",
-        primary: entry.label,
-        secondary: entry.description,
-        mono: false,
-      };
   }
 }
 
@@ -207,8 +199,6 @@ export function iconForSuggestion(entry: MentionSuggestionEntry): ReactElement {
       );
     case "browser-tab":
       return <BrowserFavicon isolated={false} className={MENU_ICON_CLASS} />;
-    case "bot":
-      return <NamedBotAvatar botId={entry.botId} size="xs" />;
   }
 }
 
@@ -217,18 +207,23 @@ export function agentCategoryIcon(): ReactElement {
   return <Bot className={MENU_ICON_CLASS} aria-hidden />;
 }
 
+/** Icon for the **Bots** mention category: the task panel's Bots tab icon. */
+export function botCategoryIcon(): ReactElement {
+  return <Bot className={MENU_ICON_CLASS} aria-hidden />;
+}
+
+/** Icon for the **Threads** mention category: the Threads tab icon. */
+export function threadCategoryIcon(): ReactElement {
+  return <MessagesSquare className={MENU_ICON_CLASS} aria-hidden />;
+}
+
 /** Icon for the **Terminals** mention category and its rows. */
 export function terminalCategoryIcon(): ReactElement {
   const Icon: LucideIcon = EPIC_NODE_ICONS.terminal;
   return <Icon className={MENU_ICON_CLASS} aria-hidden />;
 }
 
-/** Icon for the **Tracy** mention category: Tracy as a kind, no one bot's. */
-export function botCategoryIcon(): ReactElement {
-  return <TracyGlyph size="xs" className="text-muted-foreground" />;
-}
-
-/** Icon for the **Browser** mention category. */
+/** Icon for the **Browser** mention category itself (not its rows, which favicon). */
 export function browserTabCategoryIcon(): ReactElement {
   return <Globe2 className={MENU_ICON_CLASS} aria-hidden />;
 }

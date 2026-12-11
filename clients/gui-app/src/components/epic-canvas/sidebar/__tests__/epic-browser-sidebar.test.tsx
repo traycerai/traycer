@@ -39,6 +39,7 @@ import {
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   BrowsersPanelActions,
+  BrowsersPanelAdd,
   BrowsersPanelBody,
 } from "@/components/epic-canvas/sidebar/epic-browser-sidebar";
 import type { BrowserSessionsState } from "@/components/epic-canvas/renderers/browser-sessions-context";
@@ -1032,13 +1033,28 @@ describe("BrowsersPanelBody", () => {
     expect(focused?.instanceId).toBe(existing.instanceId);
   });
 
-  it("shows the empty state with an Add browser action when there are no sessions", () => {
+  it("shows a one-line empty state, and no search, when there are no sessions", () => {
     sessionsState.value = { ...sessionsState.value, items: [] };
-    render(wrapper(<BrowsersPanelBody epicId="epic-1" tabId="view-tab-1" />));
+    render(
+      wrapper(
+        <>
+          <BrowsersPanelAdd epicId="epic-1" tabId="view-tab-1" />
+          <BrowsersPanelActions epicId="epic-1" tabId="view-tab-1" />
+          <BrowsersPanelBody epicId="epic-1" tabId="view-tab-1" />
+        </>,
+      ),
+    );
 
-    expect(screen.getByTestId("browser-list-empty-state")).toBeTruthy();
-    expect(screen.getByText("No browsers yet.")).toBeTruthy();
-    expect(screen.getByTestId("browser-empty-add")).toBeTruthy();
+    expect(screen.getByTestId("browser-list-empty-state").textContent).toBe(
+      "No browsers yet.",
+    );
+    expect(
+      screen.queryByRole("button", { name: "Search browsers" }),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "Add browser" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Filter browsers" }),
+    ).toBeTruthy();
   });
 
   // B3: closing the last tab leaves the session dormant on the host. The panel
@@ -1623,9 +1639,7 @@ describe("BrowsersPanelActions", () => {
       (hostId: string, run: (state: BrowserSessionsState) => Promise<void>) =>
         run({ ...sessionsState.value, hostId }),
     );
-    render(
-      wrapper(<BrowsersPanelActions epicId="epic-1" tabId="view-tab-1" />),
-    );
+    render(wrapper(<BrowsersPanelAdd epicId="epic-1" tabId="view-tab-1" />));
 
     await user.click(screen.getByRole("button", { name: "Add browser" }));
     await user.click(screen.getByRole("menuitem", { name: /Work Mac/ }));
@@ -1649,9 +1663,7 @@ describe("BrowsersPanelActions", () => {
 
   it("suggests the task's device first in the picker", async () => {
     const user = userEvent.setup();
-    render(
-      wrapper(<BrowsersPanelActions epicId="epic-1" tabId="view-tab-1" />),
-    );
+    render(wrapper(<BrowsersPanelAdd epicId="epic-1" tabId="view-tab-1" />));
 
     await user.click(screen.getByRole("button", { name: "Add browser" }));
 
@@ -1661,6 +1673,13 @@ describe("BrowsersPanelActions", () => {
   });
 
   it("opens browser search from the header action", () => {
+    replaceSessions([
+      session({
+        sessionId: "sess-search",
+        profile: "primary",
+        tabs: [tab({ tabId: "tab-search", url: "https://example.com" })],
+      }),
+    ]);
     render(
       wrapper(<BrowsersPanelActions epicId="epic-1" tabId="view-tab-1" />),
     );

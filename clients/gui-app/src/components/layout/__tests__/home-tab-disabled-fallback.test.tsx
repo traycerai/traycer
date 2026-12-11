@@ -4,13 +4,13 @@
  *
  * `activeItemId === null` means Home only while the flag is on; the moment it
  * goes off, that selection names nothing and the window would render an empty
- * content area. Start New is where it goes - the other surface reachable with
- * no task open, and what `/` resolved to before Home existed.
+ * content area. A new task is where it goes - the other surface reachable
+ * with no task open, and what `/` resolved to before Home existed.
  *
  * The idempotence is the part worth pinning. A user who toggles the setting
  * off, misses Home, toggles it back on and then off again is doing something
  * ordinary, and a fallback that mints a fresh draft per flip leaves a trail of
- * Start New tabs they never asked for. The sibling stepped-landing resolver
+ * new tasks they never asked for. The sibling stepped-landing resolver
  * names the existing draft explicitly for exactly this reason; this asserts the
  * fallback does the same.
  *
@@ -20,7 +20,9 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
-import type { NavigateOptions } from "@tanstack/react-router";
+import { useEffect, type ReactNode } from "react";
+import { useNavigate, type NavigateOptions } from "@tanstack/react-router";
+import { registerNewTaskTarget } from "@/components/task-bots/new-conversation-actions";
 import { TopLevelTabHost } from "@/components/layout/top-level-tab-host";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
@@ -68,6 +70,39 @@ function resetStores(): void {
   navigated.options = [];
 }
 
+/** Where a new task starts, as the app shell's `NewTaskActionHost` publishes it. */
+function NewTaskTarget(): null {
+  const navigate = useNavigate();
+  useEffect(
+    () =>
+      registerNewTaskTarget({
+        spec: {
+          kind: "task",
+          environment: {
+            id: "personal",
+            bucket: "personal",
+            ownerId: null,
+            hostId: null,
+          },
+          badgeColor: null,
+        },
+        navigate,
+        answered: true,
+      }),
+    [navigate],
+  );
+  return null;
+}
+
+function shell(): ReactNode {
+  return (
+    <>
+      <NewTaskTarget />
+      <TopLevelTabHost />
+    </>
+  );
+}
+
 function setHomeTabEnabled(enabled: boolean): void {
   act(() => {
     useLayoutStore
@@ -91,9 +126,9 @@ describe("turning the Home tab off while Home is active", () => {
     resetStores();
   });
 
-  it("reuses the one Start New page across repeated off/on/off flips", () => {
+  it("reuses the one new task across repeated off/on/off flips", () => {
     setHomeTabEnabled(true);
-    render(<TopLevelTabHost />);
+    render(shell());
     expect(useTabsStore.getState().activeItemId).toBeNull();
 
     setHomeTabEnabled(false);
@@ -102,7 +137,7 @@ describe("turning the Home tab off while Home is active", () => {
     expect(firstDraftId).toBeDefined();
 
     // Back to Home, then off again - the flip the naive fallback stacks a
-    // second Start New tab on.
+    // second new task on.
     setHomeTabEnabled(true);
     act(() => {
       useTabsStore.setState({ activeItemId: null });
@@ -119,7 +154,7 @@ describe("turning the Home tab off while Home is active", () => {
     // which is the gesture a user reaches for when a surface changes under
     // them.
     setHomeTabEnabled(true);
-    render(<TopLevelTabHost />);
+    render(shell());
     navigated.options = [];
 
     setHomeTabEnabled(false);
@@ -129,7 +164,7 @@ describe("turning the Home tab off while Home is active", () => {
   });
 
   it("leaves a window that never had Home alone", () => {
-    render(<TopLevelTabHost />);
+    render(shell());
 
     // Flag off from the start with an empty strip: the ordinary pre-Home empty
     // state, which must mint nothing and navigate nowhere.
@@ -139,7 +174,7 @@ describe("turning the Home tab off while Home is active", () => {
 
   it("leaves a real tab's selection alone when the flag goes off", () => {
     setHomeTabEnabled(true);
-    render(<TopLevelTabHost />);
+    render(shell());
     act(() => {
       useTabsStore.setState({ activeItemId: "tab:epic:kept" });
     });

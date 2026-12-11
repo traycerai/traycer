@@ -239,64 +239,6 @@ function hostDone(
   };
 }
 
-function hostBotAnswer(
-  id: string,
-  updatedAt: number,
-  readAt: number | null,
-): HostNotificationFeedEntry {
-  return {
-    id,
-    updatedAt,
-    readAt,
-    kind: "host.operation.finished",
-    sourceRef: id,
-    severity: "done",
-    outcome: "completed",
-    epicId: "bot-1",
-    chatId: "thread-1",
-    payload: {
-      kind: "bot_thread_verdict",
-      operation: "bot.thread.verdict",
-      title: "Tracy answered",
-      message: "Your question about the release",
-      botId: "bot-1",
-      threadId: "thread-1",
-      replyMessageId: id,
-    },
-  };
-}
-
-function hostBotConversation(
-  id: string,
-  updatedAt: number,
-  authorUserId: string,
-): HostNotificationFeedEntry {
-  return {
-    id,
-    updatedAt,
-    readAt: null,
-    kind: "host.operation.finished",
-    sourceRef: id,
-    severity: "done",
-    outcome: "completed",
-    epicId: "bot-1",
-    chatId: "thread-1",
-    payload: {
-      kind: "bot_conversation",
-      event: "bot.conversation.post",
-      operation: "bot.conversation.post",
-      title: "Tracy",
-      message: "A question for Tracy",
-      botId: "bot-1",
-      conversationId: "conversation-1",
-      threadId: "thread-1",
-      messageId: id,
-      authorUserId,
-      mention: false,
-    },
-  };
-}
-
 function cloudDone(
   entryId: string,
   createdAt: number,
@@ -777,51 +719,6 @@ describe("merged notification projection (Attention / Recent)", () => {
       hostFeedId("newer-failure"),
       hostFeedId("mid-failure"),
     ]);
-  });
-
-  it("lists an unread bot answer after the prompts and failures however new it is, and drops it to Recent once read", () => {
-    applyHostSnapshot(
-      [
-        hostBotAnswer("newest-answer", 3_000, null),
-        hostFailure("failure", 200, null),
-        hostPrompt("prompt", 100, null),
-        hostBotAnswer("read-answer", 4_000, 1),
-      ],
-      { unreadCount: 3, attentionCount: 3 },
-    );
-
-    const { result } = renderHook(() => ({
-      attention: useAttentionNotificationIds(),
-      recent: useRecentNotificationIds(),
-    }));
-
-    expect(result.current.attention).toEqual([
-      hostFeedId("prompt"),
-      hostFeedId("failure"),
-      hostFeedId("newest-answer"),
-    ]);
-    expect(result.current.recent).toEqual([hostFeedId("read-answer")]);
-  });
-
-  it("lists an unread bot answer that only the attention page carries, with an empty recent page", () => {
-    useHostNotificationsStore.getState().applySnapshot({
-      attention: {
-        entries: [hostBotAnswer("attention-only-answer", 3_000, null)],
-        nextCursor: null,
-      },
-      recent: { entries: [], nextCursor: null },
-      summary: { unreadCount: 1, attentionCount: 1 },
-    });
-
-    const { result } = renderHook(() => ({
-      attention: useAttentionNotificationIds(),
-      recent: useRecentNotificationIds(),
-    }));
-
-    expect(result.current.attention).toEqual([
-      hostFeedId("attention-only-answer"),
-    ]);
-    expect(result.current.recent).toEqual([]);
   });
 });
 
@@ -2055,24 +1952,6 @@ describe("useNotificationBellState", () => {
     expect(result.current.bell).toEqual({ kind: "quietDot" });
   });
 
-  it("does not count a bot answer as attention while Done is off", () => {
-    applyHostSnapshot(
-      [hostBotAnswer("bot-done-off", 10, null)],
-      v110Summary({
-        info: { unread: 0, attention: 0 },
-        needs_action: { unread: 0, attention: 0 },
-        failure: { unread: 0, attention: 0 },
-        done: { unread: 1, attention: 1 },
-      }),
-    );
-    useSettingsStore.setState({
-      notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, done: false },
-    });
-
-    const { result } = renderHook(() => useNotificationBellState());
-    expect(result.current).toEqual({ kind: "clear" });
-  });
-
   it("lists an unread task invitation without counting it on the bell", () => {
     applyHostSnapshot([], { unreadCount: 0, attentionCount: 0 });
     seedGlobal([invitedEntry("invite", 20, null)]);
@@ -2136,21 +2015,6 @@ describe("useNotificationBellState", () => {
       notificationFeedModeRef.value = "local";
       useCloudNotificationsStore.getState().reset();
     }
-  });
-
-  it("draws a bot's unread answer as attention once the host's summary counts it", () => {
-    applyHostSnapshot([hostBotAnswer("answer", 10, null)], {
-      unreadCount: 1,
-      attentionCount: 1,
-    });
-
-    const { result } = renderHook(() => ({
-      bell: useNotificationBellState(),
-      attention: useAttentionNotificationIds(),
-    }));
-
-    expect(result.current.bell).toEqual({ kind: "attention", count: 1 });
-    expect(result.current.attention).toEqual([hostFeedId("answer")]);
   });
 
   it("returns quietDot when there is unread activity but no attention", () => {
@@ -2349,26 +2213,6 @@ describe("row category and resolvedAt projection fields", () => {
       expect(item.row?.category).toBe(item.category);
       expect(item.row?.resolvedAt).toBe(item.resolvedAt);
     }
-  });
-
-  it("projects the member who wrote a bot conversation row, and none on the bot's own verdict", () => {
-    applyHostSnapshot(
-      [
-        hostBotConversation("post", 30, "user-2"),
-        hostBotAnswer("verdict", 20, null),
-      ],
-      { unreadCount: 2, attentionCount: 0 },
-    );
-
-    const { result: post } = renderHook(() =>
-      useMergedNotificationRow(hostFeedId("post")),
-    );
-    const { result: verdict } = renderHook(() =>
-      useMergedNotificationRow(hostFeedId("verdict")),
-    );
-
-    expect(post.current?.botAuthorUserId).toBe("user-2");
-    expect(verdict.current?.botAuthorUserId).toBeNull();
   });
 
   it("hides all seeded local sources while upgrade is required", () => {

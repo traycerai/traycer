@@ -32,11 +32,11 @@ const reads = vi.hoisted(() => ({
 vi.mock("@/hooks/environment/use-environment-reads", () => ({
   useEnvironmentStatusRead: () => reads.status,
 }));
-vi.mock("@/hooks/bots/use-environment-host-read-query", () => ({
+vi.mock("@/hooks/environment/use-environment-host-read-query", () => ({
   useEnvironmentHostReadQuery: () =>
     reads.bindingOwnSettings ? { kind: "own_settings" } : reads.binding,
 }));
-vi.mock("@/hooks/bots/use-host-environment-bindings-query", () => ({
+vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
   readsHostBindingsFromPool: () => false,
 }));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({

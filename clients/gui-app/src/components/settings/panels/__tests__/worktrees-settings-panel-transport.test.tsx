@@ -146,7 +146,7 @@ vi.mock(
     }),
   }),
 );
-vi.mock("@/hooks/bots/use-host-environment-bindings-query", () => ({
+vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
   useHostEnvironmentBindings: () => ({
     byHostId: new Map(),
     ownSettingsHostIds: [],

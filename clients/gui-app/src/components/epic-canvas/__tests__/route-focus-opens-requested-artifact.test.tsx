@@ -110,9 +110,17 @@ const recordsStore = vi.hoisted(() => {
 });
 
 const openEpicHandleState = vi.hoisted(() => ({
-  chats: { byId: {} },
   setLastFocusedArtifactId: vi.fn(),
   setLastFocusedThreadId: vi.fn(),
+  chats: { byId: {}, allIds: [] },
+  chatMigration: {
+    generation: null,
+    seq: null,
+    result: null,
+    lastFinished: null,
+  },
+  artifacts: { byId: {}, allIds: [] },
+  deletedArtifacts: { byId: {}, allIds: [] },
 }));
 
 // Controllable so the supersession cases can cover both nested-history
@@ -219,11 +227,13 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => {
   };
 });
 
-vi.mock("@/lib/epic-selectors", () => ({
+vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
   epicNodeRecency: () => ({}),
   useEpicArtifactRecords: (): ReadonlyArray<TestRecord> =>
     useSyncExternalStore(recordsStore.subscribe, recordsStore.get),
   useEpicChatRecordListAuthoritative: () => true,
+  useEpicChatRecordListFailed: () => false,
   useEpicLastFocusedArtifactId: () => null,
   useEpicSnapshotLoaded: () => snapshotLoadedState.loaded,
 }));

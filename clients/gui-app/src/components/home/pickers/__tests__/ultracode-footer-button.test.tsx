@@ -147,11 +147,13 @@ describe("<HarnessModelTrigger /> Ultracode mark", () => {
     );
   }
 
+  // A responsive chip also carries the model's family ("Opus") for a narrow
+  // container; at full width that span is hidden and the whole name shows.
   it.each([
-    ["text", "responsive", "ClaudeOpus 5.5·High·Ultracode", false],
+    ["text", "responsive", "ClaudeOpus 5.5Opus·High·Ultracode", false],
     ["text", "model-only", "ClaudeOpus 5.5·Ultracode", false],
-    ["icon", "responsive", "ClaudeOpus 5.5·High·", true],
-    ["icon-text", "responsive", "ClaudeOpus 5.5·High·Ultracode", true],
+    ["icon", "responsive", "ClaudeOpus 5.5Opus·High·", true],
+    ["icon-text", "responsive", "ClaudeOpus 5.5Opus·High·Ultracode", true],
     ["icon-text", "model-only", "ClaudeOpus 5.5·Ultracode", true],
   ] as const)(
     "draws the %s style after the %s label",
@@ -171,7 +173,7 @@ describe("<HarnessModelTrigger /> Ultracode mark", () => {
   it("draws nothing without a request", () => {
     renderTrigger(null, "responsive");
     const trigger = screen.getByRole("button");
-    expect(trigger.textContent).toBe("ClaudeOpus 5.5·High");
+    expect(trigger.textContent).toBe("ClaudeOpus 5.5Opus·High");
     expect(within(trigger).queryByTestId("model-ultracode-icon")).toBeNull();
     expect(trigger.getAttribute("aria-label")).toBe("Opus 5.5, Thinking High");
   });

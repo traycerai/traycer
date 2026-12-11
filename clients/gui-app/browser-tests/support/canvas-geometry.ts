@@ -29,8 +29,6 @@ import { fixture, nextFrames } from "./fixtures.ts";
 
 const CANVAS_FIXTURE = "layout-editor-canvas";
 
-/** The top placement's window: the real header and tab strip, a task's sheet. */
-const TOP_QUERY = "tabs=top&header=app&surface=epic";
 /** A side placement's window; the sides are switched live from here. */
 const SIDES_QUERY = "tabs=left&sidebar=left&header=app&surface=epic";
 /** Settings > Layout alone in the window, so a width is the panel's own. */
@@ -134,32 +132,18 @@ async function serveTest(
 }
 
 interface CanvasFixtures {
-  readonly topCanvas: CanvasPage;
   readonly sidesCanvas: CanvasPage;
   readonly settingsPage: CanvasPage;
   readonly settingsApp: CanvasPage;
 }
 
 interface CanvasWorkerFixtures {
-  readonly topOpen: OpenCanvas;
   readonly sidesOpen: OpenCanvas;
   readonly settingsPageOpen: OpenCanvas;
   readonly settingsAppOpen: OpenCanvas;
 }
 
 export const test = base.extend<CanvasFixtures, CanvasWorkerFixtures>({
-  topOpen: [
-    async ({ browser }, provide, workerInfo) => {
-      const opened = await openCanvas(
-        browser,
-        workerInfo.project.use.baseURL,
-        TOP_QUERY,
-      );
-      await provide(opened);
-      await opened.context.close();
-    },
-    { scope: "worker" },
-  ],
   sidesOpen: [
     async ({ browser }, provide, workerInfo) => {
       const opened = await openCanvas(
@@ -196,9 +180,6 @@ export const test = base.extend<CanvasFixtures, CanvasWorkerFixtures>({
     },
     { scope: "worker" },
   ],
-  topCanvas: async ({ topOpen }, provide) => {
-    await serveTest(topOpen, false, provide);
-  },
   sidesCanvas: async ({ sidesOpen }, provide) => {
     await serveTest(sidesOpen, false, provide);
   },
@@ -284,16 +265,6 @@ export async function activateSplit(page: Page): Promise<void> {
 /** The last seeded task, which a scrolled strip puts at its far end. */
 export async function activateLastTab(page: Page): Promise<void> {
   await probe(page, "activateEpicTab('fixture-zeta')");
-}
-
-/**
- * Home, the strip's first tab. It is hidden by default at the top, and a
- * hidden Home leaves no joined element at all, so a check that skipped this
- * would find nothing to measure and quietly assert nothing.
- */
-export async function activateHome(page: Page): Promise<void> {
-  await setHomeShown(page, true);
-  await probe(page, "activateStripItem(null)");
 }
 
 /** A lone task tab made the first item in the strip, and active. */
@@ -637,21 +608,6 @@ export function frameOverruns(
       past: read.after.bottom - frame.bottom,
     },
   ];
-}
-
-/** Whether ANY joined element or bridge is drawn, whichever side it is on. */
-export async function joinState(
-  page: Page,
-): Promise<{ readonly joined: boolean; readonly bridgeVisible: boolean }> {
-  return page.evaluate(() => {
-    const joined = document.querySelector("[data-sheet-joined]");
-    const bridge = document.querySelector("[data-sheet-join-bridge]");
-    return {
-      joined: joined !== null,
-      bridgeVisible:
-        bridge !== null && bridge.getBoundingClientRect().width > 0,
-    };
-  });
 }
 
 // ── The arcs' anti-aliasing, read off a screenshot ──────────────────────────

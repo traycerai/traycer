@@ -2026,13 +2026,9 @@ describe("clearAllPersistedStores — preference files", () => {
     await service.flush();
 
     const runtime = await import("@/lib/workspace/file-edit-runtime-registry");
-    const botDrafts = await import("@/lib/bots/bot-box-draft-storage");
     const teardown = vi
       .spyOn(runtime.fileEditRuntimeRegistry, "teardown")
       .mockResolvedValue(undefined);
-    const stopDrafts = vi
-      .spyOn(botDrafts, "stopBotBoxDraftWrites")
-      .mockImplementation(() => undefined);
 
     await expectPreferenceClearHidesItsReason(
       gui.clearAllPersistedStores({ hostClear: null }),
@@ -2040,7 +2036,6 @@ describe("clearAllPersistedStores — preference files", () => {
     );
 
     expect(teardown).not.toHaveBeenCalled();
-    expect(stopDrafts).not.toHaveBeenCalled();
     expect(gui.preferenceStorage.getItem(SETTINGS_KEY)).toBe(stored);
     expect(await routedFileNames(directory)).toContain(
       fileNameForKey(SETTINGS_KEY),

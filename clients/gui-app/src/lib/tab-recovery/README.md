@@ -8,7 +8,7 @@ are not; a reopened task still brings back the inner tabs and splits saved in
 its own canvas. Journals written before that change can hold entries of
 another kind, and the loader drops any entry that fails the schema, so they
 disappear on the next load. Application-window closes and landing terminals
-never enter this history. Empty Start Pages are excluded at capture. Text and
+never enter this history. Empty drafts are excluded at capture. Text and
 image-only drafts remain recoverable; task tabs remain recoverable even when
 their canvases are empty.
 
@@ -32,10 +32,10 @@ pending deletions without overwriting the unread journal.
 Single recovery selects the restored view. Bulk recovery retains the current
 top-level selection. Exact view identities are restored: another view of the
 same content does not count as already recovered.
-A single recovery replaces the active empty standalone Start Page, so closing
+A single recovery replaces the active empty standalone draft, so closing
 and recovering the last task does not leave an extra placeholder. Text drafts,
 image-only drafts, and deliberate split slots are preserved. Bulk header
-recovery preserves its surviving selection, including a Start Page.
+recovery preserves its surviving selection, including a draft.
 
 `header-layout.ts` captures each closed header tab's split, customization, and
 named-group metadata. Bulk capture reads the original layout once, so both
@@ -43,7 +43,7 @@ sides of a split share one strip position. Recovery restores the original split
 pairing and ratio when its members are available as standalone tabs with
 compatible group membership. A surviving partner keeps its current position;
 a partner in a new split, a changed group, or a structurally locked view is left
-alone, and the closed tab returns standalone. An empty Start Page that is a
+alone, and the closed tab returns standalone. An empty draft that is a
 remembered split partner is retained. Only eligible recovery items are opened;
 split metadata never resurrects a missing or permanently deleted partner.
 

@@ -33,7 +33,7 @@ export const preloadDraftSurfaceProvider = draftSurfaceProvider.preload;
  * needed at the strip level. The display `name` is derived at build
  * time from the draft content's first line (cheap - content is
  * hash-only, no base64); empty derived text (e.g. image-only draft)
- * → fallback label "Start Page".
+ * → fallback label "New task".
  */
 export const draftTabModule: TabKindModule<"draft", LandingDraftTab> = {
   kind: "draft",

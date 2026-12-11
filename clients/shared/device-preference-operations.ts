@@ -14,7 +14,6 @@ const finite = z.number().finite();
 export const devicePreferenceListSchema = z.enum([
   "palette-recents",
   "palette-pins",
-  "bot-search-recents",
   "update-banner-dismissed",
   "browser-dev-origins",
 ]);
@@ -152,7 +151,6 @@ export type DevicePreferenceOperation = z.infer<
 const LIST_ROUTES: Readonly<Record<DevicePreferenceList, string>> = {
   "palette-recents": "traycer-gui-app:command-palette",
   "palette-pins": "traycer-gui-app:command-palette",
-  "bot-search-recents": "traycer-gui-app:bot-search-recents",
   "update-banner-dismissed": "traycer-gui-app:host-update-banner",
   "browser-dev-origins": "traycer-gui-app:settings",
 };
@@ -234,7 +232,6 @@ export const PREFERENCE_FIELD_POLICIES: Readonly<
     operations("recentIds"),
     operations("pinnedIds"),
   ],
-  "traycer-gui-app:bot-search-recents": [operations("recents")],
   "traycer-gui-app:host-update-banner": [
     operations("landingDismissedAttemptIds"),
   ],

@@ -1,6 +1,6 @@
 import "./chat-tile-evicted-send-stubs";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import { composerDraftIsEmpty } from "@/hooks/chats/use-initial-chat-handoff-driver";
@@ -108,9 +108,7 @@ describe("a message sent to a chat the pool serves because its host dropped the 
       await mountOnThePool(POOL_VIEWER_ACCESS, source);
 
       expect(screen.getByText("Read-only viewer.")).not.toBeNull();
-      expect(
-        screen.getByRole("button", { name: "Clone agent" }),
-      ).not.toBeNull();
+      expect(screen.getByRole("button", { name: "Clone" })).not.toBeNull();
       expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
       putInComposer(FIRST_TEXT);
       expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
@@ -224,17 +222,17 @@ describe("a message sent to a chat the pool serves because its host dropped the 
     expect(texts).toEqual([FIRST_TEXT, SECOND_TEXT]);
     expect(sendFramesOf(streams[0])).toEqual([]);
     expect(hydrates).toHaveLength(1);
-    // The first send started the turn, so the second is the host's queued
-    // message: each text is on screen once, the second in the queue.
+    // The second is the host's queued message, which a bot's chat draws as a
+    // sent message with its status line, not as a row of the queue panel:
+    // each text is on screen once, the second in a row that says Sending.
     await waitFor(() => {
-      expect(pendingRows()).toHaveLength(1);
+      expect(pendingRows()).toHaveLength(2);
       expect(rowsWithText(FIRST_TEXT)).toHaveLength(1);
       expect(rowsWithText(SECOND_TEXT)).toHaveLength(1);
-      expect(
-        within(screen.getByTestId("queued-message-rows")).getByText(
-          SECOND_TEXT,
-        ),
-      ).not.toBeNull();
+      const secondRow =
+        rowsWithText(SECOND_TEXT)[0].closest("[data-message-id]");
+      expect(secondRow?.textContent).toMatch(/ - Sending|Sending…/);
+      expect(screen.queryByTestId("queued-message-rows")).toBeNull();
     });
     expect(toast.getToasts()).toHaveLength(0);
   });

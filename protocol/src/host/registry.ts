@@ -1,3 +1,4 @@
+import { epicSetTaskKindV10 } from "./epic/task-kind";
 import { hostAccountSettingsRefreshV10 } from "@traycer/protocol/host/account-settings/contracts";
 import {
   hostPreviousAccountReadV10,
@@ -12,6 +13,8 @@ import {
   epicCreateChatUpgradeV13ToV14,
   epicCreateChatV15,
   epicCreateChatUpgradeV14ToV15,
+  epicCreateChatV16,
+  epicCreateChatUpgradeV15ToV16,
   epicUpdateChatRunSettingsV12,
   epicUpdateChatRunSettingsV13,
   epicUpdateChatRunSettingsUpgradeV11ToV12,
@@ -41,10 +44,12 @@ import {
   chatSubscribeV149,
   chatSubscribeV150,
   chatSubscribeV151,
+  chatSubscribeV152,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
 import { chatDraftPrestartSubscribeV10 } from "./agent/gui/draft-prestart";
+import { courierLastSendsV10 } from "./courier/last-sends";
 import { PROFILE_SYNC_LINK_RPC_METHODS } from "./profile-sync-link-contracts";
 import { ENVIRONMENT_RPC_METHODS } from "./environment-contracts";
 import type {
@@ -340,6 +345,7 @@ import {
   agentActivitySubscribeV11,
   agentActivitySubscribeV12,
   agentActivitySubscribeV13,
+  agentActivitySubscribeV14,
 } from "@traycer/protocol/host/agent/activity";
 import {
   agentRolesClaimUpgradeV10ToV11,
@@ -693,7 +699,6 @@ import {
   managedCommandStopUpgradeV10ToV11,
   managedCommandStopV10,
   managedCommandStopV11,
-  managedCommandSubscribeBotOutputV10,
   managedCommandSubscribeOutputV10,
   managedCommandSubscribeOutputV11,
   managedCommandViewV10,
@@ -702,8 +707,10 @@ import {
   hostAgentCreateFromRemoteSenderV10,
   hostAgentCreateFromRemoteSenderV11,
   hostAgentCreateFromRemoteSenderV12,
+  hostAgentCreateFromRemoteSenderV13,
   hostAgentCreateFromRemoteSenderUpgradeV10ToV11,
   hostAgentCreateFromRemoteSenderUpgradeV11ToV12,
+  hostAgentCreateFromRemoteSenderUpgradeV12ToV13,
   hostFileCopyCancelV10,
   hostFileCopyStartV10,
   hostFileCopyStatusV10,
@@ -735,58 +742,8 @@ import {
   chatServingSubscribeV10,
 } from "@traycer/protocol/host/chat-serving/contracts";
 import {
-  botClaimAuthorityV10,
-  botConversationListV10,
-  botConversationSearchV10,
-  botConversationSendV10,
-  botConversationSendV11,
-  botConversationSendUpgradeV10ToV11,
-  botConversationSendV12,
-  botConversationSendUpgradeV11ToV12,
-  botConversationSendV13,
-  botConversationSendUpgradeV12ToV13,
-  botConversationSendV14,
-  botConversationSendUpgradeV13ToV14,
-  botConversationSendV15,
-  botConversationSendUpgradeV14ToV15,
-  botConversationSendV16,
-  botConversationSendUpgradeV15ToV16,
-  botThreadListV10,
-  botThreadListV11,
-  botThreadListV12,
-  botThreadListUpgradeV10ToV11,
-  botThreadListUpgradeV11ToV12,
-  botTurnLocateV10,
-  botTaskRunNowV10,
-  botTaskSetPausedV10,
-  botTaskStopV10,
-  botNotificationsStopV10,
-  botOnboardingChooseV10,
-  botOnboardingCompleteV10,
-  botOnboardingReadV10,
-  botOnboardingReadV11,
-  botOnboardingReadV12,
-  botOnboardingReadV13,
-  botOnboardingReadUpgradeV10ToV11,
-  botOnboardingReadUpgradeV11ToV12,
-  botOnboardingReadUpgradeV12ToV13,
-  botCreateV10,
-  botDeleteV10,
   botListChangedV10,
   botMemorySubscribeV10,
-  botListV10,
-  botListV11,
-  botListV12,
-  botListV13,
-  botListUpgradeV12ToV13,
-  botListUpgradeV10ToV11,
-  botListUpgradeV11ToV12,
-  botOpenV10,
-  botReadV10,
-  botReadV11,
-  botReadV12,
-  botReadUpgradeV11ToV12,
-  botReadUpgradeV10ToV11,
   botSubscribeV10,
   botSubscribeV11,
   botSubscribeV12,
@@ -794,18 +751,6 @@ import {
   botSubscribeV14,
   botSubscribeV15,
   botSubscribeV16,
-  botSurfaceActV10,
-  botUpdateRunSettingsV10,
-  botUpdateDirectiveV10,
-  botUpdateReplyModeV10,
-  botUpdateAppearanceV10,
-  botUpdateTitleV10,
-  botNotificationLevelReadV10,
-  botNotificationLevelSetV10,
-  botThreadFollowReadV10,
-  botThreadFollowSetV10,
-  botReadCursorReadV10,
-  botReadCursorAdvanceV10,
 } from "@traycer/protocol/host/bot/contracts";
 import {
   draftsDeleteV10,
@@ -969,10 +914,12 @@ import {
   epicGetTaskContextsV12,
   epicGetTaskContextsV13,
   epicGetTaskContextsV14,
+  epicGetTaskContextsV15,
   epicGetTaskContextsUpgradeV10ToV11,
   epicGetTaskContextsUpgradeV11ToV12,
   epicGetTaskContextsUpgradeV12ToV13,
   epicGetTaskContextsUpgradeV13ToV14,
+  epicGetTaskContextsUpgradeV14ToV15,
   epicGrantAccessV10,
   epicGrantAccessV11,
   epicGrantAccessUpgradeV10ToV11,
@@ -987,6 +934,11 @@ import {
   epicFetchArtifactAttachmentV10,
   epicFetchArtifactAttachmentV11,
   epicFetchArtifactAttachmentUpgradeV10ToV11,
+  epicListChatRecordsUpgradeV19ToV110,
+  epicListChatRecordsV110,
+  epicSetChatAppearanceV10,
+  epicGetChatMemoryV10,
+  epicSetChatMemoryV10,
   epicGetChatRunSettingsDowngradeV20ToV10,
   epicGetChatRunSettingsDowngradeV30ToV10,
   epicGetChatRunSettingsDowngradeV30ToV20,
@@ -1006,6 +958,8 @@ import {
   epicListCloudChatsV11,
   epicListCloudChatsV12,
   epicListCloudChatsUpgradeV11ToV12,
+  epicListCloudChatsV13,
+  epicListCloudChatsUpgradeV12ToV13,
   epicListCloudChatsUpgradeV10ToV11,
   epicListCollaboratorsV10,
   epicListTaskHostsV10,
@@ -1041,6 +995,8 @@ import {
   epicListTasksV18,
   epicListTasksV19,
   epicListTasksV110,
+  epicListTasksV111,
+  epicListTasksUpgradeV110ToV111,
   epicListTasksUpgradeV10ToV11,
   epicListTasksUpgradeV11ToV12,
   epicListTasksUpgradeV12ToV13,
@@ -1132,6 +1088,7 @@ import {
   epicStatusSubscribeV10,
   epicStatusSubscribeV11,
   epicStatusSubscribeV12,
+  epicStatusSubscribeV13,
 } from "@traycer/protocol/host/epic/status-subscribe";
 import {
   artifactSubscribeV10,
@@ -1145,6 +1102,7 @@ import {
 import { canvasSubscribeV10 } from "@traycer/protocol/host/epic/canvas-subscribe";
 import {
   epicGetWorkspaceContextV10,
+  epicRetryChatMigrationV10,
   epicRetryMigrationV10,
 } from "@traycer/protocol/host/epic/lane-unaries";
 import {
@@ -1475,7 +1433,6 @@ import {
   environmentMembersV10,
   environmentMembersV11,
   environmentMembersV12,
-  environmentSetMainBotV10,
 } from "@traycer/protocol/host/environment/contracts";
 import { ENVIRONMENT_REDESIGN_RPC_METHODS } from "@traycer/protocol/host/environment/redesign-rpc-methods";
 import {
@@ -1523,6 +1480,7 @@ import {
   hostChatRecordsSubscribeV16,
   hostChatRecordsSubscribeV17,
   hostChatRecordsSubscribeV18,
+  hostChatRecordsSubscribeV19,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   editorOpenPathsUpgradeV10ToV11,
@@ -9460,7 +9418,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   },
   "epic.listTasks": {
     1: {
-      latestMinor: 10,
+      latestMinor: 11,
       versions: {
         0: {
           contract: epicListTasksV10,
@@ -9510,6 +9468,20 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
           contract: epicListTasksV110,
           upgradeFromPreviousVersion: epicListTasksUpgradeV19ToV110,
         },
+        11: {
+          contract: epicListTasksV111,
+          upgradeFromPreviousVersion: epicListTasksUpgradeV110ToV111,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "epic.setTaskKind": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: epicSetTaskKindV10, upgradeFromPreviousVersion: null },
       },
       downgradePathsFromLatest: {},
     },
@@ -9556,9 +9528,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     1: {
       // @1.1's new row-union values are projection-gated in host dispatch:
       // a v1.0 caller receives its released nullable rows, never a union arm.
-      // @1.3's local-home list and @1.4's activity map are siblings; older
-      // peers' frozen response schemas strip these optional keys.
-      latestMinor: 4,
+      // @1.3's local-home list, @1.4's activity map and @1.5's kind map are
+      // siblings; older peers' frozen response schemas strip these optional
+      // keys.
+      latestMinor: 5,
       versions: {
         0: {
           contract: epicGetTaskContextsV10,
@@ -9580,6 +9553,10 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
         4: {
           contract: epicGetTaskContextsV14,
           upgradeFromPreviousVersion: epicGetTaskContextsUpgradeV13ToV14,
+        },
+        5: {
+          contract: epicGetTaskContextsV15,
+          upgradeFromPreviousVersion: epicGetTaskContextsUpgradeV14ToV15,
         },
       },
       downgradePathsFromLatest: {},
@@ -10058,7 +10035,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   },
   "epic.createChat": {
     1: {
-      latestMinor: 5,
+      latestMinor: 6,
       versions: {
         0: {
           contract: epicCreateChatV10,
@@ -10100,6 +10077,13 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
         5: {
           contract: epicCreateChatV15,
           upgradeFromPreviousVersion: epicCreateChatUpgradeV14ToV15,
+        },
+        // v1.6: `thread`, which opens the chat as a thread of a bot chat in
+        // the same task. A `@1.5` host strips it and creates a plain chat, so a
+        // caller sending one needs `@1.6`.
+        6: {
+          contract: epicCreateChatV16,
+          upgradeFromPreviousVersion: epicCreateChatUpgradeV15ToV16,
         },
       },
       downgradePathsFromLatest: {},
@@ -10284,19 +10268,6 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  "environment.setMainBot": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: environmentSetMainBotV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
   "chat.prestartRuntime": {
     1: {
       latestMinor: 0,
@@ -10310,482 +10281,14 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
-  // The `bot.*` namespace (Tracy Bots): optional capabilities, every one
-  // `degrade: { kind: "unsupported" }` - a host that predates bots advertises
-  // none of them and the client hides the surface. See `bot/contracts.ts`.
-  "bot.create": {
+  // Served only by a host whose person channel is on: any other host
+  // advertises none of it, and the bot list previews from what it holds.
+  "courier.lastSends": {
     degrade: { kind: "unsupported" },
     1: {
       latestMinor: 0,
       versions: {
-        0: { contract: botCreateV10, upgradeFromPreviousVersion: null },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.list": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 3,
-      versions: {
-        0: { contract: botListV10, upgradeFromPreviousVersion: null },
-        // @1.1 carries each environment's main bot (`mainBotIds`, T44b).
-        1: {
-          contract: botListV11,
-          upgradeFromPreviousVersion: botListUpgradeV10ToV11,
-        },
-        // @1.2 carries each row's appearance (T147); @1.0 and @1.1 bind the
-        // row without it, so an older peer's re-parse strips it.
-        2: {
-          contract: botListV12,
-          upgradeFromPreviousVersion: botListUpgradeV11ToV12,
-        },
-        3: {
-          contract: botListV13,
-          upgradeFromPreviousVersion: botListUpgradeV12ToV13,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.read": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 2,
-      versions: {
-        0: { contract: botReadV10, upgradeFromPreviousVersion: null },
-        // @1.1 carries the row's appearance (T147); @1.0 binds it without.
-        1: {
-          contract: botReadV11,
-          upgradeFromPreviousVersion: botReadUpgradeV10ToV11,
-        },
-        2: {
-          contract: botReadV12,
-          upgradeFromPreviousVersion: botReadUpgradeV11ToV12,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.updateTitle": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: { contract: botUpdateTitleV10, upgradeFromPreviousVersion: null },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.updateRunSettings": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botUpdateRunSettingsV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.updateDirective": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botUpdateDirectiveV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.updateReplyMode": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botUpdateReplyModeV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.updateAppearance": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botUpdateAppearanceV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.notificationLevel.read": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botNotificationLevelReadV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.notificationLevel.set": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botNotificationLevelSetV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.threadFollow.read": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botThreadFollowReadV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.threadFollow.set": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botThreadFollowSetV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.readCursor.read": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botReadCursorReadV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.readCursor.advance": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botReadCursorAdvanceV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.delete": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: { contract: botDeleteV10, upgradeFromPreviousVersion: null },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.claimAuthority": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botClaimAuthorityV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  // Open a bot on the serving host, claiming it there when its bound host is
-  // unreachable. Same optional posture as the rest of the namespace.
-  "bot.open": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botOpenV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  // The human side of a bot (T7): list its conversation records, send one
-  // message into one. Same optional posture as the rest of the namespace.
-  "bot.conversation.list": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botConversationListV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  // Text search over a bot's channel and threads (T139). Same optional posture.
-  "bot.conversation.search": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botConversationSearchV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.conversation.send": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 6,
-      versions: {
-        0: {
-          contract: botConversationSendV10,
-          upgradeFromPreviousVersion: null,
-        },
-        // @1.1 retries a failed post (`redeliver`) or replaces it
-        // (`supersedes`, T69).
-        1: {
-          contract: botConversationSendV11,
-          upgradeFromPreviousVersion: botConversationSendUpgradeV10ToV11,
-        },
-        // @1.2 answers or skips a bot's question from its card (`answer`, T91).
-        2: {
-          contract: botConversationSendV12,
-          upgradeFromPreviousVersion: botConversationSendUpgradeV11ToV12,
-        },
-        // @1.3 opens a call's thread (`origin`) and marks a row spoken
-        // (`spoken`).
-        3: {
-          contract: botConversationSendV13,
-          upgradeFromPreviousVersion: botConversationSendUpgradeV12ToV13,
-        },
-        // @1.4 carries a member's images (`attachments`), and with one needs
-        // no text.
-        4: {
-          contract: botConversationSendV14,
-          upgradeFromPreviousVersion: botConversationSendUpgradeV13ToV14,
-        },
-        // @1.5 answers every open question of a card at once (`answers`,
-        // T167).
-        5: {
-          contract: botConversationSendV15,
-          upgradeFromPreviousVersion: botConversationSendUpgradeV14ToV15,
-        },
-        // @1.6 names the message a member chose to reply to (`replyTo`,
-        // T166).
-        6: {
-          contract: botConversationSendV16,
-          upgradeFromPreviousVersion: botConversationSendUpgradeV15ToV16,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  // A member's answer or decision from a bot's surface card (T89), settled
-  // by the host that runs the task's chat.
-  "bot.surface.act": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botSurfaceActV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  // The threads of a bot's channel (T41), answered by its bound host.
-  "bot.thread.list": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 2,
-      versions: {
-        0: {
-          contract: botThreadListV10,
-          upgradeFromPreviousVersion: null,
-        },
-        // @1.1 names the rows the bound host roots a thread on beyond a
-        // post, a question, a proposal and a direct post (T85).
-        1: {
-          contract: botThreadListV11,
-          upgradeFromPreviousVersion: botThreadListUpgradeV10ToV11,
-        },
-        // @1.2 carries each anchor's excerpt (voice VT3b).
-        2: {
-          contract: botThreadListV12,
-          upgradeFromPreviousVersion: botThreadListUpgradeV11ToV12,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  // The session turns behind a bot's replies, posts and check-ins (T86).
-  "bot.turn.locate": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botTurnLocateV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  // A member's actions on the bot's automations and notification watches
-  // from the Activity page (T92). Same optional posture.
-  "bot.task.runNow": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botTaskRunNowV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.task.setPaused": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botTaskSetPausedV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.task.stop": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botTaskStopV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.notifications.stop": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botNotificationsStopV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  // A team environment's onboarding (T48). Same optional posture.
-  "bot.onboarding.read": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 3,
-      versions: {
-        0: {
-          contract: botOnboardingReadV10,
-          upgradeFromPreviousVersion: null,
-        },
-        // @1.1 names the team's main bot while it is still to be set up
-        // (`setup`, T67).
-        1: {
-          contract: botOnboardingReadV11,
-          upgradeFromPreviousVersion: botOnboardingReadUpgradeV10ToV11,
-        },
-        // @1.2 keeps the setup once the main bot exists (`state: live`,
-        // `arrival`, T67b); a 1.1 caller is served its setup as `null` then.
-        2: {
-          contract: botOnboardingReadV12,
-          upgradeFromPreviousVersion: botOnboardingReadUpgradeV11ToV12,
-        },
-        // @1.3 lets a live setup's arrival be `machine`, the team's own
-        // computer (T141). VALUE growth, emission-gated: host dispatch
-        // serves a 1.2 caller `arrival: null` for it.
-        3: {
-          contract: botOnboardingReadV13,
-          upgradeFromPreviousVersion: botOnboardingReadUpgradeV12ToV13,
-          responseGrowthProjectionGated: true,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.onboarding.choose": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botOnboardingChooseV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "bot.onboarding.complete": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: botOnboardingCompleteV10,
-          upgradeFromPreviousVersion: null,
-        },
+        0: { contract: courierLastSendsV10, upgradeFromPreviousVersion: null },
       },
       downgradePathsFromLatest: {},
     },
@@ -10923,6 +10426,50 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: epicLocalHistoryReadV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  // Optional (non-floor) capability: a chat's appearance, owner only. An old
+  // peer answers E_HOST_UNSUPPORTED for this call alone and the caller keeps
+  // the appearance it derives from the chat's id.
+  "epic.setChatAppearance": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicSetChatAppearanceV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  // Optional (non-floor) capabilities: a chat's memory text, owner only. An
+  // old peer answers E_HOST_UNSUPPORTED for these calls alone.
+  "epic.getChatMemory": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicGetChatMemoryV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.setChatMemory": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicSetChatMemoryV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -11365,7 +10912,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // has nothing a user can do about except update it.,
   "epic.listCloudChats": {
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: epicListCloudChatsV10,
@@ -11378,6 +10925,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         2: {
           contract: epicListCloudChatsV12,
           upgradeFromPreviousVersion: epicListCloudChatsUpgradeV11ToV12,
+        },
+        3: {
+          contract: epicListCloudChatsV13,
+          upgradeFromPreviousVersion: epicListCloudChatsUpgradeV12ToV13,
         },
       },
       downgradePathsFromLatest: {},
@@ -11568,9 +11119,12 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // a chat it could open.
   // @1.8 says on each row the chat's public id when the host knows it
   // (`publicId`, required and nullable); a @1.7 peer's rows upgrade with null.
+  // @1.10 says on each row what the chat is as a bot (appearance, thread
+  // origin, its kind), optional added keys; a @1.9 peer's rows upgrade
+  // unchanged.
   "epic.listChatRecords": {
     1: {
-      latestMinor: 9,
+      latestMinor: 10,
       versions: {
         7: {
           contract: epicListChatRecordsV17,
@@ -11584,6 +11138,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         9: {
           contract: epicListChatRecordsV19,
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV18ToV19,
+        },
+        10: {
+          contract: epicListChatRecordsV110,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV19ToV110,
+          // No `responseGrowthProjectionGated`: zod strips the optional bot facts for a 1.9 peer.
         },
       },
       downgradePathsFromLatest: {},
@@ -11643,6 +11202,26 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: epicRetryMigrationV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  // Try again on the chat migration: starts or joins the task's run, whose
+  // result arrives on `epic.status.subscribe@1.3`. Optional and off the
+  // released floor; a host without it answers unsupported, and the client
+  // hides Try again. Its presence is also how the app tells a host that labels
+  // its chats from an older one (`gui-app` `older-computer.ts`): a chat on an
+  // older computer is read-only there. Removing it would make every host read
+  // as older.
+  "epic.retryChatMigration": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicRetryChatMigrationV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -12622,7 +12201,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "host.agent.createFromRemoteSender": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: hostAgentCreateFromRemoteSenderV10,
@@ -12637,6 +12216,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: hostAgentCreateFromRemoteSenderV12,
           upgradeFromPreviousVersion:
             hostAgentCreateFromRemoteSenderUpgradeV11ToV12,
+        },
+        3: {
+          contract: hostAgentCreateFromRemoteSenderV13,
+          upgradeFromPreviousVersion:
+            hostAgentCreateFromRemoteSenderUpgradeV12ToV13,
         },
       },
       downgradePathsFromLatest: {},
@@ -16684,10 +16268,12 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // branch carries on `snapshot` / `cloudSyncStatus` therefore live at `@1.1`;
   // the host gates them on the negotiated minor
   // (`EPIC_STATUS_DURABILITY_LEGS_MINOR`). `@1.2` adds `artifactSync` the same
-  // way (`EPIC_STATUS_ARTIFACT_SYNC_MINOR`).
+  // way (`EPIC_STATUS_ARTIFACT_SYNC_MINOR`). `@1.3` adds the chat migration's
+  // frame, which the host drops for older peers
+  // (`EPIC_STATUS_CHAT_MIGRATION_MINOR`).
   "epic.status.subscribe": {
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: epicStatusSubscribeV10,
@@ -16697,6 +16283,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
         2: {
           contract: epicStatusSubscribeV12,
+        },
+        3: {
+          contract: epicStatusSubscribeV13,
         },
       },
     },
@@ -16809,12 +16398,6 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // the open as an unknown method. The SET of a chat's commands is not a method
   // here: it rides `chat.subscribe@1.6` (see the re-entry note in
   // `host/managed-command/subscribe.ts` for what a global panel would re-add).
-  "managedCommand.subscribeBotOutput": {
-    1: {
-      latestMinor: 0,
-      versions: { 0: { contract: managedCommandSubscribeBotOutputV10 } },
-    },
-  },
   "managedCommand.subscribeOutput": {
     1: {
       // `1.1` adds `relaunchOnHostRestart` to the snapshot/status headers;
@@ -17157,7 +16740,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // registered verbatim so a newer client bridges down to an older host.
   "agent.activity.subscribe": {
     1: {
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         0: {
           contract: agentActivitySubscribeV10,
@@ -17170,6 +16753,9 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         },
         3: {
           contract: agentActivitySubscribeV13,
+        },
+        4: {
+          contract: agentActivitySubscribeV14,
         },
       },
     },
@@ -17257,10 +16843,11 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // adds `pendingMove` to the chat row, and dropping arms is not additive, so
   // @1.0-@1.5 are retired with it. Every client at compatibility epoch 4
   // speaks @1.6; an older client is refused before it subscribes.
-  // @1.7: the chat row states its `publicId`.
+  // @1.7: the chat row states its `publicId`. @1.9 adds the bot facts to the
+  // chat row, optional keys a @1.8 subscriber's schema strips.
   "host.chatRecords.subscribe": {
     1: {
-      latestMinor: 8,
+      latestMinor: 9,
       versions: {
         6: {
           contract: hostChatRecordsSubscribeV16,
@@ -17269,6 +16856,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
           contract: hostChatRecordsSubscribeV17,
         },
         8: { contract: hostChatRecordsSubscribeV18 },
+        9: { contract: hostChatRecordsSubscribeV19 },
       },
     },
   },
@@ -17482,9 +17070,9 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   //
   // @1.0 is frozen at the draft document `1.5.0` shipped; @1.1 is the first
   // minor whose `upsert` may carry a draft naming a later harness.
-  // `bot.subscribe` (Tracy Bots): a new stream name is additive on `/stream`
-  // (a released peer never subscribes to a method it has not heard of), so
-  // no baseline moves. See `bot/contracts.ts`.
+  // `bot.subscribe`, `bot.listChanged` and `bot.memory.subscribe` stay
+  // registered because released hosts advertise them on `/stream`. No client
+  // in this tree opens them. See `bot/contracts.ts`.
   "bot.subscribe": {
     1: {
       // @1.1 says why a session failed or parked (`reason`, T69); @1.0 stays
@@ -17528,8 +17116,6 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
       },
     },
   },
-  // `bot.listChanged` (Tracy Bots): additive on `/stream` like
-  // `bot.subscribe` above, so no baseline moves.
   "bot.listChanged": {
     1: {
       latestMinor: 0,
@@ -17540,8 +17126,6 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
       },
     },
   },
-  // `bot.memory.subscribe` (Tracy Bots T87): a new name on `/stream`, so no
-  // baseline moves; a host without it shows no memory.
   "bot.memory.subscribe": {
     1: {
       latestMinor: 0,
@@ -17582,7 +17166,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: 51,
+      latestMinor: 52,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17814,10 +17398,14 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.49: the open request's `expected` (owner key and public id); a
         // tile carrying one pins this minor, since an older host strips it.
         49: { contract: chatSubscribeV149 },
+        // @1.50: the host's block for a sandbox the agent created (dropped below).
         50: { contract: chatSubscribeV150 },
         // @1.51: a chat's open shells only, and shells on another host; shell
         // cards carry host, last status and deleted (stripped below).
         51: { contract: chatSubscribeV151 },
+        // @1.52: a tool call's `quotedPersonMessage` and the snapshot's
+        // person-write answer with `personWriteChanged` (stripped below).
+        52: { contract: chatSubscribeV152 },
       },
     },
   },

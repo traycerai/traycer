@@ -11,6 +11,11 @@ import {
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { chatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import {
+  censusOf,
+  type TaskChatCensus,
+} from "@/lib/bots-in-tasks/classify-task-chat";
 
 import { useEpicMentionEntries } from "@/hooks/composer/use-epic-mention-entries";
 import {
@@ -64,7 +69,6 @@ import { buildEpicMentionSuggestionsFromTasks } from "@/lib/composer/mentions/lo
 import { taskMentionTitleFromRawTitle } from "@/lib/composer/mentions/task-mention-helpers";
 import { displayTitle } from "@/lib/display-title";
 import type {
-  BotMentionEntry,
   BrowserTabMentionEntry,
   EpicChatMentionEntry,
   EpicMentionEntry,
@@ -83,8 +87,12 @@ import {
   type TaskHomeDirectory,
 } from "@/lib/terminals/terminal-title";
 import { useTaskHomeDirectory } from "@/hooks/terminal/use-task-home-directory";
-import { useStandaloneBotsStore } from "@/stores/bots/standalone-bots-store";
-import { botMentionEntriesFromDirectory } from "@/lib/composer/mentions/bot-mention-entries";
+import {
+  NO_TASK_BOT_MENTION_ENTRIES,
+  chatMentionEntry,
+  taskBotMentionEntries,
+  type TaskBotMentionEntries,
+} from "./task-bot-mention-entries";
 import type { CanonicalTerminalSessionInfo } from "@traycer/protocol/host/terminal/unary-schemas";
 
 import type {
@@ -112,6 +120,12 @@ export interface UseMentionItemsParams {
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly mentionRoots: ReadonlyArray<string>;
   readonly currentEpicId: string | null;
+  /**
+   * The chat this composer writes to, or `null` where there is none yet (a
+   * new task or conversation). Its own bot, and the chat itself, are not
+   * offered under Bots or Threads.
+   */
+  readonly currentChatId: string | null;
 }
 
 interface MentionPickerSlice {
@@ -143,7 +157,13 @@ function selectMentionSlice(state: {
 }
 
 export function useMentionItems(params: UseMentionItemsParams): void {
-  const { pickerStore, hostClient, mentionRoots, currentEpicId } = params;
+  const {
+    pickerStore,
+    hostClient,
+    mentionRoots,
+    currentEpicId,
+    currentChatId,
+  } = params;
 
   const slice = useStore(pickerStore, useShallow(selectMentionSlice));
   const { active, sessionId, query, step, hasPublishedItems } = slice;
@@ -190,6 +210,20 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     // the list only changes if an Agent is added/removed while the picker is
     // open, which re-snapshots on the next open.
   }, [active, handle, currentEpicId]);
+  // The task's bots and threads, named and ordered as the task panel lists
+  // them, snapshot on open like the Agent list above.
+  const taskBotEntries = useMemo<TaskBotMentionEntries>(() => {
+    if (!active || handle === null || currentEpicId === null) {
+      return NO_TASK_BOT_MENTION_ENTRIES;
+    }
+    const state = handle.store.getState();
+    return taskBotMentionEntries({
+      state,
+      epicId: currentEpicId,
+      epicTitle: taskMentionTitle(state.epic.title),
+      currentChatId,
+    });
+  }, [active, handle, currentEpicId, currentChatId]);
 
   // Plain terminals are the one Task entity that never reaches the Y.Doc - the
   // host's `terminal.list` is their source of truth - so unlike the Agent and
@@ -270,17 +304,6 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     hostLabelOf,
     active,
   });
-
-  // Bots are not entities of the open Task: the Tracy category lists every
-  // bot the person can see, read from the standalone directory Home and the
-  // palette read, in any agent composer whichever task is open. A closed
-  // picker reads nothing off it.
-  const botDirectory = useStandaloneBotsStore((state) => state.directory);
-  const botEntries = useMemo<ReadonlyArray<BotMentionEntry>>(
-    () =>
-      active ? botMentionEntriesFromDirectory(botDirectory) : EMPTY_BOT_ENTRIES,
-    [active, botDirectory],
-  );
 
   // Which rows this host's user picked this session, for the root search's
   // recency nudge. The bucket identity only changes on a pick, so the map is
@@ -403,9 +426,10 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       epicEntries: EMPTY_EPIC_ENTRIES,
       currentEpicId,
       agentEntries: EMPTY_AGENT_ENTRIES,
+      botEntries: EMPTY_AGENT_ENTRIES,
+      threadEntries: EMPTY_AGENT_ENTRIES,
       terminalEntries: EMPTY_TERMINAL_ENTRIES,
       browserTabEntries: EMPTY_BROWSER_TAB_ENTRIES,
-      botEntries: EMPTY_BOT_ENTRIES,
       epicAttachedRoots,
       github: emptyGithubContext,
       recentPicks: EMPTY_RECENT_PICKS,
@@ -422,9 +446,10 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       epicEntries: EMPTY_EPIC_ENTRIES,
       currentEpicId,
       agentEntries: EMPTY_AGENT_ENTRIES,
+      botEntries: EMPTY_AGENT_ENTRIES,
+      threadEntries: EMPTY_AGENT_ENTRIES,
       terminalEntries: EMPTY_TERMINAL_ENTRIES,
       browserTabEntries: EMPTY_BROWSER_TAB_ENTRIES,
-      botEntries: EMPTY_BOT_ENTRIES,
       epicAttachedRoots,
       github: emptyGithubContext,
       recentPicks: EMPTY_RECENT_PICKS,
@@ -555,9 +580,10 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       epicEntries: epicRequests.length > 0 ? epicEntries : EMPTY_EPIC_ENTRIES,
       currentEpicId,
       agentEntries: epicAgentEntries,
+      botEntries: taskBotEntries.bots,
+      threadEntries: taskBotEntries.threads,
       terminalEntries: epicTerminalEntries,
       browserTabEntries,
-      botEntries,
       epicAttachedRoots,
       github: github.context,
       recentPicks,
@@ -565,10 +591,10 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     [
       currentEpicId,
       epicAgentEntries,
+      taskBotEntries,
       epicTerminalEntries,
       epicAttachedRoots,
       browserTabEntries,
-      botEntries,
       epicEntries,
       epicRequests.length,
       github.context,
@@ -946,7 +972,6 @@ export function mentionNoMatchDismissVerdict(
 const EMPTY_AGENT_ENTRIES: ReadonlyArray<EpicChatMentionEntry> = [];
 const EMPTY_TERMINAL_ENTRIES: ReadonlyArray<EpicTerminalMentionEntry> = [];
 const EMPTY_BROWSER_TAB_ENTRIES: ReadonlyArray<BrowserTabMentionEntry> = [];
-const EMPTY_BOT_ENTRIES: ReadonlyArray<BotMentionEntry> = [];
 const EMPTY_BROWSER_TAB_SOURCES: ReadonlyArray<BrowserTabMentionSource> = [];
 const EMPTY_ATTACHED_ROOTS: ReadonlySet<string> = new Set();
 const EMPTY_ARTIFACT_ENTRIES: ReadonlyArray<EpicMentionArtifactSuggestion> = [];
@@ -956,24 +981,18 @@ function buildChatMentionEntry(
   chat: ChatProjection,
   epicId: string,
   epicTitle: string,
+  census: TaskChatCensus,
 ): EpicChatMentionEntry {
-  return {
-    kind: "epic-chat",
-    id: `chat:${epicId}:${chat.id}`,
-    token: `chat:${epicId}/${chat.id}`,
+  return chatMentionEntry(chat, {
     epicId,
     epicTitle,
-    chatId: chat.id,
-    // The picker addresses the durable Agent, so an untitled record falls back
-    // to "Untitled agent". A record whose stored title
-    // literally reads "Untitled chat" keeps that text - it is data, not a
-    // fallback, and is indistinguishable from a title the user chose.
-    label: displayTitle(chat.title, "agent"),
+    // An untitled record falls back to its kind's name ("New bot", "New
+    // thread", "Untitled agent"). A record whose stored title literally reads
+    // "Untitled chat" keeps that text - it is data, not a fallback, and is
+    // indistinguishable from a title the user chose.
+    label: displayTitle(chat.title, chatTitleKind(chat, census)),
     description: epicTitle,
-    parentId: chat.parentId,
-    updatedAt: chat.updatedAt,
-    archived: chat.archivedAt !== null,
-  };
+  });
 }
 
 /**
@@ -991,9 +1010,12 @@ export function epicAgentMentionEntriesFromEpic(
 ): ReadonlyArray<EpicChatMentionEntry> {
   if (chats.allIds.length === 0) return EMPTY_AGENT_ENTRIES;
   const epicTitle = taskMentionTitle(rawEpicTitle);
+  // The task's artifacts are not read here; the panel's own reading of a chat
+  // under an unknown parent (an artifact's) applies.
+  const census = censusOf({ chatIds: chats.allIds, artifactIds: null });
   const entries = chats.allIds.flatMap((id) => {
     if (!Object.hasOwn(chats.byId, id)) return [];
-    return [buildChatMentionEntry(chats.byId[id], epicId, epicTitle)];
+    return [buildChatMentionEntry(chats.byId[id], epicId, epicTitle, census)];
   });
   return entries.length === 0 ? EMPTY_AGENT_ENTRIES : entries;
 }

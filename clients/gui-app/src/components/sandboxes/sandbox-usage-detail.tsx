@@ -43,6 +43,12 @@ import {
   openSandboxUsage,
   useSandboxUsageNavigation,
 } from "@/stores/sandboxes/sandbox-usage-navigation";
+import {
+  CHAT_TITLE_KIND_LABELS,
+  type ChatTitleKind,
+} from "@/lib/bots-in-tasks/chat-title-kind";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import { displayTitle } from "@/lib/display-title";
 
 interface SandboxUsageDetailProps {
   readonly epicId: string;
@@ -502,7 +508,6 @@ function SandboxDailyChargeChart(props: {
     );
   if (
     charges === null ||
-    charges.coverage !== "complete" ||
     charges.toAtMs <= charges.fromAtMs ||
     !Number.isFinite(new Date(charges.fromAtMs).getTime()) ||
     !Number.isFinite(new Date(charges.toAtMs - 1).getTime())
@@ -534,17 +539,24 @@ function SandboxDailyChargeChart(props: {
     );
   const dates = lastNCalendarDays(dayCount, timezone, charges.toAtMs - 1);
   const columns = dates.map((day) => {
-    const total = (amounts.get(day) ?? 0) / 1000;
+    const amount = amounts.get(day);
+    if (amount === undefined && charges.coverage === "partial")
+      return { day, total: 0, segments: [] };
+    const total = (amount ?? 0) / 1000;
     return { day, total, segments: [{ seriesKey: "Sandbox", value: total }] };
   });
   return (
     <section className="space-y-2">
       <h4 className="text-ui-sm font-semibold">Daily sandbox cost</h4>
+      {charges.coverage === "partial" ? (
+        <p className="text-ui-sm text-muted-foreground">Partial coverage</p>
+      ) : null}
       <UsageDailyChart
         columns={columns}
         scale={SANDBOX_CHART_SCALE}
         metric="cost"
         groupBy="sandbox"
+        missingAsGap={charges.coverage === "partial"}
         formatValue={(value) =>
           formatSandboxMillicredits(Math.round(value * 1000))
         }
@@ -720,6 +732,12 @@ function SandboxProcessOwner(props: {
         : null,
     null,
   );
+  // Read only for a chat of the task this store holds, as the title is.
+  const chatKind = useChatTitleKind(
+    row.owner.epicId === epicId && row.owner.kind === "chat"
+      ? row.owner.ownerId
+      : null,
+  );
   return (
     <div className="space-y-1 border-b py-2 text-ui-sm">
       <div className="flex justify-between gap-3">
@@ -727,9 +745,9 @@ function SandboxProcessOwner(props: {
           {title ||
             row.managedCommand?.description ||
             row.activeProcessName ||
-            ownerKindLabel(row.owner.kind)}
+            ownerFallbackName(row.owner.kind, chatKind)}
           <span className="block text-ui-xs text-muted-foreground">
-            {ownerKindLabel(row.owner.kind)}
+            {ownerKindLabel(row.owner.kind, chatKind)}
           </span>
         </span>
         <span>
@@ -753,8 +771,28 @@ function SandboxProcessOwner(props: {
   );
 }
 
-function ownerKindLabel(kind: ResourceOwnerKindWireV14): string {
+/** What a process owner is: a chat by its kind ("Bot", "Thread", "Agent"). */
+function ownerKindLabel(
+  kind: ResourceOwnerKindWireV14,
+  chatKind: ChatTitleKind,
+): string {
   if (kind === "managed-command") return "Command";
   if (kind === "terminal") return "Terminal";
+  if (kind === "chat") return CHAT_TITLE_KIND_LABELS[chatKind];
   return "Agent";
+}
+
+/**
+ * An owner's name when nothing names it: an untitled bot or thread reads as
+ * its kind's untitled name ("New bot", "New thread"), anything else as its
+ * kind label.
+ */
+function ownerFallbackName(
+  kind: ResourceOwnerKindWireV14,
+  chatKind: ChatTitleKind,
+): string {
+  if (kind === "chat" && (chatKind === "bot" || chatKind === "thread")) {
+    return displayTitle("", chatKind);
+  }
+  return ownerKindLabel(kind, chatKind);
 }

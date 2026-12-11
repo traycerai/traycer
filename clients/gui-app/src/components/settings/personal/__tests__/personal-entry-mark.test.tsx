@@ -32,10 +32,10 @@ vi.mock("@/components/settings/panels/use-skill-environment-route", () => ({
   }),
 }));
 
-vi.mock("@/hooks/bots/use-environment-host-read-query", () => ({
+vi.mock("@/hooks/environment/use-environment-host-read-query", () => ({
   useEnvironmentHostReadQuery: () => servedEnvironmentPermission.hostRead,
 }));
-vi.mock("@/hooks/bots/use-environment-list-query", () => ({
+vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => servedEnvironmentPermission.environmentList,
 }));
 

@@ -2737,6 +2737,7 @@ describe("agent.gui.listCommands is keyed by the selected profile (real hook -> 
           profileId,
           mentionRoots: ["/repo"],
           currentEpicId: null,
+          currentChatId: null,
           isActive: true,
           localSlashCommands: NO_LOCAL_SLASH_COMMANDS,
         });

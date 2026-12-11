@@ -7,7 +7,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { afterEach, expect, it } from "vitest";
 import { z } from "zod";
 import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
-import { editorOf } from "@/components/bots/__tests__/bot-box-test-support";
+import { editorOf } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";

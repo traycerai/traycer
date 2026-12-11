@@ -49,6 +49,7 @@ import {
   toolCallSandboxCreatedSchema,
   toolCallMcpAppStampSchema,
   toolCallArtifactStampSchema,
+  toolCallQuotedPersonMessageSchema,
   workflowActivityEntrySchema,
   type AgentFailureReason,
 } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -600,20 +601,29 @@ export const toolCallCompletedEventSchemaPreSandboxSetupProposal = lazySchema(
       mcpApp: toolCallMcpAppStampSchema.nullable().optional(),
     }),
 );
+/** The completed event `chat.subscribe@1.48` and `@1.49` ship: no sandbox created stamp, no quoted person message. */
 export const toolCallCompletedEventSchemaPreSandbox = lazySchema(() =>
   toolCallCompletedEventSchemaPreSandboxSetupProposal.extend({
     sandboxSetupProposal: toolCallSandboxSetupProposalStampSchema.optional(),
   }),
 );
-/** Tool-call completion on `chat.subscribe@1.50`: the shell stamp before it named a host. */
+/** Tool-call completion on `chat.subscribe@1.50`: the shell stamp before it named a host, and no quoted person message. */
 export const toolCallCompletedEventSchemaPreRemoteShell = lazySchema(() =>
   toolCallCompletedEventSchemaPreSandbox.extend({
     sandbox: toolCallSandboxCreatedSchema.nullable().optional(),
   }),
 );
-export const toolCallCompletedEventSchema = lazySchema(() =>
+/** Tool-call completion on `chat.subscribe@1.51`: the shell stamp names its host, and no quoted person message. */
+export const toolCallCompletedEventSchemaPreQuotedPerson = lazySchema(() =>
   toolCallCompletedEventSchemaPreRemoteShell.extend({
     managedCommand: toolCallManagedCommandSchema.nullable().optional(),
+  }),
+);
+export const toolCallCompletedEventSchema = lazySchema(() =>
+  toolCallCompletedEventSchemaPreQuotedPerson.extend({
+    // The person's message a send to them answers, host-stamped like
+    // `artifact` (`chat.subscribe@1.52`). Optional for the same reason.
+    quotedPersonMessage: toolCallQuotedPersonMessageSchema.optional(),
   }),
 );
 // Frozen through chat.subscribe@1.30.

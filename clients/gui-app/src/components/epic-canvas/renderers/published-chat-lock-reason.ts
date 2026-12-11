@@ -7,6 +7,8 @@
  */
 import { formatAbsoluteDateTime } from "@/lib/relative-time";
 import { collaboratorReference } from "@/lib/chats/collaborator-reference";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { chatNoun } from "@/lib/display-title";
 
 /**
  * What the copy on screen is doing about a NEWER publication, once the record
@@ -90,12 +92,14 @@ export function publishedChatLockReason(input: {
   readonly publishedAt: number | null;
   /** What is happening about a newer publication, if anything. */
   readonly refresh: PublishedCopyRefresh;
+  /** The chat's kind, which the sentences name it by ("this bot"). */
+  readonly chatKind: ChatTitleKind;
 }): string {
   const parts = [publishedCopySentence(input)];
   if (input.publishedAt !== null) {
     parts.push(`Published ${formatAbsoluteDateTime(input.publishedAt)}.`);
   }
-  const refresh = refreshSentence(input.refresh);
+  const refresh = refreshSentence(input.refresh, input.chatKind);
   if (refresh !== null) parts.push(refresh);
   // The pre-existing tail, unchanged: a fidelity gap is reported only when
   // nothing unreadable already claimed the slot.
@@ -116,14 +120,17 @@ export function publishedChatLockReason(input: {
  * reader hears the same words the notice would have used had there been no
  * transcript to keep.
  */
-function refreshSentence(refresh: PublishedCopyRefresh): string | null {
+function refreshSentence(
+  refresh: PublishedCopyRefresh,
+  chatKind: ChatTitleKind,
+): string | null {
   switch (refresh.kind) {
     case "idle":
       return null;
     case "loading":
       return "A newer copy is being fetched.";
     case "failed":
-      return "A newer copy could not be fetched; it will be retried on the next publication or when this agent is reopened.";
+      return `A newer copy could not be fetched; it will be retried on the next publication or when this ${chatNoun(chatKind)} is reopened.`;
     case "refused":
       return `A newer copy could not be read: ${refusalClause(refresh.title)}`;
   }
@@ -162,6 +169,8 @@ export function replicaChatLockReason(input: {
   readonly ownerName: string | null;
   readonly ownerLabel: string;
   readonly unreadableCount: number;
+  /** The chat's kind, which the sentences name it by ("this bot"). */
+  readonly chatKind: ChatTitleKind;
 }): string {
   const base = replicaCopySentence(input);
   if (input.unreadableCount > 0) {
@@ -205,11 +214,13 @@ function publishedCopySentence(input: {
   readonly environmentOwned: boolean;
   readonly ownerName: string | null;
   readonly ownerLabel: string;
+  readonly chatKind: ChatTitleKind;
 }): string {
+  const noun = chatNoun(input.chatKind);
   // Team ownership does not identify the host's kind. Reachable hosts keep
   // their history or update facts below instead of an unavailability claim.
   if (input.environmentOwned && !input.ownerIsReachable) {
-    return `This agent's host isn't available — showing the last published copy.`;
+    return `This ${noun}'s host isn't available — showing the last published copy.`;
   }
   // A collaborator's chat, checked before either reachability arm: every
   // clause below it is written for the viewer's own fleet (see the
@@ -217,10 +228,10 @@ function publishedCopySentence(input: {
   // cannot observe. Aligned with the dead-tile banner's foreign-owner
   // sentence, which sits directly above this footer.
   if (!input.environmentOwned && !input.ownedByViewer) {
-    return `This agent belongs to ${collaboratorReference(input.ownerName)} — showing the last published copy.`;
+    return `This ${noun} belongs to ${collaboratorReference(input.ownerName)} — showing the last published copy.`;
   }
   if (!input.ownerIsReachable) {
-    return `This agent lives on ${input.ownerLabel}, which is offline — showing the last published copy. Sending resumes when that host is back.`;
+    return `This ${noun} lives on ${input.ownerLabel}, which is offline — showing the last published copy. Sending resumes when that host is back.`;
   }
   // A reachable host that cannot READ the chat: its build is older than the
   // store a newer host wrote. "Live history is no longer on this host" would
@@ -228,13 +239,13 @@ function publishedCopySentence(input: {
   // update, so the sentence names that and nothing about devices.
   if (input.ownerRefusesStore) {
     return input.ownerIsThisHost
-      ? `Showing the last published copy of this agent. This host needs an update to read its live history.`
-      : `Showing the last published copy of this agent, which lives on ${input.ownerLabel}. That host needs an update to read its live history.`;
+      ? `Showing the last published copy of this ${noun}. This host needs an update to read its live history.`
+      : `Showing the last published copy of this ${noun}, which lives on ${input.ownerLabel}. That host needs an update to read its live history.`;
   }
   if (input.ownerIsThisHost) {
-    return `Showing the last published copy of this agent. Its live history is no longer on this host.`;
+    return `Showing the last published copy of this ${noun}. Its live history is no longer on this host.`;
   }
-  return `Showing the last published copy of this agent, which lives on ${input.ownerLabel}.`;
+  return `Showing the last published copy of this ${noun}, which lives on ${input.ownerLabel}.`;
 }
 
 /** The doc-replica branch's counterpart, splitting the same three ways. */
@@ -246,28 +257,30 @@ function replicaCopySentence(input: {
   readonly environmentOwned: boolean;
   readonly ownerName: string | null;
   readonly ownerLabel: string;
+  readonly chatKind: ChatTitleKind;
 }): string {
+  const noun = chatNoun(input.chatKind);
   // Same precedence, same reason, as `publishedCopySentence`'s environment
   // and foreign arms.
   if (input.environmentOwned && !input.ownerIsReachable) {
-    return `This agent's host isn't available — showing this device's synced copy.`;
+    return `This ${noun}'s host isn't available — showing this device's synced copy.`;
   }
   if (!input.environmentOwned && !input.ownedByViewer) {
-    return `This agent belongs to ${collaboratorReference(input.ownerName)} — showing this device's synced copy.`;
+    return `This ${noun} belongs to ${collaboratorReference(input.ownerName)} — showing this device's synced copy.`;
   }
   if (!input.ownerIsReachable) {
-    return `This agent lives on ${input.ownerLabel}, which is offline — showing this device's synced copy. Sending resumes when that host is back.`;
+    return `This ${noun} lives on ${input.ownerLabel}, which is offline — showing this device's synced copy. Sending resumes when that host is back.`;
   }
   // Same arm, same reason, as `publishedCopySentence`'s store-refusal one.
   if (input.ownerRefusesStore) {
     return input.ownerIsThisHost
-      ? `Showing this device's synced copy of this agent. This host needs an update to read its live history.`
-      : `Showing this device's synced copy of this agent, which lives on ${input.ownerLabel}. That host needs an update to read its live history.`;
+      ? `Showing this device's synced copy of this ${noun}. This host needs an update to read its live history.`
+      : `Showing this device's synced copy of this ${noun}, which lives on ${input.ownerLabel}. That host needs an update to read its live history.`;
   }
   if (input.ownerIsThisHost) {
-    return `Showing this device's synced copy of this agent. Its live history is no longer on this host.`;
+    return `Showing this device's synced copy of this ${noun}. Its live history is no longer on this host.`;
   }
-  return `Showing this device's synced copy of this agent, which lives on ${input.ownerLabel}.`;
+  return `Showing this device's synced copy of this ${noun}, which lives on ${input.ownerLabel}.`;
 }
 
 /**

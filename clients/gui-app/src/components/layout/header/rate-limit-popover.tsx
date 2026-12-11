@@ -121,7 +121,7 @@ import {
   type PopoverProviderRateLimitState,
 } from "@/lib/provider-rate-limit-content";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
-import { useHostEnvironmentBindings } from "@/hooks/bots/use-host-environment-bindings-query";
+import { useHostEnvironmentBindings } from "@/hooks/environment/use-host-environment-bindings-query";
 import { useProviderProfileEnablementPending } from "@/hooks/providers/use-providers-set-profile-enabled-mutation";
 import { useProvidersRefreshProfileStatusForClient } from "@/hooks/providers/use-providers-refresh-profile-status-mutation";
 import { mergeOrder } from "@/lib/order-merge";

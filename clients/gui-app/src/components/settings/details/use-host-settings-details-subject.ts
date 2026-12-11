@@ -2,7 +2,7 @@ import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
 import type { OverviewCardLineProps } from "@/components/settings/environment/overview-card-line-props";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import { readsHostBindingsFromPool } from "@/hooks/bots/use-host-environment-bindings-query";
+import { readsHostBindingsFromPool } from "@/hooks/environment/use-host-environment-bindings-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { DetailsSubject } from "@/lib/settings-details-entry";
 

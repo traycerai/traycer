@@ -1,0 +1,370 @@
+/**
+ * A bot's Failed on the surfaces that show it, mounted as the app mounts them,
+ * with no indicator provider of the test's own: the task panel and the phone's
+ * open-tabs menu ask each host about the task's chats, as a classic chat row
+ * does, and read a host-reported failed turn from that answer. Only the
+ * indicator queries (the per-host query and the fleet's batch), the seams
+ * every surface's test replaces, answer for the host. And the phone menu tells a tile's chat by its host as well as
+ * its id.
+ */
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type {
+  HostNotificationsIndicatorState,
+  HostNotificationsIndicatorStateResponse,
+} from "@traycer/protocol/host/notifications/contracts";
+import { MobileOpenTabsMenu } from "@/components/epic-canvas/mobile/mobile-open-tabs-menu";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+} from "@/lib/registries/epic-session-registry";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
+import { TaskPanel } from "../task-panel";
+
+/** Each host's answer to the indicator query, by host id. */
+const answers = vi.hoisted(() => ({
+  byHost: new Map<string, HostNotificationsIndicatorStateResponse>(),
+}));
+
+// The surfaces read the fleet's batch, one entry per host scope: each host
+// answers for the chats asked of it.
+vi.mock("@/hooks/notifications/use-fleet-notification-indicators", () => ({
+  useFleetNotificationIndicators: (input: {
+    readonly scopes: ReadonlyArray<{
+      readonly hostId: string;
+      readonly chatIds: ReadonlyArray<string>;
+    }>;
+  }) =>
+    input.scopes.map((scope) => {
+      const chats = answers.byHost.get(scope.hostId)?.chats ?? {};
+      return {
+        hostId: scope.hostId,
+        chatIds: scope.chatIds,
+        dead: false,
+        reachable: true,
+        data: {
+          epics: {},
+          chats: Object.fromEntries(
+            scope.chatIds.flatMap((chatId) =>
+              Object.hasOwn(chats, chatId) ? [[chatId, chats[chatId]]] : [],
+            ),
+          ),
+          complete: true,
+        },
+        hasAnswer: true,
+        isPending: false,
+        error: null,
+      };
+    }),
+}));
+
+vi.mock(
+  "@/hooks/notifications/use-host-notification-indicators-query",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/notifications/use-host-notification-indicators-query")
+    >()),
+    useHostNotificationIndicators: (args: {
+      readonly hostId: string | null;
+    }) => ({
+      data: answers.byHost.get(args.hostId ?? "") ?? {
+        epics: {},
+        chats: {},
+        complete: true,
+      },
+      hasAnswer: true,
+      isPending: false,
+      isFetching: false,
+      error: null,
+      refetch: () => Promise.resolve(),
+      hostId: args.hostId,
+    }),
+  }),
+);
+
+// No host runtime is mounted: the panel frame's connection reading asks for
+// none, as the strip's own test has it.
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+}));
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostClient: () => ({
+    getActiveHostId: () => "host-a",
+    onChange: () => () => undefined,
+  }),
+}));
+
+// The panel's More menu reads the task's connection, which needs a host
+// runtime; nothing here is about it.
+vi.mock(
+  "@/components/epic-canvas/panels/epic-connection-pill",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/epic-canvas/panels/epic-connection-pill")
+    >()),
+    EpicConnectionStatusReader: () => null,
+  }),
+);
+
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  useNavigate: () => () => Promise.resolve(),
+  useRouterState: (options: {
+    readonly select: (state: {
+      readonly location: { readonly pathname: string };
+    }) => unknown;
+  }) => options.select({ location: { pathname: "/epics" } }),
+}));
+
+const EPIC_ID = "epic-failures";
+const BOT_ID = "c-bot";
+const HOST_A = "host-a";
+const HOST_B = "host-b";
+
+const FAILED_TURN: HostNotificationsIndicatorState = {
+  pendingFork: false,
+  pendingApproval: false,
+  pendingInterview: false,
+  unreadFailure: true,
+  unreadDone: false,
+  unreadCount: 1,
+};
+
+/** `hostId` reports an unread failed turn on `chatId`. */
+function hostReportsFailure(hostId: string, chatId: string): void {
+  const answer: HostNotificationsIndicatorStateResponse = {
+    epics: {},
+    chats: { [chatId]: FAILED_TURN },
+    complete: true,
+  };
+  answers.byHost.set(hostId, answer);
+}
+
+function warmTask(): void {
+  warmEpic(EPIC_ID, [
+    chatProjection(BOT_ID, {
+      title: "Deploy checker",
+      parentId: null,
+      chatKind: "bot",
+      hostId: HOST_A,
+      updatedAt: 1,
+    }),
+  ]);
+}
+
+let queryClient: QueryClient;
+
+function Providers(props: { readonly children: ReactNode }): ReactNode {
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  return (
+    <QueryClientProvider client={queryClient}>
+      <TooltipProvider>
+        <EpicSessionContext.Provider value={handle}>
+          {props.children}
+        </EpicSessionContext.Provider>
+      </TooltipProvider>
+    </QueryClientProvider>
+  );
+}
+
+/** The task's tab in the canvas, with a chat tile served by `tileHostId`. */
+function openTaskWithChatTile(tileHostId: string): string {
+  const canvas = useEpicCanvasStore.getState();
+  const tabId =
+    canvas.resolveTabIdForEpic(EPIC_ID) ?? canvas.openEpicTab(EPIC_ID, "Task");
+  useEpicCanvasStore.getState().openTileInTab(tabId, {
+    id: BOT_ID,
+    instanceId: `inst-${BOT_ID}-${tileHostId}`,
+    type: "chat",
+    name: "Deploy checker",
+    hostId: tileHostId,
+  });
+  return tabId;
+}
+
+function openMenu(): Promise<HTMLElement> {
+  const trigger = screen.getByRole("button", { name: "Open tabs" });
+  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+  fireEvent.click(trigger);
+  return screen.findByTestId("mobile-open-tabs");
+}
+
+beforeEach(() => {
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  answers.byHost.clear();
+});
+
+afterEach(() => {
+  cleanup();
+  coolAllEpics();
+  queryClient.clear();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  act(() => {
+    useAppLocalNotificationsStore.getState().reset();
+    useAppLocalNotificationsStore.getState().deactivateIdentity();
+  });
+});
+
+describe("a bot's Failed, on the surfaces the app mounts", () => {
+  it("the task panel reads a failed turn its bot's host reports", () => {
+    warmTask();
+    hostReportsFailure(HOST_A, BOT_ID);
+    const tabId = openTaskWithChatTile(HOST_A);
+
+    render(<TaskPanel epicId={EPIC_ID} tabId={tabId} />, {
+      wrapper: Providers,
+    });
+
+    const row = screen.getByTestId("task-panel-bot-row");
+    expect(row.getAttribute("data-chat-id")).toBe(BOT_ID);
+    expect(within(row).getByText("Failed")).toBeTruthy();
+  });
+
+  it("the task panel does not read another host's failed turn of a chat with the same id", () => {
+    warmTask();
+    hostReportsFailure(HOST_B, BOT_ID);
+    const tabId = openTaskWithChatTile(HOST_A);
+
+    render(<TaskPanel epicId={EPIC_ID} tabId={tabId} />, {
+      wrapper: Providers,
+    });
+
+    expect(
+      within(screen.getByTestId("task-panel-bot-row")).queryByText("Failed"),
+    ).toBeNull();
+  });
+
+  it("the phone's open-tabs menu reads a failed turn its bot's host reports", async () => {
+    warmTask();
+    hostReportsFailure(HOST_A, BOT_ID);
+    const tabId = openTaskWithChatTile(HOST_A);
+
+    render(
+      <MobileOpenTabsMenu
+        epicId={EPIC_ID}
+        tabId={tabId}
+        trigger={<button type="button">Open tabs</button>}
+        control={null}
+      />,
+      { wrapper: Providers },
+    );
+
+    expect(within(await openMenu()).getByText("Failed")).toBeTruthy();
+  });
+
+  it("the phone's open-tabs menu does not show host A's failure on a tile of the same chat id served by host B", async () => {
+    warmTask();
+    act(() => {
+      const local = useAppLocalNotificationsStore.getState();
+      local.activateIdentity("viewer");
+      local.upsert({
+        id: "stream-failed",
+        originHostId: HOST_A,
+        updatedAt: 10,
+        readAt: null,
+        kind: "stream.transport.error",
+        sourceRef: null,
+        payload: { kind: "chat", epicId: EPIC_ID, chatId: BOT_ID },
+        message: "The connection to the chat dropped",
+        detail: null,
+      });
+    });
+
+    const onA = openTaskWithChatTile(HOST_A);
+    render(
+      <MobileOpenTabsMenu
+        epicId={EPIC_ID}
+        tabId={onA}
+        trigger={<button type="button">Open tabs</button>}
+        control={null}
+      />,
+      { wrapper: Providers },
+    );
+    expect(within(await openMenu()).getByText("Failed")).toBeTruthy();
+    cleanup();
+    act(() => {
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    });
+
+    const onB = openTaskWithChatTile(HOST_B);
+    render(
+      <MobileOpenTabsMenu
+        epicId={EPIC_ID}
+        tabId={onB}
+        trigger={<button type="button">Open tabs</button>}
+        control={null}
+      />,
+      { wrapper: Providers },
+    );
+    expect(within(await openMenu()).queryByText("Failed")).toBeNull();
+  });
+
+  it("the phone's open-tabs menu shows a hostless bot's failed thread on host A only on a tile served by host A", async () => {
+    const threadId = "c-thread";
+    warmEpic(EPIC_ID, [
+      chatProjection(BOT_ID, {
+        title: "Deploy checker",
+        parentId: null,
+        chatKind: "bot",
+        hostId: null,
+        updatedAt: 1,
+      }),
+      chatProjection(threadId, {
+        title: "Why the deploy failed",
+        chatKind: "thread",
+        threadOf: BOT_ID,
+        hostId: HOST_A,
+        updatedAt: 2,
+      }),
+    ]);
+    hostReportsFailure(HOST_A, threadId);
+
+    const onB = openTaskWithChatTile(HOST_B);
+    render(
+      <MobileOpenTabsMenu
+        epicId={EPIC_ID}
+        tabId={onB}
+        trigger={<button type="button">Open tabs</button>}
+        control={null}
+      />,
+      { wrapper: Providers },
+    );
+    expect(within(await openMenu()).queryByText("Failed")).toBeNull();
+    cleanup();
+    act(() => {
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    });
+
+    const onA = openTaskWithChatTile(HOST_A);
+    render(
+      <MobileOpenTabsMenu
+        epicId={EPIC_ID}
+        tabId={onA}
+        trigger={<button type="button">Open tabs</button>}
+        control={null}
+      />,
+      { wrapper: Providers },
+    );
+    expect(within(await openMenu()).getByText("Failed")).toBeTruthy();
+  });
+});
