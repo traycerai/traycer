@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   xwingDecapsulate,
   xwingKeyPairFromSeed,
@@ -148,19 +148,40 @@ describe("what the responder refuses", () => {
     ).rejects.toBeInstanceOf(NoiseHandshakeError);
   });
 
-  it("fails a hybrid initiator that holds another computer's K", async () => {
-    const staticKey = generateStaticKeyPair();
-    const initiator = await initiatorFor(staticKey, pqKey(0x22).publicKey);
-    const message0 = await initiator.writeMessage(EMPTY);
-    const responder = await createResponderHandshakeForMessage(
-      staticKey,
-      K,
-      PROLOGUE,
-      message0,
-    );
+  it.each([
+    {
+      keyMismatch: "the initiator holds another computer's K",
+      heldK: pqKey(0x22).publicKey,
+      responderPq: K,
+      decapsulations: 0,
+    },
+    {
+      keyMismatch: "the responder cannot decapsulate for the K it advertises",
+      heldK: K.publicKey,
+      responderPq: {
+        publicKey: K.publicKey,
+        decapsulate: pqKey(0x22).decapsulate,
+      },
+      decapsulations: 1,
+    },
+  ])(
+    "fails the first message when $keyMismatch",
+    async ({ heldK, responderPq, decapsulations }) => {
+      const staticKey = generateStaticKeyPair();
+      const initiator = await initiatorFor(staticKey, heldK);
+      const message0 = await initiator.writeMessage(EMPTY);
+      const decapsulate = vi.fn(responderPq.decapsulate);
+      const responder = await createResponderHandshakeForMessage(
+        staticKey,
+        { publicKey: responderPq.publicKey, decapsulate },
+        PROLOGUE,
+        message0,
+      );
 
-    await expect(responder.readMessage(message0)).rejects.toBeInstanceOf(
-      NoiseDecryptError,
-    );
-  });
+      await expect(responder.readMessage(message0)).rejects.toBeInstanceOf(
+        NoiseDecryptError,
+      );
+      expect(decapsulate).toHaveBeenCalledTimes(decapsulations);
+    },
+  );
 });
