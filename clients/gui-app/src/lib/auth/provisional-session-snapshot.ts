@@ -144,10 +144,9 @@ export async function readProvisionalSessionSnapshot(
 
 /**
  * The user a saved snapshot holds for `expectedUserId`, or `null` when it
- * holds none this build accepts. Shared by the desktop's sealed identity
- * record (`desktop-identity-cache.ts`), which saves the same envelope.
+ * holds none this build accepts.
  */
-export function parseProvisionalSnapshot(
+function parseProvisionalSnapshot(
   raw: string,
   expectedUserId: string,
 ): AuthenticatedUser | null {
@@ -256,9 +255,7 @@ export async function writeProvisionalSessionSnapshot(
  * `user` cannot be said at the saved major: the caller then drops what it
  * holds rather than keep an older session's snapshot.
  */
-export function encodeProvisionalSnapshot(
-  user: AuthenticatedUser,
-): string | null {
+function encodeProvisionalSnapshot(user: AuthenticatedUser): string | null {
   const downgraded = downgradeRecordAcrossMajors(
     RECORD_REGISTRY,
     LATEST_RECORD_MAJOR,

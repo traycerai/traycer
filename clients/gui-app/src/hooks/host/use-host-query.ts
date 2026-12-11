@@ -708,7 +708,6 @@ export interface SettingsSaveFollow<
 > {
   readonly source: EnvironmentCloudSource | null;
   readonly follow: FollowSettingsSave<Registry, Method>;
-  readonly proposes: (response: ResponseOfMethod<Registry, Method>) => boolean;
   /** The caller's answer to a save the service took, in the host answer's shape. */
   readonly answerSaved: (
     saved: ServiceSaveAnswer<Registry, Method>,
@@ -904,7 +903,6 @@ function dispatchOnPress<
               await settings.follow.follow(params, client, settings.origin),
             ),
             send,
-            settings.follow.proposes,
             (saved) =>
               settings.follow.answerSaved({
                 request: params,

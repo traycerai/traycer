@@ -88,8 +88,7 @@ export async function setBrowserSavedLoginsEnabled(
  * `on-ready`, before anything is wrapped or unwrapped: lets `safeStorage` keep
  * a key on a Linux desktop with no keyring, as Chrome keeps its cookies there,
  * under a fixed key that obfuscates rather than encrypts (owner ruling "Save
- * like Chrome does"). Process-wide, and a no-op off Linux. The account caches
- * refuse that `basic_text` backend by name, so they still save nothing there.
+ * like Chrome does"). Process-wide, and a no-op off Linux.
  */
 export function acceptKeyringlessKeystore(): void {
   safeStorage.setUsePlainTextEncryption(true);

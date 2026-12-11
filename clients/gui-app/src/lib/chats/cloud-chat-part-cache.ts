@@ -2,13 +2,6 @@ import {
   InMemoryChatPartCache,
   type ChatPartCache,
 } from "@traycer-clients/shared/cloud-chat/part-cache";
-import {
-  CHAT_PART_BUCKET_PREFIX,
-  LEGACY_CHAT_PART_BUCKET,
-  type AccountCacheAuthority,
-  type AccountCacheLease,
-  type AccountCacheLeaseResult,
-} from "@traycer-clients/shared/auth/account-caches";
 
 /**
  * The renderer's content-addressed store for published chat parts.
@@ -26,28 +19,9 @@ import {
  *
  * ## One store for every viewer on the installation, deliberately
  *
- * Chat parts are chat CONTENT, so sharing a store across signed-in users looks
- * like a leak and is not one. A digest is unguessable and unlisted: the only
- * way to learn a part's address is to resolve a head the server authorized you
- * for, and the only way to read a cached entry is to know its address. A second
- * viewer who can name a digest is a viewer the server already let read that
- * chat. Partitioning per viewer would therefore buy no confidentiality and cost
- * the whole dedup - two accounts on one machine reading the same shared task
- * would hold two copies of every shard.
- *
- * What it does NOT survive is a deliberate sign-out: {@link clearChatPartCache}
- * exists for that, because "leave the account" reasonably means "leave the
- * content", and the cost of honoring it is a cold read next time.
- *
- * ## On the desktop, main decides
- *
- * A desktop window keeps each account's parts in a bucket named for the
- * account and its cache generation, and opens one only under a lease from main
- * ({@link startChatPartLeases}). A sign-out receipt or a Clear moves the
- * generation on: main revokes the lease, this window stops answering from the
- * bucket, waits for what it already started, and releases it. Only then does
- * main list the bucket as retired, and a window deletes it. A sign-out in this
- * window drops the adapter and leaves deletion to that receipt.
+ * A chat read resolves an authorized head before using the parts it names.
+ * The shared store lets accounts reuse identical parts for chats they can read.
+ * Sign-out attempts to remove the store; a failed deletion can leave it on disk.
  */
 
 /**
@@ -62,10 +36,6 @@ import {
 export interface ChatPartCacheStorage {
   open(name: string): Promise<ChatPartCacheStore>;
   delete(name: string): Promise<boolean>;
-}
-
-/** What the desktop sweep needs beyond the store: listing every bucket. */
-export interface ChatPartCacheDirectory extends ChatPartCacheStorage {
   keys(): Promise<readonly string[]>;
 }
 
@@ -79,7 +49,7 @@ export interface ChatPartCacheStore {
  * are simply abandoned under the old name and evicted as quota demands. It is
  * not a schema version: the entries have no schema, they are the bytes.
  */
-const PART_CACHE_NAME = LEGACY_CHAT_PART_BUCKET;
+const PART_CACHE_NAME = "traycer-chat-parts-v1";
 
 /**
  * The Cache API keys on requests, so a digest is spelled as a URL under a
@@ -167,7 +137,7 @@ export function resolveChatPartCache(
  * the clear has nothing to do.
  */
 export function browserChatPartCacheStorage():
-  | ChatPartCacheDirectory
+  | ChatPartCacheStorage
   | undefined {
   return typeof globalThis.caches === "undefined"
     ? undefined
@@ -184,52 +154,15 @@ export function browserChatPartCacheStorage():
  * nothing (see {@link clearChatPartCache}).
  */
 let activeCache: ChatPartCache | null = null;
-/** The desktop adapter for `activeAccountId`; unused elsewhere. */
-let activeAdapter: LeasedChatPartCache | null = null;
-let activeAccountId: string | null = null;
-let leasing: ChatPartLeasing | null = null;
 
-/**
- * The store for one read of `accountId`'s chat. Elsewhere every viewer shares
- * one store (see the header). On the desktop each account reads only its own
- * bucket, and each read is pinned to the lease current when it started: if
- * that lease ends before the read is done, the rest of the read neither
- * answers from the cache nor fills it, so bytes a read fetched before a Clear
- * never reach the bucket after it. A signed-out window keeps parts for the
- * session only.
- */
-export function activeChatPartCache(accountId: string | null): ChatPartCache {
-  if (leasing === null) {
-    activeCache =
-      activeCache ?? resolveChatPartCache(browserChatPartCacheStorage());
-    return activeCache;
-  }
-  if (activeAccountId !== accountId || activeCache === null) {
-    dropActiveCache();
-    activeAccountId = accountId;
-    if (accountId === null || leasing.storage === undefined) {
-      activeCache = new InMemoryChatPartCache();
-    } else {
-      activeAdapter = new LeasedChatPartCache(
-        leasing,
-        leasing.storage,
-        accountId,
-      );
-      activeCache = activeAdapter;
-    }
-  }
-  return activeAdapter === null ? activeCache : activeAdapter.view();
-}
-
-function dropActiveCache(): void {
-  activeAdapter?.end();
-  activeAdapter = null;
-  activeCache = null;
-  activeAccountId = null;
+export function activeChatPartCache(): ChatPartCache {
+  activeCache =
+    activeCache ?? resolveChatPartCache(browserChatPartCacheStorage());
+  return activeCache;
 }
 
 /**
- * Drops every cached part, and the adapter holding them.
+ * Drops the adapter and attempts to delete the cached parts.
  *
  * For sign-out. Deliberately a plain function rather than a method on the cache:
  * clearing is not something a reader ever does, and putting it on the interface
@@ -243,20 +176,14 @@ function dropActiveCache(): void {
  * is the in-memory fallback, which `CacheStorage` never knew about, so the clear
  * was a no-op over the very environment the fallback exists for.
  *
- * Dropping the singleton covers both: the next read builds a fresh adapter over
- * a fresh cache. Ordered first, so an account's bytes stop being reachable even
- * if the storage delete then fails.
- *
- * On the desktop it drops the adapter and its lease only: a sign-out's receipt
- * retires the account's buckets through main, and a window's own sign-out
- * without one (an outside switch, a dead credential) keeps them, as it keeps
- * the account's picks.
+ * Dropping the singleton covers both. The next read builds a fresh adapter;
+ * if deletion failed, it can reopen the existing cache.
  */
 export async function clearChatPartCache(
   storage: ChatPartCacheStorage | undefined,
 ): Promise<void> {
-  dropActiveCache();
-  if (leasing !== null || storage === undefined) return;
+  activeCache = null;
+  if (storage === undefined) return;
   try {
     await storage.delete(PART_CACHE_NAME);
   } catch {
@@ -264,312 +191,19 @@ export async function clearChatPartCache(
   }
 }
 
-/** The desktop's lease plumbing, shared by every adapter of this window. */
-interface ChatPartLeasing {
-  readonly authority: AccountCacheAuthority;
-  readonly storage: ChatPartCacheDirectory | undefined;
-  /**
-   * Leases main revoked before this window heard it grant them. Kept only
-   * while a chat-parts request is out: a revocation heard with none out is
-   * for a lease already heard, or not a chat-parts one.
-   */
-  readonly revokedEarly: Set<string>;
-  /** Chat-parts lease requests still out. */
-  requesting: number;
-  readonly adapters: Set<LeasedChatPartCache>;
-  /** A lease was released: buckets it named may now be retired. */
-  sweep(): void;
-}
-
-const SWEEP_RETRY_MS = [1_000, 5_000, 30_000] as const;
-
-/**
- * Puts this window's part reads under main's leases and keeps its buckets
- * swept. Answers the stop. `storage` is the window's `CacheStorage`, or
- * `undefined` without one: reads then keep parts for the session only.
- */
-export function startChatPartLeases(
-  authority: AccountCacheAuthority,
-  storage: ChatPartCacheDirectory | undefined,
-): () => void {
-  dropActiveCache();
-  let stopped = false;
-  let sweeping: Promise<void> | null = null;
-  let sweepAgain = false;
-  let cancelRetry: (() => void) | null = null;
-  let failures = 0;
-  const runSweep = async (directory: ChatPartCacheDirectory): Promise<void> => {
-    const names = (await directory.keys()).filter((name) =>
-      name.startsWith(CHAT_PART_BUCKET_PREFIX),
+/** Remove derived cache buckets left by staging builds. */
+export async function clearStagingChatPartCaches(
+  storage: ChatPartCacheStorage | undefined,
+): Promise<void> {
+  if (storage === undefined) return;
+  try {
+    const names = await storage.keys();
+    await Promise.allSettled(
+      names
+        .filter((name) => name.startsWith("traycer-chat-parts-v2:"))
+        .map((name) => storage.delete(name)),
     );
-    // Asked even with nothing listed: the first ask is how main learns this
-    // document replaced the one before it, whose open may still land.
-    for (const name of await authority.retiredBuckets(names)) {
-      await directory.delete(name);
-    }
-  };
-  const sweep = (): void => {
-    if (stopped || storage === undefined) return;
-    if (sweeping !== null) {
-      sweepAgain = true;
-      return;
-    }
-    cancelRetry?.();
-    cancelRetry = null;
-    sweeping = runSweep(storage).then(
-      () => {
-        failures = 0;
-      },
-      () => {
-        // A bucket main retired is still on disk. Main lists it again on the
-        // next sweep, here or at the next launch, until a delete succeeds.
-        const delay =
-          SWEEP_RETRY_MS[Math.min(failures, SWEEP_RETRY_MS.length - 1)];
-        failures += 1;
-        if (stopped) return;
-        const timer = setTimeout(sweep, delay);
-        cancelRetry = () => {
-          clearTimeout(timer);
-        };
-      },
-    );
-    void sweeping.finally(() => {
-      sweeping = null;
-      if (sweepAgain) {
-        sweepAgain = false;
-        sweep();
-      }
-    });
-  };
-  const current: ChatPartLeasing = {
-    authority,
-    storage,
-    revokedEarly: new Set(),
-    requesting: 0,
-    adapters: new Set(),
-    sweep,
-  };
-  leasing = current;
-  const stopRevoked = authority.onRevoked((leaseId) => {
-    let held = false;
-    for (const adapter of current.adapters) held ||= adapter.revoke(leaseId);
-    if (!held && current.requesting > 0) current.revokedEarly.add(leaseId);
-  });
-  const stopChanged = authority.onAuthorityChanged(() => {
-    for (const adapter of current.adapters) adapter.authorityChanged();
-    sweep();
-  });
-  sweep();
-  return () => {
-    stopped = true;
-    cancelRetry?.();
-    stopRevoked();
-    stopChanged();
-    dropActiveCache();
-    if (leasing === current) leasing = null;
-  };
-}
-
-/**
- * One account's parts on the desktop, read and written only under a live
- * lease. A revoked lease answers nothing from then on: a read that resolves
- * after it is a miss and a write is dropped. Once every operation started
- * under it has settled, the handle is forgotten and the lease released, so
- * nothing in this window can open its bucket again.
- */
-class LeasedChatPartCache implements ChatPartCache {
-  /** One read's face: every operation under the lease current when it began. */
-  view(): ChatPartCache {
-    const pinned = this.currentLease();
-    return {
-      get: (sha256) => this.getUnder(pinned, sha256),
-      put: (sha256, bytes) => this.putUnder(pinned, sha256, bytes),
-    };
-  }
-
-  get(sha256: string): Promise<Uint8Array | null> {
-    return this.getUnder(this.currentLease(), sha256);
-  }
-
-  put(sha256: string, bytes: Uint8Array): Promise<void> {
-    return this.putUnder(this.currentLease(), sha256, bytes);
-  }
-
-  private readonly leasing: ChatPartLeasing;
-  private readonly storage: ChatPartCacheStorage;
-  private readonly accountId: string;
-  private lease: AccountCacheLease | null = null;
-  private requesting: Promise<AccountCacheLease | null> | null = null;
-  /** Main held the last request; ask again only once something changes. */
-  private held = false;
-  private ended = false;
-  private opened: Promise<ChatPartCacheStore> | null = null;
-  /** Operations still running under each lease. */
-  private readonly running = new Map<string, number>();
-  private readonly releaseWhenIdle = new Set<string>();
-
-  constructor(
-    leasing: ChatPartLeasing,
-    storage: ChatPartCacheStorage,
-    accountId: string,
-  ) {
-    this.leasing = leasing;
-    this.storage = storage;
-    this.accountId = accountId;
-    leasing.adapters.add(this);
-  }
-
-  private async getUnder(
-    pinned: Promise<AccountCacheLease | null>,
-    sha256: string,
-  ): Promise<Uint8Array | null> {
-    const lease = await pinned;
-    if (lease === null || !this.holds(lease)) return null;
-    this.begin(lease);
-    try {
-      const hit = await (await this.store(lease)).match(requestFor(sha256));
-      if (hit === undefined || !this.holds(lease)) return null;
-      const bytes = new Uint8Array(await hit.arrayBuffer());
-      return this.holds(lease) ? bytes : null;
-    } catch {
-      this.forgetHandle(lease);
-      return null;
-    } finally {
-      this.settle(lease);
-    }
-  }
-
-  private async putUnder(
-    pinned: Promise<AccountCacheLease | null>,
-    sha256: string,
-    bytes: Uint8Array,
-  ): Promise<void> {
-    const lease = await pinned;
-    if (lease === null || !this.holds(lease)) return;
-    this.begin(lease);
-    try {
-      const body = new ArrayBuffer(bytes.byteLength);
-      new Uint8Array(body).set(bytes);
-      const store = await this.store(lease);
-      if (!this.holds(lease)) return;
-      await store.put(requestFor(sha256), new Response(body));
-    } catch {
-      this.forgetHandle(lease);
-    } finally {
-      this.settle(lease);
-    }
-  }
-
-  /** Main revoked `leaseId`; `true` when it was this adapter's. */
-  revoke(leaseId: string): boolean {
-    if (this.lease?.leaseId !== leaseId) return false;
-    this.retire(this.lease);
-    return true;
-  }
-
-  authorityChanged(): void {
-    this.held = false;
-  }
-
-  /** This window no longer reads this account here. */
-  end(): void {
-    this.ended = true;
-    this.leasing.adapters.delete(this);
-    if (this.lease !== null) this.retire(this.lease);
-  }
-
-  private holds(lease: AccountCacheLease): boolean {
-    return this.lease === lease;
-  }
-
-  private async currentLease(): Promise<AccountCacheLease | null> {
-    if (this.ended) return null;
-    if (this.lease !== null) return this.lease;
-    if (this.held) return null;
-    this.requesting ??= this.request().finally(() => {
-      this.requesting = null;
-    });
-    return this.requesting;
-  }
-
-  private async request(): Promise<AccountCacheLease | null> {
-    this.leasing.requesting += 1;
-    try {
-      return await this.requestOnce();
-    } finally {
-      this.leasing.requesting -= 1;
-      if (this.leasing.requesting === 0) this.leasing.revokedEarly.clear();
-    }
-  }
-
-  private async requestOnce(): Promise<AccountCacheLease | null> {
-    let result: AccountCacheLeaseResult;
-    try {
-      result = await this.leasing.authority.lease({
-        purpose: "chat-parts",
-        accountId: this.accountId,
-      });
-    } catch {
-      return null;
-    }
-    if (result.kind === "held") {
-      this.held = true;
-      return null;
-    }
-    const { lease } = result;
-    if (this.ended || this.leasing.revokedEarly.delete(lease.leaseId)) {
-      void this.release(lease);
-      return null;
-    }
-    this.lease = lease;
-    this.opened = null;
-    return lease;
-  }
-
-  private store(lease: AccountCacheLease): Promise<ChatPartCacheStore> {
-    if (!this.holds(lease))
-      return Promise.reject(new Error("chat part lease ended"));
-    if (lease.bucket === null)
-      return Promise.reject(new Error("not a chat part lease"));
-    this.opened ??= this.storage.open(lease.bucket);
-    return this.opened;
-  }
-
-  private forgetHandle(lease: AccountCacheLease): void {
-    if (this.holds(lease)) this.opened = null;
-  }
-
-  private begin(lease: AccountCacheLease): void {
-    this.running.set(lease.leaseId, (this.running.get(lease.leaseId) ?? 0) + 1);
-  }
-
-  private settle(lease: AccountCacheLease): void {
-    const left = (this.running.get(lease.leaseId) ?? 1) - 1;
-    if (left > 0) {
-      this.running.set(lease.leaseId, left);
-      return;
-    }
-    this.running.delete(lease.leaseId);
-    if (this.releaseWhenIdle.delete(lease.leaseId)) void this.release(lease);
-  }
-
-  private retire(lease: AccountCacheLease): void {
-    this.lease = null;
-    this.opened = null;
-    if (this.running.has(lease.leaseId)) {
-      this.releaseWhenIdle.add(lease.leaseId);
-      return;
-    }
-    void this.release(lease);
-  }
-
-  private async release(lease: AccountCacheLease): Promise<void> {
-    try {
-      await this.leasing.authority.release(lease.leaseId);
-    } catch {
-      // Main releases a closed window's leases itself.
-      return;
-    }
-    this.leasing.sweep();
+  } catch {
+    // A later launch can remove buckets the browser could not list.
   }
 }

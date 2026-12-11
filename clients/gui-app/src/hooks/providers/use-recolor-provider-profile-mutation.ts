@@ -1,4 +1,3 @@
-import { everyAnswerProposes } from "@/lib/environment/settings-save-follow";
 import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
@@ -86,7 +85,6 @@ export function useRecolorProviderProfileForClient(
           sentOn.getActiveHostId(),
           pressedOn,
         ),
-      proposes: everyAnswerProposes,
       answerSaved: ({ request, client: savedOn }) =>
         providerStateAnswer(
           savedOn,

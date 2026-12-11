@@ -49,7 +49,6 @@ import { isRateLimitCapableProvider } from "@/lib/rate-limit-providers";
 import { queryKeys } from "@/lib/query-keys";
 import {
   NO_NOTICES,
-  NO_REVIEW,
   PersonalPageContext,
 } from "@/components/settings/personal/personal-page-context";
 
@@ -952,7 +951,6 @@ async function mountInventoryConsumers(
                   hostId: HOST_ID,
                   client: harness.binding.hostClient,
                   notices: NO_NOTICES,
-                  review: NO_REVIEW,
                 }}
               >
                 <ProvidersSettingsPanel />

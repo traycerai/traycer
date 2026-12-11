@@ -63,6 +63,10 @@ class FakeCacheStorage implements ChatPartCacheStorage {
     this.deleted.push(name);
     return Promise.resolve(this.caches.delete(name));
   }
+
+  keys(): Promise<readonly string[]> {
+    return Promise.resolve([...this.caches.keys()]);
+  }
 }
 
 const DIGEST =
@@ -183,13 +187,13 @@ describe("clearing", () => {
     // `CacheStorage` never knew about that store. The Cache-API case fails the
     // same way for a different reason: `delete` unlinks a NAME, and an adapter
     // that already resolved its `Cache` keeps serving the deleted object.
-    const before = activeChatPartCache("user-1");
+    const before = activeChatPartCache();
     await before.put(DIGEST, new Uint8Array([1]));
     expect(await before.get(DIGEST)).toEqual(new Uint8Array([1]));
 
     await clearChatPartCache(undefined);
 
-    const after = activeChatPartCache("user-1");
+    const after = activeChatPartCache();
     expect(after).not.toBe(before);
     expect(await after.get(DIGEST)).toBeNull();
   });

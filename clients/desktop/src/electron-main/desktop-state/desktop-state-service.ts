@@ -699,7 +699,6 @@ export class DesktopStateService {
   private readonly accountFences = new Map<string, string>();
   private readonly rendererReceipts = new Map<string, string>();
   private readonly retirementLifetimeListeners = new Set<() => void>();
-  private readonly cacheAuthorityListeners = new Set<() => void>();
   private accountEvidenceRead = false;
   private accountEvidenceUnavailable = false;
   private accountReadAttempt = 0;
@@ -2068,7 +2067,6 @@ export class DesktopStateService {
       if (queued !== -1) this.scopedDeletes.splice(queued, 1);
       this.releaseAccountFence(deletion);
     }
-    this.announceCacheAuthority();
     for (const resolve of this.clearProofWaiters.splice(0)) resolve(revision);
   }
 
@@ -2227,62 +2225,6 @@ export class DesktopStateService {
 
   private announceRetirementLifetime(): void {
     for (const listener of this.retirementLifetimeListeners) listener();
-    this.announceCacheAuthority();
-  }
-
-  /**
-   * The generation an account's caches are kept in now: past both its own
-   * retirement cutoff and the last Clear's, so either one ends what was kept
-   * before it. `null` while that is not proven on disk: the ledger is unread,
-   * blocked or its rename unsynced, the account's WAL evidence is unread, or a
-   * retirement of the account is queued. A cache granted a generation the
-   * ledger could still lose to a power cut could come back after it.
-   */
-  accountCacheGeneration(accountId: string): number | null {
-    const choice = this.accountChoiceRetirementCutoff(accountId);
-    if (choice === null || this.ledger.syncOwed !== null) return null;
-    return Math.max(this.ledger.cutoffs.clearCutoff, choice);
-  }
-
-  /**
-   * The newest cache generation the ledger has issued and proven on disk, or
-   * `null` while it is unread, blocked or its rename unsynced. Every Clear or
-   * account retirement issues the next one, so no account's
-   * {@link accountCacheGeneration} moves to a value at or below what this
-   * answered before.
-   */
-  issuedAccountCacheGeneration(): number | null {
-    if (!this.loadDone || this.ledger.blocked || this.ledger.syncOwed !== null)
-      return null;
-    return this.ledger.cutoffs.clearGeneration;
-  }
-
-  /**
-   * Every cache generation of `hash` below this one is retired, as proven on
-   * disk; `null` while nothing is proven. Unread WAL evidence can only raise
-   * the floor, so it holds no deletion back.
-   */
-  provenAccountCacheFloor(hash: string): number | null {
-    if (!this.loadDone || this.ledger.blocked || this.ledger.syncOwed !== null)
-      return null;
-    const { clearCutoff, accountChoiceCutoffs, accountRetirements } =
-      this.ledger.cutoffs;
-    return Math.max(
-      clearCutoff,
-      accountChoiceCutoffs.get(hash) ?? (accountRetirements.has(hash) ? 1 : 0),
-    );
-  }
-
-  /** Hear every change to what {@link accountCacheGeneration} or the floor may answer. */
-  onCacheAuthorityChanged(listener: () => void): () => void {
-    this.cacheAuthorityListeners.add(listener);
-    return () => {
-      this.cacheAuthorityListeners.delete(listener);
-    };
-  }
-
-  private announceCacheAuthority(): void {
-    for (const listener of [...this.cacheAuthorityListeners]) listener();
   }
 
   stagingCutoffs(): StagingCutoffs | null {
@@ -4497,7 +4439,6 @@ export class DesktopStateService {
       this.ledger.syncOwed = keys;
       this.scheduleRetry(this.ledger, () => this.flushLedger());
     }
-    this.announceCacheAuthority();
   }
 
   private noteLedgerSynced(keys: readonly string[]): void {
@@ -4534,7 +4475,6 @@ export class DesktopStateService {
       this.ledger.syncOwed = null;
       const clearProven = this.unprovenClear !== null;
       this.noteLedgerSynced(keys);
-      this.announceCacheAuthority();
       // The Clear's own turn could not do its proven work before its proof.
       if (clearProven) {
         this.clearWork.relistOwed = true;

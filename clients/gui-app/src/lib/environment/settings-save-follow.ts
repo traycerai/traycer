@@ -11,11 +11,8 @@ export interface ServiceSave {
 }
 
 export type PendingSettingsSave =
-  | {
-      readonly kind: "send";
-      readonly answered: () => void;
-      readonly failed: () => void;
-    }
+  /** Sent to the computer as it is. */
+  | { readonly kind: "send" }
   /** Ends as an aborted request, which no notice reports. */
   | { readonly kind: "abandoned"; readonly method: string }
   /**
@@ -30,15 +27,10 @@ export type PendingSettingsSave =
   /** Sent nowhere, neither to the service nor to the computer: it ends as `error`. */
   | { readonly kind: "refused"; readonly error: Error };
 
-/**
- * An answer that proposes nothing settles the save as not proposed, so nothing
- * is applied. A save the service took answers as `answerSaved` says, in the
- * shape the host's own answer has.
- */
+/** A save the service took answers as `answerSaved` says, in the shape the host's own answer has. */
 export async function sendFollowedSave<T>(
   pending: PendingSettingsSave,
   send: () => Promise<T>,
-  proposes: (answer: T) => boolean,
   answerSaved: (saved: ServiceSave) => Promise<T>,
 ): Promise<T> {
   if (pending.kind === "abandoned") {
@@ -51,20 +43,7 @@ export async function sendFollowedSave<T>(
   }
   if (pending.kind === "refused") throw pending.error;
   if (pending.kind === "service") return answerSaved(await pending.write());
-  let answer: T;
-  try {
-    answer = await send();
-  } catch (cause) {
-    pending.failed();
-    throw cause;
-  }
-  if (proposes(answer)) pending.answered();
-  else pending.failed();
-  return answer;
-}
-
-export function everyAnswerProposes(): boolean {
-  return true;
+  return send();
 }
 
 /**

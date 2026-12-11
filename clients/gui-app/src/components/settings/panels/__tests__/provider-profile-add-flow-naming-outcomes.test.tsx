@@ -388,8 +388,9 @@ describe("Add a profile around one sign-in", () => {
     ).toEqual(["Personal"]);
     expect(auth.requests).toEqual([]);
     expect(methodCount(harness.messenger.calls, "environment.status")).toBe(0);
+    // The save scope reads the computer's binding once on mount, as it does under the app.
     expect(methodCount(harness.messenger.calls, "environment.host.read")).toBe(
-      0,
+      1,
     );
   });
 
@@ -515,8 +516,9 @@ describe("Add a profile around one sign-in", () => {
     ).toEqual(["Personal"]);
     expect(auth.requests).toEqual([]);
     expect(methodCount(harness.messenger.calls, "environment.status")).toBe(0);
+    // The save scope reads the computer's binding once on mount, as it does under the app.
     expect(methodCount(harness.messenger.calls, "environment.host.read")).toBe(
-      0,
+      1,
     );
   });
 });
