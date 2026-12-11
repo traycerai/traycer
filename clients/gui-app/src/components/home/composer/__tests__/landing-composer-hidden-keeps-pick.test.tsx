@@ -247,6 +247,7 @@ vi.mock(
 vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
   useLandingComposerActions: () => ({
     resolveOwnerForCreate: (owner: LandingOwnerTeam | null) => owner,
+    admitIntroDraft: () => null,
     submit: host.submit,
     startTaskOnStagedSandbox: host.startTask,
     placementAdmitsTask: () => true,
@@ -493,6 +494,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     clear: host.clearEditor,
     setContent: () => undefined,
     syncContent: () => undefined,
+    projectHostDraft: () => true,
     resetContent: () => undefined,
     insertFileAttachment: () => false,
     settleFileAttachment: () => false,

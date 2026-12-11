@@ -63,14 +63,16 @@ export const DEFAULT_LAYOUT_SNAPSHOT: LayoutSnapshot = {
  * - 8: this store's shape, written only by builds before a release, with
  *   File Tree on by default.
  * - 9: this shape, whose shipped defaults differ for a NEW install: the tabs
- *   at the left edge, the task sidebar on the right with Browsers stacked on
- *   Simulators, Git Diff stacked on Pull Requests and File Tree off, and the
- *   side strip listing agents — with `usageProviders` persisted in schema
- *   enum order (`opencode` ahead of `antigravity`). Every earlier version
- *   reads what its record does not say against the EARLIER defaults, so an
- *   install that exists keeps the layout it had. File Tree is a value, read
- *   through the record's delta, so no earlier record can leave it out: each is
- *   given it as shown.
+ *   at the left edge, the task panel beside them on the left with Browsers
+ *   stacked on Simulators, Git Diff stacked on Pull Requests and File Tree
+ *   off, and the side strip listing agents, with `usageProviders` persisted
+ *   in schema enum order (`opencode` ahead of `antigravity`). Every earlier
+ *   version reads what its record does not say against the EARLIER defaults,
+ *   so an install that exists keeps the layout it had. File Tree is a value,
+ *   read through the record's delta, so no earlier record can leave it out:
+ *   each is given it as shown. The arrangement is written whole, so a
+ *   version-9 record from while the panel shipped on the right keeps the
+ *   right.
  * - 10: current shape; upgrades v7–v9 records whose persisted `usageProviders`
  *   matches the former schema-order default to `USAGE_PROVIDER_IDS` while
  *   preserving genuine custom provider orders.

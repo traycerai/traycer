@@ -31,6 +31,7 @@ import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/share
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { LandingTerminalHost } from "@/components/home/terminal-panel/landing-terminal-host";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
+import { NewTaskActionHost } from "@/components/task-bots/new-conversation-actions-host";
 import { TopLevelSurfaceActivationProvider } from "@/components/layout/top-level-surface-activation-provider";
 import { TopLevelTabHost } from "@/components/layout/top-level-tab-host";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -70,7 +71,9 @@ import "@/index.css";
  * Start Page through the draft tab module, and its composer builds its editor
  * and takes focus through the app shell's primary focus coordinator.
  * `TabNavigationRouteBridge` marks the controller hydrated, as the root route
- * does once a window is admitted.
+ * does once a window is admitted. `NewTaskActionHost`, which the app shell
+ * mounts once, publishes where a new task starts: the shortcut goes through
+ * `startNewTask`, which waits for it, so a window without it opens nothing.
  *
  * The page exposes `window.__newDraftShortcut`: the focused draft surface, a
  * surface's editor text and the creates the composer sends (`epic.create`,
@@ -230,6 +233,10 @@ export function OwnershipAnswer(props: {
 
 interface NewDraftShortcutApi {
   readonly activeSurface: () => string | null;
+  /** What the active draft is marked as: `task`, `factory`, or `null` unmarked. */
+  readonly activeDraftIntro: () => string | null;
+  /** Closes the active draft, which keeps its text, so the next New task opens a fresh one. */
+  readonly closeActiveDraft: () => void;
   readonly editorText: (surface: string) => string | null;
   /** Ownership reads in flight (`?ownership=held`). */
   readonly heldOwnershipReads: () => number;
@@ -252,6 +259,18 @@ window.__newDraftShortcut = {
       '[data-surface-kind="draft"][data-focused="true"]',
     );
     return surface?.getAttribute("data-surface-ref") ?? null;
+  },
+  activeDraftIntro: () => {
+    const { activeDraftId, drafts } = useLandingDraftStore.getState();
+    return (
+      drafts.find((draft) => draft.id === activeDraftId)?.intro?.kind ?? null
+    );
+  },
+  closeActiveDraft: () => {
+    const { activeDraftId } = useLandingDraftStore.getState();
+    if (activeDraftId !== null) {
+      useLandingDraftStore.getState().closeDraft(activeDraftId);
+    }
   },
   editorText: (surface) => {
     const editor = document.querySelector(
@@ -304,11 +323,7 @@ function seedStartPage(): string {
 }
 
 const firstDraftId = seedStartPage();
-useSettingsStore.setState({
-  uiFontSize: 16,
-  showGreeting: true,
-  showRecentHistory: true,
-});
+useSettingsStore.setState({ uiFontSize: 16 });
 
 const SIGN_IN_TOKEN = "new-draft-shortcut-token";
 const baseUser = createAuthenticatedUserFixture(undefined);
@@ -390,6 +405,7 @@ function buildRouter() {
                   <WindowsBridgeContext.Provider value={windowsBridgeValue}>
                     <SignedIn>
                       <TabNavigationRouteBridge />
+                      <NewTaskActionHost />
                       <OwnershipAnswer>
                         <AppSurface />
                       </OwnershipAnswer>

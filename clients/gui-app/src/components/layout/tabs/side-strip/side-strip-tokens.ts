@@ -121,6 +121,8 @@ export const SIDE_TAB_TITLE_CLASS = "text-[0.8125rem] leading-4";
 export const SIDE_TAB_TRAILING_CLASS = "min-w-5 h-5";
 export const SIDE_TAB_ACTIVE_CLASS = "bg-foreground/8";
 export const SIDE_TAB_HOVER_CLASS = "hover:bg-foreground/5";
+/** A row whose hover card is open keeps its hover fill while the pointer is on the card. */
+export const SIDE_TAB_CARD_OPEN_CLASS = "bg-foreground/5";
 export const SIDE_TAB_SESSION_ACTIVE_CLASS = "bg-warning-foreground";
 /**
  * The per-tab colour accent (owner ruling, fix/layout-regression-and-improvements):
@@ -242,6 +244,23 @@ export const PIP_FILL: Readonly<Record<MeterPip, string>> = {
  */
 export const STRIP_AGENT_GROUP_CLASS =
   "flex flex-col ms-2 border-s border-foreground/15 dark:border-border/70";
+/**
+ * An environment's rows under its heading in the task list: a 1px guide 14px
+ * in, from the heading down to the last row, in the agent tree's guide
+ * colours, and the rows 5px past it, 4px clear of the next heading. The rows,
+ * their fills and the drop line sit inside the indent, clear of the guide.
+ */
+export const TASK_LIST_ENVIRONMENT_ROWS_CLASS =
+  "mb-1 flex flex-col gap-0.5 ms-3.5 border-s border-foreground/15 ps-1.25 dark:border-border/70";
+/**
+ * A task row is a container, so the selected row's state words can give way
+ * to its title: under 12.5rem, where the title would keep fewer than about 12
+ * characters beside the full words, an idle line drops its word and keeps its
+ * time.
+ */
+export const TASK_ROW_CONTAINER_CLASS = "@container/task-row";
+export const TASK_ROW_STATE_WORD_CLASS =
+  "hidden @min-[12.5rem]/task-row:inline";
 /**
  * A nested agent row: 26px tall, 12px text, muted at rest, with the strip's
  * own hover tint. The 8px start padding sets the agent's glyph just inside the

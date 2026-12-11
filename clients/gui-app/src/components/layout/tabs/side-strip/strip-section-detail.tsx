@@ -30,7 +30,7 @@ export function NeedsYouDetail(props: {
   const text =
     row.agentTitle === null
       ? verb
-      : `${verb} · ${displayTitle(row.agentTitle, "agent")}`;
+      : `${verb} · ${displayTitle(row.agentTitle, row.agentTitleKind)}`;
   return (
     <span
       data-testid="side-tab-section-detail"
@@ -66,7 +66,7 @@ export function PairNeedsYouDetail(props: {
     NEEDS_YOU_VERB[first.reason],
     ...(first.agentTitle === null
       ? []
-      : [displayTitle(first.agentTitle, "agent")]),
+      : [displayTitle(first.agentTitle, first.agentTitleKind)]),
   ];
   return (
     <span

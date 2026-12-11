@@ -310,10 +310,23 @@ vi.mock("@/components/epic-canvas/renderers/tile-render", async () => {
 });
 
 // A bound Epic session, so the published wake has something real to reach.
-const epicHandleMock = vi.hoisted(() => ({
-  hostId: "host-A",
-  wakeTransport: vi.fn(),
-}));
+const epicHandleMock = vi.hoisted(() => {
+  // An empty task store: a tab's name and a chat's sentences read the chat's
+  // kind from it, and this suite holds no chat there.
+  const state = {
+    chats: { allIds: [], byId: {} },
+    artifacts: { allIds: [], byId: {} },
+    deletedArtifacts: { allIds: [], byId: {} },
+  };
+  return {
+    hostId: "host-A",
+    wakeTransport: vi.fn(),
+    store: {
+      getState: () => state,
+      subscribe: () => () => undefined,
+    },
+  };
+});
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
   useMaybeOpenEpicHandle: () => epicHandleMock,

@@ -19,7 +19,7 @@ const GIT_HOST_RETRY_TIMEOUT_MS = 10_000;
  * was pinned to it.
  *
  * It exists because the branch that produced this screen used to render
- * `NoGitWorktrees`, which says "Add folders to the agent to get started".
+ * `NoGitWorktrees`, which says "Add a folder to see changes".
  * That is the right nudge for a host that answered and has no git folders,
  * and the wrong one for a host that never answered: it names a remedy on the
  * wrong machine, and it is indistinguishable from the genuinely-empty case, so

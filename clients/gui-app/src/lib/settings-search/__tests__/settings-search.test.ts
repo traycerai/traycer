@@ -363,7 +363,7 @@ describe("settings search", () => {
     expect(searchSettings("Effect strength", DESKTOP)[0].entry).toMatchObject({
       section: "appearance",
       kind: "group",
-      label: "Start page",
+      label: "Wallpaper",
       anchor: "appearance-start-page",
     });
   });
@@ -456,7 +456,6 @@ describe("settings search", () => {
 
       expect(launchesFor("minimap", NARROW_BROWSER)).toContain("minimap");
       for (const label of [
-        "Tab overflow",
         "Readings on agent rows",
         "Reading width",
         "Status bar on small screens",
@@ -492,12 +491,23 @@ describe("settings search", () => {
         "Voice input",
         "Prevent sleep while running",
         "Customize layout",
-        "Tab overflow",
         "Readings on agent rows",
         "Reading width",
       ]) {
         expect(labelsFor(label, DESKTOP), label).toContain(label);
         expect(labelsFor(label, MOBILE), label).not.toContain(label);
+      }
+    });
+
+    it("offers Tab overflow in no shell, as the form draws its row in none", () => {
+      for (const context of [
+        DESKTOP,
+        { ...DESKTOP, phoneLayout: true },
+        MOBILE,
+      ]) {
+        expect(labelsFor("Tab overflow", context)).not.toContain(
+          "Tab overflow",
+        );
       }
     });
 

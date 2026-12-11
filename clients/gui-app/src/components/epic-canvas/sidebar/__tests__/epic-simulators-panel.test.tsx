@@ -587,13 +587,13 @@ describe("Mobile simulators panel", () => {
     });
   });
 
-  it("says Mobile simulators in tasks aren't available yet when the catalog is not ready", async () => {
+  it("says opened simulators don't show in the list when the catalog is not ready", async () => {
     host_.catalog = { kind: "not-ready" };
     renderPanel(vi.fn());
 
     expect(
       (await screen.findByTestId("simulator-list-not-ready")).textContent,
-    ).toBe("Mobile simulators in tasks aren't available yet.");
+    ).toBe("Simulators you open don't show in this list yet.");
     expect(screen.queryByTestId("simulator-list-empty-state")).toBeNull();
   });
 

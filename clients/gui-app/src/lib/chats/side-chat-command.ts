@@ -1,5 +1,7 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { chatNoun } from "@/lib/display-title";
 
 import type { LocalSlashCommand } from "@/lib/composer/types";
 import {
@@ -140,8 +142,9 @@ function dropLeadingBreak(
   return inlines;
 }
 
-const SIDE_CHAT_COMMAND_DESCRIPTION =
-  "Ask a side question in a forked copy of this agent, without interrupting it";
+function sideChatCommandDescription(chatKind: ChatTitleKind): string {
+  return `Ask a side question in a forked copy of this ${chatNoun(chatKind)}, without interrupting it`;
+}
 
 /**
  * The picker rows for the two names. Local to the composer - the host has no
@@ -151,21 +154,23 @@ const SIDE_CHAT_COMMAND_DESCRIPTION =
  */
 export function sideChatSlashCommands(
   harnessId: GuiHarnessId,
+  chatKind: ChatTitleKind,
 ): ReadonlyArray<LocalSlashCommand> {
+  const description = sideChatCommandDescription(chatKind);
   return SIDE_CHAT_COMMAND_NAMES.map((name): LocalSlashCommand => ({
     source: "local",
     harnessId,
     name,
     description:
       name === "btw"
-        ? SIDE_CHAT_COMMAND_DESCRIPTION
-        : `Same as /btw - ${SIDE_CHAT_COMMAND_DESCRIPTION.charAt(0).toLowerCase()}${SIDE_CHAT_COMMAND_DESCRIPTION.slice(1)}`,
+        ? description
+        : `Same as /btw - ${description.charAt(0).toLowerCase()}${description.slice(1)}`,
     argumentHint: "<question>",
     kind: "slash-command",
     metadata: {},
     preview: {
       kind: "text",
-      primary: `${SIDE_CHAT_COMMAND_DESCRIPTION} <question>`,
+      primary: `${description} <question>`,
       secondary: null,
       mono: false,
     },

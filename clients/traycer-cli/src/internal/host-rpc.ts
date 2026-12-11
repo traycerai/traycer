@@ -1700,6 +1700,21 @@ function mapHostRpcError(err: HostRpcError): CliError {
       exitCode: 1,
     });
   }
+  // A person's message refused by the chat it was sent to: an agent's chat,
+  // or one its host is still updating or could not check. The host's
+  // sentence says which; it is the person's answer, not a CLI defect.
+  if (
+    err.code === "AGENT_CHAT_READ_ONLY" ||
+    err.code === "CHAT_BEING_UPDATED" ||
+    err.code === "CHAT_NOT_CHECKED"
+  ) {
+    return cliError({
+      code: CLI_ERROR_CODES.CHAT_READ_ONLY,
+      message: `traycer: ${err.message}`,
+      details: null,
+      exitCode: 1,
+    });
+  }
   if (err.code === "E_ROLE_FORBIDDEN") {
     return cliError({
       code: CLI_ERROR_CODES.ROLE_FORBIDDEN,

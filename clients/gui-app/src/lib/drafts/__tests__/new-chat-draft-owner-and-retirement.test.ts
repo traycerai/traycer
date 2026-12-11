@@ -1,5 +1,5 @@
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
 import type { DraftComposerPortable } from "@traycer/protocol/persistence/draft/schemas";
@@ -15,6 +15,7 @@ import {
 } from "@/lib/drafts/draft-mirror-coordinator";
 import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import {
+  NEW_CONVERSATION_DRAFTS_KEY,
   applyNewChatHostDocument,
   newChatDraftRememberSynced,
   useNewConversationModalStore,
@@ -517,5 +518,56 @@ describe("new-chat account provenance follows this window's own acknowledgement"
     expect(patch.hostRevision).toBe(ACK_REVISION);
     expect(patch.content).toBeNull();
     expect(patch.settings?.profileId).toBeNull();
+  });
+});
+
+describe("new-chat caret reconciliation", () => {
+  it("applies revision-zero cloud provenance without losing the caret or known revision", () => {
+    const content = typed("from the host");
+    useNewConversationModalStore.getState().setContent(EPIC_ID, content);
+    useNewConversationModalStore
+      .getState()
+      .setSettings(EPIC_ID, LIVE_CLAUDE_SETTINGS);
+    const draftId = currentDraftId();
+    applyNewChatHostDocument(
+      frozenHostDocument(draftId, ACK_REVISION, FROZEN_CLAUDE_SETTINGS),
+    );
+    useNewConversationModalStore
+      .getState()
+      .setAccountFollowsDefault(EPIC_ID, true);
+    const acknowledged = patchForEpic();
+    if (acknowledged === undefined) throw new Error("expected a patch");
+    newChatDraftRememberSynced(draftId, ACK_REVISION, acknowledged.generation);
+    useNewConversationModalStore
+      .getState()
+      .setSelection(EPIC_ID, { from: 3, to: 3 });
+
+    const incoming = {
+      ...frozenHostDocument(draftId, 0, FROZEN_CLAUDE_SETTINGS),
+      lastTouchedAt: 200,
+    };
+    expect(applyNewChatHostDocument(incoming)).toBe(true);
+
+    const patch = patchForEpic();
+    if (patch === undefined) throw new Error("expected a patch");
+    expect(patch.selection).toEqual({ from: 3, to: 3 });
+    expect(Object.hasOwn(patch, "accountFollowsDefault")).toBe(false);
+    expect(patch.hostRevision).toBe(ACK_REVISION);
+  });
+
+  it("does not persist an unchanged selection through the local storage consumer", () => {
+    useNewConversationModalStore.getState().setContent(EPIC_ID, typed("body"));
+    useNewConversationModalStore
+      .getState()
+      .setSelection(EPIC_ID, { from: 3, to: 3 });
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+
+    useNewConversationModalStore
+      .getState()
+      .setSelection(EPIC_ID, { from: 3, to: 3 });
+
+    expect(
+      setItem.mock.calls.filter(([key]) => key === NEW_CONVERSATION_DRAFTS_KEY),
+    ).toHaveLength(0);
   });
 });

@@ -254,6 +254,8 @@ import {
   worktreeStagingKeyString,
   type WorktreeStagingKey,
 } from "@/stores/worktree/worktree-intent-staging-store";
+import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
+import { chatNoun } from "@/lib/display-title";
 // Runtime import, and cycle-free: `setup-card-rows` reaches
 // `setup-card-segment` only through `import type`, which is erased, and nothing
 // in its graph imports this store back.
@@ -333,8 +335,11 @@ import type {
 import {
   CHAT_EXPECTATION_MISMATCH_CODE,
   CHAT_EXPECTATION_UNCONFIRMED_CODE,
+  CHAT_SET_ASIDE_CODE,
   QUEUE_STEER_RESTART_UNCONFIRMED_CODE,
+  type ChatPersonWriteRefusal,
 } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
 import type {
   WorktreeBinding,
   WorktreeIntent,
@@ -605,6 +610,27 @@ type ChatSnapshotFrame = Omit<
 type ChatWindowedSnapshotFrame = Parameters<
   ChatStreamCallbacks["onWindowedSnapshot"]
 >[0];
+
+/**
+ * A chat's own host's answer to a person's write: the kind it has committed
+ * (`null`: none) and its refusal (`null`: it takes the write).
+ */
+export interface ChatPersonWriteAnswer {
+  readonly chatKind: ChatKind | null;
+  readonly refusal: ChatPersonWriteRefusal | null;
+}
+
+/** The answer a snapshot states, `null` when it states none. */
+function personWriteOf(snapshot: {
+  readonly chatKind?: ChatKind | null;
+  readonly personWriteRefusal?: ChatPersonWriteRefusal | null;
+}): ChatPersonWriteAnswer | null {
+  if (snapshot.personWriteRefusal === undefined) return null;
+  return {
+    chatKind: snapshot.chatKind ?? null,
+    refusal: snapshot.personWriteRefusal,
+  };
+}
 /**
  * The windowed snapshot fields a LATER frame can supersede.
  *
@@ -899,6 +925,12 @@ export interface PendingChatAction {
   readonly interviewBlockId: string | null;
   /** Immutable retry identity; null for all non-delivery-retry actions. */
   readonly interviewDeliveryRetry: InterviewDeliveryRetryIdentity | null;
+  /**
+   * For `approvalDecision`, the approval it decides; absent for every other
+   * action. While the decision is in flight or accepted, the approval takes no
+   * second one (`existingApprovalActionId`).
+   */
+  readonly approvalId?: string;
   readonly messageId: string | null;
   readonly restore: ChatSendRestore | null;
   /**
@@ -1130,6 +1162,8 @@ export interface AcceptedChatAction {
   // non-interview action.
   readonly interviewBlockId: string | null;
   readonly interviewDeliveryRetry: InterviewDeliveryRetryIdentity | null;
+  /** See {@link PendingChatAction.approvalId}. */
+  readonly approvalId?: string;
   readonly messageId: string | null;
   readonly acceptedAt: number;
   /** Original Enter time, retained across acknowledgement. */
@@ -1877,6 +1911,16 @@ export interface ChatSessionState {
    * cannot grow into something the chat-windows accountant needs to see.
    */
   readonly portForwards: ReadonlyArray<ChatPortForward>;
+  /**
+   * What the chat's own host answers a person's write (`chat.subscribe@1.52`),
+   * from its snapshot and each `personWriteChanged`. A snapshot's answer lands
+   * in the same notification as the transcript it was stated beside, on its
+   * fold or its deferral; a held snapshot's later fold leaves it as the
+   * latest `personWriteChanged` set it. `null` while that host has not said: a
+   * host below `1.52`, a copy another serves, or a value that could not be
+   * read. A reader takes `null` as unknown, never as open.
+   */
+  readonly personWrite: ChatPersonWriteAnswer | null;
   /**
    * In-flight per-item background stops, keyed by `taskId` → the
    * `clientActionId` of the stop frame that was sent. An entry exists from the
@@ -3841,6 +3885,10 @@ export function createChatSessionStoreWithNotificationDependencies(
   options: ChatSessionStoreOptions,
   notificationDependencies: ChatSessionNotificationDependencies,
 ): ChatSessionStoreHandle {
+  // What this chat is called in the sentences the store writes ("the bot
+  // closed"), read when each is written: its task's panel names it then.
+  const chatNounNow = (): string =>
+    chatNoun(chatTitleKindForTask(options.epicId, options.chatId));
   let sendTimingEnabled = false;
   try {
     sendTimingEnabled = localStorage.getItem("traycer:send-timing") === "1";
@@ -7791,7 +7839,8 @@ export function createChatSessionStoreWithNotificationDependencies(
         // it and later recover it.
         applyAuthoritativeSnapshot(
           frame,
-          null,
+          // The host's answer to a person's write lands with the transcript.
+          { personWrite: personWriteOf(frame.snapshot) },
           latestAssistantAuthFailureTurnKey(frame.snapshot.chat.messages),
         );
         commitLegacyTranscriptBudget();
@@ -7836,6 +7885,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       applyAuthoritativeSnapshot(
         frame,
         {
+          personWrite: personWriteOf(frame.snapshot),
           transcriptWindow: emptyTranscriptWindow(),
           transcriptDerived: null,
           // The rest of the windowed line's aux state, back to its initial
@@ -8079,6 +8129,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // exactly the prompt this handoff exists to save. One mechanism,
         // stated where it lives: the map holds what still needs stashing.
         lastCopies: Object.values(state.lastCopyPrompts),
+        chatNoun: chatNounNow(),
         // An edit to a queued prompt still in custody: not handed back, and
         // not yet answered for both frames, so this store is the only holder
         // of the submission.
@@ -9169,6 +9220,19 @@ export function createChatSessionStoreWithNotificationDependencies(
         : {};
     }
 
+    /**
+     * Whether a close is said where it happens, so no notification repeats
+     * it: a pool index close, or a chat its host set aside, whose card says
+     * so with Report.
+     */
+    function closeExplainsItself(reason: StreamCloseReason | null): boolean {
+      return (
+        poolIndexCloseCode(reason) !== null ||
+        (reason?.kind === "fatalError" &&
+          reason.details.code === CHAT_SET_ASIDE_CODE)
+      );
+    }
+
     function poolIndexCloseCode(
       reason: StreamCloseReason | null,
     ): string | null {
@@ -9226,6 +9290,17 @@ export function createChatSessionStoreWithNotificationDependencies(
         // host has no reason to send.
         set({ heldUpdates: frame.heldUpdates });
         advanceDeferredSnapshotAux(() => ({ heldUpdates: frame.heldUpdates }));
+      },
+      onPersonWriteChanged: (frame) => {
+        if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
+          return;
+        }
+        set({
+          personWrite: {
+            chatKind: frame.chatKind,
+            refusal: frame.personWriteRefusal,
+          },
+        });
       },
       onPortForwardsChanged: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
@@ -9443,6 +9518,9 @@ export function createChatSessionStoreWithNotificationDependencies(
         // renderer suppression of a real row.
         applyOrDeferWindowedSnapshot(frame, window, {
           transcriptWindow: window,
+          // The chat's own host's answer to a person's write lands with the
+          // transcript it was stated beside, in the same notification.
+          personWrite: personWriteOf(frame.snapshot),
           ...poolSnapshotProof(snapshotAccepted),
           transcriptDerived: frame.snapshot.derived,
           accumulatedFileChangeCount: frame.snapshot.accumulatedFileChangeCount,
@@ -11399,6 +11477,9 @@ export function createChatSessionStoreWithNotificationDependencies(
         (options.openedByAddress === true &&
           reason.kind === "fatalError" &&
           ADDRESS_OPEN_REFUSAL_CODES.has(reason.details.code));
+      // The set-aside card says why too (`closeExplainsItself`).
+      const closeHasOwnSurface = (reason: StreamCloseReason): boolean =>
+        fatalCloseHasOwnSurface(reason) || closeExplainsItself(reason);
       const recordPoolExpectationClose = (event: ChatStreamStatus): void => {
         if (
           storeReady &&
@@ -11437,7 +11518,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             attempt.mayNotify &&
             !get().poolChatIdentityMismatch &&
             options.fatalCloseNotification !== "silent" &&
-            !fatalCloseHasOwnSurface(reason)
+            !closeHasOwnSurface(reason)
           ) {
             notificationDependencies.appLocalNotifications
               .getState()
@@ -11481,6 +11562,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         onWorktreeStateChanged: guarded(callbacks.onWorktreeStateChanged),
         onManagedCommandsChanged: guarded(callbacks.onManagedCommandsChanged),
         onHeldUpdatesChanged: guarded(callbacks.onHeldUpdatesChanged),
+        onPersonWriteChanged: guarded(callbacks.onPersonWriteChanged),
         onPortForwardsChanged: guarded(callbacks.onPortForwardsChanged),
         onThinkingTokens: guarded(callbacks.onThinkingTokens),
         // Guarded like every frame above rather than passed through: whatever
@@ -11782,6 +11864,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       managedCommands: [],
       heldUpdates: [],
       portForwards: [],
+      personWrite: null,
       fallbackChoiceLease: null,
       confirmedManualFallbackAction: null,
       unattendedFallbackOutcome: null,
@@ -13128,6 +13211,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         });
       },
       approvalDecision: (approvalId, decision) => {
+        // One decision per approval: a second click, or Deny after Allow
+        // once, sends nothing while the first is in flight or accepted.
+        const existing = existingApprovalActionId(get(), approvalId);
+        if (existing !== null) return existing;
         const clientActionId = uuidv4();
         const frame: ChatOwnerActionFrame = {
           kind: "approvalDecision",
@@ -13142,7 +13229,10 @@ export function createChatSessionStoreWithNotificationDependencies(
           set,
           get,
           frame,
-          pending: basicPending(clientActionId, "approvalDecision"),
+          pending: {
+            ...basicPending(clientActionId, "approvalDecision"),
+            approvalId,
+          },
           pendingUserMessage: null,
         });
       },
@@ -13657,7 +13747,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // A recovery has exactly one terminal outcome. Anything still
         // recovering at teardown takes the hand-back one, now.
         abandonAllHashOnlyRecoveries(
-          "The agent closed before the image could be re-attached.",
+          `The ${chatNounNow()} closed before the image could be re-attached.`,
         );
         // DURABLE HANDOFF, after the abandonment above has put every recovery
         // into a restoration or a notice.
@@ -14187,11 +14277,11 @@ function requestedChangesClause(
  * for what else the submission carried, and sending it again would duplicate a
  * prompt the host already holds.
  */
-function queueEditHandoffReason(record: QueueEditRecord): string {
+function queueEditHandoffReason(record: QueueEditRecord, noun: string): string {
   if (record.edit === "accepted") {
-    return `Text saved; settings/steering were not confirmed before the agent closed${requestedChangesClause(record.requestedChanges)}. It is already saved on the queued message, so do not send it again.`;
+    return `Text saved; settings/steering were not confirmed before the ${noun} closed${requestedChangesClause(record.requestedChanges)}. It is already saved on the queued message, so do not send it again.`;
   }
-  return `The agent closed before the host confirmed your edit to a queued message. It may still have been saved - check the queued message before sending this again.${deadSendAccountClauses(queueEditFoldersAccount(record.worktreeIntent), false)}`;
+  return `The ${noun} closed before the host confirmed your edit to a queued message. It may still have been saved - check the queued message before sending this again.${deadSendAccountClauses(queueEditFoldersAccount(record.worktreeIntent), false)}`;
 }
 
 /**
@@ -15110,6 +15200,19 @@ function releasePendingWorktreeIntentDisplayByMessageId(
   };
 }
 
+// The client action id of an in-flight or accepted decision for
+// `approvalId`, or null: the one decision that approval takes.
+function existingApprovalActionId(
+  state: ChatSessionState,
+  approvalId: string,
+): string | null {
+  const action = [
+    ...Object.values(state.pendingActions),
+    ...Object.values(state.acceptedActions),
+  ].find((candidate) => candidate.approvalId === approvalId);
+  return action?.clientActionId ?? null;
+}
+
 // The client action id of an in-flight (pending) or accepted-but-unresolved
 // interview action for `blockId`, or null. Used both to refuse a duplicate
 // dispatch and to derive the UI busy gate for that block's card.
@@ -15526,9 +15629,12 @@ function unrecordedPromptSources(sources: {
   readonly lastCopies: ReadonlyArray<UnrecoverableSendPrompt>;
   readonly queueEdits: ReadonlyArray<QueueEditRecord>;
   readonly accountForRetry: (action: PendingChatAction) => string;
+  /** What the chat is called: "bot", "thread" or "agent". */
+  readonly chatNoun: string;
 }): ReadonlyArray<UnrecordedPrompt> {
   const { restoration, actions, lastCopies, queueEdits, accountForRetry } =
     sources;
+  const noun = sources.chatNoun;
   const byAction = new Map<string, UnrecordedPrompt>();
   if (restoration !== null) {
     byAction.set(restoration.clientActionId, {
@@ -15552,7 +15658,7 @@ function unrecordedPromptSources(sources: {
       // Nothing composed an account for an in-flight retry, so one is built
       // here from the action's own frozen values - every staged entry, its
       // branch and its worktree ref, not just a primary workspace path.
-      reason: `The agent closed before the host confirmed this message.${accountForRetry(action)}`,
+      reason: `The ${noun} closed before the host confirmed this message.${accountForRetry(action)}`,
       reasonIsRemovedProfile: false,
     });
   }
@@ -15565,7 +15671,7 @@ function unrecordedPromptSources(sources: {
     byAction.set(record.editActionId, {
       clientActionId: record.editActionId,
       ...record.restore,
-      reason: queueEditHandoffReason(record),
+      reason: queueEditHandoffReason(record, noun),
       // The app's own sentence; it carries no computer reason.
       reasonIsRemovedProfile: false,
     });

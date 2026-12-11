@@ -91,6 +91,7 @@ function createSource(
     discardUnsyncedEdits: () => {},
     requestFreshSnapshot: () => {},
     retryMigration: () => {},
+    retryChatMigration: () => {},
     retryWriteCommand: () => {},
     discardWriteCommand: () => {},
     enqueueWriteCommand: () => null,
@@ -397,6 +398,7 @@ describe("commands.apply", () => {
         discardUnsyncedEdits: record("discardUnsyncedEdits"),
         requestFreshSnapshot: record("requestFreshSnapshot"),
         retryMigration: record("retryMigration"),
+        retryChatMigration: record("retryChatMigration"),
         retryWriteCommand: record("retryWriteCommand"),
         discardWriteCommand: record("discardWriteCommand"),
       }),
@@ -437,6 +439,7 @@ describe("commands.apply", () => {
     ports.commands.apply({ kind: "discard-unsynced-edits", payload: {} });
     ports.commands.apply({ kind: "request-fresh-snapshot", payload: {} });
     ports.commands.apply({ kind: "retry-migration", payload: {} });
+    ports.commands.apply({ kind: "retry-chat-migration", payload: {} });
     ports.commands.apply({
       kind: "retry-write-command",
       payload: { commandId: "cmd-1" },
@@ -458,6 +461,7 @@ describe("commands.apply", () => {
       "discardUnsyncedEdits()",
       "requestFreshSnapshot()",
       "retryMigration()",
+      "retryChatMigration()",
       'retryWriteCommand("cmd-1")',
       'discardWriteCommand("cmd-2")',
       "detachTransport()",

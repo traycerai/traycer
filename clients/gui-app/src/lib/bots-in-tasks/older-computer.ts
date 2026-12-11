@@ -1,0 +1,138 @@
+import { useMemo, useSyncExternalStore } from "react";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
+import {
+  hostLabelAtSentenceStart,
+  hostNameFromLabel,
+} from "@/lib/host/host-name";
+import { getEpicSessionHostId } from "@/lib/registries/epic-session-registry";
+import {
+  getNegotiatedHostMethods,
+  subscribeNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { chatNoun } from "@/lib/display-title";
+
+/**
+ * A call every host on the 2.0 line serves, as part of a complete handshake:
+ * the record listing this app reads a task's chats with. A host far newer
+ * than this app answers with the frozen status-only floor alone
+ * (`status-only-floor.ts`), which does not have it; a host not connected yet
+ * has no answer at all. Only calls are negotiated at a connection: a stream,
+ * such as the status lane, is negotiated when it opens, so no stream name
+ * can stand for a complete handshake.
+ */
+const FULL_HANDSHAKE_METHOD = "epic.listChatRecords";
+
+/** Served by a host that labels its chats (`epic.retryChatMigration`). */
+const CHAT_LABELS_METHOD = "epic.retryChatMigration";
+
+/**
+ * Whether `hostId`'s last complete handshake in this app run showed a Traycer
+ * that does not label its chats: an older one. `false` while nothing is known
+ * of it, or when what is known is not a complete handshake.
+ */
+export function hostRunsOlderTraycer(hostId: string): boolean {
+  const methods = getNegotiatedHostMethods(hostId);
+  return (
+    methods !== null &&
+    methods.has(FULL_HANDSHAKE_METHOD) &&
+    !methods.has(CHAT_LABELS_METHOD)
+  );
+}
+
+/** {@link hostRunsOlderTraycer}, as the host's handshakes change it. */
+export function useHostRunsOlderTraycer(hostId: string): boolean {
+  return useSyncExternalStore(subscribeNegotiatedManifests, () =>
+    hostRunsOlderTraycer(hostId),
+  );
+}
+
+/** Which of `hostIds` run an older Traycer, as their handshakes change it. */
+export function useOlderTraycerHostIds(
+  hostIds: ReadonlyArray<string>,
+): ReadonlySet<string> {
+  const older = useSyncExternalStore(subscribeNegotiatedManifests, () =>
+    hostIds.filter((hostId) => hostRunsOlderTraycer(hostId)).join("\n"),
+  );
+  return useMemo(
+    () => new Set(older.length === 0 ? [] : older.split("\n")),
+    [older],
+  );
+}
+
+/**
+ * What a task whose own computer runs an older Traycer says, at its top and
+ * when a chat would be started there: nothing can be typed into it from here.
+ */
+export const OLDER_TASK_COMPUTER_NOTICE =
+  "This task's computer runs an older Traycer. Update Traycer there to work in this task from here.";
+
+/**
+ * What a create aimed at a computer that runs an older Traycer says when that
+ * computer is not the task's own, or there is no task yet: it names it.
+ */
+export function olderComputerCreateNotice(computerName: string): string {
+  return `${computerName} runs an older Traycer. Update Traycer there to use it from here.`;
+}
+
+/**
+ * Why nothing is started on `hostId` from here, or `null` when it may be: it
+ * runs an older Traycer. `epicId` is the task the chat would join, `null` for
+ * a new task. The task's own computer is said for the whole task.
+ */
+export function olderComputerCreateRefusal(
+  epicId: string | null,
+  hostId: string,
+): string | null {
+  if (!hostRunsOlderTraycer(hostId)) return null;
+  if (epicId !== null && getEpicSessionHostId(epicId) === hostId)
+    return OLDER_TASK_COMPUTER_NOTICE;
+  const label = readHostDirectoryEntry(hostId)?.label ?? null;
+  return olderComputerCreateNotice(
+    hostLabelAtSentenceStart(hostNameFromLabel(label, hostId)),
+  );
+}
+
+/**
+ * A chat this app would not start on a computer that runs an older Traycer.
+ * Raised before anything is sent, so nothing was created; its message is the
+ * sentence to show.
+ */
+export class OlderComputerError extends HostRpcError {
+  constructor(message: string) {
+    super({
+      code: "RPC_ERROR",
+      message,
+      requestId: "client-preflight",
+      method: "epic.createChat",
+      fatalDetails: null,
+    });
+    this.name = "OlderComputerError";
+  }
+}
+
+/**
+ * Throws {@link OlderComputerError} for a chat to be started on `hostId` in
+ * the task `epicId` while that host runs an older Traycer: nothing is started
+ * there from here until it updates. Every `epic.createChat` this app sends
+ * calls it first.
+ */
+export function refuseChatOnOlderComputer(
+  epicId: string,
+  hostId: string,
+): void {
+  const refusal = olderComputerCreateRefusal(epicId, hostId);
+  if (refusal !== null) throw new OlderComputerError(refusal);
+}
+
+/**
+ * What a chat on such a host says in place of its message box, naming it by
+ * its kind ("This bot is on…").
+ */
+export function olderComputerNotice(
+  computerName: string | null,
+  chatKind: ChatTitleKind,
+): string {
+  return `This ${chatNoun(chatKind)} is on ${computerName ?? "another computer"}, which runs an older Traycer. Update Traycer there to use it from here.`;
+}

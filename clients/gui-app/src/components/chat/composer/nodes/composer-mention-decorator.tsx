@@ -1,4 +1,5 @@
 import {
+  Bot,
   CircleDot,
   Folder,
   FolderGit2,
@@ -22,7 +23,6 @@ import {
   EpicArtifactIcon,
   StaticEpicNodeIcon,
 } from "@/components/epic-canvas/epic-node-tab-icon";
-import { NamedBotAvatar } from "@/components/bots/bot-avatars";
 import { cn } from "@/lib/utils";
 import {
   composerInlineChipClassNames,
@@ -79,7 +79,9 @@ function DecoratorIcon({
     );
   }
   if (mention.contextType === "bot") {
-    return <NamedBotAvatar botId={mention.botId ?? mention.epicId} size="xs" />;
+    return (
+      <Bot className={cn(className, "text-muted-foreground")} aria-hidden />
+    );
   }
   if (mention.contextType === "github_pull_request") {
     return (

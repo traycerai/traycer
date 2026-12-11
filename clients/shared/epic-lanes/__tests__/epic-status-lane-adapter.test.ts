@@ -385,7 +385,7 @@ describe("createEpicStatusLaneAdapter - the false-clean dirty guard", () => {
 // ─── Snapshot emission order ────────────────────────────────────────────────
 
 describe("createEpicStatusLaneAdapter - snapshot emission order", () => {
-  it("the snapshot BOUNDARY first, then permission-changed, cloud-sync-status, dirty, migration, epic-deleted", () => {
+  it("the snapshot BOUNDARY first, then permission-changed, cloud-sync-status, dirty, migration, epic-deleted, chat-migration-snapshot", () => {
     const { factory, latest } = createFakeStreamClientFactory();
     const adapter = createEpicStatusLaneAdapter(
       createSources(factory, undefined),
@@ -428,6 +428,9 @@ describe("createEpicStatusLaneAdapter - snapshot emission order", () => {
       "aggregate-dirty",
       "migration",
       "epic-deleted",
+      // Last: it empties the chat migration's result, which the restatement
+      // after the snapshot sets again.
+      "chat-migration-snapshot",
     ]);
   });
 });
@@ -891,6 +894,7 @@ describe("createEpicStatusLaneAdapter - security-epoch replacement lands before 
       "emit:control-snapshot-complete",
       "emit:permission-changed",
       "emit:cloud-sync-status",
+      "emit:chat-migration-snapshot",
       // The second snapshot: the replacement request FIRST...
       "requestReplacement:security-epoch-changed",
       // ...and only then the snapshot's own emits. `requestReplacement` is
@@ -904,6 +908,7 @@ describe("createEpicStatusLaneAdapter - security-epoch replacement lands before 
       "emit:control-snapshot-complete",
       "emit:permission-changed",
       "emit:cloud-sync-status",
+      "emit:chat-migration-snapshot",
     ]);
   });
 
@@ -936,6 +941,7 @@ describe("createEpicStatusLaneAdapter - security-epoch replacement lands before 
       "emit:control-snapshot-complete",
       "emit:permission-changed",
       "emit:cloud-sync-status",
+      "emit:chat-migration-snapshot",
       // The request FIRST...
       "requestReplacement:security-epoch-changed",
       // ...and the role only after it. Reversed - which is how this path

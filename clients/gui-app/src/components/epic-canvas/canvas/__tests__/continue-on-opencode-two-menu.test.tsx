@@ -17,6 +17,12 @@ import {
   ContextMenuContent,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import { HostRpcError } from "@traycer/protocol/host-transport/remote/rpc-types";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import {
+  openStoreForTest,
+  type OpenedStoreForTest,
+} from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { ContinueOnOpencodeTwoTabMenu } from "@/components/epic-canvas/canvas/continue-on-opencode-two-menu";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useEpicCreateChatForHostClient } from "@/hooks/epic/use-epic-chat-mutations";
@@ -37,7 +43,13 @@ const hoisted = vi.hoisted(() => ({
     major: number;
     minor: number;
   } | null,
+  toast: vi.fn(),
 }));
+
+vi.mock("sonner", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("sonner")>();
+  return { ...actual, toast: Object.assign(hoisted.toast, actual.toast) };
+});
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => ({
@@ -351,6 +363,142 @@ describe("ContinueOnOpencodeTwoTabMenu", () => {
     await waitFor(() => {
       expect(queryClient.isMutating({ mutationKey: ["epic.createChat"] })).toBe(
         0,
+      );
+    });
+  });
+});
+
+describe("ContinueOnOpencodeTwoTabMenu names the chat by its kind when there is no reply to continue from", () => {
+  const tasks: OpenedStoreForTest[] = [];
+
+  beforeEach(() => {
+    queryClient = new QueryClient();
+    hoisted.createChatVersion = { major: 1, minor: 3 };
+    hoisted.setSelectionVersion = { major: 2, minor: 2 };
+    hoisted.toast.mockClear();
+  });
+  afterEach(() => {
+    cleanup();
+    hoisted.request.mockReset();
+    registry.disposeAll();
+    for (const task of tasks.splice(0)) task.dispose();
+  });
+
+  function taskWith(
+    row: {
+      readonly chatKind?: "thread";
+      readonly parentId: string | null;
+    } | null,
+  ): OpenedStoreForTest {
+    const task = openStoreForTest({
+      epicId: "epic-1",
+      userId: null,
+      factories: {
+        streamClientFactory: () => ({
+          applyUpdate: () => undefined,
+          awareness: () => undefined,
+          applyArtifactRoomUpdate: () => undefined,
+          artifactRoomAwareness: () => undefined,
+          retryMigration: () => undefined,
+          close: () => undefined,
+        }),
+        laneSelection: null,
+      },
+      writeCommand: null,
+    });
+    tasks.push(task);
+    const rows =
+      row === null
+        ? []
+        : [
+            {
+              id: "chat-1",
+              title: "",
+              createdAt: 0,
+              updatedAt: 0,
+              userId: null,
+              ownedByViewer: true,
+              hostId: "host-1",
+              isTitleEditedByUser: false,
+              docResident: false,
+              pendingMove: false,
+              archivedAt: null,
+              settings: null,
+              ...row,
+            },
+            {
+              id: "parent",
+              title: "",
+              parentId: null,
+              createdAt: 0,
+              updatedAt: 0,
+              userId: null,
+              ownedByViewer: true,
+              hostId: "host-1",
+              isTitleEditedByUser: false,
+              docResident: false,
+              pendingMove: false,
+              archivedAt: null,
+              settings: null,
+            },
+          ];
+    task.store.setState({
+      chats: {
+        allIds: rows.map((chat) => chat.id),
+        byId: Object.fromEntries(rows.map((chat) => [chat.id, chat])),
+      },
+    });
+    return task;
+  }
+
+  async function pickWithNoCheckpoint(task: OpenedStoreForTest): Promise<void> {
+    hoisted.request.mockRejectedValue(
+      new HostRpcError({
+        code: "E_FORK_CHECKPOINT_UNAVAILABLE",
+        message: "no checkpoint",
+        requestId: "req-1",
+        method: "epic.createChat",
+        fatalDetails: null,
+      }),
+    );
+    openSession({ opencodeLine: 1 });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <EpicSessionContext.Provider value={task}>
+          <ContextMenu>
+            <ContextMenuTrigger>
+              <span data-testid="tab">tab</span>
+            </ContextMenuTrigger>
+            <ContextMenuContent>
+              <ContinueOnOpencodeTwoTabMenu
+                epicId="epic-1"
+                chatId="chat-1"
+                hostId="host-1"
+                tabId="tab-1"
+              />
+            </ContextMenuContent>
+          </ContextMenu>
+        </EpicSessionContext.Provider>
+      </QueryClientProvider>,
+    );
+    fireEvent.contextMenu(screen.getByTestId("tab"));
+    await screen.findByRole("menu");
+    fireEvent.click(screen.getByText("Continue on OpenCode 2"));
+    await waitFor(() => {
+      expect(hoisted.request).toHaveBeenCalledTimes(1);
+    });
+  }
+
+  it.each([
+    ["a bot", { parentId: null }, "bot"],
+    ["a thread", { parentId: null, chatKind: "thread" }, "thread"],
+    ["an agent", { parentId: "parent" }, "agent"],
+    ["a chat the task does not hold", null, "agent"],
+  ] as const)("says it of %s as %s", async (_label, row, noun) => {
+    await pickWithNoCheckpoint(taskWith(row));
+    await waitFor(() => {
+      expect(hoisted.toast).toHaveBeenCalledWith(
+        `This ${noun} has no reply to continue from yet. Try again after it answers.`,
       );
     });
   });

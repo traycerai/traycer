@@ -1,6 +1,7 @@
 import {
   createChatRequestSchemaV14,
   createChatRequestSchemaV15,
+  createChatRequestSchemaV16,
   createEpicRequestSchemaV14,
   createEpicRequestSchemaV15,
   updateChatRunSettingsRequestSchemaV12,
@@ -87,6 +88,7 @@ import {
   getTaskContextsRequestSchema,
   getTaskContextsResponseSchema,
   getTaskContextsResponseSchemaPre14,
+  getTaskContextsResponseSchemaPre15,
   getTaskContextsResponseSchemaPre12,
   getTaskContextsResponseSchemaV10,
   getTaskContextsResponseSchemaPre13,
@@ -97,6 +99,7 @@ import {
   listTasksRequestSchemaV11,
   listTasksRequestSchemaPre13,
   listTasksResponseSchema,
+  listTasksResponseSchemaPre111,
   listTasksResponseSchemaPre18,
   listTasksResponseSchemaPre19,
   listTasksResponseSchemaV10,
@@ -192,6 +195,10 @@ import {
   setCloudChatVisibilityResponseSchema,
 } from "@traycer/protocol/host/epic/cloud-chat";
 import {
+  LIST_CLOUD_CHATS_KIND_MINOR,
+  listCloudChatsResponseV13Schema,
+} from "@traycer/protocol/host/epic/cloud-chat-kind";
+import {
   listChatPublicationTargetsRequestSchema,
   listChatPublicationTargetsResponseSchema,
 } from "@traycer/protocol/host/epic/chat-publication-identity";
@@ -207,6 +214,7 @@ import {
   listChatRecordsRequestV13Schema,
   listChatRecordsResponseV17Schema,
   listChatRecordsResponseV18Schema,
+  listChatRecordsResponseV110Schema,
   getChatRunSettingsRequestSchema,
   getChatRunSettingsResponseSchema,
   getChatRunSettingsResponseSchemaV10,
@@ -217,6 +225,16 @@ import {
   getChatRunSettingsBatchResponseSchema,
   getChatRunSettingsBatchResponseSchemaV10,
 } from "@traycer/protocol/host/epic/chat-records";
+import {
+  setChatAppearanceRequestSchema,
+  setChatAppearanceResponseSchema,
+} from "@traycer/protocol/host/epic/chat-appearance";
+import {
+  getChatMemoryRequestSchema,
+  getChatMemoryResponseSchema,
+  setChatMemoryRequestSchema,
+  setChatMemoryResponseSchema,
+} from "@traycer/protocol/host/epic/chat-memory";
 import {
   readChatAttachmentRequestSchema,
   readChatAttachmentRequestSchemaPre11,
@@ -478,7 +496,7 @@ export const epicListTasksV19 = defineRpcContract({
   method: "epic.listTasks",
   schemaVersion: { major: 1, minor: 9 } as const,
   requestSchema: listTasksRequestSchemaPre110,
-  responseSchema: listTasksResponseSchema,
+  responseSchema: listTasksResponseSchemaPre111,
 });
 
 export const epicListTasksUpgradeV18ToV19 = defineUpgradePath<
@@ -498,7 +516,7 @@ export const epicListTasksV110 = defineRpcContract({
   method: "epic.listTasks",
   schemaVersion: { major: 1, minor: 10 } as const,
   requestSchema: listTasksRequestSchema,
-  responseSchema: listTasksResponseSchema,
+  responseSchema: listTasksResponseSchemaPre111,
 });
 
 export const epicListTasksUpgradeV19ToV110 = defineUpgradePath<
@@ -507,6 +525,23 @@ export const epicListTasksUpgradeV19ToV110 = defineUpgradePath<
 >({
   from: epicListTasksV19.schemaVersion,
   to: epicListTasksV110.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const epicListTasksV111 = defineRpcContract({
+  method: "epic.listTasks",
+  schemaVersion: { major: 1, minor: 11 } as const,
+  requestSchema: listTasksRequestSchema,
+  responseSchema: listTasksResponseSchema,
+});
+
+export const epicListTasksUpgradeV110ToV111 = defineUpgradePath<
+  typeof epicListTasksV110,
+  typeof epicListTasksV111
+>({
+  from: epicListTasksV110.schemaVersion,
+  to: epicListTasksV111.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
@@ -660,7 +695,7 @@ export const epicGetTaskContextsV14 = defineRpcContract({
   method: "epic.getTaskContexts",
   schemaVersion: { major: 1, minor: 4 } as const,
   requestSchema: getTaskContextsRequestSchema,
-  responseSchema: getTaskContextsResponseSchema,
+  responseSchema: getTaskContextsResponseSchemaPre15,
 });
 
 export const epicGetTaskContextsUpgradeV13ToV14 = defineUpgradePath<
@@ -669,6 +704,25 @@ export const epicGetTaskContextsUpgradeV13ToV14 = defineUpgradePath<
 >({
   from: epicGetTaskContextsV13.schemaVersion,
   to: epicGetTaskContextsV14.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+// `@1.5` adds a sibling map of each found task's kind and look; a negotiated
+// older peer strips it.
+export const epicGetTaskContextsV15 = defineRpcContract({
+  method: "epic.getTaskContexts",
+  schemaVersion: { major: 1, minor: 5 } as const,
+  requestSchema: getTaskContextsRequestSchema,
+  responseSchema: getTaskContextsResponseSchema,
+});
+
+export const epicGetTaskContextsUpgradeV14ToV15 = defineUpgradePath<
+  typeof epicGetTaskContextsV14,
+  typeof epicGetTaskContextsV15
+>({
+  from: epicGetTaskContextsV14.schemaVersion,
+  to: epicGetTaskContextsV15.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
@@ -1824,6 +1878,27 @@ export const epicListCloudChatsUpgradeV11ToV12 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
+// Each row states what the chat is (`chatKind`, `threadOf`), so the task panel
+// can list a teammate's bots and threads by kind. Unreleased: see the renumber
+// note at `LIST_CLOUD_CHATS_KIND_MINOR`.
+export const epicListCloudChatsV13 = defineRpcContract({
+  method: "epic.listCloudChats",
+  schemaVersion: { major: 1, minor: LIST_CLOUD_CHATS_KIND_MINOR } as const,
+  requestSchema: listCloudChatsRequestSchema,
+  responseSchema: listCloudChatsResponseV13Schema,
+});
+
+/** A 1.2 row is a 1.3 row that states no kind. */
+export const epicListCloudChatsUpgradeV12ToV13 = defineUpgradePath<
+  typeof epicListCloudChatsV12,
+  typeof epicListCloudChatsV13
+>({
+  from: epicListCloudChatsV12.schemaVersion,
+  to: epicListCloudChatsV13.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 export const epicListCloudChatsUpgradeV10ToV11 = defineUpgradePath<
   typeof epicListCloudChatsV10,
   typeof epicListCloudChatsV11
@@ -2035,6 +2110,54 @@ export const epicListChatRecordsUpgradeV17ToV18 = defineUpgradePath<
           ...response,
           chats: response.chats.map((row) => ({ ...row, publicId: null })),
         },
+});
+
+// `@1.10` says on each row what the chat is as a bot: its appearance, the bot
+// it is a thread of, and its kind. Request unchanged from `@1.3`; every added
+// row key is optional, which a `@1.9` peer's schema strips.
+export const epicListChatRecordsV110 = defineRpcContract({
+  method: "epic.listChatRecords",
+  schemaVersion: { major: 1, minor: 10 } as const,
+  requestSchema: listChatRecordsRequestV13Schema,
+  responseSchema: listChatRecordsResponseV110Schema,
+});
+
+/** A `@1.9` host's rows carry no bot facts, and absent is the honest answer for it. */
+export const epicListChatRecordsUpgradeV19ToV110 = defineUpgradePath<
+  typeof epicListChatRecordsV19,
+  typeof epicListChatRecordsV110
+>({
+  from: epicListChatRecordsV19.schemaVersion,
+  to: epicListChatRecordsV110.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+// Sets one chat's appearance (`chat-appearance.ts`). Optional and off the
+// released floor: a host that predates it answers `E_HOST_UNSUPPORTED` and
+// the caller keeps the appearance it derives from the chat's id.
+export const epicSetChatAppearanceV10 = defineRpcContract({
+  method: "epic.setChatAppearance",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: setChatAppearanceRequestSchema,
+  responseSchema: setChatAppearanceResponseSchema,
+});
+
+// Reads and replaces one chat's memory text (`chat-memory.ts`). Optional and
+// off the released floor: a host that predates them answers
+// `E_HOST_UNSUPPORTED` and the caller shows no memory.
+export const epicGetChatMemoryV10 = defineRpcContract({
+  method: "epic.getChatMemory",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: getChatMemoryRequestSchema,
+  responseSchema: getChatMemoryResponseSchema,
+});
+
+export const epicSetChatMemoryV10 = defineRpcContract({
+  method: "epic.setChatMemory",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: setChatMemoryRequestSchema,
+  responseSchema: setChatMemoryResponseSchema,
 });
 
 // Brings an evicted chat's records back onto its host before a message is
@@ -2670,6 +2793,28 @@ export const epicCreateChatUpgradeV14ToV15 = defineUpgradePath<
   from: epicCreateChatV14.schemaVersion,
   to: epicCreateChatV15.schemaVersion,
   upgradeRequest: (request) => createChatRequestSchemaV15.parse(request),
+  upgradeResponse: (response) => response,
+});
+
+/**
+ * `@1.6`: `thread` opens the new chat as a thread of a bot chat in the same
+ * task. The upgrade parses through the `@1.6` schema; a `@1.5` caller never
+ * sends the key, which the host reads as a plain chat. The response is
+ * unchanged.
+ */
+export const epicCreateChatV16 = defineRpcContract({
+  method: "epic.createChat",
+  schemaVersion: { major: 1, minor: 6 } as const,
+  requestSchema: createChatRequestSchemaV16,
+  responseSchema: createChatResponseSchemaV12,
+});
+export const epicCreateChatUpgradeV15ToV16 = defineUpgradePath<
+  typeof epicCreateChatV15,
+  typeof epicCreateChatV16
+>({
+  from: epicCreateChatV15.schemaVersion,
+  to: epicCreateChatV16.schemaVersion,
+  upgradeRequest: (request) => createChatRequestSchemaV16.parse(request),
   upgradeResponse: (response) => response,
 });
 export const epicUpdateChatRunSettingsV12 = defineRpcContract({

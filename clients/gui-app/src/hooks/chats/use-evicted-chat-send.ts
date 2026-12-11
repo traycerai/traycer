@@ -65,7 +65,11 @@ export interface EvictedChatSend {
   readonly refuse: () => void;
 }
 
-function parkedSend(
+/**
+ * A message parked for a chat its host dropped the records of: what was sent,
+ * and the pending row it is drawn as until the host's session takes it.
+ */
+export function parkedSend(
   input: ChatComposerSubmitInput,
   sender: UserMessageSender,
   onOriginSignIn: () => boolean,
@@ -87,6 +91,30 @@ function parkedSend(
       restoreWorktreeIntent: null,
     },
   };
+}
+
+/**
+ * The pending rows a chat tile draws: the session's own, then the parked
+ * messages this sign-in sent, each read as any send on its way. A parked
+ * message from another sign-in, or another sender, is not drawn.
+ */
+export function pendingRowsWithParked(
+  pending: readonly PendingUserMessage[],
+  parked: readonly ParkedEvictedSend[] | undefined,
+  viewerUserId: string | undefined,
+): readonly PendingUserMessage[] {
+  if (parked === undefined || parked.length === 0) return pending;
+  return [
+    ...pending,
+    ...parked
+      .filter(
+        (send) =>
+          send.onOriginSignIn() &&
+          send.row.sender.type === "user" &&
+          send.row.sender.userId === viewerUserId,
+      )
+      .map((send) => send.row),
+  ];
 }
 
 function imageRootsHolder(send: ParkedEvictedSend): string {

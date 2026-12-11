@@ -11,25 +11,9 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock, MockInstance } from "vitest";
 import { useState, type ReactNode } from "react";
-import {
-  drawsRobotGlyph,
-  mascotPathsAt,
-  renderedMascotPaths,
-} from "@/components/bots/__tests__/mascot-drawing";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import { deriveA2AReceivedCollapsibleKey } from "@/components/chat/chat-collapsible-key";
-import type { AgentMessagePeer } from "@traycer/protocol/host/agent/message-peer";
-import { ChatContainerContext } from "@/components/chat/chat-container-context";
-import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
-import {
-  EMPTY_DIRECTORY_STATE,
-  ONE_TEAM_MAIN_BOT_DIRECTORY,
-  TEAM_MAIN_BOT_ID,
-  TWO_MAIN_BOTS_DIRECTORY,
-} from "@/lib/home-bots/__tests__/standalone-bots-fixtures";
-import type { StandaloneBotsDirectory } from "@/lib/home-bots/standalone-bot-name";
-import { useStandaloneBotsStore } from "@/stores/bots/standalone-bots-store";
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
 import {
   useComposerDropScope,
@@ -39,9 +23,13 @@ import { CHAT_TIMELINE_SCROLLER_MOVED_EVENT } from "@/components/chat/chat-timel
 import type { SetupWorkspaceState } from "@/components/chat/segments/setup-card-segment";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { createStore } from "zustand/vanilla";
+import {
+  CourierChatScopeContext,
+  type CourierChatScope,
+} from "@/components/courier/courier-chat-scope";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import type { TabNavigationIntent } from "@/lib/tab-navigation/intents";
-import { useBotTabLandingStore } from "@/stores/bots/bot-tab-landing-store";
-import { useTracySurfaceStore } from "@/stores/bots/tracy-surface-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
   buildComposerClipboardHtml,
@@ -79,6 +67,7 @@ import { resetLandingImageBudgetReservationsForTesting } from "@/lib/composer/la
 import { formatFullTimestamp, formatMessageTime } from "@/lib/relative-time";
 import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import { unacceptedLocalSend } from "@/stores/chats/__tests__/unaccepted-local-send";
 import { PaneFocusProbeContext } from "@/components/epic-tabs/pane-visibility-context";
 import {
   focusRegisteredActiveComposer,
@@ -257,23 +246,8 @@ function expectCrossTaskActivation(node: {
   expect(tileNavigationMocks.openTile).not.toHaveBeenCalled();
 }
 
-// The one host read the real `useA2AMessagePeer` makes for a cross-task sender.
-const peerRpc = vi.hoisted(() => ({
-  peer: null as AgentMessagePeer | null,
-}));
-
 vi.mock("@/hooks/host/use-host-query", () => ({
-  useHostQuery: (input: {
-    readonly method: string;
-    readonly options: { readonly enabled: boolean };
-  }) => ({
-    data:
-      input.method === "agent.resolveMessagePeer" &&
-      input.options.enabled &&
-      peerRpc.peer !== null
-        ? { peer: peerRpc.peer }
-        : undefined,
-  }),
+  useHostQuery: () => ({ data: undefined }),
 }));
 
 vi.mock("@/lib/epic-selectors", () => ({
@@ -1527,26 +1501,13 @@ describe("<UserMessageBody /> agent messages", () => {
     const CROSS_ID = "agent-sender-cross";
 
     beforeEach(() => {
-      // The controller acknowledges a Tracy intent and commits its channel.
-      navigationMocks.activateTabIntent.mockImplementation((_nav, intent) => {
-        if (intent.kind === "tracy") {
-          useTracySurfaceStore.getState().selectChannel(intent.botId);
-        }
-        return true;
-      });
+      navigationMocks.activateTabIntent.mockImplementation(() => true);
       useSelectionAuthorityStore.setState({ effectiveHostId: TAB_HOST_ID });
     });
 
     afterEach(() => {
       navigationMocks.activateTabIntent.mockReset();
       navigationMocks.navigateToTabIntent.mockClear();
-      useTracySurfaceStore.setState({
-        open: false,
-        hostId: null,
-        botId: null,
-        visitedBotIds: [],
-      });
-      useBotTabLandingStore.setState({ byBotId: {} });
       peerMocks.byId = {};
       peerMocks.origins = [];
     });
@@ -1604,52 +1565,6 @@ describe("<UserMessageBody /> agent messages", () => {
       ).toEqual({ kind: "receipt", messageId: message.id });
     });
 
-    describe("a bot sender resolved by the host", () => {
-      afterEach(() => {
-        peerRpc.peer = null;
-        useStandaloneBotsStore.setState(EMPTY_DIRECTORY_STATE);
-      });
-
-      function renderTeamBotSender(directory: StandaloneBotsDirectory): void {
-        peerRpc.peer = {
-          epicId: TEAM_MAIN_BOT_ID,
-          agentId: CROSS_ID,
-          hostId: "host-2",
-          title: "Tracy",
-          surface: "gui",
-          bot: { botId: TEAM_MAIN_BOT_ID, title: "Tracy" },
-        };
-        useStandaloneBotsStore.setState({ directory, settled: true });
-        render(
-          <ChatContainerContext value="epic-1">
-            <ChatTranscriptProvider
-              value={{
-                chatId: "chat-1",
-                hostId: "host-1",
-                payerHostId: "host-1",
-              }}
-            >
-              <UserMessageBody actions={null} message={crossMessage(null)} />
-            </ChatTranscriptProvider>
-          </ChatContainerContext>,
-        );
-      }
-
-      it("places a team's bot by its environment when two main bots are visible", () => {
-        renderTeamBotSender(TWO_MAIN_BOTS_DIRECTORY);
-
-        expect(
-          screen.getByRole("button", { name: "Tracy · traycerai" }),
-        ).toBeTruthy();
-      });
-
-      it("keeps a team's bot to its name when it is the only main bot", () => {
-        renderTeamBotSender(ONE_TEAM_MAIN_BOT_DIRECTORY);
-
-        expect(screen.getByRole("button", { name: "Tracy" })).toBeTruthy();
-      });
-    });
-
     describe("the sender's picture in the card's header", () => {
       function senderHeader(): HTMLElement {
         const header = screen.getByText("Received message").parentElement;
@@ -1657,78 +1572,30 @@ describe("<UserMessageBody /> agent messages", () => {
         return header;
       }
 
-      function resolveSender(bot: { botId: string; title: string } | null) {
+      function resolveSender() {
         peerMocks.byId[CROSS_ID] = {
           epicId: "epic-2",
           agentId: CROSS_ID,
           hostId: "host-2",
           title: "Cross Task Sender",
           surface: "gui",
-          bot,
+          bot: null,
         };
         render(<UserMessageBody actions={null} message={crossMessage(null)} />);
       }
 
       it("is the robot glyph for an agent sender", () => {
-        resolveSender(null);
+        resolveSender();
 
         const picture = within(senderHeader()).getByTestId("a2a-peer-picture");
-        expect(picture.getAttribute("data-peer")).toBe("agent");
         expect(picture.querySelector("svg.lucide-bot")).not.toBeNull();
-        expect(renderedMascotPaths(picture)).toEqual([]);
-      });
-
-      it("is the bot's own 16px mascot for a bot sender, not the robot glyph", () => {
-        resolveSender({ botId: "bot-1", title: "Release bot" });
-
-        const picture = within(senderHeader()).getByTestId("a2a-peer-picture");
-        expect(picture.getAttribute("data-peer")).toBe("bot");
-        expect(renderedMascotPaths(picture)).toEqual(
-          mascotPathsAt("bot-1", false, 16),
-        );
-        expect(drawsRobotGlyph(picture)).toBe(false);
       });
 
       it("replaces the inbox icon the header carried", () => {
-        resolveSender(null);
+        resolveSender();
 
         expect(senderHeader().querySelector("svg.lucide-inbox")).toBeNull();
       });
-    });
-
-    it("opens a bot sender's channel on the window host, landing on the session, and parks no transcript jump", () => {
-      peerMocks.byId[CROSS_ID] = {
-        epicId: "bot-1",
-        agentId: CROSS_ID,
-        hostId: "host-2",
-        title: "Release bot",
-        surface: "gui",
-        bot: { botId: "bot-1", title: "Release bot" },
-      };
-      render(<UserMessageBody actions={null} message={crossMessage(null)} />);
-
-      fireEvent.click(screen.getByRole("button", { name: "Release bot" }));
-
-      expect(useTracySurfaceStore.getState()).toMatchObject({
-        open: true,
-        hostId: TAB_HOST_ID,
-        botId: "bot-1",
-      });
-      expect(navigationMocks.activateTabIntent).toHaveBeenCalledTimes(1);
-      expect(navigationMocks.activateTabIntent).toHaveBeenCalledWith(
-        navigationMocks.navigate,
-        { kind: "tracy", botId: "bot-1" },
-        expect.anything(),
-      );
-      expect(navigationMocks.navigateToTabIntent).not.toHaveBeenCalled();
-      expect(useBotTabLandingStore.getState().byBotId["bot-1"]).toEqual({
-        kind: "sender",
-        chatId: CROSS_ID,
-      });
-      expect(useChatTranscriptJumpStore.getState().requestsByChatId).toEqual(
-        {},
-      );
-      expect(tileNavigationMocks.openTile).not.toHaveBeenCalled();
     });
 
     it("renders the stamped title as plain text when the peer cannot be resolved", () => {
@@ -2187,6 +2054,7 @@ function editingUserActions(content: JsonContent): ChatMessageUserActions {
       mentionRoots: [],
       fallbackToGlobalMentionRoots: true,
       currentEpicId: "epic-1",
+      currentChatId: "chat-1",
       onSnapshot: () => undefined,
       onSubmit: () => undefined,
       onCancel: () => undefined,
@@ -2855,6 +2723,279 @@ describe("<UserMessageBody /> inline edit, a file dropped from the desktop", () 
       expect(editor.textContent).toContain(REPORT_PATH);
     });
     expect(reportableErrorToastMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("<UserMessageBody /> in a bot's conversation, with the Detailed view off", () => {
+  const SCOPE: CourierChatScope = {
+    taskId: "task-1",
+    chatId: "bot-1",
+    hostId: TAB_HOST_ID,
+    botChatId: "bot-1",
+    botName: "Deploy bot",
+    canCreateThread: false,
+  };
+
+  beforeEach(() => {
+    openEpicHandleMocks.handle = {
+      store: createStore(() => ({
+        chats: { byId: {}, allIds: [] },
+        hasAttachmentBytes: openEpicHandleMocks.hasAttachmentBytes,
+        readAttachmentBytes: openEpicHandleMocks.readAttachmentBytes,
+      })),
+    };
+  });
+
+  afterEach(() => {
+    cleanup();
+    openEpicHandleMocks.handle = null;
+  });
+
+  /** The message in a bot's conversation, the bubble view on or off. */
+  function Conversation(props: {
+    readonly bubbles: boolean;
+    readonly children: ReactNode;
+  }): ReactNode {
+    return (
+      <CourierSkinContext value={props.bubbles}>
+        <CourierChatScopeContext value={SCOPE}>
+          {props.children}
+        </CourierChatScopeContext>
+      </CourierSkinContext>
+    );
+  }
+
+  function openMore(): void {
+    // Radix's DropdownMenuTrigger opens on pointerdown, not the click event.
+    fireEvent.pointerDown(screen.getByRole("button", { name: "More" }), {
+      button: 0,
+    });
+  }
+
+  function menuItemNames(): ReadonlyArray<string> {
+    return screen.queryAllByRole("menuitem").map((item) => item.textContent);
+  }
+
+  it("offers Copy text and no Edit or Delete under More, even while the message can be changed", () => {
+    render(
+      <Conversation bubbles>
+        <UserMessageBody
+          actions={displayUserActions({
+            onEdit: () => undefined,
+            onDeleteRequest: () => undefined,
+          })}
+          message={plainUserMessage("Investigate this failure.")}
+        />
+      </Conversation>,
+    );
+
+    expect(
+      screen.queryByRole("button", { name: "Message actions" }),
+    ).toBeNull();
+    screen.getByRole("button", { name: "Reply" });
+    openMore();
+    expect(menuItemNames()).toEqual(["Copy text"]);
+  });
+
+  it("draws no More for a message with nothing to copy", () => {
+    // Attachments only, with no text and no structured content: its copy
+    // text is empty. (A structured image is copied under its chip's label.)
+    render(
+      <Conversation bubbles>
+        <UserMessageBody
+          actions={displayUserActions({
+            onEdit: () => undefined,
+            onDeleteRequest: () => undefined,
+          })}
+          message={{
+            ...plainUserMessage(""),
+            structuredContent: null,
+            attachments: [imageAttachment("screenshot.png")],
+          }}
+        />
+      </Conversation>,
+    );
+
+    screen.getByRole("button", { name: "Reply" });
+    expect(screen.queryByRole("button", { name: "More" })).toBeNull();
+  });
+
+  it("offers a message the host has not accepted yet no Edit or Delete", () => {
+    render(
+      <Conversation bubbles>
+        <UserMessageBody
+          actions={displayUserActions({
+            onEdit: () => undefined,
+            onDeleteRequest: () => undefined,
+          })}
+          message={{
+            ...plainUserMessage("Investigate this failure."),
+            statusLabel: "Sending",
+          }}
+        />
+      </Conversation>,
+    );
+
+    screen.getByText("Sending…");
+    openMore();
+    expect(menuItemNames()).toEqual(["Copy text"]);
+  });
+
+  // The label a local send carries is whatever the transcript's producer gives
+  // it, so the row comes from `useRenderedMessages`, not from a literal here.
+  it("draws the product's own unaccepted local send as Sending…, fainter, with More only", () => {
+    const send = unacceptedLocalSend({
+      messageId: "message-sending",
+      text: "Investigate this failure.",
+      timestamp: 1,
+    });
+
+    render(
+      <Conversation bubbles>
+        <UserMessageBody actions={null} message={send} />
+      </Conversation>,
+    );
+
+    screen.getByText("Sending…");
+    expect(document.querySelector(".opacity-55")).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Reply" })).toBeNull();
+    openMore();
+    expect(menuItemNames()).toEqual(["Copy text"]);
+  });
+
+  it("draws a stored message the host is setting up as Setting up…, not fainter, and keeps Reply", () => {
+    render(
+      <Conversation bubbles>
+        <UserMessageBody
+          actions={deliveryUserActions("preparing")}
+          message={plainUserMessage("Investigate this failure.")}
+        />
+      </Conversation>,
+    );
+
+    screen.getByText("Setting up…");
+    expect(document.querySelector(".opacity-55")).toBeNull();
+    screen.getByRole("button", { name: "Reply" });
+  });
+
+  it("draws a stored message the host has not started as Sending…, not fainter, and keeps Reply", () => {
+    render(
+      <Conversation bubbles>
+        <UserMessageBody
+          actions={deliveryUserActions("pending")}
+          message={plainUserMessage("Investigate this failure.")}
+        />
+      </Conversation>,
+    );
+
+    screen.getByText("Sending…");
+    expect(document.querySelector(".opacity-55")).toBeNull();
+    screen.getByRole("button", { name: "Reply" });
+  });
+
+  it("draws an ordinary message with no status mark and not fainter", () => {
+    render(
+      <Conversation bubbles>
+        <UserMessageBody
+          actions={null}
+          message={plainUserMessage("Investigate this failure.")}
+        />
+      </Conversation>,
+    );
+
+    expect(screen.queryByText(/…$/u)).toBeNull();
+    expect(document.querySelector(".opacity-55")).toBeNull();
+    screen.getByRole("button", { name: "Reply" });
+  });
+
+  it("shows no confirm or edit for a delete the Detailed view left waiting, and the Detailed view still has it", () => {
+    const onDeleteConfirm = vi.fn();
+    const actions: ChatMessageUserActions = {
+      ...displayUserActions({
+        onEdit: () => undefined,
+        onDeleteRequest: () => undefined,
+      }),
+      confirmingDelete: true,
+      onDeleteConfirm,
+    };
+    const message = plainUserMessage("Investigate this failure.");
+    const { rerender } = render(
+      <Conversation bubbles={false}>
+        <UserMessageBody actions={actions} message={message} />
+      </Conversation>,
+    );
+    screen.getByRole("button", { name: "Confirm delete" });
+
+    const wrap = (bubbles: boolean): ReactNode => (
+      <ChatExpansionTestProviders tileInstanceId="user-body-test-tile">
+        <TabHostProvider hostId={TAB_HOST_ID}>
+          <Conversation bubbles={bubbles}>
+            <UserMessageBody actions={actions} message={message} />
+          </Conversation>
+        </TabHostProvider>
+      </ChatExpansionTestProviders>
+    );
+    rerender(wrap(true));
+    expect(screen.queryByRole("button", { name: "Confirm delete" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel delete" })).toBeNull();
+    openMore();
+    expect(menuItemNames()).toEqual(["Copy text"]);
+
+    rerender(wrap(false));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm delete" }));
+    expect(onDeleteConfirm).toHaveBeenCalledTimes(1);
+    screen.getByRole("button", { name: "Cancel delete" });
+  });
+
+  it("shows no editor for an edit in progress while the bubble view is on, and the edit is there again in the Detailed view", () => {
+    const actions = editingUserActions(STRUCTURED_USER_CONTENT);
+    const message = plainUserMessage("Investigate this failure.");
+    const wrap = (bubbles: boolean): ReactNode => (
+      <ChatExpansionTestProviders tileInstanceId="user-body-test-tile">
+        <TabHostProvider hostId={TAB_HOST_ID}>
+          <Conversation bubbles={bubbles}>
+            <UserMessageBody actions={actions} message={message} />
+          </Conversation>
+        </TabHostProvider>
+      </ChatExpansionTestProviders>
+    );
+    const { rerender } = rtlRender(wrap(false));
+    screen.getByRole("button", { name: "Send edit" });
+
+    rerender(wrap(true));
+    expect(screen.queryByRole("button", { name: "Send edit" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Edit message" })).toBeNull();
+    openMore();
+    expect(menuItemNames()).toEqual(["Copy text"]);
+
+    rerender(wrap(false));
+    screen.getByRole("button", { name: "Send edit" });
+  });
+
+  it("still offers Edit and Delete for the same message in the Detailed view", () => {
+    const onEdit = vi.fn();
+    render(
+      <Conversation bubbles={false}>
+        <UserMessageBody
+          actions={displayUserActions({
+            onEdit,
+            onDeleteRequest: () => undefined,
+          })}
+          message={plainUserMessage("Investigate this failure.")}
+        />
+      </Conversation>,
+    );
+
+    expect(screen.queryByRole("button", { name: "More" })).toBeNull();
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: "Message actions" }),
+      { button: 0 },
+    );
+    screen.getByRole("menuitem", { name: "Delete" });
+    fireEvent.keyDown(screen.getByRole("menuitem", { name: "Edit" }), {
+      key: "Enter",
+    });
+    expect(onEdit).toHaveBeenCalledTimes(1);
   });
 });
 

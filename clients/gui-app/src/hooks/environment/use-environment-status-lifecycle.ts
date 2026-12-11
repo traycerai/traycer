@@ -16,7 +16,7 @@ import {
   type UseHostQueryOptions,
 } from "@/hooks/host/use-host-query";
 
-import { useEnvironmentHostLists } from "@/hooks/bots/use-environment-host-lists-query";
+import { useEnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
 import type {
   EnvironmentHostListResponseV12,
   EnvironmentListResponseV11,
@@ -26,7 +26,7 @@ import {
   ENVIRONMENT_CLOUD_QUERY_SCOPE,
   environmentCloudQuery,
 } from "@/hooks/environment/use-environment-cloud";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { authQueryKeys, hostQueryKeys } from "@/lib/query-keys";
 import { subscribeToQueryFamily } from "@/lib/query/subscribe-to-query-family";

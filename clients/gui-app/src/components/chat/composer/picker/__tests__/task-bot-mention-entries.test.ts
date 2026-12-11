@@ -1,0 +1,369 @@
+import { describe, expect, it } from "vitest";
+import { chatProjection } from "@/components/chat/__tests__/agent-reference-chip-support";
+import { EMPTY_PROJECTED_SLICES } from "@/stores/epics/open-epic/types";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import {
+  chatMentionEntry,
+  NO_TASK_BOT_MENTION_ENTRIES,
+  taskBotMentionEntries,
+} from "../task-bot-mention-entries";
+
+const EPIC_ID = "epic-1";
+const EPIC_TITLE = "Auth epic";
+
+function chat(
+  id: string,
+  title: string,
+  overrides: Partial<ChatProjection>,
+): ChatProjection {
+  return { ...chatProjection(id, title), ...overrides };
+}
+
+function stateOf(chats: ReadonlyArray<ChatProjection>) {
+  return {
+    chats: {
+      byId: Object.fromEntries(chats.map((row) => [row.id, row])),
+      allIds: chats.map((row) => row.id),
+    },
+    artifacts: EMPTY_PROJECTED_SLICES.artifacts,
+    deletedArtifacts: EMPTY_PROJECTED_SLICES.deletedArtifacts,
+  };
+}
+
+function entriesFor(
+  chats: ReadonlyArray<ChatProjection>,
+  currentChatId: string | null,
+) {
+  return taskBotMentionEntries({
+    state: stateOf(chats),
+    epicId: EPIC_ID,
+    epicTitle: EPIC_TITLE,
+    currentChatId,
+  });
+}
+
+function botIds(
+  chats: ReadonlyArray<ChatProjection>,
+  currentChatId: string | null,
+): string[] {
+  return entriesFor(chats, currentChatId).bots.map((entry) => entry.chatId);
+}
+
+function threadIds(
+  chats: ReadonlyArray<ChatProjection>,
+  currentChatId: string | null,
+): string[] {
+  return entriesFor(chats, currentChatId).threads.map((entry) => entry.chatId);
+}
+
+const ALPHA = chat("bot-a", "Alpha", {
+  chatKind: "bot",
+  createdAt: 1,
+  updatedAt: 90,
+});
+const BETA = chat("bot-b", "Beta", {
+  chatKind: "bot",
+  createdAt: 2,
+  updatedAt: 10,
+});
+const UNTITLED = chat("bot-c", "", {
+  chatKind: "bot",
+  createdAt: 3,
+  updatedAt: 20,
+});
+const ARCHIVED_BOT = chat("bot-z", "Zeta", {
+  chatKind: "bot",
+  createdAt: 4,
+  archivedAt: 500,
+});
+const AGENT_OF_ALPHA = chat("agent-a", "Alpha helper", {
+  parentId: "bot-a",
+  createdAt: 5,
+});
+const NESTED_AGENT = chat("agent-a2", "Nested helper", {
+  parentId: "agent-a",
+  createdAt: 6,
+});
+const THREAD_OF_BETA = chat("thread-b", "Beta thread", {
+  chatKind: "thread",
+  threadOf: "bot-b",
+  createdAt: 7,
+  updatedAt: 40,
+});
+const AGENT_OF_THREAD = chat("agent-t", "Thread helper", {
+  parentId: "thread-b",
+  createdAt: 8,
+});
+const ALL = [
+  ALPHA,
+  BETA,
+  UNTITLED,
+  ARCHIVED_BOT,
+  AGENT_OF_ALPHA,
+  NESTED_AGENT,
+  THREAD_OF_BETA,
+  AGENT_OF_THREAD,
+];
+
+describe("taskBotMentionEntries bots", () => {
+  it("lists live bots in the order they were added, not by recent activity", () => {
+    expect(botIds([BETA, UNTITLED, ALPHA], null)).toEqual([
+      "bot-a",
+      "bot-b",
+      "bot-c",
+    ]);
+  });
+
+  it("breaks an equal added time on the chat id", () => {
+    const first = chat("bot-1", "One", { chatKind: "bot", createdAt: 5 });
+    const second = chat("bot-2", "Two", { chatKind: "bot", createdAt: 5 });
+    expect(botIds([second, first], null)).toEqual(["bot-1", "bot-2"]);
+  });
+
+  it("names an untitled bot with the bot fallback", () => {
+    const labels = entriesFor([ALPHA, UNTITLED], null).bots.map(
+      (entry) => entry.label,
+    );
+    expect(labels).toEqual(["Alpha", "New bot"]);
+  });
+
+  it("describes each bot with the task title", () => {
+    const descriptions = entriesFor([ALPHA, BETA], null).bots.map(
+      (entry) => entry.description,
+    );
+    expect(descriptions).toEqual([EPIC_TITLE, EPIC_TITLE]);
+  });
+
+  it("leaves out an archived bot", () => {
+    expect(botIds(ALL, null)).toEqual(["bot-a", "bot-b", "bot-c"]);
+  });
+
+  it("does not list agents or threads as bots", () => {
+    expect(botIds([ALPHA, AGENT_OF_ALPHA, THREAD_OF_BETA, BETA], null)).toEqual(
+      ["bot-a", "bot-b"],
+    );
+  });
+
+  it("does not list a chat whose role rests on a parent the task has not shown", () => {
+    const adopted = chat("adopted", "Adopted", { parentId: "not-arrived" });
+    expect(botIds([ALPHA, adopted], null)).toEqual(["bot-a"]);
+  });
+});
+
+describe("taskBotMentionEntries own bot", () => {
+  it("leaves out the bot itself when the current chat is a bot", () => {
+    expect(botIds(ALL, "bot-a")).toEqual(["bot-b", "bot-c"]);
+  });
+
+  it("leaves out a thread's bot when the current chat is a thread", () => {
+    expect(botIds(ALL, "thread-b")).toEqual(["bot-a", "bot-c"]);
+  });
+
+  it("leaves out the bot an agent was started under", () => {
+    expect(botIds(ALL, "agent-a")).toEqual(["bot-b", "bot-c"]);
+  });
+
+  it("leaves out the bot of a nested agent by walking its parents", () => {
+    expect(botIds(ALL, "agent-a2")).toEqual(["bot-b", "bot-c"]);
+  });
+
+  it("leaves out the bot of the thread an agent was started under", () => {
+    expect(botIds(ALL, "agent-t")).toEqual(["bot-a", "bot-c"]);
+  });
+
+  it("leaves out nothing when there is no current chat", () => {
+    expect(botIds(ALL, null)).toEqual(["bot-a", "bot-b", "bot-c"]);
+  });
+
+  it("leaves out nothing when the current chat is not in the task", () => {
+    expect(botIds(ALL, "elsewhere")).toEqual(["bot-a", "bot-b", "bot-c"]);
+  });
+});
+
+describe("taskBotMentionEntries threads", () => {
+  const BETA_NEWER = chat("thread-b2", "Beta newer", {
+    chatKind: "thread",
+    threadOf: "bot-b",
+    updatedAt: 70,
+  });
+  const ALPHA_THREAD = chat("thread-a", "Alpha thread", {
+    chatKind: "thread",
+    threadOf: "bot-a",
+    updatedAt: 5,
+  });
+
+  it("groups threads under their bot in the bots order, newest first within a bot", () => {
+    expect(
+      threadIds([BETA, ALPHA, THREAD_OF_BETA, ALPHA_THREAD, BETA_NEWER], null),
+    ).toEqual(["thread-a", "thread-b2", "thread-b"]);
+  });
+
+  it("breaks an equal update time on the chat id", () => {
+    const first = chat("thread-1", "One", {
+      chatKind: "thread",
+      threadOf: "bot-a",
+      updatedAt: 9,
+    });
+    const second = chat("thread-2", "Two", {
+      chatKind: "thread",
+      threadOf: "bot-a",
+      updatedAt: 9,
+    });
+    expect(threadIds([ALPHA, second, first], null)).toEqual([
+      "thread-1",
+      "thread-2",
+    ]);
+  });
+
+  it("describes a thread with its bot's name", () => {
+    const entry = entriesFor([ALPHA, ALPHA_THREAD], null).threads[0];
+    expect(entry.label).toBe("Alpha thread");
+    expect(entry.description).toBe("Alpha");
+  });
+
+  it("describes a thread of an untitled bot with the bot fallback", () => {
+    const thread = chat("thread-c", "Side", {
+      chatKind: "thread",
+      threadOf: "bot-c",
+    });
+    expect(entriesFor([UNTITLED, thread], null).threads[0].description).toBe(
+      "New bot",
+    );
+  });
+
+  it("leaves out a thread nobody has written in", () => {
+    const unwritten = chat("thread-u", "", {
+      chatKind: "thread",
+      threadOf: "bot-a",
+    });
+    expect(threadIds([ALPHA, unwritten, ALPHA_THREAD], null)).toEqual([
+      "thread-a",
+    ]);
+  });
+
+  it("lists an untitled thread that branched from a message under the new thread fallback", () => {
+    const anchored = chat("thread-n", "", {
+      chatKind: "thread",
+      threadOf: "bot-a",
+      anchorMessageId: "message-1",
+    });
+    const entries = entriesFor([ALPHA, anchored], null).threads;
+    expect(entries.map((entry) => entry.chatId)).toEqual(["thread-n"]);
+    expect(entries[0].label).toBe("New thread");
+  });
+
+  it("treats an empty anchor message id as no anchor", () => {
+    const blank = chat("thread-e", "", {
+      chatKind: "thread",
+      threadOf: "bot-a",
+      anchorMessageId: "",
+    });
+    expect(threadIds([ALPHA, blank], null)).toEqual([]);
+  });
+
+  it("leaves out an archived thread", () => {
+    const archived = chat("thread-x", "Old", {
+      chatKind: "thread",
+      threadOf: "bot-a",
+      archivedAt: 100,
+    });
+    expect(threadIds([ALPHA, archived, ALPHA_THREAD], null)).toEqual([
+      "thread-a",
+    ]);
+  });
+
+  it("leaves out the threads of an archived bot", () => {
+    const orphaned = chat("thread-z", "Zeta thread", {
+      chatKind: "thread",
+      threadOf: "bot-z",
+    });
+    expect(
+      threadIds([ARCHIVED_BOT, orphaned, ALPHA, ALPHA_THREAD], null),
+    ).toEqual(["thread-a"]);
+  });
+
+  it("leaves out the current chat when it is a thread", () => {
+    expect(threadIds([BETA, THREAD_OF_BETA, BETA_NEWER], "thread-b")).toEqual([
+      "thread-b2",
+    ]);
+  });
+
+  it("still lists the other threads of the current chat's own bot", () => {
+    expect(threadIds([BETA, THREAD_OF_BETA, BETA_NEWER], "bot-b")).toEqual([
+      "thread-b2",
+      "thread-b",
+    ]);
+    expect(botIds([BETA, THREAD_OF_BETA, BETA_NEWER], "bot-b")).toEqual([]);
+  });
+
+  it("does not list agents as threads", () => {
+    expect(threadIds(ALL, null)).toEqual(["thread-b"]);
+  });
+});
+
+describe("taskBotMentionEntries entry shape", () => {
+  it("builds the same chat mention an Agents row builds", () => {
+    const thread = chat("thread-a", "Alpha thread", {
+      chatKind: "thread",
+      threadOf: "bot-a",
+      parentId: null,
+      updatedAt: 33,
+      archivedAt: null,
+    });
+    const { bots, threads } = entriesFor([ALPHA, thread], null);
+    expect(bots).toEqual([
+      chatMentionEntry(ALPHA, {
+        epicId: EPIC_ID,
+        epicTitle: EPIC_TITLE,
+        label: "Alpha",
+        description: EPIC_TITLE,
+      }),
+    ]);
+    expect(threads).toEqual([
+      chatMentionEntry(thread, {
+        epicId: EPIC_ID,
+        epicTitle: EPIC_TITLE,
+        label: "Alpha thread",
+        description: "Alpha",
+      }),
+    ]);
+  });
+
+  it("formats the id and token exactly", () => {
+    expect(entriesFor([ALPHA], null).bots).toEqual([
+      {
+        kind: "epic-chat",
+        id: "chat:epic-1:bot-a",
+        token: "chat:epic-1/bot-a",
+        epicId: "epic-1",
+        epicTitle: "Auth epic",
+        chatId: "bot-a",
+        label: "Alpha",
+        description: "Auth epic",
+        parentId: null,
+        updatedAt: 90,
+        archived: false,
+      },
+    ]);
+  });
+
+  it("carries the parent id and marks an archived chat", () => {
+    const entry = chatMentionEntry(
+      chat("agent-x", "X", { parentId: "bot-a", updatedAt: 4, archivedAt: 8 }),
+      {
+        epicId: EPIC_ID,
+        epicTitle: EPIC_TITLE,
+        label: "X",
+        description: "d",
+      },
+    );
+    expect(entry.parentId).toBe("bot-a");
+    expect(entry.updatedAt).toBe(4);
+    expect(entry.archived).toBe(true);
+  });
+
+  it("returns the shared empty result for a task with no chats", () => {
+    expect(entriesFor([], null)).toBe(NO_TASK_BOT_MENTION_ENTRIES);
+    expect(NO_TASK_BOT_MENTION_ENTRIES).toEqual({ bots: [], threads: [] });
+  });
+});

@@ -653,7 +653,7 @@ function summaryFor(input: {
       case "failed":
         return "Interview failed";
       case "carried":
-        return "Question carried from the original agent — not answered here";
+        return "Question carried from the original — not answered here";
       case "unknown":
         return "Not answered";
     }

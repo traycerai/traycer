@@ -217,6 +217,7 @@ vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
     testState.actionsTarget = target;
     return {
       submit: () => testState.submitRefusal,
+      admitIntroDraft: () => null,
       attachmentUpload: null,
     };
   },
@@ -630,6 +631,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     clear: () => undefined,
     setContent: () => undefined,
     syncContent: () => undefined,
+    projectHostDraft: () => true,
     resetContent: () => undefined,
     insertFileAttachment: () => false,
     settleFileAttachment: () => false,

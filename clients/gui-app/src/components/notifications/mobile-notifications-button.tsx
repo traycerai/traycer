@@ -2,10 +2,12 @@ import { type ReactNode } from "react";
 import { Bell } from "lucide-react";
 import { AnimatePresence } from "motion/react";
 import * as m from "motion/react-m";
+import { useTaskListTopButtonClass } from "@/components/layout/tabs/side-strip/task-list-in-drawer";
 import { Button } from "@/components/ui/button";
 import { RollingNumber } from "@/components/ui/rolling-number";
 import { useOpenMobileNotificationCenter } from "@/hooks/notifications/use-open-mobile-notification-center";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
+import { cn } from "@/lib/utils";
 import {
   notificationBellAccessibleLabel,
   useNotificationBellState,
@@ -62,6 +64,7 @@ export function MobileNotificationsButton(): ReactNode {
   const handleOpen = useOpenMobileNotificationCenter();
   const bellState = useNotificationBellState();
   const motionEnabled = useMotionEnabled();
+  const sizeClass = useTaskListTopButtonClass();
 
   return (
     <Button
@@ -70,7 +73,7 @@ export function MobileNotificationsButton(): ReactNode {
       size="icon-sm"
       aria-label={notificationBellAccessibleLabel(bellState)}
       data-testid="mobile-notifications-button"
-      className="relative shrink-0"
+      className={cn("relative shrink-0", sizeClass)}
       onClick={handleOpen}
     >
       <Bell className="size-4" aria-hidden />

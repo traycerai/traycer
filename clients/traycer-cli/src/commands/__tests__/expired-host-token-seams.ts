@@ -23,8 +23,6 @@ export const seams: Seams = {
  * past its wait.
  */
 export const endpointDelaysMs: number[] = [];
-/** Every unary read the case's commands made, by method, in order. */
-export const rpcCalls: string[] = [];
 /** The case's host door; `streamFactoryModule` dials it. */
 export const live: {
   door: { accept: () => StubStreamWebSocket } | null;
@@ -33,18 +31,6 @@ export const live: {
 export const liveUnary: {
   door: { accept: () => WebSocketLike } | null;
 } = { door: null };
-
-/** What the case's unary reads (`bot.list` and the like) answer. */
-export function answerUnaryReads(
-  routes: Readonly<Record<string, (params: unknown) => unknown>>,
-): void {
-  seams.rpc = (method, params) => {
-    const route = routes[method];
-    if (route === undefined)
-      return Promise.reject(new Error(`unexpected host RPC ${method}`));
-    return Promise.resolve(route(params));
-  };
-}
 
 /**
  * Every running mint a session handed the client to wait on, after a host's
@@ -122,10 +108,7 @@ export function hostRpcModule<T extends object>(
         await new Promise<void>((resolve) => setTimeout(resolve, delay));
       return seams.endpoint;
     },
-    callHostRpc: (method, params) => {
-      rpcCalls.push(method);
-      return seams.rpc(method, params);
-    },
+    callHostRpc: (method, params) => seams.rpc(method, params),
   };
 }
 

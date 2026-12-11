@@ -84,7 +84,7 @@ const LIT_CASES: ReadonlyArray<LitCase> = [
   {
     name: "sidebar: the Side field",
     surface: "sidebar",
-    snapshot: withArrangement({ sidebarSide: "left" }),
+    snapshot: withArrangement({ sidebarSide: "right" }),
   },
   {
     name: "chat: a value change on Context usage (no Position row)",

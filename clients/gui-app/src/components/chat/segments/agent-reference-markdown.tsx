@@ -7,14 +7,8 @@ import { extractText } from "@/markdown/components/extract-react-node-text";
 import {
   TRAYCER_ARTIFACT_PATH_TAG,
   TRAYCER_AGENT_TAG,
-  TRAYCER_MENTION_TAG,
 } from "@/markdown/plugins/const";
 import { AGENT_REFERENCE_REHYPE_PLUGINS } from "@/markdown/plugins/product-rehype-plugins";
-import {
-  BotChannelMentionChip,
-  BotMentionChip,
-  TaskMentionChip,
-} from "@/components/bots/bot-mention-chip";
 import { isUuidReferenceCandidate } from "@/markdown/plugins/rehype-traycer-agent-references";
 
 const AGENT_REFERENCE_MARKDOWN_COMPONENTS: Record<
@@ -23,9 +17,6 @@ const AGENT_REFERENCE_MARKDOWN_COMPONENTS: Record<
 > = {
   [TRAYCER_ARTIFACT_PATH_TAG]: ArtifactPathReference,
   [TRAYCER_AGENT_TAG]: AgentReferenceMarkdownNode as ComponentType<
-    Record<string, unknown>
-  >,
-  [TRAYCER_MENTION_TAG]: MentionMarkdownNode as ComponentType<
     Record<string, unknown>
   >,
   code: AgentAwareCodeBlock as ComponentType<Record<string, unknown>>,
@@ -99,25 +90,6 @@ function AgentReferenceMarkdownNode(props: Record<string, unknown>) {
   const display = props["data-display"] === "code" ? "code" : "text";
   if (agentId === null) return <>{props.children as ReactNode}</>;
   return <AgentReferenceChip agentId={agentId} display={display} />;
-}
-
-function MentionMarkdownNode(props: Record<string, unknown>) {
-  const children = props.children as ReactNode;
-  const userId = props["data-user-id"];
-  if (typeof userId === "string") {
-    return <BotMentionChip userId={userId}>{children}</BotMentionChip>;
-  }
-  const botId = props["data-bot-id"];
-  if (typeof botId === "string") {
-    return (
-      <BotChannelMentionChip botId={botId}>{children}</BotChannelMentionChip>
-    );
-  }
-  const taskId = props["data-task-id"];
-  if (typeof taskId === "string") {
-    return <TaskMentionChip taskId={taskId}>{children}</TaskMentionChip>;
-  }
-  return <>{children}</>;
 }
 
 function AgentAwareCodeBlock(props: Record<string, unknown>) {

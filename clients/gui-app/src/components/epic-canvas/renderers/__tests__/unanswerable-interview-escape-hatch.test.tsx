@@ -107,6 +107,7 @@ function props(
       isCopy: false,
       canAct,
       readOnlyNotice: null,
+      messageInput: true,
     },
     turn: {
       activeTurnStatus: null,
@@ -346,5 +347,60 @@ describe("unanswerable interview escape hatch", () => {
       screen.queryByTestId("unanswerable-interview-notice"),
     ).not.toBeNull();
     expect(dismissButton().disabled).toBe(true);
+  });
+
+  // The chat's host refuses a Skip to a chat it keeps read-only for a person,
+  // so Dismiss follows the same answer as the chat's message box.
+  it("cannot dismiss while the chat's message box is closed, and sends nothing", async () => {
+    const user = userEvent.setup();
+    const onSkip = vi.fn<(blockId: string, reason: string) => string | null>(
+      () => "action-1",
+    );
+    const closed = props(
+      interviewState({
+        unanswerable: [{ blockId: "settled-block", requestedAt: 10 }],
+        onSkip,
+      }),
+      true,
+    );
+    render(
+      <ChatLowerInteractionSurfaces
+        {...closed}
+        access={{ ...closed.access, messageInput: false }}
+      />,
+    );
+
+    expect(
+      screen.queryByTestId("unanswerable-interview-notice"),
+    ).not.toBeNull();
+    expect(dismissButton().disabled).toBe(true);
+    await user.click(dismissButton());
+    expect(onSkip).not.toHaveBeenCalled();
+  });
+
+  it("dismisses as before once the chat's message box is open", async () => {
+    const user = userEvent.setup();
+    const onSkip = vi.fn<(blockId: string, reason: string) => string | null>(
+      () => "action-1",
+    );
+    const open = props(
+      interviewState({
+        unanswerable: [{ blockId: "settled-block", requestedAt: 10 }],
+        onSkip,
+      }),
+      true,
+    );
+    render(
+      <ChatLowerInteractionSurfaces
+        {...open}
+        access={{ ...open.access, messageInput: true }}
+      />,
+    );
+
+    expect(dismissButton().disabled).toBe(false);
+    await user.click(dismissButton());
+    expect(onSkip.mock.calls).toEqual([
+      ["settled-block", UNANSWERABLE_INTERVIEW_DISMISS_REASON, undefined],
+    ]);
   });
 });

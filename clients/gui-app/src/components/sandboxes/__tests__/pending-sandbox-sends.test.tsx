@@ -65,6 +65,27 @@ import {
 } from "./message-session-harness";
 
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { CHAT_NOT_CHECKED_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  CHAT_POWERS_NOTICE,
+  chatPowersNotice,
+} from "@/lib/bots-in-tasks/chat-powers";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  __getOpenEpicRegistryForTests,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import {
+  OLDER_TASK_COMPUTER_NOTICE,
+  OlderComputerError,
+  olderComputerNotice,
+} from "@/lib/bots-in-tasks/older-computer";
+import { AGENT_CHAT_NOTICE } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import {
@@ -72,7 +93,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
-import { untilClockless } from "@/stores/bots/__tests__/bot-box-draft-persist-support";
+import { untilClockless } from "@/__tests__/until-clockless";
 import * as landingImageStore from "@/lib/composer/landing-image-store";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
 import { HANDOFF_IMAGE_RESOLUTION_TIMEOUT_MS } from "@/lib/drafts/unrecorded-prompt-handoff";
@@ -195,6 +216,10 @@ import {
 } from "@/lib/canvas/focus-pane-opener";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import {
+  BASE_COMPUTER_METHODS,
+  manifestOf,
+} from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 
 describe("the empty task canvas while its first sandbox send waits", () => {
   beforeEach(() => {
@@ -3459,7 +3484,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
       await waitFor(() => {
         expect(sendFrames()).toHaveLength(1);
       });
-      session.rejectSend(onlyPendingActionId(), "the host refused it");
+      session.rejectSend(onlyPendingActionId(), "the host refused it", null);
 
       await waitFor(() => {
         expect(readStagedSandbox(SURFACE)?.failure).toEqual({
@@ -3483,6 +3508,155 @@ describe("a message for an existing chat whose sandbox rests", () => {
       expect(createChatCalls()).toEqual([]);
     });
 
+    it.each([
+      [CHAT_NOT_CHECKED_CODE, CHAT_POWERS_NOTICE.unchecked, "Report issue"],
+      ["CHAT_BEING_UPDATED", CHAT_POWERS_NOTICE.updating, null],
+      ["AGENT_CHAT_READ_ONLY", AGENT_CHAT_NOTICE, null],
+    ])(
+      "says a %s refusal of its message as the chat's tile does, and keeps the message in its Not sent line",
+      async (code, notice, report) => {
+        const reportable =
+          useDesktopDialogStore.getState().reportIssueAvailable;
+        useDesktopDialogStore.setState({ reportIssueAvailable: true });
+        const warning = vi.spyOn(toast, "warning");
+        onTestFinished(() => {
+          warning.mockRestore();
+          useDesktopDialogStore.setState({ reportIssueAvailable: reportable });
+        });
+        seedAwakeMessage();
+        session.openAsOwner();
+        mountInChat();
+
+        await waitFor(() => {
+          expect(sendFrames()).toHaveLength(1);
+        });
+        session.rejectSend(onlyPendingActionId(), "refused", code);
+
+        await waitFor(() => {
+          expect(readStagedSandbox(SURFACE)?.failure).toEqual({
+            kind: "not-sent",
+          });
+        });
+        expect(warning).toHaveBeenCalledTimes(1);
+        const [said, options] = warning.mock.calls[0];
+        expect(said).toBe(notice);
+        expect(options?.cancel ?? null).toEqual(
+          report === null ? null : expect.objectContaining({ label: report }),
+        );
+        expect(
+          usePendingSandboxSendStore.getState().sends[SEND_ID]?.content,
+        ).toEqual(MESSAGE_CONTENT);
+        expect(
+          await screen.findByTestId("sandbox-refusal-send-again"),
+        ).toBeDefined();
+        expect(sendFrames()).toHaveLength(1);
+      },
+    );
+
+    // The task is open here, so the held message's chat is named by the kind
+    // its row gives it: a bot's, a thread's, or an agent's own.
+    describe.each([
+      ["bot", {}],
+      ["thread", { chatKind: "thread" }],
+      ["agent", { parentId: "parent-chat" }],
+    ] as const)("for a %s the task holds", (kind, overrides) => {
+      beforeEach(() => {
+        warmEpic("epic-1", [
+          chatProjection("existing-chat", overrides),
+          chatProjection("parent-chat", {}),
+        ]);
+      });
+      afterEach(coolAllEpics);
+
+      it.each([
+        [CHAT_NOT_CHECKED_CODE, "unchecked", "Report issue"],
+        ["CHAT_BEING_UPDATED", "updating", null],
+      ] as const)(
+        "names it in a %s refusal's toast",
+        async (code, powers, report) => {
+          const reportable =
+            useDesktopDialogStore.getState().reportIssueAvailable;
+          useDesktopDialogStore.setState({ reportIssueAvailable: true });
+          const warning = vi.spyOn(toast, "warning");
+          onTestFinished(() => {
+            warning.mockRestore();
+            useDesktopDialogStore.setState({
+              reportIssueAvailable: reportable,
+            });
+          });
+          seedAwakeMessage();
+          session.openAsOwner();
+          mountInChat();
+
+          await waitFor(() => {
+            expect(sendFrames()).toHaveLength(1);
+          });
+          session.rejectSend(onlyPendingActionId(), "refused", code);
+
+          await waitFor(() => {
+            expect(warning).toHaveBeenCalledTimes(1);
+          });
+          const [said, options] = warning.mock.calls[0];
+          expect(said).toBe(chatPowersNotice(powers, kind));
+          expect(said).toMatch(new RegExp(`^.* ${kind}\\b`));
+          expect(options?.cancel ?? null).toEqual(
+            report === null ? null : expect.objectContaining({ label: report }),
+          );
+        },
+      );
+
+      it("names it in the older-computer toast", async () => {
+        seedAwakeMessage();
+        recordNegotiatedHostManifest(
+          SANDBOX_HOST,
+          manifestOf(BASE_COMPUTER_METHODS, {
+            "epic.createChat": { major: 1, minor: 2 },
+          }),
+        );
+        // The task's lane is on that computer, so the chat reads as older.
+        const taskHandle = __getOpenEpicRegistryForTests().peek("epic-1");
+        if (taskHandle === null) throw new Error("expected the task's session");
+        handleHostIds.set(taskHandle, SANDBOX_HOST);
+        session.openAsOwner();
+        mountInChat();
+
+        await waitFor(() => {
+          expect(toastSpies.show).toHaveBeenCalledWith(
+            olderComputerNotice(RESUME_TARGET.name, kind),
+          );
+        });
+        expect(sendFrames()).toEqual([]);
+      });
+    });
+
+    it("holds a message to a chat on a computer running an older Traycer: Not sent, nothing sent, the message kept, and says why", async () => {
+      seedAwakeMessage();
+      recordNegotiatedHostManifest(
+        SANDBOX_HOST,
+        manifestOf(BASE_COMPUTER_METHODS, {
+          "epic.createChat": { major: 1, minor: 2 },
+        }),
+      );
+      session.openAsOwner();
+      mountInChat();
+
+      await waitFor(() => {
+        expect(readStagedSandbox(SURFACE)?.failure).toEqual({
+          kind: "not-sent",
+        });
+      });
+      expect(toastSpies.show).toHaveBeenCalledWith(
+        olderComputerNotice(RESUME_TARGET.name, "chat"),
+      );
+      expect(sendFrames()).toEqual([]);
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID]?.content,
+      ).toEqual(MESSAGE_CONTENT);
+      expect(
+        await screen.findByTestId("sandbox-refusal-send-again"),
+      ).toBeDefined();
+    });
+
     it("keeps its own rejection when an ordinary send already holds the restoration slot: one Not sent, no retry, the first send's restoration untouched, no duplicate recovery copy", async () => {
       seedAwakeMessage();
       session.openAsOwner();
@@ -3495,7 +3669,11 @@ describe("a message for an existing chat whose sandbox rests", () => {
         restore: { content: MESSAGE_CONTENT, browserAnnotations: [] },
       });
       if (ordinary === null) throw new Error("expected the ordinary send");
-      session.rejectSend(ordinary.clientActionId, "the first was refused");
+      session.rejectSend(
+        ordinary.clientActionId,
+        "the first was refused",
+        null,
+      );
       expect(
         session.handle.store.getState().failedSendRestoration?.clientActionId,
       ).toBe(ordinary.clientActionId);
@@ -3505,7 +3683,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
         expect(sendFrames()).toHaveLength(2);
       });
       const boundActionId = onlyPendingActionId();
-      session.rejectSend(boundActionId, "the bound one was refused");
+      session.rejectSend(boundActionId, "the bound one was refused", null);
 
       await waitFor(() => {
         expect(readStagedSandbox(SURFACE)?.failure).toEqual({
@@ -4305,6 +4483,79 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
       within(line).getByRole("button", { name: "Use Task host" }),
     ).toBeDefined();
   });
+});
+
+describe("a new agent's message on its task's own computer, which runs an older Traycer", () => {
+  it("is refused for good, not held as uncertain: it says why, and the message waits as Not sent until Cancel gives it back", async () => {
+    const error = vi.spyOn(toast, "error");
+    onTestFinished(() => error.mockRestore());
+    const restoreLocks = installImmediateExclusiveLocks();
+    onTestFinished(restoreLocks);
+    seed(SEEDED);
+    mocks.createChatError = new OlderComputerError(OLDER_TASK_COMPUTER_NOTICE);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    mount();
+
+    const line = await screen.findByTestId("sandbox-refusal-line");
+    expect(error).toHaveBeenCalledWith(OLDER_TASK_COMPUTER_NOTICE);
+    expect(usePendingSandboxSendStore.getState().sends[SEND_ID]).toMatchObject({
+      dispatch: null,
+      delivery: null,
+    });
+    expect(createChatCalls()).toHaveLength(1);
+
+    fireEvent.click(
+      within(line).getByRole("button", { name: "Cancel the message" }),
+    );
+
+    await waitFor(() => {
+      expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+    });
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+    ).toMatchObject({ content: MESSAGE_CONTENT });
+  });
+});
+
+describe("a new agent's message its chat's host refuses because the chat is closed to people", () => {
+  it.each([
+    [CHAT_NOT_CHECKED_CODE, CHAT_POWERS_NOTICE.unchecked, "Report issue"],
+    ["CHAT_BEING_UPDATED", CHAT_POWERS_NOTICE.updating, null],
+    ["AGENT_CHAT_READ_ONLY", AGENT_CHAT_NOTICE, null],
+  ] as const)(
+    "is refused for good on %s, not held as uncertain: it says the chat's sentence, and the message waits as Not sent",
+    async (code, notice, report) => {
+      const reportable = useDesktopDialogStore.getState().reportIssueAvailable;
+      useDesktopDialogStore.setState({ reportIssueAvailable: true });
+      const warning = vi.spyOn(toast, "warning");
+      onTestFinished(() => {
+        warning.mockRestore();
+        useDesktopDialogStore.setState({ reportIssueAvailable: reportable });
+      });
+      seed(SEEDED);
+      mocks.createChatError = new HostRpcError({
+        code,
+        message: "the host's sentence",
+        requestId: "request-1",
+        method: "epic.createChat",
+        fatalDetails: null,
+      });
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      mount();
+
+      await screen.findByTestId("sandbox-refusal-line");
+      expect(warning).toHaveBeenCalledTimes(1);
+      const [said, options] = warning.mock.calls[0];
+      expect(said).toBe(notice);
+      expect(options?.cancel ?? null).toEqual(
+        report === null ? null : expect.objectContaining({ label: report }),
+      );
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toMatchObject({ dispatch: null, delivery: null });
+      expect(createChatCalls()).toHaveLength(1);
+    },
+  );
 });
 
 describe("a fork waiting on its sandbox", () => {

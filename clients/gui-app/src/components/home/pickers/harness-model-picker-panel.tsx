@@ -1,4 +1,4 @@
-import { PopoverContent } from "@/components/ui/popover";
+import { PickerPopoverContent } from "@/components/home/pickers/picker-popover";
 import { useCoarsePointerOpenAutoFocus } from "@/hooks/ui/use-coarse-pointer-open-autofocus";
 import { useComposerFocusSurfaceId } from "@/components/home/composer/composer-focus-surface-context";
 import {
@@ -204,7 +204,8 @@ export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
   } = props;
 
   return (
-    <PopoverContent
+    <PickerPopoverContent
+      sheetTitle="Model"
       side="bottom"
       align="end"
       sideOffset={8}
@@ -274,7 +275,7 @@ export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
           </div>
         </>
       )}
-    </PopoverContent>
+    </PickerPopoverContent>
   );
 }
 

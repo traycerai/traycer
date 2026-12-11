@@ -207,6 +207,17 @@ const activateTabIntentMock = vi.hoisted(() =>
   vi.fn((_navigate: unknown, _intent: unknown, _options: unknown) => true),
 );
 const setSectionMock = vi.hoisted(() => vi.fn());
+const startNewTaskMock = vi.hoisted(() => vi.fn());
+
+vi.mock(
+  "@/components/task-bots/new-conversation-actions",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/task-bots/new-conversation-actions")
+    >()),
+    startNewTask: startNewTaskMock,
+  }),
+);
 
 vi.mock("@/lib/tab-navigation", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/tab-navigation")>();
@@ -317,6 +328,7 @@ describe("GettingStartedSettingsPanel", () => {
     secretRoute.hostReads = [];
     navigateMock.mockReset();
     activateTabIntentMock.mockClear();
+    startNewTaskMock.mockReset();
     setSectionMock.mockReset();
     useSettingsEnvironmentPickStore.setState({ pick: null });
   });
@@ -460,8 +472,12 @@ describe("GettingStartedSettingsPanel", () => {
     fireEvent.click(screen.getByTestId("getting-started-card-credits"));
     expect(setSectionMock).toHaveBeenCalledWith("credits");
 
+    // A new task opens as every New task control opens one, with its bot's greeting.
     fireEvent.click(screen.getByTestId("getting-started-card-task"));
-    expect(activateTabIntentMock).toHaveBeenCalledOnce();
+    expect(startNewTaskMock).toHaveBeenCalledExactlyOnceWith({
+      replace: false,
+    });
+    expect(activateTabIntentMock).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByTestId("getting-started-card-install"));
     expect(mocks.openLink).toHaveBeenCalledWith(

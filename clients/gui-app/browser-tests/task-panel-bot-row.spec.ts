@@ -1,0 +1,420 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
+
+import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
+import { layoutEditorUse, sharedPage } from "./support/layout-editor/pages.ts";
+
+// A bot's row in the task panel opens the bot wherever it is pressed, except
+// on the gear, the plus and a working bot's state link, which keep their own
+// actions. Hit testing and focus order are the claims, so every press is real
+// input by coordinates. The fixture is the real `TaskPanelBotsTab` over an
+// idle bot, a working bot and a bot whose last turn failed, which reads
+// Failed as a chat that failed does.
+//
+// Two more bots carry a reason while the task's chats are updated: one that
+// could not be checked still opens and says why; one set aside opens nothing
+// and offers Report alone, which the keyboard reaches.
+//
+// Pictures: the failed, unchecked and set-aside rows are attached;
+// TASK_PANEL_BOT_ROW_SHOTS_DIR=<dir> also writes them into <dir>.
+
+const IDLE_BOT_ID = "bot-row-idle";
+const WORKING_BOT_ID = "bot-row-working";
+const FAILED_BOT_ID = "bot-row-failed";
+const UNCHECKED_BOT_ID = "bot-row-unchecked";
+const SET_ASIDE_BOT_ID = "bot-row-set-aside";
+const UNCHECKED_THREAD_ID = "bot-row-thread-unchecked";
+const SET_ASIDE_THREAD_ID = "bot-row-thread-set-aside";
+const SHOTS_DIR = process.env.TASK_PANEL_BOT_ROW_SHOTS_DIR;
+const IDLE_BOT_NAME = "Release helper";
+
+interface BotRowProbe {
+  readonly openedBotIds: () => ReadonlyArray<string>;
+  readonly openedChatIds: () => ReadonlyArray<string>;
+  readonly settingsOpenFor: () => string | null;
+  readonly agentsOpenFor: (chatId: string) => boolean;
+  readonly clickedControls: () => ReadonlyArray<string>;
+  readonly reset: () => void;
+}
+
+declare global {
+  interface Window {
+    __botRowProbe?: BotRowProbe;
+  }
+}
+
+test.use(layoutEditorUse());
+
+const getPage = sharedPage({
+  path: fixture("task-panel-bot-row"),
+  ready: "window.__botRowProbe?.ready === true",
+  errorsGlobal: null,
+});
+
+test.beforeEach(async () => {
+  const page = getPage();
+  await page.evaluate(() => window.__botRowProbe?.reset());
+  await expect(rowOf(page, IDLE_BOT_ID)).toBeVisible();
+  await nextFrames(page, 2);
+});
+
+function rowOf(page: Page, chatId: string): Locator {
+  return page.locator(
+    `[data-testid="task-panel-bot-row"][data-chat-id="${chatId}"]`,
+  );
+}
+
+function openedBotIds(page: Page): Promise<ReadonlyArray<string>> {
+  return page.evaluate(() => window.__botRowProbe?.openedBotIds() ?? []);
+}
+
+function settingsOpenFor(page: Page): Promise<string | null> {
+  return page.evaluate(() => window.__botRowProbe?.settingsOpenFor() ?? null);
+}
+
+function agentsOpenFor(page: Page, chatId: string): Promise<boolean> {
+  return page.evaluate(
+    (id) => window.__botRowProbe?.agentsOpenFor(id) ?? false,
+    chatId,
+  );
+}
+
+function clickedControls(page: Page): Promise<ReadonlyArray<string>> {
+  return page.evaluate(() => window.__botRowProbe?.clickedControls() ?? []);
+}
+
+/** A real press at the centre of `target`, after the pointer rests on `row`. */
+async function clickWhileHovering(
+  page: Page,
+  row: Locator,
+  target: Locator,
+): Promise<void> {
+  const rowCentre = await centreOf(row);
+  await page.mouse.move(rowCentre.x, rowCentre.y);
+  const point = await centreOf(target);
+  await page.mouse.click(point.x, point.y);
+}
+
+test("a click at the idle bot's mascot opens the bot", async () => {
+  const page = getPage();
+  const point = await centreOf(page.getByTestId(`bot-mascot-${IDLE_BOT_ID}`));
+  await page.mouse.click(point.x, point.y);
+  await expect.poll(() => openedBotIds(page)).toEqual([IDLE_BOT_ID]);
+});
+
+test("a click at the idle bot's state line opens the bot", async () => {
+  const page = getPage();
+  const point = await centreOf(
+    rowOf(page, IDLE_BOT_ID).getByText(/^Idle/, { exact: false }),
+  );
+  await page.mouse.click(point.x, point.y);
+  await expect.poll(() => openedBotIds(page)).toEqual([IDLE_BOT_ID]);
+});
+
+test("a click on the idle row's empty space opens the bot", async () => {
+  const page = getPage();
+  const row = rowOf(page, IDLE_BOT_ID);
+  const rowBox = await row.boundingBox();
+  const nameBox = await row
+    .getByRole("button", { name: IDLE_BOT_NAME, exact: true })
+    .boundingBox();
+  const gearBox = await row
+    .getByRole("button", { name: "Bot settings", exact: true })
+    .boundingBox();
+  if (rowBox === null || nameBox === null || gearBox === null) {
+    throw new Error("the idle row, its name or its gear has no layout box");
+  }
+  const x = Math.round((nameBox.x + nameBox.width + gearBox.x) / 2);
+  const y = Math.round(rowBox.y + rowBox.height / 2);
+  expect(x, "a gap between the name and the gear").toBeGreaterThan(
+    nameBox.x + nameBox.width + 8,
+  );
+  await page.mouse.move(x, y);
+  await page.mouse.click(x, y);
+  await expect.poll(() => openedBotIds(page)).toEqual([IDLE_BOT_ID]);
+});
+
+test("a click at the idle bot's name opens the bot", async () => {
+  const page = getPage();
+  const point = await centreOf(
+    rowOf(page, IDLE_BOT_ID).getByRole("button", {
+      name: IDLE_BOT_NAME,
+      exact: true,
+    }),
+  );
+  await page.mouse.click(point.x, point.y);
+  await expect.poll(() => openedBotIds(page)).toEqual([IDLE_BOT_ID]);
+});
+
+test("a click at the gear opens the bot's settings and not the bot", async () => {
+  const page = getPage();
+  const row = rowOf(page, IDLE_BOT_ID);
+  await clickWhileHovering(
+    page,
+    row,
+    row.getByRole("button", { name: "Bot settings", exact: true }),
+  );
+  await expect.poll(() => settingsOpenFor(page)).toBe(IDLE_BOT_ID);
+  await nextFrames(page, 2);
+  expect(await openedBotIds(page)).toEqual([]);
+});
+
+test("a click at the plus does not open the bot", async () => {
+  const page = getPage();
+  const row = rowOf(page, IDLE_BOT_ID);
+  const plus = row.getByRole("button", { name: "New thread", exact: true });
+  await expect(plus).toHaveCount(1);
+  await clickWhileHovering(page, row, plus);
+  await expect
+    .poll(async () => (await clickedControls(page)).at(-1))
+    .toBe("New thread");
+  await nextFrames(page, 2);
+  expect(await openedBotIds(page)).toEqual([]);
+});
+
+test("a click at a working bot's state link marks its agents open", async () => {
+  const page = getPage();
+  const link = rowOf(page, WORKING_BOT_ID).getByRole("button", {
+    name: /show these agents$/,
+  });
+  await expect(link).toContainText("Working");
+  const point = await centreOf(link);
+  await page.mouse.click(point.x, point.y);
+  await expect.poll(() => agentsOpenFor(page, WORKING_BOT_ID)).toBe(true);
+  expect(await agentsOpenFor(page, IDLE_BOT_ID)).toBe(false);
+});
+
+test("Tab reaches the idle bot's open control, then its gear, then its plus", async () => {
+  const page = getPage();
+  const row = rowOf(page, IDLE_BOT_ID);
+  await page.getByRole("button", { name: "Add a bot", exact: true }).focus();
+
+  await page.keyboard.press("Tab");
+  await expect(page.locator(":focus")).toHaveAccessibleName(IDLE_BOT_NAME);
+  await expect(row.locator(":focus")).toHaveCount(1);
+  const ring = await page.evaluate(() => {
+    const focused = document.activeElement;
+    const rowElement = focused?.closest('[data-testid="task-panel-bot-row"]');
+    if (!(focused instanceof HTMLElement) || !(rowElement instanceof Element)) {
+      return null;
+    }
+    const overlay = getComputedStyle(focused, "::before");
+    return {
+      shadow: overlay.boxShadow,
+      width: Number.parseFloat(overlay.width),
+      rowWidth: rowElement.getBoundingClientRect().width,
+    };
+  });
+  expect(ring, "the focused control sits in the idle row").not.toBeNull();
+  expect(ring?.shadow, "the focus ring is drawn").not.toBe("none");
+  expect(ring?.width, "the ring spans the whole row").toBeCloseTo(
+    ring?.rowWidth ?? 0,
+    0,
+  );
+
+  await page.keyboard.press("Tab");
+  await expect(page.locator(":focus")).toHaveAccessibleName("Bot settings");
+
+  await page.keyboard.press("Tab");
+  await expect(page.locator(":focus")).toHaveAccessibleName("New thread");
+});
+
+test("a failed bot's row reads Failed in the failure colour with the chat failure icon, no time, and opens the bot", async () => {
+  const page = getPage();
+  const testInfo = test.info();
+  const row = rowOf(page, FAILED_BOT_ID);
+  const line = row.getByText("Failed", { exact: true });
+  await expect(line).toBeVisible();
+  await expect(row).not.toContainText("Stopped");
+  await expect(row).not.toContainText("Failed ·");
+  const look = await line.evaluate((node) => {
+    const holder = node.closest("span.text-destructive");
+    const icon = holder?.querySelector("svg.lucide-message-square-x") ?? null;
+    const probe = document.createElement("span");
+    probe.className = "text-destructive";
+    document.body.append(probe);
+    const destructive = getComputedStyle(probe).color;
+    probe.remove();
+    return {
+      inFailureColour:
+        holder !== null && getComputedStyle(holder).color === destructive,
+      icon: icon !== null,
+      iconInFailureColour:
+        icon !== null && getComputedStyle(icon).color === destructive,
+    };
+  });
+  expect(look).toEqual({
+    inFailureColour: true,
+    icon: true,
+    iconInFailureColour: true,
+  });
+
+  await pictureOf(row, testInfo, "task-panel-bot-row-failed");
+
+  const point = await centreOf(line);
+  await page.mouse.click(point.x, point.y);
+  await expect.poll(() => openedBotIds(page)).toEqual([FAILED_BOT_ID]);
+});
+
+test("a working bot that could not be checked says so behind a lock in its state line, and still opens", async () => {
+  const page = getPage();
+  const row = rowOf(page, UNCHECKED_BOT_ID);
+  const line = row.getByText("Couldn't be checked", { exact: true });
+  await expect(line).toBeVisible();
+  await expect(row.locator("svg.lucide-lock")).toHaveCount(1);
+  await expect(
+    row.getByRole("button", { name: /show these agents$/ }),
+  ).toHaveCount(0);
+  await pictureOf(row, test.info(), "task-panel-bot-row-unchecked");
+
+  const point = await centreOf(line);
+  await page.mouse.click(point.x, point.y);
+  await expect.poll(() => openedBotIds(page)).toEqual([UNCHECKED_BOT_ID]);
+});
+
+test("a set-aside bot's row opens nothing wherever it is pressed, and offers Report alone", async () => {
+  const page = getPage();
+  const row = rowOf(page, SET_ASIDE_BOT_ID);
+  await expect(
+    row.getByText("Couldn't be updated", { exact: true }),
+  ).toBeVisible();
+  await expect(row.getByRole("button")).toHaveCount(1);
+  await expect(row.getByRole("button")).toHaveAccessibleName("Report issue");
+  await pictureOf(row, test.info(), "task-panel-bot-row-set-aside");
+
+  for (const target of [
+    page.getByTestId(`bot-mascot-${SET_ASIDE_BOT_ID}`),
+    row.getByText("Old helper", { exact: true }),
+    row.getByText("Couldn't be updated", { exact: true }),
+  ]) {
+    const point = await centreOf(target);
+    await page.mouse.click(point.x, point.y);
+  }
+  await nextFrames(page, 2);
+
+  expect(await openedBotIds(page)).toEqual([]);
+  expect(await settingsOpenFor(page)).toBeNull();
+});
+
+test("Tab passes the bot that could not be checked, which offers no New thread, and reaches a set-aside bot's Report", async () => {
+  const page = getPage();
+  await rowOf(page, FAILED_BOT_ID)
+    .getByRole("button", { name: "New thread", exact: true })
+    .focus();
+
+  await page.keyboard.press("Tab");
+
+  // The unchecked bot's message box is closed, so its row has no New thread.
+  const unchecked = rowOf(page, UNCHECKED_BOT_ID);
+  await expect(
+    unchecked.getByRole("button", { name: "New thread", exact: true }),
+  ).toHaveCount(0);
+  await expect(unchecked.locator(":focus")).toHaveCount(1);
+  const setAside = rowOf(page, SET_ASIDE_BOT_ID);
+  for (let presses = 0; presses < 6; presses += 1) {
+    if ((await setAside.locator(":focus").count()) === 1) break;
+    await page.keyboard.press("Tab");
+  }
+  await expect(page.locator(":focus")).toHaveAccessibleName("Report issue");
+  await expect(setAside.locator(":focus")).toHaveCount(1);
+});
+
+test("a thread under a bot that could not be checked stays open, with no reason on its row", async () => {
+  const page = getPage();
+  // The thread states which bot it is of, so it states its role and is open
+  // whatever the task's result says of the bot: only the bot's row is locked.
+  await expect(
+    rowOf(page, UNCHECKED_BOT_ID).getByText("Couldn't be checked", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  const row = threadRowOf(page, "full");
+  await expect(row).toHaveAccessibleName("Old question");
+  await expect(row.locator("svg.lucide-lock")).toHaveCount(0);
+  await expect(row.getByText("Couldn't be checked")).toHaveCount(0);
+
+  const point = await centreOf(row);
+  await page.mouse.click(point.x, point.y);
+
+  await expect
+    .poll(() => page.evaluate(() => window.__botRowProbe?.openedChatIds()))
+    .toEqual([UNCHECKED_THREAD_ID]);
+});
+
+test("a set-aside thread opens nothing when pressed, and offers Report alone", async () => {
+  const page = getPage();
+  const row = threadRowOf(page, "set-aside");
+  await expect(row.getByRole("button")).toHaveCount(1);
+  await expect(row.getByRole("button")).toHaveAccessibleName("Report issue");
+
+  const point = await centreOf(
+    row.getByText("Older question", { exact: true }),
+  );
+  await page.mouse.click(point.x, point.y);
+  await nextFrames(page, 2);
+
+  expect(
+    await page.evaluate(() => window.__botRowProbe?.openedChatIds()),
+  ).not.toContain(SET_ASIDE_THREAD_ID);
+});
+
+test("in the Threads tab, a thread under a bot that could not be checked says nothing of it and opens", async () => {
+  const page = getPage();
+  const row = threadsTabRowOf(page, "Old question");
+  await expect(row).toBeVisible();
+  await expect(row.getByText("Couldn't be checked")).toHaveCount(0);
+
+  const point = await centreOf(row);
+  await page.mouse.click(point.x, point.y);
+
+  await expect
+    .poll(() => page.evaluate(() => window.__botRowProbe?.openedChatIds()))
+    .toEqual([UNCHECKED_THREAD_ID]);
+});
+
+test("in the Threads tab, a set-aside thread opens nothing when pressed, and offers Report alone", async () => {
+  const page = getPage();
+  const row = threadsTabRowOf(page, "Older question");
+  await expect(row.getByRole("button")).toHaveCount(1);
+  await expect(row.getByRole("button")).toHaveAccessibleName("Report issue");
+
+  const point = await centreOf(
+    row.getByText("Older question", { exact: true }),
+  );
+  await page.mouse.click(point.x, point.y);
+  await nextFrames(page, 2);
+
+  expect(
+    await page.evaluate(() => window.__botRowProbe?.openedChatIds()),
+  ).not.toContain(SET_ASIDE_THREAD_ID);
+});
+
+function threadsTabRowOf(page: Page, title: string): Locator {
+  return page.getByTestId("task-panel-threads-row").filter({ hasText: title });
+}
+
+function threadRowOf(page: Page, powers: "full" | "set-aside"): Locator {
+  return page.locator(
+    `[data-testid="task-panel-thread-row"][data-chat-powers="${powers}"]`,
+  );
+}
+
+/** The row's picture, attached and, with a shots directory, written into it. */
+async function pictureOf(
+  row: Locator,
+  testInfo: TestInfo,
+  name: string,
+): Promise<void> {
+  const shot = await row.screenshot();
+  await testInfo.attach(name, { body: shot, contentType: "image/png" });
+  if (SHOTS_DIR === undefined) return;
+  await mkdir(SHOTS_DIR, { recursive: true });
+  await writeFile(path.join(SHOTS_DIR, `${name}.png`), shot);
+}
