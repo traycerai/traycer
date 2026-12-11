@@ -1032,6 +1032,31 @@ describe("a leg already under way when its session is superseded", () => {
     expect(gate.built).toEqual([]);
   });
 
+  it("dials no retired leg when the sweep runs in the turn the first one's socket is built", async () => {
+    const gate = await holdTheGate();
+    const kept: OpenFrameBearerSource = {
+      getBearerToken: () => "bearer-token",
+      identity: { userId: "user-kept" },
+    };
+    await queueLeg(gated("same-turn-first", gate.factory));
+    await queueLeg(gated("same-turn-second", gate.factory));
+    await queueLeg({
+      ...gated("same-turn-kept", gate.factory),
+      bearerSource: kept,
+    });
+
+    gate.freeOneSlot();
+    // No await between: the sweep runs before the gate's grant is observed.
+    expect(gate.built).toEqual(["wss://same-turn-first.invalid/attach"]);
+    retireRemoteSessionsExcept("user-kept");
+    await advanceSettling(5);
+
+    expect(gate.built).toEqual([
+      "wss://same-turn-first.invalid/attach",
+      "wss://same-turn-kept.invalid/attach",
+    ]);
+  });
+
   it("superseding two keep-warm sessions together dials neither's queued leg", async () => {
     const gate = await holdTheGate();
     const durable = gated("lingering", gate.factory);
@@ -1143,70 +1168,90 @@ describe("a leg already under way when its session is superseded", () => {
     expect(held.view.session.isClosed()).toBe(true);
   });
 
-  // One hold per guard. Superseding withdraws the leg at once, so only the
-  // guard before the open is read can be met that way; the one after the seal
-  // needs a leg that stays current while its admission is lost.
+  // One row per way the open is stopped. Superseding withdraws the leg at
+  // once; a registry refusal closes nothing, so the leg stays current and one
+  // of the two guards in front of the wire has to meet it.
+  /** The stored S changes under the session, which refuses it. */
+  function registryRefusal(
+    relay: FakeRelayHost,
+    input: TransportInput,
+  ): () => Promise<void> {
+    let storedStaticKey = toHex(relay.hostStaticPublicKey);
+    installStore(relay, {
+      read: () => Promise.resolve(storedStaticKey),
+      readPq: () => Promise.resolve(null),
+      pinPq: (_hostId, _publicKey, key) => Promise.resolve(key),
+    });
+    return async (): Promise<void> => {
+      storedStaticKey = "cd".repeat(32);
+      await expect(
+        applyHostKeyPins([keyedRow(relay, input.hostId)]),
+      ).resolves.toEqual([]);
+    };
+  }
+
+  /** Holds the host's handshake reply; the open's seal is not held. */
+  function holdReply(
+    reached: () => void,
+    release: Promise<void>,
+  ): () => Promise<void> {
+    const read = NoiseChannel.prototype.readResponderMessage;
+    vi.spyOn(NoiseChannel.prototype, "readResponderMessage").mockImplementation(
+      async function (this: NoiseChannel, message1: Uint8Array) {
+        reached();
+        await release;
+        return read.call(this, message1);
+      },
+    );
+    return () => Promise.resolve();
+  }
+
   it.each([
     {
       lost: "superseded while the host's handshake reply is read",
-      holdAt: (reached: () => void, release: Promise<void>) => {
-        const read = NoiseChannel.prototype.readResponderMessage;
-        vi.spyOn(
-          NoiseChannel.prototype,
-          "readResponderMessage",
-        ).mockImplementation(async function (
-          this: NoiseChannel,
-          message1: Uint8Array,
-        ) {
-          reached();
-          await release;
-          return read.call(this, message1);
-        });
-      },
+      holdAt: holdReply,
       arrange:
         (_relay: FakeRelayHost, input: TransportInput) => (): Promise<void> => {
           openTransport({ ...input, relayAttachUrl: SECOND_ROUTE });
           return Promise.resolve();
         },
+      openSeals: 0,
+    },
+    {
+      lost: "refused by a registry read while the host's reply is read",
+      holdAt: holdReply,
+      arrange: registryRefusal,
+      openSeals: 0,
     },
     {
       lost: "refused by a registry read while its open is sealed",
-      holdAt: (reached: () => void, release: Promise<void>) => {
-        const seal = NoiseChannel.prototype.encrypt;
-        vi.spyOn(NoiseChannel.prototype, "encrypt").mockImplementation(
-          async function (this: NoiseChannel, muxFrame: Uint8Array) {
-            if (muxFrame[1] === MuxFrameType.OPEN) {
-              reached();
-              await release;
-            }
-            return seal.call(this, muxFrame);
-          },
-        );
-      },
-      // The stored S changes, which refuses the host and closes nothing.
-      arrange: (relay: FakeRelayHost, input: TransportInput) => {
-        let storedStaticKey = toHex(relay.hostStaticPublicKey);
-        installStore(relay, {
-          read: () => Promise.resolve(storedStaticKey),
-          readPq: () => Promise.resolve(null),
-          pinPq: (_hostId, _publicKey, key) => Promise.resolve(key),
-        });
-        return async (): Promise<void> => {
-          storedStaticKey = "cd".repeat(32);
-          await expect(
-            applyHostKeyPins([keyedRow(relay, input.hostId)]),
-          ).resolves.toEqual([]);
-        };
-      },
+      holdAt:
+        (reached: () => void, release: Promise<void>) => (): Promise<void> => {
+          reached();
+          return release;
+        },
+      arrange: registryRefusal,
+      openSeals: 1,
     },
   ])(
     "sends no open on a leg $lost, and closes it",
-    async ({ holdAt, arrange }) => {
+    async ({ holdAt, arrange, openSeals }) => {
       const relay = new FakeRelayHost();
       const hostId = "host-superseded-before-open";
       const reached = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
-      holdAt(reached.resolve, release.promise);
+      const beforeOpenSeal = holdAt(reached.resolve, release.promise);
+      let sealedOpens = 0;
+      const seal = NoiseChannel.prototype.encrypt;
+      vi.spyOn(NoiseChannel.prototype, "encrypt").mockImplementation(
+        async function (this: NoiseChannel, muxFrame: Uint8Array) {
+          if (muxFrame[1] === MuxFrameType.OPEN) {
+            sealedOpens += 1;
+            await beforeOpenSeal();
+          }
+          return seal.call(this, muxFrame);
+        },
+      );
       const socketCloses: Array<() => number> = [];
       const { evidence, outcomes } = recordDialOutcomes();
       const input: TransportInput = {
@@ -1241,6 +1286,7 @@ describe("a leg already under way when its session is superseded", () => {
       expect(relay.clientFrames).toEqual([]);
       expect(socketCloses.map((count) => count())).toEqual([1]);
       expect(outcomes).toEqual([]);
+      expect(sealedOpens).toBe(openSeals);
       expect(held.session.isClosed()).toBe(false);
     },
   );
