@@ -2,9 +2,7 @@ import { Eye } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useIsCourierChat } from "@/components/courier/use-courier-chat";
-import { tileChatId } from "@/components/epic-canvas/mobile/mobile-tile-selection";
-import { useMobileHeaderActive } from "@/components/layout/header/use-mobile-header-active";
-import { useEngagedMobileTileStore } from "@/stores/engaged-mobile-tile-store";
+import { useMobileHeaderChatId } from "@/components/epic-canvas/mobile/mobile-header-chat-context";
 import {
   setCourierDetailedView,
   useCourierDetailedView,
@@ -27,7 +25,8 @@ export function CourierDetailedViewToggle(props: {
   const { chatId } = props;
   const courierChat = useIsCourierChat(chatId);
   const detailed = useCourierDetailedView(chatId);
-  const headerSwitches = useHeaderSwitchesDetailedView(chatId);
+  // The tile the phone's header is drawn for: its menu holds the switch.
+  const headerSwitches = useMobileHeaderChatId() === chatId;
   if (!courierChat || !props.hasMessages || headerSwitches) return null;
   if (detailed) {
     return (
@@ -71,13 +70,4 @@ export function CourierDetailedViewToggle(props: {
       </Button>
     </TooltipWrapper>
   );
-}
-
-/** Whether the phone's header is drawn for this chat's tile, whose menu switches its view. */
-function useHeaderSwitchesDetailedView(chatId: string): boolean {
-  const headerActive = useMobileHeaderActive();
-  const engaged = useEngagedMobileTileStore((state) =>
-    [...state.byTabId.values()].some((tile) => tileChatId(tile) === chatId),
-  );
-  return headerActive && engaged;
 }
