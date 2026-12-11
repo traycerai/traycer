@@ -3204,18 +3204,24 @@ describe("useEpicRouteSynchronization", () => {
       landingRecord(longSpecId, "spec"),
       landingRecord("chat-1", "chat"),
     ];
-    testState.activeArtifactId = longSpecId;
-    renderHook(
-      (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
-      {
-        initialProps: {
-          ...THREAD_FOCUS_INTENT,
-          focusedAt: 4_104,
-          focusArtifactId: longSpecId,
-          focusThreadId: "thread-long-spec",
-        },
-      },
+    testState.activeArtifactId = null;
+    const intent: EpicRouteFocusIntent = {
+      ...THREAD_FOCUS_INTENT,
+      focusedAt: 4_104,
+      focusArtifactId: longSpecId,
+      focusThreadId: "thread-long-spec",
+    };
+    const hook = renderHook(
+      (props: EpicRouteFocusIntent) => useEpicRouteSynchronization(props),
+      { initialProps: intent },
     );
+
+    await waitFor(() => {
+      expect(openedTileIds()).toEqual([longSpecId]);
+    });
+
+    testState.activeArtifactId = longSpecId;
+    hook.rerender(intent);
 
     await waitFor(() => {
       expect(
@@ -3230,11 +3236,25 @@ describe("useEpicRouteSynchronization", () => {
     });
   });
 
-  it("resolves a >36-char pre-cloud chat focus to its cloud id for active matching and comment-thread reveal", async () => {
+  it("resolves a >36-char pre-cloud chat focus to its cloud id for nested active matching and comment-thread reveal", async () => {
     const longChatId = `${"t".repeat(36)}-phase-conversation`;
     const cloudChatId = cloudChatIdOf(longChatId);
     testState.useRealResolver = true;
+    testState.nestedFocusEnabled = true;
     testState.records = [landingRecord(cloudChatId, "chat")];
+    setSinglePaneCanvas(
+      "pane-long-chat",
+      [
+        {
+          id: cloudChatId,
+          instanceId: "tile-long-chat",
+          type: "chat",
+          name: "Phase chat",
+          hostId: "host-1",
+        },
+      ],
+      "tile-long-chat",
+    );
     testState.activeArtifactId = cloudChatId;
     renderHook(
       (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
@@ -3244,6 +3264,8 @@ describe("useEpicRouteSynchronization", () => {
           focusedAt: 4_105,
           focusArtifactId: longChatId,
           focusThreadId: "thread-long-chat",
+          focusPaneId: "pane-long-chat",
+          focusTileInstanceId: "tile-long-chat",
         },
       },
     );

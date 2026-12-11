@@ -1615,11 +1615,6 @@ function gateLegacyAutoOpen(args: {
   return anyKeySpent ? "skip" : "resolve";
 }
 
-/**
- * The artifact the route still asks for. An optional request whose record the
- * answered chat list does not hold is over, and the tab lands as it would have
- * without it. One the person has retired stays a request, so it spends its key.
- */
 function resolveOptionalFocusArtifactId(
   records: ReadonlyArray<Pick<AutoOpenRecord, "id" | "type">>,
   targetId: string | undefined,
@@ -1649,6 +1644,11 @@ function resolveRouteActiveSatisfiesRequest(args: {
   );
 }
 
+/**
+ * The artifact the route still asks for. An optional request whose record the
+ * answered chat list does not hold is over, and the tab lands as it would have
+ * without it. One the person has retired stays a request, so it spends its key.
+ */
 function awaitedFocusArtifactId(args: {
   readonly epicId: string;
   readonly focusArtifactId: string | undefined;
