@@ -18,14 +18,12 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   createBotThread,
   viewersThreadAt,
   type BotThreadAnchor,
 } from "@/lib/bots-in-tasks/start-thread";
-import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { cn } from "@/lib/utils";
 import { focusIntroComposer } from "@/components/task-bots/intro-choices";
 import {
@@ -178,17 +176,6 @@ function CourierBubbleLineContent(props: {
   );
 }
 
-const COPIED_RESET_MS = 1600;
-
-function reportCopyError(): void {
-  reportableErrorToast("Couldn't copy to clipboard.", undefined, {
-    title: "Could not copy to clipboard",
-    message: null,
-    code: null,
-    source: "Clipboard",
-  });
-}
-
 /**
  * An entry of a bubble's More: copying the bubble's text, with whether a copy
  * just landed.
@@ -197,22 +184,6 @@ export interface CourierBubbleMoreEntry {
   readonly kind: "copy-text";
   readonly copied: boolean;
   readonly onCopy: () => void;
-}
-
-/** The More entry that copies `text` as plain text. */
-export function useCopyTextEntry(text: string): CourierBubbleMoreEntry {
-  const { copied, copy } = useClipboardCopy({
-    resetMs: COPIED_RESET_MS,
-    onSuccess: null,
-    onError: reportCopyError,
-  });
-  return {
-    kind: "copy-text",
-    copied,
-    onCopy: () => {
-      copy(text);
-    },
-  };
 }
 
 /**
@@ -313,14 +284,9 @@ export function CourierBubbleMore(props: {
 function MoreMenuItem(props: {
   readonly entry: CourierBubbleMoreEntry;
 }): ReactNode {
-  switch (props.entry.kind) {
-    case "copy-text":
-      return (
-        <DropdownMenuItem onSelect={props.entry.onCopy}>
-          Copy text
-        </DropdownMenuItem>
-      );
-  }
+  return (
+    <DropdownMenuItem onSelect={props.entry.onCopy}>Copy text</DropdownMenuItem>
+  );
 }
 
 /** The button an entry is drawn as when it is More's only one. */
@@ -328,10 +294,7 @@ function soleEntryButton(
   entry: CourierBubbleMoreEntry,
   size: "icon" | "icon-xs",
 ): ReactNode {
-  switch (entry.kind) {
-    case "copy-text":
-      return <CopyTextButton entry={entry} size={size} />;
-  }
+  return <CopyTextButton entry={entry} size={size} />;
 }
 
 /**
