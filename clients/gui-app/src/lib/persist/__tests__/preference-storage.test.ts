@@ -12,6 +12,7 @@ import {
   type PreferenceRecordValue,
   type PreferenceSnapshot,
 } from "@/lib/persist/preference-storage";
+import { DesktopStateTestMain } from "./desktop-state-test-bridge";
 import { ScriptedPreferenceRecords } from "./scripted-preference-records";
 
 function deviceKey(leaf: string): string {
@@ -433,16 +434,33 @@ describe("preference storage ordering", () => {
     },
   );
 
-  it("preserves a nested own JSON field named __proto__ through the desktop write", async () => {
-    const bridge = new ScriptedBridge(snapshotFor({}, 1));
-    await openDesktopPreferences(bridge);
-    const raw =
-      '{"version":1,"state":{"__proto__":{"label":"own data"},"name":"saved"}}';
-    const write = vi.spyOn(bridge, "setItem");
-    preferenceStorage.setItem(SETTINGS_KEY, raw);
-    expect(JSON.stringify(write.mock.calls[0]?.[0].value)).toContain(
-      '"__proto__":{"label":"own data"}',
-    );
+  it("preserves root and nested own JSON fields named __proto__ through the desktop bridge", async () => {
+    const main = await DesktopStateTestMain.create();
+    const write = vi.spyOn(main.bridge, "setItem");
+    try {
+      await openDesktopPreferences(main.bridge);
+      write.mockClear();
+      const raw =
+        '{"__proto__":{"label":"root own"},"version":1,"state":{"__proto__":{"label":"nested own"},"name":"saved"}}';
+      preferenceStorage.setItem(SETTINGS_KEY, raw);
+      const result = write.mock.results[0];
+      if (result.type !== "return") {
+        throw new Error("the real desktop bridge did not return the write");
+      }
+      const reply = await result.value;
+      await main.flush();
+      const applied = JSON.stringify(
+        main.service.deviceRecordValues([SETTINGS_KEY])[0],
+      );
+      expect(applied).toContain('"__proto__":{"label":"root own"}');
+      expect(applied).toContain('"__proto__":{"label":"nested own"}');
+      const returned = JSON.stringify(reply.record.value);
+      expect(returned).toContain('"__proto__":{"label":"root own"}');
+      expect(returned).toContain('"__proto__":{"label":"nested own"}');
+    } finally {
+      write.mockRestore();
+      await main.close();
+    }
   });
 
   it("retries a rejected account load without a new admission", async () => {
