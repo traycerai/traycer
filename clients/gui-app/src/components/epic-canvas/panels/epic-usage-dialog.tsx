@@ -416,12 +416,14 @@ function selectedDailyCharges(
 ): SandboxDailyCharges | null {
   if (summary === null || summary.coverage === "unavailable") return null;
   const row = summary.sandboxes.find((entry) => entry.sandboxId === sandboxId);
-  if (row === undefined) return null;
-  if (summary.coverage === "complete" && row.settledAmountMc === null)
+  if (
+    summary.coverage === "complete" &&
+    (row === undefined || row.settledAmountMc === null)
+  )
     return null;
   return {
     coverage: summary.coverage,
-    days: row.days,
+    days: row?.days ?? null,
     windowDays,
     timezone,
     fromAtMs: summary.window.fromAtMs,

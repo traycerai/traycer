@@ -817,53 +817,60 @@ describe("<EpicUsageDialog />", () => {
     });
   });
 
-  it("excludes account-visible sandboxes no longer bound to this task from rows and totals", async () => {
-    mocks.sandboxRows = [
-      sandboxSummaryFixture({
-        id: "sandbox-a",
-        hostId: "host-a",
-        displayName: "Alpha",
-      }),
-      sandboxSummaryFixture({
-        id: "sandbox-old",
-        hostId: "host-old",
-        displayName: "Former sandbox",
-      }),
-    ];
-    mocks.taskHosts = ["host-a"];
-    renderDialog(usageSummaryResponse, () => ({
-      window: { fromAtMs: 0, toAtMs: 1 },
-      coverage: "complete",
-      sandboxes: [
-        {
-          sandboxId: "sandbox-a",
-          settledAmountMc: 1250,
-          awakeMinutes: 35,
-          suspendedMinutes: 8,
-          lifetimeAwakeMinutes: 900,
-          days: [],
-        },
-        {
-          sandboxId: "sandbox-old",
-          settledAmountMc: 5000,
-          awakeMinutes: 50,
-          suspendedMinutes: 3,
-          lifetimeAwakeMinutes: 700,
-          days: [],
-        },
-      ],
-    }));
-    expect(
-      await screen.findByRole("heading", {
-        name: "Sandboxes · $1.25 known (partial)",
-      }),
-    ).toBeDefined();
-    expect(screen.getByRole("button", { name: "Alpha" })).toBeDefined();
-    expect(screen.getByText("Total unavailable")).toBeDefined();
-    expect(screen.queryByText("Former sandbox")).toBeNull();
-    expect(screen.queryByText("$5.00")).toBeNull();
-    expect(screen.queryByText("$6.25")).toBeNull();
-  });
+  it.each(["complete", "partial"] as const)(
+    "excludes account-visible sandboxes no longer bound to this task from rows and totals with %s coverage",
+    async (coverage) => {
+      mocks.sandboxRows = [
+        sandboxSummaryFixture({
+          id: "sandbox-a",
+          hostId: "host-a",
+          displayName: "Alpha",
+        }),
+        sandboxSummaryFixture({
+          id: "sandbox-old",
+          hostId: "host-old",
+          displayName: "Former sandbox",
+        }),
+      ];
+      mocks.taskHosts = ["host-a"];
+      renderDialog(usageSummaryResponse, () => ({
+        window: { fromAtMs: 0, toAtMs: 1 },
+        coverage,
+        sandboxes: [
+          {
+            sandboxId: "sandbox-a",
+            settledAmountMc: 1250,
+            awakeMinutes: 35,
+            suspendedMinutes: 8,
+            lifetimeAwakeMinutes: 900,
+            days: [],
+          },
+          {
+            sandboxId: "sandbox-old",
+            settledAmountMc: 5000,
+            awakeMinutes: 50,
+            suspendedMinutes: 3,
+            lifetimeAwakeMinutes: 700,
+            days: [],
+          },
+        ],
+      }));
+      const heading = await screen.findByRole("heading", {
+        name: "Sandboxes · $1.25",
+      });
+      const summary = heading.closest("section");
+      if (summary === null) throw new Error("missing sandbox summary");
+      expect(screen.getByRole("button", { name: "Alpha" })).toBeDefined();
+      expect(within(summary).getByText("Total unavailable")).toBeDefined();
+      if (coverage === "partial")
+        expect(
+          within(summary).getByText("Sandbox charges are still catching up."),
+        ).toBeDefined();
+      expect(screen.queryByText("Former sandbox")).toBeNull();
+      expect(screen.queryByText("$5.00")).toBeNull();
+      expect(screen.queryByText("$6.25")).toBeNull();
+    },
+  );
 
   it("hides cached charges when a pinned host loses its RPC endpoint and waits for a fresh recovery report", async () => {
     const listeners = new Set<() => void>();
@@ -1519,7 +1526,7 @@ describe("<EpicUsageDialog />", () => {
     },
   );
 
-  it("does not show the account-only combined subtotal to a report-only bot caller", async () => {
+  it("shows the partial combined total and catching-up message to a report-only bot caller", async () => {
     mocks.taskNavigation = false;
     mocks.sandboxRows = [
       sandboxSummaryFixture({ id: "sandbox-a", displayName: "Alpha" }),
@@ -1539,13 +1546,14 @@ describe("<EpicUsageDialog />", () => {
       ],
     }));
     const heading = await screen.findByRole("heading", {
-      name: "Sandboxes · $1.25 known (partial)",
+      name: "Sandboxes · $1.25",
     });
     const summary = heading.closest("section");
     if (summary === null) throw new Error("missing sandbox summary");
-    expect(within(summary).getByText("Total unavailable")).toBeDefined();
-    expect(within(summary).queryByText(/Known subtotal/)).toBeNull();
-    expect(within(summary).queryByText("$3.75*")).toBeNull();
+    expect(within(summary).getByText("$3.75*")).toBeDefined();
+    expect(
+      within(summary).getByText("Sandbox charges are still catching up."),
+    ).toBeDefined();
   });
 
   it("does not offer a navigation target from unavailable reporting coverage", async () => {
