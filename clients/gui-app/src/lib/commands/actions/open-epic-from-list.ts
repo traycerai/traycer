@@ -2,6 +2,7 @@ import type { UseNavigateResult } from "@tanstack/react-router";
 import {
   activateTabIntent,
   openEpicFromListIntent,
+  type TabNavigationOptions,
 } from "@/lib/tab-navigation";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
@@ -39,6 +40,7 @@ export function openEpicFromList(
   options: {
     readonly title: string | undefined;
     readonly source: AnalyticsSource;
+    readonly navigation?: TabNavigationOptions;
   },
 ): void {
   Analytics.getInstance().track(AnalyticsEvent.TaskOpened, {
@@ -52,7 +54,7 @@ export function openEpicFromList(
       name: options.title,
       replaceEmptyDraftId: readActiveEmptyDraftId(currentPathname),
     }),
-    undefined,
+    options.navigation,
   );
 }
 

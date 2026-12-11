@@ -16,6 +16,7 @@ function fakeController(): FakeController {
     getEntries: () => [],
     getEntryKeys: () => [],
     getIndex: () => 0,
+    captureOverlayBack: () => null,
     canGoBack: () => false,
     canGoForward: () => false,
     prune: (isDead) => {

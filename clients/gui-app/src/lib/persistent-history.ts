@@ -6,6 +6,14 @@ import {
 } from "@tanstack/react-router";
 import { appLogger, describeLogError } from "@/lib/logger";
 
+export const HISTORY_OVERLAY_BACK = "__traycerHistoryOverlayBack";
+
+/** The two entry identities that make an overlay dismissal a safe Back. */
+export interface HistoryOverlayBack {
+  readonly overlayKey: string;
+  readonly underlyingKey: string;
+}
+
 /**
  * `ParsedHistoryState` is not exported from `@tanstack/react-router`, so we
  * redeclare it here to type the callbacks passed to `createHistory` (whose
@@ -18,6 +26,7 @@ type ParsedHistoryState = HistoryState & {
   readonly key?: string;
   readonly __TSR_key?: string;
   readonly __TSR_index: number;
+  readonly [HISTORY_OVERLAY_BACK]?: HistoryOverlayBack;
 };
 
 /**
@@ -51,6 +60,7 @@ export interface PersistentHistoryController {
    */
   getEntryKeys(): ReadonlyArray<string | null>;
   getIndex(): number;
+  captureOverlayBack(): HistoryOverlayBack | null;
   canGoBack(): boolean; // index > 0 over the live stack
   canGoForward(): boolean; // index < entries.length - 1
   /**
@@ -92,6 +102,7 @@ function isPersistentHistoryController(
     typeof value.getEntries === "function" &&
     typeof value.getEntryKeys === "function" &&
     typeof value.getIndex === "function" &&
+    typeof value.captureOverlayBack === "function" &&
     typeof value.canGoBack === "function" &&
     typeof value.canGoForward === "function" &&
     typeof value.prune === "function" &&
@@ -322,6 +333,13 @@ function makeInitialState(index: number): LocationState {
   };
 }
 
+function entryKey(state: LocationState | undefined): string | null {
+  const routerKey = state?.__TSR_key;
+  if (typeof routerKey === "string") return routerKey;
+  const key = state?.key;
+  return typeof key === "string" ? key : null;
+}
+
 function computePathnameEnd(
   href: string,
   searchIndex: number,
@@ -538,6 +556,19 @@ export function createPersistentMemoryHistory(
     controllerSubscribers.forEach((cb) => cb());
   };
 
+  const applyOverlayBack = (state: ParsedHistoryState): LocationState => {
+    const back = state[HISTORY_OVERLAY_BACK];
+    if (back === undefined) return state;
+    const { [HISTORY_OVERLAY_BACK]: _consumed, ...entryState } = state;
+    if (
+      back.overlayKey === entryKey(states[index]) &&
+      back.underlyingKey === entryKey(states[index - 1])
+    ) {
+      index -= 1;
+    }
+    return entryState;
+  };
+
   persistState(windowId, entries, index);
 
   const history = createHistory({
@@ -548,6 +579,7 @@ export function createPersistentMemoryHistory(
       ),
     getLength: () => entries.length,
     pushState: (path: string, state: ParsedHistoryState) => {
+      const entryState = applyOverlayBack(state);
       if (index < entries.length - 1) {
         entries.splice(index + 1);
         states.splice(index + 1);
@@ -559,14 +591,14 @@ export function createPersistentMemoryHistory(
       // manufacturing a duplicate - general adjacent-duplicate guard, mirrors
       // the collapse in `replaceState`.
       if (entries[index] === path) {
-        states[index] = state;
+        states[index] = entryState;
         restampIndices(states);
         persistState(windowId, entries, index);
         notifyController();
         return;
       }
       entries.push(path);
-      states.push(state);
+      states.push(entryState);
       index = entries.length - 1;
       // Cap at the point of growth: the cursor is the tail here, so the
       // front-drop can never remove the current entry.
@@ -580,8 +612,9 @@ export function createPersistentMemoryHistory(
       notifyController();
     },
     replaceState: (path: string, state: ParsedHistoryState) => {
+      const entryState = applyOverlayBack(state);
       entries[index] = path;
-      states[index] = state;
+      states[index] = entryState;
       // Collapse an adjacent byte-identical entry created by an in-place
       // replace, on EITHER side of the current entry. Two identical adjacent
       // entries are always a dead back/forward step (`go(-1)`/`go(1)` moves
@@ -643,14 +676,18 @@ export function createPersistentMemoryHistory(
 
   const controller: PersistentHistoryController = {
     getEntries: () => [...entries],
-    getEntryKeys: () =>
-      states.map((entryState) => {
-        if (typeof entryState.__TSR_key === "string") {
-          return entryState.__TSR_key;
-        }
-        return typeof entryState.key === "string" ? entryState.key : null;
-      }),
+    getEntryKeys: () => states.map(entryKey),
     getIndex: () => index,
+    captureOverlayBack: () => {
+      // A blocker must evaluate the destination from the underlying page, as
+      // it would after a separate Back.
+      if (blockers.length !== 0) return null;
+      const overlayKey = entryKey(states[index]);
+      const underlyingKey = entryKey(states[index - 1]);
+      return overlayKey === null || underlyingKey === null
+        ? null
+        : { overlayKey, underlyingKey };
+    },
     canGoBack: () => index > 0,
     canGoForward: () => index < entries.length - 1,
     prune: (isDead) => {

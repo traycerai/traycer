@@ -36,6 +36,7 @@ import {
   openEpicFromListIntent,
   settingsTabIntent,
 } from "@/lib/tab-navigation/intents";
+import { HISTORY_OVERLAY_BACK } from "@/lib/persistent-history";
 import { epicPathname } from "@/lib/routes";
 import {
   __resetTabSyncCoordinatorForTesting,
@@ -1120,6 +1121,52 @@ describe("TabNavigationController envelope lifecycle", () => {
     await nav.reject(0);
     // The rejection restores the true pre-command selection: the prior tab.
     expect(focusedRefKey()).toBe(tabRefKey(prior.ref));
+  });
+
+  it("stamps the overlay keys onto an ordinary task push and rolls placement back on rejection", async () => {
+    const prior = openEpic("epic-prior", "Prior");
+    seedCommittedLayout({
+      version: 2,
+      items: [{ kind: "tab", id: tabItemId(prior.ref), ref: prior.ref }],
+      activeItemId: tabItemId(prior.ref),
+      systemTabs: { history: null, settings: null },
+    });
+    const nav = makeDeferredNavigate();
+    const historyOverlayBack = {
+      overlayKey: "history-overlay-key",
+      underlyingKey: "underlying-route-key",
+    };
+    const onRejected = vi.fn();
+
+    activateTabIntent(
+      nav.asNavigate,
+      openEpicFromListIntent({
+        epicId: "epic-opened",
+        focus: undefined,
+        name: "Opened",
+        replaceEmptyDraftId: null,
+      }),
+      { historyOverlayBack, onRejected },
+    );
+
+    expect(nav.calls[0]?.replace).toBe(false);
+    const stateUpdater = nav.calls[0]?.state;
+    expect(typeof stateUpdater).toBe("function");
+    if (typeof stateUpdater !== "function") {
+      throw new Error("expected the admitted navigate state updater");
+    }
+    const stampedState = stateUpdater(emptyParsedHistoryState());
+    expect(isRecord(stampedState)).toBe(true);
+    if (!isRecord(stampedState)) {
+      throw new Error("expected the admitted navigate state");
+    }
+    expect(stampedState[HISTORY_OVERLAY_BACK]).toEqual(historyOverlayBack);
+    expect(focusedRefKey()).not.toBe(tabRefKey(prior.ref));
+
+    await nav.reject(0);
+
+    expect(focusedRefKey()).toBe(tabRefKey(prior.ref));
+    expect(onRejected).toHaveBeenCalledTimes(1);
   });
 
   // Repair must replay the EXACT committed route - including the

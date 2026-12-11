@@ -1,8 +1,16 @@
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  createMemoryHistory,
+  type RouterHistory,
+} from "@tanstack/react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
+import {
+  createPersistentMemoryHistory,
+  getHistoryController,
+} from "@/lib/persistent-history";
 
 /**
  * `useHistoryOpenItem` is what "open this task" means for every History list.
@@ -25,11 +33,13 @@ const mocks = vi.hoisted(() => ({
       options: {
         readonly title: string | undefined;
         readonly source: string;
+        readonly navigation?: unknown;
       },
     ) => void
   >(),
   activateTabIntent:
     vi.fn<(navigate: unknown, intent: unknown, options: unknown) => void>(),
+  router: { current: null as { readonly history: unknown } | null },
 }));
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
@@ -40,6 +50,7 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
       readonly location: { readonly pathname: string };
     }) => unknown;
   }) => options.select({ location: { pathname: "/epics" } }),
+  useRouter: () => mocks.router.current,
 }));
 
 vi.mock("@/lib/commands/actions/open-epic-from-list", () => ({
@@ -93,7 +104,19 @@ function renderOpenItem(args: {
   return renderHook(() => useHistoryOpenItem(args), { wrapper });
 }
 
+function persistentHistoryWithOverlay(): RouterHistory {
+  const history = createPersistentMemoryHistory("/epics", "history-open-item");
+  history.push("/epics?historyOverlay=true");
+  mocks.router.current = { history };
+  return history;
+}
+
 beforeEach(() => {
+  window.localStorage.clear();
+  window.sessionStorage.clear();
+  mocks.router.current = {
+    history: createMemoryHistory({ initialEntries: ["/epics"] }),
+  };
   mocks.navigate.mockReset();
   mocks.navigate.mockResolvedValue(undefined);
   mocks.openEpicFromList.mockReset();
@@ -156,6 +179,68 @@ describe("useHistoryOpenItem while a task's deletion is in flight", () => {
       "/epics",
       { title: "Alpha", source: "direct_ui" },
     ]);
+  });
+
+  it("passes the adjacent persistent overlay keys to the admitted task open", () => {
+    const history = persistentHistoryWithOverlay();
+    const back = getHistoryController(history)?.captureOverlayBack();
+    expect(back).not.toBeNull();
+    const onSelectEpic = vi.fn<(epicId: string) => void>();
+    const { result } = renderOpenItem({ onSelectEpic, onOpenItem: null });
+
+    result.current(historyItem({ epicId: "epic-a" }));
+
+    expect(onSelectEpic).not.toHaveBeenCalled();
+    expect(mocks.openEpicFromList.mock.calls.at(0)?.[3]).toMatchObject({
+      navigation: { historyOverlayBack: back },
+    });
+  });
+
+  it.each([
+    {
+      label: "browser history",
+      makeHistory: () =>
+        createMemoryHistory({
+          initialEntries: ["/epics?historyOverlay=true"],
+        }),
+    },
+    {
+      label: "a desktop deep link over another route",
+      makeHistory: () => {
+        const history = createPersistentMemoryHistory(
+          "/settings/general",
+          "history-deep-link",
+        );
+        history.push("/epics?historyOverlay=true");
+        return history;
+      },
+    },
+  ])("keeps standalone overlay close for $label", ({ makeHistory }) => {
+    mocks.router.current = { history: makeHistory() };
+    const onSelectEpic = vi.fn<(epicId: string) => void>();
+    const { result } = renderOpenItem({ onSelectEpic, onOpenItem: null });
+
+    result.current(historyItem({ epicId: "epic-a" }));
+
+    expect(onSelectEpic).toHaveBeenCalledTimes(1);
+    expect(onSelectEpic).toHaveBeenCalledWith("epic-a");
+    expect(mocks.openEpicFromList.mock.calls.at(0)?.[3]).toEqual({
+      title: "Open from landing",
+      source: "direct_ui",
+    });
+  });
+
+  it("keeps Phase activation on the standalone close path", () => {
+    persistentHistoryWithOverlay();
+    const onSelectEpic = vi.fn<(epicId: string) => void>();
+    const { result } = renderOpenItem({ onSelectEpic, onOpenItem: null });
+
+    result.current(historyItem({ epicId: "phase-a", taskType: "phase" }));
+
+    expect(onSelectEpic).toHaveBeenCalledTimes(1);
+    expect(onSelectEpic).toHaveBeenCalledWith("phase-a");
+    expect(mocks.activateTabIntent).toHaveBeenCalledTimes(1);
+    expect(mocks.activateTabIntent.mock.calls.at(0)?.[2]).toBeUndefined();
   });
 
   it("opens a phase through the activation boundary when nothing is being deleted", () => {

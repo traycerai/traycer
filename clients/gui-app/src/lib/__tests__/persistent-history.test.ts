@@ -5,6 +5,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createPersistentMemoryHistory,
+  HISTORY_OVERLAY_BACK,
   getHistoryController,
   type PersistentHistoryController,
 } from "../persistent-history";
@@ -80,6 +81,72 @@ beforeEach(() => {
 });
 
 describe("createPersistentMemoryHistory", () => {
+  it.each([
+    {
+      navigation: "overlay push to another task",
+      marker: true,
+      operation: "push",
+      destination: "/epics/epic-b/tab-b",
+      entries: ["/epics/epic-a/tab-a", "/epics/epic-b/tab-b"],
+      index: 1,
+      forward: false,
+    },
+    {
+      navigation: "same-route overlay replace",
+      marker: true,
+      operation: "replace",
+      destination: "/epics/epic-a/tab-a",
+      entries: [
+        "/epics/epic-a/tab-a",
+        "/epics/epic-a/tab-a?historyOverlay=true",
+        "/epics/future/tab-future",
+      ],
+      index: 0,
+      forward: true,
+    },
+    {
+      navigation: "ordinary task push",
+      marker: false,
+      operation: "push",
+      destination: "/epics/epic-b/tab-b",
+      entries: [
+        "/epics/epic-a/tab-a",
+        "/epics/epic-a/tab-a?historyOverlay=true",
+        "/epics/epic-b/tab-b",
+      ],
+      index: 2,
+      forward: false,
+    },
+  ] as const)(
+    "$navigation emits one destination notification",
+    ({ marker, operation, destination, entries, index, forward }) => {
+      const history = seedStack("window-a", [
+        "/epics/epic-a/tab-a",
+        "/epics/epic-a/tab-a?historyOverlay=true",
+        "/epics/future/tab-future",
+      ]);
+      history.back();
+      const controller = controllerOf(history);
+      const back = marker ? controller.captureOverlayBack() : null;
+      if (marker) expect(back).not.toBeNull();
+      else expect(back).toBeNull();
+      const onNavigate = vi.fn();
+      history.subscribe(onNavigate);
+      const state =
+        back === null ? undefined : { [HISTORY_OVERLAY_BACK]: back };
+
+      if (operation === "push") history.push(destination, state);
+      else history.replace(destination, state);
+
+      expect(controller.getEntries()).toEqual(entries);
+      expect(controller.getIndex()).toBe(index);
+      expect(controller.canGoForward()).toBe(forward);
+      expect(onNavigate).toHaveBeenCalledTimes(1);
+      expect(HISTORY_OVERLAY_BACK in history.location.state).toBe(false);
+      expect(readPersisted("window-a")).toEqual({ entries, index });
+    },
+  );
+
   it("treats bare landing as an explicit shell override", () => {
     window.localStorage.setItem(
       storageKey("window-a"),

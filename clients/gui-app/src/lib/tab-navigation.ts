@@ -67,6 +67,10 @@ import type { TabRef } from "@/stores/tabs/types";
 import { isRouteBookkeepingState } from "@/lib/tab-navigation/route-bookkeeping";
 import { normalizeEpicFocusSearch } from "@/routes/epic-route-search";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import {
+  HISTORY_OVERLAY_BACK,
+  type HistoryOverlayBack,
+} from "@/lib/persistent-history";
 
 export {
   completeEpicMigrationIntent,
@@ -121,7 +125,9 @@ export type TabNavigationOptions = Pick<
   NavigateOptions,
   "replace" | "search"
 > & {
-  /** Rejected before navigate runs, including a superseded hydration queue entry. */
+  /** Dismiss an adjacent History overlay in the destination's history write. */
+  readonly historyOverlayBack?: HistoryOverlayBack;
+  /** Rejected before navigate runs, or before a combined overlay Back commits. */
   readonly onRejected?: (error: Error) => void;
 };
 
@@ -553,12 +559,16 @@ function currentBackingMatches(destination: TabNavigationDestination): boolean {
 function applyEnvelope(
   options: NavigateOptions,
   envelope: TabNavigationEnvelope,
+  historyOverlayBack: HistoryOverlayBack | undefined,
 ): NavigateOptions {
   return {
     ...options,
     state: (previous) => ({
       ...previous,
       [HISTORY_ENVELOPE_KEY]: envelope,
+      ...(historyOverlayBack === undefined
+        ? {}
+        : { [HISTORY_OVERLAY_BACK]: historyOverlayBack }),
     }),
   };
 }
@@ -717,7 +727,7 @@ export class TabNavigationController {
       correctionKey: null,
       placementCommitted: true,
     };
-    this.issueUserNavigation(navigate, pending);
+    this.issueUserNavigation(navigate, pending, undefined);
     return true;
   }
 
@@ -999,7 +1009,7 @@ export class TabNavigationController {
       correctionKey: null,
       placementCommitted: true,
     };
-    this.issueUserNavigation(navigate, pending);
+    this.issueUserNavigation(navigate, pending, options);
     return true;
   }
 
@@ -1212,21 +1222,35 @@ export class TabNavigationController {
       correctionKey: null,
       placementCommitted: false,
     };
-    this.issueUserNavigation(navigate, pending);
+    this.issueUserNavigation(navigate, pending, options);
   }
 
   private issueUserNavigation(
     navigate: NavigateFn,
     pending: PendingNavigation,
+    options: TabNavigationOptions | undefined,
   ): void {
-    this.pending.set(pending.envelope.token, pending);
+    const { envelope } = pending;
+    const reject = (): void => {
+      if (!this.pending.has(envelope.token)) return;
+      this.cancelUserNavigation(envelope.token, navigate);
+      if (options?.historyOverlayBack !== undefined) {
+        options.onRejected?.(
+          new Error("The task could not be opened. Try again."),
+        );
+      }
+    };
+    this.pending.set(envelope.token, pending);
     try {
-      void navigate(applyEnvelope(pending.routeOptions, pending.envelope)).then(
-        () => this.settle(pending.envelope.token, navigate),
-        () => this.cancelUserNavigation(pending.envelope.token, navigate),
-      );
+      void navigate(
+        applyEnvelope(
+          pending.routeOptions,
+          envelope,
+          options?.historyOverlayBack,
+        ),
+      ).then(() => this.settle(envelope.token, navigate), reject);
     } catch {
-      this.cancelUserNavigation(pending.envelope.token, navigate);
+      reject();
     }
   }
 
@@ -1517,7 +1541,7 @@ export class TabNavigationController {
     this.pending.set(envelope.token, pending);
     if (kind === "repair-replace") this.repairCount += 1;
     try {
-      void navigate(applyEnvelope(routeOptions, envelope)).then(
+      void navigate(applyEnvelope(routeOptions, envelope, undefined)).then(
         () => this.settle(envelope.token, navigate),
         () => this.handleCorrectionFailure(pending, navigate),
       );

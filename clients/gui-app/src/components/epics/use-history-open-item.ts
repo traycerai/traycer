@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { useNavigate, useRouterState } from "@tanstack/react-router";
+import { useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import { useEpicDeleteInFlightReader } from "@/hooks/epic/use-epic-batch-delete-mutation";
 import { openEpicFromList as openEpicFromCommand } from "@/lib/commands/actions/open-epic-from-list";
@@ -7,11 +7,13 @@ import {
   activateTabIntent,
   openPhaseMigrationIntent,
 } from "@/lib/tab-navigation";
+import { getHistoryController } from "@/lib/persistent-history";
+import { canPopOverlayEntry } from "@/stores/tabs/use-system-tab-modal";
 
 export interface HistoryOpenItemArgs {
   /**
-   * Called immediately before normal row navigation. The system-tab modal uses
-   * this to close its overlay in the same interaction.
+   * The History modal's standalone close for entries that cannot be dismissed
+   * by the destination's history write.
    */
   readonly onSelectEpic: ((epicId: string) => void) | null;
   /**
@@ -41,6 +43,7 @@ export function useHistoryOpenItem(
 ): (item: HistoryItem) => void {
   const { onSelectEpic, onOpenItem } = args;
   const navigate = useNavigate();
+  const { history } = useRouter();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const isEpicDeleteInFlight = useEpicDeleteInFlightReader();
   return useCallback(
@@ -50,8 +53,8 @@ export function useHistoryOpenItem(
         onOpenItem(item);
         return;
       }
-      onSelectEpic?.(item.epicId);
       if (item.taskType === "phase") {
+        onSelectEpic?.(item.epicId);
         activateTabIntent(
           navigate,
           openPhaseMigrationIntent({
@@ -69,11 +72,43 @@ export function useHistoryOpenItem(
         );
         return;
       }
+      const historyOverlayBack =
+        onSelectEpic !== null &&
+        new URLSearchParams(history.location.search).get("historyOverlay") ===
+          "true" &&
+        canPopOverlayEntry(history)
+          ? (getHistoryController(history)?.captureOverlayBack() ?? null)
+          : null;
+      if (historyOverlayBack === null) onSelectEpic?.(item.epicId);
       openEpicFromCommand(navigate, item.epicId, pathname, {
         title: item.title,
         source: "direct_ui",
+        ...(historyOverlayBack === null
+          ? {}
+          : {
+              navigation: {
+                historyOverlayBack,
+                onRejected: () => {
+                  // The destination did not consume this overlay. Dismiss it
+                  // as before, unless another navigation has taken over.
+                  if (
+                    history.location.state.__TSR_key ===
+                    historyOverlayBack.overlayKey
+                  ) {
+                    onSelectEpic?.(item.epicId);
+                  }
+                },
+              },
+            }),
       });
     },
-    [isEpicDeleteInFlight, navigate, onOpenItem, onSelectEpic, pathname],
+    [
+      history,
+      isEpicDeleteInFlight,
+      navigate,
+      onOpenItem,
+      onSelectEpic,
+      pathname,
+    ],
   );
 }
