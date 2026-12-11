@@ -11,7 +11,6 @@ const query = {
   taskId: "task-1",
   botOwnerKey: "owner-1",
   botChatId: "bot-chat-1",
-  environmentId: "environment-1",
 } as const;
 
 describe("connector bot audience schemas", () => {
@@ -64,14 +63,9 @@ describe("connector bot audience schemas", () => {
     ).toEqual({ audience: "environment", updatedAt });
   });
 
-  it("requires the complete task, bot owner, bot chat, and environment identity", () => {
+  it("requires the complete task and bot key identity", () => {
     expect(connectorBotAudienceQuerySchema.parse(query)).toEqual(query);
-    for (const identityKey of [
-      "taskId",
-      "botOwnerKey",
-      "botChatId",
-      "environmentId",
-    ] as const) {
+    for (const identityKey of ["taskId", "botOwnerKey", "botChatId"] as const) {
       const { [identityKey]: _identityPart, ...incompleteQuery } = query;
       expect(
         connectorBotAudienceQuerySchema.safeParse(incompleteQuery).success,
@@ -106,6 +100,23 @@ describe("connector bot audience schemas", () => {
         audience: "environment",
         updatedAt: null,
         taskId: query.taskId,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("rejects environment identity on the bot-key query and write", () => {
+    expect(
+      connectorBotAudienceQuerySchema.safeParse({
+        ...query,
+        environmentId: "environment-1",
+      }).success,
+    ).toBe(false);
+    expect(
+      connectorBotAudienceWriteSchema.safeParse({
+        ...query,
+        environmentId: "environment-1",
+        audience: "environment",
+        updatedAt: null,
       }).success,
     ).toBe(false);
   });
