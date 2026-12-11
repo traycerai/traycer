@@ -257,16 +257,8 @@ test("a field whose own keydown handler claimed the key is left untouched", asyn
     start: AFTER_TEST_ON_LINE_TWO,
     end: AFTER_TEST_ON_LINE_TWO,
   });
-  // The key has reached the field's handler once the page has seen the press.
-  const keydownSeen = page.evaluate(
-    () =>
-      new Promise<void>((resolve) =>
-        window.addEventListener("keydown", () => resolve(), { once: true }),
-      ),
-  );
-
+  const claimedField = page.locator("#claimed");
   await pressCmdFnDelete(page);
-  await keydownSeen;
-
-  await expect(page.locator("#claimed")).toHaveValue(THREE_LINES);
+  await expect(claimedField).toHaveAttribute("data-claimed-delete", "true");
+  await expect(claimedField).toHaveValue(THREE_LINES);
 });
