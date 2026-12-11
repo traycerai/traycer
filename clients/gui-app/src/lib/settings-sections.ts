@@ -343,7 +343,7 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
   // entries follow them to every host, and a local one is added on a click.
   {
     id: "mcp-servers",
-    label: "MCP servers",
+    label: "Connectors",
     icon: Plug,
     group: "personal",
   },
@@ -378,8 +378,7 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     icon: BrainCircuit,
     group: "personal",
   },
-  // Two tabs over room files: the selection guide agents read to pick a
-  // harness, model and effort, and the agent definitions a harness can start.
+  // The selection guide agents read to pick a harness, model and effort.
   // The section `id` (and its `/settings/agents` route) is an internal
   // identifier on the compatibility boundary and stays put.
   {
@@ -447,9 +446,8 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     icon: Users,
     group: "personal",
   },
-  // The agent definition files every host gets. Not offered in navigation
-  // (`RETIRED_SETTINGS_SECTION_IDS`): they are the Agents page's Definitions
-  // tab, and the route redirects there.
+  // Agent definitions are no longer carried. Not offered in navigation
+  // (`RETIRED_SETTINGS_SECTION_IDS`); the route redirects to the Agents page.
   {
     id: "agent-definitions",
     label: "Agent definitions",
@@ -571,9 +569,9 @@ export const DEV_ONLY_SETTINGS_SECTION_IDS: ReadonlySet<SettingsSectionId> =
  * withheld from production: they stay in `SETTINGS_SECTIONS` so a remembered
  * path or a deep link still resolves, and they have no search collection.
  * Machine setup's script runs only where a sandbox has no newer setup, and a
- * sandbox's setup is on Sandboxes; Agent
- * definitions became the Agents page's Definitions tab and Browser agent
- * access the Browser tab of Permissions. Notifications went with notification
+ * sandbox's setup is on Sandboxes; agent definitions are no longer carried,
+ * and Browser agent access became the Browser tab of Permissions.
+ * Notifications went with notification
  * hooks, the last thing it held; which kinds interrupt is set on Alerts.
  */
 const RETIRED_SETTINGS_SECTION_IDS: ReadonlySet<SettingsSectionId> = new Set([

@@ -63,7 +63,6 @@ import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-s
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   NO_NOTICES,
-  NO_REVIEW,
   PERSONAL_ENTRY_LOCKED_TEXT,
   PersonalPageContext,
   personalRemoveText,
@@ -2403,7 +2402,6 @@ describe("<ProvidersSettingsPanel /> and Antigravity account tabs", () => {
       hostId: HOST_ID,
       client,
       notices: NO_NOTICES,
-      review: NO_REVIEW,
     };
     const accountContext = {
       state: provider,

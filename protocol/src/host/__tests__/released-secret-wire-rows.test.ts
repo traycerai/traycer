@@ -6,7 +6,6 @@ import {
   environmentMovePlanResponseSchemaV11,
 } from "@traycer/protocol/host/environment/move-contracts";
 import {
-  environmentReviewHeldApplyRequestSchema,
   environmentSecretsCreateRequestSchemaV11,
   environmentSecretsListResponseSchemaV12,
 } from "@traycer/protocol/host/environment-schemas";
@@ -150,34 +149,6 @@ describe("this tree reads what a released desktop may still send", () => {
       });
 
       expect(parsed.keyChoices[0]?.choice).toBe(choice);
-    },
-  );
-
-  it("reads the retired held `secret` choice with its whole binding", () => {
-    const parsed = environmentReviewHeldApplyRequestSchema.parse({
-      heldId: "held-1",
-      choice: "secret",
-      kind: "api_key",
-      protocol: "https",
-      hosts: ["api.example.com"],
-      port: null,
-      portOverride: false,
-      swapSites: ["header"],
-      plaintextConsent: null,
-    });
-
-    expect(parsed.choice).toBe("secret");
-  });
-
-  it.each(["variable", "stays"] as const)(
-    "reads the retired held choice %s",
-    (choice) => {
-      const parsed = environmentReviewHeldApplyRequestSchema.parse({
-        heldId: "held-1",
-        choice,
-      });
-
-      expect(parsed.choice).toBe(choice);
     },
   );
 

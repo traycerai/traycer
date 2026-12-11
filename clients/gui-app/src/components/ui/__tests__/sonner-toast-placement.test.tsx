@@ -25,10 +25,6 @@ const stubToasterList = vi.hoisted<{
   size: { width: 356, height: 120 },
 }));
 
-vi.mock("next-themes", () => ({
-  useTheme: () => ({ theme: "dark" }),
-}));
-
 vi.mock("sonner", () => ({
   Toaster: (
     props: ToasterProps & { readonly ref?: React.Ref<HTMLElement> },

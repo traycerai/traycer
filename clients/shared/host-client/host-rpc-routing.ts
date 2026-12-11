@@ -677,9 +677,6 @@ export const HOST_UNARY_RPC_ROUTES = {
   "drafts.retract": "target-host",
   "drafts.upsert": "target-host",
   "editor.openPaths": "target-host",
-  "environment.agentDefinitions.delete": "target-host",
-  "environment.agentDefinitions.list": "target-host",
-  "environment.agentDefinitions.put": "target-host",
   // A named host's binding from the account's records: the Settings host
   // list and the host scope read every row's binding here,
   // without a connection to each host.
@@ -758,7 +755,6 @@ export const HOST_UNARY_RPC_ROUTES = {
   "environment.reachDiagnostics": "target-host",
   "environment.readNow": "target-host",
   "environment.review": "target-host",
-  "environment.review.heldApply": "target-host",
   "environment.review.record": "target-host",
   "environment.secrets.consent": "account-wide",
   "environment.secrets.create": "account-wide",
@@ -812,6 +808,11 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.grantAccess": "addressed-peer",
   // On the chat's own host: the pool holds the copy, never the records.
   "epic.hydrateChat": "target-host",
+  // Kept files are on the computer that kept them.
+  "epic.keptFiles.list": "target-host",
+  "epic.keptFiles.read": "target-host",
+  "epic.keptFiles.remove": "target-host",
+  "epic.keptFiles.restore": "target-host",
   "epic.listChatPublicationTargets": "target-host",
   "epic.listChatRecords": "addressed-peer",
   "epic.listCloudChatPayloads": "target-host",

@@ -601,21 +601,6 @@ describe("CanvasArtifactEditor pages and boards", () => {
     expect(flow.setCenter).not.toHaveBeenCalled();
     expect(flow.fitView).not.toHaveBeenCalled();
   });
-
-  it("reorders boards from the reading order under the current page", () => {
-    const { store } = mountEditor();
-    openPageMenu();
-    expect(
-      screen.getByRole("list", { name: "Board reading order" }),
-    ).toBeDefined();
-
-    fireEvent.click(screen.getByRole("button", { name: "Move Home later" }));
-    // "Later" is relative to the boards on this page; the other page's board
-    // is not in the list.
-    expect(
-      store.getSnapshot().layout.order.filter((path) => path !== DETAILS),
-    ).toEqual([CHECKOUT, HOME]);
-  });
 });
 
 describe("CanvasArtifactEditor page menu", () => {

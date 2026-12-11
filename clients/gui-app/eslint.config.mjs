@@ -1227,10 +1227,10 @@ const restyleExemptions = [
     contracts: [{ pattern: "^Button$", allow: ["color"] }],
   },
   {
-    // A SOLID status pip: `rounded-full bg-info text-white`, the update badge
-    // in the header. Button's four status variants are the quiet shape (the
-    // role's foreground on no fill); a solid one would be a variant per role
-    // used once each, which is the trade not to make.
+    // A TINTED status pip: the AGENTS.md status recipe on a round button, the
+    // update badge in the header. Button's four status variants are the quiet
+    // shape (the role's foreground on no fill); a tinted one would be a
+    // variant per role used once each, which is the trade not to make.
     files: ["src/components/layout/header/app-update-button.tsx"],
     contracts: [{ pattern: "^Button$", allow: ["color"] }],
   },

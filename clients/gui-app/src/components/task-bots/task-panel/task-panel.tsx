@@ -97,6 +97,7 @@ import {
 } from "./use-teammate-task-bots";
 import { TaskChatIndicatorScope } from "./task-chat-indicator-scope";
 import {
+  TaskPanelCanvasScreenProvider,
   useArchivedTaskBots,
   useFrontBotChatId,
   useOpenTaskBots,
@@ -168,7 +169,9 @@ export function TaskPanel(props: {
   const chats = useOpenTaskChatRows();
   return (
     <TaskChatIndicatorScope epicId={props.epicId} chats={chats}>
-      <TaskPanelBody epicId={props.epicId} tabId={props.tabId} />
+      <TaskPanelCanvasScreenProvider>
+        <TaskPanelBody epicId={props.epicId} tabId={props.tabId} />
+      </TaskPanelCanvasScreenProvider>
     </TaskChatIndicatorScope>
   );
 }

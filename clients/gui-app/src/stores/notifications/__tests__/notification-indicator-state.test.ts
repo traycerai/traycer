@@ -1550,6 +1550,7 @@ describe("selectUnreadLocalChatFailures", () => {
     const indexed = selectUnreadLocalChatFailures(state, entities);
 
     expect(indexed).toHaveLength(entities.length);
+    expect(selectUnreadLocalChatFailures(state, entities)).toBe(indexed);
     entities.forEach((entity, index) => {
       // The same shared answer, so a shallow compare of the list holds.
       expect(indexed[index]).toBe(
@@ -1569,5 +1570,40 @@ describe("selectUnreadLocalChatFailures", () => {
       [false, false],
       [false, true],
     ]);
+  });
+
+  it("does no notice work for cached references and walks again when byId changes", () => {
+    let payloadReads = 0;
+    const entry = notice({
+      id: "counted",
+      originHostId: "host-a",
+      readAt: null,
+      kind: "host.error",
+      epicId: "epic-1",
+      chatId: "chat-1",
+    });
+    const payload = entry.payload;
+    Object.defineProperty(entry, "payload", {
+      get: () => {
+        payloadReads += 1;
+        return payload;
+      },
+    });
+    const byId = { counted: entry };
+    const state = { byId };
+    const entities = [
+      { epicId: "epic-1", chatId: "chat-1", originHostId: "host-a" },
+    ];
+
+    const first = selectUnreadLocalChatFailures(state, entities);
+    expect(payloadReads).toBe(1);
+    expect(selectUnreadLocalChatFailures(state, entities)).toBe(first);
+    expect(payloadReads).toBe(1);
+
+    const changedById = { ...byId };
+    expect(selectUnreadLocalChatFailures({ byId: changedById }, entities)).toBe(
+      first,
+    );
+    expect(payloadReads).toBe(2);
   });
 });

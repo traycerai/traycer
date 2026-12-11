@@ -13,6 +13,7 @@ import {
   screen,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useSyncExternalStore, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetRulesEditForTests } from "@/components/settings/panels/permissions/rules-edit-store";
@@ -29,6 +30,8 @@ import {
 import { PermissionsSettingsPanel } from "@/components/settings/panels/permissions-settings-panel";
 
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { UNRESOLVED_PICK } from "@/lib/settings-environment-pages";
 import { HostRuntimeTestProvider } from "@/lib/host/__tests__/host-runtime-test-provider";
 import { useHostBinding } from "@/lib/host/runtime";
 import type { AutoPolicySave } from "@/hooks/auto-mode/use-auto-policy-set-mutation";
@@ -235,6 +238,12 @@ beforeEach(() => {
     return Promise.resolve({ isError: false });
   });
   useSettingsHostScopeStore.getState().reset();
+  useSettingsEnvironmentPickStore.setState({
+    pick: null,
+    defaultPick: UNRESOLVED_PICK,
+    defaultHostId: null,
+    acts: 0,
+  });
   useSettingsSearchStore.setState({ pendingReveal: null });
   resetSettingsOpenIntentForTests();
   resetRulesEditForTests();
@@ -266,7 +275,19 @@ async function openRules(): Promise<void> {
 }
 
 function render(ui: ReactNode) {
-  return rtlRender(ui, { wrapper: HostRuntimeTestProvider });
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false, gcTime: 0 },
+      mutations: { retry: false },
+    },
+  });
+  return rtlRender(ui, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={queryClient}>
+        <HostRuntimeTestProvider>{children}</HostRuntimeTestProvider>
+      </QueryClientProvider>
+    ),
+  });
 }
 
 async function flushTimers(): Promise<void> {
@@ -323,6 +344,11 @@ describe("Rules editor across host scope changes", () => {
   });
 
   it("B: an intent naming the host Settings already follows appends its draft below the unsaved edit", async () => {
+    useSettingsEnvironmentPickStore.getState().setPick({
+      kind: "local",
+      hostId: "host-a",
+      hostName: "host-a",
+    });
     render(<PermissionsSettingsPanel />);
     await openRules();
     fireEvent.change(allowField(), { target: { value: "first edit" } });

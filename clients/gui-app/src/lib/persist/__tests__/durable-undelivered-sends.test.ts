@@ -28,6 +28,7 @@ import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { UNDELIVERED_SEND_TOMBSTONE } from "@traycer-clients/shared/undelivered-sends-operations";
 import {
   nodeUndeliveredSendsFs,
   type UndeliveredSendsFs,
@@ -154,6 +155,46 @@ describe("undelivered sends on the desktop", () => {
     expect(
       stale.staged.useStagedSandboxStore.getState().bySurface[surface],
     ).toMatchObject({ clientRequestId: freshKey });
+  });
+
+  it("lets the removing window replace its observed handoff while refusing a stale update", async () => {
+    const main = await start(null, nodeUndeliveredSendsFs);
+    const writer = await openWindow(main, "w1");
+    const original = handoffFor("epic-reused", "action-original");
+    expect(writer.handoffs.registerInitialChatHandoff(original)).toBe(true);
+    await writer.handoffs.useInitialChatHandoffStore.persist.rehydrate();
+    expect(
+      writer.handoffs.useInitialChatHandoffStore.getState().handoffs[
+        `${USER}\x1fepic-reused`
+      ],
+    ).toMatchObject({ clientActionId: "action-original" });
+
+    const stale = await openWindow(main, "w2");
+    expect(
+      stale.handoffs.useInitialChatHandoffStore.getState().handoffs[
+        `${USER}\x1fepic-reused`
+      ],
+    ).toMatchObject({ clientActionId: "action-original" });
+
+    main.hold("w2");
+    writer.handoffs.useInitialChatHandoffStore.persist.clearStorage();
+    const key = recordKey(HANDOFFS, `${USER}\x1fepic-reused`);
+    expect(main.read(key)).toBe(UNDELIVERED_SEND_TOMBSTONE);
+    expect(
+      stale.handoffs.useInitialChatHandoffStore
+        .getState()
+        .markFailed(
+          { hostId: original.hostId, userId: USER, epicId: original.epicId },
+          "late failure",
+        ),
+    ).toBe(true);
+    expect(main.read(key)).toBe(UNDELIVERED_SEND_TOMBSTONE);
+
+    const replacement = handoffFor("epic-reused", "action-replacement");
+    expect(writer.handoffs.registerInitialChatHandoff(replacement)).toBe(true);
+    expect(stored(main, HANDOFFS, `${USER}\x1fepic-reused`)).toMatchObject({
+      clientActionId: "action-replacement",
+    });
   });
 
   it("gives exactly one of two racing windows the claim", async () => {
@@ -557,7 +598,7 @@ describe("undelivered sends on the desktop", () => {
     const main = await start(null, fs);
     const window = await openWindow(main, "w1");
     expect(
-      window.handoffs.registerMintedFirstMessageHandoff(
+      window.handoffs.registerInitialChatHandoff(
         handoffFor("epic-saved", "action-saved"),
       ),
     ).toBe(true);
@@ -567,7 +608,7 @@ describe("undelivered sends on the desktop", () => {
 
     fault = "sync";
     expect(
-      window.handoffs.registerMintedFirstMessageHandoff(
+      window.handoffs.registerInitialChatHandoff(
         handoffFor("epic-unproven", "action-unproven"),
       ),
     ).toBe(false);

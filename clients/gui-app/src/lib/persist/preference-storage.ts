@@ -197,6 +197,7 @@ function projectedEdit(
   name: string,
   value: PreferenceRecordValue,
 ): PreferenceEdit | undefined {
+  if (name === "traycer-gui-app:watch-host") return undefined;
   if (
     routeBaseline?.name !== name ||
     !isFieldRecord(value.state) ||

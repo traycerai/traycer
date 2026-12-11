@@ -9,7 +9,6 @@ import type {
 } from "@traycer/protocol/host/epic/canvas-subscribe";
 import {
   addPage,
-  moveBoardOrder,
   openCanvasLayout,
   readCanvasLayout,
   removeNote,
@@ -96,10 +95,6 @@ export interface CanvasLayoutStorePort {
   readonly moveItems: (
     boards: readonly CanvasBoardMoveWire[],
     notes: readonly CanvasNoteMoveWire[],
-  ) => void;
-  readonly moveBoardOrder: (
-    boardPath: string,
-    beforePath: string | null,
   ) => void;
   readonly addNote: (noteId: string, note: CanvasNote) => void;
   readonly setNoteText: (noteId: string, text: string) => void;
@@ -236,12 +231,6 @@ export class CanvasLayoutStore implements CanvasLayoutStorePort {
         });
       }
     });
-  };
-  readonly moveBoardOrder = (
-    boardPath: string,
-    beforePath: string | null,
-  ): void => {
-    this.transact((layout) => moveBoardOrder(layout, boardPath, beforePath));
   };
   readonly addNote = (noteId: string, note: CanvasNote): void => {
     this.transact((layout) => upsertNote(layout, noteId, note));

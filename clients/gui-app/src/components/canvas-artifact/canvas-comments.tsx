@@ -21,6 +21,7 @@ import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
 import { canvasQueryKeys } from "@/lib/query-keys/canvas-query-keys";
 import { FrameCommentPins } from "@/components/comments/frame-comment-pins";
 import { cn } from "@/lib/utils";
+import { CANVAS_UNSTRETCH_CLASS } from "./canvas-wheel";
 import { useOrderedFrameThreads } from "@/components/comments/use-ordered-frame-threads";
 import { ToolbarActionButton } from "@/editor-core/toolbar/toolbar-action-button";
 import { COMMENT_OPENER } from "@/lib/comments/comment-opener";
@@ -242,7 +243,10 @@ export function CanvasCommentPointPins(props: {
     ) ?? [];
   return (
     <div
-      className="pointer-events-none absolute inset-0 z-30 overflow-hidden"
+      // The stage clips the pins. Clipping here too would cut off a pin by
+      // the edge while a zoom-out shrinks this box, so only a browser that
+      // cannot clip the stage (iOS 15 has no `overflow: clip`) clips here.
+      className="pointer-events-none absolute inset-0 z-30 overflow-hidden supports-[overflow:clip]:overflow-visible"
       data-slot="canvas-point-pins"
     >
       {pins.map((thread) => {
@@ -262,7 +266,10 @@ export function CanvasCommentPointPins(props: {
             data-comment-pin={thread.threadId}
             aria-label={`Open comment ${entry.number}`}
             className={cn(
-              "canvas-nopan touch-auto pointer-events-auto absolute flex size-6 -translate-x-full items-center justify-center rounded-full border border-primary bg-primary text-xs font-medium text-primary-foreground shadow-sm",
+              // Keeps its size through a zoom gesture, which stretches the
+              // layer it is in.
+              CANVAS_UNSTRETCH_CLASS,
+              "canvas-nopan touch-auto pointer-events-auto absolute flex size-6 origin-top-right -translate-x-full scale-(--canvas-unstretch) items-center justify-center rounded-full border border-primary bg-primary text-xs font-medium text-primary-foreground shadow-sm",
               activeThreadId === thread.threadId &&
                 "ring-2 ring-ring ring-offset-2",
             )}

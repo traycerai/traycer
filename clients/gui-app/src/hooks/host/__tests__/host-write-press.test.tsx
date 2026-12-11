@@ -421,7 +421,6 @@ describe("a host write's failure once its press's sign-in ended", () => {
                   return { environmentId: "env-1", revision: 1 };
                 },
               }),
-            proposes: () => true,
             answerSaved: ({ send }) => send(),
           },
         }),

@@ -1,8 +1,6 @@
 /// <reference types="node" />
-import { readFile, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { rm } from "node:fs/promises";
 import { afterEach, beforeEach, onTestFinished, vi } from "vitest";
-import { z } from "zod";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   nodeUndeliveredSendsFs,
@@ -292,7 +290,7 @@ export class SwitchableFs implements UndeliveredSendsFs {
   }
 }
 
-export const mains: UndeliveredSendsTestMain[] = [];
+const mains: UndeliveredSendsTestMain[] = [];
 
 export function prepareLegacyImportRetry() {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -342,21 +340,6 @@ afterEach(async () => {
     await rm(folder, { recursive: true, force: true });
   }
 });
-
-export async function tombstonesOnDisk(
-  main: UndeliveredSendsTestMain,
-  name: string,
-): Promise<number> {
-  const file: unknown = JSON.parse(
-    await readFile(join(main.directory, "undelivered-sends.json"), "utf8"),
-  );
-  const entries = z
-    .object({ body: z.object({ entries: z.record(z.string(), z.string()) }) })
-    .parse(file).body.entries;
-  return Object.entries(entries).filter(
-    ([key, value]) => key.startsWith(`${name}:records:`) && value === "null",
-  ).length;
-}
 
 /** The preference bridge a window opens, on the same service as the sends. */
 export function connect(

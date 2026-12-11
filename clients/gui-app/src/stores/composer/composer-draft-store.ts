@@ -40,6 +40,7 @@ import {
   mintSendableComposerDraftId,
 } from "@/lib/drafts/draft-ids";
 import { notifyDraftLocalEdit } from "@/lib/drafts/draft-local-edits";
+import { sameDraftHostContent } from "@/stores/home/landing-draft-content";
 import {
   chatDraftAddressFromKey,
   chatDraftKey,
@@ -176,14 +177,11 @@ interface ComposerDraftStore {
     selection: DraftSelection | null,
   ) => void;
   /**
-   * Persists a caret move alone. Never touches `revision` - a selection-only
-   * change is not a content edit - and never compares/serializes `content`.
-   * `tabHostId` is the host the composer's tab is bound to: on a row that
-   * host does not own (`composerDraftRowIsForeign`) the caret stays local,
-   * since a caret move is not an edit and must neither fork the row nor
-   * queue an upsert through the old identity. A chat with no row shows the
-   * empty document, where the caret has one place, so a caret move there
-   * writes nothing and leaves no row.
+   * Persists a caret move on this device without dirtying the row. The caret
+   * reaches the host with the next content edit. A chat with no row has an
+   * empty document, so a caret move there writes nothing and leaves no row.
+   * `tabHostId` is the host the composer's tab is bound to: on a row that host
+   * owns, the move also counts as a touch.
    */
   readonly setSelection: (
     address: ChatDraftAddress,
@@ -333,8 +331,9 @@ export function selectComposerDraft(
 /**
  * A chat row the tab's host does not own: a replica, or an own row adopted
  * on another host. The one predicate behind every chat-side decision that
- * must not act under the row's current identity - the caret write, the
- * fork rule on the first edit, and submit's retract-not-delete.
+ * must not act under the row's current identity - the fork rule on the
+ * first edit and submit's retract-not-delete - and behind whether a caret
+ * move counts as a touch.
  */
 export function composerDraftRowIsForeign(
   row: DraftState,
@@ -533,24 +532,18 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         ) {
           return;
         }
-        // A caret move on a row the tab's host does not own stays local: it
-        // is not an edit, must not fork, and must not queue an upsert through
-        // the stale identity - the same predicate the fork rule reads, so an
-        // own row adopted on another host is not bumped dirty and collected
-        // under its old id before any edit forks it.
-        if (composerDraftRowIsForeign(current, tabHostId)) {
-          set((state) => ({
-            drafts: { ...state.drafts, [key]: { ...current, selection } },
-          }));
-          return;
-        }
-        const draftId = touchLocalComposerDraft(key, {
-          content: current.content,
-          selection,
-          bumpRevision: false,
-          bumpResetEpoch: false,
-        });
-        notifyDraftLocalEdit(draftId);
+        // Never dirty: a dirty row outranks the host's later documents and
+        // deletes, so a caret click would bring back a draft deleted
+        // elsewhere.
+        const touched = composerDraftRowIsForeign(current, tabHostId)
+          ? {}
+          : { lastTouchedAt: Date.now() };
+        set((state) => ({
+          drafts: {
+            ...state.drafts,
+            [key]: { ...current, selection, ...touched },
+          },
+        }));
       },
       replaceDraft: (address, content, selection) => {
         const key = writableChatDraftKey(address);
@@ -1497,7 +1490,15 @@ function draftsWithHostDocument(
   ) {
     return null;
   }
-  if (current.generation > current.syncedGeneration) {
+  // Preserve a clean local caret only for an echo of the same draft.
+  if (
+    composerKeepsLocalContent(
+      drafts[key],
+      current,
+      document.draftId,
+      document.portable.content,
+    )
+  ) {
     return {
       key,
       drafts: withRowAt(drafts, key, {
@@ -1507,6 +1508,7 @@ function draftsWithHostDocument(
         ownerHostId: document.ownerHostId,
         origin: document.origin,
         publication: document.publication,
+        lastTouchedAt: composerHostTouchedAt(current, document.lastTouchedAt),
       }),
     };
   }
@@ -1532,6 +1534,28 @@ function draftsWithHostDocument(
       publication: document.publication,
     }),
   };
+}
+
+/** A dirty row wins; an unchanged echo preserves the local caret. */
+function composerKeepsLocalContent(
+  existing: DraftState | undefined,
+  current: DraftState,
+  draftId: string,
+  content: JsonContent,
+): boolean {
+  return (
+    current.generation > current.syncedGeneration ||
+    (existing !== undefined &&
+      current.draftId === draftId &&
+      sameDraftHostContent(current.content, content))
+  );
+}
+
+/** A dirty draft retains its local edit time; a clean copy takes newer recency. */
+function composerHostTouchedAt(current: DraftState, hostTime: number): number {
+  return current.generation > current.syncedGeneration
+    ? current.lastTouchedAt
+    : Math.max(current.lastTouchedAt, hostTime);
 }
 
 /** Clears the row holding `draftId`, and returns whether a row held it. */
@@ -1599,12 +1623,9 @@ export function collectComposerDirtyWrites(): ReadonlyArray<{
 
 /**
  * A draft nobody has typed into has nothing to back up, and minting a row for
- * it is not free. `setSelection` - a CARET MOVE alone - on a row that exists
- * mints a `draftId` and bumps `generation`, so it makes the row dirty and
- * publishable. A chat with no row gets none from a caret move, but rows saved
- * earlier from a click into an empty composer still carry an id and a bumped
- * `generation`. Publishing them would be one cloud row per idle composer per
- * host, each shown on the landing page as an "Untitled draft" row.
+ * it is not free: an empty row with no content edit recorded is never
+ * published, so an idle composer never becomes a cloud row or an "Untitled
+ * draft" on the landing page.
  *
  * The condition is `revision === 0` - no content edit recorded on this chat's
  * composer yet - and deliberately not "has no host row yet". The two differ

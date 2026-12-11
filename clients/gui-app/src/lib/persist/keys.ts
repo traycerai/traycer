@@ -96,10 +96,6 @@ export const openEpicKey = (identity: string | null, epicId: string): string =>
 export const githubMentionFiltersKey = (identity: string | null): string =>
   scopedPersistKey(STORE_KEYS.githubMentionFilters, scopeBucket(identity));
 
-// Identity-scoped, so this account applies only its own holds; wiped on sign-out.
-export const settingsSaveMemoryKey = (identity: string | null): string =>
-  scopedPersistKey(STORE_KEYS.settingsSaveMemory, scopeBucket(identity));
-
 // The configuration Settings ▸ Environment shows in one window, for one
 // account: a pick names that account's computers and teams. Wiped on sign-out.
 export const settingsEnvironmentPickKey = (
@@ -265,6 +261,11 @@ export interface PersistStoreEntry {
 }
 
 export const PERSIST_STORES = [
+  {
+    camelName: "sandboxFailedRowRetry",
+    leaf: "sandbox-failed-row-retry",
+    kind: "scoped",
+  },
   // ── Scoped zustand stores (11) ───────────────────────────────────────────
   {
     camelName: "composerRunSettings",
@@ -304,11 +305,6 @@ export const PERSIST_STORES = [
     kind: "scoped",
   },
   { camelName: "readingPosition", leaf: "reading-position", kind: "scoped" },
-  {
-    camelName: "settingsSaveMemory",
-    leaf: "settings-save-memory",
-    kind: "scoped",
-  },
   {
     camelName: "settingsEnvironmentPick",
     leaf: "settings-environment-pick",

@@ -54,6 +54,7 @@ describe("<ComposerSlotApprovalQueue /> rule draft action (inputSummary ?? toolN
     const onOpenSettings = vi.fn<(opts: TabHostSettingsOpts) => void>();
     render(
       <ComposerSlotApprovalQueue
+        canDraftRule
         approvals={[
           approval({
             toolName: "Run the migration",
@@ -87,6 +88,7 @@ describe("<ComposerSlotApprovalQueue /> rule draft action (inputSummary ?? toolN
     const onOpenSettings = vi.fn<(opts: TabHostSettingsOpts) => void>();
     render(
       <ComposerSlotApprovalQueue
+        canDraftRule
         approvals={[
           approval({
             toolName: "Run the migration",
@@ -121,6 +123,7 @@ describe("<ComposerSlotApprovalQueue /> rule draft action (inputSummary ?? toolN
   it("offers no draft link when neither the input summary nor the tool name names an action", () => {
     render(
       <ComposerSlotApprovalQueue
+        canDraftRule
         approvals={[
           approval({
             toolName: "",
@@ -146,6 +149,7 @@ describe("<ComposerSlotApprovalQueue /> rule draft action (inputSummary ?? toolN
   it("offers no draft link for a generic tool name with no input summary, and still renders the tier line", () => {
     render(
       <ComposerSlotApprovalQueue
+        canDraftRule
         approvals={[
           approval({
             toolName: "Bash",
@@ -171,6 +175,7 @@ describe("<ComposerSlotApprovalQueue /> rule draft action (inputSummary ?? toolN
     const onOpenSettings = vi.fn<(opts: TabHostSettingsOpts) => void>();
     render(
       <ComposerSlotApprovalQueue
+        canDraftRule
         approvals={[
           approval({
             toolName: "bash",
@@ -213,6 +218,7 @@ describe("<ComposerSlotApprovalQueue /> rule draft action (inputSummary ?? toolN
     const onOpenSettings = vi.fn<(opts: TabHostSettingsOpts) => void>();
     render(
       <ComposerSlotApprovalQueue
+        canDraftRule
         approvals={[
           approval({
             toolName: "bash",
