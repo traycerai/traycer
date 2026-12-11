@@ -46,6 +46,7 @@ describe("the person's discard and the release of a task", () => {
     "%s purges an unplaced recovery before the next open",
     async (_label, terminalState) => {
       const name = nextName();
+      const faulty = (suite.faulty = installFaultyIndexedDb("cuts"));
       const first = await startWorld({ name, userId: FIRST_ACCOUNT });
       await typeAndNeverConfirm(first);
       endProcess();
@@ -56,10 +57,13 @@ describe("the person's discard and the release of a task", () => {
       );
       const handle = recovering.peekHandle();
       if (handle === null) throw new Error("expected the recovery session");
+      if ("accessLost" in terminalState) faulty.arm((write) => write === 1);
       handle.store.setState(terminalState);
       if ("accessLost" in terminalState)
         handle.store.setState({ accessLost: false });
       await waitFor(async () => expect(await journalKeys()).toEqual([]));
+      if ("accessLost" in terminalState)
+        expect(faulty.writes()).toBeGreaterThan(1);
       release();
       await recovering.rig.drive();
       expect(recovering.rig.snapshot().shown).toEqual(line());

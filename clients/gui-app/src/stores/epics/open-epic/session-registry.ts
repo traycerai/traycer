@@ -3306,11 +3306,19 @@ export class OpenEpicSessionRegistry {
     });
   }
 
-  async discardForExit(epicIds: readonly string[]): Promise<boolean> {
-    for (const epicId of epicIds) this.discardHeldBodies(epicId);
-    if ((await this.heldBodyJournal?.flushed()) === false) return false;
-    for (const epicId of epicIds) this.drainUnsyncedEdits(epicId);
+  async omitDeviceCopiesForExit(
+    fenceId: string,
+    rows: readonly UnsyncedExitRow[],
+  ): Promise<boolean> {
+    for (const { epicId, isDirty } of rows)
+      if (isDirty)
+        for (const account of this.heldBodyAccounts(epicId))
+          this.heldBodyJournal?.omitForExit(account, epicId, fenceId);
     return (await this.heldBodyJournal?.flushed()) !== false;
+  }
+
+  resumeDeviceCopiesAfterExit(fenceId: string): void {
+    this.heldBodyJournal?.resumeAfterExit(fenceId);
   }
 
   requestFreshSnapshot(epicId: string): void {

@@ -41,6 +41,8 @@ import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 import {
+  MORE,
+  WORDS,
   installHeldBodyJournalSuiteHooks,
   typeAndNeverConfirm,
   suite,
@@ -69,6 +71,7 @@ const noopStreamClientFactory: EpicStreamClientFactory = () => ({
 interface Edge {
   readonly respondToQuitRequest: Mock<(payload: unknown) => Promise<void>>;
   fresh(request: unknown): void;
+  release(fenceId: string): void;
   readonly snapshots: Mock<(answer: unknown) => Promise<void>>;
   ask(request: unknown): void;
   withdraw(requestId: string): void;
@@ -80,7 +83,8 @@ function installEdge(): Edge {
     fresh: Handler | null;
     quit: Handler | null;
     withdrawn: Handler | null;
-  } = { quit: null, withdrawn: null, fresh: null };
+    release: Handler | null;
+  } = { quit: null, withdrawn: null, fresh: null, release: null };
   const respondToQuitRequest = vi.fn((_payload: unknown) => Promise.resolve());
   const appLifecycle = {
     setUnsyncedEditsSnapshot: vi.fn(() => Promise.resolve()),
@@ -94,7 +98,10 @@ function installEdge(): Edge {
       handlers.withdrawn = handler;
       return { dispose: () => undefined };
     },
-    onReleaseUnsyncedExitFence: () => ({ dispose: () => undefined }),
+    onReleaseUnsyncedExitFence: (handler: Handler) => {
+      handlers.release = handler;
+      return { dispose: () => undefined };
+    },
     onGetFreshUnsyncedSnapshot: (handler: Handler) => {
       handlers.fresh = handler;
       return { dispose: () => undefined };
@@ -111,6 +118,7 @@ function installEdge(): Edge {
       if (!handlers.fresh) throw new Error("no snapshot subscriber");
       handlers.fresh(request);
     },
+    release: (fenceId) => handlers.release?.(fenceId),
     ask: (request) => {
       if (handlers.quit === null) throw new Error("no quit-request subscriber");
       handlers.quit(request);
@@ -269,9 +277,75 @@ describe("QuitInterceptBridge in an app with several windows", () => {
 describe("committing a scoped desktop discard", () => {
   installHeldBodyJournalSuiteHooks();
 
-  it("preserves the device copy at consent and removes it before answering the committed exit", async () => {
-    const options = { name: nextName(), userId: FIRST_ACCOUNT };
+  it("restores both windows' device copies when one window cannot delete its copy", async () => {
+    async function consent() {
+      const options = { name: nextName(), userId: FIRST_ACCOUNT };
+      const world = await startWorld(options);
+      await typeAndNeverConfirm(world);
+      const { QuitInterceptBridge: Bridge } =
+        await import("@/components/layout/bridges/quit-intercept-bridge");
+      const edge = installEdge();
+      const view = render(<Bridge />);
+      act(() =>
+        edge.ask({
+          requestId: "consent",
+          kind: "quit",
+          snapshot: [{ ...ROW, epicId: world.epicId }],
+        }),
+      );
+      fireEvent.click(screen.getByTestId("quit-intercept-discard"));
+      expect(edge.respondToQuitRequest).toHaveBeenCalledWith({
+        requestId: "consent",
+        decision: "userConfirmedDiscard",
+      });
+      return { options, world, edge, view };
+    }
+
+    const a = await consent();
     const faults = (suite.faulty = installFaultyIndexedDb("cuts"));
+    const b = await consent();
+    try {
+      await waitFor(async () => expect(await journalKeys()).toHaveLength(2));
+      faults.arm(() => true);
+      const seal = { requestId: "review", fenceId: "quit", reviewOnly: false };
+      a.edge.fresh(seal);
+      b.edge.fresh(seal);
+      await waitFor(() => {
+        expect(a.edge.snapshots).toHaveBeenCalledWith(
+          expect.objectContaining({ heldFenceId: "quit" }),
+        );
+        expect(b.edge.snapshots).toHaveBeenCalledWith(
+          expect.objectContaining({ requestId: "review" }),
+        );
+      });
+      expect(b.edge.snapshots).not.toHaveBeenCalledWith(
+        expect.objectContaining({ heldFenceId: "quit" }),
+      );
+      expect((await journalKeys()).map((key) => key[1])).toEqual([
+        b.world.epicId,
+      ]);
+
+      faults.arm(() => false);
+      a.edge.release("quit");
+      b.edge.release("quit");
+      await a.world.rig.type(a.world.edits.append(0, MORE));
+      await waitFor(async () => expect(await journalKeys()).toHaveLength(2));
+    } finally {
+      a.view.unmount();
+      b.view.unmount();
+      Reflect.deleteProperty(window, "runnerHost");
+    }
+    endProcess();
+    const reopenedA = await startWorld(a.options);
+    const reopenedB = await startWorld(b.options);
+    await waitFor(() => {
+      expect(reopenedA.rig.snapshot().shown).toEqual(line(WORDS, MORE));
+      expect(reopenedB.rig.snapshot().shown).toEqual(line(WORDS));
+    });
+  }, 20_000);
+
+  it("leaves memory intact on successful scoped quit and has no device copy after process end", async () => {
+    const options = { name: nextName(), userId: FIRST_ACCOUNT };
     const world = await startWorld(options);
     await typeAndNeverConfirm(world);
     const { QuitInterceptBridge: Bridge } =
@@ -287,60 +361,84 @@ describe("committing a scoped desktop discard", () => {
         }),
       );
       fireEvent.click(screen.getByTestId("quit-intercept-discard"));
-      expect(edge.respondToQuitRequest).toHaveBeenCalledWith({
-        requestId: "consent",
-        decision: "userConfirmedDiscard",
-      });
       expect(await journalKeys()).toHaveLength(1);
 
-      const seal = { fenceId: "sealed", reviewOnly: true };
-      edge.fresh({ ...seal, requestId: "review" });
+      const fence = { fenceId: "successful", reviewOnly: false };
+      edge.fresh({ ...fence, requestId: "final-review" });
       await waitFor(() =>
         expect(edge.snapshots).toHaveBeenCalledWith(
           expect.objectContaining({
-            requestId: "review",
-            heldFenceId: seal.fenceId,
+            requestId: "final-review",
+            heldFenceId: fence.fenceId,
           }),
         ),
       );
-      expect(await journalKeys()).toHaveLength(1);
-      faults.arm(() => true);
-      edge.fresh({ ...seal, requestId: "failed-delete", reviewOnly: false });
-      await waitFor(() =>
-        expect(edge.snapshots).toHaveBeenCalledWith(
-          expect.objectContaining({ requestId: "failed-delete" }),
-        ),
-      );
-      expect(edge.snapshots).not.toHaveBeenCalledWith(
-        expect.objectContaining({
-          requestId: "failed-delete",
-          heldFenceId: seal.fenceId,
-        }),
-      );
-      expect(await journalKeys()).toHaveLength(1);
-
-      faults.arm(() => false);
-      edge.fresh({
-        ...seal,
-        requestId: "commit",
-        reviewOnly: false,
-      });
-      await waitFor(() =>
-        expect(edge.snapshots).toHaveBeenCalledWith(
-          expect.objectContaining({
-            requestId: "commit",
-            heldFenceId: seal.fenceId,
-            snapshot: [],
-          }),
-        ),
-      );
+      expect(world.rig.snapshot().shown).toEqual(line(WORDS));
       expect(await journalKeys()).toEqual([]);
     } finally {
       view.unmount();
       Reflect.deleteProperty(window, "runnerHost");
     }
+
     endProcess();
     const reopened = await startWorld(options);
+    await reopened.rig.drive();
     expect(reopened.rig.snapshot().shown).toEqual(line());
+    expect(await journalKeys()).toEqual([]);
+  }, 20_000);
+
+  it("restores both words once when the final delete answers after timeout and a later edit", async () => {
+    const options = { name: nextName(), userId: FIRST_ACCOUNT };
+    const faults = (suite.faulty = installFaultyIndexedDb("cuts"));
+    const world = await startWorld(options);
+    await typeAndNeverConfirm(world);
+    const parked = faults.holdNextWrite();
+    const { QuitInterceptBridge: Bridge } =
+      await import("@/components/layout/bridges/quit-intercept-bridge");
+    const edge = installEdge();
+    const view = render(<Bridge />);
+    try {
+      act(() =>
+        edge.ask({
+          requestId: "consent",
+          kind: "quit",
+          snapshot: [{ ...ROW, epicId: world.epicId }],
+        }),
+      );
+      fireEvent.click(screen.getByTestId("quit-intercept-discard"));
+      const fence = { fenceId: "timed-out", reviewOnly: false };
+      edge.fresh({ ...fence, requestId: "late-delete" });
+      await waitFor(() => expect(parked.parked()).toBe(true));
+
+      // Main's bounded review expires before this renderer finishes the delete.
+      edge.release(fence.fenceId);
+      await world.rig.type(world.edits.append(0, MORE));
+      expect(world.rig.snapshot().shown).toEqual(line(WORDS, MORE));
+      parked.release();
+      await waitFor(() =>
+        expect(edge.snapshots).toHaveBeenCalledWith(
+          expect.objectContaining({ requestId: "late-delete" }),
+        ),
+      );
+      await waitFor(async () =>
+        expect((await journalKeys()).length).toBeGreaterThan(0),
+      );
+    } finally {
+      parked.release();
+      view.unmount();
+      Reflect.deleteProperty(window, "runnerHost");
+    }
+
+    endProcess();
+    const reopened = await startWorld(options);
+    await waitFor(() =>
+      expect(reopened.rig.snapshot().shown).toEqual(line(WORDS, MORE)),
+    );
+    expect(
+      reopened.occurrences(reopened.rig.snapshot().shown ?? [], WORDS),
+    ).toBe(1);
+    expect(
+      reopened.occurrences(reopened.rig.snapshot().shown ?? [], MORE),
+    ).toBe(1);
   }, 20_000);
 });

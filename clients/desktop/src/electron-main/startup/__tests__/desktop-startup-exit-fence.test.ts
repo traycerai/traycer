@@ -245,6 +245,19 @@ describe("a window that can no longer answer", () => {
 });
 
 describe("an exit in which the person is asked", () => {
+  it("releases both windows when one approved device discard times out", async () => {
+    const rig = await bootFenced([WORDS], [OTHER_WORDS]);
+    rig.a.answer = rig.b.answer = "userConfirmedDiscard";
+    rig.b.suppressDeviceDiscardReply = true;
+    shell.quit();
+    expect(await quitOutcome()).toBe("app stayed open");
+    for (const renderer of [rig.a, rig.b]) {
+      expect(renderer.heldFences.size).toBe(0);
+      expect(renderer.holdsWords()).toBe(true);
+      expect(renderer.window.isDestroyed()).toBe(false);
+    }
+  });
+
   it.each(["quit", "window close"] as const)(
     "GUARD: a %s where nothing changes after the first answer asks once and proceeds",
     async (exit) => {
@@ -258,7 +271,6 @@ describe("an exit in which the person is asked", () => {
         exit === "quit" ? "app quit" : "window closed",
       );
       expect(rig.b.quitQuestions).toHaveLength(1);
-      expect(rig.b.holdsWords()).toBe(false);
     },
   );
 

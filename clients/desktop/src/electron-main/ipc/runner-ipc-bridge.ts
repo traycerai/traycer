@@ -1393,7 +1393,10 @@ export class RunnerIpcBridge {
   requestWindowUnsyncedSnapshots(
     windowId: string | null,
     timeoutMs: number,
-    options: { readonly fenceId?: string; readonly reviewOnly: boolean },
+    options: {
+      readonly fenceId?: string;
+      readonly reviewOnly: boolean | ((record: IpcWindowRecord) => boolean);
+    },
   ): Promise<readonly WindowUnsyncedSnapshot[]> {
     const records = this.windowRegistry
       .records()
@@ -1402,9 +1405,13 @@ export class RunnerIpcBridge {
       records.flatMap((record) => {
         if (this.appLifecycleReadyWindowIds.has(record.windowId)) {
           return [
-            this.requestWindowSnapshot(record, timeoutMs, options).then(
-              (result) => ({ record, ...result }),
-            ),
+            this.requestWindowSnapshot(record, timeoutMs, {
+              ...options,
+              reviewOnly:
+                typeof options.reviewOnly === "function"
+                  ? options.reviewOnly(record)
+                  : options.reviewOnly,
+            }).then((result) => ({ record, ...result })),
           ];
         }
         // A renderer that never mounted AppShell holds no Epic sessions.

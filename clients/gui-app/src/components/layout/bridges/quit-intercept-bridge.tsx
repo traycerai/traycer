@@ -206,55 +206,44 @@ export function QuitInterceptBridge(): null | React.ReactElement {
         fences.set(fenceId, snapshot);
       return snapshot;
     };
-    const releaseSubscription = appLifecycle.onReleaseUnsyncedExitFence?.(
-      (id) => {
-        fences.delete(id);
-        releaseUnsyncedExitFence(id);
-      },
-    );
+    const releaseFence = (id: string) => {
+      fences.delete(id);
+      registry.resumeDeviceCopiesAfterExit(id);
+      releaseUnsyncedExitFence(id);
+    };
+    const releaseSubscription =
+      appLifecycle.onReleaseUnsyncedExitFence?.(releaseFence);
     const subscription = onGet((request) => {
-      if (request.fenceId !== undefined && request.reviewOnly === false) {
-        const id = request.fenceId;
-        const sealed = fences.get(id);
-        void (async () => {
-          const committed =
-            sealed &&
-            (await registry.discardForExit(
-              sealed.filter((row) => row.isDirty).map((row) => row.epicId),
-            ));
-          await respond({
-            requestId: request.requestId,
-            ...(committed ? { heldFenceId: id } : {}),
-            supportsExitFence: true,
-            snapshot: registry.getUnsyncedExitSnapshot(),
-          });
-        })().catch((error: unknown) =>
-          appLogger.error("[quit-intercept] device discard failed", {}, error),
-        );
-        return;
-      }
-      if (request.fenceId !== undefined && releaseSubscription !== undefined) {
-        holdUnsyncedExitFence(request.fenceId);
-        if (!fences.has(request.fenceId)) fences.set(request.fenceId, null);
+      const { fenceId } = request;
+      if (fenceId !== undefined && releaseSubscription !== undefined) {
+        holdUnsyncedExitFence(fenceId);
+        if (!fences.has(fenceId)) fences.set(fenceId, null);
       }
       cancelAmbientPushRef.current();
-      const reply = (): Promise<void> =>
-        respond({
+      const reply = async (): Promise<void> => {
+        const snapshot = exitSnapshot(fenceId);
+        const ready =
+          fenceId === undefined ||
+          request.reviewOnly !== false ||
+          !fences.has(fenceId) ||
+          (await registry.omitDeviceCopiesForExit(fenceId, snapshot));
+        await respond({
           requestId: request.requestId,
           ...(releaseSubscription === undefined
             ? {}
             : { supportsExitFence: true }),
-          ...(request.fenceId !== undefined && fences.has(request.fenceId)
-            ? { heldFenceId: request.fenceId }
+          ...(ready && fenceId !== undefined && fences.has(fenceId)
+            ? { heldFenceId: fenceId }
             : {}),
           snapshot:
             releaseSubscription === undefined
               ? registry.getUnsyncedEdits()
-              : exitSnapshot(request.fenceId),
+              : snapshot,
         });
-      if (request.reviewOnly === true) {
+      };
+      if (request.reviewOnly === true || fenceId !== undefined) {
         const settled =
-          request.fenceId === undefined
+          fenceId === undefined
             ? Promise.resolve()
             : settleAdmittedEpicWrites();
         void settled.then(reply).catch((error: unknown) => {
@@ -289,6 +278,7 @@ export function QuitInterceptBridge(): null | React.ReactElement {
       subscription.dispose();
       releaseSubscription?.dispose();
       for (const id of fences.keys()) releaseUnsyncedExitFence(id);
+      fences.clear();
     };
   }, [appLifecycle, registry]);
 

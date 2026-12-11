@@ -39,6 +39,8 @@ interface StoredBatch {
 interface Batch {
   readonly key: JournalKey;
   storedCount: number;
+  /** Held work stays in memory while a desktop exit has removed its device copy. */
+  exitFences?: Set<string>;
   readonly data: StoredBatch;
   readonly clearRevision: number;
   readonly generation: number;
@@ -69,6 +71,8 @@ export interface HeldBodyJournal {
   release(cut: RendererBodyCutRef): void;
   releaseEpic(accountSubject: string, epicId: string): void;
   purgeEpic(account: string, epic: string): void;
+  omitForExit(account: string, epic: string, fenceId: string): void;
+  resumeAfterExit(fenceId: string): void;
   flushed(): Promise<boolean>;
   closeTask(account: string, epic: string, keepHeld: boolean): void;
   observe(listener: JournalObserver): () => void;
@@ -199,6 +203,11 @@ function framesSince(
   return null;
 }
 
+interface TaskPurge {
+  readonly range: IDBKeyRange;
+  readonly done: PromiseWithResolvers<void>;
+}
+
 function createHeldBodyJournal(): HeldBodyJournal {
   const instance = crypto.randomUUID();
   const browser: {
@@ -229,6 +238,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
   const batches = new Map<string, Batch>();
   const open = new Map<string, Batch>();
   const dirty = new Set<Batch>();
+  const purges = new Map<string, TaskPurge>();
   let entries = new WeakMap<
     RendererBodyCutRef,
     { batch: Batch; index: number }
@@ -354,6 +364,8 @@ function createHeldBodyJournal(): HeldBodyJournal {
           batches.clear();
           open.clear();
           dirty.clear();
+          for (const purge of purges.values()) purge.done.resolve();
+          purges.clear();
           entries = new WeakMap();
           writers.clear();
           for (const scope of claims.values()) scope.end();
@@ -375,7 +387,12 @@ function createHeldBodyJournal(): HeldBodyJournal {
 
   function releaseClosed(): void {
     for (const [id, scope] of claims) {
-      if (!scope.closing || [...dirty].some((b) => b.key[3] === id)) continue;
+      if (
+        !scope.closing ||
+        [...dirty].some((b) => b.key[3] === id) ||
+        purges.has(epicScope(scope.account, scope.epic))
+      )
+        continue;
       for (const batch of batches.values()) {
         if (batch.key[3] !== id) continue;
         batches.delete(JSON.stringify(batch.key));
@@ -396,9 +413,10 @@ function createHeldBodyJournal(): HeldBodyJournal {
       ),
     );
     changed = changed.filter((b) => writable.has(b.key[3]));
-    if (!changed.length) return;
+    if (!changed.length && !purges.size) return;
     const transaction = await openTransaction("readwrite");
     const store = transaction.objectStore(CUTS_STORE);
+    const removing = new Map(purges);
     const revision = currentClearRevision();
     const saved = changed
       .filter(
@@ -406,11 +424,15 @@ function createHeldBodyJournal(): HeldBodyJournal {
       )
       .map((batch) => ({
         batch,
-        key: batch.data.edits.some((e) => e.pending) ? batch.key : null,
+        key:
+          !batch.exitFences?.size && batch.data.edits.some((e) => e.pending)
+            ? batch.key
+            : null,
         count: batch.data.edits.length,
       }));
     const done = promisifyRequest(transaction);
     try {
+      for (const { range } of removing.values()) store.delete(range);
       for (const { batch, key } of saved) {
         if (key === null) store.delete(groupRange(batch.key));
         if (key !== null) writeBatch(store, key, batch.data, batch.storedCount);
@@ -421,9 +443,18 @@ function createHeldBodyJournal(): HeldBodyJournal {
       throw error;
     }
     await done;
+    for (const [task, purge] of removing) {
+      if (purges.get(task) !== purge) continue;
+      purges.delete(task);
+      purge.done.resolve();
+    }
     for (const { batch, key, count } of saved) {
-      batch.storedCount = count;
-      if (key === null && !dirty.has(batch)) {
+      batch.storedCount = key === null ? 0 : count;
+      if (
+        key === null &&
+        !dirty.has(batch) &&
+        !batch.data.edits.some((e) => e.pending)
+      ) {
         batches.delete(JSON.stringify(batch.key));
         const path = JSON.stringify(batch.key.slice(0, 3));
         if (open.get(path) === batch) open.delete(path);
@@ -438,7 +469,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
     chain = chain.then(async () => {
       let retry = true;
       try {
-        while (dirty.size > 0) {
+        while (dirty.size || purges.size) {
           const started = wake;
           const changed = [...dirty];
           dirty.clear();
@@ -472,7 +503,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
 
   if (typeof document !== "undefined")
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "hidden" && dirty.size > 0)
+      if (document.visibilityState === "hidden" && (dirty.size || purges.size))
         scheduleDrain();
     });
 
@@ -495,6 +526,12 @@ function createHeldBodyJournal(): HeldBodyJournal {
       scope.closing = true;
     }
     void chain.then(releaseClosed);
+  }
+
+  function taskBatches(account: string, epic: string): Batch[] {
+    return [...batches.values()].filter(
+      ({ key }) => key[0] === account && key[1] === epic,
+    );
   }
 
   function canRead(key: JournalKey): boolean {
@@ -589,13 +626,8 @@ function createHeldBodyJournal(): HeldBodyJournal {
     },
 
     releaseEpic(account, epic) {
-      for (const batch of batches.values()) {
-        if (
-          batch.custody !== "held" ||
-          batch.key[0] !== account ||
-          batch.key[1] !== epic
-        )
-          continue;
+      for (const batch of taskBatches(account, epic)) {
+        if (batch.custody !== "held") continue;
         for (const edit of batch.data.edits) edit.pending = false;
         batch.tail = null;
         mark(batch);
@@ -604,26 +636,35 @@ function createHeldBodyJournal(): HeldBodyJournal {
 
     purgeEpic(account, epic) {
       if (!browser.indexedDB) return;
-      for (const batch of batches.values()) {
-        if (batch.key[0] !== account || batch.key[1] !== epic) continue;
+      for (const batch of taskBatches(account, epic)) {
         for (const edit of batch.data.edits) edit.pending = false;
         batch.tail = null;
       }
-      chain = chain
-        .then(async () => {
-          const tx = await openTransaction("readwrite");
-          tx.objectStore(CUTS_STORE).delete(epicRange(account, epic));
-          await promisifyRequest(tx);
-        })
-        .catch(() =>
-          appLogger.warn("[held-body-journal] task purge failed", {}),
-        );
+      const task = epicScope(account, epic);
+      purges.set(task, {
+        range: epicRange(account, epic),
+        done: purges.get(task)?.done ?? Promise.withResolvers<void>(),
+      });
+      scheduleDrain();
       closeTask(account, epic, false);
+    },
+
+    omitForExit(account, epic, fenceId) {
+      for (const batch of taskBatches(account, epic)) {
+        if (batch.custody !== "held") continue;
+        (batch.exitFences ??= new Set()).add(fenceId);
+        mark(batch);
+      }
+    },
+
+    resumeAfterExit(fenceId) {
+      for (const batch of batches.values())
+        if (batch.exitFences?.delete(fenceId)) mark(batch);
     },
 
     async flushed() {
       await chain;
-      return dirty.size === 0;
+      return dirty.size === 0 && purges.size === 0;
     },
 
     closeTask,
@@ -639,8 +680,10 @@ function createHeldBodyJournal(): HeldBodyJournal {
 
     take(accountSubject, epicId) {
       if (!browser.indexedDB) return Promise.resolve([]);
-      activeTasks.add(epicScope(accountSubject, epicId));
+      const task = epicScope(accountSubject, epicId);
+      activeTasks.add(task);
       return chain.then(async () => {
+        await purges.get(task)?.done.promise;
         const prefix = lockPrefix(accountSubject, epicId);
         const held = (await locks?.query())?.held ?? [];
         const live = new Set(

@@ -477,15 +477,12 @@ function transactionsOver(fixture: Fixture): {
     },
     createUnsyncedEditsGate: () => ({
       check: async () => true,
-      seal: async () => ({
-        release: () => undefined,
-        discard: async () => true,
-      }),
+      seal: async () => () => undefined,
       restorePresentation: () => undefined,
     }),
     runUpdateInstallSequence: async () => undefined,
     authorizeQuitAfterFlush: async (commit) => {
-      if (!(await commit())) return false;
+      if (!commit()) return false;
       authorized += 1;
       return true;
     },

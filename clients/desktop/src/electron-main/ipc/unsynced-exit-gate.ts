@@ -45,7 +45,6 @@ interface AnsweredWork {
 }
 
 interface SealedExit {
-  readonly discard: () => Promise<boolean>;
   readonly release: () => void;
   readonly nativeClose: boolean;
 }
@@ -106,7 +105,14 @@ export class UnsyncedExitGate {
       });
     const read = (fenceId: string | undefined) =>
       this.bridge.requestWindowUnsyncedSnapshots(windowId, scope.timeoutMs, {
-        reviewOnly: true,
+        reviewOnly:
+          fenceId === undefined ||
+          ((record) =>
+            !approved?.some(
+              ({ owner, decision }) =>
+                owner.record.window === record.window &&
+                decision === "userConfirmedDiscard",
+            )),
         ...(fenceId === undefined ? {} : { fenceId }),
       });
     return {
@@ -120,9 +126,11 @@ export class UnsyncedExitGate {
           proceed,
         ),
       seal: async () => {
-        const fenceId = randomUUID();
-        const release = () =>
-          this.bridge.releaseUnsyncedExitFence(windowId, fenceId);
+        let fenceId: string | undefined;
+        const release = () => {
+          if (fenceId !== undefined)
+            this.bridge.releaseUnsyncedExitFence(windowId, fenceId);
+        };
         let nativeClose = false;
         const held = await this.runWithDecision(
           windowId,
@@ -135,6 +143,7 @@ export class UnsyncedExitGate {
                 approved = await this.ask(scope, review);
                 continue;
               }
+              fenceId = randomUUID();
               const snapshots = await read(fenceId);
               const sampled = new Set(
                 snapshots.map(({ record }) => record.window),
@@ -193,35 +202,7 @@ export class UnsyncedExitGate {
             }
             return false;
           },
-          () => ({
-            release,
-            nativeClose,
-            discard: async () => {
-              const answers = await Promise.all(
-                (approved ?? []).map(async ({ owner, decision }) => {
-                  const id = owner.record.windowId;
-                  if (
-                    decision !== "userConfirmedDiscard" ||
-                    !this.bridge.exitFenceCapableWindowIds.has(id)
-                  )
-                    return true;
-                  if (!isStillRegistered(id, owner.record.window)) return false;
-                  const [reply] =
-                    await this.bridge.requestWindowUnsyncedSnapshots(
-                      id,
-                      scope.timeoutMs,
-                      { fenceId, reviewOnly: false },
-                    );
-                  return (
-                    reply?.fresh === true &&
-                    reply.heldFenceId === fenceId &&
-                    !reply.snapshot.some((row) => row.isDirty)
-                  );
-                }),
-              );
-              return answers.every(Boolean);
-            },
-          }),
+          () => ({ release, nativeClose }),
         );
         if (held === undefined) release();
         return held;

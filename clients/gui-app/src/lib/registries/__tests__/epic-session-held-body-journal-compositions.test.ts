@@ -65,15 +65,11 @@ describe("hand-offs and takes that meet a composition", () => {
     now = 3_000;
     later.registry.releaseOpenEpicSession(later.epicId);
     await recipient.rig.drive();
-    await waitFor(() =>
-      expect(
-        held.pending(RESTORE_HOLD_MS) + held.pending(3_000),
-      ).toBeGreaterThan(1),
-    );
+    await waitFor(() => expect(held.pending(3_000)).toBeGreaterThan(0));
 
     now = 6_000;
-    held.fireOne(RESTORE_HOLD_MS);
-    held.fireOne(3_000);
+    expect(held.fireOne(RESTORE_HOLD_MS)).toBe(true);
+    expect(held.fireOne(3_000)).toBe(true);
     await waitFor(() =>
       expect(recipient.rig.snapshot().suspensions).toEqual([
         `${POOL_HOST_ID}:true`,
