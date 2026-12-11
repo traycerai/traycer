@@ -89,6 +89,9 @@ const BEARER_SOURCE: OpenFrameBearerSource = {
   identity: { userId: "user-pq-interplay" },
 };
 
+/** A second relay route of the same host, which supersedes the first. */
+const SECOND_ROUTE = "wss://other-relay.invalid/attach";
+
 const WAIT = { timeout: 10_000, interval: 20 } as const;
 const TEST_BUDGET_MS = 15_000;
 
@@ -864,7 +867,6 @@ describe("a released sign-in attach during the first stored-K read", () => {
 });
 
 describe("a leg already under way when its session is superseded", () => {
-  const SECOND_ROUTE = "wss://other-relay.invalid/attach";
   let warnings: string[];
 
   beforeEach(() => {
@@ -1571,6 +1573,55 @@ describe("a first stored-K read that stays pending", () => {
   });
 
   afterEach(resetSharedState);
+
+  it.each([
+    { read: "times out", settle: false },
+    { read: "completes", settle: true },
+  ])(
+    "ends a session superseded while the read stalls at its first refusal, when the wait $read",
+    async ({ settle }) => {
+      vi.useFakeTimers();
+      const relay = new FakeRelayHost();
+      const fetchMock = stubGrantMint(() => Promise.resolve(grantResponse()));
+      const stored = Promise.withResolvers<string | null>();
+      const readStarted = Promise.withResolvers<void>();
+      installStore(relay, {
+        read: () => Promise.resolve(toHex(relay.hostStaticPublicKey)),
+        readPq: () => {
+          readStarted.resolve();
+          return stored.promise;
+        },
+        pinPq: (_hostId, _publicKey, key) => Promise.resolve(key),
+      });
+      const hostId = `host-superseded-while-read-${settle ? "completes" : "stalls"}`;
+      const admission = applyHostKeyPins([keyedRow(relay, hostId)]);
+      await readStarted.promise;
+      const { evidence, outcomes } = recordDialOutcomes();
+      const input: TransportInput = {
+        ...transportInput(relay, hostId, relay.hostPqPublicKeyWire),
+        evidence,
+      };
+      const held = openTransport(input);
+      held.session.start();
+      await advanceSettling(0);
+      openTransport({ ...input, relayAttachUrl: SECOND_ROUTE });
+      expect(held.session.isClosed()).toBe(false);
+
+      if (settle) {
+        stored.resolve(relay.hostPqPublicKeyWire);
+        await expect(admission).resolves.toHaveLength(1);
+      } else {
+        await advanceSettling(RELAY_DIAL_TIMEOUT_MS / 1_000 + 1);
+      }
+
+      await advanceSettling(0);
+      expect(held.session.isClosed()).toBe(true);
+      expect(held.session.terminalFatal()).toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(relay.attachGrants).toEqual([]);
+      expect(outcomes).toEqual([]);
+    },
+  );
 
   it("keeps no reaction per timed-out attempt, and still wakes the live one", async () => {
     vi.useFakeTimers();
