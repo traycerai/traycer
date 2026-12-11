@@ -145,8 +145,9 @@ interface ChatRecordListAnswer {
    *    computer never says who started it.
    *  - without `pendingMove` (the `@1.7` field), a terminal agent the host is
    *    still converting into a chat opens as one before it can be.
-   *  - without `publicId` (the `@1.8` field), an agent chip cannot match the
-   *    chat by the id an agent was given.
+   *  - without the bot facts and `publicId` (the `@1.8` fields), a thread
+   *    draws as a bot, a mascot change waits for a reload, and an agent chip
+   *    cannot match the chat by the id an agent was given.
    *
    * `null` means the answer carried NO rows to apply - the `@1.3`
    * `unchanged` arm. Distinct from `[]`, which is the positive claim that

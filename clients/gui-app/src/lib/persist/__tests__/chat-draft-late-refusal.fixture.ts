@@ -1,5 +1,17 @@
 import type { DraftRuntime } from "@/stores/home/draft-runtime-registry";
+import { sameDraftHostContent } from "@/stores/home/landing-draft-content";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
+import { draftDocumentSchema } from "@traycer/protocol/host/drafts/schemas";
+import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import {
+  DRAFT_LIST_OPTIONS,
+  RELEASED_DRAFT_UPSERT_OPTIONS,
+} from "@/lib/drafts/draft-capability";
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import { createHash } from "node:crypto";
 import type { DesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
@@ -25,6 +37,7 @@ import {
   dispatchCaptured,
   type Renderer,
 } from "./mirrored-draft-delivery-test-support";
+import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 
 import {
   annotationRecord,
@@ -35,6 +48,50 @@ import {
 
 const harness = createMirroredDraftDeliveryHarness();
 const { openRenderer } = harness;
+
+function waitForStoreChange(
+  subscribe: (listener: () => void) => () => void,
+  ready: () => boolean,
+): Promise<void> {
+  if (ready()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const unsubscribe = subscribe(() => {
+      if (!ready()) return;
+      unsubscribe();
+      resolve();
+    });
+  });
+}
+
+async function waitForLateRefusalRestoration(
+  renderer: Renderer,
+  newer: JsonContent | null,
+  actionId: string,
+  content: JsonContent,
+): Promise<void> {
+  await waitForStoreChange(
+    renderer.composer.useComposerDraftStore.subscribe,
+    () =>
+      sameDraftHostContent(
+        renderer.composer.readComposerDraftSnapshot(address).content,
+        newer ?? MESSAGE_CONTENT,
+      ),
+  );
+  expect(renderer.composer.readComposerDraftSnapshot(address).content).toEqual(
+    newer ?? MESSAGE_CONTENT,
+  );
+  if (newer === null) return;
+  await waitForStoreChange(renderer.session.handle.store.subscribe, () => {
+    const prompts = renderer.session.handle.store.getState().lastCopyPrompts;
+    return (
+      Object.hasOwn(prompts, actionId) &&
+      sameDraftHostContent(prompts[actionId].content, content)
+    );
+  });
+  expect(
+    renderer.session.handle.store.getState().lastCopyPrompts[actionId]?.content,
+  ).toEqual(content);
+}
 
 const recoveryRestartScenarios = [
   "restart after recovery save",
@@ -303,6 +360,7 @@ const partialRecoveryScenarios = [
   "recover image after edit",
   "recover image with pending edit",
   "recover image with coalesced edit",
+  "recover image then newer host body",
 ] as const;
 type PartialRecoveryScenario = (typeof partialRecoveryScenarios)[number];
 
@@ -399,6 +457,7 @@ async function confirmWithUnreadSendLedger({
 }
 
 interface MountedRecoveryOwner {
+  readonly renderer: Renderer;
   readonly window: { readonly firstSnapshot: () => DesktopPerWindowSnapshot };
   readonly runtime: DraftRuntime;
   readonly bridge: DesktopPerWindowProjectionBridge;
@@ -426,8 +485,8 @@ async function mountRecoveryOwner({
   readonly cropHash: string;
   readonly scenario: PartialRecoveryScenario;
 }): Promise<MountedRecoveryOwner> {
-  await openRenderer(restarted, reopened, windowId);
-  const landing = await import("@/stores/home/landing-draft-store");
+  const renderer = await openRenderer(restarted, reopened, windowId);
+  const landing = renderer.landingDrafts;
   const {
     createDesktopPerWindowProjectionBridge,
     setActiveDesktopPerWindowProjectionBridge,
@@ -535,6 +594,7 @@ async function mountRecoveryOwner({
     harness.cleanup.push(() => observe.mockRestore());
   }
   return {
+    renderer,
     window,
     runtime,
     bridge,
@@ -610,6 +670,209 @@ async function checkAppliedRecoveryMutation({
   expect(
     next.reopened.view().deliveries.filter(({ taken }) => taken),
   ).toHaveLength(1);
+}
+
+async function checkRecoveryHostReplacement({
+  owner,
+  main,
+  ledger,
+  windowId,
+}: {
+  readonly owner: MountedRecoveryOwner;
+  readonly main: DesktopStateTestMain;
+  readonly ledger: LandingSendsTestMain;
+  readonly windowId: string;
+}): Promise<void> {
+  const before = owner.window.firstSnapshot().landingDrafts.at(0);
+  if (before === undefined) throw new Error("expected the recovered draft");
+  expect(owner.runtime.hasPendingRecovery()).toBe(true);
+  const issuedBeforeByDraft =
+    ledger.store.issuedLandingRecoveryUpgrades(windowId);
+  expect(Object.hasOwn(issuedBeforeByDraft, before.id)).toBe(true);
+  const issuedBefore = issuedBeforeByDraft[before.id];
+  expect(ledger.store.activeLandingRecoveryClaims()).toContain(
+    issuedBefore.token,
+  );
+
+  const {
+    acquireDraftMirrorSession,
+    bindLandingAdoptionHost,
+    releaseDraftMirrorSession,
+    resetDraftMirrorCoordinatorForTests,
+  } = owner.renderer.mirror;
+  resetDraftMirrorCoordinatorForTests();
+  bindLandingAdoptionHost("host-a");
+  let listedDraft: DraftDocument | null = null;
+  const rendererGenerationsBeforeB: {
+    readonly generation: number;
+    readonly syncedGeneration: number;
+  }[] = [];
+  const acknowledgedDocuments: Extract<DraftDocument, { kind: "landing" }>[] =
+    [];
+  const upserts: DraftWrite[] = [];
+  const hostEntry = { ...mockLocalHostEntry, hostId: "host-a" };
+  const messenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => crypto.randomUUID(),
+    handlers: {},
+  });
+  messenger.setHandlerAtVersion(
+    "drafts.list",
+    DRAFT_LIST_OPTIONS.callerVersion,
+    () => ({
+      drafts: listedDraft === null ? [] : [listedDraft],
+      tombstones: [],
+      snapshotSeq: listedDraft === null ? 0 : listedDraft.revision,
+      scopeId: null,
+    }),
+  );
+  messenger.setHandlerAtVersion(
+    "drafts.upsert",
+    RELEASED_DRAFT_UPSERT_OPTIONS.callerVersion,
+    ({ draft }) => {
+      upserts.push(draft);
+      const rendererDraft = owner.renderer.landingDrafts.useLandingDraftStore
+        .getState()
+        .drafts.find((entry) => entry.id === draft.draftId);
+      if (rendererDraft !== undefined) {
+        rendererGenerationsBeforeB.push({
+          generation: rendererDraft.generation,
+          syncedGeneration: rendererDraft.syncedGeneration,
+        });
+      }
+      const echoed = draftDocumentSchema.parse({
+        ...draft,
+        revision: draft.revision + 1,
+        ownerHostId: "host-a",
+        origin: "own",
+        adoption: { state: "adopted", hostId: "host-a" },
+        publication: {
+          status: "unpublished",
+          lastPublishedAt: null,
+          publishedRevision: null,
+          halted: null,
+        },
+      });
+      if (echoed.kind !== "landing")
+        throw new Error("expected a landing recovery upsert");
+      acknowledgedDocuments.push(echoed);
+      listedDraft = echoed;
+      return { draft: echoed };
+    },
+  );
+  const hostClient = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    invalidator: { invalidateHostScope: () => undefined },
+    findHostById: (hostId) => (hostId === "host-a" ? hostEntry : null),
+    messenger,
+  });
+  hostClient.setRequestContext(
+    createRequestContextFixture({
+      identity: {
+        userId: "account-a",
+        username: "account-a",
+        providerHandle: null,
+      },
+      origin: "renderer",
+    }),
+  );
+  const streamClient = fakeDraftStreamClient();
+  const session = acquireDraftMirrorSession({
+    hostId: "host-a",
+    client: hostClient.createRequester(hostEntry),
+    streamClient,
+    timing: { debounceMs: 0, maxWaitMs: 0 },
+  });
+  try {
+    await session.refresh();
+    const dirtyBeforeAck = rendererGenerationsBeforeB.at(0);
+    if (dirtyBeforeAck === undefined)
+      throw new Error("expected the renderer generation at B upsert");
+    expect(dirtyBeforeAck.generation).toBeGreaterThan(
+      dirtyBeforeAck.syncedGeneration,
+    );
+    const recoveryGeneration = dirtyBeforeAck.generation;
+    await session.flush([before.id]);
+    await owner.bridge.flush();
+    const hostBDocument = acknowledgedDocuments.at(0);
+    if (hostBDocument === undefined)
+      throw new Error("expected the mirror host to acknowledge recovery B");
+    const acknowledgedWrite = upserts.at(0);
+    if (acknowledgedWrite === undefined || acknowledgedWrite.kind !== "landing")
+      throw new Error("expected the recovery to reach drafts.upsert");
+    expect(upserts).toHaveLength(1);
+    expect(acknowledgedWrite.draftId).toBe(before.id);
+    expect(acknowledgedWrite.portable.content).toEqual(
+      owner.runtime.store.getState().content,
+    );
+    const acknowledgedRendererDraft =
+      owner.renderer.landingDrafts.useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === before.id);
+    if (acknowledgedRendererDraft === undefined)
+      throw new Error("expected the renderer draft after its host ACK");
+    expect(acknowledgedRendererDraft.generation).toBe(recoveryGeneration);
+    expect(acknowledgedRendererDraft.syncedGeneration).toBe(recoveryGeneration);
+    expect(owner.runtime.hasPendingRecovery()).toBe(true);
+    const issuedAfterB =
+      ledger.store.issuedLandingRecoveryUpgrades(windowId)[before.id];
+    expect(issuedAfterB).toEqual(issuedBefore);
+    expect(ledger.store.activeLandingRecoveryClaims()).toContain(
+      issuedBefore.token,
+    );
+
+    const hostContent: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "newer host body C" }],
+        },
+      ],
+    };
+    listedDraft = {
+      ...hostBDocument,
+      revision: hostBDocument.revision + 1,
+      lastTouchedAt: hostBDocument.lastTouchedAt + 1,
+      portable: { ...hostBDocument.portable, content: hostContent },
+    };
+    await session.refresh();
+    await owner.bridge.flush();
+
+    expect(owner.runtime.store.getState().content).toEqual(hostContent);
+    expect(owner.runtime.hasPendingRecovery()).toBe(false);
+    expect(owner.window.firstSnapshot().landingDrafts[0]?.content).toEqual(
+      hostContent,
+    );
+    expect(
+      await readFile(join(main.directory, "desktop-windows.json"), "utf8"),
+    ).toContain("newer host body C");
+
+    expect(
+      ledger.store.issuedLandingRecoveryUpgrades(windowId)[before.id],
+    ).toEqual(issuedBefore);
+    ledger.clock.advance(1_000);
+    expect(
+      ledger.store.issuedLandingRecoveryUpgrades(windowId)[before.id],
+    ).toBeUndefined();
+    expect(ledger.store.activeLandingRecoveryClaims()).not.toContain(
+      issuedBefore.token,
+    );
+    const settledLedger = await readFile(
+      join(main.directory, "landing-sends.json"),
+      "utf8",
+    );
+    expect(settledLedger).not.toContain('"recoveryWrite"');
+    expect(settledLedger).not.toContain('"returned":"saved"');
+
+    const next = await restartImageLedger(harness, main, ledger);
+    const reopened = next.reopened.openWindow(windowId).firstSnapshot();
+    expect(reopened.landingDrafts[0]?.content).toEqual(hostContent);
+  } finally {
+    releaseDraftMirrorSession("host-a");
+    hostClient.dispose();
+    bindLandingAdoptionHost(null);
+  }
 }
 
 async function checkLostRecoveryTransition({
@@ -884,6 +1147,15 @@ async function checkSiblingPartialRecovery({
       windowId,
       actionId,
       cropHash,
+    });
+    return;
+  }
+  if (scenario === "recover image then newer host body") {
+    await checkRecoveryHostReplacement({
+      owner,
+      main: restarted,
+      ledger: reopened,
+      windowId,
     });
     return;
   }
@@ -1272,19 +1544,13 @@ export function testLateRefusals(
         await rename(parked, file);
         reopened.store.load();
       }
-      await vi.waitFor(() =>
-        expect(
-          original.composer.readComposerDraftSnapshot(address).content,
-        ).toEqual(newer ?? MESSAGE_CONTENT),
+      await waitForLateRefusalRestoration(
+        original,
+        newer,
+        wire.clientActionId,
+        content,
       );
       if (newer !== null) {
-        await vi.waitFor(() =>
-          expect(
-            original.session.handle.store.getState().lastCopyPrompts[
-              wire.clientActionId
-            ]?.content,
-          ).toEqual(content),
-        );
         expect(reopened.view().deliveries).toEqual([]);
         if (
           scenario !== "empty slot" &&

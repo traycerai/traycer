@@ -1,4 +1,5 @@
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
+import { useTaskListTopButtonClass } from "@/components/layout/tabs/side-strip/task-list-in-drawer";
 import { ArrowLeft, ArrowRight } from "lucide-react";
 import { useRouter } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
@@ -40,6 +41,7 @@ export function HistoryNavButtons() {
  */
 function HistoryNavArrows() {
   const placement = useColumnOverlayPlacement("top");
+  const sizeClass = useTaskListTopButtonClass();
   const router = useRouter();
   const { canGoBack, canGoForward } = useHistoryNavState();
   const backChord = useBindingForAction("nav.back");
@@ -79,6 +81,7 @@ function HistoryNavArrows() {
             size="icon-sm"
             aria-label="Go back"
             data-testid="history-nav-back"
+            className={sizeClass}
             disabled={!canGoBack}
             onClick={() => goBack(router)}
           >
@@ -99,6 +102,7 @@ function HistoryNavArrows() {
             size="icon-sm"
             aria-label="Go forward"
             data-testid="history-nav-forward"
+            className={sizeClass}
             disabled={!canGoForward}
             onClick={() => goForward(router)}
           >

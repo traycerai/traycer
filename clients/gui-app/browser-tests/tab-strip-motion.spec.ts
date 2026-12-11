@@ -1,12 +1,12 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { z } from "zod";
 
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { fixture } from "./support/fixtures.ts";
 
 // The top tab strip's motion (`src/components/layout/tabs/`): a reopened tab's
 // slot grows from nothing, a closed tab's space is held by a spacer that then
-// shrinks away, the selection's sheet slides to the tab you chose, and a
-// single reopen glows the join once it lands.
+// shrinks away, and under reduced motion nothing slides and the selection's
+// traveller never shows.
 //
 // jsdom has no layout and no Web Animations, so these are browser claims about
 // what a person SEES frame by frame: each test records the strip's geometry on
@@ -25,7 +25,6 @@ const SELECTORS = {
   traveller: '[data-testid="tab-selection-traveller"]',
 } as const;
 type Selectors = typeof SELECTORS;
-const JOINED_BOX = '[data-sheet-joined="top"]';
 
 // The sheet join, and so the traveller that carries it, only exists from md
 // (48rem); this is comfortably past it and wide enough for several tabs.
@@ -82,13 +81,7 @@ interface Sample {
   readonly frames: ReadonlyArray<Box>;
   readonly ghosts: ReadonlyArray<Box>;
   /** The selection's traveller while it is drawn, otherwise null. */
-  readonly traveller: {
-    readonly left: number;
-    readonly joined: boolean;
-    /** The pane it wears (`data-join-pane`), which picks the join's fill. */
-    readonly pane: string | null;
-  } | null;
-  readonly glowing: boolean;
+  readonly traveller: { readonly left: number } | null;
 }
 
 /**
@@ -175,8 +168,7 @@ async function expectFrameLoopsIdle(page: Page): Promise<void> {
 /**
  * Samples the strip now and on every animation frame while `gesture` runs and
  * the strip comes to rest with `tabsAtRest` tabs. Sampling is page-side, so the
- * frames are not lost to the round trips of the test. A few frames past rest
- * are kept because the join glow starts a frame after the selection lands.
+ * frames are not lost to the round trips of the test.
  */
 async function record(
   page: Page,
@@ -186,9 +178,8 @@ async function record(
   await expectFrameLoopsIdle(page);
   const recorder = await page.evaluateHandle(
     (selectors: Selectors): { readonly stop: () => Sample[] } => {
-      const strip = document.querySelector(selectors.strip);
       const scroller = document.querySelector(selectors.scroller);
-      if (!(strip instanceof HTMLElement) || !(scroller instanceof HTMLElement))
+      if (!(scroller instanceof HTMLElement))
         throw new Error("the tab strip is missing");
       const samples: Sample[] = [];
       let recording = true;
@@ -223,10 +214,7 @@ async function record(
               ? null
               : {
                   left: travellerBox.left - view.left + scroller.scrollLeft,
-                  joined: traveller.getAttribute("data-sheet-joined") === "top",
-                  pane: traveller.getAttribute("data-join-pane"),
                 },
-          glowing: strip.hasAttribute("data-join-glow"),
         });
       };
       const tick = (frameTime: number): void => {
@@ -248,7 +236,6 @@ async function record(
   );
   await gesture();
   await expectResting(page, tabsAtRest);
-  await nextFrames(page, 5);
   return recorder.evaluate((handle) => handle.stop());
 }
 
@@ -324,23 +311,18 @@ async function itemIdOf(frame: Locator): Promise<string> {
   return itemId;
 }
 
-/**
- * Clicks a tab and records the selection sliding to it. `from` and `to` are the
- * frame ids of the tab the selection left and the one it went to.
- */
+/** Clicks a tab and records the strip until the selection has moved to it. */
 async function switchTo(
   page: Page,
   tabId: string,
   tabCount: number,
-): Promise<{ from: string; to: string; samples: Sample[] }> {
-  const from = await itemIdOf(selectedFrame(page));
+): Promise<Sample[]> {
   const title = page.getByTestId(`tab-title-epic-${tabId}`);
   const to = await itemIdOf(frameHolding(page, title));
-  const samples = await record(page, tabCount, async () => {
+  return record(page, tabCount, async () => {
     await title.click();
     await expect(selectedFrame(page)).toHaveAttribute("data-strip-item-id", to);
   });
-  return { from, to, samples };
 }
 
 function itemAt<T>(items: ReadonlyArray<T>, index: number): T {
@@ -461,63 +443,6 @@ function expectGrowsToRest(
   ).toBeGreaterThanOrEqual(MIN_CROSSING_MS);
 }
 
-/**
- * The traveller must be seen sliding from where the selection was to where it
- * went, wearing the join the whole way, and hand over to the destination's
- * own box (one joined box in the strip) when it lands.
- */
-async function expectSelectionTravelled(
-  page: Page,
-  samples: ReadonlyArray<Sample>,
-  route: { readonly from: string; readonly to: string },
-): Promise<void> {
-  const flight = samples.flatMap(({ traveller }) =>
-    traveller === null ? [] : [traveller],
-  );
-  expect(
-    flight.length,
-    "traveller seen for several frames",
-  ).toBeGreaterThanOrEqual(3);
-  expect(
-    flight.every(({ joined }) => joined),
-    'traveller carries data-sheet-joined="top" throughout',
-  ).toBe(true);
-  const source = leftOf(itemAt(samples, 0), route.from);
-  const destination = leftOf(itemAt(samples, -1), route.to);
-  const departed = itemAt(flight, 0).left;
-  const arrived = itemAt(flight, -1).left;
-  expect(
-    Math.abs(departed - source),
-    "traveller sets out from the tab the selection left",
-  ).toBeLessThan(Math.abs(departed - destination));
-  expect(
-    Math.abs(arrived - destination),
-    "traveller arrives at the tab that was chosen",
-  ).toBeLessThan(Math.abs(arrived - source));
-
-  expect(itemAt(samples, -1).traveller, "traveller hidden again").toBeNull();
-  await expect(
-    selectedFrame(page),
-    "selection landed on the destination",
-  ).toHaveAttribute("data-strip-item-id", route.to);
-  await expect(
-    page.locator(`${SELECTORS.scroller} ${JOINED_BOX}`),
-    "one joined box remains, the destination's own",
-  ).toHaveCount(1);
-  await expect(selectedFrame(page).locator(JOINED_BOX)).toHaveCount(1);
-  // The traveller wears the pane its destination's own box takes (a task's tab
-  // joins the surface pane), so the two swap on landing without a change of
-  // fill.
-  await expect(
-    selectedFrame(page).locator(JOINED_BOX),
-    "the destination's own box joins the surface pane",
-  ).toHaveAttribute("data-join-pane", "surface");
-  expect(
-    flight.every(({ pane }) => pane === "surface"),
-    'traveller carries data-join-pane="surface" throughout, the pane it lands on',
-  ).toBe(true);
-}
-
 test("closing an inactive tab holds its space, then closes the gap", async ({
   page,
 }) => {
@@ -627,37 +552,6 @@ test("a close spacer whose group collapses mid-close is forgotten, not replayed 
     samples.flatMap((sample) => sample.ghosts),
     "no spacer is replayed when the group expands",
   ).toHaveLength(0);
-});
-
-test("a single reopen grows its slot from nothing without passing its width, slides the selection to it, and glows once it lands", async ({
-  page,
-}) => {
-  const tabIds = await openStrip(page, 5);
-  await callBridge(page, "closeTask", [itemAt(tabIds, 2)]);
-  await expectResting(page, 4);
-  const from = await itemIdOf(selectedFrame(page));
-  const samples = await record(page, 5, () => callBridge(page, "reopen", []));
-  const to = onlyOne(openedFrameIds(samples), "reopened tab");
-
-  expectGrowsToRest(samples, to, "the reopened tab");
-  await expectSelectionTravelled(page, samples, { from, to });
-  expect(
-    samples.some((sample) => sample.glowing),
-    "the join glows after a single reopen",
-  ).toBe(true);
-  await expect(
-    page.locator(SELECTORS.strip),
-    "the glow ends on its own",
-  ).not.toHaveAttribute("data-join-glow", "");
-});
-
-test("switching to another tab slides the selection to it", async ({
-  page,
-}) => {
-  const tabIds = await openStrip(page, 5);
-  const { from, to, samples } = await switchTo(page, itemAt(tabIds, 0), 5);
-
-  await expectSelectionTravelled(page, samples, { from, to });
 });
 
 test("a reopened batch opens left to right and no slot passes its width, on the shrink layout", async ({
@@ -784,7 +678,7 @@ test("under reduced motion, switching never shows the traveller, and closing a t
 
   const switching = await switchTo(page, itemAt(tabIds, 0), 5);
   expect(
-    switching.samples.every(({ traveller }) => traveller === null),
+    switching.every(({ traveller }) => traveller === null),
     "the traveller is never visible",
   ).toBe(true);
 

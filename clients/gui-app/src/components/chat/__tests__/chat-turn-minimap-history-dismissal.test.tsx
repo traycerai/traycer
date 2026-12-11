@@ -119,6 +119,7 @@ function renderMinimap() {
         atEndRef={{ current: false }}
         rows={transcriptListRows({
           splitLongTurns: true,
+          oldHistory: null,
           window: null,
           rendered: makeTranscript(12),
         })}

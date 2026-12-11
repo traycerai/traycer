@@ -31,7 +31,6 @@ const state = vi.hoisted(() => ({
     readonly currentPathname: string;
     readonly title: string | undefined;
     readonly source: string;
-    readonly tracyOrigin: unknown;
   }>,
   received: [] as Array<{
     readonly clientHostId: string | null;
@@ -88,7 +87,6 @@ vi.mock("@/lib/commands/actions/open-epic-from-list", () => ({
     options: {
       readonly title: string | undefined;
       readonly source: string;
-      readonly tracyOrigin: unknown;
     },
   ) => {
     state.opened.push({ taskId, currentPathname, ...options });
@@ -187,7 +185,6 @@ describe("SandboxSetupTaskLink", () => {
         currentPathname: "/",
         title: "Latest setup",
         source: "message_task_chip",
-        tracyOrigin: null,
       },
     ]);
   });
@@ -210,7 +207,6 @@ describe("SandboxSetupTaskLink", () => {
         currentPathname: "/",
         title: "Latest setup",
         source: "message_task_chip",
-        tracyOrigin: null,
       },
     ]);
   });

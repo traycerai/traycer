@@ -1,6 +1,6 @@
 import { useCallback } from "react";
 import { openEnvironmentPage } from "@/components/settings/environment/open-environment-page";
-import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { PERSONAL_CONFIGURATION_ID } from "@/lib/settings-environment-pages";
 

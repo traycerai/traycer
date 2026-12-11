@@ -18,6 +18,11 @@ import {
 import { assistantTurnKey } from "@traycer/protocol/persistence/chat-transcript/fork-boundary";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import {
+  isOldHistoryRow,
+  oldHistoryOrdinalEnd,
+  type OldHistoryCut,
+} from "@/lib/chat/old-history-cut";
+import {
   assistantTurnPartCuts,
   assistantTurnPartKey,
   type TranscriptRowPart,
@@ -167,7 +172,23 @@ export type TranscriptListRow =
        * hydration; anything asking about authority reads `window.skeleton`.
        */
       readonly provenance: "index" | "carried";
+    }
+  | {
+      /**
+       * The old conversation of a chat from before bots in tasks, folded into
+       * one block once the person writes again ({@link OldHistoryCut}). It
+       * stands for every row the cut puts in the old part: while it is closed
+       * none of them is listed, so none is drawn or hydrated; open, they follow
+       * it as ordinary rows.
+       */
+      readonly kind: "fold";
+      readonly key: string;
+      readonly ordinal: null;
+      readonly open: boolean;
     };
+
+/** The fold's key: one per chat, so opening and closing it never remounts it. */
+export const OLD_HISTORY_FOLD_KEY = "old-history-fold";
 
 const UNPLACED_ROW_KEY_PREFIX = "unplaced-row:";
 
@@ -1235,8 +1256,77 @@ export function transcriptListRows(input: {
    * bound is not there to begin with.
    */
   readonly splitLongTurns: boolean;
+  /**
+   * An old chat's cut once the person has written again, and whether the
+   * reader has opened the fold; `null` for every other chat, and for an old
+   * chat with nothing new yet.
+   */
+  readonly oldHistory: OldHistoryFold | null;
 }): readonly TranscriptListRow[] {
-  const { window, rendered, splitLongTurns } = input;
+  const { window, rendered, splitLongTurns, oldHistory } = input;
+  return foldOldHistory(
+    unfoldedTranscriptListRows(window, rendered, splitLongTurns),
+    oldHistory,
+    window,
+  );
+}
+
+/** {@link transcriptListRows}' `oldHistory`. */
+export interface OldHistoryFold {
+  readonly cut: OldHistoryCut & { readonly kind: "fold" };
+  readonly open: boolean;
+}
+
+/**
+ * The fold, laid over the finished list: one item where the old part starts,
+ * followed by the old rows only while it is open. A placeholder is placed by
+ * its ordinal, every other row by its own time, which puts the old turn's
+ * live rows inside the fold too.
+ */
+function foldOldHistory(
+  rows: readonly TranscriptListRow[],
+  oldHistory: OldHistoryFold | null,
+  window: TranscriptWindow | null,
+): readonly TranscriptListRow[] {
+  if (oldHistory === null) return rows;
+  const { cut, open } = oldHistory;
+  let ordinalEnd = 0;
+  if (window !== null) {
+    const placedCreatedAt = new Map<number, number>();
+    for (const row of rows) {
+      if (row.kind === "hydrated" && row.ordinal !== null) {
+        placedCreatedAt.set(row.ordinal, row.model.createdAt);
+      }
+    }
+    ordinalEnd = oldHistoryOrdinalEnd({
+      cut,
+      window,
+      createdAtOf: (ordinal) =>
+        placedCreatedAt.get(ordinal) ??
+        window.skeleton[ordinal]?.createdAt ??
+        null,
+    });
+  }
+  const inFold = (row: TranscriptListRow): boolean => {
+    if (row.kind === "placeholder") return row.ordinal < ordinalEnd;
+    if (row.kind === "fold") return false;
+    return isOldHistoryRow(cut, row.model);
+  };
+  if (!rows.some(inFold)) return rows;
+  const fold: TranscriptListRow = {
+    kind: "fold",
+    key: OLD_HISTORY_FOLD_KEY,
+    ordinal: null,
+    open,
+  };
+  return [fold, ...(open ? rows : rows.filter((row) => !inFold(row)))];
+}
+
+function unfoldedTranscriptListRows(
+  window: TranscriptWindow | null,
+  rendered: readonly ChatMessageModel[],
+  splitLongTurns: boolean,
+): readonly TranscriptListRow[] {
   // The legacy line has no ordinal space at all.
   if (window === null) {
     return expandAssistantTurnParts(

@@ -6,6 +6,7 @@ import {
   applyLandingHostDocument,
   collectLandingDirtyWrites,
   deleteLandingDraftOnHost,
+  dropLandingAbsentFromList,
   dropForeignLandingMirrorsAbsent,
   emptyLandingDraftWorkspaceSnapshot,
   EMPTY_LANDING_DRAFT_CONTENT,
@@ -50,7 +51,6 @@ function baseDraft(
     origin: null,
     supersedes: null,
     publication: null,
-    confirmedHostBlobHashes: [],
     closed: false,
     returnedSandbox: null,
     accountFollowsDefault: false,
@@ -61,12 +61,22 @@ function baseDraft(
 
 describe("landing draft store: closeDraft origin behavior", () => {
   beforeEach(() => {
-    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    useLandingDraftStore.setState({
+      drafts: [],
+      activeDraftId: null,
+      omittedDrafts: new Map(),
+      resumeDraftId: null,
+    });
     resetLandingDraftRetirementsForTests();
   });
 
   afterEach(() => {
-    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+    useLandingDraftStore.setState({
+      drafts: [],
+      activeDraftId: null,
+      omittedDrafts: new Map(),
+      resumeDraftId: null,
+    });
     resetLandingDraftRetirementsForTests();
     setDraftLocalEditListener(null);
     setDraftLocalFlushListener(null);
@@ -195,7 +205,7 @@ describe("landing draft store: openDraft origin behavior", () => {
   });
 });
 
-describe("landing draft store: setDraftSelection origin behavior", () => {
+describe("landing draft store: a caret move on its own", () => {
   beforeEach(() => {
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
     resetLandingDraftRetirementsForTests();
@@ -208,36 +218,7 @@ describe("landing draft store: setDraftSelection origin behavior", () => {
     setDraftLocalFlushListener(null);
   });
 
-  it("setting selection on a replica row updates selection and lastTouchedAt without bumping generation or notifying local-edit", () => {
-    const notified: string[] = [];
-    setDraftLocalEditListener((id) => notified.push(id));
-
-    const draft = baseDraft("replica-1", {
-      origin: "replica",
-      adoption: { state: "adopted", hostId: "host-b" },
-      ownerHostId: "host-b",
-      generation: 3,
-      syncedGeneration: 3,
-      selection: null,
-      lastTouchedAt: 0,
-    });
-    useLandingDraftStore.setState({ drafts: [draft], activeDraftId: draft.id });
-
-    useLandingDraftStore
-      .getState()
-      .setDraftSelection("replica-1", { from: 1, to: 2 });
-
-    const after = useLandingDraftStore
-      .getState()
-      .drafts.find((d) => d.id === "replica-1");
-    expect(after).toBeDefined();
-    expect(after?.selection).toEqual({ from: 1, to: 2 });
-    expect(after?.generation).toBe(3);
-    expect(after?.lastTouchedAt).toBeGreaterThan(0);
-    expect(notified).toEqual([]);
-  });
-
-  it("setting selection on an own row bumps generation and notifies local-edit", () => {
+  it("setting selection on an own row updates selection and lastTouchedAt without bumping generation or notifying local-edit", () => {
     const notified: string[] = [];
     setDraftLocalEditListener((id) => notified.push(id));
 
@@ -261,9 +242,42 @@ describe("landing draft store: setDraftSelection origin behavior", () => {
       .drafts.find((d) => d.id === "own-1");
     expect(after).toBeDefined();
     expect(after?.selection).toEqual({ from: 1, to: 2 });
-    expect(after?.generation).toBe(4);
+    expect(after?.generation).toBe(3);
     expect(after?.lastTouchedAt).toBeGreaterThan(0);
-    expect(notified).toEqual(["own-1"]);
+    expect(notified).toEqual([]);
+  });
+
+  it("setDraftContent with unchanged text and a new caret updates selection and lastTouchedAt without bumping generation or notifying local-edit", () => {
+    const notified: string[] = [];
+    setDraftLocalEditListener((id) => notified.push(id));
+
+    const draft = baseDraft("own-same-text", {
+      content: NON_EMPTY_CONTENT,
+      origin: "own",
+      adoption: { state: "adopted", hostId: "host-a" },
+      ownerHostId: "host-a",
+      generation: 3,
+      syncedGeneration: 3,
+      selection: null,
+      lastTouchedAt: 0,
+    });
+    useLandingDraftStore.setState({ drafts: [draft], activeDraftId: draft.id });
+
+    // The same text as a new value, as an editor snapshot hands it back.
+    useLandingDraftStore
+      .getState()
+      .setDraftContent("own-same-text", structuredClone(NON_EMPTY_CONTENT), {
+        from: 1,
+        to: 2,
+      });
+
+    const after = useLandingDraftStore
+      .getState()
+      .drafts.find((d) => d.id === "own-same-text");
+    expect(after?.selection).toEqual({ from: 1, to: 2 });
+    expect(after?.lastTouchedAt).toBeGreaterThan(0);
+    expect(after?.generation).toBe(3);
+    expect(notified).toEqual([]);
   });
 });
 
@@ -451,6 +465,57 @@ describe("landing draft store: dropForeignLandingMirrorsAbsent", () => {
     expect(ids).toContain("listed-admit-not-consulted");
     expect(ids).toContain("dirty-admit-not-consulted");
     expect(ids).toContain("same-host-admit-not-consulted");
+  });
+});
+
+describe("landing draft store: dropLandingAbsentFromList", () => {
+  beforeEach(() => {
+    useLandingDraftStore.setState({
+      drafts: [],
+      activeDraftId: null,
+      omittedDrafts: new Map(),
+      resumeDraftId: null,
+    });
+    resetLandingDraftRetirementsForTests();
+  });
+
+  afterEach(() => {
+    useLandingDraftStore.setState({
+      drafts: [],
+      activeDraftId: null,
+      omittedDrafts: new Map(),
+      resumeDraftId: null,
+    });
+    resetLandingDraftRetirementsForTests();
+  });
+
+  it("drops a clean own mirror omitted from its host listing and keeps a listed one", () => {
+    const absent = baseDraft("absent-own", {
+      adoption: { state: "adopted", hostId: "host-a" },
+      ownerHostId: "host-a",
+      origin: "own",
+      generation: 2,
+      syncedGeneration: 2,
+    });
+    const listed = baseDraft("listed-own", {
+      adoption: { state: "adopted", hostId: "host-a" },
+      ownerHostId: "host-a",
+      origin: "own",
+      generation: 2,
+      syncedGeneration: 2,
+    });
+    useLandingDraftStore.setState({
+      drafts: [absent, listed],
+      activeDraftId: null,
+      omittedDrafts: new Map(),
+      resumeDraftId: null,
+    });
+
+    dropLandingAbsentFromList("host-a", new Set(["listed-own"]));
+
+    expect(useLandingDraftStore.getState().drafts.map(({ id }) => id)).toEqual([
+      "listed-own",
+    ]);
   });
 });
 
@@ -1187,66 +1252,6 @@ describe("landing draft store: own row adopted on a host the landing placement h
       "host-a",
     );
     expect(deleted).toEqual(["own-current-placement"]);
-  });
-
-  it("setDraftSelection on an own row adopted on host-a with placement host-b keeps generation unchanged and does not notify local-edit", () => {
-    setLandingPlacementHostReader(() => "host-b");
-    const notified: string[] = [];
-    setDraftLocalEditListener((id) => notified.push(id));
-
-    const draft = baseDraft("own-left-behind-sel", {
-      origin: "own",
-      adoption: { state: "adopted", hostId: "host-a" },
-      ownerHostId: "host-a",
-      generation: 3,
-      syncedGeneration: 3,
-      selection: null,
-      lastTouchedAt: 0,
-    });
-    useLandingDraftStore.setState({ drafts: [draft], activeDraftId: draft.id });
-
-    useLandingDraftStore
-      .getState()
-      .setDraftSelection("own-left-behind-sel", { from: 1, to: 2 });
-
-    const after = useLandingDraftStore
-      .getState()
-      .drafts.find((d) => d.id === "own-left-behind-sel");
-    expect(after).toBeDefined();
-    expect(after?.selection).toEqual({ from: 1, to: 2 });
-    expect(after?.generation).toBe(3);
-    expect(after?.lastTouchedAt).toBeGreaterThan(0);
-    expect(notified).toEqual([]);
-  });
-
-  it("contrast: setDraftSelection bumps generation and notifies local-edit when the placement is still host-a", () => {
-    setLandingPlacementHostReader(() => "host-a");
-    const notified: string[] = [];
-    setDraftLocalEditListener((id) => notified.push(id));
-
-    const draft = baseDraft("own-current-placement-sel", {
-      origin: "own",
-      adoption: { state: "adopted", hostId: "host-a" },
-      ownerHostId: "host-a",
-      generation: 3,
-      syncedGeneration: 3,
-      selection: null,
-      lastTouchedAt: 0,
-    });
-    useLandingDraftStore.setState({ drafts: [draft], activeDraftId: draft.id });
-
-    useLandingDraftStore
-      .getState()
-      .setDraftSelection("own-current-placement-sel", { from: 1, to: 2 });
-
-    const after = useLandingDraftStore
-      .getState()
-      .drafts.find((d) => d.id === "own-current-placement-sel");
-    expect(after).toBeDefined();
-    expect(after?.selection).toEqual({ from: 1, to: 2 });
-    expect(after?.generation).toBe(4);
-    expect(after?.lastTouchedAt).toBeGreaterThan(0);
-    expect(notified).toEqual(["own-current-placement-sel"]);
   });
 
   it("closeDraft on an own row adopted on host-a with placement host-b keeps generation unchanged and does not notify, and a subsequent openDraft likewise", () => {

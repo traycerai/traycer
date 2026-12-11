@@ -1,16 +1,12 @@
-import { Globe2, RotateCcw, Search, TriangleAlert } from "lucide-react";
+import { RotateCcw, TriangleAlert } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { BrowserCreatePicker } from "./browser-create-picker";
 import type { BrowserListModel } from "./use-browser-list-model";
 
 interface BrowserListFeedbackProps {
   readonly model: BrowserListModel;
-  readonly epicId: string;
-  readonly tabId: string;
   readonly query: string;
   readonly onClearSearch: () => void;
-  readonly onOpened: (() => void) | null;
 }
 
 /** Shared state and recovery controls for the desktop rail and task switcher. */
@@ -55,6 +51,10 @@ export function BrowserListFeedback(props: BrowserListFeedbackProps) {
   ) : null;
 }
 
+/**
+ * One line, and a way back when a search or the offline filter hid what
+ * there is. The list's heading carries the way to add a browser.
+ */
 function BrowserListEmptyState(props: BrowserListFeedbackProps) {
   const { model } = props;
   const noSearchMatches = props.query.trim().length > 0;
@@ -63,20 +63,15 @@ function BrowserListEmptyState(props: BrowserListFeedbackProps) {
   if (noSearchMatches) message = "No matching browsers.";
   return (
     <div
-      className="flex flex-1 flex-col items-center justify-center gap-3 px-4 py-8 text-center text-muted-foreground"
+      className="flex flex-col items-start gap-2 px-2 py-2 text-muted-foreground"
       data-testid="browser-list-empty-state"
     >
-      {noSearchMatches ? (
-        <Search className="size-6 text-muted-foreground/45" aria-hidden />
-      ) : (
-        <Globe2 className="size-8 text-muted-foreground/45" aria-hidden />
-      )}
-      <p className="text-ui-sm">{message}</p>
+      <p className="text-ui-xs">{message}</p>
       {noSearchMatches ? (
         <Button
           type="button"
           variant="outline"
-          size="sm"
+          size="xs"
           onClick={props.onClearSearch}
         >
           Clear search
@@ -86,20 +81,11 @@ function BrowserListEmptyState(props: BrowserListFeedbackProps) {
         <Button
           type="button"
           variant="outline"
-          size="sm"
+          size="xs"
           onClick={() => model.preferences.setShowOffline(true)}
         >
           Include offline hosts
         </Button>
-      ) : null}
-      {!noSearchMatches && !model.filteredEmpty ? (
-        <BrowserCreatePicker
-          epicId={props.epicId}
-          tabId={props.tabId}
-          onOpened={props.onOpened}
-          trigger="label"
-          testId="browser-empty-add"
-        />
       ) : null}
     </div>
   );

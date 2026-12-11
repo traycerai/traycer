@@ -24,21 +24,8 @@ import {
 } from "@/stores/chats/chat-find-force-store-context";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import type { TabNavigationIntent } from "@/lib/tab-navigation/intents";
-import { useBotTabLandingStore } from "@/stores/bots/bot-tab-landing-store";
-import { useTracySurfaceStore } from "@/stores/bots/tracy-surface-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
-import {
-  drawsRobotGlyph,
-  mascotPathsAt,
-  renderedMascotPaths,
-} from "@/components/bots/__tests__/mascot-drawing";
-import {
-  EMPTY_DIRECTORY_STATE,
-  TEAM_MAIN_BOT_ID,
-  TWO_MAIN_BOTS_DIRECTORY,
-} from "@/lib/home-bots/__tests__/standalone-bots-fixtures";
-import { useStandaloneBotsStore } from "@/stores/bots/standalone-bots-store";
 
 const PREFIX_RECEIVER_ID = "9600b202-1111-4111-8111-111111111111";
 const tileNavigationMocks = vi.hoisted(() => ({
@@ -305,7 +292,6 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
         managedCommand={null}
         agentMessageReceipt={null}
         agentMessageDelivery={null}
-        botSendReceipt={null}
         isStreaming={false}
         endState={null}
         stopped={false}
@@ -370,7 +356,6 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
           managedCommand={null}
           agentMessageReceipt={null}
           agentMessageDelivery={null}
-          botSendReceipt={null}
           isStreaming={false}
           endState={null}
           stopped={false}
@@ -412,7 +397,6 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
           managedCommand={null}
           agentMessageReceipt={null}
           agentMessageDelivery={null}
-          botSendReceipt={null}
           isStreaming={false}
           endState={null}
           stopped={false}
@@ -447,7 +431,6 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
         managedCommand={null}
         agentMessageReceipt={null}
         agentMessageDelivery={null}
-        botSendReceipt={null}
         isStreaming={false}
         endState={null}
         stopped={false}
@@ -498,7 +481,6 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
         managedCommand={null}
         agentMessageReceipt={null}
         agentMessageDelivery={null}
-        botSendReceipt={null}
         isStreaming={false}
         endState={null}
         stopped={false}
@@ -534,7 +516,6 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
         managedCommand={null}
         agentMessageReceipt={null}
         agentMessageDelivery={null}
-        botSendReceipt={null}
         isStreaming={false}
         endState={null}
         stopped={false}
@@ -571,7 +552,6 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
         managedCommand={null}
         agentMessageReceipt={null}
         agentMessageDelivery={null}
-        botSendReceipt={null}
         isStreaming={false}
         endState={null}
         stopped={false}
@@ -633,7 +613,6 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
           messageId: "receiver-message-1",
         }}
         agentMessageDelivery={null}
-        botSendReceipt={null}
         isStreaming={false}
         endState={null}
         stopped={false}
@@ -688,7 +667,6 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
         managedCommand={null}
         agentMessageReceipt={null}
         agentMessageDelivery={null}
-        botSendReceipt={null}
         isStreaming={false}
         endState={null}
         stopped={false}
@@ -724,13 +702,7 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
     const CANONICAL_ID = "cccc1234-1111-4111-8111-111111111111";
 
     beforeEach(() => {
-      // The controller acknowledges a Tracy intent and commits its channel.
-      navigationMocks.activateTabIntent.mockImplementation((_nav, intent) => {
-        if (intent.kind === "tracy") {
-          useTracySurfaceStore.getState().selectChannel(intent.botId);
-        }
-        return true;
-      });
+      navigationMocks.activateTabIntent.mockImplementation(() => true);
       useSelectionAuthorityStore.setState({
         effectiveHostId: "active-host-1",
       });
@@ -739,13 +711,6 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
     afterEach(() => {
       navigationMocks.activateTabIntent.mockReset();
       navigationMocks.navigateToTabIntent.mockClear();
-      useTracySurfaceStore.setState({
-        open: false,
-        hostId: null,
-        botId: null,
-        visitedBotIds: [],
-      });
-      useBotTabLandingStore.setState({ byBotId: {} });
       peerMocks.byId = {};
       peerMocks.origins = [];
     });
@@ -754,13 +719,12 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
       receiverAgentId: string,
       receipt: { receiverAgentId: string; messageId: string } | null,
     ) {
-      renderSendWith(receiverAgentId, receipt, null, null);
+      renderSendWith(receiverAgentId, receipt, null);
     }
 
     function renderSendWith(
       receiverAgentId: string,
       receipt: { receiverAgentId: string; messageId: string } | null,
-      error: string | null,
       delivery: {
         targetHostId: string;
         eventId: string;
@@ -774,7 +738,7 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
           id="a2a-send-cross"
           toolName="traycer_a2a/traycer_send_message"
           {...inputProps("traycer_a2a/traycer_send_message", {})}
-          error={error}
+          error={null}
           agentMessageSend={{
             receiverAgentId,
             message: "Please continue in the other task.",
@@ -784,7 +748,6 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
           managedCommand={null}
           agentMessageReceipt={receipt}
           agentMessageDelivery={delivery}
-          botSendReceipt={null}
           isStreaming={false}
           endState={null}
           stopped={false}
@@ -832,50 +795,31 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
     });
 
     describe("the receiver's picture in the card's header", () => {
-      afterEach(() => {
-        useStandaloneBotsStore.setState(EMPTY_DIRECTORY_STATE);
-      });
-
       function receiverHeader(srLabel: string): HTMLElement {
         const header = screen.getByText(srLabel).parentElement;
         if (header === null) throw new Error("the card has no header");
         return header;
       }
 
-      function resolveReceiver(bot: { botId: string; title: string } | null) {
+      function resolveReceiver() {
         peerMocks.byId[CROSS_ID] = {
           epicId: "epic-2",
           agentId: CROSS_ID,
           hostId: "host-2",
-          title: bot === null ? "Cross Task Agent" : bot.title,
+          title: "Cross Task Agent",
           surface: "gui",
-          bot,
+          bot: null,
         };
         renderSend(CROSS_ID, null);
       }
 
       it("is the robot glyph for an agent receiver", () => {
-        resolveReceiver(null);
+        resolveReceiver();
 
         const picture = within(receiverHeader("Sent message")).getByTestId(
           "a2a-peer-picture",
         );
-        expect(picture.getAttribute("data-peer")).toBe("agent");
         expect(picture.querySelector("svg.lucide-bot")).not.toBeNull();
-        expect(renderedMascotPaths(picture)).toEqual([]);
-      });
-
-      it("is the bot's own 16px mascot for a bot receiver, not the robot glyph", () => {
-        resolveReceiver({ botId: "bot-1", title: "Release bot" });
-
-        const picture = within(receiverHeader("Sent message")).getByTestId(
-          "a2a-peer-picture",
-        );
-        expect(picture.getAttribute("data-peer")).toBe("bot");
-        expect(renderedMascotPaths(picture)).toEqual(
-          mascotPathsAt("bot-1", false, 16),
-        );
-        expect(drawsRobotGlyph(picture)).toBe(false);
       });
 
       describe("when the send was not delivered or faulted", () => {
@@ -890,59 +834,21 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
           hostDirectoryMocks.labels = new Map();
         });
 
-        function resolveSendTo(
-          bot: { botId: string; title: string } | null,
-          error: string | null,
-          delivery: typeof UNDELIVERED | null,
-        ) {
+        function resolveUndeliveredSend() {
           hostDirectoryMocks.labels = new Map([["host-2", "Work Laptop"]]);
           peerMocks.byId[CROSS_ID] = {
             epicId: "epic-2",
             agentId: CROSS_ID,
             hostId: "host-2",
-            title: bot === null ? "Cross Task Agent" : bot.title,
+            title: "Cross Task Agent",
             surface: "gui",
-            bot,
+            bot: null,
           };
-          renderSendWith(CROSS_ID, null, error, delivery);
+          renderSendWith(CROSS_ID, null, UNDELIVERED);
         }
 
-        // A bot's mascot cannot take the glyph colour, so the badge is the
-        // only cue the header gives that the send did not arrive.
-        it("keeps the not-delivered badge beside a bot receiver's mascot", () => {
-          resolveSendTo(
-            { botId: "bot-1", title: "Release bot" },
-            null,
-            UNDELIVERED,
-          );
-
-          const header = receiverHeader("Undelivered message");
-          expect(
-            within(header)
-              .getByTestId("a2a-peer-picture")
-              .getAttribute("data-peer"),
-          ).toBe("bot");
-          expect(within(header).getByText("not delivered")).toBeTruthy();
-        });
-
-        it("keeps the error badge beside a bot receiver's mascot when the send faulted", () => {
-          resolveSendTo(
-            { botId: "bot-1", title: "Release bot" },
-            "tool failed: receiver unreachable",
-            null,
-          );
-
-          const header = receiverHeader("Sent message");
-          expect(
-            within(header)
-              .getByTestId("a2a-peer-picture")
-              .getAttribute("data-peer"),
-          ).toBe("bot");
-          expect(within(header).getByText("error")).toBeTruthy();
-        });
-
         it("colours an agent receiver's robot glyph destructive when undelivered", () => {
-          resolveSendTo(null, null, UNDELIVERED);
+          resolveUndeliveredSend();
 
           const glyph = within(receiverHeader("Undelivered message"))
             .getByTestId("a2a-peer-picture")
@@ -952,7 +858,7 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
       });
 
       it("replaces the send arrow the header carried", () => {
-        resolveReceiver(null);
+        resolveReceiver();
 
         expect(
           receiverHeader("Sent message").querySelector(
@@ -960,56 +866,6 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
           ),
         ).toBeNull();
       });
-
-      it("names a bot receiver as the standalone directory does, by its environment when two main bots are visible", () => {
-        useStandaloneBotsStore.setState({
-          directory: TWO_MAIN_BOTS_DIRECTORY,
-          settled: true,
-        });
-        resolveReceiver({ botId: TEAM_MAIN_BOT_ID, title: "Tracy" });
-
-        expect(
-          screen.getByRole("button", { name: "Tracy · traycerai" }),
-        ).toBeTruthy();
-      });
-    });
-
-    it("opens a bot receiver's channel on the window host, landing on the session, and parks no transcript jump", () => {
-      peerMocks.byId[CROSS_ID] = {
-        epicId: "bot-1",
-        agentId: CROSS_ID,
-        hostId: "host-2",
-        title: "Release bot",
-        surface: "gui",
-        bot: { botId: "bot-1", title: "Release bot" },
-      };
-      renderSend(CROSS_ID, {
-        receiverAgentId: CROSS_ID,
-        messageId: "cross-message-1",
-      });
-
-      fireEvent.click(screen.getByRole("button", { name: "Release bot" }));
-
-      expect(useTracySurfaceStore.getState()).toMatchObject({
-        open: true,
-        hostId: "active-host-1",
-        botId: "bot-1",
-      });
-      expect(navigationMocks.activateTabIntent).toHaveBeenCalledTimes(1);
-      expect(navigationMocks.activateTabIntent).toHaveBeenCalledWith(
-        navigationMocks.navigate,
-        { kind: "tracy", botId: "bot-1" },
-        expect.anything(),
-      );
-      expect(navigationMocks.navigateToTabIntent).not.toHaveBeenCalled();
-      expect(useBotTabLandingStore.getState().byBotId["bot-1"]).toEqual({
-        kind: "sender",
-        chatId: CROSS_ID,
-      });
-      expect(useChatTranscriptJumpStore.getState().requestsByChatId).toEqual(
-        {},
-      );
-      expect(tileNavigationMocks.openTile).not.toHaveBeenCalled();
     });
 
     it("renders the abbreviated id as plain text when the peer cannot be resolved", () => {
@@ -1089,7 +945,6 @@ describe("<ToolSegment /> cross-host send delivery", () => {
         }}
         managedCommand={null}
         agentMessageReceipt={null}
-        botSendReceipt={null}
         agentMessageDelivery={
           state === null
             ? null
@@ -1201,7 +1056,6 @@ describe("<ToolSegment /> input rendering", () => {
         managedCommand={null}
         agentMessageReceipt={null}
         agentMessageDelivery={null}
-        botSendReceipt={null}
         isStreaming={false}
         endState={null}
         stopped={false}
@@ -1238,7 +1092,6 @@ describe("<ToolSegment /> input rendering", () => {
         managedCommand={null}
         agentMessageReceipt={null}
         agentMessageDelivery={null}
-        botSendReceipt={null}
         isStreaming={false}
         endState={null}
         stopped={false}
@@ -1275,7 +1128,6 @@ describe("<ToolSegment /> input rendering", () => {
         managedCommand={null}
         agentMessageReceipt={null}
         agentMessageDelivery={null}
-        botSendReceipt={null}
         isStreaming={false}
         endState={null}
         stopped={false}
@@ -1310,7 +1162,6 @@ describe("<ToolSegment /> input rendering", () => {
         managedCommand={null}
         agentMessageReceipt={null}
         agentMessageDelivery={null}
-        botSendReceipt={null}
         isStreaming={false}
         endState={null}
         stopped={false}
@@ -1346,7 +1197,6 @@ describe("<ToolSegment /> input rendering", () => {
         managedCommand={null}
         agentMessageReceipt={null}
         agentMessageDelivery={null}
-        botSendReceipt={null}
         isStreaming={false}
         endState={null}
         stopped={false}
@@ -1380,7 +1230,6 @@ describe("<ToolSegment /> input rendering", () => {
         managedCommand={null}
         agentMessageReceipt={null}
         agentMessageDelivery={null}
-        botSendReceipt={null}
         isStreaming={false}
         endState={null}
         stopped={false}
@@ -1413,7 +1262,6 @@ describe("<ToolSegment /> input rendering", () => {
         managedCommand={null}
         agentMessageReceipt={null}
         agentMessageDelivery={null}
-        botSendReceipt={null}
         isStreaming={false}
         endState={null}
         stopped={false}
@@ -1454,7 +1302,6 @@ describe("<ToolSegment /> input rendering", () => {
         managedCommand={null}
         agentMessageReceipt={null}
         agentMessageDelivery={null}
-        botSendReceipt={null}
         isStreaming={false}
         endState={null}
         stopped={false}
@@ -1488,7 +1335,6 @@ describe("<ToolSegment /> input rendering", () => {
         managedCommand={null}
         agentMessageReceipt={null}
         agentMessageDelivery={null}
-        botSendReceipt={null}
         isStreaming={false}
         endState={null}
         stopped={false}
@@ -1524,7 +1370,6 @@ describe("<ToolSegment /> input rendering", () => {
         managedCommand={null}
         agentMessageReceipt={null}
         agentMessageDelivery={null}
-        botSendReceipt={null}
         isStreaming={false}
         endState={null}
         stopped
@@ -1568,7 +1413,6 @@ describe("<ToolSegment /> streaming heartbeat", () => {
         managedCommand={null}
         agentMessageReceipt={null}
         agentMessageDelivery={null}
-        botSendReceipt={null}
         isStreaming
         endState={null}
         stopped={false}
@@ -1606,7 +1450,6 @@ describe("<ToolSegment /> streaming heartbeat", () => {
         managedCommand={null}
         agentMessageReceipt={null}
         agentMessageDelivery={null}
-        botSendReceipt={null}
         isStreaming
         endState={null}
         stopped={false}
@@ -1659,7 +1502,6 @@ describe("<ToolSegment /> streaming heartbeat", () => {
         managedCommand={null}
         agentMessageReceipt={null}
         agentMessageDelivery={null}
-        botSendReceipt={null}
         isStreaming
         endState={null}
         stopped={false}
@@ -1706,7 +1548,6 @@ describe("<ToolSegment /> streaming heartbeat", () => {
         managedCommand={null}
         agentMessageReceipt={null}
         agentMessageDelivery={null}
-        botSendReceipt={null}
         isStreaming={false}
         endState={null}
         stopped={false}
@@ -1745,7 +1586,6 @@ describe("<ToolSegment /> streaming heartbeat", () => {
           managedCommand={null}
           agentMessageReceipt={null}
           agentMessageDelivery={null}
-          botSendReceipt={null}
           isStreaming
           endState={null}
           stopped={false}
@@ -1784,7 +1624,6 @@ describe("<ToolSegment /> streaming heartbeat", () => {
           managedCommand={null}
           agentMessageReceipt={null}
           agentMessageDelivery={null}
-          botSendReceipt={null}
           isStreaming={false}
           endState={null}
           stopped={false}
@@ -1815,7 +1654,6 @@ describe("<ToolSegment /> streaming heartbeat", () => {
         managedCommand={null}
         agentMessageReceipt={null}
         agentMessageDelivery={null}
-        botSendReceipt={null}
         isStreaming={false}
         endState="interrupted"
         stopped={false}
@@ -1840,7 +1678,6 @@ describe("<ToolSegment /> streaming heartbeat", () => {
         managedCommand={null}
         agentMessageReceipt={null}
         agentMessageDelivery={null}
-        botSendReceipt={null}
         isStreaming={false}
         endState="superseded"
         stopped={false}
@@ -1882,7 +1719,6 @@ describe("<ToolSegment /> row routing", () => {
         managedCommand={null}
         agentMessageReceipt={null}
         agentMessageDelivery={null}
-        botSendReceipt={null}
         isStreaming={false}
         endState={null}
         stopped={false}

@@ -15,7 +15,6 @@ import {
   auxclick,
   chatInstancesOnCanvas,
   chipOfChatA,
-  getQueryClient,
   holdChatTile,
   holdReCheck,
   mocks,
@@ -49,11 +48,6 @@ import {
   signedInViewerId,
   streamedChatRecord,
 } from "@/components/chat/__tests__/agent-reference-chip-support";
-import {
-  BOT_ID,
-  holdThreads,
-  threadSummary,
-} from "@/components/chat/__tests__/thread-reference-chip-support";
 import { readChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { type OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -228,28 +222,6 @@ describe("a tie between a listed chat and a role claim", () => {
     expect(screen.queryByRole("button")).toBeNull();
     expect(askedTexts(mocks.request)).toEqual([NOTHING_ID]);
     expect(askedTaskIds(mocks.request)).not.toContain(claimedId);
-  });
-
-  it("draws the id as written even when a held bot thread has it", () => {
-    const claimedId = `7c1d2e3f${CLAIM_SUFFIX}`;
-    mocks.roleClaims.current = {
-      [CHAT_B_ID]: [roleClaim(claimedId, CHAT_B_ID)],
-    };
-    const handle = openEpicListing({
-      chats: [chatProjection(CHAT_B_ID, "Planner"), CHAT_A],
-    });
-    statePublicIds(handle, [{ chatId: CHAT_A_ID, publicId: claimedId }]);
-    holdThreads(getQueryClient(), [threadSummary(claimedId, "A held thread")], {
-      botId: BOT_ID,
-      hostId: HOST_ID,
-    });
-    const { container } = renderMarkdown(handle, `Tie ${claimedId} now.`);
-
-    // The tie's token never reaches the thread, task or agent lookups, so
-    // there is no completion to await: the draw itself is the whole answer.
-    expect(container.textContent).toBe(`Tie ${claimedId} now.`);
-    expect(screen.queryByRole("button")).toBeNull();
-    expect(mocks.request).not.toHaveBeenCalled();
   });
 });
 

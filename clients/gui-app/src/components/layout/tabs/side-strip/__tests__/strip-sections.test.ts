@@ -2,7 +2,7 @@
  * `stripTaskRowOf` is the assignment table of the sectioned sidebar; the
  * strip's entries and their order are `use-strip-sections.test.tsx`'s.
  */
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { AgentActivityCoverage } from "@/lib/agent-activity";
 import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
 import {
@@ -15,7 +15,11 @@ import {
 } from "@/stores/notifications/notification-indicator-state";
 import type { HeaderTab } from "@/stores/tabs/types";
 import type { SideTabLiveAgents } from "../agent-meter";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
+  needsYouRowOf,
   promptEntriesOf,
   sectionTaskCount,
   stripTaskRowOf,
@@ -172,6 +176,7 @@ describe("stripTaskRowOf", () => {
       section: "needs-you",
       reason: "reply",
       agentTitle: null,
+      agentTitleKind: "chat",
       count: 0,
       createdAt: null,
     });
@@ -193,6 +198,8 @@ describe("stripTaskRowOf", () => {
       section: "needs-you",
       reason: "approval",
       agentTitle: "Agent oldest",
+      // Its task is not open here, so its chat's kind is not known.
+      agentTitleKind: "chat",
       count: 3,
       createdAt: 1_000,
     });
@@ -311,5 +318,99 @@ describe("sectionTaskCount", () => {
         ],
       }),
     ).toBe(2);
+  });
+});
+
+describe("needsYouRowOf, the kind its chat is named by", () => {
+  afterEach(() => {
+    __getOpenEpicRegistryForTests().disposeAll();
+  });
+
+  function untitledChat(
+    id: string,
+    overrides: Partial<ChatProjection>,
+  ): ChatProjection {
+    return {
+      id,
+      title: "",
+      parentId: null,
+      createdAt: 0,
+      updatedAt: 0,
+      userId: null,
+      ownedByViewer: true,
+      hostId: "host-a",
+      isTitleEditedByUser: false,
+      docResident: false,
+      pendingMove: false,
+      archivedAt: null,
+      settings: null,
+      ...overrides,
+    };
+  }
+
+  function holdChats(epicId: string, rows: readonly ChatProjection[]): void {
+    const session = newEmptyEpicSession(epicId, "host-a");
+    session.store.setState({
+      chats: {
+        allIds: rows.map((row) => row.id),
+        byId: Object.fromEntries(rows.map((row) => [row.id, row])),
+      },
+    });
+  }
+
+  it("is chat for a prompt of a task that is not open", () => {
+    const row = needsYouRowOf(
+      items([promptRow("p1", 1_000, "epic-closed", "approval")]),
+      "approval",
+    );
+    expect(row.agentTitleKind).toBe("chat");
+  });
+
+  it("is chat when there is no prompt to read it from", () => {
+    expect(needsYouRowOf([], "reply").agentTitleKind).toBe("chat");
+  });
+
+  it("is chat for a prompt that names no task", () => {
+    const row = needsYouRowOf(
+      items([promptRow("p1", 1_000, null, "approval")]),
+      "approval",
+    );
+    expect(row.agentTitleKind).toBe("chat");
+  });
+
+  it.each([
+    ["bot", {}],
+    ["thread", { chatKind: "thread" as const }],
+    ["agent", { parentId: "chat-root" }],
+  ] as const)(
+    "is %s for a prompt of an open task whose chat is one",
+    (kind, overrides) => {
+      holdChats("epic-open", [
+        untitledChat("chat-root", {}),
+        untitledChat("chat-p1", overrides),
+      ]);
+      const row = needsYouRowOf(
+        items([promptRow("p1", 1_000, "epic-open", "approval")]),
+        "approval",
+      );
+      expect(row.agentTitleKind).toBe(kind);
+    },
+  );
+
+  it("reads the kind of the oldest prompt's chat", () => {
+    holdChats("epic-open", [
+      untitledChat("chat-old", { chatKind: "thread" }),
+      untitledChat("chat-new", {}),
+    ]);
+    const row = needsYouRowOf(
+      items([
+        promptRow("new", 2_000, "epic-open", "approval"),
+        promptRow("old", 1_000, "epic-open", "approval"),
+      ]),
+      "approval",
+    );
+    // `promptRow` names the chat `chat-<feedId>`.
+    expect(row.agentTitle).toBe("Agent old");
+    expect(row.agentTitleKind).toBe("thread");
   });
 });

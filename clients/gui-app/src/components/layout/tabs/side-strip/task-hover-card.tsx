@@ -1,0 +1,629 @@
+import { useMemo, useSyncExternalStore, type ReactNode } from "react";
+import {
+  ChevronRight,
+  Lock,
+  Maximize2,
+  MessagesSquare,
+  MoreHorizontal,
+  Plus,
+  X,
+} from "lucide-react";
+import { useStore } from "zustand";
+import { TaskCardStatus } from "./task-card-status";
+import type { TaskListBadgeColor } from "./task-list-grouping";
+import { useTaskListInDrawer } from "./task-list-in-drawer";
+import { FailedIcon, NeedsYouDot, WorkingDots } from "./task-list-row";
+import type { SideTabRowClose } from "./side-tab-row";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
+import { FactoryBadge } from "@/components/task-bots/factory-badge";
+import {
+  addBotAction,
+  botStartsThreads,
+} from "@/components/task-bots/task-panel-actions";
+import {
+  needsYouByChat,
+  summarizeTaskBots,
+  taskChatRowOf,
+  threadsOf,
+  type TaskBotSummary,
+  type TaskChatRow,
+} from "@/components/task-bots/task-panel/task-bots-model";
+import {
+  openBotTab,
+  showTaskPanel,
+} from "@/components/task-bots/task-panel/task-panel-open";
+import { PanelIconButton } from "@/components/task-bots/task-panel/task-panel-parts";
+import { TaskChatIndicatorScope } from "@/components/task-bots/task-panel/task-chat-indicator-scope";
+import {
+  useMeetThreads,
+  useTaskChatFailures,
+} from "@/components/task-bots/task-panel/use-task-bots";
+import { whenTaskChatReady } from "@/components/task-bots/task-panel/when-task-chat-ready";
+import { botStateWord } from "@/components/task-bots/task-panel/task-thread-state";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { useHostQuery } from "@/hooks/host/use-host-query";
+import { displayTitle } from "@/lib/display-title";
+import { startFreshThread, taskArtifactIds } from "@/lib/bots-in-tasks";
+import {
+  CHAT_POWERS_ROW_LINE,
+  chatPowers,
+  type ChatPowers,
+} from "@/lib/bots-in-tasks/chat-powers";
+import { readChatPowersFacts } from "@/lib/bots-in-tasks/use-chat-powers";
+import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { useSampledNow } from "@/lib/relative-time";
+import { cn } from "@/lib/utils";
+import { useEpicAgentActivity } from "@/stores/agent-activity-store";
+import {
+  GUI_PROJECTS_EPIC_DOC_REPLICA,
+  isChatVisibleToUser,
+} from "@/stores/epics/open-epic/projection-helpers";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { useNeedsYouPrompts } from "@/stores/task-bots/needs-you-prompts";
+import {
+  isThreadFollowed,
+  isThreadUnread,
+  useThreadReadStore,
+} from "@/stores/task-bots/thread-read-store";
+
+/** The most bots the card lists before "N more bots". */
+const CARD_BOT_LIMIT = 4;
+
+const STATE_RANK = { "needs-you": 0, working: 1, failed: 2, idle: 3 } as const;
+
+interface TaskCardTask {
+  readonly id: string;
+  readonly title: string;
+  /** Activates the task, as clicking its row does. */
+  readonly onOpen: () => void;
+  /**
+   * The computer that serves the task when it opens, which a closed task's
+   * card reads from; `null` for the one the app is on.
+   */
+  readonly servingHostId: string | null;
+  /** The open tab the card is for, whose session its status foot reads. */
+  readonly tabId: string;
+  /** A factory's badge, beside its name; `null` for a task. */
+  readonly factoryBadge: { readonly color: TaskListBadgeColor | null } | null;
+  /** The row's close, which the card draws where the row does not. */
+  readonly close: SideTabRowClose;
+}
+
+/**
+ * The card beside a task row: the task's bots and their states, and at its
+ * foot the task's sync status and status actions. An open task reads its own
+ * store; any other task reads its chat records when hovered.
+ */
+export function TaskHoverCard(props: {
+  readonly task: TaskCardTask;
+}): ReactNode {
+  const registry = getOpenEpicRegistry();
+  const taskId = props.task.id;
+  const handle = useSyncExternalStore(
+    (listener) => registry.subscribe(listener),
+    () => registry.peek(taskId),
+    () => null,
+  );
+  if (handle === null) return <ClosedTaskCard task={props.task} />;
+  return <OpenTaskCard task={props.task} handle={handle} />;
+}
+
+function OpenTaskCard(props: {
+  readonly task: TaskCardTask;
+  readonly handle: OpenEpicStoreHandle;
+}): ReactNode {
+  const chats = useStore(props.handle.store, (state) => state.chats);
+  const migrationResult = useStore(
+    props.handle.store,
+    (state) => state.chatMigration.result,
+  );
+  const artifacts = useStore(props.handle.store, (state) => state.artifacts);
+  const deletedArtifacts = useStore(
+    props.handle.store,
+    (state) => state.deletedArtifacts,
+  );
+  const artifactIds = useMemo(
+    () => taskArtifactIds({ artifacts, deletedArtifacts }),
+    [artifacts, deletedArtifacts],
+  );
+  const rows = useMemo(() => {
+    const list: TaskChatRow[] = [];
+    for (const id of chats.allIds) {
+      if (Object.hasOwn(chats.byId, id))
+        list.push(taskChatRowOf(chats.byId[id]));
+    }
+    return list;
+  }, [chats]);
+  return (
+    <TaskCardView
+      task={props.task}
+      chats={rows}
+      artifactIds={artifactIds}
+      loading={false}
+      unavailable={false}
+      sessionHostId={props.handle.hostId}
+      migrationResult={migrationResult}
+    />
+  );
+}
+
+function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
+  const viewerId = useCloudChatViewerId();
+  const client = useHostClientForHostId(props.task.servingHostId);
+  const effectiveHostId = useEffectiveHostId();
+  const hostId = props.task.servingHostId ?? effectiveHostId;
+  const records = useHostQuery({
+    // Its own cache slot: the open task's record list keeps a different shape
+    // under the same method.
+    cacheKeyIdentity: [viewerId, "task-hover-card"],
+    client,
+    method: "epic.listChatRecords",
+    params: {
+      epicId: props.task.id,
+      hasDocReplica: GUI_PROJECTS_EPIC_DOC_REPLICA,
+      knownRevision: null,
+    },
+    options: { enabled: viewerId.length > 0, staleTime: 10_000 },
+  });
+  const rows = useMemo(() => {
+    const data = records.data;
+    if (data === undefined || data.kind !== "snapshot") return [];
+    const list: TaskChatRow[] = [];
+    for (const chat of data.chats) {
+      // The open task's projection admits and stamps a row by this one
+      // decision, so a thread counts the same whether the task is open.
+      const ownedByViewer = isChatVisibleToUser(
+        chat.origin,
+        chat.ownerUserId,
+        viewerId,
+        viewerId,
+      );
+      if (!ownedByViewer) continue;
+      list.push({
+        id: chat.chatId,
+        title: chat.title,
+        parentId: chat.parentChatId,
+        threadOf:
+          chat.threadOf === undefined || chat.threadOf.length === 0
+            ? null
+            : chat.threadOf,
+        chatKind: chat.chatKind ?? null,
+        appearance: chat.appearance,
+        createdAt: chat.createdAt,
+        updatedAt: chat.updatedAt,
+        archivedAt: chat.archived ? (chat.archivedAt ?? chat.updatedAt) : null,
+        ownedByViewer,
+        hostId: chat.originHostId,
+        userId: chat.ownerUserId,
+        pendingMove: chat.pendingMove,
+      });
+    }
+    return list;
+  }, [records.data, viewerId]);
+  // The viewer is unknown only while the app starts, so the card waits for
+  // it. A query that cannot run for want of a computer to ask has nothing on
+  // the way, so it reads as unavailable rather than loading.
+  const viewerKnown = viewerId.length > 0;
+  const data = records.data;
+  const fetching = records.fetchStatus === "fetching";
+  const unavailable =
+    viewerKnown &&
+    (client === null ||
+      records.isError ||
+      (data === undefined ? !fetching : data.kind !== "snapshot"));
+  return (
+    <TaskCardView
+      task={props.task}
+      chats={rows}
+      artifactIds={null}
+      loading={!viewerKnown || (data === undefined && fetching)}
+      unavailable={unavailable}
+      sessionHostId={hostId ?? ""}
+      migrationResult={null}
+    />
+  );
+}
+
+function openBotWhenReady(task: TaskCardTask, bot: TaskChatRow): void {
+  task.onOpen();
+  whenTaskChatReady(
+    task.id,
+    bot.id,
+    (handle, chat) => {
+      openBotTab(task.id, taskChatRowOf(chat), handle.hostId);
+    },
+    {
+      message: `Couldn't open ${displayTitle(bot.title, "bot")}: the task took too long to load.`,
+      retry: () => {
+        openBotWhenReady(task, bot);
+      },
+    },
+  );
+}
+
+function startThreadWhenReady(task: TaskCardTask, bot: TaskChatRow): void {
+  task.onOpen();
+  whenTaskChatReady(
+    task.id,
+    bot.id,
+    () => {
+      startFreshThread(task.id, bot.id);
+    },
+    {
+      message: `Couldn't start a thread with ${displayTitle(bot.title, "bot")}: the task took too long to load.`,
+      retry: () => {
+        startThreadWhenReady(task, bot);
+      },
+    },
+  );
+}
+
+interface TaskCardViewProps {
+  readonly task: TaskCardTask;
+  readonly chats: ReadonlyArray<TaskChatRow>;
+  /** `null` for a task that is not open, whose artifacts are not known. */
+  readonly artifactIds: ReadonlyArray<string> | null;
+  readonly loading: boolean;
+  /** The task's computer could not be reached or could not answer. */
+  readonly unavailable: boolean;
+  readonly sessionHostId: string;
+  /**
+   * The chat migration's current result on the open task's status lane;
+   * `null` for a task that is not open, whose chats with no stated kind are
+   * then not known to be open.
+   */
+  readonly migrationResult: ChatMigrationResult | null;
+}
+
+/**
+ * The Bots tab's row line for a bot the card shows as not `full`, or `null`
+ * for its state word: a `full` bot, and an `unknown` one while the task has
+ * no update result to say so.
+ */
+function cardReasonLine(
+  powers: ChatPowers,
+  result: ChatMigrationResult | null,
+): string | null {
+  if (powers === "full") return null;
+  if (powers === "unknown" && result === null) return null;
+  return CHAT_POWERS_ROW_LINE[powers];
+}
+
+/** The card, under the notification indicators of the task's chats, which its bots' states read. */
+/**
+ * What a person may do with the task's chat `row`, as its message box would
+ * say: a thread is started only under a bot that is `full`, whose computer
+ * refuses one anyway, and one that is not says why as the Bots tab does.
+ */
+function rowChatPowers(
+  row: TaskChatRow,
+  laneHostId: string,
+  result: ChatMigrationResult | null,
+): ChatPowers {
+  const lane = laneHostId.length === 0 ? null : laneHostId;
+  return chatPowers(
+    {
+      chatId: row.id,
+      hostId: row.hostId,
+      record: {
+        chatId: row.id,
+        ownerUserId: row.userId,
+        chatKind: row.chatKind,
+        threadOf: row.threadOf,
+      },
+    },
+    { laneHostId: lane, result },
+    readChatPowersFacts(row.id, row.hostId, lane),
+  );
+}
+
+function TaskCardView(props: TaskCardViewProps): ReactNode {
+  return (
+    <TaskChatIndicatorScope epicId={props.task.id} chats={props.chats}>
+      <TaskCardViewBody {...props} />
+    </TaskChatIndicatorScope>
+  );
+}
+
+function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
+  const { task } = props;
+  const activity = useEpicAgentActivity(task.id);
+  const needsYouPrompts = useNeedsYouPrompts();
+  const failures = useTaskChatFailures(task.id, props.chats);
+  const byChatId = useThreadReadStore((state) => state.byChatId);
+  const readState = { byChatId };
+  const now = useSampledNow();
+  const bots = useMemo(
+    () =>
+      summarizeTaskBots({
+        chats: props.chats,
+        artifactIds: props.artifactIds,
+        activity,
+        needsYou: needsYouByChat(needsYouPrompts, task.id),
+        failures,
+      }),
+    [
+      activity,
+      needsYouPrompts,
+      props.artifactIds,
+      props.chats,
+      failures,
+      task.id,
+    ],
+  );
+  useMeetThreads(bots);
+  const shown =
+    bots.length > CARD_BOT_LIMIT
+      ? [...bots]
+          .sort(
+            (left, right) =>
+              STATE_RANK[left.state.kind] - STATE_RANK[right.state.kind],
+          )
+          .slice(0, CARD_BOT_LIMIT)
+      : bots;
+  const more = bots.length - shown.length;
+  const unread = threadsOf(bots).filter(
+    (thread) =>
+      isThreadFollowed(readState, thread.chat, thread.chat.ownedByViewer) &&
+      isThreadUnread(readState, thread.chat),
+  ).length;
+  const addBot = addBotAction;
+  const openPanel = (view: "bots" | "threads"): void => {
+    task.onOpen();
+    showTaskPanel(task.id, view, null);
+  };
+  return (
+    <div className="flex flex-col py-1.5" data-testid="task-hover-card">
+      <div className="flex min-w-0 items-center gap-1 ps-3 pe-1.5 pb-1">
+        {task.factoryBadge === null ? null : (
+          <FactoryBadge color={task.factoryBadge.color} className={undefined} />
+        )}
+        <span className="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground">
+          {displayTitle(task.title, "epic")}
+        </span>
+        {addBot === null ? null : (
+          <PanelIconButton
+            label="Add a bot"
+            onClick={() => {
+              addBot(task.id);
+            }}
+          >
+            <Plus />
+          </PanelIconButton>
+        )}
+        <PanelIconButton
+          label="Open the full panel"
+          onClick={() => {
+            openPanel("bots");
+          }}
+        >
+          <Maximize2 />
+        </PanelIconButton>
+        <CardCloseButton task={task} />
+      </div>
+      {props.loading && bots.length === 0 ? <CardBotRowSkeletons /> : null}
+      {props.unavailable && bots.length === 0 ? (
+        <p className="px-3 py-1.5 text-ui-xs text-muted-foreground">
+          Unavailable right now
+        </p>
+      ) : null}
+      {!props.loading && !props.unavailable && bots.length === 0 ? (
+        <p className="px-3 py-1.5 text-ui-xs text-muted-foreground">
+          No bots in this task yet.
+        </p>
+      ) : null}
+      {shown.map((bot) => {
+        const powers = rowChatPowers(
+          bot.chat,
+          props.sessionHostId,
+          props.migrationResult,
+        );
+        return (
+          <CardBotRow
+            key={bot.chat.id}
+            bot={bot}
+            startsThreads={
+              botStartsThreads(bot.chat.hostId, props.sessionHostId) &&
+              powers === "full"
+            }
+            // Read-only or set aside for a reason: the Bots tab's own line, in
+            // place of the state word, working or not.
+            // With no update result yet, "not checked yet" is not known to
+            // be true: a team computer never sorts its chats, and its open
+            // Bots tab shows them open. A reason known without one keeps it.
+            reason={cardReasonLine(powers, props.migrationResult)}
+            word={botStateWord(bot.state, bot.chat, readState, now)}
+            // An action on a task that is not open waits for the task to open
+            // and the bot's row to arrive, then runs on the session's own view
+            // of the bot, with the bot's own computer.
+            onOpen={() => {
+              openBotWhenReady(task, bot.chat);
+            }}
+            onStartThread={() => {
+              startThreadWhenReady(task, bot.chat);
+            }}
+          />
+        );
+      })}
+      {more > 0 ? (
+        <CardLinkRow
+          icon={
+            <MoreHorizontal
+              className="size-4 shrink-0 text-muted-foreground"
+              aria-hidden
+            />
+          }
+          label={`${String(more)} more ${more === 1 ? "bot" : "bots"}`}
+          value={null}
+          onClick={() => {
+            openPanel("bots");
+          }}
+        />
+      ) : null}
+      {/* A thread waiting on the person already reads Needs you on its bot's row. */}
+      {unread > 0 ? (
+        <CardLinkRow
+          icon={
+            <MessagesSquare
+              className="size-4 shrink-0 text-muted-foreground"
+              aria-hidden
+            />
+          }
+          label="Threads"
+          value={`${String(unread)} unread`}
+          onClick={() => {
+            openPanel("threads");
+          }}
+        />
+      ) : null}
+      <TaskCardStatus epicId={task.id} tabId={task.tabId} />
+    </div>
+  );
+}
+
+/**
+ * The task's close, in the phone's drawer only: the row there draws none, and
+ * elsewhere the row's own close is beside it.
+ */
+function CardCloseButton(props: { readonly task: TaskCardTask }): ReactNode {
+  const { task } = props;
+  const inDrawer = useTaskListInDrawer();
+  if (!inDrawer || task.close.disabled) return null;
+  return (
+    <PanelIconButton
+      label={
+        task.factoryBadge === null ? "Close this task" : "Close this factory"
+      }
+      onClick={task.close.onClose}
+    >
+      <X />
+    </PanelIconButton>
+  );
+}
+
+function CardBotRow(props: {
+  readonly bot: TaskBotSummary;
+  readonly startsThreads: boolean;
+  /** Why the bot is read-only or set aside, shown in place of `word`. */
+  readonly reason: string | null;
+  readonly word: string;
+  readonly onOpen: () => void;
+  readonly onStartThread: () => void;
+}): ReactNode {
+  const { bot } = props;
+  // With no hover in the phone's drawer, the + is always drawn.
+  const inDrawer = useTaskListInDrawer();
+  return (
+    <div className="group/card-bot relative flex min-w-0 items-center">
+      <button
+        type="button"
+        data-testid="task-hover-card-bot"
+        className={cn(
+          "flex min-h-9.5 w-full min-w-0 items-center gap-2 px-3 text-start outline-none group-hover/card-bot:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
+          // The + takes room at the end, so the state stays in sight beside it.
+          props.startsThreads &&
+            (inDrawer
+              ? "pe-9.5"
+              : "group-focus-within/card-bot:pe-9.5 group-hover/card-bot:pe-9.5"),
+        )}
+        onClick={props.onOpen}
+      >
+        <BotMascot
+          chatId={bot.chat.id}
+          appearance={bot.chat.appearance ?? null}
+          size="xs"
+        />
+        <span className="flex min-w-0 flex-1 items-center gap-1.5">
+          <span className="min-w-0 truncate text-ui-sm text-foreground">
+            {displayTitle(bot.chat.title, "bot")}
+          </span>
+        </span>
+        {props.reason !== null ? (
+          <span className="flex min-w-0 shrink items-center gap-1.5 text-ui-xs text-muted-foreground">
+            <Lock className="size-3 shrink-0" aria-hidden />
+            <span className="truncate">{props.reason}</span>
+          </span>
+        ) : (
+          <span
+            className={cn(
+              "flex shrink-0 items-center gap-1.5 text-ui-xs",
+              bot.state.kind === "needs-you" && "text-warning-foreground",
+              bot.state.kind === "failed" && "text-destructive",
+              (bot.state.kind === "working" || bot.state.kind === "idle") &&
+                "text-muted-foreground",
+            )}
+          >
+            {bot.state.kind === "needs-you" ? <NeedsYouDot /> : null}
+            {bot.state.kind === "working" ? <WorkingDots /> : null}
+            {bot.state.kind === "failed" ? <FailedIcon /> : null}
+            {props.word}
+          </span>
+        )}
+      </button>
+      {props.startsThreads ? (
+        <span
+          className={cn(
+            "absolute end-2",
+            inDrawer
+              ? "flex"
+              : "hidden group-focus-within/card-bot:flex group-hover/card-bot:flex",
+          )}
+        >
+          <PanelIconButton label="New thread" onClick={props.onStartThread}>
+            <Plus />
+          </PanelIconButton>
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * Two bot rows' outlines while the bots load, so the card keeps the shape it
+ * will have rather than reading as a task with nothing in it.
+ */
+function CardBotRowSkeletons(): ReactNode {
+  return (
+    <div aria-hidden data-testid="task-hover-card-loading">
+      {[0, 1].map((index) => (
+        <div key={index} className="flex min-h-9.5 items-center gap-2 px-3">
+          <Skeleton className="size-4 shrink-0 rounded-full" />
+          <Skeleton className="h-3 w-2/3" />
+          <Skeleton className="ms-auto h-3 w-1/6" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** A row under the bots that leads into the panel, sized as a bot row. */
+function CardLinkRow(props: {
+  readonly icon: ReactNode;
+  readonly label: string;
+  readonly value: string | null;
+  readonly onClick: () => void;
+}): ReactNode {
+  return (
+    <button
+      type="button"
+      className="flex min-h-9.5 min-w-0 items-center gap-2 px-3 text-start text-ui-sm text-foreground outline-none hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50"
+      onClick={props.onClick}
+    >
+      {props.icon}
+      <span className="min-w-0 flex-1 truncate">{props.label}</span>
+      {props.value === null ? null : (
+        <span className="shrink-0 text-ui-xs font-semibold text-foreground">
+          {props.value}
+        </span>
+      )}
+      <ChevronRight
+        className="size-3 shrink-0 text-muted-foreground"
+        aria-hidden
+      />
+    </button>
+  );
+}

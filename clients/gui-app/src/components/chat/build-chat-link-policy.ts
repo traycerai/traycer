@@ -22,10 +22,6 @@ import {
   navigateToTabIntent,
   openOrFocusEpicIntent,
 } from "@/lib/tab-navigation";
-import {
-  fromTracyTranscript,
-  type TracyTranscriptOrigin,
-} from "@/lib/tab-navigation/intents";
 import { artifactEpicIdFromLinkPath } from "@/markdown/links/artifact-link-path";
 import type { MarkdownFileLink } from "@/markdown/links/markdown-link-context";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -75,11 +71,7 @@ export interface ChatLinkPolicyDeps {
   readonly activeHostId: string | null;
   /** The currently-open epic id; same-epic links preview, others navigate. */
   readonly openEpicId: string;
-  /**
-   * The open epic's store, for a same-epic preview; `null` on a surface that
-   * is no task (a bot's channel), where every artifact link navigates.
-   */
-  readonly epicHandle: OpenEpicStoreHandle | null;
+  readonly epicHandle: OpenEpicStoreHandle;
   readonly queryClient: QueryClient;
   /**
    * Client for the ARTIFACT-resolve RPC, bound to `activeHostId` and used to
@@ -97,12 +89,6 @@ export interface ChatLinkPolicyDeps {
    */
   readonly workspaceClient: HostClient<HostRpcRegistry> | null;
   readonly navigate: UseNavigateResult<string>;
-  /**
-   * The Tracy transcript the links are drawn in, taken when the policy is
-   * built; a link that opens another task carries it, so the task has a way
-   * back to Tracy. `null` everywhere else.
-   */
-  readonly tracyOrigin: TracyTranscriptOrigin | null;
   /**
    * The one tile-open seam (C1). The policy stays pure - the provider hands
    * in `useEpicTileNavigation().openTile` - and every link open here is a
@@ -262,8 +248,7 @@ export function openResolvedArtifact(
 ): void {
   const { artifact, target, onUnavailable } = resolved;
   const { artifactEpicId, resolveHostId } = target;
-  const epicHandle = deps.epicHandle;
-  if (artifactEpicId === deps.openEpicId && epicHandle !== null) {
+  if (artifactEpicId === deps.openEpicId) {
     // Same epic: open a replaceable PREVIEW tile stamped with the active
     // host. Route through the projection waiter (passing the PREVIEW
     // opener) so an artifact not yet projected opens as soon as it
@@ -273,7 +258,7 @@ export function openResolvedArtifact(
     // click or an unmount can tear down the subscribe + 30s timeout.
     lifecycle.setPendingProjectedOpenCancel(
       openProjectedSidebarNodeInTabWhenAvailable({
-        epicHandle,
+        epicHandle: deps.epicHandle,
         nodeId: artifact.artifactId,
         fallbackHostId: resolveHostId,
         openNode: (node) => {
@@ -300,19 +285,16 @@ export function openResolvedArtifact(
   // `epicId|focusArtifactId|focusedAt`).
   navigateToTabIntent(
     deps.navigate,
-    fromTracyTranscript(
-      openOrFocusEpicIntent({
-        epicId: artifactEpicId,
-        focus: {
-          focusArtifactId: artifact.artifactId,
-          focusAgentPublicId: undefined,
-          focusedAt: Date.now(),
-          focusThreadId: undefined,
-          migrationSource: undefined,
-        },
-      }),
-      deps.tracyOrigin,
-    ),
+    openOrFocusEpicIntent({
+      epicId: artifactEpicId,
+      focus: {
+        focusArtifactId: artifact.artifactId,
+        focusAgentPublicId: undefined,
+        focusedAt: Date.now(),
+        focusThreadId: undefined,
+        migrationSource: undefined,
+      },
+    }),
     undefined,
   );
 }

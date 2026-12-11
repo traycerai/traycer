@@ -50,6 +50,12 @@ import { resourcesRegistry } from "@/stores/resources/resources-registry";
 import { useSandboxGuestReading } from "@/hooks/sandboxes/use-sandbox-guest-reading";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSandboxUsageNavigation } from "@/stores/sandboxes/sandbox-usage-navigation";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import {
+  openStoreForTest,
+  type OpenedStoreForTest,
+} from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 const fake = vi.hoisted(() => ({
   rows: [] as SandboxSummary[],
@@ -283,6 +289,15 @@ function mountUsage(
   viewer: boolean,
   origin: "card" | "task",
 ): QueryClient {
+  return mountUsageInTask(sandboxId, viewer, origin, null);
+}
+
+function mountUsageInTask(
+  sandboxId: string,
+  viewer: boolean,
+  origin: "card" | "task",
+  taskStore: OpenedStoreForTest | null,
+): QueryClient {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -295,12 +310,21 @@ function mountUsage(
       viewerId: "viewer-1",
     },
   });
-  render(
+  const usage = (
     <QueryClientProvider client={queryClient}>
       <ChatViewerContext value={viewer}>
         <UsageHarness />
       </ChatViewerContext>
-    </QueryClientProvider>,
+    </QueryClientProvider>
+  );
+  render(
+    taskStore === null ? (
+      usage
+    ) : (
+      <EpicSessionContext.Provider value={taskStore}>
+        {usage}
+      </EpicSessionContext.Provider>
+    ),
   );
   return queryClient;
 }
@@ -1375,7 +1399,7 @@ describe("sandbox usage resource subscriptions", () => {
       coverage: "complete",
       windowDays: 7,
       timezone: "UTC",
-      fromAtMs: Date.UTC(2026, 11, 9),
+      fromAtMs: Date.UTC(2026, 11, 8),
       toAtMs: Date.UTC(2026, 11, 11),
       days: [
         { date: "2026-12-09", settledAmountMc: 12345 },
@@ -1395,21 +1419,16 @@ describe("sandbox usage resource subscriptions", () => {
       const series = Array.isArray(chart.series)
         ? chart.series
         : [chart.series];
-      expect(
-        series.some(
-          (entry) =>
-            entry?.data?.includes(12.345) === true &&
-            entry.data.includes(-0.25),
-        ),
-      ).toBe(true);
+      expect(series[0]?.data).toEqual([0, 12.345, -0.25]);
     });
     const exactTable = screen.getByRole("table", {
       name: "Settled sandbox charges",
     });
-    expect(within(exactTable).getAllByRole("row")).toHaveLength(3);
+    expect(within(exactTable).getAllByRole("row")).toHaveLength(4);
+    const filledDay = within(exactTable).getByRole("row", { name: /Dec 8/ });
+    expect(within(filledDay).getByText("$0.00")).toBeDefined();
     expect(within(exactTable).getByText("Dec 9")).toBeDefined();
     expect(within(exactTable).getByText("Dec 10")).toBeDefined();
-    expect(within(exactTable).queryByText("Dec 8")).toBeNull();
     expect(screen.getByTestId("usage-daily-chart-data-table")).toBe(exactTable);
     expect(screen.getAllByRole("table")).toHaveLength(1);
     expect(within(exactTable).getByText("$12.345")).toBeDefined();
@@ -1439,33 +1458,206 @@ describe("sandbox usage resource subscriptions", () => {
     expect(within(last).getByText("$2.50")).toBeDefined();
   });
 
-  it.each(["partial", "unavailable"] as const)(
-    "does not plot invented zero days for %s reporting",
-    async (coverage) => {
-      fake.dailyCharges =
-        coverage === "partial"
-          ? {
-              coverage: "partial",
-              windowDays: 7,
-              timezone: "UTC",
-              fromAtMs: Date.UTC(2026, 11, 4),
-              toAtMs: Date.UTC(2026, 11, 11),
-              days: [{ date: "2026-12-10", settledAmountMc: 12345 }],
-            }
-          : null;
-      mountUsage("sleeping", false, "task");
-      expect(
-        await screen.findByRole("heading", { name: "Daily sandbox cost" }),
-      ).toBeDefined();
-      const heading = screen.getByRole("heading", {
-        name: "Daily sandbox cost",
-      });
-      const section = heading.parentElement;
-      if (section === null) throw new Error("Missing daily cost section");
-      expect(within(section).getByText("Unavailable")).toBeDefined();
-      expect(within(section).queryByTestId("usage-daily-chart")).toBeNull();
-    },
-  );
+  it("shows partial daily values with gaps for unknown dates and preserves explicit zero", async () => {
+    fake.dailyCharges = {
+      coverage: "partial",
+      windowDays: 7,
+      timezone: "UTC",
+      fromAtMs: Date.UTC(2026, 11, 8),
+      toAtMs: Date.UTC(2026, 11, 12),
+      days: [
+        { date: "2026-12-09", settledAmountMc: 12345 },
+        { date: "2026-12-11", settledAmountMc: 0 },
+      ],
+    };
+    mountUsage("sleeping", false, "task");
+    const heading = await screen.findByRole("heading", {
+      name: "Daily sandbox cost",
+    });
+    const section = heading.parentElement;
+    if (section === null) throw new Error("Missing daily cost section");
+    expect(within(section).getByText("Partial coverage")).toBeDefined();
+    const table = await within(section).findByRole("table", {
+      name: "Settled sandbox charges",
+    });
+    const missingFirst = within(table).getByRole("row", { name: /Dec 8/ });
+    const known = within(table).getByRole("row", { name: /Dec 9/ });
+    const missingSecond = within(table).getByRole("row", { name: /Dec 10/ });
+    const zero = within(table).getByRole("row", { name: /Dec 11/ });
+    expect(within(missingFirst).getByText("Unavailable")).toBeDefined();
+    expect(within(known).getByText("$12.345")).toBeDefined();
+    expect(within(missingSecond).getByText("Unavailable")).toBeDefined();
+    expect(within(zero).getByText("$0.00")).toBeDefined();
+    expect(screen.getAllByRole("table")).toHaveLength(1);
+    await waitFor(() => {
+      const option = getEChartsMockInstances().at(-1)?.options.at(-1);
+      if (option === undefined) throw new Error("No daily chart option");
+      const chart = option as UsageChartOption;
+      const series = Array.isArray(chart.series)
+        ? chart.series
+        : [chart.series];
+      expect(series[0]?.data).toEqual([null, 12.345, null, 0]);
+      expect(series[0]?.showSymbol).toBe(true);
+      const tooltip = Array.isArray(chart.tooltip)
+        ? chart.tooltip[0]
+        : chart.tooltip;
+      const format = tooltip?.formatter;
+      if (typeof format !== "function")
+        throw new Error("Missing daily chart tooltip");
+      const point = {
+        componentType: "series",
+        componentSubType: "line",
+        componentIndex: 0,
+        seriesName: "Sandbox",
+        name: "Dec 9",
+        dataIndex: 1,
+        data: 12.345,
+        value: 12.345,
+        color: "var(--usage-series-1)",
+        $vars: [],
+      };
+      expect(format([point], "", () => undefined)).toContain("$12.345");
+      const missing = format(
+        [
+          {
+            ...point,
+            name: "Dec 8",
+            dataIndex: 0,
+            data: null,
+            value: undefined,
+          },
+        ],
+        "",
+        () => undefined,
+      );
+      expect(missing).toContain("Unavailable");
+      expect(missing).not.toContain("$0.00");
+      const explicitZero = format(
+        [{ ...point, name: "Dec 11", dataIndex: 3, data: 0, value: 0 }],
+        "",
+        () => undefined,
+      );
+      expect(explicitZero).toContain("$0.00");
+      expect(explicitZero).not.toContain("Unavailable");
+    });
+  });
+
+  it("keeps an isolated known day visible on a partial multi-day chart", async () => {
+    fake.dailyCharges = {
+      coverage: "partial",
+      windowDays: 7,
+      timezone: "UTC",
+      fromAtMs: Date.UTC(2026, 11, 8),
+      toAtMs: Date.UTC(2026, 11, 11),
+      days: [{ date: "2026-12-09", settledAmountMc: 1250 }],
+    };
+    mountUsage("sleeping", false, "task");
+    const table = await screen.findByRole("table", {
+      name: "Settled sandbox charges",
+    });
+    expect(
+      within(within(table).getByRole("row", { name: /Dec 9/ })).getByText(
+        "$1.25",
+      ),
+    ).toBeDefined();
+    await waitFor(() => {
+      const option = getEChartsMockInstances().at(-1)?.options.at(-1);
+      if (option === undefined) throw new Error("No daily chart option");
+      const chart = option as UsageChartOption;
+      const series = Array.isArray(chart.series)
+        ? chart.series
+        : [chart.series];
+      expect(series[0]?.data).toEqual([null, 1.25, null]);
+      expect(series[0]?.showSymbol).toBe(true);
+    });
+  });
+
+  it("renders an isolated partial point on a dense 90-day SVG chart", async () => {
+    const firstDay = Date.UTC(2026, 0, 1);
+    fake.dailyCharges = {
+      coverage: "partial",
+      windowDays: 90,
+      timezone: "UTC",
+      fromAtMs: firstDay,
+      toAtMs: firstDay + 90 * 86_400_000,
+      days: [{ date: "2026-01-02", settledAmountMc: 1250 }],
+    };
+    mountUsage("sleeping", false, "task");
+    await screen.findByTestId("usage-daily-chart");
+    let option: UsageChartOption | undefined;
+    await waitFor(() => {
+      const captured = getEChartsMockInstances().at(-1)?.options.at(-1);
+      if (captured === undefined) throw new Error("No daily chart option");
+      option = captured as UsageChartOption;
+      const series = Array.isArray(option.series)
+        ? option.series
+        : [option.series];
+      expect(series[0]?.data).toHaveLength(90);
+      expect(series[0]?.data?.[1]).toBe(1.25);
+    });
+    if (option === undefined) throw new Error("No daily chart option");
+    const [echarts, charts, components, renderers] = await Promise.all([
+      vi.importActual<typeof import("echarts/core")>("echarts/core"),
+      vi.importActual<typeof import("echarts/charts")>("echarts/charts"),
+      vi.importActual<typeof import("echarts/components")>(
+        "echarts/components",
+      ),
+      vi.importActual<typeof import("echarts/renderers")>("echarts/renderers"),
+    ]);
+    echarts.use([
+      charts.LineChart,
+      components.GridComponent,
+      components.TooltipComponent,
+      renderers.SVGRenderer,
+    ]);
+    const chart = echarts.init(null, null, {
+      renderer: "svg",
+      ssr: true,
+      width: 320,
+      height: 200,
+    });
+    try {
+      chart.setOption(option);
+      expect(chart.renderToSVGString()).toContain("<svg");
+      // ECharts keeps its series data accessor private in TypeScript but exposes it at runtime.
+      const call = (
+        target: object,
+        methodName: string,
+        args: readonly unknown[],
+      ): unknown => {
+        const method: unknown = Reflect.get(target, methodName);
+        if (typeof method !== "function")
+          throw new Error(`Missing ECharts ${methodName}`);
+        const result: unknown = Reflect.apply(method, target, args);
+        return result;
+      };
+      const model = call(chart, "getModel", []);
+      if (typeof model !== "object" || model === null)
+        throw new Error("Missing chart model");
+      const series = call(model, "getSeriesByIndex", [0]);
+      if (typeof series !== "object" || series === null)
+        throw new Error("Missing chart series");
+      const data = call(series, "getData", []);
+      if (typeof data !== "object" || data === null)
+        throw new Error("Missing series data");
+      expect(call(data, "getItemGraphicEl", [0])).toBeUndefined();
+      expect(call(data, "getItemGraphicEl", [1])).toBeDefined();
+    } finally {
+      chart.dispose();
+    }
+  });
+
+  it("does not plot daily charges when reporting is unavailable", async () => {
+    fake.dailyCharges = null;
+    mountUsage("sleeping", false, "task");
+    const heading = await screen.findByRole("heading", {
+      name: "Daily sandbox cost",
+    });
+    const section = heading.parentElement;
+    if (section === null) throw new Error("Missing daily cost section");
+    expect(within(section).getByText("Unavailable")).toBeDefined();
+    expect(within(section).queryByTestId("usage-daily-chart")).toBeNull();
+  });
 
   it("withholds a malformed complete window exceeding the allowed local dates", async () => {
     fake.dailyCharges = {
@@ -1615,5 +1807,203 @@ describe("sandbox usage resource subscriptions", () => {
     ).toBeDefined();
     expect(screen.queryByText("No tracked processes.")).toBeNull();
     expect(fake.streams).toHaveLength(0);
+  });
+});
+
+const openedStores: OpenedStoreForTest[] = [];
+
+afterEach(() => {
+  for (const handle of openedStores) handle.dispose();
+  openedStores.length = 0;
+});
+
+function chatRow(id: string, overrides: Partial<ChatProjection>) {
+  return {
+    id,
+    title: "",
+    parentId: null,
+    createdAt: 0,
+    updatedAt: 0,
+    userId: null,
+    ownedByViewer: true,
+    hostId: "host-a",
+    isTitleEditedByUser: false,
+    docResident: false,
+    pendingMove: false,
+    archivedAt: null,
+    settings: null,
+    ...overrides,
+  } satisfies ChatProjection;
+}
+
+function openTaskStore(rows: readonly ChatProjection[]): OpenedStoreForTest {
+  const handle = openStoreForTest({
+    epicId: "epic-1",
+    userId: null,
+    factories: {
+      streamClientFactory: () => ({
+        applyUpdate: () => undefined,
+        awareness: () => undefined,
+        applyArtifactRoomUpdate: () => undefined,
+        artifactRoomAwareness: () => undefined,
+        retryMigration: () => undefined,
+        close: () => undefined,
+      }),
+      laneSelection: null,
+    },
+    writeCommand: null,
+  });
+  openedStores.push(handle);
+  handle.store.setState({
+    chats: {
+      allIds: rows.map((row) => row.id),
+      byId: Object.fromEntries(rows.map((row) => [row.id, row])),
+    },
+  });
+  return handle;
+}
+
+function ownerRow(
+  kind: ResourcesProjectionPayload["owners"][number]["owner"]["kind"],
+  ownerId: string,
+  overrides: Partial<ResourcesProjectionPayload["owners"][number]>,
+): ResourcesProjectionPayload["owners"][number] {
+  return ownerRowOfEpic("epic-1", kind, ownerId, overrides);
+}
+
+function ownerRowOfEpic(
+  epicId: string,
+  kind: ResourcesProjectionPayload["owners"][number]["owner"]["kind"],
+  ownerId: string,
+  overrides: Partial<ResourcesProjectionPayload["owners"][number]>,
+): ResourcesProjectionPayload["owners"][number] {
+  return {
+    owner: { kind, hostId: "host-a", epicId, ownerId },
+    sampledAt: 1,
+    rootPids: [100],
+    harnessId: null,
+    managedCommand: null,
+    activeProcessName: null,
+    processCount: 1,
+    cpuPercent: 1,
+    rssBytes: null,
+    pssBytes: null,
+    privateBytes: null,
+    processes: [],
+    ...overrides,
+  };
+}
+
+async function showOwner(
+  owner: ResourcesProjectionPayload["owners"][number],
+  store: OpenedStoreForTest,
+): Promise<HTMLElement> {
+  mountUsageInTask("a", false, "task", store);
+  await waitFor(() => expect(fake.streams).toHaveLength(1));
+  act(() =>
+    fake.streams[0].options.callbacks.onSnapshot({
+      ...emptyProjection,
+      owners: [owner],
+    }),
+  );
+  const section = screen
+    .getByRole("heading", { name: "Your running processes" })
+    .closest("section");
+  if (section === null) throw new Error("Missing process section");
+  return section;
+}
+
+/** The name and the kind line under it, as one string: "<name><kind>". */
+function nameAndKind(section: HTMLElement, name: string): string | null {
+  return within(section).getAllByText(name)[0].textContent;
+}
+
+describe("sandbox usage process owners that are chats", () => {
+  const store = () =>
+    openTaskStore([
+      chatRow("bot-1", { title: "Release bot" }),
+      chatRow("thread-1", { title: "Fix flake", chatKind: "thread" }),
+      chatRow("agent-1", { title: "Runner", parentId: "bot-1" }),
+      chatRow("bot-2", {}),
+      chatRow("thread-2", { chatKind: "thread" }),
+      chatRow("agent-2", { parentId: "bot-1" }),
+    ]);
+
+  it.each([
+    ["bot-1", "Release bot", "Bot"],
+    ["thread-1", "Fix flake", "Thread"],
+    ["agent-1", "Runner", "Agent"],
+  ])(
+    "names the titled chat %s by its title and kind",
+    async (id, title, kind) => {
+      const section = await showOwner(ownerRow("chat", id, {}), store());
+      expect(nameAndKind(section, title)).toBe(`${title}${kind}`);
+    },
+  );
+
+  it.each([
+    ["bot-2", "New bot", "Bot"],
+    ["thread-2", "New thread", "Thread"],
+    ["agent-2", "Agent", "Agent"],
+  ])("names the untitled chat %s by its kind", async (id, name, kind) => {
+    const section = await showOwner(ownerRow("chat", id, {}), store());
+    expect(nameAndKind(section, name)).toBe(`${name}${kind}`);
+  });
+
+  it("keeps an untitled bot's active process name, with the Bot kind line", async () => {
+    const section = await showOwner(
+      ownerRow("chat", "bot-2", { activeProcessName: "vitest" }),
+      store(),
+    );
+    expect(nameAndKind(section, "vitest")).toBe("vitestBot");
+    expect(within(section).queryByText("New bot")).toBeNull();
+  });
+
+  it("reads Agent for a chat of another task, even if the store holds a top-level chat with that id", async () => {
+    const section = await showOwner(
+      ownerRowOfEpic("another-epic", "chat", "bot-1", {}),
+      store(),
+    );
+    expect(nameAndKind(section, "Agent")).toBe("AgentAgent");
+    expect(within(section).queryByText("Release bot")).toBeNull();
+    expect(within(section).queryByText("Bot")).toBeNull();
+    expect(within(section).queryByText("New bot")).toBeNull();
+  });
+
+  it("reads Agent for a chat the task holds no row for", async () => {
+    const section = await showOwner(ownerRow("chat", "missing", {}), store());
+    expect(nameAndKind(section, "Agent")).toBe("AgentAgent");
+  });
+
+  it("reads Agent for a terminal agent, even if the store holds a top-level chat with that id", async () => {
+    const section = await showOwner(
+      ownerRow("terminal-agent", "bot-2", {}),
+      store(),
+    );
+    expect(nameAndKind(section, "Agent")).toBe("AgentAgent");
+    expect(within(section).queryByText("New bot")).toBeNull();
+  });
+
+  it("leaves managed-command and terminal owners unchanged", async () => {
+    const task = store();
+    const command = await showOwner(
+      ownerRow("managed-command", "bot-2", {
+        managedCommand: {
+          commandId: "bot-2",
+          monitoring: true,
+          description: "Run checks",
+          createdByAgentId: "agent-1",
+        },
+      }),
+      task,
+    );
+    expect(nameAndKind(command, "Run checks")).toBe("Run checksCommand");
+    cleanup();
+    fake.streams.length = 0;
+    const terminal = await showOwner(
+      ownerRow("terminal", "bot-2", { activeProcessName: "Shell" }),
+      task,
+    );
+    expect(nameAndKind(terminal, "Shell")).toBe("ShellTerminal");
   });
 });

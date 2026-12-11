@@ -41,6 +41,7 @@ import {
 import type { ChatForkMode } from "@/components/chat/chat-message";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { setDraftLocalEditListener } from "@/lib/drafts/draft-local-edits";
 
 // Slightly longer than the card's ~110ms highlight-then-advance window.
 const ADVANCE_MS = 200;
@@ -584,6 +585,7 @@ describe("PendingInterviewCard navigation highlight", () => {
 describe("PendingInterviewCard keyboard navigation", () => {
   afterEach(() => {
     cleanup();
+    setDraftLocalEditListener(null);
     useInterviewDraftStore.setState({ draftsByAddress: {} });
     window.localStorage.clear();
     setMobileApp(false);
@@ -2355,6 +2357,49 @@ describe("PendingInterviewCard keyboard navigation", () => {
         ],
       ],
     ]);
+  });
+
+  it("does not persist draft state when keyboard navigation is already at an edge", () => {
+    const questions = [
+      singleSelect("q1", "First question", ["Alpha"]),
+      singleSelect("q2", "Last question", ["Beta"]),
+    ];
+    const address = epic1Chat("chat-1");
+    useInterviewDraftStore.getState().saveDraft(address, "interview-1", {
+      pageIndex: 0,
+      answers: [
+        { selected: ["Alpha"], otherText: "", otherSelected: false },
+        { selected: [], otherText: "", otherSelected: false },
+      ],
+    });
+    renderCard(questions, vi.fn(), null);
+    const readDraft = () =>
+      useInterviewDraftStore.getState().draftsByAddress[
+        chatDraftKey(address)
+      ]?.["interview-1"] ?? null;
+
+    const atFirstQuestion = readDraft();
+    const notified: string[] = [];
+    setDraftLocalEditListener((draftId) => notified.push(draftId));
+    fireEvent.keyDown(screen.getByText("First question"), {
+      key: "ArrowLeft",
+    });
+    expect(readDraft()).toBe(atFirstQuestion);
+    expect(notified).toEqual([]);
+
+    fireEvent.keyDown(screen.getByText("First question"), {
+      key: "ArrowRight",
+    });
+    expect(screen.getByText("Last question")).toBeTruthy();
+    const atLastQuestion = readDraft();
+    expect(atLastQuestion).not.toBeNull();
+    notified.length = 0;
+
+    fireEvent.keyDown(screen.getByText("Last question"), {
+      key: "ArrowRight",
+    });
+    expect(readDraft()).toBe(atLastQuestion);
+    expect(notified).toEqual([]);
   });
 
   it("downgrades legacy label-only drafts to neutral selection evidence", () => {

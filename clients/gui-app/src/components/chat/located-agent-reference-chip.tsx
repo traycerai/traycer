@@ -68,7 +68,7 @@ function HostAnsweredAgentChip(props: {
   readonly hostClient: HostClient<HostRpcRegistry>;
 }): ReactNode {
   const { agent } = props;
-  const label = titleOrUntitled(agent.title);
+  const label = titleOrUntitled(agent.title, "agent");
   const openByAddress = useAgentAddressOpen({
     source: "host",
     askedTaskId: props.askedTaskId,

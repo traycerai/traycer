@@ -200,7 +200,21 @@ import {
 import { sandboxSupportReference } from "@traycer/protocol/host/sandbox-control";
 import { sandboxMutationKeys } from "@/lib/query-keys";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
-import { reportableErrorToast } from "@/lib/reportable-error-toast";
+import {
+  reportableErrorToast,
+  reportableWarningToast,
+} from "@/lib/reportable-error-toast";
+import {
+  chatPowersNotice,
+  UNCHECKED_REPORT_CONTEXT,
+} from "@/lib/bots-in-tasks/chat-powers";
+import { CHAT_NOT_CHECKED_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
+import { AGENT_CHAT_NOTICE } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
+import {
+  hostRunsOlderTraycer,
+  OlderComputerError,
+  olderComputerNotice,
+} from "@/lib/bots-in-tasks/older-computer";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { REMOVED_PROFILE_PIN_TEXT } from "@/components/providers/profile-sync-copy";
 import {
@@ -236,7 +250,12 @@ import {
 } from "@/stores/epics/initial-chat-handoff-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { newConversationSurfaceKey } from "@/stores/host/surface-host-selection-store";
-import { useEpicSessionHostIdForEpic } from "@/lib/registries/epic-session-registry";
+import {
+  getOpenEpicRegistry,
+  useEpicSessionHostIdForEpic,
+} from "@/lib/registries/epic-session-registry";
+import { readChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
+import { toast } from "sonner";
 import {
   pendingSendSurfaceKey,
   usePendingSandboxSendStore,
@@ -246,6 +265,8 @@ import {
   pendingSandboxSendFacts,
   pendingSandboxDispatchCurrent,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
+import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 
 import {
   pendingSendState,
@@ -1428,6 +1449,28 @@ function prepareAndDeliverSend(input: {
   const { send, hostId, settings } = input;
   const surfaceKey = pendingSendSurfaceKey(send.id);
   if (deliveriesPreparing.has(send.id)) return;
+  // A message to a chat its tile reads as on an older computer is not
+  // delivered: that tile takes none. Its line keeps the text, with Retry and
+  // give back, and the person is told what the tile says.
+  if (
+    send.request.kind === "message" &&
+    olderComputerSend(send.epicId, send.request.chatId, hostId)
+  ) {
+    const stage = readStagedSandbox(surfaceKey);
+    const decision = transitionPendingSend(
+      pendingSendState(send, stageBlocker(stage)),
+      "prepare-failed",
+      pendingSandboxSendFacts(send.id, UNKNOWN_PENDING_SEND_FACTS),
+    );
+    if (decision.effects.includes("report-not-sent")) notSent(surfaceKey);
+    toast(
+      olderComputerNotice(
+        stage?.target.name ?? null,
+        pendingSendChatKind(send),
+      ),
+    );
+    return;
+  }
   deliveriesPreparing.add(send.id);
   const browserAnnotations =
     send.request.kind === "chat" ? (send.request.browserAnnotations ?? []) : [];
@@ -1500,6 +1543,31 @@ function prepareAndDeliverSend(input: {
       if (decision.effects.includes("report-not-sent")) notSent(surfaceKey);
     })
     .finally(() => deliveriesPreparing.delete(send.id));
+}
+
+/**
+ * Whether the chat `chatId` on `hostId` is on an older computer, as its tile
+ * reads it. With its task not open, no row says the chat's kind, and an older
+ * Traycer states none: the host's version alone decides.
+ */
+/**
+ * The kind of the chat a held message is for, as its tile names it; `chat`
+ * for a send that makes a new chat, which has no kind yet.
+ */
+function pendingSendChatKind(send: PendingSandboxSend): ChatTitleKind {
+  return send.request.kind === "message"
+    ? chatTitleKindForTask(send.epicId, send.request.chatId)
+    : "chat";
+}
+
+function olderComputerSend(
+  epicId: string,
+  chatId: string,
+  hostId: string,
+): boolean {
+  const handle = getOpenEpicRegistry().peek(epicId);
+  if (handle === null) return hostRunsOlderTraycer(hostId);
+  return readChatPowers(handle, chatId, hostId) === "older";
 }
 
 const CAPTURE_HOST_UPDATE_LINE =
@@ -2021,8 +2089,47 @@ function settlePendingMessage(input: {
   }
   if (outcome !== "rejected" || !dispatchAllowed) return false;
   refusePendingDispatch(send, dispatch);
+  sayChatRefusal(state, message.clientActionId, pendingSendChatKind(send));
   state.ackRetainedRejectedSend(message.clientActionId);
   return true;
+}
+
+/**
+ * A held message the chat's host refused for what the chat is, said as its
+ * tile says it when no tile has said it yet. The pending line keeps the text.
+ */
+function sayChatRefusal(
+  state: ChatSessionState,
+  clientActionId: string,
+  chatKind: ChatTitleKind,
+): void {
+  if (state.deliveredNoticeActionIds.has(clientActionId)) return;
+  const notice = state.errorNotices.find(
+    (candidate) => candidate.clientActionId === clientActionId,
+  );
+  if (notice !== undefined) sayChatClosed(notice.code, chatKind);
+}
+
+/**
+ * Says a refusal of a chat closed to people as its tile says it: an agent's
+ * chat, one being updated, or one its host could not check, which also offers
+ * Report.
+ */
+function sayChatClosed(code: string, chatKind: ChatTitleKind): void {
+  switch (code) {
+    case CHAT_NOT_CHECKED_CODE:
+      reportableWarningToast(
+        chatPowersNotice("unchecked", chatKind),
+        undefined,
+        UNCHECKED_REPORT_CONTEXT,
+      );
+      return;
+    case "CHAT_BEING_UPDATED":
+      toast.warning(chatPowersNotice("updating", chatKind));
+      return;
+    case "AGENT_CHAT_READ_ONLY":
+      toast.warning(AGENT_CHAT_NOTICE);
+  }
 }
 
 function pendingMessageCanDispatch(input: {
@@ -2303,6 +2410,17 @@ async function createSandboxChat(
   return response;
 }
 
+/**
+ * A chat's host refuses a create's first message with these when the chat is
+ * closed to people: definite, never uncertain, so the message waits in its
+ * Not sent line, where Cancel gives it back.
+ */
+const CHAT_CLOSED_CODES: ReadonlySet<string> = new Set([
+  "AGENT_CHAT_READ_ONLY",
+  "CHAT_BEING_UPDATED",
+  CHAT_NOT_CHECKED_CODE,
+]);
+
 /** A refusal is definite; every other failed response may have accepted the create. */
 async function runPendingDispatch(
   send: PendingSandboxSend,
@@ -2363,7 +2481,18 @@ async function runPendingDispatch(
     useStagedSandboxStore.getState().clear(pendingSendSurfaceKey(send.id));
     finishDispatchUi(send, dispatch, response, navigateNestedFocus);
   } catch (error: unknown) {
-    if (
+    if (error instanceof OlderComputerError) {
+      // Nothing was sent: the computer it was aimed at runs an older Traycer
+      // and takes no chat from here until it updates.
+      refusePendingDispatch(send, dispatch);
+      toast.error(error.message);
+    } else if (
+      error instanceof HostRpcError &&
+      CHAT_CLOSED_CODES.has(error.code)
+    ) {
+      refusePendingDispatch(send, dispatch);
+      sayChatClosed(error.code, pendingSendChatKind(send));
+    } else if (
       error instanceof HostRpcError &&
       error.code === "E_FORK_BOUNDARY_NOT_PUBLISHED"
     ) {
@@ -2405,6 +2534,7 @@ function registerDispatchHandoff(
     settings: dispatch.input.settings,
     worktreeIntent: null,
     placement: send.request.placement,
+    opensNewTask: false,
     ...(send.draftDeliveries === undefined
       ? {}
       : { draftDeliveries: send.draftDeliveries }),

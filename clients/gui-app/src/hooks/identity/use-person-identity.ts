@@ -11,9 +11,9 @@ import {
   type EpicCollaboratorView,
 } from "@/hooks/epics/use-epic-collaborators-query";
 import {
-  UNRESOLVED_BOT_MEMBERS,
-  type BotMemberResolver,
-} from "@/lib/bots/bot-member-names";
+  UNRESOLVED_MEMBERS,
+  type MemberResolver,
+} from "@/lib/identity/member-directory";
 import {
   resolvePersonIdentity,
   type PersonIdentity,
@@ -27,9 +27,8 @@ import {
 const NO_COLLABORATORS: ReadonlyArray<EpicCollaboratorView> = [];
 
 /** The environment's members, where a surface above has them to offer. */
-export const PersonMembersContext = createContext<BotMemberResolver>(
-  UNRESOLVED_BOT_MEMBERS,
-);
+export const PersonMembersContext =
+  createContext<MemberResolver>(UNRESOLVED_MEMBERS);
 
 /**
  * Who a user id is, from what is already loaded; this asks for nothing itself.

@@ -53,6 +53,7 @@ export const CHAT_ARTIFACT_DND_TYPE = "chat-artifact";
 export const ACTIVE_AGENT_DND_TYPE = "active-agent";
 export const MANAGED_COMMAND_OUTPUT_DND_TYPE = "managed-command-output";
 export const LEFT_PANEL_RAIL_ITEM_DND_TYPE = "left-panel-rail-item";
+export const TASK_PANEL_CHAT_DND_TYPE = "task-panel-chat";
 export const COMPOSER_ATTACHMENT_DROP_TARGET_TYPE =
   "composer-attachment-drop-target";
 export const EPIC_CANVAS_DND_SOURCE_TYPES = [
@@ -227,6 +228,32 @@ export interface EpicCanvasActiveAgentDragData {
   };
 }
 
+/**
+ * A bot or thread row of the task panel, dragged onto a message box to
+ * mention that chat. Composer-only: it opens no tile and moves nothing, so it
+ * is not in {@link EPIC_CANVAS_DND_SOURCE_TYPES}.
+ *
+ * The identity is the chat and its owner as the row held them at drag start;
+ * the drop resolves the record again and mentions it only while it is still
+ * that owner's chat on that host. `occurrenceId` is the mounted row's own,
+ * which the drag id embeds, so the root provider can keep this payload for a
+ * row that unmounts during the gesture. `rowKind` and `label` are what the
+ * row draws, for the drag overlay only.
+ */
+export interface EpicCanvasTaskPanelChatDragData {
+  readonly kind: typeof TASK_PANEL_CHAT_DND_TYPE;
+  readonly epicId: string;
+  readonly viewTabId: string;
+  readonly chatId: string;
+  /** The row's `userId`; `null` for a row that names no owner. */
+  readonly ownerUserId: string | null;
+  /** The chat's host: its own, or the session's for a row that names none. */
+  readonly hostId: string;
+  readonly occurrenceId: string;
+  readonly rowKind: "bot" | "thread";
+  readonly label: string;
+}
+
 export type EpicCanvasDragSourceData =
   | EpicCanvasArtifactTabDragData
   | EpicCanvasSidebarNodeDragData
@@ -239,7 +266,8 @@ export type EpicCanvasDragSourceData =
   | EpicCanvasChatArtifactDragData
   | EpicCanvasActiveAgentDragData
   | EpicCanvasManagedCommandOutputDragData
-  | EpicCanvasLeftPanelRailDragData;
+  | EpicCanvasLeftPanelRailDragData
+  | EpicCanvasTaskPanelChatDragData;
 
 /**
  * Ephemeral composer target data. The callbacks deliberately live in dnd-kit
@@ -511,6 +539,14 @@ export function getChatArtifactDragId(occurrenceKey: string): string {
   return `chat-artifact:${occurrenceKey}`;
 }
 
+/**
+ * Keyed by the mounted row's occurrence, like an active-agent row: the same
+ * bot can have a row in the Bots and in the Threads list at once.
+ */
+export function getTaskPanelChatDragId(occurrenceId: string): string {
+  return `task-panel-chat:${occurrenceId}`;
+}
+
 /** Prevent one root dnd-kit registry from colliding across retained Epic panes. */
 export function getPaneScopedDndId(viewTabId: string, id: string): string {
   return `${id}:pane:${viewTabId}`;
@@ -780,6 +816,42 @@ function readLeftPanelRailItemSource(
   };
 }
 
+/** A row's owner: a user id, or `null` for a row that names none. */
+function readRowOwner(
+  value: unknown,
+): { readonly ownerUserId: string | null } | null {
+  if (value === null) return { ownerUserId: null };
+  return isNonEmptyString(value) ? { ownerUserId: value } : null;
+}
+
+function readTaskPanelChatSource(
+  value: Record<string, unknown>,
+): EpicCanvasDragSourceData | null {
+  const scope = readCanvasSourceScope(value);
+  const owner = readRowOwner(value.ownerUserId);
+  if (
+    scope === null ||
+    owner === null ||
+    !isNonEmptyString(value.chatId) ||
+    !isNonEmptyString(value.hostId) ||
+    !isNonEmptyString(value.occurrenceId) ||
+    (value.rowKind !== "bot" && value.rowKind !== "thread") ||
+    typeof value.label !== "string"
+  ) {
+    return null;
+  }
+  return {
+    kind: TASK_PANEL_CHAT_DND_TYPE,
+    ...scope,
+    chatId: value.chatId,
+    ownerUserId: owner.ownerUserId,
+    hostId: value.hostId,
+    occurrenceId: value.occurrenceId,
+    rowKind: value.rowKind,
+    label: value.label,
+  };
+}
+
 export function readEpicCanvasDragSourceData(
   value: unknown,
 ): EpicCanvasDragSourceData | null {
@@ -804,6 +876,8 @@ export function readEpicCanvasDragSourceData(
     return readManagedCommandOutputSource(value);
   if (value.kind === LEFT_PANEL_RAIL_ITEM_DND_TYPE)
     return readLeftPanelRailItemSource(value);
+  if (value.kind === TASK_PANEL_CHAT_DND_TYPE)
+    return readTaskPanelChatSource(value);
   return null;
 }
 

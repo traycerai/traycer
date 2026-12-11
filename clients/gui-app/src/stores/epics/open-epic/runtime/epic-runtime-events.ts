@@ -57,6 +57,7 @@ import type {
   StreamContinuity,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { DocSeedMode } from "@traycer-clients/shared/replica-runtime";
+import type { ChatMigrationChange } from "./chat-migration-slice";
 import type { EpicArtifactRoomAvailability } from "../types";
 
 // ─── Root plane ───────────────────────────────────────────────────────────
@@ -340,6 +341,7 @@ export type EpicControlEvent =
       readonly attribution: EpicDeletedAttribution;
     }
   | { readonly kind: "migration"; readonly migration: EpicMigrationEvent }
+  | { readonly kind: "chat-migration"; readonly change: ChatMigrationChange }
   /**
    * The transport moved. Reported by the adapter through
    * `AdapterHost.reportStatus` and routed here by the runtime, because what

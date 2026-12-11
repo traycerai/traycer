@@ -1617,7 +1617,7 @@ const restyleExemptions = [
     // that is legible on every hue it can produce.
     files: [
       "src/components/providers/profile-avatar-badge.tsx",
-      "src/components/bots/bot-avatars.tsx",
+      "src/components/identity/person-avatar.tsx",
     ],
     contracts: [
       { pattern: "^AvatarFallback$", allow: ["color", "typography"] },
@@ -2848,6 +2848,20 @@ export default tseslint.config(
     },
   },
   {
+    // The side-pane opener is itself a placement seam: `openThread` /
+    // `openInSidePane` decide the threads pane, then commit through the
+    // nested-focus navigator. Calling the prepare action here is the seam,
+    // not a bypass of it.
+    files: ["src/lib/bots-in-tasks/open-task-pane.ts"],
+    rules: {
+      "no-restricted-syntax": syntaxRestrictions({
+        exempt: ["tileOpen"],
+        nestedFocus: [],
+        tabNavigation: null,
+      }),
+    },
+  },
+  {
     // Defines every `prepare*FocusTarget` and calls its own actions through
     // `get()`; the store is what the seam is a boundary AROUND.
     files: ["src/stores/epics/canvas/store.ts"],
@@ -3201,12 +3215,12 @@ export default tseslint.config(
     //     colour the user picked (`resolveProfileAccentColor`), never a token,
     //     so its initials need a fixed dark that reads on those values.
     //     `--foreground` would flip with the theme while the chip behind it
-    //     did not. A bot channel's pictures hash onto the same palette.
+    //     did not. A person's initials hash onto the same palette.
     files: [
       "src/components/auth/cinematic-backdrop.tsx",
       "src/components/layout/header/sign-in/device-code-progress.tsx",
       "src/components/providers/profile-avatar-badge.tsx",
-      "src/components/bots/bot-avatars.tsx",
+      "src/components/identity/person-avatar.tsx",
     ],
     rules: {
       "shadcn/no-raw-colors": "off",

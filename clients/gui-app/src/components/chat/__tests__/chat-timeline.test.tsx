@@ -211,10 +211,12 @@ function renderTimeline(options: RenderTimelineOptions) {
         }}
       >
         <ChatTimeline
+          oldHistory={null}
           rows={transcriptListRows({
             window: null,
             rendered: messages,
             splitLongTurns: true,
+            oldHistory: null,
           })}
           taskTitle={options.taskTitle ?? "Test transcript"}
           backgroundToolBlockIds={backgroundToolBlockIds}
@@ -731,10 +733,12 @@ describe("ChatTimeline", () => {
     return (
       <div style={{ height: VIEWPORT_HEIGHT_PX, width: VIEWPORT_WIDTH_PX }}>
         <ChatTimeline
+          oldHistory={null}
           rows={transcriptListRows({
             window: null,
             rendered: messages,
             splitLongTurns: true,
+            oldHistory: null,
           })}
           taskTitle="Test transcript"
           backgroundToolBlockIds={new Set<string>()}
@@ -1595,6 +1599,7 @@ describe("ChatTimeline LegendList strict-edge policy config", () => {
       window: null,
       rendered: makeMessages(6),
       splitLongTurns: true,
+      oldHistory: null,
     });
     // The same rows in the same order; only row 2 is still a placeholder.
     const placeholderRows = hydratedRows.map((row, index): TranscriptListRow =>
@@ -1613,6 +1618,7 @@ describe("ChatTimeline LegendList strict-edge policy config", () => {
     const timeline = (rows: ReadonlyArray<TranscriptListRow>): ReactElement => (
       <div style={{ height: VIEWPORT_HEIGHT_PX, width: VIEWPORT_WIDTH_PX }}>
         <ChatTimeline
+          oldHistory={null}
           rows={rows}
           taskTitle="Test transcript"
           backgroundToolBlockIds={new Set<string>()}
@@ -1755,6 +1761,7 @@ describe("ChatTimeline setup transcript rows", () => {
     <SandboxSetupTranscriptContext value={setup}>
       <div style={{ height: VIEWPORT_HEIGHT_PX, width: VIEWPORT_WIDTH_PX }}>
         <ChatTimeline
+          oldHistory={null}
           rows={rows}
           taskTitle="Test transcript"
           backgroundToolBlockIds={new Set<string>()}

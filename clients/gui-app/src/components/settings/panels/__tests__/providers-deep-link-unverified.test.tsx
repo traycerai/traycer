@@ -41,7 +41,7 @@ vi.mock(
   }),
 );
 // The computer's own binding read, which needs no cloud verdict.
-vi.mock("@/hooks/bots/use-host-environment-bindings-query", () => ({
+vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
   useHostEnvironmentBindings: () => ({
     byHostId: new Map([
       [

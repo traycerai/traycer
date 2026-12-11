@@ -387,13 +387,20 @@ export function useCloudChatRead(
   // A named function rather than an inline arrow, matching `useHostQuery`'s own
   // construction: the whole point of this hook is that the read is a PIPELINE
   // over two methods, so its inputs cannot all be key components.
-  const run = async (): Promise<CloudChatRead> => {
+  const run = async ({
+    signal,
+  }: {
+    readonly signal: AbortSignal;
+  }): Promise<CloudChatRead> => {
     if (client === null || identity === null) {
       throw new Error("Cloud chat read ran without a client or an identity");
     }
     try {
-      const port = createHostCloudChatReadPort(client, () =>
-        authorizesCloudCapability(useAuthStore.getState().status),
+      const port = createHostCloudChatReadPort(
+        client,
+        () =>
+          !signal.aborted &&
+          authorizesCloudCapability(useAuthStore.getState().status),
       );
       const head =
         expectedOwnerHostId === undefined
@@ -417,7 +424,10 @@ export function useCloudChatRead(
         identity,
         // The verdict is re-read by the port before every head and part
         // request: `enabled` below stops the next read, not the fan-out of
-        // part reads already running when a session is demoted.
+        // part reads already running when a session is demoted. The read's
+        // own signal goes with it: a reader that unmounts mid-read (its chat
+        // set aside, its tab closed) cancels the query, and no later head or
+        // part request is sent for it.
         port:
           head === null
             ? port
