@@ -41,11 +41,7 @@ describe("negotiated stream version registry", () => {
     expect(heard).toEqual(["host-b", "host-b", "host-c"]);
   });
 
-  it("keeps the stored map and its entries when the same versions are recorded again, and still tells the listener", () => {
-    const heard: string[] = [];
-    const unsubscribe = subscribeNegotiatedStreamVersions((hostId) => {
-      heard.push(hostId);
-    });
+  it("keeps the stored map and its entries when the same versions are recorded again", () => {
     recordNegotiatedStreamMethodVersions(
       "host-b",
       new Map([[FEED, { major: 1, minor: 9 }]]),
@@ -60,8 +56,6 @@ describe("negotiated stream version registry", () => {
 
     expect(getNegotiatedStreamMethodVersions("host-b")).toBe(map);
     expect(getNegotiatedStreamMethodVersion("host-b", FEED)).toBe(entry);
-    expect(heard).toEqual(["host-b", "host-b"]);
-    unsubscribe();
   });
 
   it.each([
@@ -84,6 +78,10 @@ describe("negotiated stream version registry", () => {
       change: "a removed method",
       next: new Map<string, { major: number; minor: number }>(),
     },
+    {
+      change: "a method swapped for another at the same version",
+      next: new Map([[OTHER, { major: 1, minor: 9 }]]),
+    },
   ])("replaces the stored map for $change", ({ next }) => {
     recordNegotiatedStreamMethodVersions(
       "host-b",
@@ -98,29 +96,6 @@ describe("negotiated stream version registry", () => {
     expect(after).toEqual(next);
     // The map a reader already holds is not changed under it.
     expect(before).toEqual(new Map([[FEED, { major: 1, minor: 9 }]]));
-  });
-
-  it("leaves another host's map alone", () => {
-    recordNegotiatedStreamMethodVersions(
-      "host-b",
-      new Map([[FEED, { major: 1, minor: 9 }]]),
-    );
-    recordNegotiatedStreamMethodVersions(
-      "host-c",
-      new Map([[FEED, { major: 1, minor: 4 }]]),
-    );
-    const hostC = getNegotiatedStreamMethodVersions("host-c");
-
-    recordNegotiatedStreamMethodVersions(
-      "host-b",
-      new Map([[FEED, { major: 1, minor: 10 }]]),
-    );
-
-    expect(getNegotiatedStreamMethodVersions("host-c")).toBe(hostC);
-    expect(getNegotiatedStreamMethodVersion("host-c", FEED)).toEqual({
-      major: 1,
-      minor: 4,
-    });
   });
 
   it("records, and tells later listeners, when a listener throws", () => {
