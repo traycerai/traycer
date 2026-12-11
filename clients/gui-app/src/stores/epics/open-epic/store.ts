@@ -1,3 +1,4 @@
+import type { WriteCommandOutcome } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { HELD_BODY_RESTORE_HOLD_MS } from "./held-body-restore-hold";
 import type { BodyOwnerCoverage } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
@@ -883,6 +884,11 @@ export interface OpenEpicState {
   submitWriteCommand: (
     intent: EpicWriteCommandIntent,
   ) => "busy" | Promise<string | null>;
+  retainWriteCommandSend: (
+    commandId: string,
+    send: Promise<WriteCommandOutcome>,
+  ) => void;
+  writeCommandSend: (commandId: string) => Promise<WriteCommandOutcome> | null;
   waitForWriteCommand: (
     commandId: string,
   ) => Promise<CommandRecord<EpicWriteCommandIntent>>;
@@ -2083,9 +2089,12 @@ export function createOpenEpicStore(
    * of registering into a set nothing will drain again.
    */
   let sessionEndedReason: string | null = null;
-  const replacementWriteSettlements = new Map<
+  const commandWaiters = new Map<
     string,
-    Promise<CommandRecord<EpicWriteCommandIntent>>
+    {
+      send?: Promise<WriteCommandOutcome>;
+      replacement?: Promise<CommandRecord<EpicWriteCommandIntent>>;
+    }
   >();
   let projectedWriteFields = EMPTY_OCCUPIED_WRITE_FIELDS;
   const writeReservations = new Map<
@@ -2112,11 +2121,17 @@ export function createOpenEpicStore(
   function acknowledgeProjectedCommands(
     commands: readonly CommandRecord<EpicWriteCommandIntent>[],
   ): void {
-    if (writeReservations.size === 0 && pendingReplacementAdoptions.size === 0)
+    if (
+      !commandWaiters.size &&
+      !writeReservations.size &&
+      !pendingReplacementAdoptions.size
+    )
       return;
     for (const command of commands) {
-      if (command.state !== "pending")
+      if (command.state !== "pending") {
+        commandWaiters.delete(command.commandId);
         pendingReplacementAdoptions.delete(command.commandId);
+      }
       const key = writeFieldKeyForIntent(command.intent);
       if (key === null) continue;
       const reservation = writeReservations.get(key);
@@ -6265,13 +6280,18 @@ export function createOpenEpicStore(
           pendingPoolReplacementAdoptions: () => [
             ...pendingReplacementAdoptions.values(),
           ],
+          retainWriteCommandSend: (commandId, send) => {
+            commandWaiters.set(commandId, { send });
+          },
+          writeCommandSend: (commandId) =>
+            commandWaiters.get(commandId)?.send ?? null,
           followReplacementWrites: (settlements) => {
             if (sessionEndedReason !== null) return;
             for (const [commandId, settlement] of settlements) {
               // A waiter can reach this store after the worker's enqueue
               // reply. Observe rejection even if no waiter has arrived yet.
               void settlement.catch(() => undefined);
-              replacementWriteSettlements.set(commandId, settlement);
+              commandWaiters.set(commandId, { replacement: settlement });
             }
           },
           waitForWriteCommand: (commandId) => {
@@ -6298,7 +6318,7 @@ export function createOpenEpicStore(
             // command disabled bulk delete for the life of the tab.
             if (sessionEndedReason !== null) {
               return (
-                replacementWriteSettlements.get(commandId) ??
+                commandWaiters.get(commandId)?.replacement ??
                 Promise.reject(new EpicSessionEndedError(sessionEndedReason))
               );
             }
@@ -6318,7 +6338,7 @@ export function createOpenEpicStore(
                   resolve(finish(terminal));
                   return;
                 }
-                const replacement = replacementWriteSettlements.get(commandId);
+                const replacement = commandWaiters.get(commandId)?.replacement;
                 if (replacement !== undefined) {
                   resolve(replacement);
                 } else {

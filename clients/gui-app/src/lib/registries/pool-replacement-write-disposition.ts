@@ -13,7 +13,6 @@ import type {
   CommandResolution,
 } from "@traycer-clients/shared/replica-runtime";
 import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
-import { writeCommandSendInFlight } from "@/lib/registries/write-command-sends";
 
 /** A write whose answer was lost: the outcome stays unknown. */
 function unknownOutcome(): Promise<never> {
@@ -77,7 +76,7 @@ export const adoptPoolReplacementWrites: PoolReplacementWriteDisposition = ({
   for (const { command, dispatch, baseline } of writes) {
     const { commandId, intent } = command;
     if (dispatch === "sent-or-possibly-sent") {
-      const send = writeCommandSendInFlight(commandId);
+      const send = previous.writeCommandSend(commandId);
       settlements.set(
         commandId,
         send === null

@@ -659,6 +659,8 @@ function createDirtyEpicHandle(
     waitForWriteCommand: () => Promise.reject(new Error("unused in this test")),
     preparePoolReplacementWrites: () => new Map(),
     pendingPoolReplacementAdoptions: () => [],
+    retainWriteCommandSend: () => undefined,
+    writeCommandSend: () => null,
     followReplacementWrites: () => undefined,
     retryWriteCommand: () => undefined,
     discardWriteCommand: () => undefined,

@@ -3,15 +3,26 @@
 // transport: a comment on an element with an id saves to the pool, and one on
 // an element with no id needs an id written into its source first, which is a
 // computer's edit, so it says so and sends nothing.
+import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
+import { createKeyedLostAnswerHost } from "@/lib/host/test-support/keyed-lost-answer-host";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { createStore } from "zustand/vanilla";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -27,6 +38,9 @@ import { epicCreateCommentThreadV12 } from "@traycer/protocol/host/epic/contract
 import {
   BOARD_PATH,
   quotedSelection,
+  textSelection,
+  realBridge,
+  disposeBridges,
 } from "@/components/canvas-artifact/__tests__/canvas-edit-test-support";
 import { AnchoredDraftPopover } from "@/components/comments/anchored-draft-popover";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
@@ -181,6 +195,59 @@ function sentMethods(): string[] {
 }
 
 describe("a comment on a canvas tile on Traycer cloud", () => {
+  it("retries the same submission after reopening Comment on its canvas element", async () => {
+    let threads = 0;
+    const host = createKeyedLostAnswerHost("pool", (keyed) => ({
+      "epic.listCollaborators": () => ({
+        collaborators: [],
+        collaboratorsAvailable: true,
+      }),
+      "epic.createCommentThread": keyed("epic.createCommentThread", () => ({
+        threadId: `thread-${++threads}`,
+      })),
+    }));
+    onTestFinished(() => host.dispose());
+    poolClient = host.requester;
+    mocks.tileClient = poolClient;
+    host.fates.push("dropped-ambiguous");
+    const bridge = realBridge();
+    onTestFinished(disposeBridges);
+    vi.spyOn(bridge, "describeElement").mockResolvedValue(null);
+    const frame = document.createElement("iframe");
+    const queryClient = new QueryClient();
+    const reopen = () =>
+      openFrameCommentDraft({
+        epicId: EPIC_ID,
+        tileId: TILE_ID,
+        artifactType: "canvas",
+        selection: {
+          ...textSelection(null, { tid: "t" }),
+          artifactId: ARTIFACT_ID,
+        },
+        bridge,
+        frame,
+        source: null,
+        queryClient,
+        isCurrent: () => true,
+      });
+    await reopen();
+    renderPopover();
+    await waitFor(() => {
+      expect(threads).toBe(1);
+      expect(
+        useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.submitting,
+      ).toBe(false);
+    });
+    await act(async () => {
+      await reopen();
+    });
+    expect(composerEditorAt(0).getText()).toBe("Needs attention");
+    fireEvent.click(screen.getByRole("button", { name: /^Comment/ }));
+    await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+    expect(host.arrivals).toHaveLength(2);
+    expect(threads).toBe(1);
+  });
+
   it("on an element with no id says a computer is needed, keeps the draft and sends nothing", async () => {
     storeDraft({});
     renderPopover();

@@ -7,7 +7,6 @@ import { createProcessBackedAccountingPort } from "@/stores/epics/open-epic/runt
 import { createRendererRuntimeEnvironment } from "@/stores/epics/open-epic/runtime/runtime-environment";
 import { dispatchEpicWriteCommand } from "@/stores/epics/open-epic/runtime/epic-write-command-dispatch";
 import type { WriteCommandOutcome } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
-import { trackWriteCommandSend } from "@/lib/registries/write-command-sends";
 import { dispatchEpicLaneUnary } from "@/stores/epics/open-epic/runtime/epic-lane-unary-dispatch";
 import {
   classifyEpicWriteCommandFailure,
@@ -439,11 +438,13 @@ export function createEpicSessionHandle(
         },
       },
       // Classified HERE, on main: an `Error` does not survive structured
-      // clone, so the worker receives the classifier's own union. Tracked, so
-      // a pool replacement reads a send still on its way rather than calling
-      // it lost.
-      writeCommand: (commandId, intent) =>
-        trackWriteCommandSend(commandId, sendWriteCommand(commandId, intent)),
+      // clone. Keep the send with its waiter until the worker projects the
+      // result or a pool replacement claims it.
+      writeCommand: (commandId, intent) => {
+        const send = sendWriteCommand(commandId, intent);
+        created.store.getState().retainWriteCommandSend(commandId, send);
+        return send;
+      },
       // Reduced HERE, on main, for the same reason `writeCommand` is: an
       // `Error` does not survive structured clone.
       laneUnary: (request) =>
@@ -480,7 +481,7 @@ export function createEpicSessionHandle(
     });
     spawnedRuntimeWorker = runtimeWorker;
 
-    const created = createOpenEpicStore({
+    const created: OpenEpicStoreHandle = createOpenEpicStore({
       epicId,
       userId,
       ...(spec.isDisplayedMovePending === undefined

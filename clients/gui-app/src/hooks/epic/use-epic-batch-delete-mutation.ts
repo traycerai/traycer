@@ -4,13 +4,7 @@ import {
   type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
-import {
-  claimWriteRetryKey,
-  settleWriteRetryKey,
-  settleWriteRetryKeyFor,
-  writeRetryKeyFor,
-  type WriteRetryKey,
-} from "@/lib/host/write-retry-keys";
+import { writeKeyForVariables } from "@/lib/host/write-retry-keys";
 import { useCallback, useMemo } from "react";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -670,9 +664,7 @@ export function useEpicBatchDelete(): UseMutationResult<
           ? null
           : resolveNamedHostClient(binding, route.hostId);
     }
-    // Claimed on the request this leg sends, so a Retry of the same delete
-    // to the same host reuses the key and another leg never shares it.
-    let retryKey: WriteRetryKey | null = null;
+    const retryKey = crypto.randomUUID();
     return dispatchHostMutation<
       HostRpcRegistry,
       "epic.batchDelete",
@@ -681,16 +673,13 @@ export function useEpicBatchDelete(): UseMutationResult<
       {
         client,
         method: "epic.batchDelete",
-        mapVariables: () => {
-          const request = admitEpicDeleteRequest(
+        mapVariables: () =>
+          admitEpicDeleteRequest(
             variables,
             route,
             client?.getRequestContextUserId() ?? null,
-          );
-          retryKey = claimWriteRetryKey("task-delete", client, request);
-          return request;
-        },
-        idempotencyKey: () => retryKey?.key ?? null,
+          ),
+        idempotencyKey: () => retryKey,
         resolveResponse: (response) => {
           const refused = epicDeleteRefusedResults.get(variables) ?? [];
           const results =
@@ -708,15 +697,6 @@ export function useEpicBatchDelete(): UseMutationResult<
       },
       variables,
       { write, settings: null },
-    ).then(
-      (response) => {
-        if (retryKey !== null) settleWriteRetryKey(retryKey, null);
-        return response;
-      },
-      (cause: unknown) => {
-        if (retryKey !== null) settleWriteRetryKey(retryKey, cause);
-        throw cause;
-      },
     );
   }
 
@@ -1281,10 +1261,7 @@ export function useEpicDiscardCreatedIfEmpty(): (
     client: clientFor,
     method: "epic.batchDelete",
     mapVariables: (variables) => ({ ids: [variables.epicId] }),
-    idempotencyKey: (variables) =>
-      writeRetryKeyFor(variables, "task-discard", clientFor(variables), {
-        ids: [variables.epicId],
-      }),
+    idempotencyKey: writeKeyForVariables,
     options: {
       mutationKey: epicMutationKeys.discardCreated(),
       onMutate: () => ({
@@ -1310,9 +1287,6 @@ export function useEpicDiscardCreatedIfEmpty(): (
       },
       onError: (error) => {
         toastFromOwnerHostWriteError(error, DISCARD_CREATED_EPIC_FAILED_COPY);
-      },
-      onSettled: (_data, error, variables) => {
-        settleWriteRetryKeyFor(variables, error);
       },
     },
   }).mutateAsync;
