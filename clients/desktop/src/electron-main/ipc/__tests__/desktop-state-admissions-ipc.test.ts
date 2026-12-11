@@ -139,22 +139,8 @@ class RecordingBridge {
   readonly fanOuts: FanOutCall[] = [];
   readonly sent: SentCall[] = [];
   readonly disposeFns: Array<() => void> = [];
+  selectionSnapshot: () => SelectionAuthoritySnapshot | null = () => null;
   departedPinHost: string | null = null;
-  private selection: SelectionAuthoritySnapshot | null = null;
-  private readonly selectionListeners = new Set<() => void>();
-  selectionSnapshot(): SelectionAuthoritySnapshot | null {
-    return this.selection;
-  }
-  onSelectionPlacementChanged(listener: () => void): () => void {
-    this.selectionListeners.add(listener);
-    return () => {
-      this.selectionListeners.delete(listener);
-    };
-  }
-  select(snapshot: SelectionAuthoritySnapshot): void {
-    this.selection = snapshot;
-    for (const listener of this.selectionListeners) listener();
-  }
   pinHostAbsentFromCompleteFleet(hostId: string): boolean {
     return hostId === this.departedPinHost;
   }
@@ -2122,10 +2108,15 @@ describe("desktop state account ipc", () => {
   });
 });
 
-describe("landing staging placement", () => {
-  it.each(["following host", "deposed pin"])(
-    "releases the old pick after changing the %s and refuses late writes there",
-    async (placement) => {
+describe("an explicit repoint while a computer serves the landing draft", () => {
+  it.each([
+    { pick: "picked", slotHost: "picked", kept: true },
+    { pick: "picked", slotHost: "serving", kept: true },
+    { pick: null, slotHost: "serving", kept: true },
+    { pick: null, slotHost: "departed", kept: false },
+  ])(
+    "checks the $slotHost slot with pick $pick (kept: $kept)",
+    async ({ pick, slotHost, kept }) => {
       await withHarnessUsingRoutes(
         new FsControl(),
         DESKTOP_STATE_ROUTES,
@@ -2134,51 +2125,21 @@ describe("landing staging placement", () => {
           if (windows === undefined)
             throw new Error("window state is required");
           const draftId = "staged";
-          const key = "traycer-gui-app:worktree-intent-staging";
-          const slot = `landing:old-host:${draftId}`;
-          const snapshot = (
-            effectiveHostId: string,
-            revision: number,
-          ): SelectionAuthoritySnapshot => ({
-            contractVersion: 1,
-            revision,
-            effectiveHostId,
-            preferredHostId: effectiveHostId,
-            targetHostId: effectiveHostId,
-            // A build with no pool serves from the effective computer.
-            servingPeer: { kind: "computer", hostId: effectiveHostId },
-            noPeerPresentation: null,
-            leases:
-              effectiveHostId === "old-host"
-                ? []
-                : [
-                    {
-                      hostId: "old-host",
-                      status: "dead",
-                      dead: { reason: "offline" },
-                    },
-                  ],
-          });
-          bridge.select({
-            ...snapshot("old-host", 1),
-            ...(placement === "deposed pin"
-              ? {
-                  effectiveHostId: "new-host",
-                  servingPeer: { kind: "computer", hostId: "new-host" },
-                }
-              : {}),
-          });
-          if (placement === "deposed pin") {
-            await service.setPins({
-              requestId: "pin-old",
-              id: { key: PINS_KEY, accountId: ACCOUNT_A },
-              clearRevision: 0,
-              version: 1,
-              changes: [
-                { surfaceKey: `composer\u001f${WINDOW_1}`, hostId: "old-host" },
-              ],
-            });
-          }
+          const slot = `landing:${slotHost}:${draftId}`;
+          const id = {
+            key: "traycer-gui-app:worktree-intent-staging",
+            accountId: ACCOUNT_A,
+          };
+          const intent = {
+            entries: [
+              {
+                kind: "local" as const,
+                workspacePath: "/staged",
+                repoIdentifier: null,
+                isPrimary: true,
+              },
+            ],
+          };
           await windows.update(WINDOW_1, {
             landingDrafts: [
               {
@@ -2192,291 +2153,49 @@ describe("landing staging placement", () => {
               },
             ],
           });
-          const write = {
-            requestId: "stage-old",
-            id: { key, accountId: ACCOUNT_A },
+          bridge.selectionSnapshot = () => ({
+            contractVersion: 1,
+            revision: 1,
+            effectiveHostId: pick,
+            preferredHostId: pick,
+            targetHostId: pick,
+            servingPeer: { kind: "computer", hostId: "serving" },
+            noPeerPresentation: null,
+            leases: [],
+          });
+          await service.setItem({
+            requestId: "stage",
+            id,
             value: {
               version: 2,
-              state: {
-                intentByKey: {
-                  [slot]: {
-                    entries: [
-                      {
-                        kind: "local",
-                        workspacePath: "/old",
-                        repoIdentifier: null,
-                        isPrimary: true,
-                      },
-                    ],
-                  },
-                },
-                consumeIdBySlot: {},
-              },
+              state: { intentByKey: { [slot]: intent }, consumeIdBySlot: {} },
             },
-          };
-          await service.setItem(write);
-          await service.flush();
+          });
           const path = join(
             directory,
             `worktree-intent-staging.${accountHash(ACCOUNT_A)}.json`,
           );
-          expect(await readFile(path, "utf8")).toContain(slot);
-          bridge.select(snapshot("new-host", 2));
-          await vi.waitFor(async () =>
-            expect(await readFile(path, "utf8")).not.toContain(slot),
-          );
-          const delayed = {
-            id: write.id,
-            clearRevision: 0,
-          };
-          await expect(
-            service.setItem({
-              ...delayed,
-              requestId: "delayed-merge",
-              edit: {
-                version: 2,
-                fields: [],
-                operation: {
-                  kind: "staging-merge",
-                  slot,
-                  onlyMissing: false,
-                  entries: [
-                    {
-                      kind: "local",
-                      workspacePath: "/late-writer",
-                      repoIdentifier: null,
-                      isPrimary: true,
-                    },
-                  ],
-                },
-              },
-            }),
-          ).resolves.toMatchObject({ outcome: "refused" });
-          await expect(
-            service.setItem({
-              ...write,
-              requestId: "delayed-record",
-            }),
-          ).resolves.toMatchObject({ outcome: "refused" });
-          await expect(
-            service.setItem({
-              ...delayed,
-              requestId: "delayed-consume",
-              edit: {
-                version: 2,
-                fields: [
-                  {
-                    kind: "set",
-                    path: ["consumeIdBySlot", slot],
-                    value: "old-dispatch",
-                  },
-                ],
-              },
-            }),
-          ).resolves.toMatchObject({ outcome: "refused" });
           await service.flush();
-          expect(await readFile(path, "utf8")).not.toContain(slot);
-
-          bridge.select({ ...snapshot("old-host", 3), leases: [] });
-          await expect(
-            service.setItem({
-              ...write,
-              requestId: "picked-after-return",
-            }),
-          ).resolves.toMatchObject({ outcome: "applied" });
+          expect(await readFile(path, "utf8")).toContain(slot);
+          await service.setItem({
+            requestId: "explicit-repoint",
+            id,
+            edit: {
+              version: 2,
+              fields: [],
+              operation: {
+                kind: "staging-release-observed",
+                slot,
+                expected: intent,
+                expectedConsumeId: null,
+              },
+            },
+          });
+          await service.flush();
+          expect((await readFile(path, "utf8")).includes(slot)).toBe(kept);
         },
         { savedWindows: () => Promise.resolve() },
       );
     },
   );
-
-  const STAGING_KEY = "traycer-gui-app:worktree-intent-staging";
-  const stagedDraft = {
-    id: "staged",
-    content: { type: "doc" },
-    selection: null,
-    lastTouchedAt: 0,
-    settings: null,
-    workspace: null,
-    closed: false,
-  };
-  const stagingEntries = (workspacePath: string) => [
-    {
-      kind: "local" as const,
-      workspacePath,
-      repoIdentifier: null,
-      isPrimary: true,
-    },
-  ];
-  const stagingRecord = (slot: string) => ({
-    version: 2,
-    state: {
-      intentByKey: { [slot]: { entries: stagingEntries("/staged") } },
-      consumeIdBySlot: {},
-    },
-  });
-  const mergeInto = (slot: string, requestId: string) => ({
-    requestId,
-    id: { key: STAGING_KEY, accountId: ACCOUNT_A },
-    clearRevision: 0,
-    edit: {
-      version: 2 as const,
-      fields: [],
-      operation: {
-        kind: "staging-merge" as const,
-        slot,
-        onlyMissing: false,
-        entries: stagingEntries("/merged"),
-      },
-    },
-  });
-  const selection = (
-    effectiveHostId: string | null,
-    servingHostId: string,
-    revision: number,
-  ): SelectionAuthoritySnapshot => ({
-    contractVersion: 1,
-    revision,
-    effectiveHostId,
-    preferredHostId: effectiveHostId,
-    targetHostId: effectiveHostId,
-    servingPeer: { kind: "computer", hostId: servingHostId },
-    noPeerPresentation: null,
-    leases: [],
-  });
-
-  it("keeps the pick's slot through a failover to the person's own computer", async () => {
-    await withHarnessUsingRoutes(
-      new FsControl(),
-      DESKTOP_STATE_ROUTES,
-      async ({ bridge, service, directory }) => {
-        const windows = bridge.perWindowState;
-        if (windows === undefined) throw new Error("window state is required");
-        const slot = "landing:pick-host:staged";
-        const path = join(
-          directory,
-          `worktree-intent-staging.${accountHash(ACCOUNT_A)}.json`,
-        );
-        bridge.select(selection("pick-host", "pick-host", 1));
-        await windows.update(WINDOW_1, { landingDrafts: [stagedDraft] });
-        await service.setItem({
-          requestId: "stage-pick",
-          id: { key: STAGING_KEY, accountId: ACCOUNT_A },
-          value: stagingRecord(slot),
-        });
-
-        // The pick's session dropped; the person's own computer serves.
-        bridge.select(selection("pick-host", "stand-in", 2));
-        await expect(
-          service.setItem(mergeInto(slot, "merge-during-failover")),
-        ).resolves.toMatchObject({ outcome: "applied" });
-        await service.flush();
-        expect(await readFile(path, "utf8")).toContain(slot);
-
-        bridge.select(selection("pick-host", "pick-host", 3));
-        await service.flush();
-        expect(await readFile(path, "utf8")).toContain(slot);
-      },
-      { savedWindows: () => Promise.resolve() },
-    );
-  });
-
-  it("keeps a slot staged on the serving computer while the pick connects, and releases it once the pick serves", async () => {
-    await withHarnessUsingRoutes(
-      new FsControl(),
-      DESKTOP_STATE_ROUTES,
-      async ({ bridge, service, directory }) => {
-        const windows = bridge.perWindowState;
-        if (windows === undefined) throw new Error("window state is required");
-        const slot = "landing:old-host:staged";
-        const path = join(
-          directory,
-          `worktree-intent-staging.${accountHash(ACCOUNT_A)}.json`,
-        );
-        // The new pick is still connecting; the old computer serves.
-        bridge.select(selection("new-pick", "old-host", 1));
-        await windows.update(WINDOW_1, { landingDrafts: [stagedDraft] });
-        await service.setItem({
-          requestId: "stage-old",
-          id: { key: STAGING_KEY, accountId: ACCOUNT_A },
-          value: stagingRecord(slot),
-        });
-        await service.flush();
-        expect(await readFile(path, "utf8")).toContain(slot);
-
-        bridge.select(selection("new-pick", "new-pick", 2));
-        await vi.waitFor(async () =>
-          expect(await readFile(path, "utf8")).not.toContain(slot),
-        );
-        await expect(
-          service.setItem(mergeInto(slot, "late-merge")),
-        ).resolves.toMatchObject({ outcome: "refused" });
-      },
-      { savedWindows: () => Promise.resolve() },
-    );
-  });
-
-  it("releases another host's slot when a computer serves with no pick", async () => {
-    await withHarnessUsingRoutes(
-      new FsControl(),
-      DESKTOP_STATE_ROUTES,
-      async ({ bridge, service, directory }) => {
-        const windows = bridge.perWindowState;
-        if (windows === undefined) throw new Error("window state is required");
-        const slot = "landing:third-host:staged";
-        const path = join(
-          directory,
-          `worktree-intent-staging.${accountHash(ACCOUNT_A)}.json`,
-        );
-        bridge.select(selection("third-host", "third-host", 1));
-        await windows.update(WINDOW_1, { landingDrafts: [stagedDraft] });
-        await service.setItem({
-          requestId: "stage-third",
-          id: { key: STAGING_KEY, accountId: ACCOUNT_A },
-          value: stagingRecord(slot),
-        });
-        await service.flush();
-        expect(await readFile(path, "utf8")).toContain(slot);
-
-        bridge.select(selection(null, "stand-in", 2));
-        await vi.waitFor(async () =>
-          expect(await readFile(path, "utf8")).not.toContain(slot),
-        );
-        await expect(
-          service.setItem(mergeInto(slot, "late-merge")),
-        ).resolves.toMatchObject({ outcome: "refused" });
-      },
-      { savedWindows: () => Promise.resolve() },
-    );
-  });
-
-  it("keeps the serving computer's slot when there is no pick", async () => {
-    await withHarnessUsingRoutes(
-      new FsControl(),
-      DESKTOP_STATE_ROUTES,
-      async ({ bridge, service, directory }) => {
-        const windows = bridge.perWindowState;
-        if (windows === undefined) throw new Error("window state is required");
-        const slot = "landing:stand-in:staged";
-        const path = join(
-          directory,
-          `worktree-intent-staging.${accountHash(ACCOUNT_A)}.json`,
-        );
-        bridge.select(selection(null, "stand-in", 1));
-        await windows.update(WINDOW_1, { landingDrafts: [stagedDraft] });
-        await service.setItem({
-          requestId: "stage-serving",
-          id: { key: STAGING_KEY, accountId: ACCOUNT_A },
-          value: stagingRecord(slot),
-        });
-        bridge.select(selection(null, "stand-in", 2));
-        await expect(
-          service.setItem(mergeInto(slot, "serving-merge")),
-        ).resolves.toMatchObject({ outcome: "applied" });
-        await service.flush();
-        expect(await readFile(path, "utf8")).toContain(slot);
-      },
-      { savedWindows: () => Promise.resolve() },
-    );
-  });
 });

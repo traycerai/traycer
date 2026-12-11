@@ -7,9 +7,10 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
-import { TeamSkillsPage } from "@/components/settings/environment/team-skills";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { EnvironmentSkillsPage } from "@/components/settings/environment/environment-skills";
+import { negotiateMethods, teamEnvironments } from "./mcp-skills-test-support";
 import {
   mountTeamPage,
   poolSource,
@@ -39,50 +40,46 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
     hostId === null ? null : requireTeamHostClient(),
 }));
 
+beforeEach(() => {
+  negotiateMethods({
+    "environment.configuration.skills.list": { major: 1, minor: 1 },
+    "environment.configuration.skills.upload": { major: 1, minor: 0 },
+  });
+});
+
 afterEach(() => {
   cleanup();
   resetTeamPageHarness();
+  resetNegotiatedManifests();
 });
 
-const host: EnvironmentHostRecordV12 = {
-  hostId: "host-a",
-  hostLabel: "Mac mini",
-  hostPlatform: "darwin",
-  enrolledByUserId: "u-1",
-  kind: "personal",
-  boundAt: 1,
-  reachable: true,
-  lastReportedAt: 1,
-  hasLocalRow: false,
-  applied: [],
-};
-
-const environments = {
-  environments: [
-    {
-      environmentId: "env-a",
-      ownerKind: "organization" as const,
-      ownerId: "team-a",
-      roomId: "room-a",
-      label: "Acme",
-      effectiveRole: "editor" as const,
-      kind: "team" as const,
-      hostCount: 1,
-      providerHandle: "handle-a",
-    },
-  ],
-};
-
 function handlers(
-  hosts: EnvironmentHostRecordV12[],
   upload: () => {
     outcome: "saved" | "forbidden" | "refused" | "not_served";
     reason: string | null;
   },
 ) {
   return {
-    "environment.host.list": () => ({ hosts }),
-    "environment.list": () => environments,
+    "environment.configuration.skills.list": () => ({
+      outcome: "listed" as const,
+      revision: "rev-1",
+      policyRevision: null,
+      skills: [
+        {
+          name: "review",
+          description: "Review a change.",
+          origin: "room" as const,
+          edited: false,
+          offFor: [],
+          policy: "evolve" as const,
+          version: null,
+          updateAvailable: false,
+          upstream: null,
+        },
+      ],
+      deletedBundled: [],
+    }),
+    "environment.list": () => teamEnvironments,
     "environment.configuration.skills.upload": upload,
   } as const;
 }
@@ -95,13 +92,13 @@ function skillArchive(): File {
   });
 }
 
-describe("Team skills upload", () => {
-  it("uploads the named archive to this team's environment from the eligible host", async () => {
+describe("Skills upload", () => {
+  it("uploads the named archive to the service and clears the saved draft", async () => {
     const harness = mountTeamPage(
       poolSource("editor"),
-      handlers([host], () => SAVED),
+      handlers(() => SAVED),
     );
-    render(<TeamSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
 
     await userEvent.type(
       await screen.findByLabelText("Skill name"),
@@ -125,51 +122,6 @@ describe("Team skills upload", () => {
       expect(screen.getByLabelText("Skill name")).toHaveProperty("value", "");
     });
   });
-
-  it.each([
-    {
-      what: "the only host there is, is the one that refused",
-      hosts: [host],
-      line: "Skills need a host running Acme.",
-      switchable: false,
-    },
-    {
-      what: "another host could take it",
-      hosts: [host, { ...host, hostId: "host-b", hostLabel: "Studio" }],
-      line: "Skills need a host running Acme.Pick one.",
-      switchable: true,
-    },
-  ])(
-    "swaps the upload form for the no-host line when the host does not serve the team, and offers a switch only where there is one: $what",
-    async ({ hosts, line, switchable }) => {
-      const harness = mountTeamPage(
-        poolSource("editor"),
-        handlers(hosts, () => ({ outcome: "not_served", reason: null })),
-      );
-      render(<TeamSkillsPage />, { wrapper: harness.Wrapper });
-
-      await userEvent.type(
-        await screen.findByLabelText("Skill name"),
-        "review",
-      );
-      await userEvent.upload(
-        screen.getByLabelText("Skill folder archive"),
-        skillArchive(),
-      );
-      await userEvent.click(
-        screen.getByRole("button", { name: "Add a skill" }),
-      );
-
-      await waitFor(() => {
-        expect(screen.getByRole("status").textContent).toBe(line);
-      });
-      expect(screen.queryByRole("button", { name: "Add a skill" })).toBeNull();
-      // A refusal is the moment this page needs a host of its own, so the
-      // picker is mounted here - and it draws a switch only when there is a
-      // host to switch to.
-      expect(screen.queryAllByRole("combobox").length > 0).toBe(switchable);
-    },
-  );
 
   it.each([
     {
@@ -209,9 +161,9 @@ describe("Team skills upload", () => {
     async ({ answer, line }) => {
       const harness = mountTeamPage(
         poolSource("editor"),
-        handlers([host], () => answer),
+        handlers(() => answer),
       );
-      render(<TeamSkillsPage />, { wrapper: harness.Wrapper });
+      render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
 
       await userEvent.type(
         await screen.findByLabelText("Skill name"),
@@ -239,9 +191,9 @@ describe("Team skills upload", () => {
   it("refuses an archive over 32 MB without sending it", async () => {
     const harness = mountTeamPage(
       poolSource("editor"),
-      handlers([host], () => SAVED),
+      handlers(() => SAVED),
     );
-    render(<TeamSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
 
     const big = skillArchive();
     Object.defineProperty(big, "size", { value: 33 * 1024 * 1024 });
@@ -258,38 +210,15 @@ describe("Team skills upload", () => {
   });
 
   it("gives a viewer the skills with no upload verb", async () => {
-    const harness = mountTeamPage(
-      poolSource("viewer"),
-      handlers([host], () => SAVED),
-    );
-    render(<TeamSkillsPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentSkillsPage />, {
+      wrapper: mountTeamPage(
+        poolSource("viewer"),
+        handlers(() => SAVED),
+      ).Wrapper,
+    });
 
-    await waitFor(() => {
-      expect(harness.paramsOf("environment.host.list")).toHaveLength(1);
-    });
-    await waitFor(() => {
-      expect(harness.paramsOf("providers.list").length).toBeGreaterThan(0);
-    });
+    expect(await screen.findByText("review")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Add a skill" })).toBeNull();
     expect(screen.queryByLabelText("Skill folder archive")).toBeNull();
-  });
-
-  it("says skills need a host, exactly, with no upload verb when the team has no eligible host", async () => {
-    const harness = mountTeamPage(
-      poolSource("editor"),
-      handlers([], () => SAVED),
-    );
-    render(<TeamSkillsPage />, { wrapper: harness.Wrapper });
-
-    await waitFor(() => {
-      expect(screen.getByRole("status").textContent).toBe(
-        "Skills need a host running Acme.Start an Acme sandbox to see them.",
-      );
-    });
-    expect(screen.queryByRole("button", { name: "Add a skill" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Pick one." })).toBeNull();
-    expect(
-      harness.paramsOf("environment.configuration.skills.upload"),
-    ).toHaveLength(0);
   });
 });

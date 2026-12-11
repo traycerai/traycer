@@ -15,7 +15,6 @@ import {
 } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
-import { TeamVariableLiveFacts } from "@/components/settings/environment/team-variable-live-facts";
 import { TeamViewingHostPicker } from "@/components/settings/environment/team-viewing-host-picker";
 import {
   canSwitchViewingHost,
@@ -24,7 +23,6 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { reachableHost, teamEnvironments } from "./mcp-skills-test-support";
-import { invalidateEnvironmentReads } from "@/hooks/environment/use-environment-cloud";
 import {
   answerTeamHostList,
   authnAnswer,
@@ -327,48 +325,6 @@ describe("useTeamViewingHost, the window's own host", () => {
     expect(canSwitchViewingHost(result.current)).toBe(true);
     expect(screen.getByText("as reported by Laptop")).toBeTruthy();
     expect(screen.getByText("Use another host")).toBeTruthy();
-  });
-
-  it("replaces a page's live values with the card that says the hosts could not be read after a refusal", async () => {
-    const harness = mountMutableTeamHarness(studioAndLaptop(), "env-a", null);
-    render(<TeamVariableLiveFacts />, { wrapper: harness.Wrapper });
-    expect(await screen.findByText("Applied on Studio")).toBeTruthy();
-
-    answerTeamHostList(
-      harness,
-      "env-a",
-      authnAnswer(403, { code: "environment_action_forbidden" }),
-    );
-    await act(() =>
-      invalidateEnvironmentReads(harness.queryClient, [
-        "environment.host.list",
-      ]),
-    );
-
-    expect(await screen.findByText("Couldn't read Acme's hosts.")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-    expect(screen.queryByText("Pick one.")).toBeNull();
-    expect(screen.queryByText("Applied on Studio")).toBeNull();
-  });
-
-  it("keeps a page's live values through a host list outage", async () => {
-    const harness = mountMutableTeamHarness(studioAndLaptop(), "env-a", null);
-    render(<TeamVariableLiveFacts />, { wrapper: harness.Wrapper });
-    expect(await screen.findByText("Applied on Studio")).toBeTruthy();
-
-    answerTeamHostList(
-      harness,
-      "env-a",
-      authnAnswer(503, { error: "temporarily unavailable" }),
-    );
-    await act(() =>
-      invalidateEnvironmentReads(harness.queryClient, [
-        "environment.host.list",
-      ]),
-    );
-
-    expect(screen.getByText("Applied on Studio")).toBeTruthy();
-    expect(screen.queryByText(/Couldn't read Acme's hosts/)).toBeNull();
   });
 
   it("starts without selectable hosts when the first list read fails", async () => {

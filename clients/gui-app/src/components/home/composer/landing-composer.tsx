@@ -1255,12 +1255,12 @@ function ComputerLandingComposer(
   useEffect(() => {
     return subscribeFollowingSurfaceReset(
       ({ previousEffectiveHostId, nextEffectiveHostId }) => {
-        if (!composerFollowsEffective) return;
+        if (!composerFollowsEffective || previousEffectiveHostId === null)
+          return;
         useWorktreeIntentStagingStore
           .getState()
           .releaseRepointedLandingDraft(
             { surface: "landing", hostId: previousEffectiveHostId, draftId },
-            nextEffectiveHostId,
             () =>
               toastRepointedStagingReset(
                 hostLabelFromDirectory(nextEffectiveHostId),

@@ -49,32 +49,22 @@ function landingPlacements(
   return pick === null ? [serving] : [serving, pick];
 }
 
-/**
- * A saved row only counts as a placement while its window and draft are open.
- * A registered window closing is evidence of a placement leaving; a saved
- * window still waiting to open at startup is not.
- */
-export function reconcileLandingPlacement(
+/** Whether an open window still shows the draft on this slot's host. */
+export function landingStagingShown(
   windows: Pick<PerWindowState, "savedLandingSnapshots">,
   isOpen: (windowId: string) => boolean,
   selection: () => SelectionAuthoritySnapshot | null,
 ): LandingStagingPlacement {
-  const registered = new Set<string>();
   return (slot, pins) => {
     const landing = landingStagingSlot(slot);
-    if (landing === null) return "pending";
+    if (landing === null) return false;
     const authority = selection();
-    let known = false;
-    let pending = false;
     for (const [windowId, snapshot] of windows.savedLandingSnapshots()) {
-      const open = isOpen(windowId);
-      if (open) registered.add(windowId);
+      if (!isOpen(windowId)) continue;
       const draft = snapshot.landingDrafts.find(
         ({ id }) => id === landing.draftId,
       );
-      if (draft === undefined || !registered.has(windowId)) continue;
-      known = true;
-      if (!open || draft.closed === true) continue;
+      if (draft === undefined || draft.closed === true) continue;
       const placements = landingPlacements(
         draft,
         pins.get(landingPinKey(windowId)),
@@ -85,11 +75,8 @@ export function reconcileLandingPlacement(
           (host) => stagingKeyHostSegment(host) === landing.hostSegment,
         )
       )
-        return "shown";
-      if (placements.includes(null)) pending = true;
+        return true;
     }
-    // A draft can stage before its first projection, or drop its row
-    // temporarily while a launch is pending. Wait for a placement or a retirement.
-    return known && !pending ? "unshown" : "pending";
+    return false;
   };
 }

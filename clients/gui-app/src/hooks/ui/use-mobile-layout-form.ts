@@ -11,10 +11,7 @@ import {
   subscribeToSafeAreaInsets,
 } from "@/lib/safe-area-insets";
 import { getMobileAppPlatform, isPhoneLayoutOnly } from "@/lib/mobile-app";
-import {
-  useSideStripCollapsed,
-  useSideTabStripStore,
-} from "@/stores/layout/side-tab-strip-store";
+import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 
 // The prefixed form: range syntax needs WebKit 16.4, and on anything older the
 // query never matches, which would silently lose phone portrait in the band
@@ -116,23 +113,49 @@ export interface MobileLayoutReading extends MobileLayoutForm {
 export function useMobileLayoutForm(
   openTiles: MobileTileCount,
 ): MobileLayoutReading {
+  return useMobileLayoutFormWhen(openTiles, true);
+}
+
+function subscribeToNothing(_onChange: () => void): () => void {
+  return () => {};
+}
+
+function readCollapsed(): boolean {
+  const state = useSideTabStripStore.getState();
+  return state.dragCollapsed ?? state.collapsed;
+}
+
+function readInitialCollapsed(): boolean {
+  const state = useSideTabStripStore.getInitialState();
+  return state.dragCollapsed ?? state.collapsed;
+}
+
+/** Disabled when a parent supplies this reading; enabled reads remain live. */
+export function useMobileLayoutFormWhen(
+  openTiles: MobileTileCount,
+  enabled: boolean,
+): MobileLayoutReading {
   const contentWidth = React.useSyncExternalStore(
-    subscribeToShellContentWidth,
-    readShellContentWidth,
+    enabled ? subscribeToShellContentWidth : subscribeToNothing,
+    enabled ? readShellContentWidth : readShellContentWidthServerSnapshot,
     readShellContentWidthServerSnapshot,
   );
   const phonePortrait = React.useSyncExternalStore(
-    subscribeToPhonePortrait,
-    readPhonePortrait,
+    enabled ? subscribeToPhonePortrait : subscribeToNothing,
+    enabled ? readPhonePortrait : readPhonePortraitServerSnapshot,
     readPhonePortraitServerSnapshot,
   );
   // The same subscription: it already follows the viewport and the screen.
   const portrait = React.useSyncExternalStore(
-    subscribeToPhonePortrait,
-    readScreenPortrait,
+    enabled ? subscribeToPhonePortrait : subscribeToNothing,
+    enabled ? readScreenPortrait : readPhonePortraitServerSnapshot,
     readPhonePortraitServerSnapshot,
   );
-  const collapsed = useSideStripCollapsed();
+  const collapsed = React.useSyncExternalStore(
+    enabled ? useSideTabStripStore.subscribe : subscribeToNothing,
+    enabled ? readCollapsed : readPhonePortraitServerSnapshot,
+    enabled ? readInitialCollapsed : readPhonePortraitServerSnapshot,
+  );
   const form = resolveMobileLayoutForm({
     contentWidth,
     phonePortrait,

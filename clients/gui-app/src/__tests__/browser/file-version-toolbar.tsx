@@ -138,6 +138,7 @@ export function Fixture(): ReactElement {
           <Tile name="Document tile" width={360}>
             <DocumentPreviewToolbar
               ariaLabel="PDF preview controls"
+              pageUnit="page"
               fileName="quarterly-planning-report-final.pdf"
               compact={false}
               toolbarActions={<FileActions />}

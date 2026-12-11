@@ -503,6 +503,7 @@ function PdfDocument(props: PdfPreviewProps): ReactNode {
     <div className="flex h-full min-h-0 w-full flex-col">
       <DocumentPreviewToolbar
         ariaLabel="PDF preview controls"
+        pageUnit="page"
         fileName={props.fileName}
         compact={props.compact}
         toolbarActions={props.toolbarActions}

@@ -1,10 +1,8 @@
-import { readFile, writeFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import type { RunResult } from "../../process-runner";
 import {
   probeWindowsJobProcess,
   waitForWindowsCallerExit,
-  windowsJobRefusesBreakaway,
 } from "../../windows-job-process";
 import {
   renderWindowsLauncherScript,
@@ -15,7 +13,6 @@ import {
   buildWindowsSlotProcessDetailScanScript,
   buildWindowsSlotProcessTableScanScript,
   type ProcessRunner,
-  windowsHandoffTaskState,
 } from "../windows";
 
 // Windows PowerShell 5.1 does not parse a statement used as a hashtable value
@@ -97,26 +94,6 @@ async function jobProbeScript(
   const [script] = scripts;
   if (script === undefined) throw new Error("the probe ran no script");
   return script;
-}
-
-async function breakawayScripts(): Promise<{
-  readonly launcher: string;
-  readonly probe: string;
-}> {
-  const captured: { launcher: string; probe: string }[] = [];
-  await windowsJobRefusesBreakaway(async (_command, args) => {
-    const launcher = decodedCommand(args);
-    const path = /'([^']*probe\.ps1)' \+ '"'/u.exec(launcher)?.[1] ?? "";
-    const probe = await readFile(path, "utf8");
-    const answer = /WriteAllText\('([^']*)'/u.exec(probe)?.[1];
-    if (answer === undefined) throw new Error("the trial names no answer file");
-    await writeFile(answer, "True");
-    captured.push({ launcher, probe });
-    return ok("");
-  });
-  const [scripts] = captured;
-  if (scripts === undefined) throw new Error("the trial launched nothing");
-  return scripts;
 }
 
 describe("no generated PowerShell hashtable assigns a statement to a key", () => {
@@ -238,13 +215,6 @@ describe("no generated PowerShell hashtable assigns a statement to a key", () =>
     expectParsableLiterals(script, 3);
   });
 
-  it("holds for the breakaway trial's launcher and probe", async () => {
-    const { launcher, probe } = await breakawayScripts();
-
-    expectParsableLiterals(launcher, 2);
-    expectParsableLiterals(probe, 1);
-  });
-
   it("holds for the native emit script and the launcher built on it", () => {
     expectParsableLiterals(WINDOWS_NATIVE_EMIT_SCRIPT, 0);
     expectParsableLiterals(
@@ -252,24 +222,4 @@ describe("no generated PowerShell hashtable assigns a statement to a key", () =>
       2,
     );
   });
-
-  it.each([true, false])(
-    "holds for the hand-off task state read (run history required: %s)",
-    async (requireRun) => {
-      const scripts: string[] = [];
-
-      await windowsHandoffTaskState(
-        "123e4567-e89b-42d3-a456-426614174000",
-        "<Task/>",
-        (_command, args) => {
-          scripts.push(argumentAfter(args, "-Command"));
-          return Promise.resolve(ok("3"));
-        },
-        requireRun,
-      );
-
-      expect(scripts).toHaveLength(1);
-      expectParsableLiterals(scripts[0] ?? "", 0);
-    },
-  );
 });

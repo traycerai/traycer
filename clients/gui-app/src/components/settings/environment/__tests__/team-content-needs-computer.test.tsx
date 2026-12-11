@@ -10,7 +10,6 @@ import type { ReactNode } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TeamProviders } from "@/components/settings/environment/team-providers";
-import { TeamVariablesAndShells } from "@/components/settings/environment/team-variables-and-shells";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -94,25 +93,6 @@ describe("a configuration's host-only content on Traycer cloud with no computer"
     expect(screen.queryByText(/Rate limits need a host running/)).toBeNull();
   });
 
-  it("offers a sandbox and a computer in place of Personal's live-values line", async () => {
-    serveFromCloud();
-    const harness = mountTeamPage(personalPoolSource(), {
-      ...handlers(() => []),
-      "environment.host.list": () => ({ hosts: [] }),
-    });
-    render(<TeamVariablesAndShells />, {
-      wrapper: withRunnerHost(harness.Wrapper),
-    });
-
-    expect(
-      await screen.findByRole("button", { name: "Start a sandbox" }),
-    ).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: "Connect a computer" }),
-    ).toBeTruthy();
-    expect(screen.queryByText(/Live values need a host running/)).toBeNull();
-  });
-
   it("keeps a team's rate-limits line and offers it no sandbox", async () => {
     serveFromCloud();
     const harness = mountTeamPage(poolSource("editor"), {
@@ -144,9 +124,10 @@ describe("a configuration's host-only content on Traycer cloud with no computer"
         hosts: [{ ...reachableHost, kind: "sandbox", reachable: false }],
       }),
     });
-    render(<TeamVariablesAndShells />, {
-      wrapper: withRunnerHost(harness.Wrapper),
-    });
+    render(<TeamProviders />, { wrapper: withRunnerHost(harness.Wrapper) });
+    await userEvent.click(
+      await screen.findByRole("tab", { name: "Plans & limits" }),
+    );
 
     expect(
       await screen.findByText(/No computer running this team can be reached\./),

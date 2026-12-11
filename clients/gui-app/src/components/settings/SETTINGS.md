@@ -885,6 +885,14 @@ reads its item and writes through the dedicated policy method. Editors can chang
 approval/browser policy changes require an admin. Viewers get
 read-only values, with secret names and read-access Details entries only.
 
+Model routing edits the selected Personal or Team policy and its displayed
+item revision, including when a computer is attached. With no policy, each
+computer uses its own default tiers; the first save creates a policy at a
+null revision only after a tier with a model is defined. Editing the switch
+alone does not create one. A matching physical computer supplies live preview,
+Test a model and the in-flight count; without one the environment editor works
+without those live facts. An explicit Local pick keeps its host settings.
+
 Secrets and plan sign-in requests carry the source environment id and require
 the addressing minor before dispatch. Raw secret values and sign-in codes stay
 in local component state and direct requests. Team query caches include the
@@ -903,9 +911,9 @@ use the configuration's serving tier. Writes capture the team id and check the
 required method capability at dispatch. Host-local writes refuse a host that
 no longer serves that team. The page refreshes the host list without reading
 native skills back from that host.
-First edits of an absent model-routing item
-start from the named host's seeded policy; Reset and Restore default tiers
-delete the team item. Host-source panels preserve their existing behavior.
+First edits of an absent model-routing item start from the selected
+environment's default draft. Resetting a saved policy deletes the item.
+Host-source panels preserve their existing behavior.
 
 Providers, on cloud-backed Personal or a team, lists every provider in the
 rail from `lg` up. Below `lg` that rail is one full-width `SettingsMasterSelect`
@@ -1163,20 +1171,17 @@ item's delete, so its confirmation asks "Remove “<name>” from every provider
 every host?" (`personalRemoveText`); a local entry's keeps its own config or disk
 text.
 
-Variables and shells, on Personal and on a team (`team-text-items.tsx`),
-keeps a saved row as the name, the value, and Remove. The value is labelled
+Service-backed Variables and shells, on Personal and on a team
+(`EnvOverrideEditor`), keep a saved row as the name, the value, and Remove. The value is labelled
 "Value for {name}" and commits on blur. Typing a new name and saving renames
 the variable in one step, keeping its value: one save that names the old row
 (`from`), refused with nothing written when the old row moved or the new name
 is taken at that OS; a name that is not a variable name snaps back. **Add a
-variable** reveals a row whose
-value is labelled "New variable value", with Apply and Discard. A Local host's
-own variables (`EnvOverrideEditor`) stay the name, Set or Unset, the value, and
-a trash control. Shell path and arguments stay editable
-with Save, Reset and applicable Remove. A separate Live values card names the
-viewing host, offers the host switch when available, and lists its shell and all
-applied variable values. Applied values are not repeated beside each editor. OS
-selection, role gates and accepted/refused write handling remain.
+variable** reveals a row whose value is labelled "New variable value", with Apply
+and Discard. The computer page's variables (`EnvOverrideEditor`) show the name,
+Set or Unset, the value, and a trash control. Shell path and arguments stay
+editable with Save, Reset and applicable Remove. OS selection, role gates and
+accepted/refused write handling remain.
 
 Agents shows the page description "How agents are picked." under the title,
 then one caption, "The guide agents read when they pick a coding agent, model and effort

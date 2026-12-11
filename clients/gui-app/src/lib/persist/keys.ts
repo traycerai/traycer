@@ -267,6 +267,11 @@ export interface PersistStoreEntry {
 }
 
 export const PERSIST_STORES = [
+  {
+    camelName: "sandboxFailedRowRetry",
+    leaf: "sandbox-failed-row-retry",
+    kind: "scoped",
+  },
   // ── Scoped zustand stores (11) ───────────────────────────────────────────
   {
     camelName: "composerRunSettings",
