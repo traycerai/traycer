@@ -60,7 +60,6 @@ import { processReleasedHosts } from "../released-sign-on";
 import {
   acquireRemoteSession,
   readReadyPoolSessionHandshake,
-  RemoteSessionAcquireOvertakenError,
   UnusableRemoteIdentityError,
   type RemoteSessionIdentity,
 } from "./active-remote-sessions";
@@ -802,13 +801,7 @@ export function createRemoteHostTransport<
       },
     );
   } catch (error) {
-    // Both are this build's transition gap, as a missing bearer is: the
-    // caller builds again from the host's row as it then reads.
-    if (
-      error instanceof UnusableRemoteIdentityError ||
-      error instanceof RemoteSessionAcquireOvertakenError
-    )
-      return null;
+    if (error instanceof UnusableRemoteIdentityError) return null;
     throw error;
   }
 
@@ -908,44 +901,36 @@ export function createPoolHostTransport<
     authRecovery: options.auth === null ? "terminal" : "revalidate",
     authEpoch: authEpochFor(bearerSource),
   });
-  let session: IRemoteSession<RpcRegistry, StreamRegistry>;
-  try {
-    session = acquireRemoteSession(
-      identity,
-      { proactiveWakeEligible: options.proactiveWakeEligible },
-      () =>
-        new RemoteSession<RpcRegistry, StreamRegistry>({
-          hostId: options.entry.hostId,
-          poolUrl,
-          bearer,
-          cloudAuthorized,
-          // A pool host is a sandbox, never a personal computer nobody is signed in on.
-          showsNobodySignedIn: false,
-          readsTaskUnavailable: options.readsTaskUnavailable,
-          auth: options.auth,
-          clock: options.clock,
-          rpcRegistry: options.rpcRegistry,
-          streamRegistry: options.streamRegistry,
-          webSocketFactory: options.webSocketFactory,
-          requestId: options.requestId,
-          evidence: poolSessionPresence,
-          door: poolSessionPresence.versionDoor(
-            options.entry.hostId,
-            options.userId,
-          ),
-          clientIdentity: options.clientIdentity,
-          windowLineageId: options.windowLineageId,
-          // `host.status` is one of the two floor methods the pool serves
-          // genuinely, so the silence verdict works exactly as on a host.
-          livenessProbe: HOST_STATUS_LIVENESS_PROBE,
-        }),
-    );
-  } catch (error) {
-    // The same build-time gap as a missing bearer: built again on the next
-    // read.
-    if (error instanceof RemoteSessionAcquireOvertakenError) return null;
-    throw error;
-  }
+  const session = acquireRemoteSession(
+    identity,
+    { proactiveWakeEligible: options.proactiveWakeEligible },
+    () =>
+      new RemoteSession<RpcRegistry, StreamRegistry>({
+        hostId: options.entry.hostId,
+        poolUrl,
+        bearer,
+        cloudAuthorized,
+        // A pool host is a sandbox, never a personal computer nobody is signed in on.
+        showsNobodySignedIn: false,
+        readsTaskUnavailable: options.readsTaskUnavailable,
+        auth: options.auth,
+        clock: options.clock,
+        rpcRegistry: options.rpcRegistry,
+        streamRegistry: options.streamRegistry,
+        webSocketFactory: options.webSocketFactory,
+        requestId: options.requestId,
+        evidence: poolSessionPresence,
+        door: poolSessionPresence.versionDoor(
+          options.entry.hostId,
+          options.userId,
+        ),
+        clientIdentity: options.clientIdentity,
+        windowLineageId: options.windowLineageId,
+        // `host.status` is one of the two floor methods the pool serves
+        // genuinely, so the silence verdict works exactly as on a host.
+        livenessProbe: HOST_STATUS_LIVENESS_PROBE,
+      }),
+  );
   return {
     session,
     messenger: new RemoteHostMessenger(session),
