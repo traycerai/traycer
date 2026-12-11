@@ -319,6 +319,7 @@ describe("low-order X25519 point", () => {
   it.each(lowOrderX25519Cases)(
     "is refused in a ciphertext and in a public key: $name",
     ({ seed, publicKey, ciphertext }) => {
+      expect(() => assertXWingPublicKey(publicKey)).toThrow(PqKeyError);
       expect(() => xwingDecapsulate(seed, ciphertext)).toThrow(PqKeyError);
       expect(() => xwingEncapsulate(publicKey)).toThrow(PqKeyError);
     },

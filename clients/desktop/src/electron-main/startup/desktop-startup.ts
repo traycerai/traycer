@@ -1,4 +1,5 @@
 import { bindDesktopAccountRetirement } from "../desktop-state/desktop-account-retirement";
+import { observeHostPqKeySignals } from "@traycer-clients/shared/host-client/host-key-pin";
 import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
   imagesLegacyApplier,
@@ -1378,6 +1379,11 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   setHostKeyPinMismatchEmitter((entry) => {
     bridge.fanOut(RunnerHostEvent.hostKeyPinMismatch, entry);
   });
+  bridge.disposeFns.push(
+    observeHostPqKeySignals((signal) => {
+      bridge.fanOut(RunnerHostEvent.hostPqKeySignal, signal);
+    }),
+  );
   installScreenMonitor((reason, topology) => {
     bridge.fanOut(RunnerHostEvent.displayTopologyChange, { reason, topology });
   });

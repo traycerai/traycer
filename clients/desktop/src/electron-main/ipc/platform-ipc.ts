@@ -1,3 +1,4 @@
+import { snapshotHostPqKeySignals } from "@traycer-clients/shared/host-client/host-key-pin";
 import { captureWindowRegion } from "../app/window-capture";
 import { appIconBadgeWindows } from "../windows/app-icon-badge-windows";
 import { rememberRecentDocument } from "../app/recent-documents";
@@ -124,6 +125,9 @@ import { parseRendererCrashTelemetryInput } from "../../ipc-contracts/renderer-c
 export function registerPlatformIpc(
   bridge: Pick<RunnerIpcBridge, "handleInvoke" | "resolveSenderWindowId">,
 ): void {
+  bridge.handleInvoke(RunnerHostInvoke.hostPqKeySignalsSnapshot, () =>
+    snapshotHostPqKeySignals(),
+  );
   bridge.handleInvoke(
     RunnerHostInvoke.rendererCrashPersist,
     (_event, input: unknown): void => {

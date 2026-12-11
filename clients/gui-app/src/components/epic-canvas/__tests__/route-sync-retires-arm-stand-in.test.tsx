@@ -1,3 +1,4 @@
+import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 /**
  * A member creates a chat on a TEAM host. The create files a stand-in in the
  * open-epic store's chat table keyed by the CREATOR's user id; the chat the
@@ -370,6 +371,7 @@ afterEach(() => {
 describe("route sync and the environment arm's copy of a just-created chat", () => {
   it("opens a projected environment-owned record live on its sleeping team sandbox with the owner key", () => {
     const sandbox: RemoteHostDirectoryEntry = {
+      ...keylessDirectoryPq,
       hostId: TEAM_HOST,
       label: "Team sandbox",
       kind: "remote",

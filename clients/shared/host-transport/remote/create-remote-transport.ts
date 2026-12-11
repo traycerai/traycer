@@ -2,7 +2,10 @@ import type {
   FirstPartyClientIdentity,
   VersionedRpcRegistry,
 } from "@traycer/protocol/framework/index";
-import type { AttachGrant } from "@traycer/protocol/host-transport/remote/grant";
+import type {
+  AttachGrant,
+  AttachGrantWithheld,
+} from "@traycer/protocol/host-transport/remote/grant";
 import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   bearerSourceForUser,
@@ -46,10 +49,18 @@ import {
   type HostToken,
 } from "@traycer-clients/shared/auth/host-token-store";
 import { decodeHostPublicKey } from "./noise-channel";
+import { decodeHostPqPublicKey } from "@traycer/protocol/host-transport/remote/noise-channel";
+import {
+  acceptHostPqKeyForDial,
+  acceptHostPqKeyForPendingDial,
+  firstHostPqRead,
+} from "../../host-client/host-key-pin";
+import { RELAY_DIAL_TIMEOUT_MS } from "./config";
 import { processReleasedHosts } from "../released-sign-on";
 import {
   acquireRemoteSession,
   readReadyPoolSessionHandshake,
+  UnusableRemoteIdentityError,
   type RemoteSessionIdentity,
 } from "./active-remote-sessions";
 import { TEAM_MEMBER_REMOVED_FATAL_CODE } from "../../host-client/host-connection-reconnect-engine";
@@ -87,6 +98,7 @@ export interface CreateRemoteTransportOptions<
   readonly authnBaseUrl: string;
   /** The host's registry-published static public key (DTO string form). */
   readonly hostPublicKey: string;
+  readonly hostPqPublicKey: string | null;
   /** Serves the in-channel bearer AND (derived) the grant-mint user bearer. */
   readonly bearer: BearerSourceProvider;
   readonly beforeGrant?: (stillAsked: () => boolean) => Promise<boolean>;
@@ -253,18 +265,75 @@ export interface RemoteHostTransport<
   readonly streamClient: RemoteStreamClient<RpcRegistry, StreamRegistry>;
 }
 
+/**
+ * The live waiters of each first stored-K read. One reaction per read wakes
+ * them all; a waiter that times out or is aborted leaves the set, so a read
+ * that stays pending holds no attempt that has given up on it.
+ */
+const firstReadWaiters = new WeakMap<
+  Promise<void>,
+  Set<(completed: boolean) => void>
+>();
+
+function waitForFirstPqRead(
+  pending: Promise<void> | null,
+  signal: AbortSignal | undefined,
+): Promise<boolean> {
+  if (pending === null) return Promise.resolve(true);
+  if (signal?.aborted === true) return Promise.resolve(false);
+  let waiters = firstReadWaiters.get(pending);
+  if (waiters === undefined) {
+    const created = new Set<(completed: boolean) => void>();
+    firstReadWaiters.set(pending, created);
+    const wake = (completed: boolean): void => {
+      firstReadWaiters.delete(pending);
+      for (const waiter of [...created]) waiter(completed);
+    };
+    void pending.then(
+      () => wake(true),
+      () => wake(false),
+    );
+    waiters = created;
+  }
+  const live = waiters;
+  return new Promise<boolean>((resolve) => {
+    const finish = (result: boolean): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", aborted);
+      live.delete(finish);
+      resolve(result);
+    };
+    const aborted = (): void => finish(false);
+    const timer = setTimeout(() => finish(false), RELAY_DIAL_TIMEOUT_MS);
+    signal?.addEventListener("abort", aborted, { once: true });
+    live.add(finish);
+  });
+}
+
 export function createRemoteHostTransport<
   RpcRegistry extends VersionedRpcRegistry,
   StreamRegistry extends VersionedStreamRpcRegistry,
 >(
   options: CreateRemoteTransportOptions<RpcRegistry, StreamRegistry>,
 ): RemoteHostTransport<RpcRegistry, StreamRegistry> | null {
+  const effectivePqKey = options.hostPqPublicKey;
   let hostStaticPublicKey: Uint8Array;
+  let hostStaticPqPublicKey: Uint8Array | null;
   try {
     hostStaticPublicKey = decodeHostPublicKey(options.hostPublicKey);
+    hostStaticPqPublicKey =
+      effectivePqKey === null ? null : decodeHostPqPublicKey(effectivePqKey);
   } catch {
     return null;
   }
+  if (
+    !acceptHostPqKeyForPendingDial(
+      options.hostId,
+      options.hostPublicKey,
+      effectivePqKey,
+    )
+  )
+    return null;
 
   // Bound to the user this session is keyed by. `options.bearer` and
   // `options.cloudAuthorized` are live reads, so after an account switch they
@@ -304,6 +373,7 @@ export function createRemoteHostTransport<
     hostId: options.hostId,
     userId: options.userId,
     hostPublicKey: options.hostPublicKey,
+    hostPqPublicKey: effectivePqKey,
     relayAttachUrl: options.relayAttachUrl,
     // Part of the identity, not a per-consumer option: on a cache hit the
     // factory below never runs, so `auth` would otherwise be silently
@@ -317,361 +387,423 @@ export function createRemoteHostTransport<
     // next open, never which session serves it.
     openAuth: "session-grant-or-sign-in",
   };
-  const session = acquireRemoteSession(
-    identity,
-    { proactiveWakeEligible: options.proactiveWakeEligible },
-    (hasObserver) => {
-      // The mint's permission check. `null` is a value the grant client
-      // already handles (it is the signed-out channel), so this refuses
-      // through an existing, tested path rather than inventing a failure
-      // mode. See `cloudAuthorized` for why the check lives in here and not
-      // at build time.
-      const original = deriveBearerToken(bearerSource);
-      const family =
-        original === null ? null : readAccessTokenFamilyId(original);
-      const currentBearer = () => {
-        const source = bearer();
-        if (source === null) return null;
-        const token = deriveBearerToken(source);
-        return token !== null && readAccessTokenFamilyId(token) === family
-          ? { source, token }
-          : null;
-      };
-      const signInNow = () => (cloudAuthorized() ? currentBearer() : null);
-      // A closed session's mints report nothing: its grant mint and its
-      // fresh-mint recovery can answer after the last consumer has left.
-      let sessionClosed = false;
-      // The host token this session most recently obtained or was told of,
-      // assigned in event order: the one a mint returns, as it returns, and
-      // the one a store announce for this host carries. A save's outcome
-      // assigns nothing. A value from an earlier era of the person's is none.
-      type Held = {
-        readonly token: HostToken | null;
-        readonly era: number;
-      };
-      let latest: Held | null = null;
-      const presentable = (held: Held | null): string | null => {
-        // Read first: reading the era can retire it, announced or not, and a
-        // value from before is none.
-        const era = options.hostTokens.era(options.userId);
-        return isIssuedHostTokenEra(era) &&
-          currentBearer() !== null &&
-          held !== null &&
-          held.era === era &&
-          isUsableHostToken(held.token, Date.now())
-          ? held.token.token
-          : null;
-      };
-      const openingTokens = new WeakMap<
-        AttachGrant,
-        { readonly own: Held; readonly current: () => boolean }
-      >();
-      const onState: HostTokenStateSink = (stateHostId, kind) => {
-        if (!sessionClosed) options.onState(stateHostId, kind);
-      };
-      // `null` when the person's era moves before authn answers or before the
-      // save settles.
-      const mintInEra = async (
-        {
-          source,
-          token,
-        }: { readonly source: OpenFrameBearerSource; readonly token: string },
-        era: number,
-        stillAsked: () => boolean,
-        sequence: DialSequence,
-      ): Promise<RelayPassMintOutcome | null> => {
-        let attemptEra = era;
-        const current = (): boolean =>
-          options.hostTokens.era(options.userId) === attemptEra &&
-          currentBearer() !== null &&
-          canProvideBearer(source);
-        const canRetryInNewEra = (): boolean => {
-          const latest = currentBearer();
-          return (
-            options.sendGrant !== undefined &&
-            family === null &&
-            latest !== null &&
-            latest.token !== token &&
-            isIssuedHostTokenEra(options.hostTokens.era(options.userId)) &&
-            canProvideBearer(source)
+  let session: IRemoteSession<RpcRegistry, StreamRegistry>;
+  try {
+    session = acquireRemoteSession(
+      identity,
+      { proactiveWakeEligible: options.proactiveWakeEligible },
+      (hasObserver, identityCurrent) => {
+        // The mint's permission check. `null` is a value the grant client
+        // already handles (it is the signed-out channel), so this refuses
+        // through an existing, tested path rather than inventing a failure
+        // mode. See `cloudAuthorized` for why the check lives in here and not
+        // at build time.
+        const original = deriveBearerToken(bearerSource);
+        const family =
+          original === null ? null : readAccessTokenFamilyId(original);
+        const currentBearer = () => {
+          const source = bearer();
+          if (source === null) return null;
+          const token = deriveBearerToken(source);
+          return token !== null && readAccessTokenFamilyId(token) === family
+            ? { source, token }
+            : null;
+        };
+        const signInNow = () => (cloudAuthorized() ? currentBearer() : null);
+        // A closed session's mints report nothing: its grant mint and its
+        // fresh-mint recovery can answer after the last consumer has left.
+        let sessionClosed = false;
+        // The host token this session most recently obtained or was told of,
+        // assigned in event order: the one a mint returns, as it returns, and
+        // the one a store announce for this host carries. A save's outcome
+        // assigns nothing. A value from an earlier era of the person's is none.
+        type Held = {
+          readonly token: HostToken | null;
+          readonly era: number;
+        };
+        let latest: Held | null = null;
+        const presentable = (held: Held | null): string | null => {
+          // Read first: reading the era can retire it, announced or not, and a
+          // value from before is none.
+          const era = options.hostTokens.era(options.userId);
+          return isIssuedHostTokenEra(era) &&
+            currentBearer() !== null &&
+            held !== null &&
+            held.era === era &&
+            isUsableHostToken(held.token, Date.now())
+            ? held.token.token
+            : null;
+        };
+        const openingTokens = new WeakMap<
+          AttachGrant,
+          { readonly own: Held; readonly current: () => boolean }
+        >();
+        const onState: HostTokenStateSink = (stateHostId, kind) => {
+          if (!sessionClosed) options.onState(stateHostId, kind);
+        };
+        // `null` when the person's era moves before authn answers or before the
+        // save settles.
+        const mintInEra = async (
+          {
+            source,
+            token,
+          }: { readonly source: OpenFrameBearerSource; readonly token: string },
+          era: number,
+          stillAsked: () => boolean,
+          sequence: DialSequence,
+        ): Promise<RelayPassMintOutcome | null> => {
+          let attemptEra = era;
+          const current = (): boolean =>
+            options.hostTokens.era(options.userId) === attemptEra &&
+            currentBearer() !== null &&
+            canProvideBearer(source);
+          const canRetryInNewEra = (): boolean => {
+            const latest = currentBearer();
+            return (
+              options.sendGrant !== undefined &&
+              family === null &&
+              latest !== null &&
+              latest.token !== token &&
+              isIssuedHostTokenEra(options.hostTokens.era(options.userId)) &&
+              canProvideBearer(source)
+            );
+          };
+          const send = (bearer: string): Promise<RelayPassMintOutcome> =>
+            options.mintSignal === undefined
+              ? mintRelayPassWithHostTokenViaHttp(
+                  options.authnBaseUrl,
+                  options.hostId,
+                  bearer,
+                )
+              : mintRelayPassWithHostTokenViaHttpWithSignal(
+                  options.authnBaseUrl,
+                  options.hostId,
+                  bearer,
+                  options.mintSignal,
+                );
+          const outcome = await (options.sendGrant === undefined
+            ? send(token)
+            : options.sendGrant(
+                token,
+                (bearer) => {
+                  if (
+                    options.sendGrant !== undefined &&
+                    family === null &&
+                    currentBearer()?.token === bearer &&
+                    stillAsked()
+                  )
+                    attemptEra = options.hostTokens.era(options.userId);
+                  return current() && stillAsked()
+                    ? send(bearer)
+                    : Promise.resolve({
+                        kind: "unreachable",
+                        provision: {
+                          kind: "unavailable",
+                          detail: "the attach was retired",
+                          context: "",
+                        },
+                      });
+                },
+                sequence,
+                () => stillAsked() && (current() || canRetryInNewEra()),
+              ));
+          if (!current()) return null;
+          if (outcome.kind !== "ok" || !stillAsked()) return outcome;
+          const own: Held = { token: outcome.hostToken, era: attemptEra };
+          latest = own;
+          openingTokens.set(outcome.grant, {
+            own,
+            current: () =>
+              !sessionClosed &&
+              current() &&
+              hostTokenOpenConflict(
+                outcome.hostToken,
+                options.hostTokens.current(options.userId, options.hostId),
+              ) === null,
+          });
+          created.notifyBearerRotated();
+          const adoption =
+            options.mintSignal === undefined
+              ? options.hostTokens.adopt(
+                  options.userId,
+                  options.hostId,
+                  outcome.hostToken,
+                  attemptEra,
+                  stillAsked,
+                )
+              : options.hostTokens.adoptWithSignal?.(
+                  options.userId,
+                  options.hostId,
+                  outcome.hostToken,
+                  attemptEra,
+                  stillAsked,
+                  options.mintSignal,
+                );
+          await adoption?.catch(() => undefined);
+          if (!current()) return null;
+          // A save that settles with no announce for this host is pushed here,
+          // as an announce is: the push at the mint may have carried a sign-in
+          // the session no longer sends.
+          if (latest === own && stillAsked()) created.notifyBearerRotated();
+          return outcome;
+        };
+        // authn refused the sign-in: refresh, unless the dial sequence this
+        // attach belongs to has spent its one or the attach is past, and mint
+        // again. Any other outcome keeps the first provision: the relay's
+        // backoff, with no state.
+        const mintAfterSignInRefresh = async (
+          refused: RelayPassMintOutcome,
+          era: number,
+          sequence: DialSequence,
+          stillAsked: () => boolean,
+        ): Promise<RelayPassMintOutcome | null> => {
+          const recovery = options.auth;
+          if (recovery === null || !stillAsked()) return refused;
+          const refreshed = await sequence.spend(
+            () => recovery.revalidateForReconnect(),
+            stillAsked,
+          );
+          if (refreshed !== "rotated" && refreshed !== "adopted")
+            return refused;
+          if (!stillAsked()) return refused;
+          const signIn = signInNow();
+          return signIn === null
+            ? null
+            : mintInEra(signIn, era, stillAsked, sequence);
+        };
+        // The row this session was built for must still be current, and its
+        // keys still admitted: a superseded entry lingers only for its holder.
+        //
+        // A superseded session is neither renewed nor redialed, never: the
+        // first refusal on that account at any gate - the grant's, or the
+        // session's own before a socket, a relink, an `open` or a re-auth -
+        // ends it, so its holder releases it and builds on the identity that
+        // replaced it. Its work in flight has drained until then. It ends
+        // once the gate that asked has settled its own refusal. A refusal of
+        // the keys alone keeps the ordinary retry.
+        const identityAdmitted = (): boolean => {
+          if (!identityCurrent()) {
+            queueMicrotask(() => {
+              if (!sessionClosed) created.close();
+            });
+            return false;
+          }
+          return acceptHostPqKeyForDial(
+            options.hostId,
+            options.hostPublicKey,
+            effectivePqKey,
           );
         };
-        const send = (bearer: string): Promise<RelayPassMintOutcome> =>
-          options.mintSignal === undefined
-            ? mintRelayPassWithHostTokenViaHttp(
-                options.authnBaseUrl,
-                options.hostId,
-                bearer,
-              )
-            : mintRelayPassWithHostTokenViaHttpWithSignal(
-                options.authnBaseUrl,
-                options.hostId,
-                bearer,
-                options.mintSignal,
-              );
-        const outcome = await (options.sendGrant === undefined
-          ? send(token)
-          : options.sendGrant(
-              token,
-              (bearer) => {
-                if (
-                  options.sendGrant !== undefined &&
-                  family === null &&
-                  currentBearer()?.token === bearer &&
-                  stillAsked()
-                )
-                  attemptEra = options.hostTokens.era(options.userId);
-                return current() && stillAsked()
-                  ? send(bearer)
-                  : Promise.resolve({
-                      kind: "unreachable",
-                      provision: {
-                        kind: "unavailable",
-                        detail: "the attach was retired",
-                        context: "",
-                      },
-                    });
-              },
-              sequence,
-              () => stillAsked() && (current() || canRetryInNewEra()),
-            ));
-        if (!current()) return null;
-        if (outcome.kind !== "ok" || !stillAsked()) return outcome;
-        const own: Held = { token: outcome.hostToken, era: attemptEra };
-        latest = own;
-        openingTokens.set(outcome.grant, {
-          own,
-          current: () =>
-            !sessionClosed &&
-            current() &&
-            hostTokenOpenConflict(
-              outcome.hostToken,
-              options.hostTokens.current(options.userId, options.hostId),
-            ) === null,
-        });
-        created.notifyBearerRotated();
-        const adoption =
-          options.mintSignal === undefined
-            ? options.hostTokens.adopt(
-                options.userId,
-                options.hostId,
-                outcome.hostToken,
-                attemptEra,
-                stillAsked,
-              )
-            : options.hostTokens.adoptWithSignal?.(
-                options.userId,
-                options.hostId,
-                outcome.hostToken,
-                attemptEra,
-                stillAsked,
-                options.mintSignal,
-              );
-        await adoption?.catch(() => undefined);
-        if (!current()) return null;
-        // A save that settles with no announce for this host is pushed here,
-        // as an announce is: the push at the mint may have carried a sign-in
-        // the session no longer sends.
-        if (latest === own) created.notifyBearerRotated();
-        return outcome;
-      };
-      // authn refused the sign-in: refresh, unless the dial sequence this
-      // attach belongs to has spent its one or the attach is past, and mint
-      // again. Any other outcome keeps the first provision: the relay's
-      // backoff, with no state.
-      const mintAfterSignInRefresh = async (
-        refused: RelayPassMintOutcome,
-        era: number,
-        sequence: DialSequence,
-        stillAsked: () => boolean,
-      ): Promise<RelayPassMintOutcome | null> => {
-        const recovery = options.auth;
-        if (recovery === null || !stillAsked()) return refused;
-        const refreshed = await sequence.spend(
-          () => recovery.revalidateForReconnect(),
-          stillAsked,
-        );
-        if (refreshed !== "rotated" && refreshed !== "adopted") return refused;
-        if (!stillAsked()) return refused;
-        const signIn = signInNow();
-        return signIn === null
-          ? null
-          : mintInEra(signIn, era, stillAsked, sequence);
-      };
-      const grantProvider: SignInBudgetedGrantProvider = async (
-        sequence,
-        attempt,
-      ) => {
-        // Asked after every await and before every effect (spend, mint,
-        // adopt, state): an answer for an attach the session has moved past,
-        // or for a closed session, spends, mints, stores and reports nothing.
-        // The attempt is false once its sequence's owner is no longer current.
-        const stillAsked = (): boolean => !sessionClosed && attempt.current();
-        if (options.beforeGrant !== undefined) {
-          const allowed = await options
-            .beforeGrant(stillAsked)
-            .catch(() => false);
-          if (!allowed || !stillAsked())
+        // A superseded session reads no row: it would otherwise read one on
+        // every retry. Only supersession skips the read, because it is final
+        // and its attach can never be granted; the key check is not asked
+        // here, as it is briefly false during a first stored-K read that can
+        // still settle in this attach's favour, sign-in and all.
+        const confirmRowBeforeSignIn = options.confirmRowBeforeSignIn;
+        const confirmRowWhileCurrent =
+          confirmRowBeforeSignIn === null
+            ? null
+            : (attach: RowConfirmationAttach): Promise<unknown> => {
+                const current = (): boolean =>
+                  attach.current() && identityCurrent();
+                return current()
+                  ? confirmRowBeforeSignIn({ current })
+                  : Promise.resolve();
+              };
+        const grantProvider: SignInBudgetedGrantProvider = async (
+          sequence,
+          attempt,
+        ) => {
+          const readCompleted = await waitForFirstPqRead(
+            firstHostPqRead(options.hostId, options.hostPublicKey),
+            options.mintSignal,
+          );
+          // Asked after every await and before every effect (spend, mint,
+          // adopt, state): an answer for an attach the session has moved past,
+          // or for a closed session, spends, mints, stores and reports nothing.
+          // The attempt is false once its sequence's owner is no longer current.
+          const stillAsked = (): boolean =>
+            !sessionClosed && attempt.current() && identityAdmitted();
+          // Every refusal by `stillAsked` is the client's own: the host was
+          // not dialed, so it is no evidence about the host.
+          const withhold = (): AttachGrantWithheld => ({
+            kind: "withheld",
+            detail: "host identity unavailable",
+          });
+          // Asked whatever the read's outcome: a session superseded while its
+          // first stored-K read stalls ends at this refusal too.
+          if (!stillAsked() || !readCompleted) return withhold();
+          if (options.beforeGrant !== undefined) {
+            const allowed = await options
+              .beforeGrant(stillAsked)
+              .catch(() => false);
+            if (!stillAsked()) return withhold();
+            if (!allowed)
+              return {
+                kind: "unavailable",
+                detail: "no user bearer available",
+                context: "",
+              };
+          }
+          const signIn = signInNow();
+          if (signIn === null)
             return {
               kind: "unavailable",
-              detail: "no user bearer available",
+              detail: "no user bearer available (signed out?)",
               context: "",
             };
-        }
-        const signIn = signInNow();
-        if (signIn === null)
-          return {
-            kind: "unavailable",
-            detail: "no user bearer available (signed out?)",
-            context: "",
-          };
-        // No era, no mint: the sign-in is never sent for work that cannot
-        // keep what it brings.
-        const era = options.hostTokens.era(options.userId);
-        if (!isIssuedHostTokenEra(era))
-          return {
-            kind: "unavailable",
-            detail: "no host-token era for this person",
-            context: "",
-          };
-        if (!stillAsked())
-          return {
-            kind: "unavailable",
-            detail: "the attach was retired before the relay pass was minted",
-            context: "",
-          };
-        const recoverRefusal = (outcome: RelayPassMintOutcome | null) =>
-          options.sendGrant === undefined &&
-          outcome?.kind === "sign-in-rejected" &&
-          stillAsked()
-            ? mintAfterSignInRefresh(outcome, era, sequence, stillAsked)
-            : outcome;
-        let minted = await mintInEra(signIn, era, stillAsked, sequence).then(
-          recoverRefusal,
-        );
-        if (
-          attempt.leg === "dial" &&
-          minted?.kind === "ok" &&
-          stillAsked() &&
-          hostTokenOpenConflict(
-            minted.hostToken,
-            options.hostTokens.current(options.userId, options.hostId),
-          ) === "shorter"
-        ) {
-          const currentSignIn = signInNow();
-          minted =
-            currentSignIn === null
-              ? null
-              : await mintInEra(currentSignIn, era, stillAsked, sequence).then(
-                  recoverRefusal,
-                );
-        }
-        if (minted === null)
-          return {
-            kind: "unavailable",
-            detail: "signed out while the relay pass was minted",
-            context: "",
-          };
-        if (minted.kind === "ok") return { kind: "ok", grant: minted.grant };
-        // An answer for an attach the session has moved past reports nothing.
-        if (!stillAsked()) return minted.provision;
-        if (minted.kind === "not-admitted" || minted.kind === "not-a-member")
-          onState(options.hostId, minted.kind);
-        else if (minted.kind === "unreachable")
-          onState(options.hostId, "token-unavailable");
-        return minted.provision;
-      };
-      const created = new RemoteSession<RpcRegistry, StreamRegistry>({
-        hasObserver,
-        hostId: options.hostId,
-        attachBaseUrl: options.relayAttachUrl,
-        hostStaticPublicKey,
-        grantProvider,
-        takeOpenHostToken: (grant) => {
-          const opening = openingTokens.get(grant) ?? null;
-          openingTokens.delete(grant);
-          if (opening === null) return null;
-          const token = presentable(opening.own);
-          return token === null ? null : { token, current: opening.current };
-        },
-        hostToken: () => presentable(latest),
-        releasedSignOn: {
-          signIn: () => currentBearer()?.source ?? null,
-          mayPresentSignIn: options.opensReleasedWay,
-          recovery: options.auth,
-          hostTokenUnobtainable: () => false,
-          ownerSignInEligible: () => false,
-          heldTokenRefused: () => false,
-          forgetHeldRefusal: () => undefined,
-          hosts: processReleasedHosts,
-          opensReleasedWay: options.opensReleasedWay,
-          confirmRow: options.confirmRowBeforeSignIn,
-        },
-        // The SAME read the grant provider above uses, now also reported to the
-        // host at the far end. The mint gate decides whether this client may
-        // reach the relay; this tells the host what the session it reaches may
-        // spend, which is a different question with a different consumer - the
-        // host's own background workers, which no client-side gate can reach.
-        cloudAuthorized: () => currentBearer() !== null && cloudAuthorized(),
-        showsNobodySignedIn: options.showsNobodySignedIn,
-        showsLocalRecordStalled: options.showsLocalRecordStalled === true,
-        takesOwnDeleteVerdict: options.takesOwnDeleteVerdict,
-        readsProfileRefusalCodes: options.readsProfileRefusalCodes,
-        ...hostTokenSessionAuth(
-          {
-            tokens: options.hostTokens,
-            hosts: processReleasedHosts,
-            currentUserId: () =>
-              currentBearer()?.source.identity.userId ?? null,
-            hostId: options.hostId,
-            signInRecovery: options.auth,
-            onState,
-            now: Date.now,
-          },
-          options.door,
-        ),
-        clock: options.clock,
-        rpcRegistry: options.rpcRegistry,
-        streamRegistry: options.streamRegistry,
-        webSocketFactory: options.webSocketFactory,
-        requestId: options.requestId,
-        evidence: options.evidence,
-        clientIdentity: options.clientIdentity,
-        windowLineageId: options.windowLineageId,
-        // The one production fill. Every client session gets the silence
-        // verdict; a composition that should not make silence claims (a
-        // host-to-host dialer) passes `null` at its own constructor.
-        livenessProbe: HOST_STATUS_LIVENESS_PROBE,
-      });
-      const stopRenewals = options.hostTokens.subscribe((change) => {
-        if (
-          change.userId === options.userId &&
-          change.hostId === options.hostId
-        ) {
-          // The era first: reading it can drop the person's tokens, and a token
-          // read before that would be stamped with the era that retired it.
+          // No era, no mint: the sign-in is never sent for work that cannot
+          // keep what it brings.
           const era = options.hostTokens.era(options.userId);
-          latest = {
-            token: options.hostTokens.current(options.userId, options.hostId),
-            era,
-          };
-          created.notifyBearerRotated();
-        }
-      });
-      // A team host ends a removed member's session with this fatal; the app
-      // turns the first report for a team into its one toast and one close of
-      // the team's tiles. Once per session: the session is shared by every
-      // consumer of this host, and closes once.
-      created.onClosed(() => {
-        sessionClosed = true;
-        stopRenewals();
-        if (created.terminalFatal()?.code === TEAM_MEMBER_REMOVED_FATAL_CODE) {
-          reportTeamMemberRemovedClose(options.hostId);
-        }
-      });
-      return created;
-    },
-  );
+          if (!isIssuedHostTokenEra(era))
+            return {
+              kind: "unavailable",
+              detail: "no host-token era for this person",
+              context: "",
+            };
+          if (!stillAsked()) return withhold();
+          const recoverRefusal = (outcome: RelayPassMintOutcome | null) =>
+            options.sendGrant === undefined &&
+            outcome?.kind === "sign-in-rejected" &&
+            stillAsked()
+              ? mintAfterSignInRefresh(outcome, era, sequence, stillAsked)
+              : outcome;
+          let minted = await mintInEra(signIn, era, stillAsked, sequence).then(
+            recoverRefusal,
+          );
+          if (
+            attempt.leg === "dial" &&
+            minted?.kind === "ok" &&
+            stillAsked() &&
+            hostTokenOpenConflict(
+              minted.hostToken,
+              options.hostTokens.current(options.userId, options.hostId),
+            ) === "shorter"
+          ) {
+            const currentSignIn = signInNow();
+            minted =
+              currentSignIn === null
+                ? null
+                : await mintInEra(
+                    currentSignIn,
+                    era,
+                    stillAsked,
+                    sequence,
+                  ).then(recoverRefusal);
+          }
+          if (!stillAsked()) return withhold();
+          if (minted === null)
+            return {
+              kind: "unavailable",
+              detail: "signed out while the relay pass was minted",
+              context: "",
+            };
+          if (minted.kind === "ok") return { kind: "ok", grant: minted.grant };
+          if (minted.kind === "not-admitted" || minted.kind === "not-a-member")
+            onState(options.hostId, minted.kind);
+          else if (minted.kind === "unreachable")
+            onState(options.hostId, "token-unavailable");
+          return minted.provision;
+        };
+        const created = new RemoteSession<RpcRegistry, StreamRegistry>({
+          hasObserver,
+          hostId: options.hostId,
+          attachBaseUrl: options.relayAttachUrl,
+          hostStaticPublicKey,
+          hostStaticPqPublicKey,
+          grantProvider,
+          identityAdmitted,
+          takeOpenHostToken: (grant) => {
+            const opening = openingTokens.get(grant) ?? null;
+            openingTokens.delete(grant);
+            if (opening === null) return null;
+            const token = presentable(opening.own);
+            return token === null ? null : { token, current: opening.current };
+          },
+          hostToken: () => presentable(latest),
+          releasedSignOn: {
+            signIn: () => currentBearer()?.source ?? null,
+            mayPresentSignIn: options.opensReleasedWay,
+            recovery: options.auth,
+            hostTokenUnobtainable: () => false,
+            ownerSignInEligible: () => false,
+            heldTokenRefused: () => false,
+            forgetHeldRefusal: () => undefined,
+            hosts: processReleasedHosts,
+            opensReleasedWay: options.opensReleasedWay,
+            confirmRow: confirmRowWhileCurrent,
+          },
+          // The SAME read the grant provider above uses, now also reported to the
+          // host at the far end. The mint gate decides whether this client may
+          // reach the relay; this tells the host what the session it reaches may
+          // spend, which is a different question with a different consumer - the
+          // host's own background workers, which no client-side gate can reach.
+          cloudAuthorized: () => currentBearer() !== null && cloudAuthorized(),
+          showsNobodySignedIn: options.showsNobodySignedIn,
+          showsLocalRecordStalled: options.showsLocalRecordStalled === true,
+          takesOwnDeleteVerdict: options.takesOwnDeleteVerdict,
+          readsProfileRefusalCodes: options.readsProfileRefusalCodes,
+          ...hostTokenSessionAuth(
+            {
+              tokens: options.hostTokens,
+              hosts: processReleasedHosts,
+              currentUserId: () =>
+                currentBearer()?.source.identity.userId ?? null,
+              hostId: options.hostId,
+              signInRecovery: options.auth,
+              onState,
+              now: Date.now,
+            },
+            options.door,
+          ),
+          clock: options.clock,
+          rpcRegistry: options.rpcRegistry,
+          streamRegistry: options.streamRegistry,
+          webSocketFactory: options.webSocketFactory,
+          requestId: options.requestId,
+          evidence: options.evidence,
+          clientIdentity: options.clientIdentity,
+          windowLineageId: options.windowLineageId,
+          // The one production fill. Every client session gets the silence
+          // verdict; a composition that should not make silence claims (a
+          // host-to-host dialer) passes `null` at its own constructor.
+          livenessProbe: HOST_STATUS_LIVENESS_PROBE,
+        });
+        const stopRenewals = options.hostTokens.subscribe((change) => {
+          if (
+            change.userId === options.userId &&
+            change.hostId === options.hostId
+          ) {
+            // The era first: reading it can drop the person's tokens, and a token
+            // read before that would be stamped with the era that retired it.
+            const era = options.hostTokens.era(options.userId);
+            latest = {
+              token: options.hostTokens.current(options.userId, options.hostId),
+              era,
+            };
+            created.notifyBearerRotated();
+          }
+        });
+        // A team host ends a removed member's session with this fatal; the app
+        // turns the first report for a team into its one toast and one close of
+        // the team's tiles. Once per session: the session is shared by every
+        // consumer of this host, and closes once.
+        created.onClosed(() => {
+          sessionClosed = true;
+          stopRenewals();
+          if (
+            created.terminalFatal()?.code === TEAM_MEMBER_REMOVED_FATAL_CODE
+          ) {
+            reportTeamMemberRemovedClose(options.hostId);
+          }
+        });
+        return created;
+      },
+    );
+  } catch (error) {
+    if (error instanceof UnusableRemoteIdentityError) return null;
+    throw error;
+  }
 
   return {
     session,
@@ -817,6 +949,7 @@ function poolSessionIdentity(input: {
     hostId: input.hostId,
     userId: input.userId,
     hostPublicKey: "",
+    hostPqPublicKey: null,
     relayAttachUrl: input.poolUrl,
     authRecovery: input.authRecovery,
     authEpoch: input.authEpoch,

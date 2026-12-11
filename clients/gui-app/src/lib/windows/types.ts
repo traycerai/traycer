@@ -275,6 +275,7 @@ export type DesktopAuthSessionRefusalReason =
 
 export type DesktopAuthSessionSetResult =
   | { readonly outcome: "accepted"; readonly credentialVersion: number }
+  | { readonly outcome: "superseded" }
   | {
       readonly outcome: "refused";
       readonly reason: DesktopAuthSessionRefusalReason;

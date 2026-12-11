@@ -588,6 +588,7 @@ function buildRelaySession(peer: WirePeer): HostSession {
     showsNobodySignedIn: false,
     attachBaseUrl: "wss://relay.test/attach",
     hostStaticPublicKey: peer.hostStaticPublicKey,
+    hostStaticPqPublicKey: null,
     grantProvider: () =>
       Promise.resolve({
         kind: "ok" as const,

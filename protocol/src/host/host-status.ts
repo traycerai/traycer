@@ -265,6 +265,12 @@ export type HostListItem = {
   kind: HostRegistryKind;
   /** Host static key for the E2E Noise-NK handshake (consumed in S2). */
   publicKey: string;
+  /**
+   * With `?include=pqKey`: the host's X-Wing public key, base64, or `null`
+   * when it has none registered. Absent unless asked for, so a client that
+   * does not ask parses the row it always did.
+   */
+  pqPublicKey?: string | null;
   createdAt: string;
   status: HostStatusDTO;
   /**
@@ -428,6 +434,9 @@ export const hostListItemSchema: z.ZodType<HostListItem> = lazySchema(() =>
       platform: z.string().nullable(),
       kind: hostRegistryKindSchema,
       publicKey: z.string(),
+      // Behind `?include=pqKey`. No released inventory minor carries it: @1.2
+      // is frozen on `hostListItemSchemaV12` below.
+      pqPublicKey: z.string().nullable().optional(),
       createdAt: z.string(),
       status: hostStatusDtoSchema,
       // `.optional().nullable()` under `.strict()`: absent is the un-opted
@@ -460,7 +469,7 @@ export const hostListItemSchema: z.ZodType<HostListItem> = lazySchema(() =>
  * this parse, which is exactly what a released client's own frozen copy does.
  */
 export type HostListItemV10 = Omit<
-  HostListItem,
+  HostListItemV12,
   "sandboxState" | "sandboxFrozen" | "profile" | "owner" | "kind"
 > & { kind: HostRegistryKindV11 };
 
@@ -487,7 +496,7 @@ export const hostListItemSchemaV10: z.ZodType<HostListItemV10> = lazySchema(
  * FROZEN, a hand-copy for the same reason as {@link hostListItemSchemaV10}.
  * The serving host drops `machine` rows for a 1.1 subscriber.
  */
-export type HostListItemV11 = Omit<HostListItem, "kind"> & {
+export type HostListItemV11 = Omit<HostListItemV12, "kind"> & {
   kind: HostRegistryKindV11;
 };
 
@@ -499,6 +508,34 @@ export const hostListItemSchemaV11: z.ZodType<HostListItemV11> = lazySchema(
         displayName: z.string().nullable(),
         platform: z.string().nullable(),
         kind: hostRegistryKindSchemaV11,
+        publicKey: z.string(),
+        createdAt: z.string(),
+        status: hostStatusDtoSchema,
+        commandInterpreter: hostCommandInterpreterSchema.nullable().optional(),
+        sandboxState: hostSandboxStateSchema.nullable().optional(),
+        sandboxFrozen: z.boolean().nullable().optional(),
+        profile: hostProfileSchema.nullable().optional(),
+        owner: hostOwnerPrincipalSchema.optional(),
+        updatePolicy: hostUpdatePolicySchema,
+      })
+      .strict(),
+);
+
+/**
+ * A registry row as `host.hostInventory.subscribe@1.2` carries it: the live
+ * row before `pqPublicKey`. FROZEN, a hand-copy for the same reason as
+ * {@link hostListItemSchemaV10}.
+ */
+export type HostListItemV12 = Omit<HostListItem, "pqPublicKey">;
+
+export const hostListItemSchemaV12: z.ZodType<HostListItemV12> = lazySchema(
+  () =>
+    z
+      .object({
+        hostId: z.string(),
+        displayName: z.string().nullable(),
+        platform: z.string().nullable(),
+        kind: hostRegistryKindSchema,
         publicKey: z.string(),
         createdAt: z.string(),
         status: hostStatusDtoSchema,

@@ -1,3 +1,4 @@
+import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { describe, expect, it } from "vitest";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
@@ -74,6 +75,7 @@ describe("describeVersionSkew", () => {
 describe("hostAppVersionFromDirectoryEntry", () => {
   it("reads the remote status DTO appVersion before the base entry version", () => {
     const entry: RemoteHostDirectoryEntry = {
+      ...keylessDirectoryPq,
       hostId: "remote-1",
       label: "Remote",
       kind: "remote",
