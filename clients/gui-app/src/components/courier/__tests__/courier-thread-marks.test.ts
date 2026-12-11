@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vitest";
+import type { SlackUserMessage } from "@traycer/protocol/persistence/epic/schemas";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
-import { courierThreadMarks } from "@/components/courier/courier-thread-marks";
+import { courierClockLabel } from "@/components/courier/courier-time-label";
+import {
+  courierSegmentKey,
+  courierThreadMarks,
+  type CourierMarksContext,
+} from "@/components/courier/courier-thread-marks";
 import { stampOf } from "@/stores/chats/__tests__/request-test-support";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
-import type { MessageSegment } from "@/stores/composer/chat-store";
+import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
 
 const AT = new Date(2026, 11, 11, 9, 30).getTime();
 
@@ -77,5 +83,137 @@ describe("courierThreadMarks: the time under a run that ends on a card", () => {
     expect(
       cardTimeUnder({ ...notice, id: "shell-gate-unchecked:call-1" }),
     ).not.toBeNull();
+  });
+});
+
+/** Ten in the morning, local, on a fixed day. */
+const START = new Date(2026, 5, 10, 10, 0, 0, 0).getTime();
+const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
+
+const CONTEXT: CourierMarksContext = {
+  now: new Date(2026, 5, 10, 0, 0, 0, 0).getTime(),
+  unseen: null,
+  endCards: new Set(),
+  greetedAt: START,
+};
+
+function row(model: ChatMessage): TranscriptListRow {
+  return { kind: "hydrated", key: model.id, ordinal: 0, model, part: null };
+}
+
+function person(index: number, at: number): ChatMessage {
+  return makeMessageAt(index, "user", at);
+}
+
+function text(id: string): MessageSegment {
+  return { id, kind: "text", markdown: id, isStreaming: false };
+}
+
+function bot(
+  index: number,
+  at: number,
+  segments: ReadonlyArray<MessageSegment>,
+): ChatMessage {
+  return { ...makeMessageAt(index, "assistant", at), segments };
+}
+
+const SLACK: SlackUserMessage = {
+  kind: "slack",
+  content: { type: "doc", content: [] },
+  author: {
+    displayName: "A Slack user",
+    slackUserId: "U1",
+    traycerUserId: null,
+  },
+  ts: "1760000010.000100",
+  trigger: "mention",
+  followUp: false,
+  omitted: [],
+};
+
+describe("courierThreadMarks, the time on each bubble", () => {
+  it("gives every bot bubble and every person bubble its own time and clock label", () => {
+    const marks = courierThreadMarks(
+      [
+        row(person(0, START)),
+        row(bot(1, START + MINUTE, [text("a"), text("b")])),
+        row(person(2, START + 5 * MINUTE)),
+      ],
+      CONTEXT,
+    );
+
+    expect(marks.personBubbleTime.get("message-0")).toEqual({
+      at: START,
+      label: courierClockLabel(START),
+    });
+    expect(marks.personBubbleTime.get("message-2")).toEqual({
+      at: START + 5 * MINUTE,
+      label: courierClockLabel(START + 5 * MINUTE),
+    });
+    for (const id of ["a", "b"]) {
+      expect(
+        marks.botBubbleTime.get(courierSegmentKey("message-1", id)),
+      ).toEqual({
+        at: START + MINUTE,
+        label: courierClockLabel(START + MINUTE),
+      });
+    }
+    expect(marks.personBubbleTime.size).toBe(2);
+    expect(marks.botBubbleTime.size).toBe(2);
+  });
+
+  it("gives a Slack message and another agent's message no time", () => {
+    const slack: ChatMessage = { ...person(0, START), slackMessage: SLACK };
+    const fromAgent: ChatMessage = {
+      ...person(1, START + MINUTE),
+      agentSenderInfo: {
+        agentId: "agent-1",
+        senderTitle: "Review Agent",
+        expectReply: false,
+        responseId: null,
+      },
+    };
+    const marks = courierThreadMarks([row(slack), row(fromAgent)], CONTEXT);
+
+    expect(marks.personBubbleTime.size).toBe(0);
+  });
+
+  it("still puts the time of a run that ends on a card under that card, and none on a bubble's run", () => {
+    const card: MessageSegment = {
+      id: "card",
+      kind: "command",
+      command: "echo hi",
+      cwd: null,
+      exitCode: 0,
+      isStreaming: false,
+      endState: null,
+      stopped: false,
+      progress: null,
+      startedAt: 0,
+      backgroundTask: null,
+      parentId: null,
+    };
+    const marks = courierThreadMarks(
+      [
+        row(bot(0, START, [text("a"), card])),
+        row(person(1, START + 3 * MINUTE)),
+        row(bot(2, START + 4 * MINUTE, [text("b")])),
+      ],
+      CONTEXT,
+    );
+
+    expect([...marks.cardRunTime]).toEqual([
+      ["message-0", courierClockLabel(START)],
+    ]);
+  });
+
+  it("still opens a new day where the day changes", () => {
+    const marks = courierThreadMarks(
+      [row(person(0, START)), row(person(1, START + DAY))],
+      CONTEXT,
+    );
+
+    expect([...marks.dayBefore.keys()]).toEqual(["message-1"]);
   });
 });

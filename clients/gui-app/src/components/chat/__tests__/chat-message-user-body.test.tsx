@@ -30,6 +30,10 @@ import {
   type CourierChatScope,
 } from "@/components/courier/courier-chat-scope";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { CourierThreadContext } from "@/components/courier/courier-thread-context";
+import { courierClockLabel } from "@/components/courier/courier-time-label";
+import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
+import { LayoutOverrideContext } from "@/lib/layout-overrides";
 import type { TabNavigationIntent } from "@/lib/tab-navigation/intents";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
@@ -2839,6 +2843,124 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     expect(screen.queryByRole("button", { name: "More" })).toBeNull();
     expect(screen.queryByRole("menuitem")).toBeNull();
     expect(screen.queryByRole("button", { name: "Delete message" })).toBeNull();
+  });
+
+  describe("its time in the bubble", () => {
+    const SENT_AT = new Date(2026, 5, 10, 10, 30).getTime();
+    const MARKS: CourierThreadMarks = {
+      dayBefore: new Map(),
+      botBubbleTime: new Map(),
+      personBubbleTime: new Map([
+        ["message-1", { at: SENT_AT, label: courierClockLabel(SENT_AT) }],
+      ]),
+      runEnd: new Set(),
+      cardRunTime: new Map(),
+      unreadFrom: null,
+    };
+
+    function Stamped(props: {
+      readonly bubbles: boolean;
+      readonly hidden: boolean;
+      readonly message: ChatMessageModel;
+    }): ReactNode {
+      return (
+        <LayoutOverrideContext
+          value={
+            props.hidden ? { values: { timestamps: { shown: "hidden" } } } : {}
+          }
+        >
+          <CourierThreadContext value={MARKS}>
+            <Conversation bubbles={props.bubbles}>
+              <UserMessageBody actions={null} message={props.message} />
+            </Conversation>
+          </CourierThreadContext>
+        </LayoutOverrideContext>
+      );
+    }
+
+    it("is a <time> naming the instant, read after the message text", () => {
+      render(
+        <Stamped
+          bubbles
+          hidden={false}
+          message={plainUserMessage("Investigate this failure.")}
+        />,
+      );
+
+      const stamp = screen.getByTestId("courier-bubble-stamp");
+      const time = within(stamp).getByText(courierClockLabel(SENT_AT));
+      expect(time.tagName).toBe("TIME");
+      expect(time.getAttribute("datetime")).toBe(
+        new Date(SENT_AT).toISOString(),
+      );
+      const text = screen.getByText("Investigate this failure.");
+      expect(
+        text.compareDocumentPosition(stamp) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    });
+
+    it("reads Sending… in that same place, with no <time>, until the host accepts it", () => {
+      const sending = {
+        ...plainUserMessage("Investigate this failure."),
+        statusLabel: "Sending",
+      };
+      const { rerender } = render(
+        <Stamped bubbles hidden={false} message={sending} />,
+      );
+      const stamp = screen.getByTestId("courier-bubble-stamp");
+      expect(stamp.textContent).toBe("Sending…");
+      expect(stamp.querySelector("time")).toBeNull();
+
+      rerender(
+        <Stamped
+          bubbles
+          hidden={false}
+          message={plainUserMessage("Investigate this failure.")}
+        />,
+      );
+      expect(screen.getByTestId("courier-bubble-stamp")).toBe(stamp);
+      expect(stamp.querySelector("time")?.textContent).toBe(
+        courierClockLabel(SENT_AT),
+      );
+    });
+
+    it("is hidden by the Layout timestamps setting, which keeps Sending…", () => {
+      const { rerender } = render(
+        <Stamped
+          bubbles
+          hidden
+          message={plainUserMessage("Investigate this failure.")}
+        />,
+      );
+      expect(screen.queryByTestId("courier-bubble-stamp")).toBeNull();
+      expect(document.querySelector("time")).toBeNull();
+
+      rerender(
+        <Stamped
+          bubbles
+          hidden
+          message={{
+            ...plainUserMessage("Investigate this failure."),
+            statusLabel: "Sending",
+          }}
+        />,
+      );
+      expect(screen.getByTestId("courier-bubble-stamp").textContent).toBe(
+        "Sending…",
+      );
+    });
+
+    it("is drawn in no stamp in the Detailed view", () => {
+      render(
+        <Stamped
+          bubbles={false}
+          hidden={false}
+          message={plainUserMessage("Investigate this failure.")}
+        />,
+      );
+
+      expect(screen.queryByTestId("courier-bubble-stamp")).toBeNull();
+    });
   });
 
   it("copies the person's text from the Copy text button, and the status reads Copied once the write lands", async () => {
