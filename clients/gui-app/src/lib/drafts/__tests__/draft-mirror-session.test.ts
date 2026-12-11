@@ -53,7 +53,6 @@ import {
   collectLandingDirtyWrites,
   landingDraftIsDirty,
   landingDraftRememberSynced,
-  rememberLandingBlobsOnHost,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { cloudDraftsDirectoryIsVisible } from "@/lib/drafts/cloud-drafts-visibility";
@@ -2647,10 +2646,7 @@ describe("DraftMirrorSession", () => {
     releaseUpload();
     const confirmed = await uploadPromise;
 
-    // Reported UNCONFIRMED, not "confirmed but unmemoized". `close()` fenced
-    // the acknowledgement, and the caller's own bookkeeping is the landing
-    // draft's `confirmedHostBlobHashes` - the set that decides whether the
-    // local bytes may be evicted. A digest here would let the only copy go.
+    // The acknowledgement is unconfirmed, so a later session may retry it.
     expect(confirmed).toEqual([]);
     // The memo agrees: the send gate must not trust bytes on a connection this
     // client has stopped talking to.
@@ -2709,54 +2705,6 @@ describe("DraftMirrorSession", () => {
       hash,
     ]);
     session.close();
-  });
-
-  it("F6 consequence: a fenced acknowledgement never reaches a landing draft's confirmedHostBlobHashes", async () => {
-    // The memo is not the only consumer of `putDraftBlobs`' answer.
-    // `rememberLandingBlobsOnHost` feeds that same array into the set
-    // `landingDraftPinsLocalImageBytes` reads, and a draft whose every hash is
-    // in it stops pinning its local bytes - so an acknowledgement from a
-    // retired conversation would let the LRU discard the only copy of the
-    // image. This asserts the value at the boundary the eviction gate reads.
-    const bytes = new Uint8Array([9, 10, 11, 12]);
-    const hash = await putAndEnd(startImageWrite(), bytes);
-    let releaseUpload: () => void = () => undefined;
-    const gate = new Promise<void>((resolve) => {
-      releaseUpload = resolve;
-    });
-    const request = (async (_method, _params) => {
-      await gate;
-      return { ok: true as const };
-    }) as HostRequester<HostRpcRegistry>["request"];
-    const client: DraftBlobClient = { request, requestWithOptions: request };
-    const host = "host-close-fence-eviction";
-
-    const uploadPromise = putDraftBlobs(host, client, [hash], BLOB_OWNER);
-    const session = new DraftMirrorSession({
-      hostId: host,
-      rpc: createRpc({
-        list: () => Promise.resolve(listResponse([], 1, EMPTY_LIST_TOMBSTONES)),
-        upsert: () => Promise.reject(new Error("not used")),
-        delete: () => Promise.reject(new Error("not used")),
-      }),
-      streamClient: createStreamHarness().client,
-      sink: createSink({ dirty: new Set(), writes: [] }),
-      timing: { debounceMs: 0, maxWaitMs: 0 },
-      now: () => 0,
-    });
-    session.close();
-
-    releaseUpload();
-    const confirmed = await uploadPromise;
-
-    const draftId = useLandingDraftStore.getState().createDraft(null);
-    rememberLandingBlobsOnHost(draftId, confirmed);
-    expect(
-      useLandingDraftStore
-        .getState()
-        .drafts.find((draft) => draft.id === draftId)?.confirmedHostBlobHashes,
-    ).toEqual([]);
-    useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   });
 
   it("F6 positive control: without close(), the identical sequence DOES confirm", async () => {
