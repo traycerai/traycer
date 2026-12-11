@@ -15,7 +15,7 @@ import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/
 import { FallbackSettingsPanel } from "@/components/settings/panels/fallback-settings-panel";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
-import { hostEnvironmentBindingQueryKey } from "@/hooks/bots/use-host-environment-bindings-query";
+import { hostEnvironmentBindingQueryKey } from "@/hooks/environment/use-host-environment-bindings-query";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
   configurationItem,

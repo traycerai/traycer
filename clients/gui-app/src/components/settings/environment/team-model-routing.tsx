@@ -67,9 +67,9 @@ import { TeamViewingHostReadContext } from "@/components/settings/host-scope/tea
 import {
   useEnvironmentHostReadQuery,
   type EnvironmentHostRead,
-} from "@/hooks/bots/use-environment-host-read-query";
+} from "@/hooks/environment/use-environment-host-read-query";
 import { useEnvironmentStatusQuery } from "@/hooks/environment/use-environment-status-lifecycle";
-import { hostEnvironmentBindingQueryKey } from "@/hooks/bots/use-host-environment-bindings-query";
+import { hostEnvironmentBindingQueryKey } from "@/hooks/environment/use-host-environment-bindings-query";
 import { useConfigurationHostListQuery } from "@/hooks/environment/use-configuration-host-list-query";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
