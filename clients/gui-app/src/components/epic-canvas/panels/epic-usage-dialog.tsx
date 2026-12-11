@@ -358,21 +358,7 @@ function EpicUsageContentBody(
             loading={props.reportLoading}
             model={props.query.isError ? null : (props.query.data ?? null)}
             canSelect={props.onOverview !== null}
-            {...(props.taskData === null
-              ? {}
-              : {
-                  taskRows:
-                    props.taskData.membershipResolved &&
-                    props.taskData.listAvailable
-                      ? props.taskData.taskRows
-                      : null,
-                  taskHosts: props.taskData.hosts,
-                  sandboxRows:
-                    props.taskData.membershipResolved &&
-                    props.taskData.listAvailable
-                      ? props.taskData.rows
-                      : undefined,
-                })}
+            {...taskSandboxOverviewRows(props.taskData)}
           />
           <EpicUsageDialogBody
             hostId={props.hostId}
@@ -402,6 +388,20 @@ function EpicUsageContentBody(
       )}
     </div>
   );
+}
+
+function taskSandboxOverviewRows(taskData: TaskSandboxRows | null): {
+  readonly taskRows?: readonly SandboxSummary[] | null;
+  readonly taskHosts?: TaskSandboxRows["hosts"];
+  readonly sandboxRows?: readonly SandboxSummary[];
+} {
+  if (taskData === null) return {};
+  const listKnown = taskData.membershipResolved && taskData.listAvailable;
+  return {
+    taskRows: listKnown ? taskData.taskRows : null,
+    taskHosts: taskData.hosts,
+    sandboxRows: listKnown ? taskData.rows : undefined,
+  };
 }
 
 function selectedLifetimeAwake(
