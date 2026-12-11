@@ -522,6 +522,23 @@ function acceptPqKey(
   return heldPqKeys.get(identity)?.pqPublicKey === pqPublicKey;
 }
 
+/**
+ * Whether a row admitted earlier still agrees with this process's pins, with
+ * no effect on them: its host and S are neither fenced nor refused, and it
+ * carries exactly the K held for them, or none where none is held.
+ */
+export function isHostKeyRowAdmitted(
+  hostId: string,
+  publicKey: string,
+  pqPublicKey: string | null,
+): boolean {
+  const identity = identityKey(hostId, publicKey);
+  if (conflictingPqKeys.has(identity) || rejectedStaticKeys.has(identity))
+    return false;
+  const held = heldPqKeys.get(identity)?.pqPublicKey;
+  return held === undefined || held === pqPublicKey;
+}
+
 /** The first durable comparison, shared by all dials for this identity. */
 export function firstHostPqRead(
   hostId: string,
@@ -649,6 +666,10 @@ export async function applyHostKeyPinsGuarded(
         finishFirstRead();
         continue;
       }
+      if (conflictingPqKeys.has(identity)) {
+        finishFirstRead();
+        continue;
+      }
       if (classical === null) {
         if (!isCurrent()) {
           finishFirstRead();
@@ -751,8 +772,16 @@ export async function applyHostKeyPinsGuarded(
     }
     admitted.push({ ...host, pqPublicKey: held });
   }
+  // A row admitted early in this answer can be overtaken by a fence or a K
+  // learned while a later row's store reads were pending.
   return {
-    hosts: admitted,
+    hosts: admitted.filter((host) =>
+      isHostKeyRowAdmitted(
+        host.hostId,
+        host.publicKey,
+        host.pqPublicKey ?? null,
+      ),
+    ),
     notify: () => {
       if (!isCurrent()) return;
       for (const notice of notices) notice();

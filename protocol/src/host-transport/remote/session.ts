@@ -318,6 +318,12 @@ type ConnectionLossProvenance = "host-transport-plane" | "not-host-evidence";
  */
 type WaitArmedBy = "admitted-loss" | "failed-dial";
 
+/** An attach the owner's {@link RemoteSessionOptions.identityAdmitted} refused. */
+const IDENTITY_WITHHELD: AttachGrantWithheld = {
+  kind: "withheld",
+  detail: "host identity unavailable",
+};
+
 /**
  * Whether a host-sent session FATAL is evidence about the HOST's transport
  * plane, or about the credential plane standing between us and it.
@@ -630,9 +636,11 @@ export interface RemoteSessionOptions<
   readonly hasObserver?: () => boolean;
   /**
    * The owner's check that this session's host identity may still be dialed,
-   * asked again between building the handshake's first message and opening
-   * the socket: `false` withholds that attach, as a grant source's own
-   * refusal does. Absent where nothing can retire the identity mid-dial.
+   * asked again just before each wire effect a grant buys: a new leg's socket
+   * (after the handshake's first message is built), a relink's socket, and a
+   * re-auth's grant. `false` withholds that attach, as a grant source's own
+   * refusal does, and a re-auth sends nothing. Absent where nothing can
+   * retire the identity mid-dial.
    */
   readonly identityAdmitted?: () => boolean;
   /** Mints a fresh single-use `role:"client"` attach grant per attach + reauth. */
@@ -2989,7 +2997,12 @@ export class RemoteSession<
     const dial = this.dial;
     const relinking = this.connection;
     if (relinking?.relinking === true && dial.kind === "relay") {
-      this.beginClaimDial(relinking, dial.grantProvider, dial.attachBaseUrl);
+      this.beginClaimDial(
+        relinking,
+        dial.grantProvider,
+        dial.attachBaseUrl,
+        dial.identityAdmitted,
+      );
       return;
     }
     const generation = ++this.connectGeneration;
@@ -3038,10 +3051,7 @@ export class RemoteSession<
     }
     if (!dial.identityAdmitted()) {
       noise.wipe();
-      this.onGrantNotIssued(generation, {
-        kind: "withheld",
-        detail: "host identity unavailable",
-      });
+      this.onGrantNotIssued(generation, IDENTITY_WITHHELD);
       return;
     }
 
@@ -3189,6 +3199,7 @@ export class RemoteSession<
     connection: ActiveConnection,
     grantProvider: AttemptGrantProvider,
     attachBaseUrl: string,
+    identityAdmitted: () => boolean,
   ): void {
     const { generation } = connection;
     connection.relinkDials += 1;
@@ -3211,6 +3222,11 @@ export class RemoteSession<
         leg: "admitted",
       });
       if (!ownsSession()) {
+        return;
+      }
+      if (provision.kind === "ok" && !identityAdmitted()) {
+        connection.activeClaimDial = null;
+        this.onGrantNotIssued(generation, IDENTITY_WITHHELD);
         return;
       }
       if (provision.kind === "ok") {
@@ -7347,7 +7363,8 @@ export class RemoteSession<
     if (!legCurrent()) {
       return;
     }
-    if (provision.kind === "ok") {
+    // A grant minted for an identity retired meanwhile is not sent.
+    if (provision.kind === "ok" && dial.identityAdmitted()) {
       connection.socket.sendReauth(provision.grant.grant);
     }
     // Re-arm regardless. A failed mint (`unavailable`) retries at the next
