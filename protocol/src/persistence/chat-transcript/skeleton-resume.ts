@@ -142,6 +142,9 @@ function canonicalUsage(usage: TokenUsage): readonly unknown[] {
   return Object.values(fields);
 }
 
+/** A field {@link canonicalEntry} lists for its guard but encodes on its own terms. */
+const OMITTED_FROM_DIGEST: unique symbol = Symbol("omitted from digest");
+
 /**
  * One entry as the digest sees it: every field, in a fixed order, and nothing
  * that depends on how the object was built. A field-list rather than a
@@ -159,9 +162,18 @@ function canonicalEntry(entry: RowSkeletonEntry): string {
       bodyDigest: entry.bodyDigest,
       preview: entry.preview ?? null,
       sentByAgent: entry.sentByAgent ?? null,
+      // Encoded only when present, at the end: an entry without it digests
+      // exactly as it did before the flag existed, so a reader that does not
+      // know it (and strips it) still agrees on every other row.
+      personReaction: OMITTED_FROM_DIGEST,
       usage: entry.usage === undefined ? null : canonicalUsage(entry.usage),
     };
-  return JSON.stringify(Object.values(fields));
+  const values = Object.values(fields).filter(
+    (value) => value !== OMITTED_FROM_DIGEST,
+  );
+  return JSON.stringify(
+    entry.personReaction === true ? [...values, "personReaction"] : values,
+  );
 }
 
 /**

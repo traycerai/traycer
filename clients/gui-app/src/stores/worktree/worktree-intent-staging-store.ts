@@ -583,16 +583,10 @@ interface WorktreeIntentStagingStore {
    */
   readonly releaseRepointedLandingDraft: (
     key: Extract<WorktreeStagingKey, { surface: "landing" }>,
-    nextHostId: string | null,
     onCleared: () => void,
   ) => void;
   /** Consume every host's copy of a slot for an ended session. */
   readonly clearForAllHosts: (key: WorktreeStagingKey) => void;
-  /**
-   * The landing drafts a clear emptied: each one's slots go on every host,
-   * from main's record too, even where this window's copy holds none of them
-   * yet (a write whose notice has not reached it).
-   */
   /**
    * Drops staged entries that reference just-removed worktrees across every
    * staging slot BELONGING TO `hostId`. Staged picks are deliberately never
@@ -1498,29 +1492,6 @@ export const useWorktreeIntentStagingStore =
         api.subscribe(() => {
           windowSlotsOwner = api.persist.getOptions().name;
         });
-        const releaseObserved = (slot: string, onCleared: () => void): void => {
-          const state = get();
-          const expected = state.intentByKey[slot];
-          if (expected === undefined) return;
-          // A slot only this window keeps is its own to clear.
-          const persistable = isPersistableStagingKey(slot);
-          const changed = stageOperation(
-            {
-              kind: "staging-release-observed",
-              slot,
-              expected,
-              expectedConsumeId: null,
-            },
-            (current) => clearStagingSlots(current, [slot]),
-            persistable
-              ? (result) => {
-                  if (result.outcome === "applied") onCleared();
-                }
-              : null,
-          );
-          if (changed && !persistable) onCleared();
-        };
-
         return {
           intentByKey: {},
           consumeIdBySlot: {},
@@ -1731,26 +1702,22 @@ export const useWorktreeIntentStagingStore =
             // The revision moves even for an empty slot: the clear records the consume.
             if (!changed) set((state) => clearStagingSlots(state, [slot]));
           },
-          releaseRepointedLandingDraft: (key, nextHostId, onCleared) => {
-            if (key.draftId === null) {
-              releaseObserved(worktreeStagingKeyString(key), onCleared);
-              return;
-            }
-            const retained = worktreeStagingKeyString({
-              ...key,
-              hostId: nextHostId,
-            });
-            const identity = hostAgnosticStagingId(retained);
-            let narrated = false;
-            for (const slot of Object.keys(get().intentByKey)) {
-              if (slot === retained || hostAgnosticStagingId(slot) !== identity)
-                continue;
-              releaseObserved(slot, () => {
-                if (narrated) return;
-                narrated = true;
-                onCleared();
-              });
-            }
+          releaseRepointedLandingDraft: (key, onCleared) => {
+            const slot = worktreeStagingKeyString(key);
+            const expected = get().intentByKey[slot];
+            if (expected === undefined) return;
+            stageOperation(
+              {
+                kind: "staging-release-observed",
+                slot,
+                expected,
+                expectedConsumeId: null,
+              },
+              (current) => clearStagingSlots(current, [slot]),
+              (result) => {
+                if (result.outcome === "applied") onCleared();
+              },
+            );
           },
           consumeForDispatch: (key, clientActionId) => {
             const slot = worktreeStagingKeyString(key);

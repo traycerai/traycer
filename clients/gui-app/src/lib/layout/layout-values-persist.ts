@@ -88,7 +88,10 @@ function resolveOverrides(
     access: accessPatch(stored.access),
     model: modelPatch(stored.model),
     mic: shownPatch(stored.mic),
+    railBots: railPatch(stored.railBots),
     railAgents: railPatch(stored.railAgents),
+    railThreads: railPatch(stored.railThreads),
+    railSkills: railPatch(stored.railSkills),
     railTerminals: railPatch(stored.railTerminals),
     railBrowsers: railPatch(stored.railBrowsers),
     railSimulators: autoRailPatch(stored.railSimulators),
@@ -278,9 +281,8 @@ function contextUsagePatch(value: unknown): Partial<ContextUsageValues> {
     // An empty selection is not a state the pinned strip has - it would draw
     // an empty row - so it resolves to no override at all.
     ...(pinnedFields.length === 0 ? {} : { pinnedFields }),
-    ...(stored.compactButton === "shown" || stored.compactButton === "hidden"
-      ? { compactButton: stored.compactButton }
-      : {}),
+    // A `compactButton` an earlier build stored is not read: the button is
+    // gone, and a key this table does not name costs nothing (see above).
   };
 }
 

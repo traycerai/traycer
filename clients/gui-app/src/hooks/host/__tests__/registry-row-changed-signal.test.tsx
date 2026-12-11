@@ -1,3 +1,4 @@
+import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -111,6 +112,7 @@ const BOOTING_LATE_HOST: HostDirectoryEntry = {
  */
 const ROTATING_HOST_ID = "rotating-host";
 const rotatingHost = (publicKey: string): RemoteHostDirectoryEntry => ({
+  ...keylessDirectoryPq,
   hostId: ROTATING_HOST_ID,
   label: "Rotating Host",
   kind: "remote",

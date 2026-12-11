@@ -478,30 +478,6 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
     );
   };
 
-  readonly moveBoardOrder = (
-    boardPath: string,
-    beforePath: string | null,
-  ): void => {
-    if (!this.canMutate()) return;
-    const old = this.state.layout.order;
-    if (!old.includes(boardPath) || boardPath === beforePath) return;
-    const ids = old.filter((key) => key !== boardPath);
-    const index = beforePath === null ? ids.length : ids.indexOf(beforePath);
-    if (index < 0) return;
-    ids.splice(index, 0, boardPath);
-    if (ids.length === old.length && ids.every((id, i) => id === old[i])) {
-      return;
-    }
-    this.sendMutation(
-      {
-        kind: "reorderBoards",
-        hasBinaryPayload: false,
-        orderedBoardPaths: ids,
-      },
-      false,
-    );
-  };
-
   readonly addNote = (noteId: string, note: CanvasNote): void => {
     this.sendMutation(
       {

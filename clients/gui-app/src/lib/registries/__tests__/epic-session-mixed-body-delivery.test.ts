@@ -77,7 +77,7 @@ it("delivers mixed source cuts from the real worker after regrant", async () => 
   assertTestFixture(worker, "expected source worker");
 
   const heldA = vi.fn();
-  const releaseA = worker.holdNextMainFrame((frame) => {
+  const releaseA = worker.holdMainFramesFrom((frame) => {
     if (typeof frame !== "object" || frame === null || !("call" in frame))
       return false;
     const call = frame.call;

@@ -1,5 +1,5 @@
 import {
-  type HostNotificationCloudEntryV29,
+  type HostNotificationCloudEntryV210,
   type HostNotificationOutcome,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import { NOTIFICATION_EVENT_TYPES } from "@traycer/protocol/notifications/notification-entry";
@@ -40,7 +40,7 @@ export interface HostNotificationPresentation {
  * generic copy instead of throwing or exposing untrusted raw error text.
  */
 export function formatHostNotificationPresentation(
-  entry: HostNotificationCloudEntryV29,
+  entry: HostNotificationCloudEntryV210,
 ): HostNotificationPresentation {
   const known = parseKnownHostNotificationPayloadForKind(
     entry.kind,
@@ -90,6 +90,11 @@ export function formatHostNotificationPresentation(
       return {
         title,
         body: `${agentContext} • ${resolvableRequestStatus(entry.resolvedAt, "Feedback draft to review", "Feedback draft reviewed")}`,
+      };
+    case "request.opened":
+      return {
+        title,
+        body: `${agentContext} • ${agentRequestStatus(entry.resolvedAt, known)}`,
       };
     case "host.operation.finished":
       return hostOperationFinishedPresentation(
@@ -820,6 +825,7 @@ export function hostOperationKnownCopy(
     case "approval":
     case "interview":
     case "feedback_draft":
+    case "agent_request":
     case "workspace_operation_failed":
     // The browser park row's copy is composed above from the entry itself, not
     // from the payload arm: `reason` is the body's context, never a title.
@@ -900,6 +906,32 @@ function resolvableRequestStatus(
   return resolvedAt === null ? waitingLabel : resolvedLabel;
 }
 
+function agentRequestStatus(
+  resolvedAt: number | null,
+  known: HostNotificationKnownPayload | null,
+): string {
+  const kind = known?.kind === "agent_request" ? known.requestKind : "input";
+  if (kind === "permission") {
+    return resolvableRequestStatus(
+      resolvedAt,
+      "Approval requested",
+      "Approval resolved",
+    );
+  }
+  if (kind === "secret") {
+    return resolvableRequestStatus(
+      resolvedAt,
+      "Secret requested",
+      "Secret decided",
+    );
+  }
+  return resolvableRequestStatus(
+    resolvedAt,
+    "Question waiting",
+    "Question resolved",
+  );
+}
+
 function knownPresentationContext(known: HostNotificationKnownPayload | null) {
   const agentName =
     known === null ? null : nonEmptyTitle(knownAgentName(known));
@@ -934,6 +966,7 @@ function knownTaskTitle(payload: HostNotificationKnownPayload): string | null {
     case "approval":
     case "interview":
     case "feedback_draft":
+    case "agent_request":
     case "workspace_operation_failed":
       return payload.taskTitle;
     case "worktree_deletion":
@@ -982,6 +1015,7 @@ function knownAgentName(payload: HostNotificationKnownPayload): string | null {
     case "approval":
     case "interview":
     case "feedback_draft":
+    case "agent_request":
     case "workspace_operation_failed":
     case "worktree_deletion":
     case "worktree_auto_cleanup":
@@ -1024,6 +1058,7 @@ function knownChatTitle(payload: HostNotificationKnownPayload): string | null {
     case "approval":
     case "interview":
     case "feedback_draft":
+    case "agent_request":
     case "workspace_operation_failed":
       return payload.chatTitle;
     case "chat":
@@ -1079,6 +1114,7 @@ function knownStoppedReason(
     case "approval":
     case "interview":
     case "feedback_draft":
+    case "agent_request":
     case "workspace_operation_failed":
     case "worktree_deletion":
     case "worktree_auto_cleanup":
@@ -1129,6 +1165,7 @@ function knownProviderId(
     case "approval":
     case "interview":
     case "feedback_draft":
+    case "agent_request":
     case "workspace_operation_failed":
     case "worktree_deletion":
     case "worktree_auto_cleanup":
@@ -1198,6 +1235,7 @@ function knownUnverified(payload: HostNotificationKnownPayload): boolean {
     case "approval":
     case "interview":
     case "feedback_draft":
+    case "agent_request":
     case "workspace_operation_failed":
     case "worktree_deletion":
     case "worktree_auto_cleanup":
@@ -1250,6 +1288,7 @@ function knownAgentStoppedPending(
     case "approval":
     case "interview":
     case "feedback_draft":
+    case "agent_request":
     case "workspace_operation_failed":
     case "worktree_deletion":
     case "worktree_auto_cleanup":

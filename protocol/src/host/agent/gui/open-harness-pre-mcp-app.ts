@@ -2,13 +2,13 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
-  approvalBlockSchema,
+  approvalBlockSchemaPreRequest,
   artifactOperationBlockSchemaPreHtml,
   autonomousResumeBlockSchemaPreConversationMessage,
   commandBlockSchema,
   compactionBlockSchemaPreNotApplied,
   errorBlockSchema,
-  fileChangeBlockSchema,
+  fileChangeBlockSchemaPreRequest,
   interviewBlockSchema,
   reasoningBlockSchema,
   subAgentBlockSchema,
@@ -29,10 +29,10 @@ const openContentBlockSchemaPreMcpApp = lazySchema(() =>
     openTextBlockSchema,
     reasoningBlockSchema,
     toolCallBlockSchemaPreMcpApp,
-    fileChangeBlockSchema,
+    fileChangeBlockSchemaPreRequest,
     commandBlockSchema,
     subAgentBlockSchema,
-    approvalBlockSchema,
+    approvalBlockSchemaPreRequest,
     todoBlockSchema,
     openPlanBlockSchema,
     errorBlockSchema,

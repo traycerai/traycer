@@ -4,6 +4,7 @@ import {
   type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
+import { writeKeyForVariables } from "@/lib/host/write-retry-keys";
 import { useCallback, useMemo } from "react";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -663,6 +664,7 @@ export function useEpicBatchDelete(): UseMutationResult<
           ? null
           : resolveNamedHostClient(binding, route.hostId);
     }
+    const retryKey = crypto.randomUUID();
     return dispatchHostMutation<
       HostRpcRegistry,
       "epic.batchDelete",
@@ -677,6 +679,7 @@ export function useEpicBatchDelete(): UseMutationResult<
             route,
             client?.getRequestContextUserId() ?? null,
           ),
+        idempotencyKey: () => retryKey,
         resolveResponse: (response) => {
           const refused = epicDeleteRefusedResults.get(variables) ?? [];
           const results =
@@ -1258,6 +1261,7 @@ export function useEpicDiscardCreatedIfEmpty(): (
     client: clientFor,
     method: "epic.batchDelete",
     mapVariables: (variables) => ({ ids: [variables.epicId] }),
+    idempotencyKey: writeKeyForVariables,
     options: {
       mutationKey: epicMutationKeys.discardCreated(),
       onMutate: () => ({

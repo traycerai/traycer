@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type ActivateResult,
   type HostLeaseSnapshot,
@@ -6,6 +6,7 @@ import {
   type SelectionAttachResult,
   type SelectionAuthorityClient,
   type SelectionChange,
+  type SelectionDialEvidence,
   type SelectionEvidenceReport,
   type SelectionReattachRequired,
   type SelectionRevisioned,
@@ -300,6 +301,16 @@ describe("SelectionEvidenceKernel - host absence ended", () => {
 });
 
 describe("SelectionEvidenceKernel - the window's sleep is not host evidence", () => {
+  // The kernel's settle timer is a global setTimeout, so these tests use
+  // vitest's fake timers; `clock` is only what `now()` reads. A test moves
+  // them together: set `clock.now`, then `vi.advanceTimersByTime`.
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   async function startedKernel(): Promise<{
     readonly client: FakeAuthorityClient;
     readonly kernel: SelectionEvidenceKernel;
@@ -317,17 +328,24 @@ describe("SelectionEvidenceKernel - the window's sleep is not host evidence", ()
     return { client, kernel, clock };
   }
 
-  function dialOutcomes(
-    client: FakeAuthorityClient,
-  ): Array<{ readonly attemptId: string; readonly outcome: string }> {
-    return client.reportEvidenceCalls.flatMap((report) =>
-      report.kind === "dial"
-        ? [{ attemptId: report.attemptId, outcome: report.outcome }]
-        : [],
-    );
+  function dial(
+    attemptId: string,
+    outcome: "timeout" | "indeterminate" | "confirmed-refusal",
+    at: number,
+    absentParkId: string | null,
+  ): SelectionDialEvidence {
+    return {
+      kind: "dial",
+      hostId: "H",
+      attemptId,
+      outcome,
+      absentParkId,
+      transportKind: "remote-relay",
+      at,
+    };
   }
 
-  it("holds a loss seen while asleep until the wake, and no failure while asleep counts", async () => {
+  it("holds a loss seen while asleep through the wake, and no failure while asleep counts", async () => {
     const { client, kernel, clock } = await startedKernel();
     kernel.sessionEstablished("H", "s1", "remote-relay", undefined);
     clock.now = 10;
@@ -340,50 +358,119 @@ describe("SelectionEvidenceKernel - the window's sleep is not host evidence", ()
     kernel.reportDialTimeout("H", "a2", "remote-relay");
     kernel.reportDialHostAbsent("H", "a3", "park-1", "remote-relay");
     expect(client.reportEvidenceCalls).toEqual([
-      {
-        kind: "dial",
-        hostId: "H",
-        attemptId: "s1-lost",
-        outcome: "indeterminate",
-        absentParkId: null,
-        transportKind: "remote-relay",
-        at: 100,
-      },
-      {
-        kind: "dial",
-        hostId: "H",
-        attemptId: "a2",
-        outcome: "indeterminate",
-        absentParkId: null,
-        transportKind: "remote-relay",
-        at: 100,
-      },
-      {
-        kind: "dial",
-        hostId: "H",
-        attemptId: "a3",
-        outcome: "indeterminate",
-        absentParkId: null,
-        transportKind: "remote-relay",
-        at: 100,
-      },
+      dial("s1-lost", "indeterminate", 100, null),
+      dial("a2", "indeterminate", 100, null),
+      dial("a3", "indeterminate", 100, null),
     ]);
 
+    client.reportEvidenceCalls.length = 0;
     clock.now = 200;
     kernel.noteResumed();
-    expect(client.reportEvidenceCalls.slice(3)).toEqual([
+    expect(client.reportEvidenceCalls).toEqual([]);
+
+    clock.now = 20_200;
+    vi.advanceTimersByTime(20_000);
+    expect(client.reportEvidenceCalls).toEqual([
       {
         kind: "session",
         hostId: "H",
         sessionId: "s1",
         transition: "lost",
         transportKind: "remote-relay",
-        at: 200,
+        at: 20_200,
       },
     ]);
   });
 
-  it("after the wake, the failure that follows losing a session from before the sleep is inert, and the next one counts", async () => {
+  it("holds absences after the wake until the host answers, then reports them inert", async () => {
+    const { client, kernel, clock } = await startedKernel();
+    kernel.sessionEstablished("H", "s1", "remote-relay", undefined);
+    kernel.noteSuspended();
+    clock.now = 100;
+    kernel.noteResumed();
+    client.reportEvidenceCalls.length = 0;
+
+    kernel.reportDialHostAbsent("H", "a1", "park-1", "remote-relay");
+    kernel.reportDialHostAbsent("H", "a2", "park-2", "remote-relay");
+    kernel.reportDialHostAbsent("H", "a3", "park-3", "remote-relay");
+    expect(client.reportEvidenceCalls).toEqual([]);
+
+    clock.now = 5_000;
+    kernel.sessionEstablished("H", "s2", "remote-relay", undefined);
+    expect(client.reportEvidenceCalls).toEqual([
+      {
+        kind: "session",
+        hostId: "H",
+        sessionId: "s2",
+        transition: "established",
+        transportKind: "remote-relay",
+        at: 5_000,
+      },
+      dial("a1", "indeterminate", 5_000, null),
+      dial("a2", "indeterminate", 5_000, null),
+      dial("a3", "indeterminate", 5_000, null),
+    ]);
+
+    // The host answered, so nothing is left for the timer to release.
+    client.reportEvidenceCalls.length = 0;
+    vi.advanceTimersByTime(60_000);
+    expect(client.reportEvidenceCalls).toEqual([]);
+  });
+
+  it("releases what it holds, in order, when the settle ends without an answer", async () => {
+    const { client, kernel, clock } = await startedKernel();
+    kernel.sessionEstablished("H", "s1", "remote-relay", undefined);
+    kernel.noteSuspended();
+    clock.now = 100;
+    kernel.noteResumed();
+    client.reportEvidenceCalls.length = 0;
+
+    clock.now = 1_100;
+    kernel.reportDialHostAbsent("H", "a1", "park-1", "remote-relay");
+    clock.now = 3_100;
+    kernel.reportDialHostAbsent("H", "a2", "park-2", "remote-relay");
+    clock.now = 7_100;
+    kernel.reportDialHostAbsent("H", "a3", "park-3", "remote-relay");
+    // The end of a held absence waits behind it.
+    kernel.reportHostAbsenceEnded("H", "park-1", "remote-relay");
+
+    vi.advanceTimersByTime(19_999);
+    expect(client.reportEvidenceCalls).toEqual([]);
+
+    clock.now = 20_100;
+    vi.advanceTimersByTime(1);
+    expect(client.reportEvidenceCalls).toEqual([
+      dial("a1", "confirmed-refusal", 20_100, "park-1"),
+      dial("a2", "confirmed-refusal", 20_100, "park-2"),
+      dial("a3", "confirmed-refusal", 20_100, "park-3"),
+      {
+        kind: "host-absence-ended",
+        hostId: "H",
+        parkId: "park-1",
+        transportKind: "remote-relay",
+        at: 20_100,
+      },
+    ]);
+  });
+
+  it("drops what a wake settle holds when the client rotates to another account, so its end reports nothing to the next", async () => {
+    const { client, kernel, clock } = await startedKernel();
+    kernel.sessionEstablished("H", "s1", "remote-relay", undefined);
+    kernel.noteSuspended();
+    clock.now = 100;
+    kernel.noteResumed();
+    clock.now = 1_100;
+    kernel.reportDialHostAbsent("H", "a1", "park-1", "remote-relay");
+    client.reportEvidenceCalls.length = 0;
+
+    client.emitReattach({ revision: 10 });
+    clock.now = 20_100;
+    vi.advanceTimersByTime(20_000);
+
+    expect(client.reportEvidenceCalls).toEqual([]);
+  });
+
+  it("reports a pool's new session before the loss of the one it had before the sleep", async () => {
     const { client, kernel, clock } = await startedKernel();
     kernel.sessionEstablished("H", "s1", "remote-relay", undefined);
     clock.now = 10;
@@ -395,34 +482,82 @@ describe("SelectionEvidenceKernel - the window's sleep is not host evidence", ()
     // The transport retracts the session before it reports the refusal.
     kernel.sessionLost("H", "s1", "remote-relay");
     kernel.reportDialRefusal("H", "s1-lost", "remote-relay");
-    kernel.reportDialRefusal("H", "a2", "remote-relay");
+    expect(client.reportEvidenceCalls).toEqual([]);
 
-    expect(dialOutcomes(client)).toEqual([
-      { attemptId: "s1-lost", outcome: "indeterminate" },
-      { attemptId: "a2", outcome: "confirmed-refusal" },
+    clock.now = 300;
+    kernel.sessionEstablished("H", "s2", "remote-relay", undefined);
+    expect(client.reportEvidenceCalls).toEqual([
+      {
+        kind: "session",
+        hostId: "H",
+        sessionId: "s2",
+        transition: "established",
+        transportKind: "remote-relay",
+        at: 300,
+      },
+      {
+        kind: "session",
+        hostId: "H",
+        sessionId: "s1",
+        transition: "lost",
+        transportKind: "remote-relay",
+        at: 300,
+      },
+      dial("s1-lost", "indeterminate", 300, null),
     ]);
   });
 
-  it("orders sessions and sleeps by when they happened, whatever the clock reads", async () => {
+  it("settles a host by the sleep it slept through, whatever the clock reads", async () => {
     const { client, kernel, clock } = await startedKernel();
     clock.now = 1000;
     kernel.sessionEstablished("H", "s1", "remote-relay", undefined);
-    // The clock moves back before the sleep, then again after the wake.
+    // The clock moves back before the sleep, then again after the wake, so
+    // the session reads as opened after the wake by its time.
     clock.now = 900;
     kernel.noteSuspended();
-    kernel.noteResumed();
     clock.now = 500;
-    kernel.sessionEstablished("H", "s2", "remote-relay", undefined);
+    kernel.noteResumed();
     client.reportEvidenceCalls.length = 0;
 
     kernel.sessionLost("H", "s1", "remote-relay");
     kernel.reportDialRefusal("H", "s1-lost", "remote-relay");
-    kernel.sessionLost("H", "s2", "remote-relay");
-    kernel.reportDialRefusal("H", "s2-lost", "remote-relay");
+    expect(client.reportEvidenceCalls).toEqual([]);
 
-    expect(dialOutcomes(client)).toEqual([
-      { attemptId: "s1-lost", outcome: "indeterminate" },
-      { attemptId: "s2-lost", outcome: "confirmed-refusal" },
+    clock.now = 400;
+    vi.advanceTimersByTime(20_000);
+    expect(client.reportEvidenceCalls).toEqual([
+      {
+        kind: "session",
+        hostId: "H",
+        sessionId: "s1",
+        transition: "lost",
+        transportKind: "remote-relay",
+        at: 400,
+      },
+      dial("s1-lost", "confirmed-refusal", 400, null),
+    ]);
+  });
+
+  it("a sleep during a settle stops it, and the next wake starts it again", async () => {
+    const { client, kernel, clock } = await startedKernel();
+    kernel.sessionEstablished("H", "s1", "remote-relay", undefined);
+    kernel.noteSuspended();
+    kernel.noteResumed();
+    kernel.reportDialHostAbsent("H", "a1", "park-1", "remote-relay");
+    vi.advanceTimersByTime(10_000);
+    kernel.noteSuspended();
+    client.reportEvidenceCalls.length = 0;
+
+    vi.advanceTimersByTime(60_000);
+    expect(client.reportEvidenceCalls).toEqual([]);
+
+    kernel.noteResumed();
+    vi.advanceTimersByTime(19_999);
+    expect(client.reportEvidenceCalls).toEqual([]);
+    clock.now = 7;
+    vi.advanceTimersByTime(1);
+    expect(client.reportEvidenceCalls).toEqual([
+      dial("a1", "confirmed-refusal", 7, "park-1"),
     ]);
   });
 
@@ -438,12 +573,20 @@ describe("SelectionEvidenceKernel - the window's sleep is not host evidence", ()
     kernel.sessionLost("H", "s2", "remote-relay");
     kernel.reportDialRefusal("H", "s2-lost", "remote-relay");
 
-    expect(dialOutcomes(client)).toEqual([
-      { attemptId: "s2-lost", outcome: "confirmed-refusal" },
+    expect(client.reportEvidenceCalls).toEqual([
+      {
+        kind: "session",
+        hostId: "H",
+        sessionId: "s2",
+        transition: "lost",
+        transportKind: "remote-relay",
+        at: 200,
+      },
+      dial("s2-lost", "confirmed-refusal", 200, null),
     ]);
   });
 
-  it("a session opening ends a sleep whose wake signal never came", async () => {
+  it("a session opening ends a sleep whose wake signal never came, and settles only hosts that had one", async () => {
     const { client, kernel, clock } = await startedKernel();
     kernel.sessionEstablished("H", "s1", "remote-relay", undefined);
     clock.now = 10;
@@ -460,18 +603,18 @@ describe("SelectionEvidenceKernel - the window's sleep is not host evidence", ()
       {
         kind: "session",
         hostId: "H",
-        sessionId: "s1",
-        transition: "lost",
+        sessionId: "s2",
+        transition: "established",
         transportKind: "remote-relay",
+        hostInstanceId: "host-run-after-wake",
         at: 200,
       },
       {
         kind: "session",
         hostId: "H",
-        sessionId: "s2",
-        transition: "established",
+        sessionId: "s1",
+        transition: "lost",
         transportKind: "remote-relay",
-        hostInstanceId: "host-run-after-wake",
         at: 200,
       },
       {
@@ -589,6 +732,7 @@ describe("SelectionEvidenceKernel - render surface", () => {
         targetHostId: "H",
         effectiveHostId: "H",
         servingPeer: { kind: "computer", hostId: "H" },
+        previousServingPeer: null,
         noPeerPresentation: null,
         previousEffectiveHostId: null,
         cause: "failover",
@@ -834,6 +978,7 @@ describe("SelectionEvidenceKernel - closure round: per-slice snapshot merge", ()
         targetHostId: "S-host",
         effectiveHostId: "S-host",
         servingPeer: { kind: "computer", hostId: "S-host" },
+        previousServingPeer: null,
         noPeerPresentation: null,
         previousEffectiveHostId: null,
         cause: "failover",

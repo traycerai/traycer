@@ -17,6 +17,7 @@ import {
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { toastIndeterminateHostWrite } from "@/lib/owner-host-write-error-toast";
+import { writeKeyForVariables } from "@/lib/host/write-retry-keys";
 import { appLogger } from "@/lib/logger";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -150,6 +151,9 @@ export function useEpicCreateArtifact() {
   return useHostMutation({
     client,
     method: "epic.createArtifact",
+    // The host mints the artifact's id, so a create sent twice without a key
+    // makes two artifacts.
+    idempotencyKey: writeKeyForVariables,
     // 1.0 knows the markdown kinds only; a canvas sent to a host still on 1.0
     // would fail the projected schema, so refuse it here instead of on the wire.
     requiredHostMethodVersion: (variables) =>

@@ -4,10 +4,11 @@ import {
   defineRecordUpgradePath,
   defineVersionedRecordRegistry,
   type RecordValue,
+  type VersionedRecordRegistry,
 } from "@traycer/protocol/framework/index";
 import {
-  chatHeadRecordV1190,
-  chatShardRecordV1190,
+  chatHeadRecordV1210,
+  chatShardRecordV1210,
 } from "@traycer/protocol/persistence/chat-sync-registry";
 import { draftHeadRecordSchema } from "@traycer/protocol/persistence/_internal/draft-schemas";
 import { draftHeadDocumentPayloadSchemaV11 } from "@traycer/protocol/persistence/draft/document";
@@ -240,7 +241,7 @@ export const roomMetadataRecordV100 = defineRecordContract({
 // The chat-sync contracts are owned by `chat-sync-registry.ts`, which registers
 // them on their own for consumers that encode nothing else; re-exported here so
 // this registry keeps offering every contract it registers.
-export { chatHeadRecordV1190, chatShardRecordV1190 };
+export { chatHeadRecordV1210, chatShardRecordV1210 };
 
 export const draftHeadRecordV100 = defineRecordContract({
   name: "draft-head",
@@ -256,7 +257,35 @@ export const draftComposerHeadRecordV110 = defineRecordContract({
   schema: draftHeadDocumentPayloadSchemaV11,
 });
 
-export const persistenceRecordRegistry = defineVersionedRecordRegistry({
+// The chat-sync records, cut out of the registry literal for `.d.ts` emission
+// only: with them the one literal crosses TS7056's declaration-serialization
+// ceiling, so `persistenceRecordRegistry` names the two nodes by `typeof`.
+// Where the cut falls carries no meaning.
+const CHAT_SYNC_RECORD_DEFINITION = {
+  "chat-head": {
+    1: {
+      latestMinor: 21,
+      versions: {
+        21: { contract: chatHeadRecordV1210, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "chat-shard": {
+    1: {
+      latestMinor: 21,
+      versions: {
+        21: {
+          contract: chatShardRecordV1210,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+} as const;
+
+const OTHER_RECORD_DEFINITION = {
   epic: {
     2: {
       latestMinor: 0,
@@ -315,27 +344,6 @@ export const persistenceRecordRegistry = defineVersionedRecordRegistry({
       downgradePathsFromLatest: {},
     },
   },
-  "chat-head": {
-    1: {
-      latestMinor: 19,
-      versions: {
-        19: { contract: chatHeadRecordV1190, upgradeFromPreviousVersion: null },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "chat-shard": {
-    1: {
-      latestMinor: 19,
-      versions: {
-        19: {
-          contract: chatShardRecordV1190,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
   "draft-head": {
     1: {
       latestMinor: 0,
@@ -357,6 +365,13 @@ export const persistenceRecordRegistry = defineVersionedRecordRegistry({
       downgradePathsFromLatest: {},
     },
   },
+} as const;
+
+export const persistenceRecordRegistry: VersionedRecordRegistry<
+  typeof OTHER_RECORD_DEFINITION & typeof CHAT_SYNC_RECORD_DEFINITION
+> = defineVersionedRecordRegistry({
+  ...OTHER_RECORD_DEFINITION,
+  ...CHAT_SYNC_RECORD_DEFINITION,
 });
 
 export type PersistenceRecordRegistry = typeof persistenceRecordRegistry;

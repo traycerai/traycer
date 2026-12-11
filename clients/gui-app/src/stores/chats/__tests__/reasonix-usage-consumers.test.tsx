@@ -129,7 +129,7 @@ function renderChip(usage: TokenUsage | null) {
   return render(
     <TooltipProvider delayDuration={0}>
       <LazyMotion features={domAnimation}>
-        <ContextUsageChip usage={usage} onCompact={null} />
+        <ContextUsageChip usage={usage} />
       </LazyMotion>
     </TooltipProvider>,
   );

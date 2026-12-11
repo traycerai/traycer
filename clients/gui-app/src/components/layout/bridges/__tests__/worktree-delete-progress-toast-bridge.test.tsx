@@ -26,10 +26,6 @@ const mocked = vi.hoisted<{
   },
 }));
 
-vi.mock("next-themes", () => ({
-  useTheme: () => ({ theme: "dark" }),
-}));
-
 vi.mock("@/components/settings/panels/use-worktree-delete-run", async () => {
   const actual = await vi.importActual<
     typeof import("@/components/settings/panels/use-worktree-delete-run")

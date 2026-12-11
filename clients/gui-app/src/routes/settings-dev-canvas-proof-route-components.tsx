@@ -35,6 +35,7 @@ function CanvasProof({ hostId }: { readonly hostId: string }) {
               <TabHostProvider hostId={hostId}>
                 <CanvasArtifactFixtureProvider value={fixture.binding}>
                   <CanvasSelectionProvider
+                    draftOwner="canvas-proof-tile"
                     epicId={CANVAS_PROOF_EPIC_ID}
                     artifactId={fixture.artifact.id}
                     artifactTitle={fixture.artifact.title}

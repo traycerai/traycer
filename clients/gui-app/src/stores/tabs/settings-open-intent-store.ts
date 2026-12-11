@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import type {
@@ -62,7 +63,10 @@ export const useSettingsOpenIntentStore = create<SettingsOpenIntentState>(
  * So does a call with no section, which names no page to deliver to.
  */
 export function armSettingsOpenIntent(opts: OpenSettingsModalOpts): void {
-  const { section, tab, draft, hostId } = opts;
+  const { section, tab, draft } = opts;
+  // An open names a computer or none. Traycer cloud is no computer: a tab it
+  // serves opens Settings on the page alone, never on a Local row for it.
+  const hostId = opts.hostId === POOL_HOST_ID ? null : opts.hostId;
   if (section === null || (tab === null && draft === null && hostId === null)) {
     useSettingsOpenIntentStore.setState({ intent: null });
     return;

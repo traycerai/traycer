@@ -297,6 +297,8 @@ function useTreeLinkRuntime(args: {
       queryClient,
       client: tabHostClient,
       workspaceClient: tabHostClient,
+      // An artifact page's links are in no chat, so no chat's computer applies.
+      computerOutOfReach: false,
       navigate,
       openTile,
     };

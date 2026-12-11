@@ -174,6 +174,20 @@ function InCanvasPage({
 
 const HOLE_ATTRIBUTE = "data-canvas-hole";
 const HOLDS_HOLE_ATTRIBUTE = "data-holds-canvas-hole";
+/**
+ * Marks a box of the app's page that changes on every frame of a gesture
+ * without moving over the canvas, the zoom readout. Its changes wait for the
+ * touch map's clock: taken at once, each frame of a pinch would walk the
+ * whole app's page again.
+ */
+const ON_CLOCK_ATTRIBUTE = "data-touch-map-on-clock";
+
+function changedOnClock(node: Node): boolean {
+  const element = node instanceof Element ? node : node.parentElement;
+  return (
+    element !== null && element.closest(`[${ON_CLOCK_ATTRIBUTE}]`) !== null
+  );
+}
 
 /**
  * Marks every box of the app's page that holds a hole on show, so that each
@@ -230,7 +244,9 @@ function placeInCanvasPage(
     "bg-canvas text-foreground",
     hole.closest(".canvas-token-scope") !== null && "canvas-token-scope",
   );
-  clip.style.cssText = "position:fixed;display:none";
+  // It takes the keyboard in its page for the canvas (`focusCanvasPageBox`).
+  clip.style.cssText = "position:fixed;display:none;outline:none";
+  clip.tabIndex = -1;
   const content = page.createElement("div");
   content.style.cssText = "position:absolute;left:0;top:0";
   clip.append(content);
@@ -301,12 +317,15 @@ function placeInCanvasPage(
     const clock = window.setInterval(schedule, MAP_CLOCK_MS);
     // Taken at once: the canvas's own size, and any change to the app's DOM,
     // which is how a menu, a toast, a sheet or the drawer's scrim comes and
-    // goes, so the map has them before the next touch.
+    // goes, so the map has them before the next touch. A box marked with
+    // `ON_CLOCK_ATTRIBUTE` waits for the clock.
     const resized = new ResizeObserver(schedule);
     resized.observe(hole);
     resized.observe(stage);
     window.addEventListener("resize", schedule);
-    const changed = new MutationObserver(schedule);
+    const changed = new MutationObserver((records) => {
+      if (records.some((record) => !changedOnClock(record.target))) schedule();
+    });
     changed.observe(document.documentElement, {
       subtree: true,
       childList: true,
@@ -430,7 +449,8 @@ function inTopLayer(element: Element): boolean {
       element.hasAttribute("open") &&
       element.getAttribute("aria-modal") === "true"
     );
-  // `:popover-open` throws where popovers do not exist (iOS before 17).
+  // `:popover-open` throws where popovers do not exist (Safari before 17,
+  // below the phone's WebView floor in `clients/mobile/platform-floor.json`).
   return (
     POPOVERS_SHOW &&
     element.hasAttribute("popover") &&
@@ -576,7 +596,7 @@ function cutByOverflow(
  * dialog turns pointer events off around itself, a modal surface (the
  * navigation drawer) makes the rest of the page inert, and a raised dialog
  * (an expanded artifact) says it is modal. A raised dialog is known by what
- * it says of itself rather than by `:modal`, which iOS 15.5 does not have.
+ * it says of itself rather than by `:modal`, which older Safari lacks.
  */
 function unreachable(hole: HTMLElement): boolean {
   return (

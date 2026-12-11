@@ -56,7 +56,6 @@ export interface FakeSandboxAuth extends StagedSandboxAuth {
   readonly chosenSignIn: () => ChosenSignIn;
   readonly signInCurrent: (chosen: ChosenSignIn) => boolean;
   /** `null` is a build that can reach the control plane; a string is why not. */
-  readonly sandboxControlUnavailableReason: Mock<() => string | null>;
   readonly getTeamEnvironment: Mock<
     (teamId: string) => Promise<TeamEnvironmentFetchResult>
   >;
@@ -83,6 +82,9 @@ export interface FakeSandboxBinding {
     readonly refresh: Mock<() => void>;
     /** A wake reads the host's sandbox facts (a team's asks first); none by default. */
     readonly findById: Mock<(hostId: string) => HostDirectoryEntry | null>;
+    /** No computer of this machine's own: whether one is unavailable reads it. */
+    readonly getLocalHostId: () => string | null;
+    readonly onChange: () => { readonly dispose: () => void };
   };
 }
 
@@ -105,7 +107,6 @@ export function createFakeSandboxBinding(): FakeSandboxBinding {
       getAccountGeneration: () => 0,
       getSandboxCatalogue: () =>
         Promise.resolve({ kind: "ok", catalogue: { providers: [] } }),
-      sandboxControlUnavailableReason: vi.fn<() => string | null>(() => null),
       getTeamEnvironment: vi.fn<
         (teamId: string) => Promise<TeamEnvironmentFetchResult>
       >(() => Promise.resolve({ kind: "not-a-member" })),
@@ -153,6 +154,8 @@ export function createFakeSandboxBinding(): FakeSandboxBinding {
       findById: vi.fn<(hostId: string) => HostDirectoryEntry | null>(
         () => null,
       ),
+      getLocalHostId: () => null,
+      onChange: () => ({ dispose: () => undefined }),
     },
   };
 }

@@ -2060,7 +2060,10 @@ describe("<TabStrip />", () => {
     expect(closeButton.hasAttribute("disabled")).toBe(true);
 
     act(() =>
-      phaseMigrationController.fail(PHASE_TAB_ID, PHASE_ID, 1, "failed"),
+      phaseMigrationController.fail(PHASE_TAB_ID, PHASE_ID, 1, {
+        message: "failed",
+        computerNeeded: false,
+      }),
     );
     await waitFor(() =>
       expect(closeButton.hasAttribute("disabled")).toBe(false),

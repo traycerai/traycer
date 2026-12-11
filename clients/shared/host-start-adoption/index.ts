@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { link, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { verifyProcessIdentityAsync } from "@traycer-clients/shared/host-lock/process-identity";
 import {
   createUpdateMutationCapabilityAdoption,
   readRegularFileNoFollow,
@@ -134,6 +135,7 @@ export type HostStartAdoptionConsumeResult =
   | { readonly kind: "lost"; readonly reason: string }
   /** Discovery or atomic-claim I/O failed; this is never proof absence. */
   | { readonly kind: "error"; readonly reason: string }
+  | { readonly kind: "nonce-required"; readonly reason: string }
   | { readonly kind: "refused"; readonly reason: string };
 
 export type HostStartAdoptionPublisher = (
@@ -356,8 +358,18 @@ export async function consumeHostStartAdoption(
       !isNonce(expectedNonce) ||
       pending.file.nonce !== expectedNonce)
   ) {
+    const nonceRequired =
+      expectedNonce === null &&
+      (await hasLivePublisher(pending.file, home, true)) &&
+      (await isStillPending(path, pending.file));
+    if (
+      expectedNonce === null &&
+      adoptionGrantExpired(pending.file.issuedAtMs)
+    ) {
+      return { kind: "absent" };
+    }
     return {
-      kind: "refused",
+      kind: nonceRequired ? "nonce-required" : "refused",
       reason:
         "host-start adoption nonce did not match the pending service launch",
     };
@@ -390,13 +402,13 @@ export async function consumeHostStartAdoption(
     claimed = false;
     await rm(claimedCandidate, { force: true }).catch(() => undefined);
   };
-  const restoreClaimForBoundService = async (): Promise<void> => {
-    if (!claimed) return;
+  const restoreClaimForBoundService = async (): Promise<boolean> => {
+    if (!claimed) return false;
     claimed = false;
     // A different labelled service may have raced a new proof into the fixed
     // discovery path. Restore only if it is still vacant; otherwise discard
     // this private old claim, never the current proof.
-    await restoreClaimToVacantPath(claimedCandidate, path);
+    return restoreClaimToVacantPath(claimedCandidate, path);
   };
   try {
     const claimedRead = await readRegularFileNoFollow(claimedCandidate);
@@ -426,9 +438,22 @@ export async function consumeHostStartAdoption(
       !isNonce(expectedNonce) ||
       parsed.nonce !== expectedNonce
     ) {
-      await restoreClaimForBoundService();
+      const restored = await restoreClaimForBoundService();
+      const nonceRequired =
+        restored &&
+        parsed.serviceLabel === serviceLabel &&
+        expectedNonce === null &&
+        (await hasLivePublisher(parsed, home, false)) &&
+        (await isStillPending(path, parsed));
+      if (
+        restored &&
+        parsed.serviceLabel === serviceLabel &&
+        expectedNonce === null &&
+        adoptionGrantExpired(parsed.issuedAtMs)
+      )
+        return { kind: "absent" };
       return {
-        kind: "refused",
+        kind: nonceRequired ? "nonce-required" : "refused",
         reason: "host-start adoption is bound to another service launch",
       };
     }
@@ -598,6 +623,48 @@ async function readOrphanedProof(
   return parentLive ? null : { kind: "absent" };
 }
 
+async function hasLivePublisher(
+  file: ParsedHostStartAdoptionFile,
+  home: string,
+  holderMatched: boolean,
+): Promise<boolean> {
+  try {
+    if (
+      !holderMatched &&
+      !(await validateUpdateMutationCapabilityAdoption(file.adoption, home))
+    ) {
+      return false;
+    }
+    const holder = file.adoption.holder;
+    const verdict = await verifyProcessIdentityAsync({
+      pid: holder.pid,
+      startedAtMs: holder.processStartedAtMs,
+      startIdentity: holder.processStartIdentity,
+    });
+    return (
+      verdict === "alive-same" &&
+      (await validateUpdateMutationCapabilityAdoption(file.adoption, home))
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function isStillPending(
+  path: string,
+  file: ParsedHostStartAdoptionFile,
+): Promise<boolean> {
+  const current = await readPendingAdoption(path);
+  return (
+    current.kind === "valid" &&
+    current.file.nonce === file.nonce &&
+    current.file.serviceLabel === file.serviceLabel &&
+    current.file.issuedAtMs === file.issuedAtMs &&
+    JSON.stringify(current.file.adoption) === JSON.stringify(file.adoption) &&
+    !adoptionGrantExpired(current.file.issuedAtMs)
+  );
+}
+
 /**
  * Where this grant's proof stands, for the timeout's evidence. Read-only,
  * bounded and never throws: any failure reads `unreadable`.
@@ -675,14 +742,17 @@ async function removeAdoptionIfNonce(
 async function restoreClaimToVacantPath(
   claimed: string,
   path: string,
-): Promise<void> {
+): Promise<boolean> {
+  let restored = false;
   try {
     await link(claimed, path);
+    restored = true;
   } catch {
     // Occupied by a newer proof (or the claim vanished): discard only the
     // private claim below, never the canonical name.
   }
   await rm(claimed, { force: true }).catch(() => undefined);
+  return restored;
 }
 
 function parseAdoption(input: string): ParsedHostStartAdoptionFile | null {

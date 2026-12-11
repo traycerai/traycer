@@ -123,6 +123,13 @@ vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
 vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   const { hostScopeFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
+  const usePersonalHostScope = () => ({
+    ...hostScopeFixture({
+      hostId: HOST_ID,
+      ...(panelMocks.hosts === undefined ? {} : { hosts: panelMocks.hosts }),
+    }),
+    client: panelMocks.client,
+  });
   return {
     useHostScope: () => ({
       ...hostScopeFixture({ hostId: HOST_ID }),
@@ -136,13 +143,10 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
       scopedHostId: null,
       setScopedHostId: () => undefined,
     },
-    usePersonalHostScope: () => ({
-      ...hostScopeFixture({
-        hostId: HOST_ID,
-        ...(panelMocks.hosts === undefined ? {} : { hosts: panelMocks.hosts }),
-      }),
-      client: panelMocks.client,
-    }),
+    usePersonalHostScope,
+    // The Providers page reads the computer scope; with a computer in the
+    // window, it is the same scope.
+    usePersonalComputerScope: usePersonalHostScope,
   };
 });
 

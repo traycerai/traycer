@@ -9,12 +9,6 @@ import {
   jwksResponse,
   userBearerClaims,
 } from "../../../../../desktop/src/electron-main/auth/__tests__/jws-fixture";
-import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
-import type { StagingCutoffs } from "@traycer-clients/shared/preference-field-edits";
-import {
-  nodeDesktopStateFs,
-  type DesktopStateFs,
-} from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 
 describe("main owns retirement: store ownership", () => {
   shared.setupMainRetirementSuite();
@@ -534,107 +528,6 @@ describe("main owns retirement: store ownership", () => {
           built.disposeRemovalIpc();
         }
       }
-    },
-    shared.TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "keeps a window's mounted staging when the ledger it waited on reads, and resets it for a new receipt",
-    async () => {
-      const pair = await shared.bootOnA();
-      let receipt: string | null = null;
-      let cutoffs: StagingCutoffs | null = null;
-      pair.main.admissions.trackRetirementReceipts(
-        () => receipt,
-        () => cutoffs,
-      );
-      // import.json is unread: the admission names no receipt or cutoffs.
-      pair.main.admissions.renewAccountView();
-      shared.stageMounted(pair.first, "/picked-while-unread");
-
-      // It reads, and holds A's earlier sign-out.
-      receipt = "earlier-sign-out-of-a";
-      cutoffs = {
-        global: 0,
-        accounts: { [credentialAccountHash(shared.ACCOUNT_A.id)]: 1 },
-      };
-      pair.main.admissions.renewAccountView();
-      // The window reloads its account records for the new view; main kept
-      // the pick.
-      await vi.waitFor(() =>
-        expect(shared.mountedStaging(pair.first)).toMatchObject({
-          entries: [{ workspacePath: "/picked-while-unread" }],
-        }),
-      );
-
-      // A new sign-out of A retires its records in main.
-      const dispose = shared.registerDesktopStateRemovalIpc(pair);
-      receipt = "new-sign-out-of-a";
-      await pair.main.service.observeAccountRetirements({
-        receipts: [
-          {
-            accountHash: credentialAccountHash(shared.ACCOUNT_A.id),
-            id: "new-sign-out-of-a",
-            epoch: 1,
-          },
-        ],
-      });
-      pair.main.admissions.renewAccountView();
-      await vi.waitFor(() =>
-        expect(shared.mountedStaging(pair.first)).toBeNull(),
-      );
-      expect(
-        await shared.stagedOnDisk(pair.main, shared.ACCOUNT_A.id),
-      ).not.toContain("/picked-while-unread");
-      dispose();
-    },
-    shared.TEST_TIMEOUT_MS,
-  );
-
-  it(
-    "resets a window's mounted staging for a sign-out made while import.json could not be read, once it reads",
-    async () => {
-      let ledgerUnreadable = true;
-      const serviceFs: DesktopStateFs = {
-        ...nodeDesktopStateFs,
-        readFile: async (path) => {
-          if (ledgerUnreadable && path.endsWith("/import.json")) {
-            throw Object.assign(new Error("EIO: import.json unreadable"), {
-              code: "EIO",
-            });
-          }
-          return nodeDesktopStateFs.readFile(path);
-        },
-      };
-      const pair = await shared.bootPair(
-        "account-a-token",
-        shared.ACCOUNT_A,
-        shared.PROFILE_A,
-        { realWatcher: false, serviceFs },
-      );
-      const dispose = shared.registerDesktopStateRemovalIpc(pair);
-      shared.stageMounted(pair.first, "/picked-before-sign-out");
-
-      // The CLI signs A out; the receipt waits for the ledger.
-      await pair.main.service.observeAccountRetirements({
-        receipts: [
-          {
-            accountHash: credentialAccountHash(shared.ACCOUNT_A.id),
-            id: "cli-sign-out-of-a",
-            epoch: 1,
-          },
-        ],
-      });
-      expect(shared.mountedStaging(pair.first)).toMatchObject({
-        entries: [{ workspacePath: "/picked-before-sign-out" }],
-      });
-
-      ledgerUnreadable = false;
-      await pair.main.service.flush();
-      await vi.waitFor(() =>
-        expect(shared.mountedStaging(pair.first)).toBeNull(),
-      );
-      dispose();
     },
     shared.TEST_TIMEOUT_MS,
   );

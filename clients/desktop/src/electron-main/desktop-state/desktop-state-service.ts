@@ -15,24 +15,12 @@ import {
   prepareDraftTake,
   type DraftTakeSlot,
 } from "./draft-takes";
-import {
-  accountSendKeys,
-  normalizeLegacySendHeaders,
-} from "./undelivered-send-retirement";
 import { hasLegacySendPayload } from "@traycer-clients/shared/undelivered-sends-operations";
 import {
   type DesktopDraftDelivery,
   parseMirroredDraftRow,
 } from "@traycer-clients/shared/landing-send-operations";
-import {
-  credentialAccountHash as accountHash,
-  type CredentialAccountRetirement,
-  type CredentialRetirementHistory,
-} from "@traycer/protocol/config/credentials-wal";
-import type {
-  RendererAccountRetirement,
-  RendererAccountRetirementStatus,
-} from "@traycer-clients/shared/auth/account-retirement";
+import { credentialAccountHash as accountHash } from "@traycer/protocol/config/credentials-wal";
 import {
   type PreferenceEdit,
   isFieldRecord,
@@ -144,12 +132,7 @@ export interface LandingStagingRetirements {
 export type LandingStagingPlacement = (
   slot: string,
   pins: ReadonlyMap<string, string>,
-) => "shown" | "unshown" | "pending";
-
-export interface LandingStagingReconciliation {
-  readonly reconcile: () => void;
-  readonly dispose: () => void;
-}
+) => boolean;
 
 const ADMIT_ALL: DesktopStateAdmit = () => undefined;
 
@@ -190,7 +173,6 @@ export interface DesktopStateAccountLoad {
   readonly requestId: string;
   readonly accountId: string;
   readonly landingDraftKeysToPrune?: () => ReadonlySet<string>;
-  readonly legacyEmail?: string | null | undefined;
   readonly importReport: DesktopStateImportReport;
   /** As the request's: the old email-named buckets, left in place. */
   readonly emailImport: DesktopStateEmailImport | null;
@@ -210,10 +192,9 @@ export interface DesktopStateClearDone {
 export interface DesktopStateAccountRetirement {
   readonly requestId: string;
   readonly accountId: string;
-  readonly retirementId?: string | undefined;
   readonly legacyEmail?: string | null | undefined;
-  /** The in-memory fence is live. The first notice also clears renderer buckets. */
-  readonly accepted: (firstNotice: boolean) => void;
+  /** The in-memory fence is live. */
+  readonly accepted: () => void;
 }
 
 export interface DesktopStateAccountRecords {
@@ -284,7 +265,6 @@ export interface DesktopStateServiceOptions {
   readonly fs: DesktopStateFs;
   readonly clock: DesktopStateClock;
   readonly logger: DesktopStateLogger;
-  readonly readAccountRetirements?: () => Promise<CredentialRetirementHistory>;
 }
 
 /**
@@ -323,7 +303,7 @@ interface WriteStreak {
 /** What an edit makes of the live record. */
 type RecordEditResult =
   | { readonly kind: "set"; readonly value: DesktopStateRecordValue }
-  | { readonly kind: "unchanged" | "acknowledged" }
+  | { readonly kind: "unchanged" }
   | { readonly kind: "refused"; readonly refusal: string };
 
 type RecordEdit = (value: DesktopStateRecordValue | null) => RecordEditResult;
@@ -431,7 +411,6 @@ interface Cutoffs {
   readonly clearCutoff: number;
   readonly recordCutoffs: ReadonlyMap<string, number>;
   readonly accountChoiceCutoffs: ReadonlyMap<string, number>;
-  readonly accountRetirements: ReadonlyMap<string, string>;
   /** Names captured by clear so even set-aside and unopened files are swept. */
   readonly clearFiles: readonly string[];
   /** Only IDs and host routes a Clear could not join to the send ledger. */
@@ -475,11 +454,6 @@ export type LegacyStage =
   | { readonly kind: "unread" }
   | { readonly kind: "undecodable" };
 
-interface StagedLegacySends {
-  readonly entries: Readonly<Record<string, string>>;
-  readonly generation: number;
-}
-
 /** A family whose mark is committed and whose stage is not yet proven gone. */
 interface LegacyPending {
   readonly stage: LegacyStage;
@@ -509,14 +483,9 @@ interface ClearWork extends WriteStreak {
   relistOwed: boolean;
 }
 
-export type AccountPreferenceFence =
-  | { readonly kind: "retirement"; readonly accountHash: string }
-  | { readonly kind: "evidence-changed" };
-
 type AccountRetirementCleanup = (
   hash: string,
   fence: UndeliveredSendsClearFence,
-  stagedSends: Map<string, string>,
 ) => Promise<void> | void;
 
 interface ScopedDelete {
@@ -524,7 +493,7 @@ interface ScopedDelete {
   readonly requestId: string;
   readonly account: {
     readonly hash: string;
-    readonly receipt: string | undefined;
+    readonly emailHash: string | null;
   } | null;
 }
 
@@ -533,7 +502,6 @@ const EMPTY_CUTOFFS: Cutoffs = {
   clearCutoff: 0,
   recordCutoffs: new Map(),
   accountChoiceCutoffs: new Map(),
-  accountRetirements: new Map(),
   clearFiles: [],
   draftImagesFrom: 0,
   legacyMarks: new Map(),
@@ -631,14 +599,6 @@ export class DesktopStateService {
   private readonly releasedDraftIds = new Map<string, string>();
   private readonly admittedDraftEdits = new Map<string, number>();
   private landingStagingPlacement: LandingStagingPlacement | null = null;
-  private heldStagingScans: DesktopStateAccountLoad[] = [];
-  private stagingWasHeld = false;
-  private readonly stagingPublicationOwed = new WeakSet<RecordUnit>();
-  /** An observed repoint can arrive after main released the same pick. */
-  private readonly releasedStaging = new WeakMap<
-    DesktopStateRecordValue,
-    { readonly before: DesktopStateRecordValue; readonly slots: Set<string> }
-  >();
   private readonly records = new Map<string, RecordUnit>();
   private readonly ledger: ImportLedger = {
     retired: new Set(),
@@ -659,7 +619,6 @@ export class DesktopStateService {
   };
   /** The folder could not be listed at start: an account's files are found only by name, when it loads. */
   private accountsUndiscovered = false;
-  private stagingBucketsDiscovered = false;
   /**
    * A window was told this launch to serve an undecided key from Local
    * Storage, which it does for life: no later scan takes one over, or two
@@ -695,34 +654,13 @@ export class DesktopStateService {
   /** Settled entries of `owed`, oldest first, kept up to a bound. */
   private readonly settledRequests: string[] = [];
   private heldAccountScans: DesktopStateAccountLoad[] = [];
-  private readonly accountFences = new Map<string, string>();
-  private readonly rendererReceipts = new Map<string, string>();
-  private readonly retirementLifetimeListeners = new Set<() => void>();
-  private accountEvidenceRead = false;
-  private accountEvidenceUnavailable = false;
-  private accountReadAttempt = 0;
-  /** `ledger.cutoffs` holds what import.json holds, not the defaults it starts from. */
-  private ledgerRead = false;
-  /** The latest receipts read while the ledger was not known, judged once it is. */
-  private deferredReceipts: {
-    readonly history: CredentialRetirementHistory;
-    readonly observation: number;
-  } | null = null;
-  /** Credential removals naming a receipt while the ledger was not known, by account. */
-  private readonly deferredNotices = new Map<
+  private readonly accountFences = new Map<
     string,
-    CredentialAccountRetirement
+    Map<string, string | null>
   >();
+  private readonly retirementLifetimeListeners = new Set<() => void>();
   private readonly clearNameSources = new Set<() => readonly string[]>();
-  private accountObservation = 0;
-  private accountRead: {
-    readonly observation: number;
-    readonly promise: Promise<void>;
-  } | null = null;
-  private accountReadRetry: DesktopStateTimer | null = null;
-  private readonly accountFenceListeners = new Set<
-    (fence: AccountPreferenceFence) => void
-  >();
+  private readonly accountFenceListeners = new Set<() => void>();
   private heldDeviceScan: {
     readonly values: Readonly<Record<string, string>>;
     readonly requestId: string;
@@ -808,12 +746,6 @@ export class DesktopStateService {
         await this.loadFiles();
         this.loadDone = true;
         this.announceRetirementLifetime();
-      });
-      void this.refreshAccountRetirements("join").catch((error: unknown) => {
-        this.options.logger.warn(
-          "[desktop-state] could not reconcile account retirements",
-          { error: loggableError(error) },
-        );
       });
     }
     return this.loaded;
@@ -929,7 +861,6 @@ export class DesktopStateService {
   ): Promise<DesktopStateAccountRecords | null> {
     const arrivedAt = this.options.clock.now();
     await this.load();
-    await this.refreshAccountRetirements("join");
     const decided = Promise.withResolvers<boolean>();
     const discovered = Promise.withResolvers<void>();
     discovered.promise.catch(() => undefined);
@@ -939,12 +870,6 @@ export class DesktopStateService {
       if (!admitted) {
         discovered.resolve();
         return;
-      }
-      const email = request.legacyEmail;
-      if (email !== undefined && email !== null && email.length > 0) {
-        this.retireInMemory([
-          accountEmailKey(accountHash(request.accountId), accountHash(email)),
-        ]);
       }
       const retiredByName = await this.readUndiscoveredRecords(
         request.accountId,
@@ -1056,7 +981,6 @@ export class DesktopStateService {
     accountId: string,
   ): Promise<"pending" | "retired" | "eligible"> {
     await this.load();
-    await this.refreshAccountRetirements("join");
     return this.turn(() =>
       Promise.resolve(this.legacyLandingCutoff(accountId)),
     );
@@ -1085,7 +1009,6 @@ export class DesktopStateService {
     admitted: () => boolean,
   ): Promise<"durable" | "pending" | "stale" | "retired"> {
     await this.load();
-    await this.refreshAccountRetirements("join");
     const attempt = await this.turn(async () => {
       if (!admitted()) return { kind: "stale" } as const;
       const eligibility = this.legacyLandingCutoff(accountId);
@@ -1157,40 +1080,16 @@ export class DesktopStateService {
             }
             if (
               edit.operation?.kind === "staging-release-observed" &&
-              !this.mayReleaseLandingSlot(unit, edit.operation.slot, true)
+              !this.mayReleaseLandingSlot(unit, edit.operation.slot)
             ) {
               return { kind: "unchanged" };
             }
           }
-          const outcome =
-            edit !== undefined
-              ? recordEditResult(this.editOutcome(unit, record, edit))
-              : value === undefined
-                ? { kind: "unchanged" as const }
-                : { kind: "set" as const, value };
-          if (
-            edit?.operation?.kind === "staging-release-observed" &&
-            outcome.kind === "refused" &&
-            record !== null &&
-            this.stagingRetirement(edit.operation.slot) === "live"
-          ) {
-            const released = this.releasedStaging.get(record);
-            if (
-              released?.slots.has(edit.operation.slot) === true &&
-              recordEditResult(this.editOutcome(unit, released.before, edit))
-                .kind === "set"
-            ) {
-              released.slots.delete(edit.operation.slot);
-              return { kind: "acknowledged" };
-            }
-          }
-          if (
-            unit.route.file === WORKTREE_INTENT_STAGING_FILE &&
-            outcome.kind === "set" &&
-            this.writesReleasedStaging(unit, record, outcome.value)
-          )
-            return { kind: "refused", refusal: LIFETIME_REFUSAL };
-          return outcome;
+          return edit !== undefined
+            ? recordEditResult(this.editOutcome(unit, record, edit))
+            : value === undefined
+              ? { kind: "unchanged" as const }
+              : { kind: "set" as const, value };
         },
         request.requestId,
         () => admit(request.id),
@@ -1198,143 +1097,24 @@ export class DesktopStateService {
     });
   }
 
-  private stagingHeld(unit: RecordUnit): boolean {
-    return (
-      unit.route.file === WORKTREE_INTENT_STAGING_FILE &&
-      (this.stagingWasHeld ||
-        this.landingStagingRetirements?.retirementReady() === false)
-    );
-  }
-
-  private stagingRetirement(slot: string): "retired" | "live" | "unknown" {
-    const landing = landingStagingSlot(slot);
-    return landing === null
-      ? "live"
-      : (this.landingStagingRetirements?.retiredState(landing.draftId) ??
-          "live");
-  }
-
-  private mayReleaseLandingSlot(
-    unit: RecordUnit,
-    slot: string,
-    observed: boolean,
-  ): boolean {
-    if (landingStagingSlot(slot) === null) return observed;
-    const retirement = this.stagingRetirement(slot);
-    if (retirement === "retired") return true;
-    if (retirement === "unknown") return false;
+  private mayReleaseLandingSlot(unit: RecordUnit, slot: string): boolean {
+    if (landingStagingSlot(slot) === null) return true;
     const pins = this.surfacePinsForHash(
       unit.stem.slice(unit.route.file.length + 1),
     );
     if (pins === null) return false;
-    const placement = this.landingStagingPlacement?.(slot, pins) ?? "pending";
-    return placement === "unshown" || (placement === "pending" && observed);
+    return this.landingStagingPlacement?.(slot, pins) !== true;
   }
 
-  /** Judge every changed slot, including moves and held edit replay. */
-  private writesReleasedStaging(
-    unit: RecordUnit,
-    before: DesktopStateRecordValue | null,
-    after: DesktopStateRecordValue,
-  ): boolean {
-    const previous = asRecordValue(before?.state ?? null);
-    const next = asRecordValue(after.state ?? null);
-    return ["intentByKey", "consumeIdBySlot"].some((field) => {
-      const oldSlots = asRecordValue(previous?.[field] ?? null);
-      const newSlots = asRecordValue(next?.[field] ?? null) ?? {};
-      return Object.entries(newSlots).some(
-        ([slot, value]) =>
-          !jsonValuesEqual(oldSlots?.[slot], value) &&
-          this.mayReleaseLandingSlot(unit, slot, false),
-      );
-    });
-  }
-
-  /** A failed startup listing can leave staging and pin buckets undiscovered. */
-  private async discoverLandingStagingRecords(): Promise<void> {
-    if (!this.accountsUndiscovered || this.stagingBucketsDiscovered) return;
-    if (this.ledger.blocked) throw new Error("staging ledger is unread");
-    const names = await this.listDirectory();
-    const routes = this.options.routes.filter(
-      (route) =>
-        route.file === WORKTREE_INTENT_STAGING_FILE ||
-        route.members?.kind === "surface-host-selection",
-    );
-    for (const route of routes) {
-      const prefix = `${route.file}.`;
-      for (const name of names) {
-        if (!name.startsWith(prefix) || !name.endsWith(".json")) continue;
-        const hash = name.slice(prefix.length, -".json".length);
-        if (!ACCOUNT_HASH_PATTERN.test(hash)) continue;
-        const stem = `${prefix}${hash}`;
-        const existing = this.records.get(stem);
-        if (existing !== undefined && !existing.undiscovered) continue;
-        const unit = existing ?? newRecordUnit(route, null, stem);
-        this.records.set(stem, unit);
-        unit.undiscovered = false;
-        unit.blocked = false;
-        await this.loadRecord(unit);
-      }
-    }
-    this.stagingBucketsDiscovered = true;
-  }
-
-  trackLandingStaging(
-    retirements: LandingStagingRetirements,
-    placement: LandingStagingPlacement,
-  ): LandingStagingReconciliation {
-    this.landingStagingRetirements = retirements;
+  setLandingStagingPlacement(placement: LandingStagingPlacement): void {
     this.landingStagingPlacement = placement;
-    this.stagingWasHeld = !retirements.retirementReady();
-    let pending = false;
-    let running = false;
-    let disposed = false;
-    let retry: DesktopStateTimer | null = null;
-    let retryAttempt = 0;
+  }
 
-    const start = (): void => {
-      if (disposed || !pending || running || !retirements.retirementReady())
-        return;
-      pending = false;
-      running = true;
-      void this.reconcileLandingStaging().then(
-        () => {
-          running = false;
-          retryAttempt = 0;
-          retry?.cancel();
-          retry = null;
-          start();
-        },
-        (error: unknown) => {
-          running = false;
-          if (disposed || retry !== null) {
-            start();
-            return;
-          }
-          if (retryAttempt === 0)
-            this.options.logger.warn(
-              "[desktop-state] landing staging release is pending",
-              {
-                error: loggableError(error),
-              },
-            );
-          const delay = retryDelay(retryAttempt);
-          retryAttempt += 1;
-          retry = this.options.clock.schedule(delay, () => {
-            retry = null;
-            reconcile();
-          });
-          start();
-        },
-      );
-    };
-    const reconcile = (): void => {
-      if (!retirements.retirementReady()) this.stagingWasHeld = true;
-      pending = true;
-      start();
-    };
+  trackMirroredDraftRetirements(
+    retirements: LandingStagingRetirements,
+  ): () => void {
+    this.landingStagingRetirements = retirements;
     const reconcileRetirements = (): void => {
-      reconcile();
       this.runTurn(async () => {
         for (const unit of this.records.values()) {
           if (mirroredDraftField(unit) === null) continue;
@@ -1344,75 +1124,16 @@ export class DesktopStateService {
           const { value } = this.servedRecord(unit, unit.current);
           const isHeld = value !== unit.current.value;
           if (wasHeld || isHeld || before !== unit.current) {
-            // A visibility change does not dirty the file, but readers still
-            // need a revision newer than any snapshot that served the hold.
+            // Readers need a revision newer than any snapshot that served the hold.
             unit.current = { ...unit.current, revision: this.nextRevision() };
             this.publishRecord(null, unit, null, true);
           }
         }
       });
     };
-    const stopRetirement = retirements.onRetirementChange(reconcileRetirements);
+    const stop = retirements.onRetirementChange(reconcileRetirements);
     reconcileRetirements();
-    return {
-      reconcile,
-      dispose: () => {
-        disposed = true;
-        retry?.cancel();
-        stopRetirement();
-      },
-    };
-  }
-
-  private async reconcileLandingStaging(): Promise<void> {
-    if (!this.loadDone) await this.load();
-    await this.turn(async () => {
-      try {
-        await this.discoverLandingStagingRecords();
-      } finally {
-        if (this.landingStagingRetirements?.retirementReady() !== false) {
-          const recovered = this.stagingWasHeld;
-          this.stagingWasHeld = false;
-          await this.replayStagingScans();
-          for (const unit of this.records.values()) {
-            if (unit.route.file !== WORKTREE_INTENT_STAGING_FILE) continue;
-            if (recovered) this.stagingPublicationOwed.add(unit);
-            if (unit.retry === null) await this.writeRecord(unit);
-          }
-        }
-      }
-    });
-  }
-
-  /** Runs in the record's write turn, including after a deferred read. */
-  private reconcileStagingRecord(unit: RecordUnit): void {
-    if (
-      unit.route.file !== WORKTREE_INTENT_STAGING_FILE ||
-      unit.blocked ||
-      this.holdsEdits(unit)
-    )
-      return;
-    const before = unit.current.value;
-    if (before !== null) {
-      const slots = new Set<string>();
-      const value = withoutLandingStagingSlots(before, (slot) => {
-        if (!this.mayReleaseLandingSlot(unit, slot, false)) return false;
-        slots.add(slot);
-        return true;
-      });
-      if (value !== before) {
-        this.releasedStaging.delete(before);
-        this.releasedStaging.set(value, { before, slots });
-        this.applyOrdinary(unit, value);
-        this.stagingPublicationOwed.delete(unit);
-        this.emitRecord(null, unit);
-        return;
-      }
-    }
-    if (this.stagingPublicationOwed.delete(unit)) {
-      unit.current = { value: before, revision: this.nextRevision() };
-      this.emitRecord(null, unit);
-    }
+    return stop;
   }
 
   private surfacePinsForHash(hash: string): ReadonlyMap<string, string> | null {
@@ -1423,7 +1144,7 @@ export class DesktopStateService {
     const unit = this.records.get(`${route.file}.${hash}`);
     if (
       unit === undefined
-        ? this.accountsUndiscovered && !this.stagingBucketsDiscovered
+        ? this.accountsUndiscovered
         : this.holdsEdits(unit) || unit.blocked
     )
       return null;
@@ -1938,16 +1659,11 @@ export class DesktopStateService {
     }
     const previous = this.ledger.cutoffs;
     const generation = previous.clearGeneration + 1;
-    const accountRetirements = new Map(previous.accountRetirements);
     const accountChoiceCutoffs = new Map(previous.accountChoiceCutoffs);
     const covered: ScopedDelete[] = [];
     for (const deletion of [...this.scopedDeletes]) {
       const { account } = deletion;
-      if (
-        account === null ||
-        (account.receipt !== undefined &&
-          previous.accountRetirements.get(account.hash) === account.receipt)
-      ) {
+      if (account === null) {
         covered.push(deletion);
         continue;
       }
@@ -1955,8 +1671,6 @@ export class DesktopStateService {
         continue;
       covered.push(deletion);
       accountChoiceCutoffs.set(account.hash, generation);
-      if (account.receipt !== undefined)
-        accountRetirements.set(account.hash, account.receipt);
     }
     // A sign-out still held or queued during the commit is retried on top.
     const outcome = await this.commitClear(
@@ -1966,7 +1680,6 @@ export class DesktopStateService {
         clearCutoff: generation,
         recordCutoffs: new Map(),
         accountChoiceCutoffs,
-        accountRetirements,
         clearFiles: files,
         draftImagesFrom: previous.draftImagesFrom,
         legacyMarks: this.retiredUndecided(
@@ -2000,8 +1713,6 @@ export class DesktopStateService {
         ? Promise.resolve(this.clearRevision)
         : this.nextClearProof();
     await this.finishClear();
-    // A clear that read a blocked ledger has made it known, once proven.
-    if (this.unprovenClear === null) await this.judgeDeferredReceipts();
     if (this.ledgerOwed()) await this.flushLedger();
     return { revision };
   }
@@ -2021,7 +1732,6 @@ export class DesktopStateService {
     this.ledger.blocked = false;
     this.startupNames = [];
     this.heldAccountScans.length = 0;
-    this.heldStagingScans.length = 0;
     this.heldDeviceScan = null;
     for (const unit of this.records.values()) {
       // Until a by-name read, an unlisted bucket still owns no file.
@@ -2041,7 +1751,7 @@ export class DesktopStateService {
     for (const resolve of this.clearProofWaiters.splice(0)) resolve(revision);
   }
 
-  /** Shared files must finish their scoped cleanup before a WAL receipt is recorded. */
+  /** Shared files must finish their scoped cleanup before the cutoff is committed. */
   onAccountRetirementCleanup(cleanup: AccountRetirementCleanup): () => void {
     this.accountRetirementCleanups.add(cleanup);
     return () => this.accountRetirementCleanups.delete(cleanup);
@@ -2057,16 +1767,9 @@ export class DesktopStateService {
       cutoff: cutoffs.clearCutoff,
     };
     try {
-      const pending = await this.readStagedLegacySendsForRetirement();
-      const stagedSends = new Map(Object.entries(pending?.entries ?? {}));
-      normalizeLegacySendHeaders(stagedSends);
-      for (const key of accountSendKeys(stagedSends, new Set([hash])))
-        stagedSends.delete(key);
       await this.removeAccountFileCopies(hash);
       for (const cleanup of this.accountRetirementCleanups)
-        await cleanup(hash, fence, stagedSends);
-      if (pending !== null)
-        await this.saveRetiredLegacySends(pending, stagedSends);
+        await cleanup(hash, fence);
       return true;
     } catch (error) {
       this.noteOutcome(this.ledger, IMPORT_FILE_NAME, {
@@ -2078,14 +1781,12 @@ export class DesktopStateService {
   }
 
   private async removeAccountFileCopies(hash: string): Promise<void> {
-    const sendPrefix = `${legacyStem("sends")}.`;
     const prefixes = [...this.routesByKey.values()]
       .filter(({ scope }) => scope === "account")
       .map(({ file }) => `${file}.${hash}.`);
     let removed = false;
     for (const name of await this.listDirectory()) {
       if (
-        (name.startsWith(sendPrefix) && name.endsWith(".tmp")) ||
         prefixes.some(
           (prefix) =>
             name.startsWith(prefix) &&
@@ -2109,46 +1810,12 @@ export class DesktopStateService {
     }
   }
 
-  /** Renew account admissions as credential evidence changes what may be served. */
-  onAccountFence(
-    listener: (fence: AccountPreferenceFence) => void,
-  ): () => void {
+  /** Renew account views when the ledger becomes readable. */
+  onAccountFence(listener: () => void): () => void {
     this.accountFenceListeners.add(listener);
     return () => {
       this.accountFenceListeners.delete(listener);
     };
-  }
-
-  async rendererAccountRetirements(): Promise<
-    readonly RendererAccountRetirementStatus[] | null
-  > {
-    await this.load();
-    if (
-      this.ledger.blocked ||
-      this.accountEvidenceUnavailable ||
-      (this.options.readAccountRetirements !== undefined &&
-        !this.accountEvidenceRead)
-    )
-      return null;
-    const receipts = new Map(this.ledger.cutoffs.accountRetirements);
-    for (const [hash, id] of this.rendererReceipts) receipts.set(hash, id);
-    return Array.from(receipts, ([accountHash, id]) => ({
-      accountHash,
-      id,
-      emailHashes: this.accountEmailHashes(accountHash),
-      pending: !this.ledger.retired.has(
-        rendererReceiptKey({ accountHash, id }),
-      ),
-    }));
-  }
-
-  accountRetirementReceipt(accountId: string): string | null {
-    const hash = accountHash(accountId);
-    return (
-      this.rendererReceipts.get(hash) ??
-      this.ledger.cutoffs.accountRetirements.get(hash) ??
-      null
-    );
   }
 
   /** A per-account retirement cutoff that survives a global clear. */
@@ -2157,34 +1824,15 @@ export class DesktopStateService {
     if (!this.accountCutoffsReadable() || this.accountFences.has(hash)) {
       return null;
     }
-    const { accountChoiceCutoffs, accountRetirements } = this.ledger.cutoffs;
-    // Older builds compacted the scoped cutoffs on Clear but kept receipts.
-    return (
-      accountChoiceCutoffs.get(hash) ?? (accountRetirements.has(hash) ? 1 : 0)
-    );
+    return this.ledger.cutoffs.accountChoiceCutoffs.get(hash) ?? 0;
   }
 
   sharedAccountRecordsReady(): boolean {
     return this.accountCutoffsReadable() && this.accountFences.size === 0;
   }
 
-  /** Legacy sends can have arrived before a known retirement. */
-  legacySendAccountsToRetire(): ReadonlySet<string> {
-    const { accountChoiceCutoffs, accountRetirements } = this.ledger.cutoffs;
-    return new Set([
-      ...accountChoiceCutoffs.keys(),
-      ...accountRetirements.keys(),
-    ]);
-  }
-
   private accountCutoffsReadable(): boolean {
-    return (
-      this.loadDone &&
-      !this.ledger.blocked &&
-      !this.accountEvidenceUnavailable &&
-      (this.accountEvidenceRead ||
-        this.options.readAccountRetirements === undefined)
-    );
+    return this.loadDone && !this.ledger.blocked;
   }
 
   onRetirementLifetimeChanged(listener: () => void): () => void {
@@ -2215,330 +1863,18 @@ export class DesktopStateService {
     };
   }
 
-  acknowledgeRendererRetirements(
-    receipts: readonly RendererAccountRetirement[],
-  ): void {
-    for (const receipt of receipts) {
-      const latest =
-        this.rendererReceipts.get(receipt.accountHash) ??
-        this.ledger.cutoffs.accountRetirements.get(receipt.accountHash);
-      if (latest !== receipt.id) continue;
-      const key = rendererReceiptKey(receipt);
-      const prefix = rendererReceiptPrefix(receipt.accountHash);
-      for (const saved of this.ledger.retired) {
-        if (saved !== key && saved.startsWith(prefix))
-          this.ledger.retired.delete(saved);
-      }
-      this.retireInMemory([key]);
-    }
-    if (this.ledgerOwed()) this.runTurn(() => this.flushLedger());
-  }
-
-  private accountEmailHashes(hash: string): readonly string[] {
-    const prefix = `account-email.${hash}.`;
-    return [...this.ledger.retired]
-      .filter((key) => key.startsWith(prefix))
-      .map((key) => key.slice(prefix.length));
-  }
-
-  /**
-   * Apply a coherent watcher snapshot before clients can adopt the credential
-   * that followed it. The synchronous fences cover an already-bound window.
-   */
-  observeAccountRetirements(
-    history: CredentialRetirementHistory | null,
-  ): Promise<void> {
-    this.accountObservation += 1;
-    if (history === null) {
-      this.holdAccountEvidence(null);
-      return Promise.resolve();
-    }
-    return this.reconcileAccountRetirements(history);
-  }
-
-  /** Join the startup WAL read before shared account records are served. */
-  loadAccountRetirements(): Promise<void> {
-    return this.refreshAccountRetirements("join");
-  }
-
-  /** Admission also checks the WAL when the watcher has not delivered yet. */
-  private refreshAccountRetirements(mode: "join" | "retry"): Promise<void> {
-    const read = this.options.readAccountRetirements;
-    if (read === undefined) return Promise.resolve();
-    const observation = this.accountObservation;
-    if (mode === "join" && this.accountRead?.observation === observation) {
-      return this.accountRead.promise;
-    }
-    const current = (): boolean =>
-      this.accountRead?.promise === reading &&
-      observation === this.accountObservation;
-    const replacement = (): Promise<void> | undefined =>
-      this.accountRead?.promise === reading
-        ? undefined
-        : this.accountRead?.promise;
-    const reading = Promise.resolve()
-      .then(read)
-      .then(
-        (history) =>
-          current() ? this.reconcileAccountRetirements(history) : replacement(),
-        (error: unknown) => {
-          if (!current()) return replacement();
-          this.accountObservation += 1;
-          this.holdAccountEvidence(error);
-        },
-      )
-      .finally(() => {
-        if (this.accountRead?.promise === reading) this.accountRead = null;
-      });
-    this.accountRead = { observation, promise: reading };
-    return reading;
-  }
-
-  private holdAccountEvidence(error: unknown): void {
-    if (!this.accountEvidenceUnavailable) {
-      this.accountEvidenceUnavailable = true;
-      this.announceRetirementLifetime();
-      for (const listener of this.accountFenceListeners)
-        listener({ kind: "evidence-changed" });
-      this.options.logger.warn(
-        "[desktop-state] could not read account retirements; using account defaults",
-        { error: loggableError(error) },
-      );
-    } else if (
-      this.accountReadRetry === null &&
-      this.accountReadAttempt > 0 &&
-      this.accountReadAttempt % DESKTOP_STATE_FAULT_LOG_EVERY === 0
-    ) {
-      this.options.logger.warn(
-        "[desktop-state] account retirements still held",
-        {
-          retries: this.accountReadAttempt,
-          error: loggableError(error),
-        },
-      );
-    }
-    this.accountReadRetry ??= this.options.clock.schedule(
-      retryDelay(this.accountReadAttempt),
-      () => {
-        this.accountReadRetry = null;
-        this.accountReadAttempt += 1;
-        void this.refreshAccountRetirements("retry").catch((error: unknown) => {
-          this.options.logger.warn(
-            "[desktop-state] could not reconcile account retirements",
-            { error: loggableError(error) },
-          );
-        });
-      },
-    );
-  }
-
-  private async reconcileAccountRetirements(
-    history: CredentialRetirementHistory,
-  ): Promise<void> {
-    const observation = this.accountObservation;
-    this.accountReadRetry?.cancel();
-    this.accountReadRetry = null;
-    // A receipt is new only against the ledger's own receipts. Judged before
-    // the ledger reads, every receipt looks new and retires its account again.
-    if (!this.ledgerKnown()) {
-      this.deferredReceipts = { history, observation };
-      return;
-    }
-    const pending = this.judgeReceipts(history);
-    if (pending.length === 0 && !this.accountEvidenceUnavailable) return;
-    const loaded = this.load();
-    await this.turn(async () => {
-      await loaded;
-      await this.queueReceiptDeletes(pending);
-      await this.flushLedger();
-      await this.settleAccountEvidence(observation);
-    });
-  }
-
-  private ledgerKnown(): boolean {
-    return this.ledgerRead && !this.ledger.blocked;
-  }
-
-  /** The first read of the receipts makes account evidence known, even with none new. */
-  private judgeReceipts(
-    history: CredentialRetirementHistory,
-  ): readonly CredentialAccountRetirement[] {
-    const firstRead = !this.accountEvidenceRead;
-    this.accountEvidenceRead = true;
-    const pending = this.fenceNewReceipts(history.receipts);
-    if (firstRead && pending.length === 0) this.announceRetirementLifetime();
-    return pending;
-  }
-
-  /** Fence and announce each receipt the ledger does not hold; answers those. */
-  private fenceNewReceipts(
-    receipts: readonly CredentialAccountRetirement[],
-  ): readonly CredentialAccountRetirement[] {
-    const pending = receipts.filter(({ accountHash: hash, id, emailHash }) => {
-      if (this.knownReceipt(hash, id)) return false;
-      if (emailHash !== undefined)
-        this.retireInMemory([accountEmailKey(hash, emailHash)]);
-      this.rendererReceipts.set(hash, id);
-      this.accountFences.set(hash, id);
-      for (const listener of this.accountFenceListeners) {
-        listener({ kind: "retirement", accountHash: hash });
-      }
-      return true;
-    });
-    if (pending.length > 0) this.announceRetirementLifetime();
-    return pending;
-  }
-
-  /** Queue the scoped delete of each newly retired account. Runs in a turn. */
-  private async queueReceiptDeletes(
-    pending: readonly CredentialAccountRetirement[],
-  ): Promise<void> {
-    for (const { accountHash: hash, id } of pending) {
-      if (this.accountFences.get(hash) !== id) continue;
-      const deletion: ScopedDelete = {
-        units: this.hashedAccountRecords(hash),
-        requestId: id,
-        account: { hash, receipt: id },
-      };
-      if (this.ledger.cutoffs.accountRetirements.get(hash) === id) {
-        this.releaseAccountFence(deletion);
-        continue;
-      }
-      if (this.ledgerRead) {
-        for (const unit of deletion.units) {
-          if (!unit.undiscovered) continue;
-          unit.undiscovered = false;
-          unit.blocked = false;
-          await this.loadRecord(unit);
-        }
-      }
-      this.queueDelete(deletion);
-    }
-  }
-
-  /** The receipts read again after a failed read: account records are served again. */
-  private async settleAccountEvidence(observation: number): Promise<void> {
-    if (
-      observation !== this.accountObservation ||
-      !this.accountEvidenceUnavailable
-    )
-      return;
-    this.accountEvidenceUnavailable = false;
-    this.accountReadAttempt = 0;
-    this.options.logger.info(
-      "[desktop-state] account retirements available again",
-      null,
-    );
-    this.announceRetirementLifetime();
-    if (!this.ledger.blocked) {
-      await this.publishRecoveredAccounts();
-    }
-    if (observation === this.accountObservation) {
-      for (const listener of this.accountFenceListeners)
-        listener({ kind: "evidence-changed" });
-    }
-  }
-
-  /**
-   * Judge the receipts and removal notices that came before the ledger was
-   * read, and any that come while this runs. Runs in a turn, once the
-   * cutoffs are read.
-   */
-  private async judgeDeferredReceipts(): Promise<void> {
-    while (this.deferredReceipts !== null || this.deferredNotices.size > 0) {
-      const deferred = this.deferredReceipts;
-      const notices = [...this.deferredNotices.values()];
-      this.deferredReceipts = null;
-      this.deferredNotices.clear();
-      await this.queueReceiptDeletes(this.fenceNewReceipts(notices));
-      if (deferred === null || deferred.observation !== this.accountObservation)
-        continue;
-      await this.queueReceiptDeletes(this.judgeReceipts(deferred.history));
-      await this.settleAccountEvidence(deferred.observation);
-    }
-  }
-
-  private hasDeferredReceipts(): boolean {
-    return this.deferredReceipts !== null || this.deferredNotices.size > 0;
-  }
-
-  private knownReceipt(hash: string, id: string): boolean {
-    return (
-      this.ledger.cutoffs.accountRetirements.get(hash) === id ||
-      this.accountFences.get(hash) === id
-    );
-  }
-
-  private async publishRecoveredAccounts(): Promise<void> {
-    await this.replayAccountScans();
-    for (const unit of this.records.values()) {
-      if (unit.route.scope !== "account" || this.recordHeld(unit)) continue;
-      if (unit.route.file === WORKTREE_INTENT_STAGING_FILE) {
-        this.stagingPublicationOwed.add(unit);
-        await this.writeRecord(unit);
-        continue;
-      }
-      unit.current = {
-        value: unit.current.value,
-        revision: this.nextRevision(),
-      };
-      this.emitRecord(null, unit);
-      if (unit.heldEdits.length > 0 || unit.unlinkOwed)
-        await this.writeRecord(unit);
-    }
-  }
-
   /** Fence the departing account synchronously and persist its cutoff in the lane. */
   retireAccount(request: DesktopStateAccountRetirement): Promise<void> {
     const hash = accountHash(request.accountId);
-    if (
-      request.retirementId !== undefined &&
-      this.knownReceipt(hash, request.retirementId)
-    ) {
-      request.accepted(false);
-      return Promise.resolve();
-    }
-    let refreshed: Promise<void> | undefined;
-    if (
-      request.retirementId !== undefined &&
-      (this.accountRead !== null || this.deferredReceipts !== null)
-    ) {
-      // A read started before this removal can still hold its prior receipt.
-      // Read again so other accounts in that snapshot are also reconciled.
-      this.accountObservation += 1;
-      refreshed = this.refreshAccountRetirements("join");
-    }
-    if (request.retirementId !== undefined && !this.ledgerKnown()) {
-      // Whether this receipt is new is unknown until the ledger reads: the
-      // credential ends now, and its fence, its windows' notice and its
-      // deletes wait to be judged with the receipts read meanwhile. Every
-      // record is held until then.
-      const legacyEmail = request.legacyEmail;
-      this.deferredNotices.set(hash, {
-        accountHash: hash,
-        id: request.retirementId,
-        epoch: 0,
-        ...(legacyEmail === undefined ||
-        legacyEmail === null ||
-        legacyEmail.length === 0
-          ? {}
-          : { emailHash: accountHash(legacyEmail) }),
-      });
-      request.accepted(false);
-      return refreshed ?? Promise.resolve();
-    }
-    if (
-      request.legacyEmail !== undefined &&
-      request.legacyEmail !== null &&
-      request.legacyEmail.length > 0
-    ) {
-      this.retireInMemory([
-        accountEmailKey(hash, accountHash(request.legacyEmail)),
-      ]);
-    }
-    if (request.retirementId !== undefined)
-      this.rendererReceipts.set(hash, request.retirementId);
-    this.accountFences.set(hash, request.requestId);
+    const email = request.legacyEmail;
+    const emailHash =
+      email === undefined || email === null || email.length === 0
+        ? null
+        : accountHash(email);
+    const fences =
+      this.accountFences.get(hash) ?? new Map<string, string | null>();
+    fences.set(request.requestId, emailHash);
+    this.accountFences.set(hash, fences);
     this.announceRetirementLifetime();
     const loaded = this.load();
     const retired = this.turn(async () => {
@@ -2547,43 +1883,28 @@ export class DesktopStateService {
       const deletion: ScopedDelete = {
         units: this.accountRecords(request.accountId),
         requestId: request.requestId,
-        account: { hash, receipt: request.retirementId },
+        account: { hash, emailHash },
       };
-      if (
-        request.retirementId !== undefined &&
-        this.ledger.cutoffs.accountRetirements.get(hash) ===
-          request.retirementId
-      ) {
-        this.releaseAccountFence(deletion);
-        return;
-      }
       this.queueDelete(deletion);
       await this.flushLedger();
     });
-    request.accepted(true);
-    return refreshed === undefined
-      ? retired
-      : Promise.all([retired, refreshed]).then(() => undefined);
+    request.accepted();
+    return retired;
   }
 
   private releaseAccountFence(deletion: ScopedDelete): void {
     const hash = deletion.account?.hash;
-    if (
-      hash !== undefined &&
-      this.accountFences.get(hash) === deletion.requestId
-    ) {
-      this.accountFences.delete(hash);
-      this.announceRetirementLifetime();
-    }
+    if (hash === undefined) return;
+    const fences = this.accountFences.get(hash);
+    if (fences === undefined || !fences.delete(deletion.requestId)) return;
+    if (fences.size === 0) this.accountFences.delete(hash);
+    this.announceRetirementLifetime();
   }
 
   private queueDelete(deletion: ScopedDelete): void {
     for (const unit of deletion.units) this.dropHeldEdits(unit);
     const hash = deletion.account?.hash;
     if (hash !== undefined) {
-      this.heldStagingScans = this.heldStagingScans.filter(
-        (request) => accountHash(request.accountId) !== hash,
-      );
       this.heldAccountScans = this.heldAccountScans.filter(
         (report) => accountHash(report.accountId) !== hash,
       );
@@ -2599,10 +1920,8 @@ export class DesktopStateService {
     return (
       this.ledger.blocked ||
       this.hasPendingDelete(unit) ||
-      this.stagingHeld(unit) ||
       (unit.route.scope === "account" &&
-        (this.accountEvidenceUnavailable ||
-          this.accountFences.has(unit.stem.slice(unit.route.file.length + 1))))
+        this.accountFences.has(unit.stem.slice(unit.route.file.length + 1)))
     );
   }
 
@@ -2610,17 +1929,6 @@ export class DesktopStateService {
     while (this.scopedDeletes.length > 0) {
       const deletion = this.scopedDeletes[0];
       const beforeCleanup = this.ledger.cutoffs;
-      // Queued before the ledger was read: a receipt it already holds was
-      // retired then, and retiring it again would delete what came after.
-      if (
-        deletion.account?.receipt !== undefined &&
-        beforeCleanup.accountRetirements.get(deletion.account.hash) ===
-          deletion.account.receipt
-      ) {
-        this.scopedDeletes.shift();
-        this.releaseAccountFence(deletion);
-        continue;
-      }
       if (
         deletion.account !== null &&
         !(await this.cleanupSharedAccountRecords(
@@ -2633,11 +1941,7 @@ export class DesktopStateService {
       const generation = previous.clearGeneration + 1;
       const recordCutoffs = new Map(previous.recordCutoffs);
       const accountChoiceCutoffs = new Map(previous.accountChoiceCutoffs);
-      const accountRetirements = new Map(previous.accountRetirements);
       const keys: string[] = [];
-      if (deletion.account?.receipt !== undefined) {
-        accountRetirements.set(deletion.account.hash, deletion.account.receipt);
-      }
       for (const unit of deletion.units) {
         recordCutoffs.set(unit.retireKey, generation);
         keys.push(unit.retireKey, ...emailSourceKeys(unit));
@@ -2648,9 +1952,9 @@ export class DesktopStateService {
           ACCOUNT_RETIREMENT_CUTOFF_PREFIX + deletion.account.hash,
           generation,
         );
-        for (const hash of this.accountEmailHashes(deletion.account.hash)) {
+        if (deletion.account.emailHash !== null) {
           for (const { route } of deletion.units)
-            keys.push(emailRetireKey(route, hash));
+            keys.push(emailRetireKey(route, deletion.account.emailHash));
         }
       }
       const outcome = await this.commitCutoff(
@@ -2660,7 +1964,6 @@ export class DesktopStateService {
           clearGeneration: generation,
           recordCutoffs,
           accountChoiceCutoffs,
-          accountRetirements,
         },
         () => {
           this.scopedDeletes.shift();
@@ -2788,12 +2091,7 @@ export class DesktopStateService {
 
   /** Startup may accept new sends while only the import index is held. */
   unreadIndexAllowsSends(): boolean {
-    return (
-      this.unreadIndexRevision() !== null &&
-      !this.accountEvidenceUnavailable &&
-      this.deferredNotices.size === 0 &&
-      this.accountFences.size === 0
-    );
+    return this.unreadIndexRevision() !== null && this.accountFences.size === 0;
   }
 
   /** Whether the durable Clear covered a write made before the index read. */
@@ -3039,72 +2337,6 @@ export class DesktopStateService {
       this.noteOutcome(this.legacyWork, "legacy", { kind: "committed" });
       cancelRetry(this.legacyWork);
     }
-  }
-
-  private async readStagedLegacySendsForRetirement(): Promise<StagedLegacySends | null> {
-    if (!this.legacyStagesRead || this.ledger.syncOwed !== null)
-      throw new Error("the sends import decision is unproven");
-    const stem = legacyStem("sends");
-    const held = this.legacyPending.get("sends");
-    if (held === undefined) {
-      if (
-        !this.ledger.cutoffs.legacyMarks.has("sends") &&
-        (await this.readEnvelope(this.pathOf(stem))).kind !== "missing"
-      )
-        await this.unlinkRevokedSendsStage(stem);
-      return null;
-    }
-    const pending = await this.readPendingStage("sends", held);
-    if (pending === "gone") {
-      this.settleLegacy("sends");
-      return null;
-    }
-    if (pending === null || pending.stage.kind === "unread")
-      throw new Error("the legacy sends stage is not read");
-    if (pending.stage.kind === "undecodable") {
-      // A missing stage under an import mark tells Chromium to delete its source.
-      if (!(await this.unmarkLegacy("sends")))
-        throw new Error("could not prove the legacy sends stage was unmarked");
-      await this.unlinkRevokedSendsStage(stem);
-      return null;
-    }
-    return {
-      entries: legacyBatchSchemas.sends.parse(pending.stage.batch).entries,
-      generation: pending.generation,
-    };
-  }
-
-  private async saveRetiredLegacySends(
-    pending: StagedLegacySends,
-    entries: ReadonlyMap<string, string>,
-  ): Promise<void> {
-    const previous = Object.entries(pending.entries);
-    if (
-      entries.size === previous.length &&
-      previous.every(([key, value]) => entries.get(key) === value)
-    )
-      return;
-    const batch = { entries: Object.fromEntries(entries) };
-    const outcome = await this.writeStemFile(
-      legacyStem("sends"),
-      envelopeText(stagedBatchBody(batch), false, null, pending.generation),
-    );
-    if (outcome.kind !== "committed")
-      throw new Error("could not retire staged legacy sends", {
-        cause: outcome.error,
-      });
-    this.legacyPending.set("sends", {
-      generation: pending.generation,
-      stage: { kind: "read", batch },
-    });
-  }
-
-  private async unlinkRevokedSendsStage(stem: string): Promise<void> {
-    const removed = await this.unlinkStemFile(this.pathOf(stem));
-    if (removed.kind !== "committed")
-      throw new Error("could not remove the legacy sends stage", {
-        cause: removed.error,
-      });
   }
 
   /**
@@ -3433,12 +2665,7 @@ export class DesktopStateService {
       }
     }
     await this.readLegacyStages();
-    // A receipt that arrives while a delete commits is judged too, before
-    // the ledger opens and held edits replay.
-    do {
-      await this.judgeDeferredReceipts();
-      if (phase === "retry") await this.commitScopedDeletes();
-    } while (this.hasDeferredReceipts());
+    if (phase === "retry") await this.commitScopedDeletes();
     this.ledger.blocked = false;
     if (phase === "retry") {
       await this.finishLedgerRecovery();
@@ -3455,11 +2682,6 @@ export class DesktopStateService {
     await this.replayAccountScans();
     for (const unit of this.records.values()) {
       if (this.recordHeld(unit) || unit.heldEdits.length > 0) continue;
-      if (unit.route.file === WORKTREE_INTENT_STAGING_FILE) {
-        this.stagingPublicationOwed.add(unit);
-        await this.writeRecord(unit);
-        continue;
-      }
       unit.current = {
         value: unit.current.value,
         revision: this.nextRevision(),
@@ -3490,31 +2712,16 @@ export class DesktopStateService {
     await this.finishClear();
     await this.finishPendingLegacy();
     this.emit({ kind: "ledger-ready" });
-    // Windows admitted while the ledger was blocked hold no receipt or
-    // cutoffs; they hear the ones it holds.
+    // Windows admitted while the ledger was blocked hear its cutoffs.
     this.announceRetirementLifetime();
-    for (const listener of this.accountFenceListeners)
-      listener({ kind: "evidence-changed" });
+    for (const listener of this.accountFenceListeners) listener();
   }
 
   private async replayAccountScans(): Promise<void> {
-    if (this.accountEvidenceUnavailable || this.ledger.blocked) return;
+    if (this.ledger.blocked) return;
     for (const request of this.heldAccountScans.splice(0)) {
       await this.applyAccountScan(request, "replay");
     }
-    await this.replayStagingScans();
-  }
-
-  private async replayStagingScans(): Promise<void> {
-    if (
-      this.accountEvidenceUnavailable ||
-      this.ledger.blocked ||
-      this.stagingWasHeld ||
-      this.landingStagingRetirements?.retirementReady() === false
-    )
-      return;
-    for (const request of this.heldStagingScans.splice(0))
-      await this.applyAccountScan(request, "staging");
   }
 
   /** Read older ledgers without cutoffs as generation zero. */
@@ -3537,7 +2744,6 @@ export class DesktopStateService {
 
   private rememberLedgerRead(read: LedgerRead): void {
     this.ledger.cutoffs = read.cutoffs;
-    this.ledgerRead = true;
     for (const key of read.keys) {
       this.ledger.retired.add(key);
       this.ledger.retiredOnDisk.add(key);
@@ -3787,7 +2993,7 @@ export class DesktopStateService {
   /** `applyScan` for one account's own buckets. */
   private async applyAccountScan(
     request: DesktopStateAccountLoad,
-    mode: "initial" | "replay" | "staging",
+    mode: "initial" | "replay",
   ): Promise<void> {
     const report = request.importReport;
     const hash = accountHash(request.accountId);
@@ -3796,7 +3002,7 @@ export class DesktopStateService {
       this.accountFences.has(hash)
     )
       return;
-    if (this.ledger.blocked || this.accountEvidenceUnavailable) {
+    if (this.ledger.blocked) {
       if (report.kind === "complete") this.heldAccountScans.push(request);
       return;
     }
@@ -3805,16 +3011,7 @@ export class DesktopStateService {
     const imported: RecordUnit[] = [];
     const declined: string[] = [];
     for (const unit of units) {
-      if (
-        mode === "staging" &&
-        unit.route.file !== WORKTREE_INTENT_STAGING_FILE
-      )
-        continue;
       if (unit.undiscovered || this.hasPendingDelete(unit)) continue;
-      if (this.stagingHeld(unit)) {
-        this.heldStagingScans.push(request);
-        continue;
-      }
       const email = this.emailCandidate(unit, request.emailImport);
       if (mode !== "initial" && email !== null && unit.durable.value !== null) {
         unit.scanned = true;
@@ -3878,10 +3075,8 @@ export class DesktopStateService {
   }
 
   /**
-   * A staging bucket saved before its account's last retirement or clear is
-   * declined, so a sign-out that happened before this route existed (or
-   * while the app was quit) cannot bring its picks back. Other routes import
-   * as they are.
+   * Decline a staging bucket saved before the account's recorded sign-out
+   * cutoff or the last Clear. Other routes import as they are.
    */
   private importableStaging(
     unit: RecordUnit,
@@ -3902,9 +3097,7 @@ export class DesktopStateService {
       ) ?? 0,
     );
     if (generation < cutoff) return null;
-    return withoutLandingStagingSlots({ ...value, state: kept }, (slot) =>
-      this.mayReleaseLandingSlot(unit, slot, false),
-    );
+    return { ...value, state: kept };
   }
 
   /**
@@ -3924,10 +3117,11 @@ export class DesktopStateService {
     const hash = accountHash(emailImport.email);
     const retireKey = emailRetireKey(unit.route, hash);
     if (this.isKeyRetired(unit.route, retireKey)) return null;
-    // A source already associated with a departing account stays fenced while
-    // its cutoff is waiting for the ledger.
-    for (const account of this.accountFences.keys()) {
-      if (this.ledger.retired.has(accountEmailKey(account, hash))) return null;
+    // The departing email stays fenced until its cutoff lands.
+    for (const fences of this.accountFences.values()) {
+      for (const emailHash of fences.values()) {
+        if (emailHash === hash) return null;
+      }
     }
     for (const other of this.records.values()) {
       if (other.route.key === unit.route.key && other.emailSource === hash) {
@@ -4044,7 +3238,6 @@ export class DesktopStateService {
       unit.current = { ...unit.current, revision: this.nextRevision() };
       this.emitRecord(null, unit);
     }
-    this.reconcileStagingRecord(unit);
     const current = unit.current.value;
     if (!unit.blocked && current !== null) {
       const kept = this.withoutUnadmittedMirroredDrafts(
@@ -4361,7 +3554,6 @@ export class DesktopStateService {
     accept: () => void,
   ): void {
     this.ledger.cutoffs = cutoffs;
-    this.ledgerRead = true;
     this.retireInMemory(keys);
     accept();
   }
@@ -4382,7 +3574,6 @@ export class DesktopStateService {
           accountChoiceCutoffs: Object.fromEntries(
             cutoffs.accountChoiceCutoffs,
           ),
-          accountRetirements: Object.fromEntries(cutoffs.accountRetirements),
           clearFiles: cutoffs.clearFiles,
           draftImagesFrom: cutoffs.draftImagesFrom,
           legacyMarks: Object.fromEntries(cutoffs.legacyMarks),
@@ -4417,8 +3608,7 @@ export class DesktopStateService {
     const newlyRetired = keys.filter(
       (key) => !this.ledger.retiredOnDisk.has(key),
     );
-    // A certain write replaces the file, so the keys it wrote are all it
-    // proves; a superseded sign-out receipt leaves with it.
+    // A certain write replaces the file, so it proves only the keys it wrote.
     this.ledger.retiredOnDisk.clear();
     for (const key of keys) this.ledger.retiredOnDisk.add(key);
     this.settleImports();
@@ -4445,7 +3635,6 @@ export class DesktopStateService {
       if (clearProven) {
         this.clearWork.relistOwed = true;
         await this.finishClear();
-        await this.judgeDeferredReceipts();
       }
     }
     if (!(await this.commitScopedDeletes())) {
@@ -4554,12 +3743,9 @@ export class DesktopStateService {
         applied = { outcome: changed ? "applied" : "unchanged" };
         break;
       }
-      case "acknowledged":
       case "unchanged":
         this.owe(unit, requestId, unit.editSeq);
-        applied = {
-          outcome: result.kind === "acknowledged" ? "applied" : "unchanged",
-        };
+        applied = { outcome: "unchanged" };
         break;
       case "refused":
         this.owe(unit, requestId, null);
@@ -4903,27 +4089,15 @@ export class DesktopStateService {
       (this.reconcilingWorkspaceFolders || this.holdsEdits(unit))
     )
       return { ...record, reconciling: true };
-    if (unit.route.file !== WORKTREE_INTENT_STAGING_FILE) {
-      if (record.value === null) return record;
-      const visible = this.withoutUnadmittedMirroredDrafts(
-        unit,
-        record.value,
-        "serve",
-      );
-      if (visible === record.value) return record;
-      this.heldMirroredDraftRecords.add(unit);
-      return { ...record, value: visible };
-    }
-    if (this.stagingHeld(unit)) return DEFAULT_RECORD;
-    const { value } = record;
-    if (value === null) return record;
-    const visible = withoutLandingStagingSlots(
-      value,
-      (slot) => this.stagingRetirement(slot) === "retired",
+    if (record.value === null) return record;
+    const visible = this.withoutUnadmittedMirroredDrafts(
+      unit,
+      record.value,
+      "serve",
     );
-    return visible === value
-      ? record
-      : { value: visible, revision: record.revision };
+    if (visible === record.value) return record;
+    this.heldMirroredDraftRecords.add(unit);
+    return { ...record, value: visible };
   }
 
   admitDraftAuthorEdit(edit: AuthoredDraftEdit): DraftTakeSlot | null {
@@ -5040,7 +4214,7 @@ export class DesktopStateService {
   }
 
   applyChatDraftTake(take: DraftTake): void {
-    if (take.clearGeneration !== this.ledger.cutoffs.clearGeneration) return;
+    if (take.clearGeneration < this.ledger.cutoffs.clearCutoff) return;
     this.takenDraftAddresses.set(take.draftId, take.address);
     const current = this.draftTakeSlot(take.address);
     if (current !== null && current.draftId !== take.draftId) return;
@@ -5055,8 +4229,7 @@ export class DesktopStateService {
   }
 
   canRestoreChatDraftTake(take: DraftTake, newAddress: boolean): boolean {
-    if (take.clearGeneration !== this.ledger.cutoffs.clearGeneration)
-      return false;
+    if (take.clearGeneration < this.ledger.cutoffs.clearCutoff) return false;
     const slot = this.draftTakeSlot(take.address);
     return slot === null
       ? newAddress
@@ -5194,7 +4367,7 @@ export class DesktopStateService {
       for (const { take } of drafts) {
         if (
           take === undefined ||
-          take.clearGeneration !== this.ledger.cutoffs.clearGeneration
+          take.clearGeneration < this.ledger.cutoffs.clearCutoff
         )
           continue;
         records.add(
@@ -5209,8 +4382,7 @@ export class DesktopStateService {
   }
 
   keptChatDraftIsSafe(take: DraftTake): boolean {
-    if (take.clearGeneration !== this.ledger.cutoffs.clearGeneration)
-      return true;
+    if (take.clearGeneration < this.ledger.cutoffs.clearCutoff) return true;
     if (this.pendingDraftSlots.has(draftTakeSlotKey(take.address)))
       return false;
     const unit = this.loadedRecord({
@@ -5371,11 +4543,9 @@ export class DesktopStateService {
     const retiredKeys: string[] = [];
     const retiredEmailKeys: string[] = [];
     const held =
-      this.ledger.blocked ||
-      this.accountEvidenceUnavailable ||
-      this.accountFences.has(accountHash(accountId));
+      this.ledger.blocked || this.accountFences.has(accountHash(accountId));
     for (const unit of this.accountRecords(accountId)) {
-      if (held || this.stagingHeld(unit)) {
+      if (held) {
         records[unit.route.key] = DEFAULT_RECORD;
         continue;
       }
@@ -5530,20 +4700,6 @@ export class DesktopStateService {
       .map((route) => this.loadedRecord({ key: route.key, accountId }));
   }
 
-  private hashedAccountRecords(hash: string): RecordUnit[] {
-    return this.options.routes
-      .filter((route) => route.scope === "account")
-      .map((route) => {
-        const stem = `${route.file}.${hash}`;
-        const existing = this.records.get(stem);
-        if (existing !== undefined) return existing;
-        const unit = newRecordUnit(route, null, stem);
-        unit.undiscovered = this.accountsUndiscovered;
-        this.records.set(stem, unit);
-        return unit;
-      });
-  }
-
   private deviceRecords(): RecordUnit[] {
     return [...this.records.values()].filter(
       (unit) => unit.route.scope === "device",
@@ -5632,36 +4788,6 @@ export class DesktopStateService {
       });
     });
   }
-}
-
-function withoutLandingStagingSlots(
-  record: DesktopStateRecordValue,
-  shouldRelease: (slot: string) => boolean,
-): DesktopStateRecordValue {
-  const state = asRecordValue(record.state ?? null);
-  if (state === null) return record;
-  const intentByKey = asRecordValue(state.intentByKey ?? null) ?? {};
-  const consumeIdBySlot = asRecordValue(state.consumeIdBySlot ?? null) ?? {};
-  const slots = new Set([
-    ...Object.keys(intentByKey),
-    ...Object.keys(consumeIdBySlot),
-  ]);
-  const released = [...slots].filter(shouldRelease);
-  if (released.length === 0) return record;
-  const remainingIntents = { ...intentByKey };
-  const remainingConsumes = { ...consumeIdBySlot };
-  for (const slot of released) {
-    delete remainingIntents[slot];
-    delete remainingConsumes[slot];
-  }
-  return {
-    ...record,
-    state: {
-      ...state,
-      intentByKey: remainingIntents,
-      consumeIdBySlot: remainingConsumes,
-    },
-  };
 }
 
 function retryDelay(attempt: number): number {
@@ -5815,18 +4941,6 @@ function newRecordUnit(
 /** The retired-list entry of an account key's old bucket named by the email with `hash`. */
 function emailRetireKey(route: DesktopStateRoute, hash: string): string {
   return `${route.key}@email.${hash}`;
-}
-
-function accountEmailKey(account: string, email: string): string {
-  return `account-email.${account}.${email}`;
-}
-
-function rendererReceiptKey(receipt: RendererAccountRetirement): string {
-  return `${rendererReceiptPrefix(receipt.accountHash)}${receipt.id}`;
-}
-
-function rendererReceiptPrefix(hash: string): string {
-  return `renderer-receipt.${hash}.`;
 }
 
 /** The retired-list entry of the email-named bucket `unit` imported, if any. */
@@ -6069,7 +5183,6 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
   const clear = fields.clearCutoff;
   const scoped = fields.recordCutoffs;
   const files = fields.clearFiles;
-  const receipts = fields.accountRetirements;
   const imagesFrom = fields.draftImagesFrom;
   const legacyMarks = parseLegacyMarks(fields.legacyMarks);
   if (legacyMarks === null) return null;
@@ -6113,16 +5226,6 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
     generation,
   );
   if (accountChoiceCutoffs === null) return null;
-  const accountRetirements = new Map<string, string>();
-  if (receipts !== undefined) {
-    const map = asRecordValue(receipts);
-    if (map === null) return null;
-    for (const [hash, id] of Object.entries(map)) {
-      if (!ACCOUNT_HASH_PATTERN.test(hash) || typeof id !== "string")
-        return null;
-      accountRetirements.set(hash, id);
-    }
-  }
   const clearFiles: string[] = [];
   for (const name of files) {
     if (
@@ -6153,7 +5256,6 @@ function parseCutoffs(fields: DesktopStateRecordValue): Cutoffs | null {
     clearCutoff: clear,
     recordCutoffs,
     accountChoiceCutoffs,
-    accountRetirements,
     clearFiles,
     draftImagesFrom,
     legacyMarks,
@@ -6190,7 +5292,11 @@ function parseRetiredList(body: JsonValue): readonly string[] | null {
   const keys: string[] = [];
   for (const entry of body) {
     if (typeof entry !== "string") return null;
-    keys.push(entry);
+    if (
+      !entry.startsWith("renderer-receipt.") &&
+      !entry.startsWith("account-email.")
+    )
+      keys.push(entry);
   }
   return keys;
 }

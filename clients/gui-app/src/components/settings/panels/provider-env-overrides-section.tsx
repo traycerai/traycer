@@ -164,6 +164,7 @@ export function ProviderEnvOverridesSection(props: {
         {saving || disabled ? <MutedAgentSpinner /> : null}
       </div>
       <EnvOverrideEditor
+        onFreshAddOpenChange={undefined}
         key={JSON.stringify([viewerId, configurationKey, providerId])}
         rowNotes={rowNotes}
         overrides={overrides}

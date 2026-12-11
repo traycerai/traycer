@@ -8,12 +8,27 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   type RenderResult,
 } from "@testing-library/react";
 import { Editor as TiptapEditor } from "@tiptap/core";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
+import { ArtifactImagePrepareRefusal } from "@/hooks/artifacts/use-artifact-image-operations";
+import { QuitInterceptBridge } from "@/components/layout/bridges/quit-intercept-bridge";
+import { TestRouterProvider } from "@/__tests__/with-test-router";
+import { DesktopDialogHost } from "@/components/layout/dialogs/desktop-dialog-host";
+import * as desktopUpdates from "@/hooks/runner/use-desktop-app-updates";
+import { requestAppUpdateInstall } from "@/lib/app-update/request-app-update-install";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { deleteDatabaseWhenClosed } from "@/lib/composer/__tests__/fake-idb";
+import { HELD_BODY_JOURNAL_DB_NAME } from "@/lib/persist/held-body-journal";
+import { journalKeys } from "@/lib/persist/test-support/held-body-journal-reader";
 import type { ComponentProps, ReactElement } from "react";
+import type { DesktopAppUpdatesBridge } from "@/lib/windows/types";
 import {
   afterEach,
   beforeEach,
@@ -65,6 +80,8 @@ import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { isMainToWorkerFrame } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type { RestoredRendererEdit } from "@/stores/epics/open-epic/runtime/worker/named-body-obligations";
 import { OpenEpicSessionRegistry } from "@/stores/epics/open-epic/session-registry";
 import type { EpicLaneSelectionSources } from "@/stores/epics/open-epic/runtime/epic-replica-runtime";
 import { encodeDocStateVectorBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
@@ -73,9 +90,11 @@ import {
   EpicSessionContext,
   EpicSessionHostClientContext,
   EpicSessionPresentationContext,
+  getOpenEpicRegistry,
+  handleHostClients,
 } from "@/lib/registries/epic-session-registry";
 import { useEpicSyncPillState } from "@/lib/epic-selectors";
-import "@/lib/registries/epic-session-controller";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import { useAnchorPositionsStore } from "@/stores/comments/anchor-positions-store";
 import {
@@ -90,6 +109,8 @@ import {
 } from "@/components/comments/__tests__/comment-submit-test-support";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { createAppQueryClient } from "@/lib/query-client";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { appLogger } from "@/lib/logger";
 import { buildArtifactExtensions, deriveCollabUser } from "@/editor-core";
@@ -261,9 +282,12 @@ vi.mock("@/hooks/comments/use-lane-comment-threads", () => ({
   useEpicLaneCommentThreads: () => null,
   useEpicLaneCommentThreadsDroppedAt: () => null,
 }));
-vi.mock("@/hooks/host/use-tab-host-client", () => ({
-  useTabHostClient: () => null,
-}));
+vi.mock("@/hooks/host/use-tab-host-client", async () => {
+  const { use } = await import("react");
+  const { EpicSessionHostClientContext: sessionClient } =
+    await import("@/lib/registries/epic-session-registry");
+  return { useTabHostClient: () => use(sessionClient) };
+});
 vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
   useTabHostId: () => "host-1",
 }));
@@ -347,17 +371,41 @@ afterEach(() => {
 });
 const realImagePaste = vi.hoisted(() => ({ enabled: false }));
 const imageOperations = vi.hoisted(() => ({
-  prepareBytes: vi.fn(),
+  prepareBytes:
+    vi.fn<(client: unknown, bytes: Uint8Array) => Promise<unknown>>(),
   prepareRemote: vi.fn(),
-  commit: vi.fn(),
-  abort: vi.fn(),
+  commit:
+    vi.fn<
+      (
+        client: unknown,
+        artifactId: string,
+        operationId: string,
+        attempt: number,
+      ) => Promise<unknown>
+    >(),
+  abort:
+    vi.fn<
+      (
+        client: unknown,
+        artifactId: string,
+        operationId: string,
+      ) => Promise<unknown>
+    >(),
 }));
-vi.mock("@/hooks/artifacts/use-artifact-image-operations", () => ({
-  useArtifactImageOperations: () => ({
-    supported: true,
-    ...imageOperations,
+vi.mock(
+  "@/hooks/artifacts/use-artifact-image-operations",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/artifacts/use-artifact-image-operations")
+    >()),
+    useArtifactImageOperations: () => ({
+      supported: true,
+      ...imageOperations,
+    }),
   }),
-}));
+);
+const reportableErrorToast = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/reportable-error-toast", () => ({ reportableErrorToast }));
 vi.mock(
   "@/hooks/artifacts/use-artifact-image-paste",
   async (importOriginal) => {
@@ -590,6 +638,13 @@ function createBodyRig(
     const callbacks = bodyCallbacksByArtifactId.get(artifactId);
     if (callbacks === undefined) {
       throw new Error(`no body lane was opened for ${artifactId}`);
+    }
+    // A closed lane drops every frame it is sent: a host's frame cannot reach it.
+    if (
+      (bodyAdapterCloseCounts.get(artifactId) ?? 0) >=
+      (bodyAdapterOpenCounts.get(artifactId) ?? 0)
+    ) {
+      throw new Error(`the body lane for ${artifactId} is closed`);
     }
     return callbacks;
   }
@@ -978,14 +1033,20 @@ function makeImageBodySeed(docGuid: string, src: string): HostBodySeed {
   return seed;
 }
 
+/** Whether the handover clients' servers hold the pasted image's bytes. */
+const attachmentOnServers = { held: false };
+
 function handoverClient(
   hostId: string,
   onCreate: ((request: CreateCommentThreadRequest) => void) | undefined,
   reply: Promise<CreateCommentThreadResponse> | undefined,
+  userId: string | undefined,
 ): HostClient<HostRpcRegistry> {
+  const requesterUserId = userId ?? TEST_USER_ID;
   const entry = { ...mockLocalHostEntry, hostId };
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
+    schedulingPolicy: hostRpcSchedulingPolicy,
     invalidator: { invalidateHostScope: () => undefined },
     findHostById: (candidate) => (candidate === hostId ? entry : null),
     messenger: new MockHostMessenger<HostRpcRegistry>({
@@ -996,6 +1057,10 @@ function handoverClient(
           onCreate?.(request);
           return reply ?? { threadId: "thread-handover" };
         },
+        "epic.fetchArtifactAttachment": () =>
+          attachmentOnServers.held
+            ? { ok: true, bytesBase64: "AQID", mediaType: "image/png" }
+            : { ok: false, reason: "missing" },
       },
     }),
   });
@@ -1004,6 +1069,11 @@ function handoverClient(
     createRequestContextFixture({
       origin: "renderer",
       bearerToken: "tok-test",
+      identity: {
+        userId: requesterUserId,
+        username: requesterUserId,
+        providerHandle: null,
+      },
     }),
   );
   return client;
@@ -1344,6 +1414,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         submitted.push(request);
       },
       reply,
+      undefined,
     );
     fixture.mountDraftPopover = true;
     await outgoing.announceEpoch("editor");
@@ -1352,7 +1423,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         {tileElement(
           outgoing.handle,
           COMMENT_NODE_A,
-          handoverClient(from, undefined, undefined),
+          handoverClient(from, undefined, undefined, undefined),
         )}
       </QueryClientProvider>,
     );
@@ -1456,6 +1527,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
       (request) => {
         submitted.push(request);
       },
+      undefined,
       undefined,
     );
     fixture.mountDraftPopover = true;
@@ -2268,7 +2340,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         {tileElement(
           rig.handle,
           COMMENT_NODE_A,
-          handoverClient("pool-html", undefined, undefined),
+          handoverClient("pool-html", undefined, undefined, undefined),
         )}
       </QueryClientProvider>,
     );
@@ -2382,7 +2454,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
           {tileElement(
             rig.handle,
             COMMENT_NODE_A,
-            handoverClient("pool-real-hook", undefined, undefined),
+            handoverClient("pool-real-hook", undefined, undefined, undefined),
           )}
         </QueryClientProvider>,
       );
@@ -2564,6 +2636,868 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
       expect(boldText).toBe("formatted");
       expect(imageOperations.prepareBytes).toHaveBeenCalledTimes(1);
     });
+
+    describe("an image pasted while the task moves between servers", () => {
+      const ARTIFACT_ROW = {
+        id: NODE_A.id,
+        kind: "spec" as const,
+        title: "notes-a",
+        folderName: "",
+        parentId: null,
+        artifactRoomId: null,
+        createdAt: 0,
+        updatedAt: 0,
+        status: null,
+        createdManually: true,
+      };
+
+      interface Deferred<T> {
+        readonly promise: Promise<T>;
+        readonly resolve: (value: T) => void;
+      }
+      function deferred<T>(): Deferred<T> {
+        let resolve: (value: T) => void = () => undefined;
+        const promise = new Promise<T>((r) => {
+          resolve = r;
+        });
+        return { promise, resolve };
+      }
+
+      function preparation(operationId: string) {
+        return {
+          ok: true as const,
+          operationId,
+          src: "images/shot.png",
+          attachmentHash: "b".repeat(64),
+          mediaType: "image/png",
+        };
+      }
+
+      const plainSeed = (): HostBodySeed =>
+        makeBodySeed("real-hook-paste", "hello world");
+
+      /** "hello world", then an image another paste committed earlier. */
+      function seedWithCommittedImage(): HostBodySeed {
+        const donor = new Y.Doc();
+        const body = donor.getXmlFragment(artifactBodyFragmentName(NODE_A.id));
+        const paragraph = new Y.XmlElement("paragraph");
+        paragraph.insert(0, [new Y.XmlText("hello world")]);
+        const image = new Y.XmlElement("image");
+        image.setAttribute("src", "images/shot.png");
+        image.setAttribute("alt", "shot.png");
+        image.setAttribute("attachmentHash", "b".repeat(64));
+        image.setAttribute("mediaType", "image/png");
+        body.insert(0, [paragraph, image]);
+        const seed = {
+          docGuid: "real-hook-paste",
+          update: Y.encodeStateAsUpdate(donor),
+          stateVectorBase64: encodeDocStateVectorBase64(donor),
+        };
+        donor.destroy();
+        return seed;
+      }
+
+      interface Prepare {
+        readonly server: string;
+        readonly reconnecting: boolean;
+        readonly bytes: Uint8Array;
+      }
+
+      async function mountMovable(seed: HostBodySeed) {
+        reportableErrorToast.mockReset();
+        imageOperations.commit.mockReset();
+        imageOperations.abort.mockReset();
+        realImagePaste.enabled = true;
+        attachmentOnServers.held = false;
+        for (const server of ["server-a", "server-b"])
+          recordNegotiatedHostManifest(server, {
+            "epic.fetchArtifactAttachment": { major: 1, minor: 1 },
+          });
+        imageOperations.prepareBytes.mockReset();
+        // Keep the session client addressable from the registered handle after
+        // the editor tile closes.
+        const rig = createBodyRig(new Map([[NODE_A.id, seed]]), TEST_USER_ID);
+        installTestOwedBodyWorkOwner(rig.handle);
+        opened.push(rig.handle);
+        await rig.announceEpoch("editor");
+        const queryClient = createAppQueryClient();
+        const clientA = handoverClient(
+          "server-a",
+          undefined,
+          undefined,
+          undefined,
+        );
+        const clientB = handoverClient(
+          "server-b",
+          undefined,
+          undefined,
+          undefined,
+        );
+        const registry = getOpenEpicRegistry();
+        const controller = getEpicSessionController();
+        const notifications = new Set<() => void>();
+        const holdTask = vi
+          .spyOn(controller, "holdOwedWrite")
+          .mockReturnValue(() => undefined);
+        const subscribe = vi
+          .spyOn(controller, "subscribe")
+          .mockImplementation((listener) => {
+            notifications.add(listener);
+            return () => notifications.delete(listener);
+          });
+        onTestFinished(() => {
+          holdTask.mockRestore();
+          subscribe.mockRestore();
+        });
+        registry.acquireMounted(EPIC_ID, () => rig.handle);
+        handleHostClients.set(rig.handle, clientA);
+        onTestFinished(() => registry.disposeAll());
+        const view = render(
+          <QueryClientProvider client={queryClient}>
+            {tileElement(rig.handle, COMMENT_NODE_A, clientA)}
+          </QueryClientProvider>,
+        );
+        await settleLeaseAttach(rig.handle);
+        await rig.seedDoc(NODE_A.id, "real-hook-paste", false);
+        const body = latestBodyEditor();
+        if (body === undefined)
+          throw new Error("the body editor must be mounted");
+        act(() => {
+          rig.handle.store.setState({
+            artifacts: {
+              byId: { [NODE_A.id]: ARTIFACT_ROW },
+              allIds: [NODE_A.id],
+            },
+          });
+        });
+        setReconnecting(rig, false);
+        const serverOf = (client: unknown): string =>
+          client === clientA ? "server-a" : "server-b";
+        const prepares: Prepare[] = [];
+        const prepareReplies = new Map<string, Deferred<unknown>>();
+        let prepareCount = 0;
+        imageOperations.prepareBytes.mockImplementation(
+          (client: unknown, bytes: Uint8Array) => {
+            const server = serverOf(client);
+            prepares.push({
+              server,
+              reconnecting:
+                rig.handle.store.getState().artifactRooms
+                  .reconnectingByArtifactId?.[NODE_A.id] === true,
+              bytes,
+            });
+            const held = prepareReplies.get(server);
+            prepareCount += 1;
+            return (
+              held?.promise ??
+              Promise.resolve(preparation(`op-${server}-${prepareCount}`))
+            );
+          },
+        );
+        imageOperations.commit.mockResolvedValue({ committed: true });
+        imageOperations.abort.mockResolvedValue(undefined);
+        const move = (): void => {
+          handleHostClients.set(rig.handle, clientB);
+          setReconnecting(rig, true);
+          view.rerender(
+            <QueryClientProvider client={queryClient}>
+              {tileElement(rig.handle, COMMENT_NODE_A, clientB)}
+            </QueryClientProvider>,
+          );
+        };
+        const endMove = (): void => setReconnecting(rig, false);
+        // The move, with no tile left to re-render: only the session changes.
+        const moveSession = (client: HostClient<HostRpcRegistry>): void => {
+          handleHostClients.set(rig.handle, client);
+          setReconnecting(rig, true);
+          setReconnecting(rig, false);
+          for (const notify of notifications) notify();
+        };
+        const notifyController = (): void => {
+          for (const notify of notifications) notify();
+        };
+        const pasteImages = (files: ReadonlyArray<File>): void => {
+          fireEvent.paste(screen.getByTestId("editor-content"), {
+            clipboardData: clipboard({}, files),
+          });
+        };
+        const pasteImage = (): void => {
+          pasteImages([new File([tinyPng], "shot.png", { type: "image/png" })]);
+        };
+        return {
+          rig,
+          editor: body,
+          view,
+          clientA,
+          clientB,
+          prepares,
+          prepareReplies,
+          move,
+          endMove,
+          moveSession,
+          notifyController,
+          pasteImage,
+          pasteImages,
+          holdTask,
+          subscribe,
+        };
+      }
+
+      interface ImageInBody {
+        readonly src: string;
+        readonly textBefore: string;
+      }
+
+      function images(editor: Editor): ImageInBody[] {
+        const found: ImageInBody[] = [];
+        editor.state.doc.descendants((node, pos) => {
+          if (node.type.name === "image")
+            found.push({
+              src: String(node.attrs.src),
+              textBefore: editor.state.doc.textBetween(0, pos, "|"),
+            });
+        });
+        return found;
+      }
+
+      /** The images of the body the session holds, with or without a tile. */
+      function sessionImages(m: { readonly rig: BodyRig }): ImageInBody[] {
+        const body = m.rig.handle.store
+          .getState()
+          .getArtifactFragment(NODE_A.id);
+        if (body === null) return [];
+        const found: ImageInBody[] = [];
+        const walk = (parent: Y.XmlFragment | Y.XmlElement): void => {
+          for (const child of parent.toArray()) {
+            if (!(child instanceof Y.XmlElement)) continue;
+            if (child.nodeName === "image") {
+              found.push({
+                src: String(child.getAttribute("src")),
+                textBefore: "",
+              });
+            }
+            walk(child);
+          }
+        };
+        walk(body);
+        return found;
+      }
+
+      it("an image pasted while the reconnecting strip shows is inserted at the paste position once the move ends, and committed on the new server", async () => {
+        const m = await mountMovable(plainSeed());
+        m.editor.commands.setTextSelection(6);
+        m.move();
+        m.pasteImage();
+        m.endMove();
+
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledWith(
+            m.clientB,
+            NODE_A.id,
+            expect.any(String),
+            0,
+          ),
+        );
+        expect(m.prepares.map((p) => [p.server, p.reconnecting])).toEqual([
+          ["server-b", false],
+        ]);
+        expect(imageOperations.commit).toHaveBeenCalledTimes(1);
+        expect(images(m.editor)).toMatchObject([
+          { src: "images/shot.png", textBefore: "hello" },
+        ]);
+      });
+
+      it("keeps an image cut in the exit snapshot until the real paste Finish settles", async () => {
+        const m = await mountMovable(plainSeed());
+        vi.stubGlobal("indexedDB", new IDBFactory());
+        vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+        m.holdTask.mockRestore();
+        const finish = deferred<unknown>();
+        imageOperations.commit.mockReturnValueOnce(finish.promise);
+
+        const handlers: { quit: ((request: unknown) => void) | null } = {
+          quit: null,
+        };
+        const respondToQuitRequest = vi.fn(() => Promise.resolve());
+        vi.stubGlobal("runnerHost", {
+          appLifecycle: {
+            setUnsyncedEditsSnapshot: vi.fn(() => Promise.resolve()),
+            acknowledgeQuitRequest: vi.fn(() => Promise.resolve()),
+            respondToQuitRequest,
+            onQuitRequested: (handler: (request: unknown) => void) => {
+              handlers.quit = handler;
+              return { dispose: () => undefined };
+            },
+            onQuitRequestWithdrawn: () => ({ dispose: () => undefined }),
+          },
+        });
+        const prompt = render(<QuitInterceptBridge />);
+        try {
+          m.pasteImage();
+          await waitFor(() =>
+            expect(imageOperations.commit).toHaveBeenCalledTimes(1),
+          );
+          await waitFor(() => {
+            expect(
+              m.rig.handle.readOwedBodyCuts?.(NODE_A.id).length ?? 0,
+            ).toBeGreaterThan(0);
+          });
+          await waitFor(async () =>
+            expect(await journalKeys()).toHaveLength(1),
+          );
+          expect(images(m.editor)).toHaveLength(1);
+          const snapshot = getOpenEpicRegistry().getUnsyncedExitSnapshot();
+          expect(snapshot).toEqual([
+            expect.objectContaining({ epicId: EPIC_ID, isDirty: true }),
+          ]);
+          act(() =>
+            handlers.quit?.({ requestId: "image-cut", kind: "quit", snapshot }),
+          );
+          expect(screen.getByTestId("quit-intercept-dialog")).toBeTruthy();
+
+          act(() => finish.resolve({ committed: true }));
+          await waitFor(() => {
+            expect(getOpenEpicRegistry().getUnsyncedExitSnapshot()).toEqual([]);
+            expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
+          });
+          await waitFor(() => expect(m.rig.outboundWrites).toHaveLength(1));
+          await m.rig.applyAndAcknowledgeFirstWrite(NODE_A.id);
+          await waitFor(async () => expect(await journalKeys()).toEqual([]));
+          expect(respondToQuitRequest).toHaveBeenCalledWith({
+            requestId: "image-cut",
+            decision: "proceed",
+          });
+        } finally {
+          prompt.unmount();
+          m.view.unmount();
+          await deleteDatabaseWhenClosed(HELD_BODY_JOURNAL_DB_NAME);
+          vi.unstubAllGlobals();
+        }
+      });
+
+      it("lists an outstanding image Finish for update Restart, then installs after it settles", async () => {
+        const m = await mountMovable(plainSeed());
+        vi.stubGlobal("indexedDB", new IDBFactory());
+        vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+        m.holdTask.mockRestore();
+        const finish = deferred<unknown>();
+        imageOperations.commit.mockReturnValueOnce(finish.promise);
+
+        const installUpdate = vi.fn<DesktopAppUpdatesBridge["installUpdate"]>();
+        const bridge: DesktopAppUpdatesBridge = {
+          installUpdate,
+          getSnapshot: vi.fn(),
+          checkForUpdates: vi.fn(),
+          setAllowPrerelease: vi.fn(),
+          downloadUpdate: vi.fn(),
+          resolveCompatRecovery: vi.fn(),
+          onChange: vi.fn(),
+        };
+        const idle = renderHook(desktopUpdates.useDesktopAppUpdates);
+        const updater = vi
+          .spyOn(desktopUpdates, "useDesktopAppUpdates")
+          .mockReturnValue({ ...idle.result.current, bridge });
+        idle.unmount();
+        const dialogHost = render(
+          <TestRouterProvider>
+            <DesktopDialogHost />
+          </TestRouterProvider>,
+        );
+        try {
+          m.pasteImage();
+          await waitFor(() =>
+            expect(imageOperations.commit).toHaveBeenCalled(),
+          );
+          await waitFor(() =>
+            expect(
+              m.rig.handle.readOwedBodyCuts?.(NODE_A.id).length ?? 0,
+            ).toBeGreaterThan(0),
+          );
+          await waitFor(async () =>
+            expect(await journalKeys()).toHaveLength(1),
+          );
+
+          await requestAppUpdateInstall(bridge);
+          expect(useDesktopDialogStore.getState().activeDialog).toBe(
+            "update-unsynced-confirm",
+          );
+          expect(
+            await screen.findByText(
+              "1 task has changes that are not saved. Installing restarts Traycer and discards them: Task.",
+            ),
+          ).toBeTruthy();
+          expect(
+            useDesktopDialogStore
+              .getState()
+              .updateUnsyncedEpics.map((row) => row.epicId),
+          ).toEqual([EPIC_ID]);
+          expect(installUpdate).not.toHaveBeenCalled();
+
+          act(() => finish.resolve({ committed: true }));
+          await waitFor(() =>
+            expect(getOpenEpicRegistry().getUnsyncedExitSnapshot()).toEqual([]),
+          );
+          useDesktopDialogStore.getState().close();
+          await requestAppUpdateInstall(bridge);
+          await waitFor(() => expect(installUpdate).toHaveBeenCalledTimes(1));
+          expect(useDesktopDialogStore.getState().activeDialog).toBeNull();
+          await waitFor(() => expect(m.rig.outboundWrites).toHaveLength(1));
+          await m.rig.applyAndAcknowledgeFirstWrite(NODE_A.id);
+        } finally {
+          dialogHost.unmount();
+          updater.mockRestore();
+          m.view.unmount();
+          await deleteDatabaseWhenClosed(HELD_BODY_JOURNAL_DB_NAME);
+          vi.unstubAllGlobals();
+        }
+      });
+
+      it("a move during preparation aborts the old operation and commits on the new server; one image", async () => {
+        const m = await mountMovable(plainSeed());
+        const heldOnA = deferred<unknown>();
+        m.prepareReplies.set("server-a", heldOnA);
+        m.pasteImage();
+        await waitFor(() => expect(m.prepares).toHaveLength(1));
+        m.move();
+        m.endMove();
+        heldOnA.resolve(preparation("op-a"));
+
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledWith(
+            m.clientB,
+            NODE_A.id,
+            expect.any(String),
+            0,
+          ),
+        );
+        expect(imageOperations.abort).toHaveBeenCalledWith(
+          m.clientA,
+          NODE_A.id,
+          "op-a",
+        );
+        expect(m.prepares.map((p) => p.server)).toEqual([
+          "server-a",
+          "server-b",
+        ]);
+        expect(m.prepares[1].bytes).toEqual(m.prepares[0].bytes);
+        expect(imageOperations.commit).toHaveBeenCalledTimes(1);
+        expect(images(m.editor)).toHaveLength(1);
+      });
+
+      it("a move after insertion but before commit leaves the node in place and commits the same bytes on the new server", async () => {
+        const m = await mountMovable(plainSeed());
+        const heldCommit = deferred<unknown>();
+        imageOperations.commit.mockImplementation((client: unknown) =>
+          client === m.clientA
+            ? heldCommit.promise
+            : Promise.resolve({ committed: true }),
+        );
+        m.pasteImage();
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledWith(
+            m.clientA,
+            NODE_A.id,
+            "op-server-a-1",
+            0,
+          ),
+        );
+        const before = images(m.editor);
+        expect(before).toHaveLength(1);
+        m.move();
+        m.endMove();
+        heldCommit.resolve({
+          status: "unknown-operation",
+        });
+
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledWith(
+            m.clientB,
+            NODE_A.id,
+            "op-server-b-2",
+            0,
+          ),
+        );
+        expect(m.prepares.map((p) => p.server)).toEqual([
+          "server-a",
+          "server-b",
+        ]);
+        expect(m.prepares[1].bytes).toEqual(m.prepares[0].bytes);
+        expect(images(m.editor)).toMatchObject([
+          { src: before[0].src, textBefore: before[0].textBefore },
+        ]);
+      });
+
+      it("keeps two pastes of the same picture as two nodes and commits each write", async () => {
+        const m = await mountMovable(plainSeed());
+        m.editor.commands.setTextSelection(1);
+        m.move();
+        m.pasteImage();
+        m.editor.commands.setTextSelection(1);
+        m.pasteImage();
+        m.endMove();
+
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledTimes(2),
+        );
+        expect(images(m.editor)).toHaveLength(2);
+        expect(m.prepares).toHaveLength(2);
+        expect(m.prepares[0].bytes).toEqual(m.prepares[1].bytes);
+      });
+
+      it("keeps a pasted picture through a temporary server error and commits it after recovery", async () => {
+        const m = await mountMovable(plainSeed());
+        imageOperations.commit
+          .mockRejectedValueOnce(new Error("temporary server failure"))
+          .mockResolvedValue({ committed: true });
+        m.pasteImage();
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledWith(
+            m.clientA,
+            NODE_A.id,
+            expect.any(String),
+            0,
+          ),
+        );
+        m.move();
+        m.endMove();
+
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenLastCalledWith(
+            m.clientB,
+            NODE_A.id,
+            expect.any(String),
+            0,
+          ),
+        );
+        expect(images(m.editor)).toHaveLength(1);
+        expect(m.prepares.map((entry) => entry.server)).toEqual([
+          "server-a",
+          "server-b",
+        ]);
+        expect(reportableErrorToast).not.toHaveBeenCalled();
+      });
+
+      it("finishes an inserted picture on the successor after its tile closes", async () => {
+        const m = await mountMovable(plainSeed());
+        const oldFinish = Promise.withResolvers<unknown>();
+        imageOperations.commit.mockImplementation((client: unknown) =>
+          client === m.clientA
+            ? oldFinish.promise
+            : Promise.resolve({ committed: true }),
+        );
+        m.pasteImage();
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledWith(
+            m.clientA,
+            NODE_A.id,
+            expect.any(String),
+            0,
+          ),
+        );
+        expect(images(m.editor)).toHaveLength(1);
+
+        m.view.unmount();
+        m.moveSession(m.clientB);
+        oldFinish.reject(new Error("connection lost"));
+
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenLastCalledWith(
+            m.clientB,
+            NODE_A.id,
+            expect.any(String),
+            0,
+          ),
+        );
+        expect(sessionImages(m)).toHaveLength(1);
+        expect(reportableErrorToast).not.toHaveBeenCalled();
+      });
+
+      it("finishes both accepted files after one paste when the tile closes", async () => {
+        const m = await mountMovable(plainSeed());
+        const oldFinishes = [
+          Promise.withResolvers<unknown>(),
+          Promise.withResolvers<unknown>(),
+        ];
+        let oldFinishCount = 0;
+        imageOperations.commit.mockImplementation((client: unknown) => {
+          if (client === m.clientA)
+            return oldFinishes[oldFinishCount++].promise;
+          return Promise.resolve({ committed: true });
+        });
+        m.pasteImages([
+          new File([tinyPng], "first.png", { type: "image/png" }),
+          new File([tinyPng], "second.png", { type: "image/png" }),
+        ]);
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledTimes(2),
+        );
+        m.view.unmount();
+        for (const finish of oldFinishes)
+          finish.reject(new Error("connection lost"));
+        await waitFor(() => expect(m.subscribe).toHaveBeenCalledTimes(1));
+        m.moveSession(m.clientB);
+
+        await waitFor(() =>
+          expect(
+            imageOperations.commit.mock.calls.filter(
+              ([client]) => client === m.clientB,
+            ),
+          ).toHaveLength(2),
+        );
+        expect(sessionImages(m)).toHaveLength(2);
+        expect(m.holdTask).toHaveBeenCalledTimes(1);
+        expect(m.subscribe).toHaveBeenCalledTimes(1);
+      });
+
+      it("does not send the image to a successor after sign-in changes", async () => {
+        const m = await mountMovable(plainSeed());
+        const oldFinish = Promise.withResolvers<unknown>();
+        const released = vi.fn();
+        m.holdTask.mockReturnValue(released);
+        const otherAccount = handoverClient(
+          "server-b",
+          undefined,
+          undefined,
+          "other-account",
+        );
+        imageOperations.commit.mockImplementation((client: unknown) =>
+          client === m.clientA
+            ? oldFinish.promise
+            : Promise.resolve({ committed: true }),
+        );
+        m.pasteImage();
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledTimes(1),
+        );
+        m.view.unmount();
+        useAuthStore.getState().setSignedIn(
+          {
+            userId: "other-account",
+            userName: "Other account",
+            email: "other@example.test",
+          },
+          { userId: "other-account", username: "other-account" },
+          [],
+        );
+        m.moveSession(otherAccount);
+        oldFinish.reject(new Error("connection lost"));
+        await waitFor(() => expect(released).toHaveBeenCalledTimes(1));
+
+        expect(imageOperations.prepareBytes.mock.calls).toHaveLength(1);
+        expect(imageOperations.commit.mock.calls).toHaveLength(1);
+        expect(imageOperations.prepareBytes.mock.calls[0][0]).toBe(m.clientA);
+        expect(imageOperations.commit.mock.calls[0][0]).toBe(m.clientA);
+      });
+
+      it("retries a closed tile's read-only Finish after the same session reconnects", async () => {
+        const m = await mountMovable(plainSeed());
+        const firstFinish = Promise.withResolvers<unknown>();
+        const readOnly = HostRpcError.fromWireEnvelope(
+          { code: "E_EPIC_READ_ONLY", message: "This task is read-only." },
+          "finish-image-read-only",
+          "epic.finishArtifactImage",
+        );
+        markTargetAnswer(readOnly);
+        imageOperations.commit
+          .mockReturnValueOnce(firstFinish.promise)
+          .mockResolvedValue({ committed: true });
+        m.pasteImage();
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledTimes(1),
+        );
+        vi.useFakeTimers();
+        m.view.unmount();
+        firstFinish.reject(readOnly);
+
+        setReconnecting(m.rig, true);
+        setReconnecting(m.rig, false);
+        m.notifyController();
+        await act(async () => {
+          await Promise.resolve();
+          await Promise.resolve();
+          await vi.advanceTimersByTimeAsync(10_000);
+        });
+        vi.useRealTimers();
+
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledTimes(2),
+        );
+        expect(imageOperations.commit).toHaveBeenLastCalledWith(
+          m.clientA,
+          NODE_A.id,
+          expect.any(String),
+          0,
+        );
+        expect(sessionImages(m)).toHaveLength(1);
+        expect(reportableErrorToast).not.toHaveBeenCalled();
+      });
+
+      /**
+       * The tile pasted the image and then went away: it closed, or the
+       * least-recently-used surface was evicted while its session stayed warm.
+       * The first commit is still in flight when the tile goes, and the task
+       * moves before it answers.
+       */
+      async function pasteThenLoseTheTile(release: () => void) {
+        const m = await mountMovable(plainSeed());
+        const heldCommit = deferred<unknown>();
+        imageOperations.commit.mockImplementation((client: unknown) =>
+          client === m.clientA
+            ? heldCommit.promise
+            : Promise.resolve({ committed: true }),
+        );
+        m.pasteImage();
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledWith(
+            m.clientA,
+            NODE_A.id,
+            "op-server-a-1",
+            0,
+          ),
+        );
+        m.view.unmount();
+        release();
+        m.moveSession(m.clientB);
+        heldCommit.resolve({ status: "unknown-operation" });
+        return m;
+      }
+
+      it("the tile unmounts while the image waits for the move; the move completes, the image is committed on the new server and stays", async () => {
+        const m = await pasteThenLoseTheTile(() => undefined);
+
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledWith(
+            m.clientB,
+            NODE_A.id,
+            "op-server-b-2",
+            0,
+          ),
+        );
+        expect(m.prepares.map((p) => p.server)).toEqual([
+          "server-a",
+          "server-b",
+        ]);
+        expect(m.prepares[1].bytes).toEqual(m.prepares[0].bytes);
+        expect(sessionImages(m)).toHaveLength(1);
+        expect(reportableErrorToast).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ["no bytes on the server", false, 0],
+        ["the bytes on the server", true, 2],
+      ] as const)(
+        "a refusal after a move, with %s, removes every image at its src, including one committed earlier elsewhere, only when the server holds none",
+        async (_name, held, remaining) => {
+          const m = await mountMovable(seedWithCommittedImage());
+          attachmentOnServers.held = held;
+          // Preparing the same bytes on the new server refuses the picture.
+          const original = imageOperations.prepareBytes.getMockImplementation();
+          imageOperations.prepareBytes.mockImplementation((client, bytes) =>
+            client === m.clientB
+              ? Promise.reject(
+                  new ArtifactImagePrepareRefusal(
+                    "invalid-image",
+                    "The image could not be read.",
+                  ),
+                )
+              : (original?.(client, bytes) ??
+                Promise.reject(new Error("no prepare"))),
+          );
+          const heldCommit = deferred<unknown>();
+          imageOperations.commit.mockImplementation((client: unknown) =>
+            client === m.clientA
+              ? heldCommit.promise
+              : Promise.resolve({ committed: true }),
+          );
+          m.editor.commands.setTextSelection(1);
+          m.pasteImage();
+          await waitFor(() =>
+            expect(imageOperations.commit).toHaveBeenCalledWith(
+              m.clientA,
+              NODE_A.id,
+              "op-server-a-1",
+              0,
+            ),
+          );
+          expect(images(m.editor)).toHaveLength(2);
+          m.move();
+          m.endMove();
+          heldCommit.resolve({ status: "unknown-operation" });
+
+          await waitFor(() => expect(reportableErrorToast).toHaveBeenCalled());
+          expect(reportableErrorToast).toHaveBeenCalledTimes(1);
+          expect(reportableErrorToast).toHaveBeenCalledWith(
+            "Couldn't add the image to this artifact.",
+            expect.anything(),
+            expect.anything(),
+          );
+          expect(images(m.editor)).toHaveLength(remaining);
+        },
+      );
+
+      it("removes two pending pictures when task access is lost and shows one notice", async () => {
+        const m = await mountMovable(plainSeed());
+        for (const id of ["a", "c"])
+          imageOperations.prepareBytes.mockResolvedValueOnce({
+            ...preparation(`op-${id}`),
+            attachmentHash: id.repeat(64),
+            src: `images/${id}.png`,
+          });
+        const finish = Promise.withResolvers<unknown>();
+        imageOperations.commit.mockReturnValue(finish.promise);
+        const secondImage = Uint8Array.from(
+          atob(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNg+M8AAAICAQB7CYF4AAAAAElFTkSuQmCC",
+          ),
+          (c) => c.charCodeAt(0),
+        );
+        m.pasteImages([
+          new File([tinyPng], "first.png", { type: "image/png" }),
+          new File([secondImage], "second.png", { type: "image/png" }),
+        ]);
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledTimes(2),
+        );
+        expect(images(m.editor)).toHaveLength(2);
+        expect(images(m.editor).map((image) => image.src)).toEqual([
+          "images/a.png",
+          "images/c.png",
+        ]);
+
+        m.rig.handle.store.setState({ accessLost: true });
+        finish.reject(new Error("task access lost"));
+
+        await waitFor(() => expect(reportableErrorToast).toHaveBeenCalled());
+        expect(reportableErrorToast).toHaveBeenCalledTimes(1);
+        expect(images(m.editor)).toEqual([]);
+      });
+
+      it("closing the tile during the wait inserts nothing and aborts the operation", async () => {
+        const m = await mountMovable(plainSeed());
+        const heldOnA = deferred<unknown>();
+        m.prepareReplies.set("server-a", heldOnA);
+        m.pasteImage();
+        await waitFor(() => expect(m.prepares).toHaveLength(1));
+        m.move();
+        heldOnA.resolve(preparation("op-a"));
+        await waitFor(() =>
+          expect(imageOperations.abort).toHaveBeenCalledWith(
+            m.clientA,
+            NODE_A.id,
+            "op-a",
+          ),
+        );
+
+        m.view.unmount();
+        m.endMove();
+        await settleLeaseAttach(m.rig.handle);
+
+        expect(images(m.editor)).toEqual([]);
+        expect(m.prepares.map((p) => p.server)).toEqual(["server-a"]);
+        expect(imageOperations.commit).not.toHaveBeenCalled();
+        expect(imageOperations.abort).toHaveBeenCalledTimes(1);
+      });
+    });
   });
 
   it("clears a textless node-selection draft when its image atom is replaced", async () => {
@@ -2573,7 +3507,12 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
       "images/original.png",
     );
     const rig = rigUnderTestWithSeeds(new Map([[NODE_A.id, hostSeed]]));
-    const client = handoverClient("pool-textless", undefined, undefined);
+    const client = handoverClient(
+      "pool-textless",
+      undefined,
+      undefined,
+      undefined,
+    );
     await rig.announceEpoch("editor");
     const view = render(
       <QueryClientProvider client={createAppQueryClient()}>
@@ -3190,6 +4129,101 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     expect(rig.outboundWrites).toHaveLength(1);
     expect(loggedMessages(refusals)).not.toContain(
       "[open-epic] body update refused by the runtime worker",
+    );
+  });
+
+  /**
+   * An edit the device kept for the body the rig shows: the body as it is now
+   * is its basis, and a paragraph on top of it is the typed word.
+   */
+  function keptEdit(rig: BodyRig, word: string): RestoredRendererEdit {
+    const state = rig.handle.store.getState();
+    const fragment = state.getArtifactFragment(NODE_A.id);
+    const doc = fragment?.doc ?? null;
+    const attachment = state.artifactRooms.attachmentByArtifactId?.[NODE_A.id];
+    if (doc === null || attachment === undefined)
+      throw new Error("expected the body and its attachment");
+    const basis = Y.encodeStateAsUpdate(doc);
+    const typed = new Y.Doc();
+    Y.applyUpdate(typed, basis);
+    const paragraph = new Y.XmlElement("paragraph");
+    paragraph.insert(0, [new Y.XmlText(word)]);
+    typed
+      .getXmlFragment(artifactBodyFragmentName(NODE_A.id))
+      .insert(0, [paragraph]);
+    return {
+      source: { docGuid: doc.guid, attachment },
+      basis: { update: basis, previous: null },
+      update: Y.encodeStateAsUpdate(typed, Y.encodeStateVector(doc)),
+    };
+  }
+
+  /** The worker's answer to the next body materialize, and every frame after it, is held until the returned call. */
+  function holdReinstall(rig: BodyRig): () => void {
+    return rig.handle.holdMainFramesFrom(
+      (message) =>
+        isMainToWorkerFrame(message) &&
+        message.frame === "call" &&
+        message.call.kind === "body/materialize",
+    );
+  }
+
+  it("a tile turned read-only while a restore window is open stays read-only when the window ends", async () => {
+    const rig = rigUnderTest();
+    await rig.announceEpoch("editor");
+    await mountTile(rig.handle, NODE_A);
+    await rig.seedDoc(NODE_A.id, "guid-window", false);
+    expect(latestBodyEditor()?.isEditable).toBe(true);
+
+    // The window opens: the worker's answer to the reinstall is not delivered.
+    const kept = keptEdit(rig, "kept word");
+    const answer = holdReinstall(rig);
+    const restored = rig.handle.restoreHeldBodyEdits?.(NODE_A.id, [kept]);
+    if (restored === undefined) throw new Error("expected the restore");
+    expect(latestBodyEditor()?.isEditable).toBe(false);
+
+    // The tile turns read-only for another reason, then the install lands.
+    await rig.seedDoc(NODE_A.id, "guid-window", true);
+    expect(latestBodyEditor()?.isEditable).toBe(false);
+    answer();
+    await settleLeaseAttach(rig.handle);
+    await expect(restored.placed).resolves.toBe(true);
+    expect(latestBodyEditor()?.isEditable).toBe(false);
+    expect(screen.getByTestId("editor-content").textContent).toContain(
+      "kept word",
+    );
+
+    // The host serves the body writable again: the room and the editor follow.
+    await rig.seedDoc(NODE_A.id, "guid-window", false);
+    expect(
+      rig.handle.store.getState().artifactRooms.readOnlyByArtifactId?.[
+        NODE_A.id
+      ] ?? false,
+    ).toBe(false);
+    expect(latestBodyEditor()?.isEditable).toBe(true);
+  });
+
+  it("a tile mounted while a restore window is open takes no typing until the window ends", async () => {
+    const rig = rigUnderTest();
+    await rig.announceEpoch("editor");
+    const first = await mountTile(rig.handle, NODE_A);
+    await rig.seedDoc(NODE_A.id, "guid-window", false);
+    const kept = keptEdit(rig, "kept word");
+    first.unmount();
+
+    // The window opens with no tile mounted: the answer to the reinstall waits.
+    const answer = holdReinstall(rig);
+    const restored = rig.handle.restoreHeldBodyEdits?.(NODE_A.id, [kept]);
+    if (restored === undefined) throw new Error("expected the restore");
+    render(tileElement(rig.handle, NODE_A, null));
+    expect(latestBodyEditor()?.isEditable).toBe(false);
+
+    answer();
+    await settleLeaseAttach(rig.handle);
+    await expect(restored.placed).resolves.toBe(true);
+    expect(latestBodyEditor()?.isEditable).toBe(true);
+    expect(screen.getByTestId("editor-content").textContent).toContain(
+      "kept word",
     );
   });
 });

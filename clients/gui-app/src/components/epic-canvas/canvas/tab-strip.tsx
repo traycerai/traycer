@@ -1,4 +1,5 @@
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
+import { useHostCannotTakeWrite } from "@/hooks/host/use-host-cannot-take-write";
 import { useChatTitleOwner } from "@/lib/chats/chat-open-expectations";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
@@ -879,8 +880,11 @@ function useTabRenameAvailability(tab: EpicCanvasTileRef) {
   const artifactId =
     isOpenableEpicNodeKind(tab.type) && tab.type !== "chat" ? tab.id : null;
   const titleBusy = useWriteFieldBusy(handle, "rename", artifactId);
+  // A chat tab's rename is sent to the tab's host: while that computer cannot
+  // take it, the title opens no editor, as the row's Rename is disabled.
+  const hostCannotTake = useHostCannotTakeWrite(tabHostId(tab));
   return {
-    renameBlocked: titleBusy,
+    renameBlocked: titleBusy || (tab.type === "chat" && hostCannotTake),
     isBusyNow: () => readWriteFieldBusy(handle, "rename", artifactId),
   };
 }

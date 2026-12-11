@@ -21,7 +21,11 @@ import {
   MobileSecondaryTileClose,
   MobileTileSplitButton,
 } from "@/components/epic-canvas/mobile/mobile-tile-header-actions";
-import type { MobileTileSelection } from "@/components/epic-canvas/mobile/mobile-tile-selection";
+import {
+  tileChatId,
+  type MobileTileSelection,
+} from "@/components/epic-canvas/mobile/mobile-tile-selection";
+import { MobileHeaderChatContext } from "@/components/epic-canvas/mobile/mobile-header-chat-context";
 import { TabSwitcherSheet } from "@/components/epic-canvas/mobile/tab-switcher-sheet";
 import {
   useMobileTileReading,
@@ -454,6 +458,9 @@ function MobileTilePane(props: {
   const isTerminalTile = selection.ref.type === "terminal";
   const shortKeyboardViewport = useShortKeyboardViewport();
   const mobileHeaderActive = useMobileHeaderActive();
+  // The phone's header is drawn for this tile, and its menu holds the tile's
+  // chat's view switch.
+  const inHeader = form === "bar" && slot === "primary" && mobileHeaderActive;
   const openTarget = useMemo(
     () => ({ tabId, slot: OTHER_SLOT[slot] }),
     [slot, tabId],
@@ -498,7 +505,7 @@ function MobileTilePane(props: {
           epicId={epicId}
           tabId={tabId}
           tile={selection.ref}
-          inHeader={form === "bar" && slot === "primary" && mobileHeaderActive}
+          inHeader={inHeader}
           onSwitch={form === "pane" ? openSheet : null}
           trailing={trailing}
         />
@@ -522,20 +529,24 @@ function MobileTilePane(props: {
       >
         <TabBodySelectedContext.Provider value>
           <MobileTileOpenTargetContext value={openTarget}>
-            <ActiveTabBody
-              activeTab={selection.ref}
-              epicId={epicId}
-              groupId={selection.paneId}
-              tabId={tabId}
-              selected
-              // The tile the person is in IS the epic's active surface, so it is
-              // globally active (drives focused-composer registration). Unlike
-              // desktop it is not gated on `activePaneId`, which can lag the
-              // shown tile in the fallback-pane case. This is a pure render prop
-              // - no store write - so flipping back to desktop re-derives
-              // activation from the real `activePaneId`.
-              globallyActive={engaged}
-            />
+            <MobileHeaderChatContext
+              value={inHeader ? tileChatId(selection.ref) : null}
+            >
+              <ActiveTabBody
+                activeTab={selection.ref}
+                epicId={epicId}
+                groupId={selection.paneId}
+                tabId={tabId}
+                selected
+                // The tile the person is in IS the epic's active surface, so it is
+                // globally active (drives focused-composer registration). Unlike
+                // desktop it is not gated on `activePaneId`, which can lag the
+                // shown tile in the fallback-pane case. This is a pure render prop
+                // - no store write - so flipping back to desktop re-derives
+                // activation from the real `activePaneId`.
+                globallyActive={engaged}
+              />
+            </MobileHeaderChatContext>
           </MobileTileOpenTargetContext>
         </TabBodySelectedContext.Provider>
       </div>

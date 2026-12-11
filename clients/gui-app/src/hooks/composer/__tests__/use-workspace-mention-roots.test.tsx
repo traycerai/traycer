@@ -83,6 +83,7 @@ function resetStores(): void {
   useSelectionAuthorityStore.setState({
     attached: true,
     effectiveHostId: "host-a",
+    servingPeer: { kind: "computer", hostId: "host-a" },
   });
 }
 

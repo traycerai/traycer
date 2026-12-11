@@ -1,13 +1,15 @@
 import { loggableIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { accountPlacementUnavailable } from "@/lib/persist/preference-storage";
 import { useEffect, type ReactNode } from "react";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { appLogger } from "@/lib/logger";
-import { useAuthService } from "@/lib/host";
+import { useAuthService, useHostDirectory } from "@/lib/host";
 import { useWindowsBridge } from "@/providers/windows-bridge-context";
 import { authSessionRefusedToast } from "@/lib/toast/channels";
 import { onWakeReconnect } from "@/lib/host/wake-reconnect";
-import { startDesktopAccountRetirements } from "@/providers/desktop-account-retirement";
-import type { AuthSessionSnapshot } from "@/lib/auth/auth-service";
+import { authQueryKeys } from "@/lib/query-keys";
+import type { AuthService, AuthSessionSnapshot } from "@/lib/auth/auth-service";
+import type { AuthEra } from "@traycer-clients/shared/auth/request-context-provider";
 import type {
   DesktopAuthProjection,
   DesktopAuthSessionRefusalReason,
@@ -47,6 +49,46 @@ import type {
  */
 const LOCAL_HOLD_RESEND_MS = 60_000;
 
+/** Reask an active registry query once after its current attempt settles. */
+function recoverRegisteredHostsQuery(
+  queryClient: QueryClient,
+  auth: AuthService,
+  era: AuthEra,
+  isCurrent: () => boolean,
+): (() => void) | null {
+  const key = authQueryKeys.registeredHosts(auth, era.identity);
+  const cache = queryClient.getQueryCache();
+  const query = cache.find({ queryKey: key, exact: true });
+  if (query === undefined || !query.isActive()) return null;
+  const reask = (): void => {
+    if (isCurrent() && query.isActive() && query.state.status === "error") {
+      void queryClient.refetchQueries(
+        { queryKey: key, exact: true, type: "active" },
+        { cancelRefetch: false },
+      );
+    }
+  };
+  if (query.state.fetchStatus === "idle") {
+    reask();
+    return null;
+  }
+  const stop = cache.subscribe((event) => {
+    if (event.query !== query) return;
+    if (event.type === "removed" || !query.isActive() || !isCurrent()) {
+      stop();
+    } else if (
+      event.type === "updated" &&
+      (event.action.type === "error" ||
+        (event.action.type === "success" && event.action.manual !== true) ||
+        query.state.fetchStatus === "idle")
+    ) {
+      stop();
+      if (event.action.type === "error") reask();
+    }
+  });
+  return stop;
+}
+
 export interface WindowsBridgeAuthSessionBridgeProps {
   readonly children: ReactNode;
 }
@@ -56,12 +98,16 @@ export function WindowsBridgeAuthSessionBridge(
 ): ReactNode {
   const bridge = useWindowsBridge();
   const auth = useAuthService();
+  const directory = useHostDirectory();
+  const queryClient = useQueryClient();
 
   useEffect(() => {
     if (bridge === null) {
       return;
     }
 
+    let active = true;
+    let stopQueryRecovery: (() => void) | null = null;
     // The commit currently being ingested. Outbound is suppressed only when
     // it is that same commit, so a local switch to another account during
     // the await is still written.
@@ -164,12 +210,16 @@ export function WindowsBridgeAuthSessionBridge(
       // ends the hold and its timer.
       if (snapshot.status !== "signed-in") releaseLocalHold();
       if (snapshot.status === "signing-in") {
+        stopQueryRecovery?.();
+        stopQueryRecovery = null;
         // No longer the commit last written. A later confirmation of that
         // session has to be applied, not dropped as this window's own echo.
         lastWrittenSerialized = null;
         return;
       }
       if (snapshot.status === "signed-out") {
+        stopQueryRecovery?.();
+        stopQueryRecovery = null;
         // A failed attempt is display. An unclassified sign-out says nothing.
         // Clearing the latch lets main's confirmation of a write that was
         // still in flight land after this local sign-out.
@@ -181,6 +231,8 @@ export function WindowsBridgeAuthSessionBridge(
         (snapshot.profile?.displayCachedAvatar === true &&
           bridge.authSession.restoreLocal !== undefined)
       ) {
+        stopQueryRecovery?.();
+        stopQueryRecovery = null;
         // Main needs a local identity to select the already-running host.
         // It matches the exact file-backed pair before accepting the local
         // identity and its optional cached presentation.
@@ -198,11 +250,46 @@ export function WindowsBridgeAuthSessionBridge(
       ) {
         return;
       }
+      stopQueryRecovery?.();
+      stopQueryRecovery = null;
       // A different session (a rotated token, another sign-in) is not the one
       // held: it is handed over afresh and takes its own fallback if it must.
       if (heldLocally !== null && heldLocally !== serialized)
         releaseLocalHold();
       lastWrittenSerialized = serialized;
+      const era = auth.currentAuthEra();
+      const isCurrent = (): boolean => {
+        const live = auth.currentAuthEra();
+        return (
+          active &&
+          lastWrittenSerialized === serialized &&
+          live.identity === era.identity &&
+          live.credentialGeneration === era.credentialGeneration &&
+          serializeDesktopSnapshot(
+            toDesktopSnapshot(auth.getCurrentSessionSnapshot()),
+          ) === serialized
+        );
+      };
+      const recoverAcceptedDirectory = (): void => {
+        if (desktopSnapshot.status !== "signed-in" || !isCurrent()) return;
+        stopQueryRecovery = recoverRegisteredHostsQuery(
+          queryClient,
+          auth,
+          era,
+          isCurrent,
+        );
+        // Join an in-flight read, then reask if discovery still failed.
+        void (async () => {
+          if (!isCurrent()) return;
+          if (directory.isRefreshing()) await directory.refreshForEra(era);
+          if (!isCurrent() || !directory.hasFailedDiscovery()) return;
+          await directory.refreshForEra(era);
+        })().catch((cause: unknown) => {
+          appLogger.warn("[auth] could not refresh hosts after verification", {
+            cause: cause instanceof Error ? cause.message : String(cause),
+          });
+        });
+      };
       void bridge.authSession.set(desktopSnapshot).then(
         (result) => {
           if (result.outcome === "accepted" && desktopSnapshot.token !== null) {
@@ -210,6 +297,7 @@ export function WindowsBridgeAuthSessionBridge(
           }
           if (result.outcome !== "refused") {
             releaseLocalHold();
+            if (result.outcome === "accepted") recoverAcceptedDirectory();
             return;
           }
           // The latch is an echo suppressor, not a record of what the bridge
@@ -315,6 +403,8 @@ export function WindowsBridgeAuthSessionBridge(
       if (serialized === lastWrittenSerialized) {
         return;
       }
+      stopQueryRecovery?.();
+      stopQueryRecovery = null;
       lastWrittenSerialized = serialized;
       inboundCommit = serialized;
       const projection = fromDesktopSnapshot(snapshot);
@@ -372,31 +462,10 @@ export function WindowsBridgeAuthSessionBridge(
         },
       ) ?? null;
 
-    const readRetirements = bridge.authSession.readAccountRetirements;
-    const acknowledgeRetirements =
-      bridge.authSession.acknowledgeAccountRetirements;
-    const retirements =
-      readRetirements === undefined || acknowledgeRetirements === undefined
-        ? null
-        : startDesktopAccountRetirements({
-            read: readRetirements,
-            acknowledge: acknowledgeRetirements,
-            failed: (error) =>
-              appLogger.warn("[auth] could not reconcile staged account data", {
-                cause: loggableIpcError(error),
-              }),
-          });
     const retiredFanOut =
       bridge.authSession.onAccountRetired?.((retirement) => {
-        if (retirements !== null) {
-          if (
-            "accountHash" in retirement ||
-            retirement.retirementId !== undefined
-          ) {
-            retirements.hear();
-            return;
-          }
-        }
+        // Older shells can also emit a hash-only journal notification.
+        if (typeof retirement.accountId !== "string") return;
         auth.ingestAccountRetired(retirement);
       }) ?? null;
     const presentationSubscription =
@@ -436,6 +505,8 @@ export function WindowsBridgeAuthSessionBridge(
     const disposeWake = onWakeReconnect(resendWhileHeldLocally);
 
     return () => {
+      active = false;
+      stopQueryRecovery?.();
       disposed = true;
       presentationRevision += 1;
       disposeWake();
@@ -444,11 +515,10 @@ export function WindowsBridgeAuthSessionBridge(
       inboundSubscription.dispose();
       revokeSubscription.dispose();
       verdictLossSubscription?.dispose();
-      retirements?.dispose();
       retiredFanOut?.dispose();
       presentationSubscription?.dispose();
     };
-  }, [auth, bridge]);
+  }, [auth, bridge, directory, queryClient]);
 
   return <>{props.children}</>;
 }

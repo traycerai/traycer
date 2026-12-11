@@ -8,10 +8,7 @@ import {
   AUTO_MID_TURN_NOTICE,
   type PermissionMode,
 } from "@/components/home/data/landing-options";
-import {
-  AUTO_MID_TURN_UNRESOLVED_LOCK,
-  type AutoJudgeBilling,
-} from "@/lib/auto-mode/auto-judge-billing";
+import type { AutoJudgeBilling } from "@/lib/auto-mode/auto-judge-billing";
 
 // The sheet portals to <body> and re-asserts the app theme there; the provider
 // itself is not under test.
@@ -80,7 +77,7 @@ function defaults(): {
     supportedPermissionModes: null,
     onPermissionChange: vi.fn(),
     settingsLocked: false,
-    permission: "supervised",
+    permission: "auto",
     turnActive: false,
     hostKnowsAutoMode: true,
     onOpenChange: vi.fn(),
@@ -93,9 +90,7 @@ describe("ComposerOptionsSheet", () => {
   it("marks the active permission as checked", () => {
     renderSheet(defaults());
     expect(
-      screen
-        .getByRole("radio", { name: /Supervised/ })
-        .getAttribute("aria-checked"),
+      screen.getByRole("radio", { name: /Auto/ }).getAttribute("aria-checked"),
     ).toBe("true");
   });
 
@@ -109,12 +104,12 @@ describe("ComposerOptionsSheet", () => {
   it("disables a mode the harness does not support and names the harness", async () => {
     const props = { ...defaults(), supportedPermissionModes: FULL_ACCESS_ONLY };
     renderSheet(props);
-    const supervised = screen.getByRole("radio", { name: /Supervised/ });
-    expect(supervised.hasAttribute("disabled")).toBe(true);
+    const auto = screen.getByRole("radio", { name: /Auto/ });
+    expect(auto.hasAttribute("disabled")).toBe(true);
     // Scoped to the row: every unsupported mode carries this copy, so a
     // document-wide lookup matches more than one.
-    expect(supervised.textContent).toContain("Not supported by Cursor.");
-    await userEvent.click(supervised);
+    expect(auto.textContent).toContain("Not supported by Cursor.");
+    await userEvent.click(auto);
     expect(props.onPermissionChange).not.toHaveBeenCalled();
   });
 
@@ -124,14 +119,14 @@ describe("ComposerOptionsSheet", () => {
     for (const radio of screen.getAllByRole("radio")) {
       expect(radio.hasAttribute("disabled")).toBe(false);
     }
-    const supervised = screen.getByRole("radio", { name: /Supervised/ });
-    expect(supervised.textContent).not.toContain("Not supported by");
+    const auto = screen.getByRole("radio", { name: /Auto/ });
+    expect(auto.textContent).not.toContain("Not supported by");
     await userEvent.click(screen.getByRole("radio", { name: /Full access/ }));
     expect(props.onPermissionChange).toHaveBeenCalledWith("full_access");
   });
 
   it("checks the effective permission when the sticky one is unsupported", () => {
-    // Sticky is "supervised", which this harness doesn't honor - the check must
+    // Sticky is "auto", which this harness doesn't honor - the check must
     // sit on the mode that will actually run, as the desktop picker does.
     renderSheet({ ...defaults(), supportedPermissionModes: FULL_ACCESS_ONLY });
     expect(
@@ -150,27 +145,6 @@ describe("ComposerOptionsSheet", () => {
     ).toBe(true);
   });
 
-  it("renders the Auto option and disables it with the unsupported copy on a host whose row lacks it", async () => {
-    const props = {
-      ...defaults(),
-      supportedPermissionModes: [
-        "supervised",
-        "auto_accept_edits",
-        "full_access",
-      ] as ReadonlyArray<PermissionMode>,
-    };
-    renderSheet(props);
-    // Auto is the only mode this row omits, so its "Not supported by" copy
-    // is the unique text to scope through - an accessible-name query would
-    // be ambiguous, since it concatenates label + description and "Auto" is
-    // a substring of "Auto-accept edits" too.
-    const auto = screen.getByTestId("composer-options-permission-auto");
-    expect(auto.hasAttribute("disabled")).toBe(true);
-    expect(auto.textContent).toContain("Not supported by Cursor.");
-    await userEvent.click(auto);
-    expect(props.onPermissionChange).not.toHaveBeenCalled();
-  });
-
   // Settled billing: an unsettled (`null`) billing during a turn locks the
   // Auto row instead - see the mid-turn lock block below.
   const SETTLED_BILLING: AutoJudgeBilling = {
@@ -178,19 +152,6 @@ describe("ComposerOptionsSheet", () => {
     modelLabel: "Sonnet 5",
     effortLabel: null,
   };
-
-  it("shows the same mid-turn notice string as the desktop picker for a mid-turn supervised user", () => {
-    renderSheet({
-      ...defaults(),
-      turnActive: true,
-      permission: "supervised",
-      judgeBilling: SETTLED_BILLING,
-    });
-    expect(
-      screen.getByTestId("composer-options-permission-mid-turn-notice")
-        .textContent,
-    ).toBe(AUTO_MID_TURN_NOTICE);
-  });
 
   it("shows the mid-turn notice for a mid-turn full_access user too", () => {
     renderSheet({
@@ -210,12 +171,7 @@ describe("ComposerOptionsSheet", () => {
       ...defaults(),
       turnActive: true,
       permission: "auto",
-      supportedPermissionModes: [
-        "supervised",
-        "auto_accept_edits",
-        "auto",
-        "full_access",
-      ],
+      supportedPermissionModes: ["auto", "full_access"],
     });
     expect(
       screen.queryByTestId("composer-options-permission-mid-turn-notice"),
@@ -272,69 +228,13 @@ describe("ComposerOptionsSheet - trailing 'Permission settings…' row", () => {
   });
 });
 
-describe("ComposerOptionsSheet - mid-turn lock", () => {
-  const PROVIDER_NATIVE_BILLING: AutoJudgeBilling = {
-    kind: "provider-native",
-    harnessId: "claude",
-    harnessLabel: "Claude Code",
-  };
-
-  it("disables the Auto row and shows the lock sentence, with no meta line or mid-turn notice, when billing is provider-native and a turn is active on a non-auto permission", () => {
-    renderSheet({
-      ...defaults(),
-      judgeBilling: PROVIDER_NATIVE_BILLING,
-      turnActive: true,
-      permission: "supervised",
-    });
-
-    const auto = screen.getByTestId("composer-options-permission-auto");
-    expect(auto.hasAttribute("disabled")).toBe(true);
-    expect(auto.textContent).toContain(
-      "Claude Code's built-in classifier starts with your next turn. To switch now, pick Traycer's judge in Providers ▸ Claude Code ▸ Permissions.",
-    );
-    expect(
-      screen.queryByTestId("composer-options-permission-mid-turn-notice"),
-    ).toBeNull();
-  });
-
-  it("does not call onPermissionChange when the locked Auto row is selected", async () => {
-    const props = {
-      ...defaults(),
-      judgeBilling: PROVIDER_NATIVE_BILLING,
-      turnActive: true,
-      permission: "supervised" as PermissionMode,
-    };
-    renderSheet(props);
-
-    await userEvent.click(
-      screen.getByTestId("composer-options-permission-auto"),
-    );
-
-    expect(props.onPermissionChange).not.toHaveBeenCalled();
-  });
-
-  it("disables the Auto row with the unresolved sentence, and no notice, while billing has not settled during a turn", () => {
-    renderSheet({
-      ...defaults(),
-      judgeBilling: null,
-      turnActive: true,
-      permission: "supervised",
-    });
-
-    const auto = screen.getByTestId("composer-options-permission-auto");
-    expect(auto.hasAttribute("disabled")).toBe(true);
-    expect(auto.textContent).toContain(AUTO_MID_TURN_UNRESOLVED_LOCK);
-    expect(
-      screen.queryByTestId("composer-options-permission-mid-turn-notice"),
-    ).toBeNull();
-  });
-
+describe("ComposerOptionsSheet - Auto's judge description", () => {
   it("shows the no-judge description in place of the ordinary one when billing is blocked, with no lock", () => {
     renderSheet({
       ...defaults(),
       judgeBilling: { kind: "blocked" },
       turnActive: false,
-      permission: "supervised",
+      permission: "auto",
     });
 
     const auto = screen.getByTestId("composer-options-permission-auto");
@@ -349,8 +249,8 @@ describe("ComposerOptionsSheet - Auto's Experimental badge", () => {
 
     const auto = screen.getByTestId("composer-options-permission-auto");
     expect(within(auto).getByText("Experimental")).toBeTruthy();
-    const supervised = screen.getByRole("radio", { name: /Supervised/ });
-    expect(within(supervised).queryByText("Experimental")).toBeNull();
+    const fullAccess = screen.getByRole("radio", { name: /Full access/ });
+    expect(within(fullAccess).queryByText("Experimental")).toBeNull();
   });
 });
 
@@ -369,8 +269,8 @@ describe("ComposerOptionsSheet - Auto's Max Mode judge suffix", () => {
 
     const auto = screen.getByTestId("composer-options-permission-auto");
     expect(within(auto).getByText(/·\s*Max Mode/)).toBeTruthy();
-    const supervised = screen.getByRole("radio", { name: /Supervised/ });
-    expect(within(supervised).queryByText(/Max Mode/)).toBeNull();
+    const fullAccess = screen.getByRole("radio", { name: /Full access/ });
+    expect(within(fullAccess).queryByText(/Max Mode/)).toBeNull();
   });
 
   it("shows no suffix when the provider judge is not listed", () => {

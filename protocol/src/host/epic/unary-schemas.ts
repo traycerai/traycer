@@ -2721,11 +2721,49 @@ export type ChatPublicationStateResponse = z.infer<
 export const MAX_ARTIFACT_IMAGE_BYTES = 30 * 1024 * 1024;
 const MAX_ARTIFACT_IMAGE_BASE64_LENGTH =
   4 * Math.ceil(MAX_ARTIFACT_IMAGE_BYTES / 3);
+/** `+`, `/`, `0-9`, `A-Z` and `a-z`, by char code. */
+function isBase64Digit(code: number): boolean {
+  return (
+    code === 43 ||
+    (code >= 47 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122)
+  );
+}
+
+/**
+ * Padded standard base64: whole groups of four digits, the last of which may
+ * end in `=` or `==`. One pass over the characters. A regex with a quantified
+ * group (`(?:[A-Za-z0-9+/]{4})*`) backtracks per group and overflows V8's
+ * regex stack on a few MB, which an image of up to 30 MB reaches.
+ */
+function isPaddedBase64(value: string): boolean {
+  const { length } = value;
+  if (length % 4 !== 0) return false;
+  let digits = length;
+  if (length > 0 && value.charCodeAt(length - 1) === 61) {
+    digits = value.charCodeAt(length - 2) === 61 ? length - 2 : length - 1;
+  }
+  for (let index = 0; index < digits; index += 1) {
+    if (!isBase64Digit(value.charCodeAt(index))) return false;
+  }
+  return true;
+}
+
+/**
+ * The pattern 1.0 was released with. JSON Schema readers (the released
+ * surface, the compat gate) still see it, as metadata; parsing never runs
+ * it, since it overflows on a large image (see `isPaddedBase64`).
+ */
+const RELEASED_ARTIFACT_IMAGE_BASE64_PATTERN =
+  "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$";
+
 const artifactImageBase64Schema = lazySchema(() =>
   z
     .string()
     .max(MAX_ARTIFACT_IMAGE_BASE64_LENGTH)
-    .regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/),
+    .meta({ pattern: RELEASED_ARTIFACT_IMAGE_BASE64_PATTERN })
+    .refine(isPaddedBase64, { message: "Expected padded base64" }),
 );
 
 export const prepareArtifactImageRequestSchema = lazySchema(() =>

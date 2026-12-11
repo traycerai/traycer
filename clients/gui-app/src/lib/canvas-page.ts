@@ -164,15 +164,73 @@ export function postToFrame(iframe: HTMLIFrameElement, message: unknown) {
 }
 
 /** Each canvas page box, and the hole it stands in for in the app's page. */
-const holes = new Map<Element, Element>();
+const holes = new Map<HTMLElement, Element>();
 
-/** Registers a canvas page box and its hole; returns the unregister. */
+/** Each key listener of the app's page, and the element it listens at. */
+const keyListeners = new Map<(event: KeyboardEvent) => void, Element>();
+
+/**
+ * Registers a canvas page box and its hole; returns the unregister. A key
+ * pressed in the box goes to the key listeners of every element around the
+ * hole (`listenForKeys`), before the canvas page's own handlers, as in one
+ * page, where React's handlers run at the root after them.
+ */
 export function standInForCanvasPageBox(
-  box: Element,
+  box: HTMLElement,
   hole: Element,
 ): () => void {
   holes.set(box, hole);
-  return () => holes.delete(box);
+  const hear = (event: KeyboardEvent): void => {
+    for (const [listener, element] of [...keyListeners])
+      if (element.contains(hole)) listener(event);
+  };
+  box.addEventListener("keydown", hear, true);
+  return () => {
+    holes.delete(box);
+    box.removeEventListener("keydown", hear, true);
+  };
+}
+
+/**
+ * Listens for the keys pressed at `element` of the app's page. Where the
+ * canvas inside it is drawn in a canvas page, a touch there gives that page
+ * the keyboard (iOS sends the keys to the web view touched last), and its
+ * keys land on that page's DOM, which a listener here never hears: React's
+ * handlers hear them through the portal, a listener added to the DOM does
+ * not. So `listener` also hears every key pressed in a canvas page box that
+ * stands in for a hole inside `element`. Returns the removal.
+ */
+export function listenForKeys(
+  element: HTMLElement,
+  listener: (event: KeyboardEvent) => void,
+): () => void {
+  element.addEventListener("keydown", listener);
+  keyListeners.set(listener, element);
+  return () => {
+    element.removeEventListener("keydown", listener);
+    keyListeners.delete(listener);
+  };
+}
+
+/**
+ * Goes with a move of the focus to `element` of the app's page or inside it.
+ * While a canvas page has the keyboard, that move cannot take it: the app's
+ * page cannot take the keyboard from that page (iOS sends the keys to the web
+ * view touched last). So there the box standing in for a hole inside
+ * `element` takes it, the keys pressed there reach the listeners at `element`
+ * (`listenForKeys`), and whatever that page held, a board's frame or a box on
+ * the canvas, lets go of it as in one page. A page goes on naming the element
+ * it focused last after another page has taken the focus, so nothing moves
+ * while that page does not have it.
+ */
+export function focusCanvasPageBox(element: Element): void {
+  const page = current?.page.document;
+  if (page === undefined || !page.hasFocus()) return;
+  for (const [box, hole] of holes)
+    if (box.ownerDocument === page && element.contains(hole)) {
+      box.focus({ preventScroll: true });
+      return;
+    }
 }
 
 /**
@@ -195,7 +253,8 @@ export function inAppPage(element: Element): Element {
  * takes the focus from wherever it was, a board's field included, and the
  * board's keyboard goes. A press in a canvas page is answered in the app's
  * page, which cannot take the focus from the canvas page: so the canvas page
- * also lets go of what it holds.
+ * also lets go of what it holds, to the box the press was in, whose keys
+ * reach the app's page (`listenForKeys`).
  */
 export function focusForPress(
   element: HTMLElement,
@@ -204,7 +263,13 @@ export function focusForPress(
   element.focus({ preventScroll: true });
   if (!isElement(pressed)) return;
   const page = pressed.ownerDocument;
-  if (page !== element.ownerDocument) page.defaultView?.focus();
+  if (page === element.ownerDocument) return;
+  for (const box of holes.keys())
+    if (box.contains(pressed)) {
+      box.focus({ preventScroll: true });
+      return;
+    }
+  page.defaultView?.focus();
 }
 
 /** Wheels handed on from a canvas page, and the element each happened on. */

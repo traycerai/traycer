@@ -344,6 +344,22 @@ const REPRESENTATIVE_ENTRIES: Readonly<
       blockId: "block-1",
     },
   },
+  "request.opened": {
+    ...ENTRY_BASE,
+    kind: "request.opened",
+    severity: "needs_action",
+    outcome: null,
+    resolvedAt: null,
+    payload: {
+      kind: "agent_request",
+      epicId: "epic-1",
+      chatId: "chat-1",
+      chatTitle: "Chat",
+      taskTitle: "Task",
+      requestId: "request-1",
+      requestKind: "permission",
+    },
+  },
   "host.operation.finished": {
     ...ENTRY_BASE,
     kind: "host.operation.finished",

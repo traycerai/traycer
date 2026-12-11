@@ -69,7 +69,7 @@ test("the transcript follows the end as assistant parts append", async ({
   expect(current.scrollMode).toBe("following-end");
 });
 
-test("scrolling up reveals Jump to Latest and holds position while parts append", async ({
+test("scrolling up reveals Jump to latest and holds position while parts append", async ({
   page,
 }) => {
   const start = await openTurn(page);

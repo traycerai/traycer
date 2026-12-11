@@ -26,6 +26,9 @@ export {
   NoiseChannel,
   NoiseChannelNotReadyError,
   decodeHostPublicKey,
+  decodeHostPqPublicKey,
+  hostPqKeyDigest,
+  PQ_KEY_DIGEST_LABEL,
   InvalidHostPublicKeyError,
 } from "./noise-channel";
 export {

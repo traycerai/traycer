@@ -36,6 +36,7 @@
         "{projectRoot}/tsconfig*.json",
         "{workspaceRoot}/package.json",
         "{workspaceRoot}/eslint/*.mjs",
+        "{workspaceRoot}/clients/mobile/platform-floor.json",
         "^production"
       ]
     },

@@ -56,6 +56,47 @@ afterEach(() => {
 });
 
 describe("JsonFileStore", () => {
+  it("loadStrict uses the fallback only when the file is missing", async () => {
+    const path = join(directoryPath, "missing.json");
+    const fallback = { pins: {} };
+    const store = createJsonFileStore(path, fallback, (raw) => {
+      if (raw !== null && typeof raw === "object") {
+        const pins = Reflect.get(raw, "pins");
+        if (pins !== null && typeof pins === "object") return { pins };
+      }
+      throw new Error("invalid JSON store payload");
+    });
+
+    await expect(store.loadStrict()).resolves.toEqual(fallback);
+  });
+
+  it("loadStrict propagates malformed JSON and malformed parsed payloads", async () => {
+    const path = join(directoryPath, "malformed.json");
+    const store = createJsonFileStore(path, { pins: {} }, (raw) => {
+      if (raw !== null && typeof raw === "object") {
+        const pins = Reflect.get(raw, "pins");
+        if (pins !== null && typeof pins === "object") return { pins };
+      }
+      throw new Error("invalid JSON store payload");
+    });
+
+    writeFileSync(path, "{");
+    await expect(store.loadStrict()).rejects.toBeInstanceOf(SyntaxError);
+
+    writeFileSync(path, JSON.stringify({ pins: null }));
+    await expect(store.loadStrict()).rejects.toThrow(
+      "invalid JSON store payload",
+    );
+  });
+
+  it("loadStrict propagates a read failure instead of replacing the file with the fallback", async () => {
+    const path = join(directoryPath, "not-a-file.json");
+    mkdirSync(path);
+    const store = createJsonFileStore(path, { pins: {} }, () => ({ pins: {} }));
+
+    await expect(store.loadStrict()).rejects.toMatchObject({ code: "EISDIR" });
+  });
+
   it("does not rewrite equivalent JSON written with different formatting and key order", async () => {
     const path = join(directoryPath, "prefs.json");
     const value = { enabled: true, retry: 1 };

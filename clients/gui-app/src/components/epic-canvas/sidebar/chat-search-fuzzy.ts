@@ -1,5 +1,6 @@
 /**
- * Fuzzy title matching for the Epic sidebar's agent (chat) panel search.
+ * Fuzzy title matching for the Epic sidebar's agent (chat) panel search, and
+ * for the titles the task panel's Bots search matches.
  *
  * Deliberately UNLIKE artifact search, which is a host RPC that greps the
  * on-disk artifact mirror and returns ranked hits with content snippets. An
@@ -24,7 +25,8 @@ import { displayTitle } from "@/lib/display-title";
 import { isEpicNodeKind } from "@/lib/artifacts/node-display";
 import { statedChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 
-interface ChatSearchRow {
+/** A row the title search reads: its id and the title it renders. */
+export interface ChatSearchRow {
   readonly id: string;
   readonly title: string;
 }
@@ -55,7 +57,8 @@ export function chatSearchTitle(node: {
     : node.title;
 }
 
-function matchRows(
+/** `rows` whose title matches `query`, best first; all of them for no query. */
+export function matchChatSearchRows(
   rows: ReadonlyArray<ChatSearchRow>,
   query: string,
 ): ReadonlyArray<ChatSearchRow> {
@@ -85,7 +88,7 @@ export function chatSearchMatchIds(args: {
       ? [{ id: node.id, title: chatSearchTitle(node) }]
       : [],
   );
-  return new Set(matchRows(rows, args.query).map((row) => row.id));
+  return new Set(matchChatSearchRows(rows, args.query).map((row) => row.id));
 }
 
 /**
@@ -99,7 +102,7 @@ export function filterCloudChatsBySearch(
 ): ReadonlyArray<CloudChatSummary> {
   if (query.trim().length === 0) return chats;
   const matchedIds = new Set(
-    matchRows(
+    matchChatSearchRows(
       chats.map((chat) => ({
         id: chat.identity.chatId,
         // The literal `EpicSidebarCloudChatRow` renders: a cloud row's title is

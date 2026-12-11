@@ -10773,8 +10773,9 @@ describe("useChatTimelineFollowLatch", () => {
         expect(captureOf(result)?.generation).toBe(2);
       });
 
-      it("resumes capture after a wheel up at the head that cannot move the viewport", () => {
-        const { node, result } = mountCaptured({ scrollTop: 0 });
+      it("not for a wheel up at the head, which cannot move the viewport", () => {
+        const { node, result, listRef } = mountCaptured({ scrollTop: 0 });
+        const before = captureOf(result);
 
         node.dispatchEvent(
           new WheelEvent("wheel", { deltaY: -40, bubbles: true }),
@@ -10783,7 +10784,58 @@ describe("useChatTimelineFollowLatch", () => {
         flushAnimationFrame();
 
         expect(node.scrollTop).toBe(0);
-        expect(captureOf(result)?.generation).toBe(2);
+        expect(listRef.retireReaderAnchor).not.toHaveBeenCalled();
+        expect(captureOf(result)).toBe(before);
+        expect(result.current.canHoldReaderAnchor(1)).toBe(true);
+      });
+
+      describe("for a wheel of under a pixel", () => {
+        it("not while the view stays where the wheel found it, and the list holds it meanwhile", () => {
+          const { node, result, listRef } = mountCaptured({});
+          const before = captureOf(result);
+
+          node.dispatchEvent(
+            new WheelEvent("wheel", { deltaY: -0.04, bubbles: true }),
+          );
+          flushAnimationFrame();
+          flushAnimationFrame();
+
+          expect(listRef.retireReaderAnchor).not.toHaveBeenCalled();
+          expect(captureOf(result)).toBe(before);
+          expect(result.current.canHoldReaderAnchor(1)).toBe(true);
+        });
+
+        it("at the report that shows it moved the view, and captures where it settles", () => {
+          const { node, result, listRef } = mountCaptured({});
+          node.dispatchEvent(
+            new WheelEvent("wheel", { deltaY: -0.6, bubbles: true }),
+          );
+
+          node.scrollTop = 499;
+          expect(result.current.canHoldReaderAnchor(1)).toBe(true);
+          fireNativeScroll(node);
+          expect(listRef.retireReaderAnchor).toHaveBeenCalledWith(1);
+          expect(captureOf(result)).toBeNull();
+
+          settleReaderTravel(node, "scroll");
+          expect(captureOf(result)?.generation).toBe(2);
+          expect(node.scrollTop).toBe(499);
+        });
+
+        it("declining a hold once the view has moved past a pixel ahead of the report", () => {
+          const { node, result, listRef } = mountCaptured({});
+          node.dispatchEvent(
+            new WheelEvent("wheel", { deltaY: -0.9, bubbles: true }),
+          );
+          node.dispatchEvent(
+            new WheelEvent("wheel", { deltaY: -0.9, bubbles: true }),
+          );
+
+          node.scrollTop = 498;
+          expect(result.current.canHoldReaderAnchor(1)).toBe(false);
+          fireNativeScroll(node);
+          expect(listRef.retireReaderAnchor).toHaveBeenCalledWith(1);
+        });
       });
 
       it("not for a click on the content, which publishes no reading position", () => {
@@ -10882,11 +10934,26 @@ describe("useChatTimelineFollowLatch", () => {
           vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
           const onReaderContact = vi.fn();
           const { listRef } = mountCaptured({ onReaderContact });
+          const [, body] = listRef.blockElements;
+          // Its foot is below the view, so the browser scrolls to it.
+          stubRect(body, { top: VIEWPORT_TOP + 560, height: 80 });
+
+          pressTab();
+          focusInside(body);
+
+          expect(listRef.retireReaderAnchor).toHaveBeenCalledWith(1);
+          expect(onReaderContact).toHaveBeenCalledTimes(1);
+        });
+
+        it("not when the focus lands in full view, which scrolls nothing, but still tells the host about the contact", () => {
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+          const onReaderContact = vi.fn();
+          const { listRef } = mountCaptured({ onReaderContact });
 
           pressTab();
           focusInside(listRef.blockElements[0]);
 
-          expect(listRef.retireReaderAnchor).toHaveBeenCalledWith(1);
+          expect(listRef.retireReaderAnchor).not.toHaveBeenCalled();
           expect(onReaderContact).toHaveBeenCalledTimes(1);
         });
 

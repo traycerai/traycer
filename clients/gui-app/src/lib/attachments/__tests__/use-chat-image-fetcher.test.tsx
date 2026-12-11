@@ -161,6 +161,8 @@ function scopeAt(
     epicId: "epic-1",
     chatId: CHAT_ID,
     hostId,
+    servingHostId: hostId,
+    computerOutOfReach: false,
     hostVersion,
     client: withClient ? stubClient : null,
   };

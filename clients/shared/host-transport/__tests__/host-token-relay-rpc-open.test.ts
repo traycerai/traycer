@@ -15,6 +15,7 @@ import {
 import { OPEN_AUTHZ_SESSION_GRANT_VERSION } from "@traycer/protocol/host-transport/mux";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import { MutableBearerLease } from "@traycer-clients/shared/auth/bearer-source";
+import type { StreamAuthRevalidator } from "@traycer-clients/shared/auth/bearer-revalidator";
 import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   createHostTokenSource,
@@ -116,6 +117,7 @@ function directoryEntryFor(testCase: RelayHostCase, peer: RemoteMuxTestPeer) {
     platform: "macOS",
     kind: testCase.kind,
     publicKey: peer.hostPublicKey,
+    pqPublicKey: peer.hostPqPublicKeyWire,
     createdAt: "2026-11-14T00:00:00.000Z",
     status: {
       connectivity: "connectable",
@@ -209,6 +211,7 @@ async function expiryRelayHarness(refusals: readonly FatalErrorDetails[]) {
     relayAttachUrl: entry.websocketUrl ?? "",
     authnBaseUrl: "https://authn.test",
     hostPublicKey: entry.publicKey,
+    hostPqPublicKey: entry.pqPublicKey ?? null,
     bearer: () => new MutableBearerLease(SIGN_IN_TOKEN, USER_ID),
     hostTokens,
     door: null,
@@ -288,6 +291,7 @@ function signInRelayHarness(
     relayAttachUrl: entry.websocketUrl ?? "",
     authnBaseUrl: "https://authn.test",
     hostPublicKey: entry.publicKey,
+    hostPqPublicKey: entry.pqPublicKey ?? null,
     bearer: () => currentLease,
     hostTokens,
     door: null,
@@ -556,6 +560,174 @@ describe("relay door sign-in refusal", () => {
   });
 });
 
+/**
+ * Two relay passes for one host: the first transport's socket holds its
+ * events until released, and saving the second pass fails.
+ */
+async function relayOpenPassHarness(environment: string) {
+  const credentialsPath = cliCredentialsPath(environment);
+  onTestFinished(async () => {
+    await rm(hostTokensPath(environment), { force: true });
+    await rm(credentialsPath, { force: true });
+    await rm(`${credentialsPath}.meta.json`, { force: true });
+  });
+  await rm(hostTokensPath(environment), { force: true });
+  await rm(credentialsPath, { force: true });
+  await rm(`${credentialsPath}.meta.json`, { force: true });
+  const family = "relay-open-family";
+  const signIn = familyBearer("relay-open-sign-in", family);
+  const file = createHostTokenFilePersistence({
+    environment,
+    lockWaitMs: 1_000,
+    lockPollIntervalMs: 25,
+  });
+  const fileWriteSession = file.writeSession;
+  if (fileWriteSession === undefined)
+    throw new Error("file persistence has no session writer");
+  let sessionWrites = 0;
+  const persistence: HostTokenPersistence = {
+    load: () => file.load(),
+    update: (change) => file.update(change),
+    writeSession: async (userId, familyId, change) => {
+      sessionWrites += 1;
+      if (sessionWrites === 2)
+        throw new Error("simulated second pass save failure");
+      return fileWriteSession(userId, familyId, change);
+    },
+  };
+  await writeCredentialsFile(
+    credentialsPath,
+    {
+      token: signIn,
+      refreshToken: "refresh-fixture",
+      savedAt: new Date().toISOString(),
+      user: { id: USER_ID, email: "relay@example.test", name: "Relay" },
+    },
+    0,
+  );
+
+  const peer = new RemoteMuxTestPeer();
+  const firstSocketCreated = deferred<void>();
+  const releaseFirstSocket = deferred<void>();
+  let responseNumber = 0;
+  const fetchMock = vi.fn<typeof fetch>(async () => {
+    responseNumber += 1;
+    const suffix = responseNumber === 1 ? "first" : "second";
+    return new Response(
+      JSON.stringify({
+        grant: `relay-${suffix}`,
+        role: "client",
+        expires_in: 300,
+        session_grant: `pass-${suffix}`,
+        session_grant_expires_in: 300,
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  const hostTokens = createHostTokenSource({
+    persistence,
+    mint: () => Promise.resolve({ kind: "no-sign-in" }),
+    signIn: (userId) => (userId === USER_ID ? signIn : null),
+    now: () => Date.now(),
+  });
+  await hostTokens.whenLoaded();
+
+  const gatedFirstSocket: IStreamWebSocketFactory = {
+    create: (url, priority) => {
+      const socket = peer.factory.create(url, priority);
+      let onopen: StreamWebSocketLike["onopen"] = null;
+      let onmessage: StreamWebSocketLike["onmessage"] = null;
+      let onerror: StreamWebSocketLike["onerror"] = null;
+      let onclose: StreamWebSocketLike["onclose"] = null;
+      let released = false;
+      const queued: Array<() => void> = [];
+      const dispatch = (deliver: () => void): void => {
+        if (released) deliver();
+        else queued.push(deliver);
+      };
+      socket.onopen = (event) => dispatch(() => onopen?.(event));
+      socket.onmessage = (event) => dispatch(() => onmessage?.(event));
+      socket.onerror = (event) => dispatch(() => onerror?.(event));
+      socket.onclose = (event) => dispatch(() => onclose?.(event));
+      void releaseFirstSocket.promise.then(() => {
+        released = true;
+        for (const deliver of queued.splice(0)) deliver();
+      });
+      firstSocketCreated.resolve();
+      return {
+        get onopen() {
+          return onopen;
+        },
+        set onopen(listener) {
+          onopen = listener;
+        },
+        get onmessage() {
+          return onmessage;
+        },
+        set onmessage(listener) {
+          onmessage = listener;
+        },
+        get onerror() {
+          return onerror;
+        },
+        set onerror(listener) {
+          onerror = listener;
+        },
+        get onclose() {
+          return onclose;
+        },
+        set onclose(listener) {
+          onclose = listener;
+        },
+        send: (data) => socket.send(data),
+        close: (code, reason) => socket.close(code, reason),
+      } satisfies StreamWebSocketLike;
+    },
+  };
+  const makeTransport = (
+    lease: MutableBearerLease,
+    webSocketFactory: IStreamWebSocketFactory,
+    requestId: string,
+    auth: StreamAuthRevalidator | null,
+  ) =>
+    createRemoteHostTransport({
+      opensReleasedWay: () => false,
+      confirmRowBeforeSignIn: null,
+      hostId: "relay-open-save-failure-host",
+      userId: USER_ID,
+      relayAttachUrl: RELAY_URL,
+      authnBaseUrl: "https://authn.test",
+      hostPublicKey: peer.hostPublicKey,
+      hostPqPublicKey: peer.hostPqPublicKeyWire,
+      bearer: () => lease,
+      hostTokens,
+      door: null,
+      showsNobodySignedIn: false,
+      onState: () => undefined,
+      cloudAuthorized: () => true,
+      auth,
+      clock: null,
+      rpcRegistry: hostRpcRegistry,
+      streamRegistry: hostStreamRpcRegistry,
+      webSocketFactory,
+      requestId: () => requestId,
+      evidence: NO_TRANSPORT_EVIDENCE,
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      proactiveWakeEligible: false,
+    });
+  return {
+    peer,
+    hostTokens,
+    signIn,
+    firstSocketCreated,
+    releaseFirstSocket,
+    gatedFirstSocket,
+    makeTransport,
+    sessionWrites: () => sessionWrites,
+  };
+}
+
 describe("remote RPC relay OPEN host-token frame", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -684,6 +856,7 @@ describe("remote RPC relay OPEN host-token frame", () => {
         relayAttachUrl: entry.websocketUrl ?? "",
         authnBaseUrl: "https://authn.test",
         hostPublicKey: entry.publicKey,
+        hostPqPublicKey: entry.pqPublicKey ?? null,
         bearer,
         hostTokens,
         door: null,
@@ -801,6 +974,7 @@ describe("remote RPC relay OPEN host-token frame", () => {
         relayAttachUrl: entry.websocketUrl ?? "",
         authnBaseUrl: "https://authn.test",
         hostPublicKey: entry.publicKey,
+        hostPqPublicKey: entry.pqPublicKey ?? null,
         bearer: () => lease,
         hostTokens,
         door: null,
@@ -926,165 +1100,30 @@ describe("remote RPC relay OPEN host-token frame", () => {
   });
 
   it("keeps each relay OPEN on its own pass when a later pass cannot be adopted", async () => {
-    const environment = "relay-open-failed-pass-adopt";
-    const credentialsPath = cliCredentialsPath(environment);
-    onTestFinished(async () => {
-      await rm(hostTokensPath(environment), { force: true });
-      await rm(credentialsPath, { force: true });
-      await rm(`${credentialsPath}.meta.json`, { force: true });
-    });
-    await rm(hostTokensPath(environment), { force: true });
-    await rm(credentialsPath, { force: true });
-    await rm(`${credentialsPath}.meta.json`, { force: true });
-    const family = "relay-open-family";
-    const signIn = familyBearer("relay-open-sign-in", family);
-    const file = createHostTokenFilePersistence({
-      environment,
-      lockWaitMs: 1_000,
-      lockPollIntervalMs: 25,
-    });
-    const fileWriteSession = file.writeSession;
-    if (fileWriteSession === undefined)
-      throw new Error("file persistence has no session writer");
-    let sessionWrites = 0;
-    const persistence: HostTokenPersistence = {
-      load: () => file.load(),
-      update: (change) => file.update(change),
-      writeSession: async (userId, familyId, change) => {
-        sessionWrites += 1;
-        if (sessionWrites === 2)
-          throw new Error("simulated second pass save failure");
-        return fileWriteSession(userId, familyId, change);
-      },
-    };
-    await writeCredentialsFile(
-      credentialsPath,
-      {
-        token: signIn,
-        refreshToken: "refresh-fixture",
-        savedAt: new Date().toISOString(),
-        user: { id: USER_ID, email: "relay@example.test", name: "Relay" },
-      },
-      0,
-    );
-
-    const peer = new RemoteMuxTestPeer();
-    const firstSocketCreated = deferred<void>();
-    const releaseFirstSocket = deferred<void>();
-    let responseNumber = 0;
-    const fetchMock = vi.fn<typeof fetch>(async () => {
-      responseNumber += 1;
-      const suffix = responseNumber === 1 ? "first" : "second";
-      return new Response(
-        JSON.stringify({
-          grant: `relay-${suffix}`,
-          role: "client",
-          expires_in: 300,
-          session_grant: `pass-${suffix}`,
-          session_grant_expires_in: 300,
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      );
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    const hostTokens = createHostTokenSource({
-      persistence,
-      mint: () => Promise.resolve({ kind: "no-sign-in" }),
-      signIn: (userId) => (userId === USER_ID ? signIn : null),
-      now: () => Date.now(),
-    });
-    await hostTokens.whenLoaded();
-
-    const gatedFirstSocket: IStreamWebSocketFactory = {
-      create: (url, priority) => {
-        const socket = peer.factory.create(url, priority);
-        let onopen: StreamWebSocketLike["onopen"] = null;
-        let onmessage: StreamWebSocketLike["onmessage"] = null;
-        let onerror: StreamWebSocketLike["onerror"] = null;
-        let onclose: StreamWebSocketLike["onclose"] = null;
-        let released = false;
-        const queued: Array<() => void> = [];
-        const dispatch = (deliver: () => void): void => {
-          if (released) deliver();
-          else queued.push(deliver);
-        };
-        socket.onopen = (event) => dispatch(() => onopen?.(event));
-        socket.onmessage = (event) => dispatch(() => onmessage?.(event));
-        socket.onerror = (event) => dispatch(() => onerror?.(event));
-        socket.onclose = (event) => dispatch(() => onclose?.(event));
-        void releaseFirstSocket.promise.then(() => {
-          released = true;
-          for (const deliver of queued.splice(0)) deliver();
-        });
-        firstSocketCreated.resolve();
-        return {
-          get onopen() {
-            return onopen;
-          },
-          set onopen(listener) {
-            onopen = listener;
-          },
-          get onmessage() {
-            return onmessage;
-          },
-          set onmessage(listener) {
-            onmessage = listener;
-          },
-          get onerror() {
-            return onerror;
-          },
-          set onerror(listener) {
-            onerror = listener;
-          },
-          get onclose() {
-            return onclose;
-          },
-          set onclose(listener) {
-            onclose = listener;
-          },
-          send: (data) => socket.send(data),
-          close: (code, reason) => socket.close(code, reason),
-        } satisfies StreamWebSocketLike;
-      },
-    };
-    const makeTransport = (
-      lease: MutableBearerLease,
-      webSocketFactory: IStreamWebSocketFactory,
-      requestId: string,
-    ) =>
-      createRemoteHostTransport({
-        opensReleasedWay: () => false,
-        confirmRowBeforeSignIn: null,
-        hostId: "relay-open-save-failure-host",
-        userId: USER_ID,
-        relayAttachUrl: RELAY_URL,
-        authnBaseUrl: "https://authn.test",
-        hostPublicKey: peer.hostPublicKey,
-        bearer: () => lease,
-        hostTokens,
-        door: null,
-        showsNobodySignedIn: false,
-        onState: () => undefined,
-        cloudAuthorized: () => true,
-        auth: null,
-        clock: null,
-        rpcRegistry: hostRpcRegistry,
-        streamRegistry: hostStreamRpcRegistry,
-        webSocketFactory,
-        requestId: () => requestId,
-        evidence: NO_TRANSPORT_EVIDENCE,
-        clientIdentity: TEST_CLIENT_IDENTITY,
-        proactiveWakeEligible: false,
-      });
+    const {
+      peer,
+      hostTokens,
+      signIn,
+      firstSocketCreated,
+      releaseFirstSocket,
+      gatedFirstSocket,
+      makeTransport,
+      sessionWrites,
+    } = await relayOpenPassHarness("relay-open-failed-pass-adopt");
+    // One lease, so one auth context: two current sessions that differ only
+    // in how they recover, not a signed-out one a newer context superseded.
+    const lease = new MutableBearerLease(signIn, USER_ID);
     const firstTransport = makeTransport(
-      new MutableBearerLease(signIn, USER_ID),
+      lease,
       gatedFirstSocket,
       "request-relay-first-pass",
+      null,
     );
     const secondTransport = makeTransport(
-      new MutableBearerLease(signIn, USER_ID),
+      lease,
       peer.factory,
       "request-relay-second-pass",
+      { revalidateForReconnect: () => Promise.resolve("rotated") },
     );
     if (firstTransport === null || secondTransport === null)
       throw new Error("relay transport did not build");
@@ -1105,7 +1144,7 @@ describe("remote RPC relay OPEN host-token frame", () => {
       expect(
         hostTokens.current(USER_ID, "relay-open-save-failure-host"),
       ).toEqual(expect.objectContaining({ token: "pass-first" }));
-      expect(sessionWrites).toBe(2);
+      expect(sessionWrites()).toBe(2);
 
       releaseFirstSocket.resolve();
       await vi.waitFor(() => expect(peer.opens).toHaveLength(2), WAIT);
@@ -1119,6 +1158,56 @@ describe("remote RPC relay OPEN host-token frame", () => {
       releaseFirstSocket.resolve();
       firstTransport.session.close();
       secondTransport.session.close();
+      retireAllRemoteSessions();
+    }
+  });
+
+  it("ends a held session a newer auth context superseded before admission: it sends no OPEN, and only the newer pass goes out", async () => {
+    const {
+      peer,
+      signIn,
+      firstSocketCreated,
+      releaseFirstSocket,
+      gatedFirstSocket,
+      makeTransport,
+    } = await relayOpenPassHarness("relay-open-superseded-context");
+    const firstTransport = makeTransport(
+      new MutableBearerLease(signIn, USER_ID),
+      gatedFirstSocket,
+      "request-relay-first-pass",
+      null,
+    );
+    if (firstTransport === null)
+      throw new Error("relay transport did not build");
+    const firstClosed = deferred<void>();
+    firstTransport.session.onClosed(() => firstClosed.resolve());
+    const closeAtEnd = [firstTransport.session];
+    try {
+      firstTransport.session.start();
+      await firstSocketCreated.promise;
+      // A second lease is a newer auth context: its acquire supersedes the
+      // first session, whose leg has a socket but is not admitted.
+      const secondTransport = makeTransport(
+        new MutableBearerLease(signIn, USER_ID),
+        peer.factory,
+        "request-relay-second-pass",
+        null,
+      );
+      if (secondTransport === null)
+        throw new Error("relay transport did not build");
+      closeAtEnd.push(secondTransport.session);
+      secondTransport.session.start();
+      releaseFirstSocket.resolve();
+
+      await firstClosed.promise;
+      await vi.waitFor(() => expect(peer.opens).toHaveLength(1), WAIT);
+      expect(peer.opens.map((open) => open.authz)).toEqual([
+        { v: OPEN_AUTHZ_SESSION_GRANT_VERSION, grant: "pass-second" },
+      ]);
+      expect(peer.errors).toEqual([]);
+    } finally {
+      releaseFirstSocket.resolve();
+      for (const session of closeAtEnd) session.close();
       retireAllRemoteSessions();
     }
   });
@@ -1173,6 +1262,7 @@ describe("remote RPC relay OPEN host-token frame", () => {
           relayAttachUrl: RELAY_URL,
           authnBaseUrl: "https://authn.test",
           hostPublicKey: peer.hostPublicKey,
+          hostPqPublicKey: peer.hostPqPublicKeyWire,
           bearer: () => lease,
           hostTokens,
           door: null,
@@ -1331,6 +1421,7 @@ describe("remote RPC relay OPEN host-token frame", () => {
       relayAttachUrl: entry.websocketUrl ?? "",
       authnBaseUrl: "https://authn.test",
       hostPublicKey: entry.publicKey,
+      hostPqPublicKey: entry.pqPublicKey ?? null,
       bearer: () => new MutableBearerLease(SIGN_IN_TOKEN, USER_ID),
       hostTokens,
       door: null,

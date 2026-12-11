@@ -75,6 +75,10 @@ import {
   MOVE_NEEDS_CONNECTION,
 } from "@/lib/environment/computer-needs-connection";
 import { usePersonalForMoveQuery } from "@/hooks/environment/use-personal-for-move-query";
+import type {
+  PersonalForMove,
+  PersonalForMoveRead,
+} from "@traycer-clients/shared/environment/personal-for-move";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
@@ -130,6 +134,30 @@ export function MoveSheet(): ReactNode {
   );
 }
 
+/**
+ * The Personal a plan and Accept name, and what the plan compares. The list
+ * names it; an account that has never used Personal has none in its list
+ * until it is read again, so the id `/me` created for this read names it.
+ */
+function movePersonal(
+  listed: { readonly environmentId: string | null; readonly absent: boolean },
+  read: PersonalForMoveRead | null | undefined,
+): {
+  readonly environmentId: string | null;
+  readonly comparison: PersonalForMove | { readonly personal: null };
+  /** No Personal is listed and `/me` could not be read: nothing names it. */
+  readonly unnamed: boolean;
+} {
+  const comparison = read?.comparison ?? { personal: null };
+  if (listed.environmentId !== null)
+    return { environmentId: listed.environmentId, comparison, unnamed: false };
+  return {
+    environmentId: listed.absent ? (read?.environmentId ?? null) : null,
+    comparison,
+    unnamed: listed.absent && read === null,
+  };
+}
+
 function MoveSheetBody(props: {
   readonly target: MoveSheetTarget;
   readonly onClose: () => void;
@@ -149,21 +177,24 @@ function MoveSheetBody(props: {
   // The computer draws the sheet against what this app read of Personal, on
   // the person's own sign-in; the plan waits for that read.
   const personalRead = usePersonalForMoveQuery(supported === true);
-  const comparison = personalRead.data ?? { personal: null };
+  const { environmentId, comparison, unnamed } = movePersonal(
+    personal,
+    personalRead.data,
+  );
   const rerun = useMoveRerun(client, target.hostId);
   const plan = useHostQuery<HostRpcRegistry, "environment.move.plan">({
     cacheKeyIdentity: rerun.planKey,
     client,
     method: "environment.move.plan",
     params: {
-      target: { kind: "personal", environmentId: personal.environmentId ?? "" },
+      target: { kind: "personal", environmentId: environmentId ?? "" },
       ...comparison,
       savesExecutables: true,
     },
     options: {
       enabled:
         supported === true &&
-        personal.environmentId !== null &&
+        environmentId !== null &&
         personalRead.data !== undefined &&
         rerun.planReadable,
       refetchOnWindowFocus: false,
@@ -281,7 +312,6 @@ function MoveSheetBody(props: {
     readable: rerun.planReadable,
     answered: planAnswered,
   });
-  const environmentId = personal.environmentId;
   const versionDiffers = disclosureDiffers(shownPlan);
   return (
     <>
@@ -314,12 +344,14 @@ function MoveSheetBody(props: {
           onRetry={retryPlan}
         />
         <HostListReadFailed running={runningPersonal} />
+        <PersonalUnnamedLine shown={unnamed} onRetry={retryPlan} />
         <PlanLoading
           shown={
             supported === true &&
             !movedOn &&
             shownPlan === null &&
             runningPersonal.state !== "failed" &&
+            !unnamed &&
             refusal === null
           }
         />
@@ -589,6 +621,22 @@ function PlanRetryButton(props: {
   );
 }
 
+const PERSONAL_UNREAD_LINE = "Couldn't read which computers run Personal.";
+
+/**
+ * No Personal is listed and `/me` could not be read, so nothing names the
+ * Personal the plan is for. Retry reads `/me` again, and the plan follows.
+ */
+function PersonalUnnamedLine(props: {
+  readonly shown: boolean;
+  readonly onRetry: () => void;
+}): ReactNode {
+  if (!props.shown) return null;
+  return (
+    <TeamReadFailed message={PERSONAL_UNREAD_LINE} onRetry={props.onRetry} />
+  );
+}
+
 /** The host list could not be read, so nothing says where the move reaches. */
 function HostListReadFailed(props: {
   readonly running: HostsRunningConfiguration;
@@ -596,7 +644,7 @@ function HostListReadFailed(props: {
   if (props.running.state !== "failed") return null;
   return (
     <TeamReadFailed
-      message="Couldn't read which computers run Personal."
+      message={PERSONAL_UNREAD_LINE}
       onRetry={props.running.retry}
     />
   );

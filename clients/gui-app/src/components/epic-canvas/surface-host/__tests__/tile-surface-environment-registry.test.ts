@@ -103,6 +103,7 @@ function environment(
       panePortalContainer: null,
       isPaneFocusedNow: () => false,
       mobileOpenTarget: null,
+      mobileHeaderChatId: null,
     },
     ...overrides,
   };
@@ -281,6 +282,7 @@ describe("tile surface environment registry", () => {
           panePortalContainer: null,
           isPaneFocusedNow: () => false,
           mobileOpenTarget: null,
+          mobileHeaderChatId: null,
         },
       }),
     );
@@ -617,6 +619,7 @@ describe("tile surface environment registry", () => {
         panePortalContainer: portal,
         isPaneFocusedNow,
         mobileOpenTarget: null,
+        mobileHeaderChatId: null,
       },
     };
 

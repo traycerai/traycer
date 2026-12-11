@@ -73,6 +73,7 @@ vi.mock("@/lib/host", () => ({
 }));
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => testState.hostId,
+  useDerivedEffectiveHostId: () => testState.hostId,
 }));
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: () => {

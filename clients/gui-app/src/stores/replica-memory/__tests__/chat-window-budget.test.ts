@@ -176,6 +176,7 @@ describe("chatWholeSetSliceBytes", () => {
         pendingApprovals: [],
         pendingFileEditApprovals: [],
         pendingInterviews: [],
+        pendingRequests: [],
         backgroundItems: [],
         managedCommands: [],
       }),
@@ -188,10 +189,27 @@ describe("chatWholeSetSliceBytes", () => {
       pendingApprovals: [],
       pendingFileEditApprovals: [],
       pendingInterviews: [],
+      pendingRequests: [],
       backgroundItems: [],
       managedCommands: [],
     });
     expect(empty).toBeGreaterThan(0);
+  });
+
+  it("charges the open requests an agent raised", () => {
+    const base = {
+      queue: {},
+      pendingApprovals: [],
+      pendingFileEditApprovals: [],
+      pendingInterviews: [],
+      backgroundItems: [],
+      managedCommands: [],
+    };
+    const pendingRequests = [{ id: "request-1", kind: "input" }];
+
+    expect(chatWholeSetSliceBytes({ ...base, pendingRequests })).toBe(
+      JSON.stringify(pendingRequests).length,
+    );
   });
 
   function commands(count: number, command: string): ReadonlyArray<object> {
@@ -209,6 +227,7 @@ describe("chatWholeSetSliceBytes", () => {
       pendingApprovals: [],
       pendingFileEditApprovals: [],
       pendingInterviews: [],
+      pendingRequests: [],
       backgroundItems: [],
       managedCommands: commands(3, "bun test"),
     };
@@ -231,6 +250,7 @@ describe("chatWholeSetSliceBytes", () => {
       pendingApprovals: [],
       pendingFileEditApprovals: [],
       pendingInterviews: [],
+      pendingRequests: [],
       backgroundItems: [],
     };
     const before = chatWholeSetSliceBytes({ ...base, managedCommands });
@@ -272,6 +292,7 @@ describe("estimated chat-window eviction units", () => {
       pendingApprovals: [],
       pendingFileEditApprovals: [],
       pendingInterviews: [],
+      pendingRequests: [],
       backgroundItems: [],
       managedCommands: [],
     };

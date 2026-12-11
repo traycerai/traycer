@@ -12,6 +12,7 @@ import {
 } from "@traycer-clients/shared/undelivered-sends-operations";
 import { z } from "zod";
 import { createHash } from "node:crypto";
+import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import { DraftImageStore } from "../../draft-images/draft-image-store";
 import { DESKTOP_STATE_ROUTES } from "../desktop-state-routes";
 import {
@@ -344,33 +345,6 @@ describe("UndeliveredSendsStore", () => {
     expect(read(second, sendKey("s1"))).toBe(claimed);
   });
 
-  it("scrubs a retired account key that survives on disk only as a tombstone", async () => {
-    const first = await launch();
-    const key = undeliveredSendRecordKey(HANDOFFS, "account-a\u001fconsumed");
-    const handoff = JSON.stringify({ userId: "account-a", status: "pending" });
-    expect(put(first, key, handoff, null).kind).toBe("written");
-    expect(put(first, key, "null", handoff).kind).toBe("written");
-
-    const reopened = await launch();
-    expect(read(reopened, key)).toBe(UNDELIVERED_TOMBSTONE);
-    const path = join(directory, UNDELIVERED_SENDS_FILE_NAME);
-    expect(await readFile(path, "utf8")).toContain(key);
-    const stop = reopened.service.onAccountRetirementCleanup(
-      (hash, fence, stagedSends) =>
-        reopened.store.retireAccount(hash, fence, stagedSends),
-    );
-    try {
-      await reopened.service.retireAccount({
-        requestId: "signed-out",
-        accountId: "account-a",
-        accepted: () => undefined,
-      });
-      expect(await readFile(path, "utf8")).not.toContain(key);
-    } finally {
-      stop();
-    }
-  });
-
   it("archives a valid previous journal with another account's handoff during retirement", async () => {
     const first = await launch();
     const previousName =
@@ -383,11 +357,19 @@ describe("UndeliveredSendsStore", () => {
       userId: "account-b",
       status: "pending",
     });
-    await seedHeldJournal(previousName, 1, { [otherKey]: otherHandoff });
+    const deliveredKey = sendKey("delivered");
+    const delivered = send("delivered", {
+      userId: "account-a",
+      delivery: { chatId: "chat-a" },
+    });
+    await seedHeldJournal(previousName, 1, {
+      [otherKey]: otherHandoff,
+      [deliveredKey]: delivered,
+    });
     const fence = first.service.clearFence();
     if (fence === null) throw new Error("missing clear fence");
 
-    first.store.retireAccount("account-a", fence, new Map());
+    first.store.retireAccount(credentialAccountHash("account-a"), fence);
 
     const files = await readdir(directory);
     expect(files).not.toContain(previousName);
@@ -401,6 +383,7 @@ describe("UndeliveredSendsStore", () => {
     expect(recovered).toMatchObject({
       body: { entries: { [otherKey]: otherHandoff } },
     });
+    expect(recovered.body.entries).not.toHaveProperty(deliveredKey);
   });
 
   it("expires a given-up handoff after a day without another write or sign-out", async () => {

@@ -7,8 +7,8 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // A bot's chat answers approvals in the classic approval queue, as every chat
 // does: one card for all of them with Approve all and Deny all, never a card
 // per approval. Approve all leaves out the cautious row and the one still
-// with the judge; the conversation's settled approvals are the classic ones, reading
-// Approved and Denied.
+// with the judge; the conversation's settled approvals are outcome lines
+// reading Allowed once and Denied, each followed by its command.
 //
 // The fixture is the real queue and settled cards under the real Courier
 // skin. Pictures: each test attaches its page at desktop and phone width.
@@ -62,7 +62,7 @@ async function pictures(
 
 test.use({ viewport: DESKTOP, deviceScaleFactor: 1 });
 
-test("a bot's chat shows the classic queue and its settled approvals read Approved and Denied", async ({
+test("a bot's chat shows the classic queue and its settled approvals read Allowed once and Denied", async ({
   page,
 }, testInfo) => {
   await open(page);
@@ -76,16 +76,17 @@ test("a bot's chat shows the classic queue and its settled approvals read Approv
 
   const conversation = page.getByTestId("conversation");
   // A decided approval folds into the turn's activity group, as in any chat;
-  // opened, it is the classic settled approval, never a courier card.
+  // opened, it is an outcome line with its command, never a courier card.
   const groups = conversation.getByRole("button", { name: /1 request/ });
   await expect(groups).toHaveCount(2);
   await groups.nth(1).click();
   await groups.nth(0).click();
   await expect(
-    conversation.getByText("Approved", { exact: true }),
+    conversation.getByText("Allowed once", { exact: true }),
   ).toBeVisible();
   await expect(conversation.getByText("Denied", { exact: true })).toBeVisible();
-  await expect(conversation).not.toContainText("Allowed once");
+  await expect(conversation).toContainText("bun install");
+  await expect(conversation).toContainText("rm -rf node_modules");
   await expect(conversation).not.toContainText("Ran a command");
   await pictures(page, testInfo, "bot-chat-approvals-pending");
 });

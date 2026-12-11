@@ -349,6 +349,15 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
     };
     return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   },
+  useDerivedEffectiveHostId: () => {
+    const getSnapshot = () =>
+      mocks.hostClient.current?.getActiveHostId() ?? "host-home";
+    const subscribe = (listener: () => void) => {
+      mocks.effectiveHostListeners.add(listener);
+      return () => mocks.effectiveHostListeners.delete(listener);
+    };
+    return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  },
 }));
 
 vi.mock("@/hooks/host/use-host-negotiated-method-version", () => ({

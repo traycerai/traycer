@@ -542,7 +542,7 @@ describe("worktree-intent-staging-store", () => {
     const store = useWorktreeIntentStagingStore.getState();
     store.stageEntry(LANDING_KEY, localEntry("/b", true));
     const narrated: string[] = [];
-    store.releaseRepointedLandingDraft(LANDING_KEY, HOST_B, () =>
+    store.releaseRepointedLandingDraft(LANDING_KEY, () =>
       narrated.push("released"),
     );
     await vi.waitFor(() => {
