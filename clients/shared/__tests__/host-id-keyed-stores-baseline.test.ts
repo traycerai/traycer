@@ -127,12 +127,6 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason:
       "The hosts this window had a session with before its last sleep and has not heard from since the wake; the host's next session or the end of the wake settle clears it",
   },
-  "desktop/src/electron-main/account-caches/account-cache-authority.ts::named":
-    {
-      class: "NOT-AN-ANSWER",
-      reason:
-        "Local cache bucket names with live desktop leases during a sweep",
-    },
   "desktop/src/electron-main/app/support.ts::frozenEvidenceByKey": {
     class: "NOT-AN-ANSWER",
     reason:

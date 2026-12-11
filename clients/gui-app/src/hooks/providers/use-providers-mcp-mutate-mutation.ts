@@ -34,10 +34,7 @@ import {
   useSettingsSave,
   type PrepareSettingsSave,
 } from "@/hooks/environment/use-settings-save";
-import {
-  everyAnswerProposes,
-  sendFollowedSave,
-} from "@/lib/environment/settings-save-follow";
+import { sendFollowedSave } from "@/lib/environment/settings-save-follow";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import {
   isProviderNativeRpcError,
@@ -286,7 +283,6 @@ export function useProvidersMcpMutate(
                 await pressed.prepare(save, hostId, pressed.origin),
               ),
               sendToComputer,
-              everyAnswerProposes,
               savedByService,
             );
             const data =

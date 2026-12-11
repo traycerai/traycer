@@ -8,16 +8,10 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import type { EnvironmentItemStatus } from "@traycer/protocol/host/environment-schemas";
-import {
-  APPROVE,
-  DISCARD,
-  RETROSPECTIVE_GOT_IT,
-  type HeldApplyChoice,
-} from "@/components/settings/move/retrospective-copy";
+import { RETROSPECTIVE_GOT_IT } from "@/components/settings/move/retrospective-copy";
 import { sharedInUseFromItems } from "@/components/settings/move/review-inventory";
 import {
   RetrospectiveSheet,
-  type HeldRow,
   type SharedInUseItem,
   type StillLocalRow,
 } from "@/components/settings/move/retrospective-sheet";
@@ -45,13 +39,6 @@ const SHARED: readonly SharedInUseItem[] = [
   },
 ];
 
-const HELD_HOOK: HeldRow = {
-  heldId: "held-hook",
-  name: "notify.sh",
-  detail:
-    "(MCP server) runs notify.sh --loud. Once approved, it runs on every computer and sandbox running Personal.",
-};
-
 const STILL_LOCAL: readonly StillLocalRow[] = [
   { id: "records", summary: "settings are not in Personal yet" },
 ];
@@ -62,13 +49,11 @@ interface SheetOverrides {
   readonly shownAt: number | null;
   readonly onShown: () => void;
   readonly onAcknowledged: () => void;
-  readonly onHeldApply: (heldId: string, choice: HeldApplyChoice) => void;
   readonly onOpenChange: (open: boolean) => void;
   readonly onMoveToPersonal: () => void;
   readonly onStopSharing: (() => void) | null;
   readonly evidenceVersion: string | null;
   readonly evidenceAt: number | null;
-  readonly heldPendingId: string | null;
 }
 
 function sheetElement(overrides: SheetOverrides): ReactNode {
@@ -84,16 +69,11 @@ function sheetElement(overrides: SheetOverrides): ReactNode {
       sharedInUse={SHARED}
       roomShared="The skills folder (6 skills) and the agent selection guide"
       appliedOn={["MacBook Pro", "dev-box"]}
-      held={[HELD_HOOK]}
       stillLocal={STILL_LOCAL}
-      heldPendingId={overrides.heldPendingId}
-      heldApproveRefused={new Set()}
-      heldIssue={null}
       inventoryRead={null}
       onOpenChange={overrides.onOpenChange}
       onShown={overrides.onShown}
       onAcknowledged={overrides.onAcknowledged}
-      onHeldApply={overrides.onHeldApply}
       onMoveToPersonal={overrides.onMoveToPersonal}
       onStopSharing={overrides.onStopSharing}
     />
@@ -107,7 +87,6 @@ function renderSheet(overrides: SheetOverrides): void {
 function openSheet() {
   const onShown = vi.fn();
   const onAcknowledged = vi.fn();
-  const onHeldApply = vi.fn();
   const onOpenChange = vi.fn();
   const onMoveToPersonal = vi.fn();
   const onStopSharing = vi.fn();
@@ -117,18 +96,15 @@ function openSheet() {
     shownAt: null,
     onShown,
     onAcknowledged,
-    onHeldApply,
     onOpenChange,
     onMoveToPersonal,
     onStopSharing,
     evidenceVersion: "1.5.2",
     evidenceAt: OCT_14,
-    heldPendingId: null,
   });
   return {
     onShown,
     onAcknowledged,
-    onHeldApply,
     onOpenChange,
     onMoveToPersonal,
     onStopSharing,
@@ -151,7 +127,7 @@ describe("RetrospectiveSheet", () => {
     ).toBeTruthy();
   });
 
-  it("labels the shared files and the held rows", () => {
+  it("labels the shared files and draws no held row", () => {
     openSheet();
     expect(screen.getByText("Shared files")).toBeTruthy();
     expect(
@@ -159,16 +135,8 @@ describe("RetrospectiveSheet", () => {
         "The skills folder (6 skills) and the agent selection guide",
       ),
     ).toBeTruthy();
-    expect(
-      within(screen.getByTestId("retrospective-held-commands")).getByText(
-        "Commands on hold",
-      ),
-    ).toBeTruthy();
-    expect(
-      screen.getByTestId("retrospective-held-held-hook").textContent,
-    ).toContain(
-      "(MCP server) runs notify.sh --loud. Once approved, it runs on every computer and sandbox running Personal.",
-    );
+    expect(screen.queryByTestId("retrospective-held-commands")).toBeNull();
+    expect(screen.queryByText("Commands on hold")).toBeNull();
   });
 
   it("records no acknowledgement when the sheet is closed", () => {
@@ -189,13 +157,11 @@ describe("RetrospectiveSheet", () => {
       shownAt: null,
       onShown,
       onAcknowledged: vi.fn(),
-      onHeldApply: vi.fn(),
       onOpenChange: vi.fn(),
       onMoveToPersonal: vi.fn(),
       onStopSharing: vi.fn(),
       evidenceVersion: null,
       evidenceAt: null,
-      heldPendingId: null,
     };
     const { rerender } = render(sheetElement(overrides));
     expect(onShown).not.toHaveBeenCalled();
@@ -212,13 +178,11 @@ describe("RetrospectiveSheet", () => {
       shownAt: null,
       onShown,
       onAcknowledged: vi.fn(),
-      onHeldApply: vi.fn(),
       onOpenChange: vi.fn(),
       onMoveToPersonal: vi.fn(),
       onStopSharing: vi.fn(),
       evidenceVersion: "1.5.2",
       evidenceAt: OCT_14,
-      heldPendingId: null,
     });
     expect(onShown).not.toHaveBeenCalled();
     expect(screen.queryByTestId("retrospective-sheet")).toBeNull();
@@ -254,13 +218,11 @@ describe("RetrospectiveSheet", () => {
         shownAt: null,
         onShown: vi.fn(),
         onAcknowledged: vi.fn(),
-        onHeldApply: vi.fn(),
         onOpenChange: vi.fn(),
         onMoveToPersonal: vi.fn(),
         onStopSharing: vi.fn(),
         evidenceVersion,
         evidenceAt,
-        heldPendingId: null,
       });
       const sheet = screen.getByTestId("retrospective-sheet");
       expect(within(sheet).getByText(line)).toBeTruthy();
@@ -275,27 +237,14 @@ describe("RetrospectiveSheet", () => {
       shownAt: null,
       onShown: vi.fn(),
       onAcknowledged: vi.fn(),
-      onHeldApply: vi.fn(),
       onOpenChange: vi.fn(),
       onMoveToPersonal: vi.fn(),
       onStopSharing: null,
       evidenceVersion: "1.5.2",
       evidenceAt: OCT_14,
-      heldPendingId: null,
     });
     expect(screen.queryByTestId("retrospective-stop-sharing")).toBeNull();
     expect(screen.getByTestId("retrospective-got-it")).toBeTruthy();
-  });
-
-  it("sends Approve and Discard on a held hook", () => {
-    const { onHeldApply } = openSheet();
-    const row = screen.getByTestId("retrospective-held-held-hook");
-    fireEvent.click(within(row).getByRole("button", { name: APPROVE }));
-    fireEvent.click(within(row).getByRole("button", { name: DISCARD }));
-    expect(onHeldApply.mock.calls).toEqual([
-      ["held-hook", "approve"],
-      ["held-hook", "discard"],
-    ]);
   });
 
   it("opens the page that owns a shared item, and offers Stop using Personal", () => {
@@ -332,16 +281,11 @@ describe("RetrospectiveSheet", () => {
         sharedInUse={sharedInUseFromItems([smtpPassword])}
         roomShared={null}
         appliedOn={["MacBook Pro"]}
-        held={[]}
         stillLocal={STILL_LOCAL}
-        heldPendingId={null}
-        heldApproveRefused={new Set()}
-        heldIssue={null}
         inventoryRead={null}
         onOpenChange={vi.fn()}
         onShown={vi.fn()}
         onAcknowledged={vi.fn()}
-        onHeldApply={vi.fn()}
         onMoveToPersonal={vi.fn()}
         onStopSharing={vi.fn()}
       />,

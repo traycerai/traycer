@@ -497,7 +497,6 @@ export class MobileRunnerHost implements IRunnerHost {
   readonly poolBaseUrl: string;
   readonly hasLocalHost = false;
   readonly secureStorage: ISecureStorage = buildSecureStorage();
-  readonly accountCaches = null;
   readonly tokenStore: ITokenStore;
   readonly hostTokens: HostTokenSource;
   readonly notifications: INotificationHost;

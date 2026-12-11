@@ -87,13 +87,19 @@ const SECRET_ROW = {
 const FOUND_ME = { status: 200, body: { environmentId: "env-me" } };
 
 describe("readPersonalForMove", () => {
-  it("hands the computer each compared row's address and value, and whether Personal holds a secret", async () => {
+  it("keeps ordinary Personal rows for comparison and excludes auto policy and local skills", async () => {
     const { cloud } = personalCloud({
       me: FOUND_ME,
       rows: {
         variable: [row("variable", "NODE_ENV", "production")],
         shell: [row("shell", "zsh", { path: "/bin/zsh" })],
         auto_policy: [row("auto_policy", "default", { mode: "auto" })],
+        skill: [
+          row("skill", "/home/u/.claude/skills/review", {
+            providerId: "claude-code",
+            name: "review",
+          }),
+        ],
       },
       secrets: [SECRET_ROW],
     });

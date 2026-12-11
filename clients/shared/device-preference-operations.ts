@@ -1,9 +1,5 @@
 import { z } from "zod";
 import {
-  BOT_BOX_DRAFTS_ROUTE_KEY,
-  botBoxDraftOperationSchemas,
-} from "./bot-box-draft-operations";
-import {
   COMPOSER_DRAFTS_KEY,
   draftEntryOperationSchemas,
 } from "./draft-entry-operations";
@@ -140,7 +136,6 @@ export const devicePreferenceOperationSchema = z.discriminatedUnion("kind", [
     hostId: z.string().nullable(),
     name: z.string().nullable(),
   }),
-  ...botBoxDraftOperationSchemas,
   ...draftEntryOperationSchemas,
 ]);
 
@@ -188,9 +183,6 @@ export function devicePreferenceOperationKey(
       return "traycer-gui-app:theme-library";
     case "watch-host-select":
       return "traycer-gui-app:watch-host";
-    case "bot-box-write":
-    case "bot-box-reply":
-      return BOT_BOX_DRAFTS_ROUTE_KEY;
     case "draft-fences-move":
       return COMPOSER_DRAFTS_KEY;
   }
@@ -277,7 +269,6 @@ export const PREFERENCE_FIELD_POLICIES: Readonly<
   "traycer-gui-app:new-conversation-drafts": [
     whole("named-only", "draftPatchesByEpicId", "*"),
   ],
-  [BOT_BOX_DRAFTS_ROUTE_KEY]: [operations("accounts")],
 };
 
 /** The policy of the longest-matching path at or above `path`, if any. */

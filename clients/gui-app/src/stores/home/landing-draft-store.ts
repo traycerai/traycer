@@ -135,15 +135,12 @@ import {
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 import { isWindowComposerSurfaceKey } from "@/stores/host/surface-host-selection-store";
-import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { runSettingsFromDraftEcho } from "@/lib/drafts/draft-write-codec";
 import {
   sandboxSetupFixFileSchema,
   type SandboxSetupFixFile,
 } from "@/lib/sandboxes/sandbox-setup-fix-file";
-
-const SHA256_HEX = /^[0-9a-f]{64}$/;
 
 export interface SandboxSetupDraftOrigin {
   readonly hostId: string;
@@ -195,13 +192,6 @@ export interface LandingDraftTab {
    */
   readonly supersedes: string | null;
   readonly publication: DraftPublication | null;
-  /**
-   * Image hashes confirmed on the adopting host via `drafts.putBlob` /
-   * `drafts.readBlob`. LRU may drop the local mirror once every live
-   * hash is in this set; unconfirmed hashes pin the row so eviction
-   * cannot GC bytes that have no host home yet.
-   */
-  readonly confirmedHostBlobHashes: ReadonlyArray<string>;
   /**
    * Explicit tab-strip membership. Existence in the store no longer implies
    * the draft is open: closing a non-empty start-task draft retains the row
@@ -285,11 +275,7 @@ export function landingDraftShownNow(draft: {
   );
 }
 
-/**
- * How many synced own drafts the window's localStorage tier keeps (web and
- * mobile). It bounds that write only: the store and the strip keep every draft
- * the host holds, and the host listing returns the rest after a reload.
- */
+/** The localStorage tier trims only empty synced mirrors beyond this count. */
 export const MAX_LOCAL_ADOPTED_LANDING_MIRRORS = 30;
 
 // Defined outside the store to avoid an import cycle; re-exported for callers.
@@ -3228,7 +3214,6 @@ type DesktopLandingMirrorFields = Pick<
   | "origin"
   | "supersedes"
   | "publication"
-  | "confirmedHostBlobHashes"
 >;
 
 function freshLandingMirrorFields(): Omit<
@@ -3244,7 +3229,6 @@ function freshLandingMirrorFields(): Omit<
     origin: null,
     supersedes: null,
     publication: null,
-    confirmedHostBlobHashes: [],
   };
 }
 
@@ -3277,7 +3261,6 @@ function parseLandingMirrorFields(
   | "origin"
   | "supersedes"
   | "publication"
-  | "confirmedHostBlobHashes"
 > {
   const { generation, syncedGeneration } = raw;
   // Current payloads store both counters with the body. Replaying a known
@@ -3299,7 +3282,6 @@ function parseLandingMirrorFields(
     origin: parseDraftOrigin(raw.origin),
     supersedes: parseNullableId(raw.supersedes),
     publication: parseDraftPublication(raw.publication),
-    confirmedHostBlobHashes: parseConfirmedHashes(raw.confirmedHostBlobHashes),
   };
 }
 
@@ -3355,7 +3337,6 @@ function mirrorFieldsFromExisting(
     origin: existing.origin,
     supersedes: existing.supersedes,
     publication: existing.publication,
-    confirmedHostBlobHashes: existing.confirmedHostBlobHashes,
   };
 }
 
@@ -3399,14 +3380,6 @@ function parseDraftPublication(value: unknown): DraftPublication | null {
         : null,
     halted: null,
   };
-}
-
-function parseConfirmedHashes(value: unknown): ReadonlyArray<string> {
-  if (!Array.isArray(value)) return [];
-  return value.filter(
-    (entry): entry is string =>
-      typeof entry === "string" && SHA256_HEX.test(entry),
-  );
 }
 
 function nonNegativeNumber(value: unknown): number {
@@ -3901,7 +3874,6 @@ function landingRowFromHostDocument({
       // onto the successor is the coordinator's job before the apply.
       supersedes: null,
       publication: document.publication,
-      confirmedHostBlobHashes: existing?.confirmedHostBlobHashes ?? [],
       ...incomingLandingView(document, existing, omitted),
       returnedSandbox: keptReturnedSandbox(existing),
       namedHostId: keptNamedHostId(existing),
@@ -4490,50 +4462,7 @@ export function dropLandingAbsentFromList(
     useLandingDraftStore.setState({ omittedDrafts });
 }
 
-/**
- * Pin the local mirror while any image hash is not yet confirmed on the
- * host. Once every hash has been `putBlob`/`readBlob`-acked, the row is
- * evictable again — the host is now the byte home. Cache the hashes by
- * document so a caret-only write can reuse them.
- */
-const landingDraftImageHashes = new WeakMap<JsonContent, readonly string[]>();
-
-function landingDraftPinsLocalImageBytes(draft: LandingDraftTab): boolean {
-  let hashes = landingDraftImageHashes.get(draft.content);
-  if (hashes === undefined) {
-    const collected: string[] = [];
-    for (const { hash } of collectImageAtoms(draft.content)) {
-      if (hash !== null && SHA256_HEX.test(hash)) collected.push(hash);
-    }
-    landingDraftImageHashes.set(draft.content, collected);
-    hashes = collected;
-  }
-  if (hashes.length === 0) return false;
-  const confirmed = new Set(draft.confirmedHostBlobHashes);
-  return hashes.some((hash) => !confirmed.has(hash));
-}
-
-export function rememberLandingBlobsOnHost(
-  draftId: string,
-  hashes: ReadonlyArray<string>,
-): void {
-  if (hashes.length === 0) return;
-  useLandingDraftStore.setState((state) => ({
-    drafts: state.drafts.map((draft) => {
-      if (draft.id !== draftId) return draft;
-      const next = new Set(draft.confirmedHostBlobHashes);
-      for (const hash of hashes) next.add(hash);
-      return { ...draft, confirmedHostBlobHashes: [...next] };
-    }),
-  }));
-}
-
-/**
- * The drafts the localStorage tier writes: every draft except the oldest
- * synced own mirrors past {@link MAX_LOCAL_ADOPTED_LANDING_MIRRORS}, which the
- * host listing restores. Unadopted, dirty, active, recovery, image-pinned
- * and open resume drafts are always written.
- */
+/** The localStorage tier retains content-bearing drafts and trims empty mirrors. */
 function persistedLandingMirrors({
   drafts,
   omittedDrafts,
@@ -4562,7 +4491,7 @@ function persistedLandingMirrors({
   const recoveryIds = recoveryDraftIds();
   const unwritable = adopted.filter(
     (draft) =>
-      !recoveryIds.has(draft.id) && !landingDraftPinsLocalImageBytes(draft),
+      isEmptyLandingDraftContent(draft.content) && !recoveryIds.has(draft.id),
   );
   const unwritten = unwritable
     .sort((left, right) => left.lastTouchedAt - right.lastTouchedAt)

@@ -90,21 +90,6 @@ const grantCases: readonly ReleasedGrantCase[] = [
     },
   },
   {
-    method: "environment.agentDefinitions.put",
-    releasedRequest: {
-      name: "reviewer.md",
-      text: "Review the change.",
-      expectedRevision: null,
-      executableWriteGrant: null,
-    },
-    currentRequest: {
-      name: "reviewer.md",
-      text: "Review the change.",
-      expectedRevision: null,
-      executableWriteGrant: null,
-    },
-  },
-  {
     method: "environment.setup.put",
     releasedRequest: {
       os: "linux",
