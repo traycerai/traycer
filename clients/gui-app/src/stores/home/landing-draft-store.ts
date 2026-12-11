@@ -4055,6 +4055,35 @@ function withLandingHostRows(
   return { drafts, omittedDrafts, activeDraftId, resumeDraftId };
 }
 
+/** A storage failure may occur after Zustand has published the new rows. */
+function projectPublishedLandingRows(rows: ReadonlyArray<LandingHostRow>): void {
+  const finalRows = new Map(rows.map((row) => [row.next.id, row]));
+  const hostSelections = new Set(
+    rows.filter((row) => row.takesHostSelection).map((row) => row.next.id),
+  );
+  const installedById = firstLandingDraftById(
+    useLandingDraftStore.getState().drafts,
+  );
+  for (const [id, row] of finalRows) {
+    if (
+      row.next.closed ||
+      !landingDraftMayRestore(id) ||
+      installedById.get(id) !== row.next
+    )
+      continue;
+    try {
+      draftRuntimeRegistry.applyPublishedHostDocument(
+        id,
+        row.next.content,
+        row.next.selection,
+        hostSelections.has(id),
+      );
+    } catch {
+      // The original storage error remains the result for this apply.
+    }
+  }
+}
+
 /**
  * Applies a landing document to the store. Returns whether the row was
  * mutated by it: a retired id, or an older document from the row's current
@@ -4093,7 +4122,12 @@ export function applyLandingHostDocument(
       row.next.content,
       row.takesHostSelection,
     );
-  useLandingDraftStore.setState((state) => withLandingHostRows(state, [row]));
+  try {
+    useLandingDraftStore.setState((state) => withLandingHostRows(state, [row]));
+  } catch (error: unknown) {
+    projectPublishedLandingRows([row]);
+    throw error;
+  }
   if (draftRuntimeRegistry.hasRuntime(document.draftId)) {
     const installed = useLandingDraftStore
       .getState()
@@ -4167,6 +4201,7 @@ export function applyLandingHostDocuments(
         withLandingHostRows(state, rows),
       );
     } catch (error: unknown) {
+      projectPublishedLandingRows(rows);
       for (const { index } of rows) results[index] = { error };
       return;
     }
@@ -4196,7 +4231,12 @@ export function applyLandingHostDocuments(
   for (const [index, document] of documents.entries()) {
     const id = document.draftId;
     if (preflightErrors.has(id)) {
-      results[index] = { error: preflightErrors.get(id) };
+      const existing = useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === id);
+      results[index] = landingHostDocumentIsStale(document, existing)
+        ? { taken: false }
+        : { error: preflightErrors.get(id) };
       continue;
     }
     let state = useLandingDraftStore.getState();

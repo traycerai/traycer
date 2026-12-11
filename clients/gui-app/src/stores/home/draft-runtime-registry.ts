@@ -198,11 +198,31 @@ export class DraftRuntime {
     try {
       this.flush();
     } catch (error: unknown) {
-      if (this.pending === null) this.pending = pending;
-      else if (this.pending.kind === "selection")
-        this.pending = { ...pending, selection: this.pending.selection };
+      this.restorePendingDocument(pending);
+      if (!this.closed && this.timer === null && this.pending?.kind === "document")
+        this.schedulePreflightRetry();
       throw error;
     }
+  }
+
+  private restorePendingDocument(
+    pending: Extract<PendingDraftWrite, { readonly kind: "document" }>,
+  ): void {
+    if (this.pending === null) this.pending = pending;
+    else if (this.pending.kind === "selection")
+      this.pending = { ...pending, selection: this.pending.selection };
+  }
+
+  /** Give a failed preflight one retry without an endless failing timer. */
+  private schedulePreflightRetry(): void {
+    this.timer = window.setTimeout(() => {
+      const pending = this.pending;
+      try {
+        this.flush();
+      } catch {
+        if (pending?.kind === "document") this.restorePendingDocument(pending);
+      }
+    }, DRAFT_CONTENT_DEBOUNCE_MS);
   }
 
   /** Retire stale transient state before a committed close can detach us. */
@@ -275,6 +295,16 @@ export class DraftRuntime {
     } finally {
       this.applyingHostDocument = wasApplyingHostDocument;
     }
+  }
+
+  /** Keep a reentrant local document edit ahead of a failed host save. */
+  applyPublishedHostDocument(
+    content: JsonContent,
+    selection: DraftSelection | null,
+    takesHostSelection: boolean,
+  ): void {
+    if (this.pending?.kind === "document") return;
+    this.applyHostDocument(content, selection, takesHostSelection);
   }
 
   hasPendingRecovery(): boolean {
@@ -543,6 +573,17 @@ export class DraftRuntimeRegistry {
     this.runtimes
       .get(draftId)
       ?.applyHostDocument(content, selection, takesHostSelection);
+  }
+
+  applyPublishedHostDocument(
+    draftId: string,
+    content: JsonContent,
+    selection: DraftSelection | null,
+    takesHostSelection: boolean,
+  ): void {
+    this.runtimes
+      .get(draftId)
+      ?.applyPublishedHostDocument(content, selection, takesHostSelection);
   }
 
   close(draftId: string): void {
