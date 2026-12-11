@@ -343,7 +343,7 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
   // entries follow them to every host, and a local one is added on a click.
   {
     id: "mcp-servers",
-    label: "MCP servers",
+    label: "Connectors",
     icon: Plug,
     group: "personal",
   },

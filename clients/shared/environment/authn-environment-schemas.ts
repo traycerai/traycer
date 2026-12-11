@@ -91,6 +91,8 @@ const authnMcpServerSchema = lazySchema(() =>
     args: z.array(z.string()),
     env: z.array(z.string()),
     toolToggles: z.record(z.string(), z.record(z.string(), z.boolean())),
+    status: z.string().optional(),
+    authType: z.enum(["NO_AUTH", "PAT", "OAUTH"]).optional(),
     credentials: z.object({
       pat: authnMcpCredentialSchema,
       customHeaders: authnMcpCredentialSchema,
@@ -105,6 +107,22 @@ export const authnMcpServersResponseSchema = lazySchema(() =>
 );
 export const authnMcpServerResponseSchema = lazySchema(() =>
   z.object({ server: authnMcpServerSchema }),
+);
+export const authnMcpServerConnectResponseSchema = lazySchema(() =>
+  z.object({
+    server: authnMcpServerSchema,
+    authorizationUrl: z
+      .string()
+      .refine((value) => {
+        try {
+          const protocol = new URL(value).protocol;
+          return protocol === "https:" || protocol === "http:";
+        } catch {
+          return false;
+        }
+      })
+      .nullable(),
+  }),
 );
 export const authnMcpServerDeleteResponseSchema = lazySchema(() =>
   z.object({ deleted: z.boolean() }),

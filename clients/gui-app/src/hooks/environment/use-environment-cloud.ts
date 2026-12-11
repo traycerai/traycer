@@ -397,6 +397,7 @@ export function useEnvironmentCloudOwnRead<
   readonly enabled: boolean;
   /** A mounted review must see proposals that do not move the live revision. */
   readonly staleTime?: number;
+  readonly refetchInterval?: number | false;
 }): UseQueryResult<TData, HostRpcError> {
   const { method, params, read } = args;
   const cloud = useEnvironmentCloud();
@@ -410,6 +411,9 @@ export function useEnvironmentCloudOwnRead<
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
     queryOptions<TData, HostRpcError, TData>({
       ...(args.staleTime === undefined ? {} : { staleTime: args.staleTime }),
+      ...(args.refetchInterval === undefined
+        ? {}
+        : { refetchInterval: args.refetchInterval }),
       queryKey: [
         ...hostQueryKeys.scope(ENVIRONMENT_CLOUD_QUERY_SCOPE),
         method,

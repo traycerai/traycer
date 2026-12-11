@@ -34,6 +34,7 @@ import {
   authnItemsResponseSchema,
   authnManagedProfileBindingSchema,
   authnMcpServerDeleteResponseSchema,
+  authnMcpServerConnectResponseSchema,
   authnMcpServerItemValueSchema,
   authnMcpServerResponseSchema,
   authnMcpServersResponseSchema,
@@ -396,6 +397,9 @@ function listedCredential(
   secretName: string | null;
   owned: boolean;
 } {
+  if (server.authType === "OAUTH" || server.credentials.oauth.present) {
+    return { kind: "oauth", secretId: null, secretName: null, owned: false };
+  }
   // The applier's order: custom headers, else the PAT.
   const held = server.credentials.customHeaders.present
     ? server.credentials.customHeaders
@@ -411,9 +415,6 @@ function listedCredential(
       secretName: secret?.name ?? null,
       owned: secret !== undefined && ownCopyOf(server, secret),
     };
-  }
-  if (server.credentials.oauth.present) {
-    return { kind: "oauth", secretId: null, secretName: null, owned: false };
   }
   return { kind: "none", secretId: null, secretName: null, owned: false };
 }
@@ -449,10 +450,16 @@ function mcpServerItemValue(
     : { mcpServerId, toolToggles, offFor: [...offFor] };
 }
 
+export type ConfigurationConnectorServer =
+  EnvironmentConfigurationMcpServersListResponse["servers"][number] & {
+    status: string | null;
+    authType: "NO_AUTH" | "PAT" | "OAUTH" | null;
+  };
+
 export async function listConfigurationMcpServers(
   cloud: EnvironmentCloud,
   environmentId: string,
-): Promise<EnvironmentConfigurationMcpServersListResponse> {
+): Promise<{ servers: ConfigurationConnectorServer[] }> {
   const path = environmentPath(environmentId);
   const [listed, items, secrets] = await Promise.all([
     sendSettings(cloud, "GET", `${path}/mcp-servers`, null).then((answer) =>
@@ -480,6 +487,8 @@ export async function listConfigurationMcpServers(
         command: server.command,
         args: server.args,
         env: server.env,
+        status: server.status ?? null,
+        authType: server.authType ?? null,
         credential: listedCredential(server, secretsById),
         item:
           item === undefined
@@ -501,7 +510,10 @@ export async function listConfigurationMcpServers(
  */
 export async function putConfigurationMcpServer(
   cloud: EnvironmentCloud,
-  request: EnvironmentConfigurationMcpServerPutRequestV11,
+  request: EnvironmentConfigurationMcpServerPutRequestV11 & {
+    oauth?: boolean;
+    catalogueId?: string | null;
+  },
   seenItemRevision: number | null,
 ): Promise<EnvironmentConfigurationMcpServerPutResponseV11> {
   const { environmentId, serverId, credential, offFor, ...body } = request;
@@ -618,6 +630,38 @@ export async function putConfigurationMcpServer(
         : (errorBodyCode(itemAnswer.body) ?? "item_refused"),
     serverId: null,
   };
+}
+
+export async function connectConfigurationMcpServer(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  serverId: string,
+): Promise<{ authorizationUrl: string | null }> {
+  return parseSettings(
+    await sendSettings(
+      cloud,
+      "POST",
+      `${environmentPath(environmentId)}/mcp-servers/${encodeURIComponent(serverId)}/connect`,
+      null,
+    ),
+    authnMcpServerConnectResponseSchema,
+  );
+}
+
+export async function disconnectConfigurationMcpServer(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  serverId: string,
+): Promise<void> {
+  parseSettings(
+    await sendSettings(
+      cloud,
+      "POST",
+      `${environmentPath(environmentId)}/mcp-servers/${encodeURIComponent(serverId)}/disconnect`,
+      null,
+    ),
+    authnMcpServerResponseSchema,
+  );
 }
 
 export async function deleteConfigurationMcpServer(

@@ -65,6 +65,10 @@ type FormUpdate = (patch: Partial<McpServerForm>) => void;
  */
 export function McpServerDialog(props: {
   readonly server: EnvironmentMcpServer | null;
+  readonly initialEntry?: {
+    readonly name: string;
+    readonly url: string;
+  } | null;
   readonly onClose: () => void;
 }): ReactNode {
   const { server } = props;
@@ -86,7 +90,15 @@ export function McpServerDialog(props: {
     );
   else if (secrets.isLoading) secretsRead = <MutedAgentSpinner />;
   const [form, setForm] = useState<McpServerForm>(() =>
-    initialMcpServerForm(server),
+    props.initialEntry === null || props.initialEntry === undefined
+      ? initialMcpServerForm(server)
+      : {
+          ...initialMcpServerForm(null),
+          name: props.initialEntry.name,
+          url: props.initialEntry.url,
+          auth: "secret",
+          authTouched: true,
+        },
   );
   const [problem, setProblem] = useState<string | null>(null);
   const update: FormUpdate = (patch) =>

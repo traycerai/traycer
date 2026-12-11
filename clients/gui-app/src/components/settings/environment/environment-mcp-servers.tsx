@@ -1,6 +1,12 @@
 import { useConfigurationKey } from "@/components/settings/environment/use-configuration-key";
 import { useEffect, useState, type ReactNode } from "react";
 import { Server, Trash2 } from "lucide-react";
+import {
+  CONNECTOR_CATALOGUE,
+  type ConnectorCatalogueEntry,
+} from "@traycer/protocol/environment/connector-catalogue";
+import { useOpenLink } from "@/lib/links/open-link";
+import { useEnvironmentHandOver } from "@/hooks/environment/use-environment-cloud";
 import type { McpListData } from "@/hooks/providers/native-response-map";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -20,6 +26,7 @@ import {
   useConfigurationMcpServerMutations,
   useConfigurationMcpServerSave,
   useConfigurationMcpServersQuery,
+  useConnectorAction,
   type EnvironmentMcpServer,
   type McpServerSave,
 } from "@/hooks/environment/team/use-mcp-servers";
@@ -45,7 +52,6 @@ import {
   typedWriteIssue,
   type ConfigurationWriteIssue,
 } from "./configuration-write-issue";
-import { McpIntroduction } from "./configuration-introduction";
 import { McpServerDialog } from "./mcp-server-dialog";
 import {
   initialMcpServerForm,
@@ -53,7 +59,6 @@ import {
   mcpServerReady,
   type McpServerForm,
 } from "./mcp-server-form";
-import { OnHostOnlyServersLine } from "./on-host-only-entries";
 import {
   mcpItemValue,
   providersUsing,
@@ -87,8 +92,8 @@ export function EnvironmentMcpServersPage(): ReactNode {
 function McpPage(props: { readonly children: ReactNode }): ReactNode {
   return (
     <SettingsPanelShell
-      title="MCP servers"
-      description={<McpIntroduction />}
+      title="Connectors"
+      description={undefined}
       bodyClassName="overflow-visible rounded-none border-none bg-transparent"
     >
       {props.children}
@@ -97,12 +102,33 @@ function McpPage(props: { readonly children: ReactNode }): ReactNode {
 }
 
 function EnvironmentMcpServers(): ReactNode {
-  const query = useConfigurationMcpServersQuery();
+  const [connecting, setConnecting] = useState<string | null>(null);
+  const query = useConfigurationMcpServersQuery(connecting !== null);
   const providers = useMcpProviders();
   const canEdit = useCanEditConfiguration();
   const name = useConfigurationName();
+  const source = useConfigurationSource();
+  const handOver = useEnvironmentHandOver();
+  const openLink = useOpenLink();
+  const action = useConnectorAction();
   const [adding, setAdding] = useState(false);
+  const [fallback, setFallback] = useState<ConnectorCatalogueEntry | null>(
+    null,
+  );
+  const [search, setSearch] = useState("");
   const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
+  const environmentId = source.kind === "pool" ? source.environmentId : null;
+  const connected =
+    query.data?.some(
+      (server) =>
+        server.serverId === connecting && server.status === "CONNECTED",
+    ) ?? false;
+  useEffect(() => {
+    if (!connected || environmentId === null) return;
+    void handOver(environmentId).finally(() =>
+      setConnecting((current) => (current === connecting ? null : current)),
+    );
+  }, [connected, connecting, environmentId, handOver]);
   if (query.isPending)
     return (
       <McpPage>
@@ -118,41 +144,145 @@ function EnvironmentMcpServers(): ReactNode {
         />
       </McpPage>
     );
+  const matches = (text: string): boolean =>
+    text.toLowerCase().includes(search.trim().toLowerCase());
+  const servers = query.data
+    .filter(
+      (server) =>
+        matches(server.name) || (server.url !== null && matches(server.url)),
+    )
+    .toSorted(
+      (a, b) =>
+        Number(b.status === "CONNECTED") - Number(a.status === "CONNECTED"),
+    );
+  const available = CONNECTOR_CATALOGUE.filter(
+    (entry) => matches(entry.name) || matches(entry.category),
+  ).filter(
+    (entry) =>
+      !query.data.some((server) => sameConnectorUrl(server.url, entry.url)),
+  );
+  const run = (next: Parameters<typeof action.mutate>[0]): void => {
+    action.mutate(next, {
+      onSuccess: (result) => {
+        if (
+          result.reason === "oauth_client_unconfigured" &&
+          next.kind === "create"
+        ) {
+          setFallback(next.entry);
+          return;
+        }
+        if (result.reason !== null) {
+          setIssue({
+            kind: "refused",
+            line: "Couldn't update this connector.",
+          });
+          return;
+        }
+        setIssue(null);
+        if (result.authorizationUrl !== null && result.serverId !== null) {
+          setConnecting(result.serverId);
+          void openLink(result.authorizationUrl, "auth", null);
+        }
+      },
+    });
+  };
   return (
     <McpPage>
-      <section className="flex flex-col gap-3" aria-label="Servers">
+      <section className="flex flex-col gap-3" aria-label="Connectors">
         <ConfigurationWriteFeedback issue={issue} />
         <ConnectedServersHeading
           canEdit={canEdit}
           onAdd={() => setAdding(true)}
         />
-        {query.data.length === 0 ? (
-          <>
-            <p className="text-ui-sm text-muted-foreground">
-              MCP servers give agents tools.
-            </p>
-            <TeamViewingHostBinding unavailable={null}>
-              <OnHostOnlyServersLine
-                providers={providers}
-                environmentNames={[]}
-              />
-            </TeamViewingHostBinding>
-          </>
-        ) : (
-          <ul className="flex flex-col gap-2">
-            {query.data.map((server) => (
-              <McpServerRow
-                key={server.serverId}
-                server={server}
-                providers={providers}
-                canEdit={canEdit}
-                onIssue={setIssue}
-              />
+        <Input
+          aria-label="Search connectors"
+          placeholder="Search connectors"
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+        />
+        {servers.length > 0 ? (
+          <div className="flex flex-col gap-2">
+            {servers.map((server) => (
+              <div key={server.serverId}>
+                {server.authType === "OAUTH" &&
+                canEdit &&
+                source.kind === "pool" ? (
+                  <div className="flex items-center justify-end gap-2">
+                    {connecting === server.serverId ? (
+                      <span role="status">Connecting</span>
+                    ) : null}
+                    {server.status === "CONNECTED" ? (
+                      <span>Connected</span>
+                    ) : null}
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={
+                        action.isPending || connecting === server.serverId
+                      }
+                      onClick={() =>
+                        run({
+                          kind:
+                            server.status === "CONNECTED"
+                              ? "disconnect"
+                              : "connect",
+                          environmentId: source.environmentId,
+                          serverId: server.serverId,
+                        })
+                      }
+                    >
+                      {server.status === "CONNECTED" ? "Disconnect" : "Connect"}
+                    </Button>
+                  </div>
+                ) : null}
+                <McpServerRow
+                  server={server}
+                  providers={providers}
+                  canEdit={canEdit}
+                  onIssue={setIssue}
+                />
+              </div>
             ))}
-          </ul>
-        )}
+          </div>
+        ) : null}
+        <ul className="flex flex-col gap-2">
+          {available.map((entry) => (
+            <li
+              key={entry.id}
+              className="flex items-center justify-between gap-3 rounded-lg border border-border/60 p-3"
+            >
+              <span className="flex min-w-0 items-center gap-3">
+                <ServerLetter name={entry.name} />
+                <span>{entry.name}</span>
+              </span>
+              {canEdit && source.kind === "pool" ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={action.isPending}
+                  onClick={() =>
+                    run({
+                      kind: "create",
+                      environmentId: source.environmentId,
+                      entry,
+                    })
+                  }
+                >
+                  {entry.signIn === "none" ? "Add" : "Connect"}
+                </Button>
+              ) : null}
+            </li>
+          ))}
+        </ul>
         {adding ? (
           <McpServerDialog server={null} onClose={() => setAdding(false)} />
+        ) : null}
+        {fallback !== null ? (
+          <McpServerDialog
+            server={null}
+            initialEntry={fallback}
+            onClose={() => setFallback(null)}
+          />
         ) : null}
       </section>
     </McpPage>
@@ -166,15 +296,29 @@ function ConnectedServersHeading(props: {
   return (
     <div className="flex flex-wrap items-center gap-2">
       <Server className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-      <h2 className="text-ui-sm font-medium">Connected servers</h2>
+      <h2 className="text-ui-sm font-medium">Connectors</h2>
       <span className="h-px min-w-4 flex-1 bg-border" />
       {props.canEdit ? (
         <Button type="button" size="sm" onClick={props.onAdd}>
-          Add a server
+          Add custom
         </Button>
       ) : null}
     </div>
   );
+}
+
+function sameConnectorUrl(first: string | null, second: string): boolean {
+  if (first === null) return false;
+  try {
+    const a = new URL(first);
+    const b = new URL(second);
+    return (
+      a.origin === b.origin &&
+      a.pathname.replace(/\/+$/, "") === b.pathname.replace(/\/+$/, "")
+    );
+  } catch {
+    return false;
+  }
 }
 
 function switchIssue(
@@ -213,7 +357,7 @@ function McpServerRow(props: {
       ? detail
       : collapsedServerStatus(server, using, props.providers.length);
   return (
-    <li className="rounded-lg border border-border/60">
+    <div className="rounded-lg border border-border/60">
       <div className="flex items-center justify-between gap-3 p-3">
         <button
           type="button"
@@ -307,7 +451,7 @@ function McpServerRow(props: {
           onDetail={setDetail}
         />
       ) : null}
-    </li>
+    </div>
   );
 }
 
