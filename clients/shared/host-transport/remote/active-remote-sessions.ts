@@ -376,19 +376,6 @@ function suiteMatchesIdentity(entry: CacheEntry): boolean {
 
 export class UnusableRemoteIdentityError extends Error {}
 
-/**
- * An acquire whose new session another acquire retired before anyone held
- * it: a listener its sweep ran acquired a newer route for the same host,
- * which is the live session now. Transient - the caller reads the host's
- * route again and acquires that one.
- */
-export class RemoteSessionAcquireOvertakenError extends Error {
-  constructor() {
-    super("the new remote session was overtaken before it was acquired");
-    this.name = "RemoteSessionAcquireOvertakenError";
-  }
-}
-
 export function acquireRemoteSession<
   RpcRegistry extends VersionedRpcRegistry,
   StreamRegistry extends VersionedStreamRpcRegistry,
@@ -462,6 +449,7 @@ export function acquireRemoteSession<
     entry = entriesByKey.get(key);
     notifyReadinessChanged();
   }
+  const fresh = entry === undefined;
   if (entry === undefined) {
     // `identityCurrent` is the supersession mark alone: a held superseded
     // entry stays open until its release, or until its renewal is withheld,
@@ -525,18 +513,6 @@ export function acquireRemoteSession<
     // live, never-closable socket. The sweep already excludes `currentKey`,
     // so it never closes the entry it is sweeping on behalf of.
     entriesByKey.set(key, entry);
-    closeSupersededIdentities(identity, key);
-    // A listener the sweep ran can acquire a newer route for this host,
-    // whose own sweep retires this entry while nobody holds it yet; that
-    // sweep also unwired, removed and closed it. The entry that overtook it
-    // is the live one, so this acquire holds nothing and rebuilds nothing.
-    if (
-      entriesByKey.get(key) !== created ||
-      created.superseded ||
-      created.session.isClosed()
-    ) {
-      throw new RemoteSessionAcquireOvertakenError();
-    }
   }
   if (entry.lingerTimer !== null) {
     // Warm hit: the entry was lingering at refCount 0. Adopting it cancels
@@ -560,6 +536,14 @@ export function acquireRemoteSession<
     // property the push-replaces-poll note above relies on).
     notifyReadinessChanged();
   }
+  if (fresh) {
+    // Swept only once this caller holds the new entry. An acquire never
+    // adopts an entry that was closed or superseded before it took its
+    // reference; one superseded or retired after that, including by a
+    // listener this sweep runs, reaches its holder as an ordinary held
+    // session's supersession or close, with `terminalFatal` null.
+    closeSupersededIdentities(identity, key);
+  }
 
   // Sound: a given cache key is only ever populated - and read back - by
   // callers building the session from this app's one production registry
@@ -582,11 +566,11 @@ export function acquireRemoteSession<
       return;
     }
     if (entriesByKey.get(key) !== entry) {
-      // Displaced from the map while still held (the eviction branch in
-      // `acquireRemoteSession` - closed or superseded - is the only path
-      // that removes a held entry). Nothing will ever hand this entry out
-      // again and no sweep or timer can see it, so the last holder closes
-      // it here. Idempotent when the session was already closed.
+      // Removed from the map while still held: evicted by a later acquire
+      // (closed or superseded), or retired. Nothing will ever hand this
+      // entry out again and no sweep or timer can see it, so the last holder
+      // closes it here, with no linger. Idempotent when the session was
+      // already closed.
       displacedEntries.delete(entry);
       entry.disposeReadinessWiring();
       entry.session.close();
