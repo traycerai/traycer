@@ -4680,7 +4680,7 @@ export class DesktopStateService {
   }
 
   applyChatDraftTake(take: DraftTake): void {
-    if (take.clearGeneration !== this.ledger.cutoffs.clearGeneration) return;
+    if (take.clearGeneration < this.ledger.cutoffs.clearCutoff) return;
     this.takenDraftAddresses.set(take.draftId, take.address);
     const current = this.draftTakeSlot(take.address);
     if (current !== null && current.draftId !== take.draftId) return;
@@ -4695,8 +4695,7 @@ export class DesktopStateService {
   }
 
   canRestoreChatDraftTake(take: DraftTake, newAddress: boolean): boolean {
-    if (take.clearGeneration !== this.ledger.cutoffs.clearGeneration)
-      return false;
+    if (take.clearGeneration < this.ledger.cutoffs.clearCutoff) return false;
     const slot = this.draftTakeSlot(take.address);
     return slot === null
       ? newAddress
@@ -4834,7 +4833,7 @@ export class DesktopStateService {
       for (const { take } of drafts) {
         if (
           take === undefined ||
-          take.clearGeneration !== this.ledger.cutoffs.clearGeneration
+          take.clearGeneration < this.ledger.cutoffs.clearCutoff
         )
           continue;
         records.add(
@@ -4849,8 +4848,7 @@ export class DesktopStateService {
   }
 
   keptChatDraftIsSafe(take: DraftTake): boolean {
-    if (take.clearGeneration !== this.ledger.cutoffs.clearGeneration)
-      return true;
+    if (take.clearGeneration < this.ledger.cutoffs.clearCutoff) return true;
     if (this.pendingDraftSlots.has(draftTakeSlotKey(take.address)))
       return false;
     const unit = this.loadedRecord({
