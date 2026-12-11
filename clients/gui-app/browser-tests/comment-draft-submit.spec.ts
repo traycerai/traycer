@@ -199,8 +199,11 @@ test("a very long new comment scrolls inside the editor and follows the caret", 
     .poll(() =>
       composerEditor(page).evaluate((element) => ({
         overflows: element.scrollHeight > element.clientHeight,
-        scrolled: element.scrollTop > 0,
+        // Scrolled to the last line the caret is on: what is left below the
+        // visible area is less than one line (the editor's bottom padding).
+        atEnd:
+          element.scrollHeight - element.scrollTop - element.clientHeight < 16,
       })),
     )
-    .toEqual({ overflows: true, scrolled: true });
+    .toEqual({ overflows: true, atEnd: true });
 });
