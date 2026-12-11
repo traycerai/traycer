@@ -93,6 +93,7 @@ import {
   shellWriteScope,
   type ConfigurationItemWrites,
   type ConfigurationItemWrite,
+  type PendingItemWrite,
 } from "@/components/settings/environment/configuration-item-writes";
 import {
   ConfigurationItemWriteStatus,
@@ -105,6 +106,12 @@ const PANEL_DESCRIPTION =
 const PERSONAL_PANEL_DESCRIPTION =
   "Plain values every computer and sandbox running Personal gets, and the shell agents run in.";
 const SAVED_FLASH_MS = 1600;
+const OS_LABELS = {
+  any: "All operating systems",
+  linux: "Linux",
+  macos: "macOS",
+  windows: "Windows",
+} as const;
 
 function variablesEmptyLabel(personal: boolean): string {
   return personal
@@ -1129,6 +1136,7 @@ function HostEnvironmentGroup(props: {
         </div>
         <div className={props.compact ? "p-4" : "p-5"}>
           <EnvOverrideEditor
+            onFreshAddOpenChange={undefined}
             key={JSON.stringify([viewerId, configurationKey])}
             rowNotes={rowNotes}
             overrides={props.overrides}
@@ -1197,6 +1205,23 @@ function ShellCardSkeleton() {
   );
 }
 
+function pendingOnAnotherOs(
+  pending: PendingItemWrite | null,
+  os: EnvironmentOs,
+  items: readonly ConfigurationItem[] | undefined,
+): PendingItemWrite | null {
+  if (pending === null || (pending.write.os ?? "any") === os) return null;
+  if (
+    os === "any" &&
+    pending.write.kind === "variable" &&
+    (pending.accepted !== null ||
+      pending.write.original !== null ||
+      items?.some((item) => sameConfigurationItemAddress(item, pending.write)))
+  )
+    return null;
+  return pending;
+}
+
 function ServiceShellSettingsPanel(): ReactNode {
   const query = useConfigurationVariablesQuery();
   const read = useBoundedRead(query);
@@ -1206,6 +1231,7 @@ function ServiceShellSettingsPanel(): ReactNode {
   const outcome = (result: EnvironmentConfigurationItemWriteResponse): void =>
     setIssue(configurationWriteIssue(result));
   const writes = useConfigurationItemWrites(query, outcome);
+  const pendingElsewhere = pendingOnAnotherOs(writes.pending, os, items);
   const shell =
     items?.find(
       (item) => item.kind === "shell" && item.key === "shell" && item.os === os,
@@ -1218,6 +1244,22 @@ function ServiceShellSettingsPanel(): ReactNode {
     >
       <ConfigurationOsPicker value={os} onChange={setOs} />
       <ConfigurationWriteFeedback issue={issue} />
+      {pendingElsewhere === null ? null : (
+        <div className="flex flex-wrap items-baseline gap-x-1 text-ui-xs text-muted-foreground">
+          <span>{OS_LABELS[pendingElsewhere.write.os ?? "any"]}: </span>
+          <ConfigurationPendingWriteStatus
+            write={
+              pendingElsewhere.accepted === null ? pendingElsewhere.write : null
+            }
+          />
+          <ConfigurationItemWriteStatus
+            writes={writes}
+            scope={(address) =>
+              sameConfigurationItemAddress(address, pendingElsewhere.write)
+            }
+          />
+        </div>
+      )}
       {read.failed ? (
         <ConfigurationReadFailed
           page="variables and shells"
@@ -1331,8 +1373,8 @@ function ServiceShellAdapter(props: {
   return (
     <TerminalShellGroup
       kind="service"
-      path={path}
-      args={args}
+      path={canEdit ? path : saved.path}
+      args={canEdit ? args : saved.args}
       pending={props.writes.pending !== null}
       canEdit={canEdit}
       hasItem={props.item !== null}
