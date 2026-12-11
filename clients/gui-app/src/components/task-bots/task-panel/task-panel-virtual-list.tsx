@@ -67,9 +67,10 @@ function regionMargin(region: HTMLElement, scroller: HTMLElement): number {
 }
 
 interface WidthAnchor {
-  /** `null` keeps the scroller at its top. */
+  /** `null` keeps the scroller at the requested edge. */
   readonly key: string | null;
   readonly offset: number;
+  readonly atEnd: boolean;
 }
 
 interface QueuedWidthAnchor {
@@ -104,6 +105,25 @@ function coversWindow(
   return true;
 }
 
+function withWindowOverscan(window: WidthWindow, count: number): WidthWindow {
+  return {
+    first: Math.max(0, window.first - 8),
+    last: Math.min(count - 1, window.last + 8),
+  };
+}
+
+function coversDestination(
+  items: readonly VirtualItem[],
+  window: WidthWindow,
+  atEnd: boolean,
+  count: number,
+): boolean {
+  return coversWindow(
+    items,
+    atEnd ? withWindowOverscan(window, count) : window,
+  );
+}
+
 function includeWindows(
   instance: Virtualizer<HTMLElement, HTMLDivElement>,
   items: VirtualItem[],
@@ -113,15 +133,34 @@ function includeWindows(
   const byIndex = new Map(items.map((item) => [item.index, item]));
   for (const window of windows) {
     if (window === null) continue;
-    const first = Math.max(0, window.first - 8);
-    const last = Math.min(
-      instance.measurementsCache.length - 1,
-      window.last + 8,
+    const expanded = withWindowOverscan(
+      window,
+      instance.measurementsCache.length,
     );
-    for (let index = first; index <= last; index += 1)
+    for (let index = expanded.first; index <= expanded.last; index += 1)
       byIndex.set(index, instance.measurementsCache[index]);
   }
   return [...byIndex.values()].sort((a, b) => a.index - b.index);
+}
+
+function remeasureMountedRows(
+  region: HTMLElement,
+  instance: Virtualizer<HTMLElement, HTMLDivElement>,
+): boolean {
+  let changed = false;
+  for (const shell of region.querySelectorAll<HTMLDivElement>(
+    ":scope > [data-index]",
+  )) {
+    const index = Number(shell.dataset.index);
+    const item = instance.measurementsCache.at(index);
+    const height = Number.parseFloat(getComputedStyle(shell).height);
+    if (item === undefined || !Number.isFinite(height) || height <= 0) continue;
+    if (Math.abs(item.size - height) < 0.001) continue;
+    instance.resizeItem(index, height);
+    changed = true;
+  }
+  if (changed) instance.getTotalSize();
+  return changed;
 }
 
 /** Resample from shell starts when a scroll overtakes a queued resize. */
@@ -129,7 +168,7 @@ function visibleWidthAnchor(
   scroller: HTMLElement,
   region: HTMLElement,
 ): WidthAnchor | null {
-  if (scroller.scrollTop === 0) return { key: null, offset: 0 };
+  if (scroller.scrollTop === 0) return { key: null, offset: 0, atEnd: false };
   const viewportTop = scroller.getBoundingClientRect().top + scroller.clientTop;
   const viewportBottom = viewportTop + scroller.clientHeight;
   let preceding: { readonly key: string; readonly top: number } | null = null;
@@ -153,7 +192,9 @@ function visibleWidthAnchor(
     }
   }
   const row = preceding ?? following;
-  return row === null ? null : { key: row.key, offset: viewportTop - row.top };
+  return row === null
+    ? null
+    : { key: row.key, offset: viewportTop - row.top, atEnd: false };
 }
 
 function widthResetUnavailable(
@@ -200,12 +241,15 @@ export function TaskPanelVirtualList(props: {
   const [margin, setMargin] = useState(0);
   const rowWidth = useRef<number | null>(null);
   const widthAnchor = useRef<WidthAnchor | null>(null);
+  const widthTransaction = useRef(false);
+  const widthIntent = useRef(0);
   const queuedWidthAnchor = useRef<QueuedWidthAnchor | null>(null);
   const [plannedWindow, setPlannedWindow] = useState<WidthWindow | null>(null);
   const [restoredWindow, setRestoredWindow] = useState<WidthWindow | null>(
     null,
   );
   const supersedeWidthAnchor = useCallback((): void => {
+    widthIntent.current += 1;
     const queued = queuedWidthAnchor.current;
     if (queued !== null)
       queuedWidthAnchor.current = { ...queued, resample: true };
@@ -245,7 +289,7 @@ export function TaskPanelVirtualList(props: {
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
-    observer.observe(scroller);
+    observer.observe(scroller, { box: "border-box" });
     return () => observer.disconnect();
   }, [region, scroller]);
   const focusableIndexes = useMemo(() => {
@@ -311,20 +355,30 @@ export function TaskPanelVirtualList(props: {
       typeof ResizeObserver === "undefined"
     )
       return;
-    const initialWidth = region.getBoundingClientRect().width;
-    rowWidth.current = initialWidth === 0 ? null : initialWidth;
-    let appliedWidth: number | null = initialWidth === 0 ? null : initialWidth;
+    const initialWidth = Number.parseFloat(getComputedStyle(region).width);
+    const initialVisibleWidth =
+      Number.isFinite(initialWidth) && initialWidth > 0 ? initialWidth : null;
+    rowWidth.current = initialVisibleWidth;
+    let appliedWidth: number | null = initialVisibleWidth;
     let nextWidth = 0;
     let frame: number | null = null;
-    const logicalAnchor = (): WidthAnchor | null => {
-      if (scroller.scrollTop === 0) return { key: null, offset: 0 };
+    let active = true;
+    const logicalAnchor = (widening: boolean): WidthAnchor | null => {
+      if (scroller.scrollTop === 0)
+        return { key: null, offset: 0, atEnd: false };
+      const max = scroller.scrollHeight - scroller.clientHeight;
+      if (widening && max > 0 && Math.abs(scroller.scrollTop - max) <= 0.5)
+        return { key: null, offset: 0, atEnd: true };
       const item = virtualizer.getVirtualItemForOffset(scroller.scrollTop);
       return item === undefined
         ? null
-        : { key: String(item.key), offset: scroller.scrollTop - item.start };
+        : {
+            key: String(item.key),
+            offset: scroller.scrollTop - item.start,
+            atEnd: false,
+          };
     };
     const applyWidth = (): void => {
-      frame = null;
       if (widthResetUnavailable(scroller, nextWidth, appliedWidth)) {
         queuedWidthAnchor.current = null;
         return;
@@ -337,7 +391,8 @@ export function TaskPanelVirtualList(props: {
       const queued = queuedWidthAnchor.current;
       const anchor =
         queued?.resample === true
-          ? (visibleWidthAnchor(scroller, region) ?? logicalAnchor())
+          ? (visibleWidthAnchor(scroller, region) ??
+            logicalAnchor(nextWidth > (appliedWidth ?? nextWidth)))
           : (queued?.anchor ?? null);
       appliedWidth = nextWidth;
       rowWidth.current = liveWidth;
@@ -345,9 +400,10 @@ export function TaskPanelVirtualList(props: {
       queuedWidthAnchor.current = null;
       const adjust = virtualizer.shouldAdjustScrollPositionOnItemSizeChange;
       virtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false;
+      widthTransaction.current = true;
       try {
-        // Commit the reset and its anchor correction in this frame, before
-        // another input event can observe the partially rebuilt geometry.
+        // Rewrapped rows and their absolute positions must commit together
+        // before the browser paints the changed width.
         flushSync(() => {
           setMargin(regionMargin(region, scroller));
           virtualizer.measure();
@@ -362,10 +418,33 @@ export function TaskPanelVirtualList(props: {
           virtualizer.getTotalSize();
         });
       } catch (error) {
+        widthTransaction.current = false;
         virtualizer.shouldAdjustScrollPositionOnItemSizeChange = adjust;
         throw error;
       }
+      widthTransaction.current = false;
       virtualizer.shouldAdjustScrollPositionOnItemSizeChange = adjust;
+    };
+    const refreshWidths = (
+      anchor: WidthAnchor | null,
+      intent: number,
+    ): void => {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        nextWidth = Number.parseFloat(getComputedStyle(region).width);
+        if (
+          !Number.isFinite(nextWidth) ||
+          nextWidth <= 0 ||
+          nextWidth === appliedWidth
+        )
+          break;
+        const previousWidth = appliedWidth;
+        queuedWidthAnchor.current = {
+          anchor: widthIntent.current === intent ? anchor : null,
+          resample: false,
+        };
+        applyWidth();
+        if (appliedWidth === previousWidth) break;
+      }
     };
     const observer = new ResizeObserver((entries) => {
       const next =
@@ -375,16 +454,34 @@ export function TaskPanelVirtualList(props: {
         nextWidth = 0;
         return;
       }
-      rowWidth.current = next;
       if (appliedWidth === null) {
         appliedWidth = next;
+        rowWidth.current = next;
         return;
       }
-      nextWidth = next;
-      if (frame !== null || next === appliedWidth) return;
-      const anchor = widthAnchor.current ?? logicalAnchor();
-      queuedWidthAnchor.current = { anchor, resample: anchor === null };
-      frame = requestAnimationFrame(applyWidth);
+      const live = Number.parseFloat(getComputedStyle(region).width);
+      if (!Number.isFinite(live) || live <= 0 || live === appliedWidth) return;
+      if (widthResetUnavailable(scroller, live, appliedWidth)) return;
+      const anchor =
+        widthAnchor.current ??
+        logicalAnchor(live > appliedWidth) ??
+        visibleWidthAnchor(scroller, region);
+      const intent = widthIntent.current;
+      observer.unobserve(scroller);
+      const rearm = (): void => {
+        if (!active) return;
+        frame = requestAnimationFrame(() => {
+          frame = null;
+          if (active) observer.observe(scroller);
+        });
+      };
+      try {
+        refreshWidths(anchor, intent);
+      } catch (error) {
+        rearm();
+        throw error;
+      }
+      rearm();
     });
     const onKeyDown = (event: KeyboardEvent): void => {
       if (
@@ -409,6 +506,7 @@ export function TaskPanelVirtualList(props: {
     observer.observe(scroller);
     return () => {
       observer.disconnect();
+      active = false;
       if (frame !== null) cancelAnimationFrame(frame);
       scroller.removeEventListener("wheel", supersedeWidthAnchor);
       scroller.removeEventListener("touchstart", supersedeWidthAnchor);
@@ -490,6 +588,10 @@ export function TaskPanelVirtualList(props: {
       setRestoredWindow(null);
   }, [normalItems, restoredWindow, scroller, virtualizer]);
   useLayoutEffect(() => {
+    if (widthTransaction.current && region !== null) {
+      virtualizer.getTotalSize();
+      if (remeasureMountedRows(region, virtualizer)) return;
+    }
     const anchor = widthAnchor.current;
     if (anchor === null) return;
     if (
@@ -499,7 +601,9 @@ export function TaskPanelVirtualList(props: {
     )
       return;
     if (virtualizer.getTotalSize() !== totalSize) return;
-    let target = 0;
+    let target = anchor.atEnd
+      ? scroller.scrollHeight - scroller.clientHeight
+      : 0;
     if (anchor.key !== null) {
       const index = indexByKey.get(anchor.key);
       const item =
@@ -518,7 +622,10 @@ export function TaskPanelVirtualList(props: {
       Math.min(target, scroller.scrollHeight - scroller.clientHeight),
     );
     const window = viewportWindow(virtualizer, target, scroller.clientHeight);
-    if (window !== null && !coversWindow(items, window)) {
+    if (
+      window !== null &&
+      !coversDestination(items, window, anchor.atEnd, rows.length)
+    ) {
       setPlannedWindow((current) =>
         current?.first === window.first && current.last === window.last
           ? current
@@ -531,7 +638,15 @@ export function TaskPanelVirtualList(props: {
     setPlannedWindow(null);
     if (target !== scroller.scrollTop)
       virtualizer.scrollToOffset(target, { align: "start" });
-  }, [indexByKey, items, scroller, totalSize, virtualizer]);
+  }, [
+    indexByKey,
+    items,
+    region,
+    rows.length,
+    scroller,
+    totalSize,
+    virtualizer,
+  ]);
 
   return (
     <VirtualRowPinContext.Provider value={pins}>

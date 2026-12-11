@@ -1,5 +1,10 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures.ts";
+import {
+  chromeLaunchOptions,
+  fixture,
+  nextFrames,
+  wheelsDelivered,
+} from "./support/fixtures.ts";
 
 declare global {
   interface Window {
@@ -7,18 +12,43 @@ declare global {
       readonly ready: boolean;
       readonly widths: number[];
       frames?: ResizeFrameSample[];
+      observerFrames?: ResizeFrameSample[];
+      observerAfterRafCount?: number;
+      start?: () => void;
+      startOnScroll?: () => void;
+      scrollTopAtWidthChange?: number;
       finished?: boolean;
     };
   }
 }
 
 interface ResizeFrameSample {
+  readonly phase: "resize-observer" | "animation-frame";
   readonly width: number;
+  readonly contentWidth: number;
+  readonly scrollHeight: number;
+  readonly maxScrollTop: number;
+  readonly scrollbarWidth: number;
+  readonly scrollTop: number;
   readonly intersectingChatId: string | null;
   readonly hitChatIds: ReadonlyArray<string | null>;
+  readonly viewportHitChatIds: ReadonlyArray<ReadonlyArray<string | null>>;
   readonly anchorIntersects: boolean;
   readonly anchorHeight: number | null;
   readonly anchorRelativeTop: number | null;
+}
+
+interface ResizeProbeResult {
+  readonly frames: ReadonlyArray<ResizeFrameSample>;
+  readonly observerFrames: ReadonlyArray<ResizeFrameSample>;
+  readonly observerAfterRafCount: number;
+  readonly scrollTopAtWidthChange: number | null;
+}
+
+interface ResizeProbeOptions {
+  readonly anchorChatId: string;
+  readonly scrollDelta: number;
+  readonly forceClassicScrollbar: boolean;
 }
 
 interface BottomScrollGeometry {
@@ -32,6 +62,11 @@ interface BottomScrollGeometry {
 }
 
 test.use({ viewport: { width: 420, height: 560 }, deviceScaleFactor: 1 });
+test.use({
+  launchOptions: chromeLaunchOptions([
+    "--enable-features=OverlayScrollbar:mode/classic",
+  ]),
+});
 
 async function open(page: Page): Promise<Locator> {
   await page.goto(fixture("task-panel-bots-resize"));
@@ -146,15 +181,30 @@ async function archivedRowAtTopEdge(scrollport: Locator): Promise<TopEdgeRow> {
 async function widenAndObserveFrames(
   page: Page,
   scrollport: Locator,
-  anchorChatId: string,
-): Promise<ReadonlyArray<ResizeFrameSample>> {
-  await scrollport.evaluate((element, chatId) => {
+  options: ResizeProbeOptions,
+): Promise<ResizeProbeResult> {
+  await scrollport.evaluate((element, input) => {
+    if (!(element instanceof HTMLElement)) {
+      throw new Error("the Bots scrollport is not an HTML element");
+    }
     const probe: {
-      readonly ready: boolean;
+      ready: boolean;
       readonly widths: number[];
       frames: ResizeFrameSample[];
+      observerFrames: ResizeFrameSample[];
+      observerAfterRafCount: number;
+      start?: () => void;
+      startOnScroll?: () => void;
+      scrollTopAtWidthChange?: number;
       finished: boolean;
-    } = { ready: true, widths: [], frames: [], finished: false };
+    } = {
+      ready: false,
+      widths: [],
+      frames: [],
+      observerFrames: [],
+      observerAfterRafCount: 0,
+      finished: false,
+    };
     window.__taskPanelResizeProbe = probe;
     let previousHeight: number | null = null;
     let previousRelativeTop: number | null = null;
@@ -192,7 +242,9 @@ async function widenAndObserveFrames(
         );
       });
     };
-    const frameSample = (): ResizeFrameSample => {
+    const frameSample = (
+      phase: ResizeFrameSample["phase"],
+    ): ResizeFrameSample => {
       const port = element.getBoundingClientRect();
       const viewportTop = port.top + element.clientTop;
       const viewportBottom = viewportTop + element.clientHeight;
@@ -202,15 +254,43 @@ async function widenAndObserveFrames(
         ),
       );
       const intersecting = visibleRow(rows, viewportTop, viewportBottom);
-      const anchor = rows.find((row) => row.dataset.chatId === chatId);
+      const anchor = rows.find(
+        (row) => row.dataset.chatId === input.anchorChatId,
+      );
       const anchorRect = anchor?.getBoundingClientRect() ?? null;
       const anchorHeight = anchorRect?.height ?? null;
       const anchorRelativeTop =
         anchorRect === null ? null : anchorRect.top - port.top;
+      const viewportHitChatIds = [
+        0.08, 0.2, 0.32, 0.44, 0.56, 0.68, 0.8, 0.92,
+      ].map((verticalPortion) => {
+        const y = viewportTop + element.clientHeight * verticalPortion;
+        return [0.2, 0.5, 0.8].map((horizontalPortion) => {
+          const x =
+            port.left +
+            element.clientLeft +
+            element.clientWidth * horizontalPortion;
+          return (
+            document
+              .elementFromPoint(x, y)
+              ?.closest<HTMLElement>(
+                '[data-testid="task-panel-archived-bot-row"]',
+              )?.dataset.chatId ?? null
+          );
+        });
+      });
       return {
+        phase,
         width: port.width,
+        contentWidth: element.clientWidth,
+        scrollHeight: element.scrollHeight,
+        maxScrollTop: element.scrollHeight - element.clientHeight,
+        scrollbarWidth:
+          element.offsetWidth - element.clientWidth - element.clientLeft,
+        scrollTop: element.scrollTop,
         intersectingChatId: intersecting?.dataset.chatId ?? null,
         hitChatIds: hitTargets(intersecting, port, viewportTop, viewportBottom),
+        viewportHitChatIds,
         anchorIntersects:
           anchorRect !== null &&
           anchorRect.top < viewportBottom &&
@@ -220,7 +300,7 @@ async function widenAndObserveFrames(
       };
     };
     const sample = (): void => {
-      const frame = frameSample();
+      const frame = frameSample("animation-frame");
       probe.frames.push(frame);
       if (
         Math.abs(frame.width - 540) < 0.5 &&
@@ -235,19 +315,89 @@ async function widenAndObserveFrames(
       }
       previousHeight = frame.anchorHeight;
       previousRelativeTop = frame.anchorRelativeTop;
-      if (stableFrames >= 3 || probe.frames.length >= 60) {
+      if (
+        probe.observerFrames.length > 0 &&
+        (stableFrames >= 3 || probe.frames.length >= 60)
+      ) {
         probe.finished = true;
         return;
       }
       requestAnimationFrame(sample);
     };
-    requestAnimationFrame(sample);
-    element.style.width = "540px";
-  }, anchorChatId);
+    let observedWidth: number | null = null;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries.find((candidate) => candidate.target === element);
+      if (entry === undefined) return;
+      const width = entry.target.getBoundingClientRect().width;
+      if (observedWidth === null) {
+        observedWidth = width;
+        probe.ready = true;
+        return;
+      }
+      if (Math.abs(width - observedWidth) < 0.5) return;
+      probe.widths.push(width);
+      probe.observerFrames.push(frameSample("resize-observer"));
+      probe.observerAfterRafCount = probe.frames.length;
+      observer.disconnect();
+    });
+    observer.observe(element, { box: "border-box" });
+    probe.start = () => {
+      requestAnimationFrame(sample);
+      if (input.forceClassicScrollbar) element.style.overflowY = "scroll";
+      element.style.width = "540px";
+    };
+    probe.startOnScroll = () => {
+      let trustedWheelSeen = false;
+      const onWheel: EventListener = (event) => {
+        if (!(event instanceof WheelEvent)) return;
+        trustedWheelSeen = event.isTrusted;
+      };
+      const onScroll = (): void => {
+        if (!trustedWheelSeen) return;
+        element.removeEventListener("wheel", onWheel);
+        element.removeEventListener("scroll", onScroll);
+        probe.scrollTopAtWidthChange = element.scrollTop;
+        probe.start?.();
+      };
+      element.addEventListener("wheel", onWheel, { passive: true });
+      element.addEventListener("scroll", onScroll);
+    };
+  }, options);
+  await page.waitForFunction(
+    () => window.__taskPanelResizeProbe?.ready === true,
+  );
+  if (options.scrollDelta > 0) {
+    const box = await scrollport.boundingBox();
+    if (box === null) throw new Error("the scrollport has no box");
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await scrollport.evaluate(() => {
+      window.__taskPanelResizeProbe?.startOnScroll?.();
+    });
+    await page.mouse.wheel(0, options.scrollDelta);
+    await wheelsDelivered(
+      page,
+      [{ deltaX: 0, deltaY: options.scrollDelta }],
+      0,
+    );
+    await page.waitForFunction(
+      () => window.__taskPanelResizeProbe?.scrollTopAtWidthChange !== undefined,
+    );
+  } else {
+    await scrollport.evaluate(() => {
+      window.__taskPanelResizeProbe?.start?.();
+    });
+  }
   await page.waitForFunction(
     () => window.__taskPanelResizeProbe?.finished === true,
   );
-  return page.evaluate(() => window.__taskPanelResizeProbe?.frames ?? []);
+  return page.evaluate(() => ({
+    frames: window.__taskPanelResizeProbe?.frames ?? [],
+    observerFrames: window.__taskPanelResizeProbe?.observerFrames ?? [],
+    observerAfterRafCount:
+      window.__taskPanelResizeProbe?.observerAfterRafCount ?? 0,
+    scrollTopAtWidthChange:
+      window.__taskPanelResizeProbe?.scrollTopAtWidthChange ?? null,
+  }));
 }
 
 async function bottomScrollGeometry(
@@ -276,11 +426,15 @@ async function bottomScrollGeometry(
   }, anchorChatId);
 }
 
-function expectEveryFrameToRetainRows(
-  frames: ReadonlyArray<ResizeFrameSample>,
-): void {
+function expectEveryFrameToRetainRows(result: ResizeProbeResult): void {
+  const frames = [
+    ...result.observerFrames,
+    ...result.frames.slice(result.observerAfterRafCount),
+  ];
   expect(frames.length).toBeGreaterThanOrEqual(3);
-  expect(frames.length).toBeLessThan(60);
+  expect(result.frames.length).toBeLessThan(60);
+  expect(result.observerFrames).toHaveLength(1);
+  expect(result.observerFrames[0]?.phase).toBe("resize-observer");
   expect(frames.every((frame) => frame.intersectingChatId !== null)).toBe(true);
   expect(
     frames.every(
@@ -288,6 +442,19 @@ function expectEveryFrameToRetainRows(
         frame.hitChatIds.length === 3 &&
         frame.hitChatIds.every(
           (hitChatId) => hitChatId === frame.intersectingChatId,
+        ),
+    ),
+  ).toBe(true);
+  expect(
+    frames.every(
+      (frame) =>
+        frame.viewportHitChatIds.length === 8 &&
+        frame.viewportHitChatIds.every(
+          (hits) =>
+            hits.length === 3 &&
+            hits[0] !== null &&
+            hits[1] === hits[0] &&
+            hits[2] === hits[0],
         ),
     ),
   ).toBe(true);
@@ -434,6 +601,35 @@ test("a wrapping archived row above the viewport keeps its following row in plac
   expect(followingAfter.y).toBeCloseTo(followingBefore.y, 0);
 });
 
+test("narrowing at the bottom keeps the original top row and offset", async ({
+  page,
+}) => {
+  const scrollport = await open(page);
+  await scrollToBot(page, scrollport, 89);
+  await scrollport.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await nextFrames(page, 2);
+
+  const before = await archivedRowAtTopEdge(scrollport);
+  const beforeScrollTop = await scrollport.evaluate(
+    (element) => element.scrollTop,
+  );
+  const beforeMaxScrollTop = await scrollport.evaluate(
+    (element) => element.scrollHeight - element.clientHeight,
+  );
+  expect(beforeScrollTop).toBeCloseTo(beforeMaxScrollTop, 0);
+
+  await scrollport.evaluate((element) => {
+    element.style.width = "220px";
+  });
+  await nextFrames(page, 3);
+
+  const after = await archivedRowAtTopEdge(scrollport);
+  expect(after.chatId).toBe(before.chatId);
+  expect(after.relativeTop).toBeCloseTo(before.relativeTop, 0);
+});
+
 test("two rapid width changes keep the final wrapped-row geometry", async ({
   page,
 }) => {
@@ -535,43 +731,112 @@ test("widening a wrapped archived row keeps the 460px viewport painted and hit-t
   expect(narrowHeight).toBeGreaterThan(48);
 
   const relativeTopBefore = await relativeTop(scrollport, anchor);
-  const frames = await widenAndObserveFrames(
-    page,
-    scrollport,
-    "task-panel-resize-archived-040",
-  );
+  const frames = await widenAndObserveFrames(page, scrollport, {
+    anchorChatId: "task-panel-resize-archived-040",
+    scrollDelta: 0,
+    forceClassicScrollbar: false,
+  });
   expectEveryFrameToRetainRows(frames);
-  expect(frames.every((frame) => frame.anchorIntersects)).toBe(true);
-  expect(frames.at(-1)?.anchorRelativeTop).not.toBeNull();
-  expect(frames.at(-1)?.anchorRelativeTop).toBeCloseTo(relativeTopBefore, 0);
+  const paintedFrames = [
+    ...frames.observerFrames,
+    ...frames.frames.slice(frames.observerAfterRafCount),
+  ];
+  expect(paintedFrames.every((frame) => frame.anchorIntersects)).toBe(true);
+  expect(frames.frames.at(-1)?.anchorRelativeTop).not.toBeNull();
+  expect(frames.frames.at(-1)?.anchorRelativeTop).toBeCloseTo(
+    relativeTopBefore,
+    0,
+  );
 
   const wideHeight = await anchor.evaluate(
     (element) => element.getBoundingClientRect().height,
   );
   expect(wideHeight).toBeLessThan(narrowHeight);
-  const hitChatIds = await scrollport.evaluate((element, chatId) => {
-    const row = element.querySelector<HTMLElement>(
-      `[data-testid="task-panel-archived-bot-row"][data-chat-id="${chatId}"]`,
-    );
-    if (row === null) return [];
-    const port = element.getBoundingClientRect();
-    const rowBox = row.getBoundingClientRect();
-    const y = rowBox.top + rowBox.height / 2;
-    return [0.2, 0.5, 0.8].map((portion) => {
-      const x = port.left + element.clientLeft + element.clientWidth * portion;
-      return (
-        document
-          .elementFromPoint(x, y)
-          ?.closest<HTMLElement>('[data-testid="task-panel-archived-bot-row"]')
-          ?.dataset.chatId ?? null
-      );
-    });
-  }, "task-panel-resize-archived-040");
-  expect(hitChatIds).toEqual([
-    "task-panel-resize-archived-040",
-    "task-panel-resize-archived-040",
-    "task-panel-resize-archived-040",
-  ]);
+});
+
+test("active scrolling during widening keeps every viewport column painted", async ({
+  page,
+}) => {
+  const browserErrors: string[] = [];
+  page.on("pageerror", (error) => browserErrors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") browserErrors.push(message.text());
+  });
+  await page.setViewportSize({ width: 700, height: 560 });
+  const scrollport = await open(page);
+  await scrollport.evaluate((element) => {
+    element.style.width = "220px";
+  });
+  await nextFrames(page, 3);
+  await scrollToBot(page, scrollport, 40);
+  const beforeScrollTop = await scrollport.evaluate(
+    (element) => element.scrollTop,
+  );
+
+  const probe = await widenAndObserveFrames(page, scrollport, {
+    anchorChatId: "task-panel-resize-archived-040",
+    scrollDelta: 140,
+    forceClassicScrollbar: false,
+  });
+  expectEveryFrameToRetainRows(probe);
+  expect(probe.scrollTopAtWidthChange).not.toBeNull();
+  expect(probe.scrollTopAtWidthChange).toBeGreaterThan(beforeScrollTop + 80);
+  expect(probe.frames.at(-1)?.scrollTop).toBeGreaterThan(beforeScrollTop + 80);
+  expect(
+    browserErrors.filter((message) => message.includes("ResizeObserver loop")),
+  ).toEqual([]);
+});
+
+test("a forced classic scrollbar transition remeasures the widened viewport", async ({
+  page,
+}) => {
+  const browserErrors: string[] = [];
+  page.on("pageerror", (error) => browserErrors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") browserErrors.push(message.text());
+  });
+  await page.setViewportSize({ width: 700, height: 560 });
+  const scrollport = await open(page);
+  await scrollport.evaluate((element) => {
+    const style = document.createElement("style");
+    style.textContent =
+      '[data-testid="task-panel-bots-scrollport"]::-webkit-scrollbar { width: 16px !important; }';
+    document.head.append(style);
+    element.setAttribute("data-native-scrollbar", "");
+    element.style.width = "220px";
+    element.style.overflowY = "hidden";
+  });
+  await nextFrames(page, 3);
+  await scrollToBot(page, scrollport, 40);
+  const scrollbarWidthBefore = await scrollport.evaluate((element) => {
+    if (!(element instanceof HTMLElement)) {
+      throw new Error("the Bots scrollport is not an HTML element");
+    }
+    return element.offsetWidth - element.clientWidth - element.clientLeft;
+  });
+  expect(scrollbarWidthBefore).toBe(0);
+
+  const probe = await widenAndObserveFrames(page, scrollport, {
+    anchorChatId: "task-panel-resize-archived-040",
+    scrollDelta: 0,
+    forceClassicScrollbar: true,
+  });
+  const firstResizeObserverSample = probe.observerFrames.at(0);
+  if (firstResizeObserverSample === undefined) {
+    throw new Error("the widened viewport ResizeObserver sample is missing");
+  }
+  if (firstResizeObserverSample.scrollbarWidth <= 0) {
+    test.skip(true, "the browser uses overlay scrollbars");
+  }
+  expectEveryFrameToRetainRows(probe);
+  expect(firstResizeObserverSample.width).toBe(540);
+  expect(firstResizeObserverSample.contentWidth).toBeLessThan(
+    firstResizeObserverSample.width,
+  );
+  expect(firstResizeObserverSample.scrollbarWidth).toBeGreaterThan(0);
+  expect(
+    browserErrors.filter((message) => message.includes("ResizeObserver loop")),
+  ).toEqual([]);
 });
 
 test("widening at the near-bottom viewport edge keeps the final archived row visible", async ({
@@ -596,22 +861,40 @@ test("widening at the near-bottom viewport edge keeps the final archived row vis
   expect(beforeWiden.scrollTop).toBeCloseTo(beforeWiden.maxScrollTop, 0);
   expect(beforeWiden.anchorIntersects).toBe(true);
 
-  const frames = await widenAndObserveFrames(
-    page,
-    scrollport,
-    "task-panel-resize-archived-089",
-  );
+  const frames = await widenAndObserveFrames(page, scrollport, {
+    anchorChatId: "task-panel-resize-archived-089",
+    scrollDelta: 0,
+    forceClassicScrollbar: false,
+  });
   expectEveryFrameToRetainRows(frames);
-  expect(frames.every((frame) => frame.anchorIntersects)).toBe(true);
+  expect(
+    [
+      ...frames.observerFrames,
+      ...frames.frames.slice(frames.observerAfterRafCount),
+    ].every((frame) => frame.anchorIntersects),
+  ).toBe(true);
   const afterWiden = await bottomScrollGeometry(
     scrollport,
     "task-panel-resize-archived-089",
+  );
+  const firstCommittedFrame = frames.observerFrames.at(0);
+  if (firstCommittedFrame === undefined) {
+    throw new Error("the first post-reset ResizeObserver sample is missing");
+  }
+  const laterMaximums = frames.frames
+    .slice(frames.observerAfterRafCount)
+    .map((frame) => frame.maxScrollTop);
+  expect(laterMaximums).toEqual(
+    laterMaximums.map(() => firstCommittedFrame.maxScrollTop),
   );
   await test.info().attach("near-bottom-widen-geometry.json", {
     body: JSON.stringify({ beforeWiden, afterWiden, frames }, null, 2),
     contentType: "application/json",
   });
-  expect(afterWiden.scrollTop).toBeCloseTo(afterWiden.maxScrollTop, 0);
+  expect(
+    afterWiden.scrollTop,
+    JSON.stringify({ beforeWiden, afterWiden, frames }, null, 2),
+  ).toBeCloseTo(afterWiden.maxScrollTop, 0);
   expect(afterWiden.anchorIntersects).toBe(true);
   expect(afterWiden.anchorHeight).toBeLessThan(beforeWiden.anchorHeight);
   expect(afterWiden.anchorRelativeTop).toBeGreaterThan(
