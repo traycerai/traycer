@@ -70,7 +70,7 @@ const HOST_READY_TIMEOUT_MS = 60_000;
  */
 const HOST_READY_MAX_WAIT_MS = 15 * 60_000;
 const HOST_POLL_INTERVAL_MS = 250;
-const HOST_ENDPOINT_CHECK_TIMEOUT_MS = 750;
+export const HOST_ENDPOINT_CHECK_TIMEOUT_MS = 750;
 const CLI_START_STOP_TIMEOUT_MS = 60_000;
 /**
  * Backoff ladder for re-probing a pid.json that is present but whose
@@ -459,7 +459,7 @@ export class HostLifecycle extends EventEmitter {
 
   /**
    * Out-of-band evidence that the published endpoint just answered someone
-   * ELSE - the health monitor's own probe, or the controller's status poll.
+   * ELSE - the health monitor's own probe, or a controller status read.
    *
    * The 2026-08-11 incident had successful probes running against this very
    * endpoint every few seconds for two hours while the renderer was still

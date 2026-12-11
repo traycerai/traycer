@@ -11,6 +11,7 @@ import type {
   MutationLaneStatus,
 } from "../host/host-controller-types";
 import type { IpcHostController, IpcHostLifecycle } from "./runner-ipc-bridge";
+import { HOST_ENDPOINT_CHECK_TIMEOUT_MS } from "../host/host-lifecycle";
 
 // A status is re-read (`getStatus`: the status files, a WebSocket upgrade
 // probe of the host and a `ps` for its identity) only when something it
@@ -28,8 +29,12 @@ import type { IpcHostController, IpcHostLifecycle } from "./runner-ipc-bridge";
 //     watcher drops or never reports: it `stat`s the status files (never
 //     reads them) and asks the host a plain HTTP request, which its event
 //     loop answers while it runs, with no upgrade and no `ps`. A different
-//     fingerprint or a different answer re-reads; the same ones do nothing,
-//     except while the last publication carried a `live` attempt (below).
+//     fingerprint or a different answer re-reads. So does an answer that
+//     disagrees with the last read (its own probe said otherwise), an answer
+//     while the lifecycle still holds a `busy` verdict, a deadline the wall
+//     clock passed while the machine slept, and a change in the activation
+//     idle monitor's armed generation. Otherwise the check does nothing,
+//     except while the last publication carried a probed attempt (below).
 //
 // The download lane has no push observer for its progress (`runDownloadLane`
 // mutates `downloadStatus` in place), so while a download is in flight the
@@ -39,8 +44,9 @@ import type { IpcHostController, IpcHostLifecycle } from "./runner-ipc-bridge";
 // renderer's only source of phase changes. Neither trigger knows about the
 // other; either one arms the timer.
 //
-// A `live` attempt also re-reads on EVERY change check, changed or not, for as
-// long as the last publication carried one. The renderer trusts a live holder
+// An attempt whose holder was probed (`live`, or indeterminate while the
+// record is active) also re-reads on EVERY change check, changed or not, for
+// as long as the last publication carried one. The renderer trusts a live holder
 // proof for `LOCAL_LIVENESS_PROOF_MS` (5 s) from its probe, so the proof must
 // be re-published within that window, including after the advance window
 // below has dropped the 750 ms cadence. And a holder that crashed and left its
@@ -48,8 +54,11 @@ import type { IpcHostController, IpcHostLifecycle } from "./runner-ipc-bridge";
 const ACTIVE_POLL_MS = 750;
 const CHANGE_CHECK_MS = 5_000;
 
-/** Under `CHANGE_CHECK_MS`, so one check's request never overlaps the next. */
-const LIVENESS_TIMEOUT_MS = 2_000;
+/**
+ * The full read's own endpoint budget, so a host that stops answering is seen
+ * by the check exactly when a read would have seen it.
+ */
+const LIVENESS_TIMEOUT_MS = HOST_ENDPOINT_CHECK_TIMEOUT_MS;
 
 /** A path the host routes nowhere: it answers 404 from its own request handler. */
 const LIVENESS_PATH = "/desktop-status-liveness";
@@ -267,7 +276,19 @@ export function registerHostControllerStatusBroadcast(
   const host = bridge.options.host;
   let activeTimer: NodeJS.Timeout | null = null;
   let expiryTimer: NodeJS.Timeout | null = null;
-  let lastPublishedLive = false;
+  // The deadline the timer above is armed for. The timer counts only time the
+  // machine is awake, so each check also re-reads once the wall clock has
+  // passed it (after sleep).
+  let deadlineAtMs: number | null = null;
+  // What the last publication said, for the check to compare against: whether
+  // it holds an attempt whose holder is being probed, whether the host was
+  // reachable, the status it was read from and its activation poll generation.
+  let lastPublishedProbing = false;
+  let lastPublished: {
+    readonly source: HostControllerStatus;
+    readonly reachable: boolean;
+    readonly generation: number | null;
+  } | null = null;
   // What the last change check saw. A failed status read clears it, so the
   // next check re-reads rather than waiting for another change.
   let lastObserved: {
@@ -346,6 +367,7 @@ export function registerHostControllerStatusBroadcast(
       clearTimeout(expiryTimer);
       expiryTimer = null;
     }
+    deadlineAtMs = expiresAtMs;
     if (expiresAtMs === null || disposed) return;
     const delayMs = Math.min(
       Math.max(expiresAtMs - Date.now(), 0),
@@ -367,7 +389,12 @@ export function registerHostControllerStatusBroadcast(
         : { ...source, activationPollGeneration: generation };
     if (disposed) return;
     armExpiry(expiresAtMs);
-    lastPublishedLive = status.localAttempt?.liveness === "live";
+    const attempt = status.localAttempt;
+    lastPublishedProbing =
+      attempt !== null &&
+      attempt.livenessObservedAtMs !== null &&
+      attempt.liveness !== "interrupted";
+    lastPublished = { source, reachable: status.reachable, generation };
     try {
       bridge.fanOut(
         RunnerHostEvent.hostControllerStatusChange,
@@ -464,11 +491,28 @@ export function registerHostControllerStatusBroadcast(
       if (disposed) return;
       const previous = lastObserved;
       lastObserved = { fingerprint, liveness };
+      const published = lastPublished;
       if (
-        lastPublishedLive ||
+        lastPublishedProbing ||
         previous === null ||
         previous.fingerprint !== fingerprint ||
-        previous.liveness !== liveness
+        previous.liveness !== liveness ||
+        // The check's answer and the last full read can disagree (the read's
+        // upgrade probe failed where this request was answered, or the other
+        // way): read again until they agree, as the old poll did.
+        published === null ||
+        (liveness === "answering") !== published.reachable ||
+        // A read's endpoint probe is also what repairs the lifecycle's
+        // `busy` verdict (`noteEndpointAnswered`): while the host answers
+        // and that verdict stands, read again so the repair still lands
+        // within a check.
+        (liveness === "answering" &&
+          host.getSnapshot()?.availability === "busy") ||
+        (deadlineAtMs !== null && Date.now() >= deadlineAtMs) ||
+        // The activation idle monitor's armed generation lives in memory
+        // and changes with no file or push behind it.
+        (bridge.readActivationPollGeneration?.(published.source) ?? null) !==
+          published.generation
       ) {
         void broadcast();
       }
