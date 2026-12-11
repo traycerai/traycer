@@ -870,7 +870,10 @@ interface LockFunctions {
  * here), the edge-anchor check (no edge record), and the recalculation the
  * release ends with, which records the lock it is run for.
  */
-function loadLockFunctions(source: string): LockFunctions {
+function loadLockFunctions(
+  source: string,
+  onPass: ((options: unknown) => void) | undefined,
+): LockFunctions {
   const names = [
     "findPositionIndexAtOrBeforeOffset",
     "getId",
@@ -887,7 +890,8 @@ function loadLockFunctions(source: string): LockFunctions {
   const built: unknown = Reflect.apply(factory, undefined, [
     () => undefined,
     () => 0,
-    (ctx: { state: LockState }) => {
+    (ctx: { state: LockState }, options: unknown) => {
+      onPass?.(options);
       const lock = ctx.state.mvcpAnchorLock;
       if (lock !== undefined) {
         held.push({ id: lock.id, position: lock.position });
@@ -2826,6 +2830,21 @@ recheckReaderAnchor(ctx);`,
         Reflect.apply(run, undefined, [ctx]);
         expect(calls).toEqual(replaying ? [[ctx, { doMVCP: true }]] : []);
         expect(frames).toEqual(replaying ? [] : ["mvcpRecalculate"]);
+        const deferredReplaced = new Set(["reader"]);
+        const withoutLock = {
+          state: {
+            ...ctx.state,
+            mvcpAnchorLock: undefined,
+            mvcpDeferredReplaced: deferredReplaced,
+            scheduledWork: { ...ctx.state.scheduledWork, cancel: vi.fn() },
+          },
+        };
+        calls.length = 0;
+        Reflect.apply(run, undefined, [withoutLock]);
+        expect(calls).toEqual([
+          [withoutLock, { doMVCP: true, deferredReplaced }],
+        ]);
+        expect(withoutLock.state.mvcpDeferredReplaced).toBeUndefined();
       },
     );
 
@@ -2933,7 +2952,7 @@ recheckReaderAnchor(ctx);`,
 
     it(`${file} records how many kept rows were current at capture`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
-      const { baseline } = loadLockFunctions(source);
+      const { baseline } = loadLockFunctions(source, undefined);
       const { ctx, state } = lockList();
       state.positionsStaleFrom = 55;
       state.scroll = 5300;
@@ -2948,7 +2967,7 @@ recheckReaderAnchor(ctx);`,
 
     it(`${file} stops the scan at the captured current count`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
-      const { release } = loadLockFunctions(source);
+      const { release } = loadLockFunctions(source, undefined);
       const { ctx, state } = lockList();
       state.mvcpDeferredReplaced = new Set(["r10", "r11"]);
       state.mvcpDeferredBaseline = new Map([
@@ -2966,7 +2985,7 @@ recheckReaderAnchor(ctx);`,
 
     it(`${file} holds the kept top when no captured rows were current`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
-      const { release } = loadLockFunctions(source);
+      const { release } = loadLockFunctions(source, undefined);
       const { ctx, state } = lockList();
       state.mvcpDeferredReplaced = new Set(["r10"]);
       state.mvcpDeferredBaseline = new Map([
@@ -2982,7 +3001,8 @@ recheckReaderAnchor(ctx);`,
 
     it(`${file} does not hold a last kept row that the data does not end with`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
-      const { release } = loadLockFunctions(source);
+      const onPass = vi.fn();
+      const { release } = loadLockFunctions(source, onPass);
       const { ctx, state } = lockList();
       // r10-r13 loaded and moved r14 down by 20 since capture. The reader
       // has not seen that new position painted. r14 is the last kept row;
@@ -2999,7 +3019,9 @@ recheckReaderAnchor(ctx);`,
       state.mvcpDeferredBaselineNearCount = 5;
       state.mvcpDeferredBaselineCurrentCount = 5;
 
+      const deferredReplaced = state.mvcpDeferredReplaced;
       const held = release(ctx, 1000, 50);
+      expect(onPass).toHaveBeenCalledWith({ doMVCP: true, deferredReplaced });
 
       // The row under the view's top is held where it stands, so the hold
       // writes nothing.
@@ -3008,7 +3030,7 @@ recheckReaderAnchor(ctx);`,
 
     it(`${file} can hold the measured last row of the data`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
-      const { release } = loadLockFunctions(source);
+      const { release } = loadLockFunctions(source, undefined);
       const { ctx, state } = lockList();
       state.mvcpDeferredReplaced = new Set(["r98"]);
       state.mvcpDeferredBaseline = new Map([
@@ -3025,7 +3047,7 @@ recheckReaderAnchor(ctx);`,
     for (const extent of [0, 100]) {
       it(`${file} uses the captured final row extent ${extent} after it grows`, () => {
         const source = readFileSync(join(packageDir, file), "utf8");
-        const { baseline, release } = loadLockFunctions(source);
+        const { baseline, release } = loadLockFunctions(source, undefined);
         const { ctx, state } = lockList();
         state.scroll = 9800;
         state.sizesKnown.set("r99", extent);
@@ -3053,7 +3075,7 @@ recheckReaderAnchor(ctx);`,
 
     it(`${file} does not hold a row that was first measured while the frame waited`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
-      const { release } = loadLockFunctions(source);
+      const { release } = loadLockFunctions(source, undefined);
       const { ctx, state } = lockList();
       // r10 loaded, and r11 came in with it: it was laid out at an estimate
       // and measured for the first time while the frame waited, so its kept
@@ -3077,7 +3099,7 @@ recheckReaderAnchor(ctx);`,
 
     it(`${file} holds the row under the top when that row was first measured, not loaded`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
-      const { release } = loadLockFunctions(source);
+      const { release } = loadLockFunctions(source, undefined);
       const { ctx, state } = lockList();
       // r10 is new to the list, so its type did not change: the scan does not
       // run, and the row under the top is held as it always was.
@@ -3097,7 +3119,7 @@ recheckReaderAnchor(ctx);`,
 
     it(`${file} does not hold the last row of the data when it was first measured while the frame waited`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
-      const { baseline, release } = loadLockFunctions(source);
+      const { baseline, release } = loadLockFunctions(source, undefined);
       const { ctx, state } = lockList();
       state.scroll = 9800;
       state.sizesKnown.delete("r99");
