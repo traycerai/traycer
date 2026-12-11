@@ -80,6 +80,11 @@ import {
 import { tooltipTextFor } from "@/components/ui/__tests__/tooltip-probe";
 import { NotificationConsumptionContext } from "@/components/notifications/notification-consumption-context";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
+import {
+  DEFAULT_LAYOUT_SNAPSHOT,
+  useLayoutStore,
+} from "@/stores/layout/layout-store";
+import userEvent from "@testing-library/user-event";
 import { markRenameInFlight } from "@/stores/epics/open-epic/rename-in-flight";
 
 interface CapturedDraggableInput {
@@ -356,8 +361,7 @@ function renderTabStrip(input: {
   readonly onPromotePreview: (groupId: string) => void;
   readonly onOpenBlankTab: (groupId: string) => void;
   readonly onSplit:
-    | ((groupId: string, direction: SplitDirection) => void)
-    | undefined;
+    ((groupId: string, direction: SplitDirection) => void) | undefined;
 }) {
   renderTabStripForTab(TAB, input, []);
 }
@@ -371,8 +375,7 @@ function renderTabStripForTab(
     readonly onPromotePreview: (groupId: string) => void;
     readonly onOpenBlankTab: (groupId: string) => void;
     readonly onSplit:
-      | ((groupId: string, direction: SplitDirection) => void)
-      | undefined;
+      ((groupId: string, direction: SplitDirection) => void) | undefined;
   },
   browserSessions: readonly BrowserSessionInfo[],
 ) {
@@ -392,8 +395,7 @@ function renderTabStripWithSession(
     readonly onPromotePreview: (groupId: string) => void;
     readonly onOpenBlankTab: (groupId: string) => void;
     readonly onSplit:
-      | ((groupId: string, direction: SplitDirection) => void)
-      | undefined;
+      ((groupId: string, direction: SplitDirection) => void) | undefined;
   },
   context: {
     readonly browserSessions: readonly BrowserSessionInfo[];
@@ -465,6 +467,53 @@ function renderTabStripWithSession(
             <PersonMembersContext.Provider value={terminalDirectoryResolver}>
               <EpicSessionContext.Provider value={session}>
                 {strip}
+              </EpicSessionContext.Provider>
+            </PersonMembersContext.Provider>
+          </TooltipProvider>
+        </NotificationConsumptionContext.Provider>
+      </BrowserSessionsContext.Provider>
+    </QueryClientProvider>,
+  );
+}
+
+/** The leading task pane's strip, whose More menu offers the task's column. */
+function renderTaskPaneStrip(): void {
+  const tab = TERMINAL_TAB;
+  seedActivePreviewTab(tab, []);
+  render(
+    <QueryClientProvider client={createQueryClient()}>
+      <BrowserSessionsContext.Provider value={browserSessionsState([])}>
+        <NotificationConsumptionContext.Provider
+          value={consumeNotificationEntity}
+        >
+          <TooltipProvider delayDuration={0}>
+            <PersonMembersContext.Provider value={terminalDirectoryResolver}>
+              <EpicSessionContext.Provider value={null}>
+                <TabStrip
+                  epicId="epic-1"
+                  tabId={VIEW_TAB_ID}
+                  groupId="group-1"
+                  tabs={[tab]}
+                  activeTabId={tab.instanceId}
+                  onSelectTab={() => undefined}
+                  onCloseTab={() => undefined}
+                  onPromotePreview={() => undefined}
+                  onSplit={() => undefined}
+                  onCloseGroup={() => undefined}
+                  onOpenBlankTab={() => undefined}
+                  canRenameTabs
+                  taskPane
+                  taskTools
+                  menuHandlers={{
+                    onClose: () => undefined,
+                    onCloseOthers: () => undefined,
+                    onCloseRight: () => undefined,
+                    onCloseAll: () => undefined,
+                    onSplit: () => undefined,
+                    onRevealInSidebar: () => undefined,
+                    onRename: () => undefined,
+                  }}
+                />
               </EpicSessionContext.Provider>
             </PersonMembersContext.Provider>
           </TooltipProvider>
@@ -1705,5 +1754,43 @@ describe("<TabStrip /> shell output tabs", () => {
     // ...and the title stays the tile's own name rather than the other host's
     // shell: the glyph and the name read the same lookup.
     expect(screen.queryByText("Monitor · deploy watcher")).toBeNull();
+  });
+});
+
+describe("<TabStrip /> task pane More menu", () => {
+  afterEach(() => {
+    cleanup();
+    useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT, overrides: {} });
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    useEpicDndStore.setState(useEpicDndStore.getInitialState(), true);
+  });
+
+  async function openMore(): Promise<void> {
+    renderTaskPaneStrip();
+    await userEvent.setup().click(screen.getByTestId("tab-strip-more"));
+  }
+
+  it("offers Everything in this task while a panel shows the task's bots", async () => {
+    await openMore();
+
+    expect(await screen.findByText("Everything in this task")).toBeTruthy();
+  });
+
+  it("still offers it while Bots is off, Agents showing the bots", async () => {
+    useLayoutStore.getState().setRegionValues("railBots", { shown: "hidden" });
+    await openMore();
+
+    expect(await screen.findByText("Everything in this task")).toBeTruthy();
+  });
+
+  it("leaves it out while Bots and Agents are both off", async () => {
+    useLayoutStore.getState().setRegionValues("railBots", { shown: "hidden" });
+    useLayoutStore
+      .getState()
+      .setRegionValues("railAgents", { shown: "hidden" });
+    await openMore();
+
+    expect(await screen.findByText("Add a bot")).toBeTruthy();
+    expect(screen.queryByText("Everything in this task")).toBeNull();
   });
 });

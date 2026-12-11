@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import {
+  DEFAULT_LAYOUT_SNAPSHOT,
+  useLayoutStore,
+} from "@/stores/layout/layout-store";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { closeTaskTile } from "@/lib/bots-in-tasks/open-task-pane";
@@ -68,6 +72,7 @@ function canvasOf(tabId: string) {
 
 beforeEach(() => {
   viewport.mobile = false;
+  useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT, overrides: {} });
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
   useMobileTaskPanelStore.setState({ openTabId: null });
@@ -167,6 +172,48 @@ describe("showTaskPanel", () => {
     expect(useTaskPanelStore.getState().viewByTabId[tabId]).toBe("skills");
     expect(useLeftPanelStore.getState().isMainCollapsed(tabId)).toBe(false);
     expect(useMobileTaskPanelStore.getState().openTabId).toBe(tabId);
+  });
+
+  it("on the desktop opens Agents for the Bots view while Bots is switched off", () => {
+    const tabId = openTaskTab();
+    useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, "artifacts");
+    useLayoutStore.getState().setRegionValues("railBots", { shown: "hidden" });
+
+    showTaskPanel(TASK_ID, "bots", null);
+
+    expect(useLeftPanelStore.getState().activePanelIdByTabId[tabId]).toBe(
+      "chats",
+    );
+  });
+
+  it("on the desktop opens Pull Requests for the Changes view while Git Diff is switched off", () => {
+    const tabId = openTaskTab();
+    useLayoutStore
+      .getState()
+      .setRegionValues("railGitDiff", { shown: "hidden" });
+
+    showTaskPanel(TASK_ID, "changes", null);
+
+    expect(useLeftPanelStore.getState().activePanelIdByTabId[tabId]).toBe(
+      "pull-requests",
+    );
+  });
+
+  it("on the desktop only expands the column, on the panel it had, when Bots and Agents are both switched off", () => {
+    const tabId = openTaskTab();
+    useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, "artifacts");
+    useLeftPanelStore.getState().setMainCollapsed(tabId, true);
+    useLayoutStore.getState().setRegionValues("railBots", { shown: "hidden" });
+    useLayoutStore
+      .getState()
+      .setRegionValues("railAgents", { shown: "hidden" });
+
+    showTaskPanel(TASK_ID, "bots", null);
+
+    expect(useLeftPanelStore.getState().isMainCollapsed(tabId)).toBe(false);
+    expect(useLeftPanelStore.getState().activePanelIdByTabId[tabId]).toBe(
+      "artifacts",
+    );
   });
 
   it("keeps the request for a task with no tab yet", () => {

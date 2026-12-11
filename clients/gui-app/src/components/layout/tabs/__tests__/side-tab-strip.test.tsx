@@ -451,6 +451,14 @@ const PHONE_RAIL_STRIP: StripOptions = { ...LEFT_STRIP, phoneForm: "rail" };
 /** Whether the strip is drawn as the phone's drawer draws the task list. */
 const drawer = { value: false };
 
+const phone = vi.hoisted(() => ({ viewport: false }));
+
+vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>();
+  return { ...actual, isMobileViewport: () => phone.viewport };
+});
+
 /** Where a new task starts, as the app shell's `NewTaskActionHost` publishes it. */
 function NewTaskTarget(): null {
   const navigate = useNavigate();
@@ -4053,6 +4061,7 @@ describe("<SideTabStrip />", () => {
   describe("the task list's panel toggle", () => {
     afterEach(() => {
       drawer.value = false;
+      phone.viewport = false;
       useMobileTaskPanelStore.setState({ openTabId: null });
       useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
     });
@@ -4092,14 +4101,16 @@ describe("<SideTabStrip />", () => {
 
     it("in the phone's drawer opens the task on its bots instead of toggling", async () => {
       drawer.value = true;
+      phone.viewport = true;
       selectAlphaWithArtifactsOpen();
       await renderStrip("/elsewhere", LEFT_STRIP);
 
       fireEvent.click(panelToggle());
 
+      expect(useMobileTaskPanelStore.getState().openTabId).toBe("e-alpha");
       expect(useTaskPanelStore.getState().viewByTabId["e-alpha"]).toBe("bots");
-      expect(useLeftPanelStore.getState().isMainCollapsed("e-alpha")).toBe(
-        false,
+      expect(useLeftPanelStore.getState().activePanelIdByTabId["e-alpha"]).toBe(
+        "artifacts",
       );
     });
   });

@@ -10,6 +10,10 @@ import {
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  DEFAULT_LAYOUT_SNAPSHOT,
+  useLayoutStore,
+} from "@/stores/layout/layout-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
@@ -78,6 +82,7 @@ function activePanel(): string | undefined {
 }
 
 beforeEach(() => {
+  useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT, overrides: {} });
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
   useLeftPanelStore.setState({
@@ -113,6 +118,20 @@ describe("<TaskRailScope />", () => {
     expect(
       useTaskPanelStore.getState().pendingViewByEpicId[EPIC_ID],
     ).toBeUndefined();
+  });
+
+  it("opens Agents for a pending Threads request while Threads is switched off", () => {
+    useLayoutStore
+      .getState()
+      .setRegionValues("railThreads", { shown: "hidden" });
+    useTaskPanelStore
+      .getState()
+      .requestView(EPIC_ID, { view: "threads", threadFilter: null });
+
+    renderScope();
+
+    expect(activePanel()).toBe("chats");
+    expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(false);
   });
 
   it("applies a request that arrives after it mounted", () => {

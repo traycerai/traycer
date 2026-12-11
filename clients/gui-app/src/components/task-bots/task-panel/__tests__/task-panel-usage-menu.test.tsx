@@ -22,6 +22,12 @@ import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import {
+  DEFAULT_LAYOUT_SNAPSHOT,
+  useLayoutStore,
+} from "@/stores/layout/layout-store";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
   clearSandboxUsage,
   openSandboxUsage,
@@ -324,6 +330,11 @@ beforeEach(() => {
   __getOpenEpicRegistryForTests().disposeAll();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   clearSandboxUsage();
+  useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT, overrides: {} });
+  useLeftPanelStore.setState({
+    activePanelIdByTabId: {},
+    chatArchiveVisibilityByEpicId: {},
+  });
   signIn(VIEWER);
 });
 
@@ -391,5 +402,79 @@ describe("the task panel's More menu, Usage", () => {
     });
     expect(usageDialogs()).toHaveLength(1);
     expect(screen.queryByRole("heading", { name: "Second box" })).toBeNull();
+  });
+});
+
+describe("the task panel's More menu, Show archived bots on the desktop", () => {
+  /** A live task holding one archived bot, with its ⋯ menu open. */
+  async function openMenuWithAnArchivedBot(): Promise<void> {
+    const controlled = installControlledFactory();
+    renderTask(
+      <>
+        <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
+        <EpicSessionGate fallback={null}>
+          <EpicViewTabContext.Provider value={TAB_ID}>
+            <TaskPanel epicId={EPIC_ID} tabId={TAB_ID} />
+          </EpicViewTabContext.Provider>
+        </EpicSessionGate>
+      </>,
+    );
+    await liveSession(controlled);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("the task has no session");
+    const archivedBot = chatProjection("bot-archived", {
+      chatKind: "bot",
+      archivedAt: 9,
+    });
+    act(() => {
+      handle.store.setState({
+        chats: {
+          allIds: [archivedBot.id],
+          byId: { [archivedBot.id]: archivedBot },
+        },
+      });
+    });
+    await userEvent.setup().click(await screen.findByTestId("task-panel-more"));
+  }
+
+  function switchOff(...regions: ReadonlyArray<"railBots" | "railAgents">) {
+    for (const region of regions) {
+      useLayoutStore.getState().setRegionValues(region, { shown: "hidden" });
+    }
+  }
+
+  it("opens the Bots panel", async () => {
+    useLeftPanelStore.getState().setActivePanelIdAndExpand(TAB_ID, "artifacts");
+    await openMenuWithAnArchivedBot();
+
+    await userEvent
+      .setup()
+      .click(await screen.findByText("Show archived bots"));
+
+    expect(useLeftPanelStore.getState().activePanelIdByTabId[TAB_ID]).toBe(
+      "bots",
+    );
+  });
+
+  it("opens Agents' tree while Bots is switched off", async () => {
+    switchOff("railBots");
+    useLeftPanelStore.getState().setActivePanelIdAndExpand(TAB_ID, "artifacts");
+    await openMenuWithAnArchivedBot();
+
+    await userEvent
+      .setup()
+      .click(await screen.findByText("Show archived bots"));
+
+    expect(useLeftPanelStore.getState().activePanelIdByTabId[TAB_ID]).toBe(
+      "chats",
+    );
+  });
+
+  it("is left out while Bots and Agents are both switched off", async () => {
+    switchOff("railBots", "railAgents");
+    await openMenuWithAnArchivedBot();
+    await screen.findByTestId("epic-usage-menu-item");
+
+    expect(screen.queryByText("Show archived bots")).toBeNull();
   });
 });

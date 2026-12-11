@@ -688,7 +688,17 @@ function sameTaskNamesBox(card: HTMLElement): HTMLElement {
   return box;
 }
 
+/** A host's Files open in File Tree, which the shipped layout leaves off. */
+function showFileTree(): void {
+  useLayoutStore.setState({
+    ...DEFAULT_LAYOUT_SNAPSHOT,
+    overrides: { railFileTree: { shown: "shown" } },
+  });
+}
+
 describe("AgentHoverTooltip host section", () => {
+  beforeEach(showFileTree);
+
   it("shows a growing sandbox's start and ceiling size in the sidebar hover", () => {
     h.sandboxes = [
       sandboxRow({
@@ -843,12 +853,25 @@ describe("AgentHoverTooltip host section", () => {
     expect(text).toContain("started by you");
   });
 
-  describe("with the layout's File Tree rail panel off", () => {
+  it("with File Tree shown, a sandbox host's Files button opens the File Tree panel", async () => {
+    h.sandboxes = [sandboxRow({})];
+    renderAgent({
+      hostId: "host-sbx",
+      ownerKind: "chat",
+      ownerHostUnreachable: false,
+    });
+
+    await userEvent.click(screen.getByRole("button", { name: "Files" }));
+
+    expect(h.setPanel).toHaveBeenCalledWith("tab-1", "file-tree");
+  });
+
+  describe("with File Tree off", () => {
     beforeEach(() => {
       useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
     });
 
-    it("keeps a sandbox host's Files button, which the task panel's Files serves", () => {
+    it("leaves a sandbox host's Files button out, with the rest of its actions", () => {
       h.sandboxes = [sandboxRow({})];
       renderAgent({
         hostId: "host-sbx",
@@ -856,7 +879,8 @@ describe("AgentHoverTooltip host section", () => {
         ownerHostUnreachable: false,
       });
 
-      for (const name of ["Open terminal", "Files", "Details"]) {
+      expect(screen.queryByRole("button", { name: "Files" })).toBeNull();
+      for (const name of ["Open terminal", "Details"]) {
         expect(screen.getByRole("button", { name })).toBeDefined();
       }
     });
