@@ -2521,6 +2521,153 @@ describe("negotiated suite and key observation (rule 4)", () => {
   });
 });
 
+describe("a keyless sibling retired when K is learned", () => {
+  it("has its keep-warm linger cleared before the first close listener re-enters", () => {
+    const keyless = freshIdentity();
+    const keyed: RemoteSessionIdentity = {
+      ...keyless,
+      hostPqPublicKey: pqKeyWire("retired-lingering-sibling"),
+    };
+    const first = fakeSession();
+    const lingering = fakeSession();
+    const successor = fakeSession();
+    successor.suite = NOISE_SUITE_V2;
+    const firstView = acquireRemoteSession(
+      { ...keyless, authRecovery: "terminal" },
+      ELIGIBLE_POLICY,
+      () => first,
+    );
+    const lingeringView = acquireRemoteSession(
+      keyless,
+      ELIGIBLE_POLICY,
+      () => lingering,
+    );
+    const beforeLinger = vi.getTimerCount();
+    lingeringView.close();
+    expect(vi.getTimerCount()).toBe(beforeLinger + 1);
+
+    const closeState = vi.fn();
+    const successorViews: Array<
+      IRemoteSession<VersionedRpcRegistry, VersionedStreamRpcRegistry>
+    > = [];
+    const unsubscribe = first.onClosed(() => {
+      closeState(vi.getTimerCount(), lingering.closeCalls);
+      successorViews.push(
+        acquireRemoteSession(keyed, ELIGIBLE_POLICY, () => successor),
+      );
+    });
+    const closeFirst = first.close;
+    first.close = () => {
+      closeFirst();
+      first.emitClosed();
+    };
+
+    expect(
+      acceptHostPqKeyForDial(
+        keyless.hostId,
+        Buffer.from(keyless.hostPublicKey, "hex").toString("base64"),
+        keyed.hostPqPublicKey,
+      ),
+    ).toBe(true);
+    unsubscribe();
+
+    // Its timer was gone before anything closed, so the listener that
+    // re-entered saw neither a pending linger nor a closed sibling.
+    expect(closeState).toHaveBeenCalledExactlyOnceWith(beforeLinger, 0);
+    expect(first.closeCalls).toBe(1);
+    expect(lingering.closeCalls).toBe(1);
+    expect(remoteSessionRefCountForTest(keyed)).toBe(1);
+    expireLinger();
+    expect(successor.closeCalls).toBe(0);
+    expect(lingering.closeCalls).toBe(1);
+
+    firstView.close();
+    for (const view of successorViews) view.close();
+    expireLinger();
+  });
+});
+
+describe("an acquire whose own sweep learns a K that retires it", () => {
+  it("returns a closed view that sends nothing and releases cleanly, beside the keyed session", async () => {
+    const timersAtStart = vi.getTimerCount();
+    const keyless: RemoteSessionIdentity = {
+      ...freshIdentity(),
+      hostPublicKey: NEGOTIATED_S_HEX,
+      hostPqPublicKey: null,
+      authEpoch: "lease-1",
+    };
+    const next: RemoteSessionIdentity = { ...keyless, authEpoch: "lease-2" };
+    const keyed: RemoteSessionIdentity = {
+      ...next,
+      hostPqPublicKey: pqKeyWire("retired-in-its-own-sweep"),
+    };
+    // A lingering keyless session whose close listener acquires the same
+    // host with its first K: the sweep of `next` runs it.
+    const old = fakeSession();
+    const closeOld = old.close;
+    old.close = () => {
+      closeOld();
+      old.emitClosed();
+    };
+    acquireRemoteSession(keyless, ELIGIBLE_POLICY, () => old).close();
+    const keyedSession = fakeSession();
+    keyedSession.suite = NOISE_SUITE_V2;
+    const keyedViews: IRemoteSession<
+      VersionedRpcRegistry,
+      VersionedStreamRpcRegistry
+    >[] = [];
+    let acquiring = false;
+    old.onClosed(() => {
+      if (acquiring) return;
+      acquiring = true;
+      keyedViews.push(
+        acquireRemoteSession(keyed, ELIGIBLE_POLICY, () => keyedSession),
+      );
+    });
+    const lostSession = fakeSession();
+
+    const view = acquireRemoteSession(next, ELIGIBLE_POLICY, () => lostSession);
+
+    // Retired before it was returned: closed, and it sends nothing.
+    expect(view.isClosed()).toBe(true);
+    expect(view.terminalFatal()).toBeNull();
+    view.start();
+    expect(vi.mocked(lostSession.start)).not.toHaveBeenCalled();
+    const sent: unknown = await view
+      .sendUnary(
+        "m" as never,
+        {} as never,
+        null,
+        null,
+        null,
+        undefined,
+        false,
+        null,
+      )
+      .catch((error: unknown) => error);
+    expect(sent).toBeInstanceOf(HostTransportFailureError);
+    expect(
+      sent instanceof HostTransportFailureError && wasRequestNotSent(sent),
+    ).toBe(true);
+    expect(vi.mocked(lostSession.sendUnary)).not.toHaveBeenCalled();
+    // The keyed session is the live one, and a fresh acquire shares it.
+    expect(keyedSession.closeCalls).toBe(0);
+    const fresh = acquireRemoteSession(keyed, ELIGIBLE_POLICY, () => {
+      throw new Error("the keyed session is cached");
+    });
+    expect(remoteSessionRefCountForTest(keyed)).toBe(2);
+
+    // Released twice, the lost acquire leaves nothing behind.
+    view.close();
+    view.close();
+    expect(remoteSessionRefCountForTest(next)).toBe(0);
+    fresh.close();
+    for (const view of keyedViews) view.close();
+    expireLinger();
+    expect(vi.getTimerCount()).toBe(timersAtStart);
+  });
+});
+
 function deferredResponse(): {
   readonly promise: Promise<unknown>;
   readonly resolve: (value: unknown) => void;
