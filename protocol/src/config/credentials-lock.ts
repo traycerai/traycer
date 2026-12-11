@@ -133,7 +133,17 @@ export async function acquireCredentialsLock(
       return { acquired: true, handle: makeHandle(opts.lockPath, content) };
     }
     // Contended: inspect the current holder and decide whether to break it.
-    const holder = await readLock(opts.lockPath);
+    let holder: ReadLockResult;
+    try {
+      holder = await readLock(opts.lockPath);
+    } catch (err) {
+      // Windows can deny opening a lock while its deletion is pending. It is
+      // still contention, not evidence that the lock is safe to break.
+      if (process.platform !== "win32" || errorCode(err) !== "EPERM") throw err;
+      if (Date.now() >= deadline) return { acquired: false };
+      await sleepAbortable(pollMs, opts.signal);
+      continue;
+    }
     if (holder.kind === "gone") {
       // Vanished between our EEXIST and this read - retry immediately.
       continue;

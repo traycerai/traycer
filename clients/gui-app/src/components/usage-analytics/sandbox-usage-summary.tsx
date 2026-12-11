@@ -17,7 +17,6 @@ interface SandboxUsageSummaryProps {
   readonly taskRows?: readonly SandboxSummary[] | null;
   readonly taskHosts?: TaskHostsView;
   readonly sandboxRows?: readonly SandboxSummary[];
-  readonly showPartialCombined?: boolean;
 }
 
 export function SandboxUsageSummary(
@@ -53,22 +52,16 @@ function SandboxUsageSummaryContent(
       </section>
     );
   const rows = summaryRows(props, summary, sandboxes);
-  const { total, complete, hasKnownAmount, sandboxTotal } = sandboxTotals(
+  const { total, available, sandboxTotal } = sandboxTotals(
     rows,
     summary,
     props.taskRows !== null,
   );
   const model = props.model;
-  const partialKnown =
-    props.showPartialCombined === true &&
-    summary?.coverage === "partial" &&
-    hasKnownAmount;
   return (
     <section className="space-y-2">
       <p className="text-title-md font-semibold">
-        {props.loading
-          ? "Loading…"
-          : totalHeadline(model, total, complete, partialKnown)}
+        {props.loading ? "Loading…" : totalHeadline(model, total, available)}
       </p>
       {modelHasCompleteCost(model) && model.summary.totals.factCount > 0 ? (
         <p className="text-ui-xs text-muted-foreground">
@@ -88,9 +81,13 @@ function SandboxUsageSummaryContent(
         loading={props.loading === true}
         unavailable={summary === null || props.taskRows === null}
       />
+      {summary?.coverage === "partial" ? (
+        <p className="text-ui-sm text-muted-foreground">
+          Sandbox charges are still catching up.
+        </p>
+      ) : null}
       <SandboxSummaryTable
         rows={rows}
-        complete={complete}
         loading={props.loading === true}
         onSelect={props.onSelect}
       />
@@ -126,7 +123,6 @@ function SandboxUsageStatus(props: {
 
 function SandboxSummaryTable(props: {
   readonly rows: readonly SummaryRow[];
-  readonly complete: boolean;
   readonly loading: boolean;
   readonly onSelect: SandboxUsageSummaryProps["onSelect"];
 }): ReactNode {
@@ -146,7 +142,6 @@ function SandboxSummaryTable(props: {
             <SandboxSummaryTableRow
               key={row.sandboxId}
               row={row}
-              complete={props.complete}
               loading={props.loading}
               onSelect={props.onSelect}
             />
@@ -159,11 +154,10 @@ function SandboxSummaryTable(props: {
 
 function SandboxSummaryTableRow(props: {
   readonly row: SummaryRow;
-  readonly complete: boolean;
   readonly loading: boolean;
   readonly onSelect: SandboxUsageSummaryProps["onSelect"];
 }): ReactNode {
-  const { row, complete, onSelect } = props;
+  const { row, onSelect } = props;
   const name = row.name;
   const report = row.report;
   let nameCell: ReactNode = name ?? "Unavailable";
@@ -188,9 +182,7 @@ function SandboxSummaryTableRow(props: {
         {props.loading ? "Loading…" : formatMinutes(report?.suspendedMinutes)}
       </td>
       <td className="text-right">
-        {props.loading
-          ? "Loading…"
-          : formatCharge(report?.settledAmountMc, complete)}
+        {props.loading ? "Loading…" : formatCharge(report?.settledAmountMc)}
       </td>
     </tr>
   );
@@ -208,13 +200,10 @@ interface SummaryRow {
 function totalHeadline(
   model: UsageSummaryResponse | null,
   sandboxTotal: number,
-  complete: boolean,
-  partial: boolean,
+  available: boolean,
 ): string {
-  if (!modelHasCompleteCost(model) || (!complete && !partial))
-    return "Total unavailable";
-  const amount = `${formatUsd(model.summary.totals.knownCostUsd + sandboxTotal / 1000)}${model.summary.totals.factCount > 0 ? "*" : ""}`;
-  return partial ? `Known subtotal · ${amount} (partial)` : amount;
+  if (!modelHasCompleteCost(model) || !available) return "Total unavailable";
+  return `${formatUsd(model.summary.totals.knownCostUsd + sandboxTotal / 1000)}${model.summary.totals.factCount > 0 ? "*" : ""}`;
 }
 
 function formatMinutes(value: number | null | undefined): string {
@@ -223,13 +212,10 @@ function formatMinutes(value: number | null | undefined): string {
     : formatSandboxUsageMinutes(value);
 }
 
-function formatCharge(
-  value: number | null | undefined,
-  complete: boolean,
-): string {
+function formatCharge(value: number | null | undefined): string {
   return value === null || value === undefined
     ? "Unavailable"
-    : `${formatSandboxMillicredits(value)}${complete ? "" : " (partial)"}`;
+    : formatSandboxMillicredits(value);
 }
 
 function sandboxTotals(
@@ -238,8 +224,7 @@ function sandboxTotals(
   membershipKnown: boolean,
 ): {
   total: number;
-  complete: boolean;
-  hasKnownAmount: boolean;
+  available: boolean;
   sandboxTotal: string;
 } {
   const reports = rows.flatMap((row) =>
@@ -249,26 +234,31 @@ function sandboxTotals(
     (sum, report) => sum + (report.settledAmountMc ?? 0),
     0,
   );
-  const complete =
+  const rowsReadable =
     summary !== null &&
-    summary.coverage === "complete" &&
     membershipKnown &&
-    reports.length === summary.sandboxes.length &&
+    (rows.length > 0 ||
+      (summary.coverage === "complete" && summary.sandboxes.length === 0)) &&
     rows.every(
       (row) =>
         row.report?.settledAmountMc !== null &&
         row.report?.settledAmountMc !== undefined,
     );
-  const hasKnownAmount = rows.some(
+  const hasAmount = rows.some(
     (row) =>
       row.report?.settledAmountMc !== null &&
       row.report?.settledAmountMc !== undefined,
   );
-  let sandboxTotal = "Unavailable";
-  if (complete) sandboxTotal = formatSandboxMillicredits(total);
-  else if (hasKnownAmount)
-    sandboxTotal = `${formatSandboxMillicredits(total)} known (partial)`;
-  return { total, complete, hasKnownAmount, sandboxTotal };
+  const catchingUpWithAmount = summary?.coverage === "partial" && hasAmount;
+  const available =
+    summary !== null &&
+    reports.length === summary.sandboxes.length &&
+    (rowsReadable || catchingUpWithAmount);
+  const sandboxTotal =
+    rowsReadable || catchingUpWithAmount
+      ? formatSandboxMillicredits(total)
+      : "Unavailable";
+  return { total, available, sandboxTotal };
 }
 
 function summaryRows(

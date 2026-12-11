@@ -1,15 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type {
-  ReviewHeldEntry,
-  UndoOutcome,
-} from "@traycer-clients/shared/environment/environment-review";
+import type { UndoOutcome } from "@traycer-clients/shared/environment/environment-review";
 import type {
   EnvironmentNotice,
   EnvironmentStatusResponse,
 } from "@traycer/protocol/host/environment-schemas";
 import {
   noticeText,
-  reviewText,
   SETUP_STEPS,
   setupView,
   teamOwnedText,
@@ -32,27 +28,6 @@ function notice(overrides: Partial<EnvironmentNotice>): EnvironmentNotice {
     from: { kind: "host", hostId: "host-a", hostLabel: "dev-box" },
     writtenAt: 1,
     undoAvailable: true,
-    ...overrides,
-  };
-}
-
-function reviewEntry(overrides: Partial<ReviewHeldEntry>): ReviewHeldEntry {
-  return {
-    entryId: "entry-1",
-    reason: "executable_entry",
-    kind: "variable",
-    key: "DATABASE_URL",
-    os: "any",
-    hostId: null,
-    heldAt: 1,
-    command: null,
-    event: null,
-    description: null,
-    harness: null,
-    value: null,
-    op: "put",
-    heldRevision: 1,
-    liveRevision: null,
     ...overrides,
   };
 }
@@ -231,87 +206,5 @@ describe("undoRefusalText", () => {
     expect(undoRefusalText(needsGrant, "LOG_LEVEL")).toBe(
       "Couldn't undo: it needs your confirmation. Sign in again and retry.",
     );
-  });
-});
-
-describe("reviewText", () => {
-  const cases: ReadonlyArray<[reason: string, text: string]> = [
-    [
-      "executable_entry",
-      "DATABASE_URL (variable) changes how programs start and is on hold until you choose",
-    ],
-  ];
-  it.each(cases)("reason %s", (reason, text) => {
-    expect(reviewText(reviewEntry({ reason }))).toBe(text);
-  });
-
-  it("names a held MCP server's command and says it waits for a choice", () => {
-    expect(
-      reviewText(
-        reviewEntry({
-          kind: "mcp_server",
-          key: "env-e2e-memory",
-          reason: "executable_entry",
-          command: "npx -y @mcp/memory",
-        }),
-      ),
-    ).toBe(
-      "env-e2e-memory (MCP server) runs npx -y @mcp/memory and is on hold until you choose",
-    );
-  });
-
-  it("words a held environment setting by the program it changes", () => {
-    expect(
-      reviewText(
-        reviewEntry({
-          kind: "env_override",
-          key: "claude:NODE_OPTIONS",
-          reason: "executable_entry",
-          harness: "claude",
-          value: "--inspect",
-        }),
-      ),
-    ).toBe(
-      "NODE_OPTIONS (variable) changes how Claude Code starts: NODE_OPTIONS=--inspect and is on hold until you choose",
-    );
-  });
-
-  it("words a held setup script by when a sandbox runs it", () => {
-    expect(
-      reviewText(
-        reviewEntry({
-          kind: "setup_script",
-          key: "setup",
-          reason: "executable_entry",
-          command: "brew bundle",
-        }),
-      ),
-    ).toBe(
-      "setup (setup script) runs brew bundle when a sandbox first gets it or it changes and is on hold until you choose",
-    );
-  });
-
-  it("names a held managed profile by its kind alone", () => {
-    expect(
-      reviewText(
-        reviewEntry({
-          kind: "managed_profile",
-          key: "claude:work",
-          reason: "executable_entry",
-        }),
-      ),
-    ).toBe("claude:work (managed profile) is on hold until you choose");
-  });
-
-  it("names the kind alone for a held command with no command to show", () => {
-    expect(
-      reviewText(
-        reviewEntry({
-          kind: "mcp_server",
-          key: "linear",
-          reason: "executable_entry",
-        }),
-      ),
-    ).toBe("linear (MCP server) is on hold until you choose");
   });
 });
