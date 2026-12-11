@@ -438,12 +438,17 @@ function sandboxAlreadyMade(
   ) {
     return null;
   }
-  return { sandboxId: stage.createdSandboxId, hostId: stage.createdHostId };
+  return {
+    sandboxId: stage.createdSandboxId,
+    hostId: stage.createdHostId,
+    missingRowAfter: stage.target.kind === "new" ? Date.now() : null,
+  };
 }
 
 interface StartedSandbox {
   readonly sandboxId: string;
   readonly hostId: string;
+  readonly missingRowAfter: number | null;
 }
 
 /** The original action survives a retry or reload with the stage. */
@@ -610,7 +615,11 @@ async function startTarget(
     ) {
       return null;
     }
-    return { sandboxId: target.sandboxId, hostId: target.hostId };
+    return {
+      sandboxId: target.sandboxId,
+      hostId: target.hostId,
+      missingRowAfter: null,
+    };
   }
   // Give an older persisted blank stage one name, retained across retries.
   const name = stagedSandboxName(target.name);
@@ -626,6 +635,7 @@ async function startTarget(
   );
   if (holdPendingSandboxStageObservation(surfaceKey) === null) return null;
   const result = await createSandbox(run, request, deps);
+  const missingRowAfter = Date.now();
   if (!stillCurrent(surfaceKey, clientRequestId)) {
     if (result.kind === "ok") keepCancelledCreate(run, result.accepted);
     return null;
@@ -651,7 +661,7 @@ async function startTarget(
     step: "booting",
     stepAt: deps.now(),
   });
-  return { sandboxId, hostId };
+  return { sandboxId, hostId, missingRowAfter };
 }
 
 /**
@@ -901,7 +911,7 @@ async function settle(
   const deadline = budgetFrom + budgetMs;
   while (deps.now() < deadline) {
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
-    const row = await readRow(deps, started.sandboxId, surfaceKey);
+    const row = await readRow(deps, started, surfaceKey);
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
     if ((await settleRow(input, row)) === "finished") return;
     await deps.sleep(POLL_INTERVAL_MS);
@@ -993,7 +1003,7 @@ async function settleSettings(
  */
 async function readRow(
   deps: StagedSandboxRunDeps,
-  sandboxId: string,
+  started: StartedSandbox,
   surfaceKey: string,
 ): Promise<SandboxSummary | null | undefined> {
   // The list query every surface reads, read fresh: the Sandboxes page and
@@ -1005,7 +1015,11 @@ async function readRow(
     })
     .catch(() => undefined);
   if (response === undefined || response === null) return undefined;
+  const { sandboxId, missingRowAfter } = started;
   const row = response.sandboxes.find((item) => item.id === sandboxId) ?? null;
+  const sentAt = sandboxListReadSentAt(response);
+  // An in-flight list can predate the create even when its answer arrives later.
+  if (!rowIsCurrent(row, sentAt, missingRowAfter)) return undefined;
   let host: "awake" | "ended" | "resting" | "waking" = "waking";
   if (
     row === null ||
@@ -1019,7 +1033,7 @@ async function readRow(
     host = "resting";
   const observation = {
     kind: "list",
-    sentAt: sandboxListReadSentAt(response),
+    sentAt,
     mountedAt: 0,
     missingSandboxId: row === null ? sandboxId : undefined,
   } as const;
@@ -1032,6 +1046,16 @@ async function readRow(
     "unknown"
     ? undefined
     : row;
+}
+
+function rowIsCurrent(
+  row: SandboxSummary | null,
+  sentAt: number | null,
+  boundary: number | null,
+): boolean {
+  return (
+    row !== null || boundary === null || (sentAt !== null && sentAt > boundary)
+  );
 }
 
 type SettleVerdict =

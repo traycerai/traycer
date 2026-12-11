@@ -972,14 +972,89 @@ describe("runStagedSandbox on a created sandbox the list has not shown yet", () 
     response: { sandboxes: [] },
   };
 
-  it("keeps the old reading for a stage that is no pending send's: no record of an accepted create, so a missing row is gone", async () => {
+  it("treats a missing row on a list requested after create acceptance as gone", async () => {
+    let now = 10_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now++);
+    onTestFinished(() => clock.mockRestore());
     useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
-    const { auth, deps } = harness({ lists: [missing, missing, awake] }, true);
+    const { auth, deps } = harness({ lists: [missing] }, true);
 
     await run(false, deps);
 
     expect(auth.listReads).toBe(1);
     expect(stageOf().failure).toMatchObject({ kind: "failed", code: "gone" });
+  });
+
+  it("keeps waiting when a pre-create list answers without the new row", async () => {
+    let now = 20_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now++);
+    onTestFinished(() => clock.mockRestore());
+    useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+
+    const oldListAnswer = Promise.withResolvers<SandboxListFetchResult>();
+    const oldListRequested = Promise.withResolvers<void>();
+    const createAnswer = Promise.withResolvers<SandboxCreateFetchResult>();
+    const createDispatched = Promise.withResolvers<void>();
+    const { auth, deps } = harness(
+      {
+        createSandbox: () => {
+          createDispatched.resolve();
+          return createAnswer.promise;
+        },
+      },
+      true,
+    );
+    Object.defineProperty(auth, "toJSON", { value: () => "scripted-auth" });
+    let listCalls = 0;
+    vi.spyOn(auth, "listSandboxes").mockImplementation(() => {
+      listCalls += 1;
+      if (listCalls === 1) {
+        oldListRequested.resolve();
+        return oldListAnswer.promise;
+      }
+      return Promise.resolve(
+        listCalls === 2 ? listOf(row({ state: "creating" })) : awake,
+      );
+    });
+
+    // Keep the real query in flight so setup joins a list sent before create.
+    const oldList = deps.queryClient.prefetchQuery(
+      sandboxListQueryOptions(auth, deps.userId, true),
+    );
+    await oldListRequested.promise;
+
+    const setupReads = [
+      Promise.withResolvers<void>(),
+      Promise.withResolvers<void>(),
+      Promise.withResolvers<void>(),
+    ];
+    const listQueryKey = sandboxQueryKeys.list(auth, deps.userId);
+    const originalFetch = deps.queryClient.fetchQuery.bind(deps.queryClient);
+    let setupReadCount = 0;
+    vi.spyOn(deps.queryClient, "fetchQuery").mockImplementation((options) => {
+      if (JSON.stringify(options.queryKey) === JSON.stringify(listQueryKey)) {
+        setupReads[setupReadCount]?.resolve();
+        setupReadCount += 1;
+      }
+      return originalFetch(options);
+    });
+
+    const running = run(false, deps);
+    await createDispatched.promise;
+    createAnswer.resolve(created);
+    await setupReads[0]?.promise;
+    expect(listCalls).toBe(1);
+    oldListAnswer.resolve(missing);
+    await setupReads[2]?.promise;
+
+    expect(stageOf().failure).toBeNull();
+    expect(stageOf().phase).toBe("creating");
+
+    await running;
+    await oldList;
+
+    expect(listCalls).toBe(3);
+    expect(stageOf().phase).toBe("handoff");
   });
 });
 
