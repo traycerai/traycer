@@ -85,7 +85,9 @@ function UsageChatBreakdownRow(props: {
   readonly fallbackTitle: string | null;
 }): ReactNode {
   const { row, listedChatId } = props;
-  const treeTitle = useMaybeEpicTreeNodeTitle(listedChatId);
+  const cloudTreeTitle = useMaybeEpicTreeNodeTitle(listedChatId);
+  const rawTreeTitle = useMaybeEpicTreeNodeTitle(row.chatId);
+  const treeTitle = cloudTreeTitle ?? rawTreeTitle;
   const title =
     (treeTitle ?? props.fallbackTitle ?? "").trim() || "Untitled agent";
   const tokens = sumTokenTotals(row.tokens);

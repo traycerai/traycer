@@ -31,6 +31,14 @@ const treeTitles: Record<string, string> = {
 
 /** A real open-epic store whose tree holds {@link treeTitles}, provided as the epic session. */
 function withEpicSession(children: ReactNode): ReactNode {
+  return withEpicSessionTitles(children, treeTitles);
+}
+
+/** A real open-epic store whose tree holds `titles`, provided as the epic session. */
+function withEpicSessionTitles(
+  children: ReactNode,
+  titles: Record<string, string>,
+): ReactNode {
   const handle = openStoreForTest({
     epicId: "epic-1",
     userId: null,
@@ -49,7 +57,7 @@ function withEpicSession(children: ReactNode): ReactNode {
   });
   handles.push(handle);
   const nodeById: Record<string, TreeNode> = {};
-  for (const [id, title] of Object.entries(treeTitles)) {
+  for (const [id, title] of Object.entries(titles)) {
     nodeById[id] = {
       id,
       parentId: null,
@@ -239,6 +247,23 @@ describe("UsageChatBreakdown", () => {
     const rows = screen.getAllByRole("row").slice(1);
     expect(rows.map((row) => row.textContent)).toEqual([
       expect.stringContaining("Phase Conversation"),
+    ]);
+  });
+
+  it("falls back to an unmigrated open epic tree node keyed under the raw >36-char chatId", () => {
+    const longChatId = `${"u".repeat(36)}-phase-conversation`;
+    render(
+      withEpicSessionTitles(
+        <UsageChatBreakdown
+          rows={[bucket({ chatId: longChatId })]}
+          chatTitles={new Map([[longChatId, "Fallback Title"]])}
+        />,
+        { [longChatId]: "Unmigrated Tree Title" },
+      ),
+    );
+    const rows = screen.getAllByRole("row").slice(1);
+    expect(rows.map((row) => row.textContent)).toEqual([
+      expect.stringContaining("Unmigrated Tree Title"),
     ]);
   });
 });

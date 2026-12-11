@@ -242,6 +242,7 @@ describe("CommGraphCloudSubscriptionManager", () => {
   it("holds a row that names an agent by its pre-cloud chat id under its cloud id", () => {
     const senderWrittenId = `${"t".repeat(36)}-phase-conversation`;
     const receiverWrittenId = `${"r".repeat(36)}-phase-conversation`;
+    const originWrittenId = `${"o".repeat(36)}-phase-conversation`;
     const recorded = recordedOpener();
     const manager = synchronousManager(
       "epic-1",
@@ -256,7 +257,7 @@ describe("CommGraphCloudSubscriptionManager", () => {
         cloudEvent({
           senderAgentId: senderWrittenId,
           receiverAgentId: receiverWrittenId,
-          originChatId: senderWrittenId,
+          originChatId: originWrittenId,
         }),
       ],
       10,
@@ -267,7 +268,7 @@ describe("CommGraphCloudSubscriptionManager", () => {
       {
         senderAgentId: cloudChatIdOf(senderWrittenId),
         receiverAgentId: cloudChatIdOf(receiverWrittenId),
-        originChatId: cloudChatIdOf(senderWrittenId),
+        originChatId: cloudChatIdOf(originWrittenId),
       },
     ]);
   });

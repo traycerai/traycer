@@ -454,6 +454,26 @@ describe("ActivityTab", () => {
       expect(screen.getByText("Live Cloud Title")).not.toBeNull();
       expect(screen.queryByText("Stale Title")).toBeNull();
     });
+
+    it("falls back to a raw >36-char visible chat key for an unmigrated host", () => {
+      const longChatId = `${"u".repeat(36)}-phase-conversation`;
+      visibleChats.current = new Map([
+        [
+          longChatId,
+          {
+            title: "Raw Host Title",
+            workspace: { remote: null, branch: null },
+          },
+        ],
+      ]);
+      recent.entries = [
+        entry({ chatId: longChatId, chatTitle: "Stale Title" }),
+      ];
+      defaultTab();
+
+      expect(screen.getByText("Raw Host Title")).not.toBeNull();
+      expect(screen.queryByText("Stale Title")).toBeNull();
+    });
   });
 
   describe("empty and unsupported", () => {

@@ -262,7 +262,9 @@ function ActivityList(props: {
                   key={entry.id}
                   entry={entry}
                   visible={
-                    visibleChats.get(cloudChatIdOf(entry.chatId)) ?? null
+                    visibleChats.get(entry.chatId) ??
+                    visibleChats.get(cloudChatIdOf(entry.chatId)) ??
+                    null
                   }
                   onAllowFromNowOn={props.onAllowFromNowOn}
                   onFixInJudge={props.onFixInJudge}
