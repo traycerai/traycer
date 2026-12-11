@@ -1313,6 +1313,12 @@ function registerHostCommands(program: Command): void {
       )
       .addOption(
         new Option(
+          "--launcher-retry",
+          "Internal: launcher will retry",
+        ).hideHelp(),
+      )
+      .addOption(
+        new Option(
           "--transition-id <id>",
           "Internal: lifecycle transition id",
         ).hideHelp(),
@@ -1407,6 +1413,7 @@ function registerHostCommands(program: Command): void {
           cwd: typeof opts.cwd === "string" ? opts.cwd : null,
           serviceLabel,
           adoptionNonce,
+          launcherRetry: opts.launcherRetry === true,
           transitionId,
           probeNonce,
         }),
@@ -2610,6 +2617,7 @@ export function hostStartOptionsFromCommand(input: {
   readonly cwd: string | null;
   readonly serviceLabel: string | null;
   readonly adoptionNonce: string | null;
+  readonly launcherRetry?: boolean;
   readonly transitionId: string | null;
   readonly probeNonce: string | null;
 }): RunHostStartOptions {
@@ -2650,6 +2658,7 @@ export function hostStartOptionsFromCommand(input: {
       cwd: input.cwd,
       serviceLabel: input.serviceLabel,
       adoptionNonce: input.adoptionNonce,
+      ...(input.launcherRetry === true ? { launcherRetry: true } : {}),
     };
   }
   if (
