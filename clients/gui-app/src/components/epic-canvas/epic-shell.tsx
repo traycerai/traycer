@@ -81,9 +81,20 @@ export function EpicShell(props: EpicShellProps) {
   const { epicId, tabId, active } = props;
   const sessionReady = useMaybeOpenEpicHandle() !== null;
   const presentation = use(EpicSessionPresentationContext);
+  const selectedRestore = use(SelectedRestoredChatDraftContext);
+  const restored =
+    selectedRestore?.tile.epicId === epicId &&
+    selectedRestore.tile.viewTabId === tabId
+      ? selectedRestore
+      : null;
+  const admitsLocalRestore =
+    active &&
+    presentation?.desktopOwnershipClaimed === true &&
+    restored?.mayEdit() === true;
   const { failure, successor, readOnly } = epicShellPresentation(
     sessionReady,
     presentation,
+    admitsLocalRestore,
   );
   // A restart can take the entire canvas out through the session gate.
   const [editorFocusScope] = useState(createEditorFocusScope);
@@ -108,6 +119,7 @@ export function EpicShell(props: EpicShellProps) {
     sessionReady,
     snapshotLoaded,
     canOpen,
+    restored,
   });
   const showPrewarm =
     canOpen &&
@@ -191,6 +203,7 @@ function useRestoredLaunchSurfaces(
     readonly sessionReady: boolean;
     readonly snapshotLoaded: boolean;
     readonly canOpen: boolean;
+    readonly restored: BoundRestoredChatDraft | null;
   },
 ) {
   const {
@@ -201,6 +214,7 @@ function useRestoredLaunchSurfaces(
     sessionReady,
     snapshotLoaded,
     canOpen,
+    restored,
   } = input;
   const desktopOwnershipClaimed =
     presentation?.desktopOwnershipClaimed === true;
@@ -210,12 +224,13 @@ function useRestoredLaunchSurfaces(
   );
   const openingHostId = openingHost?.kind === "local" ? targetHostId : null;
   const pendingEditorVisible = desktopOwnershipClaimed && active && canOpen;
-  const ownedDraft = useOwnedRestoredDraft(
+  const ownedDraft = useOwnedRestoredDraft({
     epicId,
     tabId,
-    pendingEditorVisible && !snapshotLoaded,
+    pending: pendingEditorVisible && !snapshotLoaded,
     desktopOwnershipClaimed,
-  );
+    restored,
+  });
   return {
     openingHostId,
     ownedDraft,
@@ -227,11 +242,15 @@ function useRestoredLaunchSurfaces(
 function epicShellPresentation(
   sessionReady: boolean,
   presentation: EpicSessionPresentation | null,
+  admitsLocalRestore: boolean,
 ) {
   const failed = presentation?.kind === "failed" ? presentation : null;
   const waitsForSuccessor = sessionReady && failed?.successorPending === true;
+  // The attached host selector can have no serving target until the local
+  // process answers. This chat already proved its local draft and tab claim.
+  const localSelectionGap = admitsLocalRestore && failed?.targetHostId === null;
   return {
-    failure: waitsForSuccessor ? null : failed,
+    failure: waitsForSuccessor || localSelectionGap ? null : failed,
     successor: waitsForSuccessor ? failed : null,
     readOnly: failed !== null || presentation?.kind === "establishing",
   };
@@ -293,20 +312,16 @@ function EpicRepointOverlays(props: {
   );
 }
 
-function useOwnedRestoredDraft(
-  epicId: string,
-  tabId: string,
-  pending: boolean,
-  desktopOwnershipClaimed: boolean,
-): BoundRestoredChatDraft | null {
-  const restored = use(SelectedRestoredChatDraftContext);
+function useOwnedRestoredDraft(input: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly pending: boolean;
+  readonly desktopOwnershipClaimed: boolean;
+  readonly restored: BoundRestoredChatDraft | null;
+}): BoundRestoredChatDraft | null {
+  const { epicId, tabId, pending, desktopOwnershipClaimed, restored } = input;
   const [owned, setOwned] = useState<BoundRestoredChatDraft | null>(null);
-  if (
-    owned === null &&
-    pending &&
-    restored?.tile.epicId === epicId &&
-    restored.tile.viewTabId === tabId
-  ) {
+  if (owned === null && pending && restored !== null) {
     setOwned(restored);
   }
   const boundOwner = useMemo(() => {

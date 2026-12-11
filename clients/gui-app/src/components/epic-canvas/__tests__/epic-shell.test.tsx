@@ -27,8 +27,26 @@ import {
   __setEpicRuntimeWorkerFactoryForTests,
   getEpicRuntimeWorkerFactoryOverride,
 } from "@/lib/registries/epic-runtime-worker-factory-slot";
+import { SelectedRestoredChatDraftContext } from "@/lib/composer/restored-chat-draft";
 import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
+
+// This window's claim on a tab, which the desktop grants. Absent unless a case
+// turns it on, so every other case keeps the browser's unclaimed tab.
+const desktopOwnership = vi.hoisted(() => ({ claims: false }));
+vi.mock("@/lib/windows/desktop-epic-ownership", () => ({
+  setDesktopEpicOwnershipBridge: () => undefined,
+  getDesktopEpicOwnershipBridge: () =>
+    desktopOwnership.claims ? { windowId: "window-a" } : null,
+  claimDesktopEpicOwnership: () => Promise.resolve({ ok: true }),
+  releaseDesktopEpicOwnership: () => Promise.resolve(),
+  releaseDesktopEpicOwnershipForEpic: () => Promise.resolve(),
+}));
+// The restored editor's body: the suite asks whether the shell mounts and
+// shows it, not what the composer draws.
+vi.mock("@/components/chat/composer/chat-composer", () => ({
+  ChatComposer: () => <input aria-label="Restored draft" />,
+}));
 
 vi.mock("@/components/epic-canvas/chat-stream-prewarm", () => ({
   ChatStreamPrewarm: (props: { readonly snapshotLoaded: boolean }) => (
@@ -684,6 +702,83 @@ describe("<EpicShell />", () => {
       expect(canvasWrapper?.getAttribute("data-epic-repoint-read-only")).toBe(
         "true",
       );
+
+      queryClient.clear();
+    });
+  });
+
+  describe("a restored chat's editor beside a selection gap", () => {
+    const RESTORED = {
+      tile: {
+        epicId: EPIC_ID,
+        chatId: "restored-chat",
+        viewTabId: TAB_ID,
+        tileInstanceId: "restored-tile",
+      },
+      hostId: "host-test",
+      canRetain: () => true,
+      mayConfirm: () => true,
+      mayEdit: () => true,
+    };
+
+    async function renderRestored(
+      presentation: EpicSessionPresentation,
+    ): Promise<QueryClient> {
+      desktopOwnership.claims = true;
+      installControlledFactory();
+      const queryClient = new QueryClient();
+      render(
+        <QueryClientProvider client={queryClient}>
+          <TooltipProvider>
+            <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
+              <EpicSessionPresentationContext.Provider
+                value={{ ...presentation, desktopOwnershipClaimed: true }}
+              >
+                <SelectedRestoredChatDraftContext value={RESTORED}>
+                  <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
+                </SelectedRestoredChatDraftContext>
+              </EpicSessionPresentationContext.Provider>
+            </TestEpicSessionTab>
+          </TooltipProvider>
+        </QueryClientProvider>,
+      );
+      await waitForSessionReady();
+      return queryClient;
+    }
+
+    afterEach(() => {
+      desktopOwnership.claims = false;
+    });
+
+    it("shows the editor, not the failure card, while the authority names no host yet", async () => {
+      const queryClient = await renderRestored(
+        buildPresentation({
+          kind: "failed",
+          targetHostId: null,
+          originalHostId: null,
+        }),
+      );
+
+      expect(await screen.findByLabelText("Restored draft")).toBeTruthy();
+      expect(
+        document.querySelector("[data-restored-chat-composer]"),
+      ).toHaveProperty("hidden", false);
+      expect(screen.queryByTestId("epic-repoint-failure")).toBeNull();
+
+      queryClient.clear();
+    });
+
+    it("keeps the failure card, and no editor, when the failed target is a named host", async () => {
+      const queryClient = await renderRestored(
+        buildPresentation({
+          kind: "failed",
+          targetHostId: "host-b",
+          originalHostId: null,
+        }),
+      );
+
+      expect(screen.getByTestId("epic-repoint-failure")).toBeTruthy();
+      expect(screen.queryByLabelText("Restored draft")).toBeNull();
 
       queryClient.clear();
     });
