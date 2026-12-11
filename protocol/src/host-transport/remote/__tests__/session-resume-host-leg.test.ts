@@ -36,6 +36,7 @@ import {
   CHUNK_PACE_BURST_BYTES,
   CHUNK_PACE_BURST_FRAMES,
   ChunkReassembler,
+  decodeMuxMessageBody,
   encodeMuxMessageBody,
   OutboundChunkSource,
   type OutboundMessage,
@@ -1912,6 +1913,98 @@ describe("RemoteSession host-leg resume", () => {
         expect(mayHaveReachedHost(queued.error)).toBe(false);
         expect(fresh.value).toEqual({ ready: true });
         expect(host.requestMethods).toEqual([STATUS_METHOD]);
+      },
+    );
+
+    it.each(["signal abort", "dispatch authority change"])(
+      "keeps a committed unary after %s, sends it, and replays it after a leg drop",
+      async (when) => {
+        const fixture = await readyFixture({ ...LIVE, issueResumeKey: true });
+        const { host, session } = fixture;
+        const requestAppended = Promise.withResolvers<{
+          readonly index: number | null;
+          readonly method: string | null;
+        }>();
+        const originalAppend = ResumeLedger.prototype.append;
+        vi.spyOn(ResumeLedger.prototype, "append").mockImplementation(function (
+          this: ResumeLedger,
+          plaintext: Uint8Array,
+        ) {
+          const index = originalAppend.call(this, plaintext);
+          const frame = decodeMuxFrame(plaintext);
+          if (frame.type === MuxFrameType.REQUEST) {
+            const body =
+              frame.binary === null ? null : decodeMuxMessageBody(frame.binary);
+            const method = body?.json?.method;
+            requestAppended.resolve({
+              index,
+              method: typeof method === "string" ? method : null,
+            });
+          }
+          return index;
+        });
+
+        const connection = host.live();
+        const socket = connection.socket;
+        const sendsBeforeRequest = socket.binarySends;
+        connection.dropInbound = true;
+        const seal = holdNextSeal();
+        const controller = new AbortController();
+        let authorized = true;
+        guardHostDispatch(controller.signal, () => authorized);
+        const call = track(
+          session.sendUnary(
+            STATUS_METHOD,
+            {},
+            null,
+            controller.signal,
+            null,
+            undefined,
+            false,
+            null,
+          ),
+        );
+
+        try {
+          const appendedRequest = await requestAppended.promise;
+          expect(appendedRequest.index).not.toBeNull();
+          expect(appendedRequest.method).toBe(STATUS_METHOD);
+          await until(() => seal.reached());
+          expect(socket.binarySends).toBe(sendsBeforeRequest);
+          expect(host.requestMethods).toEqual([]);
+
+          if (when === "signal abort") controller.abort();
+          else authorized = false;
+
+          const firstTransmission =
+            socket.waitForBinarySendAfter(sendsBeforeRequest);
+          seal.release();
+          await firstTransmission;
+          expect(socket.binarySends).toBe(sendsBeforeRequest + 1);
+          expect(host.requestMethods).toEqual([]);
+
+          host.dropSocket(1006, "server-drop-after-committed-send");
+          await advanceUntil(() => host.connections.length === 2, 10_000);
+          await until(() => host.resumes.length === 1);
+          await until(() => call.settled);
+
+          expect(call.error).toBeNull();
+          expect(call.value).toEqual({ ready: true });
+          expect(host.handshakes).toBe(1);
+          expect(host.requestMethods).toEqual([STATUS_METHOD]);
+          const replayedRequestStreamId = host.requestStreamIds[0];
+          if (replayedRequestStreamId === undefined)
+            throw new Error("the replayed request was not recorded");
+          const replayedRequestFrames = host.clientFrames.filter(
+            (frame) =>
+              frame.type === MuxFrameType.REQUEST &&
+              frame.streamId === replayedRequestStreamId,
+          );
+          expect(replayedRequestFrames).toHaveLength(1);
+          expect(replayedRequestFrames[0]?.connection).toBe(1);
+        } finally {
+          seal.release();
+        }
       },
     );
 

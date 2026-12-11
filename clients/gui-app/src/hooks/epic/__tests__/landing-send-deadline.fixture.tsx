@@ -17,10 +17,14 @@ import type {
   CreateEpicRequestV14,
   EpicCreateOwner,
 } from "@traycer/protocol/host/epic/unary-schemas";
-import { useEpicCreateForClient } from "@/hooks/epic/use-epic-create-mutation";
+import {
+  useEpicCreateForClient,
+  type EpicCreateDeadline,
+} from "@/hooks/epic/use-epic-create-mutation";
 import {
   beginLandingSend,
   landingSendDeadlineSignal,
+  type LandingSend,
 } from "@/lib/epics/held-landing-sends";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
@@ -41,7 +45,7 @@ const USER_ID = "user-deadline";
 const DEADLINE_IN_MS = 5_000;
 
 export interface CapturedCreateDeadline {
-  readonly signal: AbortSignal | undefined;
+  readonly signal: AbortSignal;
   readonly pastDeadline: () => boolean;
 }
 
@@ -53,6 +57,7 @@ export interface DeadlineWindow {
   readonly stamp: (epicId: string) => Promise<void>;
   /** Run the clock to the deadline of the Send stamped for `epicId`. */
   readonly passDeadline: (epicId: string) => Promise<void>;
+  readonly deadlineAt: (epicId: string) => number | null;
   readonly captureDeadline: (epicId: string) => CapturedCreateDeadline | null;
   readonly close: () => Promise<void>;
 }
@@ -68,6 +73,7 @@ export async function openDeadlineWindow(): Promise<DeadlineWindow> {
       [],
     );
   const main = await LandingSendsTestMain.start(null);
+  const sends = new Map<string, LandingSend>();
   const preload = main.openWindow("w1");
   installDesktopLandingSends(preload.landingSends);
   setLandingDraftDesktopProjectionBridge(
@@ -91,7 +97,9 @@ export async function openDeadlineWindow(): Promise<DeadlineWindow> {
         accountId: USER_ID,
         sentAt: Date.now() - HELD_LANDING_SEND_DEADLINE_MS + DEADLINE_IN_MS,
       });
-      expect(started.kind).toBe("send");
+      if (started.kind !== "send")
+        throw new Error("expected the landing Send to be stamped");
+      sends.set(epicId, started.send);
       expect(landingSendDeadlineSignal(epicId)?.aborted).toBe(false);
     },
     passDeadline: async (epicId) => {
@@ -99,14 +107,21 @@ export async function openDeadlineWindow(): Promise<DeadlineWindow> {
       await vi.advanceTimersByTimeAsync(DEADLINE_IN_MS);
       expect(signal?.aborted).toBe(true);
     },
+    deadlineAt: (epicId) => {
+      const send = sends.get(epicId);
+      if (send === undefined || send.stamp === null) return null;
+      return send.stamp.sentAt + HELD_LANDING_SEND_DEADLINE_MS;
+    },
     captureDeadline: (epicId) => {
       const signal = landingSendDeadlineSignal(epicId);
-      return signal === undefined
+      const send = sends.get(epicId);
+      return signal === undefined || send === undefined
         ? null
-        : { signal, pastDeadline: () => signal.aborted };
+        : { signal, pastDeadline: () => send.pastDeadline() };
     },
     close: async () => {
       vi.useRealTimers();
+      sends.clear();
       setLandingDraftDesktopProjectionBridge(null);
       useLandingDraftStore.setState(
         useLandingDraftStore.getInitialState(),
@@ -152,7 +167,7 @@ function createVariables(
 export function mountCreate(
   messenger: IHostMessenger<HostRpcRegistry>,
   beforeMutationStart: (() => Promise<void>) | undefined,
-  decorateClient:
+  decorateRequester:
     | ((client: HostClient<HostRpcRegistry>) => HostClient<HostRpcRegistry>)
     | undefined,
 ) {
@@ -179,9 +194,9 @@ export function mountCreate(
       origin: "renderer",
     }),
   );
-  const decoratedClient =
-    decorateClient === undefined ? spine : decorateClient(spine);
-  const client = decoratedClient.createRequester(mockLocalHostEntry);
+  const requester = spine.createRequester(mockLocalHostEntry);
+  const client =
+    decorateRequester === undefined ? requester : decorateRequester(requester);
   const hook = renderHook(() => useEpicCreateForClient(client), {
     wrapper: (props: { readonly children: ReactNode }): ReactNode =>
       createElement(
@@ -195,7 +210,7 @@ export function mountCreate(
     /** Press create; the outcome is not these tests' subject. */
     create: (
       epicId: string,
-      deadline: CapturedCreateDeadline | null,
+      deadline: EpicCreateDeadline | null,
       owner: EpicCreateOwner | null,
     ): Promise<unknown> => {
       // The caller captures this before mutateAsync, so the hook receives the
