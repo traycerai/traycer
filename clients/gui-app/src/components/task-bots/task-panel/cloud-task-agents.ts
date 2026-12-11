@@ -45,10 +45,10 @@ export function cloudTaskAgents(input: {
   /** The bot a local chat of the task belongs to: a bot itself, its threads and agents. */
   readonly localBotOf: ReadonlyMap<string, string>;
   readonly teammateBots: ReadonlyArray<TeammateTaskBot>;
-  /** Whether the list states kinds (`cloudChatListStatesKinds`). */
+  /** Whether the list states kinds (`cloudChatRowsStateKinds`). */
   readonly statesKinds: boolean;
-  /** The task's artifacts, deleted ones included. */
-  readonly artifactIds: ReadonlyArray<string>;
+  /** The task's artifacts, deleted ones included; `null` until known. */
+  readonly artifactIds: ReadonlyArray<string> | null;
   /** The person's own chats of the task, archived ones included. */
   readonly ownChatIds: ReadonlyArray<string>;
 }): CloudTaskAgents {

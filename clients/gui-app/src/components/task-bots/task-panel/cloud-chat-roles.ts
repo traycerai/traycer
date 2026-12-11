@@ -20,19 +20,24 @@ import {
  * the list is one whole answer, so that parent is deleted or elsewhere.
  *
  * A row with no label has no role from a list that states no kinds
- * (`statesKinds`), where a labelled chat would read as one with none.
+ * (`statesKinds`), where a labelled chat would read as one with none, nor
+ * before the task's artifacts are known (`artifactIds` `null`), when a row
+ * under an artifact would read as one whose parent is missing. An artifact
+ * removed for good is not among them, so a row under it is a bot.
  */
 export function cloudChatRoles(input: {
   readonly rows: ReadonlyArray<CloudChatSummaryV13>;
   readonly statesKinds: boolean;
-  /** The task's artifacts, deleted ones included. */
-  readonly artifactIds: ReadonlyArray<string>;
+  /** The task's artifacts, deleted ones included; `null` until known. */
+  readonly artifactIds: ReadonlyArray<string> | null;
   /**
    * The person's own chats of the task, which a row of theirs only the cloud
    * lists can sit under.
    */
   readonly ownChatIds: ReadonlyArray<string>;
 }): ReadonlyMap<string, TaskChatRole> {
+  const { artifactIds } = input;
+  const byPosition = input.statesKinds && artifactIds !== null;
   const idsByOwner = new Map<string, string[]>();
   for (const chat of input.rows) {
     const owner = ownerKeyOf(chat);
@@ -48,14 +53,16 @@ export function cloudChatRoles(input: {
     const ids = idsByOwner.get(owner) ?? [];
     const census = censusOf({
       chatIds: chat.isOwnedByViewer ? [...ids, ...input.ownChatIds] : ids,
-      artifactIds: input.artifactIds,
+      // Read only for a row with no label, which `byPosition` reads only
+      // once the artifacts are known.
+      artifactIds: artifactIds ?? [],
     });
     censusByOwner.set(owner, census);
     return census;
   };
   const roles = new Map<string, TaskChatRole>();
   for (const chat of input.rows) {
-    if (!input.statesKinds && isUnlabelledCloudChat(chat)) continue;
+    if (!byPosition && isUnlabelledCloudChat(chat)) continue;
     const role = classifyTaskChat(
       classifiableChat({
         id: chat.identity.chatId,

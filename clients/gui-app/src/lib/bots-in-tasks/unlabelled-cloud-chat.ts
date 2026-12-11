@@ -17,7 +17,7 @@ import { collaboratorReference } from "@/lib/chats/collaborator-reference";
  * `epic.listCloudChats` at the minor that carries `chatKind`. Below it every
  * row reads as stating none, so no row may be read as unlabelled from it.
  */
-export function cloudChatListStatesKinds(hostId: string | null): boolean {
+function cloudChatListStatesKinds(hostId: string | null): boolean {
   if (hostId === null) return false;
   const version = getNegotiatedHostMethodVersion(hostId, "epic.listCloudChats");
   if (version === null) return false;
@@ -27,12 +27,59 @@ export function cloudChatListStatesKinds(hostId: string | null): boolean {
   );
 }
 
-/** {@link cloudChatListStatesKinds} for the open task's session host, as it changes. */
-export function useCloudChatListStatesKinds(): boolean {
+/**
+ * A host's {@link cloudChatListStatesKinds}, and since when: `0` while it has
+ * not changed since this app first read it, else when it last changed. The
+ * list's cache entry carries no method version, so rows fetched before a
+ * change answer under the version they were fetched with until they are
+ * fetched again ({@link cloudChatRowsStateKinds}).
+ */
+export interface CloudChatListKinds {
+  readonly states: boolean;
+  readonly since: number;
+}
+
+const NO_KINDS: CloudChatListKinds = { states: false, since: 0 };
+const kindsByHost = new Map<string, CloudChatListKinds>();
+let watchingManifests = false;
+
+function cloudChatListKindsOn(hostId: string): CloudChatListKinds {
+  if (!watchingManifests) {
+    watchingManifests = true;
+    // Notes when each host already read changes, whether or not anything
+    // renders it then, so a reader mounted later still sees when.
+    subscribeNegotiatedManifests(() => {
+      for (const knownHostId of [...kindsByHost.keys()]) {
+        cloudChatListKindsOn(knownHostId);
+      }
+    });
+  }
+  const states = cloudChatListStatesKinds(hostId);
+  const known = kindsByHost.get(hostId);
+  if (known !== undefined && known.states === states) return known;
+  const next = { states, since: known === undefined ? 0 : Date.now() };
+  kindsByHost.set(hostId, next);
+  return next;
+}
+
+/** {@link CloudChatListKinds} for the open task's session host, as it changes. */
+export function useCloudChatListKinds(): CloudChatListKinds {
   const hostId = useEpicSessionHostId();
   return useSyncExternalStore(subscribeNegotiatedManifests, () =>
-    cloudChatListStatesKinds(hostId),
+    hostId === null ? NO_KINDS : cloudChatListKindsOn(hostId),
   );
+}
+
+/**
+ * Whether rows the list answered at `fetchedAt` (its `dataUpdatedAt`) state
+ * kinds: the host's list states them, and they were fetched since it began
+ * to.
+ */
+export function cloudChatRowsStateKinds(
+  kinds: CloudChatListKinds,
+  fetchedAt: number,
+): boolean {
+  return kinds.states && fetchedAt >= kinds.since;
 }
 
 /**
@@ -46,8 +93,8 @@ export function isUnlabelledCloudChat(chat: CloudChatSummaryV13): boolean {
 /**
  * Whether the open task's cloud list holds the chat `chatId` of
  * `ownerUserId` with no label, from the list the task panel and side list
- * read (one cached read). `false` while that list has not answered and from a
- * host whose list states no kinds.
+ * read (one cached read). `false` while that list has not answered, from a
+ * host whose list states no kinds, and from rows fetched before it began to.
  */
 export function useUnlabelledCloudChat(input: {
   readonly epicId: string;
@@ -56,13 +103,14 @@ export function useUnlabelledCloudChat(input: {
 }): boolean {
   const { epicId, ownerUserId, chatId } = input;
   const client = useEpicSessionHostClient();
-  const statesKinds = useCloudChatListStatesKinds();
+  const kinds = useCloudChatListKinds();
   const list = useCloudChatList({
     client,
     taskId: epicId,
-    enabled: epicId.length > 0 && ownerUserId !== null && statesKinds,
+    enabled: epicId.length > 0 && ownerUserId !== null && kinds.states,
   });
   const rows = list.data?.chats;
+  const statesKinds = cloudChatRowsStateKinds(kinds, list.dataUpdatedAt);
   return useMemo(() => {
     if (!statesKinds || rows === undefined || ownerUserId === null) {
       return false;

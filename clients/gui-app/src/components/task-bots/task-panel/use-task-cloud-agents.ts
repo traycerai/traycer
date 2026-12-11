@@ -6,7 +6,10 @@ import {
 } from "@/hooks/chats/use-chat-publication-targets";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
-import { useCloudChatListStatesKinds } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
+import {
+  cloudChatRowsStateKinds,
+  useCloudChatListKinds,
+} from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import { selectUnfoldedCloudChats } from "@/lib/chats/unified-chat-list";
 import {
   useEpicChatIds,
@@ -28,9 +31,11 @@ const NO_CLOUD_CHATS: readonly CloudChatSummaryV13[] = [];
  * by publication, as the sidebar and the command palette fold them: one read
  * of the list on the task's session host, shared with them.
  */
-function useUnfoldedTaskCloudChats(
-  epicId: string,
-): readonly CloudChatSummaryV13[] {
+function useUnfoldedTaskCloudChats(epicId: string): {
+  readonly rows: readonly CloudChatSummaryV13[];
+  /** When the list last answered (`dataUpdatedAt`). */
+  readonly fetchedAt: number;
+} {
   const sessionHostClient = useEpicSessionHostClient();
   const localChatIds = useEpicChatIds();
   const recordListStore = useOpenEpicHandle().store;
@@ -55,7 +60,7 @@ function useUnfoldedTaskCloudChats(
     chatRecordListFailed,
     enabled: epicId.length > 0,
   });
-  return useMemo(
+  const rows = useMemo(
     () =>
       selectUnfoldedCloudChats({
         chats: cloudChats.data?.chats ?? NO_CLOUD_CHATS,
@@ -66,6 +71,7 @@ function useUnfoldedTaskCloudChats(
       }),
     [cloudChats.data, localChatIds, publicationTargets.data],
   );
+  return { rows, fetchedAt: cloudChats.dataUpdatedAt };
 }
 
 /**
@@ -78,8 +84,13 @@ export function useTaskCloudAgents(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
   readonly teammateBots: ReadonlyArray<TeammateTaskBot>;
 }): CloudTaskAgents {
-  const cloudRows = useUnfoldedTaskCloudChats(input.epicId);
-  const statesKinds = useCloudChatListStatesKinds();
+  const { rows: cloudRows, fetchedAt } = useUnfoldedTaskCloudChats(
+    input.epicId,
+  );
+  const statesKinds = cloudChatRowsStateKinds(
+    useCloudChatListKinds(),
+    fetchedAt,
+  );
   const artifactIds = useTaskArtifactIds();
   const { groups, chats, teammateBots } = input;
   return useMemo(() => {
