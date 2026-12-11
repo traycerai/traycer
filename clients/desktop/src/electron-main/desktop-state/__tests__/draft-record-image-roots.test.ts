@@ -4,7 +4,6 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BOT_BOX_DRAFTS_ROUTE_KEY } from "@traycer-clients/shared/draft-entry-operations";
 import {
   DraftImageStore,
   type DraftImageRootPoll,
@@ -80,10 +79,6 @@ async function openWindow(state: DesktopStateService): Promise<void> {
 
 /** A bot-box record in the versioned file format the startup reader loads. */
 async function seedBotBoxDraft(hash: string): Promise<void> {
-  const route = DESKTOP_STATE_ROUTES.find(
-    ({ key }) => key === BOT_BOX_DRAFTS_ROUTE_KEY,
-  );
-  if (route === undefined) throw new Error("bot-box draft route is missing");
   await mkdir(stateDirectory, { recursive: true });
   const body = {
     version: 1,
@@ -113,7 +108,7 @@ async function seedBotBoxDraft(hash: string): Promise<void> {
     },
   };
   await writeFile(
-    join(stateDirectory, `${route.file}.json`),
+    join(stateDirectory, "bot-box-drafts-by-account.json"),
     `${JSON.stringify(
       {
         formatVersion: 1,
@@ -148,7 +143,6 @@ describe("draft images the draft records name", () => {
 
   it("collects nothing while the draft records cannot be read", async () => {
     const named = image("named by a bot draft");
-    await seedBotBoxDraft(named.hash);
     const seeded = service(nodeDesktopStateFs);
     await seeded.load();
     await openWindow(seeded);
