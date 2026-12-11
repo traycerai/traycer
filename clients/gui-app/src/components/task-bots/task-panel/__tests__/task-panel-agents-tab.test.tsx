@@ -39,14 +39,20 @@ import {
   pendingApproval,
 } from "@/stores/chats/test-support/held-chat-session";
 import { __setHostAgentActivityStateForTests } from "@/stores/agent-activity-store";
-import { useSidebarNodeRevealStore } from "@/stores/epics/sidebar-node-reveal-store";
+import {
+  requestSidebarNodeReveal,
+  useSidebarNodeRevealStore,
+} from "@/stores/epics/sidebar-node-reveal-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
-import { TASK_PANEL_TABS } from "@/stores/task-bots/task-panel-store";
-import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+import {
+  DEFAULT_AGENTS_VIEW,
+  TASK_PANEL_TABS,
+  useTaskPanelStore,
+} from "@/stores/task-bots/task-panel-store";
 import { TaskPanel } from "../task-panel";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
@@ -319,11 +325,17 @@ function cloudRow(
 
 /** Each group's heading and count, in the order the tab shows them. */
 function groupHeadings(): ReadonlyArray<readonly [string, string]> {
-  const body = screen.getByTestId("task-panel-agents");
-  return Array.from(body.children).map((group) => {
-    const spans = group.firstElementChild?.querySelectorAll("span") ?? [];
-    return [spans[0]?.textContent ?? "", spans[1]?.textContent ?? ""] as const;
-  });
+  return screen
+    .queryAllByTestId("task-panel-agents-group-heading")
+    .map((heading) => {
+      const spans = heading.querySelectorAll("span");
+      return [spans[0].textContent, spans[1].textContent] as const;
+    });
+}
+
+/** How many guide lines a row's holder draws, one per drawn level. */
+function guideCount(holder: HTMLElement): number {
+  return within(holder).queryAllByTestId("task-panel-agent-guide").length;
 }
 
 function showAgentsTab(): void {
@@ -516,9 +528,13 @@ describe("the Agents tab's list", () => {
     expect(within(body).getByText("3")).not.toBeNull();
     expect(within(body).queryByText("Beta bot")).toBeNull();
     expect(rowIds()).toEqual(["agent-one", "agent-one-child", "agent-two"]);
-    expect(marked("agent-one").style.paddingInlineStart).toBe("0px");
-    expect(marked("agent-one-child").style.paddingInlineStart).toBe("12px");
-    expect(marked("agent-two").style.paddingInlineStart).toBe("0px");
+    // Depth is the holder's `data-depth`, drawn as one guide line per level.
+    expect(marked("agent-one").dataset.depth).toBe("0");
+    expect(guideCount(marked("agent-one"))).toBe(0);
+    expect(marked("agent-one-child").dataset.depth).toBe("1");
+    expect(guideCount(marked("agent-one-child"))).toBe(1);
+    expect(marked("agent-two").dataset.depth).toBe("0");
+    expect(guideCount(marked("agent-two"))).toBe(0);
   });
 
   it("says No agents yet, and what makes them, when the task has none", () => {
@@ -676,7 +692,7 @@ describe("an agent the task's chats are being updated under", () => {
     });
 
     const row = agentRow("kindless-agent");
-    expect(row.dataset.chatPowers).toBe("set-aside");
+    expect(marked("kindless-agent").dataset.chatPowers).toBe("set-aside");
     expect(row.tagName.toLowerCase()).not.toBe("button");
     expect(within(row).getByText("Couldn't be updated")).not.toBeNull();
     expect(within(row).getByRole("button")).not.toBeNull();
@@ -753,7 +769,7 @@ describe("the agents only the cloud lists, and the ones under no listed bot", ()
     setCloudRows([LOOSE_AGENT]);
     showAgentsTab();
 
-    const lastGroup = screen.getByTestId("task-panel-agents").lastElementChild;
+    const lastGroup = screen.getAllByTestId("task-panel-agents-group").at(-1);
     expect(
       Array.from(lastGroup?.querySelectorAll("[data-chat-id]") ?? []).map(
         (row) => row.getAttribute("data-chat-id"),
@@ -873,6 +889,240 @@ describe("Reveal in sidebar on an agent's tile", () => {
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[tabId],
     ).toBeUndefined();
+  });
+});
+
+/** Two bots with agents, one of them working: Alpha's `agent-two`. */
+function warmTwoBotsWithAWorkingAgent(): void {
+  warm([
+    ...twoBotsOneWithAgents(),
+    chatOf("agent-beta", {
+      title: "Agent beta",
+      parentId: "bot-beta",
+      chatKind: "agent",
+      createdAt: 13,
+    }),
+  ]);
+  act(() => {
+    __setHostAgentActivityStateForTests(
+      HOST,
+      { [EPIC_ID]: { working: ["agent-two"], turn: ["agent-two"] } },
+      "local",
+      null,
+    );
+  });
+}
+
+function pickerTrigger(): HTMLElement {
+  return screen.getByTestId("task-panel-agents-bot-picker");
+}
+
+/** Opens the bot picker and presses the option that reads `label`. */
+function pickBot(label: string): void {
+  fireEvent.keyDown(pickerTrigger(), { key: "Enter" });
+  const option = screen
+    .getAllByTestId("task-panel-agents-bot-option")
+    .find((entry) => entry.textContent.startsWith(label));
+  if (option === undefined) throw new Error(`no picker option ${label}`);
+  fireEvent.click(option);
+}
+
+function pressWorking(): void {
+  fireEvent.click(screen.getByTestId("task-panel-agents-working"));
+}
+
+function headingOf(label: string): HTMLElement {
+  const heading = screen
+    .getAllByTestId("task-panel-agents-group-heading")
+    .find((entry) => entry.textContent.startsWith(label));
+  if (heading === undefined) throw new Error(`no heading ${label}`);
+  return heading;
+}
+
+describe("narrowing the Agents tab", () => {
+  it("lists every bot's count in the picker, and a picked bot narrows the list to its group", () => {
+    warmTwoBotsWithAWorkingAgent();
+    showAgentsTab();
+    expect(rowIds()).toEqual([
+      "agent-one",
+      "agent-one-child",
+      "agent-two",
+      "agent-beta",
+    ]);
+    expect(pickerTrigger().textContent).toContain("All bots");
+
+    fireEvent.keyDown(pickerTrigger(), { key: "Enter" });
+    expect(
+      screen
+        .getAllByTestId("task-panel-agents-bot-option")
+        .map((option) => option.textContent),
+    ).toEqual(["All bots· 4", "Alpha bot· 3", "Beta bot· 1"]);
+    fireEvent.click(screen.getAllByTestId("task-panel-agents-bot-option")[2]);
+
+    expect(rowIds()).toEqual(["agent-beta"]);
+    expect(groupHeadings()).toEqual([["Beta bot", "1"]]);
+    expect(pickerTrigger().textContent).toContain("Beta bot");
+  });
+
+  it("keeps the choice for the same view tab across an unmount, and not for another tab", () => {
+    warmTwoBotsWithAWorkingAgent();
+    showAgentsTab();
+    pickBot("Beta bot");
+    pressWorking();
+    expect(useTaskPanelStore.getState().agentsViewByTabId[tabId]).toEqual({
+      bot: "bot-beta",
+      working: true,
+      folded: [],
+    });
+
+    cleanup();
+    showAgentsTab();
+    expect(pickerTrigger().textContent).toContain("Beta bot");
+    expect(
+      screen
+        .getByTestId("task-panel-agents-working")
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+
+    cleanup();
+    const first = tabId;
+    tabId = "another-view-tab";
+    showAgentsTab();
+    expect(pickerTrigger().textContent).toContain("All bots");
+    expect(
+      screen
+        .getByTestId("task-panel-agents-working")
+        .getAttribute("aria-checked"),
+    ).toBe("false");
+    expect(rowIds()).toEqual([
+      "agent-one",
+      "agent-one-child",
+      "agent-two",
+      "agent-beta",
+    ]);
+    expect(useTaskPanelStore.getState().agentsViewByTabId[first]?.bot).toBe(
+      "bot-beta",
+    );
+  });
+
+  it("shows only working agents under Working, hiding idle ones and a group with none, and keeps each picker count", () => {
+    warmTwoBotsWithAWorkingAgent();
+    showAgentsTab();
+
+    pressWorking();
+
+    expect(rowIds()).toEqual(["agent-two"]);
+    expect(groupHeadings()).toEqual([["Alpha bot", "1"]]);
+    fireEvent.keyDown(pickerTrigger(), { key: "Enter" });
+    expect(
+      screen
+        .getAllByTestId("task-panel-agents-bot-option")
+        .map((option) => option.textContent),
+    ).toEqual(["All bots· 4", "Alpha bot· 3", "Beta bot· 1"]);
+  });
+
+  it("says No agents are working when none works, with the filter still there to turn it off", () => {
+    warm(twoBotsOneWithAgents());
+    showAgentsTab();
+
+    pressWorking();
+
+    const body = screen.getByTestId("task-panel-agents");
+    expect(rowIds()).toEqual([]);
+    expect(within(body).getByText("No agents are working.")).not.toBeNull();
+    expect(screen.queryAllByTestId("task-panel-agents-group-heading")).toEqual(
+      [],
+    );
+    pressWorking();
+    expect(rowIds()).toHaveLength(3);
+    expect(within(body).queryByText("No agents are working.")).toBeNull();
+  });
+
+  it("folds a group on a press of its heading and unfolds it on the next, keeping the count", () => {
+    warmTwoBotsWithAWorkingAgent();
+    showAgentsTab();
+    const heading = headingOf("Alpha bot");
+    expect(heading.getAttribute("aria-expanded")).toBe("true");
+
+    fireEvent.click(heading);
+
+    expect(headingOf("Alpha bot").getAttribute("aria-expanded")).toBe("false");
+    expect(rowIds()).toEqual(["agent-beta"]);
+    expect(groupHeadings()).toEqual([
+      ["Alpha bot", "3"],
+      ["Beta bot", "1"],
+    ]);
+
+    fireEvent.click(headingOf("Alpha bot"));
+
+    expect(headingOf("Alpha bot").getAttribute("aria-expanded")).toBe("true");
+    expect(rowIds()).toHaveLength(4);
+  });
+});
+
+describe("Reveal in sidebar on an agent the view hides", () => {
+  function reveal(chatId: string): void {
+    act(() => {
+      requestSidebarNodeReveal(tabId, chatId);
+    });
+  }
+
+  function expectServed(chatId: string): void {
+    expect(rowIds()).toContain(chatId);
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[tabId],
+    ).toBeUndefined();
+  }
+
+  it("unfolds the group of an agent in a folded group", () => {
+    warmTwoBotsWithAWorkingAgent();
+    showAgentsTab();
+    fireEvent.click(headingOf("Alpha bot"));
+    expect(rowIds()).not.toContain("agent-one");
+
+    reveal("agent-one");
+
+    expectServed("agent-one");
+    expect(headingOf("Alpha bot").getAttribute("aria-expanded")).toBe("true");
+    expect(useTaskPanelStore.getState().agentsViewByTabId[tabId]).toEqual(
+      DEFAULT_AGENTS_VIEW,
+    );
+  });
+
+  it("shows every bot again for an agent in the group of an unpicked bot", () => {
+    warmTwoBotsWithAWorkingAgent();
+    showAgentsTab();
+    pickBot("Beta bot");
+    expect(rowIds()).toEqual(["agent-beta"]);
+
+    reveal("agent-two");
+
+    expectServed("agent-two");
+    expect(pickerTrigger().textContent).toContain("All bots");
+    expect(
+      useTaskPanelStore.getState().agentsViewByTabId[tabId]?.bot,
+    ).toBeNull();
+  });
+
+  it("turns Working off for an agent that is not working, and keeps it on for one that is", () => {
+    warmTwoBotsWithAWorkingAgent();
+    showAgentsTab();
+    pressWorking();
+    expect(rowIds()).toEqual(["agent-two"]);
+
+    reveal("agent-two");
+    expectServed("agent-two");
+    expect(useTaskPanelStore.getState().agentsViewByTabId[tabId]?.working).toBe(
+      true,
+    );
+
+    reveal("agent-beta");
+
+    expectServed("agent-beta");
+    expect(useTaskPanelStore.getState().agentsViewByTabId[tabId]?.working).toBe(
+      false,
+    );
+    expect(rowIds()).toContain("agent-one");
   });
 });
 

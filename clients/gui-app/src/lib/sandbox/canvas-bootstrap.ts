@@ -807,15 +807,68 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       alt: false,
       shift: false,
     });
+  // Whether this board is the fullscreen one: the app says so in the host
+  // context it sends every framed page, and only then does Escape take two
+  // steps.
+  let fullscreen = false;
+  window.addEventListener("message", (event: MessageEvent<unknown>) => {
+    const data = event.data;
+    if (
+      event.source !== host ||
+      !record(data) ||
+      data.method !== "ui/notifications/host-context-changed" ||
+      !record(data.params)
+    )
+      return;
+    const displayMode = data.params.displayMode;
+    if (displayMode === "inline" || displayMode === "fullscreen")
+      fullscreen = displayMode === "fullscreen";
+  });
+  // A control that reads arrows itself: it keeps the arrows, and in
+  // fullscreen Escape first lets go of it. Of the inputs, only the kinds an
+  // arrow moves inside count; a checkbox, a button or a file input that was
+  // clicked holds no key.
+  const ARROW_INPUT_TYPES = new Set([
+    "text",
+    "search",
+    "url",
+    "tel",
+    "email",
+    "password",
+    "number",
+    "date",
+    "time",
+    "datetime-local",
+    "month",
+    "week",
+    "range",
+    "radio",
+  ]);
+  const ARROW_OWNERS =
+    "textarea,select,[contenteditable]:not([contenteditable=false]),[role=textbox],[role=combobox],[role=slider],[role=spinbutton],[role=listbox],[role=option],[role=menu],[role=menubar],[role=menuitem],[role=radiogroup],[role=radio],[role=tablist],[role=tab],[role=grid],[role=tree]";
+  const ownsArrows = (
+    target: EventTarget | null,
+  ): target is HTMLElement | SVGElement =>
+    (target instanceof HTMLElement || target instanceof SVGElement) &&
+    ((target instanceof HTMLInputElement &&
+      ARROW_INPUT_TYPES.has(target.type)) ||
+      target.closest(ARROW_OWNERS) !== null);
   // A bare Escape is a board's in both modes: it steps selection out while
   // editing and leaves Play, so the page never keeps it. A page being read
-  // keeps its own; one being commented on gives it up to leave the mode.
+  // keeps its own; one being commented on gives it up to leave the mode. A
+  // fullscreen board takes it in two steps: while a control that reads
+  // arrows has the keyboard, Escape only lets go of it, so the next arrow
+  // steps the board and the next Escape leaves.
   window.addEventListener(
     "keydown",
     (event) => {
       if (reading() || event.code !== "Escape" || !bare(event)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
+      if (fullscreen && mode === "play" && ownsArrows(event.target)) {
+        event.target.blur();
+        return;
+      }
       forwardShortcut(event);
     },
     true,
@@ -826,16 +879,13 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   // window listener the page added after this prelude ran. The verdict is
   // read in a task, once the whole dispatch is over, so the key is never
   // cancelled here: a page that scrolls on arrows keeps scrolling.
-  const ARROW_OWNERS =
-    "input,textarea,select,[contenteditable]:not([contenteditable=false]),[role=textbox],[role=combobox],[role=slider],[role=spinbutton],[role=listbox],[role=option],[role=menu],[role=menubar],[role=menuitem],[role=radiogroup],[role=radio],[role=tablist],[role=tab],[role=grid],[role=tree]";
   window.addEventListener("keydown", (event) => {
     if (
       page ||
       mode !== "play" ||
       (event.code !== "ArrowLeft" && event.code !== "ArrowRight") ||
       !bare(event) ||
-      (event.target instanceof Element &&
-        event.target.closest(ARROW_OWNERS) !== null)
+      ownsArrows(event.target)
     )
       return;
     setTimeout(() => {
