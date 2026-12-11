@@ -298,10 +298,25 @@ describe("Windows hidden host launcher — decoded as Windows decodes it", () =>
     const probes = script
       .split("\r\n")
       .filter((line) =>
-        /(probeStatus|adoptionCapabilityStatus) = shell/.test(line),
+        /(probeStatus|adoptionCapabilityStatus|retryCapabilityStatus) = shell/.test(
+          line,
+        ),
       );
-    expect(probes).toHaveLength(2);
+    expect(probes).toHaveLength(3);
     for (const probe of probes) expect(probe).not.toContain("cmd.exe");
+    expect(
+      commandLineToArgv(
+        decodeVbsStringLiteral(
+          shellRunLiteral(script, "retryCapabilityStatus ="),
+        ),
+      ),
+    ).toEqual([
+      cli.command,
+      "host",
+      "capabilities",
+      "--has",
+      "host-start-retry",
+    ]);
     expect(script).not.toContain("findstr");
     expect(script).not.toContain("--help");
   });
@@ -324,6 +339,68 @@ describe("Windows hidden host launcher — decoded as Windows decodes it", () =>
     ]);
   });
 
+  it("reads a fresh nonce on each bounded retry", () => {
+    const script = buildWindowsHiddenHostLauncher(cli, serviceLabel);
+    const loopStart = script.indexOf("\r\nDo\r\n");
+    const run = script.indexOf("exitCode = shell.Run(commandLine");
+    const loopEnd = script.indexOf(
+      "Loop While (exitCode = 75 Or (exitCode = 80 And retryAllowed)) And attempts < 3",
+    );
+    expect(loopStart).toBeGreaterThan(-1);
+    for (const statement of [
+      "adoption-nonce",
+      "adoptionCapabilityStatus = shell.Run",
+      "commandLine =",
+    ]) {
+      const position = script.indexOf(statement, loopStart);
+      expect(position).toBeGreaterThan(loopStart);
+      expect(position).toBeLessThan(run);
+    }
+    expect(loopEnd).toBeGreaterThan(run);
+    const initialization = script.indexOf("attempts = 0");
+    const increment = script.indexOf("attempts = attempts + 1", run);
+    expect(initialization).toBeGreaterThan(-1);
+    expect(initialization).toBeLessThan(loopStart);
+    expect(increment).toBeGreaterThan(run);
+    expect(increment).toBeLessThan(loopEnd);
+    expect(script).toContain("If attempts < 2 Then");
+    const retryProbe = script.indexOf(
+      "retryCapabilityStatus = shell.Run",
+      loopStart,
+    );
+    const retryFlag = script.indexOf(
+      'commandLine = commandLine & " --launcher-retry"',
+      retryProbe,
+    );
+    const fallback = script.indexOf(
+      "\r\n  Else\r\n",
+      script.indexOf("If noncePattern.Test"),
+    );
+    expect(fallback).toBeGreaterThan(loopStart);
+    expect(retryProbe).toBeGreaterThan(fallback);
+    expect(retryProbe).toBeGreaterThan(
+      script.indexOf("If attempts < 2 Then", loopStart),
+    );
+    expect(retryFlag).toBeGreaterThan(retryProbe);
+    expect(retryFlag).toBeLessThan(run);
+    expect(script.indexOf("retryAllowed = False", loopStart)).toBeGreaterThan(
+      loopStart,
+    );
+    const retryAllowed = script.indexOf("retryAllowed = True", retryFlag);
+    expect(retryAllowed).toBeGreaterThan(retryFlag);
+    expect(retryAllowed).toBeLessThan(run);
+    for (const reset of [
+      'nonceFile = ""',
+      "Set nonceStream = Nothing",
+      'adoptionNonce = ""',
+    ]) {
+      expect(script.indexOf(reset, loopStart)).toBeLessThan(
+        script.indexOf("nonceStatus = shell.Run", loopStart),
+      );
+      expect(script.indexOf(reset, loopStart)).toBeGreaterThan(loopStart);
+    }
+  });
+
   it("decodes the labelled start line to the exact argv, including leading invocation args", () => {
     const script = buildWindowsHiddenHostLauncher(
       {
@@ -334,7 +411,11 @@ describe("Windows hidden host launcher — decoded as Windows decodes it", () =>
     );
     const labelled = script
       .split("\r\n")
-      .filter((line) => line.trimStart().startsWith("commandLine ="));
+      .filter(
+        (line) =>
+          line.trimStart().startsWith("commandLine =") &&
+          !line.includes("commandLine &"),
+      );
     // Three assignments: the unlabelled default, the nonce-bearing current
     // path, and the labelled/no-nonce compatibility fallback.
     expect(labelled).toHaveLength(3);
@@ -452,7 +533,10 @@ describe("Windows hidden host launcher — decoded as Windows decodes it", () =>
     });
 
     it("puts a unique nonce file beside the launcher", () => {
-      const line = lines[indexOfLine(lines, "nonceFile = ")] ?? "";
+      const line =
+        lines.find((candidate) =>
+          candidate.includes("nonceFile = fileSystem.BuildPath"),
+        ) ?? "";
       expect(line).toContain("GetParentFolderName(WScript.ScriptFullName)");
       expect(line).toContain('"host-start-nonce-" & fileSystem.GetTempName');
     });
@@ -470,10 +554,16 @@ describe("Windows hidden host launcher — decoded as Windows decodes it", () =>
       const read = lines.findIndex((line) =>
         line.includes("nonceStream.ReadAll"),
       );
-      const closeGuard = lines.indexOf("End If", guard);
+      const openGuard = lines.indexOf("If Err.Number = 0 Then", open);
+      const closeGuard = lines.indexOf(
+        "End If",
+        lines.indexOf("End If", openGuard) + 1,
+      );
       const remove = indexOfLine(lines, "fileSystem.DeleteFile nonceFile");
       expect(run).toBeLessThan(guard);
       expect(guard).toBeLessThan(open);
+      expect(open).toBeLessThan(openGuard);
+      expect(openGuard).toBeLessThan(read);
       expect(open).toBeLessThan(read);
       expect(read).toBeLessThan(closeGuard);
       // After the guard's own `End If`, so a non-zero status deletes it too.

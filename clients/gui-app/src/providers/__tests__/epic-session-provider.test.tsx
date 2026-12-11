@@ -1,3 +1,4 @@
+import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { use, useEffect } from "react";
 import * as Y from "yjs";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -834,6 +835,7 @@ function ownerIdentityRemoteTarget(
   publicKey: string,
 ): RemoteHostDirectoryEntry {
   return {
+    ...keylessDirectoryPq,
     hostId: OWNER_IDENTITY_HOST_ID,
     label: OWNER_IDENTITY_HOST_ID,
     kind: "remote",

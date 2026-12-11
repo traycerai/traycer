@@ -9,6 +9,7 @@ import {
 import type { TimerHandle } from "../host-transport/timer-handle";
 import type { Disposable } from "../platform/uri-callback";
 import type { HostDirectoryEntry } from "./host-directory";
+import { admittedHostKeyIdentity } from "./host-key-pin";
 import {
   hostUnavailability,
   isRelayFuseRecoveryCandidate,
@@ -517,7 +518,7 @@ export function hostDirectoryEntryEquals(
     // some consumer named and expires a linger after the last holder lets go.
     // A host with a populated cache and nobody holding it is exactly the case
     // this module cannot see.
-    remotePublicKeyOf(a) === remotePublicKeyOf(b) &&
+    remoteKeyIdentityOf(a) === remoteKeyIdentityOf(b) &&
     hostOwnerKeyOf(a) === hostOwnerKeyOf(b) &&
     remoteAppVersionOf(a) === remoteAppVersionOf(b) &&
     remoteUpdateStateOf(a) === remoteUpdateStateOf(b) &&
@@ -550,8 +551,10 @@ function hostOwnerKeyOf(entry: HostDirectoryEntry): string | null {
   ]);
 }
 
-function remotePublicKeyOf(entry: HostDirectoryEntry): string | null {
-  return isRemoteHostDirectoryEntry(entry) ? entry.publicKey : null;
+function remoteKeyIdentityOf(entry: HostDirectoryEntry): string | null {
+  return isRemoteHostDirectoryEntry(entry)
+    ? admittedHostKeyIdentity(entry.hostId, entry.publicKey, entry.pqPublicKey)
+    : null;
 }
 
 function sandboxStateKeyOf(entry: HostDirectoryEntry): string | null {

@@ -5,6 +5,8 @@ import { describeLogError, log } from "../app/logger";
 import { createJsonFileStore } from "../app/json-file-store";
 import {
   installHostKeyPinStore,
+  canonicalHostStaticKey,
+  sameHostStaticKey,
   type HostKeyPinMismatchError,
   type HostKeyPinStore,
 } from "@traycer-clients/shared/host-client/host-key-pin";
@@ -15,12 +17,10 @@ import type { HostKeyPinMismatch } from "../../ipc-contracts/platform-types";
  * (browser-security-hardening H11); the rule itself lives in
  * `@traycer-clients/shared/host-client/host-key-pin`.
  *
- * A plain `{hostId: publicKey}` file beside the other desktop stores, and
- * deliberately nothing more: a public key is not a secret, so this file is
- * integrity-relevant only - which is exactly why the recovery is "delete the
- * line" rather than a UI. Installing it here also covers the renderer, whose
- * host list is this process's `fetchRegisteredHostsViaHttp` answer relayed
- * over IPC.
+ * The file stores the static pin and, when known, the post-quantum pin beside
+ * the other desktop stores. These public keys are integrity-relevant rather
+ * than secret. Main admits its registry rows before relaying them over IPC;
+ * renderers also hold admitted keys in their own process memory.
  */
 
 const STORE_FILE_NAME = "host-key-pins.json";
@@ -43,16 +43,23 @@ export function setHostKeyPinMismatchEmitter(
 }
 
 const payloadSchema = z.object({
-  pins: z.record(z.string(), z.string()).catch({}),
+  pins: z.record(z.string(), z.string()).default({}),
+  pqPins: z
+    .record(
+      z.string(),
+      z.object({ publicKey: z.string(), pqPublicKey: z.string() }),
+    )
+    .nullable()
+    .default({})
+    .catch(null),
 });
 
 type Payload = z.infer<typeof payloadSchema>;
 
-const FALLBACK: Payload = { pins: {} };
+const FALLBACK: Payload = { pins: {}, pqPins: {} };
 
 function parsePayload(value: unknown): Payload {
-  const parsed = payloadSchema.safeParse(value);
-  return parsed.success ? parsed.data : FALLBACK;
+  return payloadSchema.parse(value);
 }
 
 export function installDesktopHostKeyPins(): void {
@@ -62,50 +69,147 @@ export function installDesktopHostKeyPins(): void {
   // flight at once (the renderer's directory poll and main's own jar-stream
   // resolve), and memoising the settled value let both start a load, both see
   // an empty map, and the second's write clobber the first's first-sight pin.
-  let pins: Promise<Record<string, string>> | null = null;
-
-  const loaded = (): Promise<Record<string, string>> => {
-    pins ??= file.load().then((payload) => ({ ...payload.pins }));
+  let pins: Promise<Payload> | null = null;
+  const pendingStaticPins = new Map<string, Promise<string>>();
+  let writes: Promise<void> = Promise.resolve();
+  let pendingWrites = 0;
+  let writeEpoch = 0;
+  const serialize = <T>(action: () => Promise<T>): Promise<T> => {
+    pendingWrites += 1;
+    writeEpoch += 1;
+    const result = writes.then(action);
+    writes = result.then(
+      () => {
+        pendingWrites -= 1;
+      },
+      () => {
+        pendingWrites -= 1;
+      },
+    );
+    return result;
+  };
+  const loaded = (): Promise<Payload> => {
+    pins ??= file
+      .load()
+      .then((payload) => ({
+        pins: { ...payload.pins },
+        pqPins: payload.pqPins === null ? null : { ...payload.pqPins },
+      }))
+      .catch((error: unknown) => {
+        pins = null;
+        throw error;
+      });
     return pins;
   };
 
   const store: HostKeyPinStore = {
     async read(hostId) {
-      return (await loaded())[hostId] ?? null;
+      const current = await loaded();
+      const pending = pendingStaticPins.get(hostId);
+      if (pending !== undefined) await pending.catch(() => undefined);
+      return current.pins[hostId] ?? null;
+    },
+    async readPq(hostId, publicKey) {
+      const readEpoch = writeEpoch;
+      if (pendingWrites > 0) throw new Error("host key persistence pending");
+      const current = await file.loadStrict();
+      if (pendingWrites > 0 || writeEpoch !== readEpoch)
+        throw new Error("host key persistence changed during read");
+      if (current.pqPins === null)
+        throw new Error("remembered host keys are invalid");
+      const entry = current.pqPins[hostId];
+      if (
+        entry === undefined ||
+        !sameHostStaticKey(hostId, entry.publicKey, publicKey)
+      )
+        return null;
+      // Do not wait for an in-flight write on a dial. A transient read
+      // failure lets the caller use its offered K and retry the comparison.
+      await file.syncPendingStrict();
+      const confirmed = await file.loadStrict();
+      if (pendingWrites > 0 || writeEpoch !== readEpoch)
+        throw new Error("host key persistence changed during read");
+      if (confirmed.pqPins === null)
+        throw new Error("remembered host keys are invalid");
+      const durable = confirmed.pqPins[hostId];
+      return durable !== undefined &&
+        sameHostStaticKey(hostId, durable.publicKey, publicKey)
+        ? durable.pqPublicKey
+        : null;
     },
     async pin(hostId, publicKey) {
       const current = await loaded();
-      // The whole read-and-first-write is SYNCHRONOUS from here to the
-      // `saveStrict` below, which is what makes first sight atomic: the map is
-      // the source of truth, every concurrent pin awaits the same memoised
-      // load, and the loser therefore resumes after the winner has already
-      // written its key into the map. Answering with the incumbent rather than
-      // overwriting it is what turns the enrolment race into a refusal.
-      const incumbent = current[hostId];
-      if (incumbent !== undefined) return incumbent;
-      // Mutated BEFORE the write and rolled back after a failed one, rather
-      // than snapshotted: the map is shared by every in-flight pin, and a
-      // snapshot taken here would drop a concurrent first-sight pin that
-      // landed in the map after it (R3-9).
-      current[hostId] = publicKey;
-      try {
-        // `saveStrict`, not `save`: `save` swallows a persist failure, so a
-        // read-only userData or an ENOSPC would log a pin nothing wrote and
-        // never reach `onPinWriteFailed`. A first-sight pin is the whole of
-        // this store's TOFU protection - a write that did not land has to be
-        // reported.
-        await file.saveStrict({ pins: current });
-      } catch (cause) {
-        // Undo the memory half too, or the failed pin reads as pinned for the
-        // rest of the process and blocks the retry the next registry read
-        // would perform - while disappearing at the next restart.
-        delete current[hostId];
-        throw cause;
-      }
-      log.info("[host-key-pin] pinned a host's static key on first sight", {
-        hostId,
+      const pending = pendingStaticPins.get(hostId);
+      if (pending !== undefined) return pending;
+      const write = serialize(async (): Promise<string> => {
+        // Do not save a fallback-empty load over an unreadable file. The
+        // classical read still has its historical fallback behavior.
+        const loadedDisk = await file.loadStrict();
+        const disk = {
+          pins: { ...loadedDisk.pins },
+          pqPins: loadedDisk.pqPins === null ? null : { ...loadedDisk.pqPins },
+        };
+        const incumbent = disk.pins[hostId];
+        if (incumbent !== undefined) {
+          // An earlier rename may still owe a directory sync after a failed
+          // strict save. Equivalent durable content does not get rewritten.
+          await file.syncPendingStrict();
+          current.pins[hostId] = incumbent;
+          return incumbent;
+        }
+        if (disk.pqPins === null)
+          throw new Error("remembered host keys are invalid");
+        delete disk.pqPins[hostId];
+        const canonical = canonicalHostStaticKey(publicKey);
+        disk.pins[hostId] = canonical;
+        await file.saveStrict(disk);
+        Object.assign(current.pins, disk.pins);
+        current.pqPins = disk.pqPins;
+        log.info("[host-key-pin] pinned a host key on first sight", { hostId });
+        return canonical;
       });
-      return publicKey;
+      pendingStaticPins.set(hostId, write);
+      try {
+        return await write;
+      } finally {
+        if (pendingStaticPins.get(hostId) === write)
+          pendingStaticPins.delete(hostId);
+      }
+    },
+    async pinPq(hostId, publicKey, pqPublicKey) {
+      const current = await loaded();
+      return serialize(async () => {
+        const loadedDisk = await file.loadStrict();
+        const disk = {
+          pins: { ...loadedDisk.pins },
+          pqPins: loadedDisk.pqPins === null ? null : { ...loadedDisk.pqPins },
+        };
+        const pinnedStatic = disk.pins[hostId];
+        if (
+          pinnedStatic === undefined ||
+          !sameHostStaticKey(hostId, pinnedStatic, publicKey)
+        )
+          throw new Error("static host key is not pinned");
+        if (disk.pqPins === null)
+          throw new Error("remembered host keys are invalid");
+        const incumbent = disk.pqPins[hostId];
+        if (
+          incumbent !== undefined &&
+          sameHostStaticKey(hostId, incumbent.publicKey, publicKey)
+        ) {
+          await file.syncPendingStrict();
+          return incumbent.pqPublicKey;
+        }
+        disk.pqPins[hostId] = {
+          publicKey: canonicalHostStaticKey(publicKey),
+          pqPublicKey,
+        };
+        await file.saveStrict(disk);
+        Object.assign(current.pins, disk.pins);
+        current.pqPins = disk.pqPins;
+        log.info("[host-key-pin] pinned a host key on first sight", { hostId });
+        return pqPublicKey;
+      });
     },
     describeLocation() {
       return filePath;
@@ -115,11 +219,7 @@ export function installDesktopHostKeyPins(): void {
   installHostKeyPinStore({
     store,
     onPinWriteFailed: (hostId: string, cause: unknown) => {
-      // The host is admitted anyway - nothing is pinned, so nothing disagrees -
-      // and the next registry read tries the write again. What it costs until
-      // then is TOFU protection for this host, which is why it is a warning
-      // rather than a debug line.
-      log.warn("[host-key-pin] could not write a first-sight pin", {
+      log.warn("[host-key-pin] could not access remembered keys", {
         hostId,
         error: describeLogError(cause),
       });
@@ -128,7 +228,7 @@ export function installDesktopHostKeyPins(): void {
       // The log is the record; the fan-out is the surfacing. There is no
       // un-pin affordance to point at, so both carry the file path and the two
       // keys - see `HostKeyPinMismatchError`.
-      log.error("[host-key-pin] refusing a host whose static key changed", {
+      log.error("[host-key-pin] refusing a host whose key changed", {
         hostId: error.hostId,
         pinnedKey: error.pinnedKey,
         offeredKey: error.offeredKey,

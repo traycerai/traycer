@@ -18,7 +18,11 @@ export interface AgentMessageSenderDisplay {
 export interface FormatAgentMessageInput {
   readonly receiverChannel: AgentMessageReceiverChannel;
   readonly sender: AgentMessageSenderDisplay;
-  readonly reply: AgentMessageReply;
+  /**
+   * `null`: no reply line at all, for a host message whose body says what to
+   * do next, where "No reply is required." would read as "do nothing".
+   */
+  readonly reply: AgentMessageReply | null;
   readonly body: string;
 }
 
@@ -49,12 +53,14 @@ export function formatAgentMessage(input: FormatAgentMessageInput): string {
 function formatToolAddressedAgentMessage(
   input: FormatAgentMessageInput,
 ): string {
+  const header = `[traycer:agent-message] from ${formatAgentMessageSenderLabel(input.sender)}`;
+  if (input.reply === null) return `${header}\n\n${input.body}`;
   const replyLine = input.reply.expectsReply
     ? `[traycer:agent-message] A reply is expected. Use the traycer_send_message tool to reply with responseId="${input.reply.responseId}".
 [traycer:agent-message] The responseId names this sender's thread, not this single message: follow-up messages may arrive with the same responseId, and one reply with it answers everything on the thread. Only a reply carrying the responseId completes the request — a fresh message does not.`
     : "[traycer:agent-message] No reply is required.";
 
-  return `[traycer:agent-message] from ${formatAgentMessageSenderLabel(input.sender)}
+  return `${header}
 ${replyLine}
 
 ${input.body}`;

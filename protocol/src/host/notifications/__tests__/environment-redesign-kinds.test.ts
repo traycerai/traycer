@@ -157,8 +157,9 @@ describe("visibility of the five environments-redesign kinds", () => {
         );
       }
       // `notification.hooks.removed` is origin-store only from list @2.5 /
-      // feed @1.7, and `feedback.drafted` arrives at list @2.6 / feed @1.8 /
-      // cloudFeed @1.7. Retirement notices (@1.8) and collaboration notices
+      // feed @1.7, `feedback.drafted` arrives at list @2.6 / feed @1.8 /
+      // cloudFeed @1.7, and `request.opened` at list @2.7 / feed @1.11 /
+      // cloudFeed @1.10. Retirement notices (@1.8) and collaboration notices
       // (@1.9) are cloud-only, so these older cloud buckets and every local
       // read still hide them.
       expect(
@@ -166,7 +167,8 @@ describe("visibility of the five environments-redesign kinds", () => {
           (kind) =>
             !RETIRED_HOST_NOTIFICATION_KINDS.includes(kind) &&
             kind !== "notification.hooks.removed" &&
-            kind !== "feedback.drafted",
+            kind !== "feedback.drafted" &&
+            kind !== "request.opened",
         ),
       ).toEqual([
         "access.readonly.retired",

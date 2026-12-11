@@ -11,11 +11,17 @@ import {
   INDIVIDUAL_APPROVAL_MARKER,
   individualApprovalCountLine,
 } from "@/components/chat/segments/approval-card-disclosure";
+import {
+  fileEditApprovalHeading,
+  fileEditBadgeLabel,
+} from "@/components/chat/segments/approval-text";
+import { bareToolName } from "@traycer/protocol/host/agent/gui/activity-step-label";
 import { ApprovalDisplayFacts } from "@/components/chat/segments/composer-slot-approval-queue";
 import {
   approvalNeedsIndividualDecision,
   bulkApprovableFileEditApprovals,
 } from "@/components/epic-canvas/renderers/chat-approval-visibility";
+import { COURIER_BOT_BUBBLE } from "@/components/courier/courier-cards";
 import { cn } from "@/lib/utils";
 
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -44,7 +50,9 @@ export function ComposerSlotFileEditApprovalQueue(
   const individualCount = count - bulkApprovable.length;
   return (
     <div
-      className="flex flex-col gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2.5 text-ui-sm"
+      // A request the agent is blocked on is a bot bubble, as every request
+      // is (`RequestShell`).
+      className={cn("flex flex-col gap-2 text-ui-sm", COURIER_BOT_BUBBLE)}
       data-testid="file-edit-approval-prompt"
     >
       <div className="flex flex-wrap items-center gap-2">
@@ -147,10 +155,6 @@ function FileEditApprovalRow(props: FileEditApprovalRowProps) {
     props.highlightGeneration,
     rowRef,
   );
-  const headline =
-    props.approval.description.length > 0
-      ? props.approval.description
-      : props.approval.toolName;
   return (
     <div
       ref={rowRef}
@@ -164,49 +168,17 @@ function FileEditApprovalRow(props: FileEditApprovalRowProps) {
           : undefined
       }
       className={cn(
-        "flex min-w-0 flex-col gap-1.5 rounded-md py-2 first:pt-0 last:pb-0 transition-[background-color,box-shadow] duration-300",
+        "flex min-w-0 flex-col gap-1.5 rounded-sm py-2 first:pt-0 last:pb-0 transition-[background-color,box-shadow] duration-300",
         props.navigationHighlighted && PENDING_CARD_HIGHLIGHT_CLASSNAME,
       )}
     >
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="font-mono text-code-sm text-foreground/80">
-          {props.approval.toolName}
-        </span>
-        <Badge
-          variant="outline"
-          className={cn(
-            "h-4",
-            operationBadgeClassName(props.approval.operation),
-          )}
-          size="sm"
-        >
-          {operationLabel(props.approval.operation)}
-        </Badge>
-      </div>
-      <p className="m-0 text-foreground/85">{headline}</p>
-      {props.approval.paths.length > 0 ? (
-        <ul className="m-0 flex min-w-0 flex-col gap-1 p-0">
-          {props.approval.paths.map((filePath) => (
-            <TooltipWrapper
-              key={filePath}
-              label={filePath}
-              side="top"
-              sideOffset={undefined}
-              align={undefined}
-            >
-              <li className="min-w-0 truncate rounded-sm bg-canvas/70 px-2 py-1 font-mono text-code-sm text-canvas-foreground/80">
-                {filePath}
-              </li>
-            </TooltipWrapper>
-          ))}
-        </ul>
-      ) : (
-        <p className="m-0 text-muted-foreground">No file paths reported.</p>
-      )}
-      {props.approval.displayFacts !== undefined &&
-      props.approval.displayFacts.length > 0 ? (
-        <ApprovalDisplayFacts facts={props.approval.displayFacts} />
-      ) : null}
+      <FileEditApprovalDetails
+        toolName={props.approval.toolName}
+        operation={props.approval.operation}
+        headline={fileEditApprovalHeading(props.approval)}
+        paths={props.approval.paths}
+        displayFacts={props.approval.displayFacts ?? []}
+      />
       {props.leftOutOfApproveAll ? (
         <p
           className="m-0 text-ui-xs text-muted-foreground"
@@ -245,17 +217,67 @@ function FileEditApprovalRow(props: FileEditApprovalRowProps) {
   );
 }
 
-function operationLabel(
-  operation: ChatFileEditApprovalState["operation"],
-): string {
-  if (operation === "create") return "Create";
-  if (operation === "delete") return "Delete";
-  return "Edit";
+/**
+ * A file-edit approval's body: the tool and the operation, the heading when
+ * the caller does not title it, the paths and the card's facts. The blocking
+ * queue row and the permission request card both draw it.
+ */
+export function FileEditApprovalDetails(props: {
+  readonly toolName: string | null;
+  readonly operation: string;
+  readonly headline: string | null;
+  readonly paths: ReadonlyArray<string>;
+  readonly displayFacts: NonNullable<ChatFileEditApprovalState["displayFacts"]>;
+}) {
+  const toolName =
+    props.toolName === null ? null : bareToolName(props.toolName);
+  const badge = fileEditBadgeLabel(props.operation, toolName);
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2">
+        {toolName === null || badge === toolName ? null : (
+          <span className="font-mono text-code-sm text-foreground/80">
+            {toolName}
+          </span>
+        )}
+        <Badge
+          variant="outline"
+          className={cn("h-4", operationBadgeClassName(props.operation))}
+          size="sm"
+        >
+          {badge}
+        </Badge>
+      </div>
+      {props.headline === null ? null : (
+        <p className="m-0 text-foreground/85">{props.headline}</p>
+      )}
+      {props.paths.length > 0 ? (
+        <ul className="m-0 flex min-w-0 flex-col gap-1 p-0">
+          {props.paths.map((filePath) => (
+            <TooltipWrapper
+              key={filePath}
+              label={filePath}
+              side="top"
+              sideOffset={undefined}
+              align={undefined}
+            >
+              <li className="min-w-0 truncate rounded-sm bg-canvas/70 px-2 py-1 font-mono text-code-sm text-canvas-foreground/80">
+                {filePath}
+              </li>
+            </TooltipWrapper>
+          ))}
+        </ul>
+      ) : (
+        <p className="m-0 text-muted-foreground">No file paths reported.</p>
+      )}
+      {props.displayFacts.length > 0 ? (
+        <ApprovalDisplayFacts facts={props.displayFacts} />
+      ) : null}
+    </>
+  );
 }
 
-function operationBadgeClassName(
-  operation: ChatFileEditApprovalState["operation"],
-): string {
+function operationBadgeClassName(operation: string): string {
   if (operation === "create") {
     return "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300";
   }

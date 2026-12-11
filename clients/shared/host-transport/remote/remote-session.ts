@@ -25,6 +25,7 @@ import type {
   AttachGrant,
   AttachGrantAttempt,
   AttachGrantProvision,
+  AttachGrantWithheld,
   AttemptGrantProvider,
 } from "@traycer/protocol/host-transport/remote/grant";
 import { readDoorReason } from "@traycer/protocol/framework/door-reason";
@@ -384,7 +385,7 @@ export interface DialSequence {
 export type SignInBudgetedGrantProvider = (
   sequence: DialSequence,
   attempt: AttachGrantAttempt,
-) => Promise<AttachGrantProvision>;
+) => Promise<AttachGrantProvision | AttachGrantWithheld>;
 
 type SignInRefreshOutcome = RevalidateOutcome | "adopted";
 

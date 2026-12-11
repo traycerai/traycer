@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
-import { vi } from "vitest";
+import { onTestFailed, vi } from "vitest";
 import { isCredentialsReserveComplete } from "../credentials-reserve";
 type LockMetadata = {
   readonly reason: string;
@@ -14,8 +14,7 @@ type ReserveReleaseWitness = {
 
 type ReserveCompleteWitness = {
   lockPath: string;
-  credentialsPath: string;
-  complete: () => Promise<void>;
+  recheck: () => Promise<void>;
 };
 
 type RetirementIoStep =
@@ -65,6 +64,8 @@ const retirementFault = vi.hoisted(() => ({
   uncodedFailure: null as "scan" | "stage" | null,
   reserveRelease: null as ReserveReleaseWitness | null,
   reserveComplete: null as ReserveCompleteWitness | null,
+  /** Unlinks of the awaited reserve's lock still to refuse, as Windows can. */
+  lockUnlinkRefusals: 0,
   temporaryLockMetadata: new Map<string, LockMetadata>(),
   lockOwnerMetadata: new Map<string, LockMetadata>(),
   reserveFillGate: null as {
@@ -131,7 +132,10 @@ export function gateCredentialsReserveFill(credentialsPath: string): {
   retirementFault.reserveFillGate = gate;
   return {
     waitForEntry: () =>
-      waitForReserveWitness(entered.promise, "credentials reserve fill"),
+      waitForReserveWitness(
+        entered.promise,
+        `the credentials reserve fill at ${credentialsPath}`,
+      ),
     release: () => release.resolve(),
     hasEntered: () => hasEntered,
     clear: () => {
@@ -141,25 +145,22 @@ export function gateCredentialsReserveFill(credentialsPath: string): {
   };
 }
 
-const RESERVE_WITNESS_TIMEOUT_MS = 3_000;
-
+// Bounded by the test's own timeout alone: a fill that is only slow is waited
+// for, and one that never arrives fails its test with the wait named.
 async function waitForReserveWitness(
   witness: Promise<void>,
   description: string,
 ): Promise<void> {
-  let timer: NodeJS.Timeout | null = null;
+  let waiting = true;
+  onTestFailed(({ task }) => {
+    if (!waiting) return;
+    for (const error of task.result?.errors ?? [])
+      error.message = `${error.message}\nStill waiting for ${description}.`;
+  });
   try {
-    await Promise.race([
-      witness,
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(
-          () => reject(new Error(`Timed out waiting for ${description}`)),
-          RESERVE_WITNESS_TIMEOUT_MS,
-        );
-      }),
-    ]);
+    await witness;
   } finally {
-    if (timer !== null) clearTimeout(timer);
+    waiting = false;
   }
 }
 
@@ -177,7 +178,7 @@ export async function awaitCredentialsLockRelease<T>(
     const result = await write();
     await waitForReserveWitness(
       released.promise,
-      "credentials reserve lock release",
+      `the credentials reserve to release the lock at ${paths.lockPath}`,
     );
     return result;
   } finally {
@@ -193,8 +194,7 @@ export async function awaitCredentialReserve<T>(
   const ready = Promise.withResolvers<void>();
   const registration: ReserveCompleteWitness = {
     lockPath: paths.lockPath,
-    credentialsPath: paths.credentialsPath,
-    complete: async () => {
+    recheck: async () => {
       if (await isCredentialsReserveComplete(paths.credentialsPath))
         ready.resolve();
     },
@@ -202,7 +202,12 @@ export async function awaitCredentialReserve<T>(
   retirementFault.reserveComplete = registration;
   try {
     const result = await write();
-    await waitForReserveWitness(ready.promise, "complete credentials reserve");
+    // A reserve left whole takes no lock again, so no later release would look.
+    await registration.recheck();
+    await waitForReserveWitness(
+      ready.promise,
+      `the complete credentials reserve at ${paths.credentialsPath}`,
+    );
     return result;
   } finally {
     if (retirementFault.reserveComplete === registration)
@@ -366,19 +371,35 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         pathString === configuredComplete.lockPath
           ? configuredComplete
           : null;
-      await actual.unlink(path);
-      if (
-        ownerNonceAtUnlink !== undefined &&
-        retirementFault.lockOwnerMetadata.get(pathString)?.acquisitionNonce ===
-          ownerNonceAtUnlink
-      )
-        retirementFault.lockOwnerMetadata.delete(pathString);
-      if (String(path) === `${retirementFault.credentialsPath}.quarantine.json`)
-        retirementFault.onQuarantineUnlinked?.();
-      if (String(path).startsWith(retirementFault.metaPath + ".retirement-"))
-        retirementFault.abandonedStage = true;
-      reserveRelease?.released();
-      if (reserveComplete !== null) await reserveComplete.complete();
+      try {
+        if (
+          reserveComplete !== null &&
+          retirementFault.lockUnlinkRefusals > 0
+        ) {
+          retirementFault.lockUnlinkRefusals -= 1;
+          throw Object.assign(new Error("lock unlink refused"), {
+            code: "EPERM",
+          });
+        }
+        await actual.unlink(path);
+        if (
+          ownerNonceAtUnlink !== undefined &&
+          retirementFault.lockOwnerMetadata.get(pathString)
+            ?.acquisitionNonce === ownerNonceAtUnlink
+        )
+          retirementFault.lockOwnerMetadata.delete(pathString);
+        if (
+          String(path) === `${retirementFault.credentialsPath}.quarantine.json`
+        )
+          retirementFault.onQuarantineUnlinked?.();
+        if (String(path).startsWith(retirementFault.metaPath + ".retirement-"))
+          retirementFault.abandonedStage = true;
+        reserveRelease?.released();
+      } finally {
+        // A refused unlink ends a fill as surely as one that lands, and its
+        // holder may never unlink again.
+        if (reserveComplete !== null) await reserveComplete.recheck();
+      }
     }),
     writeFile: vi.fn(async (...args: Parameters<typeof actual.writeFile>) => {
       await actual.writeFile(...args);

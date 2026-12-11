@@ -59,13 +59,14 @@ function retiredIds(): readonly string[] {
 
 export function recordDesktopLandingDraftRetirement(
   draftId: string,
-  hostId: string | null,
+  host: string | { readonly hostId: string; readonly retract: true } | null,
   hostDeleted: boolean,
 ): boolean {
   const accountId = currentDraftBlobOwnerId();
+  const target = typeof host === "string" ? { hostId: host } : host;
   return retireDesktopLandingDraft(
     draftId,
-    hostId !== null && accountId !== null ? { hostId, accountId } : null,
+    target !== null && accountId !== null ? { ...target, accountId } : null,
     hostDeleted,
   );
 }

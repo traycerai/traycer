@@ -59,18 +59,13 @@ describe("autoJudgeTierLine", () => {
     expect(autoJudgeTierLine("hard")).toBe("Always sent to you.");
   });
 
-  it("returns the policy-tier sentence", () => {
-    expect(autoJudgeTierLine("policy")).toBe(
-      "Sent to you by one of your rules.",
-    );
-  });
-
   it("returns the unsure-tier sentence", () => {
     expect(autoJudgeTierLine("unsure")).toBe("The judge wasn't sure.");
   });
 
-  it("returns null for a null tier", () => {
+  it("returns null for a null tier and for the policy tier, whose chip says it", () => {
     expect(autoJudgeTierLine(null)).toBeNull();
+    expect(autoJudgeTierLine("policy")).toBeNull();
   });
 });
 

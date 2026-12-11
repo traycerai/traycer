@@ -580,7 +580,9 @@ describe("ChatTimeline", () => {
     expect(listElement.className).toContain("overflow-y-auto");
     expect(listElement.className).toContain("overflow-x-hidden");
     expect(listElement.className).toContain("overscroll-y-contain");
-    expect(listElement.className).not.toContain("scrollbar-gutter");
+    // The thin gutter is always reserved, as the lower surfaces overlay
+    // reserves it, so the transcript's column is the message box's.
+    expect(listElement.className).toContain("[scrollbar-gutter:stable]");
     expect(listElement.className).not.toContain("scrollbar-native-thin");
     // showsVerticalScrollIndicator stays on; LegendList only adds this class
     // when the indicator is suppressed.

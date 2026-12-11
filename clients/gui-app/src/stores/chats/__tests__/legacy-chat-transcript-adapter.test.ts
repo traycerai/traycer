@@ -106,6 +106,7 @@ function legacyFrame(chatId: string): LegacyChatSnapshotFrame {
       activeTurn: null,
       pendingApprovals: [],
       pendingInterviews: [],
+      pendingRequests: [],
       worktreeBinding: null,
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],

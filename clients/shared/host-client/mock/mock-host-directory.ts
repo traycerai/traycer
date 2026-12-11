@@ -14,7 +14,10 @@ export const mockLocalHostEntry: HostDirectoryEntry = {
   transportDialability: "dialable",
 };
 
-export const mockRemoteHostEntry: HostDirectoryEntry = {
+export const mockRemoteHostEntry: HostDirectoryEntry & {
+  readonly pqPublicKey: null;
+} = {
+  pqPublicKey: null,
   hostId: "mock-remote",
   label: "Mock Remote Host",
   kind: "remote",

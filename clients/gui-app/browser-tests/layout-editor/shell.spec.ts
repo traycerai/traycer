@@ -2185,7 +2185,7 @@ async function assertGroupIconAndKeys(page: Page): Promise<void> {
       },
     )
     .toEqual({ selected: "1", pressed: "true" });
-  // The ring lands on the group icon: `railAgents`, its top member. Where it
+  // The ring lands on the group icon: `railBots`, its top member. Where it
   // is clamped inside the window is `selection-ring.test.ts`'s (`insideWindow`).
   await waitUntil(
     page,
@@ -2197,7 +2197,7 @@ async function assertGroupIconAndKeys(page: Page): Promise<void> {
     readonly region: Box;
   } | null>(`(() => {
     const ring = document.querySelector("[data-layout-selection-ring]");
-    const node = document.querySelector('[data-layout-region="railAgents"]');
+    const node = document.querySelector('[data-layout-region="railBots"]');
     if (ring === null || node === null) return null;
     const a = ring.getBoundingClientRect();
     const b = node.getBoundingClientRect();

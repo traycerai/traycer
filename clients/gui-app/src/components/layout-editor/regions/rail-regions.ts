@@ -22,8 +22,8 @@ import type { RailRegionId } from "@/lib/layout/region-id";
 import { alwaysAvailable } from "@/lib/settings/settings-availability";
 
 /**
- * The sidebar rail's ten regions, which are ten because each icon is
- * hoverable, selectable and separately shown or hidden.
+ * The sidebar rail's regions, one per panel because each icon is hoverable,
+ * selectable and separately shown or hidden.
  *
  * Everything they say identically is said once in {@link railRegionBase}, and
  * their name and icon come from `LEFT_PANEL_DEFINITIONS` rather than from a
@@ -62,9 +62,28 @@ function railRegionBase<K extends RailRegionId>(
   };
 }
 
+export const RAIL_BOTS_REGION: LayoutRegion<"railBots"> = {
+  id: "railBots",
+  ...railRegionBase("railBots", ["bots", "assistants", "teammates"], null),
+};
+
 export const RAIL_AGENTS_REGION: LayoutRegion<"railAgents"> = {
   id: "railAgents",
   ...railRegionBase("railAgents", ["chats", "conversations", "agents"], null),
+};
+
+export const RAIL_THREADS_REGION: LayoutRegion<"railThreads"> = {
+  id: "railThreads",
+  ...railRegionBase(
+    "railThreads",
+    ["threads", "messages", "discussions"],
+    null,
+  ),
+};
+
+export const RAIL_SKILLS_REGION: LayoutRegion<"railSkills"> = {
+  id: "railSkills",
+  ...railRegionBase("railSkills", ["skills", "abilities", "playbooks"], null),
 };
 
 export const RAIL_TERMINALS_REGION: LayoutRegion<"railTerminals"> = {

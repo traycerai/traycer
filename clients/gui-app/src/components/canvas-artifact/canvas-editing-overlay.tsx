@@ -1,5 +1,9 @@
 import { CanvasCommentAction } from "./canvas-comments";
-import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
+import {
+  type AnchoredDraftOwner,
+  ownsAnchoredDraft,
+  useAnchoredDraftStore,
+} from "@/stores/comments/anchored-draft-store";
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import type { CanvasAnnotationScope } from "./canvas-annotation-action";
 import type {
@@ -154,20 +158,21 @@ function boardSelection(
     ? state.selection
     : null;
 }
-export function CanvasEditingOverlay(props: {
-  readonly scope: CanvasAnnotationScope;
-  readonly tileId: string;
-  readonly boardPath: string;
-  readonly registry: CanvasFrameRegistry;
-  /** See `CanvasSelectionOverlay`'s `pointerInPage`. */
-  readonly pointerInPage: boolean;
-  readonly onPick: (
-    path: string,
-    point: { x: number; y: number; additive?: boolean },
-  ) => void;
-  readonly onRetire: (path: string) => void;
-  readonly onEscape: () => void;
-}) {
+export function CanvasEditingOverlay(
+  props: AnchoredDraftOwner & {
+    readonly scope: CanvasAnnotationScope;
+    readonly boardPath: string;
+    readonly registry: CanvasFrameRegistry;
+    /** See `CanvasSelectionOverlay`'s `pointerInPage`. */
+    readonly pointerInPage: boolean;
+    readonly onPick: (
+      path: string,
+      point: { x: number; y: number; additive?: boolean },
+    ) => void;
+    readonly onRetire: (path: string) => void;
+    readonly onEscape: () => void;
+  },
+) {
   useSyncExternalStore(props.registry.subscribe, props.registry.getSnapshot);
   const selection = useCanvasSelectionStore((state) =>
     boardSelection(state, props.scope.artifactId, props.boardPath),
@@ -188,8 +193,8 @@ export function CanvasEditingOverlay(props: {
   // The bar is painted invisible rather than unmounted, so its send keeps
   // which chat it attached to, and it shows again when the box closes, since
   // the element is still selected.
-  const draftOpen = useAnchoredDraftStore(
-    (state) => state.byEpicId[props.scope.epicId]?.tileId === props.tileId,
+  const draftOpen = useAnchoredDraftStore((state) =>
+    ownsAnchoredDraft(state.byEpicId[props.scope.epicId], props),
   );
   const entry = props.registry.get(props.boardPath);
   const request = currentRetype(selection, entry, generation, dismissed);
@@ -245,6 +250,7 @@ export function CanvasEditingOverlay(props: {
           <CanvasCommentAction
             scope={props.scope}
             tileId={props.tileId}
+            commentCardId={props.commentCardId}
             selection={selection}
             registry={props.registry}
           />

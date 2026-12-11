@@ -61,6 +61,23 @@ describe("the closed-chat skeleton cache", () => {
     expect(cached?.readEntries()).toEqual(skeleton.slice(0, 2 * BLOCK));
   });
 
+  it("keeps a reaction row's flag through the cache, so the claim rebuilds from what it reads back", () => {
+    const skeleton = entries(BLOCK, "a").map((value, ordinal) =>
+      ordinal === 5 ? { ...value, personReaction: true as const } : value,
+    );
+    rememberSkeletonForResume(key("a"), completeWindow(skeleton));
+    const cached = readSkeletonForResume(key("a"));
+
+    const read = cached?.readEntries();
+    expect(read).toEqual(skeleton);
+    expect(read?.[5]?.personReaction).toBe(true);
+    // The claim digests the flag: entries that lost it would rebuild another
+    // claim, and the cache would be dropped as stale.
+    expect(buildSkeletonResumeOffer(read ?? [], BLOCK)?.claim).toEqual(
+      cached?.claim,
+    );
+  });
+
   it("offers one chat's rows to that chat, user and host only", () => {
     rememberSkeletonForResume(key("a"), completeWindow(entries(BLOCK, "a")));
     expect(readSkeletonForResume(key("b"))).toBe(null);

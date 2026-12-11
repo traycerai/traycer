@@ -51,7 +51,7 @@ function lines(snapshot: LayoutSnapshot) {
 describe("a display change and a style change are two separate lines", () => {
   it("names each in the form's own words, and reverts only its own setting", () => {
     const snapshot = snapshotWithOverrides({
-      contextUsage: { style: "ring-only", shown: "hidden" },
+      contextUsage: { style: "text", shown: "hidden" },
     });
 
     const result = lines(snapshot);
@@ -67,8 +67,8 @@ describe("a display change and a style change are two separate lines", () => {
     expect(display.baseline).toBe("Default: Shown");
     expect(display.changes.map(changeKey)).toEqual(["shown"]);
 
-    expect(style.current).toBe("Ring only");
-    expect(style.baseline).toBe("Default: Text");
+    expect(style.current).toBe("Text");
+    expect(style.baseline).toBe("Default: Ring only");
     expect(style.changes.map(changeKey)).toEqual(["style"]);
   });
 });

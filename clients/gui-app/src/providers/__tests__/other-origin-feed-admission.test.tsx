@@ -90,6 +90,7 @@ function originEntry(hostId: string): RemoteHostDirectoryEntry {
     version: "2.0.0",
     transportDialability: "dialable",
     publicKey: `pk-${hostId}`,
+    pqPublicKey: null,
     relayFuseGrace: false,
     sandbox: null,
     owner: null,

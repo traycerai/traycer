@@ -396,9 +396,12 @@ describe("dragging in the sidebar rail", () => {
     dragBy(nodes[1], { clientY: 40 });
 
     expect(railOrder()).toEqual([
+      "bots",
       "chats",
-      "terminals",
       "artifacts",
+      "threads",
+      "skills",
+      "terminals",
       "browsers",
       "simulators",
       "git-diff",
@@ -439,12 +442,15 @@ describe("dragging in the sidebar rail", () => {
     expect(
       useLayoutStore.getState().arrangement.rail.map((entry) => entry.id),
     ).toEqual([
+      "railBots",
       "railTerminals",
       "stack:railTerminals+railBrowsers",
       "railBrowsers",
+      "railSkills",
       "railAgents",
       "stack:railAgents+railArtifacts",
       "railArtifacts",
+      "railThreads",
       "railSimulators",
       "railGitDiff",
       "railPullRequests",
@@ -472,9 +478,12 @@ describe("dragging in the sidebar rail", () => {
     dragBy(nodes[1], { clientY: 40 });
 
     expect(railOrder()).toEqual([
-      "chats",
+      "bots",
       "artifacts",
       railDividerId(1),
+      "chats",
+      "threads",
+      "skills",
       "terminals",
       "browsers",
       "simulators",

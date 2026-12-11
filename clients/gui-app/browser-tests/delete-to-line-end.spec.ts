@@ -20,6 +20,7 @@ declare global {
       focusShadowText: (textIndex: number, offset: number) => void;
       shadowHtml: () => string;
     };
+    __claimedKeydown: Promise<void> | undefined;
   }
 }
 
@@ -257,16 +258,22 @@ test("a field whose own keydown handler claimed the key is left untouched", asyn
     start: AFTER_TEST_ON_LINE_TWO,
     end: AFTER_TEST_ON_LINE_TWO,
   });
-  // The key has reached the field's handler once the page has seen the press.
-  const keydownSeen = page.evaluate(
-    () =>
-      new Promise<void>((resolve) =>
-        window.addEventListener("keydown", () => resolve(), { once: true }),
-      ),
-  );
+  // The listener is armed before the press, so the page having seen the
+  // keydown means the key has reached the field's handler.
+  await page.evaluate(() => {
+    window.__claimedKeydown = new Promise<void>((resolve) =>
+      window.addEventListener("keydown", () => resolve(), { once: true }),
+    );
+  });
 
   await pressCmdFnDelete(page);
-  await keydownSeen;
+  await page.evaluate(() => {
+    const keydownSeen = window.__claimedKeydown;
+    if (keydownSeen === undefined) {
+      throw new Error("the keydown listener was never installed");
+    }
+    return keydownSeen;
+  });
 
   await expect(page.locator("#claimed")).toHaveValue(THREE_LINES);
 });

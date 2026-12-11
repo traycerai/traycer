@@ -3,14 +3,12 @@ export interface ChatTileActivationQueryPolicyInput {
   readonly readOnlyNotice: string | null;
   readonly surfaceVisible: boolean;
   readonly surfaceFocused: boolean;
-  readonly tileActive: boolean;
   readonly hasWorktreeBinding: boolean;
 }
 
 export interface ChatTileActivationQueryPolicy {
   readonly refreshMissingWorktreePaths: boolean;
   readonly discoverActionSlashCommands: boolean;
-  readonly discoverCompactSlashCommands: boolean;
 }
 
 /**
@@ -26,6 +24,5 @@ export function chatTileActivationQueryPolicy(
     refreshMissingWorktreePaths:
       liveSurface && input.surfaceVisible && input.hasWorktreeBinding,
     discoverActionSlashCommands: liveSurface && input.surfaceFocused,
-    discoverCompactSlashCommands: liveSurface && input.tileActive,
   };
 }
