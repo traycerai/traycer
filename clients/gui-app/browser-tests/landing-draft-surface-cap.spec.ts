@@ -142,3 +142,110 @@ test.describe("phone", () => {
     await expectEditorScrollsWithin(page, PHONE_EDITOR_CAP_PX);
   });
 });
+
+// The bot's greeting card on the first screen: its choices end with "Something
+// else". On a phone the greeting takes every row above the composer, as it
+// does from md up, and the composer keeps its own height at the bottom.
+// Before, a phone gave the composer's row 1.4fr of the free height: the card
+// was cut after its first choice in a short inner scroll box while the space
+// under the composer stayed empty.
+const LAST_CHOICE = "Something else";
+const GREETING = "Hey Row, I'm new here";
+const SHOTS_DIR = process.env.MOBILE_S1_SHOTS_DIR;
+const SIDE = process.env.MOBILE_S1_SIDE ?? "after";
+
+interface Rect {
+  readonly top: number;
+  readonly bottom: number;
+  readonly height: number;
+}
+
+async function rectOfLocator(target: Locator): Promise<Rect> {
+  const box = await target.boundingBox();
+  if (box === null) throw new Error("the element has no box");
+  return { top: box.y, bottom: box.y + box.height, height: box.height };
+}
+
+function expectNear(actual: number, expected: number): void {
+  expect(Math.abs(actual - expected)).toBeLessThanOrEqual(2);
+}
+
+async function openGreeting(page: Page): Promise<void> {
+  await page.goto(fixture("landing-draft-surface-cap"));
+  await expect(page.locator(VISIBLE).getByText(LAST_CHOICE)).toBeAttached();
+  await expect(page.locator(EDITOR)).toBeVisible();
+  await nextFrames(page, 4);
+}
+
+async function shot(page: Page, name: string): Promise<void> {
+  if (SHOTS_DIR === undefined) return;
+  await page.screenshot({ path: `${SHOTS_DIR}/${name}.png` });
+}
+
+for (const width of [360, 390] as const) {
+  const height = width === 360 ? 640 : 844;
+  test.describe(`phone ${String(width)} wide`, () => {
+    test.use({
+      viewport: { width, height },
+      isMobile: true,
+      hasTouch: true,
+      deviceScaleFactor: 1,
+    });
+
+    test("the greeting card's last choice is reachable above the composer", async ({
+      page,
+    }) => {
+      await openGreeting(page);
+      await shot(page, `fix1-${SIDE}-${String(width)}`);
+      const choice = page.locator(VISIBLE).getByText(LAST_CHOICE);
+      // The card's question is in view at the start, on the short phone too:
+      // the old grid left it a sliver above the composer.
+      await expect(
+        page.locator(VISIBLE).getByText("What do you want done?"),
+      ).toBeInViewport({ ratio: 1 });
+      // 390x844 shows the whole card; 360x640 is short, and reaches the last
+      // choice by scrolling the card.
+      if (width === 360) await choice.scrollIntoViewIfNeeded();
+
+      await expect(choice).toBeInViewport({ ratio: 1 });
+      const composer = await rectOfLocator(page.locator(COMPOSER));
+      expect((await rectOfLocator(choice)).bottom).toBeLessThanOrEqual(
+        composer.top,
+      );
+    });
+
+    test("the composer sits at the bottom with no empty band under it", async ({
+      page,
+    }) => {
+      await openGreeting(page);
+
+      const composer = await readComposerBox(page);
+      // What is under the composer is its own picker row: well short of the
+      // 200-330px band the old grid left empty.
+      expect(height - composer.bottom).toBeLessThanOrEqual(100);
+    });
+  });
+}
+
+test.describe("desktop", () => {
+  test.use({ viewport: DESKTOP });
+
+  test("the greeting and the composer keep their places", async ({ page }) => {
+    await openGreeting(page);
+    const greeting = await rectOfLocator(
+      page.locator(VISIBLE).getByText(GREETING),
+    );
+    const choice = await rectOfLocator(
+      page.locator(VISIBLE).getByText(LAST_CHOICE),
+    );
+    const composer = await rectOfLocator(page.locator(COMPOSER));
+    // Measured at 1280x800 before the phone grid changed; the desktop rows
+    // did not.
+    expectNear(greeting.top, 133);
+    expectNear(greeting.height, 48);
+    expectNear(choice.top, 439);
+    expectNear(choice.bottom, 463);
+    expectNear(composer.top, 632);
+    expectNear(composer.bottom, 800);
+  });
+});

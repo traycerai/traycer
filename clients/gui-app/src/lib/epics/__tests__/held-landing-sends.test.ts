@@ -2501,21 +2501,22 @@ describe("a landing Send on the desktop", () => {
     let requester: HostRequester<HostRpcRegistry> | null = null;
     let binding: HostStreamClientBinding | null = null;
     const mocks = [
-      "@/hooks/host/use-composer-placement",
+      "@/hooks/host/use-composer-surface-host-pin",
+      "@/hooks/host/use-effective-host-id",
       "@/hooks/host/use-host-client-for-host-id",
       "@/hooks/host/use-host-stream-client-for",
       "@/hooks/host/use-host-supports-method",
       "@/hooks/host/use-reactive-host-readiness",
       "@/lib/host/stream-auth-revalidator",
     ];
-    vi.doMock("@/hooks/host/use-composer-placement", () => ({
-      useComposerPlacement: () => ({
-        target: {
-          resolvedHostId: requester === null ? null : HOST,
-          client: requester,
-          namedHostDead: false,
-        },
-      }),
+    vi.doMock("@/hooks/host/use-composer-surface-host-pin", () => ({
+      useComposerSurfaceHostPin: () => ({ honoredSelection: null }),
+    }));
+    vi.doMock("@/hooks/host/use-effective-host-id", async (importOriginal) => ({
+      ...(await importOriginal<
+        typeof import("@/hooks/host/use-effective-host-id")
+      >()),
+      useDerivedEffectiveHostId: () => (requester === null ? null : HOST),
     }));
     vi.doMock("@/hooks/host/use-host-client-for-host-id", () => ({
       useHostClientForHostId: () => requester,

@@ -58,7 +58,10 @@ const nestedFocusMock = vi.hoisted(() => ({
 vi.mock("@/hooks/epic/use-epic-nested-focus-navigation", () => ({
   useEpicNestedFocusNavigation: () => nestedFocusMock.navigate,
 }));
-vi.mock("@/hooks/agent/use-host-reachability", () => ({
+vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/agent/use-host-reachability")
+  >()),
   useHostReachability: () => ({
     status: "reachable",
     hostLabel: "Host A",
@@ -103,6 +106,8 @@ vi.mock("@/hooks/terminal/use-epic-terminal-authority", () => ({
     migrationPending: false,
     migrationError: null,
     retryMigration: () => undefined,
+    listReadFailure: null,
+    retryListRead: () => undefined,
     create: {},
     ensureRunning: {},
     rename: {},

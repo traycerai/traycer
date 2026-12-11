@@ -7,7 +7,10 @@ import {
   type HostRpcRegistry,
 } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
-import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
+import {
+  useDurableStreamTransportFactory,
+  useSharedSessionAttempt,
+} from "@/lib/host/use-durable-stream-transport";
 import {
   installEpicSessionControllerEnvironment,
   uninstallEpicSessionControllerEnvironment,
@@ -21,8 +24,8 @@ import "@/lib/epics/epic-parking-open-tabs";
 /**
  * Hands the epic session controller the things it needs from the app that
  * only React can reach: the durable transport opener (the runner host is
- * context-only), a requester for a named host off the app binding, and auth
- * revalidation.
+ * context-only), a requester for a named host off the app binding, auth
+ * revalidation, and a shared session's attach attempt.
  *
  * App-level on purpose, and NOT a provider callback: the controller acquires
  * sessions for tabs no surface is mounted for, so its environment has to
@@ -33,6 +36,7 @@ import "@/lib/epics/epic-parking-open-tabs";
  */
 export function EpicSessionControllerBridge(): ReactNode {
   const openTransport = useDurableStreamTransportFactory();
+  const attemptSharedSession = useSharedSessionAttempt();
   const runnerHost = useRunnerHostOrNull();
   const binding = useHostBinding();
   const authService = useAuthService();
@@ -59,8 +63,16 @@ export function EpicSessionControllerBridge(): ReactNode {
         void authService.revalidateCurrentContext();
       },
       queryClient,
+      attemptSharedSession,
     };
-  }, [authService, binding, openTransport, queryClient, runnerHost]);
+  }, [
+    attemptSharedSession,
+    authService,
+    binding,
+    openTransport,
+    queryClient,
+    runnerHost,
+  ]);
 
   // Counts installs so a deferred cleanup can tell "this environment was
   // torn down" from "this environment was re-installed after my cleanup ran".

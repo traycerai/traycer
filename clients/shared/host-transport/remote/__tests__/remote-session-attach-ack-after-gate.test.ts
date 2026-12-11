@@ -877,6 +877,7 @@ describe("RemoteSession attach-ack budget and the dial gate", () => {
       requestId: () => `gate-pool-req-${(nextRequestId += 1)}`,
       clientIdentity: TEST_CLIENT_IDENTITY,
       proactiveWakeEligible: true,
+      readsTaskUnavailable: true,
     });
     if (transport === null) {
       throw new Error("the pool transport did not build");

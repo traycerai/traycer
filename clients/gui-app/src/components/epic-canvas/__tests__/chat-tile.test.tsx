@@ -203,7 +203,6 @@ const poolComposerActionsTestState = vi.hoisted(() => {
       readonly teamId: string;
     }>,
     auth: {
-      sandboxControlUnavailableReason: () => null,
       environmentCloud: () => ({ onOriginSignIn: () => true }),
       fetchAuthenticatedUser: () => Promise.resolve(account.user),
       getTeamEnvironment:
@@ -1078,6 +1077,12 @@ vi.mock("@/hooks/host/use-effective-host-id", async (importOriginal) => {
         ? "host-test"
         : effectiveHostId;
     },
+    useDerivedEffectiveHostId: () => {
+      const effectiveHostId = actual.useEffectiveHostId();
+      return poolChatRoutingTestState.authority === null
+        ? "host-test"
+        : effectiveHostId;
+    },
   };
 });
 
@@ -1357,6 +1362,11 @@ import {
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import { scopedChatOpenId } from "@/stores/chats/open-store-scope";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
+import {
+  reportChatTileComposing,
+  useChatTileComposing,
+} from "@/components/chat/composer/composer-composition";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -1490,6 +1500,16 @@ import {
   createPublishedChatSessionHandle,
 } from "@/lib/chats/published-chat-session";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
+import {
+  publishTileSurfaceEnvironment,
+  resetTileSurfaceEnvironmentRegistryForTesting,
+} from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
+import { resetTileSurfaceMembershipForTesting } from "@/components/epic-canvas/surface-host/tile-surface-membership";
+import { resetTileSurfaceGeometryCoordinatorForTesting } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
+import { buildSyntheticTileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/__tests__/synthetic-tile-surface-fixture";
+import { useTabsStore } from "@/stores/tabs/store";
+import { pane as canvasPane } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 
 const EPIC_ID = "epic-chat-tile";
 const NEXT_CONVERSATION_TAB_ID = "chat-tile-next-conversation-tab";
@@ -1583,6 +1603,16 @@ function loseComputerAndMoveTaskToPool(
     expect(snapshot.servingPeer).toEqual({ kind: "pool" });
     chatHarness.callbacksAt(0).onConnectionStatus("closed", null, null, null);
   });
+}
+
+/** The chat's draft as plain text, so a doubled or partial word fails. */
+function chatDraftPlainText(): string {
+  const content =
+    useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+      ?.content;
+  return content === undefined
+    ? ""
+    : extractPlainTextFromComposerJSONContent(content);
 }
 
 let pendingTabShellMounts = 0;
@@ -3995,6 +4025,7 @@ describe("<ChatTile />", () => {
 
   afterEach(() => {
     cleanup();
+    reportChatTileComposing(CHAT_ARTIFACT.instanceId, false);
     dockChat.forced = false;
     // A task's top-level chat is a bot, drawn as a conversation unless this
     // device shows it in Detailed view. The cases about the full transcript
@@ -13291,6 +13322,312 @@ describe("<ChatTile />", () => {
     );
   });
 
+  it("keeps a composing word's message box out of an inert record when the hosted session turns read-only, until the word ends", async () => {
+    harness.install(seedDocWithChat, "editor");
+    chatHarness.install("owner", []);
+    cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
+    useComposerDraftStore.setState({ drafts: {} });
+    const instanceId = CHAT_ARTIFACT.instanceId;
+    onTestFinished(() => {
+      cleanup();
+      resetTileSurfaceMembershipForTesting();
+      resetTileSurfaceEnvironmentRegistryForTesting();
+      resetTileSurfaceGeometryCoordinatorForTesting();
+      useTabsStore.setState(useTabsStore.getInitialState(), true);
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    });
+    useEpicCanvasStore.setState({
+      tabsById: {
+        "tab-1": { tabId: "tab-1", epicId: EPIC_ID, name: "Epic" },
+      },
+      canvasByTabId: {
+        "tab-1": {
+          root: canvasPane("p1", [instanceId]),
+          activePaneId: "p1",
+          tilesByInstanceId: { [instanceId]: CHAT_ARTIFACT },
+          sizesByGroupId: {},
+        },
+      },
+      openTabOrder: ["tab-1"],
+      activeTabId: "tab-1",
+    });
+    useTabsStore.setState((state) => ({
+      ...state,
+      items: [
+        {
+          kind: "tab" as const,
+          id: "tab:epic:tab-1",
+          ref: { kind: "epic" as const, id: "tab-1" },
+        },
+      ],
+      activeItemId: "tab:epic:tab-1",
+      stripOrder: [{ kind: "epic" as const, id: "tab-1" }],
+    }));
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    render(
+      chatTileProviders(
+        queryClient,
+        <StableTileSurfaceHost
+          renderRecordBody={() => (
+            <ChatTile
+              node={CHAT_ARTIFACT}
+              viewTabId="tab-1"
+              tileId="p1"
+              isActive
+            />
+          )}
+        />,
+        CHAT_ARTIFACT.hostId,
+      ),
+    );
+    const publish = (readOnly: boolean): void => {
+      act(() => {
+        publishTileSurfaceEnvironment(
+          buildSyntheticTileSurfaceEnvironment(instanceId, {
+            identity: {
+              instanceId,
+              tileKind: "chat",
+              contentId: CHAT_ARTIFACT.id,
+              epicId: EPIC_ID,
+              hostId: CHAT_ARTIFACT.hostId,
+            },
+            presentation: {
+              topLevelVisible: true,
+              topLevelFocused: true,
+              readOnly,
+            },
+          }),
+        );
+      });
+    };
+    publish(false);
+    const editor = await screen.findByTestId("composer-editor");
+    const paragraph = editor.querySelector("p");
+    if (paragraph === null) throw new Error("expected the editor paragraph");
+    fireEvent.compositionStart(editor);
+    paragraph.appendChild(document.createTextNode("composedword"));
+
+    publish(true);
+
+    expect(screen.getByTestId("composer-editor")).toBe(editor);
+    expect(editor.closest("[inert]")).toBeNull();
+
+    fireEvent.compositionEnd(editor);
+    await waitFor(() => {
+      expect(editor.closest("[inert]")).not.toBeNull();
+    });
+    expect(chatDraftPlainText()).toBe("composedword");
+  });
+
+  it("shows the pool actions at once when the cloud starts serving and no word is being composed", async () => {
+    poolChatRoutingTestState.enabled = true;
+    poolChatRoutingTestState.directoryEnabled = true;
+    poolChatRoutingTestState.directoryConcluded = true;
+    poolChatRoutingTestState.directoryEntryHostId = HOST_ID;
+    const authority = startChatTileLossAuthority(HOST_ID);
+    harness.install(seedDocWithChat, "editor");
+    chatHarness.install("owner", []);
+    cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
+    renderChatTile();
+    await waitForChatTileLoaded();
+    expect(screen.getByTestId("composer-editor")).not.toBeNull();
+
+    loseComputerAndMoveTaskToPool(authority);
+
+    expect(
+      screen.getByRole("button", { name: "Connect a computer" }),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
+  });
+
+  it("keeps the message box until a composing word reaches the draft, then shows the pool actions", async () => {
+    poolChatRoutingTestState.enabled = true;
+    poolChatRoutingTestState.directoryEnabled = true;
+    poolChatRoutingTestState.directoryConcluded = true;
+    poolChatRoutingTestState.directoryEntryHostId = HOST_ID;
+    const authority = startChatTileLossAuthority(HOST_ID);
+    harness.install(seedDocWithChat, "editor");
+    chatHarness.install("owner", []);
+    cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
+    useComposerDraftStore.setState({ drafts: {} });
+    renderChatTile();
+    await waitForChatTileLoaded();
+    const editor = screen.getByTestId("composer-editor");
+    const paragraph = editor.querySelector("p");
+    if (paragraph === null) throw new Error("expected the editor paragraph");
+
+    fireEvent.compositionStart(editor);
+    paragraph.appendChild(document.createTextNode("composedword"));
+    loseComputerAndMoveTaskToPool(authority);
+
+    expect(screen.getByTestId("composer-editor")).toBe(editor);
+    expect(
+      screen.queryByRole("button", { name: "Connect a computer" }),
+    ).toBeNull();
+    const send = screen.getByRole("button", { name: "Send" });
+    expect(
+      send instanceof HTMLButtonElement &&
+        (send.disabled || send.getAttribute("aria-disabled") === "true"),
+    ).toBe(true);
+
+    fireEvent.compositionEnd(editor);
+    expect(
+      await screen.findByRole("button", { name: "Connect a computer" }),
+    ).toBeTruthy();
+    expect(
+      JSON.stringify(
+        useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+          ?.content,
+      ),
+    ).toContain("composedword");
+  });
+
+  it.each(["without a question", "with a pending simple question"] as const)(
+    "keeps an owner-tagged chat's message box while a word is composed as its owner dies and the chat moves to a pool session that has not answered, until the word is in (%s)",
+    async (question) => {
+      poolChatRoutingTestState.enabled = true;
+      harness.teardown();
+      chatHarness.teardown();
+      harness.install(seedDocWithChat, "editor");
+      chatHarness.install("owner", []);
+      cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
+      useComposerDraftStore.setState({ drafts: {} });
+      const authority = startChatTileLossAuthority(HOST_ID);
+      renderChatTileWithNode({ ...CHAT_ARTIFACT, ownerUserId: "owner-1" });
+      await waitForChatTileLoaded();
+      if (question === "with a pending simple question") {
+        act(() => {
+          emitChatSnapshotWithMessages({
+            callbacks: chatHarness.callbacks(),
+            access: "owner",
+            queueItems: [],
+            settings: null,
+            messages: [hostUserMessage(), streamingInterviewAssistantMessage()],
+            activeTurn: null,
+            pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
+          });
+        });
+        await screen.findByRole("region", { name: "Question" });
+      }
+      const editor = screen.getByTestId("composer-editor");
+      const paragraph = editor.querySelector("p");
+      if (paragraph === null) throw new Error("expected the editor paragraph");
+      // What the tab body reads to hold its swap to the copy, by this tile's id.
+      const tabBodyReads = renderHook(() =>
+        useChatTileComposing(CHAT_ARTIFACT.instanceId),
+      );
+      expect(tabBodyReads.result.current).toBe(false);
+
+      fireEvent.compositionStart(editor);
+      paragraph.appendChild(document.createTextNode("composedword"));
+      chatHarness.installDeferred();
+      const poolTask = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
+      act(() => {
+        authority.goCold(HOST_ID);
+      });
+      await completePoolTask(poolTask);
+
+      expect(screen.getByTestId("composer-editor")).toBe(editor);
+      expect(tabBodyReads.result.current).toBe(true);
+
+      fireEvent.compositionEnd(editor);
+      await waitFor(() => {
+        expect(
+          __getChatSessionRegistryForTests()
+            .listHandles()
+            .some((handle) => handle.servingHostId === POOL_HOST_ID),
+        ).toBe(true);
+      });
+      await waitFor(() => {
+        expect(screen.queryByTestId("composer-editor")).toBeNull();
+      });
+      expect(tabBodyReads.result.current).toBe(false);
+      expect(chatDraftPlainText()).toBe("composedword");
+    },
+  );
+
+  it("ends the hold on a composing word when the box loses focus, with the word in the draft", async () => {
+    poolChatRoutingTestState.enabled = true;
+    poolChatRoutingTestState.directoryEnabled = true;
+    poolChatRoutingTestState.directoryConcluded = true;
+    poolChatRoutingTestState.directoryEntryHostId = HOST_ID;
+    const authority = startChatTileLossAuthority(HOST_ID);
+    harness.install(seedDocWithChat, "editor");
+    chatHarness.install("owner", []);
+    cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
+    useComposerDraftStore.setState({ drafts: {} });
+    renderChatTile();
+    await waitForChatTileLoaded();
+    const editor = screen.getByTestId("composer-editor");
+    const paragraph = editor.querySelector("p");
+    if (paragraph === null) throw new Error("expected the editor paragraph");
+    fireEvent.compositionStart(editor);
+    paragraph.appendChild(document.createTextNode("composedword"));
+    loseComputerAndMoveTaskToPool(authority);
+    expect(screen.getByTestId("composer-editor")).toBe(editor);
+
+    // No compositionend ever comes: the keyboard left the box.
+    fireEvent.blur(editor);
+
+    expect(
+      await screen.findByRole("button", { name: "Connect a computer" }),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
+    expect(chatDraftPlainText()).toBe("composedword");
+  });
+
+  it("reads a word being composed into the draft when a sandbox's end takes the message box's place", async () => {
+    directoryListTestState.entries = [
+      {
+        hostId: HOST_ID,
+        label: "e2e-sbx-p1",
+        kind: "remote",
+        websocketUrl: "wss://sbx.example.com/rpc",
+        version: "1.0.0",
+        transportDialability: "dialable",
+      },
+    ];
+    const authority = startChatTileLossAuthority(HOST_ID);
+    harness.install(seedDocWithChat, "editor");
+    chatHarness.install("owner", []);
+    useComposerDraftStore.setState({ drafts: {} });
+    renderChatTile();
+    await waitForChatTileLoaded();
+    const editor = screen.getByTestId("composer-editor");
+    const paragraph = editor.querySelector("p");
+    if (paragraph === null) throw new Error("expected the editor paragraph");
+    fireEvent.compositionStart(editor);
+    paragraph.appendChild(document.createTextNode("composedword"));
+
+    // The sandbox ends mid-word; its line does not wait for the word.
+    taskSandboxTestState.task = {
+      kind: "ended",
+      ended: {
+        name: "e2e-sbx-p1",
+        end: {
+          state: "destroyed",
+          destroyedAt: new Date(2026, 9, 28, 1, 27).getTime(),
+          cause: "verb",
+          actor: "you",
+          idleMinutes: null,
+        },
+      },
+    };
+    act(() => {
+      authority.goCold(HOST_ID);
+    });
+
+    expect(
+      await screen.findByText(
+        "e2e-sbx-p1 was destroyed on Oct 28 at 01:27 by you. Its files are gone; this conversation stays readable.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
+    expect(chatDraftPlainText()).toBe("composedword");
+  });
+
   it("keeps a real disabled Send inert after the chat stream closes without a pool address", async () => {
     const authority = mountTestSelectionAuthority({
       hosts: [fleetHost(HOST_ID, "remote")],
@@ -13698,21 +14035,47 @@ describe("<ChatTile />", () => {
       expect(screen.queryByText("Sending…")).toBeNull();
     });
 
-    it("keeps an agent's message in the queue, and does not say Sending for it", async () => {
+    it("draws nothing of an agent's message waiting to run: no queue row, no queue section and no Sending", async () => {
       await openWith([AGENT_PROMPT]);
 
-      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
+      expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
+      expect(screen.queryByTestId("queued-message-rows")).toBeNull();
       expect(screen.queryByText("Sending…")).toBeNull();
     });
 
-    it("splits a mixed queue: the person's waiting message is a sent message, the rest stay rows", async () => {
+    it("lists an agent's waiting message as one queue row in the Detailed view, with no Sending", async () => {
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      await openWith([AGENT_PROMPT]);
+
+      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
+      expect(screen.getByTestId("queued-message-rows")).toBeTruthy();
+      expect(screen.queryAllByText(/Sending/)).toHaveLength(0);
+    });
+
+    it("keeps an agent's paused message in the queue, with Resume, and does not say Sending for it", async () => {
+      await openWith([{ ...AGENT_PROMPT, status: "paused" }]);
+
+      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
+      expect(screen.getByRole("button", { name: /Resume/ })).toBeTruthy();
+      expect(screen.queryByText("Sending…")).toBeNull();
+    });
+
+    it("splits a mixed queue: the person's waiting messages are sent messages, the person's paused message stays a row, an agent's waiting message is drawn nowhere", async () => {
       await openWith([
         ...TWO_WAITING,
         AGENT_PROMPT,
         waitingPrompt("paused", { status: "paused", createdAt: 5 }),
       ]);
 
-      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(2);
+      const rows = screen.getAllByTestId("queued-message-row");
+      expect(rows).toHaveLength(1);
+      // The one row is the person's paused message: it names no sender, as an
+      // agent's message does, and it is the one held with Resume.
+      expect(
+        within(rows[0]).queryByTestId("queued-message-sender-badge"),
+      ).toBeNull();
+      expect(within(rows[0]).queryByText("Reviewer")).toBeNull();
+      expect(screen.getByRole("button", { name: /Resume/ })).toBeTruthy();
       expect(screen.getAllByText("Sending…")).toHaveLength(2);
     });
   });

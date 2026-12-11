@@ -9,13 +9,20 @@ import type {
   HostFleetSnapshot,
   SelectionSubscription,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
-import { fleetConfirmsHostAbsent } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import {
+  fleetConfirmsHostAbsent,
+  SELECTION_AUTHORITY_CONTRACT_VERSION,
+  type HostFleetEntry,
+} from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
   createIncrementingIncarnationIds,
   SelectionAuthorityEngineImpl,
+  systemAuthorityClock,
   type AuthorityLog,
 } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import {
+  InMemoryAuthorityIdentitySource,
+  InMemoryHostFleetSource,
   inertLocalHostOutageSignal,
   InMemoryPreferredHostStore,
   unavailableLocalHostEnsurePort,
@@ -4210,5 +4217,70 @@ describe("createDesktopLocalHostEnsurePort", () => {
       reason: "deferred",
       deferred: true,
     });
+  });
+});
+
+describe("createDesktopLocalHostEnsurePort under the selection engine", () => {
+  class HangingStartController extends FakeHostController {
+    override async convergeReady(
+      force: boolean,
+      intent: LocalHostMutationIntent,
+      versionPolicy: ConvergeReadyVersionPolicy,
+    ): Promise<MutationOutcome<ConvergeReadyOk>> {
+      await super.convergeReady(force, intent, versionPolicy);
+      return new Promise(() => undefined);
+    }
+  }
+
+  const localEntry: HostFleetEntry = {
+    hostId: "L",
+    kind: "local",
+    teamOwned: false,
+    route: "direct",
+  };
+
+  it("serves the open pool while the own computer's start never completes", () => {
+    const controller = new HangingStartController();
+    const engine = new SelectionAuthorityEngineImpl({
+      fleet: new InMemoryHostFleetSource({
+        revision: 0,
+        identityGeneration: 0,
+        localHostId: "L",
+        hosts: [localEntry],
+      }),
+      identity: new InMemoryAuthorityIdentitySource("account"),
+      localHostEnsure: createDesktopLocalHostEnsurePort(controller),
+      localOutage: inertLocalHostOutageSignal,
+      clock: systemAuthorityClock,
+      newIncarnationId: createIncrementingIncarnationIds(),
+      preferredStore: new InMemoryPreferredHostStore(),
+      log: silentLog,
+      poolConfigured: true,
+    });
+    const seq = engine.allocateAttachSeq("window");
+    const attached = engine.attach("window", {
+      attachSeq: seq,
+      callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+      liveSessions: [],
+    });
+    if (!attached.ok) throw new Error("expected the attach to succeed");
+    expect(controller.convergeReadyCalls).toHaveLength(1);
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "L",
+    });
+
+    engine.ingestEvidence("window", attached.incarnationId, {
+      kind: "session",
+      hostId: "pool",
+      sessionId: "pool",
+      transition: "established",
+      transportKind: "remote-relay",
+      at: Date.now(),
+    });
+
+    expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+    expect(controller.convergeReadyCalls).toHaveLength(1);
+    engine.dispose();
   });
 });

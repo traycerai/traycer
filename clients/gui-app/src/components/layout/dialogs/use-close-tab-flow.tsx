@@ -30,6 +30,7 @@ import { useNeighborTabPicker } from "@/components/layout/tabs/use-neighbor-tab-
 import { useUnsyncedCloseDialog } from "@/components/layout/dialogs/use-unsynced-close-dialog";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { useWindowsBridge } from "@/providers/windows-bridge-context";
+import { discardEpicDeviceCopyOnClose } from "@/lib/registries/epic-session-registry";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
@@ -87,6 +88,7 @@ export function useCloseTabFlow(): CloseTabFlow {
         }
         const ungrouped = tasksUngroupedByClose([tab], organization);
         if (ungrouped.length === 0) {
+          discardConfirmedDeviceCopy(tab, confirmed);
           finalizeCloseTab(tab);
           return;
         }
@@ -97,6 +99,7 @@ export function useCloseTabFlow(): CloseTabFlow {
               warnAboutHeldTabs(held, true);
               return;
             }
+            discardConfirmedDeviceCopy(tab, confirmed);
             finalizeCloseTab(tab);
           })
           .catch(() => undefined);
@@ -186,6 +189,7 @@ export function useCloseTabFlow(): CloseTabFlow {
                 (tab) => tabRefKey(tab) === tabRefKey(active),
               )
             ) {
+              discardConfirmedDeviceCopy(active, confirmed);
               // Capture the neighbor after the other group members are gone.
               finalizeCloseTab(active);
             }
@@ -372,6 +376,18 @@ function useCloseTabsInBulk(): (
     },
     [closeTab, organization],
   );
+}
+
+/**
+ * A task tab whose close the person confirmed over its unsaved words: those
+ * words leave the device too. Every other close keeps them for the next open.
+ */
+function discardConfirmedDeviceCopy(
+  tab: HeaderTab,
+  confirmed: ReadonlySet<string>,
+): void {
+  if (tab.kind !== "epic" || !confirmed.has(tabRefKey(tab))) return;
+  discardEpicDeviceCopyOnClose(tab.epicId, tab.id);
 }
 
 /**

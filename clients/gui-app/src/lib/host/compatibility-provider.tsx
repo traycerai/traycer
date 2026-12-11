@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
+import { useDerivedEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useHostLeases } from "@/hooks/host/use-host-lease";
@@ -15,7 +15,7 @@ import {
 export function HostCompatibilityProvider(props: {
   readonly children: ReactNode;
 }): ReactNode {
-  const effectiveHostId = useEffectiveHostId();
+  const effectiveHostId = useDerivedEffectiveHostId();
   const compatibility = useHostCompatibilityProbe();
   // The probe's verdict is also SELECTION evidence (D13/C4): reported from
   // here, one level up from the state machine, because that machine is a

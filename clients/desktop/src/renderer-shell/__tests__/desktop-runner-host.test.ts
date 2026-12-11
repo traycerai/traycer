@@ -1236,26 +1236,6 @@ describe("DesktopRunnerHost sandbox setup build adapters", () => {
   });
 });
 
-describe("DesktopRunnerHost.sandboxControlUnavailableReason", () => {
-  function hostFor(environment: "dev" | "staging" | "production") {
-    deployment.environment = environment;
-    return new DesktopRunnerHost({
-      bridge: buildFakeBridge(null).bridge,
-      signInUrl: "https://auth.example.invalid/sign-in",
-    });
-  }
-
-  afterEach(() => {
-    deployment.environment = "dev";
-  });
-
-  it("is null on every build, staging included, because main sends staging's calls through IAP", () => {
-    for (const environment of ["dev", "staging", "production"] as const) {
-      expect(hostFor(environment).sandboxControlUnavailableReason).toBeNull();
-    }
-  });
-});
-
 describe("DesktopRunnerHost.runSandboxVerb", () => {
   it("hands the preload bridge the bearer, the sandbox, the verb, the gesture and the timeout, and returns its answer", async () => {
     const runSandboxVerb = vi.fn<DesktopPreloadBridge["runSandboxVerb"]>(

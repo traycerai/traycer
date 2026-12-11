@@ -629,7 +629,12 @@ function httpLookup(
   bearerToken: string,
   entryIds: readonly string[],
 ): Promise<NotificationEntryStatesFetchResult> {
-  return fetchNotificationEntryStatesViaHttp(SERVER, bearerToken, entryIds);
+  return fetchNotificationEntryStatesViaHttp(
+    SERVER,
+    bearerToken,
+    null,
+    entryIds,
+  );
 }
 
 function idsFrom(start: number, end: number): string[] {

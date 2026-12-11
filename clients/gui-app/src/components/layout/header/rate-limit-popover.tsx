@@ -1,3 +1,5 @@
+import { ComputerNeededState } from "@/components/host/computer-needed-state";
+import { useServedByCloud } from "@/lib/host/serving-decision";
 import { useAccountProfileSetEnabledForClient } from "@/hooks/providers/use-account-profile-set-enabled";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import {
@@ -907,6 +909,9 @@ function RateLimitPopoverScopedBody({
   readonly displayedHostId: string | null;
 }): ReactNode {
   const displayProviders = useVisibleRateLimitProviders();
+  // On Traycer cloud with no computer shown, provider usage has no computer
+  // to read it from: the empty state offers one rather than a provider.
+  const computerNeeded = useServedByCloud() && displayedHostId === null;
   // Rail order matches the app's standard provider order everywhere else.
   const providers = useMemo(
     () => sortProviderStatesByProviderOrder(displayProviders),
@@ -1018,10 +1023,14 @@ function RateLimitPopoverScopedBody({
       <RateLimitPopoverResizeSurface variant="empty">
         {header}
         <div className="flex min-h-0 flex-1 flex-col items-start gap-3 overflow-y-auto p-4">
-          <RateLimitZeroState
-            onClose={onClose}
-            displayedHostId={displayedHostId}
-          />
+          {computerNeeded ? (
+            <ComputerNeededState testId="rate-limit-computer-needed" />
+          ) : (
+            <RateLimitZeroState
+              onClose={onClose}
+              displayedHostId={displayedHostId}
+            />
+          )}
         </div>
       </RateLimitPopoverResizeSurface>
     );
@@ -1338,14 +1347,17 @@ function RateLimitHostUnavailableNotice({
           ? "It was removed or signed out, so its usage limits can't be read."
           : "Provider usage limits are read from the host itself, so they're unavailable while it's offline."}
       </p>
-      <button
-        type="button"
-        onClick={scope.returnToActive}
-        className="rounded-md px-1 py-0.5 text-ui-sm text-primary transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-        data-testid="rate-limit-host-return-to-active"
-      >
-        Show the active host
-      </button>
+      {/* With no active host there is nothing to show. */}
+      {scope.activeHost === null ? null : (
+        <button
+          type="button"
+          onClick={scope.returnToActive}
+          className="rounded-md px-1 py-0.5 text-ui-sm text-primary transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          data-testid="rate-limit-host-return-to-active"
+        >
+          Show the active host
+        </button>
+      )}
     </div>
   );
 }

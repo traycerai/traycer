@@ -17,6 +17,9 @@ import {
 } from "@/lib/terminals/epic-terminal-durable-create-coordinator";
 import { epicTerminalUiIdentityKey } from "@/lib/terminals/pending-create-identity";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 
 /**
  * The phone Terminals category over the SHARED panel layer, against the real
@@ -104,13 +107,44 @@ const durableRenameMutate = vi.hoisted(() =>
   >(),
 );
 const role = vi.hoisted((): RoleHolder => ({ value: "owner" }));
+const KNOWN_HOST_IDS = ["known-host-1", "known-host-2"];
+const session = vi.hoisted(() => ({ hostId: "host-a" }));
+const pickerDisabled = vi.hoisted(() => ({ value: false }));
+/** What the panel handed its list read and its durable authority. */
+const reads = vi.hoisted(
+  (): { listClient: unknown; authorityHostId: string | null } => ({
+    listClient: undefined,
+    authorityHostId: null,
+  }),
+);
+const openSettings = vi.hoisted(() => vi.fn());
 const hostClient = vi.hoisted((): HostClientHolder => ({
   value: { request: () => undefined },
 }));
 
 vi.mock("@/lib/host", () => ({
   useHostDirectory: () => ({ findById: () => null }),
+  useHostBinding: () => ({
+    directory: {
+      knownHostIds: () => KNOWN_HOST_IDS,
+      onChange: () => ({ dispose() {} }),
+      getLocalHostId: () => null,
+    },
+  }),
 }));
+vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
+  useSystemTabModalActions: () => ({ openSettings }),
+}));
+// The picker's own availability is a sibling surface's rule; this file sets it.
+vi.mock(
+  "@/components/epic-canvas/sidebar/use-new-terminal-picker-disabled",
+  () => ({
+    useNewTerminalPickerDisabled: () => ({
+      disabled: pickerDisabled.value,
+      readDisabled: () => pickerDisabled.value,
+    }),
+  }),
+);
 // A terminal's task directory is named by its host's directory row; this
 // suite has no host directory and no task terminal in the task's own folder.
 vi.mock("@/hooks/terminal/use-task-home-directory", () => ({
@@ -118,7 +152,7 @@ vi.mock("@/hooks/terminal/use-task-home-directory", () => ({
   useTaskHomeDirectoryFor: () => () => null,
 }));
 vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
-  useEpicSessionHostId: () => HOST_A,
+  useEpicSessionHostId: () => session.hostId,
 }));
 vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
   useEpicSessionHostClient: () => hostClient.value,
@@ -132,8 +166,9 @@ vi.mock("@/hooks/terminal/use-terminal-list-query", () => ({
   // query reports `isPending: true` with `isFetching: false` and no data - the
   // exact combination that decides whether this surface shows a spinner or
   // claims the epic has no terminals.
-  useTerminalList: () =>
-    hostClient.value === null
+  useTerminalList: (_scope: unknown, client: unknown) => {
+    reads.listClient = client;
+    return hostClient.value === null || client === null
       ? {
           data: undefined,
           isPending: true,
@@ -156,7 +191,8 @@ vi.mock("@/hooks/terminal/use-terminal-list-query", () => ({
           refetch: () => {
             listQuery.refetchCalls += 1;
           },
-        },
+        };
+  },
 }));
 vi.mock("@/hooks/terminal/use-terminal-kill-for-mutation", () => ({
   useTerminalKillFor: () => ({ mutate: vi.fn(), isPending: false }),
@@ -165,17 +201,21 @@ vi.mock("@/hooks/terminal/use-terminal-rename-for-mutation", () => ({
   useTerminalRenameFor: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 vi.mock("@/hooks/terminal/use-plain-terminal-authority", () => ({
-  useHostPlainTerminalAuthority: () => ({
-    hostId: HOST_A,
-    scope: { kind: "epic", epicId: EPIC_ID },
-    capability:
-      authority.capability === "capable"
-        ? { status: "capable", schemaVersion: { major: 2, minor: 1 } }
-        : { status: authority.capability },
-    canMutate: authority.canMutate,
-    collection: durableCollection.value,
-    coverage: durableCollection.value?.coverage ?? null,
-  }),
+  useHostPlainTerminalAuthority: (args: { readonly hostId: string }) => {
+    reads.authorityHostId = args.hostId;
+    return {
+      hostId: args.hostId,
+      scope: { kind: "epic", epicId: EPIC_ID },
+      capability:
+        authority.capability === "capable"
+          ? { status: "capable", schemaVersion: { major: 2, minor: 1 } }
+          : { status: authority.capability },
+      canMutate: authority.canMutate,
+      query: stubHostQueryResult(undefined),
+      collection: durableCollection.value,
+      coverage: durableCollection.value?.coverage ?? null,
+    };
+  },
 }));
 vi.mock("@/hooks/terminal/use-plain-terminal-mutations", () => ({
   useHostPlainTerminalMutations: () => ({
@@ -242,6 +282,7 @@ vi.mock("@/components/ui/dropdown-menu", () => ({
 }));
 
 import { SwitcherTerminalsList } from "@/components/epic-canvas/mobile/switcher-terminals-list";
+import { stubHostQueryResult } from "@/lib/host/test-support/stub-host-query-result";
 
 function durableTerminal(args: {
   readonly hostId: string;
@@ -332,6 +373,12 @@ beforeEach(() => {
   authority.renamePending = false;
   durableRenameMutate.mockClear();
   role.value = "owner";
+  session.hostId = HOST_A;
+  pickerDisabled.value = false;
+  reads.listClient = undefined;
+  reads.authorityHostId = null;
+  openSettings.mockClear();
+  useAddHostDialogStore.getState().closeDialog();
   hostClient.value = { request: () => undefined };
   onClose.mockClear();
   writeText.mockClear();
@@ -705,5 +752,60 @@ describe("<SwitcherTerminalsList /> states", () => {
     expect(screen.getByRole("button", { name: "Discard" })).toBeTruthy();
     // A failed create is not an empty list.
     expect(screen.queryByTestId("switcher-terminal-empty")).toBeNull();
+  });
+});
+
+describe("<SwitcherTerminalsList /> on Traycer cloud", () => {
+  beforeEach(() => {
+    session.hostId = POOL_HOST_ID;
+  });
+
+  it("is one line, the Connect a computer button, and reads nothing", () => {
+    pickerDisabled.value = true;
+    // A list that would otherwise show a terminal, a loading state and an error.
+    listQuery.isPending = true;
+    listQuery.isError = true;
+    listQuery.errorMessage = "The server pool does not serve this method";
+    renderList(openEpicTab());
+
+    expect(screen.getAllByRole("button")).toEqual([
+      screen.getByRole("button", { name: "Connect a computer" }),
+    ]);
+    expect(screen.queryByTestId("switcher-new-terminal")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.queryByTestId("switcher-terminal-loading")).toBeNull();
+    expect(
+      screen.queryByText("The server pool does not serve this method"),
+    ).toBeNull();
+    expect(reads.listClient).toBeNull();
+    expect(reads.authorityHostId).toBe(UNKNOWN_HOST_PLACEHOLDER);
+  });
+
+  it("keeps the New terminal row when the picker can still launch", () => {
+    pickerDisabled.value = false;
+    renderList(openEpicTab());
+
+    expect(screen.getByTestId("switcher-new-terminal")).toBeTruthy();
+    expect(
+      screen.getByTestId("switcher-terminal-computer-needed"),
+    ).toBeTruthy();
+  });
+
+  it("opens Add a computer over Settings from the button", () => {
+    pickerDisabled.value = true;
+    renderList(openEpicTab());
+    fireEvent.click(screen.getByRole("button", { name: "Connect a computer" }));
+
+    expect(useAddHostDialogStore.getState()).toMatchObject({
+      open: true,
+      knownHostIds: KNOWN_HOST_IDS,
+    });
+    expect(openSettings).toHaveBeenCalledExactlyOnceWith({
+      section: null,
+      resetToGeneral: false,
+      tab: null,
+      draft: null,
+      hostId: null,
+    });
   });
 });

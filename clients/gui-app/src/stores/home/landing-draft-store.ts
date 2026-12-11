@@ -471,6 +471,12 @@ interface LandingDraftStoreState {
   /** Local: nothing is published. */
   setDraftAccountFollowsDefault: (id: string, follows: boolean) => void;
   /**
+   * Local: the draft stops naming the machine it was opened for
+   * (`namedHostId`) and composes wherever the window places it, like any
+   * other draft.
+   */
+  releaseDraftNamedHost: (id: string) => void;
+  /**
    * Records, under the signed-in account, or forgets where the draft's
    * given-back message was going. Not an edit: nothing is published, and the
    * draft's place in the LRU stays.
@@ -2053,6 +2059,20 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
             d.id === id ? { ...d, accountFollowsDefault: follows } : d,
           ),
         }));
+      },
+
+      releaseDraftNamedHost: (id) => {
+        set((state) =>
+          state.drafts.some(
+            (draft) => draft.id === id && draft.namedHostId !== null,
+          )
+            ? {
+                drafts: state.drafts.map((draft) =>
+                  draft.id === id ? { ...draft, namedHostId: null } : draft,
+                ),
+              }
+            : state,
+        );
       },
 
       setDraftReturnedSandbox: (id, given) => {

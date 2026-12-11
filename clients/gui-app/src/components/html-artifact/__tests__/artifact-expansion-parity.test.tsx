@@ -257,7 +257,7 @@ function PickerControl(props: {
     currentVersionNumber: 3,
     selectionAvailable: true,
     selectVersion: setSelected,
-    supported: true,
+    availability: "available",
     history,
     showOlder: () => undefined,
     showNewest: () => undefined,

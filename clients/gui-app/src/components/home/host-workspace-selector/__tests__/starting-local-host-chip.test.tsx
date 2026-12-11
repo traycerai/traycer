@@ -446,7 +446,10 @@ function mountAuthority(
     settleEnsure({ ok: false, reason: "host did not start", deferred: false });
     return held.then(() => undefined);
   };
+  // A window no cloud serves: where a pool serves while this machine's host
+  // starts, a following composer places on Traycer cloud and its chip says so.
   const authority = mountTestSelectionAuthority({
+    pool: "disabled",
     hosts,
     localHostId: hosts.some((host) => host.hostId === LOCAL_ID)
       ? LOCAL_ID
@@ -476,6 +479,7 @@ function mountAuthorityUnderOutage(
     },
   };
   const authority = mountTestSelectionAuthority({
+    pool: "disabled",
     hosts: [],
     discovery: "pending",
     localHostOutage,

@@ -151,6 +151,7 @@ export function AddImageToArtifactButton(props: {
     artifactId: string,
     write: WritePress,
   ): Promise<void> {
+    const client = operations.client;
     const prepare = (
       run: () => Promise<ArtifactImagePreparation>,
     ): Promise<ArtifactImagePreparation> =>
@@ -159,9 +160,11 @@ export function AddImageToArtifactButton(props: {
     try {
       const prepared =
         props.source.kind === "remote"
-          ? await prepare(() => operations.prepareRemote(props.source.url))
+          ? await prepare(() =>
+              operations.prepareRemote(client, props.source.url),
+            )
           : await prepareClientImage(props.source.url, (bytes) =>
-              prepare(() => operations.prepareBytes(bytes)),
+              prepare(() => operations.prepareBytes(client, bytes)),
             );
       operationId = prepared.operationId;
       await writeToMountedBody(handle, artifactId, async (fragment) => {
@@ -180,13 +183,15 @@ export function AddImageToArtifactButton(props: {
           mediaType: prepared.mediaType,
         });
         try {
-          await commitArtifactImageWithRetry(
-            (artifact, operation) =>
-              sendOnPress(write, FINISH_ARTIFACT_IMAGE_METHOD, null, () =>
-                operations.commit(artifact, operation),
+          await commitArtifactImageWithRetry((attempt) =>
+            sendOnPress(write, FINISH_ARTIFACT_IMAGE_METHOD, null, () =>
+              operations.commit(
+                client,
+                artifactId,
+                prepared.operationId,
+                attempt,
               ),
-            artifactId,
-            prepared.operationId,
+            ),
           );
         } catch (error) {
           rollbackAdmittedBodyWrite(rollback);
@@ -198,7 +203,7 @@ export function AddImageToArtifactButton(props: {
       if (operationId !== null) {
         const prepared = operationId;
         await sendOnPress(write, FINISH_ARTIFACT_IMAGE_METHOD, null, () =>
-          operations.abort(artifactId, prepared),
+          operations.abort(client, artifactId, prepared),
         ).catch(() => {});
       }
       // A leg its own press refused is this press's, in this popover's words.

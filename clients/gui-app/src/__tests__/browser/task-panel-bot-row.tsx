@@ -10,6 +10,7 @@ import type {
   TaskChatRow,
 } from "@/components/task-bots/task-panel/task-bots-model";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
+import { TaskPanelDrawerContext } from "@/components/task-bots/task-panel/task-panel-drawer-context";
 import { TaskPanelBotsTab } from "@/components/task-bots/task-panel/task-panel-bots-tab";
 import { TaskPanelThreadsTab } from "@/components/task-bots/task-panel/task-panel-threads-tab";
 import {
@@ -48,6 +49,9 @@ import "@/index.css";
  * stores a click lands in are the product's own: the task's canvas (a bot
  * opened is a chat tile of its id), the bot settings dialog store and the
  * working-agents-open store.
+ *
+ * `?drawer=1` draws the tabs as the phone's drawer does
+ * (`TaskPanelDrawerContext` set, inside `data-mobile-shell-touch-scope`).
  *
  * `window.__botRowProbe` reads those stores back, `reset` puts them back to
  * the seeded state, and `clickedControls` lists the button each click landed
@@ -328,6 +332,9 @@ recordNegotiatedHostManifest(HOST_ID, {
 useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
 const seededCanvas = useEpicCanvasStore.getState();
 
+const DRAWER =
+  new URLSearchParams(window.location.search).get("drawer") === "1";
+
 const BOT_IDS: ReadonlySet<string> = new Set(BOTS.map((bot) => bot.chat.id));
 
 function openedChatIds(): ReadonlyArray<string> {
@@ -396,24 +403,29 @@ export function BotRowFixture(): ReactNode {
         <SnapshotLoadingProvider
           value={{ snapshotLoaded: true, snapshotFetchError: null }}
         >
-          <div className="h-dvh bg-canvas p-4 text-canvas-foreground">
-            <div className="w-80">
-              <TaskPanelBotsTab
-                epicId={EPIC_ID}
-                tabId={VIEW_TAB_ID}
-                sessionHostId={HOST_ID}
-                bots={BOTS}
-                frontBotId={null}
-              />
+          <TaskPanelDrawerContext value={DRAWER ? () => undefined : null}>
+            <div
+              className="h-dvh bg-canvas p-4 text-canvas-foreground"
+              data-mobile-shell-touch-scope={DRAWER ? "" : undefined}
+            >
+              <div className="w-80">
+                <TaskPanelBotsTab
+                  epicId={EPIC_ID}
+                  tabId={VIEW_TAB_ID}
+                  sessionHostId={HOST_ID}
+                  bots={BOTS}
+                  frontBotId={null}
+                />
+              </div>
+              <div className="mt-4 w-80">
+                <TaskPanelThreadsTab
+                  epicId={EPIC_ID}
+                  tabId={VIEW_TAB_ID}
+                  bots={BOTS}
+                />
+              </div>
             </div>
-            <div className="mt-4 w-80">
-              <TaskPanelThreadsTab
-                epicId={EPIC_ID}
-                tabId={VIEW_TAB_ID}
-                bots={BOTS}
-              />
-            </div>
-          </div>
+          </TaskPanelDrawerContext>
           {BOTS.map((bot) => (
             <AgentsOpenMirror key={bot.chat.id} chatId={bot.chat.id} />
           ))}

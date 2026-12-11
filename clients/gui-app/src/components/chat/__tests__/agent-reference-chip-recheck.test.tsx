@@ -39,6 +39,8 @@ import {
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR } from "@traycer/protocol/host/agent/gui/subscribe";
+import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   HOST_ID,
   OPEN_TASK_ID,
@@ -375,6 +377,49 @@ describe("a click on a chip drawn by a prefix, with another chat listed since th
     expect(mocks.openTile).not.toHaveBeenCalled();
     expect(mocks.request).not.toHaveBeenCalled();
   });
+
+  it.each([
+    {
+      peer: "Traycer cloud",
+      hostId: POOL_HOST_ID,
+      notice: "Connect a computer to look up this agent.",
+      action: "Connect a computer" as string | null,
+    },
+    {
+      peer: "a computer",
+      hostId: HOST_ID,
+      notice: "This computer can’t look up this agent.",
+      action: null,
+    },
+  ])(
+    "says what $peer lacks when its handshake states no resolver",
+    async ({ hostId, notice, action }) => {
+      mocks.readiness.hostId = hostId;
+      recordNegotiatedHostMethods(hostId, ["agent.resolveReference"]);
+      const handle = openEpicListing({ chats: [CHAT_A] });
+      renderMarkdown(handle, `Ask ${PREFIX} now.`);
+      const chip = await chipOfChatA();
+      act(() => {
+        recordNegotiatedHostMethods(hostId, ["epic.listTasks"]);
+      });
+      act(() => {
+        listChatB(handle, COMPETING.publicId);
+        fireEvent.click(chip);
+      });
+
+      expect(toastError).toHaveBeenCalledTimes(1);
+      const [message, options] = toastError.mock.calls[0];
+      expect(message).toBe(notice);
+      const offered = options?.action;
+      expect(
+        typeof offered === "object" && offered !== null && "label" in offered
+          ? offered.label
+          : null,
+      ).toBe(action);
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(mocks.request).not.toHaveBeenCalled();
+    },
+  );
 
   it("opens an owned chip offline when the chat listed since does not share the prefix", async () => {
     await clickOfflineAsChatBLists(CHAT_A.userId, UNRELATED.publicId);

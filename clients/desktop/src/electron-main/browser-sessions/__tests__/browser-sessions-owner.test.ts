@@ -4042,6 +4042,7 @@ describe("what the ledger every account shared still owes each home", () => {
   let registry: BrowserSessionsRegistry;
   let directory = "";
   let legacyForgetsPath = "";
+  const legacyForgetSaves: Promise<void>[] = [];
 
   beforeEach(async () => {
     directory = await mkdtemp(join(tmpdir(), "legacy-forgets-"));
@@ -4092,8 +4093,11 @@ describe("what the ledger every account shared still owes each home", () => {
       jar: {
         ...harness.jar.port,
         readLegacyForgets: (_userId, hostId) => legacyForgetsForHost(hostId),
-        recordLegacyForgetAck: (_userId, hostId) =>
-          recordLegacyForgetAck(hostId),
+        recordLegacyForgetAck: (_userId, hostId) => {
+          const saving = recordLegacyForgetAck(hostId);
+          legacyForgetSaves.push(saving);
+          return saving;
+        },
       },
     });
   });
@@ -4101,6 +4105,9 @@ describe("what the ledger every account shared still owes each home", () => {
   afterEach(async () => {
     registry.dispose();
     selectLegacyForgetsAccount(null);
+    // The owner saves an acked home without waiting for the write; the folder
+    // is removed only once every save a case started has finished.
+    await Promise.allSettled(legacyForgetSaves.splice(0));
     await rm(directory, { recursive: true, force: true });
   });
 

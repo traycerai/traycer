@@ -568,7 +568,7 @@ const MIXED_HISTORY_IDS = [
   "computer-local-row",
 ] as const;
 const LOST_DELETE_REPLY =
-  "No reply came back from the Traycer host, so this may or may not have gone through.";
+  "No reply came back, so this may or may not have gone through.";
 const mixedDeleteCases = [
   {
     name: "retains a successful computer delete beside the pool refusal",

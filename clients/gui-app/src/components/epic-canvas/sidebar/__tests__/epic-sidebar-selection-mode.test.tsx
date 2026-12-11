@@ -9,7 +9,15 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HostRuntime } from "@traycer-clients/shared/host-client/host-runtime";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -72,6 +80,8 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { mountWriteGateFleet } from "@/lib/host/test-support/write-gate-fleet";
+import { openChatSession } from "./chat-tree-test-support";
 import {
   requestSidebarNodeReveal,
   useSidebarNodeRevealStore,
@@ -373,6 +383,7 @@ vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => {
 // client to serve cloud reads.
 vi.mock("@/hooks/epic/use-epic-search-artifacts-query", () => ({
   useEpicSearchArtifacts: () => ({
+    computerNeeded: false,
     isSuccess: false,
     isError: false,
     isFetching: false,
@@ -983,7 +994,7 @@ vi.mock("@/lib/tab-recovery/history", async (importOriginal) => ({
 vi.mock("@/providers/use-open-epic-handle", () => ({
   // The row-level optional-session gate reads no mounted EpicSessionContext.
   // The deletion controller below gets its own store fixture for preflight.
-  useMaybeOpenEpicHandle: () => null,
+  useMaybeOpenEpicHandle: () => testState.realOpenEpicHandle,
   useOpenEpicHandle: () => {
     if (testState.realOpenEpicHandle !== null)
       return testState.realOpenEpicHandle;
@@ -1199,7 +1210,7 @@ vi.mock(
 vi.mock("@/hooks/epic/use-chat-sharing-support", () => ({
   SET_CLOUD_CHAT_VISIBILITY_METHOD: "epic.setCloudChatVisibility",
   SET_CHAT_SHARING_DEFAULT_METHOD: "epic.setChatSharingDefault",
-  useCloudChatVisibilitySupported: () => false,
+  useCloudChatVisibilitySupport: () => "hidden",
   useChatSharingDefaultSupported: () => false,
 }));
 
@@ -7124,6 +7135,156 @@ describe("chat row archive", () => {
     expect(
       screen.getByTestId("epic-sidebar-archive-chat-child"),
     ).not.toBeNull();
+  });
+});
+
+/**
+ * A selection of chats sent to several computers: the bulk Delete and Archive
+ * follow each selected row's own rule, so one row whose computer cannot take
+ * its write disables the action. The real selection authority and a real
+ * open-epic store hold the readiness and the owners.
+ */
+describe("bulk chat selection where a row's computer cannot take the write", () => {
+  const OWNERS_BY_CHAT = {
+    "chat-root": "host-on",
+    "chat-child": "host-on",
+    "agent-root": "host-off",
+  } as const;
+
+  /** `chat-root`, `chat-child` and `agent-root`, each owned per `owners`. */
+  function openSelection(
+    sessionHostId: string,
+    owners: Readonly<Record<keyof typeof OWNERS_BY_CHAT, string>>,
+  ): void {
+    seedChatTree();
+    const session = openChatSession([
+      {
+        id: "chat-root",
+        parentId: null,
+        updatedAt: 3,
+        hostId: owners["chat-root"],
+      },
+      {
+        id: "chat-child",
+        parentId: "chat-root",
+        updatedAt: 2,
+        hostId: owners["chat-child"],
+      },
+      {
+        id: "agent-root",
+        parentId: null,
+        updatedAt: 1,
+        hostId: owners["agent-root"],
+      },
+    ]);
+    onTestFinished(() => {
+      handleHostIds.delete(session);
+      session.dispose();
+    });
+    handleHostIds.set(session, sessionHostId);
+    testState.realOpenEpicHandle = session;
+    testState.rowHostIdByNode = owners;
+    testState.rowHostId = sessionHostId;
+    render(
+      <EpicSessionContext.Provider value={session}>
+        <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />
+      </EpicSessionContext.Provider>,
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: "Select agents" }));
+    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+  }
+
+  function bulkDelete(): HTMLElement {
+    return screen.getByTestId("epic-sidebar-delete-selected-chats");
+  }
+
+  function bulkArchive(): HTMLElement {
+    return screen.getByTestId("epic-sidebar-archive-selected-chats");
+  }
+
+  it("disables bulk Delete while Traycer cloud serves and a selected row's computer is off, and a press opens nothing", () => {
+    mountWriteGateFleet({
+      servedBy: "cloud",
+      computers: { "host-on": "ready", "host-off": "offline" },
+    });
+    openSelection(POOL_HOST_ID, OWNERS_BY_CHAT);
+
+    expect(bulkDelete().matches(":disabled")).toBe(true);
+    fireEvent.click(bulkDelete());
+    expect(screen.queryByTestId("confirm-action")).toBeNull();
+    expect(testState.deleteChatMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("enables bulk Delete while Traycer cloud serves and every selected row's computer is ready", () => {
+    mountWriteGateFleet({
+      servedBy: "cloud",
+      computers: { "host-on": "ready", "host-off": "offline" },
+    });
+    openSelection(POOL_HOST_ID, {
+      "chat-root": "host-on",
+      "chat-child": "host-on",
+      "agent-root": "host-on",
+    });
+
+    expect(bulkDelete().matches(":disabled")).toBe(false);
+  });
+
+  it("draws bulk Archive disabled while Traycer cloud serves and a selected row's computer is off, though it answers the method, and a press archives nothing", () => {
+    mountWriteGateFleet({
+      servedBy: "cloud",
+      computers: { "host-on": "offline", "host-off": "offline" },
+    });
+    openSelection(POOL_HOST_ID, OWNERS_BY_CHAT);
+
+    expect(bulkArchive().matches(":disabled")).toBe(true);
+    fireEvent.click(bulkArchive());
+    expect(testState.archiveMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("leaves bulk Archive enabled when a computer serves and a selected chat is not adopted by its host", () => {
+    // The host serves the record plane, and the real chats are doc-homed.
+    ARCHIVE_SUPPORTED_METHODS.add("epic.listChatRecords");
+    onTestFinished(() => {
+      ARCHIVE_SUPPORTED_METHODS.delete("epic.listChatRecords");
+    });
+    mountWriteGateFleet({
+      servedBy: { computer: "host-on" },
+      computers: { "host-on": "ready" },
+    });
+    openSelection("host-on", {
+      "chat-root": "host-on",
+      "chat-child": "host-on",
+      "agent-root": "host-on",
+    });
+
+    expect(bulkArchive().matches(":disabled")).toBe(false);
+  });
+
+  it("offers bulk Archive while Traycer cloud serves and every selected row's computer is ready", () => {
+    mountWriteGateFleet({
+      servedBy: "cloud",
+      computers: { "host-on": "ready", "host-off": "offline" },
+    });
+    openSelection(POOL_HOST_ID, {
+      "chat-root": "host-on",
+      "chat-child": "host-on",
+      "agent-root": "host-on",
+    });
+
+    expect(bulkArchive().matches(":disabled")).toBe(false);
+  });
+
+  it("disables bulk Delete served by a computer when a selected row's owner lease is dead", () => {
+    mountWriteGateFleet({
+      servedBy: { computer: "host-on" },
+      computers: { "host-on": "ready", "host-off": "offline" },
+    });
+    openSelection("host-on", OWNERS_BY_CHAT);
+
+    expect(bulkDelete().matches(":disabled")).toBe(true);
+    fireEvent.click(bulkDelete());
+    expect(screen.queryByTestId("confirm-action")).toBeNull();
+    expect(testState.deleteChatMutateAsync).not.toHaveBeenCalled();
   });
 });
 

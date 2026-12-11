@@ -1,3 +1,7 @@
+import {
+  captureTimeouts,
+  type CapturedTimeouts,
+} from "@/lib/registries/test-support/captured-timeouts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
@@ -16,12 +20,15 @@ import type { AcknowledgedBodyCarry } from "@/stores/epics/open-epic/runtime/wor
 
 let restore: (() => void) | undefined;
 let serial = 0;
+let timeouts: CapturedTimeouts;
 
 beforeEach(() => {
   restore = prepareHeldBodyReleaseWorld();
+  timeouts = captureTimeouts([5_000], "store.ts");
 });
 
 afterEach(() => {
+  timeouts.restore();
   restore?.();
   restore = undefined;
   vi.restoreAllMocks();
@@ -168,6 +175,10 @@ it.each([
       position,
       makeBody: makeBodyFromUpdate(seed),
     });
+    if (missing) {
+      await rig.drive();
+      expect(timeouts.fire(5_000)).toBe(1);
+    }
     await rig.reaches({ text: [expected], order: "exact" });
     expectCapturesForUncreditedCuts(capture.mock.calls, acknowledged, position);
     expect(rig.snapshot().computerWrites).toBe(writes);

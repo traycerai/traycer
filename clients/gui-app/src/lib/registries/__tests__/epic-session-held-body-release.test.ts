@@ -25,6 +25,7 @@ import {
   type SeedOptions,
 } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
 import { assertTestFixture } from "@/lib/registries/test-support/epic-session-pool-test-support";
+import { captureTimeouts } from "@/lib/registries/test-support/captured-timeouts";
 
 /** Every server agrees on the current minor of `artifact.subscribe`. */
 const CURRENT_MINORS = { pool: 5, computer: 5 };
@@ -720,21 +721,27 @@ describe("the pool never answered the window's last typing", () => {
   }, 20_000);
 
   it("places the unpositioned confirmed edit together with its unanswered tail", async () => {
-    const rig = await openReleaseRig({
-      name: nextName(),
-      paragraphs: line(),
-      minors: CURRENT_MINORS,
-      staysOnComputer: false,
-    });
-    await rig.type(edits.append(0, B));
-    await rig.poolAnswers(undefined, undefined);
-    await rig.type(edits.append(0, C));
-    await rig.poolLeaves();
-    await rig.computerSeeds({ paragraphs: line(A), position: 72 });
-    await rig.drive();
+    const timeouts = captureTimeouts([5_000], "store.ts");
+    try {
+      const rig = await openReleaseRig({
+        name: nextName(),
+        paragraphs: line(),
+        minors: CURRENT_MINORS,
+        staysOnComputer: false,
+      });
+      await rig.type(edits.append(0, B));
+      await rig.poolAnswers(undefined, undefined);
+      await rig.type(edits.append(0, C));
+      await rig.poolLeaves();
+      await rig.computerSeeds({ paragraphs: line(A), position: 72 });
+      await rig.drive();
+      expect(timeouts.fire(5_000)).toBe(1);
 
-    await rig.reaches({ text: [...line(A), ...line(B, C)], order: "exact" });
-    expect(rig.snapshot().computerWrites).toBe(1);
+      await rig.reaches({ text: [...line(A), ...line(B, C)], order: "exact" });
+      expect(rig.snapshot().computerWrites).toBe(1);
+    } finally {
+      timeouts.restore();
+    }
   }, 20_000);
 });
 

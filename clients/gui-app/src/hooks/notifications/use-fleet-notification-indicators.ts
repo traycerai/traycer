@@ -545,7 +545,14 @@ export function useFleetNotificationIndicators(input: {
     })),
     ({ spec, queryClient: client }) =>
       spec.requests.map((request) =>
-        hostQueryOptions(spec.args, request, spec.readiness, client),
+        // Every fleet requester names its own computer, never no host, so
+        // the cloud verdict cannot make one of these computer-needed.
+        hostQueryOptions(
+          spec.args,
+          request,
+          { readiness: spec.readiness, servedByCloud: false },
+          client,
+        ),
       ),
     (a, b) => a.spec === b.spec && a.queryClient === b.queryClient,
     false,

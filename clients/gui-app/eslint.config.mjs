@@ -1569,6 +1569,18 @@ const restyleExemptions = [
     ],
   },
   {
+    // The task panel's tabs in the phone's drawer, drawn as the mobile tab
+    // switcher's strip is: each tab carries its name and the row scrolls
+    // sideways (`no-scrollbar`, hand-written in `index.css`). The rail tile
+    // the desktop column draws gives up its fixed width and padding for the
+    // name, which is spacing on the trigger.
+    files: ["src/components/task-bots/task-panel/task-panel.tsx"],
+    contracts: [
+      { pattern: "^TabsList$", allow: ["no-scrollbar", "spacing"] },
+      { pattern: "^TabsTrigger$", allow: ["spacing"] },
+    ],
+  },
+  {
     // Two doors in one file, because a file may appear here only once.
     //
     // The browser address bar: a field that is invisible until you approach
@@ -3240,8 +3252,12 @@ export default tseslint.config(
     // one: that surface's root font is 15px, so `min-h-11` measures 41.25px
     // and the 44px hit-slop `::after` in `mobile-shell-touch-targets.css`
     // spills out of the list's exact fit. The file says so at the call site
-    // and a test asserts the literal.
-    files: ["src/components/epic-canvas/mobile/switcher-category-tabs.tsx"],
+    // and a test asserts the literal. The task panel's tabs in the phone's
+    // drawer scroll the same way, so the same holds for them.
+    files: [
+      "src/components/epic-canvas/mobile/switcher-category-tabs.tsx",
+      "src/components/task-bots/task-panel/task-panel.tsx",
+    ],
     rules: {
       "shadcn/no-arbitrary-values": [
         "error",

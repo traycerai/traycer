@@ -32,6 +32,8 @@ import { createAuthBoundHostDirectory } from "@/lib/host/auth-bound-host-directo
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { MobileSandboxArtifacts } from "../src/sandbox-artifacts-plugin";
+import { scopedPersistKey } from "@/lib/persist/keys";
+import { clearAllPersistedStores } from "@/lib/persist/wipe";
 import { deleteConfigurationMcpServer } from "@traycer-clients/shared/environment/configuration-settings";
 import {
   applyHostPqKeySignal,
@@ -70,6 +72,11 @@ import {
   type PushRegistrationToken,
 } from "../src/push-registration";
 import type { PushBindingPluginSlice } from "../src/push-binding";
+
+// Clear local app state ends in a page reload, which jsdom does not implement.
+vi.mock("@/lib/windows/browser-unload-protection", () => ({
+  reloadRendererWindow: () => {},
+}));
 
 const nativeMocks = vi.hoisted(() => ({
   browserOpen: vi.fn(),
@@ -331,7 +338,8 @@ function runnerWithPage(
     relayBaseUrl: "ws://localhost:8787/attach",
     poolBaseUrl: "",
     serverBaseUrl: "http://localhost:5010",
-    sandboxControlUnavailableReason: null,
+    iapKey: null,
+    iapAudience: "",
     fleetHostIds: null,
     // Push lifecycle is exercised in push-registration.test.ts; the host's
     // click sink with `null` is the dev-web no-op these tests always had.
@@ -441,7 +449,8 @@ function runnerWithFleet(
     relayBaseUrl: "ws://localhost:8787/attach",
     poolBaseUrl: "",
     serverBaseUrl: "http://localhost:5010",
-    sandboxControlUnavailableReason: null,
+    iapKey: null,
+    iapAudience: "",
     fleetHostIds,
     pushRegistration: null,
     openPushSettings: null,
@@ -452,45 +461,6 @@ function runnerWithFleet(
     linkLoginDeepLinks: null,
     fileSave: null,
     canCopyImages: true,
-    systemBack: null,
-    statusBarTap: null,
-    deviceDictation: null,
-    appBadge: null,
-    hostPageView: null,
-    deliveredNotifications: null,
-    voiceAudio: null,
-  });
-}
-
-function runnerWithSandboxReason(
-  sandboxControlUnavailableReason: string | null,
-): MobileRunnerHost {
-  return new MobileRunnerHost({
-    signInUrl: "http://localhost:32352/sign-in",
-    authnBaseUrl: "http://localhost:32350",
-    hostLabel: "test-slot",
-    relayBaseUrl: "ws://localhost:8787/attach",
-    poolBaseUrl: "",
-    serverBaseUrl: "http://localhost:5010",
-    sandboxControlUnavailableReason,
-    fleetHostIds: null,
-    // Push lifecycle is exercised in push-registration.test.ts; the host's
-    // click sink with `null` is the dev-web no-op these tests always had.
-    pushRegistration: null,
-    openPushSettings: null,
-    returnScheme: null,
-    authSheet: null,
-    linkCodeScanner: null,
-    deviceDescriber: null,
-    linkLoginDeepLinks: null,
-    // The native save leg has its own suite (`file-save.test.ts`); `null` is
-    // the dev-web answer, and keeps the plugin pair out of these tests.
-    fileSave: null,
-    // Dev-web flavoured, matching `fileSave` above: a browser tab honours an
-    // image clipboard write.
-    canCopyImages: true,
-    // The Android back adapter has its own suite (`system-back.test.ts`);
-    // `null` is every other platform's answer.
     systemBack: null,
     statusBarTap: null,
     deviceDictation: null,
@@ -576,7 +546,8 @@ function runnerAround(
     relayBaseUrl: "ws://localhost:8787/attach",
     poolBaseUrl: "",
     serverBaseUrl: "http://localhost:5010",
-    sandboxControlUnavailableReason: null,
+    iapKey: null,
+    iapAudience: "",
     fleetHostIds: null,
     pushRegistration,
     openPushSettings,
@@ -655,7 +626,8 @@ function runnerWithAuthSheet(
     relayBaseUrl: "ws://localhost:8787/attach",
     poolBaseUrl: "",
     serverBaseUrl: "http://localhost:5010",
-    sandboxControlUnavailableReason: null,
+    iapKey: null,
+    iapAudience: "",
     fleetHostIds: null,
     pushRegistration: null,
     openPushSettings: null,
@@ -733,7 +705,8 @@ function runnerWithVoiceAudio(voiceAudio: MobileVoiceAudio): MobileRunnerHost {
     relayBaseUrl: "ws://localhost:8787/attach",
     poolBaseUrl: "",
     serverBaseUrl: "http://localhost:5010",
-    sandboxControlUnavailableReason: null,
+    iapKey: null,
+    iapAudience: "",
     fleetHostIds: null,
     pushRegistration: null,
     openPushSettings: null,
@@ -2437,16 +2410,6 @@ describe("MobileRunnerHost", () => {
 
     await expect(refreshed).resolves.toEqual({ kind: "superseded" });
     expect(published).not.toHaveBeenCalled();
-  });
-
-  it("exposes the sandbox-control unavailable reason it was given, and null when it was given none", () => {
-    const reason = "Sandboxes aren't available in the staging build.";
-    expect(
-      runnerWithSandboxReason(reason).sandboxControlUnavailableReason,
-    ).toBe(reason);
-    expect(
-      runnerWithSandboxReason(null).sandboxControlUnavailableReason,
-    ).toBeNull();
   });
 
   it("publishes a null local-host snapshot synchronously", () => {
@@ -4676,6 +4639,180 @@ describe("MobileRunnerHost", () => {
 
       expect(directory.hasFailedDiscovery()).toBe(true);
       expect(await listedHostIds(directory)).toEqual(["a-host"]);
+    });
+  });
+
+  describe("MobileRunnerHost: each account's picked computer", () => {
+    const PICKED = "picked-host";
+    const ACCOUNT_A = "account-a";
+    const ACCOUNT_B = "account-b";
+    const retiredKey = (identityKey: string) =>
+      `traycer.mobile.preferred-host.${identityKey}`;
+    const pickKey = (identityKey: string) =>
+      scopedPersistKey("preferred-host", identityKey);
+
+    beforeEach(() => {
+      window.localStorage.clear();
+    });
+
+    afterEach(() => {
+      window.localStorage.clear();
+      vi.restoreAllMocks();
+    });
+
+    async function signIn(host: MobileRunnerHost, userId: string) {
+      await host.tokenStore.signIn(
+        { token: `bearer-${userId}`, refreshToken: `refresh-${userId}` },
+        { id: userId, email: `${userId}@example.com`, name: userId },
+      );
+      await vi.waitFor(() => {
+        expect(host.selectionIdentity.current().identityKey).toBe(userId);
+      });
+      await host.refreshHostFleet();
+    }
+
+    async function signOut(host: MobileRunnerHost, userId: string) {
+      await host.tokenStore.delete(`bearer-${userId}`);
+      await vi.waitFor(() => {
+        expect(host.selectionIdentity.current().identityKey).toBeNull();
+      });
+    }
+
+    /**
+     * A host with one computer in every account's fleet. `view` is what the
+     * window last learned: its attach snapshot, then each change, and a fresh
+     * attach whenever an identity change asks for one.
+     */
+    function hostWithWindow() {
+      const host = runnerWithFleet(() =>
+        Promise.resolve([
+          { hostId: PICKED, sandbox: false, teamOwned: false, route: "relay" },
+        ]),
+      );
+      const view: { preferredHostId: string | null } = {
+        preferredHostId: null,
+      };
+      const attach = async () => {
+        const attached = await host.selectionAuthority.attach(1, []);
+        if (!attached.ok) throw new Error("attach refused");
+        view.preferredHostId = attached.snapshot.preferredHostId;
+      };
+      host.selectionAuthority.onSelectionChanged((event) => {
+        view.preferredHostId = event.change.preferredHostId;
+      });
+      host.selectionAuthority.onReattachRequired(() => {
+        void attach();
+      });
+      return { host, view, attach };
+    }
+
+    it("gives an account back the computer it picked after another account signed in and out", async () => {
+      const { host, view, attach } = hostWithWindow();
+      await signIn(host, ACCOUNT_A);
+      await attach();
+      await expect(host.selectionAuthority.activate(PICKED)).resolves.toEqual({
+        ok: true,
+      });
+      await signOut(host, ACCOUNT_A);
+      await signIn(host, ACCOUNT_B);
+      await signOut(host, ACCOUNT_B);
+      await signIn(host, ACCOUNT_A);
+
+      await vi.waitFor(() => {
+        expect(view.preferredHostId).toBe(PICKED);
+      });
+    });
+
+    it("does not show another account's pick, nor read its key, while that account is signed in", async () => {
+      const { host, view, attach } = hostWithWindow();
+      await signIn(host, ACCOUNT_A);
+      await attach();
+      await host.selectionAuthority.activate(PICKED);
+      await signOut(host, ACCOUNT_A);
+      const reads = vi.spyOn(window.localStorage, "getItem");
+
+      await signIn(host, ACCOUNT_B);
+
+      expect(view.preferredHostId).toBeNull();
+      const keysRead = reads.mock.calls.map(([key]) => key);
+      expect(keysRead).not.toContain(pickKey(ACCOUNT_A));
+      expect(keysRead).not.toContain(retiredKey(ACCOUNT_A));
+    });
+
+    it("moves a pick an older build stored under its own key to the app's persisted key", async () => {
+      window.localStorage.setItem(retiredKey(ACCOUNT_A), PICKED);
+      const { host, view, attach } = hostWithWindow();
+
+      await signIn(host, ACCOUNT_A);
+      await attach();
+
+      expect(view.preferredHostId).toBe(PICKED);
+      expect(window.localStorage.getItem(pickKey(ACCOUNT_A))).toBe(PICKED);
+      expect(window.localStorage.getItem(retiredKey(ACCOUNT_A))).toBeNull();
+    });
+
+    it("keeps no pick from an older build's key through Clear, for an account not signed in since the update", async () => {
+      window.localStorage.setItem(retiredKey(ACCOUNT_B), PICKED);
+      hostWithWindow();
+
+      await clearAllPersistedStores({ hostClear: null });
+
+      const after = hostWithWindow();
+      await signIn(after.host, ACCOUNT_B);
+      await after.attach();
+      expect(after.view.preferredHostId).toBeNull();
+    });
+
+    it("removes an older build's key left beside the persisted pick when the app starts, and keeps the persisted pick", () => {
+      window.localStorage.setItem(pickKey(ACCOUNT_A), PICKED);
+      window.localStorage.setItem(retiredKey(ACCOUNT_A), "older-pick");
+
+      hostWithWindow();
+
+      expect(window.localStorage.getItem(retiredKey(ACCOUNT_A))).toBeNull();
+      expect(window.localStorage.getItem(pickKey(ACCOUNT_A))).toBe(PICKED);
+    });
+
+    it("loses the pick when Clear local app state runs", async () => {
+      const before = hostWithWindow();
+      await signIn(before.host, ACCOUNT_A);
+      await before.attach();
+      await before.host.selectionAuthority.activate(PICKED);
+      expect(before.view.preferredHostId).toBe(PICKED);
+
+      await clearAllPersistedStores({ hostClear: null });
+
+      const after = hostWithWindow();
+      await signIn(after.host, ACCOUNT_A);
+      await after.attach();
+      expect(after.view.preferredHostId).toBeNull();
+    });
+
+    it("follows a pick another tab stored for the signed-in account, and ignores another account's", async () => {
+      const { host, view, attach } = hostWithWindow();
+      await signIn(host, ACCOUNT_A);
+      await attach();
+      expect(view.preferredHostId).toBeNull();
+
+      window.localStorage.setItem(pickKey(ACCOUNT_B), PICKED);
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: pickKey(ACCOUNT_B),
+          newValue: PICKED,
+        }),
+      );
+      expect(view.preferredHostId).toBeNull();
+
+      window.localStorage.setItem(pickKey(ACCOUNT_A), PICKED);
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: pickKey(ACCOUNT_A),
+          newValue: PICKED,
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(view.preferredHostId).toBe(PICKED);
+      });
     });
   });
 });

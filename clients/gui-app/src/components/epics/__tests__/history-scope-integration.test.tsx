@@ -60,6 +60,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { PickerEpicsListPanel } from "@/components/epics/epics-list-panel";
 import { ScopedEpicsListPanel } from "./scoped-panel-harness";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -101,6 +102,8 @@ const testState = vi.hoisted(() => ({
   historyQueryCalls: 0,
   activityCalls: 0,
   hitsCalls: 0,
+  /** Use the real message-hits hook (and the real selection store) instead of the stub. */
+  realHits: false,
   chatSearchClient: null as { readonly getActiveHostId: () => string } | null,
   hostEntry: null as HostDirectoryEntry | null,
 }));
@@ -167,12 +170,28 @@ vi.mock("@/lib/host", async (importOriginal) => {
   };
 });
 
-vi.mock("@/hooks/chats/use-chat-search-message-hits", () => ({
-  useChatSearchMessageHits: (): ChatSearchMessageHitsStatus => {
-    testState.hitsCalls += 1;
-    return useSyncExternalStore(hitsStore.subscribe, hitsStore.read);
+vi.mock(
+  "@/hooks/chats/use-chat-search-message-hits",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/chats/use-chat-search-message-hits")
+      >();
+    return {
+      useChatSearchMessageHits: (
+        args: Parameters<typeof actual.useChatSearchMessageHits>[0],
+      ): ChatSearchMessageHitsStatus => {
+        testState.hitsCalls += 1;
+        const stubbed = useSyncExternalStore(
+          hitsStore.subscribe,
+          hitsStore.read,
+        );
+        const real = actual.useChatSearchMessageHits(args);
+        return testState.realHits ? real : stubbed;
+      },
+    };
   },
-}));
+);
 
 vi.mock("@/hooks/chats/use-chat-search-task-titles", () => ({
   useChatSearchTaskTitles: () => new Map<string, string>(),
@@ -518,6 +537,7 @@ beforeEach(() => {
   testState.historyQueryCalls = 0;
   testState.activityCalls = 0;
   testState.hitsCalls = 0;
+  testState.realHits = false;
   testState.chatSearchClient = null;
   testState.hostEntry = null;
   headerHeights.box.height = 0;
@@ -1904,5 +1924,32 @@ describe("History scope bar: the message group's arrival", () => {
     await screen.findByRole("tablist");
 
     expect(messageRegion()?.className).not.toContain("starting:opacity-0");
+  });
+});
+
+describe("History message search on Traycer cloud with no computer", () => {
+  it("shows one Connect a computer where hits would be, and the cloud's titles still show", async () => {
+    vi.useFakeTimers();
+    try {
+      mountTestSelectionAuthority({ hosts: [] });
+      testState.realHits = true;
+      testState.hostId = null;
+      testState.items = [historyItem({ title: "Cloud-listed task" })];
+      testState.chatSearchClient = stubChatSearchHostClient;
+      setSearch({ query: "matching" });
+      renderScoped("all");
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+
+      expect(
+        screen.getAllByTestId("history-message-hits-computer-needed"),
+      ).toHaveLength(1);
+      expect(screen.getAllByText("Connect a computer")).toHaveLength(1);
+      expect(screen.getByText("Cloud-listed task")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

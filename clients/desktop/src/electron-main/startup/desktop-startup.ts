@@ -790,7 +790,6 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     fs: nodeDesktopStateFs,
     clock: systemDesktopStateClock,
     logger: log,
-    readAccountRetirements: () => authTokenStore.readAccountRetirements(),
   });
   const draftImageStore = new DraftImageStore({
     directory: join(
@@ -839,7 +838,6 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     },
   );
   await desktopStateService.load();
-  await desktopStateService.loadAccountRetirements();
   // Bind the Clear fence before any window can read its landing rows.
   desktopStateStore.bindClearFence(desktopStateService);
   await draftImageStore.load().catch((error: unknown) => {

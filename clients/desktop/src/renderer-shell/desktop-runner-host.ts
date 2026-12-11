@@ -992,9 +992,6 @@ export class DesktopRunnerHost implements IRunnerHost {
   // False for a launch booted in the `none` lifecycle mode: main runs no
   // local-host lanes, so nothing may wait on, provision or manage one.
   readonly hasLocalHost: boolean;
-  // Every build reaches the control plane: main sends a staging build's calls
-  // through IAP with its proxy token (`iap-proxy-token.ts`).
-  readonly sandboxControlUnavailableReason: string | null = null;
   // The renderer's own clipboard takes images, and where a MIME type defeats
   // it the main-process nativeImage bridge picks the write up.
   readonly canCopyImages: boolean = true;

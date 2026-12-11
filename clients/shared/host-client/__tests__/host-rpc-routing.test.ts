@@ -16,6 +16,7 @@ import {
   HOST_UNARY_RPC_ROUTES,
   NO_POOL_HOST_RPC_TIER_PLAN,
   NO_SERVING_PEER_DECISION,
+  ROUTES_THE_POOL_NEVER_SERVES,
   chatServingHostId,
   isMachineHostDirectoryEntry,
   createHostRpcTierPlan,
@@ -25,6 +26,7 @@ import {
   hostRpcRouteOf,
   hostRpcServingTierHostId,
   type ChatServingKey,
+  type HostRpcRoute,
 } from "../host-rpc-routing";
 import {
   localEntry,
@@ -35,6 +37,51 @@ import {
 } from "./routing-entry-fixtures";
 
 const POOL_PLAN = createHostRpcTierPlan(poolEntry);
+
+describe("ROUTES_THE_POOL_NEVER_SERVES", () => {
+  // Every route, keyed so that a new route fails to compile until it is placed.
+  const ROUTES: Record<HostRpcRoute, HostRpcRoute> = {
+    "target-host": "target-host",
+    "sender-host": "sender-host",
+    "selected-host": "selected-host",
+    "account-wide": "account-wide",
+    "account-wide-stream": "account-wide-stream",
+    "pool-only": "pool-only",
+    "addressed-peer": "addressed-peer",
+    "target-host-live-pool-at-rest": "target-host-live-pool-at-rest",
+  };
+
+  it.each(Object.values(ROUTES))(
+    "%s reaches the pool, aimed at it while it serves, exactly when it is not in the set",
+    (route) => {
+      // `pool-only` routes streams alone; its dispatch reads the route only.
+      const method = [
+        ...Object.entries(HOST_UNARY_RPC_ROUTES),
+        ...Object.entries(HOST_STREAM_RPC_ROUTES),
+      ].find(([, methodRoute]) => methodRoute === route)?.[0];
+      if (method === undefined) throw new Error(`no method routes ${route}`);
+      // A selected host of each kind: none, a computer, and the pool itself.
+      for (const selectedHost of [null, personalRemoteEntry, poolEntry]) {
+        const decision = decideHostRpcDispatch(
+          method,
+          route,
+          poolEntry,
+          null,
+          POOL_PLAN,
+          selectedHost,
+          NO_SERVING_PEER_DECISION,
+          null,
+        );
+        const reachesPool =
+          decision.kind === "dispatch" &&
+          decision.entry.hostId === POOL_HOST_ID;
+        expect(reachesPool, `${route}, selected ${selectedHost?.hostId}`).toBe(
+          !ROUTES_THE_POOL_NEVER_SERVES.has(route),
+        );
+      }
+    },
+  );
+});
 
 describe("stream-owned family negotiation", () => {
   const family = [
@@ -290,7 +337,7 @@ describe("host RPC routing table", () => {
         ...Object.entries(HOST_UNARY_RPC_ROUTES),
         ...Object.entries(HOST_STREAM_RPC_ROUTES),
       ].filter(([, route]) => route === "account-wide"),
-    ).toHaveLength(48);
+    ).toHaveLength(50);
   });
 
   it("reads the local History contribution from the host that holds it", () => {
@@ -349,7 +396,7 @@ describe("decideHostRpcDispatch", () => {
     } = accountWideManifestFixtures();
     const fixtures = [released151, released154, current];
     expect(fixtures.map((fixture) => fixture.size)).toEqual([14, 54, 23]);
-    expect(accountWideMethods).toHaveLength(48);
+    expect(accountWideMethods).toHaveLength(50);
     expect(
       fixtures.map(
         (fixture) =>
@@ -572,22 +619,26 @@ describe("decideHostRpcDispatch", () => {
                   break;
                 case "target-host":
                 case "sender-host":
-                  expected =
-                    target === null
-                      ? {
-                          kind: "refuse",
-                          code: "RPC_ERROR",
-                          message:
-                            "Cannot call host RPC without an active host",
-                        }
-                      : target === poolEntry
-                        ? {
-                            kind: "refuse",
-                            code: "E_HOST_UNSUPPORTED",
-                            message:
-                              "The server pool does not serve this method",
-                          }
-                        : { kind: "dispatch", entry: target };
+                  if (
+                    target === poolEntry ||
+                    (target === null &&
+                      plan.pool !== null &&
+                      servingCase.peer === poolEntry)
+                  ) {
+                    expected = {
+                      kind: "refuse",
+                      code: "E_COMPUTER_NEEDED",
+                      message: "This needs one of your computers",
+                    };
+                  } else if (target === null) {
+                    expected = {
+                      kind: "refuse",
+                      code: "RPC_ERROR",
+                      message: "Cannot call host RPC without an active host",
+                    };
+                  } else {
+                    expected = { kind: "dispatch", entry: target };
+                  }
                   break;
                 case "selected-host":
                   expected = { kind: "dispatch", entry: localEntry };
@@ -697,6 +748,28 @@ describe("decideHostRpcDispatch", () => {
           NO_SERVING_PEER_DECISION,
         ),
       ).toMatchObject({ kind: "refuse", code: "E_HOST_UNSUPPORTED" });
+    }
+  });
+
+  it("sends host.usage.summary to the computer that requests it, whatever serves the app", () => {
+    expect(hostRpcRouteOf("host.usage.summary")).toBe("addressed-peer");
+    for (const plan of [POOL_PLAN, NO_POOL_HOST_RPC_TIER_PLAN]) {
+      expect(
+        decideHostRpcDispatch(
+          "host.usage.summary",
+          "addressed-peer",
+          personalRemoteEntry,
+          new Set(["host.usage.summary"]),
+          plan,
+          null,
+          {
+            servingPeer: poolEntry,
+            servingPeerMethods: new Set(["host.usage.summary"]),
+            servingPeerEnvironmentId: null,
+          },
+          null,
+        ),
+      ).toEqual({ kind: "dispatch", entry: personalRemoteEntry });
     }
   });
 
@@ -837,7 +910,7 @@ describe("decideHostRpcDispatch", () => {
   );
 
   it.each(["target-host", "sender-host"] as const)(
-    "refuses a %s call on the pool with E_HOST_UNSUPPORTED",
+    "refuses a %s call on the pool with E_COMPUTER_NEEDED",
     (route) => {
       const decision = decideHostRpcDispatch(
         "test.method",
@@ -851,7 +924,7 @@ describe("decideHostRpcDispatch", () => {
       );
       expect(decision.kind).toBe("refuse");
       if (decision.kind === "refuse") {
-        expect(decision.code).toBe("E_HOST_UNSUPPORTED");
+        expect(decision.code).toBe("E_COMPUTER_NEEDED");
       }
       expect(
         decideHostRpcDispatch(
@@ -908,6 +981,44 @@ describe("decideHostRpcDispatch", () => {
       }
     }
   });
+
+  it.each(["epic.readChatAttachment", "epic.readChatFile"] as const)(
+    "dispatches %s to the pool for a pool requester, and to a computer for a computer requester",
+    (method) => {
+      const route = hostRpcRouteOf(method);
+      expect(route).toBe("target-host-live-pool-at-rest");
+      if (route === null) throw new Error("expected a route");
+      const serving = {
+        servingPeer: null,
+        servingPeerMethods: null,
+        servingPeerEnvironmentId: null,
+      };
+      expect(
+        decideHostRpcDispatch(
+          method,
+          route,
+          poolEntry,
+          new Set([method]),
+          POOL_PLAN,
+          null,
+          serving,
+          null,
+        ),
+      ).toEqual({ kind: "dispatch", entry: poolEntry });
+      expect(
+        decideHostRpcDispatch(
+          method,
+          route,
+          personalRemoteEntry,
+          new Set([method]),
+          POOL_PLAN,
+          null,
+          serving,
+          null,
+        ),
+      ).toEqual({ kind: "dispatch", entry: personalRemoteEntry });
+    },
+  );
 
   it.each(["addressed-peer", "target-host-live-pool-at-rest"] as const)(
     "accepts the pool for %s",

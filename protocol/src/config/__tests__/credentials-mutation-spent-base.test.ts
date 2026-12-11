@@ -27,6 +27,7 @@ import {
   canForceCommitFailure,
   credentialsMutationFixture,
   CREDS,
+  PRODUCTION_LOCK_WAIT_MS,
   refreshStub,
   rotateOk,
   singleUseRefreshServer,
@@ -46,7 +47,7 @@ describe("credentials mutation store", () => {
   const stores: CredentialsMutationStore[] = [];
 
   function makeStore(refresh: RefreshFn): ObservableCredentialsMutationStore {
-    return fixture.makeStore(refresh, 500, 15);
+    return fixture.makeStore(refresh, PRODUCTION_LOCK_WAIT_MS, 15);
   }
 
   beforeEach(() => {
@@ -260,7 +261,7 @@ describe("credentials mutation store", () => {
         const firstStore = createCredentialsMutationStore({
           paths: { credentialsPath, metaPath, lockPath },
           onDiskPressure: null,
-          lockWaitMs: 500,
+          lockWaitMs: PRODUCTION_LOCK_WAIT_MS,
           lockPollIntervalMs: 25,
           continuationRetryMs: 60_000,
           refresh: async (args) => {
@@ -685,15 +686,15 @@ describe("credentials mutation store", () => {
           return rotateOk(token);
         });
         // Park the automatic retry. `driveContinuation()` takes the same lock B's
-        // observe needs; under parallel load that hold outlives B's 500ms
-        // wait and the pin reads `lock-busy` instead of the marker gate.
+        // observe needs; under parallel load that hold can outlive B's wait
+        // and the pin reads `lock-busy` instead of the marker gate.
         // `continuationRetryMs` is the injected test hook; we drive the
         // parked continuation explicitly after the sibling observe.
         const storeA = createCredentialsMutationStore({
           paths: { credentialsPath, metaPath, lockPath },
           onDiskPressure: null,
           refresh: stubA.fn,
-          lockWaitMs: 500,
+          lockWaitMs: PRODUCTION_LOCK_WAIT_MS,
           lockPollIntervalMs: 25,
           continuationRetryMs: 60_000,
         });

@@ -25,6 +25,7 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
 
@@ -192,7 +193,7 @@ export function useChatContinueHere(args: {
     options: {
       mutationKey: chatContinueMutationKeys.continueHere(epicId, chatId),
       onError: (error) => {
-        if (error.code === "E_HOST_UNSUPPORTED") {
+        if (isUnservedMethodCode(error.code)) {
           fallback();
           return;
         }

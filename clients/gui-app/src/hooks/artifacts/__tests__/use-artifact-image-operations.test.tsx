@@ -16,6 +16,7 @@ import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import type { HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import {
   EpicSessionContext,
   EpicSessionHostClientContext,
@@ -35,36 +36,40 @@ function recordingClient(
   entry: HostDirectoryEntry,
   requests: RecordedImageRequest[],
   requestId: () => string,
+  messengers: MockHostMessenger<HostRpcRegistry>[],
 ): HostClient<HostRpcRegistry> {
+  const messenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId,
+    handlers: {
+      "epic.prepareArtifactImage": (request: PrepareArtifactImageRequest) => {
+        requests.push({ method: "prepare", request });
+        return {
+          ok: true as const,
+          operationId: "prepared-op",
+          attachmentHash: "a".repeat(64),
+          mediaType: "image/png" as const,
+          src: "images/synthetic.png",
+        };
+      },
+      "epic.finishArtifactImage": (request) => {
+        requests.push({
+          method: request.commit ? "commit" : "abort",
+          request,
+        });
+        return request.commit
+          ? artifactImageFinishResponseFixtures.commit.committed
+          : artifactImageFinishResponseFixtures.abort.aborted;
+      },
+    },
+  });
+  messengers.push(messenger);
   const client = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
+    schedulingPolicy: hostRpcSchedulingPolicy,
     invalidator: createHostQueryInvalidator(queryClient),
     findHostById: (hostId) => (hostId === entry.hostId ? entry : null),
-    messenger: new MockHostMessenger<HostRpcRegistry>({
-      registry: hostRpcRegistry,
-      requestId,
-      handlers: {
-        "epic.prepareArtifactImage": (request: PrepareArtifactImageRequest) => {
-          requests.push({ method: "prepare", request });
-          return {
-            ok: true as const,
-            operationId: "prepared-op",
-            attachmentHash: "a".repeat(64),
-            mediaType: "image/png" as const,
-            src: "images/synthetic.png",
-          };
-        },
-        "epic.finishArtifactImage": (request) => {
-          requests.push({
-            method: request.commit ? "commit" : "abort",
-            request,
-          });
-          return request.commit
-            ? artifactImageFinishResponseFixtures.commit.committed
-            : artifactImageFinishResponseFixtures.abort.aborted;
-        },
-      },
-    }),
+    messenger,
   });
   client.setRequestContext(
     createRequestContextFixture({
@@ -103,7 +108,7 @@ afterEach(() => {
 });
 
 describe("useArtifactImageOperations requester capture", () => {
-  it("keeps prepare, abort and commit on the requester that admitted the image", async () => {
+  it("sends each operation to the client it names, and keys Finish by its operation", async () => {
     recordNegotiatedHostMethods(mockLocalHostEntry.hostId, methods);
     recordNegotiatedHostMethods(mockRemoteHostEntry.hostId, methods);
     const localHandle = openLoadedEpicSessionAtHost(
@@ -117,15 +122,19 @@ describe("useArtifactImageOperations requester capture", () => {
     openedHandles.push(localHandle, remoteHandle);
     const localRequests: RecordedImageRequest[] = [];
     const remoteRequests: RecordedImageRequest[] = [];
+    const localMessengers: MockHostMessenger<HostRpcRegistry>[] = [];
+    const remoteMessengers: MockHostMessenger<HostRpcRegistry>[] = [];
     const localClient = recordingClient(
       mockLocalHostEntry,
       localRequests,
       () => "local-request",
+      localMessengers,
     );
     const remoteClient = recordingClient(
       mockRemoteHostEntry,
       remoteRequests,
       () => "remote-request",
+      remoteMessengers,
     );
     let activeHandle = localHandle;
     let activeClient = localClient;
@@ -136,28 +145,50 @@ describe("useArtifactImageOperations requester capture", () => {
           sessionTree(activeHandle, activeClient, children),
       },
     );
-    const admitted = result.current;
-
-    await act(async () => {
-      await admitted.prepareBytes(new Uint8Array([1, 2, 3]));
-    });
+    const before = result.current;
+    expect(before.client).toBe(localClient);
     activeHandle = remoteHandle;
     activeClient = remoteClient;
     rerender();
+    const operations = result.current;
+    expect(operations.client).toBe(remoteClient);
+
     await act(async () => {
-      await admitted.abort("spec-image-requester", "prepared-op");
-      await admitted.commit("spec-image-requester", "prepared-op");
+      await operations.prepareBytes(localClient, new Uint8Array([1, 2, 3]));
+      await operations.commit(
+        localClient,
+        "spec-image-requester",
+        "prepared-op",
+        0,
+      );
+      await operations.abort(
+        remoteClient,
+        "spec-image-requester",
+        "prepared-op",
+      );
     });
 
     expect(localRequests.map(({ method }) => method)).toEqual([
       "prepare",
-      "abort",
       "commit",
     ]);
-    expect(remoteRequests).toEqual([]);
+    expect(remoteRequests.map(({ method }) => method)).toEqual(["abort"]);
     expect(localRequests[0]?.request).toMatchObject({
       epicId: "image-requester",
       source: { kind: "bytes" },
     });
+    const keyOf = (
+      messengers: MockHostMessenger<HostRpcRegistry>[],
+      method: string,
+    ): string | null | undefined =>
+      messengers
+        .flatMap((messenger) => messenger.calls)
+        .find((call) => call.method === method)?.idempotencyKey;
+    expect(keyOf(localMessengers, "epic.finishArtifactImage")).toBe(
+      "artifact-image:prepared-op:commit:0",
+    );
+    expect(keyOf(remoteMessengers, "epic.finishArtifactImage")).toBe(
+      "artifact-image:prepared-op:abort",
+    );
   });
 });

@@ -7,6 +7,11 @@ import {
   readSandboxCostsForAccount,
 } from "@traycer-clients/shared/host-client/sandbox-cost-list";
 import { nativeEnvironmentTransport } from "./native-environment-transport";
+import { signRs256WithWebCrypto } from "@traycer-clients/shared/auth/google-token-exchange";
+import {
+  createIapIdTokenProvider,
+  type IapProxyTokenProvider,
+} from "@traycer-clients/shared/auth/iap-id-token";
 import {
   saveAutoPolicyViaHttp,
   type AutoPolicySaveResult,
@@ -183,6 +188,10 @@ import type {
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import {
+  retiredMobilePreferredHostKeyPrefix,
+  scopedPersistKey,
+} from "@traycer-clients/gui-app/src/lib/persist/keys";
+import {
   createSandboxViaHttp,
   destroySandboxViaHttp,
   fetchSandboxCatalogueViaHttp,
@@ -333,8 +342,18 @@ export interface MobileRunnerHostOptions {
   readonly authnBaseUrl: string;
   /** traycer-server, which serves the sandbox control plane. */
   readonly serverBaseUrl: string;
-  /** `IRunnerHost.sandboxControlUnavailableReason`. */
-  readonly sandboxControlUnavailableReason: string | null;
+  /**
+   * Reads the IAP service-account key a staging build packages
+   * (`readPackagedIapKey`), or `null` where there is none to read (tests).
+   * Every traycer-server call carries the `Proxy-Authorization` token minted
+   * from it, since staging's traycer-server is fronted by IAP.
+   */
+  readonly iapKey: (() => Promise<string>) | null;
+  /**
+   * The token's audience, the baked `iapAudience`: `""` for a build not behind
+   * IAP (production, the dev loop), whose calls then carry no proxy token.
+   */
+  readonly iapAudience: string;
   readonly hostLabel: string;
   /** The relay's fixed WS attach endpoint (`IRunnerHost.relayBaseUrl`). */
   readonly relayBaseUrl: string;
@@ -491,7 +510,7 @@ export class MobileRunnerHost implements IRunnerHost {
   readonly authnBaseUrl: string;
   readonly environmentTransport = nativeEnvironmentTransport;
   private readonly serverBaseUrl: string;
-  readonly sandboxControlUnavailableReason: string | null;
+  private readonly iapProxyToken: IapProxyTokenProvider;
   readonly relayBaseUrl: string;
   readonly poolBaseUrl: string;
   readonly hasLocalHost = false;
@@ -612,8 +631,20 @@ export class MobileRunnerHost implements IRunnerHost {
     this.signInUrl = options.signInUrl;
     this.authnBaseUrl = options.authnBaseUrl;
     this.serverBaseUrl = options.serverBaseUrl;
-    this.sandboxControlUnavailableReason =
-      options.sandboxControlUnavailableReason;
+    this.iapProxyToken = createIapIdTokenProvider({
+      readKey: options.iapKey,
+      audience: options.iapAudience,
+      sign: signRs256WithWebCrypto,
+      // Google's token endpoint through the native request, which follows no
+      // redirect and is given up at the exchange's own deadline: the
+      // installed `fetch` sends a manual-redirect request that way
+      // (`manual-redirect-fetch.ts`).
+      fetch: (input, init) => fetch(input, { ...init, redirect: "manual" }),
+      now: Date.now,
+      warn: (message) => {
+        console.warn(`[mobile] ${message}`);
+      },
+    });
     this.relayBaseUrl = options.relayBaseUrl;
     this.poolBaseUrl = options.poolBaseUrl;
     this.fleetHostIds = options.fleetHostIds;
@@ -721,12 +752,27 @@ export class MobileRunnerHost implements IRunnerHost {
       localHostEnsure: unavailableLocalHostEnsurePort,
       localOutage: inertLocalHostOutageSignal,
       preferredStore: this.selectionPreferredStore,
+      // An account change here is a sign-out and then a sign-in, and each
+      // account's pick is its own (`MobilePreferredHostStore`), so it outlives
+      // the sign-out. Clear local app state deletes it.
+      preferenceRetiredByCredentials: true,
       clock: systemAuthorityClock,
       newIncarnationId: createIncrementingIncarnationIds(),
       log: silentAuthorityLog,
       poolConfigured: this.poolBaseUrl.length > 0,
     });
     this.selectionAuthority = this.selectionAuthorityMount.client;
+    // In a browser, another tab of the app that picks a computer writes the
+    // same key; this tab's engine reads it again. A phone has one web view,
+    // so no such event comes.
+    window.addEventListener("storage", (event) => {
+      const { identityKey } = this.selectionIdentity.current();
+      if (
+        identityKey !== null &&
+        (event.key === null || event.key === preferredHostKey(identityKey))
+      )
+        this.selectionAuthorityMount.engine.reloadPreferredHost();
+    });
     // The identity port follows the token store: the stored credential IS the
     // phone's signed-in identity (there is no separate auth-session process).
     // The generation advances only when the USER changes - `syncSelectionId`
@@ -1280,7 +1326,7 @@ export class MobileRunnerHost implements IRunnerHost {
   private sandboxSetupBuildCalls(): SandboxSetupBuildCalls {
     return createSandboxSetupBuildCalls(
       this.serverBaseUrl,
-      async () => null,
+      this.iapProxyToken,
       nativeEnvironmentTransport,
     );
   }
@@ -1324,42 +1370,48 @@ export class MobileRunnerHost implements IRunnerHost {
       turnOnCount,
     );
 
-  listSandboxes(bearerToken: string): Promise<SandboxListFetchResult> {
-    return listSandboxesViaHttp(this.serverBaseUrl, bearerToken, null);
+  async listSandboxes(bearerToken: string): Promise<SandboxListFetchResult> {
+    return listSandboxesViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      await this.iapProxyToken(),
+    );
   }
 
   // Through the native request that follows no redirect, as the
   // environment calls go, rather than the patched `fetch`.
-  listEnvironments(bearerToken: string): Promise<EnvironmentDirectoryResult> {
+  async listEnvironments(
+    bearerToken: string,
+  ): Promise<EnvironmentDirectoryResult> {
     return listEnvironmentsViaHttp(
       this.serverBaseUrl,
       bearerToken,
-      null,
+      await this.iapProxyToken(),
       nativeEnvironmentTransport,
     );
   }
 
-  saveAutoPolicy(
+  async saveAutoPolicy(
     bearerToken: string,
     body: string,
   ): Promise<AutoPolicySaveResult> {
     return saveAutoPolicyViaHttp(
       this.serverBaseUrl,
       bearerToken,
-      null,
+      await this.iapProxyToken(),
       nativeEnvironmentTransport,
       body,
     );
   }
 
-  attachTaskEnvironment(
+  async attachTaskEnvironment(
     bearerToken: string,
     request: TaskEnvironmentAttachmentRequest,
   ): Promise<TaskEnvironmentAttachmentResult> {
     return attachTaskEnvironmentViaHttp(
       this.serverBaseUrl,
       bearerToken,
-      null,
+      await this.iapProxyToken(),
       nativeEnvironmentTransport,
       request,
     );
@@ -1379,93 +1431,104 @@ export class MobileRunnerHost implements IRunnerHost {
       },
     };
     return Capacitor.isNativePlatform()
-      ? readSandboxCostsForAccount(this.serverBaseUrl, null, principal)
+      ? readSandboxCostsForAccount(
+          this.serverBaseUrl,
+          await this.iapProxyToken(),
+          principal,
+        )
       : readBrowserSandboxCostsForAccount(this.serverBaseUrl, principal);
   }
 
-  getSandboxCost(
+  async getSandboxCost(
     bearerToken: string,
     sandboxId: string,
   ): Promise<SandboxCostFetchResult> {
     return fetchSandboxCostViaHttp(
       this.serverBaseUrl,
       bearerToken,
-      null,
+      await this.iapProxyToken(),
       sandboxId,
     );
   }
 
-  getSandbox(
+  async getSandbox(
     bearerToken: string,
     sandboxId: string,
   ): Promise<SandboxFetchResult> {
     return fetchSandboxViaHttp(
       this.serverBaseUrl,
       bearerToken,
-      null,
+      await this.iapProxyToken(),
       sandboxId,
     );
   }
 
-  getSandboxCatalogue(
+  async getSandboxCatalogue(
     bearerToken: string,
     context: SandboxCatalogueReadinessRequest | null,
   ): Promise<SandboxCatalogueFetchResult> {
     return fetchSandboxCatalogueViaHttp(
       this.serverBaseUrl,
       bearerToken,
-      null,
+      await this.iapProxyToken(),
       context,
     );
   }
 
-  getTraycerModels(bearerToken: string): Promise<TraycerModelsFetchResult> {
-    return fetchTraycerModelsViaHttp(this.serverBaseUrl, bearerToken, null);
+  async getTraycerModels(
+    bearerToken: string,
+  ): Promise<TraycerModelsFetchResult> {
+    return fetchTraycerModelsViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      await this.iapProxyToken(),
+    );
   }
 
   // The read and cleared state of the Traycer notifications the phone shows,
   // from the person's own feed, whatever computer the phone is connected to.
-  getNotificationEntryStates(
+  async getNotificationEntryStates(
     bearerToken: string,
     entryIds: readonly string[],
   ): Promise<NotificationEntryStatesFetchResult> {
     return fetchNotificationEntryStatesViaHttp(
       this.serverBaseUrl,
       bearerToken,
+      await this.iapProxyToken(),
       entryIds,
     );
   }
 
-  getVoiceAvailability(
+  async getVoiceAvailability(
     bearerToken: string,
   ): Promise<VoiceAvailabilityFetchResult> {
     return voiceSessionsAvailabilityViaHttp(
       this.serverBaseUrl,
       bearerToken,
-      null,
+      await this.iapProxyToken(),
     );
   }
 
-  mintVoiceSession(
+  async mintVoiceSession(
     bearerToken: string,
     request: VoiceSessionMintRequest,
   ): Promise<VoiceSessionMintFetchResult> {
     return voiceSessionsMintViaHttp(
       this.serverBaseUrl,
       bearerToken,
-      null,
+      await this.iapProxyToken(),
       request,
     );
   }
 
-  endVoiceSession(
+  async endVoiceSession(
     bearerToken: string,
     voiceSessionId: string,
   ): Promise<VoiceSessionEndFetchResult> {
     return voiceSessionsEndViaHttp(
       this.serverBaseUrl,
       bearerToken,
-      null,
+      await this.iapProxyToken(),
       voiceSessionId,
     );
   }
@@ -1487,14 +1550,19 @@ export class MobileRunnerHost implements IRunnerHost {
     approveVisibleScreen(screen);
   }
 
-  createSandbox(
+  async createSandbox(
     bearerToken: string,
     request: SandboxCreateRequest,
   ): Promise<SandboxCreateFetchResult> {
-    return createSandboxViaHttp(this.serverBaseUrl, bearerToken, null, request);
+    return createSandboxViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      await this.iapProxyToken(),
+      request,
+    );
   }
 
-  destroySandbox(
+  async destroySandbox(
     bearerToken: string,
     sandboxId: string,
     onlyIfIdle: boolean,
@@ -1502,13 +1570,13 @@ export class MobileRunnerHost implements IRunnerHost {
     return destroySandboxViaHttp(
       this.serverBaseUrl,
       bearerToken,
-      null,
+      await this.iapProxyToken(),
       sandboxId,
       onlyIfIdle,
     );
   }
 
-  patchSandbox(
+  async patchSandbox(
     bearerToken: string,
     sandboxId: string,
     request: SandboxPatchRequest,
@@ -1516,13 +1584,13 @@ export class MobileRunnerHost implements IRunnerHost {
     return patchSandboxViaHttp(
       this.serverBaseUrl,
       bearerToken,
-      null,
+      await this.iapProxyToken(),
       sandboxId,
       request,
     );
   }
 
-  updateSandboxVersionPolicy(
+  async updateSandboxVersionPolicy(
     bearerToken: string,
     sandboxId: string,
     input: UpdateHostVersionPolicyInput,
@@ -1530,20 +1598,25 @@ export class MobileRunnerHost implements IRunnerHost {
     return updateSandboxVersionPolicyViaHttp(
       this.serverBaseUrl,
       bearerToken,
-      null,
+      await this.iapProxyToken(),
       sandboxId,
       input,
     );
   }
 
-  keepSandbox(
+  async keepSandbox(
     bearerToken: string,
     sandboxId: string,
   ): Promise<SandboxVerbFetchResult> {
-    return keepSandboxViaHttp(this.serverBaseUrl, bearerToken, null, sandboxId);
+    return keepSandboxViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      await this.iapProxyToken(),
+      sandboxId,
+    );
   }
 
-  runSandboxVerb(
+  async runSandboxVerb(
     bearerToken: string,
     sandboxId: string,
     verb: SandboxLifecycleVerb,
@@ -1553,7 +1626,7 @@ export class MobileRunnerHost implements IRunnerHost {
     return runSandboxVerbViaHttp(
       this.serverBaseUrl,
       bearerToken,
-      null,
+      await this.iapProxyToken(),
       sandboxId,
       verb,
       gesture,
@@ -1561,26 +1634,26 @@ export class MobileRunnerHost implements IRunnerHost {
     );
   }
 
-  getSandboxAutomation(
+  async getSandboxAutomation(
     bearerToken: string,
     environmentId: string | null,
   ): Promise<SandboxAutomationFetchResult> {
     return getSandboxAutomationViaHttp(
       this.serverBaseUrl,
       bearerToken,
-      null,
+      await this.iapProxyToken(),
       environmentId,
     );
   }
 
-  openSandboxAutomation(
+  async openSandboxAutomation(
     bearerToken: string,
     target: SandboxAutomationOpenTarget | null,
   ): Promise<SandboxAutomationOpenFetchResult> {
     return openSandboxAutomationViaHttp(
       this.serverBaseUrl,
       bearerToken,
-      null,
+      await this.iapProxyToken(),
       target,
     );
   }
@@ -1775,20 +1848,20 @@ export class MobileRunnerHost implements IRunnerHost {
   }
 
   // The same native request, for the same reason.
-  getTeamChatAutoArchive(
+  async getTeamChatAutoArchive(
     bearerToken: string,
     teamId: string,
   ): Promise<TeamChatAutoArchiveReadResult> {
     return fetchTeamChatAutoArchiveViaHttp(
       this.serverBaseUrl,
       bearerToken,
-      null,
+      await this.iapProxyToken(),
       nativeEnvironmentTransport,
       teamId,
     );
   }
 
-  setTeamChatAutoArchive(
+  async setTeamChatAutoArchive(
     bearerToken: string,
     teamId: string,
     request: TeamChatAutoArchiveSetRequest,
@@ -1796,7 +1869,7 @@ export class MobileRunnerHost implements IRunnerHost {
     return putTeamChatAutoArchiveViaHttp(
       this.serverBaseUrl,
       bearerToken,
-      null,
+      await this.iapProxyToken(),
       nativeEnvironmentTransport,
       teamId,
       request,
@@ -3476,14 +3549,20 @@ class MobileNoopTrayState implements ITrayState {
 
 /**
  * Identity-bucketed preferred-host persistence for the in-window authority,
- * durable across launches via `localStorage` (the WebView's storage survives
- * app restarts; only an uninstall clears it). Bucketing by identity keeps the
- * "another account inherits nothing" property the desktop store has.
+ * durable across launches and sign-outs via `localStorage`, under the app's
+ * persisted prefix so Clear local app state removes it. Bucketing by identity
+ * keeps the "another account inherits nothing" property the desktop store has.
+ * Every pick an older build stored under its own key is moved here when the
+ * store is built, before the authority first reads it.
  *
  * A failed READ is genuinely "no preference" (first-run answer); a failed
  * WRITE is reported so the engine can treat the preference as unsaved.
  */
 class MobilePreferredHostStore implements PreferredHostStore {
+  constructor() {
+    moveRetiredPreferredHosts();
+  }
+
   load(identityKey: string | null): string | null {
     if (identityKey === null) return null;
     try {
@@ -3512,5 +3591,32 @@ class MobilePreferredHostStore implements PreferredHostStore {
 }
 
 function preferredHostKey(identityKey: string): string {
-  return `traycer.mobile.preferred-host.${identityKey}`;
+  return scopedPersistKey("preferred-host", identityKey);
+}
+
+/**
+ * Moves every account's pick from an older build's key: copied only where the
+ * account has none under the persisted key, and the old key always removed, so
+ * no account's old pick waits outside what Clear sweeps.
+ */
+function moveRetiredPreferredHosts(): void {
+  const prefix = retiredMobilePreferredHostKeyPrefix();
+  try {
+    const storage = window.localStorage;
+    const retiredKeys: string[] = [];
+    for (let index = 0; index < storage.length; index += 1) {
+      const key = storage.key(index);
+      if (key !== null && key.startsWith(prefix)) retiredKeys.push(key);
+    }
+    for (const retiredKey of retiredKeys) {
+      const hostId = storage.getItem(retiredKey);
+      const key = preferredHostKey(retiredKey.slice(prefix.length));
+      if (hostId !== null && storage.getItem(key) === null) {
+        storage.setItem(key, hostId);
+      }
+      storage.removeItem(retiredKey);
+    }
+  } catch {
+    // Storage that cannot be read holds nothing to move; the next launch tries.
+  }
 }

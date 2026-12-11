@@ -96,7 +96,6 @@ import type {
   SandboxAutomationFetchResult,
   SandboxAutomationOpenFetchResult,
   SandboxCatalogueFetchResult,
-  SandboxControlFailure,
   SandboxCostsFetchResult,
   SandboxCostFetchResult,
   SandboxFetchResult,
@@ -3924,21 +3923,6 @@ export class AuthService
    * the reason {@link updateHostVersionPolicy} gives.
    */
 
-  /** `IRunnerHost.sandboxControlUnavailableReason`, for a caller to say why. */
-  sandboxControlUnavailableReason(): string | null {
-    return this.runnerHost.sandboxControlUnavailableReason;
-  }
-
-  /**
-   * The floor under every sandbox call: a build that cannot reach the
-   * control plane (`IRunnerHost.sandboxControlUnavailableReason`, staging
-   * mobile) sends none of them, and each answers this failure instead.
-   */
-  private sandboxControlRefusal(): SandboxControlFailure | null {
-    const reason = this.sandboxControlUnavailableReason();
-    return reason === null ? null : { kind: "unavailable", reason };
-  }
-
   /**
    * A read answered across a credential change is dropped, for the new era's
    * own read to replace. A write the server accepted has happened, so only a
@@ -3950,9 +3934,6 @@ export class AuthService
     operation: "read" | "write",
     run: (bearer: string) => Promise<SandboxSetupServerResult<T>>,
   ): Promise<SandboxSetupServerResult<T>> {
-    if (this.sandboxControlUnavailableReason() !== null) {
-      return { kind: "unavailable" };
-    }
     const bearer = this.cloudBearer();
     if (bearer === null) return { kind: "unauthorized" };
     const era = this.currentAuthEra();
@@ -4006,8 +3987,6 @@ export class AuthService
   }
 
   async listSandboxes(): Promise<SandboxListFetchResult> {
-    const refusal = this.sandboxControlRefusal();
-    if (refusal !== null) return refusal;
     const bearer = this.cloudBearer();
     if (bearer === null) {
       return { kind: "unauthorized" };
@@ -4016,8 +3995,6 @@ export class AuthService
   }
 
   async getSandboxCosts(): Promise<SandboxCostsFetchResult> {
-    const refusal = this.sandboxControlRefusal();
-    if (refusal !== null) return refusal;
     const bearer = this.cloudBearer();
     if (bearer === null) {
       return { kind: "unauthorized" };
@@ -4029,8 +4006,6 @@ export class AuthService
   }
 
   async getSandboxCost(sandboxId: string): Promise<SandboxCostFetchResult> {
-    const refusal = this.sandboxControlRefusal();
-    if (refusal !== null) return refusal;
     const bearer = this.cloudBearer();
     if (bearer === null) return { kind: "unauthorized" };
     const era = this.currentAuthEra();
@@ -4040,8 +4015,6 @@ export class AuthService
   }
 
   async getSandbox(sandboxId: string): Promise<SandboxFetchResult> {
-    const refusal = this.sandboxControlRefusal();
-    if (refusal !== null) return refusal;
     const bearer = this.cloudBearer();
     if (bearer === null) return { kind: "unauthorized" };
     const era = this.currentAuthEra();
@@ -4053,8 +4026,6 @@ export class AuthService
   async getSandboxCatalogue(
     context: SandboxCatalogueReadinessRequest | null,
   ): Promise<SandboxCatalogueFetchResult> {
-    const refusal = this.sandboxControlRefusal();
-    if (refusal !== null) return refusal;
     const bearer = this.cloudBearer();
     if (bearer === null) {
       return { kind: "unauthorized" };
@@ -4067,8 +4038,6 @@ export class AuthService
     teamId: string,
     era: AuthEra,
   ): Promise<TeamChatAutoArchiveReadResult> {
-    if (this.sandboxControlUnavailableReason() !== null)
-      return { kind: "failed" };
     this.assertLiveAuthEra(era);
     const bearer = this.cloudBearer();
     if (bearer === null) return { kind: "unauthorized" };
@@ -4123,8 +4092,6 @@ export class AuthService
     request: TeamChatAutoArchiveSetRequest,
     chosenBy: ChosenSignIn,
   ): Promise<TeamChatAutoArchiveWriteResult> {
-    if (this.sandboxControlUnavailableReason() !== null)
-      return { kind: "failed" };
     if (!this.signInCurrent(chosenBy)) throw new SupersededAuthEraError();
     const bearer = this.cloudBearer();
     if (bearer === null) return { kind: "unauthorized" };
@@ -4141,8 +4108,6 @@ export class AuthService
   }
 
   async getTraycerModels(): Promise<TraycerModelsFetchResult> {
-    const refusal = this.sandboxControlRefusal();
-    if (refusal !== null) return refusal;
     const bearer = this.cloudBearer();
     if (bearer === null) {
       return { kind: "unauthorized" };
@@ -4153,9 +4118,7 @@ export class AuthService
   /**
    * The voice routes, with the cloud bearer: whether this deployment offers
    * voice, the SDP exchange that opens a session on the person's own
-   * account, and its end. A shell that cannot reach traycer-server at all
-   * (`sandboxControlUnavailableReason`) reads as not available and as the
-   * dormant mint, so Talk hides there too.
+   * account, and its end.
    *
    * A call's mint and end go out under the account the call was started
    * under (`captureVoiceCallAuthority`), or not at all: a session is the
@@ -4163,9 +4126,6 @@ export class AuthService
    * account. A request already dispatched is not recalled by a later change.
    */
   async getVoiceAvailability(): Promise<VoiceAvailabilityFetchResult> {
-    if (this.sandboxControlUnavailableReason() !== null) {
-      return { kind: "ok", available: false, voiceSelection: null };
-    }
     const bearer = this.cloudBearer();
     if (bearer === null) {
       return { kind: "unauthorized" };
@@ -4286,9 +4246,6 @@ export class AuthService
   async getVoiceAvailabilityForCall(
     authority: VoiceCallAuthority,
   ): Promise<VoiceAvailabilityFetchResult | VoiceCallPrincipalChanged> {
-    if (this.sandboxControlUnavailableReason() !== null) {
-      return { kind: "ok", available: false, voiceSelection: null };
-    }
     const bearer = this.voiceCallBearer(authority);
     if (bearer === null) return { kind: "principal-changed" };
     return this.runnerHost.getVoiceAvailability(bearer);
@@ -4298,9 +4255,6 @@ export class AuthService
     request: VoiceSessionMintRequest,
     authority: VoiceCallAuthority,
   ): Promise<VoiceSessionMintFetchResult | VoiceCallPrincipalChanged> {
-    if (this.sandboxControlUnavailableReason() !== null) {
-      return { kind: "dormant" };
-    }
     const bearer = this.voiceCallBearer(authority);
     if (bearer === null) return { kind: "principal-changed" };
     return this.runnerHost.mintVoiceSession(bearer, request);
@@ -4323,8 +4277,6 @@ export class AuthService
   async createSandbox(
     request: SandboxCreateRequest,
   ): Promise<SandboxCreateFetchResult> {
-    const refusal = this.sandboxControlRefusal();
-    if (refusal !== null) return refusal;
     const bearer = this.cloudBearer();
     if (bearer === null) {
       throw new Error("Sign in to create a sandbox.");
@@ -4336,8 +4288,6 @@ export class AuthService
     sandboxId: string,
     onlyIfIdle: boolean,
   ): Promise<SandboxVerbFetchResult> {
-    const refusal = this.sandboxControlRefusal();
-    if (refusal !== null) return refusal;
     const bearer = this.cloudBearer();
     if (bearer === null) {
       throw new Error("Sign in to destroy this sandbox.");
@@ -4349,8 +4299,6 @@ export class AuthService
     sandboxId: string,
     request: SandboxPatchRequest,
   ): Promise<SandboxVerbFetchResult> {
-    const refusal = this.sandboxControlRefusal();
-    if (refusal !== null) return refusal;
     const bearer = this.cloudBearer();
     if (bearer === null) {
       throw new Error("Sign in to change this sandbox.");
@@ -4367,8 +4315,6 @@ export class AuthService
     sandboxId: string,
     input: UpdateHostVersionPolicyInput,
   ): Promise<SandboxVersionPolicyFetchResult> {
-    const refusal = this.sandboxControlRefusal();
-    if (refusal !== null) return refusal;
     const bearer = this.cloudBearer();
     if (bearer === null) {
       throw new Error("Sign in to update this host.");
@@ -4377,8 +4323,6 @@ export class AuthService
   }
 
   async keepSandbox(sandboxId: string): Promise<SandboxVerbFetchResult> {
-    const refusal = this.sandboxControlRefusal();
-    if (refusal !== null) return refusal;
     const bearer = this.cloudBearer();
     if (bearer === null) {
       throw new Error("Sign in to keep this sandbox.");
@@ -4397,8 +4341,6 @@ export class AuthService
     gesture: SandboxVerbGesture | null,
     timeoutMs: number,
   ): Promise<SandboxLifecycleVerbFetchResult> {
-    const refusal = this.sandboxControlRefusal();
-    if (refusal !== null) return refusal;
     const bearer = this.cloudBearer();
     if (bearer === null) {
       return { kind: "unauthorized" };
@@ -4419,8 +4361,6 @@ export class AuthService
   async getSandboxAutomation(
     environmentId: string | null,
   ): Promise<SandboxAutomationFetchResult> {
-    const refusal = this.sandboxControlRefusal();
-    if (refusal !== null) return refusal;
     const bearer = this.cloudBearer();
     if (bearer === null) {
       return { kind: "unauthorized" };
@@ -4435,8 +4375,6 @@ export class AuthService
   async openSandboxAutomation(
     target: SandboxAutomationOpenTarget | null,
   ): Promise<SandboxAutomationOpenFetchResult> {
-    const refusal = this.sandboxControlRefusal();
-    if (refusal !== null) return refusal;
     const bearer = this.cloudBearer();
     if (bearer === null) {
       throw new Error("Sign in to start Automations.");
@@ -4502,9 +4440,8 @@ export class AuthService
   }
 
   /**
-   * The secrets one sandbox host may use, from the broker (authn). No
-   * `sandboxControlRefusal` here: the broker is authn, which every build
-   * reaches, and a build with no sandboxes simply never asks.
+   * The secrets one sandbox host may use, from the broker (authn). A build
+   * with no sandboxes never asks.
    */
   async getSandboxGrants(
     environmentId: string | null,

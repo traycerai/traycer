@@ -50,7 +50,7 @@ import {
 import { installNativeHttpToken } from "./native-http-token";
 import { installManualRedirectFetch } from "../manual-redirect-fetch";
 import { AuthSession, MobileAuthSheet } from "../auth-sheet";
-import { SANDBOXES_UNAVAILABLE_IN_STAGING } from "@traycer-clients/shared/host-client/sandbox-control";
+import { readPackagedIapKey } from "../iap-key";
 import { MobileRunnerHost } from "../mobile-runner-host";
 import { forwardScopeToNative } from "../native-crash-context";
 import { attachBuildAndPhoneDetails, sentryInitOptions } from "../sentry";
@@ -372,11 +372,10 @@ async function mount(input: {
     signInUrl: config.signInUrl,
     authnBaseUrl: config.authnBaseUrl,
     serverBaseUrl: config.serverBaseUrl,
-    // Staging's server is fronted by IAP, which refuses the app's bearer.
-    sandboxControlUnavailableReason:
-      config.environment === "staging"
-        ? SANDBOXES_UNAVAILABLE_IN_STAGING
-        : null,
+    // Staging's server is fronted by IAP: a staging release build packages
+    // the key its calls' proxy token is minted from, and bakes the audience.
+    iapKey: readPackagedIapKey,
+    iapAudience: config.iapAudience,
     hostLabel: config.hostLabel,
     relayBaseUrl: config.relayBaseUrl,
     poolBaseUrl: config.poolBaseUrl,

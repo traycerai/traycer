@@ -246,9 +246,11 @@ function expectCrossTaskActivation(node: {
   expect(tileNavigationMocks.openTile).not.toHaveBeenCalled();
 }
 
-vi.mock("@/hooks/host/use-host-query", () => ({
-  useHostQuery: () => ({ data: undefined }),
-}));
+vi.mock("@/hooks/host/use-host-query", async () => {
+  const { stubHostQueryResult } =
+    await import("@/lib/host/test-support/stub-host-query-result");
+  return { useHostQuery: () => stubHostQueryResult(undefined) };
+});
 
 vi.mock("@/lib/epic-selectors", () => ({
   useRegisteredEpicLiveAgents: () => [],
@@ -1502,7 +1504,10 @@ describe("<UserMessageBody /> agent messages", () => {
 
     beforeEach(() => {
       navigationMocks.activateTabIntent.mockImplementation(() => true);
-      useSelectionAuthorityStore.setState({ effectiveHostId: TAB_HOST_ID });
+      useSelectionAuthorityStore.setState({
+        effectiveHostId: TAB_HOST_ID,
+        servingPeer: { kind: "computer", hostId: TAB_HOST_ID },
+      });
     });
 
     afterEach(() => {

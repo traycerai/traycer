@@ -17,7 +17,6 @@ import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
-import { SANDBOXES_UNAVAILABLE_IN_STAGING } from "@traycer-clients/shared/host-client/sandbox-control";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
@@ -189,15 +188,6 @@ vi.mock("@/hooks/sandboxes/use-sandbox-automation-query", () => ({
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-automation-open-mutation", () => ({
   useSandboxAutomationOpen: () => ({ isPending: false, mutate: vi.fn() }),
-}));
-
-// What `IRunnerHost.sandboxControlUnavailableReason` reads as; a build that
-// reaches the control plane (every test here but one) answers `null`.
-const sandboxControl = vi.hoisted(() => ({
-  reason: null as string | null,
-}));
-vi.mock("@/hooks/sandboxes/use-sandbox-control-unavailable-reason", () => ({
-  useSandboxControlUnavailableReason: () => sandboxControl.reason,
 }));
 
 // The Secrets and GitHub entry renders only with a runner host (it needs the
@@ -696,7 +686,6 @@ describe("<SettingsSidebar /> new sandbox entry", () => {
   afterEach(() => {
     cleanup();
     useAuthStore.setState({ status: "signed-out" });
-    sandboxControl.reason = null;
     runnerHostStub.current = null;
     scopeOverrides.current = { client: null };
     openLinkMock.open.mockClear();
@@ -717,26 +706,6 @@ describe("<SettingsSidebar /> new sandbox entry", () => {
 
     expect(await screen.findByRole("link", { name: "General" })).toBeDefined();
     expect(screen.queryByTestId("settings-new-sandbox")).toBeNull();
-  });
-
-  it("keeps the Sandboxes availability message off the rail", async () => {
-    sandboxControl.reason = SANDBOXES_UNAVAILABLE_IN_STAGING;
-    useAuthStore.setState({ status: "signed-in" });
-    renderSidebar();
-
-    expect(await screen.findByRole("link", { name: "General" })).toBeDefined();
-    expect(screen.queryByTestId("settings-sandboxes-unavailable")).toBeNull();
-    expect(screen.queryByTestId("settings-new-sandbox")).toBeNull();
-  });
-
-  it("shows neither the entry nor the line when signed out, whatever the build", async () => {
-    sandboxControl.reason = "Sandboxes aren't available in staging builds.";
-    useAuthStore.setState({ status: "signed-out" });
-    renderSidebar();
-
-    expect(await screen.findByRole("link", { name: "General" })).toBeDefined();
-    expect(screen.queryByTestId("settings-new-sandbox")).toBeNull();
-    expect(screen.queryByTestId("settings-sandboxes-unavailable")).toBeNull();
   });
 
   it("draws no Automations entry, though the deployment offers it and no row exists", async () => {
@@ -1065,6 +1034,46 @@ describe("<SettingsSidebar /> scope groups", () => {
         id,
       ).toBe(false);
     }
+  });
+  describe("the Viewing note on the Host group", () => {
+    async function showHost(activeName: string | null): Promise<void> {
+      const { hostScopeOptionFixture } =
+        await import("@/components/settings/host-scope/host-scope-fixture");
+      const shown = hostScopeOptionFixture({
+        hostId: "host-a",
+        name: "Computer A",
+        isLocalMachine: false,
+      });
+      scopeOverrides.current = {
+        client: null,
+        host: shown,
+        hosts: [shown],
+        isViewingActive: false,
+        activeHost:
+          activeName === null
+            ? null
+            : hostScopeOptionFixture({
+                hostId: "host-b",
+                name: activeName,
+                isLocalMachine: false,
+              }),
+      };
+      await renderRail();
+    }
+
+    it("says nothing while Traycer cloud serves and no computer is active", async () => {
+      await showHost(null);
+
+      expect(screen.queryByTestId("settings-host-viewing-note")).toBeNull();
+    });
+
+    it("names the computer that serves when the Host group shows another one", async () => {
+      await showHost("Computer B");
+
+      expect(screen.getByTestId("settings-host-viewing-note").textContent).toBe(
+        "Viewing — the active host is Computer B.",
+      );
+    });
   });
 });
 

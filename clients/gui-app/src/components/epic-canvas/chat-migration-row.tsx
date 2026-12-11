@@ -21,6 +21,8 @@ import { useChatMigrationState } from "@/lib/epic-selectors";
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useHostRunsOlderTraycer } from "@/lib/bots-in-tasks/older-computer";
+import { useSoftwareKeyboardOpen } from "@/hooks/ui/use-software-keyboard-open";
+import { cn } from "@/lib/utils";
 
 /**
  * The row at the top of a task that says why some of its chats are read-only,
@@ -60,6 +62,12 @@ export function ChatMigrationRowView(props: {
 }): ReactNode {
   const { retry } = props;
   const copy = chatMigrationRowCopy(props.state);
+  const retryShown = copy.offersRetry && retry.available;
+  const hasActions =
+    retryShown || props.state.kind === "older-computer" || copy.report !== null;
+  // While a phone's keyboard is up the row gives its height to the chat being
+  // typed in, as the phone's header does.
+  const keyboardUp = useSoftwareKeyboardOpen();
   return (
     // A polite live region: the row appears without a focus move, and it is
     // the only place that says why some chats take no message.
@@ -67,6 +75,9 @@ export function ChatMigrationRowView(props: {
       role="status"
       data-testid="chat-migration-row"
       data-state={props.state.kind}
+      hidden={keyboardUp}
+      // On touch its 28px buttons get a finger-sized hit area.
+      data-mobile-shell-touch-scope=""
       className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-warning/40 bg-warning/10 px-4 py-2 text-ui-sm"
     >
       {props.state.kind === "updating" ? (
@@ -77,11 +88,18 @@ export function ChatMigrationRowView(props: {
         />
       ) : null}
       {/* The warning colour is the sentence's alone: Try again keeps a
-          button's own foreground, so it reads as enabled in every theme. */}
-      <span className="min-w-0 flex-1 text-warning-foreground">
+          button's own foreground, so it reads as enabled in every theme. On a
+          phone the sentence takes the whole width and its buttons share the
+          line below, rather than squeezing it into a narrow column. */}
+      <span
+        className={cn(
+          "min-w-0 flex-1 text-warning-foreground",
+          hasActions && "max-md:basis-full",
+        )}
+      >
         {copy.text}
       </span>
-      {copy.offersRetry && retry.available ? (
+      {retryShown ? (
         <Button
           type="button"
           variant="outline"

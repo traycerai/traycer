@@ -43,6 +43,10 @@ import {
   hostUnavailability,
   isRemoteHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  POOL_HOST_ID,
+  type HostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useRemoteSessionsPollReadiness } from "@/hooks/host/use-remote-sessions-poll-readiness";
 import { reconcileCommGraphCloudAuthorityCursor } from "@/stores/epics/comm-graph-timeline-store";
@@ -133,25 +137,20 @@ export function useCommGraphComposition(
   // tab host the directory cannot dial, leaves the plain ID order below; a tab
   // host that arrives later just reorders, and a reorder never closes a healthy
   // incumbent (`reconcileRelays`).
+  //
+  // Traycer cloud is never a directory row: the directory resolves it by id
+  // and lists hosts only. So a task the cloud serves leads with it here,
+  // ahead of whatever computers can also relay.
   const relayHostIds = useMemo(() => {
-    const dialableHostIds = hostDirectory.data
-      ?.filter(
-        (entry) =>
-          dialableHostEndpointFor(entry, hasReadySessionFor(entry.hostId)) !==
-          null,
-      )
-      .map((entry) => entry.hostId);
-    if (dialableHostIds === undefined || dialableHostIds.length === 0) {
-      return Array.from(new Set(hostIds)).sort();
-    }
-    const orderedHostIds = Array.from(new Set(dialableHostIds)).sort();
-    if (tabHostId === null || !orderedHostIds.includes(tabHostId)) {
-      return orderedHostIds;
-    }
-    return [
+    const computerHostIds = computerRelayHostIds(
+      hostDirectory.data,
+      hasReadySessionFor,
+      hostIds,
       tabHostId,
-      ...orderedHostIds.filter((hostId) => hostId !== tabHostId),
-    ];
+    );
+    return tabHostId === POOL_HOST_ID
+      ? [POOL_HOST_ID, ...computerHostIds]
+      : computerHostIds;
   }, [hasReadySessionFor, hostDirectory.data, hostIds, tabHostId]);
   // The ID set does not change when a host publishes its endpoint late or
   // upgrades in place. Keep that transport identity separately so a retained
@@ -288,4 +287,35 @@ export function useCommGraphComposition(
     () => ({ snapshot, historyComplete }),
     [historyComplete, snapshot],
   );
+}
+
+/**
+ * The computers that can relay the feed: every dialable directory host, the
+ * task session's host first; the task's own hosts in ID order while the
+ * directory has none to dial.
+ */
+function computerRelayHostIds(
+  directory: readonly HostDirectoryEntry[] | undefined,
+  hasReadySessionFor: (hostId: string) => boolean,
+  hostIds: ReadonlyArray<string>,
+  tabHostId: string | null,
+): string[] {
+  const dialableHostIds = directory
+    ?.filter(
+      (entry) =>
+        dialableHostEndpointFor(entry, hasReadySessionFor(entry.hostId)) !==
+        null,
+    )
+    .map((entry) => entry.hostId);
+  if (dialableHostIds === undefined || dialableHostIds.length === 0) {
+    return Array.from(new Set(hostIds)).sort();
+  }
+  const orderedHostIds = Array.from(new Set(dialableHostIds)).sort();
+  if (tabHostId === null || !orderedHostIds.includes(tabHostId)) {
+    return orderedHostIds;
+  }
+  return [
+    tabHostId,
+    ...orderedHostIds.filter((hostId) => hostId !== tabHostId),
+  ];
 }

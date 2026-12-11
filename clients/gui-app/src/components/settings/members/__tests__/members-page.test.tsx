@@ -96,6 +96,7 @@ function member(
 function seedAccount(): void {
   useSelectionAuthorityStore.setState({
     effectiveHostId: mockLocalHostEntry.hostId,
+    servingPeer: { kind: "computer", hostId: mockLocalHostEntry.hostId },
   });
 }
 
@@ -514,6 +515,7 @@ describe("MembersPage offboarding previews", () => {
   it("keeps the removal rows loading until the team's computer count answers", async () => {
     useSelectionAuthorityStore.setState({
       effectiveHostId: mockLocalHostEntry.hostId,
+      servingPeer: { kind: "computer", hostId: mockLocalHostEntry.hostId },
     });
     const work: {
       resolve:
@@ -576,6 +578,7 @@ describe("MembersPage offboarding previews", () => {
   it("shows a removal preview failure while its work count is still pending", async () => {
     useSelectionAuthorityStore.setState({
       effectiveHostId: mockLocalHostEntry.hostId,
+      servingPeer: { kind: "computer", hostId: mockLocalHostEntry.hostId },
     });
     const work: {
       resolve:
@@ -628,6 +631,7 @@ describe("MembersPage offboarding previews", () => {
   it("shows None. when the team's computer counts no active turns or terminals", async () => {
     useSelectionAuthorityStore.setState({
       effectiveHostId: mockLocalHostEntry.hostId,
+      servingPeer: { kind: "computer", hostId: mockLocalHostEntry.hostId },
     });
     const harness = mountTeamPage(
       { kind: "host" },
@@ -667,6 +671,7 @@ describe("MembersPage offboarding previews", () => {
   it("does not wait for a computer that is not in the team's host list", async () => {
     useSelectionAuthorityStore.setState({
       effectiveHostId: mockLocalHostEntry.hostId,
+      servingPeer: { kind: "computer", hostId: mockLocalHostEntry.hostId },
     });
     const workRead = vi.fn(() => PREVIEW);
     const harness = mountTeamPage(
@@ -725,6 +730,7 @@ describe("MembersPage offboarding previews", () => {
           : mockLocalHostEntry.hostId;
       useSelectionAuthorityStore.setState({
         effectiveHostId: selectedHostId,
+        servingPeer: { kind: "computer", hostId: selectedHostId },
       });
       const workRead = vi.fn(() => {
         if (scenario === "refused") throw new Error("host refused the count");
@@ -809,6 +815,7 @@ describe("MembersPage offboarding previews", () => {
   it("reads once per opening and never draws a previous opening's count", async () => {
     useSelectionAuthorityStore.setState({
       effectiveHostId: mockLocalHostEntry.hostId,
+      servingPeer: { kind: "computer", hostId: mockLocalHostEntry.hostId },
     });
     const resolvers: Array<
       (preview: EnvironmentMembersRemovePreviewResponse) => void
@@ -888,9 +895,11 @@ describe("MembersPage offboarding previews", () => {
       );
       useSelectionAuthorityStore.setState({
         effectiveHostId: "host-not-ready",
+        servingPeer: { kind: "computer", hostId: "host-not-ready" },
       });
       useSelectionAuthorityStore.setState({
         effectiveHostId: mockLocalHostEntry.hostId,
+        servingPeer: { kind: "computer", hostId: mockLocalHostEntry.hostId },
       });
     });
 
