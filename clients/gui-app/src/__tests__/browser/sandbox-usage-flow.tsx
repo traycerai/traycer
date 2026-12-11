@@ -23,6 +23,12 @@ import type {
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { LiveSandboxStatusRow } from "@/components/sandboxes/live-sandbox-status-row";
 import { EpicUsageDialog } from "@/components/epic-canvas/panels/epic-usage-dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   sandboxCostFixture,
@@ -45,7 +51,32 @@ import {
   clearSandboxUsage,
   useSandboxUsageNavigation,
 } from "@/stores/sandboxes/sandbox-usage-navigation";
+import nativeStylesheet from "../../../../mobile/src/web/index.native.css?raw";
 import "@/index.css";
+
+/**
+ * `?native=1` loads the installed app's rules for a dialog's width, the ones
+ * in `clients/mobile/src/web/index.native.css` that apply to
+ * `[data-slot="dialog-content"]`. That file loads only in the app's bundle, so
+ * they are read from it here and adopted as an unlayered sheet, as the app
+ * loads them. The page also gets two buttons: one opens the task's Usage
+ * dialog, one an ordinary centred dialog.
+ */
+const NATIVE =
+  new URLSearchParams(window.location.search).get("native") === "1";
+if (NATIVE) {
+  // A constructed sheet drops what it cannot use (the import, the theme and
+  // the variants); the dialog rules stay.
+  const whole = new CSSStyleSheet();
+  whole.replaceSync(nativeStylesheet);
+  const dialogRules = new CSSStyleSheet();
+  for (const rule of Array.from(whole.cssRules)) {
+    if (rule.cssText.includes("dialog-content")) {
+      dialogRules.insertRule(rule.cssText, dialogRules.cssRules.length);
+    }
+  }
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, dialogRules];
+}
 
 const EPIC = "epic-fixture";
 const TOKEN = "fixture-token";
@@ -190,6 +221,7 @@ export function Surface(): ReactNode {
   const detailsId = useSandboxDetailsStore((state) => state.sandboxId);
   const request = useSandboxUsageNavigation((state) => state.request);
   const [overviewOpen, setOverviewOpen] = useState(false);
+  const [plainOpen, setPlainOpen] = useState(false);
   return (
     <main
       className="mx-auto max-w-3xl space-y-3 p-6"
@@ -211,6 +243,36 @@ export function Surface(): ReactNode {
           />
         </div>
       ))}
+      {NATIVE ? (
+        <div className="flex gap-2">
+          <button
+            type="button"
+            data-testid="open-usage"
+            onClick={() => {
+              setOverviewOpen(true);
+            }}
+          >
+            Open usage
+          </button>
+          <button
+            type="button"
+            data-testid="open-plain"
+            onClick={() => {
+              setPlainOpen(true);
+            }}
+          >
+            Open ordinary dialog
+          </button>
+        </div>
+      ) : null}
+      <Dialog open={plainOpen} onOpenChange={setPlainOpen}>
+        <DialogContent data-testid="plain-dialog">
+          <DialogTitle>An ordinary dialog</DialogTitle>
+          <DialogDescription>
+            Centred, with the width every dialog has.
+          </DialogDescription>
+        </DialogContent>
+      </Dialog>
       <EpicUsageDialog
         epicId={EPIC}
         client={null}
