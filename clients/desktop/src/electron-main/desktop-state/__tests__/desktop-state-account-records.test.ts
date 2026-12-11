@@ -1,4 +1,3 @@
-import { EventEmitter } from "node:events";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
