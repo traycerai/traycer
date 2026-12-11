@@ -9,6 +9,7 @@ import {
   HOST_CAPABILITY_MAINTENANCE_LEASE_V1,
   HOST_CAPABILITY_MAINTENANCE_LEASE_V2,
   HOST_CAPABILITY_HOST_START_ADOPTION_V2,
+  HOST_CAPABILITY_HOST_START_RETRY,
   HOST_CAPABILITY_SANDBOX_MODE,
   HOST_CAPABILITY_SERVICE_LABEL,
   runHostCapabilities,
@@ -35,6 +36,7 @@ describe("host capability tokens", () => {
     expect(HOST_CAPABILITY_HOST_START_ADOPTION_V2).toBe(
       "host-start-adoption-v2",
     );
+    expect(HOST_CAPABILITY_HOST_START_RETRY).toBe("host-start-retry");
     expect(HOST_CAPABILITY_MAINTENANCE_LEASE_V1).toBe("maintenance-lease-v1");
     expect(HOST_CAPABILITY_MAINTENANCE_LEASE_V2).toBe("maintenance-lease-v2");
     expect(HOST_CAPABILITY_SANDBOX_MODE).toBe("sandbox-mode");
@@ -44,6 +46,7 @@ describe("host capability tokens", () => {
     expect(HOST_CAPABILITIES).toEqual([
       "service-label",
       "host-start-adoption-v2",
+      "host-start-retry",
       "maintenance-lease-v1",
       "maintenance-lease-v2",
       "lifecycle-policy-v1",
@@ -69,6 +72,9 @@ describe("runHostCapabilities", () => {
         capability: "host-start-adoption-v2",
       }),
     ).toEqual({ stdout: "", exitCode: 0 });
+    expect(
+      runHostCapabilities({ kind: "has", capability: "host-start-retry" }),
+    ).toEqual({ stdout: "", exitCode: 0 });
   });
 
   it("answers --has for an unknown token with a non-zero exit, never a crash", () => {
@@ -85,6 +91,7 @@ describe("runHostCapabilities", () => {
       capabilities: [
         "service-label",
         "host-start-adoption-v2",
+        "host-start-retry",
         "maintenance-lease-v1",
         "maintenance-lease-v2",
         "lifecycle-policy-v1",
@@ -96,7 +103,7 @@ describe("runHostCapabilities", () => {
   it("emits one token per line without --json", () => {
     expect(runHostCapabilities({ kind: "list", json: false })).toEqual({
       stdout:
-        "service-label\nhost-start-adoption-v2\nmaintenance-lease-v1\nmaintenance-lease-v2\nlifecycle-policy-v1\nsandbox-mode\n",
+        "service-label\nhost-start-adoption-v2\nhost-start-retry\nmaintenance-lease-v1\nmaintenance-lease-v2\nlifecycle-policy-v1\nsandbox-mode\n",
       exitCode: 0,
     });
   });
