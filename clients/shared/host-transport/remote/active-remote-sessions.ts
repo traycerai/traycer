@@ -387,6 +387,21 @@ export function acquireRemoteSession<
     identityCurrent: () => boolean,
   ) => IRemoteSession<RpcRegistry, StreamRegistry>,
 ): IRemoteSession<RpcRegistry, StreamRegistry> {
+  return acquireRemoteSessionAttempt(identity, policy, createSession, false);
+}
+
+function acquireRemoteSessionAttempt<
+  RpcRegistry extends VersionedRpcRegistry,
+  StreamRegistry extends VersionedStreamRpcRegistry,
+>(
+  identity: RemoteSessionIdentity,
+  policy: RemoteSessionAcquirePolicy,
+  createSession: (
+    hasObserver: () => boolean,
+    identityCurrent: () => boolean,
+  ) => IRemoteSession<RpcRegistry, StreamRegistry>,
+  retried: boolean,
+): IRemoteSession<RpcRegistry, StreamRegistry> {
   if (
     identity.openAuth !== "pool-bearer" &&
     !acceptHostPqKeyForPendingDial(
@@ -513,6 +528,22 @@ export function acquireRemoteSession<
     // so it never closes the entry it is sweeping on behalf of.
     entriesByKey.set(key, entry);
     closeSupersededIdentities(identity, key);
+    // A listener the sweep ran can acquire a sibling route for this host,
+    // whose own sweep retires this entry while nobody holds it yet. A closed
+    // session is never handed out: the acquire runs once more, and losing
+    // that one too is a fault, not a state.
+    if (
+      entriesByKey.get(key) !== created ||
+      created.superseded ||
+      created.session.isClosed()
+    ) {
+      if (retried) {
+        throw new Error(
+          "remote session acquire lost its new entry to a re-entrant sweep twice",
+        );
+      }
+      return acquireRemoteSessionAttempt(identity, policy, createSession, true);
+    }
   }
   if (entry.lingerTimer !== null) {
     // Warm hit: the entry was lingering at refCount 0. Adopting it cancels

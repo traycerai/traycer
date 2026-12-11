@@ -742,7 +742,15 @@ export async function applyHostKeyPinsGuarded(
         firstRead?.start();
         durable = await (firstRead?.read ??
           pinning.store.readPq(host.hostId, host.publicKey));
-        if (durable !== null) decodeHostPqPublicKey(durable);
+        if (durable !== null) {
+          decodeHostPqPublicKey(durable);
+          // Held before the first-read gate opens, even by a refresh that has
+          // gone stale: a readable stored K is never dropped, so no keyless
+          // row dials NK past it. A different K this process already holds
+          // stays, for the current path to fence and report.
+          if (!heldPqKeys.has(identity))
+            holdPqKey(host.hostId, host.publicKey, durable);
+        }
         validatedPqReads.add(identity);
       } catch {
         durable = null;
