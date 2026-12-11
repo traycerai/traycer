@@ -67,6 +67,8 @@ export async function hostPqKeyDigest(
 export class NoiseChannel implements MuxChannel, MuxChannelHandshake {
   private readonly noiseHandshake: NoiseHandshakeState;
   private session: NoiseSession | null = null;
+  /** One observer per upcoming `decrypt`, in call order. Measurement only. */
+  private readonly decryptStartObservers: Array<() => void> = [];
   private closed = false;
 
   private constructor(handshake: NoiseHandshakeState) {
@@ -147,10 +149,30 @@ export class NoiseChannel implements MuxChannel, MuxChannelHandshake {
     return session.encrypt(muxFrame, EMPTY_ASSOCIATED_DATA);
   }
 
+  /**
+   * Invoked once the next `decrypt` holds the receive lock, before the AEAD
+   * open. Paired with that `decrypt` call. Measurement only.
+   */
+  observeNextDecryptStart(observer: () => void): void {
+    this.decryptStartObservers.push(observer);
+  }
+
   /** Opens an inbound Noise transport frame back into a mux frame. */
   async decrypt(transportFrame: Uint8Array): Promise<Uint8Array> {
+    // Take the observer before the session check. A decrypt that throws
+    // because the channel is not ready must not leave it for a later frame.
+    const observer = this.decryptStartObservers.shift() ?? null;
     const session = this.requireSession();
-    return session.decrypt(transportFrame, EMPTY_ASSOCIATED_DATA);
+    // No observer: this decrypt is the same call it was before measurement.
+    if (observer === null) {
+      return session.decrypt(transportFrame, EMPTY_ASSOCIATED_DATA);
+    }
+    const disarm = session.armReceiveLockProbe(observer);
+    try {
+      return await session.decrypt(transportFrame, EMPTY_ASSOCIATED_DATA);
+    } finally {
+      disarm();
+    }
   }
 
   /**

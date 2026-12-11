@@ -1,5 +1,6 @@
 import type { UseNavigateResult } from "@tanstack/react-router";
 import { activateTabIntent, draftTabIntent } from "@/lib/tab-navigation";
+import { promoteCloudDraftRead } from "@/lib/drafts/cloud-draft-read-admission";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 
 type NavigateFn = UseNavigateResult<string>;
@@ -11,6 +12,7 @@ type NavigateFn = UseNavigateResult<string>;
  * source-ref that never originated there.
  */
 export function openLandingDraft(navigate: NavigateFn, draftId: string): void {
+  promoteCloudDraftRead(draftId);
   useLandingDraftStore.getState().openDraft(draftId);
   activateTabIntent(navigate, draftTabIntent(draftId), undefined);
 }

@@ -177,6 +177,9 @@ export const NO_TRANSPORT_EVIDENCE: TransportEvidenceReporter = {
  * singleton. The relay is an ordinary constructor argument; it is the CLIENT
  * that holds one at the scope its own session pool lives at.
  */
+/** How a remote-relay dial attempt ended, for listeners of the relay. */
+export type RemoteDialAttemptOutcome = "failed" | "succeeded";
+
 export class TransportEvidenceRelay implements TransportEvidenceReporter {
   private target: TransportEvidenceReporter | null = null;
   /**
@@ -214,6 +217,15 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
       readonly transportKind: SelectionTransportKind;
       readonly hostInstanceId: string | null | undefined;
     }
+  >();
+  /**
+   * Hears a remote-relay dial attempt settle. A failure here is the same
+   * report the session makes beside its dial-failure line (refusal,
+   * timeout, host-absent, or indeterminate). Success is the attempt that
+   * reached the host. Local and pool reports are not this dial.
+   */
+  private readonly remoteDialAttemptListeners = new Set<
+    (hostId: string, outcome: RemoteDialAttemptOutcome) => void
   >();
   private readonly pendingFinalStops: Array<{
     readonly hostId: string;
@@ -410,6 +422,19 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     return this.currentSessionIds.get(hostId) ?? null;
   }
 
+  /**
+   * A remote-relay dial attempt settled. Fired after the report is forwarded,
+   * so a listener cannot swallow the kernel's copy.
+   */
+  subscribeRemoteDialAttempt(
+    listener: (hostId: string, outcome: RemoteDialAttemptOutcome) => void,
+  ): () => void {
+    this.remoteDialAttemptListeners.add(listener);
+    return () => {
+      this.remoteDialAttemptListeners.delete(listener);
+    };
+  }
+
   reportDialSuccess(
     hostId: string,
     attemptId: string,
@@ -422,6 +447,7 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
       transportKind,
       hostInstanceId,
     );
+    this.publishRemoteDialAttempt(hostId, transportKind, "succeeded");
   }
 
   reportDialRefusal(
@@ -430,6 +456,7 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     transportKind: SelectionTransportKind,
   ): void {
     this.target?.reportDialRefusal(hostId, attemptId, transportKind);
+    this.publishRemoteDialAttempt(hostId, transportKind, "failed");
   }
 
   reportDialHostAbsent(
@@ -439,6 +466,7 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     transportKind: SelectionTransportKind,
   ): void {
     this.target?.reportDialHostAbsent(hostId, attemptId, parkId, transportKind);
+    this.publishRemoteDialAttempt(hostId, transportKind, "failed");
   }
 
   reportHostAbsenceEnded(
@@ -455,6 +483,7 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     transportKind: SelectionTransportKind,
   ): void {
     this.target?.reportDialTimeout(hostId, attemptId, transportKind);
+    this.publishRemoteDialAttempt(hostId, transportKind, "failed");
   }
 
   reportDialIndeterminate(
@@ -463,6 +492,18 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     transportKind: SelectionTransportKind,
   ): void {
     this.target?.reportDialIndeterminate(hostId, attemptId, transportKind);
+    this.publishRemoteDialAttempt(hostId, transportKind, "failed");
+  }
+
+  private publishRemoteDialAttempt(
+    hostId: string,
+    transportKind: SelectionTransportKind,
+    outcome: RemoteDialAttemptOutcome,
+  ): void {
+    if (transportKind !== "remote-relay") return;
+    for (const listener of [...this.remoteDialAttemptListeners]) {
+      listener(hostId, outcome);
+    }
   }
 
   reportCompatVerdict(input: {

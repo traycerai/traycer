@@ -142,6 +142,7 @@ vi.mock("@/lib/drafts/draft-mirror-coordinator", () => {
     subscribeDraftMirrorSessions: () => () => undefined,
     cloudDraftHeadKey: (summary: CloudChatSummary): string =>
       `${summary.ownerHostId}:${summary.identity.taskId}:${summary.identity.ownerUserId}:${summary.identity.chatId}:${summary.headSha256}`,
+    cloudDraftListingSuperseded: (): boolean => false,
     cloudDraftHeadSettled: (summary: CloudChatSummary): boolean =>
       settledMock.settled(summary),
     cloudDraftHeadReading: (summary: CloudChatSummary): boolean =>
@@ -675,7 +676,9 @@ describe("useCloudDraftsIngest", () => {
     );
     // Only the foreign row (owned by another host) is head-ingested; the
     // own-host row is already live via `drafts.subscribe`.
-    expect(ingestMock.ingest).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      expect(ingestMock.ingest).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("nudges absent own rows with a flush once per settled snapshot, excluding ids already nudged for it", async () => {
