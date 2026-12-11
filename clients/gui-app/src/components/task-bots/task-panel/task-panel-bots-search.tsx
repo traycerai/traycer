@@ -21,6 +21,7 @@ import { useOpenTaskChatSearchHit } from "@/hooks/chats/use-open-task-chat-searc
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useVirtualKeyboardInset } from "@/hooks/ui/use-virtual-keyboard-inset";
 import { openThread } from "@/lib/bots-in-tasks";
+import { taskChatTileRef } from "@/lib/bots-in-tasks/open-task-pane";
 import {
   CHAT_POWERS_ROW_LINE,
   type ChatPowers,
@@ -158,12 +159,20 @@ export function TaskBotsSearchResults(props: {
         openHit({ epicId, chatId: subject.chatId, messageId });
         return;
     }
-    // The chat's tile is in this task's tab, bound to the session host, which
-    // answered the search.
     if (messageId === null) return;
+    // Parked under the host the chat's tile reads its jumps under: its owner's
+    // for a live tile, the session host's for a published copy.
+    const tileHostId = taskChatTileRef({
+      taskId: epicId,
+      chatId: subject.chat.id,
+      name: subject.chat.title,
+      ownerHostId: subject.chat.hostId,
+      ownerUserId: subject.chat.userId,
+      sessionHostId,
+    }).hostId;
     useChatTranscriptJumpStore
       .getState()
-      .requestJump(sessionHostId, subject.chat.id, {
+      .requestJump(tileHostId, subject.chat.id, {
         kind: "message",
         messageId,
       });
@@ -252,6 +261,9 @@ export function TaskBotsSearchResults(props: {
           messages.loadMoreError === null ? (
             <p>…and no messages match.</p>
           ) : null}
+          <span className="self-start">
+            <AllTasksLink query={query} />
+          </span>
         </div>
       ) : null}
       {search.messagesUnsupported ? (
