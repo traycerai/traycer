@@ -998,12 +998,22 @@ describe("a leg already under way when its session is superseded", () => {
   function heldView(relay: FakeRelayHost, hostId: string) {
     const socketCloses: Array<() => number> = [];
     const parksEnded: string[] = [];
+    const parksReported: string[] = [];
     const { evidence, outcomes } = recordDialOutcomes();
     const input: TransportInput = {
       ...transportInput(relay, hostId, relay.hostPqPublicKeyWire),
       streamRegistry: cursorStreamRegistry,
       evidence: {
         ...evidence,
+        reportDialHostAbsent: (hostId, attemptId, parkId, transportKind) => {
+          parksReported.push(parkId);
+          evidence.reportDialHostAbsent(
+            hostId,
+            attemptId,
+            parkId,
+            transportKind,
+          );
+        },
         reportHostAbsenceEnded: (_hostId, parkId) => parksEnded.push(parkId),
       },
       webSocketFactory: {
@@ -1021,6 +1031,7 @@ describe("a leg already under way when its session is superseded", () => {
       view,
       outcomes,
       parksEnded,
+      parksReported,
       closes: () => socketCloses.map((count) => count()),
       supersede: () =>
         openTransport({ ...input, relayAttachUrl: SECOND_ROUTE }),
@@ -1041,7 +1052,8 @@ describe("a leg already under way when its session is superseded", () => {
     await advanceSettling((NOISE_HANDSHAKE_TIMEOUT_MS * 3) / 1_000);
 
     expect(held.closes()).toEqual([1]);
-    expect(held.parksEnded).toHaveLength(1);
+    expect(held.parksReported).toHaveLength(1);
+    expect(held.parksEnded).toEqual(held.parksReported);
     expect(held.outcomes).toEqual(["host-absent"]);
     expect(withheldLines(hostId)).toHaveLength(1);
     expect(held.view.session.isClosed()).toBe(false);
@@ -1069,11 +1081,12 @@ describe("a leg already under way when its session is superseded", () => {
     expect(held.view.session.isClosed()).toBe(true);
   });
 
-  // One hold per guard: the one before the open is read, and the one after
-  // it is sealed.
+  // One hold per guard. Superseding withdraws the leg at once, so only the
+  // guard before the open is read can be met that way; the one after the seal
+  // needs a leg that stays current while its admission is lost.
   it.each([
     {
-      held: "the host's handshake reply is read",
+      lost: "superseded while the host's handshake reply is read",
       holdAt: (reached: () => void, release: Promise<void>) => {
         const read = NoiseChannel.prototype.readResponderMessage;
         vi.spyOn(
@@ -1088,9 +1101,14 @@ describe("a leg already under way when its session is superseded", () => {
           return read.call(this, message1);
         });
       },
+      arrange:
+        (_relay: FakeRelayHost, input: TransportInput) => (): Promise<void> => {
+          openTransport({ ...input, relayAttachUrl: SECOND_ROUTE });
+          return Promise.resolve();
+        },
     },
     {
-      held: "the open is sealed",
+      lost: "refused by a registry read while its open is sealed",
       holdAt: (reached: () => void, release: Promise<void>) => {
         const seal = NoiseChannel.prototype.encrypt;
         vi.spyOn(NoiseChannel.prototype, "encrypt").mockImplementation(
@@ -1103,10 +1121,25 @@ describe("a leg already under way when its session is superseded", () => {
           },
         );
       },
+      // The stored S changes, which refuses the host and closes nothing.
+      arrange: (relay: FakeRelayHost, input: TransportInput) => {
+        let storedStaticKey = toHex(relay.hostStaticPublicKey);
+        installStore(relay, {
+          read: () => Promise.resolve(storedStaticKey),
+          readPq: () => Promise.resolve(null),
+          pinPq: (_hostId, _publicKey, key) => Promise.resolve(key),
+        });
+        return async (): Promise<void> => {
+          storedStaticKey = "cd".repeat(32);
+          await expect(
+            applyHostKeyPins([keyedRow(relay, input.hostId)]),
+          ).resolves.toEqual([]);
+        };
+      },
     },
   ])(
-    "sends no open on a leg superseded while $held, and closes it",
-    async ({ holdAt }) => {
+    "sends no open on a leg $lost, and closes it",
+    async ({ holdAt, arrange }) => {
       const relay = new FakeRelayHost();
       const hostId = "host-superseded-before-open";
       const reached = Promise.withResolvers<void>();
@@ -1126,11 +1159,12 @@ describe("a leg already under way when its session is superseded", () => {
           },
         },
       };
+      const loseAdmission = arrange(relay, input);
       const held = openTransport(input);
       held.session.start();
       await reached.promise;
 
-      openTransport({ ...input, relayAttachUrl: SECOND_ROUTE });
+      await loseAdmission();
       release.resolve();
 
       // Either the open goes out, or the attach is withheld.
