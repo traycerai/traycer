@@ -3575,8 +3575,12 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           await vi.advanceTimersByTimeAsync(50);
           expect((await changed.promise).present).toBe(false);
           expect(removal).not.toHaveBeenCalled();
+          const retried = Promise.withResolvers<TokenStoreChange>();
+          watcher.subscribe(retried.resolve);
           await holder.handle.release();
           await advanceCredentialWatchRetry(1_000);
+          expect((await retried.promise).present).toBe(false);
+          expect(removal).not.toHaveBeenCalled();
         } finally {
           vi.useRealTimers();
           await holder.handle.release();

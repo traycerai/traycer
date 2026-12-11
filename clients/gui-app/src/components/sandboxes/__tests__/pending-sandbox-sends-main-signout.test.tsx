@@ -480,23 +480,7 @@ describe("pending sandbox sends across registered account sign-out", () => {
           expect(applyComposerHostDocument(hostReoffer)).toBe(false);
           fixture.answerSandboxRows([sandbox], sandboxReadAt);
           fixture.answerHost(fixture.SANDBOX_HOST, fixture.CODEX_READY);
-          const aView = fixture.mount();
-          expect(screen.queryByText("private waiting message")).toBeNull();
-          expect(screen.queryByTestId("sandbox-refusal-cancel")).toBeNull();
-          expect(screen.queryByTestId("sandbox-setup-cancel")).toBeNull();
-          expect(
-            JSON.stringify(
-              sendsMain.store.call(
-                {
-                  kind: "list",
-                  name: "traycer-gui-app:pending-sandbox-sends",
-                },
-                { windowId: null },
-              ).response,
-            ),
-          ).not.toContain("private waiting message");
-          expect(fixture.createChatCalls()).toHaveLength(1);
-          aView.unmount();
+          await verifyClearedDriverOpportunity();
           authLifecycle.unmount();
           return;
         }
@@ -556,6 +540,71 @@ describe("pending sandbox sends across registered account sign-out", () => {
         resetUndeliveredSendsForTests();
         await landingMain.close();
         await sendsMain.close();
+      }
+
+      async function verifyClearedDriverOpportunity(): Promise<void> {
+        const aControlSendId = "a-post-clear-control-send";
+        const aControlSurface = pendingSendSurfaceKey(aControlSendId);
+        usePendingSandboxSendStore.getState().add(
+          pendingSend({
+            id: aControlSendId,
+            userId: main.ACCOUNT_A.id,
+            text: "A-owned post-Clear control message",
+            content: {
+              type: "doc",
+              content: [
+                {
+                  type: "paragraph",
+                  content: [
+                    {
+                      type: "text",
+                      text: "A-owned post-Clear control message",
+                    },
+                  ],
+                },
+              ],
+            },
+          }),
+        );
+        const aControlStage = useStagedSandboxStore.getState();
+        aControlStage.stage(aControlSurface, fixture.NEW_TARGET);
+        aControlStage.begin(aControlSurface, false, Date.now() - 24_000, false);
+        aControlStage.report(aControlSurface, {
+          ownerId: null,
+          sendTaken: true,
+          step: "delivering",
+          stepAt: Date.now(),
+          createdSandboxId: fixture.SANDBOX_ID,
+          createdHostId: fixture.SANDBOX_HOST,
+          phase: "handoff",
+        });
+        const aView = fixture.mount();
+        try {
+          expect(screen.queryByText("private waiting message")).toBeNull();
+          expect(screen.queryByTestId("sandbox-refusal-cancel")).toBeNull();
+          expect(screen.queryByTestId("sandbox-setup-cancel")).toBeNull();
+          expect(
+            JSON.stringify(
+              sendsMain.store.call(
+                {
+                  kind: "list",
+                  name: "traycer-gui-app:pending-sandbox-sends",
+                },
+                { windowId: null },
+              ).response,
+            ),
+          ).not.toContain("private waiting message");
+          await fixture.waitForCreateChats(2);
+          expect(fixture.createChatCalls()).toHaveLength(2);
+          expect(
+            JSON.stringify(fixture.createChatCalls()[1]?.input.initialMessage),
+          ).toContain("A-owned post-Clear control message");
+          expect(
+            JSON.stringify(fixture.createChatCalls()).toLowerCase(),
+          ).not.toContain("private waiting message");
+        } finally {
+          aView.unmount();
+        }
       }
     },
   );
