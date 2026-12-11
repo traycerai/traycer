@@ -27,6 +27,7 @@ import {
   SANDBOX_REFUSAL_CODE_PROVIDER_UNAVAILABLE,
   SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED,
   type SandboxCreateRequest,
+  type SandboxListResponse,
   type SandboxSummary,
   type SandboxVerbGesture,
 } from "@traycer/protocol/host/sandbox-control";
@@ -41,6 +42,8 @@ import { sandboxCreateFailureMessage } from "@/hooks/sandboxes/sandbox-failure-c
 import { SandboxCreateError } from "@/hooks/sandboxes/use-sandbox-create-mutation";
 import {
   sandboxListQueryOptions,
+  sandboxListReadBoundary,
+  sandboxListReadSequence,
   sandboxListReadSentAt,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { teamEnvironmentQueryOptions } from "@/hooks/sandboxes/use-team-environment-query";
@@ -441,7 +444,8 @@ function sandboxAlreadyMade(
   return {
     sandboxId: stage.createdSandboxId,
     hostId: stage.createdHostId,
-    missingRowAfter: stage.target.kind === "new" ? Date.now() : null,
+    missingRowAfter:
+      stage.target.kind === "new" ? sandboxListReadBoundary() : null,
   };
 }
 
@@ -635,7 +639,7 @@ async function startTarget(
   );
   if (holdPendingSandboxStageObservation(surfaceKey) === null) return null;
   const result = await createSandbox(run, request, deps);
-  const missingRowAfter = Date.now();
+  const missingRowAfter = sandboxListReadBoundary();
   if (!stillCurrent(surfaceKey, clientRequestId)) {
     if (result.kind === "ok") keepCancelledCreate(run, result.accepted);
     return null;
@@ -1006,20 +1010,11 @@ async function readRow(
   started: StartedSandbox,
   surfaceKey: string,
 ): Promise<SandboxSummary | null | undefined> {
-  // The list query every surface reads, read fresh: the Sandboxes page and
-  // the pickers see the new row as the wait does.
-  const response = await deps.queryClient
-    .fetchQuery({
-      ...sandboxListQueryOptions(deps.auth, deps.userId, true),
-      staleTime: 0,
-    })
-    .catch(() => undefined);
-  if (response === undefined || response === null) return undefined;
-  const { sandboxId, missingRowAfter } = started;
+  const response = await readCurrentList(deps, started);
+  if (response === undefined) return undefined;
+  const { sandboxId } = started;
   const row = response.sandboxes.find((item) => item.id === sandboxId) ?? null;
   const sentAt = sandboxListReadSentAt(response);
-  // An in-flight list can predate the create even when its answer arrives later.
-  if (!rowIsCurrent(row, sentAt, missingRowAfter)) return undefined;
   let host: "awake" | "ended" | "resting" | "waking" = "waking";
   if (
     row === null ||
@@ -1048,14 +1043,40 @@ async function readRow(
     : row;
 }
 
-function rowIsCurrent(
-  row: SandboxSummary | null,
-  sentAt: number | null,
-  boundary: number | null,
+/** A joined older omission needs one new list before it can prove absence. */
+async function readCurrentList(
+  deps: StagedSandboxRunDeps,
+  started: StartedSandbox,
+): Promise<SandboxListResponse | undefined> {
+  const options = {
+    ...sandboxListQueryOptions(deps.auth, deps.userId, true),
+    staleTime: 0,
+  };
+  const response = await deps.queryClient.fetchQuery(options).catch(() => null);
+  if (response === null || listIsCurrent(response, started))
+    return response ?? undefined;
+  // A clock rollback must not make the discarded answer look fresh to Query.
+  const fresh = await deps.queryClient
+    .fetchQuery({
+      ...options,
+      staleTime: Number.NEGATIVE_INFINITY,
+      retry: false,
+    })
+    .catch(() => null);
+  return fresh !== null && listIsCurrent(fresh, started) ? fresh : undefined;
+}
+
+function listIsCurrent(
+  response: SandboxListResponse,
+  started: StartedSandbox,
 ): boolean {
-  return (
-    row !== null || boundary === null || (sentAt !== null && sentAt > boundary)
-  );
+  if (
+    started.missingRowAfter === null ||
+    response.sandboxes.some((item) => item.id === started.sandboxId)
+  )
+    return true;
+  const sequence = sandboxListReadSequence(response);
+  return sequence !== null && sequence > started.missingRowAfter;
 }
 
 type SettleVerdict =
