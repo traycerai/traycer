@@ -643,6 +643,17 @@ export function sandboxHeaderCreditsLine(
     : `${credits} · Will be removed on ${formatSandboxDate(destroyAt, true)}`;
 }
 
+const awakeSessionNotices: ReadonlyMap<string, string> = new Map([
+  [
+    "wake-retried",
+    "Your paused session was lost when your sandbox restarted. Your files are unchanged.",
+  ],
+  [
+    "started-from-saved-disk",
+    "Your sandbox started from saved disk. Your files were kept. Running programs were lost.",
+  ],
+]);
+
 export function sandboxSessionNotice(
   summary: SandboxSummary,
   state: HostSandboxState | null,
@@ -660,9 +671,7 @@ export function sandboxSessionNotice(
     case "stopping":
       return detail === "suspended-session-lost" ? converting : null;
     case "awake":
-      return detail === "wake-retried"
-        ? "Your paused session was lost when your sandbox restarted. Your files are unchanged."
-        : null;
+      return awakeSessionNotices.get(detail) ?? null;
     case "stopped":
       if (
         detail !== "suspended-session-lost" &&

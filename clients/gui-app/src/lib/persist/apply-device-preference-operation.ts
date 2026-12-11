@@ -227,11 +227,6 @@ function applyRecordOperation(
           operation.directories,
         ),
       });
-    case "watch-host-select":
-      return withFields(state, {
-        scopedHostId: operation.hostId,
-        scopedHostName: operation.name,
-      });
     case "share-nudge-seen":
       return withFields(state, {
         ...noteShareNudgeSeen(nudgeRecord(state), operation.at),
