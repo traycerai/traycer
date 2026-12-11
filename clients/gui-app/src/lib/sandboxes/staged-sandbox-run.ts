@@ -1002,9 +1002,8 @@ async function settleSettings(
 }
 
 /**
- * One read of the sandbox's row: the row, `null` when the list answered
- * without it (it is gone), or `undefined` when the read failed, which says
- * nothing about the sandbox.
+ * Reads the sandbox's row, `null` when current evidence proves it absent,
+ * or `undefined` when the evidence does not establish its state.
  */
 async function readRow(
   input: SandboxSettlement,

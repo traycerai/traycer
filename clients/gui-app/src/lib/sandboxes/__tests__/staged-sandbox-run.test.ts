@@ -1307,9 +1307,10 @@ describe("runStagedSandbox on a created sandbox the list has not shown yet", () 
       kind: "network-error",
       detail: "offline",
     };
-    const { auth, deps: initialDeps } = harness({}, true);
+    const { auth, deps: initialDeps, clock: runClock } = harness({}, true);
     const deps = appQueryDeps(initialDeps);
     let listCalls = 0;
+    let sleepsAtNextPoll: number | undefined;
     vi.spyOn(auth, "listSandboxes").mockImplementation(() => {
       listCalls += 1;
       if (listCalls === 1) {
@@ -1321,6 +1322,7 @@ describe("runStagedSandbox on a created sandbox the list has not shown yet", () 
         return Promise.resolve(offline);
       }
       if (listCalls === 3) {
+        sleepsAtNextPoll = runClock.sleeps;
         nextPollRequested.resolve();
         return Promise.resolve(listOf(row({ state: "creating" })));
       }
@@ -1346,6 +1348,7 @@ describe("runStagedSandbox on a created sandbox the list has not shown yet", () 
     ]);
     expect(resumedWait).toBe("next-poll");
     expect(listCalls).toBe(3);
+    expect(sleepsAtNextPoll).toBe(1);
     expect(stageOf().failure).toBeNull();
 
     await running;
