@@ -50,6 +50,7 @@ import type {
 import {
   DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
   type ProviderMcpServer,
+  type ProviderMcpServerTransportWrite,
 } from "@traycer/protocol/host/provider-native-schemas";
 import * as settingsSaveMapping from "@traycer/protocol/host/environment/settings-save-mapping";
 import { useProvidersDeleteEnvOverride } from "@/hooks/providers/use-providers-delete-env-override-mutation";
@@ -696,6 +697,10 @@ function makeSaveHarness(overrides: {
         captureSave("providers.setEnabled", request);
         return { state: providerMutationState(request.providerId) };
       },
+      "providers.nativeMutate": (request) => {
+        captureSave("providers.nativeMutate", request);
+        return { result: { ok: true, kind: "mcp", servers: [] } };
+      },
     },
   });
   recordNegotiatedHostManifest(HOST_ID, {
@@ -718,6 +723,7 @@ function makeSaveHarness(overrides: {
     "providers.setPackPolicy": { major: 1, minor: 1 },
     "providers.usePackVersion": { major: 1, minor: 2 },
     "providers.setEnabled": { major: 2, minor: 2 },
+    "providers.nativeMutate": { major: 1, minor: 6 },
   });
   const setHostRow = (websocketUrl: string | null): void => {
     hosts.set(HOST_ID, { ...hostEntryFixture(HOST_ID), websocketUrl });
@@ -1055,6 +1061,51 @@ describe("on a computer not running Personal", () => {
 });
 
 describe("on a computer running Personal", () => {
+  it("sends a project MCP Add to the computer when the optional item lookup fails", async () => {
+    const harness = makeSaveHarness({ ownerKind: "user" });
+    harness.state.failProvidersList = true;
+    const transport: ProviderMcpServerTransportWrite = {
+      type: "http",
+      url: "https://project-mcp.example",
+      auth: null,
+    };
+    const { result } = renderHook(
+      () => useProvidersMcpMutate(() => transport, null),
+      { wrapper: harness.wrapper },
+    );
+    await waitForPreparedReads(harness, "mcp_server");
+
+    await act(async () => {
+      await result.current.mutateAsync({
+        providerId: "claude-code",
+        scope: "project",
+        workspaceRoot: "/Users/dev/app",
+        mutation: { action: "add", name: "project-only" },
+        suppressToast: false,
+      });
+    });
+
+    expect(harness.savePayloads).toMatchObject([
+      {
+        method: "providers.nativeMutate",
+        request: {
+          providerId: "claude-code",
+          mutation: {
+            kind: "mcp",
+            scope: "project",
+            workspaceRoot: "/Users/dev/app",
+            mutation: {
+              action: "add",
+              name: "project-only",
+              transport,
+            },
+          },
+        },
+      },
+    ]);
+    expect(harness.hostEvents).not.toContain("request:providers.list");
+  });
+
   it("writes a provider variable to the service, hands it to the computer, and sends the computer no save", async () => {
     const harness = makeSaveHarness({ ownerKind: "user" });
     const { result } = renderHook(() => useEnvOverrideEditor(), {
