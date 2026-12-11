@@ -1626,6 +1626,7 @@ function ComputerNewConversationModalBody(
   useComposerPickerItems({
     pickerStore,
     hostClient,
+    settingsPending: false,
     harnessId,
     profileId,
     mentionRoots,

@@ -36,6 +36,8 @@ const answers = vi.hoisted(() => ({
   submitDraft: vi.fn<() => void>(),
   /** What the composer tells the person when its provider is signed out. */
   signedOutToast: vi.fn<(message: string) => void>(),
+  /** Whether the shell stand-in also draws the composer's toolbar. */
+  showToolbar: false,
   authoredEdits: [] as Array<{ epicId: string; chatId: string }>,
   submit: null as {
     readonly sendDisabled: boolean;
@@ -69,14 +71,26 @@ const MODELS: Readonly<Record<string, { readonly models: unknown[] }>> = {
 };
 
 // The serving host's own lists - the person's machine, not the sandbox.
-vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
-  useGuiHarnessesQueryForClient: () => ({
-    data: { harnesses: answers.harnesses },
+vi.mock(
+  "@/hooks/harnesses/use-gui-harness-catalog",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/harnesses/use-gui-harness-catalog")
+    >()),
+    useGuiHarnessCommandsQuery: () => ({ data: undefined }),
+    useGuiHarnessCatalogForClient: () => ({ harnesses: [], models: new Map() }),
+    useRefreshHarnessCatalogForClient: () => () => undefined,
+    useGuiHarnessesQueryForClient: () => ({
+      data: { harnesses: answers.harnesses },
+    }),
+    useGuiHarnessModelsQueryForClient: (
+      _client: unknown,
+      harnessId: string,
+    ) => ({
+      data: answers.tabHostAnswersModels ? MODELS[harnessId] : undefined,
+    }),
   }),
-  useGuiHarnessModelsQueryForClient: (_client: unknown, harnessId: string) => ({
-    data: answers.tabHostAnswersModels ? MODELS[harnessId] : undefined,
-  }),
-}));
+);
 // The cloud catalog: the Traycer models every sandbox runs.
 vi.mock("@/hooks/sandboxes/use-sandbox-traycer-models-query", () => ({
   useSandboxTraycerModels: () => ({ data: answers.cloudTraycerModels }),
@@ -176,7 +190,14 @@ vi.mock("../provider-reauth-banner", () => ({
 vi.mock("@/hooks/chats/use-chat-prestart-runtime", () => ({
   useChatPrestartRuntime: () => ({ mutate: () => undefined }),
 }));
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+}));
+vi.mock("@/hooks/auto-mode/use-auto-judge-billing", () => ({
+  useAutoJudgeBilling: () => null,
+}));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
+  useHostSupportsMethod: () => false,
   useHostMethodSupport: () => false,
   useHostMethodSchemaVersion: (hostId: string | null, method: string) => {
     if (hostId === null) return null;
@@ -285,7 +306,15 @@ vi.mock("../composer-attachment-drop-zone", () => ({
 // The shell keeps only its editor slot: the toolbar and menus around it need a
 // host runtime and say nothing about where a draft is saved.
 vi.mock("@/components/home/composer/composer-shell", () => ({
-  ComposerShell: (props: { readonly editor: ReactNode }) => props.editor,
+  ComposerShell: (props: {
+    readonly editor: ReactNode;
+    readonly toolbar: ReactNode;
+  }) => (
+    <>
+      {props.editor}
+      {answers.showToolbar ? props.toolbar : null}
+    </>
+  ),
 }));
 vi.mock("@/components/chat/segments/steer-settings-conflict-dialog", () => ({
   SteerSettingsConflictDialog: () => null,
@@ -425,6 +454,7 @@ beforeEach(async () => {
   answers.authoredEdits = [];
   answers.submitDraft.mockClear();
   answers.signedOutToast.mockClear();
+  answers.showToolbar = false;
   committedSettings = null;
   useAuthStore.setState({
     status: "signed-in",
@@ -891,6 +921,49 @@ describe("text typed before the chat's host answers", () => {
       expect(answers.signedOutToast).toHaveBeenCalledWith(
         "Codex is signed out",
       );
+    });
+  });
+
+  describe("an ordinary chat composer, never pending", () => {
+    function savedSettings(
+      permissionMode: ChatRunSettings["permissionMode"],
+    ): ChatRunSettings {
+      return {
+        ultracode: false,
+        harnessId: "claude",
+        model: "sonnet",
+        permissionMode,
+        reasoningEffort: null,
+        serviceTier: null,
+        agentMode: "regular",
+        profileId: null,
+      };
+    }
+
+    it("keeps its model and access triggers when a new saved seed is echoed", async () => {
+      answers.showToolbar = true;
+      answers.harnesses = [harnessRow("claude", {})];
+      committedSettings = savedSettings("supervised");
+      const view = render(tileUi(TILE, true, undefined));
+      const model = await screen.findByRole("button", {
+        name: "sonnet",
+      });
+      const access = await screen.findByRole("button", { name: "Supervised" });
+      const removed: Node[] = [];
+      const watch = new MutationObserver((records) => {
+        for (const record of records) removed.push(...record.removedNodes);
+      });
+      watch.observe(document.body, { childList: true, subtree: true });
+
+      // The person's pick, saved and sent back as the chat's seed.
+      committedSettings = savedSettings("full_access");
+      view.rerender(tileUi(TILE, true, undefined));
+      await screen.findByRole("button", { name: "Full access" });
+      watch.disconnect();
+
+      expect(screen.getByRole("button", { name: "sonnet" })).toBe(model);
+      expect(screen.getByRole("button", { name: "Full access" })).toBe(access);
+      expect(removed.filter((node) => node.contains(model))).toEqual([]);
     });
   });
 

@@ -14,7 +14,7 @@ export interface UseComposerPickerItemsParams {
   readonly pickerStore: ComposerPickerStore;
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   /** A restored chat's provider commands wait for its own settings. */
-  readonly settingsPending?: boolean;
+  readonly settingsPending: boolean;
   readonly harnessId: GuiHarnessId;
   readonly profileId: string | null;
   readonly mentionRoots: ReadonlyArray<string>;
@@ -52,7 +52,7 @@ export function useComposerPickerItems(
   });
   useSlashItems({
     pickerStore: params.pickerStore,
-    hostClient: params.settingsPending === true ? null : params.hostClient,
+    hostClient: params.settingsPending ? null : params.hostClient,
     harnessId: params.harnessId,
     profileId: params.profileId,
     workingDirectories: params.mentionRoots,
@@ -71,7 +71,7 @@ export function useComposerPickerItems(
 // into). Shares the cached query with the popover, so it opens against warm data.
 function useKnownSlashCommandNames(params: UseComposerPickerItemsParams): void {
   const { data: commands, isLoading } = useSlashCommands("", {
-    hostClient: params.settingsPending === true ? null : params.hostClient,
+    hostClient: params.settingsPending ? null : params.hostClient,
     harnessId: params.harnessId,
     profileId: params.profileId,
     workingDirectories: params.mentionRoots,

@@ -660,7 +660,14 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
   const expectedSeedKey = chatRunSettingsSeedKey(
     seedSource.kind === "none" ? null : seedSource.settings,
   );
-  const settingsPending = input.settingsPending || seedKey !== expectedSeedKey;
+  const [waitingForRestoredSeed, setWaitingForRestoredSeed] = useState(
+    input.settingsPending,
+  );
+  const settingsPending =
+    input.settingsPending ||
+    (waitingForRestoredSeed && seedKey !== expectedSeedKey);
+  if (waitingForRestoredSeed !== settingsPending)
+    setWaitingForRestoredSeed(settingsPending);
   const previousSeedKey = useRef(seedKey);
   // The first settings edit makes a blank chat authoritative. Wait for the
   // account and its model catalog before turning a deferred edit into settings.
