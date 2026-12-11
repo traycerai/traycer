@@ -8,10 +8,11 @@ import {
 } from "react";
 import { useRouter } from "@tanstack/react-router";
 import {
+  DEFAULT_HISTORY_SEARCH,
   HISTORY_SEARCH_DEBOUNCE_MS,
-  isHistoryPath,
   clearHistorySearchParams,
   historySearchToParams,
+  isHistoryPath,
   parseHistorySearch,
   patchHistorySearch,
   type HistorySearchPatch,
@@ -25,20 +26,24 @@ export interface HistorySearchController {
   readonly clear: () => void;
 }
 
-interface InFlightQueryWrite {
+interface InFlightSearchWrite {
   readonly id: number;
-  readonly query: string;
+  readonly key: string;
 }
 
 interface DraftQueryState {
-  readonly baseRouteQuery: string;
+  readonly baseRouteKey: string;
   readonly value: string;
-  readonly inFlightWrites: ReadonlyArray<InFlightQueryWrite>;
+  readonly inFlightWrites: ReadonlyArray<InFlightSearchWrite>;
 }
 
 type RouteSearchAction =
   | { readonly kind: "patch"; readonly patch: HistorySearchPatch }
   | { readonly kind: "clear" };
+
+function historySearchKey(state: HistorySearchState): string {
+  return JSON.stringify(historySearchToParams(state));
+}
 
 function isQueryOnlyPatch(
   patch: HistorySearchPatch,
@@ -76,21 +81,27 @@ export function useRouteHistorySearchState(
 ): HistorySearchController {
   const router = useRouter();
   const [draft, setDraft] = useState<DraftQueryState | null>(null);
+  const routeKey = historySearchKey(routeSearch);
 
   const pendingTimerRef = useRef<number | null>(null);
   const pendingQueryRef = useRef<string | null>(null);
   const latestDraftQueryRef = useRef<string | null>(null);
   const routeQueryRef = useRef(routeSearch.query);
+  const routeKeyRef = useRef(routeKey);
   const nextWriteIdRef = useRef(0);
-  const inFlightCountRef = useRef(0);
+  const inFlightWritesRef = useRef<ReadonlyArray<InFlightSearchWrite>>([]);
+  const pendingOwnNavigationsRef = useRef<ReadonlyArray<InFlightSearchWrite>>(
+    [],
+  );
 
   let activeDraft = draft;
-  if (draft !== null && routeSearch.query !== draft.baseRouteQuery) {
+  if (draft !== null && routeKey !== draft.baseRouteKey) {
     const matchIndex = draft.inFlightWrites.findIndex(
-      (write) => write.query === routeSearch.query,
+      (write) => write.key === routeKey,
     );
     if (matchIndex === -1) {
-      // External navigation (Back/Forward or deep link) changed the URL query.
+      // External navigation (Back/Forward or deep link) changed the route's
+      // history search params, even if `query` stayed the same.
       activeDraft = null;
       setDraft(null);
     } else {
@@ -100,7 +111,7 @@ export function useRouteHistorySearchState(
         setDraft(null);
       } else {
         activeDraft = {
-          baseRouteQuery: routeSearch.query,
+          baseRouteKey: routeKey,
           value: draft.value,
           inFlightWrites: remainingInFlight,
         };
@@ -120,18 +131,47 @@ export function useRouteHistorySearchState(
   const hasActiveDraft = activeDraft !== null;
   useLayoutEffect(() => {
     routeQueryRef.current = routeSearch.query;
+    routeKeyRef.current = routeKey;
     if (!hasActiveDraft) {
       cancelPendingTimer();
       latestDraftQueryRef.current = null;
     }
-  }, [cancelPendingTimer, hasActiveDraft, routeSearch.query]);
+  }, [cancelPendingTimer, hasActiveDraft, routeKey, routeSearch.query]);
 
   // `HistorySurface` stays mounted inside `TopLevelTabHost` keep-alive when the
-  // user navigates away from `/epics`; drop any pending debounce immediately so
-  // it can never rewrite search params on another route.
+  // user navigates away from `/epics`; drop any pending debounce immediately on
+  // departure or on any external `/epics` navigation that changes history
+  // search params (even when `query` is unchanged), so a queued timer can never
+  // overwrite another route or an externally selected `/epics` filter URL.
   useEffect(() => {
     const unsubscribe = router.subscribe("onBeforeNavigate", (event) => {
       if (!isHistoryPath(event.toLocation.pathname)) {
+        cancelPendingTimer();
+        latestDraftQueryRef.current = null;
+        inFlightWritesRef.current = [];
+        pendingOwnNavigationsRef.current = [];
+        setDraft(null);
+        return;
+      }
+
+      const toKey = historySearchKey(
+        parseHistorySearch(event.toLocation.search),
+      );
+      const ownIndex = pendingOwnNavigationsRef.current.findIndex(
+        (write) => write.key === toKey,
+      );
+      if (ownIndex !== -1) {
+        pendingOwnNavigationsRef.current = [
+          ...pendingOwnNavigationsRef.current.slice(0, ownIndex),
+          ...pendingOwnNavigationsRef.current.slice(ownIndex + 1),
+        ];
+        return;
+      }
+
+      if (
+        toKey !== routeKeyRef.current &&
+        !inFlightWritesRef.current.some((write) => write.key === toKey)
+      ) {
         cancelPendingTimer();
         latestDraftQueryRef.current = null;
         setDraft(null);
@@ -157,12 +197,47 @@ export function useRouteHistorySearchState(
 
   const dispatchRouteSearch = useCallback(
     (trackedQuery: string | null, action: RouteSearchAction): void => {
-      if (!isHistoryPath(router.state.location.pathname)) {
+      if (!isHistoryPath(router.latestLocation.pathname)) {
         return;
       }
 
-      const startNavigate = () =>
-        router.navigate({
+      const currentSearch = parseHistorySearch(router.latestLocation.search);
+      const expectedState =
+        action.kind === "clear"
+          ? DEFAULT_HISTORY_SEARCH
+          : patchHistorySearch(currentSearch, action.patch);
+      const expectedKey = historySearchKey(expectedState);
+      const writeId = nextWriteIdRef.current + 1;
+      nextWriteIdRef.current = writeId;
+      const entry: InFlightSearchWrite = { id: writeId, key: expectedKey };
+      const priorInFlight = inFlightWritesRef.current;
+
+      inFlightWritesRef.current = [...priorInFlight, entry];
+      pendingOwnNavigationsRef.current = [
+        ...pendingOwnNavigationsRef.current,
+        entry,
+      ];
+
+      if (trackedQuery !== null) {
+        latestDraftQueryRef.current = trackedQuery;
+        setDraft((prev) => ({
+          baseRouteKey: prev?.baseRouteKey ?? routeKeyRef.current,
+          value: trackedQuery,
+          inFlightWrites: [...(prev?.inFlightWrites ?? priorInFlight), entry],
+        }));
+      } else {
+        setDraft((prev) =>
+          prev === null
+            ? null
+            : {
+                ...prev,
+                inFlightWrites: [...prev.inFlightWrites, entry],
+              },
+        );
+      }
+
+      void router
+        .navigate({
           to: ".",
           replace: true,
           search: (prev) => {
@@ -178,54 +253,32 @@ export function useRouteHistorySearchState(
               ...historySearchToParams(next),
             };
           },
-        });
-
-      if (
-        trackedQuery === null ||
-        (trackedQuery === routeQueryRef.current &&
-          inFlightCountRef.current === 0)
-      ) {
-        if (trackedQuery !== null) {
-          latestDraftQueryRef.current = null;
-          setDraft(null);
-        }
-        void startNavigate();
-        return;
-      }
-
-      const writeId = nextWriteIdRef.current + 1;
-      nextWriteIdRef.current = writeId;
-      inFlightCountRef.current += 1;
-      latestDraftQueryRef.current = trackedQuery;
-
-      setDraft((prev) => ({
-        baseRouteQuery: prev?.baseRouteQuery ?? routeQueryRef.current,
-        value: trackedQuery,
-        inFlightWrites: [
-          ...(prev?.inFlightWrites ?? []),
-          { id: writeId, query: trackedQuery },
-        ],
-      }));
-
-      void startNavigate().finally(() => {
-        inFlightCountRef.current = Math.max(0, inFlightCountRef.current - 1);
-        setDraft((prev) => {
-          if (prev === null) return null;
-          const remaining = prev.inFlightWrites.filter(
-            (write) => write.id > writeId,
+        })
+        .finally(() => {
+          inFlightWritesRef.current = inFlightWritesRef.current.filter(
+            (write) => write.id !== writeId,
           );
-          if (
-            remaining.length === 0 &&
-            pendingQueryRef.current === null &&
-            parseHistorySearch(router.state.location.search).query ===
-              prev.value &&
-            routeQueryRef.current === prev.value
-          ) {
-            return null;
-          }
-          return prev;
+          pendingOwnNavigationsRef.current =
+            pendingOwnNavigationsRef.current.filter(
+              (write) => write.id !== writeId,
+            );
+          setDraft((prev) => {
+            if (prev === null) return null;
+            const remaining = prev.inFlightWrites.filter(
+              (write) => write.id > writeId,
+            );
+            if (
+              remaining.length === 0 &&
+              pendingQueryRef.current === null &&
+              parseHistorySearch(router.state.location.search).query ===
+                prev.value &&
+              routeQueryRef.current === prev.value
+            ) {
+              return null;
+            }
+            return prev;
+          });
         });
-      });
     },
     [router],
   );
@@ -250,7 +303,10 @@ export function useRouteHistorySearchState(
         // Clearing the search box (Escape, X button, or deleting all text)
         // commits immediately so the URL and server query do not lag behind.
         if (nextQuery === "") {
-          if (routeQueryRef.current === "" && inFlightCountRef.current === 0) {
+          if (
+            routeQueryRef.current === "" &&
+            inFlightWritesRef.current.length === 0
+          ) {
             latestDraftQueryRef.current = null;
             setDraft(null);
             return;
@@ -261,7 +317,7 @@ export function useRouteHistorySearchState(
 
         if (
           nextQuery === routeQueryRef.current &&
-          inFlightCountRef.current === 0
+          inFlightWritesRef.current.length === 0
         ) {
           latestDraftQueryRef.current = null;
           setDraft(null);
@@ -271,9 +327,9 @@ export function useRouteHistorySearchState(
         pendingQueryRef.current = nextQuery;
         latestDraftQueryRef.current = nextQuery;
         setDraft((prev) => ({
-          baseRouteQuery: prev?.baseRouteQuery ?? routeQueryRef.current,
+          baseRouteKey: prev?.baseRouteKey ?? routeKeyRef.current,
           value: nextQuery,
-          inFlightWrites: prev?.inFlightWrites ?? [],
+          inFlightWrites: prev?.inFlightWrites ?? inFlightWritesRef.current,
         }));
         pendingTimerRef.current = window.setTimeout(
           flushPendingQuery,
@@ -301,8 +357,8 @@ export function useRouteHistorySearchState(
   const clear = useCallback((): void => {
     cancelPendingTimer();
     if (
-      !hasHistorySearchParams(router.state.location.search) &&
-      inFlightCountRef.current === 0
+      !hasHistorySearchParams(router.latestLocation.search) &&
+      inFlightWritesRef.current.length === 0
     ) {
       latestDraftQueryRef.current = null;
       setDraft(null);

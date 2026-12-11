@@ -375,6 +375,30 @@ describe("history search state hooks", () => {
       expect(committedQuery(router.state.location.search)).toBe("external");
     });
 
+    it("an external /epics filter navigation cancels a pending draft even when query stays empty", async () => {
+      const { router, latest, type, advance } = await mountRouteSearch();
+
+      type("draft");
+      await act(async () => {
+        await router.navigate({ href: "/epics?historyOwnership=shared" });
+      });
+
+      expect(latest().search).toMatchObject({
+        query: "",
+        ownershipScopes: ["shared"],
+      });
+      await advance(HISTORY_SEARCH_DEBOUNCE_MS * 2);
+      expect(latest().search).toMatchObject({
+        query: "",
+        ownershipScopes: ["shared"],
+      });
+      expect(router.state.location.search).not.toHaveProperty("historyQuery");
+      expect(parseHistorySearch(router.state.location.search)).toMatchObject({
+        query: "",
+        ownershipScopes: ["shared"],
+      });
+    });
+
     it("typing during an in-flight debounced navigation is not clobbered", async () => {
       const { router, latest, type, advance, holdNextLoader } =
         await mountRouteSearch();
