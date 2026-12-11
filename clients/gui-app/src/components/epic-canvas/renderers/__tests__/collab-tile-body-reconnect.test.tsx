@@ -8,6 +8,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   type RenderResult,
@@ -17,6 +18,9 @@ import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-trans
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { ArtifactImagePrepareRefusal } from "@/hooks/artifacts/use-artifact-image-operations";
 import { QuitInterceptBridge } from "@/components/layout/bridges/quit-intercept-bridge";
+import { TestRouterProvider } from "@/__tests__/with-test-router";
+import { DesktopDialogHost } from "@/components/layout/dialogs/desktop-dialog-host";
+import * as desktopUpdates from "@/hooks/runner/use-desktop-app-updates";
 import { requestAppUpdateInstall } from "@/lib/app-update/request-app-update-install";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
@@ -2989,6 +2993,16 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
           resolveCompatRecovery: vi.fn(),
           onChange: vi.fn(),
         };
+        const idle = renderHook(desktopUpdates.useDesktopAppUpdates);
+        const updater = vi
+          .spyOn(desktopUpdates, "useDesktopAppUpdates")
+          .mockReturnValue({ ...idle.result.current, bridge });
+        idle.unmount();
+        const dialogHost = render(
+          <TestRouterProvider>
+            <DesktopDialogHost />
+          </TestRouterProvider>,
+        );
         try {
           m.pasteImage();
           await waitFor(() =>
@@ -3008,6 +3022,11 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
             "update-unsynced-confirm",
           );
           expect(
+            await screen.findByText(
+              "1 task has changes that are not saved. Installing restarts Traycer and discards them: Task.",
+            ),
+          ).toBeTruthy();
+          expect(
             useDesktopDialogStore
               .getState()
               .updateUnsyncedEpics.map((row) => row.epicId),
@@ -3025,6 +3044,8 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
           await waitFor(() => expect(m.rig.outboundWrites).toHaveLength(1));
           await m.rig.applyAndAcknowledgeFirstWrite(NODE_A.id);
         } finally {
+          dialogHost.unmount();
+          updater.mockRestore();
           m.view.unmount();
           await deleteDatabaseWhenClosed(HELD_BODY_JOURNAL_DB_NAME);
           vi.unstubAllGlobals();
