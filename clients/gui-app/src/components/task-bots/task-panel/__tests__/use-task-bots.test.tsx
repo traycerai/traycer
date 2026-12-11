@@ -52,6 +52,7 @@ import {
   archivedTaskBots,
   botGroup,
   taskChatRowOf,
+  type TaskBotSummary,
   type TaskBotState,
   type TaskChatRow,
 } from "../task-bots-model";
@@ -261,6 +262,8 @@ function bot(id: string, hostId: string) {
 }
 
 function renderTask(chats: Parameters<typeof warmEpic>[1]): {
+  readonly bots: () => ReadonlyArray<TaskBotSummary>;
+  readonly anotherBots: () => ReadonlyArray<TaskBotSummary>;
   readonly stateOf: (chatId: string) => TaskBotState;
 } {
   warmEpic(EPIC_ID, chats);
@@ -279,6 +282,13 @@ function renderTask(chats: Parameters<typeof warmEpic>[1]): {
     wrapper: Session,
   });
   return {
+    bots: () => result.current,
+    anotherBots: () => {
+      const { result: other } = renderHook(() => useOpenTaskBots(EPIC_ID), {
+        wrapper: Session,
+      });
+      return other.current;
+    },
     stateOf: (chatId) => {
       const found = result.current.find(
         (candidate) => candidate.chat.id === chatId,
@@ -317,6 +327,35 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
     const readState = useThreadReadStore.getState();
     expect(botStateLine(state, row, readState, Date.now())).toBe("Failed");
     expect(botStateWord(state, row, readState, Date.now())).toBe("Failed");
+  });
+
+  it("keeps the task bot answer when an unrelated local notification arrives", () => {
+    const task = renderTask([bot(CHAT_ID, HOST_A)]);
+    const before = task.bots();
+
+    act(() => {
+      useAppLocalNotificationsStore.getState().activateIdentity("user-1");
+      useAppLocalNotificationsStore.getState().upsert({
+        id: "unrelated-notification",
+        originHostId: HOST_A,
+        updatedAt: 2,
+        readAt: null,
+        kind: "host.error",
+        sourceRef: null,
+        payload: { kind: "epic", epicId: "another-epic" },
+        message: "Unrelated failure",
+        detail: null,
+      });
+    });
+
+    expect(task.bots()).toBe(before);
+  });
+
+  it("shares the unchanged bot answer across hook instances", () => {
+    const task = renderTask([bot(CHAT_ID, HOST_A)]);
+    const first = task.bots();
+
+    expect(task.anotherBots()).toBe(first);
   });
 
   it("does not, once that failure is read", () => {

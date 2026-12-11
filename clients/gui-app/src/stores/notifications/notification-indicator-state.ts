@@ -189,6 +189,14 @@ export interface HostChatEntity {
   readonly originHostId: string;
 }
 
+const localChatFailuresCache = new WeakMap<
+  ReadonlyArray<HostChatEntity>,
+  {
+    readonly byId: AppLocalNotificationsState["byId"];
+    readonly result: ReadonlyArray<UnreadLocalFailures>;
+  }
+>();
+
 /**
  * {@link selectUnreadLocalFailures} for each of `entities`, from one pass over
  * the notices rather than one per chat: each unread notice from a host is
@@ -199,6 +207,8 @@ export function selectUnreadLocalChatFailures(
   state: Pick<AppLocalNotificationsState, "byId">,
   entities: ReadonlyArray<HostChatEntity>,
 ): ReadonlyArray<UnreadLocalFailures> {
+  const cached = localChatFailuresCache.get(entities);
+  if (cached?.byId === state.byId) return cached.result;
   const byChat = new Map<string, { terminal: boolean; nonTerminal: boolean }>();
   for (const entry of Object.values(state.byId)) {
     if (entry.readAt !== null) continue;
@@ -215,7 +225,7 @@ export function selectUnreadLocalChatFailures(
     }
     byChat.set(key, filed);
   }
-  return entities.map((entity) => {
+  const result = entities.map((entity) => {
     const filed = byChat.get(
       hostChatKey(entity.originHostId, entity.epicId, entity.chatId),
     );
@@ -225,6 +235,14 @@ export function selectUnreadLocalChatFailures(
     }
     return LOCAL_FAILURES_NON_TERMINAL;
   });
+  const stable =
+    cached !== undefined &&
+    cached.result.length === result.length &&
+    result.every((item, index) => item === cached.result[index])
+      ? cached.result
+      : result;
+  localChatFailuresCache.set(entities, { byId: state.byId, result: stable });
+  return stable;
 }
 
 function hostChatKey(
@@ -232,7 +250,7 @@ function hostChatKey(
   epicId: string,
   chatId: string,
 ): string {
-  return JSON.stringify([originHostId, epicId, chatId]);
+  return `${originHostId.length}:${originHostId}${epicId.length}:${epicId}${chatId}`;
 }
 
 /**

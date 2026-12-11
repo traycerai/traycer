@@ -46,6 +46,32 @@ describe("main projection memory account", () => {
     }
   });
 
+  it("matches retainedValueSize for escaped primitives and shared JSON-shaped graphs", () => {
+    const shared = {
+      text: 'ASCII, café, 漢字, 😀, quote: " slash: \\',
+      controls: "\u0000\u0001\b\f\n\r\t\u001f",
+      loneSurrogates: "\ud800 and \udfff",
+      numbers: [-0, -12, 0.125, 1e21, 1e-7, Number.NaN, Infinity],
+    };
+    const input = {
+      'key with quote " and slash \\': shared,
+      nested: [
+        shared,
+        { same: shared, empty: null, truth: true, falsity: false },
+      ],
+      undefinedObjectField: undefined,
+      undefinedArrayEntry: [undefined],
+    };
+    const expected = retainedValueSize(input);
+    const actual = createMainProjectionAccount().recordPatch({ input });
+
+    expect(actual).toEqual({
+      rawBytes: expected.rawBytes,
+      estimatedHeapBytes:
+        expected.estimatedHeapBytes + MAIN_PROJECTION_BOOKKEEPING_HEAP_BYTES,
+    });
+  });
+
   it("does not re-encode an unchanged large row when one byId row changes", () => {
     const account = createMainProjectionAccount();
     const largeBody = "sibling-body/".repeat(80_000);
