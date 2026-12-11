@@ -215,9 +215,13 @@ export function createDesktopRecordMapStorage(
         [{ kind: "remove-store", name: storeName(name) }],
         revision,
       );
-      if (result.kind === "fenced") requestUndeliveredSendsReload(name);
+      if (result.kind === "fenced") {
+        requestUndeliveredSendsReload(name);
+        removed = new Set();
+      } else {
+        removed = new Set([...removed, ...observed.keys()]);
+      }
       observed = new Map();
-      removed = new Set();
       header = null;
     },
   };

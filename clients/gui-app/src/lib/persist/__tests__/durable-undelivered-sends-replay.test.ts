@@ -78,6 +78,26 @@ describe("undelivered sends on the desktop", () => {
     });
   });
 
+  it("lets a second window replace a handoff after listing its tombstone", async () => {
+    const main = await start(null, nodeUndeliveredSendsFs);
+    const writer = await openWindow(main, "w1");
+    const previous = handoffFor("epic-reused", "action-previous");
+    expect(writer.handoffs.registerInitialChatHandoff(previous)).toBe(true);
+    const second = await openWindow(main, "w2");
+
+    writer.handoffs.useInitialChatHandoffStore.getState().consume(previous);
+    expect(main.read(recordKey(HANDOFFS, `${USER}\x1fepic-reused`))).toBe(
+      UNDELIVERED_SEND_TOMBSTONE,
+    );
+    await second.handoffs.useInitialChatHandoffStore.persist.rehydrate();
+
+    const replacement = handoffFor("epic-reused", "action-replacement");
+    expect(second.handoffs.registerInitialChatHandoff(replacement)).toBe(true);
+    expect(stored(main, HANDOFFS, `${USER}\x1fepic-reused`)).toMatchObject({
+      clientActionId: "action-replacement",
+    });
+  });
+
   it("tells the writing window what its cap evicted, and every other window all it changed", async () => {
     const main = await start(null, nodeUndeliveredSendsFs);
     const writer = main.bridgeFor("w1");

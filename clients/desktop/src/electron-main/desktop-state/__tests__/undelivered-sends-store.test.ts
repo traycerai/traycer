@@ -948,7 +948,7 @@ describe("UndeliveredSendsStore", () => {
       expect(read(reopened, sendKey("cancelled"))).toBe(UNDELIVERED_TOMBSTONE);
     });
 
-    it("lets a window replace a tombstone it has observed", async () => {
+    it("lets the removing window replace its tombstone with an expected-null write", async () => {
       const first = await launch();
       const original = send("s1", {});
       writeAs(first, "w1", [putWrite(sendKey("s1"), original, null)]);
