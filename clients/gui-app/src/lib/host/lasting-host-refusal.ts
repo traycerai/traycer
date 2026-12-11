@@ -26,6 +26,7 @@ export function lastingHostRefusal(error: unknown): LastingHostRefusal | null {
     case "VERB_NOT_ALLOWED":
       return "access-refused";
     case "E_HOST_UNSUPPORTED":
+    case "E_COMPUTER_NEEDED":
     case "DOWNGRADE_UNSUPPORTED":
     case "INCOMPATIBLE":
     case "E_CLOUD_CREDENTIAL_WITHDRAWN":

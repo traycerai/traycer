@@ -2,6 +2,7 @@ import type { HostRequester } from "@traycer-clients/shared/host-client/host-cli
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { CloudChatReadPort } from "@traycer-clients/shared/cloud-chat/cloud-chat-reader";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 /**
  * The shared reader's transport port, bound to this device's host client.
@@ -87,14 +88,17 @@ export function cloudChatReadRefusedWithoutVerdict(
 }
 
 /**
- * Whether a host RPC failure means "this host predates the cloud-chat surface".
+ * Whether a host RPC failure means "this peer serves no cloud-chat read": a
+ * host that predates the surface (`E_HOST_UNSUPPORTED`), or Traycer cloud
+ * asked for a computer's own read (`E_COMPUTER_NEEDED`).
  *
  * The five read methods are optional capabilities, so an older host answers
  * `E_HOST_UNSUPPORTED` for them and nothing else. Consumers branch on this
- * rather than rendering a generic failure: a host that cannot reach cloud chats
- * is not an error a user can act on except by updating it, so the surface says
- * that - or hides itself - instead of showing a broken tab.
+ * rather than rendering a generic failure: a peer that cannot serve cloud
+ * chats is not an error a user can act on except by updating it or reaching
+ * a computer, so the surface says that - or hides itself - instead of showing
+ * a broken tab.
  */
 export function isCloudChatsUnsupported(error: HostRpcError | null): boolean {
-  return error !== null && error.code === "E_HOST_UNSUPPORTED";
+  return error !== null && isUnservedMethodCode(error.code);
 }

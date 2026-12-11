@@ -97,6 +97,7 @@ import {
 } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 import { claimHostedPaneActivation } from "@/components/epic-canvas/pane-activation";
+import { useChatTileComposing } from "@/components/chat/composer/composer-composition";
 
 export interface StableTileSurfaceHostProps {
   readonly renderRecordBody: (
@@ -212,6 +213,10 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
     [instanceId],
   );
   const environment = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  // A read-only session makes the record inert, and an inert ancestor ends
+  // the input method's composition in the message box (Chromium moves focus
+  // out with no blur): the word in it waits as the tile's other swaps do.
+  const composing = useChatTileComposing(instanceId);
   const elementRef = useRef<HTMLDivElement | null>(null);
   // A paint hold (`holdTileSurfacePaint`) is mirrored onto the element as
   // `data-paint-held` outside React: it is taken and released around a
@@ -312,7 +317,9 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
       aria-hidden={!visible}
       inert={
         !visible ||
-        (restored === null && environment?.presentation.readOnly === true)
+        (restored === null &&
+          environment?.presentation.readOnly === true &&
+          !composing)
       }
       className={cn(
         "absolute left-0 top-0 overflow-hidden",
@@ -349,6 +356,7 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
           environment={environment}
           restored={restored}
           ownsDock={ownsDock}
+          composing={composing}
           appliedRectHasArea={appliedRectHasArea}
           renderBody={props.renderBody}
         />
@@ -384,6 +392,7 @@ function HostedTileRecordBody(props: {
   readonly environment: NonNullable<TileSurfaceEnvironment>;
   readonly restored: BoundRestoredChatDraft | null;
   readonly ownsDock: boolean;
+  readonly composing: boolean;
   readonly appliedRectHasArea: () => boolean;
   readonly renderBody: StableTileSurfaceHostProps["renderRecordBody"];
 }): ReactNode {
@@ -403,6 +412,8 @@ function HostedTileRecordBody(props: {
   // body's tree position even when the restored draft loses its binding.
   if (!props.ownsDock) return body;
   const visible = isTileSurfacePresented(environment);
+  const readOnly = environment.presentation.readOnly === true;
+  const inert = readOnly && !props.composing;
   const focused =
     visible &&
     environment.presentation.topLevelFocused &&
@@ -419,12 +430,10 @@ function HostedTileRecordBody(props: {
             <RestoredChatComposerOwner
               binding={restored}
               showPending={focused}
-              liveReadOnly={environment.presentation.readOnly === true}
+              liveReadOnly={readOnly}
+              composing={props.composing}
             >
-              <div
-                className="relative h-full min-h-0"
-                inert={environment.presentation.readOnly === true}
-              >
+              <div className="relative h-full min-h-0" inert={inert}>
                 {body}
               </div>
             </RestoredChatComposerOwner>

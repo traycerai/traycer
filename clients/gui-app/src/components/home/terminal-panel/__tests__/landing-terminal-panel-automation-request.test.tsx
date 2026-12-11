@@ -53,7 +53,11 @@ const world = vi.hoisted(() => ({
   },
   hostBinding: {
     auth: { openSandboxAutomation: vi.fn(), getSandboxAutomation: vi.fn() },
-    directory: { refresh: vi.fn() },
+    directory: {
+      refresh: vi.fn(),
+      onChange: () => ({ dispose() {} }),
+      getLocalHostId: () => null,
+    },
   },
   request:
     vi.fn<
@@ -72,6 +76,7 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
 }));
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => COMPOSER_HOST,
+  useDerivedEffectiveHostId: () => COMPOSER_HOST,
 }));
 const composerClient = {
   getActiveHostId: () => COMPOSER_HOST,

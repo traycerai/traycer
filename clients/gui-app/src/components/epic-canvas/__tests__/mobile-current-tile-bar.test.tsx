@@ -31,6 +31,7 @@ import {
 import { LINK_DOWN_ESCALATION_MS } from "@/lib/link-down-escalation";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { mountWriteGateFleet } from "@/lib/host/test-support/write-gate-fleet";
 import { LONG_PRESS_MS } from "@/hooks/ui/use-long-press";
 import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
 
@@ -452,6 +453,81 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
       expect(screen.getByTestId("mobile-current-tile-title").textContent).toBe(
         "Life Philosophy",
       );
+    });
+
+    describe("a chat whose computer cannot take the rename", () => {
+      function seedOwnedChat(): void {
+        mocks.handle.current?.store.setState({
+          chats: {
+            byId: {
+              [CHAT_TILE.id]: {
+                id: CHAT_TILE.id,
+                title: "Chat title",
+                parentId: null,
+                createdAt: 1,
+                updatedAt: 2,
+                userId: "u",
+                ownedByViewer: true,
+                hostId: "host-A",
+                isTitleEditedByUser: false,
+                docResident: false,
+                pendingMove: false,
+                settings: null,
+                archivedAt: null,
+              },
+            },
+            allIds: [CHAT_TILE.id],
+          },
+        });
+      }
+
+      function renderChatBar(): void {
+        render(
+          <MobileCurrentTileBar
+            epicId="epic-1"
+            tabId="tab-1"
+            inHeader={false}
+            tile={CHAT_TILE}
+            onSwitch={null}
+            trailing={null}
+          />,
+        );
+      }
+
+      beforeEach(seedOwnedChat);
+
+      it("keeps the title a label on Traycer cloud while the chat's computer is not ready", () => {
+        mountWriteGateFleet({
+          servedBy: "cloud",
+          computers: { "host-A": "offline" },
+        });
+        renderChatBar();
+        hold(screen.getByTestId("mobile-current-tile-title"));
+        expect(screen.queryByRole("textbox")).toBeNull();
+      });
+
+      it("keeps the title a label on a computer while the chat's computer is offline", () => {
+        mountWriteGateFleet({
+          servedBy: { computer: "host-B" },
+          computers: { "host-A": "offline", "host-B": "ready" },
+        });
+        renderChatBar();
+        hold(screen.getByTestId("mobile-current-tile-title"));
+        expect(screen.queryByRole("textbox")).toBeNull();
+      });
+
+      it("opens the title on a computer that is not yet dialed", () => {
+        mountWriteGateFleet({
+          servedBy: { computer: "host-B" },
+          computers: { "host-A": "connecting", "host-B": "ready" },
+        });
+        renderChatBar();
+        hold(screen.getByTestId("mobile-current-tile-title"));
+        expect(
+          screen.getByRole<HTMLInputElement>("textbox", { name: "Tab title" })
+            .value,
+        ).toBe("Chat title");
+      });
     });
 
     it("keeps the title a label while the person's role is not known", () => {

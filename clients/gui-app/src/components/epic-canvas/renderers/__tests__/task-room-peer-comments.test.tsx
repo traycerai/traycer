@@ -35,6 +35,7 @@ import type {
 import {
   EpicSessionHostClientContext,
   EpicSessionContext,
+  getEpicSessionHandleHostId,
   getOpenEpicRegistry,
   handleHostClients,
   handleHostIds,
@@ -84,7 +85,6 @@ const fixture = vi.hoisted(() => ({
   fragment: null as Y.XmlFragment | null,
   awareness: null as Awareness | null,
   editorElement: null as HTMLElement | null,
-  staleClient: null as HostClient<HostRpcRegistry> | null,
 }));
 
 const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
@@ -162,9 +162,14 @@ vi.mock("@/hooks/comments/use-lane-comment-threads", async (importOriginal) => {
     useEpicLaneCommentThreadsDroppedAt: () => null,
   };
 });
-vi.mock("@/hooks/host/use-tab-host-client", () => ({
-  useTabHostClient: () => fixture.staleClient,
-}));
+// A task-record tile's tab client is the session's: `renderTile` gives it the
+// session's host, and the suite hands the session's client to the context.
+vi.mock("@/hooks/host/use-tab-host-client", async () => {
+  const { use } = await import("react");
+  const { EpicSessionHostClientContext: sessionClient } =
+    await import("@/lib/registries/epic-session-registry");
+  return { useTabHostClient: () => use(sessionClient) };
+});
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: (hostId: string | null) =>
     hostId === null ? null : { ...mockLocalHostEntry, hostId, version: "test" },
@@ -394,7 +399,11 @@ function BodyProviders(props: {
     <QueryClientProvider client={queryClient}>
       <EpicSessionContext.Provider value={props.handle}>
         <EpicSessionHostClientContext.Provider value={props.client}>
-          <TabHostContext.Provider value={props.boundHostId}>
+          <TabHostContext.Provider
+            value={
+              getEpicSessionHandleHostId(props.handle) ?? props.boundHostId
+            }
+          >
             {props.children}
           </TabHostContext.Provider>
         </EpicSessionHostClientContext.Provider>
@@ -432,7 +441,6 @@ beforeEach(() => {
   fixture.fragment = fixture.doc.getXmlFragment("body");
   fixture.awareness = new Awareness(fixture.doc);
   fixture.editor = makeEditor(TEXT);
-  fixture.staleClient = endpoint("unavailable-stale-peer", false).client;
   pendingSaves.length = 0;
   queryClient.clear();
   useCommentThreadsStore.setState({
@@ -471,7 +479,6 @@ afterEach(() => {
   fixture.doc = null;
   fixture.fragment = null;
   fixture.awareness = null;
-  fixture.staleClient = null;
   queryClient.clear();
   useAuthStore.getState().setSignedOut();
   useCommentThreadsStore.setState({
@@ -488,7 +495,6 @@ afterEach(() => {
 describe("task-room comment peer after a handover", () => {
   it("keeps a mismatched replacement draft hidden until a local edit retires it", async () => {
     const session = endpoint("computer-peer", true);
-    fixture.staleClient = endpoint("computer-peer", false).client;
     const handle = openStoreForTest({
       epicId: EPIC_ID,
       userId: "peer-test-user",
@@ -619,7 +625,9 @@ function FrameSessionTree(props: {
     <QueryClientProvider client={queryClient}>
       <EpicSessionContext.Provider value={props.handle}>
         <EpicSessionHostClientContext.Provider value={props.client}>
-          <TabHostContext.Provider value="computer-peer">
+          <TabHostContext.Provider
+            value={getEpicSessionHandleHostId(props.handle) ?? "computer-peer"}
+          >
             <FrameRouteSurface
               onClient={props.onClient}
               onEvents={props.onEvents}
@@ -668,7 +676,6 @@ function requireFrameEvents(holder: {
 describe("framed comments use the published peer", () => {
   it("lists and creates framed comments through the session client", async () => {
     const session = endpoint(POOL_HOST_ID, true);
-    fixture.staleClient = endpoint("computer-peer", false).client;
     const handle = openStoreForTest({
       epicId: EPIC_ID,
       userId: "peer-test-user",
@@ -718,7 +725,6 @@ describe("framed comments use the published peer", () => {
         ).toBe(true);
       });
       expect(onClient).toHaveBeenCalledWith(session.client);
-      expect(fixture.staleClient.getActiveHostId()).toBe("computer-peer");
       expect(
         session.calls.find((call) => call.method === "epic.createCommentThread")
           ?.params,
@@ -816,8 +822,6 @@ describe("a framed create settling after a session handover", () => {
 
   it("keeps the unprepared anchor when the same iframe serves a new document", async () => {
     const writer = endpoint("computer-peer", true);
-    const stale = endpoint("unavailable-stale-peer", false);
-    fixture.staleClient = stale.client;
     const handle = sessionHandle("computer-peer", writer.client);
     const registry = getOpenEpicRegistry();
     registry.acquire(EPIC_ID, () => handle);
@@ -900,11 +904,6 @@ describe("a framed create settling after a session handover", () => {
           (call) => call.method === "epic.createCommentThread",
         ),
       ).toHaveLength(0);
-      expect(
-        stale.calls.filter(
-          (call) => call.method === "epic.createCommentThread",
-        ),
-      ).toHaveLength(0);
     } finally {
       view.unmount();
       frame.remove();
@@ -916,8 +915,6 @@ describe("a framed create settling after a session handover", () => {
   it("vetoes marker submission after session and served document change in the same iframe", async () => {
     const original = endpoint("computer-peer", true);
     const successor = endpoint(POOL_HOST_ID, true);
-    const stale = endpoint("unavailable-stale-peer", false);
-    fixture.staleClient = stale.client;
     const outgoing = sessionHandle("computer-peer", original.client);
     const incoming = sessionHandle(POOL_HOST_ID, successor.client);
     const registry = getOpenEpicRegistry();
@@ -1003,7 +1000,7 @@ describe("a framed create settling after a session handover", () => {
       await settleSave(0, SAVED);
       await waitFor(() => {
         const draft = useAnchoredDraftStore.getState().byEpicId[EPIC_ID];
-        const creates = [stale, original, successor].flatMap((peer) =>
+        const creates = [original, successor].flatMap((peer) =>
           peer.calls.filter(
             (call) => call.method === "epic.createCommentThread",
           ),
@@ -1018,7 +1015,7 @@ describe("a framed create settling after a session handover", () => {
         originalAnchor,
       );
       expect(stampTid).not.toHaveBeenCalled();
-      for (const peer of [stale, original, successor])
+      for (const peer of [original, successor])
         expect(
           peer.calls.filter(
             (call) => call.method === "epic.createCommentThread",

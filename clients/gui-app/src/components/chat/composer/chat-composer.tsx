@@ -12,7 +12,7 @@ import {
   type ComposerToolbarStore,
 } from "@/stores/composer/composer-toolbar-store";
 import { readStagedWorktreeIntent } from "@/stores/worktree/worktree-intent-staging-store";
-import { useIsCourierChat } from "@/components/courier/use-courier-chat";
+import { useCourierChatSkin } from "@/components/courier/use-courier-chat";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import {
   memo,
@@ -1300,10 +1300,11 @@ function ChatComposerImpl(props: ChatComposerProps) {
   );
 
   const steerEnabled = useSettingsStore((s) => s.steerOnModEnterEnabled);
-  // A bot's or a thread's chat has no queue to choose: a send while a turn
-  // runs is steered into it, from Enter as from Mod-Enter, and the stored
-  // Mod-Enter preference is not read there.
-  const steerByDefault = useIsCourierChat(taskId);
+  // A bot's or a thread's chat shown as its conversation (not in the
+  // Detailed view) has no queue to choose: a send while a turn runs is
+  // steered into it, from Enter as from Mod-Enter, and the stored Mod-Enter
+  // preference is not read there. The Detailed view keeps the queue.
+  const steerByDefault = useCourierChatSkin(taskId);
   const hasStagedWorktreeIntent = useCallback(
     () =>
       readStagedWorktreeIntent({
@@ -1646,10 +1647,21 @@ function ChatComposerImpl(props: ChatComposerProps) {
         onRestart={steerConflict.onRestart}
         reasons={SETTINGS_RESTART_REASONS}
         changed={steerConflict.changed}
+        // A plain send runs after the turn; a queued message's edit saved
+        // with a steer is its Steer now, which still ends the turn.
+        runsNext={editingQueueItemId === null}
       />
     </>
   );
 }
+
+const COMPOSER_TOP_PADDING: Readonly<
+  Record<ChatLowerSurfaceTopSpacing, string>
+> = {
+  normal: "pt-4 pb-4",
+  close: "pt-2 pb-4",
+  connected: "pb-4",
+};
 
 /** The padding around the card: 44 tall in all on the focus layout's one row. */
 function composerFrame(
@@ -1659,7 +1671,7 @@ function composerFrame(
   if (focusLayout) return { gutter: "px-2", block: "py-0.5" };
   return {
     gutter: "px-4",
-    block: topSpacing === "normal" ? "pt-4 pb-4" : "pb-4",
+    block: COMPOSER_TOP_PADDING[topSpacing],
   };
 }
 

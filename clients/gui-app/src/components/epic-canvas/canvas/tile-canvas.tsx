@@ -8,6 +8,7 @@ import {
   useMemo,
 } from "react";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { type SizesByGroupId } from "@/stores/epics/canvas/types";
 import {
   SplitContainer,
@@ -56,8 +57,9 @@ export function TileCanvas(props: TileCanvasProps) {
   const readOnly =
     presentation?.kind === "establishing" || presentation?.kind === "failed";
   const { snapshotLoaded, snapshotFetchError } = useSnapshotLoading();
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const hasActiveHandoff = useInitialChatHandoffStore((state) =>
-    selectHasActiveInitialChatHandoffForEpic(state, epicId),
+    selectHasActiveInitialChatHandoffForEpic(state, epicId, userId),
   );
   // Render the live canvas as soon as the epic snapshot is loaded OR a
   // freshly-created epic still has a live initial-chat handoff. The latter

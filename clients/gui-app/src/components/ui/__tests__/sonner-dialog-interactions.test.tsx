@@ -15,10 +15,6 @@ import {
   progressToast,
 } from "@/lib/toast/progress-toast";
 
-vi.mock("next-themes", () => ({
-  useTheme: () => ({ theme: "dark" }),
-}));
-
 async function waitForDismissableLayerListener(): Promise<void> {
   await act(async () => {
     await new Promise((resolve) => window.setTimeout(resolve, 0));

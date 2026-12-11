@@ -1,20 +1,18 @@
-import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type {
-  HostRpcError,
-  ResponseOfMethod,
-} from "@traycer-clients/shared/host-transport/host-messenger";
+import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
-import { useHostQuery } from "@/hooks/host/use-host-query";
+import {
+  useHostQuery,
+  type HostQueryResult,
+} from "@/hooks/host/use-host-query";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { useProvidersChangedHost } from "@/hooks/providers/use-providers-changed-host";
 import type { QueryActivityOptions } from "@/hooks/harnesses/use-gui-harness-catalog";
 
 const PROVIDERS_LIST_REFRESH_MS = 15 * 60 * 1_000;
 
-type ProvidersListQueryResult = UseQueryResult<
-  ResponseOfMethod<HostRpcRegistry, "providers.list">,
-  HostRpcError
+type ProvidersListQueryResult = HostQueryResult<
+  ResponseOfMethod<HostRpcRegistry, "providers.list">
 >;
 
 export function useProvidersList(

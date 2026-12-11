@@ -101,6 +101,9 @@ export function CanvasSelectionProvider(
   );
   const parent = useContext(CanvasFrameEventsContext);
   const [registry] = useState(() => new CanvasFrameRegistry());
+  // Comments belong to the task session. This layer also mounts inside a chat
+  // tile (an HTML artifact row), whose tab host is the chat's computer for
+  // life; in a task-record tile the session's host is the tile's own.
   const hostClient = useEpicSessionHostClient();
   const queryClient = useQueryClient();
   const paneFocused = usePaneFocused();

@@ -187,7 +187,7 @@ describe("worktree staging across windows on main's record", () => {
           preferredHostId: oldHost,
           targetHostId: oldHost,
           effectiveHostId: oldHost,
-          servingPeer: null,
+          servingPeer: { kind: "computer", hostId: oldHost },
           noPeerPresentation: null,
           leases: [],
         });
@@ -199,7 +199,10 @@ describe("worktree staging across windows on main's record", () => {
           preferredHostId: "following-host",
           targetHostId: "following-host",
           effectiveHostId: "following-host",
-          servingPeer: null,
+          // A repoint: the computer the app moved to serves it. With no peer
+          // serving, the following window's placement is unresolved and main
+          // keeps the slot.
+          servingPeer: { kind: "computer", hostId: "following-host" },
           noPeerPresentation: null,
           leases: [],
         });

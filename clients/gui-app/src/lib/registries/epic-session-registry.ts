@@ -18,6 +18,7 @@ import {
   type UnsyncedEditsEntry,
 } from "@/stores/epics/open-epic/session-registry";
 import { getRetentionProfile } from "@/stores/replica-memory/retention-profile";
+import { heldBodyJournal } from "@/lib/persist/held-body-journal";
 // RE-EXPORTED, not re-declared. The liveness cell moved to the module that owns
 // `acquireMounted`, because that seam is what has to consult it - and this
 // module imports THAT one, so a map declared here could not be read there
@@ -62,7 +63,18 @@ export type EpicSessionPresentationState =
       readonly successorPending?: boolean;
       /** Both pool attempts are still live and either can finish. */
       readonly retryAtCapacity?: boolean;
+      /**
+       * Traycer cloud cannot open the task and Retry cannot help: what will.
+       * Such a failure is never shown with Retry, and clears by itself.
+       */
+      readonly unserved?: EpicSessionUnserved;
     };
+
+/**
+ * What opens a task Traycer cloud cannot: an update to this app, or the task's
+ * computer coming back.
+ */
+export type EpicSessionUnserved = "update-app" | "computer";
 
 export type EpicSessionPresentation = EpicSessionPresentationState & {
   readonly desktopOwnershipClaimed?: boolean;
@@ -212,6 +224,7 @@ export const registry = new OpenEpicSessionRegistry({
   // bootstrap selected it.
   maxLive: () => getRetentionProfile().maxLiveEpics,
   onPoolReplacementWrites: adoptPoolReplacementWrites,
+  heldBodyJournal,
 });
 const ownershipReleasedListeners = new Set<(epicId: string) => void>();
 
@@ -733,6 +746,32 @@ export function unsyncableWork(): ReadonlyArray<UnsyncedEditsEntry> {
  */
 export function drainEpicUnsyncedEdits(epicId: string): void {
   registry.drainUnsyncedEdits(epicId);
+}
+
+/**
+ * The person discarded this task's unsaved words: Discard on the close of its
+ * last tab in this window, or Discard and move. The words kept on the device
+ * go with them. Any other way a tab leaves keeps them for the next open.
+ */
+export function discardEpicDeviceCopy(epicId: string): void {
+  registry.discardHeldBodies(epicId);
+}
+
+/**
+ * {@link discardEpicDeviceCopy} for a confirmed close of `tabId`, when it is
+ * the task's last open tab in this window. With another tab still open the
+ * session and its words stay, so the device copy does too.
+ */
+export function discardEpicDeviceCopyOnClose(
+  epicId: string,
+  tabId: string,
+): void {
+  const state = useEpicCanvasStore.getState();
+  const stillOpen = state.openTabOrder.some(
+    (openTabId) =>
+      openTabId !== tabId && state.tabsById[openTabId]?.epicId === epicId,
+  );
+  if (!stillOpen) discardEpicDeviceCopy(epicId);
 }
 
 /**

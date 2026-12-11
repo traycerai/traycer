@@ -104,6 +104,9 @@ export function ChatUsageDialog(): ReactNode {
           "flex h-[min(80dvh,34rem)] w-[min(92vw,48rem)] min-w-0 flex-col overflow-hidden sm:max-w-3xl",
           USAGE_DIALOG_SHEET_CLASSES,
         )}
+        data-phone-sheet=""
+        // On touch its 28px controls and close get a finger-sized hit area.
+        data-mobile-shell-touch-scope=""
         data-testid="chat-usage-dialog"
       >
         {target === null ? null : (

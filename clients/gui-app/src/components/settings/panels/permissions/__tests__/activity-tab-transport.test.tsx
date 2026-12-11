@@ -5,7 +5,8 @@
 import "../../../../../../__tests__/test-browser-apis";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { serveComputer } from "@/lib/host/test-support/serving-computer";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -178,6 +179,10 @@ function renderPage(first: ReadAnswer): Page {
   );
   return { queryClient, answer };
 }
+
+beforeEach(() => {
+  serveComputer(mockLocalHostEntry.hostId);
+});
 
 afterEach(() => {
   cleanup();

@@ -214,8 +214,11 @@ function bootstrapMain(config: BootstrapConfig): void {
           event.altKey === chord.alt &&
           event.shiftKey === chord.shift,
       );
+      // A canvas board's own script takes bare Escape in every mode and
+      // decides what it does there, fullscreen included.
       const exitFullscreen =
         fullscreen &&
+        !config.canvas &&
         event.code === "Escape" &&
         !event.ctrlKey &&
         !event.metaKey &&

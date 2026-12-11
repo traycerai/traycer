@@ -1,9 +1,17 @@
-import { useContext, useId, useState, type ReactNode } from "react";
+import { use, useContext, useId, useState, type ReactNode } from "react";
 import { MessageSquareText } from "lucide-react";
 import { create, useStore } from "zustand";
 import type { ToolCallFeedbackDraftStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { ChatFeedbackDraftDecision } from "@traycer/protocol/host/chat/feedback-draft";
+import {
+  useChatTileSession,
+  type ChatTileSessionValue,
+} from "@/components/chat/chat-tile-session-context";
 import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
+import { PublishedFeedbackDraftContext } from "./published-feedback-draft-context";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { useChatComputerOutOfReach } from "@/hooks/chats/use-chat-computer-out-of-reach";
+import type { ChatSessionAddress } from "@/stores/chats/session-registry";
 import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
@@ -105,20 +113,42 @@ interface FeedbackDraftCardProps {
  * its header and state.
  */
 export function FeedbackDraftCard(props: FeedbackDraftCardProps): ReactNode {
-  const scope = useChatAttachmentScope();
+  const session = useChatTileSession();
   const readOnly = useContext(ChatStatusReadOnlyContext);
-  if (scope === null || readOnly) {
+  const published = use(PublishedFeedbackDraftContext);
+  const scope = useChatAttachmentScope();
+  if ((published === "held" || published === "unavailable") && scope !== null) {
+    return (
+      <FeedbackDraftView
+        {...props}
+        live={{
+          blockRef: {
+            epicId: scope.epicId,
+            chatId: scope.chatId,
+            blockId: props.id,
+          },
+          client: null,
+          readOnly: null,
+          held:
+            published === "held" ? "published-copy" : "computer-unreachable",
+          isPending: false,
+          decide: noDecision,
+        }}
+      />
+    );
+  }
+  if (session === null || readOnly || published === "read-only") {
     return <FeedbackDraftView {...props} live={null} />;
   }
   return (
     <LiveFeedbackDraftCard
       {...props}
+      session={session}
       blockRef={{
-        epicId: scope.epicId,
-        chatId: scope.chatId,
+        epicId: session.epicId,
+        chatId: chatIdOf(session.address),
         blockId: props.id,
       }}
-      hostId={scope.hostId}
     />
   );
 }
@@ -128,20 +158,33 @@ const noSessionActSlice = create<ChatActSlice>()(() => ({ access: null }));
 
 function LiveFeedbackDraftCard(
   props: FeedbackDraftCardProps & {
+    readonly session: ChatTileSessionValue;
     readonly blockRef: FeedbackDraftBlockRef;
-    readonly hostId: string;
   },
 ): ReactNode {
-  const { blockRef, hostId } = props;
+  const { blockRef, session } = props;
+  const { hostId } = session;
   const handle = useExistingChatSessionHandle(
-    blockRef.epicId,
-    blockRef.chatId,
+    session.epicId,
+    session.address,
     hostId,
   );
+  // A tile bound to Traycer cloud names no computer of the chat's, so only a
+  // computer the tile is bound to can be the one reported unreachable.
+  const computerUnreachable =
+    useChatComputerOutOfReach() && hostId !== POOL_HOST_ID;
   const canAct = useStore(
     handle === null ? noSessionActSlice : handle.store,
     (state) => (state.access === null ? null : state.access.canAct),
   );
+  const servedByCloud = handle?.servingHostId === POOL_HOST_ID;
+  // A reader who may not act is told so before any hold, in the order of
+  // `FeedbackDraftReadOnlyReason`. While Traycer cloud serves, `canAct` is the
+  // serving session's, which acts for no one, so it says nothing of the reader.
+  const held =
+    canAct === false && !servedByCloud
+      ? null
+      : feedbackDraftHold(servedByCloud, computerUnreachable);
   const supported = useChatFeedbackDraftSupported(hostId);
   const client = useHostClientForHostId(hostId);
   const draftRef = { ...blockRef, hostId };
@@ -153,7 +196,7 @@ function LiveFeedbackDraftCard(
     "card",
     props.draft.state === "sent" || props.draft.state === "skipped",
   );
-  const readOnly = liveReadOnlyReason(canAct, supported);
+  const readOnly = held === null ? liveReadOnlyReason(canAct, supported) : null;
   // The settled stamp also arrives as a row update; until it does, the
   // answer to a decision made here or on the draft's notification row is
   // what the card shows.
@@ -172,10 +215,11 @@ function LiveFeedbackDraftCard(
         blockRef,
         client,
         readOnly,
+        held,
         // Unknown standing (the chat is still connecting) holds the buttons
         // without claiming the reader may not act. So does a decision the
         // draft's notification row has out.
-        isPending: decision.isPending || canAct === null,
+        isPending: decision.isPending || (held === null && canAct === null),
         decide: (decision, includeDiagnostics) => {
           decide.mutate({
             ...blockRef,
@@ -189,6 +233,27 @@ function LiveFeedbackDraftCard(
   );
 }
 
+/**
+ * Why a draft cannot be sent now: the decision runs in the chat's live
+ * session on its computer. While that computer is unreachable the card says
+ * so, whoever serves the transcript (the cloud, or a session still attached to
+ * the computer that stopped). While it is reachable but the cloud serves the
+ * chat (one the computer evicted) the controls are held with no line, since
+ * connecting it would not help. `null` for a chat its reachable computer
+ * serves.
+ */
+function feedbackDraftHold(
+  servedByCloud: boolean,
+  computerUnreachable: boolean,
+): FeedbackDraftHold | null {
+  if (computerUnreachable) return "computer-unreachable";
+  return servedByCloud ? "served-by-cloud" : null;
+}
+
+function chatIdOf(address: ChatSessionAddress): string {
+  return typeof address === "string" ? address : address.chatId;
+}
+
 function liveReadOnlyReason(
   canAct: boolean | null,
   supported: boolean | null,
@@ -198,10 +263,24 @@ function liveReadOnlyReason(
   return null;
 }
 
+/**
+ * The controls are shown, disabled, for this reason: see
+ * {@link feedbackDraftHold}, and `"published-copy"` for one's own published
+ * copy whose resting sandbox the composer wakes.
+ */
+type FeedbackDraftHold =
+  | "computer-unreachable"
+  | "served-by-cloud"
+  | "published-copy";
+
+/** A held card's controls are disabled, so nothing decides. */
+function noDecision(): void {}
+
 export interface LiveDraftActions {
   readonly blockRef: FeedbackDraftBlockRef;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly readOnly: FeedbackDraftReadOnlyReason | null;
+  readonly held: FeedbackDraftHold | null;
   readonly isPending: boolean;
   readonly decide: (
     decision: ChatFeedbackDraftDecision,
@@ -281,14 +360,17 @@ function FeedbackDraftBody(props: {
       ) : null}
       {draft.state === "failed" ? (
         <p className="text-destructive">
-          Not sent
-          {draft.failureReason === null ? "" : `: ${draft.failureReason}`}. You
-          can try again.
+          {`Not sent${notSentReason(draft.failureReason)}. You can try again.`}
         </p>
       ) : null}
       {awaiting ? <FeedbackDraftActions draft={draft} live={live} /> : null}
     </div>
   );
+}
+
+/** The host's reason, with its own closing period left to the sentence. */
+function notSentReason(reason: string | null): string {
+  return reason === null ? "" : `: ${reason.replace(/\.$/, "")}`;
 }
 
 function FeedbackDraftField(props: {
@@ -313,7 +395,9 @@ function FeedbackDraftActions(props: {
     draft.suggestDiagnostics,
   );
   const checkboxId = useId();
-  const sessionReadOnly = useContext(ChatStatusReadOnlyContext);
+  const sessionReadOnly =
+    useContext(ChatStatusReadOnlyContext) ||
+    use(PublishedFeedbackDraftContext) === "read-only";
   const readOnly: FeedbackDraftReadOnlyReason | null =
     live === null ? "no-chat" : live.readOnly;
   if (live === null || readOnly !== null) {
@@ -325,6 +409,8 @@ function FeedbackDraftActions(props: {
       </p>
     );
   }
+  // A held draft keeps its controls in view, disabled, with no spinner.
+  const disabled = live.isPending || live.held !== null;
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-start gap-2">
@@ -332,7 +418,7 @@ function FeedbackDraftActions(props: {
           id={checkboxId}
           checked={includeDiagnostics}
           onCheckedChange={(next) => setIncludeDiagnostics(next === true)}
-          disabled={live.isPending}
+          disabled={disabled}
         />
         <div className="flex min-w-0 flex-col">
           <Label htmlFor={checkboxId}>Include diagnostic data</Label>
@@ -340,14 +426,17 @@ function FeedbackDraftActions(props: {
             {draft.suggestDiagnostics
               ? "The agent suggested this. You can untick it."
               : "Logs from this machine and app and host details, as in Report an issue."}{" "}
-            <FeedbackDraftPreviewLink live={live} />
+            <FeedbackDraftPreviewLink
+              live={live}
+              disabled={live.held !== null}
+            />
           </span>
         </div>
       </div>
       <div className="flex gap-2">
         <Button
           size="sm"
-          disabled={live.isPending}
+          disabled={disabled}
           onClick={() => live.decide("send", includeDiagnostics)}
         >
           Send
@@ -362,12 +451,17 @@ function FeedbackDraftActions(props: {
         <Button
           size="sm"
           variant="outline"
-          disabled={live.isPending}
+          disabled={disabled}
           onClick={() => live.decide("skip", false)}
         >
           Skip
         </Button>
       </div>
+      {live.held === "computer-unreachable" ? (
+        <p className="text-muted-foreground">
+          {readOnlyCopy("source-unavailable", chatKind)}
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -378,11 +472,17 @@ function FeedbackDraftActions(props: {
  */
 function FeedbackDraftPreviewLink(props: {
   readonly live: LiveDraftActions;
+  readonly disabled: boolean;
 }): ReactNode {
   const [viewing, setViewing] = useState(false);
   return (
     <>
-      <Button variant="link" size="inline-xs" onClick={() => setViewing(true)}>
+      <Button
+        variant="link"
+        size="inline-xs"
+        disabled={props.disabled}
+        onClick={() => setViewing(true)}
+      >
         View
       </Button>
       <FeedbackDraftPreviewDialog

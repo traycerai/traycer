@@ -1,3 +1,4 @@
+import { ComposerCompositionContext } from "./composer-composition";
 import {
   use,
   useLayoutEffect,
@@ -67,6 +68,7 @@ import {
 
 interface ComposerSlotContexts {
   readonly attachments: ChatAttachmentScopeValue | null;
+  readonly composition: ContextType<typeof ComposerCompositionContext>;
   readonly bannerHost: HTMLDivElement | null;
   readonly drop: ComposerDropScopeBinding | null;
   readonly epicSession: OpenEpicStoreHandle | null;
@@ -88,6 +90,7 @@ interface ComposerSlotContexts {
 function useComposerSlotContexts(): ComposerSlotContexts {
   return {
     attachments: use(ChatAttachmentScopeContext),
+    composition: use(ComposerCompositionContext),
     bannerHost: use(ChatComposerBannerPortalContext),
     drop: use(ComposerDropScopeContext),
     epicSession: use(EpicSessionContext),
@@ -189,6 +192,7 @@ export function RestoredChatComposerOwner(props: {
   readonly binding: BoundRestoredChatDraft | null;
   readonly showPending: boolean;
   readonly liveReadOnly: boolean;
+  readonly composing: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const { binding, showPending } = props;
@@ -254,7 +258,10 @@ export function RestoredChatComposerOwner(props: {
           liveReadOnly: props.liveReadOnly,
         });
   const contexts = live?.contexts ?? inherited;
-  const dockInert = props.liveReadOnly && verdict !== "pending";
+  // Keep the composed word in the editor until it commits. The live
+  // read-only verdict still gates Send and other host actions.
+  const liveInert = props.liveReadOnly && !props.composing;
+  const dockInert = liveInert && verdict !== "pending";
   const dropClaim = contexts.drop?.claim;
   const drop = useMemo<ComposerDropScopeBinding | null>(() => {
     if (dropClaim === undefined) return null;
@@ -278,82 +285,84 @@ export function RestoredChatComposerOwner(props: {
             inert={dockInert}
             className="pointer-events-none absolute inset-x-0 bottom-0"
           >
-            <div
-              ref={setDockRows}
-              className="contents"
-              inert={props.liveReadOnly}
-            />
+            <div ref={setDockRows} className="contents" inert={liveInert} />
             {input === null ? null : (
               <TabHostContext value={binding.hostId}>
                 <ComposerStartupTileContext value={binding.tile}>
                   <ChatAttachmentScopeContext value={contexts.attachments}>
-                    <ComposerDropScopeContext value={drop}>
-                      <ChatComposerBannerPortalContext
-                        value={contexts.bannerHost}
-                      >
-                        <ComposerFocusLayoutContext
-                          value={contexts.focusLayout}
+                    <ComposerCompositionContext value={contexts.composition}>
+                      <ComposerDropScopeContext value={drop}>
+                        <ChatComposerBannerPortalContext
+                          value={contexts.bannerHost}
                         >
-                          <ComposerFocusSurfaceContext
-                            value={contexts.focusSurface}
+                          <ComposerFocusLayoutContext
+                            value={contexts.focusLayout}
                           >
-                            <PaneActivationFocusIntentContext
-                              value={contexts.focusIntent}
+                            <ComposerFocusSurfaceContext
+                              value={contexts.focusSurface}
                             >
-                              <PaneFocusProbeContext
-                                value={contexts.focusProbe}
+                              <PaneActivationFocusIntentContext
+                                value={contexts.focusIntent}
                               >
-                                <PaneSurfaceActivityContext
-                                  value={contexts.paneActivity}
+                                <PaneFocusProbeContext
+                                  value={contexts.focusProbe}
                                 >
-                                  <TabBodySelectedContext
-                                    value={contexts.tabSelected}
+                                  <PaneSurfaceActivityContext
+                                    value={contexts.paneActivity}
                                   >
-                                    <SurfaceActivityContext
-                                      value={contexts.surfaceActive}
+                                    <TabBodySelectedContext
+                                      value={contexts.tabSelected}
                                     >
-                                      <ChatTitleKindContext
-                                        value={contexts.titleKind}
+                                      <SurfaceActivityContext
+                                        value={contexts.surfaceActive}
                                       >
-                                        <TombstonedProfileContext
-                                          value={contexts.tombstonedProfile}
+                                        <ChatTitleKindContext
+                                          value={contexts.titleKind}
                                         >
-                                          <EpicSessionContext
-                                            value={contexts.epicSession}
+                                          <TombstonedProfileContext
+                                            value={contexts.tombstonedProfile}
                                           >
-                                            <PanePortalContainerContext
-                                              value={contexts.panePortal}
+                                            <EpicSessionContext
+                                              value={contexts.epicSession}
                                             >
-                                              <QueuedMessageStagesContext
-                                                value={
-                                                  contexts.queuedMessageStages
-                                                }
+                                              <PanePortalContainerContext
+                                                value={contexts.panePortal}
                                               >
-                                                <ChatOpencodeLineContext
-                                                  value={contexts.opencodeLine}
+                                                <QueuedMessageStagesContext
+                                                  value={
+                                                    contexts.queuedMessageStages
+                                                  }
                                                 >
-                                                  <ChatOpencodeLineHeldContext
+                                                  <ChatOpencodeLineContext
                                                     value={
-                                                      contexts.opencodeLineHeld
+                                                      contexts.opencodeLine
                                                     }
                                                   >
-                                                    <ChatComposer {...input} />
-                                                  </ChatOpencodeLineHeldContext>
-                                                </ChatOpencodeLineContext>
-                                              </QueuedMessageStagesContext>
-                                            </PanePortalContainerContext>
-                                          </EpicSessionContext>
-                                        </TombstonedProfileContext>
-                                      </ChatTitleKindContext>
-                                    </SurfaceActivityContext>
-                                  </TabBodySelectedContext>
-                                </PaneSurfaceActivityContext>
-                              </PaneFocusProbeContext>
-                            </PaneActivationFocusIntentContext>
-                          </ComposerFocusSurfaceContext>
-                        </ComposerFocusLayoutContext>
-                      </ChatComposerBannerPortalContext>
-                    </ComposerDropScopeContext>
+                                                    <ChatOpencodeLineHeldContext
+                                                      value={
+                                                        contexts.opencodeLineHeld
+                                                      }
+                                                    >
+                                                      <ChatComposer
+                                                        {...input}
+                                                      />
+                                                    </ChatOpencodeLineHeldContext>
+                                                  </ChatOpencodeLineContext>
+                                                </QueuedMessageStagesContext>
+                                              </PanePortalContainerContext>
+                                            </EpicSessionContext>
+                                          </TombstonedProfileContext>
+                                        </ChatTitleKindContext>
+                                      </SurfaceActivityContext>
+                                    </TabBodySelectedContext>
+                                  </PaneSurfaceActivityContext>
+                                </PaneFocusProbeContext>
+                              </PaneActivationFocusIntentContext>
+                            </ComposerFocusSurfaceContext>
+                          </ComposerFocusLayoutContext>
+                        </ChatComposerBannerPortalContext>
+                      </ComposerDropScopeContext>
+                    </ComposerCompositionContext>
                   </ChatAttachmentScopeContext>
                 </ComposerStartupTileContext>
               </TabHostContext>

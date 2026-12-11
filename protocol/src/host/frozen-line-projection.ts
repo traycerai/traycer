@@ -93,14 +93,19 @@ import { z } from "zod";
  *
  * It also does not reach every caller. This runs inside the MAJOR-version
  * downgrade bridges, so it covers 7.0 and 8.0 callers. A caller on the
- * canonical major but an older MINOR - 9.0 against a 9.1 canonical, or either
- * against a future 9.2 - takes a different path in `traycer-host`'s
- * `handler.ts`: `downgradeCanonicalToCaller` returns the canonical value
- * untouched for a matching major, and `projectResponseWithinMajor`'s
- * `providers.list` entries project only named growth (native error codes
- * below 10.3, Antigravity's per-account tabs below 10.16), not this generic
- * enum repair, so other values go straight to the caller row's `safeParse`.
- * Enum growth there degrades or 500s exactly as it did before.
+ * canonical major but an older MINOR takes a different path: the dispatcher
+ * leaves the canonical value untouched for a matching major and applies the
+ * same-major projection table (`WITHIN_MAJOR_RESPONSE_PROJECTIONS` in
+ * `@traycerai/common`, applied by `projectResponseWithinMajor`). Its
+ * `providers.list` entries project only named growth: a pre-`10.3` caller's
+ * answer is re-parsed through the published `10.2` preimage with the two new
+ * native refusal codes mapped, and a pre-`10.16` caller's answer is projected
+ * for Antigravity's per-account tabs. They do not run this walk, so enum
+ * growth in an array leaf within a major degrades or 500s exactly as it did
+ * before. Running this walk there means calling it from those entries for the
+ * caller's minor; it is deliberately not done, because the table's own
+ * comment records how a projection written for one minor silently captured
+ * the next one, and getting it wrong there costs more than the gap does.
  *
  * WHY IT WALKS THE SCHEMA rather than reading parse errors. The obvious
  * implementation - parse, then delete whatever the issues point at - cannot

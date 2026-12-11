@@ -104,8 +104,14 @@ test("the open-tabs menu marks every thread tab, with the task's tabs and beside
   const bot = menuRow(menu, "Builder");
   await expect(bot.getByTestId("bot-mascot-bot")).toHaveCount(1);
   await expect(bot.getByTestId("thread-tab-mark")).toHaveCount(0);
-  // No thread row draws a bot's mascot.
-  await expect(menu.locator('[data-testid^="bot-mascot-"]')).toHaveCount(1);
+  // A bot that states no kind, listed beside the task's tabs, wears its mascot
+  // there as it does in the header; no thread row draws one.
+  const legacyBot = menuRow(menu, "Legacy bot");
+  await expect(legacyBot.getByTestId("bot-mascot-bot-legacy")).toHaveCount(1);
+  expect(await topOf(legacyBot), "Legacy bot is beside").toBeGreaterThan(
+    besideTop,
+  );
+  await expect(menu.locator('[data-testid^="bot-mascot-"]')).toHaveCount(2);
   await nextFrames(page, 2);
   await picture(page, testInfo, "thread-mark-open-tabs-menu");
 });

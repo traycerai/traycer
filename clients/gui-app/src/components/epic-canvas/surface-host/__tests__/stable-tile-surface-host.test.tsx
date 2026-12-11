@@ -800,6 +800,7 @@ describe("StableTileSurfaceHost geometry under StrictMode replay", () => {
             panePortalContainer: null,
             isPaneFocusedNow: () => false,
             mobileOpenTarget: null,
+            mobileHeaderChatId: null,
           },
         }),
       );
@@ -870,6 +871,7 @@ describe("StableTileSurfaceHost geometry retention while hidden (confirmed scrol
           panePortalContainer: null,
           isPaneFocusedNow: () => false,
           mobileOpenTarget: null,
+          mobileHeaderChatId: null,
         },
       }),
     );

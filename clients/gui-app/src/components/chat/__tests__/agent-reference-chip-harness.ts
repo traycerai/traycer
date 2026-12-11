@@ -121,7 +121,12 @@ const hoistedMocks = vi.hoisted(() => {
       >(),
     navigateToTabIntent:
       vi.fn<(navigate: unknown, intent: unknown, source: unknown) => void>(),
-    readiness: { ready: true, listeners: new Set<() => void>() },
+    readiness: {
+      ready: true,
+      // The peer the click asks to look the agent up.
+      hostId: "host-test",
+      listeners: new Set<() => void>(),
+    },
     agentRoles: { enabled: true, listeners: new Set<() => void>() },
     drawLegacyAgent: false,
     freezeDrawnClaim: false,
@@ -276,7 +281,7 @@ vi.mock("@/hooks/host/use-reactive-host-readiness", async () => {
         () => hoistedMocks.readiness.ready,
       );
       return {
-        hostId: "host-test",
+        hostId: hoistedMocks.readiness.hostId,
         isReady,
         hasRpcEndpoint: true,
         canExecute: isReady,
@@ -753,7 +758,7 @@ export function serveChat(poolMinor: number): FakeStreamClient {
   serving.pool = true;
   const client = new FakeStreamClient(true);
   serving.witness = new PoolChatServingWitness();
-  serving.witness.setStreamClient(client);
+  serving.witness.setStreamClient(client, null);
   servingChatSubscribe(poolMinor, POOL_HOST_ID);
   return client;
 }
@@ -919,6 +924,7 @@ beforeEach(() => {
     defaultOptions: { queries: { retry: false } },
   });
   mocks.readiness.ready = true;
+  mocks.readiness.hostId = "host-test";
   mocks.agentRoles.enabled = true;
   mocks.roleClaims.current = {};
   mocks.freezeDrawnClaim = false;

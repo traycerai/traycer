@@ -51,6 +51,7 @@ import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-acti
 import { usePaneFocusProbe } from "@/components/epic-tabs/pane-visibility-context";
 
 import { buildComposerExtensions } from "./editor/editor-config";
+import { useComposerCompositionReport } from "./composer-composition";
 import { ComposerStartupTextContext } from "./composer-startup-text-context";
 import { useComposerChipSelection } from "@/lib/composer/composer-chip-selection";
 import type {
@@ -665,6 +666,8 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     },
     [],
   );
+
+  useComposerCompositionReport(editor);
 
   // The caret restored here was read from the draft at mount, so it is not
   // reported back: a newer draft that arrived while the editor was being

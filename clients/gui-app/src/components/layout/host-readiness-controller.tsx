@@ -53,7 +53,7 @@ import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readine
 import { useRemoteSessionsPollReadiness } from "@/hooks/host/use-remote-sessions-poll-readiness";
 import { useHostBinding } from "@/lib/host";
 import { resolveAppWideHostClient } from "@/lib/host/binding-host-client";
-import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
+import { useDerivedEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostDiscoveryConcluded } from "@/hooks/host/use-host-discovery-concluded";
 import { useHostLeases } from "@/hooks/host/use-host-lease";
 import { useSelectionAuthorityAttached } from "@/hooks/host/use-selection-authority-attached";
@@ -120,7 +120,7 @@ export function HostReadinessControllerProvider(props: {
   // is the AUTHORITY's derived effective host (redesign P1.2) - the directory
   // no longer holds one - and it changes the instant Activate re-derives,
   // which re-renders this controller.
-  const effectiveHostId = useEffectiveHostId();
+  const effectiveHostId = useDerivedEffectiveHostId();
   // The authority's own verdicts, for the default-host readiness arm below.
   const leases = useHostLeases();
   const authorityAttached = useSelectionAuthorityAttached();
@@ -901,7 +901,7 @@ function AttachPendingCard(props: {
   readonly presentation: DefaultHostReadinessPresentation;
 }): ReactNode {
   const attached = useSelectionAuthorityAttached();
-  const effectiveHostId = useEffectiveHostId();
+  const effectiveHostId = useDerivedEffectiveHostId();
   // The NULL-TOLERANT read, for the same reason `useWindowNarration` gives:
   // outside a provider there is no local host to expect, which is also the
   // correct answer.

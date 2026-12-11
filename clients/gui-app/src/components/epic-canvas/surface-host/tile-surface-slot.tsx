@@ -42,6 +42,7 @@ import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-acti
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { SelectedRestoredChatDraftContext } from "@/lib/composer/restored-chat-draft";
+import { useMobileHeaderChatId } from "@/components/epic-canvas/mobile/mobile-header-chat-context";
 
 export interface TileSurfaceSlotProps {
   readonly node: EpicCanvasTileRef;
@@ -72,6 +73,7 @@ export function TileSurfaceSlot(props: TileSurfaceSlotProps): ReactNode {
     props.restoreGeometryOnly === true
       ? use(SelectedRestoredChatDraftContext)
       : null;
+  const mobileHeaderChatId = useMobileHeaderChatId();
 
   useLayoutEffect(() => {
     if (slotElement === null) return;
@@ -107,6 +109,7 @@ export function TileSurfaceSlot(props: TileSurfaceSlotProps): ReactNode {
       panePortalContainer,
       isPaneFocusedNow,
       mobileOpenTarget,
+      mobileHeaderChatId,
     };
     if (!geometryOnly && openEpicHandle !== null) {
       publishTileSurfaceEnvironment({
@@ -141,6 +144,7 @@ export function TileSurfaceSlot(props: TileSurfaceSlotProps): ReactNode {
     mobileOpenTarget,
     props.restoreGeometryOnly,
     localRestore,
+    mobileHeaderChatId,
   ]);
 
   // The publish above is the ONLY writer of this record's

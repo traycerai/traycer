@@ -49,7 +49,7 @@ export function EnvironmentProviderMcpTab(props: {
 function ProviderServers(props: {
   readonly providerId: ProviderId;
 }): ReactNode {
-  const query = useConfigurationMcpServersQuery();
+  const query = useConfigurationMcpServersQuery(false);
   const name = useConfigurationName();
   const canEdit = useCanEditConfiguration();
   const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);

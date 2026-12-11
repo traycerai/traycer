@@ -626,6 +626,7 @@ function restoredPlacementUi(
           binding={RESTORED_BINDING}
           showPending
           liveReadOnly={false}
+          composing={false}
         >
           <RestoredChatComposerSnapshot tile={TILE} verdict={verdict} />
           {hasLiveSlot ? (
