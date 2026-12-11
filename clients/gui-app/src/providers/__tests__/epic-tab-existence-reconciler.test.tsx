@@ -1282,4 +1282,103 @@ describe("EpicTabExistenceReconciler local-homed durable protection", () => {
     expect(collectOpenEpicIds()).toContain(PRESERVED_ORPHAN_EPIC_ID);
     queryClient.clear();
   });
+
+  it("issues no per-computer epic.listTasks at mount when no restored tab needs an absence answer, and still refuses to close on an incomplete local answer", async () => {
+    recordNegotiatedHostMethods(localSnapshot.hostId, [
+      "host.status",
+      "epic.getTaskContexts",
+    ]);
+    const getTaskContexts = vi.fn(
+      (params: GetTaskContextsRequest): GetTaskContextsResponse => {
+        const tasks: GetTaskContextsResponse["tasks"] = {};
+        for (const taskId of params.taskIds) {
+          tasks[taskId] = confirmedRow(taskId);
+        }
+        return { tasks };
+      },
+    );
+    // Two dialable computers. If the per-computer read ran at mount, both
+    // would be asked. Every restored tab is present, so none of them is.
+    const listTasksByHost = vi.fn(
+      (_hostId: string, _params: ListTasksRequest): ListTasksResponse =>
+        completeListTasksResponse([]),
+    );
+    const present = mountReconciler({
+      getTaskContexts,
+      listTasksByHost,
+      remoteEntries: [SECOND_HOST],
+    });
+    await waitFor(() => {
+      expect(getTaskContexts).toHaveBeenCalled();
+      expect(
+        queriesSettled(
+          present.queryClient,
+          reconcileQueryKeys(present.queryClient),
+        ),
+      ).toBe(true);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(listTasksByHost).not.toHaveBeenCalled();
+    expect(collectOpenEpicIds()).toContain(OPEN_EPIC_ID);
+    present.queryClient.clear();
+    cleanup();
+
+    recordNegotiatedHostMethods(localSnapshot.hostId, [
+      "host.status",
+      "epic.getTaskContexts",
+    ]);
+    useEpicCanvasStore.getState().openEpicTab(STALE_EPIC_ID, "Maybe Stale");
+    useEpicCanvasStore
+      .getState()
+      .openEpicTab(SECOND_STALE_EPIC_ID, "Also Maybe Stale");
+    const absentContexts = vi.fn(
+      (params: GetTaskContextsRequest): GetTaskContextsResponse => {
+        const tasks: GetTaskContextsResponse["tasks"] = {};
+        for (const taskId of params.taskIds) {
+          tasks[taskId] =
+            taskId === STALE_EPIC_ID || taskId === SECOND_STALE_EPIC_ID
+              ? { status: "confirmed-absent" as const }
+              : confirmedRow(taskId);
+        }
+        return { tasks };
+      },
+    );
+    const truncated = vi.fn((_params: ListTasksRequest): ListTasksResponse => ({
+      tasks: [],
+      hasMore: false,
+      completeness: {
+        cloudPage: "settled",
+        facets: "server",
+        localRows: "truncated",
+        sort: "loaded-union",
+      },
+    }));
+    const incomplete = mountReconciler({
+      getTaskContexts: absentContexts,
+      listTasks: truncated,
+    });
+    await waitFor(() => {
+      expect(
+        queriesSettled(
+          incomplete.queryClient,
+          reconcileQueryKeys(incomplete.queryClient),
+        ),
+      ).toBe(true);
+      expect(
+        queriesSettled(
+          incomplete.queryClient,
+          reconcileLocalHomeQueryKeys(incomplete.queryClient),
+        ),
+      ).toBe(true);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(collectOpenEpicIds()).toContain(STALE_EPIC_ID);
+    expect(collectOpenEpicIds()).toContain(SECOND_STALE_EPIC_ID);
+    expect(collectOpenEpicIds()).toContain(OPEN_EPIC_ID);
+    incomplete.queryClient.clear();
+  });
 });
