@@ -33,7 +33,6 @@ import { hasClaimableFileTransfer } from "@/lib/files/file-transfer-paths";
 
 import {
   isLeadingRange,
-  leadingTokenBefore,
   leadingTokenInDocument,
 } from "./slash-command-extension";
 import type { ComposerPickerStore } from "../../picker/composer-picker-store";
@@ -100,31 +99,27 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
       const validateAndPasteComposerContent = (
         view: EditorView,
         content: JsonContent,
-        removed: boolean,
       ): boolean => {
         const hashes = hashOnlyImageHashes(content);
         const hasPastedImageBytes = deps.getHasPastedImageBytes();
         if (hashes.length === 0 || hasPastedImageBytes === null) {
-          return pasteComposerContent(view, content, removed);
+          return pasteComposerContent(view, content);
         }
         const availableHashes = new Set(
           hashes.filter((hash) => hasPastedImageBytes(hash)),
         );
         if (availableHashes.size === hashes.length) {
-          return pasteComposerContent(view, content, removed);
+          return pasteComposerContent(view, content);
         }
         const filtered = filterUnavailablePastedImages(
           content,
           availableHashes,
         );
+        const pasted = pasteComposerContent(view, filtered.content);
         if (filtered.removedCount > 0) {
           showUnavailablePastedImageToast(filtered.removedCount);
         }
-        return pasteComposerContent(
-          view,
-          filtered.content,
-          removed || filtered.removedCount > 0,
-        );
+        return pasted;
       };
       const pasteWithValidatedImages = (
         view: EditorView,
@@ -138,7 +133,6 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
         // renders its b64 immediately and flips to a hash in place when its job
         // resolves. Chat passes a null ingest and inserts base64 nodes verbatim.
         let workingContent = content;
-        let removed = false;
         if (ingest !== null) {
           const images = collectPastedB64Images(content);
           if (images.length > 0) {
@@ -147,7 +141,6 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
               workingContent,
               outcomes,
             );
-            removed = outcomes.some((outcome) => outcome.kind === "rejected");
           }
         }
         if (deps.preserveSlashAsText) {
@@ -157,12 +150,17 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
         }
         const capped = capPastedFileAttachments(view.state, workingContent);
         showTooManyFilesToast(capped.refusedNames);
-        return validateAndPasteComposerContent(view, capped.content, removed);
+        return validateAndPasteComposerContent(view, capped.content);
       };
       const pasteSliceWithValidatedImages = (
         view: EditorView,
         slice: Slice,
       ): boolean => {
+        const dispatchSlice = (sliceToDispatch: Slice): boolean => {
+          const tr = view.state.tr.replaceSelection(sliceToDispatch);
+          view.dispatch(tr.setMeta(COMPOSER_PASTE_META, true).scrollIntoView());
+          return true;
+        };
         // Landing only: native editor HTML (a plain Cmd+C of an image atom) also
         // serializes `data-b64content`. Run those base64 images through the SAME
         // in-place ingest as the structured path — keep them in the slice (fresh
@@ -170,7 +168,6 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
         // persist inline base64 that skips MIME/5MB/budget/pending/reconcile.
         const ingest = deps.getIngestPastedComposerImages();
         let workingSlice = slice;
-        let removed = false;
         if (ingest !== null) {
           const images = collectPastedB64ImagesFromFragment(slice.content);
           if (images.length > 0) {
@@ -183,7 +180,6 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
               slice.openStart,
               slice.openEnd,
             );
-            removed = outcomes.some((outcome) => outcome.kind === "rejected");
           }
         }
         if (deps.preserveSlashAsText) {
@@ -206,26 +202,23 @@ export function createChatPasteHandler(deps: ChatPasteHandlerDeps) {
         const hashes = hashOnlyImageFragmentHashes(workingSlice.content);
         const hasPastedImageBytes = deps.getHasPastedImageBytes();
         if (hashes.length === 0 || hasPastedImageBytes === null) {
-          return dispatchPastedSlice(view, workingSlice, removed);
+          return dispatchSlice(workingSlice);
         }
         const availableHashes = new Set(
           hashes.filter((hash) => hasPastedImageBytes(hash)),
         );
         if (availableHashes.size === hashes.length) {
-          return dispatchPastedSlice(view, workingSlice, removed);
+          return dispatchSlice(workingSlice);
         }
         const filtered = filterUnavailablePastedImageSlice(
           workingSlice,
           availableHashes,
         );
+        const pasted = dispatchSlice(filtered.slice);
         if (filtered.removedCount > 0) {
           showUnavailablePastedImageToast(filtered.removedCount);
         }
-        return dispatchPastedSlice(
-          view,
-          filtered.slice,
-          removed || filtered.removedCount > 0,
-        );
+        return pasted;
       };
       return [
         new Plugin({
@@ -499,49 +492,12 @@ function plainSlashFragment(fragment: Fragment, schema: Schema): Fragment {
   return Fragment.fromArray(nodes);
 }
 
-function pasteComposerContent(
-  view: EditorView,
-  content: JsonContent,
-  removed: boolean,
-): boolean {
+function pasteComposerContent(view: EditorView, content: JsonContent): boolean {
   const slice = composerContentSlice(view.state.schema, content);
   if (slice === null) return false;
-  return dispatchPastedSlice(
-    view,
+  const tr = view.state.tr.replaceSelection(
     normalizeSliceSoftBreaks(slice, view.state.schema),
-    removed,
   );
-}
-
-/** Refused clipboard content must not erase a selection when nothing survives. */
-function dispatchPastedSlice(
-  view: EditorView,
-  slice: Slice,
-  removed: boolean,
-): boolean {
-  const tr = view.state.tr.replaceSelection(slice);
-  if (removed) {
-    const before = view.state.doc.content;
-    const after = tr.doc.content;
-    const start = before.findDiffStart(after);
-    const ends = before.findDiffEnd(after);
-    if (start === null || ends === null) return true;
-    const end = Math.max(start, ends.b);
-    if (start === end) return true;
-    const survivingPositions: number[] = [];
-    tr.doc.nodesBetween(start, end, (node, pos) => {
-      if (survivingPositions.length > 0) return false;
-      if (
-        node.type.name === "slashCommand" &&
-        node.attrs.kind !== "skill" &&
-        leadingTokenBefore(tr.doc, pos) !== null
-      )
-        return false;
-      if (node.isLeaf || node.isAtom) survivingPositions.push(pos);
-      return survivingPositions.length === 0;
-    });
-    if (survivingPositions.length === 0) return true;
-  }
   view.dispatch(tr.setMeta(COMPOSER_PASTE_META, true).scrollIntoView());
   return true;
 }

@@ -39,10 +39,7 @@ import {
   mintPendingIngestHolderId,
   releasePendingIngestImageHashes,
 } from "@/lib/composer/pending-ingest-image-roots";
-import {
-  draftImageStoreUnavailable,
-  startImageWrite,
-} from "@/lib/composer/landing-image-store";
+import { startImageWrite } from "@/lib/composer/landing-image-store";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import {
   LANDING_IMAGE_MAX_BYTES_PER_IMAGE,
@@ -1496,8 +1493,6 @@ async function hashImageAttrsFromFiles(
   signal: AbortSignal,
   session: ImagePreparationSession,
 ): Promise<ComposerImageConversionResult> {
-  if (draftImageStoreUnavailable())
-    throw new Error("draft image store is not ready");
   const write = startImageWrite();
   const trackRejected = (): void => {
     Analytics.getInstance().track(AnalyticsEvent.AttachmentRejected, {

@@ -53,7 +53,6 @@ import { PERSIST_PREFIX } from "@/lib/persist/keys";
 import {
   appliedClearCount,
   appliedClearRevision as preferencesAppliedClear,
-  preferenceLedgerHeld,
   subscribeAppliedClear,
 } from "@/lib/persist/preference-storage";
 
@@ -376,14 +375,6 @@ type WriteLifetime = {
   readonly revision: number | null;
 } | null;
 
-/** New pastes wait until the desktop's startup index is readable. */
-export function draftImageStoreUnavailable(): boolean {
-  return (
-    desktopDraftImages() !== null &&
-    (preferencesAppliedClear() === null || preferenceLedgerHeld())
-  );
-}
-
 function lifetimeCurrent(lifetime: WriteLifetime): boolean {
   return (
     lifetime === null ||
@@ -628,7 +619,13 @@ async function writeUntilDurable(
     if (outcome.kind === "fenced" || !lifetimeCurrent(lifetime)) {
       throw new LandingImageWriteSuperseded();
     }
-    observedDurable(hash, bytes.byteLength, since);
+    if (outcome.kind === "stored") {
+      observedDurable(hash, bytes.byteLength, since);
+    } else if (since === deletions) {
+      // Pending ingest roots can charge the acknowledged bytes before the
+      // image becomes a final file or a document declares its size.
+      rememberMeasuredSize(hash, bytes.byteLength);
+    }
     return;
   }
   let since: number;
@@ -688,7 +685,7 @@ export async function getImageBytes(
       return undefined;
     }
     const bytes = new Uint8Array(read.bytes);
-    observedDurable(hash, bytes.byteLength, since);
+    if (!read.buffered) observedDurable(hash, bytes.byteLength, since);
     return bytes;
   }
   const since = deletions;

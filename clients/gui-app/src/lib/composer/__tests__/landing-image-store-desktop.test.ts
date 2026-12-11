@@ -62,6 +62,27 @@ afterEach(async () => {
 });
 
 describe("desktop draft images", () => {
+  it("shows a new paste acknowledged in memory before the preferences index reads", async () => {
+    vi.resetModules();
+    const put = vi
+      .spyOn(main.bridge, "put")
+      .mockResolvedValue({ kind: "buffered" });
+    const store = await import("@/lib/composer/landing-image-store");
+    const bytes = imageBytes("buffered paste");
+    const hash = await putAndEnd(store.startImageWrite(), bytes);
+    expect(put).toHaveBeenCalledWith(hash, bytes, 0);
+    expect(await store.getImageBytes(hash)).toEqual(bytes);
+    expect(store.hasLandingImageBytes(hash)).toBe(true);
+    vi.spyOn(main.bridge, "get").mockResolvedValue({
+      revision: 0,
+      bytes,
+      buffered: true,
+    });
+    vi.resetModules();
+    const destination = await import("@/lib/composer/landing-image-store");
+    expect(await destination.getImageBytes(hash)).toEqual(bytes);
+  });
+
   it("a pasted image survives Chromium losing its storage", async () => {
     const bytes = imageBytes("pasted");
     const hash = await putAndEnd((await freshStore()).startImageWrite(), bytes);

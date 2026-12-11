@@ -1,8 +1,9 @@
+import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ImageAttachmentAttrs } from "@/components/chat/composer/editor/extensions/image-attachment-extension";
 import {
@@ -30,10 +31,6 @@ const PNG = new Uint8Array(
   ),
 );
 const DRAFT_TEXT = "Keep this draft and image";
-
-afterEach(() => {
-  vi.restoreAllMocks();
-});
 
 async function openLanding(main: DesktopStateTestMain) {
   const images = await realDraftImagesMain(main.directory, main.service);
@@ -80,20 +77,13 @@ async function openLanding(main: DesktopStateTestMain) {
 async function attachPng(
   entry: "paste" | "drop" | "picker",
   draftId: string,
-  mimeType: "image/png" | "image/bmp",
   attach: (attrs: readonly ImageAttachmentAttrs[]) => void,
-): Promise<ImageAttachmentAttrs[][]> {
+): Promise<string> {
   const { useLandingComposerPaste } =
     await import("@/hooks/composer/use-landing-composer-paste");
-  const { toast } = await import("sonner");
-  const toastError = vi.spyOn(toast, "error");
   const inserted: ImageAttachmentAttrs[][] = [];
   const { handle } = makeHandle(inserted, []);
-  const file = new File(
-    [PNG],
-    mimeType === "image/bmp" ? "copied.bmp" : "copied.png",
-    { type: mimeType },
-  );
+  const file = new File([PNG], "copied.png", { type: "image/png" });
   const transfer = {
     files: [file],
     items: [],
@@ -133,27 +123,58 @@ async function attachPng(
     else if (entry === "drop")
       fireEvent.drop(picker, { dataTransfer: transfer });
     else fireEvent.click(picker);
-    await waitFor(() =>
-      expect(toastError).toHaveBeenCalledWith(
-        "Couldn't attach the image.",
-        expect.anything(),
-      ),
-    );
-    expect(toastError).toHaveBeenCalledTimes(1);
-    return inserted;
+    await waitFor(() => expect(inserted).toHaveLength(1));
+    const hash = inserted[0]?.[0]?.hash;
+    if (typeof hash !== "string")
+      throw new Error("expected a stored image hash");
+    return hash;
   } finally {
     view.unmount();
   }
 }
 
-it.each([
-  ["paste", "image/png"],
-  ["drop", "image/png"],
-  ["picker", "image/png"],
-  ["paste", "image/bmp"],
-] as const)(
-  "refuses %s of %s while the import index is unread and keeps the draft",
-  async (entry, mimeType) => {
+async function checkBufferedImageBudget(draftId: string): Promise<void> {
+  const { hasLandingImageBytes, releaseSession, startImageWrite } =
+    await import("@/lib/composer/landing-image-store");
+  const { LANDING_IMAGE_BUDGET_BYTES, reserveLandingImageBudget } =
+    await import("@/lib/composer/landing-image-budget");
+  const {
+    holdPendingIngestImageHash,
+    mintPendingIngestHolderId,
+    releasePendingIngestImageHashes,
+  } = await import("@/lib/composer/pending-ingest-image-roots");
+  const reservation = reserveLandingImageBudget(draftId, [
+    { hash: null, bytes: PNG.byteLength },
+  ]);
+  if (reservation === null) throw new Error("expected the first PNG admission");
+  const holder = mintPendingIngestHolderId("composer-hash-ingest");
+  try {
+    const hash = await putAndEnd(startImageWrite(), PNG);
+    holdPendingIngestImageHash(holder, hash);
+    reservation.settleStored(0, hash);
+    const remaining = reserveLandingImageBudget(draftId, [
+      { hash: null, bytes: LANDING_IMAGE_BUDGET_BYTES - PNG.byteLength },
+    ]);
+    if (remaining === null)
+      throw new Error("expected the buffered PNG to count once");
+    try {
+      expect(
+        reserveLandingImageBudget(draftId, [{ hash: null, bytes: 1 }]),
+      ).toBeNull();
+    } finally {
+      remaining.release();
+    }
+    releaseSession(hash);
+    expect(hasLandingImageBytes(hash)).toBe(false);
+  } finally {
+    reservation.release();
+    releasePendingIngestImageHashes(holder);
+  }
+}
+
+it.each(["paste", "drop", "picker"] as const)(
+  "keeps a PNG from %s on disk through a restart with the import index held",
+  async (entry) => {
     const directory = await mkdtemp(join(tmpdir(), "traycer-paste-index-"));
     let readable = false;
     const fs = {
@@ -184,48 +205,86 @@ it.each([
       const main = await createMain();
       const first = await openLanding(main);
       const text = { type: "text", text: DRAFT_TEXT };
-      const { draftId } = await (async () => {
+      const { draftId, hash, pendingFile } = await (async () => {
         try {
           const store = first.landing.useLandingDraftStore;
           const draftId = store.getState().createDraft(null);
-          function draftContent(): JsonContent {
+          function draftContent(
+            images: readonly ImageAttachmentAttrs[],
+          ): JsonContent {
             return {
               type: "doc",
               content: [
                 {
                   type: "paragraph",
-                  content: [text],
+                  content: [
+                    text,
+                    ...images.map((attrs) => ({
+                      type: "imageAttachment",
+                      attrs: { ...attrs },
+                    })),
+                  ],
                 },
               ],
             };
           }
-          act(() =>
-            store.getState().setDraftContent(draftId, draftContent(), null),
-          );
+          const setImages = (attrs: readonly ImageAttachmentAttrs[]) =>
+            store
+              .getState()
+              .setDraftContent(draftId, draftContent(attrs), null);
+          setImages([]);
+          const {
+            LANDING_IMAGE_BUDGET_BYTES,
+            landingLiveImageRootHashes,
+            reserveLandingImageBudget,
+          } = await import("@/lib/composer/landing-image-budget");
           expect(first.preferenceLedgerHeld()).toBe(true);
-          const inserted = await attachPng(
-            entry,
-            draftId,
-            mimeType,
-            () => undefined,
+          expect(landingLiveImageRootHashes).toThrow(
+            "The image roots could not be read",
           );
-          expect(inserted).toEqual([]);
-          expect(first.images.answered.puts).toBe(0);
+          if (entry === "paste") await checkBufferedImageBudget(draftId);
+          const hash = await attachPng(entry, draftId, setImages);
           expect(
             store.getState().drafts.find(({ id }) => id === draftId)?.content,
-          ).toEqual(draftContent());
+          ).toMatchObject({
+            content: [{ content: [text, { attrs: { hash } }] }],
+          });
+          const remaining = reserveLandingImageBudget(draftId, [
+            { hash: null, bytes: LANDING_IMAGE_BUDGET_BYTES - PNG.byteLength },
+          ]);
+          if (remaining === null)
+            throw new Error("the first PNG was double charged");
+          try {
+            expect(
+              reserveLandingImageBudget(draftId, [{ hash: null, bytes: 1 }]),
+            ).toBeNull();
+          } finally {
+            remaining.release();
+          }
           await first.projection.flush();
           await first.windows.update(WINDOW_ID, {
             activeLandingDraftId: draftId,
             activeRoute: "/draft/" + draftId,
           });
           await first.disk.flush();
+          const pending = (await readdir(first.images.directory)).filter(
+            (name) => name.startsWith(hash),
+          );
+          expect(pending).toEqual([
+            expect.stringMatching(new RegExp(`^${hash}\\.pending-index-`)),
+          ]);
+          const pendingFile = pending.at(0);
+          if (pendingFile === undefined)
+            throw new Error("expected a pending image");
+          const markers = (await readdir(directory)).filter((name) =>
+            name.startsWith("pending-index-"),
+          );
+          expect(markers).toHaveLength(2);
+          expect(markers).toContain(pendingFile.slice(hash.length + 1));
           expect(
-            (await readdir(first.images.directory)).filter(
-              (name) => name !== "cleared.json",
-            ),
-          ).toEqual([]);
-          return { draftId };
+            await readFile(join(first.images.directory, pendingFile)),
+          ).toEqual(Buffer.from(PNG));
+          return { draftId, hash, pendingFile };
         } finally {
           await first.close();
         }
@@ -245,6 +304,9 @@ it.each([
           "desktop state cannot save retired keys; not cleared",
         );
         expect(
+          await readFile(join(second.images.directory, pendingFile)),
+        ).toEqual(Buffer.from(PNG));
+        expect(
           second.windows.landingProjection(WINDOW_ID).pendingLandingDraftId,
         ).toBe(draftId);
 
@@ -257,11 +319,15 @@ it.each([
           second.landing.useLandingDraftStore
             .getState()
             .drafts.find(({ id }) => id === draftId)?.content,
-        ).toEqual({
-          type: "doc",
-          content: [{ type: "paragraph", content: [text] }],
+        ).toMatchObject({
+          content: [{ content: [text, { attrs: { hash } }] }],
         });
-        expect((await second.images.store.list()).images).toEqual([]);
+        expect((await second.images.store.list()).images).toEqual([
+          { hash, size: PNG.byteLength },
+        ]);
+        expect(await readdir(second.images.directory)).not.toContain(
+          pendingFile,
+        );
         await second.disk.flush();
         expect(
           (await readdir(directory)).filter((name) =>
@@ -271,6 +337,21 @@ it.each([
         expect(
           JSON.parse(await readFile(second.filePath, "utf8")),
         ).not.toHaveProperty("pendingLandingWrites");
+
+        const { LANDING_IMAGE_BUDGET_BYTES, tryReserveLandingImageBudget } =
+          await import("@/lib/composer/landing-image-budget");
+        const { getImageBytes } =
+          await import("@/lib/composer/landing-image-store");
+        expect(await getImageBytes(hash)).toEqual(PNG);
+        const full = tryReserveLandingImageBudget([
+          { hash: null, bytes: LANDING_IMAGE_BUDGET_BYTES - PNG.byteLength },
+        ]);
+        if (full === null)
+          throw new Error("the recovered image was double charged");
+        expect(
+          tryReserveLandingImageBudget([{ hash: null, bytes: 1 }]),
+        ).toBeNull();
+        full.release();
 
         await act(async () => {
           await restarted.service.clear({ requestId: "clear-recovered-image" });

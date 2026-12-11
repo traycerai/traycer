@@ -1,13 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import {
-  mkdir,
-  mkdtemp,
-  readdir,
-  rm,
-  unlink,
-  writeFile,
-} from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -99,26 +92,10 @@ class StillLedger implements DraftImageLedger {
     imagesFrom: 0,
   };
   collection = { held: false, pinLegacy: false };
-  unread = false;
-  readonly pendingWrites = new Set<string>();
-  markerDirectory = "";
   private readonly listeners = new Set<(change: { kind: string }) => void>();
 
-  clearFence(): DraftImageClearFence | null {
-    return this.unread ? null : this.fence;
-  }
-
-  unreadIndexRevision(): number | null {
-    return this.unread ? 0 : null;
-  }
-
-  indexWriteWasCleared(_id: string): boolean | null {
-    return this.unread ? null : false;
-  }
-
-  async removePendingIndexWrite(id: string): Promise<void> {
-    this.pendingWrites.delete(id);
-    await unlink(join(this.markerDirectory, id)).catch(() => undefined);
+  clearFence(): DraftImageClearFence {
+    return this.fence;
   }
 
   legacyImageCollection(): { held: boolean; pinLegacy: boolean } {
@@ -139,11 +116,6 @@ class StillLedger implements DraftImageLedger {
       cutoff: generation,
     };
     for (const listener of this.listeners) listener({ kind: "cleared" });
-  }
-
-  readIndex(): void {
-    this.unread = false;
-    for (const listener of this.listeners) listener({ kind: "ledger-ready" });
   }
 }
 
@@ -177,7 +149,6 @@ beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "draft-images-"));
   directory = join(root, "desktop-state", "draft-images");
   ledger = new StillLedger();
-  ledger.markerDirectory = join(root, "desktop-state");
   storeFs.refuseCollectionUnlinkFor = "";
   storeFs.refuseCollectionSync = false;
   storeFs.holdReaddir = null;
@@ -265,29 +236,6 @@ describe("DraftImageStore", () => {
 
     expect((await reopened.get(pasted.hash)).bytes).toBeNull();
     expect(await readdir(directory)).toEqual(["cleared.json"]);
-  });
-
-  it("recovers a pending image from an earlier unread-index write once the ledger reads", async () => {
-    const pasted = image("older pending image");
-    const marker = "pending-index-00000000-0000-0000-0000-000000000001";
-    ledger.unread = true;
-    await mkdir(join(root, "desktop-state"), { recursive: true });
-    await mkdir(directory, { recursive: true });
-    await writeFile(join(root, "desktop-state", marker), "");
-    await writeFile(join(directory, `${pasted.hash}.${marker}`), pasted.bytes);
-    ledger.pendingWrites.add(marker);
-
-    const store = await openStore(noRoots);
-    expect(await readdir(directory)).toEqual([`${pasted.hash}.${marker}`]);
-
-    ledger.readIndex();
-    expect((await store.get(pasted.hash)).bytes).toEqual(
-      Buffer.from(pasted.bytes),
-    );
-    expect((await readdir(directory)).sort()).toEqual(
-      ["cleared.json", pasted.hash].sort(),
-    );
-    expect(ledger.pendingWrites.has(marker)).toBe(false);
   });
 
   it("collects an image nothing roots and keeps the rooted and persisted ones", async () => {

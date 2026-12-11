@@ -13,7 +13,6 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { toast } from "sonner";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import {
@@ -39,7 +38,6 @@ import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 const landingImageStoreMocks = vi.hoisted(() => ({
   put: vi.fn<(bytes: ImageBytes) => Promise<string>>(),
   actualPut: null as ((bytes: ImageBytes) => Promise<string>) | null,
-  unavailable: false,
 }));
 
 vi.mock("@/lib/composer/landing-image-store", async (importOriginal) => {
@@ -55,7 +53,6 @@ vi.mock("@/lib/composer/landing-image-store", async (importOriginal) => {
   landingImageStoreMocks.put.mockImplementation(actualPut);
   return {
     ...actual,
-    draftImageStoreUnavailable: () => landingImageStoreMocks.unavailable,
     startImageWrite: () => ({
       put: landingImageStoreMocks.put,
       end: () => undefined,
@@ -166,7 +163,6 @@ function PasteHarness(props: { readonly inserted: ImageAttachmentAttrs[][] }) {
 }
 
 beforeEach(() => {
-  landingImageStoreMocks.unavailable = false;
   installFreshIndexedDb();
   // The budget reservation ledger is a module-level singleton, not scoped to
   // this test file - a reservation left outstanding by another suite in the
@@ -249,26 +245,6 @@ describe("useComposerHashPasteAdapter - real file paste", () => {
     if (attrs === undefined) return;
     expect(attrs.hash).not.toBeUndefined();
     expect(attrs.b64content).toBeUndefined();
-  });
-
-  it("visibly refuses a BMP fallback paste while the desktop image store is unavailable", async () => {
-    landingImageStoreMocks.unavailable = true;
-    const toastError = vi.spyOn(toast, "error");
-    const inserted: ImageAttachmentAttrs[][] = [];
-    render(<PasteHarness inserted={inserted} />);
-
-    fireEvent.paste(screen.getByTestId("paste-zone"), {
-      clipboardData: makeFileTransfer([bmpFile("legacy.bmp", [1, 2, 3])]),
-    });
-
-    await waitFor(() => {
-      expect(toastError).toHaveBeenCalledWith(
-        "Couldn't attach the image.",
-        expect.anything(),
-      );
-    });
-    expect(inserted).toEqual([]);
-    expect(landingImageStoreMocks.put).not.toHaveBeenCalled();
   });
 });
 

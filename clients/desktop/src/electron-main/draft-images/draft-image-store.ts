@@ -17,6 +17,7 @@ import type {
 } from "../../ipc-contracts/draft-image-types";
 import { syncDirectory } from "../app/durable-file-write";
 import {
+  newPendingIndexWriteId,
   PENDING_INDEX_WRITE_ID,
   type PendingIndexWriteLedger,
 } from "../desktop-state/pending-index-write";
@@ -241,7 +242,10 @@ export class DraftImageStore {
   private clears = 0;
   private collecting: Collecting | null = null;
   private readonly waiters: Waiter[] = [];
+  private readonly indexWriteId = newPendingIndexWriteId();
   private readonly pendingImages = new Map<string, PendingImage>();
+  private savedIndexWriteId = false;
+  private readonly stopClearNames: (() => void) | undefined;
   private reconciling = false;
   private retry: DesktopStateTimer | null = null;
   private retryAttempt = 0;
@@ -256,6 +260,9 @@ export class DraftImageStore {
     this.logger = options.logger;
     this.ledger = options.ledger;
     this.clock = options.clock;
+    this.stopClearNames = options.ledger.removeOnClear?.(() => [
+      this.indexWriteId,
+    ]);
     // In the accepting turn, before any later call can queue ahead of it.
     this.stopLedger = options.ledger.onChange((change) => {
       if (change.kind === "cleared" || change.kind === "ledger-ready") {
@@ -276,6 +283,7 @@ export class DraftImageStore {
 
   dispose(): void {
     this.stopLedger();
+    this.stopClearNames?.();
     this.retry?.cancel();
     this.retry = null;
   }
@@ -311,8 +319,12 @@ export class DraftImageStore {
     if (sha256Hex(bytes) !== hash) {
       throw new Error("draft image bytes do not match their hash");
     }
-    if (this.ledger.unreadIndexRevision?.() != null)
-      throw new Error("draft image store is not ready");
+    if (this.ledger.unreadIndexRevision?.() != null) {
+      const hold = await this.mutex.run(() =>
+        this.putBeforeIndexReads(hash, bytes, clearRevision),
+      );
+      if (hold !== null) return hold;
+    }
     // At once, for a pass deciding now; in this put's turn, for a pass that
     // claimed while it waited; and once stored, for a pass that claimed while
     // it wrote, whose listing may already show the file.
@@ -334,6 +346,33 @@ export class DraftImageStore {
     });
   }
 
+  private async putBeforeIndexReads(
+    hash: string,
+    bytes: Uint8Array,
+    clearRevision: number,
+  ): Promise<DraftImageWriteOutcome | null> {
+    const unreadRevision = this.ledger.unreadIndexRevision?.();
+    if (unreadRevision == null) return null;
+    if (clearRevision !== unreadRevision)
+      return { kind: "fenced", revision: unreadRevision };
+    await this.loadFolder();
+    if (!this.savedIndexWriteId) {
+      if (this.ledger.savePendingIndexWrite === undefined)
+        throw new Error("cannot mark pending draft images");
+      await this.ledger.savePendingIndexWrite(this.indexWriteId);
+      this.savedIndexWriteId = true;
+    }
+    const name = `${hash}.${this.indexWriteId}`;
+    this.pendingImages.set(name, { hash, marker: this.indexWriteId });
+    const path = join(this.directory, name);
+    if (await this.exists(path)) await syncDirectory(this.directory);
+    else await this.writeDurably(path, bytes);
+    const revision = this.ledger.clearFence()?.revision;
+    return revision !== undefined && revision !== clearRevision
+      ? { kind: "fenced", revision }
+      : { kind: "buffered" };
+  }
+
   /**
    * `hash`'s bytes and the clear revision they were read under; `bytes:
    * null` when the store does not hold them. A read a clear overtook is read
@@ -341,6 +380,15 @@ export class DraftImageStore {
    */
   async get(hash: unknown): Promise<DraftImageRead> {
     assertHash(hash);
+    const unreadRevision = this.ledger.unreadIndexRevision?.();
+    if (unreadRevision != null) {
+      const bytes = await this.read(`${hash}.${this.indexWriteId}`);
+      if (
+        bytes !== null &&
+        this.ledger.unreadIndexRevision?.() === unreadRevision
+      )
+        return { revision: unreadRevision, bytes, buffered: true };
+    }
     // At once, for a pass deciding now, and again before each read, for a
     // pass that claimed while this one waited.
     this.touch(hash);

@@ -7,7 +7,7 @@
  * image write / rewrite-by-id run for real.
  */
 import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
-import { fireEvent, renderHook, waitFor } from "@testing-library/react";
+import { fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Editor } from "@tiptap/core";
 import { DOMSerializer } from "@tiptap/pm/model";
@@ -21,16 +21,11 @@ import {
 import { bytesToBase64 } from "@/lib/composer/image-base64";
 import {
   deleteImageBytesUnchecked,
-  hasLandingImageBytes,
   imageHashKeys,
   startImageWrite,
   releaseSession,
 } from "@/lib/composer/landing-image-store";
 import { decodeValidatedPastedImage } from "@/hooks/composer/use-landing-composer-paste";
-import {
-  useComposerPendingImageIngest,
-  type PendingImageIngestEditorHandle,
-} from "@/hooks/composer/use-composer-pending-image-ingest";
 import type {
   PastedComposerImage,
   PastedComposerImageOutcome,
@@ -42,7 +37,6 @@ import * as idb from "idb-keyval";
 const mocks = vi.hoisted(() => ({
   reportableErrorToast: vi.fn(),
   scheduleLandingImageReconcile: vi.fn(() => undefined),
-  draftImageStoreUnavailable: false,
 }));
 
 vi.mock("@/lib/reportable-error-toast", () => ({
@@ -55,14 +49,6 @@ vi.mock("@/lib/composer/landing-image-gc", async (importActual) => {
   return {
     ...actual,
     scheduleLandingImageReconcile: mocks.scheduleLandingImageReconcile,
-  };
-});
-vi.mock("@/lib/composer/landing-image-store", async (importActual) => {
-  const actual =
-    await importActual<typeof import("@/lib/composer/landing-image-store")>();
-  return {
-    ...actual,
-    draftImageStoreUnavailable: () => mocks.draftImageStoreUnavailable,
   };
 });
 // Paste fixtures are tiny (well under 64 MiB); use the real
@@ -116,7 +102,6 @@ const editors: Editor[] = [];
 let urlCounter = 0;
 
 beforeEach(async () => {
-  mocks.draftImageStoreUnavailable = false;
   URL.createObjectURL = vi.fn(() => `blob:mock/${++urlCounter}`);
   URL.revokeObjectURL = vi.fn();
   // Reinstall working idb (prior cases may have left rejecting overrides).
@@ -162,246 +147,10 @@ afterEach(() => {
 });
 
 describe("landing paste in-place pending nodes", () => {
-  it.each(["structured", "html"] as const)(
-    "preserves selected text when an image-only %s paste is refused",
-    (flavor) => {
-      mocks.draftImageStoreUnavailable = true;
-      const jobs: Array<Promise<void>> = [];
-      const { editor, unmount } = makeUnreadLandingEditor(jobs, null);
-      editor.commands.setContent({
-        type: "doc",
-        content: [
-          {
-            type: "paragraph",
-            content: [{ type: "text", text: "abcdefgh" }],
-          },
-        ],
-      });
-      editor.commands.setTextSelection({ from: 3, to: 6 });
-
-      pasteContent(
-        editor,
-        flavor,
-        imageOnlyContent(bytesToBase64(bytesOf([1, 2, 3])), "refused.png"),
-      );
-
-      expect(editor.state.doc.textContent).toBe("abcdefgh");
-      expect(
-        editor.state.doc.textBetween(
-          editor.state.selection.from,
-          editor.state.selection.to,
-        ),
-      ).toBe("cde");
-      expect(imageSnapshots(editor)).toEqual([]);
-      expect(mocks.reportableErrorToast).toHaveBeenCalledOnce();
-      unmount();
-    },
-  );
-
-  it.each(["structured", "html"] as const)(
-    "pastes text from mixed %s content when its image is refused",
-    (flavor) => {
-      mocks.draftImageStoreUnavailable = true;
-      const jobs: Array<Promise<void>> = [];
-      const { editor, unmount } = makeUnreadLandingEditor(jobs, null);
-      editor.commands.setContent({
-        type: "doc",
-        content: [
-          {
-            type: "paragraph",
-            content: [{ type: "text", text: "abcdefgh" }],
-          },
-        ],
-      });
-      editor.commands.setTextSelection({ from: 3, to: 6 });
-
-      pasteContent(editor, flavor, {
-        type: "doc",
-        content: [
-          {
-            type: "paragraph",
-            content: [
-              { type: "text", text: "PASTE" },
-              {
-                type: "imageAttachment",
-                attrs: {
-                  id: "src-refused",
-                  fileName: "refused.png",
-                  b64content: bytesToBase64(bytesOf([4, 5, 6])),
-                  mimeType: "image/png",
-                  size: 3,
-                },
-              },
-            ],
-          },
-        ],
-      });
-
-      expect(editor.state.doc.textContent).toBe("abPASTEfgh");
-      expect(imageSnapshots(editor)).toEqual([]);
-      expect(mocks.reportableErrorToast).toHaveBeenCalledOnce();
-      unmount();
-    },
-  );
-
-  it.each(["structured", "html"] as const)(
-    "preserves selected text when %s paste loses both an inline and a cold hash image",
-    (flavor) => {
-      mocks.draftImageStoreUnavailable = true;
-      const jobs: Array<Promise<void>> = [];
-      const isImageAvailable = vi.fn(hasLandingImageBytes);
-      const { editor, unmount } = makeUnreadLandingEditor(
-        jobs,
-        isImageAvailable,
-      );
-      editor.commands.setContent({
-        type: "doc",
-        content: [
-          {
-            type: "paragraph",
-            content: [{ type: "text", text: "abcdefgh" }],
-          },
-        ],
-      });
-      editor.commands.setTextSelection({ from: 3, to: 6 });
-
-      pasteContent(editor, flavor, contentWithUnavailableImages(null));
-
-      expect(editor.state.doc.textContent).toBe("abcdefgh");
-      expect(
-        editor.state.doc.textBetween(
-          editor.state.selection.from,
-          editor.state.selection.to,
-        ),
-      ).toBe("cde");
-      expect(imageSnapshots(editor)).toEqual([]);
-      expect(isImageAvailable).toHaveBeenCalledWith("cold-hash-not-present");
-      expect(mocks.reportableErrorToast).toHaveBeenCalled();
-      unmount();
-    },
-  );
-
-  it.each(["structured", "html"] as const)(
-    "pastes text when %s paste loses both an inline and a cold hash image",
-    (flavor) => {
-      mocks.draftImageStoreUnavailable = true;
-      const jobs: Array<Promise<void>> = [];
-      const isImageAvailable = vi.fn(hasLandingImageBytes);
-      const { editor, unmount } = makeUnreadLandingEditor(
-        jobs,
-        isImageAvailable,
-      );
-      editor.commands.setContent({
-        type: "doc",
-        content: [
-          {
-            type: "paragraph",
-            content: [{ type: "text", text: "abcdefgh" }],
-          },
-        ],
-      });
-      editor.commands.setTextSelection({ from: 3, to: 6 });
-
-      pasteContent(editor, flavor, contentWithUnavailableImages("PASTE"));
-
-      expect(editor.state.doc.textContent).toBe("abPASTEfgh");
-      expect(imageSnapshots(editor)).toEqual([]);
-      expect(isImageAvailable).toHaveBeenCalledWith("cold-hash-not-present");
-      expect(mocks.reportableErrorToast).toHaveBeenCalled();
-      unmount();
-    },
-  );
-
-  it.each(["structured", "html"] as const)(
-    "preserves selected text when %s paste's inline image and over-cap files are refused",
-    (flavor) => {
-      mocks.draftImageStoreUnavailable = true;
-      const jobs: Array<Promise<void>> = [];
-      const { editor, unmount } = makeUnreadLandingEditor(jobs, null);
-      editor.commands.setContent(documentWithTwentyFiles());
-      editor.commands.setTextSelection({ from: 3, to: 6 });
-
-      pasteContent(editor, flavor, contentWithRefusedImageAndFiles(null));
-
-      expect(editor.state.doc.textBetween(3, 6)).toBe("cde");
-      expect(editor.state.doc.textContent).toBe("abcdefgh");
-      expect(fileAttachmentCount(editor)).toBe(20);
-      expect(imageSnapshots(editor)).toEqual([]);
-      expect(mocks.reportableErrorToast).toHaveBeenCalledWith(
-        "Couldn't attach 2 files.",
-        expect.anything(),
-        expect.anything(),
-      );
-      unmount();
-    },
-  );
-
-  it.each(["structured", "html"] as const)(
-    "pastes mixed text when %s paste's inline image and over-cap files are refused",
-    (flavor) => {
-      mocks.draftImageStoreUnavailable = true;
-      const jobs: Array<Promise<void>> = [];
-      const { editor, unmount } = makeUnreadLandingEditor(jobs, null);
-      editor.commands.setContent(documentWithTwentyFiles());
-      editor.commands.setTextSelection({ from: 3, to: 6 });
-
-      pasteContent(editor, flavor, contentWithRefusedImageAndFiles("PASTE"));
-
-      expect(editor.state.doc.textContent).toBe("abPASTEfgh");
-      expect(fileAttachmentCount(editor)).toBe(20);
-      expect(imageSnapshots(editor)).toEqual([]);
-      expect(mocks.reportableErrorToast).toHaveBeenCalledWith(
-        "Couldn't attach 2 files.",
-        expect.anything(),
-        expect.anything(),
-      );
-      unmount();
-    },
-  );
-
-  it.each(["structured", "html"] as const)(
-    "preserves selected text when %s paste's refused image leaves only a non-leading slash chip",
-    (flavor) => {
-      mocks.draftImageStoreUnavailable = true;
-      const jobs: Array<Promise<void>> = [];
-      const { editor, unmount } = makeUnreadLandingEditor(jobs, null);
-      editor.commands.setContent(textDocument("abcdefgh"));
-      editor.commands.setTextSelection({ from: 3, to: 6 });
-
-      pasteContent(editor, flavor, contentWithRefusedImageAndSlash(null));
-
-      expect(editor.state.doc.textContent).toBe("abcdefgh");
-      expect(editor.state.doc.textBetween(3, 6)).toBe("cde");
-      expect(slashCommandCount(editor)).toBe(0);
-      expect(imageSnapshots(editor)).toEqual([]);
-      expect(mocks.reportableErrorToast).toHaveBeenCalledOnce();
-      unmount();
-    },
-  );
-
-  it.each(["structured", "html"] as const)(
-    "pastes mixed text when %s paste's refused image leaves text beside a non-leading slash chip",
-    (flavor) => {
-      mocks.draftImageStoreUnavailable = true;
-      const jobs: Array<Promise<void>> = [];
-      const { editor, unmount } = makeUnreadLandingEditor(jobs, null);
-      editor.commands.setContent(textDocument("abcdefgh"));
-      editor.commands.setTextSelection({ from: 3, to: 6 });
-
-      pasteContent(editor, flavor, contentWithRefusedImageAndSlash("PASTE"));
-
-      expect(editor.state.doc.textContent).toBe("abPASTEfgh");
-      expect(slashCommandCount(editor)).toBe(0);
-      expect(imageSnapshots(editor)).toEqual([]);
-      expect(mocks.reportableErrorToast).toHaveBeenCalledOnce();
-      unmount();
-    },
-  );
-
   // Mixed content keeps exact document order; rewrite flips in place.
   it("structured JSON mixed paste keeps text/image order and rewrites b64→hash in place", async () => {
     const jobs: Array<Promise<void>> = [];
-    const editor = makeLandingEditor(jobs, undefined, null);
+    const editor = makeLandingEditor(jobs);
     const bytes1 = bytesOf([1, 1, 1]);
     const bytes2 = bytesOf([2, 2, 2]);
     const hash1 = await sha256Hex(bytes1);
@@ -471,7 +220,7 @@ describe("landing paste in-place pending nodes", () => {
       ),
     );
 
-    const editor = makeLandingEditor(jobs, undefined, null);
+    const editor = makeLandingEditor(jobs);
     fireEvent.paste(editor.view.dom, {
       clipboardData: {
         files: [],
@@ -526,7 +275,7 @@ describe("landing paste in-place pending nodes", () => {
       ),
     );
 
-    const editor = makeLandingEditor(jobs, undefined, null);
+    const editor = makeLandingEditor(jobs);
     fireEvent.paste(editor.view.dom, {
       clipboardData: {
         files: [],
@@ -564,7 +313,7 @@ describe("landing paste in-place pending nodes", () => {
       ),
     );
 
-    const editor = makeLandingEditor(jobs, undefined, null);
+    const editor = makeLandingEditor(jobs);
     editor.commands.setContent({
       type: "doc",
       content: [
@@ -614,7 +363,7 @@ describe("landing paste in-place pending nodes", () => {
   // Two image-only rapid pastes keep paste order regardless of IDB order.
   it("two rapid image-only pastes keep document order = paste order under reverse IDB completion", async () => {
     const jobs: Array<Promise<void>> = [];
-    const editor = makeLandingEditor(jobs, undefined, null);
+    const editor = makeLandingEditor(jobs);
     const firstBytes = bytesOf([31, 31, 31]);
     const secondBytes = bytesOf([32, 32, 32]);
     const firstHash = await sha256Hex(firstBytes);
@@ -655,7 +404,7 @@ describe("landing paste in-place pending nodes", () => {
   // Failed ingest: image write rejects → remove pending node + toast + reconcile.
   it("failed an image write removes the pending node, toasts, and schedules reconcile", async () => {
     const jobs: Array<Promise<void>> = [];
-    const editor = makeLandingEditor(jobs, undefined, null);
+    const editor = makeLandingEditor(jobs);
     const bytes = bytesOf([77, 77, 77]);
     const hash = await sha256Hex(bytes);
 
@@ -738,79 +487,7 @@ function makeLandingIngest(
     });
 }
 
-function makeUnreadLandingEditor(
-  jobs: Array<Promise<void>>,
-  hasPastedImageBytes: ((hash: string) => boolean) | null,
-): {
-  readonly editor: Editor;
-  readonly unmount: () => void;
-} {
-  const editorRef: {
-    current: PendingImageIngestEditorHandle | null;
-  } = { current: null };
-  const mounted = renderHook(() =>
-    useComposerPendingImageIngest({
-      editorRef,
-      runPendingImageJob: (job) => {
-        jobs.push(job(new AbortController().signal));
-      },
-      draftId: "draft-with-unread-image-store",
-    }),
-  );
-  const editor = makeLandingEditor(
-    jobs,
-    mounted.result.current.ingestPastedComposerImages,
-    hasPastedImageBytes,
-  );
-  editorRef.current = {
-    isReady: () => !editor.isDestroyed,
-    getJSON: () => editor.getJSON(),
-    removeImageAttachmentById: (id) => {
-      editor.commands.removeImageAttachmentById(id);
-    },
-    rewriteImageAttachmentHashById: (id, rewrite) =>
-      editor.commands.rewriteImageAttachmentHashById(id, rewrite),
-  };
-  return { editor, unmount: mounted.unmount };
-}
-
-function pasteContent(
-  editor: Editor,
-  flavor: "structured" | "html",
-  content: JsonContent,
-): void {
-  if (flavor === "structured") {
-    pasteComposerContent(editor, content);
-    return;
-  }
-  const source = makeEditorWithoutIngest();
-  source.commands.setContent(content);
-  const wrapper = document.createElement("div");
-  wrapper.appendChild(
-    DOMSerializer.fromSchema(source.schema).serializeFragment(
-      source.state.doc.firstChild?.content ?? source.state.doc.content,
-    ),
-  );
-  fireEvent.paste(editor.view.dom, {
-    clipboardData: {
-      files: [],
-      items: [],
-      types: ["text/html"],
-      getData: (type: string) =>
-        type === "text/html" ? wrapper.innerHTML : "",
-    },
-  });
-}
-
-function makeLandingEditor(
-  jobs: Array<Promise<void>>,
-  ingestOverride:
-    | ((
-        images: ReadonlyArray<PastedComposerImage>,
-      ) => ReadonlyArray<PastedComposerImageOutcome>)
-    | undefined,
-  hasPastedImageBytes: ((hash: string) => boolean) | null,
-): Editor {
+function makeLandingEditor(jobs: Array<Promise<void>>): Editor {
   let editorRef: Editor | null = null;
   const element = document.createElement("div");
   document.body.appendChild(element);
@@ -822,10 +499,9 @@ function makeLandingEditor(
       getPlaceholder: () => "test",
       onSubmit: { current: () => undefined },
       slashProviderId: "claude",
-      getHasPastedImageBytes: () => hasPastedImageBytes,
+      getHasPastedImageBytes: () => null,
       getIngestPastedComposerImages: () => {
         if (editorRef === null) return null;
-        if (ingestOverride !== undefined) return ingestOverride;
         return makeLandingIngest(editorRef, jobs);
       },
     }),
@@ -950,150 +626,6 @@ function imageOnlyContent(b64: string, fileName: string): JsonContent {
       },
     ],
   };
-}
-
-function contentWithUnavailableImages(text: string | null): JsonContent {
-  return {
-    type: "doc",
-    content: [
-      {
-        type: "paragraph",
-        content: [
-          ...(text === null ? [] : [{ type: "text", text }]),
-          {
-            type: "imageAttachment",
-            attrs: {
-              id: "src-refused-inline",
-              fileName: "refused.png",
-              b64content: bytesToBase64(bytesOf([7, 8, 9])),
-              mimeType: "image/png",
-              size: 3,
-            },
-          },
-          {
-            type: "imageAttachment",
-            attrs: {
-              id: "src-cold-hash",
-              fileName: "cold.png",
-              hash: "cold-hash-not-present",
-              mimeType: "image/png",
-              size: 3,
-            },
-          },
-        ],
-      },
-    ],
-  };
-}
-
-function textDocument(text: string): JsonContent {
-  return {
-    type: "doc",
-    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
-  };
-}
-
-function fileAttachmentNode(index: number): JsonContent {
-  return {
-    type: "fileAttachment",
-    attrs: {
-      id: `file-${String(index)}`,
-      hash: index.toString(16).padStart(64, "0"),
-      fileName: `cap-${String(index)}.txt`,
-      mediaType: "text/plain",
-      size: 1,
-      uploadState: null,
-    },
-  };
-}
-
-function documentWithTwentyFiles(): JsonContent {
-  return {
-    type: "doc",
-    content: [
-      { type: "paragraph", content: [{ type: "text", text: "abcdefgh" }] },
-      {
-        type: "paragraph",
-        content: Array.from({ length: 20 }, (_, index) =>
-          fileAttachmentNode(index),
-        ),
-      },
-    ],
-  };
-}
-
-function contentWithRefusedImageAndFiles(text: string | null): JsonContent {
-  return {
-    type: "doc",
-    content: [
-      {
-        type: "paragraph",
-        content: [
-          ...(text === null ? [] : [{ type: "text", text }]),
-          {
-            type: "imageAttachment",
-            attrs: {
-              id: "src-refused-file-cap",
-              fileName: "refused.png",
-              b64content: bytesToBase64(bytesOf([10, 11, 12])),
-              mimeType: "image/png",
-              size: 3,
-            },
-          },
-          fileAttachmentNode(100),
-          fileAttachmentNode(101),
-        ],
-      },
-    ],
-  };
-}
-
-function contentWithRefusedImageAndSlash(text: string | null): JsonContent {
-  return {
-    type: "doc",
-    content: [
-      {
-        type: "paragraph",
-        content: [
-          ...(text === null ? [] : [{ type: "text", text }]),
-          {
-            type: "imageAttachment",
-            attrs: {
-              id: "src-refused-slash",
-              fileName: "refused.png",
-              b64content: bytesToBase64(bytesOf([13, 14, 15])),
-              mimeType: "image/png",
-              size: 3,
-            },
-          },
-          {
-            type: "slashCommand",
-            attrs: { commandName: "plan" },
-          },
-        ],
-      },
-    ],
-  };
-}
-
-function fileAttachmentCount(editor: Editor): number {
-  let count = 0;
-  editor.state.doc.descendants((node) => {
-    if (node.type.name !== "fileAttachment") return true;
-    count += 1;
-    return false;
-  });
-  return count;
-}
-
-function slashCommandCount(editor: Editor): number {
-  let count = 0;
-  editor.state.doc.descendants((node) => {
-    if (node.type.name !== "slashCommand") return true;
-    count += 1;
-    return false;
-  });
-  return count;
 }
 
 function markedImageOnlyContent(b64: string): JsonContent {

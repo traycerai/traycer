@@ -716,7 +716,7 @@ async function installQuitTestImages(
   return store;
 }
 
-async function saveQuitTestDraft(id: string, text: string, withImage: boolean) {
+async function saveQuitTestDraft(id: string, text: string, buffered: boolean) {
   const bytes = new TextEncoder().encode(text);
   const hash = createHash("sha256").update(bytes).digest("hex");
   const draft = {
@@ -725,21 +725,19 @@ async function saveQuitTestDraft(id: string, text: string, withImage: boolean) {
       type: "doc",
       content: [
         { type: "paragraph", content: [{ type: "text", text }] },
-        ...(withImage ? [{ type: "imageAttachment", attrs: { hash } }] : []),
+        { type: "imageAttachment", attrs: { hash } },
       ],
     },
   };
-  if (withImage) {
-    expect(
-      await draftWindowInvoke(
-        RunnerHostInvoke.draftImagesPut,
-        101,
-        hash,
-        bytes,
-        0,
-      ),
-    ).toEqual({ kind: "stored" });
-  }
+  expect(
+    await draftWindowInvoke(
+      RunnerHostInvoke.draftImagesPut,
+      101,
+      hash,
+      bytes,
+      0,
+    ),
+  ).toEqual({ kind: buffered ? "buffered" : "stored" });
   expect(
     await draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 101, {
       landingDraftEdits: [{ kind: "create", draft, clearRevision: 0 }],
@@ -1133,6 +1131,9 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
                 type: "paragraph",
                 content: [{ type: "text", text: "Typed during startup" }],
               },
+              ...(index === "unreadable"
+                ? [{ type: "imageAttachment", attrs: { hash } }]
+                : []),
             ],
           },
         };
@@ -1147,34 +1148,36 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         );
         expect(local).toMatchObject({ revision: expect.any(Number) });
         if (index === "unreadable") {
-          await expect(
-            draftWindowInvoke(
+          expect(
+            await draftWindowInvoke(
               RunnerHostInvoke.draftImagesPut,
               101,
               hash,
               bytes,
               0,
             ),
-          ).resolves.toMatchObject({
-            runnerHostFault: { code: null, name: "Error" },
-            displayMessage: "Desktop state fault: Error",
-          });
-          const imageFiles = await readdir(imageDirectory).catch(
-            (error: unknown) => {
-              if (
-                typeof error === "object" &&
-                error !== null &&
-                "code" in error &&
-                error.code === "ENOENT"
-              ) {
-                return [];
-              }
-              throw error;
-            },
+          ).toEqual({ kind: "buffered" });
+          const buffered = await draftWindowInvoke(
+            RunnerHostInvoke.draftImagesGet,
+            101,
+            hash,
           );
-          expect(imageFiles.filter((name) => name !== "cleared.json")).toEqual(
-            [],
-          );
+          expect(buffered).toMatchObject({ revision: 0 });
+          expect(buffered).toHaveProperty("bytes");
+          if (
+            typeof buffered !== "object" ||
+            buffered === null ||
+            !("bytes" in buffered) ||
+            !ArrayBuffer.isView(buffered.bytes)
+          )
+            throw new Error("IPC did not return the buffered image");
+          expect([
+            ...new Uint8Array(
+              buffered.bytes.buffer,
+              buffered.bytes.byteOffset,
+              buffered.bytes.byteLength,
+            ),
+          ]).toEqual([...bytes]);
         }
         let sourceRelinquishedAtLoad = false;
         let destinationOwnedAtLoad = false;
@@ -1221,8 +1224,6 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
               freshIds: expect.arrayContaining([draft.id]),
             },
           });
-        }
-        if (index === "unreadable") {
           const key = undeliveredSendRecordKey(
             "traycer-gui-app:initial-chat-handoffs",
             `${ACCOUNT}\u001fepic-target`,
@@ -1259,7 +1260,10 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
           });
           expect(
             await draftWindowInvoke(RunnerHostInvoke.draftImagesList, 1001),
-          ).toMatchObject({ images: [] });
+          ).toMatchObject({ images: [{ hash, size: bytes.byteLength }] });
+          expect([...(await readFile(join(imageDirectory, hash)))]).toEqual([
+            ...bytes,
+          ]);
           expect(
             windows.snapshots.getWindowSnapshots()["created-1"],
           ).toMatchObject({
@@ -2079,7 +2083,7 @@ describe("quit while the import index is unreadable", () => {
     "held on relaunch",
     "after an earlier Clear",
   ] as const)(
-    "keeps the draft and refuses a new image while the index is %s",
+    "keeps the draft and image when the index is %s",
     async (restart) => {
       const directory = await mkdtemp(join(tmpdir(), "traycer-index-quit-"));
       const indexPath = join(directory, "preferences", "import.json");
@@ -2089,7 +2093,7 @@ describe("quit while the import index is unreadable", () => {
           await before.preferences.load();
           const oldImages = await installQuitTestImages(directory, before);
           try {
-            await saveQuitTestDraft("old-draft", "Bytes before Clear", true);
+            await saveQuitTestDraft("old-draft", "Bytes before Clear", false);
           } finally {
             oldImages.dispose();
           }
@@ -2104,7 +2108,7 @@ describe("quit while the import index is unreadable", () => {
         const images = await installQuitTestImages(directory, first);
         const id = allocateDraftId(101);
         const text = "Typed and pasted while the index was unreadable";
-        const { draft } = await saveQuitTestDraft(id, text, false);
+        const { draft, hash, bytes } = await saveQuitTestDraft(id, text, true);
         sends.dispose();
         images.dispose();
         // The actual shell quit barrier flushes this store even if the index
@@ -2137,7 +2141,10 @@ describe("quit while the import index is unreadable", () => {
           ).toMatchObject({ landingDrafts: [{ id, content: draft.content }] });
           expect(
             await draftWindowInvoke(RunnerHostInvoke.draftImagesList, 101),
-          ).toMatchObject({ images: [] });
+          ).toMatchObject({ images: [{ hash, size: bytes.byteLength }] });
+          expect([
+            ...(await readFile(join(directory, "draft-images", hash))),
+          ]).toEqual([...bytes]);
         } finally {
           await releaseImportIndex(relaunched);
           await relaunchedImages.clearCompleted();
@@ -2152,7 +2159,7 @@ describe("quit while the import index is unreadable", () => {
     },
   );
 
-  it("drops the draft after a Clear that could not reach its window file", async () => {
+  it("drops pending rows and images after a Clear that could not reach their files", async () => {
     const directory = await mkdtemp(
       join(tmpdir(), "traycer-index-quit-clear-"),
     );
@@ -2165,7 +2172,7 @@ describe("quit while the import index is unreadable", () => {
       const first = await registerDraftWindows(directory, true);
       const sends = installLandingStore(directory, first);
       const images = await installQuitTestImages(directory, first);
-      await saveQuitTestDraft(allocateDraftId(101), "Clear this draft", false);
+      await saveQuitTestDraft(allocateDraftId(101), "Clear this draft", true);
       sends.dispose();
       images.dispose();
       await closeDraftWindows(first);

@@ -75,10 +75,7 @@ import {
   collectImageAtoms,
   type ComposerImageAtom,
 } from "@/lib/composer/image-atoms";
-import {
-  draftImageStoreUnavailable,
-  startImageWrite,
-} from "@/lib/composer/landing-image-store";
+import { startImageWrite } from "@/lib/composer/landing-image-store";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import {
   LandingImageRootsUnreadableError,
@@ -280,11 +277,14 @@ async function runPendingImageIngestJob(args: {
         // for no reason other than opening a draft while the budget was full,
         // or while storage could not say what the budget holds.
         //
-        // An inline node keeps the draft out of
+        // The cost is real and bounded, and it is why this branch differs from
+        // the `LandingImageWrite.put` rejection below. An inline node keeps the draft out of
         // `collectDirtyWrites` (see `containsPendingInlineImageNode`), so the
         // row does not SYNC until a later re-entry migrates it - the draft is
         // still local, still edited, still sent. A full budget is a recoverable,
-        // user-relievable condition and every mount retries.
+        // user-relievable condition and every mount retries. A broken store is
+        // not: there the node could never migrate, so withholding the row
+        // forever is worse than saying so and dropping it.
         scheduleLandingImageReconcile();
         return;
       }
@@ -303,7 +303,15 @@ async function runPendingImageIngestJob(args: {
       scheduleLandingImageReconcile();
     }
   } catch {
-    refusePendingImageIngest(signal, options, editorRef.current, id);
+    if (signal.aborted) {
+      // The surface was left mid-job; a successor mount re-ingests. No
+      // toast for a composer the user has already navigated away from.
+      scheduleLandingImageReconcile();
+      return;
+    }
+    editorRef.current?.removeImageAttachmentById(id);
+    showImageNotAttachedToast();
+    scheduleLandingImageReconcile();
   } finally {
     signal.removeEventListener("abort", releaseCallerReservation);
     postStoreReservation?.release();
@@ -311,20 +319,6 @@ async function runPendingImageIngestJob(args: {
     // The node names the hash now, or never will from this job.
     write.end();
   }
-}
-
-/** A fresh paste is refused; an existing inline image remains in the draft. */
-function refusePendingImageIngest(
-  signal: AbortSignal,
-  options: PendingImageIngestOptions,
-  editor: PendingImageIngestEditorHandle | null,
-  id: string,
-): void {
-  if (!signal.aborted && !options.reserveAfterStore) {
-    editor?.removeImageAttachmentById(id);
-    showImageNotAttachedToast();
-  }
-  scheduleLandingImageReconcile();
 }
 
 export function useComposerPendingImageIngest(args: {
@@ -393,10 +387,6 @@ export function useComposerPendingImageIngest(args: {
     (
       images: ReadonlyArray<PastedComposerImage>,
     ): ReadonlyArray<PastedComposerImageOutcome> => {
-      if (images.length > 0 && draftImageStoreUnavailable()) {
-        showImageNotAttachedToast();
-        return images.map(() => ({ kind: "rejected" }));
-      }
       // The format verdict runs BEFORE budget admission, and that order is the
       // fix: reserving for every decoded image charged capacity for fallback
       // images that then started no job, so nothing ever released their
