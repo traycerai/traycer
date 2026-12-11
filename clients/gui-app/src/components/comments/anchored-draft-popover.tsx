@@ -145,6 +145,10 @@ function isFrameCommentPending(
   return createPending || editPending || draft?.submitting === true;
 }
 
+function draftEditorContent(draft: AnchoredCommentDraft): JsonContent | null {
+  return draft.submission?.content ?? draft.content ?? null;
+}
+
 export function AnchoredDraftPopover(props: {
   readonly epicId: string;
   readonly artifactId: string;
@@ -468,6 +472,7 @@ export function AnchoredDraftPopover(props: {
   if (draft === null) return null;
   let label = draft.artifactType === "canvas" ? "Whole canvas" : "Whole page";
   if (draft.anchor.kind !== "artifact") label = draft.anchor.label;
+  const content = draftEditorContent(draft);
   return createPortal(
     <dialog
       ref={floatingRef}
@@ -499,16 +504,23 @@ export function AnchoredDraftPopover(props: {
         epicId={epicId}
         hostClient={hostClient}
         initialContent={null}
+        sharedDraft={{
+          content,
+          dirty: content !== null,
+          pending,
+          onChange: (content, empty) =>
+            useAnchoredDraftStore
+              .getState()
+              .updateDraft(epicId, draft.draftId, {
+                content: empty ? undefined : content,
+                submission: undefined,
+              }),
+        }}
         placeholder="Start a thread…"
         focusOnMount
         submitLabel="Comment"
         isPending={pending}
         onSubmit={submit}
-        onContentChange={() =>
-          useAnchoredDraftStore
-            .getState()
-            .updateDraft(epicId, draft.draftId, { submission: undefined })
-        }
         onCancel={() => {
           dismiss();
         }}

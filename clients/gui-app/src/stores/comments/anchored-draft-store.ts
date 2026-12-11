@@ -1,4 +1,5 @@
 import type { CreateCommentThreadVariables } from "@/hooks/comments/use-comment-thread-mutations";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import { create } from "zustand";
 import type { CanvasSelection } from "@/components/canvas-artifact/canvas-selection-store";
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
@@ -41,6 +42,7 @@ export interface AnchoredCommentDraft {
   readonly generatedText?: boolean;
   readonly submitting?: boolean;
   readonly submission?: CreateCommentThreadVariables;
+  readonly content?: JsonContent;
 }
 interface AnchoredDraftState {
   readonly byEpicId: Readonly<Record<string, AnchoredCommentDraft | undefined>>;
@@ -85,7 +87,8 @@ export function registerOpenDraftDiscard(
  * discard, which asks before dropping typed text. Neither a pick inside a page
  * nor a draft out of sight (a card lowered under it, a pane in the background)
  * meets the box's question on a press outside it, so without this the draft
- * would be replaced without a word. A draft no box shows holds no text.
+ * would be replaced without a word. While its box is unmounted, the draft
+ * record holds any typed text.
  */
 export function yieldOpenDraft(
   epicId: string,
@@ -96,8 +99,11 @@ export function yieldOpenDraft(
   if (current.submitting === true) return false;
   if (keepsOpenDraft) return true;
   const entry = openDraftDiscards.get(epicId);
-  if (entry?.draftId !== current.draftId) return true;
-  return entry.discard();
+  if (entry?.draftId === current.draftId) return entry.discard();
+  return (
+    current.content === undefined ||
+    window.confirm("Discard this comment draft? Unsaved text will be lost.")
+  );
 }
 
 export const useAnchoredDraftStore = create<AnchoredDraftState>((set) => ({

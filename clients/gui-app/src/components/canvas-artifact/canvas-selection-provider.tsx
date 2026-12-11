@@ -83,6 +83,7 @@ function sameSelectedBoard(
 export function CanvasSelectionProvider(
   props: CanvasAnnotationScope & {
     readonly children: ReactNode;
+    readonly draftOwner?: string;
     readonly viewOnly?: boolean;
   },
 ) {
@@ -108,7 +109,8 @@ export function CanvasSelectionProvider(
   const queryClient = useQueryClient();
   const paneFocused = usePaneFocused();
   const commentsEnabled = useFrameCommentsEnabled() && props.viewOnly !== true;
-  const [draftOwner] = useState(() => crypto.randomUUID());
+  const [viewOwner] = useState(() => crypto.randomUUID());
+  const draftOwner = props.draftOwner ?? viewOwner;
   const [commentMessage, setCommentMessage] = useState<string | null>(null);
   const openComment = useCallback(
     (selection: CanvasSelection): void => {

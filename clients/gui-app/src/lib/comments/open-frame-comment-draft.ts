@@ -104,7 +104,9 @@ export async function openFrameCommentDraft(args: {
   const kept = matchesDraft(current, args.tileId, selection);
   if (!yieldOpenDraft(args.epicId, kept)) return null;
   store.setDraft(args.epicId, {
-    draftId: kept ? current.draftId : crypto.randomUUID(),
+    ...(kept
+      ? { draftId: current.draftId, content: current.content }
+      : { draftId: crypto.randomUUID() }),
     tileId: args.tileId,
     artifactId: selection.artifactId,
     artifactType: args.artifactType,
