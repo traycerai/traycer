@@ -105,6 +105,8 @@ export function ChatUsageDialog(): ReactNode {
           USAGE_DIALOG_SHEET_CLASSES,
         )}
         data-phone-sheet=""
+        // On touch its 28px controls and close get a finger-sized hit area.
+        data-mobile-shell-touch-scope=""
         data-testid="chat-usage-dialog"
       >
         {target === null ? null : (

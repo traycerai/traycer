@@ -79,6 +79,9 @@ export function CourierWorkingLine(props: {
     <div
       className="flex flex-col gap-2 pb-2"
       data-testid="courier-working-line"
+      // On touch the line and each agent's Stop, 20-24px tall, get a
+      // finger-sized hit area.
+      data-mobile-shell-touch-scope=""
     >
       <div
         className={cn(

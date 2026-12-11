@@ -178,6 +178,8 @@ export function EpicUsageDialog(props: EpicUsageDialogProps): ReactNode {
           "max-[28rem]:h-[94dvh]",
         )}
         data-phone-sheet=""
+        // On touch its 28px rows, tabs and close get a finger-sized hit area.
+        data-mobile-shell-touch-scope=""
         data-testid="epic-usage-dialog"
       >
         <UsageDialogFrame

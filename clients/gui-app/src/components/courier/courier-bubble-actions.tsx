@@ -99,6 +99,8 @@ export function CourierBubbleLine(props: {
     return (
       <div
         data-testid="courier-bubble-line"
+        // On touch its 32px actions get a finger-sized hit area.
+        data-mobile-shell-touch-scope=""
         className={cn(
           LINE,
           person ? "flex-row-reverse self-end" : "self-start",
@@ -117,6 +119,8 @@ export function CourierBubbleLine(props: {
     <div className="relative h-0 w-full">
       <div
         data-testid="courier-bubble-line"
+        // On touch its 32px actions get a finger-sized hit area.
+        data-mobile-shell-touch-scope=""
         className={cn(
           LINE,
           // Its time takes the in-flow line's place; the band reaches a

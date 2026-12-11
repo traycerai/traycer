@@ -623,7 +623,9 @@ function ComposerMenuBody(props: ComposerMenuBodyProps): ReactNode {
         data-active={isActive}
         data-disabled={disabled}
         className={cn(
-          "px-2 py-0.5 text-ui-sm outline-none",
+          // Finger-tall on touch, where a thumb otherwise lands on the row
+          // beside the one it meant.
+          "px-2 py-0.5 text-ui-sm outline-none pointer-coarse:py-3",
           disabled ? "cursor-default opacity-50" : "cursor-pointer",
           rowHighlightClass(isActive, disabled),
         )}

@@ -82,6 +82,8 @@ export function CourierThreadHeader(props: {
   return (
     <div
       data-testid="courier-thread-header"
+      // On touch its buttons, 28px tall, get a finger-sized hit area.
+      data-mobile-shell-touch-scope=""
       className="flex min-w-0 shrink-0 items-center gap-1.5 border-b border-border px-4 py-2 text-ui-sm"
     >
       <Button

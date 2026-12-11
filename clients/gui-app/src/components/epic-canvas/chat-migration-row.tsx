@@ -76,6 +76,8 @@ export function ChatMigrationRowView(props: {
       data-testid="chat-migration-row"
       data-state={props.state.kind}
       hidden={keyboardUp}
+      // On touch its 28px buttons get a finger-sized hit area.
+      data-mobile-shell-touch-scope=""
       className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-warning/40 bg-warning/10 px-4 py-2 text-ui-sm"
     >
       {props.state.kind === "updating" ? (
