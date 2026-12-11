@@ -247,6 +247,33 @@ describe("how deep a row is drawn", () => {
     expect(drawn.map(([, depth]) => depth)).toEqual([0, 1, 2, 3, 4, 4, 4]);
   });
 
+  it("draws cloud rows ordered depth-first at depths 0, 1, 2, 0", () => {
+    const [shown] = layoutAgentsTab(
+      [
+        group(
+          "g",
+          [],
+          [
+            cloud("agent-a", 0),
+            cloud("agent-b", 1),
+            cloud("agent-d", 2),
+            cloud("agent-c", 0),
+          ],
+        ),
+      ],
+      view({}),
+    ).groups;
+
+    expect(shown.cloudAgents.map(({ row, depth }) => [row.key, depth])).toEqual(
+      [
+        ["agent-a", 0],
+        ["agent-b", 1],
+        ["agent-d", 2],
+        ["agent-c", 0],
+      ],
+    );
+  });
+
   it("returns siblings after a deep chain to their own depth", () => {
     const rows = [
       ...Array.from({ length: 7 }, (_, level) =>

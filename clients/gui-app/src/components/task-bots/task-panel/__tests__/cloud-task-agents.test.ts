@@ -164,6 +164,24 @@ describe("cloudTaskAgents: the person's own agents", () => {
     ]);
   });
 
+  it("lists each agent's own agents right under it, so a later sibling comes after them", () => {
+    const placed = place({
+      cloudRows: [
+        mine("agent-a", "bot-1", { createdAt: 10 }),
+        mine("agent-b", "agent-a", { createdAt: 20 }),
+        mine("agent-c", "bot-1", { createdAt: 30 }),
+        mine("agent-d", "agent-b", { createdAt: 40 }),
+      ],
+    });
+
+    expect(idsOf(placed.byLocalBot.get("bot-1"))).toEqual([
+      ["agent-a", 0],
+      ["agent-b", 1],
+      ["agent-d", 2],
+      ["agent-c", 0],
+    ]);
+  });
+
   it("walks up through an agent's cloud parents to the thread and on to its bot", () => {
     const placed = place({
       cloudRows: [
@@ -254,6 +272,26 @@ describe("cloudTaskAgents: a teammate's agents", () => {
     expect(idsOf(placed.byTeammateBot.get(bot.key))).toEqual([
       ["agent-1", 0],
       ["agent-2", 1],
+    ]);
+  });
+
+  it("lists a teammate's agents depth-first under their bot too", () => {
+    const bot = danaBot("their-bot");
+    const placed = place({
+      cloudRows: [
+        theirs("agent-a", "their-bot", { createdAt: 10 }),
+        theirs("agent-b", "agent-a", { createdAt: 20 }),
+        theirs("agent-c", "their-bot", { createdAt: 30 }),
+        theirs("agent-d", "agent-b", { createdAt: 40 }),
+      ],
+      teammateBots: [bot],
+    });
+
+    expect(idsOf(placed.byTeammateBot.get(bot.key))).toEqual([
+      ["agent-a", 0],
+      ["agent-b", 1],
+      ["agent-d", 2],
+      ["agent-c", 0],
     ]);
   });
 
