@@ -2311,6 +2311,56 @@ describe("a landing Send on the desktop", () => {
     },
   );
 
+  it("deletes an adopted own draft plainly while its first upsert is in flight", async () => {
+    const host = new FakeHost();
+    const upsertAnswer = deferred<void>();
+    host.beforeUpsert = upsertAnswer.promise;
+    const main = await startMain(null);
+    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
+    window.bindMirror();
+    window.mirror.bindLandingAdoptionHost(HOST);
+    const id = window.drafts.useLandingDraftStore.getState().createDraft(null);
+    await writeDraft(window, id, "ship it");
+
+    try {
+      await vi.waitFor(() => expect(host.upsertAttempts.has(id)).toBe(true));
+      expect(
+        window.drafts.useLandingDraftStore
+          .getState()
+          .drafts.find(({ id: draftId }) => draftId === id),
+      ).toMatchObject({
+        origin: null,
+        ownerHostId: null,
+        adoption: { state: "adopted", hostId: HOST },
+      });
+
+      window.drafts.useLandingDraftStore.getState().deleteDraft(id);
+      await landed(window.drafts.flushLandingDraftProjection());
+      await vi.waitFor(() =>
+        expect(main.view().deliveries).toMatchObject([
+          {
+            draftId: id,
+            deleteTarget: { hostId: HOST, accountId: ALICE },
+          },
+        ]),
+      );
+      expect(main.view().deliveries[0]?.deleteTarget).not.toHaveProperty(
+        "retract",
+      );
+      expect(host.rows.has(id)).toBe(false);
+
+      upsertAnswer.resolve(undefined);
+      await vi.waitFor(() => expect(host.rows.has(id)).toBe(true));
+      window.driveWithoutMirror();
+      await vi.waitFor(() => expect(host.deleteAttempts).toEqual([id]));
+      await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
+      expect(host.rows.has(id)).toBe(false);
+      expect(main.store.retiredState(id)).toBe("retired");
+    } finally {
+      upsertAnswer.resolve(undefined);
+    }
+  });
+
   it("retracts an absent owner's delivered draft through the signed-in placement host before confirming", async () => {
     const main = await startMain(null);
     const host = new FakeHost();

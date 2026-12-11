@@ -1381,7 +1381,8 @@ function retireDesktopDraftOnHost(
 ): boolean {
   const target =
     hostId !== null &&
-    (draft.origin === "replica" || draft.ownerHostId !== hostId)
+    (draft.origin === "replica" ||
+      (draft.ownerHostId !== null && draft.ownerHostId !== hostId))
       ? { hostId, retract: true as const }
       : hostId;
   return recordDesktopLandingDraftRetirement(draft.id, target, false);
