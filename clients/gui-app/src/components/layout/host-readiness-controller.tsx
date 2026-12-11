@@ -108,6 +108,7 @@ export function HostReadinessControllerProvider(props: {
    * (`useStartPageShown`): this controller sits above the router.
    */
   readonly startPageShown: boolean;
+  readonly restoredChatShown?: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const binding = useHostBinding();
@@ -253,6 +254,7 @@ export function HostReadinessControllerProvider(props: {
           targetKind={targetKind}
           localBootIntent={localBootIntent}
           startPageShown={props.startPageShown}
+          restoredChatShown={props.restoredChatShown === true}
           shellAdmitted={shellAdmission.admitted}
           targetsThisMachine={targetsThisMachine}
           localHostId={localHostId}
@@ -289,6 +291,7 @@ function HostReadinessControllerContents(props: {
   readonly targetKind: HostTargetKind;
   readonly localBootIntent: boolean;
   readonly startPageShown: boolean;
+  readonly restoredChatShown: boolean;
   /** `useShellLocalPlaneAdmission`, the gate's own admission. */
   readonly shellAdmitted: boolean;
   /** `authorityAimsAtThisMachine`. */
@@ -473,14 +476,20 @@ function HostReadinessControllerContents(props: {
           // removal is never read: provisioning, and the read with it, is
           // armed only while the host is down. On a relaunch the host is up
           // before the page opens and still has to finish connecting.
-          removalChecked:
-            props.lifecycle.provisioning.removalChecked ||
-            props.lifecycle.localHostState === "ready",
+          removalChecked: bootRemovalChecked(props.lifecycle),
           readiness: computerReadiness,
         }));
   if (nextStartPageAwaitingHost !== startPageAwaitingHost) {
     setStartPageAwaitingHost(nextStartPageAwaitingHost);
   }
+  const restoredEditorAwaitingHost = admitsStartPageBeforeHost({
+    startPageShown: props.restoredChatShown && !hasBeenDefaultHostReady,
+    shellAdmitted: props.shellAdmitted,
+    requestContextRestored,
+    targetsThisMachine: props.targetsThisMachine,
+    removalChecked: bootRemovalChecked(props.lifecycle),
+    readiness: computerReadiness,
+  });
 
   const controller = useMemo<HostReadinessController>(
     () => ({
@@ -488,12 +497,14 @@ function HostReadinessControllerContents(props: {
       defaultHostPresentation,
       hasBeenDefaultHostReady,
       startPageAwaitingHost,
+      restoredEditorAwaitingHost,
     }),
     [
       resolveFor,
       defaultHostPresentation,
       hasBeenDefaultHostReady,
       startPageAwaitingHost,
+      restoredEditorAwaitingHost,
     ],
   );
 
@@ -511,6 +522,13 @@ function HostReadinessControllerContents(props: {
  * every purpose here, matching the pre-tri-state `kind !== "remote"` reading
  * for every entry that actually resolves.
  */
+function bootRemovalChecked(lifecycle: HostProvisioningLifecycle): boolean {
+  return (
+    lifecycle.provisioning.removalChecked ||
+    lifecycle.localHostState === "ready"
+  );
+}
+
 function resolveHostTargetKind(
   entry: HostDirectoryEntry | undefined,
 ): HostTargetKind {

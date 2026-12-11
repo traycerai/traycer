@@ -244,6 +244,7 @@ export interface EpicSessionControllerEnvironment {
  * `useSyncExternalStore` can bail out.
  */
 export interface EpicSessionTabSnapshot {
+  readonly desktopOwnershipClaimed: boolean;
   /**
    * The handle consumers may read, or `null`: no session yet, this tab's
    * desktop ownership not claimed, or the epic parked.
@@ -570,6 +571,7 @@ const NO_SESSION_PRESENTATION: EpicSessionPresentationState = {
 
 /** What a provider reads for a tab this controller has no entry for. */
 const NO_SESSION_SNAPSHOT: EpicSessionTabSnapshot = {
+  desktopOwnershipClaimed: false,
   handle: null,
   sessionHostId: null,
   sessionHostClient: null,
@@ -798,14 +800,13 @@ function createEpicSessionController(): EpicSessionController {
   ): EpicSessionTabSnapshot {
     const cached = entry.tabSnapshots.get(tabId);
     if (cached !== undefined) return cached;
-    const membership = entry.tabs.get(tabId);
-    const ownershipClaimed =
-      membership !== undefined &&
-      (membership.ownership === "claimed" ||
-        membership.ownership === "browser");
+    const ownership = entry.tabs.get(tabId)?.ownership;
+    const desktopOwnershipClaimed = ownership === "claimed";
+    const ownershipClaimed = desktopOwnershipClaimed || ownership === "browser";
     const handle =
       ownershipClaimed && !isEpicParked(entry.epicId) ? entry.published : null;
     const next: EpicSessionTabSnapshot = {
+      desktopOwnershipClaimed,
       handle,
       // Follows the PUBLISHED session, as the provider's state did: `null`
       // in the microtask between an acquisition and its publish.
@@ -820,6 +821,7 @@ function createEpicSessionController(): EpicSessionController {
     const previous = entry.lastTabSnapshots.get(tabId);
     const snapshot =
       previous !== undefined &&
+      previous.desktopOwnershipClaimed === next.desktopOwnershipClaimed &&
       previous.handle === next.handle &&
       previous.sessionHostId === next.sessionHostId &&
       previous.sessionHostClient === next.sessionHostClient &&

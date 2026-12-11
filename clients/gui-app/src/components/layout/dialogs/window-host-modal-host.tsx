@@ -172,7 +172,7 @@ function NarratingWindowHostModal(props: {
   const settled = hasSettledFailure(
     narration,
     presentation,
-    controller.startPageAwaitingHost,
+    gateLatch(controller).startPageAwaitingHost,
   );
   const retry = resolveRetry({
     variant: narration.variant,
@@ -231,7 +231,7 @@ function NarratingWindowHostModal(props: {
   // mounted app, without a pointer trap.
   const showStartupCard = showsStartupCard({
     gateBlocks: gateBlocksApp(predicateInput),
-    startPageAwaitingHost: controller.startPageAwaitingHost,
+    startPageAwaitingHost: predicateInput.startPageAwaitingHost,
     narration,
     settled,
   });

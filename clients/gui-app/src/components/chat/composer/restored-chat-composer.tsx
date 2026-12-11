@@ -1,0 +1,466 @@
+import {
+  use,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ContextType,
+  type ReactNode,
+} from "react";
+import { createPortal } from "react-dom";
+import {
+  ChatAttachmentScopeContext,
+  type ChatAttachmentScopeValue,
+} from "@/components/chat/chat-attachment-scope-context";
+import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
+import { QueuedMessageStagesContext } from "@/components/chat/queued-message-stages";
+import {
+  ChatOpencodeLineContext,
+  ChatOpencodeLineHeldContext,
+} from "@/hooks/harnesses/chat-opencode-line-context";
+import {
+  TombstonedProfileContext,
+  type TombstonedProfileResolver,
+} from "@/components/chat/use-tombstoned-profile-label";
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import {
+  TabHostContext,
+  useTabHostId,
+} from "@/components/epic-canvas/hooks/use-tab-host-id";
+import {
+  PaneActivationFocusIntentContext,
+  type PaneActivationFocusIntent,
+} from "@/components/epic-canvas/pane-activation";
+import {
+  PaneFocusProbeContext,
+  PanePortalContainerContext,
+  PaneSurfaceActivityContext,
+  type PaneSurfaceActivity,
+} from "@/components/epic-tabs/pane-visibility-context";
+import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
+import { ComposerFocusSurfaceContext } from "@/components/home/composer/composer-focus-surface-context";
+import { SurfaceActivityContext } from "@/components/home/composer/surface-activity-context-internal";
+import { preferFirstRestoredDraftInput } from "@/hooks/drafts/cloud-draft-head-reads";
+import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import type {
+  BoundRestoredChatDraft,
+  RestoredChatDraft,
+} from "@/lib/composer/restored-chat-draft";
+import type { StartupChatTile } from "@/lib/composer/startup-keys";
+import { WORKSPACE_COMPOSER_READY } from "@/lib/composer/workspace-composer-availability";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { ChatComposer, type ChatComposerProps } from "./chat-composer";
+import { ChatComposerBannerPortalContext } from "./chat-composer-banner-portal-context";
+import {
+  ComposerDropScopeContext,
+  type ComposerDropScopeBinding,
+} from "./composer-drop-scope";
+import { ComposerStartupTileContext } from "./composer-startup-text-context";
+import {
+  RestoredComposerContext,
+  type RestoredComposerOwner,
+} from "./restored-chat-composer-context";
+
+interface ComposerSlotContexts {
+  readonly attachments: ChatAttachmentScopeValue | null;
+  readonly bannerHost: HTMLDivElement | null;
+  readonly drop: ComposerDropScopeBinding | null;
+  readonly epicSession: OpenEpicStoreHandle | null;
+  readonly focusLayout: boolean;
+  readonly focusSurface: string | null;
+  readonly focusIntent: PaneActivationFocusIntent;
+  readonly focusProbe: () => boolean;
+  readonly queuedMessageStages: ContextType<typeof QueuedMessageStagesContext>;
+  readonly opencodeLine: ContextType<typeof ChatOpencodeLineContext>;
+  readonly opencodeLineHeld: ContextType<typeof ChatOpencodeLineHeldContext>;
+  readonly paneActivity: PaneSurfaceActivity;
+  readonly panePortal: HTMLElement | null;
+  readonly tabSelected: boolean;
+  readonly surfaceActive: boolean;
+  readonly titleKind: ChatTitleKind;
+  readonly tombstonedProfile: TombstonedProfileResolver;
+}
+
+function useComposerSlotContexts(): ComposerSlotContexts {
+  return {
+    attachments: use(ChatAttachmentScopeContext),
+    bannerHost: use(ChatComposerBannerPortalContext),
+    drop: use(ComposerDropScopeContext),
+    epicSession: use(EpicSessionContext),
+    focusLayout: use(ComposerFocusLayoutContext),
+    focusSurface: use(ComposerFocusSurfaceContext),
+    focusIntent: use(PaneActivationFocusIntentContext),
+    focusProbe: use(PaneFocusProbeContext),
+    queuedMessageStages: use(QueuedMessageStagesContext),
+    opencodeLine: use(ChatOpencodeLineContext),
+    opencodeLineHeld: use(ChatOpencodeLineHeldContext),
+    paneActivity: use(PaneSurfaceActivityContext),
+    panePortal: use(PanePortalContainerContext),
+    tabSelected: use(TabBodySelectedContext),
+    surfaceActive: use(SurfaceActivityContext),
+    titleKind: use(ChatTitleKindContext),
+    tombstonedProfile: use(TombstonedProfileContext),
+  };
+}
+
+export interface LiveRestoredComposerSlot {
+  readonly input: ChatComposerProps;
+  readonly contexts: ComposerSlotContexts;
+}
+
+const noActiveTurn = () => null;
+const draftBlobNotConfirmed = () => false;
+
+function pendingComposerInput(
+  binding: BoundRestoredChatDraft,
+): ChatComposerProps {
+  return {
+    taskId: binding.tile.chatId,
+    currentEpicId: binding.tile.epicId,
+    viewTabId: binding.tile.viewTabId,
+    isActive: true,
+    sendDisabled: true,
+    sendDisabledHint: null,
+    restoredDraft: binding,
+    mentionRoots: null,
+    runWorkingDirectory: null,
+    fallbackToGlobalMentionRoots: true,
+    settingsSeed: null,
+    fallbackSettingsSeed: null,
+    providerFallback: NO_PROVIDER_FALLBACK,
+    onSubmitMessage: null,
+    onSideChat: null,
+    onSettingsChange: null,
+    activeTurnStatus: null,
+    steerCapable: false,
+    steerProtocolSupported: false,
+    autoPermissionModeProtocolSupported: null,
+    ultracodeProtocolSupported: false,
+    getDraftBlobBridgeSupported: draftBlobNotConfirmed,
+    getActiveTurnForSteer: noActiveTurn,
+    editingQueueItemId: null,
+    onCancelQueueEdit: null,
+    hasPendingApprovals: false,
+    stopDisabled: true,
+    onStopTurn: null,
+    workspaceControls: null,
+    workspaceAvailability: WORKSPACE_COMPOSER_READY,
+    topSpacing: "normal",
+    topSlot: null,
+    restingSandbox: null,
+  };
+}
+
+function putComposerIn(element: HTMLElement, slot: HTMLElement): void {
+  if (element.parentElement === slot) return;
+  if (
+    element.isConnected &&
+    slot.isConnected &&
+    typeof slot.moveBefore === "function"
+  ) {
+    slot.moveBefore(element, null);
+  } else {
+    slot.append(element);
+  }
+}
+
+function createComposerPlacement(
+  binding: BoundRestoredChatDraft,
+  pending: boolean,
+) {
+  const container = document.createElement("div");
+  container.className = "contents";
+  let fallback: HTMLDivElement | null = null;
+  let settled = !pending;
+  let confirm: (() => void) | null = null;
+  return {
+    binding,
+    container,
+    pendingDraft: {
+      mayEdit: binding.mayEdit,
+      onConfirmation(callback) {
+        confirm = callback;
+        return () => {
+          if (confirm === callback) confirm = null;
+        };
+      },
+    } satisfies RestoredChatDraft,
+    confirmDraft(): void {
+      confirm?.();
+    },
+    trySettle(): boolean {
+      if (settled) return false;
+      settled = true;
+      return true;
+    },
+    setFallback: (slot: HTMLDivElement | null): void => {
+      fallback = slot;
+      if (slot !== null && container.parentElement === null)
+        putComposerIn(container, slot);
+    },
+    release(slot: HTMLElement): boolean {
+      if (container.parentElement !== slot) return false;
+      if (fallback !== null) putComposerIn(container, fallback);
+      return true;
+    },
+  };
+}
+
+/**
+ * Keep the real composer and its editor mounted while the restored tile
+ * supplies the live slot. Both placements use the same DOM container.
+ */
+export function RestoredChatComposerOwner(props: {
+  readonly binding: BoundRestoredChatDraft | null;
+  readonly showPending: boolean;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { binding, showPending } = props;
+  const [placement, setPlacement] = useState(() =>
+    binding === null ? null : createComposerPlacement(binding, showPending),
+  );
+  const [live, setLive] = useState<LiveRestoredComposerSlot | null>(null);
+  const [verdict, setVerdict] = useState<"pending" | "confirmed" | "refused">(
+    showPending ? "pending" : "confirmed",
+  );
+  if ((placement?.binding ?? null) !== binding) {
+    setPlacement(
+      binding === null ? null : createComposerPlacement(binding, showPending),
+    );
+    setLive(null);
+    setVerdict(showPending ? "pending" : "confirmed");
+  }
+  useLayoutEffect(() => {
+    if (verdict === "pending") return preferFirstRestoredDraftInput();
+  }, [verdict]);
+  const inherited = useComposerSlotContexts();
+  const refused = verdict === "refused";
+  const owner = useMemo<RestoredComposerOwner | null>(() => {
+    if (binding === null || placement === null) return null;
+    return {
+      binding,
+      setFallback: placement.setFallback,
+      place: (slot) => {
+        putComposerIn(placement.container, slot);
+        return () => {
+          if (placement.release(slot)) setLive(null);
+        };
+      },
+      update: setLive,
+      refused,
+      settle: (writable) => {
+        if (!placement.trySettle()) return;
+        if (writable && binding.mayConfirm()) {
+          placement.confirmDraft();
+          setVerdict("confirmed");
+        } else {
+          setVerdict("refused");
+        }
+      },
+    };
+  }, [binding, placement, refused]);
+  const input =
+    binding === null || placement === null
+      ? null
+      : restoredComposerInput({
+          binding,
+          live,
+          verdict,
+          pendingDraft: placement.pendingDraft,
+          showPending,
+        });
+  const contexts = live?.contexts ?? inherited;
+  return (
+    <RestoredComposerContext value={owner}>
+      {props.children}
+      {input === null || binding === null || placement === null
+        ? null
+        : createPortal(
+            <TabHostContext value={binding.hostId}>
+              <ComposerStartupTileContext value={binding.tile}>
+                <ChatAttachmentScopeContext value={contexts.attachments}>
+                  <ComposerDropScopeContext
+                    value={
+                      contexts.drop === null
+                        ? null
+                        : {
+                            claim: contexts.drop.claim,
+                            // A portal's synthetic events follow the composer owner.
+                            // Keep the frame's handling as well as the pane's claim.
+                            eventsReachPane: false,
+                          }
+                    }
+                  >
+                    <ChatComposerBannerPortalContext
+                      value={contexts.bannerHost}
+                    >
+                      <ComposerFocusLayoutContext value={contexts.focusLayout}>
+                        <ComposerFocusSurfaceContext
+                          value={contexts.focusSurface}
+                        >
+                          <PaneActivationFocusIntentContext
+                            value={contexts.focusIntent}
+                          >
+                            <PaneFocusProbeContext value={contexts.focusProbe}>
+                              <PaneSurfaceActivityContext
+                                value={contexts.paneActivity}
+                              >
+                                <TabBodySelectedContext
+                                  value={contexts.tabSelected}
+                                >
+                                  <SurfaceActivityContext
+                                    value={contexts.surfaceActive}
+                                  >
+                                    <ChatTitleKindContext
+                                      value={contexts.titleKind}
+                                    >
+                                      <TombstonedProfileContext
+                                        value={contexts.tombstonedProfile}
+                                      >
+                                        <EpicSessionContext
+                                          value={contexts.epicSession}
+                                        >
+                                          <PanePortalContainerContext
+                                            value={contexts.panePortal}
+                                          >
+                                            <QueuedMessageStagesContext
+                                              value={
+                                                contexts.queuedMessageStages
+                                              }
+                                            >
+                                              <ChatOpencodeLineContext
+                                                value={contexts.opencodeLine}
+                                              >
+                                                <ChatOpencodeLineHeldContext
+                                                  value={
+                                                    contexts.opencodeLineHeld
+                                                  }
+                                                >
+                                                  <ChatComposer {...input} />
+                                                </ChatOpencodeLineHeldContext>
+                                              </ChatOpencodeLineContext>
+                                            </QueuedMessageStagesContext>
+                                          </PanePortalContainerContext>
+                                        </EpicSessionContext>
+                                      </TombstonedProfileContext>
+                                    </ChatTitleKindContext>
+                                  </SurfaceActivityContext>
+                                </TabBodySelectedContext>
+                              </PaneSurfaceActivityContext>
+                            </PaneFocusProbeContext>
+                          </PaneActivationFocusIntentContext>
+                        </ComposerFocusSurfaceContext>
+                      </ComposerFocusLayoutContext>
+                    </ChatComposerBannerPortalContext>
+                  </ComposerDropScopeContext>
+                </ChatAttachmentScopeContext>
+              </ComposerStartupTileContext>
+            </TabHostContext>,
+            placement.container,
+          )}
+    </RestoredComposerContext>
+  );
+}
+
+function restoredComposerInput(options: {
+  readonly binding: BoundRestoredChatDraft;
+  readonly live: LiveRestoredComposerSlot | null;
+  readonly verdict: "pending" | "confirmed" | "refused";
+  readonly pendingDraft: RestoredChatDraft;
+  readonly showPending: boolean;
+}): ChatComposerProps | null {
+  const { binding, live, verdict, pendingDraft, showPending } = options;
+  if (verdict === "refused") return null;
+  if (verdict === "confirmed")
+    return live === null ? null : { ...live.input, restoredDraft: undefined };
+  return {
+    ...(live?.input ?? {
+      ...pendingComposerInput(binding),
+      isActive: showPending,
+    }),
+    restoredDraft: pendingDraft,
+    sendDisabled: true,
+    onSubmitMessage: null,
+  };
+}
+
+export function RestoredChatComposerFallbackSlot(props: {
+  readonly visible: boolean;
+}): ReactNode {
+  const owner = use(RestoredComposerContext);
+  const slot = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const current = slot.current;
+    if (owner === null || current === null) return;
+    current.dataset.restoredChatComposer = owner.binding.tile.chatId;
+    owner.setFallback(current);
+    return () => owner.setFallback(null);
+  }, [owner]);
+  if (owner === null) return null;
+  return (
+    <div
+      ref={slot}
+      hidden={!props.visible}
+      className="pointer-events-none absolute inset-x-0 bottom-0 z-10"
+    />
+  );
+}
+
+function matchesRestoredTile(
+  owner: RestoredComposerOwner | null,
+  tile: StartupChatTile | null,
+): owner is RestoredComposerOwner {
+  return (
+    owner !== null &&
+    tile !== null &&
+    owner.binding.tile.epicId === tile.epicId &&
+    owner.binding.tile.chatId === tile.chatId &&
+    owner.binding.tile.viewTabId === tile.viewTabId &&
+    owner.binding.tile.tileInstanceId === tile.tileInstanceId
+  );
+}
+
+export function RestoredChatComposerSnapshot(props: {
+  readonly tile: StartupChatTile;
+  readonly verdict: "pending" | "writable" | "refused";
+}): null {
+  const owner = use(RestoredComposerContext);
+  const { verdict, tile } = props;
+  useLayoutEffect(() => {
+    if (verdict !== "pending" && matchesRestoredTile(owner, tile))
+      owner.settle(verdict === "writable");
+  }, [owner, tile, verdict]);
+  return null;
+}
+
+export function ChatComposerInSlot(props: ChatComposerProps): ReactNode {
+  const owner = use(RestoredComposerContext);
+  const tile = use(ComposerStartupTileContext);
+  const hostId = useTabHostId();
+  if (
+    !matchesRestoredTile(owner, tile) ||
+    owner.refused ||
+    owner.binding.hostId !== hostId ||
+    props.editingQueueItemId !== null
+  )
+    return <ChatComposer {...props} />;
+  return <RestoredComposerSlot owner={owner} input={props} />;
+}
+
+function RestoredComposerSlot(props: {
+  readonly owner: RestoredComposerOwner;
+  readonly input: ChatComposerProps;
+}): ReactNode {
+  const slot = useRef<HTMLDivElement>(null);
+  const contexts = useComposerSlotContexts();
+  const { owner, input } = props;
+  useLayoutEffect(() => {
+    if (slot.current !== null) return owner.place(slot.current);
+  }, [owner]);
+  useLayoutEffect(() => {
+    owner.update({ input, contexts });
+  });
+  return <div ref={slot} className="contents" />;
+}

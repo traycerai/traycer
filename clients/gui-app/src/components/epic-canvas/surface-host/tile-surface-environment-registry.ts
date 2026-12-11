@@ -78,6 +78,7 @@ import {
 import type { TileKindId } from "@/stores/epics/canvas/tile-kinds";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
+import type { RestoredComposerOwner } from "@/components/chat/composer/restored-chat-composer-context";
 import type { PaneActivationFocusIntent } from "@/components/epic-canvas/pane-activation";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
@@ -151,6 +152,7 @@ export interface TileSurfaceServices {
    * the phone shell's two tiles.
    */
   readonly mobileOpenTarget: MobileTileOpenTarget | null;
+  readonly restoredComposerOwner?: RestoredComposerOwner | null;
 }
 
 export interface ReadyTileSurfaceEnvironment {
