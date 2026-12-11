@@ -445,7 +445,12 @@ export function useCloudDraftsIngest(
     // claimed it first).
     const unsubscribeAbandoned = subscribeCloudDraftHeadAbandoned(
       (abandoned, cause) => {
-        if (!readIsCurrent()) return;
+        // A phone account change leaves this effect mounted: `accountLifetime`
+        // stays null, so `readIsCurrent` stays true, and the queue drop
+        // abandons the claim so the row is not stuck "reading". This wake is
+        // for a mount that skipped a head another mount gave up. It is not
+        // a way back onto a head the ended account had queued.
+        if (!readIsCurrent() || !accountIsCurrent()) return;
         const abandonedKey = cloudDraftHeadKey(abandoned);
         // What THIS run lists under the head's key, which is what it would
         // read, and whose publication is what it may have exhausted.
@@ -478,7 +483,13 @@ export function useCloudDraftsIngest(
         // walk and read each once. A mount torn down alone (a tab closed)
         // still wakes the survivors, one microtask later.
         queueMicrotask(() => {
-          if (!readIsCurrent() || ignored() || guardMaySkip(listed)) return;
+          if (
+            !readIsCurrent() ||
+            !accountIsCurrent() ||
+            ignored() ||
+            guardMaySkip(listed)
+          )
+            return;
           startRead(listed);
         });
       },
