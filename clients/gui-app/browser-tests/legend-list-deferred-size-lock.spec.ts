@@ -2495,31 +2495,27 @@ test("verified same-size report restores the width pairing before locked shrink"
         ?.offsetWidth ?? null,
   );
   if (width === null) throw new Error("missing reading row container");
-  await page.evaluate(
-    (next) => window.__setContainerWidth?.(30, next),
-    width - 1,
-  );
-  await page.waitForFunction(
-    (next) =>
-      (window.__rowReports ?? []).some(
-        (report) =>
-          report.size === 380 &&
-          report.containerWidth === next &&
-          report.listWidth < 800,
-      ),
-    width - 1,
-  );
-  await page.evaluate(() => window.__setContainerWidth?.(30, null));
-  await page.waitForFunction(
-    (restored) =>
-      (window.__rowReports ?? []).some(
-        (report) =>
-          report.size === 380 &&
-          report.containerWidth === restored &&
-          report.listWidth < 800,
-      ),
-    width,
-  );
+  // Each wait takes only reports from after its own nudge: the unverified
+  // report above is already on record at the row's own width.
+  for (const next of [width - 1, null]) {
+    const from = await page.evaluate(() => window.__rowReports?.length ?? 0);
+    await page.evaluate(
+      (target) => window.__setContainerWidth?.(30, target),
+      next,
+    );
+    await page.waitForFunction(
+      ([start, containerWidth]) =>
+        (window.__rowReports ?? [])
+          .slice(start)
+          .some(
+            (report) =>
+              report.size === 380 &&
+              report.containerWidth === containerWidth &&
+              report.listWidth < 800,
+          ),
+      [from, next ?? width] as const,
+    );
+  }
   await viewSettled(page);
   await expectRowTopAt(page, "row-30", -80);
   await expectRowTopAt(page, "row-31", 300);
