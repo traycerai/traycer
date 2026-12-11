@@ -9,6 +9,8 @@ import {
 } from "vitest";
 import { Command } from "commander";
 import { buildProgramWithAgentRoles } from "../index";
+import { config } from "../config";
+import { makeMldsaKey } from "../registry/__tests__/mldsa-test-helpers";
 import * as cgroupRelocationModule from "../host/cgroup-relocation";
 import {
   assertWindowsEnsureCanMutate,
@@ -357,6 +359,77 @@ describe("withRunner - Windows host-stop hand-off", () => {
         expect(exitMocks.calls).toEqual([0]);
       });
     }
+  });
+
+  describe("the hidden ML-DSA requirement for host updates", () => {
+    it("refuses an empty baked policy before hand-off, relocation or update work", async () => {
+      const originalMldsaKeys = config.hostTrustedMldsaPubkeys;
+      config.hostTrustedMldsaPubkeys = [];
+      try {
+        await run([
+          "host",
+          "update",
+          "--require-mldsa-host-update",
+          "--json",
+        ]);
+
+        expect(exitMocks.calls).toEqual([1]);
+        expect(results()).toMatchObject([
+          {
+            status: "error",
+            error: {
+              code: "E_HOST_VERIFY_FAILED",
+              message:
+                "This CLI cannot verify the host update. Update the Traycer CLI and try again.",
+            },
+          },
+        ]);
+        expect(ranBodies()).toEqual([]);
+        expect(handoffSpy).not.toHaveBeenCalled();
+        expect(relocationSpy).not.toHaveBeenCalled();
+        expect(cliLockSpy).not.toHaveBeenCalled();
+        expect(updateContenderSpy).not.toHaveBeenCalled();
+      } finally {
+        config.hostTrustedMldsaPubkeys = originalMldsaKeys;
+      }
+    });
+
+    it("allows the required update through when this CLI has a baked ML-DSA key", async () => {
+      const originalMldsaKeys = config.hostTrustedMldsaPubkeys;
+      config.hostTrustedMldsaPubkeys = [makeMldsaKey().publicKeyText];
+      handoffSpy.mockResolvedValue(null);
+      try {
+        await run([
+          "host",
+          "update",
+          "--require-mldsa-host-update",
+          "--json",
+        ]);
+
+        expect(handoffSpy).toHaveBeenCalledTimes(1);
+        expect(relocationSpy).toHaveBeenCalledTimes(1);
+        expect(ranBodies()).toEqual(["update"]);
+        expect(exitMocks.calls).toEqual([0]);
+      } finally {
+        config.hostTrustedMldsaPubkeys = originalMldsaKeys;
+      }
+    });
+
+    it("keeps an ordinary update available when the hidden requirement flag is absent", async () => {
+      const originalMldsaKeys = config.hostTrustedMldsaPubkeys;
+      config.hostTrustedMldsaPubkeys = [];
+      handoffSpy.mockResolvedValue(null);
+      try {
+        await run(["host", "update", "--json"]);
+
+        expect(handoffSpy).toHaveBeenCalledTimes(1);
+        expect(relocationSpy).toHaveBeenCalledTimes(1);
+        expect(ranBodies()).toEqual(["update"]);
+        expect(exitMocks.calls).toEqual([0]);
+      } finally {
+        config.hostTrustedMldsaPubkeys = originalMldsaKeys;
+      }
+    });
   });
 
   describe("clearing local command status", () => {
