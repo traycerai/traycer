@@ -31,9 +31,11 @@ import { toast } from "sonner";
 import { buildOverviewManagement } from "@/components/settings/panels/__tests__/host-overview-test-support";
 import { createLocalMaintenanceFallbackClient } from "@/lib/host/local-maintenance-fallback-client";
 import { Analytics } from "@/lib/analytics";
+import type { LandingSendsView } from "@traycer-clients/shared/landing-send-operations";
 import {
   mountCreate,
   openDeadlineWindow,
+  openDeadlineWindowWithStartupIndexHeld,
   type DeadlineWindow,
 } from "./landing-send-deadline.fixture";
 
@@ -213,10 +215,13 @@ describe("a landing Send's create at its deadline, on the local transport", () =
     const deadline = desktop.captureDeadline("epic-held-before-mutationFn");
     if (deadline === null)
       throw new Error("expected the stamped deadline signal");
+    const signal = deadline.signal;
+    if (signal === undefined)
+      throw new Error("expected the stamped Send's waiter signal");
 
     const create = app.create("epic-held-before-mutationFn", deadline, null);
     await enteredOnMutate.promise;
-    expect(deadline.signal.aborted).toBe(false);
+    expect(signal.aborted).toBe(false);
     expect(FakeNativeWebSocket.instances).toHaveLength(0);
 
     await desktop.passDeadline("epic-held-before-mutationFn");
@@ -232,11 +237,14 @@ describe("a landing Send's create at its deadline, on the local transport", () =
     await desktop.stamp(epicId);
     const deadline = desktop.captureDeadline(epicId);
     if (deadline === null) throw new Error("expected the stamped Send");
+    const signal = deadline.signal;
+    if (signal === undefined)
+      throw new Error("expected the stamped Send's waiter signal");
     const deadlineAt = desktop.deadlineAt(epicId);
     if (deadlineAt === null) throw new Error("expected the Send deadline");
 
     await desktop.passDeadline(epicId);
-    expect(deadline.signal.aborted).toBe(true);
+    expect(signal.aborted).toBe(true);
     vi.setSystemTime(deadlineAt - 1);
 
     expect(deadline.pastDeadline()).toBe(true);
@@ -247,17 +255,184 @@ describe("a landing Send's create at its deadline, on the local transport", () =
     await desktop.stamp(epicId);
     const deadline = desktop.captureDeadline(epicId);
     if (deadline === null) throw new Error("expected the stamped Send");
+    const signal = deadline.signal;
+    if (signal === undefined)
+      throw new Error("expected the stamped Send's waiter signal");
     const deadlineAt = desktop.deadlineAt(epicId);
     if (deadlineAt === null) throw new Error("expected the Send deadline");
-    expect(deadline.signal.aborted).toBe(false);
+    expect(signal.aborted).toBe(false);
 
     vi.setSystemTime(deadlineAt);
     expect(deadline.pastDeadline()).toBe(true);
-    expect(deadline.signal.aborted).toBe(false);
+    expect(signal.aborted).toBe(false);
 
     vi.setSystemTime(deadlineAt - 1);
     expect(deadline.pastDeadline()).toBe(true);
-    expect(deadline.signal.aborted).toBe(false);
+    expect(signal.aborted).toBe(false);
+  });
+
+  it("closes dispatch when a complete terminal view arrives during stamp IPC before subscription", async () => {
+    const epicId = "epic-terminal-during-stamp";
+    const app = mountLocal(
+      DEFAULT_TRANSPORT_RETRY_POLICY.sleep,
+      undefined,
+      undefined,
+    );
+    let terminalView: LandingSendsView | null = null;
+    await desktop.stampAndSettleDuringStamp(epicId, (stamp) => {
+      desktop.settleFromSibling(
+        `draft-${epicId}`,
+        stamp,
+        "deadline-given-up",
+      );
+      terminalView = desktop.currentView();
+    });
+    const deadline = desktop.captureDeadline(epicId);
+    if (deadline === null) throw new Error("expected the captured attempt");
+    expect(desktop.authoritativeView().stamps[`draft-${epicId}`]).toBeUndefined();
+    expect(terminalView?.stamps[`draft-${epicId}`]).toBeUndefined();
+    expect(desktop.currentView()?.stamps[`draft-${epicId}`]).toBeUndefined();
+    expect(deadline.signal).toBeUndefined();
+    expect(deadline.pastDeadline()).toBe(false);
+    expect(deadline.canDispatch()).toBe(false);
+
+    await app.create(epicId, deadline, null);
+
+    expect(writtenCreates()).toEqual([]);
+    expect(FakeNativeWebSocket.instances).toHaveLength(0);
+  });
+
+  it("closes a held dispatch after sibling settlement across monotonic cutoff and wall-clock rollback", async () => {
+    const epicId = "epic-terminal-after-clock-rollback";
+    const enteredOnMutate = Promise.withResolvers<void>();
+    const resumeOnMutate = Promise.withResolvers<void>();
+    const app = mountLocal(
+      DEFAULT_TRANSPORT_RETRY_POLICY.sleep,
+      async () => {
+        enteredOnMutate.resolve();
+        await resumeOnMutate.promise;
+      },
+      undefined,
+    );
+    await desktop.stamp(epicId);
+    const deadline = desktop.captureDeadline(epicId);
+    if (deadline === null) throw new Error("expected the captured attempt");
+    const signal = deadline.signal;
+    if (signal === undefined)
+      throw new Error("expected the stamped Send's waiter signal");
+    const deadlineAt = desktop.deadlineAt(epicId);
+    if (deadlineAt === null) throw new Error("expected the Send deadline");
+    const create = app.create(epicId, deadline, null);
+    await enteredOnMutate.promise;
+
+    const monotonicStart = performance.now();
+    const monotonic = vi
+      .spyOn(performance, "now")
+      .mockReturnValue(monotonicStart);
+    try {
+      vi.setSystemTime(deadlineAt);
+      monotonic.mockReturnValue(
+        monotonicStart + (deadlineAt - Date.now() + 5_000),
+      );
+      expect(signal.aborted).toBe(false);
+      vi.setSystemTime(deadlineAt - 1);
+      expect(deadline.pastDeadline()).toBe(true);
+
+      const stampView = desktop.authoritativeView();
+      const stamp = stampView.stamps[`draft-${epicId}`];
+      if (stamp === undefined) throw new Error("expected main's saved stamp");
+      desktop.settleFromSibling(`draft-${epicId}`, stamp, "deadline-given-up");
+      expect(deadline.canDispatch()).toBe(false);
+      resumeOnMutate.resolve();
+      await create;
+    } finally {
+      resumeOnMutate.resolve();
+      monotonic.mockRestore();
+    }
+
+    expect(writtenCreates()).toEqual([]);
+    expect(FakeNativeWebSocket.instances).toHaveLength(0);
+  });
+
+  it("preserves dispatch when a before-deadline Clear moves the attempt to clearedStamps", async () => {
+    const epicId = "epic-cleared-before-deadline";
+    const enteredOnMutate = Promise.withResolvers<void>();
+    const resumeOnMutate = Promise.withResolvers<void>();
+    const app = mountLocal(
+      DEFAULT_TRANSPORT_RETRY_POLICY.sleep,
+      async () => {
+        enteredOnMutate.resolve();
+        await resumeOnMutate.promise;
+      },
+      undefined,
+    );
+    await desktop.stamp(epicId);
+    const deadline = desktop.captureDeadline(epicId);
+    if (deadline === null) throw new Error("expected the captured attempt");
+    const create = app.create(epicId, deadline, null);
+    await enteredOnMutate.promise;
+
+    await desktop.clear();
+    expect(desktop.currentView()?.clearedStamps[`draft-${epicId}`]?.epicId).toBe(
+      epicId,
+    );
+    expect(deadline.canDispatch()).toBe(true);
+    resumeOnMutate.resolve();
+    const socket = await socketAt(0);
+    await connect(socket);
+    acknowledge(socket, PERSISTENT);
+    await createWritten(1);
+    answerCreate(socket, epicId);
+    await create;
+
+    expect(writtenCreates()).toEqual([epicId]);
+  });
+
+  it("preserves dispatch when a fresh-only view omits a terminal attempt", async () => {
+    const epicId = "epic-fresh-only-terminal-absence";
+    await desktop.close();
+    desktop = await openDeadlineWindowWithStartupIndexHeld();
+    const enteredOnMutate = Promise.withResolvers<void>();
+    const resumeOnMutate = Promise.withResolvers<void>();
+    const app = mountLocal(
+      DEFAULT_TRANSPORT_RETRY_POLICY.sleep,
+      async () => {
+        enteredOnMutate.resolve();
+        await resumeOnMutate.promise;
+      },
+      undefined,
+    );
+    expect(desktop.startupImportIndexAllowsSends()).toBe(true);
+    const draftId = await desktop.stampFreshDraft(epicId);
+    const stamp = desktop.authoritativeView().stamps[draftId];
+    if (stamp === undefined) throw new Error("expected main's saved stamp");
+    const deadline = desktop.captureDeadline(epicId);
+    if (deadline === null) throw new Error("expected the captured attempt");
+    const create = app.create(epicId, deadline, null);
+    await enteredOnMutate.promise;
+
+    desktop.settleFromSibling(draftId, stamp, "landed");
+    expect(desktop.startupImportIndexAllowsSends()).toBe(true);
+    expect(desktop.authoritativeView()).toMatchObject({
+      coverage: "fresh-only",
+      stamps: {},
+    });
+    expect(deadline.canDispatch()).toBe(true);
+    expect(desktop.currentView()).toMatchObject({
+      coverage: "fresh-only",
+      stamps: {},
+    });
+
+    resumeOnMutate.resolve();
+    const socket = await socketAt(0);
+    await connect(socket);
+    acknowledge(socket, PERSISTENT);
+    await createWritten(1);
+    await desktop.restoreStartupImportIndex();
+    answerCreate(socket, epicId);
+    await create;
+
+    expect(writtenCreates()).toEqual([epicId]);
   });
 
   it("uses the team-owner request on the real transport and keeps its deadline guard", async () => {
@@ -295,6 +470,7 @@ describe("a landing Send's create at its deadline, on the local transport", () =
     const deadline = {
       signal: undefined,
       pastDeadline: () => pastDeadline,
+      canDispatch: () => !pastDeadline,
     };
     recordNegotiatedHostMethods(mockLocalHostEntry.hostId, ["host.status"]);
     const management = buildOverviewManagement({});
@@ -402,7 +578,10 @@ describe("a landing Send's create at its deadline, on the local transport", () =
     const deadline = desktop.captureDeadline("epic-queued");
     if (deadline === null)
       throw new Error("expected the queued create's deadline signal");
-    expect(deadline.signal.aborted).toBe(false);
+    const signal = deadline.signal;
+    if (signal === undefined)
+      throw new Error("expected the queued Send's waiter signal");
+    expect(signal.aborted).toBe(false);
     const queuedCreate = app.create("epic-queued", deadline, null);
     await queued.promise;
     expect(writtenCreates()).toEqual(["epic-queued"]);
