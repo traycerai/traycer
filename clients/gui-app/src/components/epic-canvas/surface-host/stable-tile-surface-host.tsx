@@ -235,7 +235,7 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
     return applied !== null && isUsableTileSurfaceRect(applied);
   }, []);
   const [canMountBody, setCanMountBody] = useState(false);
-  const restored = useRecordRestoredDraft(
+  const { binding: restored, ownsDock } = useRecordRestoredDraft(
     props.restored,
     environment,
     canMountBody,
@@ -316,6 +316,7 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
       }
       className={cn(
         "absolute left-0 top-0 overflow-hidden",
+        ownsDock && "[anchor-scope:--restored-chat-pane]",
         hasLiveTileEnvironment(environment)
           ? "pointer-events-auto"
           : "pointer-events-none",
@@ -347,6 +348,7 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
           instanceId={instanceId}
           environment={environment}
           restored={restored}
+          ownsDock={ownsDock}
           appliedRectHasArea={appliedRectHasArea}
           renderBody={props.renderBody}
         />
@@ -359,25 +361,29 @@ function useRecordRestoredDraft(
   candidate: BoundRestoredChatDraft | null,
   environment: TileSurfaceEnvironment,
   bodyMounted: boolean,
-): BoundRestoredChatDraft | null {
+) {
   const [owned, setOwned] = useState<BoundRestoredChatDraft | null>(null);
   if (owned === null && !bodyMounted && candidate?.mayEdit() === true) {
     setOwned(candidate);
   }
-  if (owned === null || environment === null || !owned.canRetain()) return null;
-  const { identity, placement } = environment;
-  return identity.contentId === owned.tile.chatId &&
-    identity.hostId === owned.hostId &&
-    placement.epicId === owned.tile.epicId &&
-    placement.viewTabId === owned.tile.viewTabId
-    ? owned
-    : null;
+  const binding =
+    owned !== null &&
+    environment !== null &&
+    owned.canRetain() &&
+    environment.identity.contentId === owned.tile.chatId &&
+    environment.identity.hostId === owned.hostId &&
+    environment.placement.epicId === owned.tile.epicId &&
+    environment.placement.viewTabId === owned.tile.viewTabId
+      ? owned
+      : null;
+  return { binding, ownsDock: owned !== null };
 }
 
 function HostedTileRecordBody(props: {
   readonly instanceId: string;
   readonly environment: NonNullable<TileSurfaceEnvironment>;
   readonly restored: BoundRestoredChatDraft | null;
+  readonly ownsDock: boolean;
   readonly appliedRectHasArea: () => boolean;
   readonly renderBody: StableTileSurfaceHostProps["renderRecordBody"];
 }): ReactNode {
@@ -393,7 +399,9 @@ function HostedTileRecordBody(props: {
       </ConcealmentKeepsBoxContext>
     </HostedTileBodyBoundary>
   ) : null;
-  if (restored === null) return body;
+  // The record chose its placement before the live body mounted. Keep that
+  // body's tree position even when the restored draft loses its binding.
+  if (!props.ownsDock) return body;
   const visible = isTileSurfacePresented(environment);
   const focused =
     visible &&

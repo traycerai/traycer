@@ -55,6 +55,7 @@ import {
 } from "@/components/chat/composer/restored-chat-composer";
 import { RestoredComposerContext } from "@/components/chat/composer/restored-chat-composer-context";
 import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
+import { cn } from "@/lib/utils";
 import {
   resolveChatSandbox,
   wakeOf,
@@ -2668,12 +2669,13 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     [view.currentEpicId, view.node.id, view.node.instanceId, view.viewTabId],
   );
   useRecordLocalDraftOwner(startupTile, hostId, view.handle, props.isActive);
-  const { composerRuntime, restoredVerdict } = useRestoredComposerForTile({
-    tile: startupTile,
-    hostId,
-    active: props.isActive,
-    view,
-  });
+  const { composerRuntime, restoredVerdict, hasRestoredDock } =
+    useRestoredComposerForTile({
+      tile: startupTile,
+      hostId,
+      active: props.isActive,
+      view,
+    });
 
   return (
     <ChatAttachmentScopeContext.Provider value={attachmentScope}>
@@ -2707,7 +2709,10 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                * size container for the dock panel's proportional height. */}
               <ComposerDropPane
                 data-chat-pane=""
-                className="relative flex min-h-0 flex-1 flex-col [container-type:size]"
+                className={cn(
+                  "relative flex min-h-0 flex-1 flex-col [container-type:size]",
+                  { "[anchor-name:--restored-chat-pane]": hasRestoredDock },
+                )}
               >
                 <CourierSkinContext value={courierSkin}>
                   <ChatSandboxDestroyedLine hostId={view.tabHostId} />
@@ -2978,7 +2983,11 @@ function useRestoredComposerForTile(input: {
         }
       />
     );
-  return { composerRuntime, restoredVerdict };
+  return {
+    composerRuntime,
+    restoredVerdict,
+    hasRestoredDock: restoredOwner !== null,
+  };
 }
 
 function composerRuntimeForTile(input: {

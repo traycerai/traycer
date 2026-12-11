@@ -267,88 +267,98 @@ export function RestoredChatComposerOwner(props: {
       {props.children}
       {binding === null ? null : (
         <div
-          ref={setDock}
-          data-restored-chat-composer={binding.tile.chatId}
-          data-chat-lower-surfaces-overlay=""
-          inert={dockInert}
-          className="pointer-events-none absolute inset-x-0 bottom-0 z-10"
+          data-chat-pane=""
+          className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-full [container-type:size]"
+          style={{ height: "anchor-size(--restored-chat-pane height, 100%)" }}
         >
           <div
-            ref={setDockRows}
-            className="contents"
-            inert={props.liveReadOnly}
-          />
-          {input === null ? null : (
-            <TabHostContext value={binding.hostId}>
-              <ComposerStartupTileContext value={binding.tile}>
-                <ChatAttachmentScopeContext value={contexts.attachments}>
-                  <ComposerDropScopeContext value={drop}>
-                    <ChatComposerBannerPortalContext
-                      value={contexts.bannerHost}
-                    >
-                      <ComposerFocusLayoutContext value={contexts.focusLayout}>
-                        <ComposerFocusSurfaceContext
-                          value={contexts.focusSurface}
+            ref={setDock}
+            data-restored-chat-composer={binding.tile.chatId}
+            data-chat-lower-surfaces-overlay=""
+            inert={dockInert}
+            className="pointer-events-none absolute inset-x-0 bottom-0"
+          >
+            <div
+              ref={setDockRows}
+              className="contents"
+              inert={props.liveReadOnly}
+            />
+            {input === null ? null : (
+              <TabHostContext value={binding.hostId}>
+                <ComposerStartupTileContext value={binding.tile}>
+                  <ChatAttachmentScopeContext value={contexts.attachments}>
+                    <ComposerDropScopeContext value={drop}>
+                      <ChatComposerBannerPortalContext
+                        value={contexts.bannerHost}
+                      >
+                        <ComposerFocusLayoutContext
+                          value={contexts.focusLayout}
                         >
-                          <PaneActivationFocusIntentContext
-                            value={contexts.focusIntent}
+                          <ComposerFocusSurfaceContext
+                            value={contexts.focusSurface}
                           >
-                            <PaneFocusProbeContext value={contexts.focusProbe}>
-                              <PaneSurfaceActivityContext
-                                value={contexts.paneActivity}
+                            <PaneActivationFocusIntentContext
+                              value={contexts.focusIntent}
+                            >
+                              <PaneFocusProbeContext
+                                value={contexts.focusProbe}
                               >
-                                <TabBodySelectedContext
-                                  value={contexts.tabSelected}
+                                <PaneSurfaceActivityContext
+                                  value={contexts.paneActivity}
                                 >
-                                  <SurfaceActivityContext
-                                    value={contexts.surfaceActive}
+                                  <TabBodySelectedContext
+                                    value={contexts.tabSelected}
                                   >
-                                    <ChatTitleKindContext
-                                      value={contexts.titleKind}
+                                    <SurfaceActivityContext
+                                      value={contexts.surfaceActive}
                                     >
-                                      <TombstonedProfileContext
-                                        value={contexts.tombstonedProfile}
+                                      <ChatTitleKindContext
+                                        value={contexts.titleKind}
                                       >
-                                        <EpicSessionContext
-                                          value={contexts.epicSession}
+                                        <TombstonedProfileContext
+                                          value={contexts.tombstonedProfile}
                                         >
-                                          <PanePortalContainerContext
-                                            value={contexts.panePortal}
+                                          <EpicSessionContext
+                                            value={contexts.epicSession}
                                           >
-                                            <QueuedMessageStagesContext
-                                              value={
-                                                contexts.queuedMessageStages
-                                              }
+                                            <PanePortalContainerContext
+                                              value={contexts.panePortal}
                                             >
-                                              <ChatOpencodeLineContext
-                                                value={contexts.opencodeLine}
+                                              <QueuedMessageStagesContext
+                                                value={
+                                                  contexts.queuedMessageStages
+                                                }
                                               >
-                                                <ChatOpencodeLineHeldContext
-                                                  value={
-                                                    contexts.opencodeLineHeld
-                                                  }
+                                                <ChatOpencodeLineContext
+                                                  value={contexts.opencodeLine}
                                                 >
-                                                  <ChatComposer {...input} />
-                                                </ChatOpencodeLineHeldContext>
-                                              </ChatOpencodeLineContext>
-                                            </QueuedMessageStagesContext>
-                                          </PanePortalContainerContext>
-                                        </EpicSessionContext>
-                                      </TombstonedProfileContext>
-                                    </ChatTitleKindContext>
-                                  </SurfaceActivityContext>
-                                </TabBodySelectedContext>
-                              </PaneSurfaceActivityContext>
-                            </PaneFocusProbeContext>
-                          </PaneActivationFocusIntentContext>
-                        </ComposerFocusSurfaceContext>
-                      </ComposerFocusLayoutContext>
-                    </ChatComposerBannerPortalContext>
-                  </ComposerDropScopeContext>
-                </ChatAttachmentScopeContext>
-              </ComposerStartupTileContext>
-            </TabHostContext>
-          )}
+                                                  <ChatOpencodeLineHeldContext
+                                                    value={
+                                                      contexts.opencodeLineHeld
+                                                    }
+                                                  >
+                                                    <ChatComposer {...input} />
+                                                  </ChatOpencodeLineHeldContext>
+                                                </ChatOpencodeLineContext>
+                                              </QueuedMessageStagesContext>
+                                            </PanePortalContainerContext>
+                                          </EpicSessionContext>
+                                        </TombstonedProfileContext>
+                                      </ChatTitleKindContext>
+                                    </SurfaceActivityContext>
+                                  </TabBodySelectedContext>
+                                </PaneSurfaceActivityContext>
+                              </PaneFocusProbeContext>
+                            </PaneActivationFocusIntentContext>
+                          </ComposerFocusSurfaceContext>
+                        </ComposerFocusLayoutContext>
+                      </ChatComposerBannerPortalContext>
+                    </ComposerDropScopeContext>
+                  </ChatAttachmentScopeContext>
+                </ComposerStartupTileContext>
+              </TabHostContext>
+            )}
+          </div>
         </div>
       )}
     </RestoredComposerContext>
