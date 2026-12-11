@@ -335,8 +335,10 @@ export function ChatDockCompactStrip(props: {
           // In the bots view the chips stand at the row's right end, and the
           // row takes no pointer of its own: each chip and the open pill's
           // actions do, and the conversation scrolls through the rest. A
-          // layout session takes the whole row, so a right-click between the
-          // chips opens the cluster's verbs there.
+          // layout session takes the whole row back, as every other view
+          // does: a press between the chips stays on the strip, where a
+          // right-click opens nothing (a cluster's own gaps stay closed),
+          // rather than reaching the conversation under the editor.
           "flex min-w-0 flex-wrap items-center gap-1.5",
           atRowEnd ? "ml-auto" : "flex-1",
           atRowEnd && !editing ? "pointer-events-none" : "pointer-events-auto",

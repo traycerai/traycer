@@ -38,6 +38,7 @@ import {
 } from "@/components/sample-workspace/sample-workspace-scene";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useMeasuredElementHeight } from "@/hooks/ui/use-measured-element-height";
+import { cn } from "@/lib/utils";
 import {
   HostRuntimeProvider,
   hostRpcRegistry,
@@ -79,6 +80,9 @@ import "@/index.css";
  * - `view`: `bots` (conversation skin) or `detailed` (skin off);
  * - `question`: a pending question, which the working line gives way to;
  * - `queue`: a message queued behind the running turn;
+ * - `tintTranscript`: the transcript turns into one flat magenta ground, its
+ *   lines hidden, so a screenshot's pixel tells whether the transcript shows
+ *   there or something is painted over it;
  * and `scrollTo("top" | "bottom")` moves the transcript.
  * The same names, as query parameters, set the first state.
  * `browser-tests/chat-lower-dock-row.spec.ts` drives it.
@@ -100,6 +104,7 @@ interface DockState {
   readonly view: ViewState;
   readonly question: boolean;
   readonly queue: boolean;
+  readonly tintTranscript: boolean;
 }
 
 interface LowerDockProbe {
@@ -346,6 +351,9 @@ function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
   };
 }
 
+/** A colour nothing in the app paints. */
+const TRANSCRIPT_TINT = "rgb(255, 0, 255)";
+
 /** Filler lines, each its own so a line can be told from the next. */
 const LINES = Array.from(
   { length: 90 },
@@ -369,6 +377,7 @@ function startState(): DockState {
     view: view === "detailed" ? "detailed" : "bots",
     question: query.get("question") === "1",
     queue: query.get("queue") === "1",
+    tintTranscript: query.get("tintTranscript") === "1",
   };
 }
 
@@ -410,13 +419,19 @@ export function LowerDockRowFixture(): ReactElement {
           ref={transcript}
           data-testid="lower-dock-transcript"
           className="min-h-0 flex-1 overflow-y-auto px-4 pt-3"
-          style={{ paddingBottom: element === null ? 0 : height }}
+          style={{
+            paddingBottom: element === null ? 0 : height,
+            backgroundColor: state.tintTranscript ? TRANSCRIPT_TINT : undefined,
+          }}
         >
           {LINES.map((line) => (
             <p
               key={line}
               data-transcript-line=""
-              className="py-1 text-ui text-foreground"
+              className={cn(
+                "py-1 text-ui text-foreground",
+                state.tintTranscript && "invisible",
+              )}
             >
               {line}
             </p>

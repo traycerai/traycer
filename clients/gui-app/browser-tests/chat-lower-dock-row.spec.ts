@@ -17,8 +17,8 @@ import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures.ts";
 // The fixture is the real `ChatLowerInteractionSurfaces` in the positioning
 // layer a chat tile puts it in, over a scrolled transcript of filler text.
 // Where an element is, what it paints and what the pointer reaches are the
-// claims, so each reads layout, computed style and hit testing in the page and
-// the wheel is real input.
+// claims, so each reads layout, computed style, hit testing and rendered
+// pixels in the page and the wheel is real input.
 //
 // Pictures: the page is attached; LOWER_DOCK_SHOTS_DIR=<dir> also writes each
 // into <dir>.
@@ -36,6 +36,7 @@ interface DockState {
   readonly view: ViewState;
   readonly question: boolean;
   readonly queue: boolean;
+  readonly tintTranscript: boolean;
 }
 
 interface LowerDockProbe {
@@ -167,7 +168,8 @@ interface Painted {
 
 /**
  * Each element from `selector` up to the lower surfaces' layer, with what it
- * paints behind itself: nothing of those may hide the transcript.
+ * paints behind itself, and what its `::before` and `::after` paint where it
+ * has them: nothing of those may hide the transcript.
  */
 async function paintedFrom(page: Page, selector: string): Promise<Painted[]> {
   const readings = await page.evaluate(
@@ -178,10 +180,20 @@ async function paintedFrom(page: Page, selector: string): Promise<Painted[]> {
       let current: Element | null = start;
       while (current !== null) {
         const testId = current.getAttribute("data-testid");
+        const element = `<${current.tagName.toLowerCase()}${testId === null ? "" : ` ${testId}`} .${[...current.classList].slice(0, 3).join(".")}>`;
         out.push({
-          element: `<${current.tagName.toLowerCase()}${testId === null ? "" : ` ${testId}`} .${[...current.classList].slice(0, 3).join(".")}>`,
+          element,
           color: getComputedStyle(current).backgroundColor,
         });
+        for (const pseudo of ["::before", "::after"]) {
+          const style = getComputedStyle(current, pseudo);
+          // A pseudo-element with no content is not drawn, whatever its style.
+          const drawn = style.content !== "none" && style.content !== "normal";
+          out.push({
+            element: `${element}${pseudo}`,
+            color: drawn ? style.backgroundColor : "transparent",
+          });
+        }
         if (current.matches(layer)) break;
         current = current.parentElement;
       }
@@ -231,6 +243,42 @@ async function emptyPointInRow(
     y: Math.round(rowY),
     span: widest,
   };
+}
+
+/** The fixture's `tintTranscript` colour, as a screenshot's bytes. */
+const TINT = [255, 0, 255];
+
+/** The colour the screen shows at a point, as `[red, green, blue]`. */
+async function pixelAt(
+  page: Page,
+  point: { readonly x: number; readonly y: number },
+): Promise<number[]> {
+  const shot = await page.screenshot({
+    animations: "disabled",
+    clip: { x: point.x, y: point.y, width: 1, height: 1 },
+  });
+  return page.evaluate(
+    async (source) => {
+      const image = new Image();
+      image.src = source;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = 1;
+      canvas.height = 1;
+      const context = canvas.getContext("2d");
+      if (context === null) throw new Error("no 2d context");
+      context.drawImage(image, 0, 0);
+      return [...context.getImageData(0, 0, 1, 1).data.slice(0, 3)];
+    },
+    `data:image/png;base64,${shot.toString("base64")}`,
+  );
+}
+
+async function tintTranscript(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    window.__lowerDock?.set({ tintTranscript: true });
+  });
+  await nextFrames(page, 4);
 }
 
 /** What the pointer reaches at a point: inside the transcript, or not. */
@@ -399,6 +447,44 @@ test.describe("the bots view, at desktop width", () => {
         .evaluate((element) => getComputedStyle(element).backgroundColor);
       expect(alphaOf(color), `chip ${String(index)} paints ${color}`).toBe(1);
     }
+  });
+
+  test("the transcript shows on screen through the row's empty part", async ({
+    page,
+  }) => {
+    await open(page, { working: "agents", chips: "many" });
+    await tintTranscript(page);
+
+    const line = await boxOf(workingLine(page));
+    const point = await emptyPointInRow(page, line.y + line.height / 2);
+    expect(point.span).toBeGreaterThan(40);
+    expect(
+      await pixelAt(page, point),
+      `the pixel at ${String(point.x)},${String(point.y)} is not the transcript's tint`,
+    ).toEqual(TINT);
+  });
+
+  test("a press on the plain Working label stays on it, and never reaches the transcript behind", async ({
+    page,
+  }) => {
+    await open(page, { working: "plain", chips: "many" });
+    await scrollTranscript(page, "top");
+
+    const label = await boxOf(workingLine(page));
+    const point = {
+      x: Math.round(label.x + label.width / 2),
+      y: Math.round(label.y + label.height / 2),
+    };
+    const hit = await hitsTranscript(page, point);
+    expect(
+      await page.evaluate(
+        ([x, y, line]) =>
+          (document.elementFromPoint(x, y)?.closest(line) ?? null) !== null,
+        [point.x, point.y, WORKING_LINE] as const,
+      ),
+      `the pointer at ${String(point.x)},${String(point.y)} reaches ${hit.described}, not the working line`,
+    ).toBe(true);
+    expect(hit.inTranscript).toBe(false);
   });
 
   test("a wheel in the row's empty part scrolls the transcript behind it, and the pointer reaches the transcript there", async ({
@@ -578,5 +664,12 @@ test.describe("outside the bots view, in Detailed view", () => {
     await wheelsDelivered(page, [{ deltaX: 0, deltaY: 240 }], 0);
     await nextFrames(page, 10);
     expect(await scrollTop(page)).toBe(0);
+
+    // On screen too: the transcript's tint shows above the dock, and not at
+    // the same point of the row's empty part, which the band covers.
+    await tintTranscript(page);
+    const overlay = await boxOf(page.locator(OVERLAY));
+    expect(await pixelAt(page, { x: point.x, y: overlay.y - 4 })).toEqual(TINT);
+    expect(await pixelAt(page, point)).not.toEqual(TINT);
   });
 });

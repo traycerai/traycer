@@ -64,7 +64,9 @@ export function CourierWorkingLine(props: {
       <div className="contents" data-testid="courier-working-line">
         <span
           role="status"
-          className="flex w-fit items-center gap-1 rounded-md bg-canvas px-1.5 py-0.5 text-ui-sm font-medium text-info-foreground"
+          // Takes the pointer as every opaque piece of the row does, so a
+          // press on it never reaches the conversation hidden behind it.
+          className="pointer-events-auto flex w-fit items-center gap-1 rounded-md bg-canvas px-1.5 py-0.5 text-ui-sm font-medium text-info-foreground"
         >
           <AgentSpinningDots
             className={undefined}
