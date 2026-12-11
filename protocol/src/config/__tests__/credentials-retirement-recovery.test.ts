@@ -45,18 +45,19 @@ describe("credentials mutation store", () => {
     next: StoredCredentials,
     replace: boolean,
   ): Promise<void> {
-    expect(await tryReleasedWrite(next, replace)).toBe(true);
+    expect(await tryReleasedWrite(next, replace, 500)).toBe(true);
   }
 
   async function tryReleasedWrite(
     next: StoredCredentials,
     replace: boolean,
+    waitMs: number,
   ): Promise<boolean> {
     const result = await withCredentialsLock(
       {
         lockPath: fixture.lockPath,
         reason: "released writer",
-        waitMs: 500,
+        waitMs,
         pollIntervalMs: 10,
         signal: null,
       },
@@ -187,7 +188,7 @@ describe("credentials mutation store", () => {
         "commit-failed",
       );
       retirementFault.phase = "";
-      await gate.entered;
+      await gate.waitForEntry();
       expect(JSON.parse(readFileSync(fixture.lockPath, "utf8")).reason).toBe(
         "credentials-reserve",
       );
@@ -196,11 +197,12 @@ describe("credentials mutation store", () => {
         await tryReleasedWrite(
           { ...CREDS, token: "blocked-released-writer" },
           true,
+          0,
         ),
       ).toBe(false);
 
-      // Register the production lock-unlink/complete-reserve witness before
-      // releasing the real filler held at its first reserve-piece sync.
+      // Register the production reserve-lock release witness before releasing
+      // the real filler held at its first reserve-piece sync.
       lockReleased = awaitCredentialsLockRelease(
         { lockPath: fixture.lockPath },
         async () => {},
@@ -216,16 +218,14 @@ describe("credentials mutation store", () => {
       );
     } finally {
       retirementFault.phase = "";
+      if (gate.hasEntered() && lockReleased === undefined)
+        lockReleased = awaitCredentialsLockRelease(
+          { lockPath: fixture.lockPath },
+          async () => {},
+        );
+      gate.release();
       gate.clear();
-      if (gate.hasEntered()) {
-        if (lockReleased === undefined)
-          lockReleased = awaitCredentialsLockRelease(
-            { lockPath: fixture.lockPath },
-            async () => {},
-          );
-        gate.release();
-        await lockReleased;
-      }
+      if (lockReleased !== undefined) await lockReleased;
     }
   });
 

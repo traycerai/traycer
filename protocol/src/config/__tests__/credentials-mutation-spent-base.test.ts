@@ -575,22 +575,21 @@ describe("credentials mutation store", () => {
         let storeB: ObservableCredentialsMutationStore | undefined;
         let storeB2: ObservableCredentialsMutationStore | undefined;
         try {
-          const ambiguousPromise = storeA.migrateFirstWrite({
+          const ambiguous = await storeA.migrateFirstWrite({
             candidate: CANDIDATE,
             identity: MIGRATED_IDENTITY,
             expectedFile: null,
             signal: null,
           });
-          await gate.entered;
-          const ambiguous = await ambiguousPromise;
           expect(ambiguous.outcome).toBe("refresh-network");
+          await gate.waitForEntry();
           expect(JSON.parse(readFileSync(lockPath, "utf8")).reason).toBe(
             "credentials-reserve",
           );
 
           writeForeignMarker({ token: CANDIDATE.token, ageMs: 0 });
           const stubB = refreshStub(rotateOk);
-          storeB = makeStore(stubB.fn);
+          storeB = fixture.makeStore(stubB.fn, 0, 15);
           const deferred = await storeB.migrateFirstWrite({
             candidate: CANDIDATE,
             identity: MIGRATED_IDENTITY,
@@ -624,19 +623,20 @@ describe("credentials mutation store", () => {
           expect(stubB2.calls()).toBe(0);
           expect(stubA.calls()).toBe(1);
         } finally {
+          if (gate.hasEntered() && lockReleased === undefined)
+            lockReleased = awaitCredentialsLockRelease(
+              { lockPath },
+              async () => {},
+            );
+          gate.release();
           gate.clear();
-          if (gate.hasEntered()) {
-            if (lockReleased === undefined)
-              lockReleased = awaitCredentialsLockRelease(
-                { lockPath },
-                async () => {},
-              );
-            gate.release();
-            await lockReleased;
+          try {
+            if (lockReleased !== undefined) await lockReleased;
+          } finally {
+            storeA.dispose();
+            storeB?.dispose();
+            storeB2?.dispose();
           }
-          storeA.dispose();
-          storeB?.dispose();
-          storeB2?.dispose();
         }
       });
 
