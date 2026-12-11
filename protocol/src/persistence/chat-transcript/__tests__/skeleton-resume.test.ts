@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { rowSkeletonEntriesForLine } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import {
   rowSkeletonEntrySchema,
+  rowSkeletonEntrySchemaV153,
   type RowSkeletonEntry,
 } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
@@ -15,6 +17,11 @@ import {
   type ChatSkeletonResume,
   type SkeletonResumeSettlement,
 } from "@traycer/protocol/persistence/chat-transcript/skeleton-resume";
+import {
+  finishContentFingerprint,
+  pushContentFingerprint,
+  startContentFingerprint,
+} from "@traycer/protocol/utils/text/digest";
 import {
   tokenUsageSchema,
   type TokenUsage,
@@ -255,6 +262,9 @@ describe("cross-connection digests fail safe", () => {
       bodyDigest: { ...full, bodyDigest: "other" },
       preview: { ...full, preview: undefined },
       sentByAgent: { ...full, sentByAgent: undefined },
+      // `full` has no flag, so this variant ADDS it: the flag is encoded only
+      // when present (see the digest tests below).
+      personReaction: { ...full, personReaction: true },
       usage: { ...full, usage: undefined },
     };
     const usageVariants: {
@@ -273,7 +283,7 @@ describe("cross-connection digests fail safe", () => {
       contextBaselineTokens: { ...usage, contextBaselineTokens: undefined },
       costUsd: { ...usage, costUsd: undefined },
     };
-    expect(Object.keys(rowSkeletonEntrySchema.shape).sort()).toEqual(
+    expect(Object.keys(rowSkeletonEntrySchemaV153.shape).sort()).toEqual(
       Object.keys(entryVariants).sort(),
     );
     expect(Object.keys(tokenUsageSchema.shape).sort()).toEqual(
@@ -288,6 +298,86 @@ describe("cross-connection digests fail safe", () => {
         key,
       ).not.toBe(base);
     }
+  });
+
+  describe("the reaction flag", () => {
+    const row: RowSkeletonEntry = {
+      rowId: "row",
+      createdAt: 1,
+      role: "user",
+      byteLength: 2,
+      bodyDigest: "digest",
+      preview: "👍",
+      sentByAgent: undefined,
+      usage: undefined,
+    };
+
+    /** The digest of one entry as it was encoded before the flag existed. */
+    function digestBeforeTheFlag(entry: RowSkeletonEntry): string {
+      const state = startContentFingerprint();
+      pushContentFingerprint(
+        state,
+        JSON.stringify([
+          entry.rowId,
+          entry.createdAt,
+          entry.role,
+          entry.byteLength,
+          entry.bodyDigest,
+          entry.preview ?? null,
+          entry.sentByAgent ?? null,
+          null,
+        ]),
+      );
+      return finishContentFingerprint(state);
+    }
+
+    it("leaves an entry without the flag digesting exactly as it did before the flag existed", () => {
+      expect(skeletonResumeBlockDigest([row])).toBe(digestBeforeTheFlag(row));
+    });
+
+    it("moves the digest when the flag is present", () => {
+      expect(
+        skeletonResumeBlockDigest([{ ...row, personReaction: true }]),
+      ).not.toBe(skeletonResumeBlockDigest([row]));
+    });
+
+    it("digests an entry the same whether the flag was left out or never set", () => {
+      const parsed = rowSkeletonEntrySchema.parse(
+        JSON.parse(JSON.stringify(row)),
+      );
+      expect(parsed).not.toHaveProperty("personReaction");
+      expect(skeletonResumeBlockDigest([parsed])).toBe(
+        skeletonResumeBlockDigest([row]),
+      );
+    });
+  });
+
+  it("a block holding a reaction row digests, projected for a 1.52 line, as a 1.52 reader digests the entries it received", () => {
+    const held = [
+      ...skeleton(BLOCK - 1),
+      { ...entry(BLOCK - 1, "reaction-row"), personReaction: true as const },
+    ];
+    const projected = rowSkeletonEntriesForLine(held, { major: 1, minor: 52 });
+    // What the 1.52 client holds: the projected frame after the wire and its
+    // frozen entry schema.
+    const reader = projected.map((value) =>
+      rowSkeletonEntrySchema.parse(JSON.parse(JSON.stringify(value))),
+    );
+
+    expect(skeletonResumeBlockDigest(projected)).toBe(
+      skeletonResumeBlockDigest(reader),
+    );
+    // The flag moves the digest, so the unprojected entries would never
+    // match the block that reader claims.
+    expect(skeletonResumeBlockDigest(held)).not.toBe(
+      skeletonResumeBlockDigest(reader),
+    );
+    // At 1.53 the reader holds the flag and the digest agrees with it.
+    expect(
+      skeletonResumeBlockDigest(
+        rowSkeletonEntriesForLine(held, { major: 1, minor: 53 }),
+      ),
+    ).toBe(skeletonResumeBlockDigest(held));
   });
 
   it("a host on another derivation, or another block size, ignores the claim", () => {

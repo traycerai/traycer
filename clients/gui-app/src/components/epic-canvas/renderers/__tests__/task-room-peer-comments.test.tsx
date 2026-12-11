@@ -602,6 +602,7 @@ function FrameRouteSurface(props: {
 }) {
   return (
     <CanvasSelectionProvider
+      draftOwner={FRAME_TILE}
       epicId={EPIC_ID}
       artifactId={FRAME_ARTIFACT_ID}
       artifactTitle="Frame comments"
@@ -687,7 +688,6 @@ describe("framed comments use the published peer", () => {
     });
     handle.store.setState({ installedArm: "lanes" });
     handleHostIds.set(handle, POOL_HOST_ID);
-    vi.spyOn(crypto, "randomUUID").mockReturnValue(FRAME_TILE);
     const onClient = vi.fn();
     useAnchoredDraftStore.getState().setDraft(EPIC_ID, {
       draftId: "frame-draft",
@@ -771,7 +771,6 @@ describe("a framed create settling after a session handover", () => {
   }
 
   function seedDraft(): void {
-    vi.spyOn(crypto, "randomUUID").mockReturnValue(FRAME_TILE);
     useAnchoredDraftStore.getState().setDraft(EPIC_ID, {
       draftId: "handover-frame-draft",
       tileId: FRAME_TILE,
@@ -786,7 +785,6 @@ describe("a framed create settling after a session handover", () => {
   }
 
   function seedElementMarkerDraft(): void {
-    vi.spyOn(crypto, "randomUUID").mockReturnValue(FRAME_TILE);
     const selection: CanvasSelection = {
       ...textSelection(null, { marker: 23, tid: null }),
       artifactId: FRAME_ARTIFACT_ID,

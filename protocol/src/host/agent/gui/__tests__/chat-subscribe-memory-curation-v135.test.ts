@@ -109,8 +109,8 @@ const SURFACES = [
 ] as const;
 
 describe("chat.subscribe@1.35 registration", () => {
-  it("binds chatSubscribeV135 above the frozen 1.34, under the 1.53 head", () => {
-    expect(line.latestMinor).toBe(53);
+  it("binds chatSubscribeV135 above the frozen 1.34, under the 1.54 head", () => {
+    expect(line.latestMinor).toBe(54);
     expect(line.versions[40].contract).toBe(chatSubscribeV140);
     expect(line.versions[39].contract).toBe(chatSubscribeV139);
     expect(line.versions[38].contract).toBe(chatSubscribeV138);

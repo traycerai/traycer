@@ -62,6 +62,7 @@ import {
   toolCallBlockSchemaPreRemoteShell,
   toolCallBlockSchemaPreQuotedPerson,
   toolCallBlockSchemaPreRequest,
+  toolCallBlockSchemaPrePersonReaction,
   toolCallBlockSchemaPreSandboxSetupProposal,
   toolCallBlockSchemaPreSandbox,
   toolCallBlockSchemaPreArtifact,
@@ -310,7 +311,17 @@ const openContentBlockSchemaPreQuotedPerson = lazySchema(() =>
     ...openBlockOptionsAfterApproval,
   ]),
 );
-/** Open blocks `chat.subscribe@1.52` ships: no request stamp. */
+/** Open blocks `chat.subscribe@1.52` ships: no reaction stamp, no request stamp. */
+const openContentBlockSchemaPrePersonReaction = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    ...openBlockOptionsBeforeToolCall,
+    toolCallBlockSchemaPrePersonReaction,
+    ...openBlockOptionsBeforeApprovalPreRequest,
+    approvalBlockSchemaPreRequest,
+    ...openBlockOptionsAfterApproval,
+  ]),
+);
+/** Open blocks `chat.subscribe@1.53` ships: the reaction stamp, no request stamp. */
 const openContentBlockSchemaPreRequest = lazySchema(() =>
   z.discriminatedUnion("type", [
     ...openBlockOptionsBeforeToolCall,
@@ -615,7 +626,16 @@ export const openMessageSchemaPreQuotedPerson = lazySchema(() =>
     }),
   ]),
 );
-/** The open rows `chat.subscribe@1.52` ships: no request stamp. */
+/** The open rows `chat.subscribe@1.52` ships: the quoted person message, and no reaction stamp. */
+export const openMessageSchemaPrePersonReaction = lazySchema(() =>
+  z.discriminatedUnion("role", [
+    openUserMessageSchema,
+    openAssistantMessageSchema.extend({
+      blocks: z.array(openContentBlockSchemaPrePersonReaction),
+    }),
+  ]),
+);
+/** The open rows `chat.subscribe@1.53` ships: the reaction stamp, and no request stamp. */
 export const openMessageSchemaPreRequest = lazySchema(() =>
   z.discriminatedUnion("role", [
     openUserMessageSchema,

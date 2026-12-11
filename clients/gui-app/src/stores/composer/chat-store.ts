@@ -148,7 +148,7 @@ export interface FileChangeSegment {
   // Owning subagent block id when this change was made by a subagent (nests
   // under that subagent block). Null for top-level / main-agent changes.
   parentId: string | null;
-  // The permission request this edit became (`chat.subscribe@1.53`), drawn as
+  // The permission request this edit became (`chat.subscribe@1.54`), drawn as
   // the permission card where it sits. `paths` is every path the edit asked
   // for: this row's, then those of the approval's unstamped rows, which fold
   // into it. Absent for every other edit and from an older host.
@@ -233,7 +233,7 @@ export interface ToolSegment {
   feedbackDraft: ToolCallFeedbackDraftStamp | null;
   readonly sandboxSetupProposal?: ToolCallSandboxSetupProposalStamp;
   // The question or secret request this call raised for a person
-  // (`chat.subscribe@1.53`); its `input` or its `secret` is never null here.
+  // (`chat.subscribe@1.54`); its `input` or its `secret` is never null here.
   // Absent for every other call and from an older host.
   readonly request?: ChatRequestStamp;
   // A sandbox the agent created, on the block the host writes for it beside
@@ -412,7 +412,7 @@ export interface ApprovalSegment {
   inputSummary: string | null;
   inputDetail: ToolInputDetail | null;
   decision: ApprovalDecision | null;
-  // The permission request this prompt became (`chat.subscribe@1.53`): drawn
+  // The permission request this prompt became (`chat.subscribe@1.54`): drawn
   // as the permission card where it sits. Absent for every other prompt and
   // from an older host.
   readonly request?: ChatRequestStamp;

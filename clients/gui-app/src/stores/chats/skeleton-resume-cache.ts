@@ -1,4 +1,4 @@
-import { rowSkeletonEntrySchema } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import { rowSkeletonEntrySchemaV153 } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   buildSkeletonResumeOffer,
@@ -206,8 +206,11 @@ export function readSkeletonForResume(
         try {
           const raw: unknown = JSON.parse(stored.entriesJson);
           if (!Array.isArray(raw)) throw new Error("Invalid cache entries");
+          // The newest entry shape, a superset of every line's: the frozen
+          // pre-1.53 entry would strip a cached `personReaction` and make the
+          // rebuilt digests differ from the claim the host already matched.
           const entries: RowSkeletonEntry[] = raw.map((entry) =>
-            rowSkeletonEntrySchema.parse(entry),
+            rowSkeletonEntrySchemaV153.parse(entry),
           );
           const rebuilt = buildSkeletonResumeOffer(entries, entries.length);
           if (

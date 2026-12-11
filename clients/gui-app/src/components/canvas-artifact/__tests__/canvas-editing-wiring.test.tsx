@@ -271,6 +271,7 @@ function mountEditing() {
     <QueryClientProvider client={client}>
       <TooltipProvider>
         <CanvasSelectionProvider
+          draftOwner="wiring-tile"
           epicId="epic-1"
           artifactId={ARTIFACT_ID}
           artifactTitle="Wiring"

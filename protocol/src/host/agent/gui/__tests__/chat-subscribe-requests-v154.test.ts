@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
-  chatSubscribeV152,
   chatSubscribeV153,
+  chatSubscribeV154,
   type ChatRequest,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatRequestStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 
 /**
- * `chat.subscribe@1.53`: requests an agent raises for a person. 1.52 and older
+ * `chat.subscribe@1.54`: requests an agent raises for a person. 1.53 and older
  * bind frozen blocks and frames, so a stamped row parses there with the stamp
  * gone and a request action is refused.
  */
@@ -151,8 +151,8 @@ const decideFrame = {
   note: "Not on main",
 };
 
-describe("chat.subscribe@1.53", () => {
-  it("carries a request from requestOpened to a 1.53 client unchanged", () => {
+describe("chat.subscribe@1.54", () => {
+  it("carries a request from requestOpened to a 1.54 client unchanged", () => {
     const frame = {
       kind: "requestOpened",
       hasBinaryPayload: false,
@@ -160,8 +160,8 @@ describe("chat.subscribe@1.53", () => {
       chatId: "chat-1",
       request: PERMISSION_REQUEST,
     };
-    expect(chatSubscribeV153.serverFrameSchema.parse(frame)).toEqual(frame);
-    expect(chatSubscribeV152.serverFrameSchema.safeParse(frame).success).toBe(
+    expect(chatSubscribeV154.serverFrameSchema.parse(frame)).toEqual(frame);
+    expect(chatSubscribeV153.serverFrameSchema.safeParse(frame).success).toBe(
       false,
     );
   });
@@ -170,14 +170,14 @@ describe("chat.subscribe@1.53", () => {
     ["tool_call", TOOL_CALL_BLOCK],
     ["file_change", FILE_CHANGE_BLOCK],
   ])(
-    "keeps a %s row's request stamp on 1.53 and strips it on 1.52",
+    "keeps a %s row's request stamp on 1.54 and strips it on 1.53",
     (_type, block) => {
       const frame = rangeFrame(block);
       expect(
-        firstBlock(chatSubscribeV153.serverFrameSchema.parse(frame)).request,
+        firstBlock(chatSubscribeV154.serverFrameSchema.parse(frame)).request,
       ).toEqual(STAMP);
       expect(
-        firstBlock(chatSubscribeV152.serverFrameSchema.parse(frame)),
+        firstBlock(chatSubscribeV153.serverFrameSchema.parse(frame)),
       ).not.toHaveProperty("request");
     },
   );
@@ -191,16 +191,16 @@ describe("chat.subscribe@1.53", () => {
     };
     const frame = rangeFrame({ ...TOOL_CALL_BLOCK, request: stamp });
     expect(
-      firstBlock(chatSubscribeV153.serverFrameSchema.parse(frame)).request,
+      firstBlock(chatSubscribeV154.serverFrameSchema.parse(frame)).request,
     ).toEqual(stamp);
   });
 
-  it("accepts a request decision from a 1.53 client and refuses it on 1.52", () => {
-    expect(chatSubscribeV153.clientFrameSchema.parse(decideFrame)).toEqual(
+  it("accepts a request decision from a 1.54 client and refuses it on 1.53", () => {
+    expect(chatSubscribeV154.clientFrameSchema.parse(decideFrame)).toEqual(
       decideFrame,
     );
     expect(
-      chatSubscribeV152.clientFrameSchema.safeParse(decideFrame).success,
+      chatSubscribeV153.clientFrameSchema.safeParse(decideFrame).success,
     ).toBe(false);
   });
 });

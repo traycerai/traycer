@@ -1632,7 +1632,7 @@ export interface ChatSessionState {
   readonly ultracodeProtocolSupported: boolean;
   /**
    * Whether THIS tab's line carries requests an agent raised
-   * (`chat.subscribe@1.53`). `false` until `open` and on any other status: it
+   * (`chat.subscribe@1.54`). `false` until `open` and on any other status: it
    * gates what this client sends (`requestAnswer`, `attention`).
    */
   readonly requestsProtocolSupported: boolean;
@@ -1680,7 +1680,7 @@ export interface ChatSessionState {
   readonly pendingInterviews: ReadonlyArray<ChatPendingInterviewState>;
   /**
    * The chat's open requests, and the settled ones whose answer has not
-   * reached the agent yet (`chat.subscribe@1.53`). Empty on an older line.
+   * reached the agent yet (`chat.subscribe@1.54`). Empty on an older line.
    */
   readonly pendingRequests: ReadonlyArray<ChatRequest>;
   /**
@@ -2525,7 +2525,7 @@ export interface ChatSessionState {
   ) => string | null;
   /**
    * Answers a question an agent raised, or skips it with `null`. One answer
-   * per request; nothing is sent below `chat.subscribe@1.53`.
+   * per request; nothing is sent below `chat.subscribe@1.54`.
    */
   requestAnswer: (
     requestId: string,
@@ -2812,7 +2812,7 @@ export interface ChatSessionStoreHandle {
   /**
    * Whether one surface shows this chat in a visible, focused window. The
    * chat attends while ANY surface does; the host is told on each change and
-   * on each connection (`attention`, never below `chat.subscribe@1.53`).
+   * on each connection (`attention`, never below `chat.subscribe@1.54`).
    */
   readonly setSurfaceAttending: (surfaceId: string, attending: boolean) => void;
   readonly dispose: () => void;

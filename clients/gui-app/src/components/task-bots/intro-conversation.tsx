@@ -1,6 +1,9 @@
 import { use, useMemo, useRef, type ReactNode } from "react";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
-import { COURIER_BOT_OUTLINE } from "@/components/courier/courier-cards";
+import {
+  COURIER_BOT_OUTLINE,
+  CourierBotBubble,
+} from "@/components/courier/courier-cards";
 import { OptionKey } from "@/components/courier/courier-pending-cards";
 import {
   courierClockLabel,
@@ -143,16 +146,20 @@ export function ChatGreetingHeader(props: {
 }
 
 /**
- * The kept greeting, in the column the transcript's messages take, under the
- * day and time it was sent, as it stood before the first message. That line
- * stands for the first message's day too, which opens no separator of its own
- * when it falls on the same day.
+ * The kept greeting, under the day and time it was sent, as one of the bot's
+ * bubbles. That line stands for the first message's day too, which opens no
+ * separator of its own when it falls on the same day.
+ *
+ * Its column is a conversation row's (`CourierTimelineRow`): the reading
+ * width caps the content box inside a 1rem gutter, so the bubble starts where
+ * the bot's other bubbles start and takes the same share of the column.
  */
 function ChatGreetingIntro(props: {
   readonly script: IntroScript;
   readonly at: number;
 }): ReactNode {
   const readingWidth = useReadingWidthStyle();
+  const now = useSampledNow();
   return (
     <div
       data-testid="chat-greeting-intro"
@@ -162,7 +169,12 @@ function ChatGreetingIntro(props: {
       )}
       style={{ maxWidth: readingWidth.maxWidth }}
     >
-      <IntroGreeting at={props.at} script={props.script} />
+      <span className="self-center text-ui-xs text-muted-foreground tabular-nums">
+        {greetedAtLabel(props.at, now)}
+      </span>
+      <CourierBotBubble focusable={false}>
+        <IntroGreetingText script={props.script} />
+      </CourierBotBubble>
     </div>
   );
 }
@@ -207,9 +219,6 @@ function greetedAtLabel(at: number, now: number): string {
 }
 
 function IntroBubble(props: { readonly script: IntroScript }): ReactNode {
-  const profile = useAuthStore((state) => state.profile);
-  const name = profile === null ? null : readFirstName(profile.userName);
-  const hello = name === null ? "Hey," : `Hey ${name},`;
   return (
     // The bot's bubble, as wide as the column the choices and the message box
     // share rather than a reply's share of it.
@@ -219,10 +228,19 @@ function IntroBubble(props: { readonly script: IntroScript }): ReactNode {
         COURIER_BOT_OUTLINE,
       )}
     >
-      <p className="m-0 text-ui leading-normal text-foreground">
-        {`${hello} ${props.script.greeting}`}
-      </p>
+      <IntroGreetingText script={props.script} />
     </div>
+  );
+}
+
+function IntroGreetingText(props: { readonly script: IntroScript }): ReactNode {
+  const profile = useAuthStore((state) => state.profile);
+  const name = profile === null ? null : readFirstName(profile.userName);
+  const hello = name === null ? "Hey," : `Hey ${name},`;
+  return (
+    <p className="m-0 text-ui leading-normal text-foreground">
+      {`${hello} ${props.script.greeting}`}
+    </p>
   );
 }
 

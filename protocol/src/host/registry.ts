@@ -46,6 +46,7 @@ import {
   chatSubscribeV151,
   chatSubscribeV152,
   chatSubscribeV153,
+  chatSubscribeV154,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -17243,7 +17244,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: 53,
+      latestMinor: 54,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17483,9 +17484,12 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.52: a tool call's `quotedPersonMessage` and the snapshot's
         // person-write answer with `personWriteChanged` (stripped below).
         52: { contract: chatSubscribeV152 },
-        // @1.53: requests an agent raises for a person (stamp and events
-        // stripped below; an open permission shows as an approval card).
+        // @1.53: a tool call's `personReaction`, the bot's reaction to one of
+        // the person's messages (stripped below).
         53: { contract: chatSubscribeV153 },
+        // @1.54: requests an agent raises for a person (stamp and events
+        // stripped below; an open permission shows as an approval card).
+        54: { contract: chatSubscribeV154 },
       },
     },
   },

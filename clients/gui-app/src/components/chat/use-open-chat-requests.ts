@@ -84,7 +84,7 @@ export function useTranscriptJump(): (
 
 /**
  * This tile's chat's open requests, in the order they opened. Empty on a host
- * below `chat.subscribe@1.53`, which sends none.
+ * below `chat.subscribe@1.54`, which sends none.
  */
 export function useOpenChatRequests(): ReadonlyArray<ChatRequest> {
   const store = useScopedChatSession();

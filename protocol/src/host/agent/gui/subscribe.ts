@@ -132,6 +132,7 @@ import {
   openRuntimeEventSchemaPreRemoteShell,
   openRuntimeEventSchemaPreQuotedPerson,
   openRuntimeEventSchemaPreRequestStamped,
+  openRuntimeEventSchemaPrePersonReaction,
   openRuntimeEventSchemaPreSandboxSetupProposal,
   openRuntimeEventSchemaPreSandbox,
   openRuntimeEventSchemaPreNotApplied,
@@ -165,6 +166,7 @@ import {
   chatAccumulatedChangeChunkSchema,
   chatAccumulatedChangeChunkSchemaPreHtml,
   chatIndexChangeSchema,
+  chatIndexChangeSchemaV153,
   chatLoadRangeRequestSchema,
   chatRangeResponseSchema,
   chatRangeResponseSchemaPreProviderSelection,
@@ -177,6 +179,7 @@ import {
   chatRangeResponseSchemaPreShellHost,
   chatRecordSchema as chatRecordSchemaLive,
   chatSkeletonChunkSchema,
+  chatSkeletonChunkSchemaV153,
   chatTranscriptDerivedSchema,
   chatTranscriptDerivedSchemaPreSetupPlacement,
   chatTranscriptWindowSchema,
@@ -186,6 +189,7 @@ import {
   openChatRangeResponseSchemaPreRemoteShell,
   openChatRangeResponseSchemaPreQuotedPerson,
   openChatRangeResponseSchemaPreRequest,
+  openChatRangeResponseSchemaPrePersonReaction,
   openChatRangeResponseSchemaPreSandboxSetupProposal,
   openChatRangeResponseSchemaPreSandbox,
   openChatRangeResponseSchemaPreFeedbackOrigin,
@@ -205,6 +209,7 @@ import {
   openChatTranscriptWindowSchemaPreRemoteShell,
   openChatTranscriptWindowSchemaPreQuotedPerson,
   openChatTranscriptWindowSchemaPreRequest,
+  openChatTranscriptWindowSchemaPrePersonReaction,
   openChatTranscriptWindowSchemaPreSandboxSetupProposal,
   openChatTranscriptWindowSchemaPreSandbox,
   openChatTranscriptWindowSchemaPreFeedbackOrigin,
@@ -445,7 +450,7 @@ const chatActionSchemaV115ToV152 = lazySchema(() =>
 export const chatActionSchema = lazySchema(() =>
   z.enum([
     ...chatActionSchemaV115ToV152.options,
-    // `1.53`: a person answers or decides a request an agent raised, or ends
+    // `1.54`: a person answers or decides a request an agent raised, or ends
     // the turn so the agent takes an answer now.
     "requestAnswer",
     "requestDecide",
@@ -2116,7 +2121,7 @@ const chatRequestFields = {
 } as const;
 
 /**
- * A request an agent raised for a person (`chat.subscribe@1.53`): a question,
+ * A request an agent raised for a person (`chat.subscribe@1.54`): a question,
  * a permission or a secret. It is open while `settlement` is null. A settled
  * request stays on the stream until its answer reaches the agent, then
  * `requestClosed` removes it; the settled card is drawn from the block's
@@ -6933,6 +6938,21 @@ const chatSubscribeIndexChangedServerFrameSchema = lazySchema(() =>
   }),
 );
 
+/**
+ * The skeleton frames `chat.subscribe@1.53` ships: entries that may carry
+ * `personReaction`. Every older line binds the two frames above, frozen.
+ */
+const chatSubscribeSkeletonChunkServerFrameSchemaV153 = lazySchema(() =>
+  chatSubscribeSkeletonChunkServerFrameSchemaV119.extend({
+    chunk: chatSkeletonChunkSchemaV153,
+  }),
+);
+const chatSubscribeIndexChangedServerFrameSchemaV153 = lazySchema(() =>
+  chatSubscribeIndexChangedServerFrameSchema.extend({
+    changes: z.array(chatIndexChangeSchemaV153),
+  }),
+);
+
 const chatSubscribeRangeServerFrameSchemaPreMessageDelivery = lazySchema(() =>
   z.object({
     kind: z.literal("range"),
@@ -9229,8 +9249,8 @@ const openChatWindowedSnapshotSchemaV146 = lazySchema(() =>
   openChatWindowedSnapshotSchemaPreAccountWait.extend(accountWaitFieldsV146),
 );
 /**
- * `1.53`: the chat's open requests, and the settled ones whose answer has not
- * reached the agent yet. Defaulted: a host below `1.53` has none to send.
+ * `1.54`: the chat's open requests, and the settled ones whose answer has not
+ * reached the agent yet. Defaulted: a host below `1.54` has none to send.
  */
 const pendingRequestsFields = {
   pendingRequests: lazySchema(() => z.array(chatRequestSchema).default([])),
@@ -9374,7 +9394,7 @@ const chatSubscribeCommonServerFrameSchemasOpenHarnessV147 =
     queue: openChatQueueStateSchema,
   });
 /**
- * `1.53`: a request opened, or changed (settled, its responders widened). Each
+ * `1.54`: a request opened, or changed (settled, its responders widened). Each
  * carries the request's whole current state. `requestClosed` removes a settled
  * request once its answer has reached the agent.
  */
@@ -9404,9 +9424,9 @@ const chatSubscribeRequestServerFrameSchemas = [
     }),
   ),
 ] as const;
-// 1.53: the request actions on `actionAck`, the `request.*` events, and the
+// 1.54: the request actions on `actionAck`, the `request.*` events, and the
 // request frames.
-const chatSubscribeCommonServerFrameSchemasOpenHarnessV153 = [
+const chatSubscribeCommonServerFrameSchemasOpenHarnessV154 = [
   ...buildChatSubscribeCommonServerFrameSchemas({
     ...chatSubscribeCommonServerFrameOptionsOpenHarnessV144,
     queue: openChatQueueStateSchema,
@@ -9532,7 +9552,13 @@ function composeOpenChatWindowedServerFrameSchema<
     | typeof chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
   Common extends
     | typeof chatSubscribeCommonServerFrameSchemasOpenHarnessV147
-    | typeof chatSubscribeCommonServerFrameSchemasOpenHarnessV153,
+    | typeof chatSubscribeCommonServerFrameSchemasOpenHarnessV154,
+  SkeletonChunk extends
+    | typeof chatSubscribeSkeletonChunkServerFrameSchemaV119
+    | typeof chatSubscribeSkeletonChunkServerFrameSchemaV153,
+  IndexChanged extends
+    | typeof chatSubscribeIndexChangedServerFrameSchema
+    | typeof chatSubscribeIndexChangedServerFrameSchemaV153,
 >(parts: {
   snapshot: Snapshot;
   turnState: TurnState;
@@ -9540,14 +9566,18 @@ function composeOpenChatWindowedServerFrameSchema<
   runtimeEvent: RuntimeEvent;
   managedCommandsChanged: ManagedCommandsChanged;
   common: Common;
+  /** The skeleton chunk frame: the frozen one through 1.52, 1.53's with `personReaction`. */
+  skeletonChunk: SkeletonChunk;
+  /** The `indexChanged` frame, frozen as {@link SkeletonChunk} is. */
+  indexChanged: IndexChanged;
 }) {
   return z.discriminatedUnion("kind", [
     chatSubscribeWindowedSnapshotServerFrameSchemaOpenHarnessV139.extend({
       snapshot: parts.snapshot,
     }),
-    chatSubscribeSkeletonChunkServerFrameSchemaV119,
+    parts.skeletonChunk,
     chatSubscribeAccumulatedChangesServerFrameSchema,
-    chatSubscribeIndexChangedServerFrameSchema,
+    parts.indexChanged,
     chatSubscribeRangeServerFrameSchemaOpenHarnessV143.extend({
       range: parts.range,
     }),
@@ -9574,6 +9604,8 @@ const openChatSubscribeWindowedServerFrameSchemaV147 = lazySchema(() =>
     managedCommandsChanged:
       chatSubscribeManagedCommandsChangedServerFrameSchema,
     common: chatSubscribeCommonServerFrameSchemasOpenHarnessV147,
+    skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV119,
+    indexChanged: chatSubscribeIndexChangedServerFrameSchema,
   }),
 );
 /**
@@ -9593,6 +9625,8 @@ const openChatSubscribeWindowedServerFrameSchemaV148 = lazySchema(() =>
     managedCommandsChanged:
       chatSubscribeManagedCommandsChangedServerFrameSchema,
     common: chatSubscribeCommonServerFrameSchemasOpenHarnessV147,
+    skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV119,
+    indexChanged: chatSubscribeIndexChangedServerFrameSchema,
   }),
 );
 
@@ -9608,6 +9642,8 @@ const openChatSubscribeWindowedServerFrameSchemaV150 = lazySchema(() =>
     managedCommandsChanged:
       chatSubscribeManagedCommandsChangedServerFrameSchema,
     common: chatSubscribeCommonServerFrameSchemasOpenHarnessV147,
+    skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV119,
+    indexChanged: chatSubscribeIndexChangedServerFrameSchema,
   }),
 );
 
@@ -9629,6 +9665,8 @@ const openChatSubscribeWindowedServerFrameSchemaV151 = lazySchema(() =>
     managedCommandsChanged:
       chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
     common: chatSubscribeCommonServerFrameSchemasOpenHarnessV147,
+    skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV119,
+    indexChanged: chatSubscribeIndexChangedServerFrameSchema,
   }),
 );
 
@@ -9642,6 +9680,31 @@ const openChatSubscribeWindowedServerFrameSchemaV152 = lazySchema(() =>
     ...composeOpenChatWindowedServerFrameSchema({
       snapshot: openChatWindowedSnapshotSchemaV147.extend({
         managedCommands: z.array(chatManagedCommandSchema).default([]),
+        tail: openChatTranscriptWindowSchemaPrePersonReaction,
+        ...personWriteFieldsV152,
+      }),
+      turnState: chatSubscribeTurnStateChangedServerFrameSchemaV146,
+      range: openChatRangeResponseSchemaPrePersonReaction,
+      runtimeEvent: openRuntimeEventSchemaPrePersonReaction,
+      managedCommandsChanged:
+        chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
+      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV147,
+      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV119,
+      indexChanged: chatSubscribeIndexChangedServerFrameSchema,
+    }).options,
+    chatSubscribePersonWriteChangedServerFrameSchema,
+  ]),
+);
+
+/**
+ * The open server frame `chat.subscribe@1.53` ships: 1.52's frames with the
+ * bot's reaction stamp on a tool call (`personReaction`), and no requests.
+ */
+const openChatSubscribeWindowedServerFrameSchemaV153 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...composeOpenChatWindowedServerFrameSchema({
+      snapshot: openChatWindowedSnapshotSchemaV147.extend({
+        managedCommands: z.array(chatManagedCommandSchema).default([]),
         tail: openChatTranscriptWindowSchemaPreRequest,
         ...personWriteFieldsV152,
       }),
@@ -9651,17 +9714,19 @@ const openChatSubscribeWindowedServerFrameSchemaV152 = lazySchema(() =>
       managedCommandsChanged:
         chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
       common: chatSubscribeCommonServerFrameSchemasOpenHarnessV147,
+      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
+      indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
     }).options,
     chatSubscribePersonWriteChangedServerFrameSchema,
   ]),
 );
 
 /**
- * The open server frame `chat.subscribe@1.53` ships: 1.52's frames with the
+ * The open server frame `chat.subscribe@1.54` ships: 1.53's frames with the
  * pending requests on the snapshot, the request stamp on rows, the `request.*`
  * events and the request frames.
  */
-const openChatSubscribeWindowedServerFrameSchemaV153 = lazySchema(() =>
+const openChatSubscribeWindowedServerFrameSchemaV154 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...composeOpenChatWindowedServerFrameSchema({
       snapshot: openChatWindowedSnapshotSchemaV147.extend({
@@ -9675,7 +9740,9 @@ const openChatSubscribeWindowedServerFrameSchemaV153 = lazySchema(() =>
       runtimeEvent: openRuntimeEventSchema,
       managedCommandsChanged:
         chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
-      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV153,
+      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV154,
+      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
+      indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
     }).options,
     chatSubscribePersonWriteChangedServerFrameSchema,
   ]),
@@ -9693,7 +9760,9 @@ export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
       runtimeEvent: openRuntimeEventSchema,
       managedCommandsChanged:
         chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
-      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV153,
+      common: chatSubscribeCommonServerFrameSchemasOpenHarnessV154,
+      skeletonChunk: chatSubscribeSkeletonChunkServerFrameSchemaV153,
+      indexChanged: chatSubscribeIndexChangedServerFrameSchemaV153,
     }).options,
     chatSubscribePersonWriteChangedServerFrameSchema,
   ]),
@@ -9859,7 +9928,7 @@ const chatSubscribeWindowedClientFrameSchemaV147 = lazySchema(() =>
 );
 
 /**
- * `1.53`: a person settles a request an agent raised. `answers` null skips a
+ * `1.54`: a person settles a request an agent raised. `answers` null skips a
  * question. The host checks who may act against the request's `responders`.
  */
 const requestAnswerClientFrameSchema = lazySchema(() =>
@@ -9906,7 +9975,7 @@ const requestInterruptNowClientFrameSchema = lazySchema(() =>
  * change. While a client who may act attends, a host pushes no notice of a
  * request it is shown, and keeps a permission prompt Auto's judge escalated
  * as a blocking card for a short while before it becomes a request. A client
- * below `1.53` cannot say so, and counts as attending a permission prompt
+ * below `1.54` cannot say so, and counts as attending a permission prompt
  * while it is subscribed. Not an action: no ack.
  */
 const attentionClientFrameSchema = lazySchema(() =>
@@ -9917,7 +9986,7 @@ const attentionClientFrameSchema = lazySchema(() =>
     attending: z.boolean(),
   }),
 );
-const chatSubscribeClientFrameSchemaOptionsV153 = [
+const chatSubscribeClientFrameSchemaOptionsV154 = [
   ...chatSubscribeClientFrameSchemaOptionsV147,
   requestAnswerClientFrameSchema,
   requestDecideClientFrameSchema,
@@ -9927,11 +9996,11 @@ const chatSubscribeClientFrameSchemaOptionsV153 = [
 ] as const;
 
 export const chatSubscribeClientFrameSchema = lazySchema(() =>
-  z.discriminatedUnion("kind", chatSubscribeClientFrameSchemaOptionsV153),
+  z.discriminatedUnion("kind", chatSubscribeClientFrameSchemaOptionsV154),
 );
 export const chatSubscribeWindowedClientFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    ...chatSubscribeClientFrameSchemaOptionsV153,
+    ...chatSubscribeClientFrameSchemaOptionsV154,
     loadRangeClientFrameSchema,
     resnapshotClientFrameSchema,
   ]),
@@ -10135,29 +10204,49 @@ export const chatSubscribeV152 = defineStreamRpcContract({
 });
 
 /**
- * 1.53: requests an agent raises for a person. The snapshot carries
- * `pendingRequests`; `requestOpened`, `requestChanged` and `requestClosed`
- * keep it current; rows carry the request stamp on `tool_call`, `approval`
- * and `file_change` blocks, and the running turn's `blockDelta` carries it as
- * `request.stamped`; the events carry the `request.*` types. A client settles
- * a request with `requestAnswer`, `requestDecide` or `requestProvideSecret`,
- * asks for `requestInterruptNow`, and says whether it is looking at the chat
- * with `attention`. The open request is 1.49's.
+ * 1.53: the bot's reaction to one of the person's messages, a tool call's
+ * `personReaction`, on rows in snapshots, tails and ranges and on
+ * `tool_call.completed`. Optional and reader-only. The open request and the
+ * client frames are 1.52's: the person's own reaction is an ordinary send
+ * whose content is one `personReaction` node (`host/courier/person-reaction.ts`).
  *
- * `1.52` and every older line bind the frozen blocks, events and action set.
- * The host strips the stamp and drops the events below 1.53
- * (`CHAT_SUBSCRIBE_REQUEST_MINOR`), and shows such a peer an open permission
- * request as an ordinary approval card.
+ * `1.52` and every older line bind the frozen tool block and completed event;
+ * the host strips the key below 1.53
+ * (`CHAT_SUBSCRIBE_PERSON_REACTION_MINOR`), and a client reading an older host
+ * simply never sees it.
  */
 export const chatSubscribeV153 = defineStreamRpcContract({
   method: "chat.subscribe",
   schemaVersion: { major: 1, minor: 53 } as const,
   openRequestSchema: chatSubscribeV152.openRequestSchema,
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV153,
+  clientFrameSchema: chatSubscribeV152.clientFrameSchema,
+});
+
+/**
+ * 1.54: requests an agent raises for a person. The snapshot carries
+ * `pendingRequests`; `requestOpened`, `requestChanged` and `requestClosed`
+ * keep it current; rows carry the request stamp on `tool_call`, `approval`
+ * and `file_change` blocks, and the running turn's `blockDelta` carries it as
+ * `request.stamped`; the events carry the `request.*` types. A client settles
+ * a request with `requestAnswer`, `requestDecide` or `requestProvideSecret`,
+ * asks for `requestInterruptNow`, and says whether it is looking at the chat
+ * with `attention`. The open request is 1.49's; the rest is 1.53's.
+ *
+ * `1.53` and every older line bind the frozen blocks, events and action set.
+ * The host strips the stamp and drops the events below 1.54
+ * (`CHAT_SUBSCRIBE_REQUEST_MINOR`), and shows such a peer an open permission
+ * request as an ordinary approval card.
+ */
+export const chatSubscribeV154 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: 54 } as const,
+  openRequestSchema: chatSubscribeV153.openRequestSchema,
+  serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV154,
   clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
 });
 
-// The closed live common frames: the 1.53 action set and the request frames.
+// The closed live common frames: the 1.54 action set and the request frames.
 const chatSubscribeCommonServerFrameSchemasLive = [
   ...buildChatSubscribeCommonServerFrameSchemas({
     message: userMessageSchema,

@@ -58,7 +58,7 @@ export const CHAT_EVENT_TYPES = [
   "setup.failed",
   "setup.cancelled",
   "worktree.missing",
-  // A request an agent raised for a person (`chat.subscribe@1.53`): opened,
+  // A request an agent raised for a person (`chat.subscribe@1.54`): opened,
   // settled (withdrawn included), and the end of the one-time pass an
   // approval minted, whether it was used or ran out unused.
   "request.opened",
