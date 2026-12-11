@@ -216,6 +216,7 @@ function loadApplyItemSize(source: string): {
     const flushItemSizeUpdates = () => {};
     const resolveContainerItemMetadata = () => undefined;
     const peek$ = (ctx, field) => ctx.signals.get(field);
+    ${moduleVar(source, "CROSS_WIDTH_CHANGE_PX")}
     ${body}
     ${coordinator}
     return { apply: applyItemSize, measure: measureContainersInLayoutEffect, observe: processContainerLayout };
@@ -280,6 +281,7 @@ function loadMeasureForReaderAnchor(
     const updateOtherAxisSizeIfNeeded = () => {};
     const roundSize = (size) => size;
     const checkAllSizesKnown = () => true;
+    ${moduleVar(source, "CROSS_WIDTH_CHANGE_PX")}
     ${bodies.join("\n")}
     applyItemSize;`,
     { Set, Map },
@@ -317,6 +319,7 @@ function loadPrepareEdgePass(source: string): {
     const peek$ = (ctx, signal) => signal === "readyToRender" ? true : undefined;
     const requestAdjust = (ctx, value) => adjustments.push(value);
     const requestEdgeAnchorRetake = () => {};
+    ${moduleVar(source, "CROSS_WIDTH_CHANGE_PX")}
     ${stale}
     ${body}
     return prepareMVCP;
@@ -836,6 +839,13 @@ function lockList(): { ctx: { state: LockState }; state: LockState } {
     edgeAnchor: undefined,
   };
   return { ctx: { state }, state };
+}
+
+/** A module-level `var` the lifted functions read, declared as the bundle
+ *  declares it; empty for a bundle without it. */
+function moduleVar(source: string, name: string): string {
+  const match = new RegExp(`\\nvar ${name} = [^;\\n]+;`).exec(source);
+  return match === null ? "" : match[0];
 }
 
 function sliceFunction(source: string, name: string): string {
