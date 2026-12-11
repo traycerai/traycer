@@ -1,4 +1,7 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
+import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { closeTaskTile } from "@/lib/bots-in-tasks/open-task-pane";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
@@ -6,7 +9,15 @@ import {
   TEST_HOST_ID,
   paneLayout,
 } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
-import { openBotTab } from "../task-panel-open";
+import { openBotTab, showTaskPanel } from "../task-panel-open";
+
+const viewport = vi.hoisted(() => ({ mobile: false }));
+
+vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>();
+  return { ...actual, isMobileViewport: () => viewport.mobile };
+});
 import type { TaskChatRow } from "../task-bots-model";
 
 const TASK_ID = "task-1";
@@ -56,7 +67,14 @@ function canvasOf(tabId: string) {
 }
 
 beforeEach(() => {
+  viewport.mobile = false;
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
+  useMobileTaskPanelStore.setState({ openTabId: null });
+  useLeftPanelStore.setState({
+    activePanelIdByTabId: {},
+    mainCollapsedByTabId: {},
+  });
 });
 
 describe("openBotTab", () => {
@@ -111,5 +129,52 @@ describe("openBotTab", () => {
     expect(paneLayout(canvasOf(tabId))).toEqual([
       { role: "threads", tabs: [THREAD.id] },
     ]);
+  });
+});
+
+describe("showTaskPanel", () => {
+  it("on the desktop opens the rail panel that shows the view, and no drawer", () => {
+    const tabId = openTaskTab();
+    useLeftPanelStore.getState().setMainCollapsed(tabId, true);
+
+    showTaskPanel(TASK_ID, "changes", null);
+
+    expect(useLeftPanelStore.getState().activePanelIdByTabId[tabId]).toBe(
+      "git-diff",
+    );
+    expect(useLeftPanelStore.getState().isMainCollapsed(tabId)).toBe(false);
+    expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
+  });
+
+  it("on the desktop sets the Threads filter it was given", () => {
+    const tabId = openTaskTab();
+
+    showTaskPanel(TASK_ID, "threads", "all");
+
+    expect(useTaskPanelStore.getState().threadFilterByTabId[tabId]).toBe("all");
+    expect(useLeftPanelStore.getState().activePanelIdByTabId[tabId]).toBe(
+      "threads",
+    );
+  });
+
+  it("on the phone shows the view and opens the drawer", () => {
+    viewport.mobile = true;
+    const tabId = openTaskTab();
+    useLeftPanelStore.getState().setMainCollapsed(tabId, true);
+
+    showTaskPanel(TASK_ID, "skills", null);
+
+    expect(useTaskPanelStore.getState().viewByTabId[tabId]).toBe("skills");
+    expect(useLeftPanelStore.getState().isMainCollapsed(tabId)).toBe(false);
+    expect(useMobileTaskPanelStore.getState().openTabId).toBe(tabId);
+  });
+
+  it("keeps the request for a task with no tab yet", () => {
+    showTaskPanel(TASK_ID, "bots", "all");
+
+    expect(useTaskPanelStore.getState().pendingViewByEpicId[TASK_ID]).toEqual({
+      view: "bots",
+      threadFilter: "all",
+    });
   });
 });

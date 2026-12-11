@@ -96,6 +96,8 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
+import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
@@ -4045,6 +4047,60 @@ describe("<SideTabStrip />", () => {
       for (const rail of screen.getAllByRole("tab")) {
         expect(descriptionOf("tab", rail)).toBe("");
       }
+    });
+  });
+
+  describe("the task list's panel toggle", () => {
+    afterEach(() => {
+      drawer.value = false;
+      useMobileTaskPanelStore.setState({ openTabId: null });
+      useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
+    });
+
+    /** The task whose row is selected, with its column open on Artifacts. */
+    function selectAlphaWithArtifactsOpen(): void {
+      openEpicTabs(["Alpha", "Beta"]);
+      useEpicCanvasStore.setState({ activeTabId: "e-alpha" });
+      useLeftPanelStore
+        .getState()
+        .setActivePanelIdAndExpand("e-alpha", "artifacts");
+    }
+
+    function panelToggle(): HTMLElement {
+      // Only the selected row carries it.
+      return screen.getByTestId("task-row-panel-toggle");
+    }
+
+    it("on the desktop only collapses and expands the column, keeping the panel the person had open", async () => {
+      selectAlphaWithArtifactsOpen();
+      await renderStrip("/elsewhere", LEFT_STRIP);
+
+      fireEvent.click(panelToggle());
+      expect(useLeftPanelStore.getState().isMainCollapsed("e-alpha")).toBe(
+        true,
+      );
+      fireEvent.click(panelToggle());
+
+      expect(useLeftPanelStore.getState().isMainCollapsed("e-alpha")).toBe(
+        false,
+      );
+      expect(useLeftPanelStore.getState().activePanelIdByTabId["e-alpha"]).toBe(
+        "artifacts",
+      );
+      expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
+    });
+
+    it("in the phone's drawer opens the task on its bots instead of toggling", async () => {
+      drawer.value = true;
+      selectAlphaWithArtifactsOpen();
+      await renderStrip("/elsewhere", LEFT_STRIP);
+
+      fireEvent.click(panelToggle());
+
+      expect(useTaskPanelStore.getState().viewByTabId["e-alpha"]).toBe("bots");
+      expect(useLeftPanelStore.getState().isMainCollapsed("e-alpha")).toBe(
+        false,
+      );
     });
   });
 
