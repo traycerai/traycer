@@ -134,8 +134,36 @@ describe("main owns retirement: switch and cleanup", () => {
         await vi.waitFor(() => {
           expect(pair.session.get().token).toBe("account-b-token");
           expect(shared.browserPrincipal(pair.session)).toBe("user-2");
+          expect(shared.windowFace(pair.first).userId).toBe("user-2");
+          expect(shared.windowFace(pair.second).userId).toBe("user-2");
+          expect(pair.first.service.getCurrentSessionSnapshot()).toMatchObject({
+            status: "signed-in",
+            token: "account-b-token",
+          });
+          expect(pair.second.service.getCurrentSessionSnapshot()).toMatchObject(
+            {
+              status: "signed-in",
+              token: "account-b-token",
+            },
+          );
         });
         await shared.signInAs(pair.first, pair.host, "account-a3-token");
+        await vi.waitFor(() => {
+          expect(pair.session.get().token).toBe("account-a3-token");
+          expect(shared.browserPrincipal(pair.session)).toBe("user-1");
+          expect(shared.windowFace(pair.first).userId).toBe("user-1");
+          expect(shared.windowFace(pair.second).userId).toBe("user-1");
+          expect(pair.first.service.getCurrentSessionSnapshot()).toMatchObject({
+            status: "signed-in",
+            token: "account-a3-token",
+          });
+          expect(pair.second.service.getCurrentSessionSnapshot()).toMatchObject(
+            {
+              status: "signed-in",
+              token: "account-a3-token",
+            },
+          );
+        });
 
         expect(await shared.presentRoutes(pair.main, "user-1")).toEqual([
           shared.STAGING,

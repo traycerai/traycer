@@ -35,6 +35,8 @@ vi.mock("@/hooks/epic/use-task-hosts-query", () => ({
   },
 }));
 
+import { SharedTaskHostsContext } from "@/hooks/epic/task-shared-reads-context";
+import type { ReactNode } from "react";
 import { useTaskHostsView } from "@/hooks/epic/use-task-hosts-view";
 
 const EPIC_ID = "epic-1";
@@ -125,11 +127,11 @@ describe("useTaskHostsView", () => {
     expect(result.current).toEqual({ kind: "none" });
   });
 
-  it("is none when the list is empty", () => {
+  it("marks a successful empty list as resolved", () => {
     mocks.taskHosts = answered([]);
     const { result } = renderHook(() => useTaskHostsView(EPIC_ID));
 
-    expect(result.current).toEqual({ kind: "none" });
+    expect(result.current).toEqual({ kind: "none", resolved: true });
   });
 
   it("is none while the query is pending", () => {
@@ -155,6 +157,16 @@ describe("useTaskHostsView without cloud authorization", () => {
     expect(result.current).toEqual({ kind: "none" });
   });
 
+  it("does not expose a cached empty verdict while authorization is withheld", () => {
+    mocks.cloudAuthorized = false;
+    mocks.taskHosts = answered([]);
+    const { result, rerender } = renderHook(() => useTaskHostsView(EPIC_ID));
+    expect(result.current).toEqual({ kind: "none" });
+    mocks.cloudAuthorized = true;
+    rerender();
+    expect(result.current).toEqual({ kind: "none", resolved: true });
+  });
+
   it("withholds a failure too: none, not an error to retry", () => {
     mocks.cloudAuthorized = false;
     mocks.taskHosts = failedWithoutData("E_HOST_TIMEOUT");
@@ -177,25 +189,101 @@ describe("useTaskHostsView without cloud authorization", () => {
 });
 
 describe("useTaskHostsView when a refetch fails over data", () => {
-  it("keeps the hosts shown after a failed refetch", () => {
+  it("keeps the hosts marked stale after a failed refetch", () => {
     mocks.taskHosts = failedOverData("E_HOST_TIMEOUT", HOSTS);
     const { result } = renderHook(() => useTaskHostsView(EPIC_ID));
 
-    expect(result.current).toEqual({ kind: "hosts", hosts: HOSTS });
+    expect(result.current).toEqual({
+      kind: "hosts",
+      hosts: HOSTS,
+      stale: true,
+    });
   });
 
-  it("keeps the hosts when the refusal is E_HOST_UNSUPPORTED too: the data wins", () => {
+  it.each(["FORBIDDEN", "UNAUTHORIZED"])(
+    "withholds retained hosts after an explicit %s refusal",
+    (code) => {
+      mocks.taskHosts = answered(HOSTS);
+      const { result, rerender } = renderHook(() => useTaskHostsView(EPIC_ID));
+      expect(result.current).toEqual({ kind: "hosts", hosts: HOSTS });
+      mocks.taskHosts = failedOverData(code, HOSTS);
+      rerender();
+      expect(result.current.kind).toBe("error");
+      expect(result.current).not.toHaveProperty("hosts");
+    },
+  );
+
+  it("honors a held refusal rather than exposing cached query data", () => {
+    mocks.taskHosts = failedOverData("FORBIDDEN", HOSTS);
+    const wrapper = (props: { readonly children: ReactNode }): ReactNode => (
+      <SharedTaskHostsContext
+        value={{
+          epicId: EPIC_ID,
+          view: {
+            kind: "error",
+            retry: () => {
+              void mocks.refetch();
+            },
+          },
+        }}
+      >
+        {props.children}
+      </SharedTaskHostsContext>
+    );
+    const { result } = renderHook(() => useTaskHostsView(EPIC_ID), { wrapper });
+    expect(result.current.kind).toBe("error");
+    expect(result.current).not.toHaveProperty("hosts");
+    expect(mocks.calls.at(-1)?.client).toBeNull();
+  });
+
+  it("keeps retained hosts marked stale when the method is unsupported", () => {
     mocks.taskHosts = failedOverData("E_HOST_UNSUPPORTED", HOSTS);
     const { result } = renderHook(() => useTaskHostsView(EPIC_ID));
 
-    expect(result.current).toEqual({ kind: "hosts", hosts: HOSTS });
+    expect(result.current).toEqual({
+      kind: "hosts",
+      hosts: HOSTS,
+      stale: true,
+    });
   });
 
-  it("is none when the data it kept is an empty list", () => {
-    mocks.taskHosts = failedOverData("E_HOST_TIMEOUT", []);
-    const { result } = renderHook(() => useTaskHostsView(EPIC_ID));
+  it.each(["E_HOST_TIMEOUT", "E_HOST_UNSUPPORTED"])(
+    "withholds retained empty membership after %s until a successful response",
+    (code) => {
+      mocks.taskHosts = answered([]);
+      const { result, rerender } = renderHook(() => useTaskHostsView(EPIC_ID));
+      expect(result.current).toEqual({ kind: "none", resolved: true });
+      mocks.taskHosts = failedOverData(code, []);
+      rerender();
+      expect(result.current).toEqual({ kind: "none" });
+      mocks.taskHosts = answered([]);
+      rerender();
+      expect(result.current).toEqual({ kind: "none", resolved: true });
+    },
+  );
 
+  it("propagates unresolved retained empty membership and recovery through a held view", () => {
+    mocks.taskHosts = answered([]);
+    function HeldWrapper(props: { readonly children: ReactNode }): ReactNode {
+      const view = useTaskHostsView(EPIC_ID);
+      return (
+        <SharedTaskHostsContext value={{ epicId: EPIC_ID, view }}>
+          {props.children}
+        </SharedTaskHostsContext>
+      );
+    }
+    const { result, rerender } = renderHook(() => useTaskHostsView(EPIC_ID), {
+      wrapper: HeldWrapper,
+    });
+    expect(result.current).toEqual({ kind: "none", resolved: true });
+    expect(mocks.calls.at(-1)?.client).toBeNull();
+    mocks.taskHosts = failedOverData("E_HOST_TIMEOUT", []);
+    rerender();
     expect(result.current).toEqual({ kind: "none" });
+    expect(mocks.calls.at(-1)?.client).toBeNull();
+    mocks.taskHosts = answered([]);
+    rerender();
+    expect(result.current).toEqual({ kind: "none", resolved: true });
   });
 });
 

@@ -10,11 +10,7 @@ import { isServiceMutationAuthorityError } from "../mutation-authority";
 import { unescapeXml } from "../escape-xml";
 import { windowsTaskName, type ServiceLabel } from "../label";
 import { taskDefinitionWithoutComments } from "./windows-task-definition";
-import type {
-  EndedStdinRunOptions,
-  RunOptions,
-  RunResult,
-} from "../process-runner";
+import type { RunOptions, RunResult } from "../process-runner";
 import {
   WINDOWS_TASK_CREATE_BUDGET_MS,
   WINDOWS_TASK_OWNERSHIP_READ_BOUND_MS,
@@ -163,12 +159,27 @@ export interface WindowsMoveTaskTarget {
   >;
 }
 
-type WindowsTaskTarget = ServiceLabel | WindowsMoveTaskTarget;
+export interface WindowsHandoffTaskTarget {
+  readonly handoffId: string;
+  readonly recognizesAction: NonNullable<
+    WindowsTaskOwnershipDeps["recognizesAction"]
+  >;
+}
+
+type WindowsTaskTarget =
+  | ServiceLabel
+  | WindowsMoveTaskTarget
+  | WindowsHandoffTaskTarget;
 
 function taskNameOf(target: WindowsTaskTarget): string {
+  if ("handoffId" in target) return windowsHandoffTaskName(target.handoffId);
   return "migrationId" in target
     ? `\\Traycer\\Move-${target.migrationId}`
     : windowsTaskName(target);
+}
+
+export function windowsHandoffTaskName(id: string): string {
+  return `\\Traycer\\Handoff-${id}`;
 }
 
 function readTargetOwnership(
@@ -176,7 +187,7 @@ function readTargetOwnership(
   deps: WindowsTaskOwnershipDeps,
 ): Promise<WindowsTaskOwnership> {
   const name = taskNameOf(target);
-  return "migrationId" in target
+  return "recognizesAction" in target
     ? readTaskOwnership(
         name,
         { ...deps, recognizesAction: target.recognizesAction },
@@ -332,6 +343,29 @@ export function taskUsesInteractiveLogon(xml: string): boolean {
     !taskUsesUnattendedRegistration(xml) &&
     /<LogonType>\s*InteractiveToken\s*<\/LogonType>/u.test(principal)
   );
+}
+
+export function windowsAuxiliaryTaskPrincipal(xml: string): {
+  readonly userId: string;
+  readonly startsAtBoot: boolean;
+  readonly runLevel: "HighestAvailable" | "LeastPrivilege";
+} | null {
+  const definition = taskDefinitionWithoutComments(xml) ?? "";
+  const userId = parseTaskPrincipalUserId(xml);
+  const startsAtBoot =
+    /<BootTrigger(?=[\s>])/u.test(definition) &&
+    /<LogonType>\s*S4U\s*<\/LogonType>/u.test(definition);
+  const startsAtLogon =
+    /<LogonTrigger(?=[\s>])/u.test(definition) &&
+    taskUsesInteractiveLogon(definition);
+  if (userId === null || (!startsAtBoot && !startsAtLogon)) return null;
+  return {
+    userId,
+    startsAtBoot,
+    runLevel: /<RunLevel>\s*HighestAvailable\s*<\/RunLevel>/u.test(definition)
+      ? "HighestAvailable"
+      : "LeastPrivilege",
+  };
 }
 
 /**
@@ -638,17 +672,18 @@ export type WindowsTaskRunGate =
  * with other unconfirmed ownership evidence can start.
  */
 export async function gateWindowsTaskRun(
-  label: ServiceLabel,
+  label: WindowsTaskTarget,
   deps: WindowsTaskOwnershipDeps,
 ): Promise<WindowsTaskRunGate> {
-  const taskName = windowsTaskName(label);
-  const ownership = await readWindowsTaskOwnership(taskName, deps);
+  const taskName = taskNameOf(label);
+  const ownership = await readTargetOwnership(label, deps);
   const exec: WindowsTaskRunExecutor = (run, options) =>
     run("schtasks", ["/Run", "/TN", taskName], options);
   if (ownership.kind !== "not-owned") {
     return { kind: "permitted", task: ownership, exec };
   }
   if (
+    "recognizesAction" in label ||
     ownership.reason === "other-owner" ||
     ownership.probe === "unrecognized-action"
   ) {
@@ -718,7 +753,7 @@ function logNotOwnedVerdict(
   decision: string,
 ): void {
   // A move must not write a CLI log to the folder it is moving or keeping as a backup.
-  if ("migrationId" in label) return;
+  if ("recognizesAction" in label) return;
   const taskName = taskNameOf(label);
   const logger = createCliLogger(label.environment);
   logger.info(decision, {
@@ -821,16 +856,11 @@ async function createGatedTask(
       );
       return confirmed;
     }
-    const createOnlyIfAbsent: EndedStdinRunOptions = {
-      ...options,
-      endStdin: true,
-    };
     try {
-      await run(
-        "schtasks",
-        ["/Create", "/TN", taskName, "/XML", xmlPath],
-        createOnlyIfAbsent,
-      );
+      await run("schtasks", ["/Create", "/TN", taskName, "/XML", xmlPath], {
+        ...options,
+        stdin: "",
+      });
       return confirmed;
     } catch (cause) {
       if (isServiceMutationAuthorityError(cause)) throw cause;
