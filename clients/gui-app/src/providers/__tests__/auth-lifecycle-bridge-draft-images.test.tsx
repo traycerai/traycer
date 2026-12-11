@@ -6,9 +6,10 @@ import {
   installDesktopDraftImages,
 } from "@/lib/composer/__tests__/fake-draft-images-main";
 import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
+import type { ImageBytesResult } from "@/lib/attachments/image-blob-cache";
 
 describe("<EpicSessionLifecycleBridge /> and desktop draft images", () => {
-  it("keeps every draft image in main through a sign-out, and a draft naming one still reads it", async () => {
+  it("keeps a draft image in main through named sign-out, and the draft still reads it", async () => {
     const main = fakeDraftImagesMain();
     installDesktopDraftImages(main);
     const preferencesMain = await DesktopStateTestMain.create();
@@ -16,6 +17,9 @@ describe("<EpicSessionLifecycleBridge /> and desktop draft images", () => {
     vi.resetModules();
     const preferences = await import("@/lib/persist/preference-storage");
     await preferences.openDesktopPreferences(preferencesMain.bridge);
+    const { imageBlobCache } =
+      await import("@/lib/attachments/image-blob-cache");
+    onTestFinished(() => imageBlobCache.clear());
     const { EpicSessionLifecycleBridge } =
       await import("@/providers/auth-lifecycle-bridge");
     const { useAuthStore } = await import("@/stores/auth/auth-store");
@@ -35,13 +39,32 @@ describe("<EpicSessionLifecycleBridge /> and desktop draft images", () => {
       </EpicSessionLifecycleBridge>,
     );
 
-    act(() => {
-      useAuthStore.setState({
-        status: "signed-out",
-        profile: null,
-        contextMetadata: null,
-      });
-    });
+    const lease = imageBlobCache.acquire(
+      hash,
+      "image/png",
+      {
+        scopeKey: '["chat-attachment","host-1","epic-1","chat-1"]',
+        fetch: (_subject, signal) =>
+          new Promise<ImageBytesResult>((_resolve, reject) => {
+            signal.addEventListener(
+              "abort",
+              () => reject(new Error("aborted")),
+              { once: true },
+            );
+          }),
+      },
+      "grace",
+    );
+    lease.release();
+    expect(imageBlobCache.size()).toBe(1);
+    const cacheEvicted = lease.promise.then(
+      () => "resolved",
+      () => "aborted",
+    );
+
+    act(() => useAuthStore.getState().setSignedOut());
+    expect(imageBlobCache.size()).toBe(0);
+    expect(await cacheEvicted).toBe("aborted");
     // What the draft's image fetcher reads once this session's copy is gone.
     store.releaseSession(hash);
 
