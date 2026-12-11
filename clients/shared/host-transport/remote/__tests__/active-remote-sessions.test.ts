@@ -34,6 +34,7 @@ import {
   remoteSessionRefCountForTest,
   resetRemoteSessionReadinessListenersForTest,
   retireAllRemoteSessions,
+  retireRemoteSessionsExcept,
   subscribeRemoteSessionReadiness,
   wakeHeldRemoteSessions,
   type RemoteSessionAcquirePolicy,
@@ -1584,6 +1585,59 @@ describe("auth-recovery policy is part of the session identity", () => {
     expect(builds).toBe(1);
     first.close();
     second.close();
+  });
+});
+
+describe("the sign-out sweeps and a displaced, still-held entry", () => {
+  /** Route A, then route B, then A again: the first A is held but uncached. */
+  function displaceHeldEntry() {
+    const routeA = freshIdentity();
+    const sessions: FakeSession[] = [];
+    const acquire = (identity: RemoteSessionIdentity) =>
+      acquireRemoteSession(identity, ELIGIBLE_POLICY, () => {
+        const session = fakeSession();
+        sessions.push(session);
+        return session;
+      });
+    acquire(routeA);
+    acquire({ ...routeA, relayAttachUrl: `${routeA.relayAttachUrl}-b` });
+    acquire(routeA);
+    const [displaced] = sessions;
+    if (displaced === undefined || sessions.length !== 3) {
+      throw new Error("expected three entries, the first one displaced");
+    }
+    expect(displaced.closeCalls).toBe(0);
+    return { displaced, userId: routeA.userId, hostId: routeA.hostId };
+  }
+
+  it.each([
+    { sweep: "retireAllRemoteSessions", retire: retireAllRemoteSessions },
+    {
+      sweep: "retireRemoteSessionsExcept(null)",
+      retire: () => retireRemoteSessionsExcept(null),
+    },
+  ])("$sweep closes it", ({ retire }) => {
+    const { displaced } = displaceHeldEntry();
+
+    retire();
+
+    expect(displaced.closeCalls).toBe(1);
+  });
+
+  it("keeps it for its own user and closes and names it for any other", () => {
+    retireAllRemoteSessions();
+    const { displaced, userId, hostId } = displaceHeldEntry();
+
+    expect(retireRemoteSessionsExcept(userId)).toEqual([]);
+    expect(displaced.closeCalls).toBe(0);
+
+    // One host id per retired entry: both cached routes and the displaced one.
+    expect(retireRemoteSessionsExcept("user-someone-else")).toEqual([
+      hostId,
+      hostId,
+      hostId,
+    ]);
+    expect(displaced.closeCalls).toBe(1);
   });
 });
 
