@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { open, readFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import {
   bumpMtimeAbove,
   CREDENTIALS_FILE_ATTEMPTS,
+  credentialsWrite,
   errorCode,
   fileMtimeMsOrZero,
   isDiskFullError,
@@ -87,6 +89,17 @@ export type InitGateResult = "ready" | "recovery-deferred" | "unavailable";
 
 // Token-free, but kept owner-only for tidiness alongside the credentials file.
 const SIDECAR_MODE = 0o600;
+
+/** Persist directory entries on POSIX; Windows uses flushed atomic writes. */
+async function syncCredentialsDirectory(path: string): Promise<void> {
+  if (process.platform === "win32") return;
+  const directory = await open(dirname(path), "r");
+  try {
+    await credentialsWrite(() => directory.sync());
+  } finally {
+    await directory.close();
+  }
+}
 
 function isEpoch(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -228,6 +241,7 @@ export async function commitMutation(args: {
   const undoTokenDigest =
     target.kind === "delete" ? target.undoTokenDigest : undefined;
   const undo = undoTokenDigest === undefined ? {} : { undoTokenDigest };
+  const syncSignOut = op === "signOut" && undoTokenDigest === undefined;
   const pending: PendingRecord = {
     op,
     nextEpoch,
@@ -237,11 +251,13 @@ export async function commitMutation(args: {
   };
 
   const prepare = { ...currentState, pending };
-  const removalCommitted = (state: SidecarState): CommitOutcome => ({
-    kind: "committed",
-    state,
-    mtimeMs: null,
-  });
+  const removalCommitted = async (
+    state: SidecarState,
+  ): Promise<CommitOutcome> => {
+    if (syncSignOut)
+      await syncCredentialsDirectory(paths.metaPath).catch(() => {});
+    return { kind: "committed", state, mtimeMs: null };
+  };
   // Once the unlink lands, the durable prepare commits the removal: every
   // writer's recovery completes a pending sign-out and never rolls it back.
   let removed = false;
@@ -250,6 +266,7 @@ export async function commitMutation(args: {
     try {
       // 1. Prepare: record the intent (committed fields unchanged).
       await writeSidecarState(paths.metaPath, prepare);
+      if (syncSignOut) await syncCredentialsDirectory(paths.metaPath);
       // 2. Apply: mutate F.
       if (target.kind === "delete") {
         await deleteCredentialsFile(paths.credentialsPath);
@@ -439,9 +456,14 @@ export async function recoverCredentialsCore(
   core: SidecarReadResult,
 ): Promise<SidecarReadResult> {
   if (core.kind !== "present" || core.state.pending === null) return core;
+  const pending = core.state.pending;
+  const state = await recoverPendingCore({ paths, state: core.state });
+  if (pending.op === "signOut" && pending.undoTokenDigest === undefined) {
+    await syncCredentialsDirectory(paths.metaPath).catch(() => {});
+  }
   return {
     kind: "present",
-    state: await recoverPendingCore({ paths, state: core.state }),
+    state,
   };
 }
 

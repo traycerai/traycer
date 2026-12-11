@@ -1,11 +1,14 @@
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { dirname, join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   readCredentialsFile,
@@ -35,11 +38,54 @@ const markerRenameFault = vi.hoisted(() => ({
   path: "",
   active: false,
 }));
+const signOutSyncProbe = vi.hoisted(() => ({
+  directoryPath: "",
+  sidecarPath: "",
+  credentialsPath: "",
+  failAfterUnlink: false,
+  unlinked: false,
+  events: [] as string[],
+}));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const handle = await actual.open(...args);
+      if (String(args[0]) !== signOutSyncProbe.directoryPath) return handle;
+      const sync = handle.sync.bind(handle);
+      vi.spyOn(handle, "sync").mockImplementation(async () => {
+        const state = JSON.parse(
+          readFileSync(signOutSyncProbe.sidecarPath, "utf8"),
+        ) as {
+          lastMutation: string | null;
+          pending: { op: string } | null;
+        };
+        signOutSyncProbe.events.push(
+          signOutSyncProbe.unlinked
+            ? state.pending === null && state.lastMutation === "signOut"
+              ? "finalized-sync"
+              : "early-post-unlink-sync"
+            : state.pending?.op === "signOut"
+              ? "prepared-sync"
+              : "unprepared-sync",
+        );
+        if (signOutSyncProbe.unlinked && signOutSyncProbe.failAfterUnlink)
+          throw Object.assign(new Error("simulated directory sync failure"), {
+            code: "EIO",
+          });
+        await sync();
+      });
+      return handle;
+    },
+    unlink: vi.fn(async (...args: Parameters<typeof actual.unlink>) => {
+      await actual.unlink(...args);
+      if (String(args[0]) === signOutSyncProbe.credentialsPath) {
+        signOutSyncProbe.events.push("credential-unlink");
+        signOutSyncProbe.unlinked = true;
+      }
+    }),
     rename: vi.fn((...args: Parameters<typeof actual.rename>) => {
       if (
         markerRenameFault.active &&
@@ -70,6 +116,12 @@ describe("credentials mutation store", () => {
     ({ workDir, credentialsPath, metaPath, lockPath } = fixture);
     markerRenameFault.path = "";
     markerRenameFault.active = false;
+    signOutSyncProbe.directoryPath = "";
+    signOutSyncProbe.sidecarPath = "";
+    signOutSyncProbe.credentialsPath = "";
+    signOutSyncProbe.failAfterUnlink = false;
+    signOutSyncProbe.unlinked = false;
+    signOutSyncProbe.events.length = 0;
   });
 
   function makeStoreWaiting(refresh: RefreshFn, lockWaitMs: number) {
@@ -175,10 +227,16 @@ describe("credentials mutation store", () => {
       "ignores a %s leftover journal and orphan stage at startup, sign-in and sign-out",
       async (leftover) => {
         const journalPath = `${credentialsPath}.retirements.json`;
-        const stagePath = `${metaPath}.retirement-orphan`;
-        if (leftover === "malformed") writeFileSync(journalPath, "{");
-        else mkdirSync(journalPath);
-        writeFileSync(stagePath, "partial stage");
+        const stagePath = `${metaPath}.retirement-${randomUUID()}`;
+        const stageContents = "partial stage evidence";
+        const journalContents = "{";
+        if (leftover === "malformed")
+          writeFileSync(journalPath, journalContents);
+        else {
+          mkdirSync(journalPath);
+          writeFileSync(join(journalPath, "preserve.txt"), "journal evidence");
+        }
+        writeFileSync(stagePath, stageContents);
 
         const store = makeStore(refreshStub(rotateOk).fn);
         await expect(
@@ -190,12 +248,49 @@ describe("credentials mutation store", () => {
           }),
         ).resolves.toBe("ready");
         await expect(store.read()).resolves.toBeNull();
+        await seedSignedIn(store);
+        rmSync(credentialsPath);
+        await expect(store.observe(CREDS.token)).resolves.toMatchObject({
+          kind: "absent",
+          file: null,
+          served: null,
+        });
         expect(
           (await store.signIn({ ...CREDS, token: "tok-leftover" }, false, null))
             .outcome,
         ).toBe("applied");
         expect((await store.signOut(null, undefined)).outcome).toBe("deleted");
-        expect(existsSync(stagePath)).toBe(true);
+        expect(readFileSync(stagePath, "utf8")).toBe(stageContents);
+        if (leftover === "malformed") {
+          expect(readFileSync(journalPath, "utf8")).toBe(journalContents);
+        } else {
+          expect(lstatSync(journalPath).isDirectory()).toBe(true);
+          expect(readFileSync(join(journalPath, "preserve.txt"), "utf8")).toBe(
+            "journal evidence",
+          );
+        }
+      },
+    );
+
+    it.skipIf(isWindows)(
+      "syncs the prepared sign-out directory before unlink and tolerates the final sync failing",
+      async () => {
+        const store = makeStore(refreshStub(rotateOk).fn);
+        await seedSignedIn(store);
+        signOutSyncProbe.directoryPath = dirname(metaPath);
+        signOutSyncProbe.sidecarPath = metaPath;
+        signOutSyncProbe.credentialsPath = credentialsPath;
+        signOutSyncProbe.failAfterUnlink = true;
+
+        const result = await store.signOut(null, undefined);
+
+        expect(result.outcome).toBe("deleted");
+        expect(existsSync(credentialsPath)).toBe(false);
+        expect(signOutSyncProbe.events).toEqual([
+          "prepared-sync",
+          "credential-unlink",
+          "finalized-sync",
+        ]);
       },
     );
 

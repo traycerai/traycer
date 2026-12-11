@@ -173,7 +173,6 @@ export interface DesktopStateAccountLoad {
   readonly requestId: string;
   readonly accountId: string;
   readonly landingDraftKeysToPrune?: () => ReadonlySet<string>;
-  readonly legacyEmail?: string | null | undefined;
   readonly importReport: DesktopStateImportReport;
   /** As the request's: the old email-named buckets, left in place. */
   readonly emailImport: DesktopStateEmailImport | null;
@@ -3081,10 +3080,8 @@ export class DesktopStateService {
   }
 
   /**
-   * A staging bucket saved before its account's last retirement or clear is
-   * declined, so a sign-out that happened before this route existed (or
-   * while the app was quit) cannot bring its picks back. Other routes import
-   * as they are.
+   * Decline a staging bucket saved before the account's recorded sign-out
+   * cutoff or the last Clear. Other routes import as they are.
    */
   private importableStaging(
     unit: RecordUnit,

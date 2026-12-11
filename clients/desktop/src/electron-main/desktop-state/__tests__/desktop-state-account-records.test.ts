@@ -504,9 +504,10 @@ describe("account records", () => {
     const { service } = start(dir, new FsControl());
     await service.load();
     let cleanupCalls = 0;
+    let secondCleanupAllowed = false;
     service.onAccountRetirementCleanup(async () => {
       cleanupCalls += 1;
-      if (cleanupCalls === 1 || cleanupCalls === 3) {
+      if (cleanupCalls === 1 || (cleanupCalls >= 3 && !secondCleanupAllowed)) {
         throw transientIoError();
       }
     });
@@ -542,8 +543,12 @@ describe("account records", () => {
       { email: EMAIL_Y, values: { [RUN_KEY]: JSON.stringify(record("y")) } },
     );
     expect(valueOf(currentEmail, RUN_KEY)).toBeNull();
-    expect(currentEmail.retiredEmailKeys).toContain(RUN_KEY);
+    expect(currentEmail.retiredEmailKeys).not.toContain(RUN_KEY);
+    expect(await retiredList(dir)).not.toContain(
+      emailRetireKey(RUN_KEY, EMAIL_Y),
+    );
 
+    secondCleanupAllowed = true;
     await service.flush();
     expect(await retiredList(dir)).toContain(emailRetireKey(RUN_KEY, EMAIL_Y));
     expect(service.accountChoiceRetirementCutoff(ACCOUNT_A)).not.toBeNull();

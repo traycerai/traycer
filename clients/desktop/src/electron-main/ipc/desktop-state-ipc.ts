@@ -264,15 +264,12 @@ export function registerDesktopStateIpc(
       const request = loadAccountSchema.parse(raw);
       const windowId = windowOf(event);
       const importReport: DesktopStateImportReport = request.importReport;
-      const profile = bridge.authSession.get().profile;
       const loaded =
         windowId === null
           ? null
           : await service.loadAccount({
               requestId: request.requestId,
               accountId: request.accountId,
-              legacyEmail:
-                profile?.userId === request.accountId ? profile.email : null,
               ...(windows === undefined
                 ? {}
                 : {
