@@ -181,7 +181,7 @@ function EnvironmentMcpServers(): ReactNode {
           message={mcpReadFailed(name)}
           onRetry={() => void query.refetch()}
         />
-        {connecting !== null ? (
+        {pendingAttempt !== null ? (
           <Button type="button" variant="ghost" onClick={stopWaiting}>
             Stop waiting
           </Button>
@@ -298,7 +298,7 @@ function EnvironmentMcpServers(): ReactNode {
           canEdit={canEdit}
           onAdd={() => setAdding(true)}
         />
-        {connecting !== null ? (
+        {pendingAttempt !== null ? (
           <Button type="button" size="sm" variant="ghost" onClick={stopWaiting}>
             Stop waiting
           </Button>

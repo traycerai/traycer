@@ -341,6 +341,9 @@ async function openServerCard(name: string): Promise<void> {
 
 function expectAddBesideConnectedServers(): void {
   const add = screen.getByRole("button", { name: "Add custom" });
+  expect(screen.getAllByRole("heading", { name: "Connectors" })).toHaveLength(
+    1,
+  );
   const connectorsSection = screen.getByRole("region", { name: "Connectors" });
   expect(connectorsSection.contains(add)).toBe(true);
   const pageHeader = screen
@@ -1906,213 +1909,239 @@ describe("The MCP servers page", () => {
     ).toEqual([{ environmentId: "env-a" }]);
   });
 
-  it("creates a catalogue connector, opens sign-in, and polls its status", async () => {
-    negotiateMethods(ALL_METHODS);
-    const entry = CONNECTOR_CATALOGUE.find(
-      (candidate) => candidate.id === "github",
-    );
-    if (entry === undefined)
-      throw new Error("GitHub is missing from the catalogue.");
-
-    const base = "/api/v3/environments/env-a";
-    const declarations: EnvironmentMcpServerDeclaration[] = [];
-    const statuses = new Map<string, string>();
-    const serverId = "srv-github";
-    const authorizationUrl =
-      "https://github.example.test/oauth/authorize?state=opaque";
-    let relayPatPresent = false;
-    let pendingListReads = 0;
-    let pollingStarted = false;
-    let firstPollResolved = false;
-    let secondPollResolved = false;
-    let firstPendingListRead: (() => void) | undefined;
-    let secondPendingListRead: (() => void) | undefined;
-    const firstPollRead = new Promise<void>((resolve) => {
-      firstPendingListRead = resolve;
-    });
-    const secondPollRead = new Promise<void>((resolve) => {
-      secondPendingListRead = resolve;
-    });
-    const authnServer = (declaration: EnvironmentMcpServerDeclaration) =>
-      oauthAuthnServer(
-        declaration,
-        statuses.get(declaration.serverId) ?? "DISCONNECTED",
-        relayPatPresent,
+  it.each([false, true])(
+    "creates a connector and can stop waiting after connection: %s",
+    async (stopAfterConnection) => {
+      negotiateMethods(ALL_METHODS);
+      const entry = CONNECTOR_CATALOGUE.find(
+        (candidate) => candidate.id === "github",
       );
+      if (entry === undefined)
+        throw new Error("GitHub is missing from the catalogue.");
 
-    const harness = mountTeamPage(
-      poolSource("editor"),
-      handlers({
-        servers: () => declarations,
-        hostServers: [],
-      }),
-    );
-    const createBodies: unknown[] = [];
-    harness.cloudResponses.set(`POST ${base}/mcp-servers`, (request) => {
-      createBodies.push(request.body);
-      const declaration = declaredServer({
-        serverId,
-        name: entry.id,
-        url: entry.url,
-        item: null,
-        credential: {
-          kind: "oauth",
-          secretId: null,
-          secretName: null,
-          owned: false,
-        },
+      const base = "/api/v3/environments/env-a";
+      const declarations: EnvironmentMcpServerDeclaration[] = [];
+      const statuses = new Map<string, string>();
+      const serverId = "srv-github";
+      const authorizationUrl =
+        "https://github.example.test/oauth/authorize?state=opaque";
+      let relayPatPresent = false;
+      let pendingListReads = 0;
+      let pollingStarted = false;
+      let firstPollResolved = false;
+      let secondPollResolved = false;
+      let firstPendingListRead: (() => void) | undefined;
+      let secondPendingListRead: (() => void) | undefined;
+      const firstPollRead = new Promise<void>((resolve) => {
+        firstPendingListRead = resolve;
       });
-      declarations.push(declaration);
-      statuses.set(serverId, "DISCONNECTED");
-      return {
-        status: 201,
-        text: JSON.stringify({ server: authnServer(declaration) }),
-      };
-    });
-    harness.cloudResponses.set(
-      `POST ${base}/mcp-servers/${serverId}/connect`,
-      () => {
-        statuses.set(serverId, "CONNECTING");
-        pendingListReads = 0;
-        pollingStarted = false;
-        const declaration = declarations.at(0);
-        if (declaration === undefined)
-          throw new Error("Connector was not created.");
+      const secondPollRead = new Promise<void>((resolve) => {
+        secondPendingListRead = resolve;
+      });
+      const authnServer = (declaration: EnvironmentMcpServerDeclaration) =>
+        oauthAuthnServer(
+          declaration,
+          statuses.get(declaration.serverId) ?? "DISCONNECTED",
+          relayPatPresent,
+        );
+
+      const harness = mountTeamPage(
+        poolSource("editor"),
+        handlers({
+          servers: () => declarations,
+          hostServers: [],
+        }),
+      );
+      const createBodies: unknown[] = [];
+      harness.cloudResponses.set(`POST ${base}/mcp-servers`, (request) => {
+        createBodies.push(request.body);
+        const declaration = declaredServer({
+          serverId,
+          name: entry.id,
+          url: entry.url,
+          item: null,
+          credential: {
+            kind: "oauth",
+            secretId: null,
+            secretName: null,
+            owned: false,
+          },
+        });
+        declarations.push(declaration);
+        statuses.set(serverId, "DISCONNECTED");
+        return {
+          status: 201,
+          text: JSON.stringify({ server: authnServer(declaration) }),
+        };
+      });
+      harness.cloudResponses.set(
+        `POST ${base}/mcp-servers/${serverId}/connect`,
+        () => {
+          statuses.set(serverId, "CONNECTING");
+          pendingListReads = 0;
+          pollingStarted = false;
+          const declaration = declarations.at(0);
+          if (declaration === undefined)
+            throw new Error("Connector was not created.");
+          return {
+            status: 200,
+            text: JSON.stringify({
+              server: authnServer(declaration),
+              authorizationUrl,
+            }),
+          };
+        },
+      );
+      const listConnectors = (): { status: number; text: string } => {
+        if (pollingStarted && pendingListReads < 2) {
+          pendingListReads += 1;
+          if (pendingListReads === 1) {
+            statuses.set(serverId, "CONNECTED");
+            relayPatPresent = true;
+            firstPollResolved = true;
+            firstPendingListRead?.();
+          } else {
+            const declaration = declarations.at(0);
+            if (declaration !== undefined) {
+              declarations[0] = {
+                ...declaration,
+                item: {
+                  key: entry.id,
+                  revision: 4,
+                  toolToggles: {},
+                  offFor: [],
+                },
+              };
+            }
+            secondPollResolved = true;
+            secondPendingListRead?.();
+          }
+        }
         return {
           status: 200,
-          text: JSON.stringify({
-            server: authnServer(declaration),
-            authorizationUrl,
-          }),
+          text: JSON.stringify({ servers: declarations.map(authnServer) }),
         };
-      },
-    );
-    const listConnectors = (): { status: number; text: string } => {
-      if (pollingStarted && pendingListReads < 2) {
-        pendingListReads += 1;
-        if (pendingListReads === 1) {
-          statuses.set(serverId, "CONNECTED");
-          relayPatPresent = true;
-          firstPollResolved = true;
-          firstPendingListRead?.();
-        } else {
-          const declaration = declarations.at(0);
-          if (declaration !== undefined) {
-            declarations[0] = {
-              ...declaration,
-              item: {
-                key: entry.id,
-                revision: 4,
-                toolToggles: {},
-                offFor: [],
-              },
-            };
-          }
-          secondPollResolved = true;
-          secondPendingListRead?.();
-        }
-      }
-      return {
-        status: 200,
-        text: JSON.stringify({ servers: declarations.map(authnServer) }),
       };
-    };
-    harness.cloudResponses.set(`GET ${base}/mcp-servers`, listConnectors);
+      harness.cloudResponses.set(`GET ${base}/mcp-servers`, listConnectors);
 
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    const catalogueRow = (await screen.findAllByRole("listitem")).find((row) =>
-      row.textContent.includes(entry.name),
-    );
-    if (catalogueRow === undefined)
-      throw new Error("GitHub catalogue row was not rendered.");
-    const fetchStart = harness.cloudRequests.length;
-    vi.useFakeTimers();
-    notifyManager.setScheduler((callback) => {
-      callback();
-    });
-    const openedAuthorization = new Promise<void>((resolve) => {
-      openConnectorAuthorization.mockImplementation(() => {
-        resolve();
-        return Promise.resolve(undefined);
-      });
-    });
-    vi.spyOn(document, "hasFocus").mockReturnValue(true);
-    await act(async () => {
-      fireEvent.click(
-        within(catalogueRow).getByRole("button", { name: "Connect" }),
+      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      const catalogueRow = (await screen.findAllByRole("listitem")).find(
+        (row) => row.textContent.includes(entry.name),
       );
-      await openedAuthorization;
-    });
-    expect(openConnectorAuthorization).toHaveBeenCalledWith(
-      authorizationUrl,
-      "auth",
-      null,
-    );
-    expect(createBodies).toHaveLength(1);
-    expect(
-      CONNECTOR_CATALOGUE.every((candidate) =>
-        /^[a-z][a-z0-9-]{0,63}$/u.test(candidate.id),
-      ),
-    ).toBe(true);
-    expect(createBodies[0]).toMatchObject({
-      name: entry.id,
-      transport: "http",
-      url: entry.url,
-      oauth: true,
-      catalogueId: entry.id,
-    });
-    expect(declarations[0]?.item).toBeNull();
-    const writes = authnWritesSince(harness, fetchStart);
-    expect(writes.map(({ method, path }) => ({ method, path }))).toEqual([
-      { method: "POST", path: `${base}/mcp-servers` },
-      { method: "POST", path: `${base}/mcp-servers/${serverId}/connect` },
-    ]);
-    expect(writes.at(1)?.body).toEqual({});
-    const listQuery = harness.queryClient
-      .getQueryCache()
-      .findAll({
-        predicate: (query) =>
-          query.queryKey.includes("environment.configuration.mcpServers.list"),
-      })
-      .at(0);
-    if (listQuery === undefined)
-      throw new Error("Connector list query was not cached.");
-    const intervalMs =
-      HOST_METHOD_POLL_TABLE["environment.configuration.mcpServers.list"].poll
-        .intervalMs;
-    expect(intervalMs).toBe(5_000);
-    expect(listQuery.getObserversCount()).toBeGreaterThan(0);
-    pollingStarted = true;
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(intervalMs);
-    });
-    expect(firstPollResolved).toBe(true);
-    await act(async () => {
-      await firstPollRead;
-    });
-    const connectedRow = screen.getByText(entry.name).closest("li");
-    if (connectedRow === null)
-      throw new Error("Connected GitHub row was not rendered.");
-    expect(within(connectedRow).getByText("Connected")).toBeTruthy();
-    expect(within(connectedRow).queryByText("Connecting")).toBeNull();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(intervalMs);
-    });
-    expect(secondPollResolved).toBe(true);
-    await act(async () => {
-      await secondPollRead;
-    });
-    expect(pendingListReads).toBe(2);
-    expect(within(connectedRow).getByText("Connected")).toBeTruthy();
-    expect(within(connectedRow).queryByText("Connecting")).toBeNull();
-    expect(
-      within(connectedRow).getByRole("button", { name: "Disconnect" }),
-    ).toBeTruthy();
-    expect(listQuery.state.data).toMatchObject([
-      { serverId, oauthConnected: true, item: { key: entry.id, revision: 4 } },
-    ]);
-    expect(declarations[0]?.item?.key).toBe(entry.id);
-  });
+      if (catalogueRow === undefined)
+        throw new Error("GitHub catalogue row was not rendered.");
+      const fetchStart = harness.cloudRequests.length;
+      vi.useFakeTimers();
+      notifyManager.setScheduler((callback) => {
+        callback();
+      });
+      const openedAuthorization = new Promise<void>((resolve) => {
+        openConnectorAuthorization.mockImplementation(() => {
+          resolve();
+          return Promise.resolve(undefined);
+        });
+      });
+      vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      await act(async () => {
+        fireEvent.click(
+          within(catalogueRow).getByRole("button", { name: "Connect" }),
+        );
+        await openedAuthorization;
+      });
+      expect(openConnectorAuthorization).toHaveBeenCalledWith(
+        authorizationUrl,
+        "auth",
+        null,
+      );
+      expect(createBodies).toHaveLength(1);
+      expect(
+        CONNECTOR_CATALOGUE.every((candidate) =>
+          /^[a-z][a-z0-9-]{0,63}$/u.test(candidate.id),
+        ),
+      ).toBe(true);
+      expect(createBodies[0]).toMatchObject({
+        name: entry.id,
+        transport: "http",
+        url: entry.url,
+        oauth: true,
+        catalogueId: entry.id,
+      });
+      expect(declarations[0]?.item).toBeNull();
+      const writes = authnWritesSince(harness, fetchStart);
+      expect(writes.map(({ method, path }) => ({ method, path }))).toEqual([
+        { method: "POST", path: `${base}/mcp-servers` },
+        { method: "POST", path: `${base}/mcp-servers/${serverId}/connect` },
+      ]);
+      expect(writes.at(1)?.body).toEqual({});
+      const listQuery = harness.queryClient
+        .getQueryCache()
+        .findAll({
+          predicate: (query) =>
+            query.queryKey.includes(
+              "environment.configuration.mcpServers.list",
+            ),
+        })
+        .at(0);
+      if (listQuery === undefined)
+        throw new Error("Connector list query was not cached.");
+      const intervalMs =
+        HOST_METHOD_POLL_TABLE["environment.configuration.mcpServers.list"].poll
+          .intervalMs;
+      expect(intervalMs).toBe(5_000);
+      expect(listQuery.getObserversCount()).toBeGreaterThan(0);
+      pollingStarted = true;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(intervalMs);
+      });
+      expect(firstPollResolved).toBe(true);
+      await act(async () => {
+        await firstPollRead;
+      });
+      const connectedRow = screen.getByText(entry.name).closest("li");
+      if (connectedRow === null)
+        throw new Error("Connected GitHub row was not rendered.");
+      expect(within(connectedRow).getByText("Connected")).toBeTruthy();
+      expect(within(connectedRow).queryByText("Connecting")).toBeNull();
+      expect(authnWritesSince(harness, fetchStart)).toEqual(writes);
+      const stop = screen.getByRole("button", { name: "Stop waiting" });
+      const disconnect = within(connectedRow).getByRole("button", {
+        name: "Disconnect",
+      });
+      expect(disconnect).toHaveProperty("disabled", true);
+      if (stopAfterConnection) {
+        act(() => {
+          fireEvent.click(stop);
+        });
+        expect(
+          screen.queryByRole("button", { name: "Stop waiting" }),
+        ).toBeNull();
+        expect(disconnect).toHaveProperty("disabled", false);
+        expect(connectorHandOver).not.toHaveBeenCalled();
+        return;
+      }
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(intervalMs);
+      });
+      expect(secondPollResolved).toBe(true);
+      await act(async () => {
+        await secondPollRead;
+      });
+      expect(pendingListReads).toBe(2);
+      expect(within(connectedRow).getByText("Connected")).toBeTruthy();
+      expect(within(connectedRow).queryByText("Connecting")).toBeNull();
+      expect(
+        within(connectedRow).getByRole("button", { name: "Disconnect" }),
+      ).toBeTruthy();
+      expect(listQuery.state.data).toMatchObject([
+        {
+          serverId,
+          oauthConnected: true,
+          item: { key: entry.id, revision: 4 },
+        },
+      ]);
+      expect(declarations[0]?.item?.key).toBe(entry.id);
+    },
+  );
 
   it("ignores a stale browser-open rejection after Stop waiting", async () => {
     negotiateMethods(ALL_METHODS);
@@ -2471,7 +2500,7 @@ describe("The MCP servers page", () => {
             {
               ...wire,
               credentials: {
-                oauth: { present: true },
+                oauth: { present: kind !== "none" },
                 pat: { present: kind === "pat", secretId: null },
                 customHeaders: { present: kind === "headers", secretId: null },
               },

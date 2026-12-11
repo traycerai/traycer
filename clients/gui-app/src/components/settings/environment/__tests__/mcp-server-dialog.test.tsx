@@ -391,6 +391,11 @@ describe("The MCP server dialog", () => {
         within(dialog).getByRole("heading", { name: "Add custom connector" }),
       ).toBeTruthy();
       expect(
+        within(dialog).queryByText(
+          "It reaches every provider on every host running this environment.",
+        ),
+      ).toBeNull();
+      expect(
         within(dialog)
           .getAllByRole("combobox")
           .map((box) => box.getAttribute("aria-label")),
