@@ -563,6 +563,61 @@ describe("RemoteSession parks on host_detached before the ready boundary", () =>
     vi.restoreAllMocks();
   });
 
+  it.each(["closed", "current"] as const)(
+    "settles a message-0 write failure for the %s generation",
+    async (generation) => {
+      const relay = new FakeRelay();
+      relay.hostless = false;
+      const spies = buildEvidence();
+      const session = buildSession(relay, spies.evidence, okGrantProvider());
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const resumed = Promise.withResolvers<void>();
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown): void => {
+        unhandled.push(reason);
+      };
+      process.on("unhandledRejection", onUnhandled);
+      const encrypt = crypto.subtle.encrypt.bind(crypto.subtle);
+      vi.spyOn(crypto.subtle, "encrypt").mockImplementationOnce(
+        async (algorithm, key, data) => {
+          entered.resolve();
+          await release.promise;
+          try {
+            if (generation === "current") throw new Error("write failed");
+            return await encrypt(algorithm, key, data);
+          } finally {
+            resumed.resolve();
+          }
+        },
+      );
+      try {
+        session.start();
+        await vi.advanceTimersByTimeAsync(0);
+        await entered.promise;
+        if (generation === "closed") session.close();
+        release.resolve();
+        await resumed.promise;
+        if (generation === "current") {
+          await vi.waitFor(() =>
+            expect(spies.reportDialRefusal).toHaveBeenCalledTimes(1),
+          );
+          expect(relay.sockets[0]?.closeCalls).toBe(1);
+        } else {
+          await vi.advanceTimersByTimeAsync(0);
+          expect(session.isClosed()).toBe(true);
+          expect(spies.reportDialRefusal).not.toHaveBeenCalled();
+        }
+        await vi.advanceTimersByTimeAsync(0);
+        expect(unhandled).toEqual([]);
+      } finally {
+        release.resolve();
+        session.close();
+        process.off("unhandledRejection", onUnhandled);
+      }
+    },
+  );
+
   it("clears the handshake timer and re-reports a numbered refusal every 15 s while parked, with no socket opened or closed", async () => {
     const relay = new FakeRelay();
     const spies = buildEvidence();

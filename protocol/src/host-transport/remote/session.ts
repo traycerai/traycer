@@ -3471,7 +3471,7 @@ export class RemoteSession<
         );
       }
     })().catch(() => {
-      if (connection.channelRetired) {
+      if (!this.isCurrent(generation) || connection.channelRetired) {
         return;
       }
       // A message 0 that could not be written ends the attempt like a failed
