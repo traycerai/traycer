@@ -72,9 +72,10 @@ export type EpicSessionPresentationState =
 
 /**
  * What opens a task Traycer cloud cannot: an update to this app, or the task's
- * computer coming back.
+ * computer coming back. `too-large` is a task no instance can hold: nothing
+ * about the app or the computer changes that.
  */
-export type EpicSessionUnserved = "update-app" | "computer";
+export type EpicSessionUnserved = "update-app" | "computer" | "too-large";
 
 export type EpicSessionPresentation = EpicSessionPresentationState & {
   readonly retry: () => void;

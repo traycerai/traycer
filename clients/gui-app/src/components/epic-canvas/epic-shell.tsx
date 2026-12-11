@@ -382,9 +382,16 @@ function RepointActions(props: {
   );
 }
 
+const UNSERVED_COPY: Readonly<Record<EpicSessionUnserved, string>> = {
+  "update-app": "Update to open this task.",
+  computer: "Opens when its computer is back.",
+  "too-large": "This task is too large to open. Contact support.",
+};
+
 /**
- * No Retry: Traycer cloud cannot open this task, and the card names what will.
- * It clears by itself when the cloud can serve it again.
+ * No Retry: Traycer cloud cannot open this task, and the card names what will,
+ * or whom to contact when nothing will. It clears by itself when the cloud can
+ * serve it again.
  */
 function EpicUnservedCard(props: {
   readonly presentation: EpicSessionPresentation;
@@ -397,11 +404,7 @@ function EpicUnservedCard(props: {
       data-testid="epic-repoint-failure"
       className="flex max-w-md flex-col gap-3 rounded-lg border border-border bg-card p-5 text-card-foreground shadow-sm"
     >
-      <p className="text-ui-sm font-medium">
-        {updatesApp
-          ? "Update to open this task."
-          : "Opens when its computer is back."}
-      </p>
+      <p className="text-ui-sm font-medium">{UNSERVED_COPY[props.unserved]}</p>
       {updatesApp || originalHostId !== null ? (
         <div className="flex flex-wrap gap-2">
           {updatesApp ? <ClientUpdateAction /> : null}

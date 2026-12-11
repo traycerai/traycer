@@ -899,6 +899,7 @@ function createEpicSessionController(): EpicSessionController {
     const { poolTaskStatus, poolTaskUnserved } = handle.store.getState();
     if (poolTaskStatus !== "unserved") return null;
     if (poolTaskUnserved === "task") return "computer";
+    if (poolTaskUnserved === "too-large") return "too-large";
     const client = handleStreamClients.get(handle);
     const guidance = EPIC_LANE_METHODS.map(
       (method) => client?.getMethodUpgradeGuidance?.(method) ?? null,

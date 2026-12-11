@@ -1666,6 +1666,7 @@ export function createEpicReplicaRuntime(
         applyPoolAccessDenied(event.ownsControlCycle);
       return;
     }
+    noteTooLarge(fatal);
     // EPIC_NOT_FOUND is the pool's task-wide refusal. An independent status
     // failure can precede the records verdict, so leave records alive for it.
     if (!taskReady && event.ownsControlCycle && fatal !== "EPIC_NOT_FOUND") {
@@ -1678,6 +1679,15 @@ export function createEpicReplicaRuntime(
       (event.carriesRecords && poolOpenStatus === "failed")
     )
       fenceTask("failed");
+  }
+
+  /**
+   * `fatal` is the code of a refusal no retry clears, so `EPIC_OVER_CAPACITY`
+   * here is the pool saying no instance can hold the task, not a full replica.
+   * Whichever lane reports it first, the task ends with that cause.
+   */
+  function noteTooLarge(fatal: string | null): void {
+    if (fatal === "EPIC_OVER_CAPACITY") unservedCause = "too-large";
   }
 
   /**
