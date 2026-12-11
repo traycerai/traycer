@@ -461,10 +461,21 @@ export async function withAdmissionMutex<T>(input: {
       setTimeout(resolve, ADMISSION_MUTEX_POLL_MS),
     );
   }
+  let storageFull = false;
   try {
     return await input.fn();
+  } catch (error) {
+    storageFull =
+      error instanceof MigrationAdmissionError &&
+      error.code === "admission-storage-full";
+    throw error;
   } finally {
-    await releaseLockIfOwned(path, holder.nonce);
+    if (storageFull) {
+      // Keep the path-free refusal if releasing the lock also fails.
+      await releaseLockIfOwned(path, holder.nonce).catch(() => undefined);
+    } else {
+      await releaseLockIfOwned(path, holder.nonce);
+    }
   }
 }
 

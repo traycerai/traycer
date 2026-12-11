@@ -501,10 +501,15 @@ describe("admitProcess", () => {
         });
       };
       await inFlight;
-      const released = admission.release();
+      let releaseSettled = false;
+      const released = admission.release().then(() => {
+        releaseSettled = true;
+      });
+      expect(currentMigrationAdmission()).toBeNull();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(releaseSettled).toBe(false);
       settle();
       await released;
-      await admission.release();
       expect(readdirSync(f.bootstrapDir)).toEqual([]);
     },
   );

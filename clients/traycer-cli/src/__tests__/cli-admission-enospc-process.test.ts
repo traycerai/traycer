@@ -59,7 +59,13 @@ describe.skipIf(SKIP)(
     });
 
     function runCli(
-      fault: "initial" | "late" | "directory-sync" | "none",
+      fault:
+        | "initial"
+        | "initial-unlock"
+        | "unlock-only"
+        | "late"
+        | "directory-sync"
+        | "none",
       args: readonly string[],
     ): Promise<CliRun> {
       const env: NodeJS.ProcessEnv = {
@@ -168,6 +174,60 @@ describe.skipIf(SKIP)(
       expect(result.stdout + result.stderr).not.toContain(home);
       expect(result.stdout + result.stderr).not.toContain("admission-");
       expectNothingWritten();
+    });
+
+    it("keeps the typed refusal when admission and owned mutex unlink both fail", async () => {
+      const result = await runCli("initial-unlock", [
+        ...WRITE_COMMAND,
+        "--json",
+      ]);
+      const lines = markerLines();
+
+      expect(lines[0]).toBe("rename");
+      expect(lines[1]).toBe("unlock");
+      expect(result.code, result.stderr).toBe(1);
+      const outputLines = result.stdout
+        .split("\n")
+        .filter((line) => line !== "");
+      expect(outputLines).toHaveLength(1);
+      expect.soft(JSON.parse(outputLines[0] ?? "")).toMatchObject({
+        type: "result",
+        status: "error",
+        error: { code: "E_DATA_MIGRATION_BLOCKED", details: null },
+      });
+      expect.soft(result.stdout + result.stderr).not.toContain(home);
+      expect
+        .soft(result.stdout + result.stderr)
+        .not.toContain("admission.lock");
+      expect.soft(lines).toEqual(["rename", "unlock"]);
+    });
+
+    it("still reports an owned mutex unlink failure after admission succeeds", async () => {
+      const result = await runCli("unlock-only", [...WRITE_COMMAND, "--json"]);
+      const lines = markerLines();
+
+      expect(lines[0]).toBe("unlock");
+      expect(lines[1]).toContain(
+        "capture Error: ENOSPC: no space left on device",
+      );
+      expect(lines[1]).toContain(join(bootstrap, "admission.lock"));
+      expect(lines).toHaveLength(2);
+      expect(result.code, result.stderr).toBe(1);
+      const outputLines = result.stdout
+        .split("\n")
+        .filter((line) => line !== "");
+      expect(outputLines).toHaveLength(1);
+      expect(JSON.parse(outputLines[0] ?? "")).toMatchObject({
+        type: "result",
+        status: "error",
+        error: { code: "E_UNEXPECTED", details: null },
+      });
+      expect(readdirSync(bootstrap)).toContain("admission.lock");
+      expect(
+        readdirSync(bootstrap).some(
+          (name) => name.startsWith("admission-") && name.endsWith(".json"),
+        ),
+      ).toBe(true);
     });
 
     it("refuses the same way on a repeat and admits once space returns", async () => {

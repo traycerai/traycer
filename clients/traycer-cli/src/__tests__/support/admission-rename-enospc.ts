@@ -11,6 +11,9 @@
  *   reported, and the record is noted as it stands then.
  * - `directory-sync`: the admission rename succeeds, then its parent-folder
  *   sync fails. The marker confirms the published record existed at sync.
+ * - `initial-unlock`: the initial record rename fails, then unlinking the
+ *   owned admission mutex fails with a path-bearing ENOSPC.
+ * - `unlock-only`: record persistence succeeds, then owned mutex unlink fails.
  *
  * The marker file records that the rename was reached, what the CLI handed to
  * Sentry and, for `late`, the bootstrap folder at the time of the held write.
@@ -26,9 +29,15 @@ if (marker === undefined) {
   throw new Error("ADMISSION_ENOSPC_MARKER is not set");
 }
 const arm = process.env.ADMISSION_ENOSPC_ARM;
-if (arm !== "initial" && arm !== "late" && arm !== "directory-sync") {
+if (
+  arm !== "initial" &&
+  arm !== "initial-unlock" &&
+  arm !== "unlock-only" &&
+  arm !== "late" &&
+  arm !== "directory-sync"
+) {
   throw new Error(
-    "ADMISSION_ENOSPC_ARM must be initial, late or directory-sync",
+    "ADMISSION_ENOSPC_ARM must be initial, initial-unlock, unlock-only, late or directory-sync",
   );
 }
 
@@ -40,7 +49,8 @@ const note = (line: string): void => {
 const realFs = { ...fsPromises };
 const realSentry = { ...Sentry };
 
-const failAt = arm === "initial" ? 1 : arm === "late" ? 2 : -1;
+const failAt =
+  arm === "initial" || arm === "initial-unlock" ? 1 : arm === "late" ? 2 : -1;
 let publishes = 0;
 let bootstrapDir = "";
 let directorySyncFailed = false;
@@ -110,6 +120,20 @@ const open: typeof realFs.open = (...args) => {
   });
 };
 
+const unlink: typeof realFs.unlink = async (path) => {
+  if (
+    (arm === "initial-unlock" || arm === "unlock-only") &&
+    /[/\\]admission\.lock$/u.test(String(path))
+  ) {
+    note("unlock");
+    throw Object.assign(
+      new Error(`ENOSPC: no space left on device, unlink '${String(path)}'`),
+      { code: "ENOSPC", errno: -28, syscall: "unlink", path },
+    );
+  }
+  return realFs.unlink(path);
+};
+
 // Removing the temp is the atomic write's last await before it rejects. The
 // immediate runs after the microtasks that carry that rejection, and after the
 // runtime has reported it if nothing handled it.
@@ -123,7 +147,8 @@ mock.module("node:fs/promises", () => ({
   open,
   rename,
   rm,
-  default: { ...realFs, open, rename, rm },
+  unlink,
+  default: { ...realFs, open, rename, rm, unlink },
 }));
 
 mock.module("@sentry/node", () => ({
