@@ -1,5 +1,8 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
+import { toCanonicalJsonSchema } from "@traycer/protocol/framework/json-schema-fingerprint";
+import { chatSubscribeV152 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   chatSubscribeSupportsPersonReaction,
   rowSkeletonEntriesForLine,
@@ -191,6 +194,41 @@ describe("rowSkeletonEntriesForLine", () => {
   it("returns the entries unchanged at 1.53", () => {
     expect(rowSkeletonEntriesForLine(entries, { major: 1, minor: 53 })).toBe(
       entries,
+    );
+  });
+});
+
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((key) => [key, canonical(Reflect.get(value, key))]),
+    );
+  }
+  return value;
+}
+
+function schemaDigest(schema: z.ZodType, io: "input" | "output"): string {
+  return createHash("sha256")
+    .update(JSON.stringify(canonical(toCanonicalJsonSchema(schema, { io }))))
+    .digest("hex");
+}
+
+describe("chat.subscribe@1.52, released", () => {
+  it("keeps the server-frame and client-frame schema fingerprints of main 79af1c6d3e", () => {
+    expect(schemaDigest(chatSubscribeV152.serverFrameSchema, "input")).toBe(
+      "531679ef6104aedcdd155e33acb56acc3efd8bc4808db424bf0f0dc3e16c2325",
+    );
+    expect(schemaDigest(chatSubscribeV152.serverFrameSchema, "output")).toBe(
+      "05350e29cead216a8bdc06cfc66fc83cda7c23b8745930ed50c27dd30725e78a",
+    );
+    expect(schemaDigest(chatSubscribeV152.clientFrameSchema, "input")).toBe(
+      "6f9e413ed803d18a77cd24effdfaae3e9f589cae242e127fbec5ba55da07b097",
+    );
+    expect(schemaDigest(chatSubscribeV152.clientFrameSchema, "output")).toBe(
+      "a07b944c1d95e374616894fd1d749bde62ade29c7b862ba4593657e234aa24fa",
     );
   });
 });
