@@ -4,14 +4,14 @@ import {
   type InterviewReviewPage,
 } from "@/components/chat/segments/interview-review-model";
 import { AnswerChoice } from "@/components/chat/segments/request-question-card";
-import { OutcomeLine } from "@/components/chat/segments/request-shell";
+import { RequestShell } from "@/components/chat/segments/request-shell";
 import { outcomeLook } from "@/components/chat/segments/request-look";
 import type { InterviewSegment } from "@/stores/composer/chat-store";
 
 /**
- * A question the person answered or skipped, as the line every settled
- * request is: the verdict, the question and the answer, opening downward to
- * each question with its choices, the person's marked and the rest dimmed.
+ * A question the person answered or skipped, in the bubble every settled
+ * request is: the verdict, the question and the answer, opening to each
+ * question with its choices, the person's marked and the rest dimmed.
  */
 export function CourierAnsweredQuestionCard(props: {
   readonly segment: InterviewSegment;
@@ -60,29 +60,37 @@ export function CourierAnsweredQuestionCard(props: {
   }
   return (
     <div data-testid="courier-answered-question" className="w-full min-w-0">
-      <OutcomeLine
-        initiallyOpen={false}
-        findUnitId={null}
-        icon={look.icon}
-        tone={look.tone}
-        verdict={look.verdict}
-        mono={false}
-        at={null}
-        subject={
-          <>
-            {first?.question.question ?? "Question"}
-            {answer === null ? null : (
-              <>
-                {" "}
-                <span className="font-medium text-foreground">{answer}</span>
-              </>
-            )}
-            {more > 0 ? ` and ${more} more` : null}
-          </>
-        }
-        details={details}
-        notice={null}
-      />
+      <RequestShell
+        label="Question from the agent"
+        kind="Question"
+        askedAt={null}
+        aside={null}
+        footer={null}
+        settled={{
+          icon: look.icon,
+          tone: look.tone,
+          verdict: look.verdict,
+          mono: false,
+          at: null,
+          answerLink: null,
+          notice: null,
+          facts: null,
+          subject: (
+            <>
+              {first?.question.question ?? "Question"}
+              {answer === null ? null : (
+                <>
+                  {" "}
+                  <span className="font-medium text-foreground">{answer}</span>
+                </>
+              )}
+              {more > 0 ? ` and ${more} more` : null}
+            </>
+          ),
+        }}
+      >
+        {details}
+      </RequestShell>
     </div>
   );
 }

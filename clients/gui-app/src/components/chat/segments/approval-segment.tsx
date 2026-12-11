@@ -39,11 +39,7 @@ export function DecidedApprovalLine(props: {
       at={null}
       details={
         <>
-          <ApprovalInput
-            inputDetail={inputDetail}
-            summary={summary}
-            faded={false}
-          />
+          <ApprovalInput inputDetail={inputDetail} summary={summary} />
           {decision.reason === null ? null : (
             <p className="m-0 whitespace-pre-wrap break-words text-foreground/85">
               {decision.reason}
@@ -61,19 +57,13 @@ export function DecidedApprovalLine(props: {
  * A decided call's whole input under its opened line: a command whole, any
  * other call's input in the panel its tool row draws, else the line's summary.
  */
-export function ApprovalInput(props: {
+function ApprovalInput(props: {
   readonly inputDetail: ToolInputDetail | null;
   readonly summary: string;
-  readonly faded: boolean;
 }) {
   const { inputDetail } = props;
   if (inputDetail !== null && inputDetail.kind !== "command") {
     return <ToolInputPanel detail={inputDetail} />;
   }
-  return (
-    <RequestCommand
-      command={inputDetail?.command ?? props.summary}
-      faded={props.faded}
-    />
-  );
+  return <RequestCommand command={inputDetail?.command ?? props.summary} />;
 }

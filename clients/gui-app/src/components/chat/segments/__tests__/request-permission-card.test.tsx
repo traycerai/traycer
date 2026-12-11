@@ -318,34 +318,13 @@ describe("RequestPermissionCard open", () => {
 
 describe("RequestPermissionCard settled", () => {
   it.each([
-    [
-      "allowedInChat",
-      null,
-      "Allowed in this chat",
-      "The agent can run this again in this chat without asking.",
-    ],
-    [
-      "allowedAlways",
-      null,
-      "Always allowed",
-      "The agent can do this from now on without asking.",
-    ],
-    ["denied", "too risky", "Denied", "It did not run."],
-    [
-      "autoAllowed",
-      null,
-      "Auto-allowed",
-      "Full access was on, so it ran without asking.",
-    ],
-    [
-      "withdrawn",
-      null,
-      "Taken back",
-      "The agent no longer needs this. It did not run.",
-    ],
+    ["allowedOnce", null, "Allowed once", "Allow once"],
+    ["allowedInChat", null, "Allowed in this chat", "Allow in this chat"],
+    ["allowedAlways", null, "Always allowed", "Always allow"],
+    ["denied", "too risky", "Denied", "Denied"],
   ] as const)(
-    "draws %s as one line that opens downward to the command and what became of it",
-    (outcome, note, verdict, sentence) => {
+    "draws %s as a closed bubble that opens to the frozen card with only its answer marked",
+    (outcome, note, verdict, chosenLabel) => {
       seatRequests(session, OWNER_ACCESS, []);
       render(
         card(
@@ -353,44 +332,73 @@ describe("RequestPermissionCard settled", () => {
         ),
       );
 
-      const line = screen.getByRole("button", { expanded: false });
-      expect(within(line).getByText(verdict)).toBeDefined();
-      expect(within(line).getByText("psql -f 0042.sql")).toBeDefined();
-      const details = document.getElementById(
-        line.getAttribute("aria-controls") ?? "",
-      );
-      expect(details?.hasAttribute("inert")).toBe(true);
+      expect(document.querySelector("[data-request-line]")).toBeNull();
+      const bubble = document.querySelector("section[data-settled]");
+      if (!(bubble instanceof HTMLElement))
+        throw new Error("no settled bubble");
+      const toggle = within(bubble).getByRole("button", { expanded: false });
+      expect(within(toggle).getByText(verdict)).toBeDefined();
+      expect(within(toggle).getByText("psql -f 0042.sql")).toBeDefined();
 
-      fireEvent.click(line);
-      expect(line.getAttribute("aria-expanded")).toBe("true");
-      expect(details?.hasAttribute("inert")).toBe(false);
-      expect(screen.getByText(sentence)).toBeDefined();
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+      expect(within(bubble).getByText("Use bash?")).toBeDefined();
+      expect(within(bubble).getByText("psql -f 0042.sql")).toBeDefined();
       if (note !== null)
-        expect(screen.getByText(`Your note: ${note}`)).toBeDefined();
+        expect(within(bubble).getByText(`Your note: ${note}`)).toBeDefined();
+
+      const footer = within(bubble)
+        .getAllByRole("button")
+        .filter((button) => button !== toggle);
+      expect(footer.map((button) => button.textContent)).toEqual([
+        "Allow once",
+        "Allow in this chat",
+        "Always allow",
+        outcome === "denied" ? "Denied" : "Deny…",
+      ]);
+      for (const button of footer) {
+        expect(button.hasAttribute("disabled")).toBe(true);
+      }
       expect(
-        document.querySelectorAll("[data-request-line] button"),
-      ).toHaveLength(1);
+        footer
+          .filter((button) => button.querySelector(".lucide-check") !== null)
+          .map((button) => button.textContent),
+      ).toEqual([chosenLabel]);
     },
   );
 
-  it.each(["Enter", " "])("opens the line from the keyboard with %j", (key) => {
-    seatRequests(session, OWNER_ACCESS, []);
-    render(
-      card(
-        stampOf(
-          "settled",
-          null,
-          settlement({ outcome: "allowedOnce", by: "owner" }),
-        ),
-      ),
-    );
-    const line = screen.getByRole("button", { expanded: false });
-    line.focus();
-    // A native button turns Enter and Space into a click; jsdom does not.
-    fireEvent.keyDown(line, { key });
-    fireEvent.click(line);
-    expect(line.getAttribute("aria-expanded")).toBe("true");
-  });
+  it.each([
+    [
+      "autoAllowed",
+      "Auto-allowed",
+      "Full access was on, so it ran without asking.",
+    ],
+    [
+      "withdrawn",
+      "Taken back",
+      "The agent no longer needs this. It did not run.",
+    ],
+  ] as const)(
+    "draws %s as a frozen card that marks no answer and says what became of it",
+    (outcome, verdict, sentence) => {
+      seatRequests(session, OWNER_ACCESS, []);
+      render(
+        card(stampOf("settled", null, settlement({ outcome, by: "owner" }))),
+      );
+
+      const toggle = screen.getByRole("button", { expanded: false });
+      expect(within(toggle).getByText(verdict)).toBeDefined();
+      fireEvent.click(toggle);
+      expect(screen.getByText(sentence)).toBeDefined();
+      const others = screen
+        .getAllByRole("button")
+        .filter((button) => button !== toggle);
+      for (const button of others) {
+        expect(button.hasAttribute("disabled")).toBe(true);
+        expect(button.querySelector(".lucide-check")).toBeNull();
+      }
+    },
+  );
 
   it("keeps a decision the agent has not received in plain view, and interrupts only for the owner while a turn runs", () => {
     const request = permissionRequest("undelivered", {

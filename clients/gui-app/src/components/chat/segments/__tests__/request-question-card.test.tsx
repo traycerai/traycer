@@ -88,6 +88,17 @@ const CURRENCY = questionInput("Currency", [
   }),
 ]);
 
+/** Each option of an opened frozen question, with whether it is pressed. */
+function frozenOptions(): ReadonlyArray<{
+  name: string;
+  pressed: string | null;
+}> {
+  return screen.getAllByRole("listitem").map((item) => ({
+    name: item.textContent,
+    pressed: item.querySelector("button")?.getAttribute("aria-pressed") ?? null,
+  }));
+}
+
 function press(name: string): HTMLElement {
   return screen.getByRole("button", { name });
 }
@@ -371,7 +382,7 @@ describe("RequestQuestionCard settled", () => {
       "Currency",
     ],
   ] as const)(
-    "draws a %s question as one line with its verdict, question and answer",
+    "draws a %s question as a closed bubble with its verdict, question and answer",
     (_outcome, settled, verdict, subject) => {
       seatRequests(session, OWNER_ACCESS, []);
       render(
@@ -383,13 +394,15 @@ describe("RequestQuestionCard settled", () => {
         ),
       );
 
+      expect(document.querySelector("[data-request-line]")).toBeNull();
+      expect(document.querySelector("section[data-settled]")).not.toBeNull();
       const line = screen.getByRole("button", { expanded: false });
       expect(within(line).getByText(verdict)).toBeDefined();
       expect(line.textContent).toContain(subject);
     },
   );
 
-  it("opens to each option with the answer marked, who gave it, and no way to change it", () => {
+  it("opens to the frozen card: every option disabled with the answer pressed, 'Answer sent' marked, who gave it, and no way to change it", () => {
     render(
       withScope(
         <RequestQuestionCard
@@ -399,17 +412,23 @@ describe("RequestQuestionCard settled", () => {
       ),
     );
 
-    fireEvent.click(screen.getByRole("button", { expanded: false }));
+    const toggle = screen.getByRole("button", { expanded: false });
+    fireEvent.click(toggle);
 
-    const choices = screen
-      .getAllByRole("listitem")
-      .map((item) => item.textContent);
-    expect(choices).toEqual([
-      "Original currencyAgent's pick",
-      "Chosen: US dollars",
+    expect(frozenOptions()).toEqual([
+      { name: "Original currencyAgent's pick", pressed: "false" },
+      { name: "US dollars", pressed: "true" },
     ]);
+    const sent = screen.getByRole("button", { name: "Answer sent" });
+    expect(sent.querySelector(".lucide-check")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Skip" })).toBeDefined();
     expect(screen.getByText("Decided by")).toBeDefined();
-    expect(screen.queryByRole("button", { name: "Send answer" })).toBeNull();
+    expect(
+      screen
+        .getAllByRole("button")
+        .filter((button) => button !== toggle)
+        .every((button) => button.hasAttribute("disabled")),
+    ).toBe(true);
 
     fireEvent.click(screen.getByRole("button", { expanded: true }));
     expect(screen.getByRole("button", { expanded: false })).toBeDefined();
@@ -420,7 +439,7 @@ describe("RequestQuestionCard settled", () => {
     ["member", "A teammate skipped it. The agent kept its pick."],
     ["host", "Nobody answered, so the agent kept its pick."],
   ] as const)(
-    "says who skipped a question settled by %s, and shows the pick the agent kept",
+    "says who skipped a question settled by %s, shows the pick the agent kept and marks Skipped",
     (by, sentence) => {
       seatRequests(session, OWNER_ACCESS, []);
       render(
@@ -438,9 +457,15 @@ describe("RequestQuestionCard settled", () => {
       fireEvent.click(screen.getByRole("button", { expanded: false }));
 
       expect(screen.getByText(sentence)).toBeDefined();
+      expect(frozenOptions()).toEqual([
+        { name: "Original currencyAgent's pick", pressed: "true" },
+        { name: "US dollars", pressed: "false" },
+      ]);
       expect(
-        screen.getAllByRole("listitem").map((item) => item.textContent),
-      ).toEqual(["Chosen: Original currencyAgent's pick", "US dollars"]);
+        screen
+          .getByRole("button", { name: "Skipped" })
+          .querySelector(".lucide-check"),
+      ).not.toBeNull();
     },
   );
 

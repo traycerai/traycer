@@ -233,6 +233,11 @@ import {
 import { CourierThreadProvider } from "@/components/courier/courier-thread-provider";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import {
+  RequestAnswerPlacementsContext,
+  requestAnswerPlacements,
+  withoutHiddenRequestAnswers,
+} from "@/components/chat/segments/request-answer-links";
+import {
   foldHoldsRowId,
   isOldHistoryRow,
   type ClosedOldHistoryFold,
@@ -2592,19 +2597,42 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       isOldHistoryRow(oldHistoryCutNow, message),
     [oldHistoryCutNow, oldHistoryOpen],
   );
+  // Where each person's answer to a request sits against the request, which
+  // decides whether the answer draws and whether the request links to it.
+  const requestAnswers = useMemo(
+    () =>
+      requestAnswerPlacements(
+        messages,
+        transcriptWindow === null
+          ? null
+          : transcriptWindow.skeleton.flatMap((entry) =>
+              entry === undefined ? [] : [entry.rowId],
+            ),
+      ),
+    [messages, transcriptWindow],
+  );
   // What the list draws. Every part-key lookup (the reader anchor, block
   // jumps, activity-group reveal) reads this same sequence so a bot view's
   // split turns resolve to the parts the list actually built.
   const renderedMessages = useMemo(
     () =>
-      courierSkin
-        ? courierRenderedMessages({
-            messages,
-            judgingApprovalIds,
-            cut: oldHistoryCutNow,
-          })
-        : messages,
-    [courierSkin, judgingApprovalIds, messages, oldHistoryCutNow],
+      withoutHiddenRequestAnswers(
+        courierSkin
+          ? courierRenderedMessages({
+              messages,
+              judgingApprovalIds,
+              cut: oldHistoryCutNow,
+            })
+          : messages,
+        requestAnswers,
+      ),
+    [
+      courierSkin,
+      judgingApprovalIds,
+      messages,
+      oldHistoryCutNow,
+      requestAnswers,
+    ],
   );
   // Every row of the chat. The list is given a slice of these (`listRows`
   // below); anything that reasons about the whole chat reads this.
@@ -6671,145 +6699,150 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
 
   return (
     <ChatOpenStoreScopeProvider value={instanceId}>
-      <ActivityGroupOpenStoreProvider store={activityGroupOpenStore}>
-        {/* One menu for the whole transcript, naming the region under the
+      <RequestAnswerPlacementsContext.Provider value={requestAnswers}>
+        <ActivityGroupOpenStoreProvider store={activityGroupOpenStore}>
+          {/* One menu for the whole transcript, naming the region under the
             pointer: timestamps, activity rows and reasoning blocks
             repeat on every message, and a root per item was a Radix menu per
             row of a long chat. The minimap is inside it too (L-144). */}
-        <OpenSubagentAsChatContext.Provider value={subagentDrillIn.open}>
-          <LayoutClusterContextMenu>
-            <div
-              ref={transcriptContainerRef}
-              data-testid="chat-transcript-container"
-              // Ctrl/Cmd+A selects the transcript, not the whole window (#592).
-              // Marked here rather than on the chat tile's transcript wrapper: that
-              // wrapper also holds the absolutely-positioned lower-surfaces dock
-              // (composer, approvals, todo), which must stay out of the selection.
-              // The timeline is virtualized, so this covers the mounted rows.
-              // While an open-as-chat view covers it the view declares the root
-              // instead (an outer root would shadow it), so Ctrl/Cmd+A selects
-              // the conversation on screen, not the transcript underneath.
-              data-selection-root={
-                subagentDrillIn.openId === null ? "" : undefined
-              }
-              onPointerDown={handleTranscriptPointerDown}
-              className="relative flex-1 overflow-hidden"
-            >
-              {/* What an open-as-chat view covers is inert while it is open:
+          <OpenSubagentAsChatContext.Provider value={subagentDrillIn.open}>
+            <LayoutClusterContextMenu>
+              <div
+                ref={transcriptContainerRef}
+                data-testid="chat-transcript-container"
+                // Ctrl/Cmd+A selects the transcript, not the whole window (#592).
+                // Marked here rather than on the chat tile's transcript wrapper: that
+                // wrapper also holds the absolutely-positioned lower-surfaces dock
+                // (composer, approvals, todo), which must stay out of the selection.
+                // The timeline is virtualized, so this covers the mounted rows.
+                // While an open-as-chat view covers it the view declares the root
+                // instead (an outer root would shadow it), so Ctrl/Cmd+A selects
+                // the conversation on screen, not the transcript underneath.
+                data-selection-root={
+                  subagentDrillIn.openId === null ? "" : undefined
+                }
+                onPointerDown={handleTranscriptPointerDown}
+                className="relative flex-1 overflow-hidden"
+              >
+                {/* What an open-as-chat view covers is inert while it is open:
                   covering it is visual only, so without this Shift+Tab walks
                   back into the hidden timeline and a screen reader reads both
                   conversations. `contents` leaves the layout untouched. The
                   quote popover stays outside: it serves selections in the
                   view too. Closing drops `inert` in the same commit, before
                   the view's layout effect returns focus to the open control. */}
-              <div className="contents" inert={subagentDrillIn.openId !== null}>
-                {courierSkin ? (
-                  <CourierThreadProvider
-                    rows={chatRows}
-                    sourceRows={messages}
-                    isOldMessage={oldHistoryOldMessage}
-                    epicId={epicId}
-                    hostId={hostId}
-                    chatId={taskId}
-                  >
-                    {timeline}
-                  </CourierThreadProvider>
-                ) : (
-                  timeline
-                )}
-                {/* The minimap rail is untappable on touch and its hover-expand
+                <div
+                  className="contents"
+                  inert={subagentDrillIn.openId !== null}
+                >
+                  {courierSkin ? (
+                    <CourierThreadProvider
+                      rows={chatRows}
+                      sourceRows={messages}
+                      isOldMessage={oldHistoryOldMessage}
+                      epicId={epicId}
+                      hostId={hostId}
+                      chatId={taskId}
+                    >
+                      {timeline}
+                    </CourierThreadProvider>
+                  ) : (
+                    timeline
+                  )}
+                  {/* The minimap rail is untappable on touch and its hover-expand
                 never fires; hide it below md and reclaim the right edge.
                 `contents` keeps the absolutely-positioned rail's layout
                 identical on desktop (>=768px). The `side` setting is a user
                 preference, not a viewport rule, so it cannot stand in for this. */}
-                {showTurnMinimap ? (
-                  <div className="contents max-md:hidden">
-                    <ChatTurnMinimap
-                      ref={minimapHotspotRef}
-                      rows={chatRows}
-                      listStartRef={listStartRef}
-                      transcriptWindow={transcriptWindow}
-                      senderFirst={false}
-                      inViewRefreshRef={minimapInViewRefreshRef}
-                      listRef={chatTimelineRef}
-                      atEndRef={isAtEndRef}
-                      topOffsetAdjustmentRef={listTopOffsetAdjustmentRef}
-                      viewportRef={transcriptContainerRef}
-                      bottomInset={endInset}
-                      onSelect={onMinimapItemSelect}
-                      shown={minimapShown}
-                      side={minimapSide}
+                  {showTurnMinimap ? (
+                    <div className="contents max-md:hidden">
+                      <ChatTurnMinimap
+                        ref={minimapHotspotRef}
+                        rows={chatRows}
+                        listStartRef={listStartRef}
+                        transcriptWindow={transcriptWindow}
+                        senderFirst={false}
+                        inViewRefreshRef={minimapInViewRefreshRef}
+                        listRef={chatTimelineRef}
+                        atEndRef={isAtEndRef}
+                        topOffsetAdjustmentRef={listTopOffsetAdjustmentRef}
+                        viewportRef={transcriptContainerRef}
+                        bottomInset={endInset}
+                        onSelect={onMinimapItemSelect}
+                        shown={minimapShown}
+                        side={minimapSide}
+                      />
+                    </div>
+                  ) : null}
+                  {hasContent ? (
+                    <ScrollToEndPill
+                      state={scrollToEndPillState}
+                      onClick={() => scrollToEnd(true, "pill")}
+                      bottomOffsetPx={endInset + 4}
                     />
-                  </div>
-                ) : null}
-                {hasContent ? (
-                  <ScrollToEndPill
-                    state={scrollToEndPillState}
-                    onClick={() => scrollToEnd(true, "pill")}
-                    bottomOffsetPx={endInset + 4}
-                  />
-                ) : null}
-              </div>
-              {/* Where a quote goes is the surface's (`QuoteSinkContext`):
+                  ) : null}
+                </div>
+                {/* Where a quote goes is the surface's (`QuoteSinkContext`):
                   this chat's draft unless a bot's view says otherwise, and
                   nowhere, no quote offered, in a view without a box. */}
-              <QuoteArea
+                <QuoteArea
+                  epicId={epicId}
+                  chatId={taskId}
+                  containerRef={transcriptContainerRef}
+                  active={quoteAreaActive}
+                  bottomOverlayInsetPx={endInset}
+                  // A task chat's quote goes into its draft, and under an
+                  // open-as-chat view the composer holding it is hidden. So a
+                  // quote taken there, by the button or the native item,
+                  // returns to the chat, as a terminal quote reveals the chat
+                  // it was added to.
+                  onQuoted={closeSubagentDrillIn}
+                />
+                <SubagentChatView
+                  drillIn={subagentDrillIn}
+                  messages={messages}
+                  bottomInset={endInset}
+                  scrollRef={subagentViewScrollRef}
+                  transcriptRef={transcriptContainerRef}
+                />
+              </div>
+            </LayoutClusterContextMenu>
+          </OpenSubagentAsChatContext.Provider>
+          {hostId !== null && transcriptWindow !== null ? (
+            <>
+              <ChatFindIndexSource
+                hostId={hostId}
                 epicId={epicId}
                 chatId={taskId}
-                containerRef={transcriptContainerRef}
-                active={quoteAreaActive}
-                bottomOverlayInsetPx={endInset}
-                // A task chat's quote goes into its draft, and under an
-                // open-as-chat view the composer holding it is hidden. So a
-                // quote taken there, by the button or the native item,
-                // returns to the chat, as a terminal quote reveals the chat
-                // it was added to.
-                onQuoted={closeSubagentDrillIn}
+                demandSource={chatFindIndexDemand}
+                hasUnhydratedRows={chatFindIndexHasUnhydratedRows}
+                onAnswer={setChatFindIndexAnswer}
               />
-              <SubagentChatView
-                drillIn={subagentDrillIn}
-                messages={messages}
-                bottomInset={endInset}
-                scrollRef={subagentViewScrollRef}
-                transcriptRef={transcriptContainerRef}
+              <ChatFindIndexReadSource
+                hostId={hostId}
+                epicId={epicId}
+                chatId={taskId}
+                transcriptWindow={transcriptWindow}
+                read={findIndexRead}
+                requestFindReadOrdinal={onFindReadOrdinalChange}
+                onReadFailed={onChatFindIndexReadFailed}
               />
-            </div>
-          </LayoutClusterContextMenu>
-        </OpenSubagentAsChatContext.Provider>
-        {hostId !== null && transcriptWindow !== null ? (
-          <>
-            <ChatFindIndexSource
-              hostId={hostId}
-              epicId={epicId}
-              chatId={taskId}
-              demandSource={chatFindIndexDemand}
-              hasUnhydratedRows={chatFindIndexHasUnhydratedRows}
-              onAnswer={setChatFindIndexAnswer}
-            />
-            <ChatFindIndexReadSource
-              hostId={hostId}
-              epicId={epicId}
-              chatId={taskId}
-              transcriptWindow={transcriptWindow}
-              read={findIndexRead}
-              requestFindReadOrdinal={onFindReadOrdinalChange}
-              onReadFailed={onChatFindIndexReadFailed}
-            />
-          </>
-        ) : null}
-        <ChatLiveAnnouncements
-          epicId={epicId}
-          chatId={taskId}
-          hostId={hostId}
-          messages={messages}
-          baselineEpoch={baselineEpoch}
-          hydrationSequence={hydrationSequence}
-          coldRewrittenMessageIds={coldRewrittenMessageIds}
-          visible={visible}
-          taskTitle={taskTitle}
-          completion={announcement}
-        />
-      </ActivityGroupOpenStoreProvider>
+            </>
+          ) : null}
+          <ChatLiveAnnouncements
+            epicId={epicId}
+            chatId={taskId}
+            hostId={hostId}
+            messages={messages}
+            baselineEpoch={baselineEpoch}
+            hydrationSequence={hydrationSequence}
+            coldRewrittenMessageIds={coldRewrittenMessageIds}
+            visible={visible}
+            taskTitle={taskTitle}
+            completion={announcement}
+          />
+        </ActivityGroupOpenStoreProvider>
+      </RequestAnswerPlacementsContext.Provider>
     </ChatOpenStoreScopeProvider>
   );
 }

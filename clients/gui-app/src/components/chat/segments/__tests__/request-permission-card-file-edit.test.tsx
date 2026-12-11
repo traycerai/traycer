@@ -148,7 +148,7 @@ describe("RequestPermissionCard for a file edit", () => {
     ).toBeDefined();
   });
 
-  it("draws a settled edit as a line with its verdict and path count and opens to every path, with no buttons", () => {
+  it("draws a settled edit as a bubble with its verdict and path count, and opens to every path with the answer marked", () => {
     seat([]);
     render(
       card(
@@ -157,14 +157,24 @@ describe("RequestPermissionCard for a file edit", () => {
       ),
     );
 
-    const folded = screen.getByRole("button", { expanded: false });
-    expect(within(folded).getByText("Allowed once")).toBeDefined();
-    expect(within(folded).getByText("Edit 3 files")).toBeDefined();
+    const toggle = screen.getByRole("button", { expanded: false });
+    expect(within(toggle).getByText("Allowed once")).toBeDefined();
+    expect(within(toggle).getByText("Edit 3 files")).toBeDefined();
 
-    fireEvent.click(folded);
+    fireEvent.click(toggle);
     for (const path of ["a.ts", "b.ts", "c.ts"]) {
       expect(screen.getByText(path)).toBeDefined();
     }
-    expect(screen.getAllByRole("button")).toEqual([folded]);
+    const footer = screen
+      .getAllByRole("button")
+      .filter((button) => button !== toggle);
+    for (const button of footer) {
+      expect(button.hasAttribute("disabled")).toBe(true);
+    }
+    expect(
+      footer
+        .filter((button) => button.querySelector(".lucide-check") !== null)
+        .map((button) => button.textContent),
+    ).toEqual(["Allow once"]);
   });
 });

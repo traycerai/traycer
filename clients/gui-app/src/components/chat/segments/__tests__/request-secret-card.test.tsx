@@ -75,6 +75,20 @@ function stamp(settled: Parameters<typeof stampOf>[2]): ChatRequestStamp {
   return { ...stampOf(REQUEST.id, null, settled), secret: SECRET };
 }
 
+/** Every footer button but the toggle: all disabled, with which carries a check. */
+function frozenFooter(toggle: HTMLElement) {
+  const buttons = screen
+    .getAllByRole("button")
+    .filter((button) => button !== toggle);
+  for (const button of buttons) {
+    expect(button.hasAttribute("disabled")).toBe(true);
+  }
+  return buttons.map((button) => ({
+    name: button.textContent,
+    checked: button.querySelector(".lucide-check") !== null,
+  }));
+}
+
 function provided() {
   return session.sent.filter((frame) => frame.kind === "requestProvideSecret");
 }
@@ -108,12 +122,37 @@ describe("RequestSecretCard", () => {
 
     seatRequests(session, OWNER_ACCESS, []);
     rerender(card(stamp(settlement({ outcome: "provided" }))));
-    const line = document.querySelector("[data-request-line]");
-    expect(line?.textContent).toContain("Saved");
-    expect(line?.textContent).toContain("STRIPE_KEY");
-    expect(screen.queryByRole("button")).toBeNull();
-    expect(screen.queryByLabelText("Value for STRIPE_KEY")).toBeNull();
+    expect(document.querySelector("[data-request-line]")).toBeNull();
+    const toggle = screen.getByRole("button", { expanded: false });
+    expect(toggle.textContent).toContain("Saved");
+    expect(toggle.textContent).toContain("STRIPE_KEY");
+    fireEvent.click(toggle);
+    const settledInput = screen.getByLabelText("Value for STRIPE_KEY");
+    expect(settledInput.hasAttribute("disabled")).toBe(true);
+    expect((settledInput as HTMLInputElement).value).not.toContain(VALUE);
     expect(document.body.innerHTML).not.toContain(VALUE);
+    expect(frozenFooter(toggle)).toEqual([
+      { name: "Saved", checked: true },
+      { name: "Skip", checked: false },
+    ]);
+  });
+
+  it("opens a skipped secret to the frozen card with Skipped marked and an empty field", () => {
+    seatRequests(session, OWNER_ACCESS, []);
+    render(card(stamp(settlement({ outcome: "declined" }))));
+
+    const toggle = screen.getByRole("button", { expanded: false });
+    expect(toggle.textContent).toContain("Skipped");
+    fireEvent.click(toggle);
+
+    expect(screen.getByLabelText("Value for STRIPE_KEY")).toHaveProperty(
+      "value",
+      "",
+    );
+    expect(frozenFooter(toggle)).toEqual([
+      { name: "Save", checked: false },
+      { name: "Skipped", checked: true },
+    ]);
   });
 
   it("gives two cards for the same request each their own form", () => {

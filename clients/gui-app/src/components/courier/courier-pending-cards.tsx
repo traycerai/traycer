@@ -110,6 +110,7 @@ function CourierQuestionBody(props: CourierQuestionProps) {
       kind="Question"
       askedAt={null}
       aside={null}
+      settled={null}
       footer={
         <>
           {question.allowsCustomAnswer ? (

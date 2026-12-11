@@ -322,7 +322,7 @@ export function OptionRow(props: OptionRowProps) {
           // The overlay button below is transparent (no visible pixels of
           // its own), so a `disabled:` class on it has nothing to dim. Apply
           // the disabled look to this visible container instead.
-          disabled && "opacity-60",
+          disabled && !selected && "opacity-60",
         )}
       >
         <button

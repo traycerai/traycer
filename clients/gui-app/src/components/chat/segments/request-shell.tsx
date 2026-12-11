@@ -1,5 +1,10 @@
 import { useId, useState, type ReactNode } from "react";
-import { ChevronRight, type LucideIcon } from "lucide-react";
+import {
+  ArrowDown,
+  ChevronDown,
+  ChevronRight,
+  type LucideIcon,
+} from "lucide-react";
 import type { OutcomeTone } from "@/components/chat/segments/request-look";
 import { useLiveActivityPromote } from "@/components/chat/segments/live-activity-promote-context";
 import { useMessageTime } from "@/lib/relative-time";
@@ -7,17 +12,38 @@ import { COURIER_BOT_BUBBLE } from "@/components/courier/courier-cards";
 import { cn } from "@/lib/utils";
 
 /**
- * The two shapes every request an agent raised is drawn in, whichever path
- * draws it (a chat's transcript, a bot's conversation, the bar's child
- * cards): a bordered shell while it waits on the person, and one line once it
- * is history. A border means "waiting on you"; a line without one is settled.
+ * Every request an agent raised is drawn in one bubble, whichever path draws
+ * it (a chat's transcript, a bot's conversation, the bar's child cards): open
+ * while it waits on the person, and once settled the same bubble closed to one
+ * faded row that opens to the card the person saw, frozen. A settled request
+ * keeps its bubble so it never reads as a work row.
  */
 
 export type RequestKindLabel = "Permission" | "Question" | "Secret";
 
+/** What a settled request's closed row says, and what it links to. */
+export interface RequestSettledHead {
+  readonly icon: LucideIcon;
+  readonly tone: OutcomeTone;
+  readonly verdict: string;
+  /** What it was about, cut to the row. */
+  readonly subject: ReactNode;
+  /** Whether the subject is a command or a name, set in mono. */
+  readonly mono: boolean;
+  readonly at: number | null;
+  /** The jump to the person's answer further down, in place of the time. */
+  readonly answerLink: ReactNode;
+  /** Always shown under the row: an answer the agent has not taken yet. */
+  readonly notice: ReactNode;
+  /** The detailed view's facts, under the frozen card when it is open. */
+  readonly facts: ReactNode;
+}
+
 /**
- * An open request: the header (dot, "Needs you", kind, time), the body, and
- * the footer strip with its actions. The body's parts are
+ * A request's bubble. Open (`settled` null): the header (dot, "Needs you",
+ * kind, time), the body, and the footer strip with its actions. Settled: one
+ * faded row (icon, verdict, subject, time, chevron) that opens downward to
+ * the same body and footer, read-only. The body's parts are
  * {@link RequestAsk}, {@link RequestCommand} and {@link RequestWhy}.
  */
 export function RequestShell(props: {
@@ -30,7 +56,11 @@ export function RequestShell(props: {
   readonly aside: ReactNode;
   readonly children: ReactNode;
   readonly footer: ReactNode;
+  readonly settled: RequestSettledHead | null;
 }): ReactNode {
+  if (props.settled !== null) {
+    return <SettledShell {...props} settled={props.settled} />;
+  }
   return (
     <section
       aria-label={props.label}
@@ -61,13 +91,169 @@ export function RequestShell(props: {
           <RequestTime at={props.askedAt} />
         )}
       </div>
+      <RequestBody footer={props.footer}>{props.children}</RequestBody>
+    </section>
+  );
+}
+
+function RequestBody(props: {
+  readonly children: ReactNode;
+  readonly footer: ReactNode;
+}): ReactNode {
+  return (
+    <>
       <div className="flex min-w-0 flex-col gap-2">{props.children}</div>
       {props.footer === null ? null : (
         <div className="flex min-w-0 flex-wrap items-center gap-2 pt-1">
           {props.footer}
         </div>
       )}
+    </>
+  );
+}
+
+/**
+ * The settled bubble. Closed it is one row, faded by colour rather than
+ * opacity so its text keeps its contrast, and full strength on hover, focus
+ * and open. The whole row toggles (the button's hit area covers it); the link
+ * to the answer sits above that area. Opened, the row names the kind in place
+ * of the subject, which the frozen body shows whole.
+ */
+function SettledShell(props: {
+  readonly label: string;
+  readonly kind: RequestKindLabel;
+  readonly aside: ReactNode;
+  readonly children: ReactNode;
+  readonly footer: ReactNode;
+  readonly settled: RequestSettledHead;
+}): ReactNode {
+  const { settled } = props;
+  const [open, setOpen] = useState(false);
+  const bodyId = useId();
+  const Icon = settled.icon;
+  return (
+    <section
+      aria-label={props.label}
+      data-find-skip=""
+      data-request-card=""
+      data-settled=""
+      data-open={open}
+      className={cn(
+        "group/settled flex w-full min-w-0 scroll-mb-12 flex-col text-ui-sm transition-colors duration-150 has-[[data-settled-toggle]:focus-visible]:ring-3 has-[[data-settled-toggle]:focus-visible]:ring-ring/40 motion-reduce:transition-none",
+        COURIER_BOT_BUBBLE,
+        "py-2",
+        !open && "border-input/60 pointer-fine:hover:border-input",
+      )}
+    >
+      <div className="relative flex min-h-6 min-w-0 items-center gap-2">
+        <button
+          type="button"
+          data-settled-toggle=""
+          aria-expanded={open}
+          aria-controls={bodyId}
+          onClick={() => setOpen(!open)}
+          // The hit area is the whole row; the answer link sits above it.
+          className="flex min-w-0 flex-1 items-center gap-2 text-left outline-none after:absolute after:inset-0 after:content-['']"
+        >
+          <Icon
+            className={cn(
+              "size-3.5 shrink-0 transition-opacity",
+              TONE_CLASS[settled.tone],
+              !open &&
+                "opacity-70 group-hover/settled:opacity-100 group-focus-within/settled:opacity-100",
+            )}
+            aria-hidden
+          />
+          <span
+            className={cn(
+              "shrink-0 font-medium whitespace-nowrap transition-colors",
+              open
+                ? "text-foreground"
+                : "text-foreground/80 group-hover/settled:text-foreground group-focus-within/settled:text-foreground",
+            )}
+          >
+            {settled.verdict}
+          </span>
+          {open ? (
+            <span className="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground">
+              {props.kind}
+            </span>
+          ) : (
+            <span
+              className={cn(
+                "min-w-0 flex-1 truncate text-muted-foreground",
+                settled.mono && "font-mono text-code-sm",
+              )}
+            >
+              {settled.subject}
+            </span>
+          )}
+        </button>
+        {open && props.aside !== null ? (
+          <span className="relative z-10 flex shrink-0 items-center gap-2 text-ui-xs text-muted-foreground">
+            {props.aside}
+          </span>
+        ) : null}
+        <SettledEnd answerLink={settled.answerLink} at={settled.at} />
+        <ChevronDown
+          aria-hidden
+          className={cn(
+            "pointer-events-none size-3.5 shrink-0 text-muted-foreground transition-transform duration-180 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none",
+            !open && "-rotate-90",
+          )}
+        />
+      </div>
+      {settled.notice}
+      <div
+        id={bodyId}
+        inert={!open}
+        data-open={open}
+        className="grid grid-rows-[0fr] transition-[grid-template-rows] duration-180 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none data-[open=true]:grid-rows-[1fr]"
+      >
+        <div
+          data-open={open}
+          className="min-h-0 overflow-hidden opacity-0 transition-opacity duration-120 motion-reduce:transition-none data-[open=true]:opacity-100"
+        >
+          <div className="flex min-w-0 flex-col gap-2 pt-2 pb-1">
+            <RequestBody footer={props.footer}>{props.children}</RequestBody>
+            {settled.facts}
+          </div>
+        </div>
+      </div>
     </section>
+  );
+}
+
+/** The row's end: the link to the answer, else the time. */
+function SettledEnd(props: {
+  readonly answerLink: ReactNode;
+  readonly at: number | null;
+}): ReactNode {
+  if (props.answerLink !== null) {
+    return (
+      <span className="relative z-10 flex shrink-0">{props.answerLink}</span>
+    );
+  }
+  return props.at === null ? null : <RequestTime at={props.at} />;
+}
+
+/**
+ * The link on a settled bubble down to the person's answer: the verb and the
+ * day it was given, and an arrow.
+ */
+export function RequestAnswerDownLink(props: {
+  readonly label: string;
+  readonly onJump: () => void;
+}): ReactNode {
+  return (
+    <button
+      type="button"
+      onClick={props.onJump}
+      className="flex items-center gap-1 rounded-sm text-ui-xs whitespace-nowrap text-muted-foreground outline-none pointer-fine:hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/40"
+    >
+      {props.label}
+      <ArrowDown className="size-3" aria-hidden />
+    </button>
   );
 }
 
@@ -81,17 +267,9 @@ export function RequestAsk(props: { readonly children: ReactNode }): ReactNode {
 }
 
 /** A command, whole: it wraps inside the column, keeping its own lines. */
-export function RequestCommand(props: {
-  readonly command: string;
-  readonly faded: boolean;
-}): ReactNode {
+export function RequestCommand(props: { readonly command: string }): ReactNode {
   return (
-    <pre
-      className={cn(
-        "m-0 min-w-0 rounded-sm bg-foreground/5 px-2.5 py-2 font-mono text-code-sm whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]",
-        props.faded && "text-muted-foreground",
-      )}
-    >
+    <pre className="m-0 min-w-0 rounded-sm bg-foreground/5 px-2.5 py-2 font-mono text-code-sm whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
       {props.command}
     </pre>
   );

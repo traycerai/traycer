@@ -2,6 +2,7 @@ import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constan
 import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { ToolCallQuotedPersonMessage } from "@traycer/protocol/persistence/epic/content-blocks";
 import { isUncheckedCommandNotice } from "@/components/chat/segments/unchecked-command-notice";
+import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import { isRepeatWaitingOnRequest } from "@/lib/chat/denied-command-attempts";
 import type {
   ApprovalSegment,
@@ -29,7 +30,8 @@ export interface CourierTranscriptInput {
  * agent's own prose.
  *
  * Kept:
- * - the person's own messages, as written;
+ * - the person's own messages, as written, and their answers to the agent's
+ *   requests (the message Traycer delivered each answer in);
  * - each send the agent or one of its subagents addressed to the person that
  *   finished cleanly, as a text segment under the send's own segment id;
  * - artifact cards and tool calls stamped with an artifact, including the
@@ -121,7 +123,12 @@ function projectRow(
   row: ChatMessage,
   decision: RowDecision,
 ): ChatMessage | null {
-  if (row.role === "user") return row.agentSenderInfo === null ? row : null;
+  if (row.role === "user") {
+    return row.agentSenderInfo === null ||
+      requestIdOfAnswerMessage(row.id) !== null
+      ? row
+      : null;
+  }
   if (row.role !== "assistant") return null;
   const segments = row.segments.flatMap((segment) =>
     projectSegment(segment, row),

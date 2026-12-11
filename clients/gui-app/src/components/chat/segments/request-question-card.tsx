@@ -23,12 +23,18 @@ import {
   type RequestSession,
 } from "@/components/chat/segments/use-request-session";
 import {
-  OutcomeLine,
   RequestAsk,
   RequestFacts,
   RequestShell,
   RequestWhy,
+  type RequestSettledHead,
 } from "@/components/chat/segments/request-shell";
+import { useRequestAnswerDownLink } from "@/components/chat/segments/request-answer-links";
+import {
+  requestTitle,
+  settledFieldValue,
+  valueText,
+} from "@/components/chat/segments/request-question-values";
 import {
   outcomeLook,
   REQUEST_END_TARGET,
@@ -84,35 +90,6 @@ function answerOf(
   };
 }
 
-/** A value as the person reads it: the picked options' labels, then the text. */
-function valueText(
-  field: RequestField,
-  value: ChatRequestFieldValue | null,
-): string {
-  if (value === null) return "";
-  const labels = value.optionIds.flatMap((id) => {
-    const option = field.options.find((candidate) => candidate.id === id);
-    return option === undefined ? [] : [option.label];
-  });
-  return [...labels, ...(value.text === null ? [] : [value.text])].join(", ");
-}
-
-function settledValue(
-  settlement: ChatRequestSettlement,
-  field: RequestField,
-): ChatRequestFieldValue | null {
-  return (
-    settlement.answers.find((answer) => answer.fieldId === field.fieldId)
-      ?.value ?? null
-  );
-}
-
-/** The card's title: the request's own, or its one field's label. */
-function requestTitle(input: ChatRequestInput): string | null {
-  if (input.title !== null) return input.title;
-  return input.fields.length === 1 ? input.fields[0].label : null;
-}
-
 /** Short enough to answer in one view: a text field or a choice of two. */
 function isShortField(field: RequestField): boolean {
   return field.type === "text" || field.options.length <= 2;
@@ -120,8 +97,9 @@ function isShortField(field: RequestField): boolean {
 
 /**
  * A question the agent raised, drawn where its tool call sits in the
- * transcript. Open, it takes an answer in the request shell; settled, it is
- * one line that opens downward to the question and what was chosen. The
+ * transcript. Open, it takes an answer in the request shell; settled, the same
+ * bubble closed to one row, opening to the card frozen with the answer marked.
+ * The
  * block's stamp is the record; the chat's `pendingRequests` adds what only a
  * live request has (who may answer, a settlement not yet delivered).
  */
@@ -146,11 +124,12 @@ export function RequestQuestionCard(props: {
     );
   }
   return (
-    <SettledQuestionLine
+    <SettledQuestionCard
       requestId={stamp.requestId}
       input={input}
       settlement={settlement}
       session={session}
+      askedAt={props.askedAt}
     />
   );
 }
@@ -235,6 +214,7 @@ function OpenQuestionCard(props: {
         restrictedTo={
           restricted ? (session.ownerName ?? "the chat owner") : null
         }
+        settled={null}
       />
       <LateCorrectionDialog
         input={input}
@@ -445,14 +425,19 @@ function preemptedBy(
   return session.ownerName ?? "The chat owner";
 }
 
-function SettledQuestionLine(props: {
+/** What a frozen question's footer marks: the answer sent, or the skip. */
+type FrozenAnswer = "sent" | "skipped" | null;
+
+function SettledQuestionCard(props: {
   readonly input: ChatRequestInput;
   readonly settlement: ChatRequestSettlement;
   readonly session: RequestSession<"input">;
   readonly requestId: string;
+  readonly askedAt: number | null;
 }): ReactNode {
   const { input, settlement, session } = props;
   const detailed = !useCourierSkin();
+  const answerLink = useRequestAnswerDownLink(props.requestId, settlement);
   const preempted =
     session.draft !== null &&
     !session.draft.sent &&
@@ -464,46 +449,65 @@ function SettledQuestionLine(props: {
     !(settlement.by === "owner" && session.isOwner)
       ? "Answered"
       : outcome.verdict;
+  let frozen: FrozenAnswer = null;
+  if (settlement.outcome === "answered") frozen = "sent";
+  else if (settlement.outcome === "skipped") frozen = "skipped";
   return (
-    <OutcomeLine
-      initiallyOpen={false}
-      findUnitId={null}
-      icon={outcome.icon}
-      tone={outcome.tone}
-      verdict={verdict}
-      mono={false}
-      at={settlement.at}
-      subject={<QuestionSummary input={input} settlement={settlement} />}
-      details={
-        <>
-          <QuestionDetails input={input} settlement={settlement} />
-          {outcomeLine === null ? null : <RequestWhy>{outcomeLine}</RequestWhy>}
-          {detailed ? (
+    <QuestionCardBody
+      input={input}
+      draftOf={(field) =>
+        draftFromValue(field, settledFieldValue(settlement, field))
+      }
+      disabled
+      onChange={() => undefined}
+      askedAt={props.askedAt}
+      actions={FROZEN_ACTIONS}
+      restrictedTo={null}
+      settled={{
+        head: {
+          icon: outcome.icon,
+          tone: outcome.tone,
+          verdict,
+          subject: <QuestionSummary input={input} settlement={settlement} />,
+          mono: false,
+          at: settlement.at,
+          answerLink,
+          notice: (
+            <>
+              {preempted ? (
+                <RequestWhy>
+                  {`${preemptedBy(settlement.by, session)} answered this a moment ago. Your answer was not sent.`}
+                </RequestWhy>
+              ) : null}
+              <UndeliveredNotice
+                requestId={props.requestId}
+                undelivered={session.live !== null}
+                session={session}
+              />
+            </>
+          ),
+          facts: detailed ? (
             <SettledFacts settlement={settlement} session={session} />
-          ) : null}
-        </>
-      }
-      notice={
-        <>
-          {preempted ? (
-            <RequestWhy>
-              {`${preemptedBy(settlement.by, session)} answered this a moment ago. Your answer was not sent.`}
-            </RequestWhy>
-          ) : null}
-          <UndeliveredNotice
-            requestId={props.requestId}
-            undelivered={session.live !== null}
-            session={session}
-          />
-        </>
-      }
+          ) : null,
+        },
+        frozen,
+        outcomeLine,
+      }}
     />
   );
 }
 
+/** A frozen card's footer does nothing. */
+const FROZEN_ACTIONS: CardActions = {
+  canSend: false,
+  pending: null,
+  onSend: () => undefined,
+  onSkip: () => undefined,
+};
+
 /**
- * The sentence under an opened question line, when the verdict alone does not
- * say what became of it: a skip, said by who skipped it, or a question taken
+ * The sentence in a frozen question, when the verdict alone does not say what
+ * became of it: a skip, said by who skipped it, or a question taken
  * back.
  */
 function questionOutcomeLine(
@@ -536,12 +540,8 @@ function QuestionSummary(props: {
   readonly settlement: ChatRequestSettlement;
 }): ReactNode {
   const { input, settlement } = props;
-  const valueOf = (field: RequestField): ChatRequestFieldValue | null => {
-    if (settlement.outcome === "answered") {
-      return settledValue(settlement, field);
-    }
-    return settlement.outcome === "skipped" ? field.pick : null;
-  };
+  const valueOf = (field: RequestField): ChatRequestFieldValue | null =>
+    settledFieldValue(settlement, field);
   const answered = (text: string): ReactNode =>
     text.length === 0 ? null : (
       <>
@@ -568,59 +568,6 @@ function QuestionSummary(props: {
       {answered(valueText(field, valueOf(field)))}
     </span>
   ));
-}
-
-/**
- * Each field with its choices under an opened line: the chosen ones marked,
- * the agent's pick named, a typed answer shown.
- */
-function QuestionDetails(props: {
-  readonly input: ChatRequestInput;
-  readonly settlement: ChatRequestSettlement;
-}): ReactNode {
-  const { input, settlement } = props;
-  const title = requestTitle(input);
-  return (
-    <>
-      {title === null ? null : (
-        <p className="m-0 font-medium break-words text-foreground">{title}</p>
-      )}
-      {input.fields.map((field) => {
-        // A skipped question kept the agent's pick: that is what was chosen.
-        let value: ChatRequestFieldValue | null = null;
-        if (settlement.outcome === "answered") {
-          value = settledValue(settlement, field);
-        } else if (settlement.outcome === "skipped") {
-          value = field.pick;
-        }
-        const chosen = new Set(value?.optionIds ?? []);
-        const picked = new Set(field.pick?.optionIds ?? []);
-        const showLabel = !(input.title === null && input.fields.length === 1);
-        return (
-          <div key={field.fieldId} className="flex min-w-0 flex-col gap-1">
-            {showLabel ? (
-              <span className="break-words text-foreground/90">
-                {field.label}
-              </span>
-            ) : null}
-            <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
-              {field.options.map((option) => (
-                <AnswerChoice
-                  key={option.id}
-                  label={option.label}
-                  chosen={chosen.has(option.id)}
-                  pick={picked.has(option.id)}
-                />
-              ))}
-              {value === null || value.text === null ? null : (
-                <AnswerChoice label={value.text} chosen pick={false} />
-              )}
-            </ul>
-          </div>
-        );
-      })}
-    </>
-  );
 }
 
 /** One choice under an opened question line: chosen, or the agent's pick. */
@@ -760,27 +707,38 @@ function QuestionCardBody(props: {
   readonly actions: CardActions;
   /** Who alone may answer, when that is not this person. */
   readonly restrictedTo: string | null;
+  /** A settled question: its closed row, the footer's mark, its sentence. */
+  readonly settled: {
+    readonly head: RequestSettledHead;
+    readonly frozen: FrozenAnswer;
+    readonly outcomeLine: string | null;
+  } | null;
 }): ReactNode {
-  const { input, actions } = props;
+  const { input, actions, settled } = props;
   const [page, setPage] = useState(0);
   const stopped = input.fields.some((field) => field.pick === null);
   const paged = input.fields.length > 1 && !input.fields.every(isShortField);
   const safePage = Math.min(page, input.fields.length - 1);
   const shown = paged ? [input.fields[safePage]] : input.fields;
-  const isLast = !paged || safePage === input.fields.length - 1;
+  // A frozen card's footer is the last page's: what was sent, or skipped.
+  const isLast =
+    settled !== null || !paged || safePage === input.fields.length - 1;
   // A page shows one field: with no title of its own, that field's question
   // is what the page asks.
   const titleIsLabel = input.title === null && shown.length === 1;
   const title = titleIsLabel ? shown[0].label : input.title;
-  const pickLine =
-    !stopped && shown.some((field) => field.type === "text")
-      ? "Using its pick until you answer."
-      : null;
+  const sentence = bodySentence(
+    settled?.outcomeLine ?? null,
+    settled !== null,
+    stopped,
+    shown,
+  );
   return (
     <RequestShell
       label="Question from the agent"
       kind="Question"
       askedAt={props.askedAt}
+      settled={settled?.head ?? null}
       aside={
         paged ? (
           <InterviewQuestionPager
@@ -793,7 +751,7 @@ function QuestionCardBody(props: {
         ) : null
       }
       footer={
-        props.restrictedTo === null ? (
+        <QuestionFooter restrictedTo={props.restrictedTo}>
           <CardActionsRow
             fields={input.fields}
             paged={paged}
@@ -801,11 +759,10 @@ function QuestionCardBody(props: {
             stopped={stopped}
             disabled={props.disabled}
             actions={actions}
+            frozen={settled?.frozen ?? null}
             onNext={() => setPage(safePage + 1)}
           />
-        ) : (
-          <RequestWhy>Only {props.restrictedTo} can answer this.</RequestWhy>
-        )
+        </QuestionFooter>
       }
     >
       {title === null ? null : <RequestAsk>{title}</RequestAsk>}
@@ -819,7 +776,7 @@ function QuestionCardBody(props: {
           onChange={(next) => props.onChange(field.fieldId, next)}
         />
       ))}
-      {pickLine === null ? null : <RequestWhy>{pickLine}</RequestWhy>}
+      {sentence === null ? null : <RequestWhy>{sentence}</RequestWhy>}
     </RequestShell>
   );
 }
@@ -836,9 +793,14 @@ function CardActionsRow(props: {
   readonly stopped: boolean;
   readonly disabled: boolean;
   readonly actions: CardActions;
+  /** On a frozen card, what it marks; `null` while the question is open. */
+  readonly frozen: FrozenAnswer;
   readonly onNext: () => void;
 }): ReactNode {
-  const { actions } = props;
+  const { actions, frozen } = props;
+  const one = props.fields.length === 1;
+  let sendLabel = one ? "Send answer" : "Send answers";
+  if (frozen === "sent") sendLabel = one ? "Answer sent" : "Answers sent";
   return (
     <>
       {props.isLast ? (
@@ -846,11 +808,15 @@ function CardActionsRow(props: {
           type="button"
           size="sm"
           variant="default"
-          className={REQUEST_PRIMARY_TARGET}
+          className={cn(
+            REQUEST_PRIMARY_TARGET,
+            frozen === "sent" && "disabled:opacity-100",
+          )}
           disabled={props.disabled || !actions.canSend}
           onClick={actions.onSend}
         >
-          {props.fields.length === 1 ? "Send answer" : "Send answers"}
+          {frozen === "sent" ? <Check aria-hidden /> : null}
+          {sendLabel}
           {actions.pending === "send" ? (
             <AgentSpinningDots
               className={undefined}
@@ -871,16 +837,20 @@ function CardActionsRow(props: {
           Next
         </Button>
       )}
-      {props.stopped ? null : (
+      {props.stopped && frozen !== "skipped" ? null : (
         <Button
           type="button"
           size="sm"
           variant="ghost"
-          className={REQUEST_END_TARGET}
+          className={cn(
+            REQUEST_END_TARGET,
+            frozen === "skipped" && "disabled:opacity-100",
+          )}
           disabled={props.disabled}
           onClick={actions.onSkip}
         >
-          {props.paged ? "Skip all" : "Skip"}
+          {frozen === "skipped" ? <Check aria-hidden /> : null}
+          {skipLabel(frozen, props.paged)}
           {actions.pending === "skip" ? (
             <AgentSpinningDots
               className={undefined}
@@ -892,6 +862,36 @@ function CardActionsRow(props: {
       )}
     </>
   );
+}
+
+/** The footer's actions, or who alone may answer when it is not this person. */
+function QuestionFooter(props: {
+  readonly restrictedTo: string | null;
+  readonly children: ReactNode;
+}): ReactNode {
+  if (props.restrictedTo === null) return props.children;
+  return <RequestWhy>Only {props.restrictedTo} can answer this.</RequestWhy>;
+}
+
+/**
+ * The quiet line under the fields: a frozen question's outcome, or, while it
+ * is open, that the agent goes on with its typed pick.
+ */
+function bodySentence(
+  outcomeLine: string | null,
+  frozen: boolean,
+  stopped: boolean,
+  shown: ReadonlyArray<RequestField>,
+): string | null {
+  if (frozen) return outcomeLine;
+  return !stopped && shown.some((field) => field.type === "text")
+    ? "Using its pick until you answer."
+    : null;
+}
+
+function skipLabel(frozen: FrozenAnswer, paged: boolean): string {
+  if (frozen === "skipped") return "Skipped";
+  return paged ? "Skip all" : "Skip";
 }
 
 /** One field's control, with the agent's pick tagged beside it. */

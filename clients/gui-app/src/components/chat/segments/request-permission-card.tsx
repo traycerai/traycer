@@ -6,6 +6,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
+import { Check } from "lucide-react";
 import { useStore } from "zustand";
 import type {
   ChatApprovalReason,
@@ -33,14 +34,13 @@ import {
   JudgeUnavailableLine,
 } from "@/components/chat/segments/composer-slot-approval-queue";
 import { useApprovalSettingsReach } from "@/components/chat/segments/use-approval-settings-reach";
-import { ApprovalInput } from "@/components/chat/segments/approval-segment";
 import { FileEditApprovalDetails } from "@/components/chat/segments/composer-slot-file-edit-approval-queue";
 import {
   SettledFacts,
   UndeliveredNotice,
 } from "@/components/chat/segments/request-question-card";
+import { useRequestAnswerDownLink } from "@/components/chat/segments/request-answer-links";
 import {
-  OutcomeLine,
   RequestAsk,
   RequestCommand,
   RequestShell,
@@ -77,6 +77,7 @@ import type { RequestDecision } from "@/stores/chats/chat-session-store";
 import type { ApprovalSegment } from "@/stores/composer/chat-store";
 import type { TabHostSettingsOpts } from "@/stores/tabs/system-overlay-types";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
+import { cn } from "@/lib/utils";
 
 type PermissionRequest = Extract<ChatRequest, { kind: "permission" }>;
 type PermissionApproval = PermissionRequest["payload"]["approval"];
@@ -120,8 +121,9 @@ interface ChildAgentLink {
 /**
  * A permission the agent asked for without stopping, drawn at the block that
  * carries its stamp. Open, it is the request shell, where the owner allows it
- * once, in this chat or from now on, or denies it with a note; settled, it is
- * one line that opens downward to the call and what became of it. What it is
+ * once, in this chat or from now on, or denies it with a note; settled, the
+ * same bubble closed to one row, opening to the card frozen with the answer
+ * marked. What it is
  * for comes from the block; the live request adds what only it has (the
  * scopes it may be allowed for, the judge's reason, when it was asked, a
  * settlement not yet delivered).
@@ -158,7 +160,7 @@ export function RequestPermissionCard(props: {
     );
   }
   return (
-    <SettledPermissionLine
+    <SettledPermissionCard
       requestId={stamp.requestId}
       subject={subject}
       settlement={settlement}
@@ -207,6 +209,7 @@ function OpenPermissionCard(props: {
         )
       }
       footer={answer}
+      settled={null}
     >
       {props.subject.kind === "fileEdit" ? (
         <FileEditPermissionBody
@@ -231,7 +234,17 @@ function OpenPermissionCard(props: {
   );
 }
 
-function SettledPermissionLine(props: {
+/** The decision a settled permission's frozen footer marks, if any. */
+const CHOSEN_DECISION: Partial<
+  Record<ChatRequestSettlement["outcome"], RequestDecision>
+> = {
+  allowedOnce: "allowOnce",
+  allowedInChat: "allowInChat",
+  allowedAlways: "allowAlways",
+  denied: "deny",
+};
+
+function SettledPermissionCard(props: {
   readonly requestId: string;
   readonly subject: PermissionSubject;
   readonly settlement: ChatRequestSettlement;
@@ -241,58 +254,73 @@ function SettledPermissionLine(props: {
   const { subject, settlement, session } = props;
   const look = outcomeLook(settlement.outcome);
   const summary = permissionSummary(subject);
-  const withdrawn = settlement.outcome === "withdrawn";
   const outcomeSentence = permissionOutcomeLine(settlement.outcome, subject);
+  const approval = session.live?.payload.approval ?? null;
+  const chosen = CHOSEN_DECISION[settlement.outcome] ?? null;
+  const answerLink = useRequestAnswerDownLink(props.requestId, settlement);
   return (
-    <OutcomeLine
-      initiallyOpen={false}
-      findUnitId={null}
-      icon={look.icon}
-      tone={look.tone}
-      verdict={look.verdict}
-      subject={summary.text}
-      mono={summary.mono}
-      at={settlement.at}
-      details={
-        <>
-          {subject.kind === "fileEdit" ? (
-            subject.paths.map((path) => (
-              <RequestCommand key={path} command={path} faded={withdrawn} />
-            ))
-          ) : (
-            <ApprovalInput
-              inputDetail={subject.segment.inputDetail}
-              summary={summary.text}
-              faded={withdrawn}
-            />
-          )}
-          {settlement.outcome === "denied" && settlement.note !== null ? (
-            <p className="m-0 break-words text-foreground/85">
-              {session.isOwner ? "Your note" : "Note"}: {settlement.note}
-            </p>
-          ) : null}
-          {outcomeSentence === null ? null : (
-            <RequestWhy>{outcomeSentence}</RequestWhy>
-          )}
-          {props.detailed ? (
-            <SettledFacts settlement={settlement} session={session} />
-          ) : null}
-        </>
-      }
-      notice={
-        <UndeliveredNotice
-          requestId={props.requestId}
-          undelivered={session.live !== null}
-          session={session}
+    <RequestShell
+      label="Permission request from the agent"
+      kind="Permission"
+      askedAt={null}
+      aside={null}
+      settled={{
+        icon: look.icon,
+        tone: look.tone,
+        verdict: look.verdict,
+        subject: summary.text,
+        mono: summary.mono,
+        at: settlement.at,
+        answerLink,
+        notice: (
+          <UndeliveredNotice
+            requestId={props.requestId}
+            undelivered={session.live !== null}
+            session={session}
+          />
+        ),
+        facts: props.detailed ? (
+          <SettledFacts settlement={settlement} session={session} />
+        ) : null,
+      }}
+      footer={
+        <PermissionChoices
+          // The scopes it was offered are the live request's; once that is
+          // gone the card shows every answer there is.
+          scopes={session.live?.payload.allowScopes ?? ALL_SCOPES}
+          actions={null}
+          chosen={chosen}
         />
       }
-    />
+    >
+      {subject.kind === "fileEdit" ? (
+        <FileEditPermissionBody
+          subject={subject}
+          card={approval?.kind === "fileEdit" ? approval.card : null}
+          detailed={props.detailed}
+        />
+      ) : (
+        <ToolPermissionBody
+          segment={subject.segment}
+          approval={approval}
+          detailed={props.detailed}
+        />
+      )}
+      {settlement.outcome === "denied" && settlement.note !== null ? (
+        <p className="m-0 break-words text-foreground/85">
+          {session.isOwner ? "Your note" : "Note"}: {settlement.note}
+        </p>
+      ) : null}
+      {outcomeSentence === null ? null : (
+        <RequestWhy>{outcomeSentence}</RequestWhy>
+      )}
+    </RequestShell>
   );
 }
 
 /**
- * The sentence under an opened line, when the verdict alone does not say what
- * the answer means for the call.
+ * The sentence in a frozen card, when the verdict alone does not say what the
+ * answer means for the call.
  */
 function permissionOutcomeLine(
   outcome: ChatRequestSettlement["outcome"],
@@ -419,9 +447,7 @@ function toolPermissionContent(
   if (segment.inputDetail?.kind === "command") {
     return {
       title: "Run this command?",
-      details: (
-        <RequestCommand command={segment.inputDetail.command} faded={false} />
-      ),
+      details: <RequestCommand command={segment.inputDetail.command} />,
     };
   }
   const toolName = segment.toolName ?? approval?.card.toolName ?? null;
@@ -432,7 +458,7 @@ function toolPermissionContent(
   if (wholeInput) {
     return {
       title: "Allow this?",
-      details: <RequestCommand command={toolName} faded={false} />,
+      details: <RequestCommand command={toolName} />,
     };
   }
   const text = approvalCardText(
@@ -704,68 +730,149 @@ function PermissionActions(props: {
     );
   }
   return (
+    <PermissionChoices
+      scopes={scopes}
+      chosen={null}
+      actions={{
+        busy: session.busy,
+        spinner,
+        onAllowOnce: () => decide("allowOnce", null),
+        onChooseChat: () => setStep("confirmChat"),
+        onAllowAlways: allowFromNowOn,
+        onChooseDeny: () => setStep("denyNote"),
+        chatRef: returnFocus("chat"),
+        denyRef: returnFocus("deny"),
+        forChild,
+      }}
+    />
+  );
+}
+
+type AllowScope = PermissionRequest["payload"]["allowScopes"][number];
+const ALL_SCOPES: ReadonlyArray<AllowScope> = ["once", "chat", "always"];
+
+/** What the open card's answers do; `null` on a frozen card. */
+interface PermissionChoiceActions {
+  readonly busy: boolean;
+  readonly spinner: (decision: RequestDecision) => ReactNode;
+  readonly onAllowOnce: () => void;
+  readonly onChooseChat: () => void;
+  readonly onAllowAlways: () => void;
+  readonly onChooseDeny: () => void;
+  readonly chatRef: (node: HTMLElement | null) => void;
+  readonly denyRef: (node: HTMLElement | null) => void;
+  readonly forChild: ChildAgentLink | null;
+}
+
+/**
+ * The answers a permission offers, in their places. Open, they act; frozen
+ * (`actions` null), every one is disabled and the one the person chose keeps
+ * its full weight with a check, a denial reading "Denied".
+ */
+function PermissionChoices(props: {
+  readonly scopes: ReadonlyArray<AllowScope>;
+  readonly actions: PermissionChoiceActions | null;
+  readonly chosen: RequestDecision | null;
+}): ReactNode {
+  const { scopes, actions, chosen } = props;
+  const disabled = actions === null || actions.busy;
+  const allows = ALLOW_CHOICES.filter(
+    (choice) => scopes.includes(choice.scope) || chosen === choice.decision,
+  );
+  return (
     <>
-      {scopes.includes("once") ? (
-        <Button
-          type="button"
-          size="sm"
-          variant="default"
-          className={REQUEST_PRIMARY_TARGET}
-          disabled={session.busy}
-          onClick={() => decide("allowOnce", null)}
-        >
-          Allow once
-          {spinner("allowOnce")}
-        </Button>
-      ) : null}
-      {scopes.includes("chat") ? (
-        <Button
-          ref={returnFocus("chat")}
-          type="button"
-          size="sm"
-          variant="outline"
-          className={REQUEST_TARGET}
-          disabled={session.busy}
-          onClick={() => setStep("confirmChat")}
-        >
-          Allow in this chat
-        </Button>
-      ) : null}
-      {scopes.includes("always") ? (
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          className={REQUEST_TARGET}
-          disabled={session.busy}
-          onClick={allowFromNowOn}
-        >
-          Always allow
-          {spinner("allowAlways")}
-        </Button>
-      ) : null}
-      {forChild === null ? null : (
+      {allows.map((choice) => (
+        <PermissionChoice
+          key={choice.scope}
+          decision={choice.decision}
+          label={choice.label}
+          chosen={chosen}
+          disabled={disabled}
+          actions={actions}
+        />
+      ))}
+      {actions === null || actions.forChild === null ? null : (
         <Button
           type="button"
           size="sm"
           variant="link"
           className={REQUEST_TARGET}
-          onClick={forChild.onOpen}
+          onClick={actions.forChild.onOpen}
         >
-          Open {forChild.name}
+          Open {actions.forChild.name}
         </Button>
       )}
-      <Button
-        ref={returnFocus("deny")}
-        type="button"
-        size="sm"
-        variant="ghost"
-        className={REQUEST_END_TARGET}
-        disabled={session.busy}
-        onClick={() => setStep("denyNote")}
-      >
-        Deny…
-      </Button>
+      <PermissionChoice
+        decision="deny"
+        label={chosen === "deny" ? "Denied" : "Deny…"}
+        chosen={chosen}
+        disabled={disabled}
+        actions={actions}
+      />
     </>
+  );
+}
+
+const ALLOW_CHOICES: ReadonlyArray<{
+  readonly scope: AllowScope;
+  readonly decision: RequestDecision;
+  readonly label: string;
+}> = [
+  { scope: "once", decision: "allowOnce", label: "Allow once" },
+  { scope: "chat", decision: "allowInChat", label: "Allow in this chat" },
+  { scope: "always", decision: "allowAlways", label: "Always allow" },
+];
+
+/** Each answer's look and place in the footer. */
+const CHOICE_PLACE: Record<
+  RequestDecision,
+  { readonly variant: "default" | "outline" | "ghost"; readonly place: string }
+> = {
+  allowOnce: { variant: "default", place: REQUEST_PRIMARY_TARGET },
+  allowInChat: { variant: "outline", place: REQUEST_TARGET },
+  allowAlways: { variant: "outline", place: REQUEST_TARGET },
+  deny: { variant: "ghost", place: REQUEST_END_TARGET },
+};
+
+/** What each answer's button does on the open card. */
+const CHOICE_ACTION: Record<
+  RequestDecision,
+  (actions: PermissionChoiceActions) => () => void
+> = {
+  allowOnce: (actions) => actions.onAllowOnce,
+  allowInChat: (actions) => actions.onChooseChat,
+  allowAlways: (actions) => actions.onAllowAlways,
+  deny: (actions) => actions.onChooseDeny,
+};
+
+/** One answer's button; the chosen one on a frozen card keeps its weight. */
+function PermissionChoice(props: {
+  readonly decision: RequestDecision;
+  readonly label: string;
+  readonly chosen: RequestDecision | null;
+  readonly disabled: boolean;
+  readonly actions: PermissionChoiceActions | null;
+}): ReactNode {
+  const { decision, actions } = props;
+  const isChosen = props.chosen === decision;
+  const { variant, place } = CHOICE_PLACE[decision];
+  // The two buttons a step returns focus to when it goes back to the choice.
+  let ref: ((node: HTMLElement | null) => void) | undefined;
+  if (decision === "allowInChat") ref = actions?.chatRef;
+  if (decision === "deny") ref = actions?.denyRef;
+  return (
+    <Button
+      ref={ref}
+      type="button"
+      size="sm"
+      variant={variant}
+      className={cn(place, isChosen && "disabled:opacity-100")}
+      disabled={props.disabled}
+      onClick={actions === null ? undefined : CHOICE_ACTION[decision](actions)}
+    >
+      {isChosen ? <Check aria-hidden /> : null}
+      {props.label}
+      {actions?.spinner(decision)}
+    </Button>
   );
 }

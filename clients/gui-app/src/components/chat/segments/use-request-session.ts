@@ -2,7 +2,10 @@ import { use, useEffect } from "react";
 import { create, useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { OpenContentBlock } from "@traycer/protocol/host/agent/gui/open-harness-wire";
-import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
+import type {
+  ChatRequestInput,
+  ChatRequestSettlement,
+} from "@traycer/protocol/persistence/epic/content-blocks";
 import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
 import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
 import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
@@ -32,14 +35,20 @@ export function requestIdOfAnswerMessage(messageId: string): string | null {
 
 const REQUEST_ANSWER_MESSAGE_PREFIX = "request-answer:";
 
-/** A settled request as its asking block records it, for the line that names it. */
-export interface RecordedRequest {
+/**
+ * A settled request as its asking block records it, for the person's answer
+ * bubble: which block asked and when, and what the answer was about.
+ */
+export type RecordedRequest = {
+  readonly blockId: string;
+  readonly askedAt: number;
   readonly settlement: ChatRequestSettlement;
-  /** What it was about, on one line. */
-  readonly subject: string;
-  /** Whether the subject is a command or a name, set in mono. */
-  readonly mono: boolean;
-}
+} & (
+  | { readonly kind: "question"; readonly input: ChatRequestInput }
+  /** `subject`: the command, an edit's path, or the call. */
+  | { readonly kind: "permission"; readonly subject: string }
+  | { readonly kind: "secret"; readonly name: string }
+);
 
 /**
  * The settled request `requestId` from the block that raised it, in the
@@ -83,21 +92,28 @@ function recordedRequestOf(
   if (stamp === null || stamp.requestId !== requestId) return null;
   const settlement = stamp.settlement;
   if (settlement === null) return null;
+  const asked = {
+    blockId: block.blockId,
+    askedAt:
+      block.type === "tool_call"
+        ? (block.startedAt ?? block.timestamp)
+        : block.timestamp,
+    settlement,
+  };
   if (block.type === "file_change") {
-    return { settlement, subject: block.filePath, mono: true };
+    return { ...asked, kind: "permission", subject: block.filePath };
   }
   if (stamp.secret !== null) {
-    return { settlement, subject: stamp.secret.name, mono: true };
+    return { ...asked, kind: "secret", name: stamp.secret.name };
   }
   if (stamp.input !== null) {
-    const title = stamp.input.title ?? stamp.input.fields.at(0)?.label;
-    return { settlement, subject: title ?? "Question", mono: false };
+    return { ...asked, kind: "question", input: stamp.input };
   }
-  return {
-    settlement,
-    subject: block.inputSummary ?? block.toolName ?? "Permission",
-    mono: true,
-  };
+  const subject =
+    block.inputDetail?.kind === "command"
+      ? block.inputDetail.command
+      : (block.inputSummary ?? block.toolName ?? "Permission");
+  return { ...asked, kind: "permission", subject };
 }
 
 /** What the person has chosen for one field, before it is sent. */

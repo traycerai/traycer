@@ -19,7 +19,10 @@ import type {
   ChatSessionState,
   ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import {
+  useChatTranscriptJumpStore,
+  type ChatTranscriptJumpTarget,
+} from "@/stores/chats/chat-transcript-jump-store";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { ChatsSlice } from "@/stores/epics/open-epic/types";
@@ -51,15 +54,26 @@ export function useScopedChatSession() {
  * chat may be open in another tile too.
  */
 export function useRequestJump(): (blockId: string) => void {
+  const jump = useTranscriptJump();
+  return (blockId) => jump({ kind: "block", blockId });
+}
+
+/**
+ * Scrolls this tile's transcript to `target`, through the tile's own jump: a
+ * row outside the loaded window is fetched first, and the landing is
+ * highlighted.
+ */
+export function useTranscriptJump(): (
+  target: ChatTranscriptJumpTarget,
+) => void {
   const scope = useChatAttachmentScope();
   const requestJump = useChatTranscriptJumpStore((state) => state.requestJump);
   const requestTileJump = useChatTranscriptJumpStore(
     (state) => state.requestTileJump,
   );
   const tileInstanceId = use(TileMinimapContext);
-  return (blockId) => {
+  return (target) => {
     if (scope === null) return;
-    const target = { kind: "block", blockId } as const;
     if (tileInstanceId === null) {
       requestJump(scope.hostId, scope.chatId, target);
     } else {

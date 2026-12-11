@@ -1,12 +1,17 @@
 import { useId, useRef, useState, type ReactNode } from "react";
-import { Eye, EyeOff } from "lucide-react";
+import { Check, Eye, EyeOff } from "lucide-react";
 import type {
   ChatRequestSecret,
+  ChatRequestSettlement,
   ChatRequestStamp,
 } from "@traycer/protocol/persistence/epic/content-blocks";
-import { UndeliveredNotice } from "@/components/chat/segments/request-question-card";
 import {
-  OutcomeLine,
+  SettledFacts,
+  UndeliveredNotice,
+} from "@/components/chat/segments/request-question-card";
+import { useCourierSkin } from "@/components/courier/courier-skin-context";
+import { useRequestAnswerDownLink } from "@/components/chat/segments/request-answer-links";
+import {
   RequestAsk,
   RequestShell,
   RequestWhy,
@@ -23,11 +28,13 @@ import {
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { cn } from "@/lib/utils";
 
 /**
  * A secret the agent asked the person to save, drawn where its tool call
  * sits. Open, it is the request shell, where the owner types the value and
- * saves it, or skips; settled, it is one line with nothing to open. The value
+ * saves it, or skips; settled, the same bubble closed to one row, opening to
+ * the card frozen with Save or Skip marked. The value
  * lives only in the open card's field until it is sent: the stamp and the
  * live request carry the name and the reason, never the value.
  */
@@ -50,26 +57,120 @@ export function RequestSecretCard(props: {
       />
     );
   }
-  const look = outcomeLook(settlement.outcome);
   return (
-    <OutcomeLine
-      initiallyOpen={false}
-      findUnitId={null}
-      icon={look.icon}
-      tone={look.tone}
-      verdict={look.verdict}
-      subject={secret.name}
-      mono
-      at={settlement.at}
-      details={null}
-      notice={
-        <UndeliveredNotice
-          requestId={stamp.requestId}
-          undelivered={session.live !== null}
-          session={session}
-        />
-      }
+    <SettledSecretCard
+      requestId={stamp.requestId}
+      secret={secret}
+      settlement={settlement}
+      session={session}
     />
+  );
+}
+
+/**
+ * The settled card, frozen: the name, a masked field that never holds the
+ * value, and Save or Skip marked.
+ */
+function SettledSecretCard(props: {
+  readonly requestId: string;
+  readonly secret: ChatRequestSecret;
+  readonly settlement: ChatRequestSettlement;
+  readonly session: RequestSession<"secret">;
+}): ReactNode {
+  const { secret, settlement, session } = props;
+  const look = outcomeLook(settlement.outcome);
+  const answerLink = useRequestAnswerDownLink(props.requestId, settlement);
+  const saved = settlement.outcome === "provided";
+  const skipped = settlement.outcome === "declined";
+  const detailed = !useCourierSkin();
+  return (
+    <RequestShell
+      label="Secret request from the agent"
+      kind="Secret"
+      askedAt={null}
+      aside={null}
+      settled={{
+        icon: look.icon,
+        tone: look.tone,
+        verdict: look.verdict,
+        subject: secret.name,
+        mono: true,
+        at: settlement.at,
+        answerLink,
+        notice: (
+          <UndeliveredNotice
+            requestId={props.requestId}
+            undelivered={session.live !== null}
+            session={session}
+          />
+        ),
+        facts: detailed ? (
+          <SettledFacts settlement={settlement} session={session} />
+        ) : null,
+      }}
+      footer={
+        <>
+          <Button
+            type="button"
+            size="sm"
+            variant="default"
+            className={cn(
+              REQUEST_PRIMARY_TARGET,
+              saved && "disabled:opacity-100",
+            )}
+            disabled
+          >
+            {saved ? <Check aria-hidden /> : null}
+            {saved ? "Saved" : "Save"}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className={cn(
+              REQUEST_END_TARGET,
+              skipped && "disabled:opacity-100",
+            )}
+            disabled
+          >
+            {skipped ? <Check aria-hidden /> : null}
+            {skipped ? "Skipped" : "Skip"}
+          </Button>
+        </>
+      }
+    >
+      <SecretAsk secret={secret} />
+      <Input
+        variant="inset"
+        type="password"
+        aria-label={`Value for ${secret.name}`}
+        placeholder="Value"
+        // Never the value: a fixed mask when one was saved.
+        value={saved ? SAVED_MASK : ""}
+        readOnly
+        disabled
+      />
+    </RequestShell>
+  );
+}
+
+const SAVED_MASK = "••••••••••••";
+
+/** What a secret card asks: the name, and the agent's reason. */
+function SecretAsk(props: { readonly secret: ChatRequestSecret }): ReactNode {
+  const { secret } = props;
+  return (
+    <>
+      <RequestAsk>
+        The agent needs{" "}
+        <span className="font-mono text-code-sm [overflow-wrap:anywhere]">
+          {secret.name}
+        </span>
+      </RequestAsk>
+      {secret.reason.length === 0 ? null : (
+        <RequestWhy>{secret.reason}</RequestWhy>
+      )}
+    </>
   );
 }
 
@@ -147,16 +248,9 @@ function OpenSecretCard(props: {
       askedAt={props.askedAt}
       aside={null}
       footer={footer}
+      settled={null}
     >
-      <RequestAsk>
-        The agent needs{" "}
-        <span className="font-mono text-code-sm [overflow-wrap:anywhere]">
-          {secret.name}
-        </span>
-      </RequestAsk>
-      {secret.reason.length === 0 ? null : (
-        <RequestWhy>{secret.reason}</RequestWhy>
-      )}
+      <SecretAsk secret={secret} />
       {canAnswer ? (
         <form
           id={formId}
