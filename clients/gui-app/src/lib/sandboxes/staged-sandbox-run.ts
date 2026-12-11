@@ -638,8 +638,7 @@ async function startTarget(
     clientRequestId,
   );
   if (holdPendingSandboxStageObservation(surfaceKey) === null) return null;
-  const result = await createSandbox(run, request, deps);
-  const missingRowAfter = sandboxListReadBoundary();
+  const { result, missingRowAfter } = await createSandbox(run, request, deps);
   if (!stillCurrent(surfaceKey, clientRequestId)) {
     if (result.kind === "ok") keepCancelledCreate(run, result.accepted);
     return null;
@@ -704,30 +703,35 @@ function createSandbox(
   run: StagedRun,
   request: SandboxCreateRequest,
   deps: StagedSandboxRunDeps,
-): Promise<SandboxCreateFetchResult> {
+): Promise<{ result: SandboxCreateFetchResult; missingRowAfter: number }> {
   const { auth, directory, queryClient } = deps;
+  let missingRowAfter = 0;
   const observer = new QueryMutationObserver<SandboxCreateFetchResult>(
     queryClient,
     {
       mutationKey: sandboxMutationKeys.create(deps.userId),
-      mutationFn: () => {
+      mutationFn: async () => {
         if (
           !stillCurrent(run.surfaceKey, run.clientRequestId) ||
           !sandboxSessionCurrent(run.session, auth)
         ) {
-          return Promise.resolve({
+          return {
             kind: "network-error",
             detail: "stage superseded",
-          });
+          };
         }
+        let result: SandboxCreateFetchResult;
         if (
           !isComposerPickSurface(run.surfaceKey) ||
           readStagedSandbox(run.surfaceKey)?.keptCreateRequestId ===
             run.clientRequestId
         ) {
-          return auth.createSandbox(request);
+          result = await auth.createSandbox(request);
+        } else {
+          result = await retainCreateForCleanup(run, request, deps);
         }
-        return retainCreateForCleanup(run, request, deps);
+        if (result.kind === "ok") missingRowAfter = sandboxListReadBoundary();
+        return result;
       },
       onSettled: (result) => {
         if (!sandboxSessionCurrent(run.session, auth)) return;
@@ -756,6 +760,7 @@ function createSandbox(
       kind: "network-error",
       detail: error instanceof Error ? error.message : String(error),
     }))
+    .then((result) => ({ result, missingRowAfter }))
     .finally(unsubscribe);
 }
 
@@ -911,14 +916,13 @@ async function settle(
   budgetFrom: number,
   budgetMs: number,
 ): Promise<void> {
-  const { surfaceKey, clientRequestId, deps } = input;
+  const { surfaceKey, clientRequestId, started, deps } = input;
   const deadline = budgetFrom + budgetMs;
   while (deps.now() < deadline) {
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
-    const row = await readRow(input, deadline);
+    const row = await readRow(deps, started, surfaceKey);
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
     if ((await settleRow(input, row)) === "finished") return;
-    if (deps.now() >= deadline) break;
     await deps.sleep(POLL_INTERVAL_MS);
   }
   if (!stillCurrent(surfaceKey, clientRequestId)) return;
@@ -1006,12 +1010,18 @@ async function settleSettings(
  * or `undefined` when the evidence does not establish its state.
  */
 async function readRow(
-  input: SandboxSettlement,
-  deadline: number,
+  deps: StagedSandboxRunDeps,
+  started: StartedSandbox,
+  surfaceKey: string,
 ): Promise<SandboxSummary | null | undefined> {
-  const { started, surfaceKey } = input;
-  const response = await readCurrentList(input, deadline);
-  if (response === undefined) return undefined;
+  const response = await deps.queryClient
+    .fetchQuery({
+      ...sandboxListQueryOptions(deps.auth, deps.userId, true),
+      staleTime: 0,
+    })
+    .catch(() => undefined);
+  if (response === undefined || response === null) return undefined;
+  if (!listIsCurrent(response, started)) return undefined;
   const { sandboxId } = started;
   const row = response.sandboxes.find((item) => item.id === sandboxId) ?? null;
   const sentAt = sandboxListReadSentAt(response);
@@ -1041,32 +1051,6 @@ async function readRow(
     "unknown"
     ? undefined
     : row;
-}
-
-/** A joined older omission needs one new list before it can prove absence. */
-async function readCurrentList(
-  input: SandboxSettlement,
-  deadline: number,
-): Promise<SandboxListResponse | undefined> {
-  const { deps, started, surfaceKey, clientRequestId } = input;
-  const options = {
-    ...sandboxListQueryOptions(deps.auth, deps.userId, true),
-    staleTime: 0,
-  };
-  const response = await deps.queryClient.fetchQuery(options).catch(() => null);
-  if (response === null || listIsCurrent(response, started))
-    return response ?? undefined;
-  if (!stillCurrent(surfaceKey, clientRequestId) || deps.now() >= deadline)
-    return undefined;
-  // A clock rollback must not make the discarded answer look fresh to Query.
-  const fresh = await deps.queryClient
-    .fetchQuery({
-      ...options,
-      staleTime: Number.NEGATIVE_INFINITY,
-      retry: false,
-    })
-    .catch(() => null);
-  return fresh !== null && listIsCurrent(fresh, started) ? fresh : undefined;
 }
 
 function listIsCurrent(
