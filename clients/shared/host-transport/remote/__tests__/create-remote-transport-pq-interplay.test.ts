@@ -35,11 +35,13 @@ import {
   createHostTokenSource,
   createMemoryHostTokenPersistence,
   type HostTokenMintOutcome,
+  type HostTokenSource,
 } from "../../../auth/host-token-source";
 import {
   applyHostKeyPins,
   applyHostPqKeySignal,
   clearHostKeyPinStore,
+  firstHostPqRead,
   installHostKeyPinStore,
   type HostKeyPinStore,
 } from "../../../host-client/host-key-pin";
@@ -59,6 +61,9 @@ import {
   holdEveryGateSlot,
 } from "../../../test-fixtures/dial-gate-harness";
 import { createRemoteHostTransport } from "../create-remote-transport";
+import { RemoteSession } from "../remote-session";
+import { advanceFeedingHost } from "./reauth-test-support";
+import { SESSION_CAPABILITY_CREDENTIAL_UPDATE } from "@traycer/protocol/host-transport/mux";
 import { FakeRelayHost } from "./fake-relay-host";
 
 /**
@@ -105,6 +110,7 @@ interface TransportInput {
   readonly confirmRow: (() => Promise<void>) | null;
   readonly bearerSource: OpenFrameBearerSource;
   readonly auth: StreamAuthRevalidator | null;
+  readonly hostTokens: HostTokenSource;
 }
 
 function transportInput(
@@ -125,6 +131,13 @@ function transportInput(
     confirmRow: null,
     bearerSource: BEARER_SOURCE,
     auth: null,
+    hostTokens: createHostTokenSource({
+      persistence: createMemoryHostTokenPersistence(),
+      mint: (): Promise<HostTokenMintOutcome> =>
+        Promise.resolve({ kind: "no-sign-in" }),
+      signIn: null,
+      now: () => Date.now(),
+    }),
   };
 }
 
@@ -144,13 +157,7 @@ function buildTransport(input: TransportInput) {
     hostPublicKey: toHex(relay.hostStaticPublicKey),
     hostPqPublicKey,
     bearer: () => input.bearerSource,
-    hostTokens: createHostTokenSource({
-      persistence: createMemoryHostTokenPersistence(),
-      mint: (): Promise<HostTokenMintOutcome> =>
-        Promise.resolve({ kind: "no-sign-in" }),
-      signIn: null,
-      now: () => Date.now(),
-    }),
+    hostTokens: input.hostTokens,
     door: null,
     showsNobodySignedIn: false,
     onState: () => undefined,
@@ -912,14 +919,14 @@ describe("a leg already under way when its session is superseded", () => {
 
     openTransport({ ...input, relayAttachUrl: SECOND_ROUTE });
     holders[0]?.fireOpen();
-    // Past the withheld retry too.
+    await advanceSettling(0);
+    expect(held.session.isClosed()).toBe(false);
+    // The withheld retry ends the superseded session.
     await advanceSettling(5);
 
     expect(built).toEqual([]);
     expect(outcomes).toEqual([]);
     expect(withheldLines(hostId)).toHaveLength(1);
-    expect(held.session.isClosed()).toBe(false);
-    held.session.close();
     expect(held.session.isClosed()).toBe(true);
   });
 
@@ -1182,6 +1189,7 @@ describe("a leg already under way when its session is superseded", () => {
     expect(held.outcomes).toEqual(["host-absent"]);
 
     held.supersede();
+    expect(held.view.session.isClosed()).toBe(false);
     // Past several of the park's re-report intervals.
     await advanceSettling((NOISE_HANDSHAKE_TIMEOUT_MS * 3) / 1_000);
 
@@ -1190,7 +1198,8 @@ describe("a leg already under way when its session is superseded", () => {
     expect(held.parksEnded).toEqual(held.parksReported);
     expect(held.outcomes).toEqual(["host-absent"]);
     expect(withheldLines(hostId)).toHaveLength(1);
-    expect(held.view.session.isClosed()).toBe(false);
+    // The withheld retry ends it.
+    expect(held.view.session.isClosed()).toBe(true);
   });
 
   it("leaves a superseded held session's admitted leg alone", async () => {
@@ -1213,6 +1222,93 @@ describe("a leg already under way when its session is superseded", () => {
     expect(held.closes()).toEqual([0]);
     held.view.session.close();
     expect(held.view.session.isClosed()).toBe(true);
+  });
+
+  it("pushes no credential for an attempt refused while its token is saved", async () => {
+    vi.useFakeTimers();
+    const relay = new FakeRelayHost();
+    relay.openAckCapabilities = [SESSION_CAPABILITY_CREDENTIAL_UPDATE];
+    const input = transportInput(
+      relay,
+      "host-stale-after-save",
+      relay.hostPqPublicKeyWire,
+    );
+    const refuse = registryRefusal(relay, input);
+    const saving = Promise.withResolvers<void>();
+    const saved = Promise.withResolvers<void>();
+    let saves = 0;
+    const adopt = input.hostTokens.adoptWithSignal;
+    if (adopt === undefined) throw new Error("expected a signalled save");
+    const save = adopt.bind(input.hostTokens);
+    vi.spyOn(input.hostTokens, "adoptWithSignal").mockImplementation(
+      async (...args) => {
+        saves += 1;
+        if (saves === 2) {
+          saving.resolve();
+          await saved.promise;
+        }
+        return save(...args);
+      },
+    );
+    const pushed = vi.spyOn(RemoteSession.prototype, "notifyBearerRotated");
+    const { session } = openTransport(input);
+    session.start();
+    await advanceUntilSettled(() => session.isReady());
+    await advanceFeedingHost(
+      () => saves === 2,
+      () => relay.sendSignOfLife(),
+    );
+    await saving.promise;
+    const pushesWhileSaving = pushed.mock.calls.length;
+
+    await refuse();
+    saved.resolve();
+    await advanceSettling(1);
+
+    expect(pushed.mock.calls.length).toBe(pushesWhileSaving);
+  });
+
+  it("ends a superseded held session at its first withheld re-auth", async () => {
+    vi.useFakeTimers();
+    const relay = new FakeRelayHost();
+    relay.streamManifest = buildStreamManifest(
+      cursorStreamRegistry,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    );
+    const mint = stubGrantMint(() => Promise.resolve(grantResponse()));
+    const input: TransportInput = {
+      ...transportInput(
+        relay,
+        "host-superseded-at-reauth",
+        relay.hostPqPublicKeyWire,
+      ),
+      streamRegistry: cursorStreamRegistry,
+    };
+    const held = openTransport(input);
+    held.session.start();
+    await advanceUntilSettled(() => held.session.isReady());
+    const statuses: string[] = [];
+    held.session
+      .subscribe("cursor.subscribe", { cursor: null })
+      .onStatusChange((status) => statuses.push(status));
+    const successor = { ...input, relayAttachUrl: SECOND_ROUTE };
+    openTransport(successor);
+    const minted = mint.mock.calls.length;
+
+    await advanceFeedingHost(
+      () => held.session.isClosed(),
+      () => relay.sendSignOfLife(),
+    );
+
+    expect(mint.mock.calls.length).toBe(minted);
+    expect(held.session.terminalFatal()).toBeNull();
+    expect(statuses.at(-1)).toBe("closed");
+    expect(
+      relay.relayControlFrames.filter((frame) => frame.includes("reauth")),
+    ).toEqual([]);
+    const next = openTransport(successor);
+    next.session.start();
+    await advanceUntilSettled(() => next.session.isReady());
   });
 
   // One row per way the open is stopped. Superseding withdraws the leg at
@@ -1337,6 +1433,49 @@ describe("a leg already under way when its session is superseded", () => {
       expect(held.session.isClosed()).toBe(false);
     },
   );
+});
+
+describe("a first stored-K read that stays pending", () => {
+  beforeEach(() => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    stubGrantMint(() => Promise.resolve(grantResponse()));
+    countWebCrypto();
+  });
+
+  afterEach(resetSharedState);
+
+  it("keeps no reaction per timed-out attempt, and still wakes the live one", async () => {
+    vi.useFakeTimers();
+    const relay = new FakeRelayHost();
+    const stored = Promise.withResolvers<string | null>();
+    const readStarted = Promise.withResolvers<void>();
+    installStore(relay, {
+      read: () => Promise.resolve(toHex(relay.hostStaticPublicKey)),
+      readPq: () => {
+        readStarted.resolve();
+        return stored.promise;
+      },
+      pinPq: (_hostId, _publicKey, key) => Promise.resolve(key),
+    });
+    const hostId = "host-read-stays-pending";
+    const admission = applyHostKeyPins([keyedRow(relay, hostId)]);
+    await readStarted.promise;
+    const settled = firstHostPqRead(hostId, toHex(relay.hostStaticPublicKey));
+    if (settled === null) throw new Error("expected a pending read");
+    const reactions = vi.spyOn(settled, "then");
+    const { session } = openTransport(
+      transportInput(relay, hostId, relay.hostPqPublicKeyWire),
+    );
+    session.start();
+    // Several attempts time out on the read.
+    await advanceSettling(60);
+
+    expect(reactions).toHaveBeenCalledTimes(1);
+    stored.resolve(relay.hostPqPublicKeyWire);
+    await expect(admission).resolves.toHaveLength(1);
+    await advanceUntilSettled(() => session.isReady());
+    expect(relay.firstMessageLengths).toEqual([NOISE_V2_MESSAGE0_BYTES]);
+  });
 });
 
 describe("withheld attaches and the reconnect schedule", () => {
