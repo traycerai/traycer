@@ -130,7 +130,6 @@ import {
   queueWithoutPersistedPrompts,
   splitWaitingPersonSends,
 } from "@/components/chat/chat-queue-utils";
-import { useIsCourierChat } from "@/components/courier/use-courier-chat";
 import { ChatMarkdownLinkProvider } from "@/components/chat/chat-markdown-link-provider";
 import { ChatViewerContext } from "@/components/chat/chat-status-capabilities";
 import {
@@ -3467,9 +3466,12 @@ function useChatTileSessionViewModel(
       state.drainingQueueItems,
     ],
   );
-  // In a bot's or a thread's chat the person's waiting messages are sent
-  // messages in the transcript, not queue rows; the panel keeps the rest.
-  const steerByDefault = useIsCourierChat(node.id);
+  // In a bot's or a thread's chat shown as its conversation, the person's
+  // waiting messages are sent messages in the transcript, not queue rows; the
+  // panel keeps the rest. The Detailed view lists them in the panel as ever.
+  // The same message moves between the two as the view switches: both draw
+  // it from its one queue item.
+  const steerByDefault = useCourierChatSkin(node.id);
   const queueSplit = useMemo(
     () => splitWaitingPersonSends(projectedQueue, steerByDefault),
     [projectedQueue, steerByDefault],
@@ -4587,11 +4589,10 @@ function useChatTileSessionViewModel(
           ownerId: node.id,
         };
         const draft = readStagedWorktreeIntent(stagedKey);
-        // In a bot's or a thread's chat a send while a turn runs never stops
-        // it: it runs once the turn has ended, so, as for a queued row, its
+        // A person's send while a turn runs never stops it, in any view: its
+        // host runs it once the turn has ended, so, as for a queued row, its
         // disclosure leaves the turn out.
-        const runsAfterTurn =
-          steerByDefault && composerActiveTurnStatus !== null;
+        const runsAfterTurn = composerActiveTurnStatus !== null;
         const snapshot = (
           runsAfterTurn
             ? snapshotQueuedRowTeardownHolders
@@ -4673,7 +4674,6 @@ function useChatTileSessionViewModel(
       snapshotQueuedRowTeardownHolders,
       snapshotTeardownHolders,
       state.worktreeBinding,
-      steerByDefault,
       viewModelHostId,
     ],
   );
