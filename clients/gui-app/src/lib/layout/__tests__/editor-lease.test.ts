@@ -106,6 +106,14 @@ describe("layout editor lease: expiry", () => {
 
     vi.advanceTimersByTime(2_000);
     expect(store.getState().lockedBy).toBe("none");
+
+    // The poll is gone: a later lease with no storage event goes unseen.
+    localStorage.setItem(
+      lease.LAYOUT_EDITOR_LEASE_KEY,
+      JSON.stringify({ token: "other-window", expiresAt: 100_000 }),
+    );
+    vi.advanceTimersByTime(10_000);
+    expect(store.getState().lockedBy).toBe("none");
     stop();
   });
 
@@ -184,25 +192,6 @@ describe("layout editor lease: the watcher's poll", () => {
 
     expect(store.getState().lockedBy).toBe("none");
     expect(onLost).not.toHaveBeenCalled();
-    stop();
-  });
-
-  it("frees another window's lease within one heartbeat of its expiry, then stops polling", async () => {
-    const { lease, store } = await freshLease();
-    lease.initializeLayoutEditorWindow("me");
-    writeOtherWindowLease(lease, 5_000);
-    const stop = lease.watchLayoutEditorLease(vi.fn());
-    expect(store.getState().lockedBy).toBe("other-window");
-
-    vi.advanceTimersByTime(4_999);
-    expect(store.getState().lockedBy).toBe("other-window");
-    vi.advanceTimersByTime(2_001);
-    expect(store.getState().lockedBy).toBe("none");
-
-    // The poll is gone: a later lease with no storage event goes unseen.
-    writeOtherWindowLease(lease, 100_000);
-    vi.advanceTimersByTime(10_000);
-    expect(store.getState().lockedBy).toBe("none");
     stop();
   });
 
