@@ -151,6 +151,7 @@ export async function composeIncarnationVerdict(input: {
 export type MigrationAdmissionErrorCode =
   | "startup-blocked"
   | "bootstrap-unusable"
+  | "admission-storage-full"
   | "admission-busy"
   | "coordinator-not-held"
   | "migration-active"
@@ -581,7 +582,16 @@ export async function admitProcess(input: {
     fn: async (): Promise<StartupGateDecision> => {
       const checked = gate();
       if (checked.kind === "blocked") return checked;
-      await writeFileAtomic(path, `${JSON.stringify(entry)}\n`);
+      try {
+        await writeFileAtomic(path, `${JSON.stringify(entry)}\n`);
+      } catch (error) {
+        if (errorCode(error) !== "ENOSPC") throw error;
+        throw new MigrationAdmissionError(
+          "admission-storage-full",
+          "Traycer cannot save its startup record. Free disk space and try again.",
+          null,
+        );
+      }
       // Write-then-recheck: see the module comment.
       const rechecked = gate();
       if (rechecked.kind === "blocked") await rm(path, { force: true });
@@ -602,10 +612,15 @@ export async function admitProcess(input: {
       ? Promise.resolve()
       : identityRead.then(async (identity) => {
           if (identity === null || released) return;
-          await writeFileAtomic(
-            path,
-            `${JSON.stringify({ ...entry, startIdentity: identity })}\n`,
-          );
+          try {
+            await writeFileAtomic(
+              path,
+              `${JSON.stringify({ ...entry, startIdentity: identity })}\n`,
+            );
+          } catch (error) {
+            // Either the original or completed entry continues to block migration.
+            if (errorCode(error) !== "ENOSPC") throw error;
+          }
           if (released) await rm(path, { force: true });
         });
   const admission: MigrationAdmission = {

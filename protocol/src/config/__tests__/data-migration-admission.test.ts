@@ -61,6 +61,9 @@ const hardLinkControl = vi.hoisted(() => ({
 const admissionOpenControl = vi.hoisted(() => ({
   refuseWith: null as string | null,
 }));
+const entryRenameControl = vi.hoisted(() => ({
+  hold: null as ((to: string) => Promise<void>) | null,
+}));
 
 // Passes through to the real `link` unless a test makes the filesystem refuse
 // hard links (Android app storage answers EACCES).
@@ -68,6 +71,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    rename: async (from: string, to: string) => {
+      if (/admission-[0-9a-f-]{36}\.json$/u.test(to)) {
+        await entryRenameControl.hold?.(to);
+      }
+      return actual.rename(from, to);
+    },
     open: (...args: Parameters<typeof actual.open>) => {
       const [path, flags] = args;
       const code = admissionOpenControl.refuseWith;
@@ -153,6 +162,7 @@ afterEach(async () => {
   breakStaleLockControl.contended = false;
   hardLinkControl.refuseWith = null;
   admissionOpenControl.refuseWith = null;
+  entryRenameControl.hold = null;
   for (const admission of admissions.splice(0)) await admission.release();
   for (const lock of locks.splice(0)) await lock.release();
   for (const home of homes.splice(0)) {
@@ -465,6 +475,39 @@ describe("admitProcess", () => {
     await admission.release();
     expect(existsSync(path)).toBe(false);
   });
+
+  it.each([
+    { outcome: "succeeds", failure: null },
+    {
+      outcome: "fails with ENOSPC",
+      failure: Object.assign(new Error("ENOSPC: rename"), { code: "ENOSPC" }),
+    },
+  ])(
+    "a release while the identity write is in flight leaves nothing when that write $outcome",
+    async ({ failure }) => {
+      const f = makeFixture();
+      const probe = new FakeProbe();
+      probe.ownDelayMs = 150;
+      const admission = await mustAdmit(f, probe, 0);
+      let reached: () => void = () => undefined;
+      const inFlight = new Promise<void>((resolve) => {
+        reached = resolve;
+      });
+      let settle: () => void = () => undefined;
+      entryRenameControl.hold = () => {
+        reached();
+        return new Promise<void>((resolve, reject) => {
+          settle = failure === null ? resolve : () => reject(failure);
+        });
+      };
+      await inFlight;
+      const released = admission.release();
+      settle();
+      await released;
+      await admission.release();
+      expect(readdirSync(f.bootstrapDir)).toEqual([]);
+    },
+  );
 
   it("an identity that cannot be read leaves the entry with a null identity", async () => {
     const f = makeFixture();
