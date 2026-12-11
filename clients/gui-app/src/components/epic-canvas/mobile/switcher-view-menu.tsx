@@ -15,8 +15,8 @@ import {
   ChatOwnershipDetail,
   ChatShowDetail,
   OrderingDetail,
-  ViewMenuBadge,
 } from "@/components/epic-canvas/sidebar/epic-sidebar-view-menu-details";
+import { CornerCountBadge } from "@/components/corner-count-badge";
 import {
   ARTIFACT_DETAIL_LABELS,
   archiveVisibilityLabel,
@@ -81,7 +81,7 @@ function SwitcherViewMenuShell(props: {
           className="relative"
         >
           <ListFilter className="size-4" />
-          <ViewMenuBadge filterCount={props.filterCount} />
+          <CornerCountBadge count={props.filterCount} />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
