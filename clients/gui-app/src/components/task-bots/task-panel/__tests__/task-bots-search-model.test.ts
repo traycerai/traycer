@@ -83,6 +83,7 @@ function teammateBot(): TeammateTaskBot {
   return {
     key: "task-search:teammate:teammate-bot",
     chat,
+    unlabelled: false,
     threads: [
       cloudChat({
         chatId: "teammate-thread",
@@ -91,6 +92,20 @@ function teammateBot(): TeammateTaskBot {
         threadOf: "teammate-bot",
       }),
     ],
+  };
+}
+
+/** A teammate's bot its computer has not labelled yet: no `chatKind`. */
+function unlabelledTeammateBot(): TeammateTaskBot {
+  return {
+    key: "task-search:teammate:unlabelled-bot",
+    chat: cloudChat({
+      chatId: "unlabelled-bot",
+      title: "Quarterly planner",
+      kind: undefined,
+    }),
+    unlabelled: true,
+    threads: [],
   };
 }
 
@@ -333,6 +348,22 @@ describe("taskSearchResults", () => {
         [teammateBot()],
       )("review", titlesOnly(false)).inBots.map(({ subject }) => subject.kind),
     ).toEqual(["teammate-thread"]);
+  });
+
+  it("matches an unlabelled teammate bot by its title, as a teammate's bot", () => {
+    const result = setup(
+      [],
+      [],
+      [unlabelledTeammateBot()],
+    )("planner", titlesOnly(false));
+
+    expect(
+      result.inBots.map(({ key, subject }) => [key, subject.kind]),
+    ).toEqual([["task-search:teammate:unlabelled-bot", "teammate-bot"]]);
+    expect(
+      setup([], [], [unlabelledTeammateBot()])("absent", titlesOnly(false))
+        .inBots,
+    ).toEqual([]);
   });
 
   it("ignores an assistant-tier all-text hit on a bot and keeps its own-words hit", () => {
