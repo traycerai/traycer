@@ -311,6 +311,7 @@ function KeptFilesList(props: {
           epicId={epicId}
           entry={previewing}
           onClose={() => setPreviewing(null)}
+          onRelist={relist}
         />
       ) : null}
       <ConfirmDestructiveDialog
@@ -498,6 +499,8 @@ function KeptFileCopyDialog(props: {
   readonly epicId: string;
   readonly entry: KeptEntry;
   readonly onClose: () => void;
+  /** Lists again, so the row names the file as it is now. */
+  readonly onRelist: () => void;
 }): ReactNode {
   const client = useTabHostClient();
   const copy = useHostQuery({
@@ -560,9 +563,21 @@ function KeptFileCopyDialog(props: {
             </p>
           ) : null}
           {data?.kind === "unavailable" ? (
-            <p className="text-muted-foreground">
-              {refusalCopy(data.reason, "open")}
-            </p>
+            <div>
+              <p className="text-muted-foreground">
+                {refusalCopy(data.reason, "open")}
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  props.onClose();
+                  props.onRelist();
+                }}
+              >
+                Refresh list
+              </Button>
+            </div>
           ) : null}
         </div>
       </DialogContent>

@@ -583,6 +583,43 @@ describe("the Kept files section of the Deleted tile", () => {
     expect(listCursors()).toEqual([null, "after-notes", "after-notes"]);
   });
 
+  it("offers Refresh list when a copy is stale and opens the fresh copy afterwards", async () => {
+    state.lists.set(null, listed([NOTES], null, null));
+    state.reads.set("k-notes", { kind: "unavailable", reason: "stale" });
+    await renderTile();
+    press(await findRegion(), "Open copy of Notes.md");
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      await within(dialog).findByText(
+        "This file changed. Refresh and try again.",
+      ),
+    ).toBeTruthy();
+
+    state.lists.set(
+      null,
+      listed([{ ...NOTES, keptId: "k-notes-2" }], null, null),
+    );
+    state.reads.set("k-notes-2", {
+      kind: "text",
+      text: "fresh text",
+      truncated: false,
+      size: 10,
+    });
+    press(dialog, "Refresh list");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(callsOf("epic.keptFiles.list")).toHaveLength(2));
+
+    press(
+      await screen.findByRole("region", { name: "Kept files" }),
+      "Open copy of Notes.md",
+    );
+    expect(await screen.findByText("fresh text")).toBeTruthy();
+    expect(callsOf("epic.keptFiles.read").map((call) => call.params)).toEqual([
+      { epicId: EPIC_ID, keptId: "k-notes" },
+      { epicId: EPIC_ID, keptId: "k-notes-2" },
+    ]);
+  });
+
   it("lists kept files again when the deleted-artifacts slice changes", async () => {
     state.lists.set(null, listed([NOTES], null, null));
     await renderTile();
