@@ -62,6 +62,7 @@ import {
 } from "../../../test-fixtures/dial-gate-harness";
 import { createRemoteHostTransport } from "../create-remote-transport";
 import { RemoteSession } from "../remote-session";
+import * as hostKeyPins from "../../../host-client/host-key-pin";
 import { advanceFeedingHost } from "./reauth-test-support";
 import { SESSION_CAPABILITY_CREDENTIAL_UPDATE } from "@traycer/protocol/host-transport/mux";
 import { FakeRelayHost } from "./fake-relay-host";
@@ -920,14 +921,14 @@ describe("a leg already under way when its session is superseded", () => {
     openTransport({ ...input, relayAttachUrl: SECOND_ROUTE });
     holders[0]?.fireOpen();
     await advanceSettling(0);
-    expect(held.session.isClosed()).toBe(false);
-    // The withheld retry ends the superseded session.
+    // The withheld retry ends the superseded session, with no verdict.
     await advanceSettling(5);
 
     expect(built).toEqual([]);
     expect(outcomes).toEqual([]);
     expect(withheldLines(hostId)).toHaveLength(1);
     expect(held.session.isClosed()).toBe(true);
+    expect(held.session.terminalFatal()).toBeNull();
   });
 
   /** Every dial slot taken, so each leg started after this queues. */
@@ -1200,6 +1201,7 @@ describe("a leg already under way when its session is superseded", () => {
     expect(withheldLines(hostId)).toHaveLength(1);
     // The withheld retry ends it.
     expect(held.view.session.isClosed()).toBe(true);
+    expect(held.view.session.terminalFatal()).toBeNull();
   });
 
   it("leaves a superseded held session's admitted leg alone", async () => {
@@ -1266,6 +1268,132 @@ describe("a leg already under way when its session is superseded", () => {
     await advanceSettling(1);
 
     expect(pushed.mock.calls.length).toBe(pushesWhileSaving);
+  });
+
+  it("closes a held session superseded after its re-auth grant was last checked, and sends no re-auth", async () => {
+    vi.useFakeTimers();
+    const relay = new FakeRelayHost();
+    relay.streamManifest = buildStreamManifest(
+      cursorStreamRegistry,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    );
+    const { evidence, outcomes } = recordDialOutcomes();
+    const input: TransportInput = {
+      ...transportInput(
+        relay,
+        "host-superseded-after-reauth-mint",
+        relay.hostPqPublicKeyWire,
+      ),
+      streamRegistry: cursorStreamRegistry,
+      evidence,
+    };
+    // Counted from the re-auth's mint: the grant provider checks the identity
+    // four times after it, and the session once more before it sends.
+    let checksSinceMint: number | null = null;
+    let mints = 0;
+    stubGrantMint(() => {
+      mints += 1;
+      if (mints === 2) checksSinceMint = 0;
+      return Promise.resolve(grantResponse());
+    });
+    const check = hostKeyPins.acceptHostPqKeyForDial;
+    vi.spyOn(hostKeyPins, "acceptHostPqKeyForDial").mockImplementation(
+      (...args) => {
+        if (checksSinceMint !== null) {
+          checksSinceMint += 1;
+          if (checksSinceMint === 4) {
+            openTransport({ ...input, relayAttachUrl: SECOND_ROUTE });
+          }
+        }
+        return check(...args);
+      },
+    );
+    const held = openTransport(input);
+    held.session.start();
+    await advanceUntilSettled(() => held.session.isReady());
+    const statuses: string[] = [];
+    held.session
+      .subscribe("cursor.subscribe", { cursor: null })
+      .onStatusChange((status) => statuses.push(status));
+
+    await advanceFeedingHost(
+      () => held.session.isClosed(),
+      () => relay.sendSignOfLife(),
+    );
+
+    expect(mints).toBe(2);
+    expect(held.session.terminalFatal()).toBeNull();
+    expect(statuses.at(-1)).toBe("closed");
+    expect(
+      relay.relayControlFrames.filter((frame) => frame.includes("reauth")),
+    ).toEqual([]);
+    expect(outcomes).toEqual(["success"]);
+    const next = openTransport({ ...input, relayAttachUrl: SECOND_ROUTE });
+    next.session.start();
+    await advanceUntilSettled(() => next.session.isReady());
+  });
+
+  it("closes a held session superseded while its handshake is prepared, and opens nothing", async () => {
+    vi.useFakeTimers();
+    const relay = new FakeRelayHost();
+    const hostId = "host-superseded-during-begin";
+    const prepared = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const begin = NoiseChannel.begin.bind(NoiseChannel);
+    vi.spyOn(NoiseChannel, "begin").mockImplementationOnce(async (s, k) => {
+      const channel = await begin(s, k);
+      prepared.resolve();
+      await release.promise;
+      return channel;
+    });
+    const { evidence, outcomes } = recordDialOutcomes();
+    const input: TransportInput = {
+      ...transportInput(relay, hostId, relay.hostPqPublicKeyWire),
+      evidence,
+    };
+    const held = openTransport(input);
+    held.session.start();
+    await prepared.promise;
+    // The socket is up before the handshake finishes; the leg is superseded
+    // only after the grant's and the socket's checks have passed.
+    openTransport({ ...input, relayAttachUrl: SECOND_ROUTE });
+    release.resolve();
+
+    // No timer has run: the retry is a second away, and not what ends it.
+    await settleNoise();
+    expect(held.session.isClosed()).toBe(true);
+    expect(held.session.terminalFatal()).toBeNull();
+    expect(relay.openBearers).toEqual([]);
+    expect(outcomes).toEqual([]);
+  });
+
+  it("keeps retrying when only the keys are refused at the grant, and ends nothing", async () => {
+    vi.useFakeTimers();
+    const relay = new FakeRelayHost();
+    const mint = Promise.withResolvers<Response>();
+    stubGrantMint(() => mint.promise);
+    const hostId = "host-keys-refused-at-grant";
+    const refuse = registryRefusal(
+      relay,
+      transportInput(relay, hostId, relay.hostPqPublicKeyWire),
+    );
+    const { session } = openTransport(
+      transportInput(relay, hostId, relay.hostPqPublicKeyWire),
+    );
+    session.start();
+    await advanceUntilSettled(() => vi.mocked(fetch).mock.calls.length === 1);
+
+    await refuse();
+    mint.resolve(grantResponse());
+    await advanceSettling(5);
+
+    expect(session.isClosed()).toBe(false);
+    expect(relay.attachGrants).toEqual([]);
+    expect(
+      warnings.filter((line) =>
+        line.includes(`(host ${hostId}) withheld an attach`),
+      ),
+    ).toHaveLength(1);
   });
 
   it("ends a superseded held session at its first withheld re-auth", async () => {
