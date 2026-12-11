@@ -43,6 +43,7 @@ import type {
 import type { AuthorityLog } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import type { RegisteredHostsPush } from "../../ipc-contracts/host-types";
 import type { DesktopAuthSessionSnapshot } from "../../ipc-contracts/window-types";
+import type { VerifiedDesktopAuthSessionSnapshot } from "../auth/desktop-auth-session";
 import type { HostControllerStatus } from "../host/host-controller-types";
 import { readLastKnownLocalHostId } from "../host/local-host-identity";
 import { appliedLocalHostCapability } from "../host/local-host-capability";
@@ -247,10 +248,12 @@ export class DesktopHostFleetSource implements HostFleetSource {
     personal: [],
     team: [],
   };
-  private readonly registryHostIds: Record<RegistryScope, readonly string[]> = {
-    personal: [],
-    team: [],
-  };
+  /** Absence is authoritative only for one current, full bearer answer. */
+  private completeRegistry: {
+    readonly generation: number;
+    readonly hostIds: readonly string[];
+    readonly session: VerifiedDesktopAuthSessionSnapshot;
+  } | null = null;
   private localHostId: string | null = null;
   /**
    * Monotonic refresh sequence (same-identity ordering). The generation stamp
@@ -361,6 +364,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
   };
   private readonly identitySubscription: SelectionSubscription;
   private readonly onHostChange: () => void;
+  private readonly onCredentialChange: () => void;
   private disposed = false;
 
   constructor(options: DesktopHostFleetSourceOptions) {
@@ -382,8 +386,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       // ordinary fleet shift.
       this.rows.personal = [];
       this.rows.team = [];
-      this.registryHostIds.personal = [];
-      this.registryHostIds.team = [];
+      this.completeRegistry = null;
       this.localHostId = null;
       this.publish();
       void this.refresh();
@@ -391,6 +394,16 @@ export class DesktopHostFleetSource implements HostFleetSource {
     this.onHostChange = () => {
       void this.refreshLocalIdentity();
     };
+    this.onCredentialChange = () => {
+      if (
+        this.completeRegistry !== null &&
+        this.completeRegistry.session !== this.options.authSession.get()
+      ) {
+        this.completeRegistry = null;
+        this.publish();
+      }
+    };
+    options.authSession.on("change", this.onCredentialChange);
     options.host.on("change", this.onHostChange);
   }
 
@@ -552,6 +565,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
         { personal: [], team: [] },
         readAtMs,
         null,
+        false,
         null,
       );
       return this.fleetOutcome(generation, REGISTRY_SCOPES);
@@ -787,6 +801,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
         admitted,
         readAtMs,
         scoped,
+        bearer,
         heldKeys,
       );
     } finally {
@@ -859,6 +874,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
   dispose(): void {
     this.disposed = true;
     this.identitySubscription.dispose();
+    this.options.authSession.off("change", this.onCredentialChange);
     this.options.host.off("change", this.onHostChange);
     this.listeners.clear();
   }
@@ -964,6 +980,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
     scoped: ScopedRows,
     readAtMs: number,
     observed: ScopedRows | null,
+    bearer: boolean,
     heldKeys: Map<HostListItem, string | null> | null,
   ): void {
     if (this.disposed) return;
@@ -998,6 +1015,24 @@ export class DesktopHostFleetSource implements HostFleetSource {
       });
       return;
     }
+    // A device push is only a personal-scope observation, even when it is
+    // fresh. It cannot combine with an older team answer to prove absence.
+    // Only one bearer read adopted for both scopes establishes completeness.
+    this.completeRegistry =
+      bearer &&
+      seq === this.refreshSeq &&
+      adopting.length === REGISTRY_SCOPES.length &&
+      observed?.personal !== null &&
+      observed?.personal !== undefined &&
+      observed.team !== null
+        ? {
+            generation,
+            session: this.options.authSession.get(),
+            hostIds: [...observed.personal, ...observed.team].map(
+              (row) => row.hostId,
+            ),
+          }
+        : null;
     for (const scope of adopting) {
       const watermark = this.watermarks[scope];
       watermark.seq = seq;
@@ -1016,11 +1051,6 @@ export class DesktopHostFleetSource implements HostFleetSource {
       }
       watermark.generation = generation;
       this.rows[scope] = scoped[scope] ?? [];
-      this.registryHostIds[scope] = (
-        observed?.[scope] ??
-        scoped[scope] ??
-        []
-      ).map((row) => row.hostId);
     }
     // The ID is fenced SEPARATELY from the rows: this refresh's row projection
     // can be the current one while the id it read before the fetch has since
@@ -1104,12 +1134,10 @@ export class DesktopHostFleetSource implements HostFleetSource {
       identityGeneration: generation,
       localHostId,
       hosts: composeFleetEntries(localHostId, rows),
-      registryComplete: REGISTRY_SCOPES.every(
-        (scope) => this.watermarks[scope].generation === generation,
-      ),
+      registryComplete: this.completeRegistry?.generation === generation,
       registryHostIds:
         generation === this.options.identity.current().generation
-          ? [...this.registryHostIds.personal, ...this.registryHostIds.team]
+          ? (this.completeRegistry?.hostIds ?? [])
           : [],
     };
     for (const listener of Array.from(this.listeners)) {

@@ -163,6 +163,14 @@ export function fleetRowsOf(
   return outcome.kind === "hosts"
     ? outcome.entries.map((entry) => ({
         hostId: entry.hostId,
+        ...(isRemoteHostDirectoryEntry(entry)
+          ? {
+              hostKey: {
+                publicKey: entry.publicKey,
+                pqPublicKey: entry.pqPublicKey,
+              },
+            }
+          : {}),
         sandbox: isRemoteHostDirectoryEntry(entry) && entry.sandbox !== null,
         teamOwned:
           isRemoteHostDirectoryEntry(entry) &&

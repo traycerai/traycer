@@ -72,11 +72,19 @@ export function installDesktopHostKeyPins(): void {
   let pins: Promise<Payload> | null = null;
   const pendingStaticPins = new Map<string, Promise<string>>();
   let writes: Promise<void> = Promise.resolve();
+  let pendingWrites = 0;
+  let writeEpoch = 0;
   const serialize = <T>(action: () => Promise<T>): Promise<T> => {
+    pendingWrites += 1;
+    writeEpoch += 1;
     const result = writes.then(action);
     writes = result.then(
-      () => undefined,
-      () => undefined,
+      () => {
+        pendingWrites -= 1;
+      },
+      () => {
+        pendingWrites -= 1;
+      },
     );
     return result;
   };
@@ -106,9 +114,25 @@ export function installDesktopHostKeyPins(): void {
       if (current.pqPins === null)
         throw new Error("remembered host keys are invalid");
       const entry = current.pqPins[hostId];
-      return entry !== undefined &&
-        sameHostStaticKey(hostId, entry.publicKey, publicKey)
-        ? entry.pqPublicKey
+      if (
+        entry === undefined ||
+        !sameHostStaticKey(hostId, entry.publicKey, publicKey)
+      )
+        return null;
+      // Do not wait for an in-flight write on a dial. A transient read
+      // failure lets the caller use its offered K and retry the comparison.
+      if (pendingWrites > 0) throw new Error("host key persistence pending");
+      const readEpoch = writeEpoch;
+      await file.syncPendingStrict();
+      const confirmed = await file.loadStrict();
+      if (pendingWrites > 0 || writeEpoch !== readEpoch)
+        throw new Error("host key persistence changed during read");
+      if (confirmed.pqPins === null)
+        throw new Error("remembered host keys are invalid");
+      const durable = confirmed.pqPins[hostId];
+      return durable !== undefined &&
+        sameHostStaticKey(hostId, durable.publicKey, publicKey)
+        ? durable.pqPublicKey
         : null;
     },
     async pin(hostId, publicKey) {
