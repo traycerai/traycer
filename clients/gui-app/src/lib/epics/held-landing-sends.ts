@@ -206,9 +206,11 @@ export function beginLandingSend(input: {
     sentAt: input.sentAt,
     fingerprint: landingDraftFingerprint(draft),
   };
+  const remaining = Math.max(0, deadlineOf(stamp) - Date.now());
+  const elapsedDeadline = performance.now() + remaining;
   const result = stampLandingSend(input.draftId, stamp);
   if (result !== "stamped") return { kind: "refused", reason: result };
-  const deadline = armLandingSendDeadline(input.draftId, stamp);
+  const deadline = armLandingSendDeadline(input.draftId, stamp, elapsedDeadline);
   // Under the draft's lock, the one the deadline settles under: an outcome
   // this window has is saved, retries and all, before the deadline can look.
   const settle = async (
@@ -252,18 +254,23 @@ export function beginLandingSend(input: {
 function armLandingSendDeadline(
   draftId: string,
   stamp: LandingSendStamp,
+  elapsedDeadline: number,
 ): { disarm: () => void; pastDeadline: () => boolean } {
   const controller = new AbortController();
+  const remaining = Math.max(0, elapsedDeadline - performance.now());
   let expired = false;
   const pastDeadline = (): boolean => {
-    expired ||= controller.signal.aborted || Date.now() >= deadlineOf(stamp);
+    expired ||=
+      controller.signal.aborted ||
+      Date.now() >= deadlineOf(stamp) ||
+      performance.now() >= elapsedDeadline;
     return expired;
   };
   deadlines.set(stamp.epicId, controller);
   const cancel = (): void => {
     controller.abort();
   };
-  const timer = setTimeout(cancel, Math.max(0, deadlineOf(stamp) - Date.now()));
+  const timer = setTimeout(cancel, remaining);
   const disarm = (): void => {
     clearTimeout(timer);
     stop();
@@ -277,7 +284,7 @@ function armLandingSendDeadline(
       selectLandingSendStamp(state, draftId) ??
       (Object.hasOwn(clearedStamps, draftId) ? clearedStamps[draftId] : null);
     if (sameStamp(current, stamp)) return;
-    if (Date.now() >= deadlineOf(stamp)) cancel();
+    if (pastDeadline()) cancel();
     disarm();
   });
   return { disarm, pastDeadline };
