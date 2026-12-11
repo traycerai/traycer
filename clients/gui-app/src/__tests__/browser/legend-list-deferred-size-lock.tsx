@@ -101,6 +101,8 @@ declare global {
     __contentCommit?: () => void;
     /** The element held at the view edge, for observing hydration. */
     __edgeNode?: () => Element | null;
+    __armLockedWiden?: () => void;
+    __lockedWidenArmed?: boolean;
     __lastListLabel?: () => string | null;
     /** Sets one row's height on its element, with no React commit. */
     __resizeRow?: (index: number, height: number) => void;
@@ -358,6 +360,7 @@ export function Harness() {
     rows: INITIAL_ROWS,
     structural: false,
   });
+  const armLockedWiden = useRef(false);
   const listRef = useRef<LegendListRef>(null);
   const nextId = useRef(INITIAL_ROWS.length);
   const plan = useRef<ArmPlan | null>(null);
@@ -529,6 +532,10 @@ export function Harness() {
         ? last.label
         : null;
     };
+    window.__armLockedWiden = () => {
+      armLockedWiden.current = true;
+      window.__lockedWidenArmed = false;
+    };
     window.__edgeNode = () => {
       const node = scrollerNode();
       const state = node === null ? null : listState(node);
@@ -612,6 +619,41 @@ export function Harness() {
       }
       onItemSizeChanged={(info) => {
         window.__sizeLog?.push({ key: info.itemKey, size: info.size });
+        if (
+          armLockedWiden.current &&
+          info.itemKey === "row-30" &&
+          info.previous === 380 &&
+          info.size === 240
+        ) {
+          // Model the neighboring hydration lock at the measurement boundary,
+          // before the installed list runs its compensation pass.
+          const node = scrollerNode();
+          const state = node === null ? null : listState(node);
+          const anchor = state?.edgeAnchor;
+          if (
+            state === null ||
+            !Array.isArray(state.positions) ||
+            !isRecord(anchor) ||
+            anchor.key !== "row-30" ||
+            !(anchor.node instanceof Element)
+          ) {
+            throw new Error("missing reading row at the width measurement");
+          }
+          const position: unknown = state.positions[31];
+          if (typeof position !== "number")
+            throw new Error("missing successor");
+          state.mvcpAnchorLock = {
+            id: "row-31",
+            position,
+            expiresAt: Date.now() + 1000,
+            quietPasses: 0,
+          };
+          // A cold replacement can retire the old child element while the
+          // measured row itself still spans the viewport edge.
+          state.edgeAnchor = { ...anchor, node: anchor.node.cloneNode(true) };
+          armLockedWiden.current = false;
+          window.__lockedWidenArmed = true;
+        }
         const armed = plan.current;
         if (
           armed === null ||
