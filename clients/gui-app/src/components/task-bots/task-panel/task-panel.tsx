@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -191,6 +192,7 @@ function TaskPanelBody(props: {
   // sideways, as the tab switcher's categories do.
   const inDrawer = useTaskPanelDrawerClose() !== null;
   const tabEdges = useHorizontalScrollEdges(tabList, tabList);
+  useShownTabInView(tabList, view, inDrawer);
   const bots = useOpenTaskBots(epicId);
   const teammateBots = useTeammateTaskBots(epicId);
   const frontBotId = useFrontBotChatId(tabId);
@@ -786,6 +788,26 @@ function useFocusFollowsView(
       moreRegion.current;
     shown?.focus();
   }, [moreRegion, tabList, view]);
+}
+
+/**
+ * In the phone's drawer the row scrolls sideways and opens at its start, and
+ * only its tab names a view. A view chosen from outside the row (the panel
+ * opened on it, a reveal, the menu) could sit past the row's edge, named
+ * nowhere on screen, so the shown tab is brought into the row's view as the
+ * header's tab strip brings its active tab. The focus stays where it is.
+ */
+function useShownTabInView(
+  tabList: RefObject<HTMLDivElement | null>,
+  view: TaskPanelView,
+  inDrawer: boolean,
+): void {
+  useLayoutEffect(() => {
+    if (!inDrawer) return;
+    tabList.current
+      ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [inDrawer, tabList, view]);
 }
 
 /**
