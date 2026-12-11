@@ -3278,6 +3278,43 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         },
       );
 
+      it("removes two pending pictures when task access is lost and shows one notice", async () => {
+        const m = await mountMovable(plainSeed());
+        for (const id of ["a", "c"])
+          imageOperations.prepareBytes.mockResolvedValueOnce({
+            ...preparation(`op-${id}`),
+            attachmentHash: id.repeat(64),
+            src: `images/${id}.png`,
+          });
+        const finish = Promise.withResolvers<unknown>();
+        imageOperations.commit.mockReturnValue(finish.promise);
+        const secondImage = Uint8Array.from(
+          atob(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNg+M8AAAICAQB7CYF4AAAAAElFTkSuQmCC",
+          ),
+          (c) => c.charCodeAt(0),
+        );
+        m.pasteImages([
+          new File([tinyPng], "first.png", { type: "image/png" }),
+          new File([secondImage], "second.png", { type: "image/png" }),
+        ]);
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledTimes(2),
+        );
+        expect(images(m.editor)).toHaveLength(2);
+        expect(images(m.editor).map((image) => image.src)).toEqual([
+          "images/a.png",
+          "images/c.png",
+        ]);
+
+        m.rig.handle.store.setState({ accessLost: true });
+        finish.reject(new Error("task access lost"));
+
+        await waitFor(() => expect(reportableErrorToast).toHaveBeenCalled());
+        expect(reportableErrorToast).toHaveBeenCalledTimes(1);
+        expect(images(m.editor)).toEqual([]);
+      });
+
       it("closing the tile during the wait inserts nothing and aborts the operation", async () => {
         const m = await mountMovable(plainSeed());
         const heldOnA = deferred<unknown>();

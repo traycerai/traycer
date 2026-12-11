@@ -535,8 +535,8 @@ export function useArtifactImagePaste(
           onRefusal: (
             error: Error,
             client: ArtifactImageClient,
-            item: Item,
-          ) => Promise<T>;
+            refused: readonly Item[],
+          ) => Promise<void>;
         },
       ): Promise<T[]> => {
         const pending = new Set(items);
@@ -553,10 +553,10 @@ export function useArtifactImagePaste(
             if (!signedIn(client))
               throw new DOMException("Sign-in ended", "AbortError");
             const refusal = accessRefusal();
-            if (refusal !== null)
-              return Promise.all(
-                [...pending].map((item) => onRefusal(refusal, client, item)),
-              );
+            if (refusal !== null) {
+              await onRefusal(refusal, client, [...pending]);
+              break;
+            }
             let mayRetry = () => ready() || ended();
             let backoff: number | undefined;
             if (client !== null && ready()) {
@@ -570,15 +570,16 @@ export function useArtifactImagePaste(
                     !live.current.canInsert()));
               await Promise.all(
                 [...pending].map(async (item) => {
-                  let answer: T;
                   try {
-                    answer = await attempt(client, item);
+                    const answer = await attempt(client, item);
+                    if (moved()) return;
+                    answers.push(answer);
                   } catch (error) {
-                    if (moved() || !refusesPicture(error)) return;
-                    answer = await onRefusal(error, client, item);
+                    if (moved() || !refusesPicture(error) || accessRefusal())
+                      return;
+                    await onRefusal(error, client, [item]);
+                    if (moved()) return;
                   }
-                  if (moved()) return;
-                  answers.push(answer);
                   pending.delete(item);
                 }),
               );
@@ -668,42 +669,51 @@ export function useArtifactImagePaste(
         const refuse = async (
           error: Error,
           client: ArtifactImageClient,
-          image: PreparedArtifactImage,
+          refused: readonly PreparedArtifactImage[],
         ) => {
           const handle = registry.peek(epicId);
           const stillHere = () =>
             client === currentClient() &&
             handle === registry.peek(epicId) &&
-            image.signedIn(client);
+            images[0].signedIn(client);
           if (!stillHere()) return;
-          const bytes = client && (await presence(client, image));
-          if ((bytes === "forbidden" || bytes === "missing") && stillHere()) {
-            const body =
-              handle === null
-                ? null
-                : await holdArtifactBody(handle, artifactId, "linger").catch(
-                    () => null,
+          await Promise.all(
+            refused.map(async (image) => {
+              const bytes = client && (await presence(client, image));
+              if (
+                (bytes !== "forbidden" && bytes !== "missing") ||
+                !stillHere()
+              )
+                return;
+              const body =
+                handle === null
+                  ? null
+                  : await holdArtifactBody(handle, artifactId, "linger").catch(
+                      () => null,
+                    );
+              await runEpicWrite(() => {
+                if (stillHere())
+                  removeArtifactImage(
+                    mounted.current ? live.current.editor : null,
+                    image,
+                    body?.fragment ?? null,
+                    bytes,
                   );
-            await runEpicWrite(() => {
-              if (stillHere())
-                removeArtifactImage(
-                  mounted.current ? live.current.editor : null,
-                  image,
-                  body?.fragment ?? null,
-                  bytes,
-                );
-              return Promise.resolve();
-            }).finally(() => body?.release());
-          }
+                return Promise.resolve();
+              }).finally(() => body?.release());
+            }),
+          );
           if (stillHere())
             reportArtifactImageFailure(
               error,
-              JSON.stringify([
-                "artifact-image",
-                epicId,
-                artifactId,
-                image.attachmentHash,
-              ]),
+              refused.length === 1
+                ? JSON.stringify([
+                    "artifact-image",
+                    epicId,
+                    artifactId,
+                    refused[0].attachmentHash,
+                  ])
+                : undefined,
             );
         };
         await retry(
