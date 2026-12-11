@@ -1,4 +1,7 @@
-import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
+import {
+  NO_TRANSPORT_EVIDENCE,
+  type TransportEvidenceReporter,
+} from "@traycer-clients/shared/host-selection/transport-evidence";
 import {
   afterEach,
   beforeEach,
@@ -2702,6 +2705,94 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     } finally {
       closeAndRetire(built.session);
       warnSpy.mockRestore();
+    }
+  });
+});
+
+describe("createRemoteHostTransport session superseded while held", () => {
+  afterEach(() => {
+    retireAllRemoteSessions();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("asks for no grant once another relay route supersedes the row it holds, and reports no dial outcome", async () => {
+    const hostId = "host-superseded-while-held";
+    const userId = `user-${hostId}`;
+    const fetchMock = vi.fn<typeof fetch>(
+      () => new Promise<Response>(() => undefined),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const warnings: string[] = [];
+    vi.spyOn(console, "warn").mockImplementation((...args: unknown[]) => {
+      warnings.push(args.map(String).join(" "));
+    });
+    const outcomes: string[] = [];
+    const evidence: TransportEvidenceReporter = {
+      ...NO_TRANSPORT_EVIDENCE,
+      reportDialSuccess: () => outcomes.push("success"),
+      reportDialRefusal: () => outcomes.push("refusal"),
+      reportDialHostAbsent: () => outcomes.push("host-absent"),
+      reportDialTimeout: () => outcomes.push("timeout"),
+      reportDialIndeterminate: () => outcomes.push("indeterminate"),
+    };
+    const source: OpenFrameBearerSource = {
+      getBearerToken: () => "sign-in",
+      identity: { userId },
+    };
+    const door = doorOptions();
+    const preflightStarted = deferred<void>();
+    const preflight = deferred<boolean>();
+    const build = (relayAttachUrl: string) =>
+      createRemoteHostTransport<
+        VersionedRpcRegistry,
+        VersionedStreamRpcRegistry
+      >({
+        clientIdentity: TEST_CLIENT_IDENTITY,
+        opensReleasedWay: () => false,
+        confirmRowBeforeSignIn: null,
+        hostId,
+        userId,
+        relayAttachUrl,
+        authnBaseUrl: "https://authn.invalid",
+        hostPublicKey: VALID_PUBLIC_KEY,
+        hostPqPublicKey: VALID_PQ_KEY,
+        bearer: () => source,
+        ...door,
+        beforeGrant: () => {
+          preflightStarted.resolve();
+          return preflight.promise;
+        },
+        cloudAuthorized: () => true,
+        auth: null,
+        clock: null,
+        rpcRegistry: emptyRpcRegistry,
+        streamRegistry: emptyStreamRegistry,
+        webSocketFactory: { create: () => new InertFakeSocket() },
+        requestId: () => `req-${hostId}`,
+        proactiveWakeEligible: true,
+        evidence,
+      });
+    const held = build("wss://relay-a.invalid/attach");
+    if (held === null) throw new Error("expected a built remote transport");
+    try {
+      held.session.start();
+      await preflightStarted.promise;
+      expect(build("wss://relay-b.invalid/attach")).not.toBeNull();
+      preflight.resolve(true);
+
+      await vi.waitFor(
+        () =>
+          expect(warnings.join("\n")).toContain(
+            "withheld the attach: host identity unavailable",
+          ),
+        WAIT,
+      );
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(outcomes).toEqual([]);
+      expect(held.session.isClosed()).toBe(false);
+    } finally {
+      closeAndRetire(held.session);
     }
   });
 });

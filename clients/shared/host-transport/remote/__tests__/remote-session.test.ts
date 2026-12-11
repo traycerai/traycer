@@ -8388,6 +8388,42 @@ describe("RemoteSession evidence classification (redesign P1.3 invariant 5)", ()
     },
     TEST_BUDGET_MS,
   );
+
+  it(
+    "a withheld attach reports no outcome at all and asks again after its backoff",
+    async () => {
+      const relay = new FakeRelayHost();
+      const lease = new MutableBearerLease("valid-token", "user-1");
+      const recorder = new RecordingEvidence();
+      const askedAgain = Promise.withResolvers<void>();
+      let asks = 0;
+      const session = new RemoteSession({
+        ...buildSessionOptions(relay, lease, null),
+        grantProvider: () => {
+          asks += 1;
+          if (asks === 1)
+            return Promise.resolve({
+              kind: "withheld" as const,
+              detail: "host identity unavailable",
+            });
+          askedAgain.resolve();
+          return new Promise<never>(() => undefined);
+        },
+        evidence: recorder,
+      });
+      try {
+        session.start();
+        await askedAgain.promise;
+
+        expect(recorder.calls).toEqual([]);
+        expect(relay.attachGrants).toEqual([]);
+        expect(session.isClosed()).toBe(false);
+      } finally {
+        session.close();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
 });
 
 describe("RemoteSession evidence retraction on terminal-fatal (redesign P1.3)", () => {

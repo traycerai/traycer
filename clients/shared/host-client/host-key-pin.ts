@@ -288,35 +288,82 @@ function persistPqKey(
   if (validatedPqReads.has(identity)) void run();
   else schedule();
 }
-const keyObservers = new Set<(hostId: string, publicKey: string) => void>();
-const conflictObservers = new Set<
-  (hostId: string, publicKey: string) => void
->();
+/**
+ * What this process learned about the K for one `(hostId, S)`, once each:
+ *  - `held`: it holds K for the first time, from a row, a dial or a stored pin.
+ *  - `conflict`: two different K were seen, so that host is refused here.
+ */
+export type HostPqKeySignal =
+  | {
+      readonly kind: "held";
+      readonly hostId: string;
+      readonly publicKey: string;
+      readonly pqPublicKey: string;
+    }
+  | {
+      readonly kind: "conflict";
+      readonly hostId: string;
+      readonly publicKey: string;
+    };
 
-/** Signals a durable conflict across process boundaries and retires its sessions. */
-export function fenceHostPqKeyConflict(
-  hostId: string,
-  publicKey: string,
-): void {
-  const identity = identityKey(hostId, publicKey);
-  if (conflictingPqKeys.has(identity)) return;
-  conflictingPqKeys.add(identity);
-  for (const listener of conflictObservers) {
+const signalObservers = new Set<(signal: HostPqKeySignal) => void>();
+
+function emitHostPqKeySignal(signal: HostPqKeySignal): void {
+  for (const observer of signalObservers) {
     try {
-      listener(hostId, publicKey);
+      observer(signal);
     } catch {
-      console.error("[host-key-pin] key conflict observer failed");
+      console.error("[host-key-pin] key observer failed");
     }
   }
 }
 
-export function observeHostPqKeyConflict(
-  listener: (hostId: string, publicKey: string) => void,
+/**
+ * Every {@link HostPqKeySignal} this process produces, including those it
+ * applies from another process. A shell with several processes forwards them,
+ * and each receiver passes them to {@link applyHostPqKeySignal}.
+ */
+export function observeHostPqKeySignals(
+  listener: (signal: HostPqKeySignal) => void,
 ): () => void {
-  conflictObservers.add(listener);
+  signalObservers.add(listener);
   return () => {
-    conflictObservers.delete(listener);
+    signalObservers.delete(listener);
   };
+}
+
+function fenceHostPqKeyConflict(hostId: string, publicKey: string): void {
+  const identity = identityKey(hostId, publicKey);
+  if (conflictingPqKeys.has(identity)) return;
+  conflictingPqKeys.add(identity);
+  emitHostPqKeySignal({ kind: "conflict", hostId, publicKey });
+}
+
+/**
+ * Takes a signal another process observed as this process's own: `held`
+ * holds that K here, or fences the host when this process already holds a
+ * different one, and `conflict` fences it. Rows and dials then follow the same
+ * rules as for a K learned here: a missing or different K is refused.
+ */
+export function applyHostPqKeySignal(signal: HostPqKeySignal): void {
+  if (signal.kind === "conflict") {
+    fenceHostPqKeyConflict(signal.hostId, signal.publicKey);
+    return;
+  }
+  // Every held K decodes, which the digests in a mismatch report rely on.
+  try {
+    decodeHostPqPublicKey(signal.pqPublicKey);
+  } catch {
+    return;
+  }
+  const identity = identityKey(signal.hostId, signal.publicKey);
+  if (conflictingPqKeys.has(identity)) return;
+  const held = heldPqKeys.get(identity);
+  if (held !== undefined && held !== signal.pqPublicKey) {
+    fenceHostPqKeyConflict(signal.hostId, signal.publicKey);
+    return;
+  }
+  holdPqKey(signal.hostId, signal.publicKey, signal.pqPublicKey);
 }
 
 function identityKey(hostId: string, publicKey: string): string {
@@ -347,27 +394,12 @@ export function sameHostStaticKey(
   return identityKey(hostId, first) === identityKey(hostId, second);
 }
 
-export function observeHostPqKey(
-  listener: (hostId: string, publicKey: string) => void,
-): () => void {
-  keyObservers.add(listener);
-  return () => {
-    keyObservers.delete(listener);
-  };
-}
-
 function holdPqKey(hostId: string, publicKey: string, key: string): void {
   const identity = identityKey(hostId, publicKey);
   const first = !heldPqKeys.has(identity);
   heldPqKeys.set(identity, key);
   if (first)
-    for (const observer of keyObservers) {
-      try {
-        observer(hostId, publicKey);
-      } catch (error) {
-        console.error("[host-key-pin] key observer failed", error);
-      }
-    }
+    emitHostPqKeySignal({ kind: "held", hostId, publicKey, pqPublicKey: key });
 }
 
 /** A stable, process-admitted identity; unusable offers stay distinct from keyless ones. */
