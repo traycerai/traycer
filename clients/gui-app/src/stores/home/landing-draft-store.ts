@@ -3,6 +3,7 @@ import {
   desktopLandingDraftIsDelivered,
   desktopLandingSends,
   landingDraftClearApplied,
+  useLandingSendStamps,
 } from "@/lib/persist/landing-sends-port";
 import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
@@ -1386,6 +1387,20 @@ function retireDesktopDraftOnHost(
   return recordDesktopLandingDraftRetirement(draft.id, target, false);
 }
 
+function desktopRetractionPending(draftId: string): boolean {
+  return (
+    desktopLandingSends() &&
+    (useLandingSendStamps
+      .getState()
+      .view?.deliveries.some(
+        (delivery) =>
+          delivery.draftId === draftId &&
+          delivery.deleteTarget?.retract === true,
+      ) ??
+      false)
+  );
+}
+
 function retireRemovedLandingDraft(
   draft: LandingDraftTab,
   routeHostDelete: boolean,
@@ -1399,7 +1414,14 @@ function retireRemovedLandingDraft(
   const retired = desktopLandingSends()
     ? retireDesktopDraftOnHost(
         draft,
-        routeHostDelete ? (hostId ?? landingPlacementHostId()) : null,
+        routeHostDelete
+          ? (hostId ??
+              landingPlacementHostId() ??
+              draft.ownerHostId ??
+              (draft.adoption.state === "adopted"
+                ? draft.adoption.hostId
+                : null))
+          : null,
       )
     : retireLandingDraft(draft.id, hostId);
   if (!retired) return false;
@@ -1446,7 +1468,8 @@ function destroyLandingDraft(
   if (
     routeHostDelete &&
     !retireAfterLaunch &&
-    closing.adoption.state === "adopted"
+    closing.adoption.state === "adopted" &&
+    !desktopRetractionPending(id)
   ) {
     notifyDraftLocalDelete(id, null);
   }
@@ -3513,7 +3536,7 @@ export function deleteLandingDraftOnHost(
   pruneRecoveryDraft(draftId);
   draftRuntimeRegistry.close(draftId);
   // Routed while the row still exists; the receipt names the host.
-  notifyDraftLocalDelete(draftId, null);
+  if (!desktopRetractionPending(draftId)) notifyDraftLocalDelete(draftId, null);
   useLandingDraftStore.setState({
     drafts: drafts.filter((d) => d.id !== draftId),
     activeDraftId: activeDraftId === draftId ? null : activeDraftId,

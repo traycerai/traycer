@@ -352,9 +352,11 @@ interface SendWindow {
   readonly mirror: typeof import("@/lib/drafts/draft-mirror-coordinator");
   readonly bindMirror: () => void;
   /** Starts this window's driver, as the app mounts it. */
-  readonly drive: () => void;
+  readonly drive: () => () => void;
   readonly driveWithRetractRoute: () => void;
-  readonly driveWithRetractHosts: (otherHosts: ReadonlyArray<FakeHost>) => void;
+  readonly driveWithRetractHosts: (
+    otherHosts: ReadonlyArray<FakeHost>,
+  ) => () => void;
   readonly driveWithoutMirror: () => () => void;
 }
 
@@ -458,7 +460,7 @@ async function openWindow(
     const userId = window.userId;
     if (userId === null || userId === undefined)
       throw new Error("sign in before routing deletes");
-    const clients = [window.host, ...routeHosts].map((host) => ({
+    const clients = [...routeHosts, window.host].map((host) => ({
       hostId: host.hostId,
       ...host.mirrorClient(userId, mirrorModules),
     }));
@@ -498,15 +500,19 @@ async function openWindow(
       });
     },
     drive: () => {
-      stops.push(
-        held.startHeldLandingSends({ clientFor, ...subscriptions, ...startup }),
-      );
+      const stop = held.startHeldLandingSends({
+        clientFor,
+        ...subscriptions,
+        ...startup,
+      });
+      stops.push(stop);
+      return stop;
     },
     driveWithRetractRoute: () => {
       startDeleteDriver(true, []);
     },
     driveWithRetractHosts: (otherHosts) => {
-      startDeleteDriver(true, otherHosts);
+      return startDeleteDriver(true, otherHosts);
     },
     driveWithoutMirror: () => startDeleteDriver(false, []),
   };
@@ -2554,20 +2560,42 @@ describe("a landing Send on the desktop", () => {
     ).toBe("number");
   });
 
-  it("a replica Delete creates a retract target in the desktop ledger and waits for the host answer", async () => {
+  it("the desktop driver retracts a replica Delete after sibling acknowledgment, without the legacy route", async () => {
     const main = await startMain(null);
-    const host = new FakeHost();
+    const legacyHost = new FakeHost();
+    legacyHost.retractBlocked = true;
+    const driverHost = new FakeHost();
     const retractAnswer = deferred<void>();
     stops.push(() => retractAnswer.resolve(undefined));
-    host.beforeRetract = retractAnswer.promise;
-    host.rows.set(DRAFT, adoptedOffer(DRAFT, "host-owner"));
-    const window = await openWindow(main, { id: "w1", userId: BOB, host });
+    driverHost.beforeRetract = retractAnswer.promise;
+    driverHost.rows.set(DRAFT, adoptedOffer(DRAFT, "host-owner"));
+    const sibling = await openWindow(main, {
+      id: "w2",
+      userId: BOB,
+      host: legacyHost,
+    });
+    const window = await openWindow(main, {
+      id: "w1",
+      userId: BOB,
+      host: legacyHost,
+    });
+    const localEdits = await import("@/lib/drafts/draft-local-edits");
+    const notifyDelete = vi.spyOn(localEdits, "notifyDraftLocalDelete");
+    stops.push(() => notifyDelete.mockRestore());
     const offer = adoptedOffer(DRAFT, "host-owner");
     window.bindMirror();
     window.mirror.bindLandingAdoptionHost(HOST);
     await applyIncoming(window, offer);
     expect(shownDrafts(window)).toEqual([DRAFT]);
+    expect(window.mirror.draftMirrorSessionCountForTests()).toBe(1);
+    expect(
+      window.drafts.useLandingDraftStore
+        .getState()
+        .drafts.find(({ id }) => id === DRAFT),
+    ).toMatchObject({ origin: "replica", adoption: { state: "adopted" } });
     expect(main.view().deliveries).toEqual([]);
+    main.hold("w2");
+    const stopAcknowledgmentDriver = window.drive();
 
     window.drafts.useLandingDraftStore.getState().deleteDraft(DRAFT);
     await vi.waitFor(() =>
@@ -2578,15 +2606,86 @@ describe("a landing Send on the desktop", () => {
         },
       ]),
     );
-    await vi.waitFor(() => expect(host.retractAttempts).toEqual([DRAFT]));
-    expect(host.deleteAttempts).toEqual([]);
+    expect(legacyHost.deleteAttempts).toEqual([]);
+    expect(legacyHost.retractAttempts).toEqual([]);
+    expect(driverHost.retractAttempts).toEqual([]);
     expect(main.view().deliveries).toHaveLength(1);
-    expect(main.store.retiredState(DRAFT)).toBe("retired");
+
+    main.deliver("w2");
+    sibling.port.readLandingSendStamps();
+    sibling.drive();
+    await vi.waitFor(() =>
+      expect(main.view().deliveries).toMatchObject([{ final: true }]),
+    );
+    await elapse(1);
+    expect(notifyDelete).not.toHaveBeenCalled();
+    expect(legacyHost.deleteAttempts).toEqual([]);
+    expect(legacyHost.retractAttempts).toEqual([]);
+    stopAcknowledgmentDriver();
+    window.mirror.releaseDraftMirrorSession(HOST);
+    window.port.readLandingSendStamps();
+    expect(
+      window.port.useLandingSendStamps.getState().view?.deliveries,
+    ).toMatchObject([
+      { final: true, deleteTarget: { hostId: HOST, retract: true } },
+    ]);
+    window.driveWithRetractHosts([driverHost]);
+    await vi.waitFor(() => expect(driverHost.retractAttempts).toEqual([DRAFT]));
+    expect(legacyHost.deleteAttempts).toEqual([]);
+    expect(legacyHost.retractAttempts).toEqual([]);
+    expect(main.view().deliveries).toHaveLength(1);
 
     retractAnswer.resolve(undefined);
     await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
-    expect(host.rows.has(DRAFT)).toBe(false);
-    expect(host.retractAttempts).toEqual([DRAFT]);
+    expect(driverHost.rows.has(DRAFT)).toBe(false);
+    expect(driverHost.retractAttempts).toEqual([DRAFT]);
+  });
+
+  it("uses a replica's known owner host for a retract target when placement is unbound", async () => {
+    const main = await startMain(null);
+    const legacyHost = new FakeHost();
+    legacyHost.retractBlocked = true;
+    const driverHost = new FakeHost();
+    driverHost.hostId = "host-owner";
+    const retractAnswer = deferred<void>();
+    stops.push(() => retractAnswer.resolve(undefined));
+    driverHost.beforeRetract = retractAnswer.promise;
+    driverHost.rows.set(DRAFT, adoptedOffer(DRAFT, "host-owner"));
+    const window = await openWindow(main, {
+      id: "w1",
+      userId: BOB,
+      host: legacyHost,
+    });
+    window.bindMirror();
+    const offer = {
+      ...adoptedOffer(DRAFT, "host-owner"),
+      adoption: { state: "adopted" as const, hostId: HOST },
+    };
+    await applyIncoming(window, offer);
+    expect(shownDrafts(window)).toEqual([DRAFT]);
+    window.driveWithRetractHosts([driverHost]);
+
+    window.drafts.useLandingDraftStore.getState().deleteDraft(DRAFT);
+    await vi.waitFor(() =>
+      expect(main.view().deliveries).toMatchObject([
+        {
+          draftId: DRAFT,
+          deleteTarget: {
+            hostId: "host-owner",
+            accountId: BOB,
+            retract: true,
+          },
+        },
+      ]),
+    );
+    await vi.waitFor(() => expect(driverHost.retractAttempts).toEqual([DRAFT]));
+    expect(legacyHost.deleteAttempts).toEqual([]);
+    expect(legacyHost.retractAttempts).toEqual([]);
+    expect(main.view().deliveries).toHaveLength(1);
+
+    retractAnswer.resolve(undefined);
+    await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
+    expect(driverHost.rows.has(DRAFT)).toBe(false);
   });
 
   it.each(["no mirror write", "mirror write after Send"] as const)(
