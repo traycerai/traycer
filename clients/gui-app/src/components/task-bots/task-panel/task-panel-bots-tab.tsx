@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Lock, Plus, Settings } from "lucide-react";
 import {
@@ -45,6 +45,10 @@ import type {
   TaskChatRow,
   TaskThreadSummary,
 } from "./task-bots-model";
+import {
+  TaskBotsSearchField,
+  TaskBotsSearchResults,
+} from "./task-panel-bots-search";
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 import { openBotAgents, openBotTab } from "./task-panel-open";
 import {
@@ -67,7 +71,8 @@ import { useThreadDisplayTitle } from "./use-thread-display-title";
 
 /**
  * Each bot with the threads the person follows nested under it, and the
- * removed bots while the task's archive view asks for them.
+ * removed bots while the task's archive view asks for them, under a search
+ * box whose results take the list's place while it holds a query.
  */
 export function TaskPanelBotsTab(props: {
   readonly epicId: string;
@@ -78,12 +83,41 @@ export function TaskPanelBotsTab(props: {
   readonly frontBotId: string | null;
 }): ReactNode {
   const { epicId } = props;
-  const addBot = addBotAction;
   const region = usePanelNodeReveal<HTMLDivElement>(props.bots);
   const showArchived =
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
+  const [query, setQuery] = useState("");
+  const searching = query.trim().length > 0;
   return (
     <div ref={region} className="flex flex-col" data-testid="task-panel-bots">
+      <TaskBotsSearchField value={query} onValueChange={setQuery} />
+      {searching ? (
+        <TaskBotsSearchResults
+          epicId={epicId}
+          sessionHostId={props.sessionHostId}
+          query={query}
+          bots={props.bots}
+          showArchived={showArchived}
+        />
+      ) : (
+        <TaskBotsList {...props} showArchived={showArchived} />
+      )}
+    </div>
+  );
+}
+
+function TaskBotsList(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly sessionHostId: string;
+  readonly bots: ReadonlyArray<TaskBotSummary>;
+  readonly frontBotId: string | null;
+  readonly showArchived: boolean;
+}): ReactNode {
+  const { epicId, showArchived } = props;
+  const addBot = addBotAction;
+  return (
+    <>
       <PanelGroupHeading
         label="Bots"
         count={props.bots.length}
@@ -120,7 +154,7 @@ export function TaskPanelBotsTab(props: {
       {showArchived ? (
         <ArchivedBots epicId={epicId} sessionHostId={props.sessionHostId} />
       ) : null}
-    </div>
+    </>
   );
 }
 

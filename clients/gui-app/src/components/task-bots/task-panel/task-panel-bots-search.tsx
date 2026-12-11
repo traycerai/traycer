@@ -1,0 +1,590 @@
+import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type {
+  ChatSearchMessageHit,
+  ChatSearchMessageMatch,
+} from "@traycer/protocol/host/chat-search/schemas";
+import { ChevronRightIcon, CornerDownRight, Lock } from "lucide-react";
+import { ChatSearchExpandedRows } from "@/components/chat-search/chat-search-expanded-rows";
+import {
+  ChatSearchCenteredSnippet,
+  ChatSearchResultTime,
+  SectionContinuation,
+} from "@/components/chat-search/chat-search-results-view";
+import { PanelSearchField } from "@/components/epic-canvas/sidebar/epic-sidebar-search-field";
+import {
+  messageHitsTreeState,
+  type ChatTreeMessageHits,
+} from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits-state";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
+import type { ChatSearchBaseRequest } from "@/hooks/chats/use-chat-search-query";
+import { useOpenTaskChatSearchHit } from "@/hooks/chats/use-open-task-chat-search-hit";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { useVirtualKeyboardInset } from "@/hooks/ui/use-virtual-keyboard-inset";
+import { openThread } from "@/lib/bots-in-tasks";
+import {
+  CHAT_POWERS_ROW_LINE,
+  type ChatPowers,
+} from "@/lib/bots-in-tasks/chat-powers";
+import { useChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
+import {
+  chatSearchRoleLabels,
+  formatMatchCount,
+} from "@/lib/chat-search/chat-search-results";
+import { displayTitle } from "@/lib/display-title";
+import type { HostRpcRegistry } from "@/lib/host";
+import { formatChordForDisplay } from "@/lib/keybindings/chord";
+import { isMobileApp } from "@/lib/mobile-app";
+import { cn } from "@/lib/utils";
+import { useChatSearchStore } from "@/stores/chat-search/chat-search-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import { useBindingForAction } from "@/stores/settings/keybinding-store";
+import type { TaskBotSummary } from "./task-bots-model";
+import {
+  titleOf,
+  type TaskSearchResult,
+  type TaskSearchSubject,
+} from "./task-bots-search-model";
+import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
+import { openAgentChat, openBotTab } from "./task-panel-open";
+import { PanelGroupHeading } from "./task-panel-parts";
+import { TeammateLine } from "./task-panel-teammate-rows";
+import {
+  useOpenCloudTaskChat,
+  useTeammateChatLine,
+} from "./use-open-cloud-task-chat";
+import { useTaskBotsSearch } from "./use-task-bots-search";
+import { useThreadDisplayTitle } from "./use-thread-display-title";
+
+/**
+ * The Bots panel's search box: always there, Escape clears it. The query is
+ * the panel's to keep, so leaving it empty leaves the panel as it was.
+ */
+export function TaskBotsSearchField(props: {
+  readonly value: string;
+  readonly onValueChange: (value: string) => void;
+}): ReactNode {
+  const { value, onValueChange } = props;
+  const inputRef = useRef<HTMLInputElement>(null);
+  const phone = useIsMobileViewport();
+  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    // An empty box leaves Escape to whatever holds the panel, the phone's
+    // drawer among them.
+    if (event.key !== "Escape" || value.length === 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onValueChange("");
+  };
+  return (
+    <div className="pb-1">
+      <PanelSearchField
+        value={value}
+        onValueChange={onValueChange}
+        onClear={() => {
+          onValueChange("");
+          // The caret goes back for typing on; a phone keeps its keyboard down.
+          if (!phone) inputRef.current?.focus();
+        }}
+        onClose={null}
+        onKeyDown={onKeyDown}
+        ref={inputRef}
+        combobox={null}
+        placeholder="Search bots and messages…"
+        label="Search this task's bots and messages"
+        clearLabel="Clear search"
+        closeLabel="Close search"
+        testIdPrefix="task-panel-bots-search"
+        className="h-7"
+      />
+    </div>
+  );
+}
+
+/**
+ * What the Bots panel shows while its box holds a query: the task's chats
+ * whose title matches, and those whose messages do, each named the way the
+ * panel names it and opened the way the panel opens it.
+ */
+export function TaskBotsSearchResults(props: {
+  readonly epicId: string;
+  readonly sessionHostId: string;
+  readonly query: string;
+  readonly bots: ReadonlyArray<TaskBotSummary>;
+  readonly showArchived: boolean;
+}): ReactNode {
+  const { epicId, sessionHostId, query } = props;
+  const search = useTaskBotsSearch(props);
+  const { inBots, other } = search.results;
+  const { messages } = search;
+  const messageState = messageHitsTreeState(messages);
+  const openHit = useOpenTaskChatSearchHit(sessionHostId);
+  const openCloud = useOpenCloudTaskChat(epicId);
+  const open = (subject: TaskSearchSubject, messageId: string | null) => {
+    switch (subject.kind) {
+      case "bot":
+        openBotTab(epicId, subject.chat, sessionHostId);
+        break;
+      case "thread":
+        openThread(epicId, subject.chat.id);
+        break;
+      case "agent":
+        openAgentChat(epicId, sessionHostId, subject.chat);
+        break;
+      case "teammate-bot":
+        openCloud(subject.chat, titleOf(subject), "bots");
+        return;
+      case "teammate-thread":
+        openCloud(subject.chat, titleOf(subject), "side");
+        return;
+      case "other":
+        openHit({ epicId, chatId: subject.chatId, messageId });
+        return;
+    }
+    // The chat's tile is in this task's tab, bound to the session host, which
+    // answered the search.
+    if (messageId === null) return;
+    useChatTranscriptJumpStore
+      .getState()
+      .requestJump(sessionHostId, subject.chat.id, {
+        kind: "message",
+        messageId,
+      });
+  };
+  const expansionBase =
+    messages.kind === "ready" ? messages.expansionBase : null;
+  const total = inBots.length + other.length;
+  const rows = (results: ReadonlyArray<TaskSearchResult>): ReactNode => (
+    <ul className="flex flex-col gap-px">
+      {results.map((result) => (
+        <SearchResultRow
+          key={result.key}
+          epicId={epicId}
+          sessionHostId={sessionHostId}
+          result={result}
+          expansionBase={expansionBase}
+          client={search.client}
+          onOpen={open}
+        />
+      ))}
+    </ul>
+  );
+  return (
+    <div className="flex flex-col" data-testid="task-panel-bots-search-results">
+      <p className="sr-only" role="status" aria-live="polite">
+        {searchStatusLine(total, messageState)}
+      </p>
+      {total === 0 ? null : (
+        <>
+          <PanelGroupHeading
+            label="Results"
+            count={total}
+            add={null}
+            end={<AllTasksLink query={query} />}
+          />
+          {rows(inBots)}
+          {other.length === 0 ? null : (
+            <>
+              <PanelGroupHeading
+                label="Other chats in this task"
+                count={other.length}
+                add={null}
+                end={null}
+              />
+              {rows(other)}
+            </>
+          )}
+        </>
+      )}
+      {messages.kind === "ready" ? (
+        <SectionContinuation
+          error={messages.loadMoreError}
+          label="Show more matches"
+          disabled={messages.loadingMore}
+          onShowMore={messages.showMore}
+        />
+      ) : null}
+      {messages.kind === "loading" ? (
+        <div
+          className="flex px-2 py-1.5"
+          data-testid="task-panel-bots-search-loading"
+        >
+          <AgentSpinningDots
+            className={undefined}
+            tone="muted"
+            testId={undefined}
+            variant={undefined}
+          />
+        </div>
+      ) : null}
+      {messages.kind === "error" ? (
+        <p role="alert" className="px-2 py-1.5 text-ui-xs text-destructive">
+          {messages.message}
+        </p>
+      ) : null}
+      {total === 0 && messageState !== "loading" ? (
+        <div
+          className="flex flex-col gap-1 px-2 py-3 text-ui-xs text-muted-foreground"
+          data-testid="task-panel-bots-search-empty"
+        >
+          <p className="text-foreground">No agents match your search.</p>
+          {messageState === "empty" ? <p>…and no messages match.</p> : null}
+        </div>
+      ) : null}
+      {search.messagesUnsupported ? (
+        <p
+          className="px-2 py-1.5 text-ui-xs text-muted-foreground"
+          data-testid="task-panel-bots-search-unsupported"
+        >
+          Message search isn&apos;t available on this host. Update Traycer Host
+          to search messages.
+        </p>
+      ) : null}
+      <KeyboardSpacer />
+    </div>
+  );
+}
+
+function searchStatusLine(
+  total: number,
+  messageState: ChatTreeMessageHits["state"],
+): string {
+  if (total > 0) return `${total} ${total === 1 ? "result" : "results"}.`;
+  return messageState === "loading" ? "" : "No agents match your search.";
+}
+
+/**
+ * In the phone's drawer in a browser, room under the results for the
+ * on-screen keyboard, which covers the page rather than shrinking it, so the
+ * last result can scroll up above it. The installed app and a browser that
+ * shrinks the page leave nothing covered.
+ */
+function KeyboardSpacer(): ReactNode {
+  const inDrawer = useTaskPanelDrawerClose() !== null;
+  const inset = useVirtualKeyboardInset();
+  if (!inDrawer || isMobileApp() || inset === 0) return null;
+  return <div aria-hidden style={{ height: inset }} className="shrink-0" />;
+}
+
+/** Hands the query to the search dialog, which searches every task. */
+function AllTasksLink(props: { readonly query: string }): ReactNode {
+  const openWith = useChatSearchStore((state) => state.openWith);
+  const chord = useBindingForAction("app.chat-search.open");
+  return (
+    <Button
+      variant="link"
+      size="inline-xs"
+      className="pointer-coarse:min-h-11"
+      onClick={() => {
+        openWith(
+          { query: props.query.trim(), scope: "all-accessible-tasks" },
+          Date.now(),
+        );
+      }}
+    >
+      All tasks
+      {chord === null ? null : (
+        <span className="text-muted-foreground">
+          {formatChordForDisplay(chord)}
+        </span>
+      )}
+    </Button>
+  );
+}
+
+interface RowProps {
+  readonly epicId: string;
+  readonly sessionHostId: string;
+  readonly result: TaskSearchResult;
+  readonly expansionBase: ChatSearchBaseRequest | null;
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly onOpen: (
+    subject: TaskSearchSubject,
+    messageId: string | null,
+  ) => void;
+}
+
+function SearchResultRow(props: RowProps): ReactNode {
+  const { subject } = props.result;
+  switch (subject.kind) {
+    case "bot":
+    case "agent":
+      return (
+        <OwnResultRow {...props} subject={subject} title={titleOf(subject)} />
+      );
+    case "thread":
+      return <ThreadResultRow {...props} subject={subject} />;
+    case "teammate-bot":
+    case "teammate-thread":
+      return <TeammateResultRow {...props} subject={subject} />;
+    case "other":
+      return (
+        <ResultRowView
+          {...props}
+          lead={null}
+          title={titleOf(subject)}
+          line={null}
+          openable
+        />
+      );
+  }
+}
+
+function ThreadResultRow(
+  props: RowProps & {
+    readonly subject: Extract<TaskSearchSubject, { readonly kind: "thread" }>;
+  },
+): ReactNode {
+  const title = useThreadDisplayTitle({
+    epicId: props.epicId,
+    thread: props.subject.chat,
+    bot: props.subject.bot,
+    sessionHostId: props.sessionHostId,
+  });
+  return <OwnResultRow {...props} title={title} />;
+}
+
+/**
+ * One of the person's own bots, threads or agents: read-only or set aside as
+ * the panel's own row says, and not opened while set aside.
+ */
+function OwnResultRow(
+  props: RowProps & {
+    readonly subject: Extract<
+      TaskSearchSubject,
+      { readonly kind: "bot" | "thread" | "agent" }
+    >;
+    readonly title: string;
+  },
+): ReactNode {
+  const { subject } = props;
+  const powers = useChatPowers(subject.chat.id, subject.chat.hostId);
+  return (
+    <ResultRowView
+      {...props}
+      lead={ownLead(subject, powers)}
+      title={props.title}
+      line={powers === "full" ? ownLine(subject) : CHAT_POWERS_ROW_LINE[powers]}
+      openable={powers !== "set-aside"}
+    />
+  );
+}
+
+function ownLead(
+  subject: Extract<
+    TaskSearchSubject,
+    { readonly kind: "bot" | "thread" | "agent" }
+  >,
+  powers: ChatPowers,
+): ReactNode {
+  if (subject.kind === "bot") {
+    return (
+      <BotMascot
+        chatId={subject.chat.id}
+        appearance={subject.chat.appearance ?? null}
+        size="sm"
+      />
+    );
+  }
+  if (powers !== "full") return <Lock className="size-3.5" aria-hidden />;
+  return subject.kind === "thread" ? (
+    <CornerDownRight className="size-3.5" aria-hidden />
+  ) : null;
+}
+
+function ownLine(
+  subject: Extract<
+    TaskSearchSubject,
+    { readonly kind: "bot" | "thread" | "agent" }
+  >,
+): string | null {
+  switch (subject.kind) {
+    case "bot":
+      return null;
+    case "thread":
+      return `Thread · ${displayTitle(subject.bot.title, "bot")}`;
+    case "agent":
+      return `Agent · ${displayTitle(subject.bot.title, "bot")}`;
+  }
+}
+
+/** A teammate's bot or thread, read-only and marked as theirs. */
+function TeammateResultRow(
+  props: RowProps & {
+    readonly subject: Extract<
+      TaskSearchSubject,
+      { readonly kind: "teammate-bot" | "teammate-thread" }
+    >;
+  },
+): ReactNode {
+  const { subject } = props;
+  const line = useTeammateChatLine(props.epicId, subject.chat);
+  return (
+    <ResultRowView
+      {...props}
+      lead={
+        subject.kind === "teammate-bot" ? (
+          <BotMascot
+            chatId={subject.chat.identity.chatId}
+            appearance={null}
+            size="sm"
+          />
+        ) : (
+          <Lock className="size-3.5" aria-hidden />
+        )
+      }
+      title={titleOf(subject)}
+      line={<TeammateLine line={line} />}
+      openable
+    />
+  );
+}
+
+function ResultRowView(
+  props: RowProps & {
+    readonly lead: ReactNode;
+    readonly title: string;
+    readonly line: ReactNode;
+    readonly openable: boolean;
+  },
+): ReactNode {
+  const { result, onOpen, openable } = props;
+  const { match, subject } = result;
+  return (
+    <li
+      className="flex min-w-0 flex-col"
+      data-testid="task-panel-bots-search-result"
+      data-result-kind={subject.kind}
+    >
+      <button
+        type="button"
+        disabled={!openable}
+        className="flex w-full min-w-0 items-start gap-2.5 rounded-lg px-2 py-1.5 text-start outline-none enabled:hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-11"
+        onClick={() => {
+          onOpen(subject, match === null ? null : match.best.messageId);
+        }}
+      >
+        {props.lead === null ? null : (
+          <span className="mt-0.5 flex shrink-0 text-muted-foreground">
+            {props.lead}
+          </span>
+        )}
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="min-w-0 truncate text-ui-sm text-foreground">
+            {props.title}
+          </span>
+          {props.line === null ? null : (
+            <span className="min-w-0 truncate text-ui-xs text-muted-foreground">
+              {props.line}
+            </span>
+          )}
+        </span>
+      </button>
+      {match === null ? null : (
+        <ResultMessages
+          epicId={props.epicId}
+          title={props.title}
+          match={match}
+          expansionBase={props.expansionBase}
+          client={props.client}
+          onOpenMessage={
+            openable
+              ? (messageId) => {
+                  onOpen(subject, messageId);
+                }
+              : null
+          }
+        />
+      )}
+    </li>
+  );
+}
+
+/**
+ * A result's matching message under it, its best one, with the rest of its
+ * matches behind a toggle the way the Agents panel's search showed them.
+ */
+function ResultMessages(props: {
+  readonly epicId: string;
+  readonly title: string;
+  readonly match: ChatSearchMessageMatch;
+  readonly expansionBase: ChatSearchBaseRequest | null;
+  readonly client: HostClient<HostRpcRegistry> | null;
+  /** `null` while the chat does not open. */
+  readonly onOpenMessage: ((messageId: string) => void) | null;
+}): ReactNode {
+  const { match, expansionBase, onOpenMessage } = props;
+  const [expanded, setExpanded] = useState(false);
+  const expandable =
+    match.matchCount > 1 && expansionBase !== null && onOpenMessage !== null;
+  return (
+    <div className="ms-7 me-1 mb-1 flex min-w-0 flex-col rounded-md bg-foreground/4 p-0.5">
+      {expanded && expansionBase !== null && onOpenMessage !== null ? (
+        <ChatSearchExpandedRows
+          client={props.client}
+          base={expansionBase}
+          chatTitle={props.title}
+          epicId={props.epicId}
+          chatId={match.chatId}
+          best={match.best}
+          matchCount={match.matchCount}
+          expanded
+          variant="compact"
+          onOpenMessage={onOpenMessage}
+        />
+      ) : (
+        <BestMessageLine
+          hit={match.best}
+          onOpen={
+            onOpenMessage === null
+              ? null
+              : () => {
+                  onOpenMessage(match.best.messageId);
+                }
+          }
+        />
+      )}
+      {expandable ? (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          className="mx-1 mb-0.5 flex min-h-6 items-center gap-1 self-start rounded-sm px-1.5 text-ui-xs text-muted-foreground tabular-nums outline-none hover:bg-foreground/8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11"
+          onClick={() => {
+            setExpanded((current) => !current);
+          }}
+        >
+          {formatMatchCount(match.matchCount)}
+          <ChevronRightIcon
+            aria-hidden
+            className={cn("size-3", expanded && "rotate-90")}
+          />
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+function BestMessageLine(props: {
+  readonly hit: ChatSearchMessageHit;
+  readonly onOpen: (() => void) | null;
+}): ReactNode {
+  const { hit, onOpen } = props;
+  const role = chatSearchRoleLabels(hit);
+  return (
+    <button
+      type="button"
+      disabled={onOpen === null}
+      aria-label={`${role.full}: ${hit.snippet.text}`}
+      data-testid="task-panel-bots-search-message"
+      className="flex w-full min-w-0 items-baseline gap-2 rounded-sm px-2 py-1.5 text-start text-ui-xs outline-none enabled:hover:bg-foreground/6 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-11 pointer-coarse:items-center"
+      onClick={() => {
+        onOpen?.();
+      }}
+    >
+      <span className="shrink-0 text-muted-foreground">{role.short}</span>
+      <ChatSearchCenteredSnippet hit={hit} />
+      <ChatSearchResultTime at={hit.createdAt} />
+    </button>
+  );
+}
