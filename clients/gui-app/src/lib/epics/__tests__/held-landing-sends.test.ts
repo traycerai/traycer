@@ -714,6 +714,96 @@ function stageLandingPick(main: LandingSendsTestMain, workspacePath: string) {
 }
 
 describe("a landing Send on the desktop", () => {
+  it("bounds confirmation reads for two live sends when unavailable lists retain the same view", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const originalOpenWindow = main.openWindow.bind(main);
+    let sender: SendWindow | null = null;
+    let holdListReads = false;
+    let listReads = 0;
+    let unavailableListReads = 0;
+    const openWindowSpy = vi
+      .spyOn(main, "openWindow")
+      .mockImplementation((windowId) => {
+        const preload = originalOpenWindow(windowId);
+        return {
+          ...preload,
+          landingSends: {
+            ...preload.landingSends,
+            call: (request) => {
+              if (windowId !== "w1" || request.kind !== "list")
+                return preload.landingSends.call(request);
+              listReads += 1;
+              if (!holdListReads || sender === null)
+                return preload.landingSends.call(request);
+              unavailableListReads += 1;
+              const view = sender.port.useLandingSendStamps.getState().view;
+              return {
+                kind: "unavailable",
+                reason: "list read is held",
+                ...(view === null ? {} : { view }),
+              };
+            },
+          },
+        };
+      });
+
+    try {
+      sender = await openWindow(main, { id: "w1", userId: ALICE, host });
+      const firstDraft = "first-live-send";
+      const secondDraft = "second-live-send";
+      await writeDraft(sender, firstDraft, "first");
+      await writeDraft(sender, secondDraft, "second");
+      const firstSend = await pressSend(sender, "epic-first", ALICE, firstDraft);
+      const secondSend = await pressSend(
+        sender,
+        "epic-second",
+        ALICE,
+        secondDraft,
+      );
+      if (firstSend.kind !== "send" || secondSend.kind !== "send")
+        throw new Error("both sends should be live");
+      expect(firstSend.send.canDispatch()).toBe(true);
+      expect(secondSend.send.canDispatch()).toBe(true);
+      sender.drive();
+      expect(main.stamps()).toMatchObject({
+        [firstDraft]: { epicId: "epic-first" },
+        [secondDraft]: { epicId: "epic-second" },
+      });
+      const listReadsBeforeMismatch = listReads;
+      const sibling = originalOpenWindow("w2").landingSends;
+      main.hold("w1");
+      for (const [draftId, epicId] of [
+        [firstDraft, "epic-first"],
+        [secondDraft, "epic-second"],
+      ] as const) {
+        const stamp = main.stamps()[draftId];
+        if (stamp === undefined) throw new Error(`missing stamp for ${draftId}`);
+        expect(
+          sibling.call({
+            kind: "settle",
+            draftId,
+            epicId,
+            sentAt: stamp.sentAt,
+            outcome: "deadline-given-up",
+          }).kind,
+        ).toBe("settled");
+      }
+
+      holdListReads = true;
+      main.deliver("w1");
+
+      expect(main.stamps()).toEqual({});
+      const confirmationReads = listReads - listReadsBeforeMismatch;
+      expect(confirmationReads).toBeGreaterThan(0);
+      expect(confirmationReads).toBeLessThanOrEqual(3);
+      expect(unavailableListReads).toBe(confirmationReads);
+    } finally {
+      main.deliver("w1");
+      openWindowSpy.mockRestore();
+    }
+  });
+
   it("persists a window draft without advancing the send clock", async () => {
     const main = await startMain(null);
     const window = await openWindow(main, {
@@ -1883,6 +1973,71 @@ describe("a landing Send on the desktop", () => {
       }),
     ).toBe("settled");
     expect(create?.aborted).toBe(true);
+  });
+
+  it("closes a terminal attempt after a sibling lookup across a clock rollback and keeps its captured timer", async () => {
+    const host = new FakeHost();
+    const reply = Promise.withResolvers<void>();
+    host.beforeReply = reply.promise;
+    const main = await startMain(null);
+    const origin = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const sibling = await openWindow(main, { id: "w2", userId: ALICE, host });
+    await writeDraft(origin, DRAFT, "ship it");
+
+    const monotonicStart = performance.now();
+    const monotonic = vi
+      .spyOn(performance, "now")
+      .mockReturnValue(monotonicStart);
+    try {
+      const sent = await pressSend(origin, "epic-a", ALICE, DRAFT);
+      if (sent.kind !== "send" || sent.send.stamp === null)
+        throw new Error("not stamped");
+      const { stamp } = sent.send;
+      const originSignal = origin.held.landingSendDeadlineSignal(stamp.epicId);
+      if (originSignal === undefined)
+        throw new Error("origin did not capture its deadline signal");
+      const deadlineAt = stamp.sentAt + DEADLINE_MS;
+      const messenger = await import(
+        "@traycer-clients/shared/host-transport/host-messenger"
+      );
+      const lookup = sibling.held.decideAtDeadline(
+        { ...stamp, lookupBudget: "landing" },
+        { clientFor: () => host.client(messenger) },
+        deadlineAt + 1_000,
+      );
+      await vi.waitFor(() => expect(host.asked).toEqual(["epic-a"]));
+
+      vi.setSystemTime(deadlineAt);
+      monotonic.mockReturnValue(
+        monotonicStart + (deadlineAt - stamp.sentAt),
+      );
+      expect(originSignal.aborted).toBe(false);
+      vi.setSystemTime(deadlineAt - 1);
+      expect(Date.now()).toBe(deadlineAt - 1);
+
+      reply.resolve();
+      const outcome = await lookup;
+      expect(outcome).toBe("deadline-absent");
+      expect(
+        sibling.port.settleLandingSend({
+          draftId: DRAFT,
+          stamp,
+          outcome,
+        }),
+      ).toBe("settled");
+      expect(sent.send.canDispatch()).toBe(false);
+      expect(
+        origin.held.landingSendDeadlineSignal(stamp.epicId),
+      ).toBeUndefined();
+      expect(originSignal.aborted).toBe(false);
+
+      await elapse(DEADLINE_MS);
+      expect(originSignal.aborted).toBe(true);
+    } finally {
+      reply.resolve();
+      host.beforeReply = null;
+      monotonic.mockRestore();
+    }
   });
 
   it("leaves the create in flight when a Clear takes its stamp before the deadline", async () => {
