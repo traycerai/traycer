@@ -10,7 +10,7 @@ import { usePortalConcealed } from "@/components/ui/portal-concealment-context";
 import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
 import { useOverlayDragSuppressionRef } from "@/stores/layout/title-bar-drag-store";
 import { useDialogSurfaceRef } from "@/components/ui/dialog-surfaces";
-import { useOverlayFocusReturn } from "@/components/ui/overlay-focus-return";
+import { useOverlayFocusReturnWithCompletion } from "@/components/ui/overlay-focus-return";
 
 function Dialog({
   ...props
@@ -61,8 +61,10 @@ function DialogContent({
   showCloseButton = true,
   layout = "padded",
   onCloseAutoFocus,
+  onFocusReturnComplete,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
+  onFocusReturnComplete?: () => void;
   showCloseButton?: boolean;
   /**
    * `padded` is one padded box - the dialog's own `p-4 gap-4`, with the footer
@@ -93,7 +95,11 @@ function DialogContent({
   const concealed = usePortalConcealed();
   const contentRef = useDialogSurfaceRef(useOverlayDragSuppressionRef(ref));
   const { ref: focusReturnRef, onCloseAutoFocus: returnFocusOnClose } =
-    useOverlayFocusReturn(contentRef, handleCloseAutoFocus);
+    useOverlayFocusReturnWithCompletion(
+      contentRef,
+      handleCloseAutoFocus,
+      onFocusReturnComplete,
+    );
   if (!paneFocused || concealed) return null;
   return (
     <DialogPortal>

@@ -15,6 +15,7 @@ type Focusable = HTMLElement | SVGElement;
 /** Where focus goes back to when an overlay closes, nearest first. */
 interface ReturnTargets {
   readonly targets: Focusable[];
+  readonly completions: Array<() => void>;
   /** The primary-focus request the overlay's own focus cancelled, if any. */
   interrupted: PrimaryFocusTarget | null;
   /**
@@ -27,6 +28,11 @@ interface ReturnTargets {
 
 /** The return targets of each open overlay, by every content node it has mounted. */
 const overlayReturnTargets = new WeakMap<Element, ReturnTargets>();
+
+interface OverlayFocusReturn<T extends Element> {
+  readonly ref: RefCallback<T>;
+  readonly onCloseAutoFocus: (event: Event) => void;
+}
 
 /**
  * Gives keyboard focus back to where it was when a modal overlay opened, when
@@ -69,10 +75,20 @@ const overlayReturnTargets = new WeakMap<Element, ReturnTargets>();
 export function useOverlayFocusReturn<T extends Element>(
   contentRef: RefCallback<T>,
   onCloseAutoFocus: ((event: Event) => void) | undefined,
-): {
-  readonly ref: RefCallback<T>;
-  readonly onCloseAutoFocus: (event: Event) => void;
-} {
+): OverlayFocusReturn<T> {
+  return useOverlayFocusReturnWithCompletion(
+    contentRef,
+    onCloseAutoFocus,
+    undefined,
+  );
+}
+
+/** Runs a caller's cleanup after a handoff or a suppressed return finishes. */
+export function useOverlayFocusReturnWithCompletion<T extends Element>(
+  contentRef: RefCallback<T>,
+  onCloseAutoFocus: ((event: Event) => void) | undefined,
+  onFocusReturnComplete: (() => void) | undefined,
+): OverlayFocusReturn<T> {
   const mountedContentRef = useRef<T | null>(null);
   const returnTargetsRef = useRef<ReturnTargets | null>(null);
   const ref = useCallback(
@@ -87,6 +103,7 @@ export function useOverlayFocusReturn<T extends Element>(
         const active = document.activeElement;
         record = {
           targets: node.contains(active) ? [] : focusReturnTargets(active),
+          completions: [],
           interrupted: pendingPrimaryFocusTarget(),
           showedFocusRing: active?.matches(":focus-visible") ?? false,
         };
@@ -118,24 +135,43 @@ export function useOverlayFocusReturn<T extends Element>(
       onCloseAutoFocus?.(event);
       const record = returnTargetsRef.current;
       returnTargetsRef.current = null;
-      if (event.defaultPrevented || record === null) return;
+      if (record === null) {
+        onFocusReturnComplete?.();
+        return;
+      }
+      if (onFocusReturnComplete !== undefined)
+        record.completions.push(onFocusReturnComplete);
+      if (event.defaultPrevented) {
+        completeFocusReturn(record);
+        return;
+      }
       queueMicrotask(() => {
-        // A pending primary-focus request has somewhere to put focus, and a
-        // focus moved here first would cancel it.
-        if (hasPrimaryFocusIntent(() => true)) return;
-        const active = document.activeElement;
-        if (active !== null && active !== document.body) {
-          handOver(active, record);
-          return;
+        let forwarded = false;
+        try {
+          // A pending primary-focus request has somewhere to put focus, and a
+          // focus moved here first would cancel it.
+          if (!hasPrimaryFocusIntent(() => true)) {
+            const active = document.activeElement;
+            if (active !== null && active !== document.body) {
+              forwarded = handOver(active, record);
+            } else {
+              placeFocus(record.targets, record.showedFocusRing);
+              if (
+                record.interrupted !== null &&
+                !hasPrimaryFocusIntent(() => true)
+              ) {
+                requestPrimaryFocus(record.interrupted);
+              }
+            }
+          }
+        } catch (error) {
+          completeFocusReturn(record);
+          throw error;
         }
-        placeFocus(record.targets, record.showedFocusRing);
-        // After the place, so focusing it does not cancel the request again.
-        if (record.interrupted !== null && !hasPrimaryFocusIntent(() => true)) {
-          requestPrimaryFocus(record.interrupted);
-        }
+        if (!forwarded) completeFocusReturn(record);
       });
     },
-    [onCloseAutoFocus],
+    [onCloseAutoFocus, onFocusReturnComplete],
   );
   return { ref, onCloseAutoFocus: handleCloseAutoFocus };
 }
@@ -197,12 +233,17 @@ function placeFocus(
   restoreFocusedSurfaceFocus();
 }
 
+function completeFocusReturn(record: ReturnTargets): void {
+  for (const complete of record.completions) complete();
+  record.completions.length = 0;
+}
+
 /**
  * Adds a closing overlay's places to the open overlay holding `element`,
  * leaving out those inside that overlay and those it already has, and its
  * interrupted request when that overlay has none of its own.
  */
-function handOver(element: Element, closing: ReturnTargets): void {
+function handOver(element: Element, closing: ReturnTargets): boolean {
   for (
     let node: Element | null = element;
     node !== null;
@@ -216,8 +257,11 @@ function handOver(element: Element, closing: ReturnTargets): void {
       }
     }
     record.interrupted ??= closing.interrupted;
-    return;
+    record.completions.push(...closing.completions);
+    closing.completions.length = 0;
+    return true;
   }
+  return false;
 }
 
 /**

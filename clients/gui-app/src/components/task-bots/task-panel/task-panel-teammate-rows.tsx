@@ -21,28 +21,7 @@ import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
  * marked as theirs. Nothing on them acts: no settings, no new thread, no drag,
  * and no state, since nothing here knows whether they need anyone or work.
  */
-export function TeammateBotRows(props: { readonly epicId: string }): ReactNode {
-  const bots = use(TeammateTaskBotsContext);
-  if (bots.length === 0) return null;
-  return <TeammateBotList epicId={props.epicId} bots={bots} />;
-}
-
-function TeammateBotList(props: {
-  readonly epicId: string;
-  readonly bots: ReadonlyArray<TeammateTaskBot>;
-}): ReactNode {
-  const open = useOpenCloudTaskChat(props.epicId);
-  return props.bots.map((bot) => (
-    <TeammateBotRow
-      key={bot.key}
-      epicId={props.epicId}
-      chat={bot.chat}
-      open={open}
-    />
-  ));
-}
-
-function TeammateBotRow(props: {
+export function TeammateBotRow(props: {
   readonly epicId: string;
   readonly chat: CloudChatSummaryV13;
   readonly open: (

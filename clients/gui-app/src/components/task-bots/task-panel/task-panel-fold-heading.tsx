@@ -12,7 +12,7 @@ export function PanelFoldingGroupHeading(props: {
   readonly count: number;
   readonly open: boolean;
   /** The id of the rows it folds, named while they are shown. */
-  readonly controls: string;
+  readonly controls: string | undefined;
   readonly onToggle: () => void;
 }): ReactNode {
   return (

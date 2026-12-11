@@ -15,6 +15,7 @@ import {
   within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { chatTreeLayout } from "@/__tests__/chat-tree-virtual-layout";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
   chatProjection,
@@ -29,11 +30,22 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import {
+  CHAT_ARCHIVE_VISIBILITY,
+  useLeftPanelStore,
+} from "@/stores/epics/left-panel-store";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { TaskPanelThreadsTab } from "../task-panel-threads-tab";
 import { teammateTaskBots } from "../teammate-task-chats";
 import { useOpenTaskBots } from "../use-task-bots";
 import { TeammateTaskBotsContext } from "../use-teammate-task-bots";
+
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (await import("@/__tests__/chat-tree-virtual-layout")).mockReactVirtual(
+    importOriginal,
+  ),
+);
 
 const opened = vi.hoisted(() => ({
   inBotsPane: [] as Array<{ epicId: string; ref: unknown }>,
@@ -152,7 +164,7 @@ const THEIR_THREAD = cloudRow("their-thread", {
 });
 
 function warmTask(): void {
-  warmEpic(EPIC_ID, [
+  warmTaskWithChats([
     chatProjection("my-bot", {
       title: "My bot",
       userId: ME,
@@ -160,6 +172,10 @@ function warmTask(): void {
       chatKind: "bot",
     }),
   ]);
+}
+
+function warmTaskWithChats(chats: ReadonlyArray<ChatProjection>): void {
+  warmEpic(EPIC_ID, chats);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
   handleHostIds.set(handle, HOST);
@@ -167,6 +183,20 @@ function warmTask(): void {
   act(() => {
     handle.store.setState({ snapshotLoaded: true });
   });
+}
+
+function virtualTop(element: HTMLElement): number {
+  const shell = element.closest<HTMLElement>("[data-index]");
+  if (shell === null) throw new Error("row has no virtual position");
+  return Number.parseFloat(shell.style.top);
+}
+
+function panelHeading(region: HTMLElement, label: string): HTMLElement {
+  const heading = Array.from(
+    region.querySelectorAll<HTMLElement>("[data-index]"),
+  ).find((item) => item.querySelector("span.truncate")?.textContent === label);
+  if (heading === undefined) throw new Error(`no ${label} heading`);
+  return heading;
 }
 
 function Tabs(props: { readonly tab: "bots" | "threads" }): ReactNode {
@@ -210,6 +240,7 @@ const LOCK_LINE =
   "On Dana's computer, not reachable from here. Opens read-only from the last published copy.";
 
 beforeEach(() => {
+  chatTreeLayout.reset();
   opened.inBotsPane = [];
   opened.inSidePane = [];
   opened.poolRef = null;
@@ -221,6 +252,9 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   coolAllEpics();
+  useLeftPanelStore
+    .getState()
+    .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.Unarchived);
 });
 
 describe("a teammate's bot in the Bots list", () => {
@@ -294,6 +328,31 @@ describe("a teammate's bot in the Bots list", () => {
 
     expect(screen.queryByTestId("task-panel-teammate-bot-row")).toBeNull();
     expect(screen.getAllByTestId("task-panel-bot-row")).toHaveLength(1);
+  });
+
+  it("puts teammate and archived rows right after the loaded empty Bots heading", () => {
+    coolAllEpics();
+    warmTaskWithChats([
+      chatProjection("archived-bot", {
+        title: "Archived bot",
+        userId: ME,
+        hostId: HOST,
+        chatKind: "bot",
+        archivedAt: 5,
+      }),
+    ]);
+    useLeftPanelStore
+      .getState()
+      .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.All);
+    renderTab("bots", [THEIR_BOT]);
+
+    const body = screen.getByTestId("task-panel-bots");
+    const botsHeading = panelHeading(body, "Bots");
+    const teammate = screen.getByTestId("task-panel-teammate-bot-row");
+    const archivedHeading = panelHeading(body, "Archived");
+
+    expect(virtualTop(teammate) - virtualTop(botsHeading)).toBe(28);
+    expect(virtualTop(archivedHeading) - virtualTop(teammate)).toBe(48);
   });
 });
 
