@@ -13,6 +13,12 @@ import {
   sentryConnectorInstallCallbackBodySchema,
   slackConnectorInstallStartResponseSchema,
   slackConnectorInstallCallbackBodySchema,
+  slackPersonLinkCallbackBodySchema,
+  slackPersonLinkCallbackResponseReaderSchema,
+  slackPersonLinkCallbackResponseSchema,
+  slackPersonLinkStartBodySchema,
+  slackPersonLinkStartResponseReaderSchema,
+  slackPersonLinkStartResponseSchema,
 } from "@traycer/protocol/environment/connector-installs";
 
 const STATE = "a".repeat(43);
@@ -259,6 +265,111 @@ describe("connector install action contracts", () => {
       connectorInstallCallbackResponseSchema.safeParse({
         ...response,
         accessToken: "secret",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("starts a Slack person link with an empty strict body and the exact Slack origin", () => {
+    expect(slackPersonLinkStartBodySchema.parse({})).toEqual({});
+    for (const body of [
+      { actionSnapshot },
+      { provider: "slack" },
+      { environmentId: "environment-1" },
+      { credentials: { token: "secret" } },
+    ]) {
+      expect(slackPersonLinkStartBodySchema.safeParse(body).success).toBe(
+        false,
+      );
+    }
+
+    const slackUrl = "https://slack.com/openid/connect/authorize";
+    expect(slackPersonLinkStartResponseSchema.parse({ url: slackUrl })).toEqual(
+      { url: slackUrl },
+    );
+    for (const url of [
+      "https://sentry.io/oauth/authorize",
+      "https://slack.com.attacker.example/openid/connect/authorize",
+      "http://slack.com/openid/connect/authorize",
+    ]) {
+      expect(
+        slackPersonLinkStartResponseSchema.safeParse({ url }).success,
+      ).toBe(false);
+      expect(
+        slackPersonLinkStartResponseReaderSchema.safeParse({ url }).success,
+      ).toBe(false);
+    }
+    expect(
+      slackPersonLinkStartResponseSchema.safeParse({
+        url: slackUrl,
+        futureResponseFact: true,
+      }).success,
+    ).toBe(false);
+    expect(
+      slackPersonLinkStartResponseReaderSchema.parse({
+        url: slackUrl,
+        futureResponseFact: true,
+      }),
+    ).toEqual({ url: slackUrl });
+  });
+
+  it("accepts only a strict state and code for the Slack person-link callback", () => {
+    const body = { state: STATE, code: "authorization-code" };
+    expect(slackPersonLinkCallbackBodySchema.parse(body)).toEqual(body);
+    for (const invalidBody of [
+      { code: body.code },
+      { state: STATE },
+      { ...body, state: "short" },
+      { ...body, code: "" },
+      { ...body, code: "c".repeat(4_097) },
+      { ...body, installationId: "install-123" },
+      { ...body, accessToken: "secret" },
+    ]) {
+      expect(
+        slackPersonLinkCallbackBodySchema.safeParse(invalidBody).success,
+      ).toBe(false);
+    }
+  });
+
+  it("returns only a closed target from the Slack person-link callback and strips additive fields recursively", () => {
+    for (const target of [
+      { kind: "personal" },
+      { kind: "team", teamSlug: "engineering" },
+    ] as const) {
+      expect(slackPersonLinkCallbackResponseSchema.parse({ target })).toEqual({
+        target,
+      });
+    }
+    for (const response of [
+      {},
+      { target: { kind: "personal", teamSlug: "unexpected" } },
+      { target: { kind: "team" } },
+      { target: { kind: "team", teamSlug: "" } },
+      { target: { kind: "organization", teamSlug: "engineering" } },
+      { target: { kind: "personal" }, installKey: "slack:install:opaque" },
+      { target: { kind: "personal" }, credentials: { token: "secret" } },
+    ]) {
+      expect(
+        slackPersonLinkCallbackResponseSchema.safeParse(response).success,
+      ).toBe(false);
+    }
+
+    const additive = {
+      futureResponseFact: true,
+      target: {
+        kind: "team",
+        teamSlug: "engineering",
+        futureTargetFact: true,
+      },
+    };
+    expect(slackPersonLinkCallbackResponseReaderSchema.parse(additive)).toEqual(
+      { target: { kind: "team", teamSlug: "engineering" } },
+    );
+    expect(
+      slackPersonLinkCallbackResponseSchema.safeParse(additive).success,
+    ).toBe(false);
+    expect(
+      slackPersonLinkCallbackResponseReaderSchema.safeParse({
+        target: { kind: "organization", teamSlug: "engineering" },
       }).success,
     ).toBe(false);
   });

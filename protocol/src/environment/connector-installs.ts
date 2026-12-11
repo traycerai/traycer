@@ -71,6 +71,17 @@ export const slackConnectorInstallStartResponseSchema = z.strictObject({
 });
 export const slackConnectorInstallStartResponseReaderSchema =
   slackConnectorInstallStartResponseSchema.strip();
+export const slackPersonLinkStartBodySchema = z.strictObject({});
+export type SlackPersonLinkStartBody = z.infer<
+  typeof slackPersonLinkStartBodySchema
+>;
+export const slackPersonLinkStartResponseSchema =
+  slackConnectorInstallStartResponseSchema;
+export const slackPersonLinkStartResponseReaderSchema =
+  slackConnectorInstallStartResponseReaderSchema;
+export type SlackPersonLinkStartResponse = z.infer<
+  typeof slackPersonLinkStartResponseSchema
+>;
 export const sentryConnectorInstallStartResponseSchema = z.strictObject({
   url: authorizationUrl.refine((value) =>
     hasOrigin(value, "https://sentry.io"),
@@ -86,6 +97,11 @@ export const slackConnectorInstallCallbackBodySchema = z.strictObject({
 });
 export type SlackConnectorInstallCallbackBody = z.infer<
   typeof slackConnectorInstallCallbackBodySchema
+>;
+export const slackPersonLinkCallbackBodySchema =
+  slackConnectorInstallCallbackBodySchema;
+export type SlackPersonLinkCallbackBody = z.infer<
+  typeof slackPersonLinkCallbackBodySchema
 >;
 export const sentryConnectorInstallCallbackBodySchema = z.strictObject({
   state: installState,
@@ -106,6 +122,19 @@ export const connectorInstallCallbackTargetSchema = z.discriminatedUnion(
   "kind",
   [personalTarget, teamTarget],
 );
+export const slackPersonLinkCallbackResponseSchema = z.strictObject({
+  target: connectorInstallCallbackTargetSchema,
+});
+export const slackPersonLinkCallbackResponseReaderSchema =
+  slackPersonLinkCallbackResponseSchema.strip().extend({
+    target: z.discriminatedUnion("kind", [
+      personalTarget.strip(),
+      teamTarget.strip(),
+    ]),
+  });
+export type SlackPersonLinkCallbackResponse = z.infer<
+  typeof slackPersonLinkCallbackResponseSchema
+>;
 export const connectorInstallCallbackResponseSchema = z.strictObject({
   installKey: z.string().min(1).max(255),
   credentialRevision: z.number().int().positive(),
