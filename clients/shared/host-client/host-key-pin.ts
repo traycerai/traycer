@@ -747,8 +747,9 @@ export async function applyHostKeyPinsGuarded(
           // Held before the first-read gate opens, even by a refresh that has
           // gone stale: a readable stored K is never dropped, so no keyless
           // row dials NK past it. A different K this process already holds
-          // stays, for the current path to fence and report.
-          if (!heldPqKeys.has(identity))
+          // stays, for the current path to fence and report, and a fenced
+          // identity holds nothing: its fence already refuses every dial.
+          if (!conflictingPqKeys.has(identity) && !heldPqKeys.has(identity))
             holdPqKey(host.hostId, host.publicKey, durable);
         }
         validatedPqReads.add(identity);

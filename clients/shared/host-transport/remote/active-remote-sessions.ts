@@ -376,6 +376,19 @@ function suiteMatchesIdentity(entry: CacheEntry): boolean {
 
 export class UnusableRemoteIdentityError extends Error {}
 
+/**
+ * An acquire whose new session another acquire retired before anyone held
+ * it: a listener its sweep ran acquired a newer route for the same host,
+ * which is the live session now. Transient - the caller reads the host's
+ * route again and acquires that one.
+ */
+export class RemoteSessionAcquireOvertakenError extends Error {
+  constructor() {
+    super("the new remote session was overtaken before it was acquired");
+    this.name = "RemoteSessionAcquireOvertakenError";
+  }
+}
+
 export function acquireRemoteSession<
   RpcRegistry extends VersionedRpcRegistry,
   StreamRegistry extends VersionedStreamRpcRegistry,
@@ -386,21 +399,6 @@ export function acquireRemoteSession<
     hasObserver: () => boolean,
     identityCurrent: () => boolean,
   ) => IRemoteSession<RpcRegistry, StreamRegistry>,
-): IRemoteSession<RpcRegistry, StreamRegistry> {
-  return acquireRemoteSessionAttempt(identity, policy, createSession, false);
-}
-
-function acquireRemoteSessionAttempt<
-  RpcRegistry extends VersionedRpcRegistry,
-  StreamRegistry extends VersionedStreamRpcRegistry,
->(
-  identity: RemoteSessionIdentity,
-  policy: RemoteSessionAcquirePolicy,
-  createSession: (
-    hasObserver: () => boolean,
-    identityCurrent: () => boolean,
-  ) => IRemoteSession<RpcRegistry, StreamRegistry>,
-  retried: boolean,
 ): IRemoteSession<RpcRegistry, StreamRegistry> {
   if (
     identity.openAuth !== "pool-bearer" &&
@@ -528,21 +526,16 @@ function acquireRemoteSessionAttempt<
     // so it never closes the entry it is sweeping on behalf of.
     entriesByKey.set(key, entry);
     closeSupersededIdentities(identity, key);
-    // A listener the sweep ran can acquire a sibling route for this host,
-    // whose own sweep retires this entry while nobody holds it yet. A closed
-    // session is never handed out: the acquire runs once more, and losing
-    // that one too is a fault, not a state.
+    // A listener the sweep ran can acquire a newer route for this host,
+    // whose own sweep retires this entry while nobody holds it yet; that
+    // sweep also unwired, removed and closed it. The entry that overtook it
+    // is the live one, so this acquire holds nothing and rebuilds nothing.
     if (
       entriesByKey.get(key) !== created ||
       created.superseded ||
       created.session.isClosed()
     ) {
-      if (retried) {
-        throw new Error(
-          "remote session acquire lost its new entry to a re-entrant sweep twice",
-        );
-      }
-      return acquireRemoteSessionAttempt(identity, policy, createSession, true);
+      throw new RemoteSessionAcquireOvertakenError();
     }
   }
   if (entry.lingerTimer !== null) {
