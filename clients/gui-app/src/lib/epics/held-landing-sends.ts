@@ -72,13 +72,13 @@ import {
 } from "@/stores/home/landing-draft-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
-  fleetConfirmsHostAbsent,
-  fleetMembershipMatchesAccount,
-} from "@traycer-clients/shared/host-selection/selection-authority-contract";
-import {
   deleteDeliveredLandingDraft,
   drainDeliveredDraftWrites,
 } from "@/lib/drafts/draft-mirror-coordinator";
+import {
+  draftMirrorWriteIsCurrent,
+  draftMirrorWriteSignal,
+} from "@/lib/drafts/draft-mirror-write-lifetime";
 import { landingPlacementHostId } from "@/lib/drafts/draft-local-edits";
 import { servingPeerHostIdOf } from "@/lib/host/serving-decision";
 import { landingDraftAdmission } from "@/lib/drafts/landing-draft-retirement";
@@ -330,20 +330,24 @@ function attemptDeliveryDelete(
 ): Promise<void> | null {
   if (deleteTarget === null || sendingAccount(deleteTarget) !== "signed-in")
     return null;
+  const lifetime = draftMirrorWriteSignal();
   const client = deps.deleteClientFor?.(deleteTarget.hostId) ?? null;
-  const { attached, fleetMembership } = useSelectionAuthorityStore.getState();
-  const hostAbsent =
-    client === null &&
-    attached &&
-    fleetMembershipMatchesAccount(fleetMembership, deleteTarget.accountId) &&
-    fleetConfirmsHostAbsent(fleetMembership, deleteTarget.hostId);
-  if (
-    !hostAbsent &&
-    deleteTarget.retract !== true &&
-    deps.deleteClientFor !== undefined &&
-    client === null
-  )
-    return null;
+  if (deps.deleteClientFor !== undefined && client === null) {
+    const candidates = [
+      deleteTarget.retract === true ? deleteTarget.hostId : null,
+      landingPlacementHostId(),
+      servingPeerHostIdOf(useSelectionAuthorityStore.getState().servingPeer),
+    ];
+    if (
+      !candidates.some(
+        (hostId) =>
+          hostId !== null &&
+          deps.deleteClientFor?.(hostId)?.getRequestContextUserId() ===
+            deleteTarget.accountId,
+      )
+    )
+      return null;
+  }
   const retract = async () => {
     const servingHostId = servingPeerHostIdOf(
       useSelectionAuthorityStore.getState().servingPeer,
@@ -355,6 +359,7 @@ function attemptDeliveryDelete(
     ])) {
       if (hostId === null) continue;
       if (
+        !draftMirrorWriteIsCurrent(lifetime) ||
         sendingAccount(deleteTarget) !== "signed-in" ||
         !authorizesCloudCapability(useAuthStore.getState().status)
       )
@@ -372,7 +377,8 @@ function attemptDeliveryDelete(
     return "failed" as const;
   };
   const deletion =
-    hostAbsent || deleteTarget.retract === true
+    (deps.deleteClientFor !== undefined && client === null) ||
+    deleteTarget.retract === true
       ? retract()
       : deleteDeliveredLandingDraft(deleteTarget, draftId, client).then(
           (outcome) => (outcome === "absent" ? retract() : outcome),

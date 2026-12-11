@@ -154,6 +154,7 @@ class FakeHost {
   hostId = HOST;
 
   reachable = true;
+  deleteDialable = true;
   refuseLookups = false;
   lookupReplyMs = 0;
   /** While set, the host answers only once it settles. */
@@ -462,17 +463,18 @@ async function openWindow(
       throw new Error("sign in before routing deletes");
     const clients = [...routeHosts, window.host].map((host) => ({
       hostId: host.hostId,
+      host,
       ...host.mirrorClient(userId, mirrorModules),
     }));
     const stop = held.startHeldLandingSends({
       clientFor,
       ...subscriptions,
       ...(includeStartup ? startup : {}),
-      deleteClientFor: (hostId) =>
-        window.hostClient?.ready === false
-          ? null
-          : (clients.find((client) => client.hostId === hostId)?.requester ??
-            null),
+      deleteClientFor: (hostId) => {
+        if (window.hostClient?.ready === false) return null;
+        const client = clients.find(({ hostId: id }) => id === hostId);
+        return client?.host.deleteDialable === true ? client.requester : null;
+      },
     });
     stops.push(...clients.map(({ dispose }) => dispose), stop);
     return stop;
@@ -2364,6 +2366,7 @@ describe("a landing Send on the desktop", () => {
   it("retracts an absent owner's delivered draft through the signed-in placement host before confirming", async () => {
     const main = await startMain(null);
     const host = new FakeHost();
+    host.deleteDialable = false;
     const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
     const { mountSelectionAuthorityBridge } =
       await import("@/lib/host/selection-authority-bridge");
@@ -2430,7 +2433,6 @@ describe("a landing Send on the desktop", () => {
         { draftId: DRAFT, final: true, deleteTarget: { hostId: missing } },
       ]),
     );
-    setLandingPlacementHostReader(() => HOST);
     for (const membership of [
       { accountId: ALICE, complete: false, hostIds: [HOST] },
       { accountId: BOB, complete: true, hostIds: [HOST] },
@@ -2451,6 +2453,7 @@ describe("a landing Send on the desktop", () => {
     expect(main.view().deliveries).toHaveLength(1);
 
     setLandingPlacementHostReader(() => HOST);
+    host.deleteDialable = true;
     host.deleteBlocked = true;
     const firstRetractAnswer = deferred<void>();
     retractReleases.push(() => firstRetractAnswer.resolve(undefined));
@@ -2608,6 +2611,118 @@ describe("a landing Send on the desktop", () => {
         }
       ).body.retirements.entries[DRAFT]?.hostDeleteConfirmedAt,
     ).toBe("number");
+  });
+
+  it("does not fall through to the serving peer when Clear overtakes a placement retract", async () => {
+    const main = await startMain(null);
+    const placement = new FakeHost();
+    const serving = new FakeHost();
+    serving.hostId = SERVING_HOST;
+    placement.retractBlocked = true;
+    const placementAnswer = deferred<void>();
+    placement.beforeRetract = placementAnswer.promise;
+    stops.push(() => placementAnswer.resolve(undefined));
+    const sender = await openWindow(main, {
+      id: "w1",
+      userId: BOB,
+      host: placement,
+    });
+    const { mountTestSelectionAuthority } =
+      await import("@/lib/host/test-support/selection-authority-fixture");
+    const selection = mountTestSelectionAuthority({
+      hosts: [fleetHost(HOST, "remote"), fleetHost(SERVING_HOST, "remote")],
+      savedPick: SERVING_HOST,
+      readyComputers: [SERVING_HOST],
+      pool: "disabled",
+    });
+    expect(selection.snapshot().servingPeer).toMatchObject({
+      kind: "computer",
+      hostId: SERVING_HOST,
+    });
+    const { setLandingPlacementHostReader } =
+      await import("@/lib/drafts/draft-local-edits");
+    setLandingPlacementHostReader(() => HOST);
+    stops.push(() => setLandingPlacementHostReader(null));
+    const { draftMirrorWriteSignal } =
+      await import("@/lib/drafts/draft-mirror-write-lifetime");
+    const lifetime = draftMirrorWriteSignal();
+    serving.rows.set(DRAFT, adoptedOffer(DRAFT, SERVING_HOST));
+    await applyIncoming(sender, adoptedOffer(DRAFT, HOST));
+    const send = await pressSend(sender, "epic-a", BOB, DRAFT);
+    if (send.kind !== "send") throw new Error(send.reason);
+    await send.send.settle("landed");
+    sender.driveWithRetractHosts([serving]);
+
+    await vi.waitFor(() => expect(placement.retractAttempts).toEqual([DRAFT]));
+    expect(serving.retractAttempts).toEqual([]);
+    const clear = await landed(
+      main.service.clear({ requestId: "clear-during-retract" }),
+    );
+    const { preferenceStorage } =
+      await import("@/lib/persist/preference-storage");
+    const changedClearRevision = vi
+      .spyOn(preferenceStorage, "editClearRevision")
+      .mockReturnValue(clear.revision);
+    draftMirrorWriteSignal();
+    changedClearRevision.mockRestore();
+    expect(lifetime.aborted).toBe(true);
+    placementAnswer.resolve(undefined);
+    await elapse(0);
+
+    expect(serving.retractAttempts).toEqual([]);
+    expect(serving.rows.has(DRAFT)).toBe(true);
+  });
+
+  it("retracts through a same-account serving peer when the fleet owner has no dialable client", async () => {
+    const main = await startMain(null);
+    const placement = new FakeHost();
+    placement.deleteDialable = false;
+    const serving = new FakeHost();
+    serving.hostId = SERVING_HOST;
+    const sender = await openWindow(main, {
+      id: "w1",
+      userId: BOB,
+      host: placement,
+    });
+    const { mountTestSelectionAuthority } =
+      await import("@/lib/host/test-support/selection-authority-fixture");
+    const selection = mountTestSelectionAuthority({
+      hosts: [fleetHost(HOST, "remote"), fleetHost(SERVING_HOST, "remote")],
+      savedPick: SERVING_HOST,
+      readyComputers: [SERVING_HOST],
+      pool: "disabled",
+    });
+    expect(selection.fleetComputers().map(({ hostId }) => hostId)).toContain(
+      HOST,
+    );
+    expect(selection.snapshot().servingPeer).toMatchObject({
+      kind: "computer",
+      hostId: SERVING_HOST,
+    });
+    const { setLandingPlacementHostReader } =
+      await import("@/lib/drafts/draft-local-edits");
+    setLandingPlacementHostReader(() => HOST);
+    stops.push(() => setLandingPlacementHostReader(null));
+    const servingAnswer = deferred<void>();
+    stops.push(() => servingAnswer.resolve(undefined));
+    serving.beforeRetract = servingAnswer.promise;
+    serving.rows.set(DRAFT, adoptedOffer(DRAFT, SERVING_HOST));
+    await applyIncoming(sender, adoptedOffer(DRAFT, HOST));
+    const send = await pressSend(sender, "epic-a", BOB, DRAFT);
+    if (send.kind !== "send") throw new Error(send.reason);
+    await send.send.settle("landed");
+    sender.driveWithRetractHosts([serving]);
+
+    await vi.waitFor(() => expect(serving.retractAttempts).toEqual([DRAFT]));
+    expect(placement.deleteAttempts).toEqual([]);
+    expect(placement.retractAttempts).toEqual([]);
+    expect(main.view().deliveries).toHaveLength(1);
+    expect(serving.rows.has(DRAFT)).toBe(true);
+
+    servingAnswer.resolve(undefined);
+    await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
+    expect(serving.rows.has(DRAFT)).toBe(false);
+    expect(main.store.retiredState(DRAFT)).toBe("retired");
   });
 
   it("the desktop driver retracts a replica Delete after sibling acknowledgment, without the legacy route", async () => {
