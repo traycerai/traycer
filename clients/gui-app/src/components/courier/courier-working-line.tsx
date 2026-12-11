@@ -79,6 +79,9 @@ export function CourierWorkingLine(props: {
     <div
       className="flex flex-col gap-2 pb-2"
       data-testid="courier-working-line"
+      // On touch the line and each agent's Stop, 20-24px tall, get a
+      // finger-sized hit area.
+      data-mobile-shell-touch-scope=""
     >
       <div
         className={cn(
@@ -169,7 +172,9 @@ function CourierAgentRow(props: {
         sideOffset={undefined}
         align="start"
       >
-        <small className="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground">
+        {/* Wraps on touch, where the tooltip that holds the rest cannot
+            open. */}
+        <small className="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground pointer-coarse:whitespace-normal">
           {props.doing}
         </small>
       </TooltipWrapper>

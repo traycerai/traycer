@@ -7,6 +7,7 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
 import { cn } from "@/lib/utils";
 import type { TaskPanelChatDrag } from "./use-task-panel-chat-drag";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 
 /**
  * A section's uppercase label and its count, with the section's add button
@@ -43,12 +44,17 @@ export function PanelGroupHeading(props: {
   );
 }
 
-/** A small icon control, for a heading's plus and a row's hover actions. */
+/**
+ * A small icon control, for a heading's plus and a row's hover actions; in
+ * the phone's layout (its drawer and the task list's card) a finger-sized
+ * one.
+ */
 export function PanelIconButton(props: {
   readonly label: string;
   readonly onClick: () => void;
   readonly children: ReactNode;
 }): ReactNode {
+  const phone = useIsMobileViewport();
   return (
     <TooltipWrapper
       label={props.label}
@@ -59,7 +65,7 @@ export function PanelIconButton(props: {
       <Button
         type="button"
         variant="ghost"
-        size="icon-xs"
+        size={phone ? "icon-sm-touch" : "icon-xs"}
         aria-label={props.label}
         onClick={(event) => {
           event.stopPropagation();
@@ -112,7 +118,7 @@ export function PanelRow(props: {
       data-testid={props.testId}
       data-sidebar-node-id={props.nodeId ?? undefined}
       className={cn(
-        "flex w-full min-w-0 items-start gap-2.5 rounded-lg px-2 py-1.5 text-start outline-none hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
+        "flex w-full min-w-0 items-start gap-2.5 rounded-lg px-2 py-1.5 text-start outline-none hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-11",
         SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
         props.active && "bg-foreground/6",
         drag?.cursorClass,
