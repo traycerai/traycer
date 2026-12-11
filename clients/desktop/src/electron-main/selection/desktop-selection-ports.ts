@@ -516,6 +516,14 @@ export class DesktopHostFleetSource implements HostFleetSource {
     // this snapshot had already disowned.
     const authSnapshot = this.options.authSession.get();
     const bearerToken = authSnapshot.token;
+    const isAuthorized = (): boolean => {
+      const live = this.options.authSession.get();
+      return (
+        live.verified &&
+        live.token !== null &&
+        (pushed !== null || live === authSnapshot)
+      );
+    };
     if (bearerToken === null) {
       // Signed out: the account fleet is empty, and the local host is not
       // addressable without a credential context either. Stamped like any
@@ -539,7 +547,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
     this.localIdentitySeq += 1;
     const identitySeq = this.localIdentitySeq;
     const localHostId = await this.readLocalHostId();
-    if (!authSnapshot.verified) {
+    if (!authSnapshot.verified || !isAuthorized()) {
       // `revokeVerification` deliberately keeps `status: "signed-in"` and the
       // token - flattening either would sign sibling windows out - so a
       // revoked bearer is indistinguishable from a live one by the `!== null`
@@ -579,6 +587,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
         scopeRows(response, PUSH_SCOPES),
         readAtMs,
         false,
+        isAuthorized,
       );
       return this.fleetOutcome(generation, PUSH_SCOPES);
     }
@@ -617,6 +626,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       scopeRows(result.response, REGISTRY_SCOPES),
       readAtMs,
       true,
+      isAuthorized,
     );
     return this.fleetOutcome(generation, REGISTRY_SCOPES);
   }
@@ -640,15 +650,18 @@ export class DesktopHostFleetSource implements HostFleetSource {
     scoped: ScopedRows,
     readAtMs: number,
     bearer: boolean,
+    isAuthorized: () => boolean,
   ): Promise<void> {
     if (
       this.disposed ||
-      generation !== this.options.identity.current().generation
+      generation !== this.options.identity.current().generation ||
+      !isAuthorized()
     )
       return;
     const isCurrent = (): boolean =>
       !this.disposed &&
-      generation === this.options.identity.current().generation;
+      generation === this.options.identity.current().generation &&
+      isAuthorized();
     const isScopeCurrent = (scope: RegistryScope): boolean =>
       isCurrent() &&
       this.admitScope(scope, scoped, true, seq, readAtMs, {
@@ -675,36 +688,19 @@ export class DesktopHostFleetSource implements HostFleetSource {
         : await applyHostKeyPinsGuarded(admitted.personal, () =>
             isScopeCurrent("personal"),
           );
-    if (
-      this.disposed ||
-      generation !== this.options.identity.current().generation
-    )
-      return;
+    if (!isCurrent()) return;
     const team =
       admitted.team === null
         ? null
         : await applyHostKeyPinsGuarded(admitted.team, () =>
             isScopeCurrent("team"),
           );
-    if (
-      this.disposed ||
-      generation !== this.options.identity.current().generation
-    )
-      return;
+    if (!isCurrent()) return;
     if (isScopeCurrent("personal")) personal?.notify();
-    if (
-      this.disposed ||
-      generation !== this.options.identity.current().generation
-    )
-      return;
+    if (!isCurrent()) return;
     if (isScopeCurrent("team")) team?.notify();
-    if (
-      this.disposed ||
-      generation !== this.options.identity.current().generation
-    )
-      return;
-    const stillCurrent =
-      generation === this.options.identity.current().generation;
+    if (!isCurrent()) return;
+    const stillCurrent = isCurrent();
     admitted = {
       personal: this.admitScope(
         "personal",
@@ -752,11 +748,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
           }
         : { hosts: [...(personal?.hosts ?? []), ...(team?.hosts ?? [])] },
     });
-    if (
-      this.disposed ||
-      generation !== this.options.identity.current().generation
-    )
-      return;
+    if (!isCurrent()) return;
     this.applyFetched(
       generation,
       seq,

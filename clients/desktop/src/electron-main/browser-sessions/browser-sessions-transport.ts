@@ -2,7 +2,8 @@ import {
   acceptHostPqKeyForDial,
   admittedHostKeyIdentity,
   applyHostKeyPinsGuarded,
-  observeHostPqKey,
+  observeHostPqKeySignals,
+  sameHostStaticKey,
 } from "@traycer-clients/shared/host-client/host-key-pin";
 import { randomUUID } from "node:crypto";
 import {
@@ -197,6 +198,7 @@ export function createBrowserSessionsHostDirectory(
    */
   let generation = 0;
   const listeners = new Set<() => void>();
+  let stopKeyObservation: (() => void) | null = null;
 
   const refresh = async (): Promise<void> => {
     const startedIn = generation;
@@ -300,12 +302,29 @@ export function createBrowserSessionsHostDirectory(
     peek: (hostId) => localEntryFor(hostId) ?? currentRemote(hostId),
     subscribe: (listener) => {
       listeners.add(listener);
-      const stopKeyObservation = observeHostPqKey((hostId) => {
-        if (cachedRemote.has(hostId)) listener();
+      stopKeyObservation ??= observeHostPqKeySignals((signal) => {
+        const row = currentRemote(signal.hostId);
+        if (
+          row === null ||
+          !sameHostStaticKey(row.hostId, row.publicKey, signal.publicKey)
+        )
+          return;
+        if (signal.kind === "conflict") cachedRemote.delete(signal.hostId);
+        else if (row.pqPublicKey === null) {
+          const upgraded: RemoteHostDirectoryEntry = {
+            ...row,
+            pqPublicKey: signal.pqPublicKey,
+          };
+          cachedRemote.set(signal.hostId, upgraded);
+        }
+        for (const notify of listeners) notify();
       });
       return () => {
-        stopKeyObservation();
         listeners.delete(listener);
+        if (listeners.size === 0) {
+          stopKeyObservation?.();
+          stopKeyObservation = null;
+        }
       };
     },
     invalidate: (hostId) => {

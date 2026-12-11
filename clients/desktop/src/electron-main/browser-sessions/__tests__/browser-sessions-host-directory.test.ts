@@ -5,7 +5,10 @@ import {
   confirmRowWithin,
   ROW_CONFIRM_CEILING_MS,
 } from "@traycer-clients/shared/host-transport/row-confirmation";
-import { clearHostKeyPinStore } from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  applyHostPqKeySignal,
+  clearHostKeyPinStore,
+} from "@traycer-clients/shared/host-client/host-key-pin";
 import {
   pqKeyWire,
   staticKeyHex,
@@ -797,6 +800,78 @@ describe("main resolves the browser.sessions host itself", () => {
       await settled;
 
       expect(gets()).toBe(1);
+    });
+  });
+
+  describe("a key signal for a row main already holds", () => {
+    async function cachedKeylessRow() {
+      const listRegisteredHosts = vi.fn(() =>
+        Promise.resolve(remoteResponse("host-1")),
+      );
+      const directory = createBrowserSessionsHostDirectory({
+        authnBaseUrl: () => "https://authn.test",
+        relayBaseUrl: "wss://relay.test/attach",
+        localHost: () => null,
+        bearerToken: () => "bearer",
+        listRegisteredHosts,
+        now: () => now,
+      });
+      await directory.resolve("host-1");
+      const notified = vi.fn();
+      const stop = directory.subscribe(notified);
+      return { directory, listRegisteredHosts, notified, stop };
+    }
+
+    const held = (publicKey: string) =>
+      ({
+        kind: "held",
+        hostId: "host-1",
+        publicKey,
+        pqPublicKey: pqKeyWire("browser-directory-held"),
+      }) as const;
+
+    it("gives the cached keyless row K without a read, only for its own S", async () => {
+      const { directory, listRegisteredHosts, notified, stop } =
+        await cachedKeylessRow();
+
+      applyHostPqKeySignal(held(staticKeyHex("another-static-key")));
+      expect(directory.peek("host-1")).toMatchObject({ pqPublicKey: null });
+      expect(notified).not.toHaveBeenCalled();
+
+      applyHostPqKeySignal(held(ROW_S));
+
+      expect(directory.peek("host-1")).toMatchObject({
+        pqPublicKey: pqKeyWire("browser-directory-held"),
+      });
+      expect(notified).toHaveBeenCalledTimes(1);
+      expect(listRegisteredHosts).toHaveBeenCalledTimes(1);
+      stop();
+    });
+
+    it("refuses a fresh keyless listing once K is held", async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const { directory, listRegisteredHosts, stop } = await cachedKeylessRow();
+      applyHostPqKeySignal(held(ROW_S));
+
+      directory.invalidate("host-1");
+
+      expect(await directory.resolve("host-1")).toBeNull();
+      expect(listRegisteredHosts).toHaveBeenCalledTimes(2);
+      stop();
+    });
+
+    it("drops the cached row on a conflict and says so", async () => {
+      const { directory, notified, stop } = await cachedKeylessRow();
+
+      applyHostPqKeySignal({
+        kind: "conflict",
+        hostId: "host-1",
+        publicKey: ROW_S,
+      });
+
+      expect(directory.peek("host-1")).toBeNull();
+      expect(notified).toHaveBeenCalledTimes(1);
+      stop();
     });
   });
 
