@@ -189,6 +189,16 @@ export interface HostChatEntity {
   readonly originHostId: string;
 }
 
+const localChatFailuresCache = new WeakMap<
+  AppLocalNotificationsState["byId"],
+  WeakMap<ReadonlyArray<HostChatEntity>, ReadonlyArray<UnreadLocalFailures>>
+>();
+const lastLocalChatFailures = new WeakMap<
+  ReadonlyArray<HostChatEntity>,
+  ReadonlyArray<UnreadLocalFailures>
+>();
+const NO_CHAT_FAILURES: ReadonlyArray<UnreadLocalFailures> = [];
+
 /**
  * {@link selectUnreadLocalFailures} for each of `entities`, from one pass over
  * the notices rather than one per chat: each unread notice from a host is
@@ -199,6 +209,14 @@ export function selectUnreadLocalChatFailures(
   state: Pick<AppLocalNotificationsState, "byId">,
   entities: ReadonlyArray<HostChatEntity>,
 ): ReadonlyArray<UnreadLocalFailures> {
+  if (entities.length === 0) return NO_CHAT_FAILURES;
+  let byEntities = localChatFailuresCache.get(state.byId);
+  if (byEntities === undefined) {
+    byEntities = new WeakMap();
+    localChatFailuresCache.set(state.byId, byEntities);
+  }
+  const cached = byEntities.get(entities);
+  if (cached !== undefined) return cached;
   const byChat = new Map<string, { terminal: boolean; nonTerminal: boolean }>();
   for (const entry of Object.values(state.byId)) {
     if (entry.readAt !== null) continue;
@@ -215,7 +233,7 @@ export function selectUnreadLocalChatFailures(
     }
     byChat.set(key, filed);
   }
-  return entities.map((entity) => {
+  const result = entities.map((entity) => {
     const filed = byChat.get(
       hostChatKey(entity.originHostId, entity.epicId, entity.chatId),
     );
@@ -225,6 +243,16 @@ export function selectUnreadLocalChatFailures(
     }
     return LOCAL_FAILURES_NON_TERMINAL;
   });
+  const previous = lastLocalChatFailures.get(entities);
+  const stable =
+    previous !== undefined &&
+    previous.length === result.length &&
+    result.every((item, index) => item === previous[index])
+      ? previous
+      : result;
+  byEntities.set(entities, stable);
+  lastLocalChatFailures.set(entities, stable);
+  return stable;
 }
 
 function hostChatKey(
@@ -232,7 +260,7 @@ function hostChatKey(
   epicId: string,
   chatId: string,
 ): string {
-  return JSON.stringify([originHostId, epicId, chatId]);
+  return `${originHostId.length}:${originHostId}${epicId.length}:${epicId}${chatId}`;
 }
 
 /**
