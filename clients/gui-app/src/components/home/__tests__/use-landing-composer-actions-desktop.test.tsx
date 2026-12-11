@@ -68,6 +68,7 @@ import {
   DesktopStateTestMain,
 } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import {
+  bindAccountPreferences,
   installedAccountPreferences,
   openDesktopPreferences,
   subscribeAccountPreferences,
@@ -1291,6 +1292,7 @@ describe("useLandingComposerActions", () => {
           for (const deliver of heldNotices.splice(0)) deliver();
           stopDraftWatch();
           stopRecordWatch();
+          bindAccountPreferences(null);
           stopAccountPreferenceEdge();
           stopAccountInstallWatch();
           queryClient.clear();
