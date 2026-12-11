@@ -1,6 +1,6 @@
 import { announceChatTimelineReveal } from "@/components/chat/chat-timeline-follow-latch";
 import { AutonomousResumeSegment } from "./autonomous-resume-segment";
-import { Box, ChevronRight } from "lucide-react";
+import { Box, Check, ChevronRight, X, type LucideIcon } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -43,7 +43,7 @@ import {
   useChatFindForcedOpen,
   useSetChatFindForcedOpen,
 } from "@/stores/chats/chat-find-force-store-context";
-import { ResolvedApprovalSegment } from "./approval-segment";
+import { DecidedApprovalLine } from "./approval-segment";
 import { CommandSegment } from "./command-segment";
 import { FileChangeSegment } from "./file-change-segment";
 import { LiveActivityWindow } from "./live-activity-window";
@@ -207,6 +207,8 @@ export function ActivityGroupSegment(props: ActivityGroupSegmentProps) {
   // nowhere else to put it, not because anyone opened it. Only `expanded`
   // records intent, and only `expanded` survives. See the `headerless` prop on
   // `ReasoningSegment` before changing either.
+  const groupIcon = activityGroupIcon(group.segments);
+  const GroupIcon = groupIcon.icon;
   const childKeys = distinctRenderKeys(group.segments);
   const renderChildren = (bodyBoundedByParent: boolean): ReactNode =>
     group.segments.map((segment, index) => (
@@ -231,6 +233,7 @@ export function ActivityGroupSegment(props: ActivityGroupSegmentProps) {
 
   return (
     <Collapsible
+      data-activity-group=""
       open={open}
       onOpenChange={updateOpen}
       className="text-ui-sm text-muted-foreground"
@@ -245,7 +248,10 @@ export function ActivityGroupSegment(props: ActivityGroupSegmentProps) {
         )}
         variant="quiet"
       >
-        <Box className="size-3.5 shrink-0 transition-colors" aria-hidden />
+        <GroupIcon
+          className={cn("size-3.5 shrink-0 transition-colors", groupIcon.tone)}
+          aria-hidden
+        />
         {group.isActive ? (
           <Shimmer
             as="span"
@@ -311,6 +317,27 @@ export function ActivityGroupSegment(props: ActivityGroupSegmentProps) {
       </CollapsibleContent>
     </Collapsible>
   );
+}
+
+/**
+ * A group of decided approvals and nothing else is history of requests: it
+ * takes the outcome line's icon when every one went the same way. Anything
+ * else is work, and keeps the work icon.
+ */
+function activityGroupIcon(
+  segments: ReadonlyArray<ActivityGroupDetailSegment>,
+): { readonly icon: LucideIcon; readonly tone: string | null } {
+  const decisions = segments.map((segment) =>
+    segment.kind === "approval" ? (segment.decision?.approved ?? null) : null,
+  );
+  if (decisions.length === 0) return { icon: Box, tone: null };
+  if (decisions.every((approved) => approved === true)) {
+    return { icon: Check, tone: "text-success-foreground" };
+  }
+  if (decisions.every((approved) => approved === false)) {
+    return { icon: X, tone: "text-destructive" };
+  }
+  return { icon: Box, tone: null };
 }
 
 interface ActivityChildSegmentProps {
@@ -536,15 +563,14 @@ function ActivityChildRow(props: ActivityChildRowProps) {
     case "approval":
       if (segment.decision === null) return null;
       return (
-        <ResolvedApprovalSegment
+        <DecidedApprovalLine
           toolName={segment.toolName}
           description={segment.description}
           inputSummary={segment.inputSummary}
           inputDetail={segment.inputDetail}
           decision={segment.decision}
-          variant="row"
-          headerFindUnitId={headerFindUnitId}
           initiallyOpen={revealed}
+          findUnitId={headerFindUnitId}
         />
       );
     default: {

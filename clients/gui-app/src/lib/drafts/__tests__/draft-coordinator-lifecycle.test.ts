@@ -1,4 +1,7 @@
-import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
+import {
+  draftTestWritePress,
+  withDraftTestRequestMethods,
+} from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
@@ -1474,6 +1477,7 @@ describe("session/write plane: fork carries supersedes", () => {
   it("routeLocalDelete retracts a foreign landing row through the placement host's client instead of calling drafts.delete", async () => {
     const id = "foreign-delete-retract";
     const retracts: string[] = [];
+    const retractAnswer = createDeferred<{ retracted: boolean }>();
     const log: HostLog = {
       upserts: [],
       deletes: [],
@@ -1494,7 +1498,7 @@ describe("session/write plane: fork carries supersedes", () => {
           }
           if (method === "drafts.retract") {
             retracts.push((params as { draftId: string }).draftId);
-            return Promise.resolve({ retracted: true });
+            return retractAnswer.promise;
           }
           if (method === "drafts.delete") {
             log.deletes.push((params as { draftId: string }).draftId);
@@ -1526,12 +1530,94 @@ describe("session/write plane: fork carries supersedes", () => {
       activeDraftId: null,
     });
 
-    notifyDraftLocalDelete(id, null);
+    try {
+      useLandingDraftStore.getState().deleteDraft(id);
 
-    await vi.waitFor(() => {
-      expect(retracts).toEqual([id]);
+      await vi.waitFor(() => expect(retracts).toEqual([id]));
+      expect(log.deletes).toEqual([]);
+      expect(pendingLandingDraftDeleteHostId(id)).toBe("host-placement");
+
+      retractAnswer.resolve({ retracted: true });
+      await vi.waitFor(() => {
+        expect(pendingLandingDraftDeleteHostId(id)).toBeNull();
+      });
+    } finally {
+      retractAnswer.resolve({ retracted: true });
+    }
+  });
+
+  it("a retract arriving during the same id's delete reaches the host separately and its answer completes retirement", async () => {
+    const id = "delete-then-retract-same-id";
+    const deleteAnswer = createDeferred<{ deleted: boolean }>();
+    const retractAnswer = createDeferred<{ retracted: boolean }>();
+    const calls: string[] = [];
+    const hostId = "host-placement";
+    const session = acquireDraftMirrorSession({
+      hostId,
+      client: withDraftTestRequestMethods({
+        request: (method: string, params: unknown) => {
+          if (method === "drafts.list") {
+            return Promise.resolve({
+              drafts: [],
+              tombstones: [],
+              snapshotSeq: 0,
+              scopeId: null,
+            });
+          }
+          if (method === "drafts.delete") {
+            calls.push(`delete:${(params as { draftId: string }).draftId}`);
+            return deleteAnswer.promise;
+          }
+          if (method === "drafts.retract") {
+            calls.push(`retract:${(params as { draftId: string }).draftId}`);
+            return retractAnswer.promise;
+          }
+          return Promise.reject(new Error(`unexpected ${String(method)}`));
+        },
+      }) as never,
+      streamClient: fakeDraftStreamClient(),
+      timing: { debounceMs: 0, maxWaitMs: 0 },
     });
-    expect(log.deletes).toEqual([]);
+    bindLandingAdoptionHost(hostId);
+    useLandingDraftStore.setState({
+      drafts: [
+        {
+          id,
+          content: typed("replica body"),
+          selection: null,
+          lastTouchedAt: 0,
+          settings: null,
+          workspace: emptyLandingDraftWorkspaceSnapshot(),
+          ...freshLandingMirrorState(),
+          adoption: { state: "adopted" as const, hostId: "host-owner" },
+          origin: "replica" as const,
+          ownerHostId: "host-owner",
+        },
+      ],
+      activeDraftId: null,
+    });
+
+    const deleting = session.deleteOnHostOutcome(id, draftTestWritePress());
+    try {
+      await vi.waitFor(() => expect(calls).toEqual([`delete:${id}`]));
+      notifyDraftLocalDelete(id, null);
+      await vi.waitFor(() =>
+        expect(calls).toEqual([`delete:${id}`, `retract:${id}`]),
+      );
+
+      deleteAnswer.resolve({ deleted: true });
+      await expect(deleting).resolves.toBe("deleted");
+      expect(pendingLandingDraftDeleteHostId(id)).toBe(hostId);
+
+      retractAnswer.resolve({ retracted: true });
+      await vi.waitFor(() => {
+        expect(pendingLandingDraftDeleteHostId(id)).toBeNull();
+      });
+    } finally {
+      deleteAnswer.resolve({ deleted: true });
+      retractAnswer.resolve({ retracted: true });
+      await deleting;
+    }
   });
 });
 

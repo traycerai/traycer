@@ -31,6 +31,7 @@ import {
   paramsOf,
   providerSwitch,
   resetMemoryActFixture,
+  seedHostStatus,
   settled,
   world,
   writesAnswered,
@@ -143,6 +144,8 @@ describe("the Memory act: the host is picked while a save is running", () => {
     await clickAdvance();
     await waitFor(() => expect(cloudPuts()).toHaveLength(1));
 
+    // Isolate the save's status lookup from the new host's availability read.
+    seedHostStatus(OTHER_HOST.hostId);
     await pickOtherHost();
     act(() => world.setGate?.resolve());
     await writesAnswered();

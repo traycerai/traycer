@@ -289,7 +289,7 @@ const NO_CANVAS_NODE: Readonly<Partial<Record<RegionId, string>>> = {
   resourceMonitor:
     "StatusBarResourceSegment resolves its readings through the desktop sampler and the resource registry, neither of which exists off Electron",
   railArtifacts:
-    "the shipped rail stacks Artifacts under Agents, and a stack draws as one group icon, the top panel's (G3); Artifacts is reached through the inspector, where the group lists both",
+    "the shipped rail stacks Artifacts under Bots, and a stack draws as one group icon, the top panel's (G3); Artifacts is reached through the inspector, where the group lists both",
 };
 
 /** The fixture's desktop stand-in: which window chrome `wco` simulates. */
@@ -528,8 +528,8 @@ declare global {
   }
 }
 
-// After the shipped Agents/Artifacts stack, before Terminals.
-const RAIL_DIVIDER_INDEX = 3;
+// After the shipped Agents, Threads and Skills panels, before Terminals.
+const RAIL_DIVIDER_INDEX = 6;
 
 function readVariant(): CanvasVariant {
   const params = new URLSearchParams(window.location.search);

@@ -79,6 +79,7 @@ describe("pending sandbox sends across registered account sign-out", () => {
         pair.session,
       );
       await launchDesktopDraftWindow(pair.main, "driver-window", null);
+      vi.doUnmock("@/lib/host");
       const landingWindow = landingMain.openWindow("driver-window");
       const { installDesktopUndeliveredSends, resetUndeliveredSendsForTests } =
         await import("@/lib/persist/undelivered-sends-port");

@@ -12,7 +12,6 @@ import {
 } from "@/components/home/data/landing-options";
 import {
   autoJudgeMaxModeListedForRow,
-  autoModeMidTurnLock,
   type AutoJudgeBilling,
 } from "@/lib/auto-mode/auto-judge-billing";
 import {
@@ -40,7 +39,7 @@ interface ComposerOptionsSheetProps {
   readonly hostKnowsAutoMode: boolean | null;
   /** See `PermissionsPicker`: drives the `auto` row's mid-turn notice. */
   readonly turnActive: boolean;
-  /** See `PermissionsPicker`: determines Auto's mid-turn availability. */
+  /** See `PermissionsPicker`: which judge Auto's row describes. */
   readonly judgeBilling: AutoJudgeBilling | null;
   readonly settingsLocked: boolean;
   /** The trailing "Permission settings…" row - see `PermissionsPicker`. */
@@ -71,13 +70,6 @@ export function ComposerOptionsSheet(props: ComposerOptionsSheetProps) {
     props.hostKnowsAutoMode,
   );
   const supported = props.supportedPermissionModes;
-  // The desktop picker's mid-turn lock on the Auto row, through the same
-  // helper, so the two surfaces refuse the same flip with the same words.
-  const autoMidTurnLock = autoModeMidTurnLock({
-    turnActive: props.turnActive,
-    currentModeIsAuto: effectivePermission === "auto",
-    judgeBilling: props.judgeBilling,
-  });
 
   return (
     <Drawer
@@ -108,9 +100,6 @@ export function ComposerOptionsSheet(props: ComposerOptionsSheetProps) {
                 option.id,
                 props.hostKnowsAutoMode,
               );
-              // Supported, but not for THIS turn - see the desktop picker.
-              const lockedMidTurn =
-                isSupported && option.id === "auto" && autoMidTurnLock !== null;
               let description: string;
               if (!isSupported) {
                 description = unsupportedPermissionModeCopy({
@@ -119,8 +108,6 @@ export function ComposerOptionsSheet(props: ComposerOptionsSheetProps) {
                   catalogSupportedModes: props.catalogSupportedModes,
                   hostKnowsAutoMode: props.hostKnowsAutoMode,
                 });
-              } else if (lockedMidTurn) {
-                description = autoMidTurnLock;
               } else if (
                 option.id === "auto" &&
                 props.judgeBilling?.kind === "blocked"
@@ -141,12 +128,10 @@ export function ComposerOptionsSheet(props: ComposerOptionsSheetProps) {
                   maxModeListed={autoJudgeMaxModeListedForRow({
                     isAuto: option.id === "auto",
                     supported: isSupported,
-                    lockedMidTurn,
                     billing: props.judgeBilling,
                   })}
                   notice={
                     isSupported &&
-                    !lockedMidTurn &&
                     option.id === "auto" &&
                     props.turnActive &&
                     effectivePermission !== "auto"
@@ -154,9 +139,7 @@ export function ComposerOptionsSheet(props: ComposerOptionsSheetProps) {
                       : null
                   }
                   selected={option.id === effectivePermission}
-                  disabled={
-                    props.settingsLocked || !isSupported || lockedMidTurn
-                  }
+                  disabled={props.settingsLocked || !isSupported}
                   testId={`composer-options-permission-${option.id}`}
                   onSelect={() => {
                     // Defense-in-depth, mirroring `PermissionsPicker`: the
@@ -164,7 +147,6 @@ export function ComposerOptionsSheet(props: ComposerOptionsSheetProps) {
                     // programmatic dispatch must not escalate permissions.
                     if (props.settingsLocked) return;
                     if (!isSupported) return;
-                    if (lockedMidTurn) return;
                     props.onPermissionChange(option.id);
                   }}
                 />

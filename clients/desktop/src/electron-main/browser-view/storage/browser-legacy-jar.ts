@@ -199,6 +199,16 @@ export async function recordLegacyForgetAck(hostId: string): Promise<void> {
 }
 
 /**
+ * Settles once every save started so far has reached the file, and never
+ * rejects. The quit waits on it: an ack whose save is still running when the
+ * process exits is lost, and the next launch sends that home the forgets
+ * again, clearing any site the user has signed back into since.
+ */
+export function flushLegacyBrowserForgets(): Promise<void> {
+  return store?.flush() ?? Promise.resolve();
+}
+
+/**
  * The accounts this desktop can show were signed in before the update: the
  * one in the credentials file, and each with a saved account-cache identity.
  * As `credentialAccountHash`es; no account id is kept.

@@ -1,3 +1,4 @@
+import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 /**
  * Which sessions raise the app's "Agent stream closed unexpectedly"
  * notification on a fatal close: an epic's chat does, a bot's channel or
@@ -100,6 +101,7 @@ const REMOTE_HOST_ID = "chat-registry-remote-host";
 
 function remoteTarget(): RemoteHostDirectoryEntry {
   return {
+    ...keylessDirectoryPq,
     hostId: REMOTE_HOST_ID,
     label: REMOTE_HOST_ID,
     kind: "remote",

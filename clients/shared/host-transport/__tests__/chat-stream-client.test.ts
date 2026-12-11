@@ -490,6 +490,7 @@ function makeNoopCallbacks(
     onBlockDelta: () => undefined,
     onApprovalRequested: () => undefined,
     onApprovalResolved: () => undefined,
+    onRequestFrame: () => undefined,
     onFileEditApprovalRequested: () => undefined,
     onFileEditApprovalResolved: () => undefined,
     onInterviewRequested: () => undefined,
@@ -639,6 +640,7 @@ describe("ChatStreamClient", () => {
       onBlockDelta: () => undefined,
       onApprovalRequested: () => undefined,
       onApprovalResolved: () => undefined,
+      onRequestFrame: () => undefined,
       onFileEditApprovalRequested: (frame) => {
         fileEditApprovalFrames.push(frame.approval.approvalId);
       },
@@ -1397,6 +1399,7 @@ function recordingCallbacks(): {
     },
     onApprovalRequested: () => undefined,
     onApprovalResolved: () => undefined,
+    onRequestFrame: () => undefined,
     onFileEditApprovalRequested: () => undefined,
     onFileEditApprovalResolved: () => undefined,
     onInterviewRequested: () => undefined,

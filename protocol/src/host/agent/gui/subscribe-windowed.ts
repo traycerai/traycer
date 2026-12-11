@@ -9,9 +9,12 @@ import {
 import {
   openChatEventSchema,
   openChatEventSchemaPreProviderSelection,
+  openChatEventSchemaPreRequest,
   openMessageSchema,
   openMessageSchemaPreRemoteShell,
   openMessageSchemaPreQuotedPerson,
+  openMessageSchemaPreRequest,
+  openMessageSchemaPrePersonReaction,
   openMessageSchemaPreSandboxSetupProposal,
   openMessageSchemaPreSandbox,
   openMessageSchemaPreFeedbackOrigin,
@@ -52,6 +55,7 @@ import {
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import {
   rowSkeletonEntrySchema,
+  rowSkeletonEntrySchemaV153,
   type RowSkeletonEntry,
 } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { transcriptRowContextSchema } from "@traycer/protocol/persistence/chat-transcript/row-context";
@@ -821,7 +825,7 @@ export const chatTranscriptWindowSchemaPreProviderSelection = lazySchema(() =>
     rowContext: z.record(z.string(), transcriptRowContextSchema).optional(),
   }),
 );
-/** Provider dispatch provenance first rides chat.subscribe@1.44. */
+/** The live tail: rows with the `chat.subscribe@1.54` request stamp. */
 export const chatTranscriptWindowSchema = lazySchema(() =>
   chatTranscriptWindowSchemaPreProviderSelection.extend({
     messages: z.array(messageSchema),
@@ -891,7 +895,7 @@ export const openChatTranscriptWindowSchemaPreFeedbackDraft = lazySchema(() =>
 export const openChatTranscriptWindowSchemaPreFeedbackOrigin = lazySchema(() =>
   openChatTranscriptWindowSchemaPreProviderSelection.extend({
     messages: z.array(openMessageSchemaPreFeedbackOrigin),
-    events: z.array(openChatEventSchema),
+    events: z.array(openChatEventSchemaPreRequest),
   }),
 );
 /**
@@ -925,10 +929,23 @@ export const openChatTranscriptWindowSchemaPreQuotedPerson = lazySchema(() =>
     messages: z.array(openMessageSchemaPreQuotedPerson),
   }),
 );
-/** The live tail: `chat.subscribe@1.52` adds a tool call's quoted person message. */
-export const openChatTranscriptWindowSchema = lazySchema(() =>
+/** The tail `chat.subscribe@1.52` ships: a tool call's quoted person message, and no reaction stamp. */
+export const openChatTranscriptWindowSchemaPrePersonReaction = lazySchema(() =>
   openChatTranscriptWindowSchemaPreQuotedPerson.extend({
+    messages: z.array(openMessageSchemaPrePersonReaction),
+  }),
+);
+/** The tail `chat.subscribe@1.53` ships: the bot's reaction stamp on a tool call, and no request stamp. */
+export const openChatTranscriptWindowSchemaPreRequest = lazySchema(() =>
+  openChatTranscriptWindowSchemaPreQuotedPerson.extend({
+    messages: z.array(openMessageSchemaPreRequest),
+  }),
+);
+/** The live tail: `chat.subscribe@1.54` adds the request stamp and the `request.*` events. */
+export const openChatTranscriptWindowSchema = lazySchema(() =>
+  openChatTranscriptWindowSchemaPreRequest.extend({
     messages: z.array(openMessageSchema),
+    events: z.array(openChatEventSchema),
   }),
 );
 export type OpenChatTranscriptWindow = z.infer<
@@ -1092,7 +1109,13 @@ export const chatSkeletonChunkSchema = lazySchema(() =>
     isFinal: z.boolean(),
   }),
 );
-export type ChatSkeletonChunk = z.infer<typeof chatSkeletonChunkSchema>;
+/** The chunk `chat.subscribe@1.53` ships: entries that may carry `personReaction`. */
+export const chatSkeletonChunkSchemaV153 = lazySchema(() =>
+  chatSkeletonChunkSchema.extend({
+    entries: z.array(rowSkeletonEntrySchemaV153),
+  }),
+);
+export type ChatSkeletonChunk = z.infer<typeof chatSkeletonChunkSchemaV153>;
 
 /**
  * What changed about the index, as a DELTA.
@@ -1153,7 +1176,26 @@ export const chatIndexChangeSchema = lazySchema(() =>
     z.object({ type: z.literal("reindexed") }),
   ]),
 );
-export type ChatIndexChange = z.infer<typeof chatIndexChangeSchema>;
+/** The index changes `chat.subscribe@1.53` ships: entries that may carry `personReaction`. */
+export const chatIndexChangeSchemaV153 = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    z.object({
+      type: z.literal("appended"),
+      entries: z.array(rowSkeletonEntrySchemaV153),
+    }),
+    z.object({
+      type: z.literal("updated"),
+      entries: z.array(
+        z.object({
+          ordinal: z.number().int().nonnegative(),
+          entry: rowSkeletonEntrySchemaV153,
+        }),
+      ),
+    }),
+    z.object({ type: z.literal("reindexed") }),
+  ]),
+);
+export type ChatIndexChange = z.infer<typeof chatIndexChangeSchemaV153>;
 
 /**
  * A range of hydrated bodies, answering one `loadRange`.
@@ -1268,7 +1310,7 @@ export const chatRangeResponseSchemaPreProviderSelection = lazySchema(() =>
     truncatedAtOrdinal: z.number().int().nonnegative().optional(),
   }),
 );
-/** Provider dispatch provenance first rides chat.subscribe@1.44. */
+/** The live range response: rows with the `chat.subscribe@1.54` request stamp. */
 export const chatRangeResponseSchema = lazySchema(() =>
   chatRangeResponseSchemaPreProviderSelection.extend({
     messages: z.array(messageSchema),
@@ -1355,7 +1397,7 @@ export const openChatRangeResponseSchemaPreProviderSelection = lazySchema(() =>
 export const openChatRangeResponseSchemaPreFeedbackOrigin = lazySchema(() =>
   openChatRangeResponseSchemaPreProviderSelection.extend({
     messages: z.array(openMessageSchemaPreFeedbackOrigin),
-    events: z.array(openChatEventSchema),
+    events: z.array(openChatEventSchemaPreRequest),
   }),
 );
 /**
@@ -1389,10 +1431,23 @@ export const openChatRangeResponseSchemaPreQuotedPerson = lazySchema(() =>
     messages: z.array(openMessageSchemaPreQuotedPerson),
   }),
 );
-/** The live range response: `chat.subscribe@1.52` adds a tool call's quoted person message. */
-export const openChatRangeResponseSchema = lazySchema(() =>
+/** The range response `chat.subscribe@1.52` ships: a tool call's quoted person message, and no reaction stamp. */
+export const openChatRangeResponseSchemaPrePersonReaction = lazySchema(() =>
   openChatRangeResponseSchemaPreQuotedPerson.extend({
+    messages: z.array(openMessageSchemaPrePersonReaction),
+  }),
+);
+/** The range response `chat.subscribe@1.53` ships: the bot's reaction stamp on a tool call, and no request stamp. */
+export const openChatRangeResponseSchemaPreRequest = lazySchema(() =>
+  openChatRangeResponseSchemaPreQuotedPerson.extend({
+    messages: z.array(openMessageSchemaPreRequest),
+  }),
+);
+/** The live range response: `chat.subscribe@1.54` adds the request stamp and the `request.*` events. */
+export const openChatRangeResponseSchema = lazySchema(() =>
+  openChatRangeResponseSchemaPreRequest.extend({
     messages: z.array(openMessageSchema),
+    events: z.array(openChatEventSchema),
   }),
 );
 export type OpenChatRangeResponse = z.infer<typeof openChatRangeResponseSchema>;

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Lock, Plus, Settings } from "lucide-react";
 import {
@@ -7,6 +7,7 @@ import {
   WorkingDots,
 } from "@/components/layout/tabs/side-strip/task-list-row";
 import { SIDEBAR_REVEAL_HIGHLIGHT_CLASS } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
+import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { openBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import {
@@ -38,6 +39,7 @@ import {
   CHAT_ARCHIVE_VISIBILITY,
   useChatArchiveVisibility,
 } from "@/stores/epics/left-panel-store";
+import { useSidebarNodeRevealRequest } from "@/stores/epics/sidebar-node-reveal-store";
 import { useThreadReads } from "@/stores/task-bots/thread-read-store";
 import type {
   ArchivedTaskBot,
@@ -45,6 +47,10 @@ import type {
   TaskChatRow,
   TaskThreadSummary,
 } from "./task-bots-model";
+import {
+  TaskBotsSearchField,
+  TaskBotsSearchResults,
+} from "./task-panel-bots-search";
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 import { openBotAgents, openBotTab } from "./task-panel-open";
 import {
@@ -67,7 +73,8 @@ import { useThreadDisplayTitle } from "./use-thread-display-title";
 
 /**
  * Each bot with the threads the person follows nested under it, and the
- * removed bots while the task's archive view asks for them.
+ * removed bots while the task's archive view asks for them, under a search
+ * box whose results take the list's place while it holds a query.
  */
 export function TaskPanelBotsTab(props: {
   readonly epicId: string;
@@ -78,12 +85,49 @@ export function TaskPanelBotsTab(props: {
   readonly frontBotId: string | null;
 }): ReactNode {
   const { epicId } = props;
-  const addBot = addBotAction;
   const region = usePanelNodeReveal<HTMLDivElement>(props.bots);
   const showArchived =
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
+  const [query, setQuery] = useState("");
+  const searching = query.trim().length > 0;
+  // A tile's "Reveal in Sidebar" lands on a row of the list, which a query
+  // hides: a new reveal clears the query.
+  const reveal = useSidebarNodeRevealRequest(useEpicViewTabId() ?? "");
+  const [seenReveal, setSeenReveal] = useState(reveal);
+  if (reveal !== seenReveal) {
+    setSeenReveal(reveal);
+    if (reveal !== null) setQuery("");
+  }
   return (
     <div ref={region} className="flex flex-col" data-testid="task-panel-bots">
+      <TaskBotsSearchField value={query} onValueChange={setQuery} />
+      {searching ? (
+        <TaskBotsSearchResults
+          epicId={epicId}
+          sessionHostId={props.sessionHostId}
+          query={query}
+          bots={props.bots}
+          showArchived={showArchived}
+        />
+      ) : (
+        <TaskBotsList {...props} showArchived={showArchived} />
+      )}
+    </div>
+  );
+}
+
+function TaskBotsList(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly sessionHostId: string;
+  readonly bots: ReadonlyArray<TaskBotSummary>;
+  readonly frontBotId: string | null;
+  readonly showArchived: boolean;
+}): ReactNode {
+  const { epicId, showArchived } = props;
+  const addBot = addBotAction;
+  return (
+    <>
       <PanelGroupHeading
         label="Bots"
         count={props.bots.length}
@@ -120,7 +164,7 @@ export function TaskPanelBotsTab(props: {
       {showArchived ? (
         <ArchivedBots epicId={epicId} sessionHostId={props.sessionHostId} />
       ) : null}
-    </div>
+    </>
   );
 }
 

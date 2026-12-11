@@ -59,10 +59,6 @@ import type {
   UninstallOk,
 } from "../../host/host-controller-types";
 import {
-  credentialAccountHash,
-  type CredentialAccountRetirement,
-} from "@traycer/protocol/config/credentials-wal";
-import {
   DesktopStateService,
   nodeDesktopStateFs,
   systemDesktopStateClock,
@@ -98,6 +94,10 @@ import type { WindowSummary } from "../../../ipc-contracts/window-types";
  */
 
 const fetchRegisteredHostsMock = vi.hoisted(() => vi.fn());
+const legacyInventoryCallback = vi.hoisted(() => ({
+  run: null as ((openedAtGeneration: number) => void) | null,
+  generation: null as number | null,
+}));
 vi.mock(
   "@traycer-clients/shared/host-client/remote-fetcher",
   async (importOriginal) => ({
@@ -105,7 +105,27 @@ vi.mock(
       typeof import("@traycer-clients/shared/host-client/remote-fetcher")
     >()),
     fetchRegisteredHostsViaHttp: fetchRegisteredHostsMock,
+    fetchRegisteredHostsUnpinned: fetchRegisteredHostsMock,
   }),
+);
+vi.mock(
+  "../../selection/local-host-inventory-subscription",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("../../selection/local-host-inventory-subscription")
+      >();
+    return {
+      ...actual,
+      startLocalHostInventorySubscription: (
+        deps: Parameters<typeof actual.startLocalHostInventorySubscription>[0],
+      ) => {
+        legacyInventoryCallback.run = deps.onLegacySnapshot;
+        legacyInventoryCallback.generation = deps.identity().generation;
+        return actual.startLocalHostInventorySubscription(deps);
+      },
+    };
+  },
 );
 vi.mock(
   "@traycer-clients/shared/host-client/minimum-host-version",
@@ -685,6 +705,8 @@ beforeEach(() => {
   ipcMainState.handlers.clear();
   ipcMainState.syncListeners.clear();
   appState.listeners.clear();
+  legacyInventoryCallback.run = null;
+  legacyInventoryCallback.generation = null;
   sentMessages.length = 0;
   fetchRegisteredHostsMock.mockReset();
   fetchRegisteredHostsMock.mockResolvedValue({ kind: "network-error" });
@@ -1082,7 +1104,7 @@ describe("local auth-session restore", () => {
   });
 
   it.each([false, true])(
-    "fences legacy host choices after a cold receipt and preserves a fresh pick over Clear (%s)",
+    "fences legacy host choices after account sign-out and preserves a fresh pick over Clear (%s)",
     async (saveFresh) => {
       const directory = await mkdtemp(
         join(tmpdir(), "traycer-preferred-host-"),
@@ -1092,13 +1114,6 @@ describe("local auth-session restore", () => {
       );
       const preferredPath = join(directory, "desktop-preferred-host.json");
       preferredHostPath.override = preferredPath;
-      let receipts = [
-        {
-          accountHash: credentialAccountHash("user-a"),
-          id: "signed-out-a",
-          epoch: 1,
-        },
-      ];
       const remote = "remote-host";
       const newService = () =>
         new DesktopStateService({
@@ -1111,7 +1126,6 @@ describe("local auth-session restore", () => {
             warn: () => undefined,
             error: () => undefined,
           },
-          readAccountRetirements: () => Promise.resolve({ receipts }),
         });
       const open = async () => {
         const desktopState = newService();
@@ -1147,18 +1161,20 @@ describe("local auth-session restore", () => {
         });
         const first = await open();
         try {
-          await first.desktopState.observeAccountRetirements({ receipts });
+          await first.desktopState.retireAccount({
+            requestId: "signed-out-a",
+            accountId: "user-a",
+            accepted: () => undefined,
+          });
+          await first.desktopState.flush();
           const restored = await attach();
           expect(restored.snapshot.preferredHostId).toBeNull();
           if (saveFresh) {
-            receipts = [
-              {
-                accountHash: credentialAccountHash("user-a"),
-                id: "signed-out-again",
-                epoch: 2,
-              },
-            ];
-            await first.desktopState.observeAccountRetirements({ receipts });
+            await first.desktopState.retireAccount({
+              requestId: "signed-out-again",
+              accountId: "user-a",
+              accepted: () => undefined,
+            });
             await expect(
               activateHandler()(sender(101), restored.incarnationId, remote),
             ).resolves.toEqual({ ok: false, reason: "persist-failed" });
@@ -1203,7 +1219,6 @@ describe("local auth-session restore", () => {
     );
     const preferredPath = join(directory, "desktop-preferred-host.json");
     preferredHostPath.override = preferredPath;
-    const receipts: CredentialAccountRetirement[] = [];
     const remote = "remote-host";
     const open = async () => {
       const desktopState = new DesktopStateService({
@@ -1216,8 +1231,6 @@ describe("local auth-session restore", () => {
           warn: () => undefined,
           error: () => undefined,
         },
-        readAccountRetirements: () =>
-          Promise.resolve({ receipts: [...receipts] }),
       });
       await desktopState.load();
       const { bridge, registry, authSession } = buildBridge({
@@ -1256,15 +1269,14 @@ describe("local auth-session restore", () => {
       });
       const first = await open();
       try {
-        receipts.push({
-          accountHash: credentialAccountHash("user-a"),
-          id: "signed-out-a",
-          epoch: 1,
-        });
         // The file cannot be replaced during the sign-out; the deletion waits.
         const blocked = `${preferredPath}.tmp`;
         await mkdir(blocked);
-        await first.desktopState.observeAccountRetirements({ receipts });
+        await first.desktopState.retireAccount({
+          requestId: "signed-out-a",
+          accountId: "user-a",
+          accepted: () => undefined,
+        });
         expect(await savedIdentities()).toEqual(["user-a", "user-b"]);
         await rm(blocked, { recursive: true });
         // The first retry is a second out.
@@ -2811,6 +2823,47 @@ describe("selection authority IPC binding", () => {
   // ---------------------------------------------------------------------
 
   describe("refreshFleet invoke (F6 main-side fleet-refresh edge)", () => {
+    it("coalesces same-generation legacy inventory refresh callbacks", async () => {
+      fetchRegisteredHostsMock.mockResolvedValue({ kind: "network-error" });
+      const { bridge, registry } = await buildBridge({
+        signedIn: { userId: "user-a", token: "token-1" },
+      });
+      registry.add("window-a", 101, buildWindow());
+      bridge.install();
+      const refreshFleet = refreshFleetHandler();
+      await refreshFleet(sender(101));
+      const baselineCalls = fetchRegisteredHostsMock.mock.calls.length;
+
+      let noteRefreshEntered = (): void => undefined;
+      const refreshEntered = new Promise<void>((resolve) => {
+        noteRefreshEntered = resolve;
+      });
+      let releaseRefresh = (_result: HostListFetchResult): void => undefined;
+      fetchRegisteredHostsMock.mockImplementationOnce(() => {
+        noteRefreshEntered();
+        return new Promise<HostListFetchResult>((resolve) => {
+          releaseRefresh = resolve;
+        });
+      });
+      const callback = legacyInventoryCallback.run;
+      const generation = legacyInventoryCallback.generation;
+      if (callback === null || generation === null) {
+        throw new Error("legacy inventory callback was not installed");
+      }
+
+      callback(generation);
+      callback(generation);
+      await refreshEntered;
+
+      expect(fetchRegisteredHostsMock.mock.calls.length).toBe(
+        baselineCalls + 1,
+      );
+      const settledRefresh = refreshFleet(sender(101));
+      releaseRefresh({ kind: "network-error" });
+      await settledRefresh;
+      bridge.dispose();
+    });
+
     it("G1: invoking the channel calls refresh() on the fleet source exactly once", async () => {
       fetchRegisteredHostsMock.mockResolvedValue({
         kind: "ok",

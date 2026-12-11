@@ -1,4 +1,8 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  __setBrowserDocumentHiddenForTests,
+  setDesktopWindowOnScreen,
+} from "@/lib/dom/document-visibility";
 import type {
   EpicResourceSnapshotWireV15,
   HostTreeResourceSnapshotWireV15,
@@ -19,6 +23,7 @@ import {
   type ResourcesStreamClientFactory,
 } from "@/stores/resources/resources-store";
 import { resourcesRegistry } from "@/stores/resources/resources-registry";
+import { RESOURCES_SUSPEND_GRACE_MS } from "@/stores/resources/resources-window-suspension";
 
 function makeProcess(
   over: Partial<ResourceProcessSnapshotWireV15>,
@@ -186,6 +191,268 @@ function makeFakeClient(): FakeClient {
     isClosed: () => closed,
   };
 }
+
+interface ReopeningClient {
+  readonly factory: ResourcesStreamClientFactory;
+  readonly opened: {
+    readonly callbacks: ResourcesStreamCallbacks;
+    readonly demands: string[];
+    closed: boolean;
+  }[];
+}
+
+/**
+ * A factory that records every client it opens. A client reports its own close
+ * on the way out, as the stream does.
+ */
+function makeReopeningClient(): ReopeningClient {
+  const opened: ReopeningClient["opened"] = [];
+  const factory: ResourcesStreamClientFactory = (_scope, callbacks) => {
+    const client = {
+      callbacks,
+      demands: [] as string[],
+      closed: false,
+    };
+    opened.push(client);
+    return {
+      close: () => {
+        client.closed = true;
+        callbacks.onConnectionStatus("closed", null);
+      },
+      setDemand: (demand) => {
+        client.demands.push(demand);
+      },
+    };
+  };
+  return { factory, opened };
+}
+
+function populated(): ResourcesProjectionPayload {
+  return projection({
+    app: makeApp({}),
+    hostTree: makeHostTree({}),
+    owners: [makeOwner("terminal", "s1", {})],
+  });
+}
+
+describe("createResourcesStore suspend and resume", () => {
+  function openPopulated() {
+    const fake = makeReopeningClient();
+    const handle = createResourcesStore({
+      scope: { kind: "global" },
+      streamClientFactory: fake.factory,
+    });
+    fake.opened[0].callbacks.onConnectionStatus("open", null);
+    fake.opened[0].callbacks.onSnapshot(populated());
+    return { fake, handle };
+  }
+
+  it("closes the client and keeps what it last showed, deaf to that client", () => {
+    const { fake, handle } = openPopulated();
+    const shown = handle.store.getState();
+
+    handle.suspend();
+    expect(fake.opened[0].closed).toBe(true);
+    // The close it caused, then a late frame and a late status.
+    fake.opened[0].callbacks.onUpdate(
+      projection({ sampledAt: 2_000, owners: [] }),
+    );
+    fake.opened[0].callbacks.onConnectionStatus("closed", null);
+
+    const state = handle.store.getState();
+    expect(state.connectionStatus).toBe("open");
+    expect(state.sampledAt).toBe(1_000);
+    expect(state.owners).toBe(shown.owners);
+    expect(state.owners.size).toBe(1);
+    expect(state.app).toBe(shown.app);
+    expect(state.hostTree).toBe(shown.hostTree);
+    handle.dispose();
+  });
+
+  it("resumes on a new client with the remembered demand, whose snapshot replaces the kept one", () => {
+    const { fake, handle } = openPopulated();
+    handle.setDemand("interactive");
+    handle.suspend();
+
+    handle.resume();
+
+    expect(fake.opened).toHaveLength(2);
+    expect(fake.opened[1].demands).toEqual(["interactive"]);
+    fake.opened[1].callbacks.onSnapshot(
+      projection({ sampledAt: 3_000, owners: [] }),
+    );
+    // The first client stays ignored after the reopen.
+    fake.opened[0].callbacks.onUpdate(populated());
+    expect(handle.store.getState().sampledAt).toBe(3_000);
+    expect(handle.store.getState().owners.size).toBe(0);
+    handle.dispose();
+  });
+
+  it("opens nothing for a store disposed while suspended", () => {
+    const { fake, handle } = openPopulated();
+    handle.suspend();
+
+    handle.dispose();
+    handle.resume();
+
+    expect(fake.opened).toHaveLength(1);
+  });
+});
+
+describe("resourcesRegistry follows the window's resources suspension", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    resourcesRegistry.disposeAll();
+    __setBrowserDocumentHiddenForTests(false);
+    setDesktopWindowOnScreen(true);
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  function acquireEpic(epicId: string, clientToken: string) {
+    const fake = makeReopeningClient();
+    resourcesRegistry.acquire(epicId, clientToken, "host-a", () =>
+      createResourcesStore({
+        scope: { kind: "epic", epicId },
+        streamClientFactory: fake.factory,
+      }),
+    );
+    return fake;
+  }
+
+  function acquireGlobal(clientToken: string) {
+    const fake = makeReopeningClient();
+    resourcesRegistry.acquireGlobal(clientToken, "host-a", () =>
+      createResourcesStore({
+        scope: { kind: "global" },
+        streamClientFactory: fake.factory,
+      }),
+    );
+    return fake;
+  }
+
+  /** Per store, whether each client it opened is closed. */
+  function clients(fakes: ReadonlyArray<ReopeningClient>) {
+    return fakes.map((fake) => fake.opened.map((c) => c.closed));
+  }
+
+  function hidePastGrace(): void {
+    __setBrowserDocumentHiddenForTests(true);
+    vi.advanceTimersByTime(RESOURCES_SUSPEND_GRACE_MS);
+  }
+
+  it.each([
+    ["Page Visibility", __setBrowserDocumentHiddenForTests],
+    [
+      "the desktop shell",
+      (hidden: boolean) => setDesktopWindowOnScreen(!hidden),
+    ],
+  ])(
+    "suspends the global and every epic entry once %s has said hidden for the grace, and resumes them",
+    (_input, setHidden) => {
+      const fakes = [
+        acquireGlobal("token"),
+        acquireEpic("epic-1", "token"),
+        acquireEpic("epic-2", "token"),
+      ];
+
+      setHidden(true);
+      vi.advanceTimersByTime(RESOURCES_SUSPEND_GRACE_MS);
+      expect(clients(fakes)).toEqual([[true], [true], [true]]);
+
+      setHidden(false);
+      expect(clients(fakes)).toEqual([
+        [true, false],
+        [true, false],
+        [true, false],
+      ]);
+    },
+  );
+
+  it("leaves every stream as it was for a hide shorter than the grace", () => {
+    const fakes = [acquireGlobal("token"), acquireEpic("epic-1", "token")];
+
+    __setBrowserDocumentHiddenForTests(true);
+    vi.advanceTimersByTime(RESOURCES_SUSPEND_GRACE_MS - 1);
+    __setBrowserDocumentHiddenForTests(false);
+    vi.advanceTimersByTime(RESOURCES_SUSPEND_GRACE_MS);
+
+    expect(clients(fakes)).toEqual([[false], [false]]);
+  });
+
+  it("opens no stream for a store acquired while suspended, until the window is seen", () => {
+    acquireGlobal("token");
+    hidePastGrace();
+
+    const epic = acquireEpic("epic-1", "token");
+    expect(epic.opened).toHaveLength(0);
+
+    __setBrowserDocumentHiddenForTests(false);
+    expect(clients([epic])).toEqual([[false]]);
+  });
+
+  it("rebuilds an entry for a new client without opening it while suspended", () => {
+    acquireGlobal("token");
+    acquireEpic("epic-1", "token");
+    hidePastGrace();
+
+    const rebuilt = [acquireGlobal("next"), acquireEpic("epic-1", "next")];
+    expect(clients(rebuilt)).toEqual([[], []]);
+
+    __setBrowserDocumentHiddenForTests(false);
+    expect(clients(rebuilt)).toEqual([[false], [false]]);
+  });
+
+  it("states an interactive demand taken while suspended on the resumed stream", () => {
+    const global = acquireGlobal("token");
+    hidePastGrace();
+
+    const release = resourcesRegistry.holdInteractiveGlobalDemand();
+    __setBrowserDocumentHiddenForTests(false);
+
+    expect(global.opened[1].demands).toEqual(["interactive"]);
+    release();
+  });
+
+  it("leaves the resumed stream at background for a demand released while suspended", () => {
+    const release = resourcesRegistry.holdInteractiveGlobalDemand();
+    const global = acquireGlobal("token");
+    expect(global.opened[0].demands).toEqual(["interactive"]);
+    hidePastGrace();
+
+    release();
+    __setBrowserDocumentHiddenForTests(false);
+
+    // A new client starts at background, so nothing is stated.
+    expect(global.opened[1].demands).toEqual([]);
+  });
+
+  it("keeps the streams of a visible window that has no focus", () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    const global = acquireGlobal("token");
+
+    window.dispatchEvent(new Event("blur"));
+    document.dispatchEvent(new Event("visibilitychange"));
+    vi.advanceTimersByTime(RESOURCES_SUSPEND_GRACE_MS);
+
+    expect(clients([global])).toEqual([[false]]);
+  });
+
+  it("follows the suspension again for the first entry after disposeAll", () => {
+    acquireGlobal("token");
+    resourcesRegistry.disposeAll();
+    hidePastGrace();
+
+    const next = acquireGlobal("token");
+    expect(next.opened).toHaveLength(0);
+
+    __setBrowserDocumentHiddenForTests(false);
+    expect(clients([next])).toEqual([[false]]);
+  });
+});
 
 describe("createResourcesStore", () => {
   it("populates owners + epic + sampledAt from the initial snapshot", () => {

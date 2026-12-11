@@ -678,7 +678,13 @@ export class DraftMirrorSession {
    * restarts its own generation counter (a re-created row) is unaffected.
    */
   private readonly sendChain = new Map<string, PendingSend>();
-  private readonly deleteChain = new Map<string, Promise<DraftDeleteOutcome>>();
+  private readonly deleteChain = new Map<
+    string,
+    {
+      readonly operation: "delete" | "retract";
+      readonly promise: Promise<DraftDeleteOutcome>;
+    }
+  >();
   private readonly retiredDraftIds = new Set<string>();
 
   private snapshotSeq = 0;
@@ -885,7 +891,7 @@ export class DraftMirrorSession {
     draftId: string,
     press: WritePress | null,
   ): Promise<DraftDeleteOutcome> {
-    return this.removeOnHost(draftId, () =>
+    return this.removeOnHost(draftId, "delete", () =>
       this.runDeleteOnHost(draftId, null, press),
     );
   }
@@ -898,7 +904,7 @@ export class DraftMirrorSession {
   ): Promise<DraftDeleteOutcome> {
     if (this.sessionOwner !== accountId || this.sessionOwnerChanged())
       return Promise.resolve("failed");
-    return this.removeOnHost(draftId, () =>
+    return this.removeOnHost(draftId, retract ? "retract" : "delete", () =>
       retract
         ? this.runRetractOnHost(draftId, accountId)
         : this.runDeleteOnHost(draftId, accountId, null),
@@ -914,13 +920,14 @@ export class DraftMirrorSession {
    * the drafts capability itself is intact, so the session stays up.
    */
   async retractOnHostOutcome(draftId: string): Promise<DraftDeleteOutcome> {
-    return this.removeOnHost(draftId, () =>
+    return this.removeOnHost(draftId, "retract", () =>
       this.runRetractOnHost(draftId, null),
     );
   }
 
   private removeOnHost(
     draftId: string,
+    operation: "delete" | "retract",
     run: () => Promise<DraftDeleteOutcome>,
   ): Promise<DraftDeleteOutcome> {
     this.retiredDraftIds.add(draftId);
@@ -928,14 +935,15 @@ export class DraftMirrorSession {
     const pending = this.sendChain.get(draftId);
     if (pending !== undefined) pending.next = null;
     const outstanding = this.deleteChain.get(draftId);
-    if (outstanding !== undefined) return outstanding;
+    if (outstanding?.operation === operation) return outstanding.promise;
     const removing = run();
+    const entry = { operation, promise: removing };
     const release = (): void => {
-      if (this.deleteChain.get(draftId) === removing) {
+      if (this.deleteChain.get(draftId) === entry) {
         this.deleteChain.delete(draftId);
       }
     };
-    this.deleteChain.set(draftId, removing);
+    this.deleteChain.set(draftId, entry);
     void removing.then((outcome) => {
       if (outcome === "failed") {
         release();

@@ -579,6 +579,7 @@ class WindowedHostDouble {
         activeTurn,
         pendingApprovals: [],
         pendingInterviews: [],
+        pendingRequests: [],
         worktreeBinding: null,
         missingWorktreePaths: [],
         pendingFileEditApprovals: [],

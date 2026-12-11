@@ -5,16 +5,10 @@ import type {
   PrLightItem,
 } from "@traycer/protocol/host/pr-schemas";
 import { Button } from "@/components/ui/button";
-import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { cn } from "@/lib/utils";
 
-/**
- * The frame every card under a bot bubble is drawn in, on the bot's hairline.
- * An answered question keeps the round corners of the bubble that asked it.
- */
-export function CourierCard(props: {
-  readonly tone: "plain" | "waiting";
-  readonly shape: "card" | "answered";
+/** The frame a card under a bot bubble is drawn in, on the bot's hairline. */
+function CourierCard(props: {
   readonly testId: string;
   readonly children: ReactNode;
 }) {
@@ -24,11 +18,7 @@ export function CourierCard(props: {
       // On touch the card's buttons, many 28-32px tall, get a finger-sized
       // hit area.
       data-mobile-shell-touch-scope=""
-      className={cn(
-        "flex w-full max-w-xl min-w-0 flex-col overflow-hidden border bg-card text-ui-sm",
-        props.shape === "answered" ? "rounded-4xl" : "rounded-lg",
-        props.tone === "waiting" ? "border-warning/45" : "border-input",
-      )}
+      className="flex w-full min-w-0 flex-col overflow-hidden rounded-lg border border-input bg-card text-ui-sm"
     >
       {props.children}
     </div>
@@ -66,6 +56,14 @@ export function CourierCardRow(props: {
  * under 4.5:1 in a preset whose text is already near that on its ground.
  */
 export const COURIER_BOT_OUTLINE = "border border-input";
+
+/**
+ * The bot's bubble: its corner, its outline and its inset. A message and a
+ * request the agent raises are both drawn in it. Anything with a corner of its
+ * own inside one (a control, an option, a command) is `rounded-sm`: the
+ * bubble's 4xl less its py-3 inset, so the corners stay concentric.
+ */
+export const COURIER_BOT_BUBBLE = "rounded-4xl border border-input px-4 py-3";
 export const COURIER_PERSON_FILL = "bg-foreground/6 dark:bg-foreground/12";
 
 /**
@@ -82,21 +80,21 @@ export const COURIER_TAP_RING =
  * line under it where there is no hover.
  *
  * Its text is set closer than the transcript's prose, and its inline code is
- * a tint inside the sentence (`[data-courier-bubble]` in `index.css`).
+ * a tint inside the sentence (`[data-courier-bubble]` in `index.css`). The
+ * chat's column is its measure: a long reply reaches the column's edge rather
+ * than stopping at prose's own line cap.
  */
 export function CourierBotBubble(props: {
   readonly focusable: boolean;
   readonly children: ReactNode;
 }) {
-  const phone = useIsMobileViewport();
   return (
     <div
       data-courier-bubble=""
       tabIndex={props.focusable ? -1 : undefined}
       className={cn(
-        "w-fit min-w-0 rounded-4xl px-4 py-3 outline-none [overflow-wrap:anywhere] [&_.prose]:leading-normal [&_.prose_:is(p,ul,ol)]:my-2",
-        phone ? "max-w-[92%]" : "max-w-[86%]",
-        COURIER_BOT_OUTLINE,
+        "w-fit max-w-full min-w-0 outline-none [--md-block-measure:none] [overflow-wrap:anywhere] [&_.prose]:leading-normal [&_.prose_:is(p,ul,ol)]:my-2",
+        COURIER_BOT_BUBBLE,
         // The outline brightens while the bubble's actions show.
         props.focusable &&
           cn(
@@ -121,7 +119,7 @@ export function CourierPullRequestCard(props: {
   const { pr } = props;
   const number = pr.base === null ? null : `#${pr.base.prNumber}`;
   return (
-    <CourierCard tone="plain" shape="card" testId="courier-pull-request">
+    <CourierCard testId="courier-pull-request">
       <CourierCardRow
         icon={<FileText className="size-4" aria-hidden />}
         title={pr.title ?? number ?? "Pull request"}

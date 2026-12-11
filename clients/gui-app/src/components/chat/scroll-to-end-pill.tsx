@@ -10,10 +10,10 @@ function scrollToEndPillLabel(state: ScrollToEndPillState): string {
     case "streaming":
       return `${state.workingVerb}…`;
     case "new-reply":
-      return "New Reply";
+      return "New reply";
     case "plain":
     case "hidden":
-      return "Jump to Latest";
+      return "Jump to latest";
   }
 }
 

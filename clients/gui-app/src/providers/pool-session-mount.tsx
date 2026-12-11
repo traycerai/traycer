@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useHostClient } from "@/lib/host";
 import { resolvePoolTierHostClient } from "@/lib/host/binding-host-client";
@@ -18,6 +18,10 @@ import {
  * gate and the session each wait for the other. One `host.status`, a floor
  * method every peer serves, starts the shared session; the runtime
  * messenger's pool binding then holds it and keeps it reconnecting.
+ *
+ * Sent again for each fresh auth context, by reference: a same-user fresh
+ * context retires the pool session (`createSessionRetirementSweep`) while the
+ * client, the user and the authorization all stay equal.
  */
 export function PoolSessionMount(): null {
   const hostClient = useHostClient();
@@ -25,11 +29,20 @@ export function PoolSessionMount(): null {
   const authorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
+  const requestContext = useSyncExternalStore(
+    useCallback(
+      (onStoreChange: () => void) => hostClient.onChange(onStoreChange),
+      [hostClient],
+    ),
+    useCallback(() => hostClient.getRequestContext(), [hostClient]),
+    () => null,
+  );
   useEffect(() => {
     if (
       readProcessHostRpcTierPlan().pool === null ||
       !authorized ||
-      userId === null
+      userId === null ||
+      requestContext === null
     ) {
       return;
     }
@@ -38,6 +51,6 @@ export function PoolSessionMount(): null {
     resolvePoolTierHostClient(hostClient)
       .request("host.status", {})
       .catch(() => undefined);
-  }, [hostClient, authorized, userId]);
+  }, [hostClient, authorized, userId, requestContext]);
   return null;
 }

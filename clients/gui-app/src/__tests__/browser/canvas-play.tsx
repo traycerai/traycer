@@ -545,6 +545,7 @@ export function CanvasPlayFixture(): ReactNode {
       <RailCommentsSidebar />
       <div style={{ flex: 1, minWidth: 0 }}>
         <CanvasSelectionProvider
+          draftOwner="play-tile"
           epicId={EPIC_ID}
           artifactId={ARTIFACT_ID}
           artifactTitle={artifact.title}

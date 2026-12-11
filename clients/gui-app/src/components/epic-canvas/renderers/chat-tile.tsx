@@ -1,3 +1,4 @@
+import { cn } from "@/lib/utils";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { chatPowersNotice } from "@/lib/bots-in-tasks/chat-powers";
 import {
@@ -20,6 +21,10 @@ import {
   useChatOwnerPoolState,
   type ChatOwnerPoolState,
 } from "@/lib/chats/chat-owner-pool-state";
+import {
+  isDocumentVisible,
+  subscribeDocumentVisibility,
+} from "@/lib/dom/document-visibility";
 import { SandboxSetupTaskTranscript } from "@/components/sandbox-setup/sandbox-setup-task-transcript";
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
 import { ComposerDropPane } from "@/components/chat/composer/composer-drop-pane";
@@ -45,12 +50,20 @@ import {
   useCourierChatSkin,
   useDrawnOldHistory,
   courierHasMessages,
+  useCourierDetailedViewToggleInset,
   useMarkCourierChatSeen,
 } from "@/components/courier/use-courier-chat";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
 import type { StartupChatTile } from "@/lib/composer/startup-keys";
+import {
+  RestoredChatComposerSnapshot,
+  ChatLowerDock,
+  RestoredChatLiveVerdict,
+} from "@/components/chat/composer/restored-chat-composer";
+import { RestoredComposerContext } from "@/components/chat/composer/restored-chat-composer-context";
+import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import {
   resolveChatSandbox,
   wakeOf,
@@ -127,7 +140,6 @@ import type {
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { WorktreeBinding } from "@traycer/protocol/host/worktree-schemas";
-import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import {
   ChatMessages,
   type ChatMessageScrollRequest,
@@ -389,10 +401,6 @@ import {
 import { CloneProfileRecovery } from "@/components/epic-canvas/renderers/clone-profile-recovery";
 import { enqueuePersistChatRunSettings } from "@/lib/chats/chat-run-settings-write-queue";
 import {
-  findManualCompactCommand,
-  promoteQueuedMessageToFront,
-} from "@/lib/chats/compact-conversation";
-import {
   NO_LOCAL_SLASH_COMMANDS,
   useSlashCommands,
 } from "@/hooks/composer/use-slash-commands";
@@ -489,6 +497,7 @@ import {
 import type { TabHostSettingsOpts } from "@/stores/tabs/system-overlay-types";
 import { autoModeRuleDraftWorkspace } from "@/lib/auto-mode/auto-mode-rule-copy";
 import {
+  recordLocalChatDraftOwner,
   tagMatchedChatTile,
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
@@ -519,6 +528,7 @@ import {
   AGENT_CHAT_NOTICE,
   ChatDockWorkspaceControls,
   ChatLowerInteractionSurfaces,
+  type ChatLowerRuntimeState,
 } from "./chat-tile-lower-surfaces";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { FallbackRetryRow } from "@/components/chat/fallback/fallback-retry-row";
@@ -575,10 +585,6 @@ import type { UserMessageSender } from "@traycer/protocol/persistence/epic/schem
 
 const EMPTY_WORKSPACE_PATH_SET: ReadonlySet<string> = new Set();
 const EMPTY_BACKGROUND_STOP_TASK_IDS: ReadonlySet<string> = new Set();
-// How long a compact-conversation click stays locked out against a repeat
-// click. Not tied to the send settling - just long enough that a double-click
-// or double-tap can't fire the compaction twice.
-const COMPACT_ACTION_LOCK_MS = 1500;
 
 /**
  * Stable identity for the legacy line's "no whole-log partition".
@@ -620,13 +626,6 @@ function tombstonedProfileListProps(list: ProvidersListResponse | undefined): {
     providers: list?.providers ?? NO_PROVIDERS,
     removedProfiles: list?.removedProfiles ?? NO_REMOVED_PROFILES,
   };
-}
-
-/** Per-chat compact-conversation state, keyed by `handle.chatId` - see the comment on `compactConversation`. */
-interface CompactChatState {
-  locked: boolean;
-  lockTimeoutId: number | null;
-  cancelPromotion: (() => void) | null;
 }
 
 interface ChatTileProps {
@@ -963,6 +962,7 @@ function ChatTileForChat(props: ChatTileProps) {
         data-node-id={props.node.id}
         className="flex h-full min-h-0 flex-col"
       >
+        <RestoredChatComposerTerminal {...props} />
         <ChatTileSetAside
           chatId={props.node.id}
           testId={`chat-tile-set-aside-${props.node.id}`}
@@ -977,6 +977,7 @@ function ChatTileForChat(props: ChatTileProps) {
         data-node-id={props.node.id}
         className="flex h-full min-h-0 flex-col"
       >
+        <RestoredChatComposerTerminal {...props} />
         <ChatTilePendingMove
           testId={`chat-tile-pending-move-${props.node.id}`}
         />
@@ -984,6 +985,21 @@ function ChatTileForChat(props: ChatTileProps) {
     );
   }
   return <LiveChatTile {...props} />;
+}
+
+function RestoredChatComposerTerminal(props: ChatTileProps): ReactNode {
+  const epicId = useOpenEpicId();
+  return (
+    <RestoredChatComposerSnapshot
+      verdict="refused"
+      tile={{
+        epicId,
+        chatId: props.node.id,
+        viewTabId: props.viewTabId,
+        tileInstanceId: props.node.instanceId,
+      }}
+    />
+  );
 }
 
 /**
@@ -1297,12 +1313,15 @@ function LiveChatTile(props: ChatTileProps) {
       resolvedOwnerUserId: null,
     } as const;
     return (
-      <PublishedChatNotice
-        state={{ kind: "refused", read: { chat: null, outcome } }}
-        ownerLabel={hostLabel ?? ""}
-        chatKind={chatKind}
-        refusal={describeCloudChatRefusal(outcome, chatKind)}
-      />
+      <>
+        <RestoredChatComposerTerminal {...props} />
+        <PublishedChatNotice
+          state={{ kind: "refused", read: { chat: null, outcome } }}
+          ownerLabel={hostLabel ?? ""}
+          chatKind={chatKind}
+          refusal={describeCloudChatRefusal(outcome, chatKind)}
+        />
+      </>
     );
   }
 
@@ -2060,6 +2079,10 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     [view.node.instanceId, view.viewTabId],
   );
   const hasMessages = courierHasMessages(view.messages, view.transcriptWindow);
+  const viewToggleInset = useCourierDetailedViewToggleInset(
+    view.node.id,
+    hasMessages,
+  );
   useMarkCourierChatSeen({
     chatId: view.node.id,
     visible: view.surfaceVisible,
@@ -2773,10 +2796,19 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     }),
     [view.currentEpicId, view.node.id, view.node.instanceId, view.viewTabId],
   );
+  useRecordLocalDraftOwner(startupTile, hostId, view.handle, props.isActive);
+  const { composerRuntime, restoredVerdict, hasRestoredDock } =
+    useRestoredComposerForTile({
+      tile: startupTile,
+      hostId,
+      active: props.isActive,
+      view,
+    });
 
   return (
     <ChatAttachmentScopeContext.Provider value={attachmentScope}>
       <ChatDiffTargetContext.Provider value={diffOpener}>
+        {restoredVerdict}
         <ChatScrollToBlockContext.Provider value={scrollToBlock}>
           <SubagentContinueAsChatContext.Provider
             value={subagentContinueAsChat}
@@ -2805,7 +2837,11 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                * size container for the dock panel's proportional height. */}
               <ComposerDropPane
                 data-chat-pane=""
-                className="relative flex min-h-0 flex-1 flex-col [container-type:size]"
+                className={cn(
+                  "relative flex min-h-0 flex-1 flex-col [container-type:size]",
+                  viewToggleInset,
+                  { "[anchor-name:--restored-chat-pane]": hasRestoredDock },
+                )}
               >
                 <CourierSkinContext value={courierSkin}>
                   <ChatSandboxDestroyedLine hostId={view.tabHostId} />
@@ -2906,11 +2942,10 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                    * their opaque backplates (including the bottom seam seal), so
                    * transcript content cannot show through the actual chrome.
                    */}
-                  {view.snapshotLoaded ? (
-                    <div
-                      ref={setLowerSurfacesElement}
-                      className="pointer-events-none absolute inset-x-0 bottom-0 z-10"
-                      data-chat-lower-surfaces-overlay=""
+                  {showChatComposer(composerRuntime) ? (
+                    <ChatLowerDock
+                      tile={startupTile}
+                      onElement={setLowerSurfacesElement}
                     >
                       <div className="pointer-events-none">
                         <SurfaceActivityProvider active={view.surfaceFocused}>
@@ -2943,7 +2978,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                                     viewTabId={view.viewTabId}
                                     chatId={view.node.id}
                                     hostId={hostId}
-                                    runtime={view.lower.runtime}
+                                    runtime={composerRuntime}
                                     access={view.lower.access}
                                     turn={view.lower.turn}
                                     interview={view.lower.interview}
@@ -2974,7 +3009,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                           </QueuedMessageStagesContext>
                         </SurfaceActivityProvider>
                       </div>
-                    </div>
+                    </ChatLowerDock>
                   ) : null}
                 </CourierSkinContext>
               </ComposerDropPane>
@@ -3030,6 +3065,126 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   );
 }
 
+function useRestoredComposerForTile(input: {
+  readonly tile: StartupChatTile;
+  readonly hostId: string;
+  readonly active: boolean;
+  readonly view: {
+    readonly handle: ChatSessionStoreHandle;
+    readonly fatalClose: FatalErrorDetails | null;
+    readonly lower: {
+      readonly runtime: ChatLowerRuntimeState;
+      readonly access: { readonly isCopy: boolean };
+      readonly readOnlyReason: ChatReadOnlyReason | null;
+    };
+  };
+}) {
+  const { tile, hostId, active, view } = input;
+  const restoredOwner = use(RestoredComposerContext);
+  const restoredDraft =
+    restoredOwner?.refused === false ? restoredOwner.binding : null;
+  const composerRuntime = useMemo(
+    () =>
+      composerRuntimeForTile({
+        draft: restoredDraft,
+        tile,
+        hostId,
+        active,
+        runtime: view.lower.runtime,
+        fatalClose: view.fatalClose,
+        isCopy: view.lower.access.isCopy,
+      }),
+    [
+      restoredDraft,
+      tile,
+      hostId,
+      active,
+      view.lower.runtime,
+      view.fatalClose,
+      view.lower.access.isCopy,
+    ],
+  );
+
+  const restoredVerdict =
+    restoredDraft === null ? null : (
+      <RestoredChatLiveVerdict
+        tile={tile}
+        hostId={restoredDraft.hostId}
+        handle={view.handle}
+        isReadOnly={
+          view.lower.access.isCopy || view.lower.readOnlyReason !== null
+        }
+      />
+    );
+  return {
+    composerRuntime,
+    restoredVerdict,
+    hasRestoredDock: restoredOwner !== null,
+  };
+}
+
+function composerRuntimeForTile(input: {
+  readonly draft: BoundRestoredChatDraft | null;
+  readonly tile: StartupChatTile;
+  readonly hostId: string;
+  readonly active: boolean;
+  readonly runtime: ChatLowerRuntimeState;
+  readonly fatalClose: FatalErrorDetails | null;
+  readonly isCopy: boolean;
+}): ChatLowerRuntimeState {
+  const { draft, tile, hostId, active, runtime, fatalClose, isCopy } = input;
+  return !runtime.snapshotLoaded &&
+    active &&
+    fatalClose === null &&
+    !isCopy &&
+    draft?.hostId === hostId &&
+    draft.tile.epicId === tile.epicId &&
+    draft.tile.chatId === tile.chatId &&
+    draft.tile.viewTabId === tile.viewTabId &&
+    draft.tile.tileInstanceId === tile.tileInstanceId
+    ? { ...runtime, restoredDraft: draft }
+    : runtime;
+}
+
+function showChatComposer(runtime: ChatLowerRuntimeState): boolean {
+  return runtime.snapshotLoaded || Boolean(runtime.restoredDraft);
+}
+
+function useRecordLocalDraftOwner(
+  tile: StartupChatTile,
+  hostId: string,
+  handle: ChatSessionStoreHandle,
+  active: boolean,
+): void {
+  const host = useHostDirectoryEntry(active ? hostId : null);
+  const ownerUserId = useStore(handle.store, (state) =>
+    state.connectionStatus === "open" &&
+    state.transcriptBaselineEpoch === state.connectionEpoch &&
+    state.snapshotLoaded &&
+    state.fatalClose === null &&
+    state.access?.role === "owner"
+      ? state.access.ownerUserId
+      : null,
+  );
+  const proof =
+    active &&
+    host?.kind === "local" &&
+    handle.servingHostId === hostId &&
+    ownerUserId !== null &&
+    handle.userId === ownerUserId;
+  useEffect(() => {
+    if (!proof || useAuthStore.getState().profile?.userId !== ownerUserId)
+      return;
+    recordLocalChatDraftOwner({
+      ...tile,
+      tabId: tile.viewTabId,
+      instanceId: tile.tileInstanceId,
+      hostId,
+      ownerUserId,
+    });
+  }, [hostId, ownerUserId, proof, tile]);
+}
+
 // Aggregates the full chat-tile view model (session handle, ui reducer, derived
 // run/permission/handoff state). The branch count reflects the number of
 // independent UI concerns surfaced for one tile, not reducible nesting.
@@ -3045,9 +3200,9 @@ function teardownSendRefusalReason(
 
 /**
  * A send held by the rebind-consent dialog: the input to re-dispatch on
- * confirm, the PATH-SPECIFIC dispatch that must run it — a confirmed
- * compaction still needs its lock and queue promotion, not the composer's
- * title bookkeeping — and the path's LIVE eligibility recheck. The values a
+ * confirm, the PATH-SPECIFIC dispatch that must run it — a confirmed queued
+ * message's edit still saves as an edit, not as a new send — and the path's
+ * LIVE eligibility recheck. The values a
  * path examined at click time may be a whole open dialog older by the time
  * the user confirms (a blocking approval can arrive, the turn can start
  * stopping), so `refusal` reads current state and returns the sentence to
@@ -3400,6 +3555,28 @@ function useChatTileSessionViewModel(
       handle.clearSurfaceVisibility(viewTabId);
     };
   }, [handle, surfaceVisible, viewTabId]);
+  // Attention for requests an agent raised: this surface shows the chat, it
+  // is the focused one, and the window is visible and has focus. The agent
+  // waits briefly for a live answer only while some surface attends.
+  useEffect(() => {
+    if (!surfaceVisible || !surfaceFocused) return;
+    const report = (): void => {
+      handle.setSurfaceAttending(
+        viewTabId,
+        isDocumentVisible() && document.hasFocus(),
+      );
+    };
+    report();
+    const unsubscribe = subscribeDocumentVisibility(report);
+    window.addEventListener("focus", report);
+    window.addEventListener("blur", report);
+    return () => {
+      unsubscribe();
+      window.removeEventListener("focus", report);
+      window.removeEventListener("blur", report);
+      handle.setSurfaceAttending(viewTabId, false);
+    };
+  }, [handle, surfaceFocused, surfaceVisible, viewTabId]);
   const [uiState, dispatchUi] = useReducer(
     chatTileUiReducer,
     undefined,
@@ -3795,12 +3972,12 @@ function useChatTileSessionViewModel(
     !isFolderlessWorkspace,
     activeHostId,
   );
-  // The roots the tile's own send paths - next steps, compact, a sent
-  // message's inline edit - find their slash commands under. They send to the
-  // chat's next-send folders, so they read those, resolved with the same
-  // fallback flag `ChatComposerImpl` applies to `composerMentionRoots`.
-  // Outside a queued message's edit the two are equal, so the context-usage
-  // chip and the action catalog land on the SAME `agent.gui.listCommands`
+  // The roots the tile's own send paths - next steps, a sent message's inline
+  // edit - find their slash commands under. They send to the chat's next-send
+  // folders, so they read those, resolved with the same fallback flag
+  // `ChatComposerImpl` applies to `composerMentionRoots`. Outside a queued
+  // message's edit the two are equal, so the action catalog lands on the SAME
+  // `agent.gui.listCommands`
   // cache entry the composer already warmed instead of opening a second one
   // with a different (and, on a folder-fallback chat, narrower) working
   // directory set.
@@ -3826,7 +4003,6 @@ function useChatTileSessionViewModel(
     readOnlyNotice: props.readOnlyNotice,
     surfaceVisible,
     surfaceFocused,
-    tileActive: isActive,
     hasWorktreeBinding:
       state.worktreeBinding !== null &&
       state.worktreeBinding.entries.length > 0,
@@ -4219,7 +4395,7 @@ function useChatTileSessionViewModel(
       defaultRunSettings,
     ],
   );
-  // The TILE-OWNED send paths (next step, compact, implement-plan, inline edit)
+  // The TILE-OWNED send paths (next step, implement-plan, inline edit)
   // take the same permission clamp the composer's toolbar store applies, and
   // this is where they get it. They do not go through that store - it belongs
   // to the lower composer - so before this they sent `currentComposerSettings`
@@ -4268,7 +4444,7 @@ function useChatTileSessionViewModel(
     state.autoPermissionModeProtocolSupported,
   ]);
   const editSettings = nextStepSettings;
-  // The tile's own send paths - next steps, compact, inline edit - never touch
+  // The tile's own send paths - next steps, inline edit - never touch
   // the composer, so they cannot read the catalog off its picker store. Subscribe
   // to the same query under the SAME `surfaceFocused` predicate the composer uses
   // (`chatComposerFocused` → `chatTileCatalogActivity`). Locked published copies
@@ -4284,10 +4460,10 @@ function useChatTileSessionViewModel(
     hostClient: tabHostClient,
     harnessId: currentComposerSettings.harnessId,
     profileId: currentComposerSettings.profileId,
-    // `resolvedNextSendMentionRoots`, not the raw roots, for the same reason the
-    // context-usage chip uses it: on a folder-fallback chat the two differ,
-    // and the raw set opens a SECOND, narrower cache entry - losing the dedupe
-    // and resolving against a catalog the composer never saw.
+    // `resolvedNextSendMentionRoots`, not the raw roots: on a folder-fallback
+    // chat the two differ, and the raw set opens a SECOND, narrower cache
+    // entry - losing the dedupe with the composer's own read and resolving
+    // against a catalog the composer never saw.
     workingDirectories: resolvedNextSendMentionRoots,
     enabled: activationQueries.discoverActionSlashCommands,
     localCommands: NO_LOCAL_SLASH_COMMANDS,
@@ -4821,7 +4997,7 @@ function useChatTileSessionViewModel(
   );
 
   // The one rebind-consent gate for every send-shaped path this tile owns —
-  // composer submits, next-step clicks, implement-plan, compaction, and the
+  // composer submits, next-step clicks, implement-plan, and the
   // save of a queued message's edit that changes its folders. A path
   // that calls `chatActions.sendMessage` without passing through here
   // reopens one of two holes: a phantom disclosure on a no-op draft, or a
@@ -5297,122 +5473,6 @@ function useChatTileSessionViewModel(
       submitThroughRebindGate,
     ],
   );
-  // Runs the harness's own compaction from the context-usage chip. Never
-  // interrupts: with a turn running (or work already queued) the compact
-  // command is queued and then promoted to the front so it runs next, and
-  // only an otherwise-idle chat compacts outright - queueing there would just
-  // park a one-item queue the user has to release by hand. `runNow` has no
-  // effect on the host - `deliveryPolicy` only ever branches on
-  // `after_safe_point` - it purely decides, client-side, whether the
-  // promotion watcher below needs to be armed at all.
-  //
-  // `ChatTile` is rendered without a `key` on `node.id` (`tile-render.tsx`,
-  // `tab-group-view.tsx`), so switching this slot to a different chat
-  // repoints `handle` in place rather than remounting. State is keyed by
-  // `handle.chatId` rather than held in one shared ref, so compacting chat B
-  // can never clear chat A's click-lock early or cancel A's pending
-  // promotion - each chat's send against `handle.store` (a durable,
-  // registry-owned store that outlives this tile's display of it,
-  // `useChatSessionHandle`) settles on its own regardless of what this slot
-  // repoints to afterward.
-  const compactStateByChatIdRef = useRef(new Map<string, CompactChatState>());
-  useEffect(
-    () => () => {
-      for (const state of compactStateByChatIdRef.current.values()) {
-        if (state.lockTimeoutId !== null) {
-          window.clearTimeout(state.lockTimeoutId);
-        }
-        state.cancelPromotion?.();
-      }
-    },
-    [],
-  );
-  // The compaction's own dispatch behind the rebind gate: the lock, the
-  // queue-or-run-now policy, and the promotion belong to the moment the send
-  // actually leaves — a consent dialog may sit between the click and this, so
-  // deciding them at click time would act on stale turn/queue state (and take
-  // the double-click lock for a compaction that never fired).
-  const dispatchCompactSend = useCallback(
-    (input: ChatComposerSubmitInput): boolean => {
-      const states = compactStateByChatIdRef.current;
-      const existing = states.get(handle.chatId);
-      if (existing?.locked === true) return false;
-      const sender = userMessageSenderForProfile(profile);
-      if (sender === null) return false;
-      // A cheap re-entrancy guard against a double-click firing two real
-      // compactions: the optimistic-queue dedupe only suppresses the second
-      // row's on-screen echo, not the frame that already went to the host.
-      const lockTimeoutId = window.setTimeout(() => {
-        const current = states.get(handle.chatId);
-        if (current !== undefined) current.locked = false;
-      }, COMPACT_ACTION_LOCK_MS);
-      const state: CompactChatState = {
-        locked: true,
-        lockTimeoutId,
-        cancelPromotion: existing?.cancelPromotion ?? null,
-      };
-      states.set(handle.chatId, state);
-      const { activeTurn, queue } = handle.store.getState();
-      const runNow = activeTurn === null && queue.items.length === 0;
-      const sent = chatActions.sendMessage({
-        content: input.content,
-        sender,
-        settings: input.settings,
-        attachments: input.attachments,
-        deliveryPolicy: runNow ? "auto" : "after_turn",
-        restore: input.restore,
-      });
-      if (sent === null) return false;
-      if (runNow) return true;
-      state.cancelPromotion?.();
-      state.cancelPromotion = promoteQueuedMessageToFront({
-        store: handle.store,
-        messageId: sent.messageId,
-        reorder: chatActions.queueReorder,
-      });
-      return true;
-    },
-    [chatActions, handle.chatId, handle.store, profile],
-  );
-  const compactConversation = useCallback(
-    (commandName: string): void => {
-      if (!canSendNextStep) return;
-      if (compactStateByChatIdRef.current.get(handle.chatId)?.locked === true) {
-        return;
-      }
-      if (userMessageSenderForProfile(profile) === null) return;
-      const content = buildSubmittedChatJSONContent(
-        plainTextPromptContent(`/${commandName}`),
-        slashCatalog,
-      );
-      submitThroughRebindGate({
-        submit: {
-          content,
-          contentText: `/${commandName}`,
-          attachments: [],
-          settings: nextStepSettings,
-          // Placeholder only: `dispatchCompactSend` decides queue-or-run-now
-          // from live turn/queue state at actual dispatch.
-          deliveryPolicy: "auto",
-          restore: { content, browserAnnotations: [] },
-          restartConfirmed: false,
-        },
-        dispatch: dispatchCompactSend,
-        refusal: nextStepSendRefusal,
-        folders: STAGED_SEND_FOLDERS,
-      });
-    },
-    [
-      canSendNextStep,
-      dispatchCompactSend,
-      handle.chatId,
-      nextStepSendRefusal,
-      nextStepSettings,
-      profile,
-      slashCatalog,
-      submitThroughRebindGate,
-    ],
-  );
   const nextStepActions = useMemo(
     () => ({
       canSend: canSendNextStep,
@@ -5621,25 +5681,8 @@ function useChatTileSessionViewModel(
     viewTabId,
   ]);
   const usageChip = useMemo(
-    () => (
-      <ContextUsageChipForChat
-        handle={handle}
-        harnessId={currentComposerSettings.harnessId}
-        profileId={currentComposerSettings.profileId}
-        workingDirectories={resolvedNextSendMentionRoots}
-        commandsEnabled={activationQueries.discoverCompactSlashCommands}
-        onCompact={canSendNextStep ? compactConversation : null}
-      />
-    ),
-    [
-      canSendNextStep,
-      compactConversation,
-      resolvedNextSendMentionRoots,
-      currentComposerSettings.harnessId,
-      currentComposerSettings.profileId,
-      handle,
-      activationQueries.discoverCompactSlashCommands,
-    ],
+    () => <ContextUsageChipForChat handle={handle} />,
+    [handle],
   );
   // Composer v3 cluster: host select + Workspace rail picker on the left, with
   // the context-usage leaf owning its trailing chip and optional full-width
@@ -6290,40 +6333,9 @@ export interface ChatSessionMessagesSurfaceProps {
 
 function ContextUsageChipForChat(props: {
   readonly handle: ChatSessionStoreHandle;
-  readonly harnessId: GuiHarnessId;
-  readonly profileId: string | null;
-  readonly workingDirectories: ReadonlyArray<string>;
-  readonly commandsEnabled: boolean;
-  readonly onCompact: ((commandName: string) => void) | null;
 }): ReactNode {
   const usage = useStore(props.handle.store, selectContextUsage);
-  const client = useTabHostClient();
-  // `workingDirectories` is the parent's `resolvedNextSendMentionRoots`, since
-  // compaction is sent to the chat's next-send folders. Outside a queued
-  // message's edit those are the composer's own resolved mention roots, not the
-  // raw chat binding - that's what makes this the SAME `agent.gui.listCommands`
-  // cache entry `useKnownSlashCommandNames` already warms, not just a query
-  // sharing its activation gate. An actionable tile therefore pays no extra
-  // RPC, and an inactive one still fetches nothing and shows no compact
-  // affordance - it also has no focusable composer to compact from.
-  const { data: commands } = useSlashCommands("", {
-    hostClient: client,
-    harnessId: props.harnessId,
-    profileId: props.profileId,
-    workingDirectories: props.workingDirectories,
-    enabled: props.commandsEnabled,
-    localCommands: NO_LOCAL_SLASH_COMMANDS,
-  });
-  const compactCommand = findManualCompactCommand(commands);
-  const requestCompact = props.onCompact;
-  // The catalog is matched on `providerKind`, not on name (a differently
-  // named compaction command is what this is for), so the literal text this
-  // sends has to come from the matched command rather than a hardcoded guess.
-  const onCompact =
-    compactCommand === null || requestCompact === null
-      ? null
-      : () => requestCompact(compactCommand.name);
-  return <ContextUsageChip usage={usage} onCompact={onCompact} />;
+  return <ContextUsageChip usage={usage} />;
 }
 
 export function ChatSessionMessagesSurface(

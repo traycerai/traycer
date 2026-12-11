@@ -16,6 +16,30 @@ interface HeadRead {
 const pending = new Set<HeadRead>();
 let running = 0;
 let scheduled = false;
+let releaseFirstInput: (() => void) | null = null;
+
+/** Let the restored editor receive its first input before bulk inventory. */
+export function preferFirstRestoredDraftInput(): () => void {
+  releaseFirstInput?.();
+  const onInput = (event: Event): void => {
+    if (
+      event.target instanceof Element &&
+      event.target.closest("[data-composer-editor]") !== null
+    )
+      release();
+  };
+  const release = (): void => {
+    if (releaseFirstInput !== release) return;
+    releaseFirstInput = null;
+    clearTimeout(deadline);
+    document.removeEventListener("beforeinput", onInput, true);
+    scheduleHeadReads();
+  };
+  const deadline = setTimeout(release, 500);
+  releaseFirstInput = release;
+  document.addEventListener("beforeinput", onInput, true);
+  return release;
+}
 
 export function queueCloudDraftHeadRead(
   read: HeadRead,
@@ -35,7 +59,11 @@ function scheduleHeadReads(): void {
   scheduled = true;
   queueMicrotask(() => {
     startFocusedHeadReads();
-    if (pending.size === 0 || running >= MAX_CLOUD_DRAFT_HEAD_READS) {
+    if (
+      pending.size === 0 ||
+      running >= MAX_CLOUD_DRAFT_HEAD_READS ||
+      releaseFirstInput !== null
+    ) {
       scheduled = false;
       return;
     }
@@ -71,6 +99,7 @@ function startFocusedHeadReads(): void {
 function drainBackgroundHeadReads(): void {
   scheduled = false;
   startFocusedHeadReads();
+  if (releaseFirstInput !== null) return;
   for (const read of pending) {
     if (running >= MAX_CLOUD_DRAFT_HEAD_READS) break;
     if (read.signal.aborted) pending.delete(read);

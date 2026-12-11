@@ -28,6 +28,8 @@ import { MobileEpicTileView } from "@/components/epic-canvas/mobile/mobile-epic-
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { PendingSandboxSendStrip } from "@/components/sandboxes/pending-sandbox-sends";
 import { remeasureTileSurfaceGeometry } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
+import { TileSurfaceSlot } from "@/components/epic-canvas/surface-host/tile-surface-slot";
+import { SelectedRestoredChatDraftContext } from "@/lib/composer/restored-chat-draft";
 
 interface TileCanvasPaneContextValue {
   readonly epicId: string;
@@ -114,13 +116,40 @@ function TileCanvasBody(props: {
       />
     );
   }
-  return <CanvasSkeleton />;
+  return <RestoredCanvasGeometry epicId={props.epicId} tabId={props.tabId} />;
 }
 
 const EMPTY_SIZES: SizesByGroupId = {};
 
+export function RestoredCanvasGeometry(props: TileCanvasProps) {
+  const restored = use(SelectedRestoredChatDraftContext);
+  if (
+    restored?.tile.epicId !== props.epicId ||
+    restored.tile.viewTabId !== props.tabId
+  )
+    return <CanvasSkeleton />;
+  return (
+    <>
+      <CanvasSkeleton />
+      <div
+        className="pointer-events-none invisible absolute inset-0"
+        aria-hidden
+      >
+        <TileCanvasLive
+          {...props}
+          hasActiveHandoff={false}
+          restoreGeometryOnly
+        />
+      </div>
+    </>
+  );
+}
+
 function TileCanvasLive(
-  props: TileCanvasProps & { hasActiveHandoff: boolean },
+  props: TileCanvasProps & {
+    hasActiveHandoff: boolean;
+    restoreGeometryOnly?: boolean;
+  },
 ) {
   const { epicId, tabId, hasActiveHandoff } = props;
   // Subscribe to `root` and `sizesByGroupId` separately (NOT the whole
@@ -167,7 +196,7 @@ function TileCanvasLive(
     // During a fresh create the eager-opened chat tab populates the canvas a
     // tick after mount. Hold the skeleton until it lands instead of flashing
     // the opener for a frame.
-    if (hasActiveHandoff) {
+    if (hasActiveHandoff || props.restoreGeometryOnly === true) {
       return <CanvasSkeleton />;
     }
     return <EmptyEpicRoot tabId={tabId} />;
@@ -177,7 +206,7 @@ function TileCanvasLive(
   // read but never mutated, so the persisted desktop layout is unchanged on
   // return. Desktop (>=768px) falls through to the SplitContainer path below,
   // which stays byte-for-byte identical.
-  if (isMobile) {
+  if (isMobile && props.restoreGeometryOnly !== true) {
     return <MobileEpicTileView epicId={epicId} tabId={tabId} />;
   }
   return (
@@ -185,10 +214,40 @@ function TileCanvasLive(
       <SplitContainer
         root={root}
         sizesByGroupId={sizesByGroupId}
-        PaneComponent={TileCanvasPane}
+        PaneComponent={
+          props.restoreGeometryOnly === true
+            ? RestoredCanvasPane
+            : TileCanvasPane
+        }
         onResizeGroup={onResizeGroup}
       />
     </TileCanvasPaneContext.Provider>
+  );
+}
+
+function RestoredCanvasPane({ pane }: SplitPaneComponentProps) {
+  const context = use(TileCanvasPaneContext);
+  const restored = use(SelectedRestoredChatDraftContext);
+  const node = useEpicCanvasStore((state) =>
+    context === null || pane.activeTabId === null
+      ? null
+      : (state.canvasByTabId[context.tabId]?.tilesByInstanceId[
+          pane.activeTabId
+        ] ?? null),
+  );
+  const holdsRestoredChat =
+    node !== null && node.instanceId === restored?.tile.tileInstanceId;
+  if (context === null || node === null || !holdsRestoredChat) return null;
+  return (
+    <TileSurfaceSlot
+      node={node}
+      epicId={context.epicId}
+      paneId={pane.id}
+      viewTabId={context.tabId}
+      tabSelected
+      canvasPaneActive
+      restoreGeometryOnly
+    />
   );
 }
 

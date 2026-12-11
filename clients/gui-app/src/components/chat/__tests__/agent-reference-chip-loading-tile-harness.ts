@@ -417,6 +417,7 @@ function snapshot(callbacks: ChatStreamCallbacks, owner: string): void {
     epicId: TASK,
     chatId: CHAT,
     snapshot: {
+      pendingRequests: [],
       chat: {
         id: CHAT,
         parentId: null,

@@ -15,6 +15,7 @@ import {
   hostListItemToDirectoryEntry,
   type RemoteHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { pqKeyWire } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 
 /**
  * The jar stream carries the desktop's whole cookie jar, so main never builds
@@ -62,7 +63,10 @@ const remote = vi.hoisted(() => {
     hostAttachedListeners,
     recoveredListeners,
     createRemoteHostTransport: vi.fn(
-      (_options: { readonly opensReleasedWay: () => boolean }) => ({
+      (_options: {
+        readonly opensReleasedWay: () => boolean;
+        readonly hostPqPublicKey: string | null;
+      }) => ({
         session,
         streamClient: {},
       }),
@@ -154,6 +158,12 @@ function remoteEntry(
       : {}),
   };
   return hostListItemToDirectoryEntry(item, "wss://relay.test/attach");
+}
+
+function remoteEntryWithPq(
+  pqPublicKey: string | null,
+): RemoteHostDirectoryEntry {
+  return { ...remoteEntry("personal", null), pqPublicKey };
 }
 
 function entryWithKind(
@@ -255,6 +265,35 @@ describe("openBrowserSessionsTransport", () => {
 
     transport?.close();
     expect(remote.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts a 2.0.0 keyless computer with NK and no post-quantum floor", () => {
+    const target = remoteEntryWithPq(null);
+    expect(target.version).toBe("2.0.0");
+
+    const transport = openBrowserSessionsTransport(target, "user-1", DEPS);
+
+    expect(transport).not.toBeNull();
+    expect(
+      remote.createRemoteHostTransport.mock.calls[0]?.[0].hostPqPublicKey,
+    ).toBeNull();
+    expect(remote.start).toHaveBeenCalledTimes(1);
+    transport?.close();
+  });
+
+  it("passes a known K to the hybrid remote transport", () => {
+    const key = pqKeyWire("desktop-browser-sessions");
+    const transport = openBrowserSessionsTransport(
+      remoteEntryWithPq(key),
+      "user-1",
+      DEPS,
+    );
+
+    expect(transport).not.toBeNull();
+    expect(
+      remote.createRemoteHostTransport.mock.calls[0]?.[0].hostPqPublicKey,
+    ).toBe(key);
+    transport?.close();
   });
 
   it("reads the target's row afresh for every open, so a row that left the person is sent no sign-in", () => {

@@ -849,6 +849,7 @@ function clickedOwnerPoolSnapshot(): WindowedChatSnapshot {
       activeTurn: null,
       pendingApprovals: [],
       pendingInterviews: [],
+      pendingRequests: [],
       worktreeBinding: null,
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],
