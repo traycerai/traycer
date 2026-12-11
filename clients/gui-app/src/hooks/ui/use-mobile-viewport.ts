@@ -43,9 +43,18 @@ function readIsMobileServerSnapshot(): boolean {
 }
 
 export function useIsMobileViewport(): boolean {
+  return useIsMobileViewportWhen(true);
+}
+
+function subscribeToNothing(_onChange: () => void): () => void {
+  return () => {};
+}
+
+/** Reads the viewport only when the caller has no inherited reading. */
+export function useIsMobileViewportWhen(enabled: boolean): boolean {
   return React.useSyncExternalStore(
-    subscribeToMobileQuery,
-    readIsMobileSnapshot,
+    enabled ? subscribeToMobileQuery : subscribeToNothing,
+    enabled ? readIsMobileSnapshot : readIsMobileServerSnapshot,
     readIsMobileServerSnapshot,
   );
 }
