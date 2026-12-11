@@ -68,6 +68,9 @@ interface RunnerHostWindowShape {
               readonly getMetrics:
                 | (() => Promise<DesktopProcessMetricsSnapshot>)
                 | undefined;
+              readonly getAppMetrics:
+                | (() => Promise<DesktopProcessMetricsSnapshot>)
+                | undefined;
               readonly takeHeapSnapshot:
                 | (() => Promise<string | null>)
                 | undefined;
@@ -89,7 +92,11 @@ const EMPTY_GROUP: DesktopAppProcessGroupUsage = {
 export function getDesktopDiagnosticsBridge(): DesktopDiagnosticsBridge | null {
   const host = (globalThis as { runnerHost?: RunnerHostWindowShape })
     .runnerHost;
-  const getMetrics = host?.platform?.diagnostics?.getMetrics;
+  const diagnostics = host?.platform?.diagnostics;
+  // The per-process figures alone, which spare the shell a main-process
+  // memory reading on every poll; a shell that predates them answers the full
+  // snapshot, which carries the same figures.
+  const getMetrics = diagnostics?.getAppMetrics ?? diagnostics?.getMetrics;
   return getMetrics === undefined ? null : { getMetrics };
 }
 

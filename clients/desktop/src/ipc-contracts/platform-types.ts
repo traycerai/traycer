@@ -37,6 +37,14 @@ export interface ProcessMetricsSnapshot {
 }
 
 /**
+ * The per-process figures of {@link ProcessMetricsSnapshot} alone, without the
+ * main process's memory reading: what a reader that polls them asks for.
+ */
+export interface AppMetricsSnapshot {
+  readonly appMetrics: ProcessMetricsSnapshot["appMetrics"];
+}
+
+/**
  * One V8 isolate inside the renderer process: the page itself, or one of the
  * dedicated workers it has spawned. `url` is the isolate's script URL - for a
  * worker, the chunk it was started from, which is what tells an epic runtime
