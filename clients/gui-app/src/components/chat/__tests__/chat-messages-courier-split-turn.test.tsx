@@ -72,8 +72,6 @@ function subagentWithSend(
     parentId: null,
     workflowMeta: null,
     toolImageResults: [],
-    spawnToolCallId: null,
-    parentId: null,
     children: [sendTool(sendId, message)],
   };
 }
