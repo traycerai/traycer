@@ -50,6 +50,7 @@ import {
 } from "./service/windows-handoff-record";
 import { buildCliFinalizeUpgradeCommand } from "./commands/cli-finalize-upgrade";
 import { cliIdentityCommand } from "./commands/cli-identity";
+import { mldsaCountersignatureRequired } from "./registry/trusted-keys";
 import {
   buildCliMarkSourceCommand,
   buildPublishDesktopSlotCommand,
@@ -475,11 +476,24 @@ function withRunner(
     const positionals = extractActionPositionals(actionArgs);
     const optsBag = command.optsWithGlobals() as Record<string, unknown>;
     const commandPath = commanderCommandPath(command);
+    const missingRequiredHostUpdatePolicy =
+      commandPath === "host update" &&
+      optsBag.requireMldsaHostUpdate === true &&
+      !mldsaCountersignatureRequired();
     // Wrapped INSIDE the CommandFn so a refusal renders through the runner's
     // normal error path: NDJSON envelope under `--json`, stderr otherwise, and
     // a non-zero exit either way. Building `fn` lazily keeps the refusal ahead
     // of any argument parsing the builder does.
     const guarded: CommandFn = async (ctx) => {
+      if (missingRequiredHostUpdatePolicy) {
+        throw cliError({
+          code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
+          message:
+            "This CLI cannot verify the host update. Update the Traycer CLI and try again.",
+          details: null,
+          exitCode: 1,
+        });
+      }
       // The user's Agent worktrees setting, for `worktree create` typed inside
       // an agent session. Here, not in the handler: hiding the command does
       // not stop an agent that types it.
@@ -525,6 +539,12 @@ function withRunner(
           }
         },
       );
+      return;
+    }
+    // A hand-off or relocation can execute another CLI image, which checks
+    // this option again before it starts its own update work.
+    if (missingRequiredHostUpdatePolicy) {
+      await runCommand(guarded, flags);
       return;
     }
     const windowsStop = windowsHostStopCommand(commandPath);
@@ -2201,6 +2221,12 @@ function registerHostCommands(program: Command): void {
         "Update the host even if it has work in progress: skips the busy check and force-stops a busy host. Running terminal sessions and in-flight agent work are killed.",
       )
       .option("--accept-store-format-loss", ACCEPT_STORE_FORMAT_LOSS_HELP)
+      .addOption(
+        new Option(
+          "--require-mldsa-host-update",
+          "Internal: require ML-DSA verification for host updates",
+        ).hideHelp(),
+      )
       // Hidden: the host resolver's dispatch-ACK correlation nonce (Ticket 07
       // §5.2.8). A nonce and never a token - it grants nothing, which is why
       // argv is a legitimate carrier. Not a user-facing switch.
