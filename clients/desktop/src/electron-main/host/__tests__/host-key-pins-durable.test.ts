@@ -1,0 +1,189 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { HostListItem } from "@traycer/protocol/host/host-status";
+import type { HostKeyPinMismatch } from "../../../ipc-contracts/platform-types";
+import {
+  applyHostKeyPins,
+  clearHostKeyPinStore,
+} from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import {
+  installDesktopHostKeyPins,
+  setHostKeyPinMismatchEmitter,
+} from "../host-key-pins";
+
+const electronState = vi.hoisted(() => ({ userDataPath: "" }));
+const writeFault = vi.hoisted(() => ({ failOnce: false }));
+const logger = vi.hoisted(() => ({
+  info: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn(),
+}));
+
+vi.mock("electron", () => ({
+  app: { getPath: () => electronState.userDataPath },
+}));
+
+vi.mock("../../app/logger", () => ({
+  log: logger,
+  describeLogError: (error: unknown) => String(error),
+}));
+
+vi.mock("../../app/durable-file-write", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("../../app/durable-file-write")>();
+  return {
+    ...original,
+    writeFileDurably: async (
+      ...args: Parameters<typeof original.writeFileDurably>
+    ) => {
+      if (writeFault.failOnce) {
+        writeFault.failOnce = false;
+        throw new Error("injected first write failure");
+      }
+      return original.writeFileDurably(...args);
+    },
+  };
+});
+
+let directoryPath: string;
+
+function hostRow(pqPublicKey: string | null): HostListItem {
+  return {
+    hostId: "durable-host",
+    displayName: "Durable computer",
+    platform: "Ubuntu",
+    kind: "personal",
+    publicKey: staticKeyHex("durable-host-s"),
+    pqPublicKey,
+    createdAt: "2026-12-11T00:00:00.000Z",
+    updatePolicy: "manual",
+    status: {
+      connectivity: "connectable",
+      viewerReachability: "ok",
+      clientCloud: "ok",
+      updateState: "current",
+      appVersion: "2.0.0",
+      lastSeenAt: null,
+    },
+  };
+}
+
+beforeEach(() => {
+  directoryPath = mkdtempSync(join(tmpdir(), "traycer-host-key-pins-"));
+  electronState.userDataPath = directoryPath;
+  logger.info.mockClear();
+  logger.warn.mockClear();
+  logger.error.mockClear();
+  writeFault.failOnce = false;
+  installDesktopHostKeyPins();
+});
+
+afterEach(() => {
+  clearHostKeyPinStore();
+  setHostKeyPinMismatchEmitter(() => undefined);
+  rmSync(directoryPath, { recursive: true, force: true });
+});
+
+describe("desktop host key pins with the real JSON file store", () => {
+  it("retries a failed first save when the pin file did not exist", async () => {
+    const row = hostRow(null);
+    writeFault.failOnce = true;
+    expect(await applyHostKeyPins([row])).toHaveLength(1);
+    expect(await applyHostKeyPins([row])).toHaveLength(1);
+    const saved = JSON.parse(
+      readFileSync(join(directoryPath, "host-key-pins.json"), "utf8"),
+    ) as { pins: Record<string, string> };
+    expect(saved.pins[row.hostId]).toBe(row.publicKey);
+  });
+  it("persists K, reloads it after store restart, and alerts/refuses missing or changed K", async () => {
+    const key = pqKeyWire("durable-host-k");
+    const initial = hostRow(key);
+    const row = {
+      ...initial,
+      publicKey: Buffer.from(initial.publicKey, "hex").toString("base64"),
+    };
+    const surfaced: HostKeyPinMismatch[] = [];
+    setHostKeyPinMismatchEmitter((entry) => surfaced.push(entry));
+
+    const first = await applyHostKeyPins([row]);
+    expect(first.map((row) => row.pqPublicKey)).toEqual([key]);
+
+    const filePath = join(directoryPath, "host-key-pins.json");
+    await vi.waitFor(() => {
+      expect(readFileSync(filePath, "utf8")).toContain(key);
+    });
+    const saved = JSON.parse(readFileSync(filePath, "utf8")) as {
+      pins: Record<string, string>;
+      pqPins: Record<string, { publicKey: string }>;
+    };
+    expect(saved.pins[row.hostId]).toBe(initial.publicKey);
+    expect(saved.pqPins[row.hostId]?.publicKey).toBe(initial.publicKey);
+    clearHostKeyPinStore();
+    installDesktopHostKeyPins();
+
+    const equivalentS = initial.publicKey;
+    const sameIdentity = { ...row, publicKey: equivalentS };
+    expect(
+      await applyHostKeyPins([{ ...sameIdentity, pqPublicKey: key }]),
+    ).toHaveLength(1);
+
+    expect(
+      await applyHostKeyPins([
+        { ...sameIdentity, pqPublicKey: pqKeyWire("durable-host-k2") },
+      ]),
+    ).toEqual([]);
+    expect(
+      await applyHostKeyPins([{ ...sameIdentity, pqPublicKey: null }]),
+    ).toEqual([]);
+    expect(surfaced).toHaveLength(2);
+    expect(readFileSync(filePath, "utf8")).toContain(key);
+  });
+
+  it("reads a legacy pins-only file and admits a never-keyed 2.0.0 host keylessly", async () => {
+    const row = hostRow(null);
+    writeFileSync(
+      join(directoryPath, "host-key-pins.json"),
+      JSON.stringify({ pins: { [row.hostId]: row.publicKey } }),
+    );
+    clearHostKeyPinStore();
+    installDesktopHostKeyPins();
+    const surfaced: HostKeyPinMismatch[] = [];
+    setHostKeyPinMismatchEmitter((entry) => surfaced.push(entry));
+
+    const admitted = await applyHostKeyPins([row]);
+
+    expect(admitted).toEqual([row]);
+    expect(admitted[0]?.pqPublicKey).toBeNull();
+    expect(surfaced).toEqual([]);
+  });
+
+  it("dials with the offered K but leaves malformed pqPins and the S pin untouched", async () => {
+    const key = pqKeyWire("durable-host-malformed");
+    const row = hostRow(key);
+    const filePath = join(directoryPath, "host-key-pins.json");
+    const malformedFile = JSON.stringify({
+      pins: { [row.hostId]: row.publicKey },
+      pqPins: { [row.hostId]: { publicKey: row.publicKey, pqPublicKey: 23 } },
+    });
+    writeFileSync(filePath, malformedFile);
+    clearHostKeyPinStore();
+    installDesktopHostKeyPins();
+    const surfaced: HostKeyPinMismatch[] = [];
+    setHostKeyPinMismatchEmitter((entry) => surfaced.push(entry));
+
+    expect(
+      (await applyHostKeyPins([{ ...row, pqPublicKey: key }])).map(
+        (admitted) => admitted.pqPublicKey,
+      ),
+    ).toEqual([key]);
+    expect(surfaced).toEqual([]);
+    expect(readFileSync(filePath, "utf8")).toBe(malformedFile);
+    expect(readFileSync(filePath, "utf8")).toContain(row.publicKey);
+  });
+});

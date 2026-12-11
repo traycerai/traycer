@@ -59,7 +59,10 @@ import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { hostListItemToDirectoryEntry } from "../../../host-client/remote-fetcher";
 import {
   acceptHostPqKeyForDial,
+  applyHostKeyPins,
   clearHostKeyPinStore,
+  fenceHostPqKeyConflict,
+  installHostKeyPinStore,
 } from "../../../host-client/host-key-pin";
 import { retireAllRemoteSessions } from "../active-remote-sessions";
 import { subscribeTeamMemberRemovedClose } from "../../team-member-removed-close";
@@ -872,6 +875,139 @@ describe("createRemoteHostTransport reports a TEAM_MEMBER_REMOVED session close"
       identity: { userId },
     };
   }
+
+  it(
+    "retires the losing session if a durable conflict lands while its grant is in flight",
+    async () => {
+      const relay = new E17RemovalRelayHost(
+        e17FatalDetails(TEAM_MEMBER_REMOVED_FATAL_CODE),
+      );
+      const grant = Promise.withResolvers<Response>();
+      const fetchMock = vi.fn(() => grant.promise);
+      vi.stubGlobal("fetch", fetchMock);
+      const hostId = "host-mint-conflict";
+      const transport = transportOnRelay(
+        relay,
+        hostId,
+        bearerFor("user-mint-conflict"),
+      );
+      expect(transport).not.toBeNull();
+      try {
+        transport?.session.start();
+        await vi.waitFor(
+          () => expect(fetchMock).toHaveBeenCalledTimes(1),
+          WAIT,
+        );
+        fenceHostPqKeyConflict(hostId, relay.hostPublicKeyHex);
+        expect(transport?.session.isClosed()).toBe(true);
+        grant.resolve(
+          new Response(
+            JSON.stringify({
+              grant: "jws",
+              role: "client",
+              expires_in: 120,
+              session_grant: "host-token",
+              session_grant_expires_in: 120,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(relay.firstMessageLengths).toEqual([]);
+        expect(relay.openFramesSeen).toBe(0);
+      } finally {
+        transport?.session.close();
+        retireAllRemoteSessions();
+        clearHostKeyPinStore();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
+    "waits for the first stored-key read before minting a grant and dials afterwards",
+    async () => {
+      const relay = new E17RemovalRelayHost(
+        e17FatalDetails(TEAM_MEMBER_REMOVED_FATAL_CODE),
+      );
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<string | null>();
+      const classicalRead = Promise.withResolvers<void>();
+      const classicalEntered = Promise.withResolvers<void>();
+      const readPq = vi.fn(() => {
+        entered.resolve();
+        return release.promise;
+      });
+      installHostKeyPinStore({
+        store: {
+          read: async () => {
+            classicalEntered.resolve();
+            await classicalRead.promise;
+            return relay.hostPublicKeyHex;
+          },
+          pin: async () => relay.hostPublicKeyHex,
+          readPq,
+          pinPq: async (_hostId, _publicKey, key) => key,
+          describeLocation: () => "test",
+        },
+        onMismatch: () => undefined,
+        onPinWriteFailed: () => undefined,
+      });
+      const hostId = "host-first-read-race";
+      const row: HostListItem = {
+        hostId,
+        publicKey: relay.hostPublicKeyHex,
+        pqPublicKey: relay.hostPqPublicKeyWire,
+        displayName: null,
+        platform: null,
+        kind: "personal",
+        createdAt: "2026-01-01T00:00:00Z",
+        updatePolicy: "manual",
+        status: {
+          connectivity: "connectable",
+          viewerReachability: "unknown",
+          clientCloud: "ok",
+          updateState: "current",
+          appVersion: "2.0.0",
+          lastSeenAt: null,
+        },
+      };
+      const admission = applyHostKeyPins([row]);
+      await classicalEntered.promise;
+      const bearer = bearerFor("user-first-read-race");
+      const first = transportOnRelay(relay, hostId, bearer);
+      const second = transportOnRelay(relay, hostId, bearer);
+      expect(first).not.toBeNull();
+      expect(second).not.toBeNull();
+      try {
+        first?.session.start();
+        second?.session.start();
+        await Promise.resolve();
+        expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+        expect(relay.firstMessageLengths).toEqual([]);
+        classicalRead.resolve();
+        await entered.promise;
+        expect(readPq).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+        release.resolve(relay.hostPqPublicKeyWire);
+        expect(await admission).toHaveLength(1);
+        await vi.waitFor(
+          () =>
+            expect(relay.firstMessageLengths).toEqual([
+              NOISE_V2_MESSAGE0_BYTES,
+            ]),
+          WAIT,
+        );
+      } finally {
+        first?.session.close();
+        second?.session.close();
+        retireAllRemoteSessions();
+        clearHostKeyPinStore();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
 
   it(
     "reports the host exactly once when its session closes on a TEAM_MEMBER_REMOVED fatal, however many consumers share the session",

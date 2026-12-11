@@ -5,6 +5,7 @@ import { describeLogError, log } from "../app/logger";
 import { createJsonFileStore } from "../app/json-file-store";
 import {
   installHostKeyPinStore,
+  canonicalHostStaticKey,
   sameHostStaticKey,
   type HostKeyPinMismatchError,
   type HostKeyPinStore,
@@ -117,7 +118,11 @@ export function installDesktopHostKeyPins(): void {
       const write = serialize(async (): Promise<string> => {
         // Do not save a fallback-empty load over an unreadable file. The
         // classical read still has its historical fallback behavior.
-        const disk = await file.loadStrict();
+        const loadedDisk = await file.loadStrict();
+        const disk = {
+          pins: { ...loadedDisk.pins },
+          pqPins: loadedDisk.pqPins === null ? null : { ...loadedDisk.pqPins },
+        };
         const incumbent = disk.pins[hostId];
         if (incumbent !== undefined) {
           current.pins[hostId] = incumbent;
@@ -126,12 +131,13 @@ export function installDesktopHostKeyPins(): void {
         if (disk.pqPins === null)
           throw new Error("remembered host keys are invalid");
         delete disk.pqPins[hostId];
-        disk.pins[hostId] = publicKey;
+        const canonical = canonicalHostStaticKey(publicKey);
+        disk.pins[hostId] = canonical;
         await file.saveStrict(disk);
         Object.assign(current.pins, disk.pins);
         current.pqPins = disk.pqPins;
         log.info("[host-key-pin] pinned a host key on first sight", { hostId });
-        return publicKey;
+        return canonical;
       });
       pendingStaticPins.set(hostId, write);
       try {
@@ -144,7 +150,11 @@ export function installDesktopHostKeyPins(): void {
     async pinPq(hostId, publicKey, pqPublicKey) {
       const current = await loaded();
       return serialize(async () => {
-        const disk = await file.loadStrict();
+        const loadedDisk = await file.loadStrict();
+        const disk = {
+          pins: { ...loadedDisk.pins },
+          pqPins: loadedDisk.pqPins === null ? null : { ...loadedDisk.pqPins },
+        };
         const pinnedStatic = disk.pins[hostId];
         if (
           pinnedStatic === undefined ||
@@ -159,7 +169,10 @@ export function installDesktopHostKeyPins(): void {
           sameHostStaticKey(hostId, incumbent.publicKey, publicKey)
         )
           return incumbent.pqPublicKey;
-        disk.pqPins[hostId] = { publicKey, pqPublicKey };
+        disk.pqPins[hostId] = {
+          publicKey: canonicalHostStaticKey(publicKey),
+          pqPublicKey,
+        };
         await file.saveStrict(disk);
         Object.assign(current.pins, disk.pins);
         current.pqPins = disk.pqPins;

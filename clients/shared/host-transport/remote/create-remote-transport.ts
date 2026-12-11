@@ -46,7 +46,12 @@ import {
 } from "@traycer-clients/shared/auth/host-token-store";
 import { decodeHostPublicKey } from "./noise-channel";
 import { decodeHostPqPublicKey } from "@traycer/protocol/host-transport/remote/noise-channel";
-import { acceptHostPqKeyForDial } from "../../host-client/host-key-pin";
+import {
+  acceptHostPqKeyForDial,
+  acceptHostPqKeyForPendingDial,
+  firstHostPqRead,
+} from "../../host-client/host-key-pin";
+import { RELAY_DIAL_TIMEOUT_MS } from "./config";
 import { processReleasedHosts } from "../released-sign-on";
 import {
   acquireRemoteSession,
@@ -256,6 +261,28 @@ export interface RemoteHostTransport<
   readonly streamClient: RemoteStreamClient<RpcRegistry, StreamRegistry>;
 }
 
+async function waitForFirstPqRead(
+  pending: Promise<void> | null,
+  signal: AbortSignal | undefined,
+): Promise<boolean> {
+  if (pending === null) return true;
+  if (signal?.aborted === true) return false;
+  return new Promise<boolean>((resolve) => {
+    const finish = (result: boolean): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", aborted);
+      resolve(result);
+    };
+    const aborted = (): void => finish(false);
+    const timer = setTimeout(() => finish(false), RELAY_DIAL_TIMEOUT_MS);
+    signal?.addEventListener("abort", aborted, { once: true });
+    void pending.then(
+      () => finish(true),
+      () => finish(false),
+    );
+  });
+}
+
 export function createRemoteHostTransport<
   RpcRegistry extends VersionedRpcRegistry,
   StreamRegistry extends VersionedStreamRpcRegistry,
@@ -273,7 +300,7 @@ export function createRemoteHostTransport<
     return null;
   }
   if (
-    !acceptHostPqKeyForDial(
+    !acceptHostPqKeyForPendingDial(
       options.hostId,
       options.hostPublicKey,
       effectivePqKey,
@@ -521,6 +548,10 @@ export function createRemoteHostTransport<
           sequence,
           attempt,
         ) => {
+          const readCompleted = await waitForFirstPqRead(
+            firstHostPqRead(options.hostId, options.hostPublicKey),
+            options.mintSignal,
+          );
           // Asked after every await and before every effect (spend, mint,
           // adopt, state): an answer for an attach the session has moved past,
           // or for a closed session, spends, mints, stores and reports nothing.
@@ -533,7 +564,7 @@ export function createRemoteHostTransport<
               options.hostPublicKey,
               effectivePqKey,
             );
-          if (!stillAsked())
+          if (!readCompleted || !stillAsked())
             return {
               kind: "unavailable",
               detail: "host identity unavailable",
@@ -607,7 +638,15 @@ export function createRemoteHostTransport<
               detail: "signed out while the relay pass was minted",
               context: "",
             };
-          if (minted.kind === "ok") return { kind: "ok", grant: minted.grant };
+          if (minted.kind === "ok") {
+            if (!stillAsked())
+              return {
+                kind: "unavailable",
+                detail: "host identity unavailable",
+                context: "",
+              };
+            return { kind: "ok", grant: minted.grant };
+          }
           // An answer for an attach the session has moved past reports nothing.
           if (!stillAsked()) return minted.provision;
           if (minted.kind === "not-admitted" || minted.kind === "not-a-member")

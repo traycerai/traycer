@@ -11,6 +11,7 @@ import {
   installHostKeyPinStore,
   type HostKeyPinStore,
   acceptHostPqKeyForDial,
+  acceptHostPqKeyForPendingDial,
 } from "../host-key-pin";
 import { fetchRegisteredHostsViaHttp } from "../remote-fetcher";
 
@@ -717,6 +718,44 @@ describe("host post-quantum identity key pin", () => {
     expect(await pending).toEqual([]);
     expect(mismatches).toHaveLength(1);
     expect(acceptHostPqKeyForDial("host-1", "pk-1", offered)).toBe(false);
+    expect(
+      await applyHostKeyPins([item("host-1", "pk-1", stored)]),
+    ).toHaveLength(1);
+    expect(acceptHostPqKeyForDial("host-1", "pk-1", stored)).toBe(true);
+  });
+
+  it("accepts equivalent encodings of a static key with the same stored K", async () => {
+    const hex = "ab".repeat(32);
+    const base64 = btoa(String.fromCharCode(...new Uint8Array(32).fill(0xab)));
+    const key = pqKeyWire("same-static-key");
+    const { store } = memoryStore({ "host-1": hex }, {});
+    install({ ...store, readPq: async () => key });
+    expect(await applyHostKeyPins([item("host-1", base64, key)])).toHaveLength(
+      1,
+    );
+    expect(acceptHostPqKeyForDial("host-1", base64, key)).toBe(true);
+  });
+
+  it("fences a pending dial when the classical pin read finds a mismatch", async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<string | null>();
+    const { store } = memoryStore({}, {});
+    install({
+      ...store,
+      read: () => {
+        entered.resolve();
+        return release.promise;
+      },
+    });
+    const key = pqKeyWire("pending-static-mismatch");
+    const admission = applyHostKeyPins([item("host-1", "offered-static", key)]);
+    await entered.promise;
+    expect(acceptHostPqKeyForPendingDial("host-1", "offered-static", key)).toBe(
+      true,
+    );
+    release.resolve("different-static");
+    expect(await admission).toEqual([]);
+    expect(acceptHostPqKeyForDial("host-1", "offered-static", key)).toBe(false);
   });
 
   it("drops a K-changed host from the registry read itself", async () => {
