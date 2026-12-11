@@ -137,6 +137,12 @@ const FROZEN_CODEX_SETTINGS = chatRunSettingsSchemaPreUltracode.parse({
   profileId: null,
 });
 
+/** Typed text: a content edit dirties a draft, where a caret move does not. */
+const TYPED_CONTENT = {
+  type: "doc",
+  content: [{ type: "paragraph", content: [{ type: "text", text: "x" }] }],
+};
+
 function persistedLandingDraftIds(): string[] {
   const serialized = window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY);
   if (serialized === null)
@@ -668,7 +674,7 @@ describe("landing draft host-mirror bookkeeping", () => {
     expect(collectLandingDirtyWrites("host-a")).toEqual([]);
     useLandingDraftStore
       .getState()
-      .setDraftContent(id, EMPTY_LANDING_DRAFT_CONTENT, { from: 1, to: 1 });
+      .setDraftContent(id, TYPED_CONTENT, { from: 1, to: 2 });
     expect(collectUnadoptedLandingDrafts().map((d) => d.id)).toEqual([id]);
   });
 
@@ -681,7 +687,7 @@ describe("landing draft host-mirror bookkeeping", () => {
     }));
     useLandingDraftStore
       .getState()
-      .setDraftContent(id, EMPTY_LANDING_DRAFT_CONTENT, { from: 1, to: 1 });
+      .setDraftContent(id, TYPED_CONTENT, { from: 1, to: 2 });
     expect(collectUnadoptedLandingDrafts()).toEqual([]);
     expect(
       applyLandingHostDocument(
@@ -711,7 +717,7 @@ describe("landing draft host-mirror bookkeeping", () => {
       }));
       useLandingDraftStore
         .getState()
-        .setDraftContent(id, EMPTY_LANDING_DRAFT_CONTENT, { from: 1, to: 1 });
+        .setDraftContent(id, TYPED_CONTENT, { from: 1, to: 2 });
       return id;
     }
 
