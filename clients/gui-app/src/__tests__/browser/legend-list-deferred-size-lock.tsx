@@ -101,6 +101,7 @@ declare global {
     __contentCommit?: () => void;
     /** The element held at the view edge, for observing hydration. */
     __edgeNode?: () => Element | null;
+    __abandonedWidthWasUnlocked?: boolean;
     __releaseLockedWiden?: () => void;
     __armLockedWiden?: (layoutFirst: boolean, discardLock: boolean) => void;
     __lockedWidenObserved?: { id: string; live: boolean };
@@ -240,6 +241,23 @@ function scrollerNode(): HTMLElement | null {
 
 // The list keeps its internal state in a ref one of the scroll node's
 // ancestors holds.
+function observeUnlockedWidth(
+  armed: boolean,
+  measurement: { itemKey: string; previous: number | undefined; size: number },
+): void {
+  if (
+    !armed ||
+    measurement.itemKey !== "row-30" ||
+    measurement.previous !== 240 ||
+    measurement.size !== 380
+  )
+    return;
+  const node = scrollerNode();
+  const state = node === null ? null : listState(node);
+  window.__abandonedWidthWasUnlocked =
+    state !== null && state.mvcpAnchorLock === undefined;
+}
+
 function calculateWithoutAnchorCompensation(
   state: Record<string, unknown>,
   layoutFirst: boolean,
@@ -707,6 +725,7 @@ export function Harness() {
       }
       onItemSizeChanged={(info) => {
         window.__sizeLog?.push({ key: info.itemKey, size: info.size });
+        observeUnlockedWidth(discardWidthLock.current, info);
         if (
           armLockedWiden.current &&
           info.itemKey === "row-30" &&

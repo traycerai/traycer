@@ -70,6 +70,7 @@ declare global {
     __contentCommit?: () => void;
     __edgeNode?: () => Element | null;
     __armLockedWiden?: (layoutFirst: boolean, discardLock: boolean) => void;
+    __abandonedWidthWasUnlocked?: boolean;
     __releaseLockedWiden?: () => void;
     __lockedWidenObserved?: { id: string; live: boolean };
     __lastListLabel?: () => string | null;
@@ -2516,6 +2517,9 @@ test("an abandoned width transition cannot move a later unlocked reflow", async 
   const beforeNarrow = await sizeLogLength(page);
   await page.setViewportSize({ width: 600, height: 700 });
   await waitForRowSize(page, "row-30", 380, beforeNarrow);
+  expect(await page.evaluate(() => window.__abandonedWidthWasUnlocked)).toBe(
+    true,
+  );
   await viewSettled(page);
   await expectRowTopAt(page, "row-30", -80);
   await expectRowTopAt(page, "row-31", 300);
