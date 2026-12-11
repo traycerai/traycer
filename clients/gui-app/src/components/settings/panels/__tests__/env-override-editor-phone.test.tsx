@@ -65,6 +65,7 @@ function editorElement(input: EditorInput): ReactNode {
   return (
     <PhoneTheme>
       <EnvOverrideEditor
+        onFreshAddOpenChange={undefined}
         overrides={input.overrides}
         disabled={false}
         rowNotes={input.rowNotes}
