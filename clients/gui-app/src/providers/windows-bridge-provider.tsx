@@ -318,11 +318,16 @@ function installDesktopWindowsBridge(
   void (async () => {
     if (isCancelled()) return;
     try {
+      // The capability read does not depend on the snapshot. Observe both
+      // while the initial subscriptions are installed, then validate the
+      // write acknowledgement against the freshest revision as before.
+      const capabilities = readDesktopTabsCapability(bridge);
       const snapshot = await bridge.perWindowState.get();
       if (isCancelled()) return;
       applyNewestSnapshot(snapshot);
       const verification = await verifyDesktopTabsCompatibility(
         bridge,
+        capabilities,
         () => snapshotObservation.latest?.revision ?? 0,
       );
       if (isCancelled()) return;
@@ -393,18 +398,33 @@ function installDesktopWindowsBridge(
   };
 }
 
+async function readDesktopTabsCapability(
+  bridge: DesktopWindowsBridge,
+): Promise<boolean> {
+  if (typeof bridge.perWindowState.capabilities !== "function") {
+    return false;
+  }
+  try {
+    return isDesktopTabsCapabilitySupported(
+      await bridge.perWindowState.capabilities(),
+    );
+  } catch (error) {
+    appLogger.warn("[windows-bridge] desktop tab persistence unavailable", {
+      error: loggableDesktopStateIpcError(error),
+    });
+    return false;
+  }
+}
+
 async function verifyDesktopTabsCompatibility(
   bridge: DesktopWindowsBridge,
+  capabilities: Promise<boolean>,
   minimumRevision: () => number,
 ): Promise<DesktopTabsVerification> {
-  if (typeof bridge.perWindowState.capabilities !== "function") {
+  if (!(await capabilities)) {
     return { supported: false, acknowledgedRevision: null };
   }
   try {
-    const capabilities = await bridge.perWindowState.capabilities();
-    if (!isDesktopTabsCapabilitySupported(capabilities)) {
-      return { supported: false, acknowledgedRevision: null };
-    }
     const acknowledgement = await bridge.perWindowState.update({});
     const supported =
       acknowledgement !== undefined &&

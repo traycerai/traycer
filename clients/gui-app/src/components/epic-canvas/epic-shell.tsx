@@ -21,6 +21,7 @@ import {
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { EpicSessionGate } from "@/providers/epic-session-gate";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { EpicResourcesFallbackMount } from "@/providers/resources-stream-mount";
 import { ChatGreetingWatcher } from "@/components/task-bots/chat-greeting-watcher";
 import { ChatMigrationRow } from "@/components/epic-canvas/chat-migration-row";
@@ -92,6 +93,12 @@ export function EpicShell(props: EpicShellProps) {
       data-session-ready={sessionReady ? "true" : "false"}
     >
       <WorkspaceFileIconSpriteSheet />
+      <EpicShellChatPrewarm
+        epicId={epicId}
+        tabId={tabId}
+        sessionReady={sessionReady}
+        openingHostId={claimedOpeningHostId(presentation, active)}
+      />
       <EpicSessionGate
         fallback={
           failure === null ? (
@@ -167,6 +174,50 @@ export function EpicShell(props: EpicShellProps) {
   );
 }
 
+function claimedOpeningHostId(
+  presentation: EpicSessionPresentation | null,
+  active: boolean,
+): string | null {
+  return active &&
+    presentation?.kind === "establishing" &&
+    presentation.desktopOwnershipClaimed === true
+    ? presentation.targetHostId
+    : null;
+}
+
+function EpicShellChatPrewarm(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly sessionReady: boolean;
+  readonly openingHostId: string | null;
+}) {
+  const snapshotLoaded = useMaybeEpicStore(
+    (state) => state.snapshotLoaded,
+    false,
+  );
+  const snapshotFailed = useMaybeEpicStore(
+    (state) => state.snapshotFetchError !== null,
+    false,
+  );
+  const hasActiveHandoff = useInitialChatHandoffStore((state) =>
+    selectHasActiveInitialChatHandoffForEpic(state, props.epicId),
+  );
+  if (
+    snapshotFailed ||
+    hasActiveHandoff ||
+    (!props.sessionReady && props.openingHostId === null)
+  )
+    return null;
+  return (
+    <ChatStreamPrewarm
+      epicId={props.epicId}
+      tabId={props.tabId}
+      snapshotLoaded={snapshotLoaded}
+      openingHostId={props.sessionReady ? null : props.openingHostId}
+    />
+  );
+}
+
 function EpicShellSessionBody(
   props: EpicShellProps & {
     readonly readOnly: boolean;
@@ -178,9 +229,6 @@ function EpicShellSessionBody(
   const snapshotFetchError = useEpicSnapshotFetchError();
   useResumedFactoryLanding(props.epicId);
   useCloseRealTabsWhenNotEditable(props.epicId);
-  const hasActiveHandoff = useInitialChatHandoffStore((state) =>
-    selectHasActiveInitialChatHandoffForEpic(state, props.epicId),
-  );
   const snapshotContextValue = useMemo(
     () => ({ snapshotLoaded, snapshotFetchError }),
     [snapshotLoaded, snapshotFetchError],
@@ -198,13 +246,6 @@ function EpicShellSessionBody(
           monitor is up. */}
       <EpicResourcesFallbackMount epicId={props.epicId} />
       <ChatGreetingWatcher epicId={props.epicId} tabId={props.tabId} />
-      {snapshotFetchError === null && !hasActiveHandoff ? (
-        <ChatStreamPrewarm
-          epicId={props.epicId}
-          tabId={props.tabId}
-          snapshotLoaded={snapshotLoaded}
-        />
-      ) : null}
       <CanvasColumn
         top={<ChatMigrationRow />}
         canvas={

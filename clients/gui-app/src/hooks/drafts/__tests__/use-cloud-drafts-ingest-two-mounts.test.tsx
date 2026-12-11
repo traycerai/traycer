@@ -38,6 +38,7 @@ const readMock = vi.hoisted(() => ({
     client: object;
     resolve: (outcome: CloudDraftReadOutcome) => void;
     reject: (error: Error) => void;
+    promise: Promise<CloudDraftReadOutcome>;
   }>,
 }));
 
@@ -59,15 +60,22 @@ vi.mock("@/lib/drafts/cloud-draft-reader", () => ({
   readCloudDraft: (options: {
     identity: { chatId: string };
     port: { client: object };
-  }): Promise<CloudDraftReadOutcome> =>
-    new Promise((resolve, reject) => {
-      readMock.pending.push({
-        chatId: options.identity.chatId,
-        client: options.port.client,
-        resolve,
-        reject,
-      });
-    }),
+  }): Promise<CloudDraftReadOutcome> => {
+    let resolveRead: (outcome: CloudDraftReadOutcome) => void = () => {};
+    let rejectRead: (error: Error) => void = () => {};
+    const promise = new Promise<CloudDraftReadOutcome>((resolve, reject) => {
+      resolveRead = resolve;
+      rejectRead = reject;
+    });
+    readMock.pending.push({
+      chatId: options.identity.chatId,
+      client: options.port.client,
+      resolve: resolveRead,
+      reject: rejectRead,
+      promise,
+    });
+    return promise;
+  },
 }));
 
 const { useCloudDraftsIngest } =
@@ -227,10 +235,17 @@ async function flushMicrotasks(): Promise<void> {
   await Promise.resolve();
 }
 
-afterEach(() => {
+afterEach(async () => {
   // Unmount first: teardown releases the claims it still holds.
   cleanup();
   vi.useRealTimers();
+  // A cancelled reader still owns a renderer-wide admission slot until its
+  // RPC settles. Resolve every deferred read before resetting this fixture so
+  // no unfinished mock can starve the next test's real consumer.
+  resolveAll({ kind: "unpublished" });
+  await Promise.allSettled(readMock.pending.map(({ promise }) => promise));
+  await flushMicrotasks();
+  await nextTick();
   vi.restoreAllMocks();
   readMock.pending.length = 0;
   directoryMock.chats = [];

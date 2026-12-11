@@ -40,6 +40,10 @@ import {
   sweepAbsentCloudDraftMirrors,
 } from "@/lib/drafts/draft-mirror-coordinator";
 import { useCloudDraftsDirectory } from "./use-cloud-drafts-directory";
+import {
+  MAX_CLOUD_DRAFT_HEAD_READS,
+  queueCloudDraftHeadRead,
+} from "./cloud-draft-head-reads";
 
 /**
  * Whether a mount may skip a listed row: it has no head yet (nothing to
@@ -160,6 +164,7 @@ export function useCloudDraftsIngest(
     const foreign = directory.chats.filter(
       (chat) => chat.ownerHostId !== hostId,
     );
+    const bulkIngest = foreign.length > MAX_CLOUD_DRAFT_HEAD_READS;
     // A replica whose row the directory no longer lists was deleted on its
     // owner; drop the mirror so it leaves the list here too. Only against a
     // fetched directory - an empty pending one lists nothing. The absence
@@ -252,10 +257,21 @@ export function useCloudDraftsIngest(
       const settle = (): void => {
         unsettledKeys.delete(key);
       };
+      const enqueue = (attempt: number): void => {
+        queueCloudDraftHeadRead(
+          {
+            identity: summary.identity,
+            ownerHostId: summary.ownerHostId,
+            signal: scope.signal,
+            run: () => attemptRead(attempt),
+          },
+          bulkIngest && attempt === 0,
+        );
+      };
       const attemptRead = async (attempt: number): Promise<void> => {
         if (!readIsCurrent()) return;
-        // A retry runs on a timer, and the claim it is retrying may be gone
-        // by then. Two ways, told apart by what the guard says about the
+        // A queued read or retry can outlive its claim. Two ways, told apart
+        // by what the guard says about the
         // head now. A newer head's read displaced it and is applying: the
         // retry must not advance the ingest fence below, because that fence
         // is also the apply's supersession check, and advancing it would
@@ -265,9 +281,8 @@ export function useCloudDraftsIngest(
         // mount - a torn-down mount's apply, superseded by this very claim's
         // fence reservation, released the row by digest - and nothing holds
         // the head: the guard answers not settled, and the retry claims it
-        // again rather than leaving the head to nobody. The first attempt
-        // holds the claim it just made.
-        if (attempt > 0 && !cloudDraftHeadReading(summary)) {
+        // again rather than leaving the head to nobody.
+        if (!cloudDraftHeadReading(summary)) {
           if (cloudDraftHeadSettled(summary)) {
             settle();
             return;
@@ -311,7 +326,7 @@ export function useCloudDraftsIngest(
           const timer = setTimeout(
             () => {
               pendingTimers.delete(timer);
-              void attemptRead(nextAttempt);
+              enqueue(nextAttempt);
             },
             HEAD_READ_RETRY_BASE_MS * 2 ** attempt,
           );
@@ -378,14 +393,14 @@ export function useCloudDraftsIngest(
           const timer = setTimeout(
             () => {
               pendingTimers.delete(timer);
-              void attemptRead(nextAttempt);
+              enqueue(nextAttempt);
             },
             HEAD_READ_RETRY_BASE_MS * 2 ** attempt,
           );
           pendingTimers.add(timer);
         }
       };
-      void attemptRead(0);
+      enqueue(0);
     };
     for (const summary of foreign) {
       if (guardMaySkip(summary)) {

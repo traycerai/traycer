@@ -13,7 +13,9 @@ export interface HostInstallStateSurface {
 // pattern, so the wiring below is exercised against a fake rather than only
 // through a full Electron boot.
 export interface HostBootstrapSurface {
-  bootstrap(options: { readonly hostInstalled: boolean }): Promise<void>;
+  bootstrap(options: {
+    readonly hostInstalled: () => Promise<boolean>;
+  }): Promise<void>;
 }
 
 /**
@@ -67,8 +69,8 @@ export async function readHostInstalledForBootstrap(
 }
 
 /**
- * The boot seam's whole host-bootstrap step: resolve the install state, then
- * hand it to the lifecycle.
+ * Supply the install check for the fallback readiness wait. Discovering a
+ * reachable host and publishing its endpoint need only its running metadata.
  *
  * Deliberately one function rather than two calls inlined at the seam. The
  * startup test hooks replace `runDeferredBackground` wholesale, so anything
@@ -82,6 +84,6 @@ export async function bootstrapHostWithInstallState(
   hostController: HostInstallStateSurface,
 ): Promise<void> {
   return host.bootstrap({
-    hostInstalled: await readHostInstalledForBootstrap(hostController),
+    hostInstalled: () => readHostInstalledForBootstrap(hostController),
   });
 }

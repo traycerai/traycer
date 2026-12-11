@@ -17535,6 +17535,112 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     }
   });
 
+  it("publishes desktop ownership only for a granted live tab, before its handle", async () => {
+    const EPIC_ID = "epic-desktop-ownership-snapshot";
+    const TAB_GRANTED = "tab-desktop-ownership-granted";
+    const TAB_DENIED = "tab-desktop-ownership-denied";
+    const TAB_ABANDONED = "tab-desktop-ownership-abandoned";
+    const controller = getEpicSessionController();
+    const claimResolvers: Array<(result: DesktopOwnershipClaimResult) => void> =
+      [];
+    const calls: TestDesktopBridgeCalls = {
+      claims: [],
+      releases: [],
+      focusRequests: [],
+    };
+    setDesktopEpicOwnershipBridge(
+      createTestDesktopBridge(
+        calls,
+        () =>
+          new Promise<DesktopOwnershipClaimResult>((resolve) => {
+            claimResolvers.push(resolve);
+          }),
+      ),
+    );
+
+    openTestEpicTab(TAB_GRANTED, EPIC_ID, "Granted tab");
+    expect(
+      controller.readTabSnapshot(EPIC_ID, TAB_GRANTED).desktopOwnershipClaimed,
+    ).toBe(false);
+    const detachGranted = controller.attachSurface(EPIC_ID, TAB_GRANTED);
+    expect(
+      controller.readTabSnapshot(EPIC_ID, TAB_GRANTED).desktopOwnershipClaimed,
+    ).toBe(false);
+    expect(controller.readTabSnapshot(EPIC_ID, TAB_GRANTED).handle).toBeNull();
+
+    // A real grant can be projected before a host is available to build a
+    // session handle; the claim bit is the tab's own desktop admission.
+    setTestEffectiveHost(null, true);
+    const grant = claimResolvers.at(0);
+    if (grant === undefined) throw new Error("expected the ownership claim");
+    await act(async () => {
+      grant({ ok: true });
+      await Promise.resolve();
+    });
+    expect(
+      controller.readTabSnapshot(EPIC_ID, TAB_GRANTED).desktopOwnershipClaimed,
+    ).toBe(true);
+    expect(controller.readTabSnapshot(EPIC_ID, TAB_GRANTED).handle).toBeNull();
+
+    setTestEffectiveHost("host-a", true);
+    await waitFor(() => {
+      expect(
+        controller.readTabSnapshot(EPIC_ID, TAB_GRANTED).handle,
+      ).not.toBeNull();
+    });
+    expect(
+      controller.readTabSnapshot(EPIC_ID, TAB_GRANTED).desktopOwnershipClaimed,
+    ).toBe(true);
+
+    openTestEpicTab(TAB_DENIED, EPIC_ID, "Denied tab");
+    const detachDenied = controller.attachSurface(EPIC_ID, TAB_DENIED);
+    expect(
+      controller.readTabSnapshot(EPIC_ID, TAB_DENIED).desktopOwnershipClaimed,
+    ).toBe(false);
+    const deny = claimResolvers.at(1);
+    if (deny === undefined) throw new Error("expected the denied claim");
+    await act(async () => {
+      deny({ ok: false, currentOwner: "window-other" });
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(
+        useEpicCanvasStore.getState().tabsById[TAB_DENIED],
+      ).toBeUndefined();
+    });
+    expect(
+      controller.readTabSnapshot(EPIC_ID, TAB_DENIED).desktopOwnershipClaimed,
+    ).toBe(false);
+
+    openTestEpicTab(TAB_ABANDONED, EPIC_ID, "Abandoned tab");
+    const detachAbandoned = controller.attachSurface(EPIC_ID, TAB_ABANDONED);
+    expect(
+      controller.readTabSnapshot(EPIC_ID, TAB_ABANDONED)
+        .desktopOwnershipClaimed,
+    ).toBe(false);
+    closeTestEpicTab(TAB_ABANDONED);
+    expect(
+      controller.readTabSnapshot(EPIC_ID, TAB_ABANDONED)
+        .desktopOwnershipClaimed,
+    ).toBe(false);
+    const abandonedGrant = claimResolvers.at(2);
+    if (abandonedGrant === undefined)
+      throw new Error("expected the abandoned claim");
+    await act(async () => {
+      abandonedGrant({ ok: true });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(calls.releases).toContain(TAB_ABANDONED));
+    expect(
+      controller.readTabSnapshot(EPIC_ID, TAB_ABANDONED)
+        .desktopOwnershipClaimed,
+    ).toBe(false);
+
+    detachGranted();
+    detachDenied();
+    detachAbandoned();
+  });
+
   it("park is not undone by the controller, and reacquires only on a fresh attach", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const EPIC_ID = "epic-park-not-undone";
