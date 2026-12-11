@@ -98,6 +98,7 @@ function readyRemoteSession(): FakeRemoteSession {
     start: vi.fn(),
     isClosed: () => closed,
     isReady: () => !closed,
+    noiseSuite: () => (closed ? null : 1),
     isSilentFor: () => false,
     sendUnary: vi.fn(() =>
       Promise.reject(

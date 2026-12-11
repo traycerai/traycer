@@ -103,6 +103,7 @@ function fakeSession(): FakeSession {
     start: vi.fn(),
     isClosed: () => closeCalls > 0 || session.closedUnderneath,
     isReady: () => session.ready,
+    noiseSuite: () => (session.ready ? 1 : null),
     isSilentFor: () => session.silentFor,
     sendUnary: vi.fn(async () => ({}) as never),
     subscribe: vi.fn(() => {

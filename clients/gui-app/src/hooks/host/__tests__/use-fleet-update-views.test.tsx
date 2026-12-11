@@ -43,6 +43,7 @@ function fakeSession(): FakeSession {
     start: vi.fn(),
     isClosed: () => false,
     isReady: () => true,
+    noiseSuite: () => 1,
     // Structural member: this fake models readiness, never silence.
     isSilentFor: () => false,
     sendUnary: ((method: string) => {

@@ -48,6 +48,7 @@ function fakeSession(): FakeSession {
     start: vi.fn(),
     isClosed: () => closeCalls > 0,
     isReady: () => true,
+    noiseSuite: () => 1,
     isSilentFor: () => false,
     sendUnary: vi.fn(async () => ({}) as never),
     subscribe: notExercised,

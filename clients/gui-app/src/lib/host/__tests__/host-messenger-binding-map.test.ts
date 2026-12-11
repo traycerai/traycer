@@ -68,6 +68,7 @@ function countingSession(label: string): CountingSession {
     start: vi.fn(),
     isClosed: () => false,
     isReady: () => true,
+    noiseSuite: () => 1,
     isSilentFor: () => false,
     sendUnary: vi.fn(() => Promise.resolve({}) as never),
     subscribe: vi.fn(() => {

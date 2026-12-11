@@ -229,6 +229,7 @@ function controllableSession(): ControllableSession {
     // view's release, not a terminal close.
     isClosed: () => terminallyClosed,
     isReady: () => session.ready,
+    noiseSuite: () => (session.ready ? 1 : null),
     // Structural member: this fake models readiness, never silence.
     isSilentFor: () => false,
     sendUnary: vi.fn(() => Promise.resolve({}) as never),

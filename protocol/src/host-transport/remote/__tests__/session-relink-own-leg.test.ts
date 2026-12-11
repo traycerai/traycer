@@ -955,6 +955,7 @@ async function readyFixture(config: FixtureConfig): Promise<Fixture> {
     showsNobodySignedIn: false,
     attachBaseUrl: ATTACH_URL,
     hostStaticPublicKey: relay.publicKey,
+    hostStaticPqPublicKey: null,
     grantProvider: grants,
     auth: hostAuth(config.revalidate, () => openBearer),
     clock: null,
@@ -1912,6 +1913,27 @@ describe("RemoteSession relink on an own-leg loss", () => {
       expect(relay.legs).toHaveLength(2);
       expect(relay.handshakes).toBe(1);
       expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("wipes the channel begun for an adoption the session closed under", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay, session } = fixture;
+      relay.expireRows = true;
+      const begin = NoiseChannel.begin.bind(NoiseChannel);
+      const begun: NoiseChannel[] = [];
+      vi.spyOn(NoiseChannel, "begin").mockImplementationOnce(async (s, k) => {
+        const channel = await begin(s, k);
+        begun.push(channel);
+        session.close();
+        return channel;
+      });
+      const wipe = vi.spyOn(NoiseChannel.prototype, "wipe");
+
+      relay.dropLeg(1006, "net");
+      await advanceUntil(() => relay.legs[1]?.closed === true, 30_000);
+      await until(() => wipe.mock.contexts.includes(begun[0]));
+
+      expect(relay.handshakes).toBe(1);
     });
   });
 

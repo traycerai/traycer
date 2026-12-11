@@ -787,6 +787,7 @@ describe("HostRuntime host-token era lifecycle", () => {
       start: vi.fn(),
       isClosed: () => false,
       isReady: () => true,
+      noiseSuite: () => 1,
       isSilentFor: () => false,
       sendUnary: vi.fn(() => Promise.reject(new Error("not exercised"))),
       forceReconnect: vi.fn(),
