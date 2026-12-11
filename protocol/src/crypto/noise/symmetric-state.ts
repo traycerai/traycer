@@ -91,7 +91,12 @@ export class SymmetricState {
    * CipherState whole, as in {@link mixKey}.
    */
   async split(): Promise<[CipherState, CipherState]> {
-    const [tempK1, tempK2] = await hkdf(this.ck, new Uint8Array(0), 2);
-    return [new CipherState(tempK1), new CipherState(tempK2)];
+    try {
+      const [tempK1, tempK2] = await hkdf(this.ck, new Uint8Array(0), 2);
+      return [new CipherState(tempK1), new CipherState(tempK2)];
+    } finally {
+      this.ck.fill(0);
+      this.cipher.wipe();
+    }
   }
 }

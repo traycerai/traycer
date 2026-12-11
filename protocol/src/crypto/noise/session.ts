@@ -73,13 +73,19 @@ export class NoiseSession {
     replayWindowSize: number,
   ): NoiseSession {
     const { send, receive } = handshake.getTransportCiphers();
-    return new NoiseSession(
-      handshake.suite,
-      send,
-      receive,
-      handshake.getHandshakeHash(),
-      replayWindowSize,
-    );
+    try {
+      return new NoiseSession(
+        handshake.suite,
+        send,
+        receive,
+        handshake.getHandshakeHash(),
+        replayWindowSize,
+      );
+    } catch (error) {
+      send.wipe();
+      receive.wipe();
+      throw error;
+    }
   }
 
   /** The next counter this session will emit (for assertions/tests). */
