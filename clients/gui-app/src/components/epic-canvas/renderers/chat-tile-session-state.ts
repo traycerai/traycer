@@ -704,6 +704,7 @@ export function chatMessageEditingForInlineEdit(input: {
   readonly fallbackToGlobalMentionRoots: boolean;
   readonly currentEpicId: string;
   readonly currentChatId: string;
+  readonly clearedCount: number | null;
   readonly onSnapshot: (
     content: JsonContent,
     selection: { from: number; to: number },
@@ -729,6 +730,7 @@ export function chatMessageEditingForInlineEdit(input: {
     fallbackToGlobalMentionRoots: input.fallbackToGlobalMentionRoots,
     currentEpicId: input.currentEpicId,
     currentChatId: input.currentChatId,
+    clearedCount: input.clearedCount,
     onSnapshot: input.onSnapshot,
     onSubmit: input.onSubmit,
     onCancel: input.onCancel,

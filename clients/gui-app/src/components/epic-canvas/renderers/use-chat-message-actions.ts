@@ -42,6 +42,10 @@ import {
   revertPromptArtifactCount,
   type RevertScope,
 } from "@/lib/chat/file-edits-below-message";
+import {
+  messagesClearedByEdit,
+  ownEditableMessageIds,
+} from "@/lib/chat/person-edit-gate";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import {
   buildSubmittedChatJSONContent,
@@ -91,6 +95,8 @@ import type {
 
 const NOOP = (): void => undefined;
 
+const NO_EDITABLE_MESSAGES: ReadonlySet<string> = new Set();
+
 function deliveringUserMessageActions(
   phase: ChatMessageDeliveryPhase | null,
 ): ChatMessageUserActions {
@@ -100,7 +106,7 @@ function deliveringUserMessageActions(
     deliveryPhase: phase,
     confirmingDelete: false,
     editing: null,
-    onEdit: NOOP,
+    onEdit: null,
     onDeleteRequest: NOOP,
     onDeleteConfirm: NOOP,
     onDeleteCancel: NOOP,
@@ -331,8 +337,6 @@ export interface ChatMessageActionsResult {
      */
     readonly artifactCount: number | null;
     readonly queuedCount: number;
-    /** The message the open edit changes, or `null` while none is open. */
-    readonly editedMessage: ChatMessageModel | null;
   };
 }
 
@@ -489,6 +493,30 @@ export function useChatMessageActions(
           }),
     [inlineEditTargetMessageId, events, messages, transcriptWindow],
   );
+  // Keyed on the target id for the same reason as the scope above.
+  const editClearedCount = useMemo(
+    () =>
+      inlineEditTargetMessageId === null
+        ? null
+        : messagesClearedByEdit({
+            messages,
+            transcriptWindow,
+            messageId: inlineEditTargetMessageId,
+          }),
+    [inlineEditTargetMessageId, messages, transcriptWindow],
+  );
+  /**
+   * The person's messages that offer Edit; see `ownEditableMessageIds`. None
+   * while no message can be changed, so a streaming turn, which replaces
+   * `messages` on every delta, does not walk them.
+   */
+  const editableMessageIds = useMemo(
+    () =>
+      canModifyMessages
+        ? ownEditableMessageIds({ messages, transcriptWindow, profile })
+        : NO_EDITABLE_MESSAGES,
+    [canModifyMessages, messages, profile, transcriptWindow],
+  );
 
   /** See `LiveInlineEdit`: the authority for what a send would carry. */
   const liveInlineEditRef = useRef<LiveInlineEdit | null>(null);
@@ -554,6 +582,7 @@ export function useChatMessageActions(
       if (message.persistentMessageId === null) return;
       if (message.structuredContent === null) return;
       const persistentMessageId = message.persistentMessageId;
+      if (!editableMessageIds.has(persistentMessageId)) return;
       if (
         activeInlineEdit !== null &&
         activeInlineEdit.targetMessageId !== persistentMessageId &&
@@ -581,7 +610,7 @@ export function useChatMessageActions(
         initialContent: content,
       });
     },
-    [activeInlineEdit, canModifyMessages, dispatchUi],
+    [activeInlineEdit, canModifyMessages, dispatchUi, editableMessageIds],
   );
 
   const updateInlineEdit = useCallback(
@@ -1145,6 +1174,7 @@ export function useChatMessageActions(
           fallbackToGlobalMentionRoots,
           currentEpicId,
           currentChatId: chatId,
+          clearedCount: editClearedCount,
           onSnapshot: updateInlineEdit,
           onSubmit: submitInlineEdit,
           onCancel: () => {
@@ -1153,7 +1183,9 @@ export function useChatMessageActions(
             dispatchUi({ type: "clearInlineEdit" });
           },
         }),
-        onEdit: () => beginInlineEdit(message),
+        onEdit: editableMessageIds.has(persistentMessageId)
+          ? () => beginInlineEdit(message)
+          : null,
         onDeleteRequest: () => {
           liveInlineEditRef.current = null;
           dispatchUi({ type: "clearInlineEdit" });
@@ -1183,7 +1215,9 @@ export function useChatMessageActions(
       chatId,
       deleteMessageSuffix,
       dispatchUi,
+      editClearedCount,
       editSettings,
+      editableMessageIds,
       fallbackToGlobalMentionRoots,
       forkAtAssistantMessage,
       isActive,
@@ -1236,7 +1270,6 @@ export function useChatMessageActions(
       onDontRevert: () => performEditSubmit(false, true),
       artifactCount: revertOnEditArtifactCount,
       queuedCount: input.queuedCount,
-      editedMessage: activeInlineEdit?.originalMessage ?? null,
     },
   };
 }

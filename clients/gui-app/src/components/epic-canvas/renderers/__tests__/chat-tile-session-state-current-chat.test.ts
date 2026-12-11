@@ -71,6 +71,7 @@ function editingFor(
     fallbackToGlobalMentionRoots: true,
     currentEpicId,
     currentChatId,
+    clearedCount: 4,
     onSnapshot: vi.fn(),
     onSubmit: vi.fn(),
     onCancel: vi.fn(),
@@ -82,6 +83,10 @@ describe("chatMessageEditingForInlineEdit current chat", () => {
     expect(editingFor(EDITING, "chat-7", "epic-1")?.currentChatId).toBe(
       "chat-7",
     );
+  });
+
+  it("passes how many messages sending clears through", () => {
+    expect(editingFor(EDITING, "chat-7", "epic-1")?.clearedCount).toBe(4);
   });
 
   it("passes the chat through alongside the task", () => {

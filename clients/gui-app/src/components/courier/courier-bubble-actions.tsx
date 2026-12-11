@@ -328,7 +328,7 @@ function CopyTextButton(props: {
   );
 }
 
-function BubbleActionButton(props: {
+export function BubbleActionButton(props: {
   readonly label: string;
   readonly size: "icon" | "icon-xs";
   readonly onClick: () => void;

@@ -68,6 +68,11 @@ export interface ChatMessageEditing {
   readonly currentEpicId: string | null;
   /** The chat the edited message is re-sent to. */
   readonly currentChatId: string | null;
+  /**
+   * How many messages after this one sending clears, or `null` while not
+   * every row below it is held.
+   */
+  readonly clearedCount: number | null;
   readonly onSnapshot: (
     content: JsonContent,
     selection: { from: number; to: number },
@@ -106,7 +111,12 @@ export interface ChatMessageUserActions {
   readonly enabled: boolean;
   readonly confirmingDelete: boolean;
   readonly editing: ChatMessageEditing | null;
-  readonly onEdit: () => void;
+  /**
+   * `null` on a message the person may not edit: another person's, one with
+   * another person's message below it, or one whose rows below are not all
+   * held (`ownEditableMessageIds`).
+   */
+  readonly onEdit: (() => void) | null;
   readonly onDeleteRequest: () => void;
   readonly onDeleteConfirm: () => void;
   readonly onDeleteCancel: () => void;
