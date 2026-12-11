@@ -60,6 +60,9 @@ import {
   isTerminalRetentionExpired,
   probeAttemptHolder,
   RECOMMENDED_ATTEMPT_STALENESS_MS,
+  TERMINAL_ATTEMPT_RETENTION_MS,
+  updateAttemptLockPath,
+  updateAttemptRecordPath,
   readHostUpdateLastAttempt,
   writeHostUpdateLastAttempt,
   type HostUpdateAttemptIdentity,
@@ -114,6 +117,7 @@ import {
   hostRemovalStatePath,
   isHostRemovedByUser,
   markHostRemovedByUser,
+  onHostRemovalStateChanged,
 } from "./host-removal-state";
 import {
   attestedInstallGenerationFromDisk,
@@ -176,6 +180,7 @@ import {
   type HostEnsureFailure,
   type HostUpdateDeferral,
   type LocalAttemptFacts,
+  type TimedHostControllerStatus,
   type LocalAttemptLiveness,
   type InstallVersionOk,
   type LifecycleAdmissionBlock,
@@ -195,6 +200,8 @@ import {
 } from "./host-controller-types";
 import {
   clearHostUpdateParkLatch,
+  HOST_UPDATE_PARK_LATCH_TTL_MS,
+  hostUpdateParkLatchPath,
   readHostUpdateParkLatch,
   standingHostUpdateParkLatch,
   writeHostUpdateParkLatch,
@@ -392,6 +399,52 @@ function localAttemptFacts(
       ? { activationInstallGeneration: installedGeneration }
       : {}),
   };
+}
+
+/**
+ * When the clock alone next changes what `readLocalAttemptFacts` answers for
+ * this record, if that instant is still ahead of `nowMs`: a terminal record
+ * stops showing once its retention runs out, and an active record with no
+ * holder turns `interrupted` once its staleness grace ends. `null` otherwise.
+ */
+function attemptFactsExpiryMs(
+  record: HostUpdateAttemptRecord,
+  holderAbsent: boolean,
+  nowMs: number,
+): number | null {
+  let expiresAtMs: number;
+  if (record.execution === "terminal") {
+    // `isTerminalRetentionExpired` is strict, so the record still shows at
+    // exactly the retention bound.
+    expiresAtMs =
+      Date.parse(record.completedAt ?? record.updatedAt) +
+      TERMINAL_ATTEMPT_RETENTION_MS +
+      1;
+  } else if (record.execution === "active" && holderAbsent) {
+    expiresAtMs =
+      Date.parse(record.updatedAt) + RECOMMENDED_ATTEMPT_STALENESS_MS;
+  } else {
+    return null;
+  }
+  return expiresAtMs > nowMs ? expiresAtMs : null;
+}
+
+/** A read of one status input, with the instant the clock alone changes it. */
+interface TimedRead<T> {
+  readonly value: T;
+  readonly expiresAtMs: number | null;
+}
+
+function earliestExpiry(
+  ...expiries: readonly (number | null)[]
+): number | null {
+  let earliest: number | null = null;
+  for (const expiresAtMs of expiries) {
+    if (expiresAtMs !== null && (earliest === null || expiresAtMs < earliest)) {
+      earliest = expiresAtMs;
+    }
+  }
+  return earliest;
 }
 
 /**
@@ -1478,13 +1531,13 @@ export class HostController {
    */
   private async readLocalAttemptFacts(
     installedGeneration: string | null,
-  ): Promise<LocalAttemptFacts | null> {
+  ): Promise<TimedRead<LocalAttemptFacts | null>> {
     // ONE clock for the whole read: the retention bound, the probe and the
     // published `livenessObservedAtMs` must describe the same instant, or the
     // renderer ages a proof against a deadline computed from a different one.
     const nowMs = Date.now();
     const read = await readUpdateAttemptRecord(this.layout.rootDir);
-    if (read.kind !== "valid") return null;
+    if (read.kind !== "valid") return { value: null, expiresAtMs: null };
     const record = read.value;
     // The renderer's host-down memorial promises "a failure stays
     // discoverable until it is superseded or ages out", and the store-open
@@ -1495,7 +1548,9 @@ export class HostController {
     // same as absent) rather than resurfacing a week-old failure as the
     // freshest available fact. The record file itself is left for the next
     // contender's prune; a facts read must not grow a write path.
-    if (isTerminalRetentionExpired(record, nowMs)) return null;
+    if (isTerminalRetentionExpired(record, nowMs)) {
+      return { value: null, expiresAtMs: null };
+    }
 
     // Parked and terminal records are not probed at all. `deriveAttemptLiveness`
     // resolves both without consulting a holder — a park is DEFINED by the
@@ -1503,7 +1558,10 @@ export class HostController {
     // `live` under any evidence. Skipping it keeps the steady state (no
     // attempt, or a terminal one) at zero probes per poll.
     if (record.execution !== "active") {
-      return localAttemptFacts(record, "unknown", null, installedGeneration);
+      return {
+        value: localAttemptFacts(record, "unknown", null, installedGeneration),
+        expiresAtMs: attemptFactsExpiryMs(record, false, nowMs),
+      };
     }
 
     const holder = await probeAttemptHolder({
@@ -1527,7 +1585,7 @@ export class HostController {
     // by identity (`attemptId + generation + sequence`), never by timestamp — a
     // reader must not be able to win, or lose, a race on a clock.
     const confirmed = await readUpdateAttemptRecord(this.layout.rootDir);
-    if (confirmed.kind !== "valid") return null;
+    if (confirmed.kind !== "valid") return { value: null, expiresAtMs: null };
     const fresh = confirmed.value;
     if (
       fresh.attemptId !== record.attemptId ||
@@ -1539,8 +1597,13 @@ export class HostController {
       // publish the FRESHER facts with an explicitly unknown liveness rather
       // than pairing mismatched evidence or looping. The next poll is
       // milliseconds away, and `unknown` can never hold the lifecycle gate.
-      if (isTerminalRetentionExpired(fresh, nowMs)) return null;
-      return localAttemptFacts(fresh, "unknown", nowMs, installedGeneration);
+      if (isTerminalRetentionExpired(fresh, nowMs)) {
+        return { value: null, expiresAtMs: null };
+      }
+      return {
+        value: localAttemptFacts(fresh, "unknown", nowMs, installedGeneration),
+        expiresAtMs: attemptFactsExpiryMs(fresh, false, nowMs),
+      };
     }
 
     const derived = deriveAttemptLiveness({
@@ -1561,10 +1624,25 @@ export class HostController {
         : derived.kind === "interrupted"
           ? "interrupted"
           : "unknown";
-    return localAttemptFacts(record, liveness, nowMs, installedGeneration);
+    return {
+      value: localAttemptFacts(record, liveness, nowMs, installedGeneration),
+      expiresAtMs: attemptFactsExpiryMs(
+        record,
+        holder.kind === "no-holder",
+        nowMs,
+      ),
+    };
   }
 
   async getStatus(): Promise<HostControllerStatus> {
+    return (await this.readTimedStatus()).status;
+  }
+
+  /**
+   * `getStatus`, plus the instant the clock alone would change it, so the
+   * status broadcast can re-read at that instant instead of polling for it.
+   */
+  async readTimedStatus(): Promise<TimedHostControllerStatus> {
     // The reads are independent and awaited together. At launch this status
     // decides the first host start while main is busy loading the window, so
     // every separate await there costs a turn behind that work.
@@ -1577,7 +1655,10 @@ export class HostController {
         // when the probe answers, so a failure recorded after it stays.
         readRunningRuntimeVersion(this.layout, this.reachabilityProbe).then(
           (version) => {
-            if (version !== null) this.lastEnsureFailure = null;
+            if (version !== null && this.lastEnsureFailure !== null) {
+              this.lastEnsureFailure = null;
+              this.notifyStatusInputsChanged();
+            }
             return version;
           },
         ),
@@ -1594,12 +1675,12 @@ export class HostController {
       installedVersion,
       staged?.version ?? null,
     );
-    const updateDeferral =
+    const updateDeferral: TimedRead<HostUpdateDeferral | null> =
       updateReady && staged !== null
         ? await this.readUpdateDeferral(staged.stageId)
-        : null;
-    return {
-      localAttempt,
+        : { value: null, expiresAtMs: null };
+    const status: HostControllerStatus = {
+      localAttempt: localAttempt.value,
       download: this.downloadStatus,
       mutation: this.mutationStatus,
       installedVersion,
@@ -1616,8 +1697,32 @@ export class HostController {
       removedByUser: removed,
       checkedAt: new Date().toISOString(),
       lastEnsureFailure: this.lastEnsureFailure,
-      updateDeferral,
+      updateDeferral: updateDeferral.value,
     };
+    return {
+      status,
+      expiresAtMs: earliestExpiry(
+        localAttempt.expiresAtMs,
+        updateDeferral.expiresAtMs,
+      ),
+    };
+  }
+
+  /**
+   * The files `getStatus` reads, plus the attempt lock its holder probe
+   * reads. A change to any of them can change the status; nothing else on
+   * disk can. `pid.json` stands for the running host the reachability read
+   * names.
+   */
+  statusInputFiles(): readonly string[] {
+    return [
+      this.layout.installRecordFile,
+      this.layout.stagedRecordFile,
+      updateAttemptRecordPath(this.layout.rootDir),
+      updateAttemptLockPath(this.layout.rootDir),
+      hostUpdateParkLatchPath(this.layout),
+      this.layout.pidMetadataFile,
+    ];
   }
 
   /**
@@ -1628,13 +1733,18 @@ export class HostController {
    */
   private async readUpdateDeferral(
     stageId: string | null,
-  ): Promise<HostUpdateDeferral | null> {
+  ): Promise<TimedRead<HostUpdateDeferral | null>> {
     const latch = standingHostUpdateParkLatch(
       await readHostUpdateParkLatch(this.layout),
       stageId === null ? null : encodeStageFingerprint(stageId),
       Date.now(),
     );
-    return latch === null ? null : parkedUpdateNotice(latch.reason);
+    return latch === null
+      ? { value: null, expiresAtMs: null }
+      : {
+          value: parkedUpdateNotice(latch.reason),
+          expiresAtMs: latch.latchedAtMs + HOST_UPDATE_PARK_LATCH_TTL_MS,
+        };
   }
 
   // ---- Mutation lane primitives -------------------------------------------
@@ -1964,6 +2074,34 @@ export class HostController {
     this.mutationStatusListeners.add(listener);
     return () => {
       this.mutationStatusListeners.delete(listener);
+    };
+  }
+
+  // Status inputs that change in this process outside the mutation lane,
+  // where no mutation push follows them: the registry's latest version, a
+  // download starting or settling, the ensure failure a reachable host
+  // clears, and the removed-by-user sentinel (process-wide, so subscribed
+  // from its own module rather than from each writer).
+  private statusInputListeners = new Set<() => void>();
+
+  private notifyStatusInputsChanged(): void {
+    for (const listener of this.statusInputListeners) {
+      try {
+        listener();
+      } catch (err) {
+        log.warn("[host-controller] status input listener threw", {
+          err: describeError(err),
+        });
+      }
+    }
+  }
+
+  onStatusInputsChanged(listener: () => void): () => void {
+    this.statusInputListeners.add(listener);
+    const offRemoval = onHostRemovalStateChanged(listener);
+    return () => {
+      this.statusInputListeners.delete(listener);
+      offRemoval();
     };
   }
 
@@ -4981,7 +5119,11 @@ export class HostController {
       }
       return;
     }
-    this.latestVersionCache = latestVersionFromSnapshot(snapshot);
+    const latestVersion = latestVersionFromSnapshot(snapshot);
+    if (latestVersion !== this.latestVersionCache) {
+      this.latestVersionCache = latestVersion;
+      this.notifyStatusInputsChanged();
+    }
     if (!snapshot.valid) {
       if (staged?.stageId !== null && staged?.stageId !== undefined) {
         this.eligibleStage = {
@@ -5199,6 +5341,7 @@ export class HostController {
       }
       const version = explicitVersion ?? this.latestVersionCache ?? "latest";
       this.downloadStatus = { version, progress: null, lastError: null };
+      this.notifyStatusInputsChanged();
       const controller = new AbortController();
       this.downloadAbortController = controller;
       try {
@@ -5285,6 +5428,7 @@ export class HostController {
         ) {
           this.downloadStatus = null;
         }
+        this.notifyStatusInputsChanged();
       }
     });
     this.downloadTail = job;

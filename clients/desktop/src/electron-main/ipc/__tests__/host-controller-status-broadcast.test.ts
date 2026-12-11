@@ -1,10 +1,14 @@
+import { createServer } from "node:http";
+import type { IncomingMessage, RequestOptions } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DesktopPublishedHostSnapshot } from "../../../ipc-contracts/host-types";
 import type { IpcHostController } from "../runner-ipc-bridge";
 import type {
   HostControllerStatus,
   LocalAttemptFacts,
   MutationLaneStatus,
   MutationProgress,
+  TimedHostControllerStatus,
 } from "../../host/host-controller-types";
 import {
   onHostControllerStatusBroadcast,
@@ -15,6 +19,140 @@ import {
 vi.mock("../../app/logger", () => ({
   log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
+
+// The change check's two inputs, stubbed at their module seams so that one
+// check settles inside the fake clock's advance: `stat` answers from `files`
+// (a path not in it is missing), and the liveness request is answered by
+// scheme. `"real"` sends the request over the network instead.
+type ProbeAnswer = "answers" | "refused" | "hangs" | "real";
+
+const statStub = vi.hoisted(() => ({
+  files: new Map<
+    string,
+    { readonly ino: number; readonly size: number; readonly mtimeMs: number }
+  >(),
+}));
+
+const probeStub = vi.hoisted(
+  (): { http: ProbeAnswer; https: ProbeAnswer; requestCount: number } => ({
+    http: "answers",
+    https: "answers",
+    requestCount: 0,
+  }),
+);
+
+function stubRequest(
+  answer: ProbeAnswer,
+  options: RequestOptions,
+  onResponse: (response: { resume(): void }) => void,
+): {
+  on(event: "timeout" | "error", listener: () => void): void;
+  end(): void;
+  destroy(): void;
+} {
+  const listeners = new Map<"timeout" | "error", () => void>();
+  return {
+    on(event, listener): void {
+      listeners.set(event, listener);
+    },
+    end(): void {
+      probeStub.requestCount += 1;
+      if (answer === "hangs") {
+        setTimeout(() => listeners.get("timeout")?.(), options.timeout);
+        return;
+      }
+      void Promise.resolve().then(() => {
+        if (answer === "refused") listeners.get("error")?.();
+        else onResponse({ resume: () => undefined });
+      });
+    },
+    destroy(): void {},
+  };
+}
+
+vi.mock("node:fs/promises", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:fs/promises")>()),
+  stat: async (path: string) => {
+    const stats = statStub.files.get(path);
+    if (stats === undefined) {
+      throw Object.assign(new Error("missing"), { code: "ENOENT" });
+    }
+    return stats;
+  },
+}));
+
+vi.mock("node:http", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:http")>();
+  return {
+    ...actual,
+    request: (
+      options: RequestOptions,
+      onResponse: (response: IncomingMessage | { resume(): void }) => void,
+    ) =>
+      probeStub.http === "real"
+        ? actual.request(options, onResponse)
+        : stubRequest(probeStub.http, options, onResponse),
+  };
+});
+
+vi.mock("node:https", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:https")>()),
+  request: (
+    options: RequestOptions,
+    onResponse: (response: { resume(): void }) => void,
+  ) => stubRequest(probeStub.https, options, onResponse),
+}));
+
+const CHANGE_CHECK_MS = 5_000;
+const INSTALL_FILE = "/status/install.json";
+const STAGED_FILE = "/status/staged.json";
+const HOST_URL = "ws://127.0.0.1:4000/rpc";
+const SECURE_HOST_URL = "wss://127.0.0.1:4000/rpc";
+
+function snapshotAt(websocketUrl: string): DesktopPublishedHostSnapshot {
+  return {
+    hostId: "host-1",
+    websocketUrl,
+    version: "1.4.0",
+    pid: 1234,
+    systemHostName: "fake-host",
+    displayName: "Fake Host",
+    availability: "available",
+  };
+}
+
+type SnapshotListener = (snapshot: DesktopPublishedHostSnapshot | null) => void;
+
+class FakeHost {
+  snapshot: DesktopPublishedHostSnapshot | null = null;
+  private readonly changeListeners = new Set<SnapshotListener>();
+  private readonly recordsListeners = new Set<() => void>();
+
+  getSnapshot(): DesktopPublishedHostSnapshot | null {
+    return this.snapshot;
+  }
+  on(_event: "change", listener: SnapshotListener): void {
+    this.changeListeners.add(listener);
+  }
+  off(_event: "change", listener: SnapshotListener): void {
+    this.changeListeners.delete(listener);
+  }
+  onLifecycleRecordsChanged(listener: () => void): () => void {
+    this.recordsListeners.add(listener);
+    return () => {
+      this.recordsListeners.delete(listener);
+    };
+  }
+  emitChange(): void {
+    for (const listener of this.changeListeners) listener(this.snapshot);
+  }
+  emitRecordsChanged(): void {
+    for (const listener of this.recordsListeners) listener();
+  }
+  subscriberCount(): number {
+    return this.changeListeners.size + this.recordsListeners.size;
+  }
+}
 
 // `localAttempt` is a second REQUIRED parameter (no optional params - see
 // CLAUDE.md's type-safety rules) so every existing call site must say
@@ -62,16 +200,21 @@ function fakeLocalAttempt(
   };
 }
 
-// The broadcaster only exercises `getStatus`, `onMutationProgress`, and
-// optionally `onMutationStatus` (`hasMutationStatus` feature-detects it at
-// runtime); every other `IpcHostController` member is stubbed to throw so
-// the fake stays honestly typed without asserting.
-// `emitProgress`/`emitMutationStatus` drive the module under test the
-// same way `HostController`'s real observers would.
+// The broadcaster only exercises `readTimedStatus`, `statusInputFiles`,
+// `onStatusInputsChanged`, `onMutationProgress`, and optionally
+// `onMutationStatus` (`hasMutationStatus` feature-detects it at runtime);
+// every other `IpcHostController` member is stubbed to throw so the fake stays
+// honestly typed without asserting. `emitProgress`/`emitMutationStatus`/
+// `emitStatusInputsChanged` drive the module under test the same way
+// `HostController`'s real observers would.
 type FakeHostController = IpcHostController & {
   status: HostControllerStatus;
   getStatusError: Error | null;
-  getStatusCallCount(): number;
+  /** The deadline each read names; `null` unless a test sets one. */
+  expiresAtMs: number | null;
+  files: readonly string[];
+  readCount(): number;
+  emitStatusInputsChanged(): void;
   emitProgress(): void;
   emitMutationStatus(status: MutationLaneStatus | null): void;
 };
@@ -85,18 +228,34 @@ function fakeHostController(withMutationStatus: boolean): FakeHostController {
   const mutationStatusListeners = new Set<
     (status: MutationLaneStatus | null) => void
   >();
+  const statusInputListeners = new Set<() => void>();
   let statusReads = 0;
   const base: FakeHostController = {
     lifecycleAdmissionBlock: null,
     status: fakeStatus(null, null),
     getStatusError: null,
-    getStatusCallCount(): number {
+    expiresAtMs: null,
+    files: [],
+    readCount(): number {
       return statusReads;
     },
     async getStatus(): Promise<HostControllerStatus> {
+      return (await base.readTimedStatus()).status;
+    },
+    async readTimedStatus() {
       statusReads += 1;
       if (base.getStatusError !== null) throw base.getStatusError;
-      return base.status;
+      return { status: base.status, expiresAtMs: base.expiresAtMs };
+    },
+    statusInputFiles: () => base.files,
+    onStatusInputsChanged(listener: () => void): () => void {
+      statusInputListeners.add(listener);
+      return () => {
+        statusInputListeners.delete(listener);
+      };
+    },
+    emitStatusInputsChanged(): void {
+      for (const listener of statusInputListeners) listener();
     },
     convergeReady: notUsedByBroadcaster,
     stageLatest: notUsedByBroadcaster,
@@ -160,11 +319,14 @@ function fakeHostController(withMutationStatus: boolean): FakeHostController {
 function fakeBridge(
   hostController: IpcHostController,
 ): HostControllerStatusBroadcastBridge & {
+  readonly host: FakeHost;
   readonly fanOutCalls: Array<readonly [string, unknown]>;
 } {
   const fanOutCalls: Array<readonly [string, unknown]> = [];
+  const host = new FakeHost();
   return {
-    options: { hostController },
+    host,
+    options: { hostController, host },
     disposeFns: [],
     fanOut(channel: string, payload: unknown): void {
       fanOutCalls.push([channel, payload]);
@@ -177,9 +339,38 @@ function dispose(bridge: { readonly disposeFns: Array<() => void> }): void {
   for (const fn of bridge.disposeFns) fn();
 }
 
+function nextPublication(
+  bridge: HostControllerStatusBroadcastBridge,
+): Promise<HostControllerStatus> {
+  return new Promise((resolve) => {
+    const unsubscribe = onHostControllerStatusBroadcast(bridge, (status) => {
+      unsubscribe();
+      resolve(status);
+    });
+  });
+}
+
+function resetCheckStubs(): void {
+  statStub.files.clear();
+  probeStub.http = "answers";
+  probeStub.https = "answers";
+  probeStub.requestCount = 0;
+}
+
+// Lands the clock 2s (the liveness timeout) after a check, so each following
+// `runCheck` runs exactly one check and settles it, however it is answered.
+async function runFirstCheck(): Promise<void> {
+  await vi.advanceTimersByTimeAsync(CHANGE_CHECK_MS + 2_000);
+}
+
+async function runCheck(): Promise<void> {
+  await vi.advanceTimersByTimeAsync(CHANGE_CHECK_MS);
+}
+
 describe("registerHostControllerStatusBroadcast", () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    resetCheckStubs();
   });
 
   afterEach(() => {
@@ -266,8 +457,8 @@ describe("registerHostControllerStatusBroadcast", () => {
     expect(bridge.fanOutCalls).toHaveLength(1);
   });
 
-  // A host install streams progress far faster than `getStatus()` (three JSON
-  // reads plus a reachability probe) can resolve. Letting one read start per
+  // A host install streams progress far faster than `getStatus()` (the status
+  // files plus a reachability probe) can resolve. Letting one read start per
   // tick piled thousands of concurrent fs operations onto libuv's threadpool
   // and stalled the main process, so a burst must collapse to a bounded
   // number of reads. Publishing the newest status is a property of that
@@ -276,10 +467,17 @@ describe("registerHostControllerStatusBroadcast", () => {
     const progressListeners = new Set<() => void>();
     const resolvers: Array<(status: HostControllerStatus) => void> = [];
     const hostController = {
-      getStatus: () =>
+      readTimedStatus: () =>
         new Promise<HostControllerStatus>((resolve) => {
           resolvers.push(resolve);
-        }),
+        }).then((status): TimedHostControllerStatus => ({
+          status,
+          expiresAtMs: null,
+        })),
+      statusInputFiles: (): readonly string[] => [],
+      onStatusInputsChanged:
+        (_listener: () => void): (() => void) =>
+        () => {},
       onMutationProgress(listener: () => void): () => void {
         progressListeners.add(listener);
         return () => progressListeners.delete(listener);
@@ -316,7 +514,7 @@ describe("registerHostControllerStatusBroadcast", () => {
 
   // The tick queued behind a failed read may carry the mutation's terminal
   // status. Dropping it would leave the renderer showing the operation as
-  // active (controls disabled) until the idle interval fires, so the drain
+  // active (controls disabled) until the next change signal, so the drain
   // loop must survive a failed read and still run the trailing re-read.
   it("services the queued re-read after a failed in-flight read", async () => {
     const progressListeners = new Set<() => void>();
@@ -325,10 +523,17 @@ describe("registerHostControllerStatusBroadcast", () => {
       reject: (err: Error) => void;
     }> = [];
     const hostController = {
-      getStatus: () =>
+      readTimedStatus: () =>
         new Promise<HostControllerStatus>((resolve, reject) => {
           reads.push({ resolve, reject });
-        }),
+        }).then((status): TimedHostControllerStatus => ({
+          status,
+          expiresAtMs: null,
+        })),
+      statusInputFiles: (): readonly string[] => [],
+      onStatusInputsChanged:
+        (_listener: () => void): (() => void) =>
+        () => {},
       onMutationProgress(listener: () => void): () => void {
         progressListeners.add(listener);
         return () => progressListeners.delete(listener);
@@ -401,14 +606,27 @@ describe("registerHostControllerStatusBroadcast", () => {
     expect(secondListenerCalls).toHaveLength(1);
   });
 
-  it("falls back to the idle poll floor when nothing else triggers a tick", async () => {
+  it("publishes on the first change check, then reads and fans out nothing while the files and the host's answer stay the same", async () => {
     const hostController = fakeHostController(false);
+    hostController.files = [INSTALL_FILE, STAGED_FILE];
+    statStub.files.set(INSTALL_FILE, { ino: 1, size: 10, mtimeMs: 100 });
     const bridge = fakeBridge(hostController);
+    bridge.host.snapshot = snapshotAt(HOST_URL);
     registerHostControllerStatusBroadcast(bridge);
 
-    await vi.advanceTimersByTimeAsync(5_000);
+    await runFirstCheck();
+    expect(hostController.readCount()).toBe(1);
+    expect(bridge.fanOutCalls).toHaveLength(1);
 
-    expect(bridge.fanOutCalls.length).toBeGreaterThanOrEqual(1);
+    await runCheck();
+    await runCheck();
+    await runCheck();
+
+    // The checks ran, and none of them found a reason to read.
+    expect(probeStub.requestCount).toBe(4);
+    expect(hostController.readCount()).toBe(1);
+    expect(bridge.fanOutCalls).toHaveLength(1);
+    dispose(bridge);
   });
 
   it("starts active polling while a download is in flight and stops once it clears", async () => {
@@ -428,9 +646,9 @@ describe("registerHostControllerStatusBroadcast", () => {
     await vi.advanceTimersByTimeAsync(0);
     const afterFirstTick = bridge.fanOutCalls.length;
 
-    // Active-download cadence (750ms) is tighter than the idle floor (5s) -
+    // Active-download cadence (750ms) is tighter than the change check (5s) -
     // advancing by ~2.5 active intervals should produce multiple more ticks
-    // without waiting anywhere near the idle floor.
+    // without reaching a change check.
     await vi.advanceTimersByTimeAsync(1_900);
     expect(bridge.fanOutCalls.length).toBeGreaterThan(afterFirstTick + 1);
 
@@ -441,17 +659,18 @@ describe("registerHostControllerStatusBroadcast", () => {
 
     // One more tick lands (the emitProgress that cleared `download`), then
     // active polling must have stopped - advancing well past its old cadence
-    // produces no further ticks until the idle floor.
+    // produces no further ticks.
     const afterClearTick = bridge.fanOutCalls.length;
     expect(afterClearTick).toBeGreaterThan(afterDownloadCleared);
     await vi.advanceTimersByTimeAsync(1_900);
     expect(bridge.fanOutCalls.length).toBe(afterClearTick);
   });
 
-  it("uses the idle poll floor after a terminal download error", async () => {
+  it("does not re-read on any timer after a terminal download error", async () => {
     const hostController = fakeHostController(false);
     const bridge = fakeBridge(hostController);
     registerHostControllerStatusBroadcast(bridge);
+    await runFirstCheck();
     hostController.status = fakeStatus(
       {
         version: "1.5.0",
@@ -463,13 +682,13 @@ describe("registerHostControllerStatusBroadcast", () => {
 
     hostController.emitProgress();
     await vi.advanceTimersByTimeAsync(0);
-    const afterError = bridge.fanOutCalls.length;
-    await vi.advanceTimersByTimeAsync(1_900);
+    const afterError = hostController.readCount();
+    await vi.advanceTimersByTimeAsync(20_000);
 
-    expect(bridge.fanOutCalls).toHaveLength(afterError);
+    expect(hostController.readCount()).toBe(afterError);
   });
 
-  it("disposing stops both timers and the extra-listener registration", async () => {
+  it("disposing clears every timer and subscription and the extra-listener registration", async () => {
     const hostController = fakeHostController(false);
     const bridge = fakeBridge(hostController);
     registerHostControllerStatusBroadcast(bridge);
@@ -477,13 +696,26 @@ describe("registerHostControllerStatusBroadcast", () => {
     onHostControllerStatusBroadcast(bridge, (status) => {
       received.push(status);
     });
+    // Arms all three timers: the change check, the 750ms cadence and the
+    // deadline.
+    hostController.status = fakeStatus(
+      { version: "1.5.0", progress: null, lastError: null },
+      null,
+    );
+    hostController.expiresAtMs = Date.now() + 60_000;
+    hostController.emitProgress();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(3);
 
     dispose(bridge);
-    hostController.emitProgress();
-    await vi.advanceTimersByTimeAsync(10_000);
 
-    expect(bridge.fanOutCalls).toHaveLength(0);
-    expect(received).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(bridge.host.subscriberCount()).toBe(0);
+    hostController.emitProgress();
+    hostController.emitStatusInputsChanged();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(hostController.readCount()).toBe(1);
+    expect(received).toHaveLength(1);
   });
 
   it("warns and does not throw or broadcast when getStatus rejects", async () => {
@@ -498,7 +730,7 @@ describe("registerHostControllerStatusBroadcast", () => {
     expect(bridge.fanOutCalls).toHaveLength(0);
   });
 
-  it("falls back to the idle cadence when getStatus keeps failing during active polling", async () => {
+  it("drops the 750ms cadence when getStatus keeps failing during active polling", async () => {
     const hostController = fakeHostController(false);
     const bridge = fakeBridge(hostController);
     registerHostControllerStatusBroadcast(bridge);
@@ -519,13 +751,308 @@ describe("registerHostControllerStatusBroadcast", () => {
     // cadence rather than keep hammering an unhealthy controller.
     hostController.getStatusError = new Error("controller unreachable");
     await vi.advanceTimersByTimeAsync(750);
-    const readsAfterFailure = hostController.getStatusCallCount();
+    const readsAfterFailure = hostController.readCount();
 
-    // Still short of the 5s idle floor: an intact active timer would have
+    // Still short of the first change check: an intact active timer would have
     // produced several more reads here.
     await vi.advanceTimersByTimeAsync(3_000);
-    expect(hostController.getStatusCallCount()).toBe(readsAfterFailure);
+    expect(hostController.readCount()).toBe(readsAfterFailure);
   });
+});
+
+describe("registerHostControllerStatusBroadcast: change check", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    resetCheckStubs();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each([
+    {
+      change: "a status file's size changes",
+      apply: () =>
+        statStub.files.set(INSTALL_FILE, { ino: 1, size: 11, mtimeMs: 100 }),
+    },
+    {
+      change: "a status file's mtime changes",
+      apply: () =>
+        statStub.files.set(INSTALL_FILE, { ino: 1, size: 10, mtimeMs: 101 }),
+    },
+    {
+      change: "a status file's inode changes",
+      apply: () =>
+        statStub.files.set(INSTALL_FILE, { ino: 2, size: 10, mtimeMs: 100 }),
+    },
+    {
+      change: "a missing status file is created",
+      apply: () =>
+        statStub.files.set(STAGED_FILE, { ino: 3, size: 5, mtimeMs: 100 }),
+    },
+    {
+      change: "a status file is removed",
+      apply: () => statStub.files.delete(INSTALL_FILE),
+    },
+  ])("re-reads once when $change", async ({ apply }) => {
+    const hostController = fakeHostController(false);
+    hostController.files = [INSTALL_FILE, STAGED_FILE];
+    statStub.files.set(INSTALL_FILE, { ino: 1, size: 10, mtimeMs: 100 });
+    const bridge = fakeBridge(hostController);
+    registerHostControllerStatusBroadcast(bridge);
+    await runFirstCheck();
+    await runCheck();
+    expect(hostController.readCount()).toBe(1);
+
+    apply();
+    await runCheck();
+    expect(hostController.readCount()).toBe(2);
+    expect(bridge.fanOutCalls).toHaveLength(2);
+
+    await runCheck();
+    expect(hostController.readCount()).toBe(2);
+    dispose(bridge);
+  });
+
+  it.each([
+    {
+      flip: "refuses the connection",
+      url: HOST_URL,
+      before: (): void => {},
+      after: (): void => {
+        probeStub.http = "refused";
+      },
+    },
+    {
+      flip: "stops responding within the timeout",
+      url: HOST_URL,
+      before: (): void => {},
+      after: (): void => {
+        probeStub.http = "hangs";
+      },
+    },
+    {
+      flip: "answers again",
+      url: HOST_URL,
+      before: (): void => {
+        probeStub.http = "refused";
+      },
+      after: (): void => {
+        probeStub.http = "answers";
+      },
+    },
+    // A `wss` host is asked over TLS: the plain transport stays refused here,
+    // so only the TLS answer can move.
+    {
+      flip: "stops answering over TLS",
+      url: SECURE_HOST_URL,
+      before: (): void => {
+        probeStub.http = "refused";
+      },
+      after: (): void => {
+        probeStub.https = "refused";
+      },
+    },
+  ])(
+    "re-reads once when the published host $flip, with no file changed",
+    async ({ url, before, after }) => {
+      const hostController = fakeHostController(false);
+      const bridge = fakeBridge(hostController);
+      bridge.host.snapshot = snapshotAt(url);
+      before();
+      registerHostControllerStatusBroadcast(bridge);
+      await runFirstCheck();
+      await runCheck();
+      expect(hostController.readCount()).toBe(1);
+
+      after();
+      await runCheck();
+      expect(hostController.readCount()).toBe(2);
+
+      await runCheck();
+      expect(hostController.readCount()).toBe(2);
+      dispose(bridge);
+    },
+  );
+
+  // The snapshot is replaced without a `change` event, so only the check can
+  // see it.
+  it.each([
+    {
+      flip: "the published host goes away",
+      before: snapshotAt(HOST_URL),
+      after: null,
+    },
+    { flip: "a host is published", before: null, after: snapshotAt(HOST_URL) },
+  ])("re-reads once when $flip", async ({ before, after }) => {
+    const hostController = fakeHostController(false);
+    const bridge = fakeBridge(hostController);
+    bridge.host.snapshot = before;
+    registerHostControllerStatusBroadcast(bridge);
+    await runFirstCheck();
+    await runCheck();
+    expect(hostController.readCount()).toBe(1);
+
+    bridge.host.snapshot = after;
+    await runCheck();
+    expect(hostController.readCount()).toBe(2);
+
+    await runCheck();
+    expect(hostController.readCount()).toBe(2);
+    dispose(bridge);
+  });
+
+  it("counts a 404 from the published host's origin as an answer, and a closed server as silence", async () => {
+    const requests: string[] = [];
+    const server = createServer((request, response) => {
+      requests.push(`${request.method} ${request.url}`);
+      response.writeHead(404).end("Not Found");
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    if (address === null || typeof address === "string") {
+      throw new Error("expected a TCP address");
+    }
+    probeStub.http = "real";
+    const bridge = fakeBridge(fakeHostController(false));
+    bridge.host.snapshot = snapshotAt(`ws://127.0.0.1:${address.port}/rpc`);
+    registerHostControllerStatusBroadcast(bridge);
+    try {
+      const first = nextPublication(bridge);
+      await vi.advanceTimersByTimeAsync(CHANGE_CHECK_MS);
+      await first;
+      expect(requests).toEqual(["HEAD /desktop-status-liveness"]);
+
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      });
+      // Publishes only if the 404 counted as an answer: silence followed by
+      // silence is no change.
+      const second = nextPublication(bridge);
+      await vi.advanceTimersByTimeAsync(CHANGE_CHECK_MS);
+      await second;
+      expect(bridge.fanOutCalls).toHaveLength(2);
+    } finally {
+      dispose(bridge);
+      server.close();
+    }
+  });
+
+  it("re-reads on the next check after a failed read, with nothing changed", async () => {
+    const hostController = fakeHostController(false);
+    const bridge = fakeBridge(hostController);
+    registerHostControllerStatusBroadcast(bridge);
+    await runFirstCheck();
+
+    hostController.getStatusError = new Error("controller unreachable");
+    hostController.emitProgress();
+    await vi.advanceTimersByTimeAsync(0);
+    hostController.getStatusError = null;
+    expect(bridge.fanOutCalls).toHaveLength(1);
+
+    await runCheck();
+    expect(bridge.fanOutCalls).toHaveLength(2);
+
+    await runCheck();
+    expect(bridge.fanOutCalls).toHaveLength(2);
+    dispose(bridge);
+  });
+});
+
+describe("registerHostControllerStatusBroadcast: immediate triggers and the deadline", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    resetCheckStubs();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each([
+    {
+      trigger: "the published host snapshot changes",
+      fire: (host: FakeHost, _controller: FakeHostController) =>
+        host.emitChange(),
+    },
+    {
+      trigger: "the lifecycle's watcher reports a record edge",
+      fire: (host: FakeHost, _controller: FakeHostController) =>
+        host.emitRecordsChanged(),
+    },
+    {
+      trigger: "an in-process status input changes",
+      fire: (_host: FakeHost, controller: FakeHostController) =>
+        controller.emitStatusInputsChanged(),
+    },
+  ])("re-reads at once when $trigger", async ({ fire }) => {
+    const hostController = fakeHostController(false);
+    const bridge = fakeBridge(hostController);
+    registerHostControllerStatusBroadcast(bridge);
+
+    fire(bridge.host, hostController);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(hostController.readCount()).toBe(1);
+    expect(bridge.fanOutCalls).toHaveLength(1);
+    dispose(bridge);
+  });
+
+  it("re-reads at the instant the last read named", async () => {
+    const hostController = fakeHostController(false);
+    const bridge = fakeBridge(hostController);
+    registerHostControllerStatusBroadcast(bridge);
+    await runFirstCheck();
+    hostController.expiresAtMs = Date.now() + 12_000;
+    hostController.emitProgress();
+    await vi.advanceTimersByTimeAsync(0);
+    hostController.expiresAtMs = null;
+    const named = hostController.readCount();
+
+    // Unchanged checks run in between and read nothing.
+    await vi.advanceTimersByTimeAsync(11_999);
+    expect(hostController.readCount()).toBe(named);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(hostController.readCount()).toBe(named + 1);
+
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(hostController.readCount()).toBe(named + 1);
+    dispose(bridge);
+  });
+
+  it.each([
+    { next: "a later deadline", laterMs: 20_000, readsAtLater: 1 },
+    { next: "no deadline", laterMs: null, readsAtLater: 0 },
+  ])(
+    "drops a superseded deadline when a later read names $next",
+    async ({ laterMs, readsAtLater }) => {
+      const hostController = fakeHostController(false);
+      const bridge = fakeBridge(hostController);
+      registerHostControllerStatusBroadcast(bridge);
+      await runFirstCheck();
+      const startedAt = Date.now();
+      hostController.expiresAtMs = startedAt + 8_000;
+      hostController.emitProgress();
+      await vi.advanceTimersByTimeAsync(0);
+
+      hostController.expiresAtMs =
+        laterMs === null ? null : startedAt + laterMs;
+      hostController.emitProgress();
+      await vi.advanceTimersByTimeAsync(0);
+      hostController.expiresAtMs = null;
+      const superseded = hostController.readCount();
+
+      await vi.advanceTimersByTimeAsync(19_999);
+      expect(hostController.readCount()).toBe(superseded);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(hostController.readCount()).toBe(superseded + readsAtLater);
+      dispose(bridge);
+    },
+  );
 });
 
 // D13: `localAttempt.liveness === "live"` is the fast poll's second trigger,
@@ -533,10 +1060,11 @@ describe("registerHostControllerStatusBroadcast", () => {
 // `host.status` answers and this poll is the renderer's only source of
 // phase movement. Ablation (c) - keying the fast poll on the download leg
 // only - reddens `B1` below: a `live` record with `download: null` would
-// never leave the idle floor.
+// be read no faster than the change check.
 describe("registerHostControllerStatusBroadcast: liveness-keyed fast poll (D13)", () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    resetCheckStubs();
   });
 
   afterEach(() => {
@@ -563,18 +1091,19 @@ describe("registerHostControllerStatusBroadcast: liveness-keyed fast poll (D13)"
     const afterFirstTick = bridge.fanOutCalls.length;
 
     // Same shape as the download-lane cadence assertion above: ~2.5 active
-    // intervals must produce more than one extra tick well inside the 5s
-    // idle floor.
+    // intervals must produce more than one extra tick well before the first
+    // change check.
     await vi.advanceTimersByTimeAsync(1_900);
     expect(bridge.fanOutCalls.length).toBeGreaterThan(afterFirstTick + 1);
   });
 
-  // B2: a parked record is never `live` (D13: parked is not probed), so it
-  // must never leave the idle floor.
-  it("stays at the idle floor for a parked local attempt", async () => {
+  // B2: a parked record is never `live` (D13: parked is not probed), so no
+  // timer re-reads it.
+  it("neither polls nor re-reads on unchanged checks for a parked local attempt", async () => {
     const hostController = fakeHostController(false);
     const bridge = fakeBridge(hostController);
     registerHostControllerStatusBroadcast(bridge);
+    await runFirstCheck();
 
     hostController.status = fakeStatus(
       null,
@@ -588,30 +1117,27 @@ describe("registerHostControllerStatusBroadcast: liveness-keyed fast poll (D13)"
     );
     hostController.emitProgress();
     await vi.advanceTimersByTimeAsync(0);
-    const afterFirstTick = bridge.fanOutCalls.length;
+    const afterParkTick = hostController.readCount();
 
-    // Well short of the 5s idle floor: an engaged active timer would have
-    // produced further ticks here.
-    await vi.advanceTimersByTimeAsync(1_900);
-    expect(bridge.fanOutCalls.length).toBe(afterFirstTick);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(hostController.readCount()).toBe(afterParkTick);
   });
 
   // B3: liveness alone is not progress. A held lock whose record never
-  // advances must fall back to the idle floor once the 60s advance window
-  // elapses, or a wedged executor would be polled at 750ms forever.
-  it("drops from 750ms to the idle floor once the attempt stops advancing for 60s", async () => {
+  // advances must leave the 750ms cadence once the 60s advance window
+  // elapses, or a wedged executor would be polled at 750ms forever. The
+  // renderer still trusts a live proof only briefly, and a crashed holder
+  // changes no file, so every change check keeps re-reading while the last
+  // publication read `live`.
+  it("drops from 750ms after 60s without progress, and re-reads on every unchanged check until a publication is not live", async () => {
     const hostController = fakeHostController(false);
     const bridge = fakeBridge(hostController);
     registerHostControllerStatusBroadcast(bridge);
 
+    const attempt = { attemptId: "a1", generation: 1, sequence: 1 };
     hostController.status = fakeStatus(
       null,
-      fakeLocalAttempt({
-        attemptId: "a1",
-        generation: 1,
-        sequence: 1,
-        liveness: "live",
-      }),
+      fakeLocalAttempt({ ...attempt, liveness: "live" }),
     );
     hostController.emitProgress();
     await vi.advanceTimersByTimeAsync(0);
@@ -620,12 +1146,25 @@ describe("registerHostControllerStatusBroadcast: liveness-keyed fast poll (D13)"
     // advance window - the active timer keeps re-publishing the identical
     // identity until the window's own elapsed check drops it.
     await vi.advanceTimersByTimeAsync(60_000);
-    const afterWindowExpired = bridge.fanOutCalls.length;
+    const afterWindowExpired = hostController.readCount();
 
-    // Well inside the 5s idle floor: if the active timer were still armed,
-    // this would produce several more ticks.
-    await vi.advanceTimersByTimeAsync(1_900);
-    expect(bridge.fanOutCalls.length).toBe(afterWindowExpired);
+    await vi.advanceTimersByTimeAsync(3 * CHANGE_CHECK_MS);
+    expect(hostController.readCount()).toBe(afterWindowExpired + 3);
+
+    // The holder is gone: the next check publishes it, and the ones after it
+    // have nothing left to re-read for.
+    hostController.status = fakeStatus(
+      null,
+      fakeLocalAttempt({ ...attempt, liveness: "interrupted" }),
+    );
+    await runCheck();
+    expect(bridge.fanOutCalls.at(-1)).toEqual([
+      "runnerHost:event:host:controllerStatusChange",
+      hostController.status,
+    ]);
+    const afterNotLive = hostController.readCount();
+    await vi.advanceTimersByTimeAsync(3 * CHANGE_CHECK_MS);
+    expect(hostController.readCount()).toBe(afterNotLive);
   });
 
   // B4: an advance (`sequence` moving forward) re-arms the fast cadence even

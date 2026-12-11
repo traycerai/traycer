@@ -13,7 +13,11 @@ import { sandboxHome } from "../../__tests__/sandbox-home";
 import type { IpcHostController } from "../runner-ipc-bridge";
 import type { HostControllerStatus } from "../../host/host-controller-types";
 import { DEV_DESKTOP_SLOT_ENV } from "../../host/dev-desktop-slot";
-import { registerHostControllerStatusBroadcast } from "../host-controller-status-broadcast";
+import {
+  onHostControllerStatusBroadcast,
+  registerHostControllerStatusBroadcast,
+  type HostControllerStatusBroadcastBridge,
+} from "../host-controller-status-broadcast";
 import { RunnerHostEvent } from "../../../ipc-contracts/ipc-channels";
 
 // `refreshRegistryUpdateState` is the launch-time host registry
@@ -257,6 +261,11 @@ function fakeHostController(updateReady: boolean): IpcHostController & {
         checkedAt: new Date().toISOString(),
       };
     },
+    async readTimedStatus() {
+      return { status: await this.getStatus(), expiresAtMs: null };
+    },
+    statusInputFiles: () => [],
+    onStatusInputsChanged: () => () => undefined,
     async stageLatest(): Promise<void> {
       stageLatestCalls.push(1);
     },
@@ -398,7 +407,7 @@ describe("refreshRegistryUpdateState - launch-time probe", () => {
     expect(state.latestVersion).toBe("1.4.3");
   });
 
-  it("P6: republishes updateReady false to true after the background stage lands", async () => {
+  it("P6: republishes updateReady false to true once the background stage writes its record", async () => {
     vi.useFakeTimers();
     const probeSpy = vi
       .fn()
@@ -408,33 +417,63 @@ describe("refreshRegistryUpdateState - launch-time probe", () => {
       streamTraycerCliJson: vi.fn(),
       TraycerCliError: class extends Error {},
     }));
+    const stagedRecordFile = join(workHome, "staged.json");
     const controller = fakeHostController(false);
+    controller.statusInputFiles = () => [stagedRecordFile];
     controller.stageLatest = async (): Promise<void> => {
       controller.setUpdateReady(true);
+      writeFileSync(stagedRecordFile, "{}", "utf8");
     };
-    const fanOutCalls: Array<readonly [string, HostControllerStatus]> = [];
-    const bridge = {
-      options: { hostController: controller },
-      disposeFns: [] as Array<() => void>,
-      fanOut(channel: string, payload: HostControllerStatus): void {
+    const fanOutCalls: Array<readonly [string, unknown]> = [];
+    const bridge: HostControllerStatusBroadcastBridge = {
+      options: {
+        hostController: controller,
+        host: {
+          getSnapshot: () => null,
+          on: () => undefined,
+          off: () => undefined,
+          onLifecycleRecordsChanged: () => () => undefined,
+        },
+      },
+      disposeFns: [],
+      fanOut(channel: string, payload: unknown): void {
         fanOutCalls.push([channel, payload]);
       },
     };
-    registerHostControllerStatusBroadcast(bridge as never);
+    registerHostControllerStatusBroadcast(bridge);
+    // The change check `stat`s a real file, so each publication is awaited.
+    const nextPublication = (): Promise<void> =>
+      new Promise((resolve) => {
+        const unsubscribe = onHostControllerStatusBroadcast(bridge, () => {
+          unsubscribe();
+          resolve();
+        });
+      });
     const { refreshRegistryUpdateState } =
       await import("../host-management-ipc");
 
+    // The first check publishes the status as it stood before the stage.
+    const baseline = nextPublication();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await baseline;
     const beforeStage = await refreshRegistryUpdateState(controller, {
       force: true,
       maxAgeMs: null,
     });
-    await Promise.resolve();
+    const afterStage = nextPublication();
     await vi.advanceTimersByTimeAsync(5_000);
+    await afterStage;
 
     expect(beforeStage.updateAvailable).toBe(false);
-    expect(fanOutCalls).toContainEqual([
-      RunnerHostEvent.hostControllerStatusChange,
-      expect.objectContaining({ updateReady: true }),
+    expect(fanOutCalls).toEqual([
+      [
+        RunnerHostEvent.hostControllerStatusChange,
+        expect.objectContaining({ updateReady: false }),
+      ],
+      [
+        RunnerHostEvent.hostControllerStatusChange,
+        expect.objectContaining({ updateReady: true }),
+      ],
     ]);
     for (const dispose of bridge.disposeFns) dispose();
     vi.useRealTimers();

@@ -532,6 +532,7 @@ import { acquireDesktopCliLock } from "../desktop-cli-lock";
 import { __setBusyWaitObserverForTest } from "@traycer-clients/shared/host-lock/cross-process-lock";
 import {
   __resetHostRemovalStateForTest,
+  clearHostRemovedByUser,
   hostRemovalStatePath,
   isHostRemovedByUser,
   markHostRemovedByUser,
@@ -569,6 +570,8 @@ import {
   readHostDownloadFailure,
   readHostUpdateLastAttempt,
   writeHostUpdateLastAttempt,
+  RECOMMENDED_ATTEMPT_STALENESS_MS,
+  TERMINAL_ATTEMPT_RETENTION_MS,
 } from "@traycer-clients/shared/host-update";
 
 const ORIGINAL_HOME = process.env.HOME;
@@ -2998,6 +3001,7 @@ describe("canonical status: activation-state derivation", () => {
 describe("canonical status: localAttempt retention (Ticket 07 §5.2.7)", () => {
   function writeTerminalAttemptRecord(overrides: {
     readonly updatedAt: string;
+    readonly completedAt: string | null;
   }): void {
     const layout = getHostFsLayout("production");
     mkdirSync(layout.rootDir, { recursive: true });
@@ -3016,7 +3020,7 @@ describe("canonical status: localAttempt retention (Ticket 07 §5.2.7)", () => {
         progress: null,
         startedAt: "2026-01-01T00:00:00.000Z",
         updatedAt: overrides.updatedAt,
-        completedAt: null,
+        completedAt: overrides.completedAt,
         error: null,
       }),
     );
@@ -3031,7 +3035,10 @@ describe("canonical status: localAttempt retention (Ticket 07 §5.2.7)", () => {
     const eightDaysAgo = new Date(
       Date.now() - 8 * 24 * 60 * 60 * 1000,
     ).toISOString();
-    writeTerminalAttemptRecord({ updatedAt: eightDaysAgo });
+    writeTerminalAttemptRecord({
+      updatedAt: eightDaysAgo,
+      completedAt: null,
+    });
 
     const status = await newController("production").getStatus();
 
@@ -3045,7 +3052,7 @@ describe("canonical status: localAttempt retention (Ticket 07 §5.2.7)", () => {
     });
     removePidMetadata("production");
     const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
-    writeTerminalAttemptRecord({ updatedAt: oneHourAgo });
+    writeTerminalAttemptRecord({ updatedAt: oneHourAgo, completedAt: null });
 
     const status = await newController("production").getStatus();
 
@@ -3067,6 +3074,102 @@ describe("canonical status: localAttempt retention (Ticket 07 §5.2.7)", () => {
       livenessObservedAtMs: null,
     });
   });
+
+  const HOUR_MS = 60 * 60 * 1000;
+
+  function isoAgo(ageMs: number): string {
+    return new Date(Date.now() - ageMs).toISOString();
+  }
+
+  /** An installed 1.7.0 with a 1.8.0 stage whose apply is latched parked. */
+  async function writeParkedStage(latchedAtMs: number): Promise<void> {
+    writeStagedRecord("production", "1.8.0", "1.8.0");
+    await writeHostUpdateParkLatch(getHostFsLayout("production"), {
+      stageFingerprint: encodeStageFingerprint("stage-1.8.0"),
+      reason: "disabled",
+      latchedAtMs,
+    });
+  }
+
+  it.each([
+    { stamp: "completedAt", completedAgeMs: 2 * HOUR_MS },
+    { stamp: "updatedAt when it never completed", completedAgeMs: null },
+  ])(
+    "names the first instant past a terminal record's retention, counted from $stamp",
+    async ({ completedAgeMs }) => {
+      const updatedAt = isoAgo(HOUR_MS);
+      const completedAt =
+        completedAgeMs === null ? null : isoAgo(completedAgeMs);
+      writeTerminalAttemptRecord({ updatedAt, completedAt });
+
+      const read = await newController("production").readTimedStatus();
+
+      const countedFrom = Date.parse(completedAt ?? updatedAt);
+      expect(read.expiresAtMs).toBe(
+        countedFrom + TERMINAL_ATTEMPT_RETENTION_MS + 1,
+      );
+    },
+  );
+
+  it("names no instant for a terminal record already past its retention", async () => {
+    writeTerminalAttemptRecord({
+      updatedAt: isoAgo(TERMINAL_ATTEMPT_RETENTION_MS + HOUR_MS),
+      completedAt: null,
+    });
+
+    const read = await newController("production").readTimedStatus();
+
+    expect(read.expiresAtMs).toBeNull();
+  });
+
+  it("names the park latch's TTL end for a parked stage", async () => {
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    const latchedAtMs = Date.now() - HOUR_MS;
+    await writeParkedStage(latchedAtMs);
+
+    const read = await newController("production").readTimedStatus();
+
+    expect(read.status.updateDeferral).not.toBeNull();
+    expect(read.expiresAtMs).toBe(latchedAtMs + HOST_UPDATE_PARK_LATCH_TTL_MS);
+  });
+
+  it.each([
+    {
+      first: "the terminal record",
+      recordLeftMs: 2 * HOUR_MS,
+      latchLeftMs: 3 * HOUR_MS,
+    },
+    {
+      first: "the park latch",
+      recordLeftMs: 3 * HOUR_MS,
+      latchLeftMs: 2 * HOUR_MS,
+    },
+  ])(
+    "names the earlier of two deadlines when $first runs out first",
+    async ({ recordLeftMs, latchLeftMs }) => {
+      writeInstallRecord("production", {
+        version: "1.7.0",
+        runtimeVersion: "1.7.0",
+      });
+      const updatedAt = isoAgo(TERMINAL_ATTEMPT_RETENTION_MS - recordLeftMs);
+      writeTerminalAttemptRecord({ updatedAt, completedAt: null });
+      const latchedAtMs =
+        Date.now() - (HOST_UPDATE_PARK_LATCH_TTL_MS - latchLeftMs);
+      await writeParkedStage(latchedAtMs);
+
+      const read = await newController("production").readTimedStatus();
+
+      expect(read.expiresAtMs).toBe(
+        Math.min(
+          Date.parse(updatedAt) + TERMINAL_ATTEMPT_RETENTION_MS + 1,
+          latchedAtMs + HOST_UPDATE_PARK_LATCH_TTL_MS,
+        ),
+      );
+    },
+  );
 });
 
 // Ticket 05 (D13): `readLocalAttemptFacts` probes the attempt lock for an
@@ -3384,6 +3487,180 @@ describe("readLocalAttemptFacts: probed liveness (D13, Ticket 05)", () => {
     expect(probeAttemptHolderMock.probe).not.toHaveBeenCalled();
     expect(localAttempt?.liveness).toBe("unknown");
     expect(localAttempt?.livenessObservedAtMs).toBeNull();
+  });
+
+  // The deadline `readTimedStatus` names: only a holder-free record inside its
+  // staleness grace changes by the clock alone.
+  it("names the end of the staleness grace for a recent unheld record", async () => {
+    const updatedAt = new Date(Date.now() - 30_000).toISOString();
+    writeActiveAttemptRecord({
+      attemptId: ATTEMPT_ID,
+      generation: 1,
+      sequence: 1,
+      updatedAt,
+    });
+    probeAttemptHolderMock.probe.mockResolvedValueOnce(noHolder());
+
+    const read = await newController("production").readTimedStatus();
+
+    expect(read.expiresAtMs).toBe(
+      Date.parse(updatedAt) + RECOMMENDED_ATTEMPT_STALENESS_MS,
+    );
+  });
+
+  it.each([
+    {
+      record: "an unheld record already past its grace",
+      ageMs: 130_000,
+      holder: noHolder(),
+    },
+    { record: "a held record", ageMs: 30_000, holder: holderLive() },
+  ])("names no instant for $record", async ({ ageMs, holder }) => {
+    writeActiveAttemptRecord({
+      attemptId: ATTEMPT_ID,
+      generation: 1,
+      sequence: 1,
+      updatedAt: new Date(Date.now() - ageMs).toISOString(),
+    });
+    probeAttemptHolderMock.probe.mockResolvedValueOnce(holder);
+
+    const read = await newController("production").readTimedStatus();
+
+    expect(read.expiresAtMs).toBeNull();
+  });
+
+  it("names no instant for a parked record", async () => {
+    writeParkedAttemptRecord();
+
+    const read = await newController("production").readTimedStatus();
+
+    expect(read.expiresAtMs).toBeNull();
+  });
+});
+
+// The status broadcast `stat`s these files and listens to these notifications
+// instead of polling `getStatus`.
+describe("status change signals", () => {
+  function countStatusInputChanges(controller: HostController): {
+    count(): number;
+    unsubscribe(): void;
+  } {
+    let changes = 0;
+    const unsubscribe = controller.onStatusInputsChanged(() => {
+      changes += 1;
+    });
+    return { count: () => changes, unsubscribe };
+  }
+
+  it("lists every file the status is read from, and the attempt lock", () => {
+    const layout = getHostFsLayout("production");
+
+    expect(newController("production").statusInputFiles()).toEqual([
+      layout.installRecordFile,
+      layout.stagedRecordFile,
+      updateAttemptRecordPath(layout.rootDir),
+      updateAttemptLockPath(layout.rootDir),
+      join(layout.rootDir, "desktop-update-park-latch.json"),
+      layout.pidMetadataFile,
+    ]);
+  });
+
+  it("notifies when the registry's latest version changes, not when it repeats", async () => {
+    const controller = newController("production");
+    // Newer than every listed version, so nothing is ever downloaded.
+    writeInstallRecord("production", {
+      version: "1.9.0",
+      runtimeVersion: "1.9.0",
+    });
+    let latest = "1.8.0";
+    vi.mocked(runBundledTraycerCliJson).mockImplementation(async (args) =>
+      args.includes("available")
+        ? availableSnapshotFixture(latest, [latest])
+        : {},
+    );
+    const changes = countStatusInputChanges(controller);
+
+    await controller.stageLatest();
+    expect(changes.count()).toBe(1);
+    await controller.stageLatest();
+    expect(changes.count()).toBe(1);
+
+    latest = "1.8.5";
+    await controller.stageLatest();
+    expect(changes.count()).toBe(2);
+  });
+
+  it("notifies when a background download starts and again when it settles", async () => {
+    const controller = newController("production");
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    vi.mocked(runBundledTraycerCliJson).mockImplementation(async (args) =>
+      args.includes("available")
+        ? availableSnapshotFixture("1.8.0", ["1.8.0"])
+        : {},
+    );
+    const started = deferred<void>();
+    const download = deferred<{ data: unknown }>();
+    vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (opts) => {
+      if (!opts.args.includes("download")) return { data: {} };
+      started.resolve();
+      return download.promise;
+    });
+    const changes = countStatusInputChanges(controller);
+
+    const staging = controller.stageLatest();
+    await started.promise;
+    // The new latest version, then the download starting.
+    expect(changes.count()).toBe(2);
+
+    download.resolve({ data: {} });
+    await staging;
+    expect(changes.count()).toBe(3);
+  });
+
+  it("notifies once when a reachable read clears a recorded ensure failure", async () => {
+    const controller = newController("production");
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+      new Error("ECONNRESET"),
+    );
+    await controller.convergeReady(
+      false,
+      { kind: "background" },
+      "keep-installed",
+    );
+    writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+    const changes = countStatusInputChanges(controller);
+
+    expect((await controller.getStatus()).lastEnsureFailure).toBeNull();
+    expect(changes.count()).toBe(1);
+    // Nothing left to clear.
+    await controller.getStatus();
+    expect(changes.count()).toBe(1);
+  });
+
+  it("notifies when the removed-by-user mark really changes, until unsubscribed", async () => {
+    const controller = newController("production");
+    // Loads the sentinel, as the app's first status read does.
+    await controller.getStatus();
+    const changes = countStatusInputChanges(controller);
+
+    await clearHostRemovedByUser();
+    expect(changes.count()).toBe(0);
+    await markHostRemovedByUser();
+    await markHostRemovedByUser();
+    expect(changes.count()).toBe(1);
+    await clearHostRemovedByUser();
+    expect(changes.count()).toBe(2);
+
+    changes.unsubscribe();
+    await markHostRemovedByUser();
+    expect(changes.count()).toBe(2);
   });
 });
 

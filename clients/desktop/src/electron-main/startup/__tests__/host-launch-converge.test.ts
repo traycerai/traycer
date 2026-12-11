@@ -222,6 +222,11 @@ function fakeHostController(
       getStatusCalls += 1;
       return status;
     },
+    async readTimedStatus() {
+      return { status: await this.getStatus(), expiresAtMs: null };
+    },
+    statusInputFiles: () => [],
+    onStatusInputsChanged: () => () => undefined,
     async applyStaged(
       trigger: ApplyStagedTrigger,
       force: boolean,
