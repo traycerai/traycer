@@ -140,6 +140,7 @@ function sharedTaskDerivation<T>(
   inputs: readonly unknown[],
   derive: () => T,
 ): T {
+  if (rows.length === 0) return derive();
   const cached = cache.get(rows);
   if (
     cached !== undefined &&

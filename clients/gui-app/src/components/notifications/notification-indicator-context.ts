@@ -107,11 +107,11 @@ export interface ChatFailureEntity {
 const chatFailuresCache = new WeakMap<
   ReadonlyArray<ChatFailureEntity>,
   WeakMap<
-    object,
+    NotificationIndicatorsStore,
     {
-      readonly byIndicators: WeakMap<
-        SurfaceNotificationIndicators,
-        ReadonlyMap<string, boolean>
+      readonly byLocal: WeakMap<
+        object,
+        WeakMap<SurfaceNotificationIndicators, ReadonlyMap<string, boolean>>
       >;
       last: ReadonlyMap<string, boolean> | null;
     }
@@ -131,6 +131,7 @@ export function useChatFailures(
   entities: ReadonlyArray<ChatFailureEntity>,
 ): ReadonlyMap<string, boolean> {
   const held = useStableValue(entities, sameEntities);
+  const store = useContext(NotificationIndicatorsContext);
   // The selector shares its answer across consumers of the same snapshot.
   const selectLocalFailures = useCallback(
     (state: AppLocalNotificationsState) =>
@@ -143,17 +144,22 @@ export function useChatFailures(
       indicators: SurfaceNotificationIndicators,
     ): ReadonlyMap<string, boolean> => {
       if (held.length === 0) return EMPTY_CHAT_FAILURES;
-      let byLocal = chatFailuresCache.get(held);
-      if (byLocal === undefined) {
-        byLocal = new WeakMap();
-        chatFailuresCache.set(held, byLocal);
+      let byStore = chatFailuresCache.get(held);
+      if (byStore === undefined) {
+        byStore = new WeakMap();
+        chatFailuresCache.set(held, byStore);
       }
-      let scope = byLocal.get(localFailures);
+      let scope = byStore.get(store);
       if (scope === undefined) {
-        scope = { byIndicators: new WeakMap(), last: null };
-        byLocal.set(localFailures, scope);
+        scope = { byLocal: new WeakMap(), last: null };
+        byStore.set(store, scope);
       }
-      const cached = scope.byIndicators.get(indicators);
+      let byIndicators = scope.byLocal.get(localFailures);
+      if (byIndicators === undefined) {
+        byIndicators = new WeakMap();
+        scope.byLocal.set(localFailures, byIndicators);
+      }
+      const cached = byIndicators.get(indicators);
       if (cached !== undefined) return cached;
       const failures = new Map<string, boolean>();
       held.forEach((entity, index) => {
@@ -174,11 +180,11 @@ export function useChatFailures(
         scope.last !== null && sameFailures(scope.last, failures)
           ? scope.last
           : failures;
-      scope.byIndicators.set(indicators, stable);
+      byIndicators.set(indicators, stable);
       scope.last = stable;
       return stable;
     },
-    [held, localFailures],
+    [held, localFailures, store],
   );
   return useNotificationIndicatorsSelector(select, sameFailures);
 }

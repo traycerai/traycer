@@ -1,7 +1,9 @@
 import type { ReactNode } from "react";
+import { useState } from "react";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   renderHook,
   screen,
@@ -149,6 +151,29 @@ function InFrontRow(props: { readonly id: string; readonly nodeId: string }) {
   return <output data-testid={props.id}>{String(inFront)}</output>;
 }
 
+function InstalledPhoneProbe(props: {
+  readonly name: string;
+  readonly tabId: string;
+}) {
+  const [revision, setRevision] = useState(0);
+  const inFront = useInFrontOnCanvas([BOT.id]);
+  const frontBot = useFrontBotChatId(props.tabId);
+  return (
+    <>
+      <output data-testid={`${props.name}-in-front`}>
+        {String(inFront)}:{revision}
+      </output>
+      <output data-testid={`${props.name}-front-bot`}>
+        {frontBot ?? "none"}
+      </output>
+      <button
+        data-testid={`${props.name}-refresh`}
+        onClick={() => setRevision((value) => value + 1)}
+      />
+    </>
+  );
+}
+
 function Rows(props: { readonly count: number; readonly nodeId: string }) {
   return Array.from({ length: props.count }, (_, index) => (
     <InFrontRow key={index} id={`row-${index}`} nodeId={props.nodeId} />
@@ -263,37 +288,36 @@ describe("TaskPanelCanvasScreenProvider", () => {
       });
     });
 
-    const standaloneBot = renderHook(() => useInFrontOnCanvas([BOT.id]), {
-      wrapper: outsideWrapper(tabId),
-    });
-    const panelBot = renderHook(() => useInFrontOnCanvas([BOT.id]), {
-      wrapper: panelWrapper(tabId),
-    });
-    const standaloneFrontBot = renderHook(() => useFrontBotChatId(tabId));
-    const panelFrontBot = renderHook(() => useFrontBotChatId(tabId), {
-      wrapper: panelWrapper(tabId),
-    });
+    function Probes(): ReactNode {
+      return (
+        <>
+          <InstalledPhoneProbe name="standalone" tabId={tabId} />
+          <TaskPanelCanvasScreenProvider>
+            <InstalledPhoneProbe name="panel" tabId={tabId} />
+          </TaskPanelCanvasScreenProvider>
+        </>
+      );
+    }
+    render(<Probes />, { wrapper: outsideWrapper(tabId) });
 
-    expect(standaloneBot.result.current).toBe(true);
-    expect(panelBot.result.current).toBe(true);
-    expect(standaloneFrontBot.result.current).toBe(BOT.id);
-    expect(panelFrontBot.result.current).toBe(BOT.id);
+    expect(screen.getByTestId("standalone-in-front").textContent).toBe(
+      "true:0",
+    );
+    expect(screen.getByTestId("panel-in-front").textContent).toBe("true:0");
+    expect(screen.getByTestId("standalone-front-bot").textContent).toBe(BOT.id);
+    expect(screen.getByTestId("panel-front-bot").textContent).toBe(BOT.id);
 
     viewport.width = 900;
     viewport.height = 800;
     root.getBoundingClientRect = () => new DOMRect(0, 0, 900, 800);
-    act(() => {
-      standaloneBot.rerender();
-      panelBot.rerender();
-      standaloneFrontBot.rerender();
-      panelFrontBot.rerender();
-    });
+    fireEvent.click(screen.getByTestId("standalone-refresh"));
+    fireEvent.click(screen.getByTestId("panel-refresh"));
 
-    expect(standaloneBot.result.current).toBe(false);
-    expect(panelBot.result.current).toBe(standaloneBot.result.current);
-    expect(standaloneFrontBot.result.current).toBeNull();
-    expect(panelFrontBot.result.current).toBe(
-      standaloneFrontBot.result.current,
+    expect(screen.getByTestId("standalone-in-front").textContent).toBe(
+      "false:1",
     );
+    expect(screen.getByTestId("panel-in-front").textContent).toBe("false:1");
+    expect(screen.getByTestId("standalone-front-bot").textContent).toBe("none");
+    expect(screen.getByTestId("panel-front-bot").textContent).toBe("none");
   });
 });

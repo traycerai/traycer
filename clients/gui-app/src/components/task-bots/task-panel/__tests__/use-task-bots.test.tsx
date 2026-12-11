@@ -61,6 +61,8 @@ import {
 import {
   useFrontBotChatId,
   useInFrontOnCanvas,
+  useOpenTaskAgentsOutsideBots,
+  useOpenTaskBotAgents,
   useOpenTaskBots,
   useOpenTaskChatRows,
   useTaskChatFailures,
@@ -327,14 +329,45 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
       (_, index) => `empty-task-cache-${index}`,
     );
     const mapSet = vi.spyOn(Map.prototype, "set");
+    const weakMapSetDescriptor = Object.getOwnPropertyDescriptor(
+      WeakMap.prototype,
+      "set",
+    );
+    const originalWeakMapSet = weakMapSetDescriptor?.value as (
+      this: WeakMap<object, unknown>,
+      key: object,
+      value: unknown,
+    ) => unknown;
+    const weakMapSetCalls: Array<{ readonly value: unknown }> = [];
+    Object.defineProperty(WeakMap.prototype, "set", {
+      configurable: true,
+      writable: true,
+      value: function <Key extends object, Value>(
+        this: WeakMap<Key, Value>,
+        key: Key,
+        value: Value,
+      ): WeakMap<Key, Value> {
+        weakMapSetCalls.push({ value });
+        Reflect.apply(originalWeakMapSet, this, [key, value]);
+        return this;
+      },
+    });
     let sharedRows: ReadonlyArray<TaskChatRow> | null = null;
     try {
       for (const taskId of taskIds) {
         warmEpic(taskId, []);
         const handle = __getOpenEpicRegistryForTests().peek(taskId);
         if (handle === null) throw new Error(`${taskId} is not warm`);
-        handle.store.setState({ chats: EMPTY_CHATS_SLICE });
+        const state = handle.store.getState();
+        const artifacts = { ...state.artifacts };
+        const deletedArtifacts = { ...state.deletedArtifacts };
+        handle.store.setState({
+          chats: EMPTY_CHATS_SLICE,
+          artifacts,
+          deletedArtifacts,
+        });
         mapSet.mockClear();
+        weakMapSetCalls.length = 0;
         function Session(props: { readonly children: ReactNode }): ReactNode {
           return (
             <NotificationIndicatorsContext.Provider value={indicators}>
@@ -347,12 +380,20 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
         const { result, unmount } = renderHook(
           () => {
             const rows = useOpenTaskChatRows();
-            useOpenTaskBots(taskId);
-            return rows;
+            const bots = useOpenTaskBots(taskId);
+            const botAgents = useOpenTaskBotAgents(taskId, bots);
+            const outsideAgents = useOpenTaskAgentsOutsideBots(
+              taskId,
+              botAgents,
+            );
+            return { rows, bots, botAgents, outsideAgents };
           },
           { wrapper: Session },
         );
-        const rows = result.current;
+        const { rows } = result.current;
+        expect(result.current.bots).toEqual([]);
+        expect(result.current.botAgents).toEqual([]);
+        expect(result.current.outsideAgents).toEqual([]);
         if (sharedRows === null) {
           sharedRows = rows;
         } else {
@@ -362,14 +403,33 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
           ([key]) => key === taskId,
         );
         expect(taskCacheWrites).toHaveLength(0);
+        const cachedTaskDerivations = weakMapSetCalls.filter(({ value }) => {
+          if (
+            typeof value !== "object" ||
+            value === null ||
+            !("inputs" in value)
+          ) {
+            return false;
+          }
+          const inputs = value.inputs;
+          return (
+            Array.isArray(inputs) &&
+            (inputs.includes(artifacts) || inputs.includes(deletedArtifacts))
+          );
+        });
+        expect(cachedTaskDerivations).toHaveLength(0);
         unmount();
+        coolAllEpics();
       }
     } finally {
       mapSet.mockRestore();
+      if (weakMapSetDescriptor !== undefined) {
+        Object.defineProperty(WeakMap.prototype, "set", weakMapSetDescriptor);
+      }
     }
   });
 
-  it("gives a late failure subscriber the same map after an unrelated notice", () => {
+  it("keeps a late failure subscriber's map through unrelated indicator snapshots", () => {
     const chats = [taskChatRowOf(bot(CHAT_ID, HOST_A))];
     function FailureScope(props: { readonly children: ReactNode }): ReactNode {
       return (
@@ -413,8 +473,8 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
         detail: null,
       });
     });
-
     expect(first.result.current).toBe(firstAnswer);
+
     const unrelatedProjection = selectCloudNotificationIndicatorProjection(
       {},
       ["another-epic"],
@@ -429,6 +489,55 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
         true,
       );
     });
+    expect(first.result.current).toBe(firstAnswer);
+
+    const late = renderHook(() => useTaskChatFailures(EPIC_ID, chats), {
+      wrapper: FailureScope,
+    });
+    expect(late.result.current).toBe(firstAnswer);
+  });
+
+  it("gives a late failure subscriber the same map when a local failure matches a host failure", () => {
+    const chats = [taskChatRowOf(bot(CHAT_ID, HOST_A))];
+    function FailureScope(props: { readonly children: ReactNode }): ReactNode {
+      return (
+        <NotificationIndicatorsContext.Provider value={indicators}>
+          {props.children}
+        </NotificationIndicatorsContext.Provider>
+      );
+    }
+
+    answer([
+      turnEnded({
+        chatId: CHAT_ID,
+        originHostId: HOST_A,
+        at: 10,
+        outcome: "errored",
+        readAt: null,
+      }),
+    ]);
+
+    const first = renderHook(() => useTaskChatFailures(EPIC_ID, chats), {
+      wrapper: FailureScope,
+    });
+    const firstAnswer = first.result.current;
+    expect(firstAnswer.get(chatFailureKey(HOST_A, CHAT_ID))).toBe(true);
+
+    act(() => {
+      useAppLocalNotificationsStore.getState().activateIdentity("user-1");
+      useAppLocalNotificationsStore.getState().upsert({
+        id: "task-chat-failure",
+        originHostId: HOST_A,
+        updatedAt: 1,
+        readAt: null,
+        kind: "host.error",
+        sourceRef: null,
+        payload: { kind: "chat", epicId: EPIC_ID, chatId: CHAT_ID },
+        message: "Task chat failed",
+        detail: null,
+      });
+    });
+
     expect(first.result.current).toBe(firstAnswer);
 
     const late = renderHook(() => useTaskChatFailures(EPIC_ID, chats), {
