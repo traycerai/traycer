@@ -7089,6 +7089,22 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(wire.frames).toHaveLength(3);
   });
 
+  it("retains a successful write received just before replacement while its worker projection is pending", async () => {
+    const { wire, fixture, notice } = await replacePoolTaskWhileWriteHeld(
+      { first: "restarting", answers: ["ok"], answerBeforeSwap: true },
+      "pool-replacement-already-committed",
+    );
+    const record = await fixture.originalHandle.store
+      .getState()
+      .waitForWriteCommand(fixture.commandId);
+    expect(record.resolution).toMatchObject({
+      kind: "committed",
+      hostId: POOL_HOST_ID,
+    });
+    expect(wire.applied.count).toBe(1);
+    expect(notice).not.toHaveBeenCalled();
+  });
+
   it("retains a refusal received just before replacement while its worker projection is pending", async () => {
     const { wire, fixture, notice } = await replacePoolTaskWhileWriteHeld(
       { first: "refusal", answers: [], answerBeforeSwap: true },
