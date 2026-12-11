@@ -958,19 +958,19 @@ function jsonToPreference(value: JsonValue): PreferenceJson {
   )
     return value;
   if (Array.isArray(value)) return value.map(jsonToPreference);
-  const record: { [key: string]: PreferenceJson } = {};
+  const entries: Array<readonly [string, PreferenceJson]> = [];
   for (const [key, item] of Object.entries(value))
-    record[key] = jsonToPreference(item);
-  return record;
+    entries.push([key, jsonToPreference(item)]);
+  return Object.fromEntries(entries);
 }
 
 function preferenceToRecord(
   value: PreferenceRecordValue,
 ): DesktopStateRecordValue {
-  const record: { [key: string]: JsonValue } = {};
+  const entries: Array<readonly [string, JsonValue]> = [];
   for (const [key, item] of Object.entries(value))
-    record[key] = preferenceToJson(item);
-  return record;
+    entries.push([key, preferenceToJson(item)]);
+  return Object.fromEntries(entries);
 }
 
 function preferenceToJson(value: PreferenceJson): JsonValue {
@@ -982,10 +982,10 @@ function preferenceToJson(value: PreferenceJson): JsonValue {
   )
     return value;
   if (Array.isArray(value)) return value.map(preferenceToJson);
-  const record: { [key: string]: JsonValue } = {};
+  const entries: Array<readonly [string, JsonValue]> = [];
   for (const [key, item] of Object.entries(value))
-    record[key] = preferenceToJson(item);
-  return record;
+    entries.push([key, preferenceToJson(item)]);
+  return Object.fromEntries(entries);
 }
 
 const ledgerMarksSchema = z.object({
