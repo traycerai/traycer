@@ -2,8 +2,13 @@ import { useEffect, type ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { HostRpcRegistry } from "@/lib/host";
 import * as Y from "yjs";
+import type {
+  ChatSearchMessageMatch,
+  ChatSearchTier,
+} from "@traycer/protocol/host/chat-search/schemas";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
@@ -31,7 +36,7 @@ import {
   createFixtureRunnerHost,
   createFixtureSessionHostClient,
   mountFixturePage,
-  openFixtureSession,
+  openFixtureSessionAtHost,
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
@@ -59,7 +64,7 @@ declare global {
 }
 
 const EPIC_ID = "task-panel-tabs-epic";
-const HOST_ID = "task-panel-tabs-host";
+const HOST_ID = mockLocalHostEntry.hostId;
 const OWNER_ID = "task-panel-tabs-owner";
 const NOW = Date.now();
 
@@ -71,8 +76,76 @@ const runnerHost = createFixtureRunnerHost();
 // `terminal.rename`.
 recordNegotiatedHostManifest(HOST_ID, {
   "epic.createChat": { major: 1, minor: 6 },
+  "chat.search": { major: 1, minor: 0 },
 });
+/** Chats the task does not hold, enough to overflow a phone's drawer. */
+const MANY_HITS = 15;
+
+function manyMatches(): ChatSearchMessageMatch[] {
+  return Array.from({ length: MANY_HITS }, (_, index) => ({
+    epicId: EPIC_ID,
+    ownerUserId: OWNER_ID,
+    chatId: `task-panel-tabs-many-${index}`,
+    title: `Many hit ${index}`,
+    lifecycleState: "active",
+    updatedAt: NOW - 60_000 - index,
+    matchCount: 1,
+    best: {
+      messageId: `task-panel-tabs-many-message-${index}`,
+      tier: "assistant",
+      createdAt: NOW - 30_000 - index,
+      interAgent: false,
+      truncated: false,
+      snippet: { text: `many appears in note ${index}`, highlights: [] },
+    },
+    messages: [],
+  }));
+}
+
+function chatSearchMatches(
+  query: string,
+  tiers: ReadonlyArray<ChatSearchTier> | null,
+): ChatSearchMessageMatch[] {
+  // Other chats are searched in all text, the request that names no tiers.
+  if (query.includes("many")) return tiers === null ? manyMatches() : [];
+  // A bot is searched in the person's own words, so its hit is answered to
+  // the request that asks for them.
+  if (!query.includes("needle") || !(tiers?.includes("user") ?? false)) {
+    return [];
+  }
+  return [
+    {
+      epicId: EPIC_ID,
+      ownerUserId: OWNER_ID,
+      chatId: "task-panel-tabs-bot",
+      title: "Release helper",
+      lifecycleState: "active",
+      updatedAt: NOW - 60_000,
+      matchCount: 1,
+      best: {
+        messageId: "task-panel-tabs-message",
+        tier: "user",
+        createdAt: NOW - 30_000,
+        interAgent: false,
+        truncated: false,
+        snippet: {
+          text: "needle appears in this release note",
+          highlights: [{ start: 0, end: 6 }],
+        },
+      },
+      messages: [],
+    },
+  ];
+}
+
 const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
+  "chat.search": (params) => ({
+    chatMatches: [],
+    chatNextCursor: null,
+    messageMatches: chatSearchMatches(params.query, params.tiers),
+    messageNextCursor: null,
+    indexState: "complete",
+  }),
   "terminal.list": () => ({
     sessions: [
       {
@@ -139,12 +212,15 @@ function makeMeta(): SnapshotMetaEpic {
   };
 }
 
-const SESSION = openFixtureSession({
-  epicId: EPIC_ID,
-  userId: null,
-  meta: makeMeta(),
-  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
-});
+const SESSION = openFixtureSessionAtHost(
+  {
+    epicId: EPIC_ID,
+    userId: null,
+    meta: makeMeta(),
+    seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+  },
+  HOST_ID,
+);
 handleHostIds.set(SESSION, HOST_ID);
 
 function artifact(id: string, title: string, age: number): ArtifactProjection {
@@ -174,13 +250,43 @@ const ARTIFACTS = [
   },
 ];
 
+// `?thread=1` adds a thread of the bot and an agent the thread started, for the
+// Bots search; without it the Threads tab is empty, as its copy specs need.
+const WITH_THREAD =
+  new URLSearchParams(window.location.search).get("thread") === "1";
+const THREAD_CHATS = {
+  "task-panel-tabs-thread": chatProjection("task-panel-tabs-thread", {
+    title: "Review thread",
+    hostId: HOST_ID,
+    userId: OWNER_ID,
+    chatKind: "thread",
+    threadOf: "task-panel-tabs-bot",
+    createdAt: NOW - 50_000,
+    updatedAt: NOW - 40_000,
+  }),
+  "task-panel-tabs-agent": chatProjection("task-panel-tabs-agent", {
+    title: "Release reviewer",
+    hostId: HOST_ID,
+    userId: OWNER_ID,
+    parentId: "task-panel-tabs-thread",
+    chatKind: "agent",
+    createdAt: NOW - 30_000,
+    updatedAt: NOW - 20_000,
+  }),
+};
+
 SESSION.store.setState({
   artifacts: {
     allIds: ARTIFACTS.map((entry) => entry.id),
     byId: Object.fromEntries(ARTIFACTS.map((entry) => [entry.id, entry])),
   },
   chats: {
-    allIds: ["task-panel-tabs-bot"],
+    allIds: [
+      "task-panel-tabs-bot",
+      ...(WITH_THREAD
+        ? ["task-panel-tabs-thread", "task-panel-tabs-agent"]
+        : []),
+    ],
     byId: {
       "task-panel-tabs-bot": chatProjection("task-panel-tabs-bot", {
         title: "Release helper",
@@ -190,6 +296,7 @@ SESSION.store.setState({
         createdAt: NOW - 120_000,
         updatedAt: NOW - 60_000,
       }),
+      ...(WITH_THREAD ? THREAD_CHATS : {}),
     },
   },
 });

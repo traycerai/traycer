@@ -1,3 +1,4 @@
+import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import {
   afterEach,
@@ -710,6 +711,7 @@ describe("EpicSidebarCloudChatRow for an owner sandbox at rest", () => {
     ownerTeamId: string | null,
   ): void {
     const row: RemoteHostDirectoryEntry = {
+      ...keylessDirectoryPq,
       hostId: CHAT.ownerHostId,
       label: "Team sandbox",
       kind: "remote",

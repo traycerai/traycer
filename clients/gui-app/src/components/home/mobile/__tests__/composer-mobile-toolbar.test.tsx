@@ -78,7 +78,7 @@ function renderToolbar(
 ) {
   return render(
     <ComposerMobileToolbar
-      store={makeStore(modelSlug, voice.permission ?? "supervised")}
+      store={makeStore(modelSlug, voice.permission ?? "full_access")}
       onAttachImages={vi.fn()}
       onAttachFiles={vi.fn()}
       canSubmit
@@ -137,11 +137,11 @@ describe("ComposerMobileToolbar", () => {
       null,
     );
     expect(
-      screen.getByRole("button", { name: "Permissions: Supervised" }),
+      screen.getByRole("button", { name: "Permissions: Full access" }),
     ).not.toBeNull();
-    // Visible text would truncate to "Superv..." at this width and steal room
+    // Visible text would truncate to "Full ac..." at this width and steal room
     // the model name needs; the glyph carries it instead.
-    expect(screen.queryByText("Supervised")).toBeNull();
+    expect(screen.queryByText("Full access")).toBeNull();
   });
 
   it("names the trigger 'Auto — Experimental' when the effective permission is Auto", () => {
@@ -165,7 +165,7 @@ describe("ComposerMobileToolbar", () => {
     );
     expect(screen.queryByTestId("composer-options-sheet")).toBeNull();
     await userEvent.click(
-      screen.getByRole("button", { name: "Permissions: Supervised" }),
+      screen.getByRole("button", { name: "Permissions: Full access" }),
     );
     expect(screen.getByTestId("composer-options-sheet")).not.toBeNull();
   });
@@ -237,7 +237,7 @@ describe("ComposerMobileToolbar", () => {
       null,
     );
     await userEvent.click(
-      screen.getByRole("button", { name: "Permissions: Supervised" }),
+      screen.getByRole("button", { name: "Permissions: Full access" }),
     );
     await userEvent.click(
       screen.getByTestId("composer-options-permission-settings"),

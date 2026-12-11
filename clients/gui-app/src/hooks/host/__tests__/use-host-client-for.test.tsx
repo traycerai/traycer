@@ -1,3 +1,4 @@
+import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -112,6 +113,7 @@ const TARGET_B: HostDirectoryEntry = {
 };
 
 const OFFLINE_REMOTE_TARGET: RemoteHostDirectoryEntry = {
+  ...keylessDirectoryPq,
   hostId: "host-remote",
   label: "Remote host",
   kind: "remote",

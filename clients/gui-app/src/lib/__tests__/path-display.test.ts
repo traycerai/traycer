@@ -7,6 +7,7 @@ import {
   rootLengthOf,
   segmentsOf,
   separatorOf,
+  shownPath,
   tildeCollapse,
 } from "../path-display";
 
@@ -127,6 +128,18 @@ describe("relativeTo", () => {
 
   it("returns null for a path equal to the base - there is no remainder", () => {
     expect(relativeTo("/Users/t/work", "/Users/t/work")).toBeNull();
+  });
+});
+
+describe("shownPath", () => {
+  it("leads with the folder name when two folders hold the same relative path", () => {
+    const roots = ["/w/api", "/w/web"];
+    expect(shownPath("/w/api/config.json", roots)).toBe("api/config.json");
+    expect(shownPath("/w/web/config.json", roots)).toBe("web/config.json");
+  });
+
+  it("falls back to the file name of a Windows path outside every folder", () => {
+    expect(shownPath("C:\\repo\\src\\a.ts", [])).toBe("a.ts");
   });
 });
 

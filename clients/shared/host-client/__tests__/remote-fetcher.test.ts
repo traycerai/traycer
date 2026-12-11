@@ -1,3 +1,4 @@
+import { pqKeyWire } from "../../test-fixtures/pq-public-keys";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   HostListItem,
@@ -92,11 +93,52 @@ describe("fetchRegisteredHostsViaHttp", () => {
       "https://authn.example.test/api/v3/hosts",
     );
     // `sandboxState` for the sandbox rows, `owner` for the team grouping.
-    expect(requested.searchParams.get("include")).toBe("sandboxState,owner");
+    expect(requested.searchParams.get("include")?.split(",")).toEqual(
+      expect.arrayContaining(["sandboxState", "owner", "pqKey"]),
+    );
     expect(init?.method).toBe("GET");
     expect((init?.headers as Record<string, string>).Authorization).toBe(
       "Bearer jwt-abc",
     );
+  });
+
+  it("reads a row with no pqPublicKey as no key, and carries a returned one through", async () => {
+    const base = envelope().hosts[0];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async () =>
+        jsonResponse(200, {
+          hosts: [
+            base,
+            {
+              ...base,
+              hostId: "host-2",
+              pqPublicKey: pqKeyWire("remote-fetcher-2"),
+            },
+            { ...base, hostId: "host-3", pqPublicKey: null },
+          ],
+        }),
+      ),
+    );
+
+    const result = await fetchRegisteredHostsViaHttp(AUTHN, "jwt-abc");
+
+    if (result.kind !== "ok") throw new Error("expected an ok result");
+    const keys = result.response.hosts.map((h) => h.pqPublicKey ?? null);
+    expect(keys).toEqual([null, pqKeyWire("remote-fetcher-2"), null]);
+  });
+
+  it("hostListItemToDirectoryEntry carries a row's K to the directory entry, and no K as null, changing nothing else", () => {
+    const row = onlineItem();
+    const keyed = hostListItemToDirectoryEntry(
+      { ...row, pqPublicKey: pqKeyWire("remote-fetcher-entry") },
+      "wss://relay.test/attach",
+    );
+    const plain = hostListItemToDirectoryEntry(row, "wss://relay.test/attach");
+
+    expect(keyed.pqPublicKey).toBe(pqKeyWire("remote-fetcher-entry"));
+    expect(plain.pqPublicKey).toBeNull();
+    expect({ ...keyed, pqPublicKey: null }).toEqual(plain);
   });
 
   it("maps 401 to unauthorized (never destructive)", async () => {

@@ -2168,14 +2168,19 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     );
   }
 
+  private hostOwnershipAllowsAppWideSelection(hostId: string): boolean {
+    const entry = this.fleet.hosts.find((host) => host.hostId === hostId);
+    return entry !== undefined && this.ownershipAllowsAppWideSelection(entry);
+  }
+
   /**
    * The single sanctioned SYSTEM write to preferred (invariant 1), and F14's
    * load-time degradation - one rule, because they are the same fact observed
    * at different times: the preferred host is no longer in the account's
    * fleet. Deregistering it while the app runs and finding it already gone at
    * startup both land here, and both clear to null so nothing can re-assert a
-   * stale id. A remote team host is cleared the same way; this machine's
-   * physical team host is permitted by the same rule `activate` uses.
+   * stale id. An explicit registry observation retains a present host even
+   * if ownership keeps it out of the current automatic-selection candidates.
    *
    * Only complete membership can establish absence. Keep the preference
    * while registry membership is still loading.
@@ -2198,6 +2203,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     ) {
       return false;
     }
+    // Key admission or a change of ownership can make a registered host
+    // unavailable for selection without proving it was deregistered.
+    if (this.fleet.registryHostIds?.includes(preferredHostId) === true)
+      return false;
     this.preferredHostId = null;
     this.options.preferredStore.save(this.identityKey, null);
     return true;
@@ -2764,6 +2773,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     targetHostId: string | null,
     leases: readonly HostLeaseSnapshot[],
   ): boolean {
+    if (!this.hostOwnershipAllowsAppWideSelection(hostId)) return false;
     if (hostId === targetHostId || this.allowsAutomaticFallback(hostId)) {
       return true;
     }
@@ -2785,7 +2795,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     leases: readonly HostLeaseSnapshot[],
     remoteOrder: readonly string[],
   ): string | null {
-    if (this.leaseFor(targetHostId, leases)?.status === "ready")
+    if (
+      targetHostId !== null &&
+      this.hostOwnershipAllowsAppWideSelection(targetHostId) &&
+      this.leaseFor(targetHostId, leases)?.status === "ready"
+    )
       return targetHostId;
     const localHostId = this.fleet.localHostId;
     if (this.leaseFor(localHostId, leases)?.status === "ready")
@@ -2876,6 +2890,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const effectiveHostId = this.selection.effectiveHostId;
     const restartingIncumbentHostId =
       effectiveHostId !== null &&
+      this.hostOwnershipAllowsAppWideSelection(effectiveHostId) &&
       this.leaseFor(effectiveHostId, leases)?.status === "restarting-expected"
         ? effectiveHostId
         : null;
@@ -2953,7 +2968,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
     // Ceiling lapsed: the boot is no longer something to wait for, and the
     // arms below pick a fallback exactly as they did before this hold existed.
-    if (targetHostId !== null && this.isUsable(targetHostId, leases)) {
+    if (
+      targetHostId !== null &&
+      this.hostOwnershipAllowsAppWideSelection(targetHostId) &&
+      this.isUsable(targetHostId, leases)
+    ) {
       return targetHostId;
     }
     if (localHostId !== null && this.isUsable(localHostId, leases)) {
@@ -3047,6 +3066,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       effectiveHostId === null ||
       effectiveHostId === targetHostId ||
       desired === null ||
+      !this.hostOwnershipAllowsAppWideSelection(effectiveHostId) ||
       !this.isUsable(effectiveHostId, leases) ||
       (desired !== targetHostId &&
         !this.hasProvedAliveAtLeastOnce(effectiveHostId)) ||
@@ -3352,7 +3372,12 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       this.leaseFor(hostId, leases)?.dead?.reason !== "incompatible";
     const watched: string[] = [];
     const target = selection.targetHostId;
-    if (target !== null && watchable(target)) watched.push(target);
+    if (
+      target !== null &&
+      this.hostOwnershipAllowsAppWideSelection(target) &&
+      watchable(target)
+    )
+      watched.push(target);
     if (serving?.kind === "computer") return watched;
     for (const { hostId } of this.fleet.hosts) {
       if (
@@ -3439,14 +3464,19 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   private selectionFleetMembership(): {
     fleetMembership?: SelectionFleetMembership;
   } {
-    const { registryComplete, hosts } = this.fleet;
+    const { registryComplete, registryHostIds, hosts } = this.fleet;
     return registryComplete === undefined
       ? {}
       : {
           fleetMembership: {
             accountId: this.identityKey,
             complete: registryComplete,
-            hostIds: hosts.map(({ hostId }) => hostId).sort(),
+            hostIds: [
+              ...new Set([
+                ...hosts.map(({ hostId }) => hostId),
+                ...(registryHostIds ?? []),
+              ]),
+            ].sort(),
           },
         };
   }

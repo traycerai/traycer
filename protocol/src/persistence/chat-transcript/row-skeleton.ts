@@ -240,4 +240,23 @@ export const rowSkeletonEntrySchema = lazySchema(() =>
     usage: tokenUsageSchema.optional(),
   }),
 );
-export type RowSkeletonEntry = z.infer<typeof rowSkeletonEntrySchema>;
+
+/**
+ * The skeleton entry `chat.subscribe@1.53` ships: {@link rowSkeletonEntrySchema},
+ * which every older line binds frozen, plus `personReaction`.
+ */
+export const rowSkeletonEntrySchemaV153 = lazySchema(() =>
+  rowSkeletonEntrySchema.extend({
+    /**
+     * Present (and always `true`) when the row is a person's REACTION to one of
+     * the bot's sends (`personReactionOfContent`): a mark drawn under that send,
+     * never a turn of its own. A flag for the minimap's reason: an unhydrated
+     * row must not take a bubble's place or be listed as a human turn and then
+     * vanish when it hydrates. `preview` stays as the builder makes it. The host
+     * strips it below 1.53 (`CHAT_SUBSCRIBE_PERSON_REACTION_MINOR`).
+     */
+    personReaction: z.literal(true).optional(),
+  }),
+);
+/** An entry as the builder makes it: the 1.53 shape, flag included. */
+export type RowSkeletonEntry = z.infer<typeof rowSkeletonEntrySchemaV153>;

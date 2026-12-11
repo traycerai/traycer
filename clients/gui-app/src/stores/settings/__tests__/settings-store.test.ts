@@ -33,6 +33,7 @@ function resetSettingsStore(): void {
     artifactIconColorMode: "byType",
     artifactIconColors: DEFAULT_EPIC_NODE_ICON_COLORS,
     defaultPermission: DEFAULT_PERMISSION,
+    defaultPermissionWasRemoved: false,
     defaultSelection: DEFAULT_SELECTION,
     defaultEditor: "vscode",
     agentOfficeDefaultView: DEFAULT_AGENT_OFFICE_VIEW,
@@ -62,6 +63,25 @@ describe("useSettingsStore", () => {
     expect(useSettingsStore.getState().artifactIconColors).toEqual(
       DEFAULT_EPIC_NODE_ICON_COLORS,
     );
+  });
+
+  it.each(["supervised", "auto_accept_edits"])(
+    "rehydrates a saved %s default as Auto and remembers it was removed",
+    async (saved) => {
+      await rehydrateFrom({ defaultPermission: saved });
+
+      expect(useSettingsStore.getState().defaultPermission).toBe("auto");
+      expect(useSettingsStore.getState().defaultPermissionWasRemoved).toBe(
+        true,
+      );
+    },
+  );
+
+  it("rehydrates a Full access default unchanged, with nothing removed", async () => {
+    await rehydrateFrom({ defaultPermission: "full_access" });
+
+    expect(useSettingsStore.getState().defaultPermission).toBe("full_access");
+    expect(useSettingsStore.getState().defaultPermissionWasRemoved).toBe(false);
   });
 
   it("persists and rehydrates notification chimes by event type", async () => {
@@ -775,24 +795,6 @@ describe("useSettingsStore", () => {
 
   it("defaults new chats to full access permissions", () => {
     expect(useSettingsStore.getState().defaultPermission).toBe("full_access");
-  });
-
-  it("accepts valid persisted default permissions", async () => {
-    window.localStorage.setItem(
-      "traycer-gui-app:settings",
-      JSON.stringify({
-        state: {
-          defaultPermission: "auto_accept_edits",
-        },
-        version: 1,
-      }),
-    );
-
-    await useSettingsStore.persist.rehydrate();
-
-    expect(useSettingsStore.getState().defaultPermission).toBe(
-      "auto_accept_edits",
-    );
   });
 
   it("initializes diff viewer preferences to the shared defaults", () => {

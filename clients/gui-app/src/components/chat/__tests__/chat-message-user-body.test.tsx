@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock, MockInstance } from "vitest";
 import { useState, type ReactNode } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import { deriveA2AReceivedCollapsibleKey } from "@/components/chat/chat-collapsible-key";
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
@@ -1911,6 +1912,35 @@ describe("<UserMessageBody /> agent messages", () => {
       clipboard.restore();
     }
   });
+
+  it("draws a Traycer notice as one collapsed line that opens to what the agent was told", () => {
+    const body =
+      "Not done yet, and not refused: `curl -s https://example.com` needs the person's approval.";
+    render(
+      <UserMessageBody
+        actions={null}
+        message={{
+          ...agentMessage(body),
+          agentSenderInfo: {
+            agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+            senderTitle: null,
+            expectReply: false,
+            responseId: null,
+          },
+        }}
+      />,
+    );
+
+    const line = screen.getByRole("button", { expanded: false });
+    expect(line.textContent).toContain("Told the agent");
+    expect(line.textContent).not.toContain("Not done yet");
+
+    fireEvent.click(line);
+
+    expect(
+      screen.getByText(/Not done yet, and not refused:/).textContent,
+    ).toContain("curl -s https://example.com needs the person's approval.");
+  });
 });
 
 function agentMessage(content: string): ChatMessageModel {
@@ -2770,18 +2800,16 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     );
   }
 
-  function openMore(): void {
-    // Radix's DropdownMenuTrigger opens on pointerdown, not the click event.
-    fireEvent.pointerDown(screen.getByRole("button", { name: "More" }), {
-      button: 0,
-    });
+  /** The only action beside Reply is a Copy button: no More menu holds it. */
+  function expectCopyTextButtonOnly(): void {
+    screen.getByRole("button", { name: "Copy text" });
+    expect(screen.queryByRole("button", { name: "More" })).toBeNull();
+    expect(screen.queryByRole("menuitem")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit message" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Delete message" })).toBeNull();
   }
 
-  function menuItemNames(): ReadonlyArray<string> {
-    return screen.queryAllByRole("menuitem").map((item) => item.textContent);
-  }
-
-  it("offers Copy text and no Edit or Delete under More, even while the message can be changed", () => {
+  it("offers Copy text and no Edit or Delete beside Reply, even while the message can be changed", () => {
     render(
       <Conversation bubbles>
         <UserMessageBody
@@ -2798,11 +2826,36 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       screen.queryByRole("button", { name: "Message actions" }),
     ).toBeNull();
     screen.getByRole("button", { name: "Reply" });
-    openMore();
-    expect(menuItemNames()).toEqual(["Copy text"]);
+    expectCopyTextButtonOnly();
   });
 
-  it("draws no More for a message with nothing to copy", () => {
+  it("copies the person's text from the Copy text button, and the status reads Copied once the write lands", async () => {
+    const clipboard = installRichClipboardMock();
+    try {
+      render(
+        <Conversation bubbles>
+          <UserMessageBody
+            actions={null}
+            message={plainUserMessage("Investigate this failure.")}
+          />
+        </Conversation>,
+      );
+
+      expect(screen.getByRole("status").textContent).toBe("");
+      fireEvent.click(screen.getByRole("button", { name: "Copy text" }));
+      await waitFor(() => {
+        expect(screen.getByRole("status").textContent).toBe("Copied");
+      });
+      expect(clipboard.write).toHaveBeenCalledTimes(1);
+      expect(await clipboard.payloads[0]?.["text/plain"]?.text()).toBe(
+        "Investigate this failure.",
+      );
+    } finally {
+      clipboard.restore();
+    }
+  });
+
+  it("draws no Copy for a message with nothing to copy", () => {
     // Attachments only, with no text and no structured content: its copy
     // text is empty. (A structured image is copied under its chip's label.)
     render(
@@ -2822,6 +2875,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     );
 
     screen.getByRole("button", { name: "Reply" });
+    expect(screen.queryByRole("button", { name: "Copy text" })).toBeNull();
     expect(screen.queryByRole("button", { name: "More" })).toBeNull();
   });
 
@@ -2842,13 +2896,12 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     );
 
     screen.getByText("Sending…");
-    openMore();
-    expect(menuItemNames()).toEqual(["Copy text"]);
+    expectCopyTextButtonOnly();
   });
 
   // The label a local send carries is whatever the transcript's producer gives
   // it, so the row comes from `useRenderedMessages`, not from a literal here.
-  it("draws the product's own unaccepted local send as Sending…, fainter, with More only", () => {
+  it("draws the product's own unaccepted local send as Sending…, fainter, with Copy only", () => {
     const send = unacceptedLocalSend({
       messageId: "message-sending",
       text: "Investigate this failure.",
@@ -2864,8 +2917,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     screen.getByText("Sending…");
     expect(document.querySelector(".opacity-55")).not.toBeNull();
     expect(screen.queryByRole("button", { name: "Reply" })).toBeNull();
-    openMore();
-    expect(menuItemNames()).toEqual(["Copy text"]);
+    expectCopyTextButtonOnly();
   });
 
   it("draws a stored message the host is setting up as Setting up…, not fainter, and keeps Reply", () => {
@@ -2943,8 +2995,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     rerender(wrap(true));
     expect(screen.queryByRole("button", { name: "Confirm delete" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Cancel delete" })).toBeNull();
-    openMore();
-    expect(menuItemNames()).toEqual(["Copy text"]);
+    expectCopyTextButtonOnly();
 
     rerender(wrap(false));
     fireEvent.click(screen.getByRole("button", { name: "Confirm delete" }));
@@ -2970,8 +3021,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     rerender(wrap(true));
     expect(screen.queryByRole("button", { name: "Send edit" })).toBeNull();
     expect(screen.queryByRole("textbox", { name: "Edit message" })).toBeNull();
-    openMore();
-    expect(menuItemNames()).toEqual(["Copy text"]);
+    expectCopyTextButtonOnly();
 
     rerender(wrap(false));
     screen.getByRole("button", { name: "Send edit" });

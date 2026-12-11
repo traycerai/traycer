@@ -5462,6 +5462,140 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
       }
     });
 
+    describe("a preferred host and who owns it", () => {
+      const owned = (hostId: string, teamOwned: boolean): HostFleetEntry => ({
+        hostId,
+        kind: "remote",
+        teamOwned,
+        route: "relay",
+      });
+
+      /**
+       * The pool serves while every listed computer is refused as absent, and
+       * the registry (complete) lists them all, whoever owns them.
+       */
+      function poolServingWithDeadHosts(
+        hosts: readonly HostFleetEntry[],
+        preferred: string,
+      ) {
+        const clock = createFakeAuthorityClock(0);
+        const fleet = new InMemoryHostFleetSource({
+          revision: 0,
+          identityGeneration: 0,
+          localHostId: null,
+          hosts,
+          registryComplete: true,
+          registryHostIds: hosts.map((host) => host.hostId),
+        });
+        const preferredStore = new InMemoryPreferredHostStore();
+        preferredStore.save("account", preferred);
+        const engine = new SelectionAuthorityEngineImpl({
+          fleet,
+          identity: new InMemoryAuthorityIdentitySource("account"),
+          localHostEnsure: unavailableLocalHostEnsurePort,
+          localOutage: inertLocalHostOutageSignal,
+          clock,
+          newIncarnationId: createIncrementingIncarnationIds(),
+          preferredStore,
+          log: silentAuthorityLog,
+          poolConfigured: true,
+        });
+        const window = attachReporter(engine, "window");
+        engine.ingestEvidence(
+          "window",
+          window,
+          sessionEvidence("pool", "pool", "established", clock.now()),
+        );
+        for (const { hostId } of hosts) {
+          for (let i = 0; i < CONFIRMED_DEATH_REFUSAL_STREAK; i += 1) {
+            engine.ingestEvidence(
+              "window",
+              window,
+              hostAbsentRefusal(hostId, `absent-${hostId}-${i}`, "park", 0),
+            );
+          }
+        }
+        return {
+          authority: { dispose: () => engine.dispose() },
+          engine,
+          fleet,
+        };
+      }
+
+      it("watches a personal preferred host for its return", () => {
+        const { authority, engine } = poolServingWithDeadHosts(
+          [owned("P", false), owned("Q", false)],
+          "P",
+        );
+        try {
+          expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+          expect(engine.snapshot().returnWatchHostIds).toEqual(["P", "Q"]);
+        } finally {
+          authority.dispose();
+        }
+      });
+
+      it("never watches a retained team-owned preferred host, only the computers that can be served", () => {
+        const { authority, engine } = poolServingWithDeadHosts(
+          [owned("P", true), owned("Q", false)],
+          "P",
+        );
+        try {
+          expect(engine.snapshot().preferredHostId).toBe("P");
+          expect(engine.snapshot().returnWatchHostIds).toEqual(["Q"]);
+        } finally {
+          authority.dispose();
+        }
+      });
+
+      it("stops watching a preferred host once a live change gives it to a team, and keeps the choice", () => {
+        const { authority, engine, fleet } = poolServingWithDeadHosts(
+          [owned("P", false), owned("Q", false)],
+          "P",
+        );
+        try {
+          expect(engine.snapshot().returnWatchHostIds).toEqual(["P", "Q"]);
+
+          // Still in the registry, now a team's.
+          fleet.publishRegistry(
+            0,
+            null,
+            [owned("P", true), owned("Q", false)],
+            ["P", "Q"],
+          );
+
+          expect(engine.snapshot().preferredHostId).toBe("P");
+          expect(engine.snapshot().returnWatchHostIds).toEqual(["Q"]);
+        } finally {
+          authority.dispose();
+        }
+      });
+
+      it("still serves this machine's own team-owned host when it is the preferred one", () => {
+        const clock = createFakeAuthorityClock(0);
+        const authority = createTestAuthority({
+          initialFleet: {
+            identityGeneration: 0,
+            localHostId: "L",
+            hosts: [
+              { hostId: "L", kind: "local", teamOwned: true, route: "direct" },
+              owned("Q", false),
+            ],
+          },
+          initialIdentityKey: "account",
+          clock,
+          seedPreferred: "L",
+        });
+        try {
+          attachReporter(authority.engine, "window");
+          expect(authority.engine.snapshot().preferredHostId).toBe("L");
+          expect(authority.engine.snapshot().effectiveHostId).toBe("L");
+        } finally {
+          authority.dispose();
+        }
+      });
+    });
+
     it("drops a computer once it is incompatible", () => {
       const { authority, engine, window } = poolServingWithDeadRemote();
       try {
@@ -9684,6 +9818,81 @@ describe("SelectionAuthorityEngineImpl - a ready computer serves", () => {
       hostId: "P",
     });
     expect(servingTrace(authority.events, from)).toEqual(["L", "P"]);
+    authority.dispose();
+  });
+
+  it("keeps a preferred host that became a team's but never makes it the app-wide host", () => {
+    const clock = createFakeAuthorityClock(0);
+    const fleet = new InMemoryHostFleetSource({
+      revision: 0,
+      identityGeneration: 0,
+      localHostId: "L",
+      hosts: [
+        fleetHost("L", "local"),
+        { hostId: "P", kind: "remote", teamOwned: true, route: "relay" },
+        fleetHost("Q", "remote"),
+      ],
+      registryComplete: true,
+      registryHostIds: ["L", "P", "Q"],
+    });
+    const preferredStore = new InMemoryPreferredHostStore();
+    preferredStore.save("account", "P");
+    const engine = new SelectionAuthorityEngineImpl({
+      fleet,
+      identity: new InMemoryAuthorityIdentitySource("account"),
+      localHostEnsure: unavailableLocalHostEnsurePort,
+      localOutage: inertLocalHostOutageSignal,
+      clock,
+      newIncarnationId: createIncrementingIncarnationIds(),
+      preferredStore,
+      log: silentAuthorityLog,
+      poolConfigured: false,
+    });
+    attachReporter(engine, "window");
+
+    // The registry still lists it, so the choice is kept for if it returns.
+    expect(preferredStore.load("account")).toBe("P");
+    expect(engine.snapshot().effectiveHostId).not.toBe("P");
+    engine.dispose();
+  });
+
+  it("stops using a ready preferred computer when it becomes team-owned", () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: "L",
+        hosts: [fleetHost("L", "local"), fleetHost("P", "remote")],
+      },
+      initialIdentityKey: "account",
+      clock,
+      seedPreferred: "P",
+      poolConfigured: false,
+    });
+    const window = attachReporter(authority.engine, "window");
+    establish(authority, window, "P", "p-1");
+    expect(authority.engine.snapshot().effectiveHostId).toBe("P");
+    expect(authority.engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "P",
+    });
+
+    authority.fleet.publishRegistry(
+      0,
+      "L",
+      [
+        fleetHost("L", "local"),
+        { hostId: "P", kind: "remote", teamOwned: true, route: "relay" },
+      ],
+      ["L", "P"],
+    );
+
+    expect(authority.preferredStore.load("account")).toBe("P");
+    expect(authority.engine.snapshot().effectiveHostId).not.toBe("P");
+    expect(authority.engine.snapshot().servingPeer).not.toEqual({
+      kind: "computer",
+      hostId: "P",
+    });
     authority.dispose();
   });
 

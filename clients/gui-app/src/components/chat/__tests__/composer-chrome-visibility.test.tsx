@@ -344,48 +344,25 @@ describe("PermissionsPicker follows Layout ▸ Composer 'Access'", () => {
   });
 });
 
-// ── Compact conversation (context usage chip) ───────────────────────────────
+// ── Context usage chip: no compact button ──────────────────────────────────
 
-describe("Context usage compact action follows Layout ▸ Composer 'Compact conversation'", () => {
-  it("shows the inline compact action when compactButton is visible", () => {
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={vi.fn()} />);
-
-    expect(screen.getByTestId("context-usage-compact-action")).not.toBeNull();
-  });
-
-  it("hides the inline compact action when compactButton is hidden", () => {
-    useLayoutStore
-      .getState()
-      .setRegionValues("contextUsage", { compactButton: "hidden" });
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={vi.fn()} />);
+describe("Context usage chip draws no compact conversation button", () => {
+  it("renders no compact action in the inline form", () => {
+    render(<ContextUsageChip usage={RELIABLE_USAGE} />);
 
     expect(screen.queryByTestId("context-usage-compact-action")).toBeNull();
   });
 
-  it("shows the pinned-strip compact action when compactButton is visible", () => {
+  it("renders no compact action in the pinned strip", () => {
     useLayoutStore
       .getState()
       .setRegionValues("contextUsage", { pinBreakdown: true });
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={vi.fn()} />);
-
-    const strip = screen.getByTestId("context-usage-pinned-strip");
-    expect(
-      within(strip).getByTestId("context-usage-compact-action"),
-    ).not.toBeNull();
-  });
-
-  it("hides the pinned-strip compact action when compactButton is hidden", () => {
-    useLayoutStore
-      .getState()
-      .setRegionValues("contextUsage", { pinBreakdown: true });
-    useLayoutStore
-      .getState()
-      .setRegionValues("contextUsage", { compactButton: "hidden" });
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={vi.fn()} />);
+    render(<ContextUsageChip usage={RELIABLE_USAGE} />);
 
     const strip = screen.getByTestId("context-usage-pinned-strip");
     expect(
       within(strip).queryByTestId("context-usage-compact-action"),
     ).toBeNull();
+    expect(screen.queryByTestId("context-usage-compact-action")).toBeNull();
   });
 });

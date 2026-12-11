@@ -313,6 +313,9 @@ export function ChatBlockNavigationAnchor(props: {
         // A block that draws nothing (a setup card before setup reads as on)
         // takes no gap in the turn's column.
         "rounded-md transition-[background-color,box-shadow] duration-300 empty:hidden",
+        // A request card clears the floating Detailed view control when a
+        // jump aligns it to the top.
+        "min-w-0 has-[[data-request-card]]:scroll-mt-14",
         highlighted &&
           (courierSkin
             ? COURIER_NAVIGATION_HIGHLIGHT_CLASSNAME

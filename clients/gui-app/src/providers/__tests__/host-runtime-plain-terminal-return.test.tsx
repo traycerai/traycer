@@ -113,6 +113,9 @@ function listedX(): RemoteHostDirectoryEntry {
   return {
     ...base,
     publicKey: btoa(String.fromCharCode(...relay.hostStaticPublicKey)),
+    // The fake relay's own K, so the computer is dialed over the hybrid
+    // handshake as a keyed one is.
+    pqPublicKey: relay.hostPqPublicKeyWire,
     owner: { kind: "user", id: USER_ID },
     transportDialability: "dialable",
     relayFuseGrace: false,

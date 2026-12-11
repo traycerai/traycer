@@ -12,16 +12,15 @@ import {
   hostNotificationsSubscribeClientFrameSchema,
   hostNotificationsSubscribeClientFrameSchemaV15,
   hostNotificationsSubscribeClientFrameSchemaV19,
-  hostNotificationsSubscribeServerFrameSchemaV110,
-  type HostNotificationCloudEntryV29,
+  hostNotificationsSubscribeServerFrameSchemaV111,
+  type HostNotificationCloudEntryV210,
   type HostNotificationsCloudLanePresenceV19,
   type HostNotificationsAttentionCursor,
   type HostNotificationsChronologicalCursor,
-  type HostNotificationsCopyDeltaFrameV19,
   type HostNotificationsSubscribeClientFrameV15,
   type HostNotificationsSubscribeClientFrameV19,
   type HostNotificationsSubscribeOpenRequestV19,
-  type HostNotificationsSubscribeServerFrameV110,
+  type HostNotificationsSubscribeServerFrameV111,
   type HostNotificationsSummaryV110,
 } from "@traycer/protocol/host/notifications/contracts";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -69,10 +68,10 @@ export const HOST_NOTIFICATIONS_PRESENCE_HEARTBEAT_MS = 5_000;
  * negotiated version drops back, and every older minor's frames are strict
  * subsets of this union and still parse.
  */
-export type HostNotificationFeedEntry = HostNotificationCloudEntryV29;
+export type HostNotificationFeedEntry = HostNotificationCloudEntryV210;
 
 export type HostNotificationsFeedFrame = Extract<
-  HostNotificationsSubscribeServerFrameV110,
+  HostNotificationsSubscribeServerFrameV111,
   | { readonly kind: "snapshot" }
   | { readonly kind: "partitionSnapshot" }
   | { readonly kind: "upserted" }
@@ -80,6 +79,12 @@ export type HostNotificationsFeedFrame = Extract<
   | { readonly kind: "removed" }
   | { readonly kind: "cleared" }
   | { readonly kind: "copyDelta" }
+>;
+
+/** The `copyDelta` frame at the head, whose rows know every kind. */
+type HostNotificationsCopyDeltaFrame = Extract<
+  HostNotificationsFeedFrame,
+  { readonly kind: "copyDelta" }
 >;
 
 /**
@@ -105,7 +110,7 @@ export interface HostNotificationsCopyDelta {
 /** A wire copy delta's hides and patches as the store holds them. */
 function copyDeltaOfWire(
   wire: Pick<
-    HostNotificationsCopyDeltaFrameV19,
+    HostNotificationsCopyDeltaFrame,
     "hiddenIds" | "patches" | "copyVersion"
   >,
 ): HostNotificationsCopyDelta {
@@ -258,7 +263,7 @@ interface HostNotificationsState {
    * on every change. */
   applyCopyDelta: (
     frame: Pick<
-      HostNotificationsCopyDeltaFrameV19,
+      HostNotificationsCopyDeltaFrame,
       "rows" | "patches" | "hiddenIds" | "copyVersion"
     >,
   ) => void;
@@ -320,7 +325,7 @@ interface HostNotificationsState {
   applyOriginCopyDelta: (
     hostId: string,
     frame: Pick<
-      HostNotificationsCopyDeltaFrameV19,
+      HostNotificationsCopyDeltaFrame,
       "rows" | "patches" | "hiddenIds" | "copyVersion"
     >,
   ) => void;
@@ -1251,7 +1256,7 @@ export function openHostNotificationsStream(
         reconnect();
         return;
       }
-      // The `@1.10` union, deliberately: zod STRIPS unknown keys and rejects
+      // The `@1.11` union, deliberately: zod STRIPS unknown keys and rejects
       // unknown discriminants, so parsing through `@1.9` would drop the
       // summary's `bySeverity`, through `@1.8` would reject the
       // `copyDelta` frame, through `@1.4` the environments rows this client
@@ -1259,7 +1264,7 @@ export function openHostNotificationsStream(
       // the `partitionSnapshot` frame too. The superset parses every minor
       // the client can be served.
       const parsed =
-        hostNotificationsSubscribeServerFrameSchemaV110.safeParse(envelope);
+        hostNotificationsSubscribeServerFrameSchemaV111.safeParse(envelope);
       if (!parsed.success) {
         reconnect();
         return;
@@ -1373,7 +1378,7 @@ export function openHostNotificationsStream(
    */
   function applyOriginFrame(
     hostId: string,
-    frame: HostNotificationsSubscribeServerFrameV110,
+    frame: HostNotificationsSubscribeServerFrameV111,
   ): void {
     if (frame.kind === "snapshot" || frame.kind === "partitionSnapshot") {
       reopenScheduler.resetBackoff();

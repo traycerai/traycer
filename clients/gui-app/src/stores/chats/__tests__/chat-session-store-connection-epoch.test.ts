@@ -100,6 +100,7 @@ function emitSnapshot(callbacks: ChatStreamCallbacks): void {
       activeTurn: null,
       pendingApprovals: [],
       pendingInterviews: [],
+      pendingRequests: [],
       worktreeBinding: null,
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],

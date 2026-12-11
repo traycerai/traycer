@@ -1,3 +1,4 @@
+import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import {
   RouterContextProvider,
   createMemoryHistory,
@@ -91,6 +92,7 @@ const PERSONAL_ENV = "env-personal";
 const TEAM_ENV = "env-team";
 const SURFACE = composerSurfaceKey("window-test");
 const CARD_HOST: RemoteHostDirectoryEntry = {
+  ...keylessDirectoryPq,
   hostId: "host-first",
   label: "Host",
   kind: "remote",

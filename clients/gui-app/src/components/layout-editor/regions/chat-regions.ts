@@ -8,7 +8,6 @@ import {
 import { CONTEXT_USAGE_ROW_LABELS } from "@/components/chat/context-usage";
 import {
   SHOW_HIDE_VERBS,
-  SHOWN_HIDDEN_OPTIONS,
   SIZE_ONLY_VERBS,
   SIZED_VERBS,
   type LayoutRegion,
@@ -232,23 +231,6 @@ export const CONTEXT_USAGE_REGION: LayoutRegion<"contextUsage"> = {
               value: key,
               label: CONTEXT_USAGE_ROW_LABELS[key],
             })),
-          },
-        },
-        {
-          id: "compactButton",
-          label: "Compact conversation button",
-          description: null,
-          pinsTransient: false,
-          // Which harness can compact is the turn's fact, not the form's.
-          depends: {
-            under: null,
-            availability: () =>
-              liveWithNote("Only for harnesses that can compact."),
-          },
-          control: {
-            kind: "segment",
-            key: "compactButton",
-            options: SHOWN_HIDDEN_OPTIONS,
           },
         },
       ],

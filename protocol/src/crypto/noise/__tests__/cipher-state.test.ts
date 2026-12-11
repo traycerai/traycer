@@ -95,3 +95,50 @@ describe("CipherState nonce discipline", () => {
     expect(bytesToHex(opened)).toBe(bytesToHex(PLAINTEXT));
   });
 });
+
+describe("CipherState key replacement", () => {
+  it("installs a view of its current key as those bytes, not zeros", async () => {
+    const cipher = newCipher();
+    const key = KEY.slice();
+    cipher.initializeKey(key);
+    cipher.initializeKey(key.subarray(0));
+
+    const sealed = await cipher.encryptWithAd(AD, PLAINTEXT);
+
+    await expect(newCipher().decryptWithAd(AD, sealed)).resolves.toEqual(
+      PLAINTEXT,
+    );
+  });
+
+  it("clears the slice it was handed that overlapped its old key, and keeps the new key's bytes", async () => {
+    const buf = new Uint8Array(48).fill(7);
+    const cipher = new CipherState(buf.subarray(0, 32));
+    const handed = buf.subarray(16, 48);
+    const expected = handed.slice();
+
+    cipher.initializeKey(handed);
+
+    const sealed = await cipher.encryptWithAd(AD, PLAINTEXT);
+    await expect(
+      new CipherState(expected).decryptWithAd(AD, sealed),
+    ).resolves.toEqual(PLAINTEXT);
+    cipher.wipe();
+    expect(buf).toEqual(new Uint8Array(48));
+  });
+
+  it("rejects a rekey overtaken by a re-initialisation with the same buffer", async () => {
+    const key = KEY.slice();
+    const cipher = new CipherState(key);
+    await cipher.encryptWithAd(AD, PLAINTEXT);
+
+    const rekey = cipher.rekey();
+    cipher.initializeKey(key);
+
+    await expect(rekey).rejects.toThrow("cipher key was replaced during rekey");
+    expect(cipher.currentNonce()).toBe(0n);
+    const sealed = await cipher.encryptWithAd(AD, PLAINTEXT);
+    await expect(newCipher().decryptWithAd(AD, sealed)).resolves.toEqual(
+      PLAINTEXT,
+    );
+  });
+});

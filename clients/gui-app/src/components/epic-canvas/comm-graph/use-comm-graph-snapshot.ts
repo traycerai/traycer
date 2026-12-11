@@ -16,6 +16,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { admittedHostKeyIdentity } from "@traycer-clients/shared/host-client/host-key-pin";
 import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
 import {
   EMPTY_COMM_GRAPH_SNAPSHOT,
@@ -184,7 +185,13 @@ export function useCommGraphComposition(
             // A remote host can be re-enrolled without changing its ID,
             // endpoint, or version. That rotates its Noise key and must clear
             // this relay's retained verdict without redialing other relays.
-            isRemoteHostDirectoryEntry(entry) ? entry.publicKey : "",
+            isRemoteHostDirectoryEntry(entry)
+              ? admittedHostKeyIdentity(
+                  entry.hostId,
+                  entry.publicKey,
+                  entry.pqPublicKey,
+                )
+              : "",
           ].join("\u0000"),
         ] as const;
       }),

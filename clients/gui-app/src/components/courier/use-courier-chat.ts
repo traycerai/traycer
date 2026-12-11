@@ -161,6 +161,17 @@ export function useCourierChatSkin(chatId: string): boolean {
 }
 
 /**
+ * The top inset a chat's pane keeps while `CourierDetailedViewToggle` floats
+ * over it, so no message slides under the toggle; empty otherwise.
+ */
+export function useCourierDetailedViewToggleInset(
+  chatId: string,
+  hasMessages: boolean,
+): string {
+  return useIsCourierChat(chatId) && hasMessages ? "pt-12" : "";
+}
+
+/**
  * While a bot's chat or a thread is on screen, in either view, with its
  * transcript loaded through its newest rows, the person has seen it: a live
  * conversation up to its newest change, a copy up to the newest message it

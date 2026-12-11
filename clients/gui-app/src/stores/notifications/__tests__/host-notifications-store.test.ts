@@ -8,7 +8,7 @@ import {
 } from "@traycer/protocol/host/registry";
 import {
   hostNotificationsSubscribeClientFrameSchema,
-  type HostNotificationCloudEntryV29,
+  type HostNotificationCloudEntryV210,
   type HostNotificationsCopyDeltaFrameV19,
   type HostNotificationsAttentionCursor,
   type HostNotificationsChronologicalCursor,
@@ -59,7 +59,7 @@ function entry(
   id: string,
   updatedAt: number,
   readAt: number | null,
-): HostNotificationCloudEntryV29 {
+): HostNotificationCloudEntryV210 {
   return {
     id,
     updatedAt,
@@ -113,7 +113,7 @@ function attentionCursor(
 }
 
 function defaultSummaryFor(
-  entries: ReadonlyArray<HostNotificationCloudEntryV29>,
+  entries: ReadonlyArray<HostNotificationCloudEntryV210>,
 ): HostNotificationsSummaryV110 {
   return {
     unreadCount: entries.filter((item) => item.readAt === null).length,
@@ -126,7 +126,7 @@ function defaultSummaryFor(
 }
 
 function applySimpleSnapshot(input: {
-  readonly entries: ReadonlyArray<HostNotificationCloudEntryV29>;
+  readonly entries: ReadonlyArray<HostNotificationCloudEntryV210>;
   readonly summary: HostNotificationsSummaryV110;
   readonly recentCursor: HostNotificationsChronologicalCursor | null;
   readonly attentionNext: HostNotificationsAttentionCursor | null;
@@ -1971,7 +1971,7 @@ describe("host notifications store", () => {
 
   it("uses channelEmission as the only host-source display path", () => {
     const client = new MockWsStreamClient();
-    const displayed: Array<ReadonlyArray<HostNotificationCloudEntryV29>> = [];
+    const displayed: Array<ReadonlyArray<HostNotificationCloudEntryV210>> = [];
     const liveEntry = entry("live", 200, null);
 
     const close = openHostNotificationsStream(reconnectEngine, client, null, {
@@ -2016,12 +2016,12 @@ describe("host notifications store", () => {
 
   it("uses the latest feed copy for renderer channel emissions", () => {
     const client = new MockWsStreamClient();
-    const displayed: Array<ReadonlyArray<HostNotificationCloudEntryV29>> = [];
+    const displayed: Array<ReadonlyArray<HostNotificationCloudEntryV210>> = [];
     const staleEmissionEntry = entry("live", 200, null);
     if (staleEmissionEntry.kind !== "agent.stopped") {
       throw new Error("Expected an agent-stopped notification fixture");
     }
-    const richFeedEntry: HostNotificationCloudEntryV29 = {
+    const richFeedEntry: HostNotificationCloudEntryV210 = {
       ...staleEmissionEntry,
       updatedAt: 201,
       payload: {
@@ -2067,7 +2067,7 @@ describe("host notifications store", () => {
 
   it("ignores non-renderer channelEmission frames for in-app display", () => {
     const client = new MockWsStreamClient();
-    const displayed: Array<ReadonlyArray<HostNotificationCloudEntryV29>> = [];
+    const displayed: Array<ReadonlyArray<HostNotificationCloudEntryV210>> = [];
     const liveEntry = entry("webhook-live", 240, null);
 
     const close = openHostNotificationsStream(reconnectEngine, client, null, {

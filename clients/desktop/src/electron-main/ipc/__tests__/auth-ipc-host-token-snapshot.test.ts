@@ -661,6 +661,7 @@ describe("the hostTokensAdopt handler", () => {
       relayAttachUrl: "wss://relay.invalid/attach",
       authnBaseUrl: "https://authn.invalid",
       hostPublicKey: "ab".repeat(32),
+      hostPqPublicKey: null,
       bearer: () => ({
         getBearerToken: () => "sign-in-token",
         identity: { userId: "user-a" },
@@ -1263,6 +1264,7 @@ describe("a window's one announce for a token main wrote and handed it back", ()
       relayAttachUrl: "wss://relay.invalid/attach",
       authnBaseUrl: "https://authn.invalid",
       hostPublicKey: peer.hostPublicKey,
+      hostPqPublicKey: null,
       bearer: () => ({
         getBearerToken: () => "sign-in-token",
         identity: { userId: USER },

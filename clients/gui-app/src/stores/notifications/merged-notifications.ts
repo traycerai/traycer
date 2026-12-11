@@ -124,13 +124,14 @@ import { useCountedNotificationSeverities } from "@/stores/notifications/counted
 import {
   formatHostNotificationPresentation,
   parseKnownHostNotificationPayloadForKind,
+  type HostNotificationAgentRequestPayload,
   type HostNotificationChatStoppedPayload,
   type HostNotificationKnownPayload,
   type HostNotificationOutcome,
   type HostNotificationSeverity,
   type HostNotificationsAttentionCursor,
   type HostNotificationsChronologicalCursor,
-  type HostNotificationsCloudFeedRowV19,
+  type HostNotificationsCloudFeedRowV110,
   type HostNotificationsCloudFeedEntryRequest,
   type HostNotificationsEntityRef,
   HOST_NOTIFICATIONS_HOME_ORDER,
@@ -170,6 +171,12 @@ export interface MergedNotificationRow {
    * expiry), read from its typed payload. Absent or `null` on every other
    * row, and on a secrets row whose payload this build cannot read. */
   readonly secrets?: SecretsNotificationDetail | null;
+  /** What an agent's request asks for, from a `request.opened` row's typed
+   * payload. Absent or `null` on every other row, and on a request row whose
+   * payload this build cannot read. */
+  readonly requestKind?:
+    | HostNotificationAgentRequestPayload["requestKind"]
+    | null;
   readonly hostKind: HostNotificationFeedEntry["kind"] | null;
   readonly appLocalKind: AppLocalNotificationEntry["kind"] | null;
   readonly globalEntry: NotificationEntry | null;
@@ -378,7 +385,7 @@ function selectFallbackCloudUnreadEntryIds(
       : Object.values(cloudState.rows);
   return authoritativeRows
     .filter(
-      (row): row is HostNotificationsCloudFeedRowV19 =>
+      (row): row is HostNotificationsCloudFeedRowV110 =>
         row !== undefined &&
         row.entry.readAt === null &&
         !isCloudEntryClearedInOverlay(
@@ -521,7 +528,8 @@ export function useMergedNotificationRows(): ReadonlyArray<MergedNotificationRow
         ...orderedGlobalEntries.map((entry) => rowFromGlobalEntry(entry)),
         ...Object.values(plane.copyRows)
           .filter(
-            (row): row is HostNotificationsCloudFeedRowV19 => row !== undefined,
+            (row): row is HostNotificationsCloudFeedRowV110 =>
+              row !== undefined,
           )
           .filter((row) => !isAutomaticAgentRecovery(row.entry))
           .map(rowFromCloudFeedRow),
@@ -793,7 +801,7 @@ function otherOriginsContribution(
 
 function rowFromCloudFeedId(input: {
   readonly feedMode: "local" | "cloud" | "upgrade-required";
-  readonly cloudRow: HostNotificationsCloudFeedRowV19 | undefined;
+  readonly cloudRow: HostNotificationsCloudFeedRowV110 | undefined;
 }): MergedNotificationRow | null {
   if (
     input.feedMode !== "cloud" ||
@@ -2946,6 +2954,7 @@ function rowFromHostEntryForOrigin(
     payload: payloadFromHostEntry(entry),
     agentSurface: agentSurfaceFromHostEntry(entry),
     secrets: secretsNotificationDetail(entry.kind, entry.payload),
+    requestKind: requestKindOfHostEntry(entry),
     hostKind: entry.kind,
     appLocalKind: null,
     globalEntry: null,
@@ -3015,7 +3024,7 @@ export function rowFromGlobalEntry(
 }
 
 export function rowFromCloudFeedRow(
-  row: HostNotificationsCloudFeedRowV19,
+  row: HostNotificationsCloudFeedRowV110,
 ): MergedNotificationRow {
   const fallback = formatHostNotificationPresentation(row.entry);
   const title =
@@ -3034,6 +3043,7 @@ export function rowFromCloudFeedRow(
     payload: payloadFromHostEntry(row.entry),
     agentSurface: agentSurfaceFromHostEntry(row.entry),
     secrets: secretsNotificationDetail(row.entry.kind, row.entry.payload),
+    requestKind: requestKindOfHostEntry(row.entry),
     hostKind: row.entry.kind,
     appLocalKind: null,
     globalEntry: null,
@@ -3184,6 +3194,16 @@ function payloadFromHostEntry(
   return known === null ? null : navigationPayloadFromKnown(known);
 }
 
+function requestKindOfHostEntry(
+  entry: HostNotificationFeedEntry,
+): HostNotificationAgentRequestPayload["requestKind"] | null {
+  const known = parseKnownHostNotificationPayloadForKind(
+    entry.kind,
+    entry.payload,
+  );
+  return known?.kind === "agent_request" ? known.requestKind : null;
+}
+
 function agentSurfaceFromHostEntry(
   entry: HostNotificationFeedEntry,
 ): "gui" | "tui" | null {
@@ -3275,6 +3295,7 @@ function navigationPayloadFromKnown(
     case "chat":
       return navigationPayloadForChatStopped(known);
     case "agent_stalled":
+    case "agent_request":
     case "workspace_operation_failed":
     case "managed_command_delivery_parked":
       return { kind: "chat", epicId: known.epicId, chatId: known.chatId };

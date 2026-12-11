@@ -517,15 +517,17 @@ describe("draft images across a Clear", () => {
       kind: "unsettled",
     });
 
+    const ledgerReady = new Promise<void>((resolve) => {
+      const stop = second.service.onChange((change) => {
+        if (change.kind !== "ledger-ready") return;
+        stop();
+        resolve();
+      });
+    });
     control.readFileError = () => null;
-    for (
-      let step = 0;
-      step < 20 && second.service.clearFence() === null;
-      step += 1
-    ) {
-      clock.advance(60_000);
-      await quiet();
-    }
+    // The unreadable startup read scheduled a retry; one advance fires it.
+    clock.advance(60_000);
+    await ledgerReady;
     await second.images.put(
       legacy.hash,
       legacy.bytes,

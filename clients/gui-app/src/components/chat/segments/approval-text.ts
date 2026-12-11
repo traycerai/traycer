@@ -1,7 +1,5 @@
-import {
-  resolveToolInputDetail,
-  type ToolInputDetail,
-} from "@traycer/protocol/host/agent/gui/tool-input-detail";
+import type { ChatFileEditApprovalState } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { ToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 
 /**
  * What an approval says, with nothing said twice.
@@ -98,7 +96,13 @@ function approvalCardLines(
   inputDetail: ToolInputDetail | null,
 ): Omit<ApprovalCardText, "inputDetail"> {
   const headline = collapse(description);
-  if (headline.length === 0 || headline === collapse(toolName)) {
+  // A harness with no description of its own (Claude's Bash called without
+  // one) names the call by its title cut short: that says nothing new.
+  if (
+    headline.length === 0 ||
+    headline === collapse(toolName) ||
+    isTruncationOf(description, toolName)
+  ) {
     return { inputSummary, headline: null };
   }
   if (inputSummary === null) return { inputSummary, headline: description };
@@ -116,34 +120,15 @@ function approvalCardLines(
   return { inputSummary, headline: description };
 }
 
-/** The resolved row's expanded body, before its decision reason. */
-export interface ResolvedApprovalBodyText {
-  /** The "Request" line: `null` when the header or the input shows it. */
-  readonly request: string | null;
-  /** The input panel: `null` when the header summary already shows it all. */
-  readonly inputDetail: ToolInputDetail | null;
-}
-
 /**
- * The resolved row's header shows `label · inputSummary`, and its body the
- * description and the input. Each is shown once: the input panel follows the
- * tool row's rule against the header, and the description is dropped when it
- * is the label, the summary, or the command the input panel already prints.
+ * Whether a call's name is its whole input, verbatim, as a Copilot shell call
+ * is named by its command: a title showing the name already shows the input.
  */
-export function resolvedApprovalBodyText(
-  label: string,
-  inputSummary: string | null,
-  description: string | null,
+export function nameIsWholeInput(
+  name: string,
   inputDetail: ToolInputDetail | null,
-): ResolvedApprovalBodyText {
-  const detail = resolveToolInputDetail(inputDetail, inputSummary);
-  if (description === null) return { request: null, inputDetail: detail };
-  const request = collapse(description);
-  const shown = [label, inputSummary, singleDetailText(detail)].flatMap(
-    (text) => (text === null ? [] : [collapse(text)]),
-  );
-  const repeated = request.length === 0 || shown.includes(request);
-  return { request: repeated ? null : description, inputDetail: detail };
+): boolean {
+  return singleDetailText(inputDetail) === name;
 }
 
 // The one text an input panel prints, when it prints only one: the `$ …`
@@ -154,4 +139,43 @@ function singleDetailText(detail: ToolInputDetail | null): string | null {
   return detail.entries.length === 1
     ? (detail.entries.at(0)?.value ?? null)
     : null;
+}
+
+/** What a file-edit approval is headed with: its description, else its tool. */
+export function fileEditApprovalHeading(
+  approval: ChatFileEditApprovalState,
+): string {
+  return approval.description.length > 0
+    ? approval.description
+    : approval.toolName;
+}
+
+function fileEditOperationLabel(operation: string): string {
+  if (operation === "create") return "Create";
+  if (operation === "delete") return "Delete";
+  return "Edit";
+}
+
+/**
+ * A file-edit card's badge: the operation, or the tool's own name ("Write")
+ * where the host could not tell what the edit does and the card names its tool.
+ */
+export function fileEditBadgeLabel(
+  operation: string,
+  toolName: string | null,
+): string {
+  return operation === "ambiguous" && toolName !== null
+    ? toolName
+    : fileEditOperationLabel(operation);
+}
+
+/** "Edit src/x.ts", or "Edit 3 files". */
+export function fileEditPathSummary(
+  operation: string,
+  paths: ReadonlyArray<string>,
+): string {
+  const verb = fileEditOperationLabel(operation);
+  return paths.length === 1
+    ? `${verb} ${paths[0]}`
+    : `${verb} ${paths.length} files`;
 }

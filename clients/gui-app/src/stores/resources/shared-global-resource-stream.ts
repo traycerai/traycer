@@ -190,6 +190,7 @@ function publishGuest(entry: Entry, value: ResourcesProjectionPayload): void {
 }
 
 function start(entry: Entry): void {
+  let opened = false;
   const generation = ++entry.generation;
   const current = () =>
     entry.generation === generation && entry.holders.size > 0;
@@ -221,7 +222,7 @@ function start(entry: Entry): void {
         }
         for (const holder of entry.holders)
           holder.callbacks.onConnectionStatus(status, reason);
-        if (status === "open" && entry.reconnecting) {
+        if (status === "open" && entry.reconnecting && opened) {
           entry.reconnecting = false;
           const old = entry.stream;
           entry.generation += 1;
@@ -232,6 +233,8 @@ function start(entry: Entry): void {
           old?.close();
           start(entry);
         } else if (status === "open") {
+          entry.reconnecting = false;
+          opened = true;
           updateDemand(entry);
         }
       },

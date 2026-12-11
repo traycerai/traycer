@@ -105,8 +105,9 @@ function alwaysDrawnSegment(segment: MessageSegment): boolean {
       // reasoning then draws no group at all.
       return false;
     case "approval":
-      // A pending approval is routed to the composer-slot queue instead.
-      return segment.decision !== null;
+      // A pending approval is routed to the composer-slot queue instead; a
+      // permission request draws its card where it sits.
+      return segment.decision !== null || segment.request !== undefined;
     case "interview":
       return segment.status !== "streaming";
     case "error":

@@ -25,11 +25,15 @@ function ids(categories: SwitcherCategories): {
 }
 
 describe("switcherCategories", () => {
-  it("puts every panel on the bar in the rail's order, Pull requests and Comments included, with nothing under More", () => {
+  it("puts every phone panel on the bar in the rail's order, with nothing under More", () => {
     // No override is what `Auto` produces for Pull requests and Comments: the
     // phone reads it as shown rather than applying the rail's presence rule.
     const result = ids(switcherCategories(DEFAULT_RAIL, {}));
-    expect(result.bar).toEqual(visibleRailPanelIds(DEFAULT_RAIL, () => true));
+    expect(result.bar).toEqual(
+      visibleRailPanelIds(DEFAULT_RAIL, () => true).filter(
+        (id) => !["bots", "threads", "skills"].includes(id),
+      ),
+    );
     expect(result.bar).toContain("pull-requests");
     expect(result.bar).toContain("comments");
     expect(result.more).toEqual([]);
@@ -38,7 +42,9 @@ describe("switcherCategories", () => {
   it("follows the user's rail order, not a fixed one", () => {
     const reversed = [...LEFT_PANEL_IDS].reverse();
     const result = ids(switcherCategories(railFromPanelIdOrder(reversed), {}));
-    expect(result.bar).toEqual(reversed);
+    expect(result.bar).toEqual(
+      reversed.filter((id) => !["bots", "threads", "skills"].includes(id)),
+    );
   });
 
   it("moves only a panel explicitly turned off into More, in rail order", () => {
@@ -88,7 +94,9 @@ describe("switcherCategories", () => {
       "browsers",
     ]);
     expect(result.more).toEqual(["chats"]);
-    expect([...result.bar, ...result.more]).toHaveLength(LEFT_PANEL_IDS.length);
+    expect([...result.bar, ...result.more]).toHaveLength(
+      LEFT_PANEL_IDS.length - 3,
+    );
   });
 
   it("keeps every panel reachable, as a chip or under More, whatever is turned off", () => {
@@ -98,7 +106,9 @@ describe("switcherCategories", () => {
     for (const overrides of [{}, { chats: false }, allOff]) {
       const result = ids(switcherCategories(DEFAULT_RAIL, overrides));
       expect([...result.bar, ...result.more].sort()).toEqual(
-        [...LEFT_PANEL_IDS].sort(),
+        LEFT_PANEL_IDS.filter(
+          (panelId) => !["bots", "threads", "skills"].includes(panelId),
+        ).sort(),
       );
     }
   });

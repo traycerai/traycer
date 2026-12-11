@@ -32,12 +32,15 @@ export type DockRegionId =
   | "todo";
 
 /**
- * The sidebar rail's ten panels. Named for what they are rather than for the
+ * The sidebar rail's panels. Named for what they are rather than for the
  * panel ids they map onto (`chats` is titled "Agents"), which is what the rail
  * shows and what a person searching for one would type.
  */
 export type RailRegionId =
+  | "railBots"
   | "railAgents"
+  | "railThreads"
+  | "railSkills"
   | "railTerminals"
   | "railBrowsers"
   | "railSimulators"
