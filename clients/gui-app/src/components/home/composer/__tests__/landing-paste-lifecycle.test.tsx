@@ -1639,6 +1639,80 @@ describe("mounted landing editor host body updates", () => {
     ).toContain("host body typed");
   });
 
+  it("projects a failed-save batch body before the next edit", async () => {
+    resetDraftMirrorCoordinatorForTests();
+    bindLandingAdoptionHost("host-test");
+    const draftId = "mounted-landing-batch-storage-retry";
+    const bodyA = typed("body before host update");
+    const bodyB = typed("accepted host body");
+    await applyIncomingDraftDocument(landingDocument(draftId, 1, bodyA));
+
+    render(
+      <DraftSurfaceProvider draftId={draftId}>
+        <LandingComposer
+          draftId={draftId}
+          pendingCreateId={null}
+          initialSettings={null}
+          workspaceControls={() => null}
+        />
+      </DraftSurfaceProvider>,
+    );
+    await waitForEditorReady();
+    const editor = screen.getByRole("textbox", {
+      name: "Ask Traycer anything. @ mention for context",
+    });
+    expect(editorDocument()).toEqual(bodyA);
+
+    const storageFailure = new Error("landing localStorage write failed");
+    const originalSetItem = window.localStorage.setItem.bind(
+      window.localStorage,
+    );
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+    let refusedWrite = false;
+    setItemSpy.mockImplementation((key, value) => {
+      if (key === LANDING_DRAFT_PERSIST_KEY && !refusedWrite) {
+        refusedWrite = true;
+        throw storageFailure;
+      }
+      originalSetItem(key, value);
+    });
+
+    try {
+      const failedHostB = landingDocument(draftId, 2, bodyB);
+      const failedResult = applyLandingHostDocuments([failedHostB]);
+      setItemSpy.mockRestore();
+      expect(refusedWrite).toBe(true);
+      expect(failedResult).toHaveLength(1);
+      expect(failedResult[0]).toEqual({ error: storageFailure });
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.find((draft) => draft.id === draftId),
+      ).toMatchObject({ hostRevision: 2, content: bodyB, generation: 0 });
+      await waitFor(() => expect(editorDocument()).toEqual(bodyB));
+
+      await userEvent.type(editor, " typed");
+      act(() => draftRuntimeRegistry.flush(draftId));
+      const visibleDocument = editorDocument();
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.find((draft) => draft.id === draftId)?.content,
+      ).toEqual(visibleDocument);
+      const nextWrite = collectDraftMirrorDirtyWrites("host-test").find(
+        (entry) => entry.write.draftId === draftId,
+      )?.write;
+      if (nextWrite?.kind !== "landing")
+        throw new Error("expected the mounted landing draft write");
+      expect(nextWrite.portable.content).toEqual(visibleDocument);
+      expect(nextWrite.portable.content).toEqual(
+        typed("accepted host body typed"),
+      );
+    } finally {
+      setItemSpy.mockRestore();
+    }
+  });
+
   it("applies a host body received before editor readiness over a null mount selection", async () => {
     resetDraftMirrorCoordinatorForTests();
     bindLandingAdoptionHost("host-test");

@@ -366,12 +366,21 @@ describe("new-conversation modal mounted editor host updates", () => {
     bindNewChatDraftHost("epic-1", SESSION_HOST_ID);
     await mountModal();
     const editor = screen.getByTestId("composer-editor");
+    const mountedEditor = editorOf(editor);
     act(() => {
-      editorOf(editor).commands.selectAll();
+      mountedEditor.commands.selectAll();
     });
+    const actualSelection = {
+      from: mountedEditor.state.selection.from,
+      to: mountedEditor.state.selection.to,
+    };
     expect(
       useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
-    ).toMatchObject({ draftId: null, generation: 0 });
+    ).toMatchObject({
+      draftId: null,
+      selection: actualSelection,
+      generation: 0,
+    });
 
     const hostContent = typed("first host body");
     await applyIncomingDraftDocument(
