@@ -61,6 +61,7 @@ interface SandboxFailedRowRetryState {
   readonly byAccountAndRow: Readonly<
     Partial<Record<string, SandboxFailedRowRetry>>
   >;
+  readonly fallbackAttempts: Readonly<Partial<Record<string, number>>>;
   readonly claim: (accountAndRow: string | null) => string | null;
   readonly settle: (
     accountAndRow: string | null,
@@ -76,13 +77,17 @@ interface SandboxFailedRowRetryState {
 export const useSandboxFailedRowRetryStore =
   create<SandboxFailedRowRetryState>()((set, get) => ({
     byAccountAndRow: {},
+    fallbackAttempts: {},
     claim: (accountAndRow) => {
       if (accountAndRow === null) return uuidv4();
       const existing = get().byAccountAndRow[accountAndRow];
       if (existing?.inFlight === true) return null;
       const id = rowKey(accountAndRow);
-      const attempt = readAttempt(id);
-      if (attempt === null) return null;
+      const stored = readAttempt(id);
+      const attempt = Math.max(
+        stored ?? 0,
+        get().fallbackAttempts[accountAndRow] ?? 0,
+      );
       const requestKey = uuidv5(
         `sandbox-failed-row-retry:${id}:${attempt}`,
         uuidv5.URL,
@@ -92,6 +97,14 @@ export const useSandboxFailedRowRetryStore =
           ...state.byAccountAndRow,
           [accountAndRow]: { key: requestKey, inFlight: true, attempt },
         },
+        ...(stored === null
+          ? {
+              fallbackAttempts: {
+                ...state.fallbackAttempts,
+                [accountAndRow]: attempt,
+              },
+            }
+          : {}),
       }));
       return requestKey;
     },
@@ -100,28 +113,34 @@ export const useSandboxFailedRowRetryStore =
       set((state) => {
         const current = state.byAccountAndRow[accountAndRow];
         if (current?.key !== requestKey) return state;
+        const fallbackAttempts = { ...state.fallbackAttempts };
         if (clearKey) {
           const id = rowKey(accountAndRow);
           const previous = readAttempt(id);
+          const attempt = Math.max(
+            previous ?? 0,
+            current.attempt + 1,
+            fallbackAttempts[accountAndRow] ?? 0,
+          );
           if (previous !== null) {
             try {
               localStorage.setItem(
                 id,
                 JSON.stringify({
-                  attempt: Math.max(previous, current.attempt + 1),
+                  attempt,
                   writtenAt: Date.now(),
                 }),
               );
               trimAttempts();
+              delete fallbackAttempts[accountAndRow];
             } catch {
-              // Reusing the key can still rejoin the completed attempt.
+              fallbackAttempts[accountAndRow] = attempt;
             }
-          }
+          } else fallbackAttempts[accountAndRow] = attempt;
         }
         const next = { ...state.byAccountAndRow };
-        if (clearKey) delete next[accountAndRow];
-        else next[accountAndRow] = { ...current, inFlight: false };
-        return { byAccountAndRow: next };
+        delete next[accountAndRow];
+        return { byAccountAndRow: next, fallbackAttempts };
       });
     },
   }));

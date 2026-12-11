@@ -12,7 +12,14 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SandboxCreateFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import { SandboxFailedRowActions } from "@/components/hosts/sandbox-failed-row-actions";
-import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import {
+  HOST_SANDBOX_STATES,
+  type HostSandboxState,
+} from "@traycer/protocol/host/host-status";
+import {
+  SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
+  type SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 import {
   createFakeSandboxBinding,
   type FakeSandboxBinding,
@@ -52,6 +59,23 @@ const TEAM_CONFIGURATION: SandboxPageConfiguration = {
 const PERSONAL_CONFIGURATION: SandboxPageConfiguration = { kind: "personal" };
 const environmentListRequests: number[] = [];
 const FAILED_SANDBOX_ID = "failed-team-sandbox";
+const SUCCESSFUL_REPLAY_ADVANCES_ATTEMPT = {
+  creating: false,
+  awake: false,
+  suspending: false,
+  suspended: false,
+  resuming: false,
+  stopping: false,
+  stopped: false,
+  starting: false,
+  destroying: true,
+  destroyed: true,
+  failed: true,
+  released: false,
+} satisfies Record<HostSandboxState, boolean>;
+const SUCCESSFUL_REPLAY_ROW_STATE_CASES = HOST_SANDBOX_STATES.map(
+  (state) => [state, SUCCESSFUL_REPLAY_ADVANCES_ATTEMPT[state]] as const,
+);
 
 type RetryWindowModules = {
   readonly SandboxFailedRowActions: typeof import("@/components/hosts/sandbox-failed-row-actions").SandboxFailedRowActions;
@@ -303,6 +327,10 @@ function failedRowSummary(): SandboxSummary {
 
 beforeEach(() => {
   clearSandboxFailedRowRetryStorage();
+  useSandboxFailedRowRetryStore.setState({
+    byAccountAndRow: {},
+    fallbackAttempts: {},
+  });
 });
 
 afterEach(() => {
@@ -311,7 +339,10 @@ afterEach(() => {
   environmentListRequests.length = 0;
   mocks.toastError.mockReset();
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
-  useSandboxFailedRowRetryStore.setState({ byAccountAndRow: {} });
+  useSandboxFailedRowRetryStore.setState({
+    byAccountAndRow: {},
+    fallbackAttempts: {},
+  });
   clearSandboxFailedRowRetryStorage();
 });
 
@@ -386,6 +417,17 @@ describe("SandboxFailedRowActions Retry", () => {
     ],
     ["429 rate limited", refusalWith(429, "rate_limited"), true],
     [
+      "409 sandbox_transition_conflict with an unknown reserved row",
+      {
+        ...refusalWith(409, SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT),
+        createdSandbox: {
+          sandboxId: "unknown-state-sandbox",
+          hostId: "failed-create-host",
+        },
+      },
+      true,
+    ],
+    [
       "503 provider_unavailable",
       refusalWith(503, "provider_unavailable"),
       true,
@@ -414,6 +456,8 @@ describe("SandboxFailedRowActions Retry", () => {
     const secondAttemptAnswer =
       Promise.withResolvers<SandboxCreateFetchResult>();
     const thirdAttemptAnswer =
+      Promise.withResolvers<SandboxCreateFetchResult>();
+    const currentAttemptAnswer =
       Promise.withResolvers<SandboxCreateFetchResult>();
 
     const firstWindow = await importRetryWindow();
@@ -520,6 +564,41 @@ describe("SandboxFailedRowActions Retry", () => {
       ).toHaveProperty("disabled", false),
     );
 
+    const currentWindow = await importRetryWindow();
+    const currentBinding = currentWindow.createFakeSandboxBinding();
+    currentBinding.auth.createSandbox.mockImplementationOnce(
+      () => currentAttemptAnswer.promise,
+    );
+    const currentView = renderRetryWindow(
+      currentWindow,
+      currentBinding,
+      "current",
+    );
+    signInRetryWindow(currentWindow, "account-a");
+    await userEvent.click(
+      await within(currentView.container).findByRole("button", {
+        name: "Retry",
+      }),
+    );
+    await waitFor(() =>
+      expect(currentBinding.auth.createSandbox).toHaveBeenCalledTimes(1),
+    );
+    const currentAttemptKey =
+      currentBinding.auth.createSandbox.mock.calls[0]?.[0].clientRequestId;
+    expect(currentAttemptKey).not.toBe(thirdKey);
+    await act(async () => {
+      currentAttemptAnswer.resolve({
+        kind: "network-error",
+        detail: "timeout",
+      });
+      await currentAttemptAnswer.promise;
+    });
+    await waitFor(() =>
+      expect(
+        within(currentView.container).getByRole("button", { name: "Retry" }),
+      ).toHaveProperty("disabled", false),
+    );
+
     await act(async () => {
       oldWindowAnswer.resolve(refusedCreate());
       await oldWindowAnswer.promise;
@@ -535,7 +614,8 @@ describe("SandboxFailedRowActions Retry", () => {
     const newestWindow = await importRetryWindow();
     const newestBinding = newestWindow.createFakeSandboxBinding();
     newestBinding.auth.createSandbox.mockResolvedValue({
-      kind: "unauthorized",
+      kind: "network-error",
+      detail: "timeout",
     });
     const newestView = renderRetryWindow(newestWindow, newestBinding, "newest");
     signInRetryWindow(newestWindow, "account-a");
@@ -556,14 +636,12 @@ describe("SandboxFailedRowActions Retry", () => {
     );
     expect(
       newestBinding.auth.createSandbox.mock.calls[0]?.[0].clientRequestId,
-    ).not.toBe(thirdKey);
-    expect(
-      newestBinding.auth.createSandbox.mock.calls[0]?.[0].clientRequestId,
-    ).not.toBe(firstKey);
+    ).toBe(currentAttemptKey);
 
     firstView.unmount();
     oldWindowView.unmount();
     freshView.unmount();
+    currentView.unmount();
     newestView.unmount();
   });
 
@@ -610,6 +688,98 @@ describe("SandboxFailedRowActions Retry", () => {
     expect(window.localStorage.getItem(nextOldestKey)).not.toBeNull();
     view.unmount();
   });
+
+  it.each(["read", "write"] as const)(
+    "keeps same-window retries advancing through localStorage %s failures and recovery",
+    async (failure) => {
+      const storageKey = sandboxFailedRowRetryStorageKey(
+        `account-a:${FAILED_SANDBOX_ID}`,
+      );
+      const originalGetItem = window.localStorage.getItem.bind(
+        window.localStorage,
+      );
+      const originalSetItem = window.localStorage.setItem.bind(
+        window.localStorage,
+      );
+      const getItem = vi.spyOn(Storage.prototype, "getItem");
+      const setItem = vi.spyOn(Storage.prototype, "setItem");
+      let failStorage = true;
+      let spiesRestored = false;
+      getItem.mockImplementation((key) => {
+        if (failure === "read" && failStorage && key === storageKey)
+          throw new Error("localStorage read failed");
+        return originalGetItem(key);
+      });
+      setItem.mockImplementation((key, value) => {
+        if (failure === "write" && failStorage && key === storageKey)
+          throw new Error("localStorage write failed");
+        originalSetItem(key, value);
+      });
+      const restoreSpies = (): void => {
+        if (spiesRestored) return;
+        getItem.mockRestore();
+        setItem.mockRestore();
+        spiesRestored = true;
+      };
+
+      const binding = createFakeSandboxBinding();
+      binding.auth.createSandbox.mockResolvedValue(refusedCreate());
+      const view = renderFailedRow(
+        binding,
+        PERSONAL_CONFIGURATION,
+        "editor",
+        createQueryClient(),
+      );
+      const keys: Array<string | null> = [];
+      try {
+        signInAs("account-a");
+        for (let index = 0; index < 2; index += 1) {
+          await userEvent.click(
+            await screen.findByRole("button", { name: "Retry" }),
+          );
+          await waitFor(() =>
+            expect(binding.auth.createSandbox).toHaveBeenCalledTimes(index + 1),
+          );
+          keys.push(
+            binding.auth.createSandbox.mock.calls[index]?.[0].clientRequestId ??
+              null,
+          );
+          await waitFor(() =>
+            expect(
+              screen.getByRole("button", { name: "Retry" }),
+            ).toHaveProperty("disabled", false),
+          );
+        }
+
+        expect(keys[1]).not.toBe(keys[0]);
+        failStorage = false;
+        for (let index = 2; index < 4; index += 1) {
+          await userEvent.click(
+            await screen.findByRole("button", { name: "Retry" }),
+          );
+          await waitFor(() =>
+            expect(binding.auth.createSandbox).toHaveBeenCalledTimes(index + 1),
+          );
+          keys.push(
+            binding.auth.createSandbox.mock.calls[index]?.[0].clientRequestId ??
+              null,
+          );
+          await waitFor(() =>
+            expect(
+              screen.getByRole("button", { name: "Retry" }),
+            ).toHaveProperty("disabled", false),
+          );
+        }
+
+        expect(keys[2]).not.toBe(keys[0]);
+        expect(keys[2]).not.toBe(keys[1]);
+        expect(keys[3]).not.toBe(keys[2]);
+      } finally {
+        restoreSpies();
+        view.unmount();
+      }
+    },
+  );
 
   it.each([
     ["402", refusedCreate(), false],
@@ -766,83 +936,94 @@ describe("SandboxFailedRowActions Retry", () => {
     view.unmount();
   });
 
-  it("uses a new key after a 200 replay returns an already-failed row", async () => {
-    const binding = createFakeSandboxBinding();
-    const createAnswer: {
-      resolve: ((result: SandboxCreateFetchResult) => void) | null;
-    } = { resolve: null };
-    binding.auth.createSandbox.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          createAnswer.resolve = resolve;
-        }),
-    );
-    const view = renderFailedRow(
-      binding,
-      PERSONAL_CONFIGURATION,
-      "editor",
-      createQueryClient(),
-    );
-    const retry = await screen.findByRole("button", { name: "Retry" });
-    signInAs("account-a");
-    await userEvent.click(retry);
-    await waitFor(() =>
-      expect(binding.auth.createSandbox).toHaveBeenCalledTimes(1),
-    );
-    const firstKey =
-      binding.auth.createSandbox.mock.calls[0]?.[0].clientRequestId;
-    await waitFor(() =>
-      expect(
-        useSandboxFailedRowRetryStore.getState().byAccountAndRow[
-          `account-a:${FAILED_SANDBOX_ID}`
-        ],
-      ).toEqual({ key: firstKey, inFlight: true, attempt: 0 }),
-    );
-    view.unmount();
-
-    const answer = createAnswer.resolve;
-    if (answer === null) throw new Error("the create promise was not captured");
-    act(() => {
-      answer({
-        kind: "ok",
-        accepted: {
-          sandboxId: "created-sandbox",
-          hostId: "created-host",
-          sandbox: sandboxSummaryFixture({
-            id: "created-sandbox",
-            hostId: "created-host",
-            state: "failed",
+  it.each(SUCCESSFUL_REPLAY_ROW_STATE_CASES)(
+    "classifies a successful replay with a %s row state",
+    async (state, advancesAttempt) => {
+      const binding = createFakeSandboxBinding();
+      const createAnswer: {
+        resolve: ((result: SandboxCreateFetchResult) => void) | null;
+      } = { resolve: null };
+      binding.auth.createSandbox.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            createAnswer.resolve = resolve;
           }),
-        },
+      );
+      const view = renderFailedRow(
+        binding,
+        PERSONAL_CONFIGURATION,
+        "editor",
+        createQueryClient(),
+      );
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      signInAs("account-a");
+      await userEvent.click(retry);
+      await waitFor(() =>
+        expect(binding.auth.createSandbox).toHaveBeenCalledTimes(1),
+      );
+      const firstKey =
+        binding.auth.createSandbox.mock.calls[0]?.[0].clientRequestId;
+      await waitFor(() =>
+        expect(
+          useSandboxFailedRowRetryStore.getState().byAccountAndRow[
+            `account-a:${FAILED_SANDBOX_ID}`
+          ],
+        ).toEqual({ key: firstKey, inFlight: true, attempt: 0 }),
+      );
+      view.unmount();
+
+      const answer = createAnswer.resolve;
+      if (answer === null)
+        throw new Error("the create promise was not captured");
+      act(() => {
+        answer({
+          kind: "ok",
+          accepted: {
+            sandboxId: "created-sandbox",
+            hostId: "created-host",
+            sandbox: sandboxSummaryFixture({
+              id: "created-sandbox",
+              hostId: "created-host",
+              state,
+            }),
+          },
+        });
       });
-    });
-    await waitFor(() =>
-      expect(
-        useSandboxFailedRowRetryStore.getState().byAccountAndRow[
-          `account-a:${FAILED_SANDBOX_ID}`
-        ],
-      ).toBeUndefined(),
-    );
+      await waitFor(() =>
+        expect(
+          useSandboxFailedRowRetryStore.getState().byAccountAndRow[
+            `account-a:${FAILED_SANDBOX_ID}`
+          ],
+        ).toBeUndefined(),
+      );
 
-    binding.auth.createSandbox.mockResolvedValue({
-      kind: "network-error",
-      detail: "offline",
-    });
-    renderFailedRow(
-      binding,
-      PERSONAL_CONFIGURATION,
-      "editor",
-      createQueryClient(),
-    );
-    const remountedRetry = await screen.findByRole("button", { name: "Retry" });
-    signInAs("account-a");
-    await userEvent.click(remountedRetry);
-    await waitFor(() =>
-      expect(binding.auth.createSandbox).toHaveBeenCalledTimes(2),
-    );
-
-    expect(
-      binding.auth.createSandbox.mock.calls[1]?.[0].clientRequestId,
-    ).not.toBe(firstKey);
-  });
+      binding.auth.createSandbox.mockResolvedValue({
+        kind: "network-error",
+        detail: "offline",
+      });
+      renderFailedRow(
+        binding,
+        PERSONAL_CONFIGURATION,
+        "editor",
+        createQueryClient(),
+      );
+      const remountedRetry = await screen.findByRole("button", {
+        name: "Retry",
+      });
+      signInAs("account-a");
+      await userEvent.click(remountedRetry);
+      await waitFor(() =>
+        expect(binding.auth.createSandbox).toHaveBeenCalledTimes(2),
+      );
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Retry" })).toHaveProperty(
+          "disabled",
+          false,
+        ),
+      );
+      const nextKey =
+        binding.auth.createSandbox.mock.calls[1]?.[0].clientRequestId;
+      expect(nextKey === firstKey).toBe(!advancesAttempt);
+    },
+  );
 });

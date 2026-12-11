@@ -1,8 +1,11 @@
 import { useState, type ReactNode } from "react";
 import {
   SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
+  SANDBOX_REFUSAL_CODE_PROVIDER_FAILED,
+  type SandboxCreateAccepted,
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
+import { isSandboxTerminalState } from "@traycer-clients/shared/host-client/sandbox-control";
 import { SandboxDestroyDialog } from "@/components/hosts/sandbox-confirm-dialogs";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -40,21 +43,24 @@ function failedRowRetryScope(
  * Sends a claimed Retry and releases the claim when its answer arrives.
  */
 async function sendClaimedRetry(
-  send: () => Promise<unknown>,
+  send: () => Promise<SandboxCreateAccepted>,
   accountAndRow: string | null,
   requestKey: string,
 ): Promise<void> {
   let clearKey = false;
   try {
-    await send();
-    clearKey = true;
+    const accepted = await send();
+    clearKey = isSandboxTerminalState(accepted.sandbox.state);
   } catch (error: unknown) {
     const failure = error instanceof SandboxCreateError ? error.failure : null;
     clearKey =
       failure?.kind === "refused" &&
       ((failure.status === 402 &&
         failure.code === SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT) ||
-        ("createdSandbox" in failure && failure.createdSandbox !== undefined));
+        (failure.status === 502 &&
+          failure.code === SANDBOX_REFUSAL_CODE_PROVIDER_FAILED &&
+          "createdSandbox" in failure &&
+          failure.createdSandbox !== undefined));
   } finally {
     useSandboxFailedRowRetryStore
       .getState()

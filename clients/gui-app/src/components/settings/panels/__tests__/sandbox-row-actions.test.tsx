@@ -284,7 +284,10 @@ beforeEach(() => {
   useSurfaceHostSelectionStore.setState({ selections: {} });
   useLandingPanelStore.getState().resetForTests();
   useSandboxDetailsStore.setState({ sandboxId: null });
-  useSandboxFailedRowRetryStore.setState({ byAccountAndRow: {} });
+  useSandboxFailedRowRetryStore.setState({
+    byAccountAndRow: {},
+    fallbackAttempts: {},
+  });
 });
 
 afterEach(() => {
@@ -296,7 +299,10 @@ afterEach(() => {
   resetNegotiatedManifests();
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   useSandboxDetailsStore.setState({ sandboxId: null });
-  useSandboxFailedRowRetryStore.setState({ byAccountAndRow: {} });
+  useSandboxFailedRowRetryStore.setState({
+    byAccountAndRow: {},
+    fallbackAttempts: {},
+  });
   clearSandboxFailedRowRetryStorage();
 });
 
@@ -699,7 +705,7 @@ describe("<SandboxRowActions />", () => {
     },
   );
 
-  it("keeps Retry's key until the server refuses it before creating, or accepts it", async () => {
+  it("reuses the Retry key after a live row is accepted", async () => {
     const answers: Array<{
       readonly onSuccess: () => void;
       readonly onError: (error: Error) => void;
@@ -762,7 +768,7 @@ describe("<SandboxRowActions />", () => {
         useSandboxFailedRowRetryStore.getState().byAccountAndRow[
           `u1:${summary.id}`
         ],
-      ).toEqual({ key: first.key, inFlight: false, attempt: 0 }),
+      ).toBeUndefined(),
     );
     const second = await press();
     expect(second.key).toBe(first.key);
@@ -800,7 +806,7 @@ describe("<SandboxRowActions />", () => {
       ).toBeUndefined(),
     );
     const fourth = await press();
-    expect(fourth.key).not.toBe(third.key);
+    expect(fourth.key).toBe(third.key);
   });
 
   describe("an Automations row", () => {
