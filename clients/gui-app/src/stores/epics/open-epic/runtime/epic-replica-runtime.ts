@@ -1666,10 +1666,11 @@ export function createEpicReplicaRuntime(
         applyPoolAccessDenied(event.ownsControlCycle);
       return;
     }
-    noteTooLarge(event);
-    // EPIC_NOT_FOUND is the pool's task-wide refusal. An independent status
-    // failure can precede the records verdict, so leave records alive for it.
-    if (!taskReady && event.ownsControlCycle && fatal !== "EPIC_NOT_FOUND") {
+    // EPIC_NOT_FOUND and a task no instance can hold are the pool's task-wide
+    // refusals. An independent status failure can precede the records
+    // verdict, so leave records alive for it.
+    const taskWide = refusesWholeTask(event, fatal);
+    if (!taskReady && event.ownsControlCycle && !taskWide) {
       endPoolOpenStatus(fatal === null ? "closed" : "failed");
       return;
     }
@@ -1689,13 +1690,26 @@ export function createEpicReplicaRuntime(
    */
   function noteTooLarge(
     event: Extract<EpicControlEvent, { kind: "transport-status" }>,
-  ): void {
-    if (
+  ): boolean {
+    const tooLarge =
       event.reason?.kind === "fatalError" &&
       event.reason.details.code === "EPIC_OVER_CAPACITY" &&
-      event.reason.details.retryable === false
-    )
-      unservedCause = "too-large";
+      event.reason.details.retryable === false;
+    if (tooLarge) unservedCause = "too-large";
+    return tooLarge;
+  }
+
+  /** Whether a lane's close is a verdict on the whole task, not on that lane alone. */
+  function refusesWholeTask(
+    event: Extract<EpicControlEvent, { kind: "transport-status" }>,
+    fatal: string | null,
+  ): boolean {
+    return noteTooLarge(event) || fatal === "EPIC_NOT_FOUND";
+  }
+
+  /** An incompatible connection, unless a lane already said no instance can hold the task. */
+  function noteLanesUnserved(): void {
+    if (unservedCause !== "too-large") unservedCause = "lanes";
   }
 
   /**
@@ -2104,7 +2118,7 @@ export function createEpicReplicaRuntime(
         : readEpicAdapterVerdict(laneSelection.support);
     if (onPool) {
       if (verdict === "legacy") {
-        unservedCause = "lanes";
+        noteLanesUnserved();
         fenceTask("failed");
       }
       if (verdict === "lanes") executeTransition(verdict);
@@ -2145,7 +2159,7 @@ export function createEpicReplicaRuntime(
     if (onPool) {
       // Every report here is an `INCOMPATIBLE` close: this connection cannot
       // serve a task lane to this app, which no Retry on it changes.
-      unservedCause = "lanes";
+      noteLanesUnserved();
       if (lane === "status" && !taskReady) {
         delivery.batch(() => endPoolOpenStatus("failed"));
       } else {

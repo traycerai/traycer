@@ -72,6 +72,39 @@ describe("a pool task the pool ends for memory", () => {
     vi.restoreAllMocks();
   });
 
+  it("shows the too-large card when only the status lane says so before the records lane reports", async () => {
+    const { controller, spy } = openPoolTab(TAB);
+    await waitFor(() => expect(spy.sessions).toHaveLength(1));
+    const session = spy.sessions.at(0);
+    assertPoolTaskLanes(session, "expected the pool lanes");
+    act(() => {
+      session.status.onConnectionStatus("open", null, null, null);
+      session.state.onConnectionStatus("open", null, null, null);
+      session.status.onConnectionStatus(
+        "closed",
+        {
+          kind: "fatalError",
+          details: {
+            code: "EPIC_OVER_CAPACITY",
+            reason: "The pool cannot open this task",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+            retryable: false,
+          },
+          signInVerdict: null,
+        },
+        null,
+        null,
+      );
+    });
+
+    await waitFor(() =>
+      expect(
+        controller.readTabSnapshot(EPIC_ID, TAB_ID).presentation,
+      ).toMatchObject({ kind: "failed", unserved: "too-large" }),
+    );
+  });
+
   it("keeps the too-large cause when the records lane then says the task is not in the cloud", async () => {
     const { controller, spy } = openPoolTab(TAB);
     await waitFor(() => expect(spy.sessions).toHaveLength(1));
