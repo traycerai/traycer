@@ -72,6 +72,59 @@ describe("a pool task the pool ends for memory", () => {
     vi.restoreAllMocks();
   });
 
+  it("keeps the too-large cause when the records lane then says the task is not in the cloud", async () => {
+    const { controller, spy } = openPoolTab(TAB);
+    await waitFor(() => expect(spy.sessions).toHaveLength(1));
+    const session = spy.sessions.at(0);
+    assertPoolTaskLanes(session, "expected the pool lanes");
+    act(() => {
+      session.status.onConnectionStatus("open", null, null, null);
+      session.state.onConnectionStatus("open", null, null, null);
+    });
+
+    act(() => {
+      session.status.onConnectionStatus(
+        "closed",
+        {
+          kind: "fatalError",
+          details: {
+            code: "EPIC_OVER_CAPACITY",
+            reason: "The pool cannot open this task",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+            retryable: false,
+          },
+          signInVerdict: null,
+        },
+        null,
+        null,
+      );
+      session.state.onConnectionStatus(
+        "closed",
+        {
+          kind: "fatalError",
+          details: {
+            code: "EPIC_NOT_FOUND",
+            reason: "The task is not in the cloud yet",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+            retryable: false,
+            taskUnavailable: "not-in-cloud",
+          },
+          signInVerdict: null,
+        },
+        null,
+        null,
+      );
+    });
+
+    await waitFor(() =>
+      expect(
+        controller.readTabSnapshot(EPIC_ID, TAB_ID).presentation,
+      ).toMatchObject({ kind: "failed", unserved: "too-large" }),
+    );
+  });
+
   it.each([
     {
       name: "a refusal no instance can hold",
@@ -85,6 +138,13 @@ describe("a pool task the pool ends for memory", () => {
       code: "EPIC_OVER_CAPACITY",
       retryable: true,
       status: "status-ready",
+      unserved: null,
+    },
+    {
+      name: "a capacity refusal that leaves retryable out",
+      code: "EPIC_OVER_CAPACITY",
+      retryable: undefined,
+      status: "failed",
       unserved: null,
     },
     {
@@ -124,7 +184,7 @@ describe("a pool task the pool ends for memory", () => {
               reason: "The pool cannot open this task",
               incompatibleMethods: null,
               upgradeGuidance: null,
-              retryable,
+              ...(retryable === undefined ? {} : { retryable }),
             },
             signInVerdict: null,
           },

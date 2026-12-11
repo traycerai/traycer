@@ -1666,7 +1666,7 @@ export function createEpicReplicaRuntime(
         applyPoolAccessDenied(event.ownsControlCycle);
       return;
     }
-    noteTooLarge(fatal);
+    noteTooLarge(event);
     // EPIC_NOT_FOUND is the pool's task-wide refusal. An independent status
     // failure can precede the records verdict, so leave records alive for it.
     if (!taskReady && event.ownsControlCycle && fatal !== "EPIC_NOT_FOUND") {
@@ -1682,12 +1682,20 @@ export function createEpicReplicaRuntime(
   }
 
   /**
-   * `fatal` is the code of a refusal no retry clears, so `EPIC_OVER_CAPACITY`
-   * here is the pool saying no instance can hold the task, not a full replica.
-   * Whichever lane reports it first, the task ends with that cause.
+   * A refusal that says in so many words it is not retryable, with the code of
+   * a pool that cannot hold the task on any instance, not a full replica.
+   * Whichever lane reports it first, the task ends with that cause. A refusal
+   * that leaves `retryable` out stays one Retry may clear.
    */
-  function noteTooLarge(fatal: string | null): void {
-    if (fatal === "EPIC_OVER_CAPACITY") unservedCause = "too-large";
+  function noteTooLarge(
+    event: Extract<EpicControlEvent, { kind: "transport-status" }>,
+  ): void {
+    if (
+      event.reason?.kind === "fatalError" &&
+      event.reason.details.code === "EPIC_OVER_CAPACITY" &&
+      event.reason.details.retryable === false
+    )
+      unservedCause = "too-large";
   }
 
   /**
@@ -1702,7 +1710,10 @@ export function createEpicReplicaRuntime(
       event.reason?.kind === "fatalError"
         ? event.reason.details.taskUnavailable
         : undefined;
-    if (unavailable === "not-in-cloud" || unavailable === "old-format")
+    if (
+      (unavailable === "not-in-cloud" || unavailable === "old-format") &&
+      unservedCause !== "too-large"
+    )
       unservedCause = "task";
     fenceTask("refused");
   }
