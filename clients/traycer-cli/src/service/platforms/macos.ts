@@ -2288,6 +2288,7 @@ async function restartDesktopManagedHost(
 ): Promise<void> {
   const stop = await standDownDesktopManagedHost(label, agent, {
     force: false,
+    stagedUpdate: false,
   });
   await kickstartDesktopAgent(agent, stop.forcedRecycle, run);
 }
