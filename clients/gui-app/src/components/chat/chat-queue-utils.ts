@@ -65,22 +65,30 @@ export function isWaitingPersonSend(
 }
 
 /**
- * An agent's message to this chat, or Traycer's own notice, still in the
- * queue: the host holds every one there until it runs, an instant for a chat
- * that is free to take it.
+ * An agent's message to this chat, or Traycer's own notice, waiting in a
+ * queue that runs: the host holds every one there until it runs, an instant
+ * for a chat that is free to take it. Not a paused one, nor one in a paused
+ * queue: its queue row is the only place to resume it or stop it first.
  */
-function isAgentDelivery(item: OpenChatQueuedItem): boolean {
-  return item.kind === "prompt" && item.sender.type === "agent";
+function isRunningAgentDelivery(
+  queue: OpenChatQueueState,
+  item: OpenChatQueuedItem,
+): boolean {
+  return (
+    isReceivedAgentResponse(item) &&
+    item.status !== "paused" &&
+    queue.status !== "paused"
+  );
 }
 
 /**
  * In a bot's or a thread's chat shown as its conversation, the person's
  * waiting messages, which the transcript draws, apart from the rest of the
- * queue, which the queue panel keeps: commands' deliveries and the person's
- * paused messages. Agents' messages are in neither: the conversation draws
- * nothing of them, so they never show as a queue row, not even for the
- * moment between arriving and running. Any other chat, and the Detailed
- * view, keeps its whole queue in the panel.
+ * queue, which the queue panel keeps: commands' deliveries, and the person's
+ * and agents' paused messages. Agents' messages waiting to run are in
+ * neither: the conversation draws nothing of them, so they never show as a
+ * queue row, not even for the moment between arriving and running. Any
+ * other chat, and the Detailed view, keeps its whole queue in the panel.
  */
 export function splitWaitingPersonSends(
   queue: OpenChatQueueState,
@@ -92,7 +100,8 @@ export function splitWaitingPersonSends(
   if (!steerByDefault) return { waiting: NO_WAITING_SENDS, panel: queue };
   const waiting = queue.items.filter(isWaitingPersonSend);
   const panelItems = queue.items.filter(
-    (item) => !isWaitingPersonSend(item) && !isAgentDelivery(item),
+    (item) =>
+      !isWaitingPersonSend(item) && !isRunningAgentDelivery(queue, item),
   );
   return {
     waiting: waiting.length === 0 ? NO_WAITING_SENDS : waiting,
