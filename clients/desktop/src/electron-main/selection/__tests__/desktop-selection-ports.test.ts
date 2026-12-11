@@ -2874,6 +2874,41 @@ describe("DesktopHostFleetSource fences a read on its credential", () => {
   });
 
   it.each(["rotated", "revoked"] as const)(
+    "does not report an earlier fleet as the answer after the poll's bearer was %s",
+    async (change) => {
+      const { authSession, fleet, registry, row, pqRead } = await keyedFleet();
+      pqRead.resolve(null);
+      const first = fleet.refresh();
+      await registry.started(0);
+      registry.calls[0]?.resolve({ kind: "ok", response: { hosts: [row] } });
+      await expect(first).resolves.toEqual({ kind: "published" });
+
+      const stale = fleet.refresh();
+      await registry.started(1);
+      changeCredential(authSession, change);
+      registry.calls[1]?.resolve({ kind: "ok", response: { hosts: [] } });
+      await expect(stale).resolves.toEqual({ kind: "unavailable" });
+      fleet.dispose();
+    },
+  );
+
+  it("reports a newer adopted bearer answer after an older poll is discarded", async () => {
+    const { authSession, fleet, registry, row, pqRead } = await keyedFleet();
+    pqRead.resolve(null);
+    const stale = fleet.refresh();
+    await registry.started(0);
+    changeCredential(authSession, "rotated");
+    const newer = fleet.refresh();
+    await registry.started(1);
+    registry.calls[1]?.resolve({ kind: "ok", response: { hosts: [row] } });
+    await expect(newer).resolves.toEqual({ kind: "published" });
+    registry.calls[0]?.resolve({ kind: "ok", response: { hosts: [] } });
+    await expect(stale).resolves.toEqual({ kind: "published" });
+    expect(hostIds(fleet)).toContain("remote-host");
+    fleet.dispose();
+  });
+
+  it.each(["rotated", "revoked"] as const)(
     "drops a poll answered after its bearer was %s, before any pin work",
     async (change) => {
       const { authSession, fleet, published, registry, row, pqRead, pinPq } =
@@ -3456,6 +3491,194 @@ describe("a bearer read overtaken by a newer push", () => {
     await fleet.refresh();
     expect(preferredStore.load("user-a")).toBeNull();
     engine.dispose();
+    fleet.dispose();
+  });
+});
+
+describe("a registry read that completes while a push is turned away or admitted", () => {
+  afterEach(() => {
+    clearHostKeyPinStore();
+  });
+
+  async function pollInFlightOnSecondAccount() {
+    const dir = await makeTempDir();
+    const authSession = new DesktopAuthSession();
+    setVerifiedSession(authSession, signedInSnapshot("user-b", "token-b"));
+    const host = new FakeHostLifecycle();
+    host.identityEnrollmentFile = await writeEnrollment(dir, "local-host");
+    const answer = deferred<HostListFetchResult>();
+    const polled = deferred<void>();
+    const keyed: HostListItem = {
+      ...buildHostListItem("keyed-host"),
+      publicKey: staticKeyHex("keyed-host"),
+      pqPublicKey: pqKeyWire("keyed-host"),
+    };
+    const pinRead = deferred<string | null>();
+    const pinReadStarted = deferred<void>();
+    installHostKeyPinStore({
+      store: {
+        read: async (hostId) => staticKeyHex(hostId),
+        pin: async (_hostId, publicKey) => publicKey,
+        readPq: (hostId) => {
+          if (hostId !== "keyed-host") return Promise.resolve(null);
+          pinReadStarted.resolve();
+          return pinRead.promise;
+        },
+        pinPq: async (_hostId, _publicKey, key) => key,
+        describeLocation: () => "test host-key pins",
+      },
+      onMismatch: () => undefined,
+      onPinWriteFailed: () => undefined,
+    });
+    // The second account: generation 1, after account A left at generation 0.
+    const { fleet, setNow } = buildFleetSourceWithPublisher({
+      identity: new FakeIdentitySource("user-b", 1),
+      authSession,
+      host,
+      listRegisteredHosts: () => {
+        polled.resolve();
+        return answer.promise;
+      },
+    });
+    setNow(2_000);
+    const poll = fleet.refresh();
+    await polled.promise;
+    return { fleet, poll, answer, keyed, pinRead, pinReadStarted, setNow };
+  }
+
+  it("still publishes a complete registry when the push turned away meanwhile came from the account that left", async () => {
+    const { fleet, poll, answer } = await pollInFlightOnSecondAccount();
+
+    await fleet.acceptPushedRows({
+      response: { hosts: [buildHostListItem("stale-host")] },
+      readAtMs: 3_000,
+      openedAtGeneration: 0,
+    });
+    answer.resolve({
+      kind: "ok",
+      response: { hosts: [buildHostListItem("other-host")] },
+    });
+    await poll;
+
+    expect(fleet.snapshot().registryComplete).toBe(true);
+    expect(fleet.snapshot().registryHostIds).toEqual(["other-host"]);
+    fleet.dispose();
+  });
+
+  it("does not publish a complete registry while a newer push for this account is still being admitted", async () => {
+    const { fleet, poll, answer, keyed, pinRead, pinReadStarted, setNow } =
+      await pollInFlightOnSecondAccount();
+
+    setNow(3_000);
+    const push = fleet.acceptPushedRows({
+      response: { hosts: [keyed] },
+      readAtMs: 3_000,
+      openedAtGeneration: 1,
+    });
+    await pinReadStarted.promise;
+    answer.resolve({
+      kind: "ok",
+      response: { hosts: [buildHostListItem("other-host")] },
+    });
+    await poll;
+
+    expect(fleet.snapshot().registryComplete).not.toBe(true);
+    pinRead.resolve(null);
+    await push;
+    fleet.dispose();
+  });
+});
+
+describe("a registry read that completes while a push is turned away or admitted", () => {
+  afterEach(() => {
+    clearHostKeyPinStore();
+  });
+
+  async function pollInFlightOnSecondAccount() {
+    const dir = await makeTempDir();
+    const authSession = new DesktopAuthSession();
+    setVerifiedSession(authSession, signedInSnapshot("user-b", "token-b"));
+    const host = new FakeHostLifecycle();
+    host.identityEnrollmentFile = await writeEnrollment(dir, "local-host");
+    const answer = deferred<HostListFetchResult>();
+    const polled = deferred<void>();
+    const keyed: HostListItem = {
+      ...buildHostListItem("keyed-host"),
+      publicKey: staticKeyHex("keyed-host"),
+      pqPublicKey: pqKeyWire("keyed-host"),
+    };
+    const pinRead = deferred<string | null>();
+    const pinReadStarted = deferred<void>();
+    installHostKeyPinStore({
+      store: {
+        read: async (hostId) => staticKeyHex(hostId),
+        pin: async (_hostId, publicKey) => publicKey,
+        readPq: (hostId) => {
+          if (hostId !== "keyed-host") return Promise.resolve(null);
+          pinReadStarted.resolve();
+          return pinRead.promise;
+        },
+        pinPq: async (_hostId, _publicKey, key) => key,
+        describeLocation: () => "test host-key pins",
+      },
+      onMismatch: () => undefined,
+      onPinWriteFailed: () => undefined,
+    });
+    // The second account: generation 1, after account A left at generation 0.
+    const { fleet, setNow } = buildFleetSourceWithPublisher({
+      identity: new FakeIdentitySource("user-b", 1),
+      authSession,
+      host,
+      listRegisteredHosts: () => {
+        polled.resolve();
+        return answer.promise;
+      },
+    });
+    setNow(2_000);
+    const poll = fleet.refresh();
+    await polled.promise;
+    return { fleet, poll, answer, keyed, pinRead, pinReadStarted, setNow };
+  }
+
+  it("still publishes a complete registry when the push turned away meanwhile came from the account that left", async () => {
+    const { fleet, poll, answer } = await pollInFlightOnSecondAccount();
+
+    await fleet.acceptPushedRows({
+      response: { hosts: [buildHostListItem("stale-host")] },
+      readAtMs: 3_000,
+      openedAtGeneration: 0,
+    });
+    answer.resolve({
+      kind: "ok",
+      response: { hosts: [buildHostListItem("other-host")] },
+    });
+    await poll;
+
+    expect(fleet.snapshot().registryComplete).toBe(true);
+    expect(fleet.snapshot().registryHostIds).toEqual(["other-host"]);
+    fleet.dispose();
+  });
+
+  it("does not publish a complete registry while a newer push for this account is still being admitted", async () => {
+    const { fleet, poll, answer, keyed, pinRead, pinReadStarted, setNow } =
+      await pollInFlightOnSecondAccount();
+
+    setNow(3_000);
+    const push = fleet.acceptPushedRows({
+      response: { hosts: [keyed] },
+      readAtMs: 3_000,
+      openedAtGeneration: 1,
+    });
+    await pinReadStarted.promise;
+    answer.resolve({
+      kind: "ok",
+      response: { hosts: [buildHostListItem("other-host")] },
+    });
+    await poll;
+
+    expect(fleet.snapshot().registryComplete).not.toBe(true);
+    pinRead.resolve(null);
+    await push;
     fleet.dispose();
   });
 });

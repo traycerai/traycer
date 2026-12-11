@@ -2168,6 +2168,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     );
   }
 
+  private hostOwnershipAllowsAppWideSelection(hostId: string): boolean {
+    const entry = this.fleet.hosts.find((host) => host.hostId === hostId);
+    return entry !== undefined && this.ownershipAllowsAppWideSelection(entry);
+  }
+
   /**
    * The single sanctioned SYSTEM write to preferred (invariant 1), and F14's
    * load-time degradation - one rule, because they are the same fact observed
@@ -2768,6 +2773,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     targetHostId: string | null,
     leases: readonly HostLeaseSnapshot[],
   ): boolean {
+    if (!this.hostOwnershipAllowsAppWideSelection(hostId)) return false;
     if (hostId === targetHostId || this.allowsAutomaticFallback(hostId)) {
       return true;
     }
@@ -2789,7 +2795,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     leases: readonly HostLeaseSnapshot[],
     remoteOrder: readonly string[],
   ): string | null {
-    if (this.leaseFor(targetHostId, leases)?.status === "ready")
+    if (
+      targetHostId !== null &&
+      this.hostOwnershipAllowsAppWideSelection(targetHostId) &&
+      this.leaseFor(targetHostId, leases)?.status === "ready"
+    )
       return targetHostId;
     const localHostId = this.fleet.localHostId;
     if (this.leaseFor(localHostId, leases)?.status === "ready")
@@ -2880,6 +2890,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const effectiveHostId = this.selection.effectiveHostId;
     const restartingIncumbentHostId =
       effectiveHostId !== null &&
+      this.hostOwnershipAllowsAppWideSelection(effectiveHostId) &&
       this.leaseFor(effectiveHostId, leases)?.status === "restarting-expected"
         ? effectiveHostId
         : null;
@@ -2957,7 +2968,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
     // Ceiling lapsed: the boot is no longer something to wait for, and the
     // arms below pick a fallback exactly as they did before this hold existed.
-    if (targetHostId !== null && this.isUsable(targetHostId, leases)) {
+    if (
+      targetHostId !== null &&
+      this.hostOwnershipAllowsAppWideSelection(targetHostId) &&
+      this.isUsable(targetHostId, leases)
+    ) {
       return targetHostId;
     }
     if (localHostId !== null && this.isUsable(localHostId, leases)) {
@@ -3051,6 +3066,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       effectiveHostId === null ||
       effectiveHostId === targetHostId ||
       desired === null ||
+      !this.hostOwnershipAllowsAppWideSelection(effectiveHostId) ||
       !this.isUsable(effectiveHostId, leases) ||
       (desired !== targetHostId &&
         !this.hasProvedAliveAtLeastOnce(effectiveHostId)) ||

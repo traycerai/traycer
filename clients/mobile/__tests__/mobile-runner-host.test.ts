@@ -38,6 +38,7 @@ import { deleteConfigurationMcpServer } from "@traycer-clients/shared/environmen
 import {
   applyHostPqKeySignal,
   clearHostKeyPinStore,
+  heldHostPqKey,
   observeHostPqKeySignals,
 } from "@traycer-clients/shared/host-client/host-key-pin";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -1923,10 +1924,10 @@ describe("MobileRunnerHost", () => {
     expect(fleetRoutes(host)).toEqual([["a-host", "relay"]]);
   });
 
-  const PREFERRED_KEY = "traycer.mobile.preferred-host.user-1";
+  const PREFERRED_KEY = scopedPersistKey("preferred-host", "user-1");
 
   describe("an older registry read overtaken by a newer listing", () => {
-    const PREFERRED = "traycer.mobile.preferred-host.user-1";
+    const PREFERRED = scopedPersistKey("preferred-host", "user-1");
     afterEach(() => {
       window.localStorage.removeItem(PREFERRED);
     });
@@ -2192,6 +2193,68 @@ describe("MobileRunnerHost", () => {
       },
     );
 
+    /*
+     * `listRegisteredHosts` re-reads the stored credential after it admitted
+     * its listing (adoption), and a K can be learned in that gap. What it then
+     * returns is judged again, row by row, as it leaves.
+     */
+    describe("the listing it returns after the credential is re-read", () => {
+      async function listingWithCredentialReread(learnK: boolean) {
+        const turnedAway = staticKeyHex("mobile-returned-away");
+        const { host, setRegistry } = await signedInOverRegistry([
+          registryRow("a-host", "offline", null),
+        ]);
+        setRegistry([
+          registryRow("a-host", "connectable", null),
+          { ...registryRow("b-host", "unknown", null), publicKey: turnedAway },
+        ]);
+        const stored = await host.tokenStore.get();
+        const reread = Promise.withResolvers<StoredCredentials | null>();
+        const get = vi
+          .spyOn(host.tokenStore, "get")
+          .mockResolvedValueOnce(stored)
+          .mockReturnValueOnce(reread.promise);
+        const listing = host.listRegisteredHosts("access-token");
+        await vi.waitFor(() => {
+          expect(get).toHaveBeenCalledTimes(2);
+        });
+        if (learnK) {
+          applyHostPqKeySignal({
+            kind: "held",
+            hostId: "b-host",
+            publicKey: turnedAway,
+            pqPublicKey: pqKeyWire("mobile-returned-away"),
+          });
+        }
+        reread.resolve(stored);
+        const result = await listing;
+        if (result.kind !== "ok") throw new Error("expected a listing");
+        return { host, response: result.response };
+      }
+
+      it("is handed back whole, and acknowledged, while every row is still admitted", async () => {
+        const { host, response } = await listingWithCredentialReread(false);
+
+        expect(response.hosts.map((row) => row.hostId)).toEqual([
+          "a-host",
+          "b-host",
+        ]);
+        expect(host.fleetHoldsListing(response)).toBe(true);
+      });
+
+      it("drops a row turned away meanwhile, keeps the registry's own ids, and is not acknowledged", async () => {
+        const { host, response } = await listingWithCredentialReread(true);
+
+        expect(response.hosts.map((row) => row.hostId)).toEqual(["a-host"]);
+        // The fleet never adopted what was handed back.
+        expect(host.fleetHoldsListing(response)).toBe(false);
+        expect(host.selectionFleet.snapshot().registryHostIds).toEqual([
+          "a-host",
+          "b-host",
+        ]);
+      });
+    });
+
     it("stays preferred while a listing withholds its row, and is cleared once one omits it", async () => {
       window.localStorage.setItem(PREFERRED_KEY, "preferred-host");
       const preferred: HostListItem = {
@@ -2421,9 +2484,19 @@ describe("MobileRunnerHost", () => {
 
     it("does not serve a keyless listing whose K was learned while it was being read", async () => {
       const read = Promise.withResolvers<HostListFetchResult>();
-      const host = devFleet([() => read.promise]);
+      const readStarted = Promise.withResolvers<void>();
+      let keyAtReadStart: string | null | undefined;
+      const host = devFleet([
+        () => {
+          keyAtReadStart = heldHostPqKey("remote-host", remoteS);
+          readStarted.resolve();
+          return read.promise;
+        },
+      ]);
 
       const refreshing = host.refreshHostFleet();
+      // The signal must land while the read is pending, never before it began.
+      await readStarted.promise;
       // Another listing taught this process the K while the read was pending.
       applyHostPqKeySignal({
         kind: "held",
@@ -2433,6 +2506,7 @@ describe("MobileRunnerHost", () => {
       });
       read.resolve({ kind: "ok", response: { hosts: [remote(null)] } });
       await refreshing;
+      expect(keyAtReadStart).toBeNull();
 
       expect(fleetHostIds(host)).toEqual(["dev-host"]);
     });

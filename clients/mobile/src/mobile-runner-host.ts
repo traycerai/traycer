@@ -1022,6 +1022,21 @@ export class MobileRunnerHost implements IRunnerHost {
       this.mobileTokenStore.credentialVersion() !== credentialVersion
     )
       return { kind: "network-error" };
+    if (result.kind !== "ok") return result;
+    const hosts = result.response.hosts.filter((host) =>
+      isHostKeyRowAdmitted(
+        host.hostId,
+        host.publicKey,
+        host.pqPublicKey ?? null,
+      ),
+    );
+    if (hosts.length !== result.response.hosts.length) {
+      const response = { ...result.response, hosts };
+      const registryIds = this.listingRegistryHostIds.get(result.response);
+      if (registryIds !== undefined)
+        this.listingRegistryHostIds.set(response, registryIds);
+      return { kind: "ok", response };
+    }
     return result;
   }
 

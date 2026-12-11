@@ -514,8 +514,6 @@ export class DesktopHostFleetSource implements HostFleetSource {
     // when the response happens to land.
     const identity = this.options.identity.current();
     const generation = identity.generation;
-    this.refreshSeq += 1;
-    const seq = this.refreshSeq;
     if (pushed !== null && pushed.openedAtGeneration !== generation) {
       // Rows read for an account this process has left. Checked BEFORE the
       // await, so nothing about them is published, adopted, or even read from
@@ -530,6 +528,8 @@ export class DesktopHostFleetSource implements HostFleetSource {
       );
       return { kind: "superseded" };
     }
+    this.refreshSeq += 1;
+    const seq = this.refreshSeq;
     // The time the registry was OBSERVED, which is what adoption is ordered
     // on. A fetch of our own is stamped HERE - at its start, before the await
     // - so it is the moment this process went to look, not the moment the
@@ -568,7 +568,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
         false,
         null,
       );
-      return this.fleetOutcome(generation, REGISTRY_SCOPES);
+      return this.fleetOutcome(generation, REGISTRY_SCOPES, null);
     }
     // Stamped BEFORE the read, so ordering follows what each read OBSERVED.
     this.localIdentitySeq += 1;
@@ -616,7 +616,11 @@ export class DesktopHostFleetSource implements HostFleetSource {
         false,
         isAuthorized,
       );
-      return this.fleetOutcome(generation, PUSH_SCOPES);
+      return this.fleetOutcome(
+        generation,
+        PUSH_SCOPES,
+        isAuthorized() ? null : seq,
+      );
     }
     let result: HostListFetchResult;
     try {
@@ -655,7 +659,11 @@ export class DesktopHostFleetSource implements HostFleetSource {
       true,
       isAuthorized,
     );
-    return this.fleetOutcome(generation, REGISTRY_SCOPES);
+    return this.fleetOutcome(
+      generation,
+      REGISTRY_SCOPES,
+      isAuthorized() ? null : seq,
+    );
   }
 
   /**
@@ -1080,10 +1088,13 @@ export class DesktopHostFleetSource implements HostFleetSource {
    * `published`. Anything less is `unavailable`, and the caller keeps its
    * obligation to re-ask. Generation alone is not proof: the seq and
    * read-time fences outlive an identity change while the rows are cleared.
+   * When the credential was withdrawn, `minSeq` also prevents an earlier
+   * answer under that same identity from acknowledging this discarded read.
    */
   private fleetOutcome(
     generation: number,
     scopes: readonly RegistryScope[],
+    minSeq: number | null,
   ): FleetRefreshOutcome {
     if (
       this.disposed ||
@@ -1092,7 +1103,9 @@ export class DesktopHostFleetSource implements HostFleetSource {
       return { kind: "superseded" };
     }
     return scopes.every(
-      (scope) => this.watermarks[scope].generation === generation,
+      (scope) =>
+        this.watermarks[scope].generation === generation &&
+        (minSeq === null || this.watermarks[scope].seq >= minSeq),
     )
       ? { kind: "published" }
       : { kind: "unavailable" };

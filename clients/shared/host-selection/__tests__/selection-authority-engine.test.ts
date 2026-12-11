@@ -9687,6 +9687,81 @@ describe("SelectionAuthorityEngineImpl - a ready computer serves", () => {
     authority.dispose();
   });
 
+  it("keeps a preferred host that became a team's but never makes it the app-wide host", () => {
+    const clock = createFakeAuthorityClock(0);
+    const fleet = new InMemoryHostFleetSource({
+      revision: 0,
+      identityGeneration: 0,
+      localHostId: "L",
+      hosts: [
+        fleetHost("L", "local"),
+        { hostId: "P", kind: "remote", teamOwned: true, route: "relay" },
+        fleetHost("Q", "remote"),
+      ],
+      registryComplete: true,
+      registryHostIds: ["L", "P", "Q"],
+    });
+    const preferredStore = new InMemoryPreferredHostStore();
+    preferredStore.save("account", "P");
+    const engine = new SelectionAuthorityEngineImpl({
+      fleet,
+      identity: new InMemoryAuthorityIdentitySource("account"),
+      localHostEnsure: unavailableLocalHostEnsurePort,
+      localOutage: inertLocalHostOutageSignal,
+      clock,
+      newIncarnationId: createIncrementingIncarnationIds(),
+      preferredStore,
+      log: silentAuthorityLog,
+      poolConfigured: false,
+    });
+    attachReporter(engine, "window");
+
+    // The registry still lists it, so the choice is kept for if it returns.
+    expect(preferredStore.load("account")).toBe("P");
+    expect(engine.snapshot().effectiveHostId).not.toBe("P");
+    engine.dispose();
+  });
+
+  it("stops using a ready preferred computer when it becomes team-owned", () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: "L",
+        hosts: [fleetHost("L", "local"), fleetHost("P", "remote")],
+      },
+      initialIdentityKey: "account",
+      clock,
+      seedPreferred: "P",
+      poolConfigured: false,
+    });
+    const window = attachReporter(authority.engine, "window");
+    establish(authority, window, "P", "p-1");
+    expect(authority.engine.snapshot().effectiveHostId).toBe("P");
+    expect(authority.engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "P",
+    });
+
+    authority.fleet.publishRegistry(
+      0,
+      "L",
+      [
+        fleetHost("L", "local"),
+        { hostId: "P", kind: "remote", teamOwned: true, route: "relay" },
+      ],
+      ["L", "P"],
+    );
+
+    expect(authority.preferredStore.load("account")).toBe("P");
+    expect(authority.engine.snapshot().effectiveHostId).not.toBe("P");
+    expect(authority.engine.snapshot().servingPeer).not.toEqual({
+      kind: "computer",
+      hostId: "P",
+    });
+    authority.dispose();
+  });
+
   it("serves the cloud when no computer is ready and the cloud is open", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
