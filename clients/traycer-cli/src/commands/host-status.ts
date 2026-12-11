@@ -336,17 +336,15 @@ function renderHumanStatus(
   if (output.lastHandoffFailure !== undefined) {
     const status = output.lastHandoffFailure;
     if ("command" in status) {
-      const { command, kind, message, incompleteReason } = status;
-      const result =
-        kind === "no-relaunch"
-          ? "finished without relaunching"
-          : "did not finish";
-      const prefix =
-        incompleteReason === undefined ? "The last" : "Recorded outcome.";
-      const note = incompleteReason === undefined ? "" : ` ${incompleteReason}`;
+      const { command, kind, message } = status;
+      let result = "did not finish";
+      if (kind === "no-relaunch") result = "finished without relaunching";
+      if (kind === "finished") result = "finished";
       lines.push(
         "",
-        `${prefix} \`traycer ${command}\` ${result}: ${message}${note}`,
+        kind === "accepted"
+          ? `The last \`traycer ${command}\`: ${message}`
+          : `The last \`traycer ${command}\` ${result}: ${message}`,
       );
     } else {
       lines.push("", status.message);

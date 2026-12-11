@@ -1,6 +1,5 @@
 import { chmod, rename } from "node:fs/promises";
-import { describe, expect, it, vi } from "vitest";
-import * as windowsHandoff from "../../../service/windows-host-stop";
+import { describe, expect, it } from "vitest";
 import type {
   MigrationId,
   SessionImpact,
@@ -21,7 +20,6 @@ import {
   expectRolledBack,
   factTree,
   FakeProcessProbe,
-  FakeMoveTask,
   freshContextImpact,
   harnessScope,
   hostStartAt,
@@ -152,36 +150,6 @@ describe.skipIf(process.platform === "win32")(
           : harness.makeDeps({}),
       );
     }
-
-    describe("automatic recovery hand-off cleanup", () => {
-      it("sweeps after the real recovery has rolled the journal back", async () => {
-        const harness = await haltedAfter("copying");
-        const id = readActiveJournal(harness.bootstrapDir).id;
-        let phaseAtSweep = "";
-        const sweep = vi
-          .spyOn(windowsHandoff, "sweepWindowsHandoffsAfterRecovery")
-          .mockImplementation(() => {
-            phaseAtSweep = readActiveJournal(harness.bootstrapDir).phase;
-            return Promise.resolve();
-          });
-        try {
-          const deps = depsFor(harness, new ScriptedIo(false, []), () =>
-            harness.makeDeps({ moveTask: new FakeMoveTask(harness.services) }),
-          );
-          const outcome = await dataRecover(deps, {
-            ...RECOVER,
-            automatic: id,
-            rollback: false,
-            yes: false,
-          });
-          expect(outcome.status).toBe("ok");
-          expect(phaseAtSweep).toBe("rolled-back");
-          expect(sweep).toHaveBeenCalledExactlyOnceWith(harness.home);
-        } finally {
-          sweep.mockRestore();
-        }
-      });
-    });
 
     describe("dataRecover", () => {
       it("--rollback --yes at a barrier phase puts everything back", async () => {
