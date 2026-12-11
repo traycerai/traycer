@@ -12,7 +12,9 @@
  * so desktop never carries the scope.
  *
  * Controls are addressed by `data-slot`, so a control that is not a `ui/button`
- * earns the slop by declaring a slot of its own. The two rules below must list
+ * earns the slop by declaring a slot of its own. A button a tooltip or a
+ * dialog's close wraps (`asChild`) carries the wrapper's slot in place of its
+ * own, so those two slots count too, on a button only. The two rules below must list
  * the same slots: the second positions its `::after` absolutely, and a slot
  * missing from the first has no positioned ancestor of its own, so the hit area
  * silently lands on whatever box above it happens to be positioned.
@@ -28,7 +30,9 @@
     :is(
       [data-slot="button"],
       [data-slot="tabs-trigger"],
-      [data-slot="comment-thread-toggle"]
+      [data-slot="comment-thread-toggle"],
+      button[data-slot="tooltip-trigger"],
+      button[data-slot="dialog-close"]
     ):not(.absolute) {
     position: relative;
   }
@@ -37,7 +41,9 @@
     :is(
       [data-slot="button"],
       [data-slot="tabs-trigger"],
-      [data-slot="comment-thread-toggle"]
+      [data-slot="comment-thread-toggle"],
+      button[data-slot="tooltip-trigger"],
+      button[data-slot="dialog-close"]
     )::after {
     content: "";
     /* Pure hit-area - this pseudo must NEVER paint. An element has a single
