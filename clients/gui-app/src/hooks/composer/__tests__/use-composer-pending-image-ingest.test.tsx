@@ -605,8 +605,8 @@ describe("reingestPendingImages (mount-time restart)", () => {
   });
 });
 
-describe("a failed ingest removes the node and toasts, keeping no inline bytes", () => {
-  it("an image write rejecting removes the node instead of leaving it stuck or re-inlined", async () => {
+describe("an existing inline image survives a failed re-ingest", () => {
+  it("keeps an authored inline image when the image store rejects it", async () => {
     landingImageStoreMocks.put.mockImplementationOnce(() =>
       Promise.reject(new Error("store unavailable")),
     );
@@ -616,27 +616,35 @@ describe("a failed ingest removes the node and toasts, keeping no inline bytes",
         pendingImageNode("will-fail", b64Of("doomed-bytes"), "image/png"),
       ],
     });
+    const jobs: Array<Promise<void>> = [];
     const { result } = renderHook(() =>
       useComposerPendingImageIngest({
         editorRef: { current: editor.handle },
-        runPendingImageJob: immediateRunPendingImageJob,
+        runPendingImageJob: (job) => {
+          jobs.push(job(new AbortController().signal));
+        },
         draftId: null,
       }),
     );
 
     result.current.reingestPendingImages();
-
-    await waitFor(() => {
-      expect(editor.removeImageAttachmentById).toHaveBeenCalledWith(
-        "will-fail",
-      );
+    await Promise.all(jobs);
+    expect(editor.handle.getJSON()).toMatchObject({
+      type: "doc",
+      content: [
+        {
+          type: "imageAttachment",
+          attrs: {
+            id: "will-fail",
+            b64content: b64Of("doomed-bytes"),
+            mimeType: "image/png",
+          },
+        },
+      ],
     });
+    expect(editor.removeImageAttachmentById).not.toHaveBeenCalled();
     expect(editor.rewriteImageAttachmentHashById).not.toHaveBeenCalled();
-    expect(toastMocks.reportableErrorToast).toHaveBeenCalledWith(
-      "Couldn't attach the image.",
-      expect.objectContaining({ description: "Please try adding it again." }),
-      expect.anything(),
-    );
+    expect(toastMocks.reportableErrorToast).not.toHaveBeenCalled();
   });
 });
 
@@ -679,13 +687,9 @@ describe("F5: the 15s deadline and abort responsiveness (use-composer-pending-im
     vi.useRealTimers();
   });
 
-  it("an image write that never resolves fails at the 15s deadline: the node is removed, a toast fires, and the reservation is released", async () => {
-    // Pre-fix (e1bdceff5): `putImage(bytes)` was awaited directly, with no
-    // deadline wrapper. A stalled store left `pendingImageCount` positive
-    // forever - Send disabled, the reservation charged, with no way to settle
-    // it. There is also nothing here BEFORE the deadline that this test could
-    // pass on trivially: `LandingImageWrite.put` never settles on its own, so only the
-    // 15s timeout can end this job.
+  it("keeps an authored image when re-ingest never resolves at the 15s deadline", async () => {
+    // Enter the stalled write before advancing the clock so only the deadline
+    // can settle this re-ingest job.
     let putImageEntered: () => void = () => undefined;
     const entered = new Promise<void>((resolve) => {
       putImageEntered = resolve;
@@ -696,10 +700,11 @@ describe("F5: the 15s deadline and abort responsiveness (use-composer-pending-im
       return new Promise<string>(() => undefined);
     });
 
-    const editor = fakeEditor({
+    const initialContent: JsonContent = {
       type: "doc",
       content: [pendingImageNode("stuck-1", b64Of("stuck-bytes"), "image/png")],
-    });
+    };
+    const editor = fakeEditor(initialContent);
     const { result } = renderHook(() =>
       useComposerPendingImageIngest({
         editorRef: { current: editor.handle },
@@ -710,21 +715,18 @@ describe("F5: the 15s deadline and abort responsiveness (use-composer-pending-im
 
     result.current.reingestPendingImages();
 
-    // Arrival signal FIRST: advancing the fake clock before the mock has
-    // actually been entered would never fire the deadline it is racing
-    // against - the timer that matters is the one `withAbortableDeadline`
-    // sets up when it is called.
+    // Advancing before the write is entered would miss the deadline timer.
     await entered;
     await vi.advanceTimersByTimeAsync(IMAGE_READ_TIMEOUT_MS);
     await flushMicrotasks();
 
-    expect(editor.removeImageAttachmentById).toHaveBeenCalledWith("stuck-1");
+    expect(editor.handle.getJSON()).toEqual(initialContent);
+    expect(editor.removeImageAttachmentById).not.toHaveBeenCalled();
     expect(editor.rewriteImageAttachmentHashById).not.toHaveBeenCalled();
-    expect(toastMocks.reportableErrorToast).toHaveBeenCalledWith(
-      "Couldn't attach the image.",
-      expect.objectContaining({ description: "Please try adding it again." }),
-      expect.anything(),
-    );
+    expect(toastMocks.reportableErrorToast).not.toHaveBeenCalled();
+    expect(
+      landingImageBudgetMocks.reserveLandingImageBudget,
+    ).not.toHaveBeenCalled();
   });
 
   it("aborting mid-flight releases the reservation immediately, without waiting for the stalled write to ever settle", async () => {

@@ -23,7 +23,10 @@ import {
   type ImagePreparationSession,
   type PreparedComposerImage,
 } from "@/lib/composer/composer-image-preparation";
-import { startImageWrite } from "@/lib/composer/landing-image-store";
+import {
+  draftImageStoreUnavailable,
+  startImageWrite,
+} from "@/lib/composer/landing-image-store";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import { reserveLandingImageBudget } from "@/lib/composer/landing-image-budget";
 import { base64ToBytes } from "@/lib/composer/image-base64";
@@ -81,6 +84,8 @@ async function landingImageAttrsFromFiles(
   signal: AbortSignal,
   session: ImagePreparationSession,
 ): Promise<ComposerImageConversionResult> {
+  if (draftImageStoreUnavailable())
+    throw new Error("draft image store is not ready");
   const write = startImageWrite();
   const trackRejected = (): void => {
     Analytics.getInstance().track(AnalyticsEvent.AttachmentRejected, {

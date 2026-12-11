@@ -10,6 +10,7 @@ import {
   queryClientWrapper,
   defaultToolbar,
   editorHandleForPrompt,
+  jsonContentForPrompt,
   createdEpicIdFromRequests,
 } from "./use-landing-composer-actions.fixture";
 import {
@@ -41,7 +42,10 @@ import {
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { useTabsStore } from "@/stores/tabs/store";
 import { tabItemId } from "@/stores/tabs/layout";
-import { worktreeStagingKeyString } from "@/stores/worktree/worktree-intent-staging-store";
+import {
+  useWorktreeIntentStagingStore,
+  worktreeStagingKeyString,
+} from "@/stores/worktree/worktree-intent-staging-store";
 import { QueryClient } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
@@ -714,7 +718,38 @@ describe("useLandingComposerActions", () => {
 
       it("is closed when the message cannot be saved for the Send", async () => {
         const desktop = await openDesktopWindow();
-        openDraftTab("draft-unsaved");
+        const draftId = "draft-unsaved";
+        openDraftTab(draftId);
+        const draftContent = jsonContentForPrompt(SUBMITTED_PROMPT);
+        act(() => {
+          useLandingDraftStore
+            .getState()
+            .setDraftContent(draftId, draftContent, null);
+        });
+        await flushLandingDraftProjection();
+        expect(
+          useLandingDraftStore
+            .getState()
+            .drafts.find(({ id }) => id === draftId)?.content,
+        ).toEqual(draftContent);
+        const stagingKey = {
+          surface: "landing" as const,
+          hostId: TEST_HOST_ID,
+          draftId,
+        };
+        const stagedIntent = {
+          entries: [
+            {
+              kind: "local" as const,
+              workspacePath: WORKSPACE_PATH,
+              repoIdentifier: null,
+              isPrimary: true,
+            },
+          ],
+        };
+        useWorktreeIntentStagingStore
+          .getState()
+          .setIntent(stagingKey, stagedIntent);
         const { harness, session } = openPrestartedStream("draft-unsaved");
         installDesktopUndeliveredSends({
           call: () => ({ kind: "unavailable", reason: "file unreadable" }),
@@ -729,6 +764,16 @@ describe("useLandingComposerActions", () => {
           });
           expect(createCalls()).toEqual([]);
           expect(desktop.stamps()).toEqual({});
+          expect(
+            useLandingDraftStore
+              .getState()
+              .drafts.find(({ id }) => id === draftId)?.content,
+          ).toEqual(draftContent);
+          expect(
+            useWorktreeIntentStagingStore.getState().intentByKey[
+              worktreeStagingKeyString(stagingKey)
+            ],
+          ).toEqual(stagedIntent);
           expect(toast.error).toHaveBeenCalledWith(
             "Couldn't create task.",
             expect.objectContaining({

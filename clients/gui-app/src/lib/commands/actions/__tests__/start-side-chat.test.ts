@@ -15,6 +15,10 @@ import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { setMobileApp } from "@/lib/mobile-app";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
+  installDesktopUndeliveredSends,
+  resetUndeliveredSendsForTests,
+} from "@/lib/persist/undelivered-sends-port";
+import {
   selectInitialChatHandoff,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
@@ -177,6 +181,7 @@ describe("startSideChat", () => {
   afterEach(() => {
     resetCanvasStore();
     useInitialChatHandoffStore.getState().resetForTests();
+    resetUndeliveredSendsForTests();
     setMobileApp(false);
     vi.restoreAllMocks();
   });
@@ -228,6 +233,22 @@ describe("startSideChat", () => {
       expect(handoff?.clientActionId).toBe(
         request.initialMessage?.clientActionId,
       );
+    });
+
+    it("does not create a side chat when main cannot save its first message", () => {
+      const recorder = createChatRecorder();
+      installDesktopUndeliveredSends({
+        call: () => ({ kind: "unavailable", reason: "index unread" }),
+        onChange: () => ({ dispose: () => undefined }),
+      });
+
+      expect(
+        startSideChat(baseArgs({ createChat: recorder.createChat })),
+      ).toBeNull();
+      expect(recorder.calls).toEqual([]);
+      expect(
+        selectInitialChatHandoff(useInitialChatHandoffStore.getState(), scope),
+      ).toBeNull();
     });
 
     // `sentFromHostId` names the machine the user is TYPING on (the local

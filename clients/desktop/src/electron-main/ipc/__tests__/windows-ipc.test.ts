@@ -716,7 +716,7 @@ async function installQuitTestImages(
   return store;
 }
 
-async function saveQuitTestDraft(id: string, text: string, buffered: boolean) {
+async function saveQuitTestDraft(id: string, text: string, withImage: boolean) {
   const bytes = new TextEncoder().encode(text);
   const hash = createHash("sha256").update(bytes).digest("hex");
   const draft = {
@@ -725,19 +725,21 @@ async function saveQuitTestDraft(id: string, text: string, buffered: boolean) {
       type: "doc",
       content: [
         { type: "paragraph", content: [{ type: "text", text }] },
-        { type: "imageAttachment", attrs: { hash } },
+        ...(withImage ? [{ type: "imageAttachment", attrs: { hash } }] : []),
       ],
     },
   };
-  expect(
-    await draftWindowInvoke(
-      RunnerHostInvoke.draftImagesPut,
-      101,
-      hash,
-      bytes,
-      0,
-    ),
-  ).toEqual({ kind: buffered ? "buffered" : "stored" });
+  if (withImage) {
+    expect(
+      await draftWindowInvoke(
+        RunnerHostInvoke.draftImagesPut,
+        101,
+        hash,
+        bytes,
+        0,
+      ),
+    ).toEqual({ kind: "stored" });
+  }
   expect(
     await draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 101, {
       landingDraftEdits: [{ kind: "create", draft, clearRevision: 0 }],
@@ -1131,9 +1133,6 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
                 type: "paragraph",
                 content: [{ type: "text", text: "Typed during startup" }],
               },
-              ...(index === "unreadable"
-                ? [{ type: "imageAttachment", attrs: { hash } }]
-                : []),
             ],
           },
         };
@@ -1148,80 +1147,34 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         );
         expect(local).toMatchObject({ revision: expect.any(Number) });
         if (index === "unreadable") {
-          expect(
-            await draftWindowInvoke(
+          await expect(
+            draftWindowInvoke(
               RunnerHostInvoke.draftImagesPut,
               101,
               hash,
               bytes,
               0,
             ),
-          ).toEqual({ kind: "buffered" });
-          const buffered = await draftWindowInvoke(
-            RunnerHostInvoke.draftImagesGet,
-            101,
-            hash,
-          );
-          expect(buffered).toMatchObject({ revision: 0 });
-          expect(buffered).toHaveProperty("bytes");
-          if (
-            typeof buffered !== "object" ||
-            buffered === null ||
-            !("bytes" in buffered) ||
-            !ArrayBuffer.isView(buffered.bytes)
-          )
-            throw new Error("IPC did not return the buffered image");
-          expect([
-            ...new Uint8Array(
-              buffered.bytes.buffer,
-              buffered.bytes.byteOffset,
-              buffered.bytes.byteLength,
-            ),
-          ]).toEqual([...bytes]);
-        }
-        if (index === "unreadable") {
-          const originalDraft = {
-            ...buildDraft(allocateDraftId(101)),
-            content: draft.content,
-          };
-          await draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 101, {
-            landingDraftEdits: [
-              { kind: "create", draft: originalDraft, clearRevision: 0 },
-            ],
+          ).resolves.toMatchObject({
+            runnerHostFault: { code: null, name: "Error" },
+            displayMessage: "Desktop state fault: Error",
           });
-          const stamp = {
-            epicId: "epic-original",
-            hostId: "host-a",
-            accountId: ACCOUNT,
-            sentAt: 1,
-            fingerprint: landingDraftContentFingerprint(originalDraft.content),
-          };
-          expect(
-            landingSync(101, {
-              kind: "stamp",
-              draftId: originalDraft.id,
-              stamp,
-            }),
-          ).toMatchObject({ kind: "stamped" });
-          saveInitialChatOverIpc(101, stamp.epicId);
-          expect(
-            landingSync(101, {
-              kind: "settle",
-              draftId: originalDraft.id,
-              epicId: stamp.epicId,
-              sentAt: stamp.sentAt,
-              outcome: "landed",
-            }),
-          ).toMatchObject({ kind: "settled" });
-          expect(
-            landingSync(101, {
-              kind: "check-draft",
-              draftId: originalDraft.id,
-            }),
-          ).toMatchObject({ kind: "draft-checked", delivered: true });
-          expect(
-            await readFile(join(directory, "landing-sends.json"), "utf8"),
-          ).toContain("epic-original");
+          const imageFiles = await readdir(imageDirectory).catch(
+            (error: unknown) => {
+              if (
+                typeof error === "object" &&
+                error !== null &&
+                "code" in error &&
+                error.code === "ENOENT"
+              ) {
+                return [];
+              }
+              throw error;
+            },
+          );
+          expect(imageFiles.filter((name) => name !== "cleared.json")).toEqual(
+            [],
+          );
         }
         let sourceRelinquishedAtLoad = false;
         let destinationOwnedAtLoad = false;
@@ -1269,38 +1222,44 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
             },
           });
         }
-        const stamp = {
-          epicId: "epic-target",
-          hostId: "host-a",
-          accountId: ACCOUNT,
-          sentAt: 1,
-          fingerprint: landingDraftContentFingerprint(draft.content),
-        };
-        // A target has the same send admission as its origin, including while
-        // the preferences index cannot tell us about an earlier Clear.
-        expect(
-          landingSync(1001, { kind: "stamp", draftId: draft.id, stamp }),
-        ).toMatchObject({ kind: "stamped" });
-        const targetHandoff = saveInitialChatOverIpc(1001, stamp.epicId);
-
         if (index === "unreadable") {
+          const key = undeliveredSendRecordKey(
+            "traycer-gui-app:initial-chat-handoffs",
+            `${ACCOUNT}\u001fepic-target`,
+          );
+          expect(
+            syncFromWindow(RunnerHostSync.undeliveredSends, 1001, {
+              kind: "write",
+              clearRevision: 0,
+              writes: [
+                {
+                  kind: "put",
+                  key,
+                  value: JSON.stringify({
+                    userId: ACCOUNT,
+                    epicId: "epic-target",
+                    status: "pending",
+                  }),
+                  expected: null,
+                },
+              ],
+            }),
+          ).toMatchObject({ kind: "unavailable" });
           await releaseImportIndex(windows);
           await windows.snapshots.flush();
           expect(
             syncFromWindow(RunnerHostSync.undeliveredSends, 1001, {
               kind: "get",
-              key: targetHandoff,
+              key,
             }),
           ).toMatchObject({
             kind: "value",
-            value: expect.stringContaining(stamp.epicId),
+            value: null,
+            revision: expect.any(Number),
           });
           expect(
             await draftWindowInvoke(RunnerHostInvoke.draftImagesList, 1001),
-          ).toMatchObject({ images: [{ hash, size: bytes.byteLength }] });
-          expect([...(await readFile(join(imageDirectory, hash)))]).toEqual([
-            ...bytes,
-          ]);
+          ).toMatchObject({ images: [] });
           expect(
             windows.snapshots.getWindowSnapshots()["created-1"],
           ).toMatchObject({
@@ -1309,17 +1268,29 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
           expect(windows.perWindowState.get("window-a").landingDrafts).toEqual(
             [],
           );
+        } else {
+          const stamp = {
+            epicId: "epic-target",
+            hostId: "host-a",
+            accountId: ACCOUNT,
+            sentAt: 1,
+            fingerprint: landingDraftContentFingerprint(draft.content),
+          };
+          expect(
+            landingSync(1001, { kind: "stamp", draftId: draft.id, stamp }),
+          ).toMatchObject({ kind: "stamped" });
+          saveInitialChatOverIpc(1001, stamp.epicId);
+          expect(
+            landingSync(1001, {
+              kind: "settle",
+              draftId: draft.id,
+              epicId: stamp.epicId,
+              sentAt: stamp.sentAt,
+              outcome: "landed",
+            }),
+          ).toMatchObject({ kind: "settled" });
+          expect(store.retiredState(draft.id)).toBe("retired");
         }
-        expect(
-          landingSync(1001, {
-            kind: "settle",
-            draftId: draft.id,
-            epicId: stamp.epicId,
-            sentAt: stamp.sentAt,
-            outcome: "landed",
-          }),
-        ).toMatchObject({ kind: "settled" });
-        expect(store.retiredState(draft.id)).toBe("retired");
       } finally {
         await releaseImportIndex(windows);
         store.dispose();
@@ -2108,7 +2079,7 @@ describe("quit while the import index is unreadable", () => {
     "held on relaunch",
     "after an earlier Clear",
   ] as const)(
-    "keeps the draft and image when the index is %s",
+    "keeps the draft and refuses a new image while the index is %s",
     async (restart) => {
       const directory = await mkdtemp(join(tmpdir(), "traycer-index-quit-"));
       const indexPath = join(directory, "preferences", "import.json");
@@ -2118,7 +2089,7 @@ describe("quit while the import index is unreadable", () => {
           await before.preferences.load();
           const oldImages = await installQuitTestImages(directory, before);
           try {
-            await saveQuitTestDraft("old-draft", "Bytes before Clear", false);
+            await saveQuitTestDraft("old-draft", "Bytes before Clear", true);
           } finally {
             oldImages.dispose();
           }
@@ -2133,7 +2104,7 @@ describe("quit while the import index is unreadable", () => {
         const images = await installQuitTestImages(directory, first);
         const id = allocateDraftId(101);
         const text = "Typed and pasted while the index was unreadable";
-        const { draft, hash, bytes } = await saveQuitTestDraft(id, text, true);
+        const { draft } = await saveQuitTestDraft(id, text, false);
         sends.dispose();
         images.dispose();
         // The actual shell quit barrier flushes this store even if the index
@@ -2166,10 +2137,7 @@ describe("quit while the import index is unreadable", () => {
           ).toMatchObject({ landingDrafts: [{ id, content: draft.content }] });
           expect(
             await draftWindowInvoke(RunnerHostInvoke.draftImagesList, 101),
-          ).toMatchObject({ images: [{ hash, size: bytes.byteLength }] });
-          expect([
-            ...(await readFile(join(directory, "draft-images", hash))),
-          ]).toEqual([...bytes]);
+          ).toMatchObject({ images: [] });
         } finally {
           await releaseImportIndex(relaunched);
           await relaunchedImages.clearCompleted();
@@ -2184,7 +2152,7 @@ describe("quit while the import index is unreadable", () => {
     },
   );
 
-  it("drops pending rows and images after a Clear that could not reach their files", async () => {
+  it("drops the draft after a Clear that could not reach its window file", async () => {
     const directory = await mkdtemp(
       join(tmpdir(), "traycer-index-quit-clear-"),
     );
@@ -2197,7 +2165,7 @@ describe("quit while the import index is unreadable", () => {
       const first = await registerDraftWindows(directory, true);
       const sends = installLandingStore(directory, first);
       const images = await installQuitTestImages(directory, first);
-      await saveQuitTestDraft(allocateDraftId(101), "Clear this draft", true);
+      await saveQuitTestDraft(allocateDraftId(101), "Clear this draft", false);
       sends.dispose();
       images.dispose();
       await closeDraftWindows(first);
