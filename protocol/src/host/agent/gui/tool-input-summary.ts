@@ -301,7 +301,7 @@ const TOOL_REGISTRY: Record<string, SummaryFn> = {
     const folder = asString(r["folder"]);
     const name = folder?.split(/[\\/]/).filter(Boolean).at(-1) ?? null;
     const reason = asString(r["reason"]);
-    if (name === null || name === "new-skill") return reason;
+    if (name === null || name === "new_skill") return reason;
     return reason === null ? name : `${name} · ${reason}`;
   },
   traycer_list_comment_threads: (input) => {

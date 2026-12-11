@@ -701,7 +701,7 @@ describe("traycer_save_skill input summary", () => {
     ).toBe("deploy · Fix the procedure");
   });
 
-  it("summarizes Windows paths and neutral new-skill folders with the reason only", () => {
+  it("summarizes Windows paths and neutral new_skill folders with the reason only", () => {
     expect(
       deriveToolInputSummary("traycer_save_skill", {
         folder: "C:\\Users\\Amitesh\\drafts\\deploy",
@@ -710,7 +710,7 @@ describe("traycer_save_skill input summary", () => {
     ).toBe("deploy · Fix the procedure");
     expect(
       deriveToolInputSummary("traycer_save_skill", {
-        folder: "/tmp/drafts/new-skill",
+        folder: "/tmp/drafts/new_skill",
         reason: "Add the deployment procedure",
       }),
     ).toBe("Add the deployment procedure");
