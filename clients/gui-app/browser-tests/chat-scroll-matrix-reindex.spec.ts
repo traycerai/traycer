@@ -519,15 +519,6 @@ test.describe("R2: a reader parked while the pane changes under a running turn",
     test(`the pane narrows while the index is void: the reading row is held (${position})`, async ({
       page,
     }) => {
-      // Near the tail, when the index returns at the narrower width, the
-      // reader rests on a later row on some runs and on the reading row on
-      // others. An intermittent result can be asserted neither way, so this
-      // claim does not run until the reading row is held through a width
-      // change made while the index is void.
-      test.fixme(
-        position === "near the tail",
-        "near the tail, the reader intermittently rests on a later row when the index returns at the narrower width",
-      );
       await parkedCase(page, {
         position,
         label: `R2 ${position} the pane narrows while the index is void`,
