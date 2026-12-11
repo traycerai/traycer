@@ -1,4 +1,5 @@
 import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
+import { staticKeyHex } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 /**
  * `RuntimeHostMessenger` keeps one remote binding per target: the server
  * pool's, and ONE host's. A request for a different remote host replaces the
@@ -104,10 +105,20 @@ function countingSession(label: string): CountingSession {
   };
 }
 
+/**
+ * The row's S must be a real 32-byte key: the messenger asks which suite the
+ * row admits, and a malformed S admits none, so a session that has negotiated
+ * one never matches it and the binding is rebuilt on every request. The tests
+ * keep naming a key by a short label; sessions are labelled by it too.
+ */
+const keyLabels = new Map<string, string>();
+
 function remoteEntry(
   hostId: string,
-  publicKey: string,
+  keyLabel: string,
 ): RemoteHostDirectoryEntry {
+  const publicKey = staticKeyHex(`${hostId}/${keyLabel}`);
+  keyLabels.set(publicKey, keyLabel);
   return {
     ...keylessDirectoryPq,
     hostId,
@@ -178,7 +189,9 @@ function harness() {
     ) => {
       opened.push(params);
       releasedWayWhenBuilt.push(params.opensReleasedWay());
-      return build(`${params.hostId}/${params.hostPublicKey}`);
+      return build(
+        `${params.hostId}/${keyLabels.get(params.hostPublicKey) ?? params.hostPublicKey}`,
+      );
     },
   );
   mocks.createPoolHostTransport.mockImplementation(() => build("pool"));
