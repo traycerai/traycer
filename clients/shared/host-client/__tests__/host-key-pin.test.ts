@@ -954,3 +954,75 @@ describe("post-quantum key signals between processes", () => {
     }
   });
 });
+
+describe("a host fenced by a conflict signal", () => {
+  it("is refused its matching row, announces no held K and writes no pin", async () => {
+    const key = pqKeyWire("fenced-before-first-sight");
+    const { store } = memoryStore({ "host-1": "pk-1" }, {});
+    const pinPq = vi.fn(store.pinPq);
+    installHostKeyPinStore({
+      store: { ...store, pinPq },
+      onMismatch: () => undefined,
+      onPinWriteFailed: () => undefined,
+    });
+    applyHostPqKeySignal({
+      kind: "conflict",
+      hostId: "host-1",
+      publicKey: "pk-1",
+    });
+    const signals: HostPqKeySignal[] = [];
+    const stopObserving = observeHostPqKeySignals((signal) =>
+      signals.push(signal),
+    );
+    try {
+      await expect(
+        applyHostKeyPins([item("host-1", "pk-1", key)]),
+      ).resolves.toEqual([]);
+
+      expect(signals).toEqual([]);
+      expect(pinPq).not.toHaveBeenCalled();
+    } finally {
+      stopObserving();
+    }
+  });
+
+  it("stops the pin write it was still retrying", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { store } = memoryStore({ "host-1": "pk-1" }, {});
+    const failed = Promise.withResolvers<void>();
+    const readPq = vi.fn(store.readPq);
+    const pinPq = vi.fn(() => {
+      failed.resolve();
+      return Promise.reject(new Error("read-only userData"));
+    });
+    installHostKeyPinStore({
+      store: { ...store, readPq, pinPq },
+      onMismatch: () => undefined,
+      onPinWriteFailed: () => undefined,
+    });
+    try {
+      await applyHostKeyPins([
+        item("host-1", "pk-1", pqKeyWire("retry-then-fence")),
+      ]);
+      await failed.promise;
+      await vi.advanceTimersByTimeAsync(0);
+      const attempts = [readPq.mock.calls.length, pinPq.mock.calls.length];
+
+      applyHostPqKeySignal({
+        kind: "conflict",
+        hostId: "host-1",
+        publicKey: "pk-1",
+      });
+      // Longer than the retry delay's ceiling.
+      await vi.advanceTimersByTimeAsync(120_000);
+
+      expect([readPq.mock.calls.length, pinPq.mock.calls.length]).toEqual(
+        attempts,
+      );
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+});
