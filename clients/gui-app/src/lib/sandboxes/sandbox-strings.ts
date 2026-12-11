@@ -503,6 +503,9 @@ export function awakePickLabel(name: string): string {
 export const SANDBOXES_CANT_BE_CREATED =
   "Sandboxes can't be created on this account right now.";
 
+/** The sandbox catalogue read failed: the New rows and the Start a sandbox press. */
+export const SANDBOX_SIZES_NOT_LOADED = "Sizes and regions couldn't be loaded.";
+
 /** The workspace slot of a sandbox that starts empty. */
 export const EMPTY_SANDBOX = "Empty sandbox";
 

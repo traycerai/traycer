@@ -46,6 +46,15 @@ export interface SelectionAuthorityStoreState {
   readonly servingPeer: ServingPeer | null;
   readonly noPeerPresentation: NoPeerPresentation | null;
   readonly leases: readonly HostLeaseSnapshot[];
+  /**
+   * The computers the authority holds a connection to so that one coming
+   * back is heard (`SelectionChange.returnWatchHostIds`). Only for these does
+   * a lease short of `ready` mean the computer cannot be reached: a phone or
+   * browser lease is `ready` only while a session is live, and nothing holds
+   * one to a host left out here (a sandbox, another member's team computer,
+   * this machine's own host).
+   */
+  readonly returnWatchHostIds: readonly string[];
   readonly applyKernelSnapshot: (snapshot: SelectionKernelSnapshot) => void;
   /** Back to detached. The bridge calls this on unmount; tests reuse it. */
   readonly reset: () => void;
@@ -60,6 +69,7 @@ const DETACHED = {
   servingPeer: null,
   noPeerPresentation: null,
   leases: [] as readonly HostLeaseSnapshot[],
+  returnWatchHostIds: [] as readonly string[],
 };
 
 export const useSelectionAuthorityStore =
@@ -75,6 +85,7 @@ export const useSelectionAuthorityStore =
         servingPeer: snapshot.servingPeer,
         noPeerPresentation: snapshot.noPeerPresentation,
         leases: snapshot.leases,
+        returnWatchHostIds: snapshot.returnWatchHostIds ?? [],
       });
     },
     reset: () => {
@@ -83,18 +94,33 @@ export const useSelectionAuthorityStore =
   }));
 
 /**
- * The app-wide pointer for a caller with no render to hang a hook on.
+ * The computer that serves the app, or `null` while Traycer cloud serves or
+ * nothing does. This, not the derived `effectiveHostId`, is the app-wide
+ * host: the derivation can name a computer that is still connecting while
+ * the cloud or another computer serves. In a build with no pool the authority
+ * serves from the effective computer, so the two agree there.
+ */
+export function servingComputerHostIdOf(
+  state: Pick<SelectionAuthorityStoreState, "servingPeer">,
+): string | null {
+  return state.servingPeer?.kind === "computer"
+    ? state.servingPeer.hostId
+    : null;
+}
+
+/**
+ * The app-wide host for a caller with no render to hang a hook on.
  *
  * Named and single-homed rather than left as an inline `getState()` at each
  * call site, because the non-React reads of this value are exactly the ones
  * that must stay greppable: they are how event-edge code (a router loader, a
  * guard checking whether the pointer moved mid-route) asks the same question
- * `useEffectiveHostId()` asks in render. `null` means ∅ here too - nothing
- * usable - and a caller that needs "is it addressable yet" resolves it
- * through a requester instead.
+ * `useEffectiveHostId()` asks in render. `null` means no computer serves -
+ * Traycer cloud does, or nothing does - and a caller that needs "is it
+ * addressable yet" resolves it through a requester instead.
  */
 export function readEffectiveHostIdSnapshot(): string | null {
-  return useSelectionAuthorityStore.getState().effectiveHostId;
+  return servingComputerHostIdOf(useSelectionAuthorityStore.getState());
 }
 
 /** The serving peer for a caller with no render to hang a hook on. */

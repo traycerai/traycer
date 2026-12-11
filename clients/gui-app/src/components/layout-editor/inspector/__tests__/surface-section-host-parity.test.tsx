@@ -179,9 +179,9 @@ const CASES: ReadonlyArray<AreaCase> = [
     areaLabel: "Agent",
     disclosingRegion: "contextUsage",
     styleLabel: "Chip style",
-    optionLabel: "Ring only",
+    optionLabel: "Text",
     key: "style",
-    value: "ring-only",
+    value: "text",
   },
   {
     area: "composer",

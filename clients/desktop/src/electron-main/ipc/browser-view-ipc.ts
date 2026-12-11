@@ -143,7 +143,7 @@ import {
 } from "../browser-view/storage/login-import/login-import-runtime";
 import { normalizePickedFilePath } from "../browser-view/storage/login-import/sources";
 import type { RunnerIpcBridge } from "./runner-ipc-bridge";
-import { fetchRegisteredHostsViaHttp } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { fetchRegisteredHostsUnpinned } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { config } from "../../config";
 import { BrowserSessionsRegistry } from "../browser-sessions/browser-sessions-owner";
@@ -1168,7 +1168,7 @@ export function registerBrowserViewIpc(
       };
     },
     bearerToken: () => jarPlanePrincipal()?.token ?? null,
-    listRegisteredHosts: fetchRegisteredHostsViaHttp,
+    listRegisteredHosts: fetchRegisteredHostsUnpinned,
     now: () => Date.now(),
   });
   const transportDepsFor = (hostId: string): BrowserSessionsTransportDeps => ({

@@ -136,6 +136,21 @@ export function relativeTo(path: string, base: string): string | null {
   return rest === "" ? null : rest;
 }
 
+/**
+ * The path under the first workspace folder holding it, else its file name.
+ * With several folders the folder's name leads, so `config.json` in two of
+ * them stays two different labels.
+ */
+export function shownPath(path: string, roots: ReadonlyArray<string>): string {
+  for (const root of roots) {
+    const inside = relativeTo(path, root);
+    if (inside === null) continue;
+    if (roots.length === 1) return inside;
+    return leafOf(root) + separatorOf(path) + inside;
+  }
+  return leafOf(path);
+}
+
 /** `~/work/x` when the path sits under the host's home. */
 export function tildeCollapse(path: string, home: string | null): string {
   if (home === null || home === "") return path;

@@ -1,17 +1,17 @@
 import type { ReactNode } from "react";
-import { Check } from "lucide-react";
-import { CourierCard } from "@/components/courier/courier-cards";
 import {
   deriveInterviewReviewModel,
   type InterviewReviewPage,
 } from "@/components/chat/segments/interview-review-model";
-import { cn } from "@/lib/utils";
+import { AnswerChoice } from "@/components/chat/segments/request-question-card";
+import { RequestShell } from "@/components/chat/segments/request-shell";
+import { outcomeLook } from "@/components/chat/segments/request-look";
 import type { InterviewSegment } from "@/stores/composer/chat-store";
 
 /**
- * A question the person answered or skipped, under the bubble that asked it:
- * each question with its choices, the person's marked and the rest dimmed,
- * and what they typed or that they skipped it.
+ * A question the person answered or skipped, in the bubble every settled
+ * request is: the verdict, the question and the answer, opening to each
+ * question with its choices, the person's marked and the rest dimmed.
  */
 export function CourierAnsweredQuestionCard(props: {
   readonly segment: InterviewSegment;
@@ -30,43 +30,79 @@ export function CourierAnsweredQuestionCard(props: {
     forkedWithoutAnswer: segment.forkedWithoutAnswer,
   });
   const skipped = model.outcome === "skipped";
+  const first = model.pages.at(0) ?? null;
+  const fallback = joinedValues(
+    model.fallbackAnswers.flatMap((answer) =>
+      answer.draft ? [] : answer.values,
+    ),
+  );
+  let answer: string | null = null;
+  if (!skipped) answer = first === null ? fallback : answerText(first);
+  const more = model.pages.length - 1;
+  const look = outcomeLook(skipped ? "skipped" : "answered");
+  let details: ReactNode = null;
+  if (model.pages.length > 0) {
+    details = model.pages.map((page, index) => (
+      <AnsweredQuestion
+        key={page.question.questionId ?? index}
+        page={page}
+        skipped={skipped}
+      />
+    ));
+  } else if (answer !== null) {
+    // No questions to page through: the answer, whole, which the line can
+    // only show cut.
+    details = (
+      <p className="m-0 whitespace-pre-wrap break-words text-foreground">
+        {answer}
+      </p>
+    );
+  }
   return (
-    <CourierCard
-      tone="plain"
-      shape="answered"
-      testId="courier-answered-question"
-    >
-      {model.pages.map((page, index) => (
-        <AnsweredQuestion
-          key={page.question.questionId ?? index}
-          page={page}
-          skipped={skipped}
-        />
-      ))}
-      {model.pages.length > 0 ? null : (
-        // Answers to questions the record no longer holds: what was given.
-        <QuestionLines
-          question={null}
-          choices={[]}
-          typed={
-            skipped
-              ? null
-              : joinedValues(
-                  model.fallbackAnswers.flatMap((answer) =>
-                    answer.draft ? [] : answer.values,
-                  ),
-                )
-          }
-          skipped={skipped}
-        />
-      )}
-    </CourierCard>
+    <div data-testid="courier-answered-question" className="w-full min-w-0">
+      <RequestShell
+        label="Question from the agent"
+        kind="Question"
+        askedAt={null}
+        aside={null}
+        footer={null}
+        settled={{
+          icon: look.icon,
+          tone: look.tone,
+          verdict: look.verdict,
+          mono: false,
+          at: null,
+          answerLink: null,
+          notice: null,
+          facts: null,
+          subject: (
+            <>
+              {first?.question.question ?? "Question"}
+              {answer === null ? null : (
+                <>
+                  {" "}
+                  <span className="font-medium text-foreground">{answer}</span>
+                </>
+              )}
+              {more > 0 ? ` and ${more} more` : null}
+            </>
+          ),
+        }}
+      >
+        {details}
+      </RequestShell>
+    </div>
   );
 }
 
-interface QuestionChoice {
-  readonly label: string;
-  readonly chosen: boolean;
+/** What the person picked or wrote for one question, on one line. */
+function answerText(page: InterviewReviewPage): string | null {
+  const picked = page.selectedOptionIndices.flatMap((index) => {
+    const option = page.question.options.at(index);
+    return option === undefined ? [] : [option.label];
+  });
+  const typed = typedAnswer(page);
+  return joinedValues(typed === null ? picked : [...picked, typed]);
 }
 
 function AnsweredQuestion(props: {
@@ -75,16 +111,26 @@ function AnsweredQuestion(props: {
 }): ReactNode {
   const { page, skipped } = props;
   const chosen = skipped ? [] : page.selectedOptionIndices;
+  const typed = skipped ? null : typedAnswer(page);
   return (
-    <QuestionLines
-      question={page.question.question}
-      choices={page.question.options.map((option, index) => ({
-        label: option.label,
-        chosen: chosen.includes(index),
-      }))}
-      typed={skipped ? null : typedAnswer(page)}
-      skipped={skipped}
-    />
+    <div className="flex min-w-0 flex-col gap-1">
+      <p className="m-0 font-medium break-words text-foreground">
+        {page.question.question}
+      </p>
+      <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+        {page.question.options.map((option, index) => (
+          <AnswerChoice
+            key={option.label}
+            label={option.label}
+            chosen={chosen.includes(index)}
+            pick={false}
+          />
+        ))}
+        {typed === null ? null : (
+          <AnswerChoice label={typed} chosen pick={false} />
+        )}
+      </ul>
+    </div>
   );
 }
 
@@ -103,62 +149,4 @@ function joinedValues(values: ReadonlyArray<string>): string | null {
     .filter((value) => value.length > 0)
     .join(", ");
   return text.length === 0 ? null : text;
-}
-
-function QuestionLines(props: {
-  readonly question: string | null;
-  readonly choices: ReadonlyArray<QuestionChoice>;
-  readonly typed: string | null;
-  readonly skipped: boolean;
-}): ReactNode {
-  return (
-    <div className="flex min-w-0 flex-col gap-2 px-3 py-2.5 not-first:border-t not-first:border-input">
-      {props.question === null ? null : (
-        <span className="text-ui-md font-semibold text-foreground [overflow-wrap:anywhere]">
-          {props.question}
-        </span>
-      )}
-      {props.choices.length === 0 && props.typed === null ? null : (
-        <ul className="m-0 flex list-none flex-wrap gap-x-3.5 gap-y-1.5 p-0">
-          {props.choices.map((choice) => (
-            <QuestionChoiceItem
-              key={choice.label}
-              label={choice.label}
-              chosen={choice.chosen}
-            />
-          ))}
-          {props.typed === null ? null : (
-            <QuestionChoiceItem label={props.typed} chosen />
-          )}
-        </ul>
-      )}
-      {props.skipped ? (
-        <small className="text-ui-xs text-muted-foreground">Skipped</small>
-      ) : null}
-    </div>
-  );
-}
-
-function QuestionChoiceItem(props: {
-  readonly label: string;
-  readonly chosen: boolean;
-}): ReactNode {
-  return (
-    <li
-      className={cn(
-        "inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full border py-0.75 text-ui-sm [overflow-wrap:anywhere]",
-        props.chosen
-          ? "border-border pr-2.5 pl-2 text-foreground"
-          : "border-transparent px-0 text-muted-foreground",
-      )}
-    >
-      {props.chosen ? (
-        <>
-          <Check className="size-3 shrink-0" aria-hidden />
-          <span className="sr-only">Chosen: </span>
-        </>
-      ) : null}
-      {props.label}
-    </li>
-  );
 }

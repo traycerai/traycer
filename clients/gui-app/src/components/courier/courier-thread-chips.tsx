@@ -185,9 +185,15 @@ function viewerAsSender(
   };
 }
 
+/**
+ * Who wrote last, kept to half the line so a long bot name truncates rather
+ * than pushing the line past the chip.
+ */
 function ThreadChipName(props: { readonly name: string }): ReactNode {
   return (
-    <b className="shrink-0 font-semibold text-foreground/80">{props.name}</b>
+    <b className="min-w-0 max-w-1/2 truncate font-semibold text-foreground/80">
+      {props.name}
+    </b>
   );
 }
 

@@ -21,9 +21,9 @@ import { updateHostVersionPolicyViaHttp } from "../host-version-policy-fetcher";
 import { fetchRegisteredHostsViaHttp } from "../remote-fetcher";
 
 // Every shared fetch helper that a Capacitor shell reaches builds its own
-// time-box. `AbortSignal.timeout` is Safari 16; the iOS shell's deployment
-// target is 15.5, where the native call is a `TypeError` thrown at the
-// argument and the helper's `catch` folds it into `network-error`. Each row
+// time-box. `AbortSignal.timeout` is Safari 16; on a runtime below that the
+// native call is a `TypeError` thrown at the argument and the helper's
+// `catch` folds it into `network-error`. Each row
 // runs the real helper with the API removed and holds that the request still
 // goes out under a signal that fires a `TimeoutError`.
 

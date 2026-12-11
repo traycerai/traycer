@@ -48,20 +48,10 @@ interface HarnessFixture {
   readonly id: GuiHarnessId;
   readonly available: boolean;
   readonly enabled: boolean;
-  readonly supportedPermissionModes: readonly (
-    | "supervised"
-    | "auto_accept_edits"
-    | "auto"
-    | "full_access"
-  )[];
+  readonly supportedPermissionModes: readonly ("auto" | "full_access")[];
 }
 
-const ALL_PERMISSION_MODES = [
-  "supervised",
-  "auto_accept_edits",
-  "auto",
-  "full_access",
-] as const;
+const ALL_PERMISSION_MODES = ["auto", "full_access"] as const;
 
 const HARNESSES: readonly HarnessFixture[] = [
   {
@@ -1137,7 +1127,7 @@ function openSelect(trigger: HTMLElement): void {
 }
 
 /** Commit the named option; Radix closes its own portal on this keydown. */
-function chooseOption(name: string): void {
+function chooseOption(name: string | RegExp): void {
   const item = screen.getByRole("option", { name });
   fireEvent.focus(item);
   fireEvent.keyDown(item, { key: "Enter" });
@@ -1359,11 +1349,7 @@ describe("FallbackTestModelPanel - picker-driven scenarios (T4)", () => {
       harness.id === "grok"
         ? {
             ...harness,
-            supportedPermissionModes: [
-              "supervised",
-              "auto_accept_edits",
-              "auto",
-            ] as const,
+            supportedPermissionModes: ["auto"] as const,
           }
         : harness,
     );
@@ -1378,9 +1364,7 @@ describe("FallbackTestModelPanel - picker-driven scenarios (T4)", () => {
     expect(captured.length).toBeGreaterThan(0);
     const request = captured[captured.length - 1];
     expect(request.blocked.permissionMode).not.toBe("full_access");
-    expect(["supervised", "auto_accept_edits", "auto"]).toContain(
-      request.blocked.permissionMode,
-    );
+    expect(request.blocked.permissionMode).toBe("auto");
   });
 
   it("switching the provider re-seeds the account from the new provider's own memory, not a pick carried from the old one", () => {
@@ -1415,11 +1399,11 @@ describe("FallbackTestModelPanel - picker-driven scenarios (T4)", () => {
     renderPanel({});
 
     // Both Codex (the initial harness, via lastRun) and Claude support every
-    // mode here, so "Supervised" is valid for either - the only way to tell
+    // mode here, so "Auto" is valid for either - the only way to tell
     // a reset from a stale carried-forward pick is to switch and check which
     // one comes back.
     openSelect(screen.getByTestId("fallback-test-model-permission"));
-    chooseOption("Supervised");
+    chooseOption(/^Auto/);
     openSelect(screen.getByTestId("fallback-test-model-provider"));
     chooseOption("Claude Code");
 
@@ -1444,16 +1428,11 @@ describe("FallbackTestModelPanel - permission Select shows Auto's Experimental b
     openSelect(screen.getByTestId("fallback-test-model-permission"));
 
     const options = screen.getAllByRole("option");
-    expect(options).toHaveLength(4);
-    expect(within(options[0]).getByText("Supervised")).not.toBeNull();
-    expect(within(options[1]).getByText("Auto-accept edits")).not.toBeNull();
-    expect(within(options[2]).getByText("Full access")).not.toBeNull();
-    expect(within(options[3]).getByText("Auto")).not.toBeNull();
-    expect(within(options[3]).getByText("Experimental")).not.toBeNull();
-
-    for (const option of [options[0], options[1], options[2]]) {
-      expect(within(option).queryByText("Experimental")).toBeNull();
-    }
+    expect(options).toHaveLength(2);
+    expect(within(options[0]).getByText("Full access")).not.toBeNull();
+    expect(within(options[1]).getByText("Auto")).not.toBeNull();
+    expect(within(options[1]).getByText("Experimental")).not.toBeNull();
+    expect(within(options[0]).queryByText("Experimental")).toBeNull();
   });
 
   it("shows Auto's label and Experimental chip on the trigger once Auto is picked", () => {
@@ -1461,7 +1440,7 @@ describe("FallbackTestModelPanel - permission Select shows Auto's Experimental b
     renderPanel({});
 
     openSelect(screen.getByTestId("fallback-test-model-permission"));
-    const autoOption = screen.getAllByRole("option")[3];
+    const autoOption = screen.getAllByRole("option")[1];
     fireEvent.focus(autoOption);
     fireEvent.keyDown(autoOption, { key: "Enter" });
 

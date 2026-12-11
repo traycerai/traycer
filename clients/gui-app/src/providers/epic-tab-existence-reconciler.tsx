@@ -351,6 +351,7 @@ function EpicTabExistenceProbe(props: { readonly run: ReconcileSeed }) {
     const staleEpicIds = closableStaleEpicIds(
       [...confirmedAbsentEpicIds],
       locallyProtectedEpicIds,
+      props.run.userId,
     );
     if (staleEpicIds.length > 0) {
       useComposerRunSettingsStore.getState().clearEpicRunSettings(staleEpicIds);
@@ -519,6 +520,7 @@ function chunkEpicIds(
 function closableStaleEpicIds(
   candidateEpicIds: ReadonlyArray<string>,
   locallyProtectedEpicIds: ReadonlySet<string>,
+  userId: string,
 ): ReadonlyArray<string> {
   if (candidateEpicIds.length === 0) return candidateEpicIds;
   const handoffState = useInitialChatHandoffStore.getState();
@@ -527,7 +529,7 @@ function closableStaleEpicIds(
     (epicId) =>
       !wasEpicCreatedThisSession(epicId) &&
       registry.peek(epicId) === null &&
-      !selectHasActiveInitialChatHandoffForEpic(handoffState, epicId) &&
+      !selectHasActiveInitialChatHandoffForEpic(handoffState, epicId, userId) &&
       !locallyProtectedEpicIds.has(epicId),
   );
 }

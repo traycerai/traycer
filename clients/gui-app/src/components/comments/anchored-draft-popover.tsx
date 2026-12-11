@@ -42,10 +42,13 @@ import {
 } from "@/components/epic-tabs/pane-visibility-context";
 import { useCreateCommentThreadForClient } from "@/hooks/comments/use-comment-thread-mutations";
 import { useArtboardEdit } from "@/components/canvas-artifact/use-artboard-edit";
+import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import {
   registerOpenDraftDiscard,
+  ownsAnchoredDraft,
   useAnchoredDraftStore,
   type AnchoredCommentDraft,
+  type AnchoredDraftOwner,
 } from "@/stores/comments/anchored-draft-store";
 import {
   CommentComposer,
@@ -116,6 +119,26 @@ function captureMarkerFrame(
     : undefined;
 }
 
+/** Why the open draft could not be sent: a line to show, or a computer it needs. */
+type DraftFailure =
+  | { readonly draftId: string; readonly text: string }
+  | { readonly draftId: string; readonly computerNeeded: true };
+
+function DraftFailureLine(props: { readonly failure: DraftFailure }) {
+  if ("text" in props.failure) {
+    return (
+      <p role="alert" className="mb-2 text-ui-xs text-destructive">
+        {props.failure.text}
+      </p>
+    );
+  }
+  return (
+    <div className="mb-2">
+      <ComputerNeededState testId="comment-draft-computer-needed" />
+    </div>
+  );
+}
+
 function isFrameCommentPending(
   draft: AnchoredCommentDraft | null,
   createPending: boolean,
@@ -124,30 +147,32 @@ function isFrameCommentPending(
   return createPending || editPending || draft?.submitting === true;
 }
 
-export function AnchoredDraftPopover(props: {
-  readonly epicId: string;
-  readonly artifactId: string;
-  readonly tileId: string;
-  readonly hostClient: HostClient<HostRpcRegistry> | null;
-  readonly onCreated: (threadId: string) => void;
-  readonly onClosed: () => void;
-  readonly captureFrameDocument?: (path: string) => () => boolean;
-  /** Lets the surface adopt a first comment's tid without reloading the board. */
-  readonly onTidInserted?: (
-    insertion: AnchoredDraftTidInsertion,
-  ) => Promise<void>;
-  /**
-   * Lets the box send its element and text to a chat instead of posting a
-   * thread; `null` on a surface that cannot capture elements.
-   */
-  readonly sendToChat: AnchoredDraftSendToChatSurface | null;
-}) {
-  const { epicId, artifactId, tileId, hostClient, onCreated, onClosed } = props;
-  const stored = useAnchoredDraftStore((state) => state.byEpicId[epicId]);
-  const draft =
-    stored?.artifactId === artifactId && stored.tileId === tileId
+export function AnchoredDraftPopover(
+  props: AnchoredDraftOwner & {
+    readonly epicId: string;
+    readonly artifactId: string;
+    readonly hostClient: HostClient<HostRpcRegistry> | null;
+    readonly onCreated: (threadId: string) => void;
+    readonly onClosed: () => void;
+    readonly captureFrameDocument?: (path: string) => () => boolean;
+    /** Lets the surface adopt a first comment's tid without reloading the board. */
+    readonly onTidInserted?: (
+      insertion: AnchoredDraftTidInsertion,
+    ) => Promise<void>;
+    /**
+     * Lets the box send its element and text to a chat instead of posting a
+     * thread; `null` on a surface that cannot capture elements.
+     */
+    readonly sendToChat: AnchoredDraftSendToChatSurface | null;
+  },
+) {
+  const { epicId, artifactId, hostClient, onCreated, onClosed } = props;
+  const draft = useAnchoredDraftStore((state) => {
+    const stored = state.byEpicId[epicId];
+    return ownsAnchoredDraft(stored, props) && stored.artifactId === artifactId
       ? stored
       : null;
+  });
   const currentHostClient = useRef(hostClient);
   useLayoutEffect(() => {
     currentHostClient.current = hostClient;
@@ -157,10 +182,7 @@ export function AnchoredDraftPopover(props: {
   }, [hostClient]);
   const createThread = useCreateCommentThreadForClient(hostClient);
   const edit = useArtboardEdit(artifactId);
-  const [failure, setFailure] = useState<{
-    draftId: string;
-    text: string;
-  } | null>(null);
+  const [failure, setFailure] = useState<DraftFailure | null>(null);
   const composer = useRef<CommentComposerHandle | null>(null);
   const floatingRef = useRef<HTMLDialogElement | null>(null);
   const paneContainer = usePanePortalContainer();
@@ -313,6 +335,12 @@ export function AnchoredDraftPopover(props: {
       });
       return null;
     }
+    // The element needs an id written into its source first, and that edit
+    // runs on a computer: nothing is sent, and the draft stays.
+    if (edit.computerNeeded) {
+      setFailure({ draftId: target.draftId, computerNeeded: true });
+      return null;
+    }
     const result = await edit.mutateAsync({
       selection: target.selection,
       edit: { kind: "insert-tid-only" },
@@ -394,13 +422,20 @@ export function AnchoredDraftPopover(props: {
         useAnchoredDraftStore
           .getState()
           .updateDraft(epicId, draft.draftId, { anchor });
-        const result = await createThread.mutateAsync({
+        const submission = current.submission ?? {
           epicId,
           artifactId,
           artifactType: draft.artifactType,
           content,
           quotedText: draft.quotedText,
           anchor,
+          writeKey: crypto.randomUUID(),
+        };
+        useAnchoredDraftStore
+          .getState()
+          .updateDraft(epicId, draft.draftId, { submission });
+        const result = await createThread.mutateAsync({
+          ...submission,
           onUnknownOutcome: () => {
             outcomeUnknown = true;
           },
@@ -437,6 +472,7 @@ export function AnchoredDraftPopover(props: {
   if (draft === null) return null;
   let label = draft.artifactType === "canvas" ? "Whole canvas" : "Whole page";
   if (draft.anchor.kind !== "artifact") label = draft.anchor.label;
+  const content = draft.submission?.content ?? draft.content ?? null;
   return createPortal(
     <dialog
       ref={floatingRef}
@@ -460,9 +496,7 @@ export function AnchoredDraftPopover(props: {
         </p>
       ) : null}
       {failure?.draftId === draft.draftId ? (
-        <p role="alert" className="mb-2 text-ui-xs text-destructive">
-          {failure.text}
-        </p>
+        <DraftFailureLine failure={failure} />
       ) : null}
       <CommentComposer
         key={draft.draftId}
@@ -470,6 +504,18 @@ export function AnchoredDraftPopover(props: {
         epicId={epicId}
         hostClient={hostClient}
         initialContent={null}
+        sharedDraft={{
+          content,
+          dirty: content !== null,
+          pending,
+          onChange: (content, empty) =>
+            useAnchoredDraftStore
+              .getState()
+              .updateDraft(epicId, draft.draftId, {
+                content: empty ? undefined : content,
+                submission: undefined,
+              }),
+        }}
         placeholder="Start a thread…"
         focusOnMount
         submitLabel="Comment"

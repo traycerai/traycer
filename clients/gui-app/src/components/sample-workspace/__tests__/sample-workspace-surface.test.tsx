@@ -239,7 +239,7 @@ describe("SampleWorkspaceBody - content", () => {
     expect(screen.getByText("Describe the next change…")).not.toBeNull();
     // No second "Sample workspace" caption in the workspace row: the sample
     // notice banner above the canvas is the one caption now (design craft 2.3).
-    expect(screen.getByTestId("context-usage-meter")).not.toBeNull();
+    expect(screen.getByTestId("context-usage-chip")).not.toBeNull();
   });
 
   it("draws a minimap from the sample turns", () => {

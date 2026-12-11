@@ -1,4 +1,4 @@
-import { use, useCallback, type ReactNode } from "react";
+import { use, useCallback, useId, type ReactNode } from "react";
 import { Pencil } from "lucide-react";
 import { useReducedMotion } from "motion/react";
 import * as m from "motion/react-m";
@@ -44,7 +44,7 @@ function interviewOptionKey(
 }
 
 const ANSWER_TEXTAREA_CLASS =
-  "w-full resize-none rounded-md border border-input bg-background/70 px-2.5 py-2 text-ui-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-60";
+  "w-full resize-none rounded-sm border border-input bg-background/70 px-2.5 py-2 text-ui-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-60";
 
 interface QuestionPageProps {
   question: InterviewQuestion;
@@ -159,6 +159,7 @@ export function QuestionPage(props: QuestionPageProps) {
                 label={option.label}
                 ariaLabel={`${index + 1}. ${option.label}`}
                 option={option}
+                description={null}
                 selected={selected}
                 pending={pendingOptionIndex === index}
                 disabled={disabled}
@@ -176,6 +177,7 @@ export function QuestionPage(props: QuestionPageProps) {
           value={draft.otherText}
           disabled={disabled}
           inputRef={focusFieldIfActive}
+          pickTag={null}
           onSelect={onToggleOther}
           onValueChange={onOtherTextChange}
         />
@@ -189,19 +191,28 @@ interface OtherRowProps {
   value: string;
   disabled: boolean;
   inputRef: (node: HTMLTextAreaElement | null) => void;
+  /** Marks the row as the agent's pick; `null` for a row that is not. */
+  pickTag: ReactNode;
   onSelect: () => void;
   onValueChange: (text: string) => void;
 }
 
 // The "write your own answer" affordance. Unselected it is a pickable row with
 // a pencil badge; selecting it (click or the N+1 key) morphs the row in place
-// into a focused multi-line answer field.
-function OtherRow(props: OtherRowProps) {
-  const { selected, value, disabled, inputRef, onSelect, onValueChange } =
-    props;
+// into a focused multi-line answer field. The request question card shares it.
+export function OtherRow(props: OtherRowProps) {
+  const {
+    selected,
+    value,
+    disabled,
+    inputRef,
+    pickTag,
+    onSelect,
+    onValueChange,
+  } = props;
   if (selected) {
     return (
-      <div className="relative flex w-full items-start gap-2 rounded-md border border-input bg-background/70 px-2 py-1.5 transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/40">
+      <div className="relative flex w-full items-start gap-2 rounded-sm border border-input bg-background/70 px-2 py-1.5 transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/40">
         <OtherIconBadge selected />
         <textarea
           ref={inputRef}
@@ -214,6 +225,7 @@ function OtherRow(props: OtherRowProps) {
           className="field-sizing-content max-h-[3lh] min-w-0 flex-1 resize-none overflow-y-auto bg-transparent text-ui-sm text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-60"
           disabled={disabled}
         />
+        {pickTag}
       </div>
     );
   }
@@ -222,11 +234,12 @@ function OtherRow(props: OtherRowProps) {
       label={OTHER_LABEL}
       ariaLabel={OTHER_LABEL}
       option={null}
+      description={null}
       selected={false}
       pending={false}
       disabled={disabled}
       choiceKind={null}
-      badge={<OtherIconBadge selected={false} />}
+      badge={pickTag ?? <OtherIconBadge selected={false} />}
       onToggle={onSelect}
     />
   );
@@ -253,7 +266,10 @@ function OtherIconBadge(props: { selected: boolean }) {
 interface OptionRowProps {
   label: string;
   ariaLabel: string;
+  /** Its details, opened from the `?` button; `null` for none. */
   option: InterviewQuestionOption | null;
+  /** A muted second line under the label; `null` for none. */
+  description: string | null;
   selected: boolean;
   pending: boolean;
   disabled: boolean;
@@ -262,11 +278,13 @@ interface OptionRowProps {
   onToggle: () => void;
 }
 
-function OptionRow(props: OptionRowProps) {
+/** One pickable option; the request question card shares it. */
+export function OptionRow(props: OptionRowProps) {
   const {
     label,
     ariaLabel,
     option,
+    description,
     selected,
     pending,
     disabled,
@@ -276,6 +294,7 @@ function OptionRow(props: OptionRowProps) {
   } = props;
   const shouldReduceMotion = useReducedMotion();
   const disclosure = useInterviewOptionDetailsDisclosure();
+  const descriptionId = useId();
   return (
     <m.div
       animate={
@@ -286,7 +305,7 @@ function OptionRow(props: OptionRowProps) {
     >
       <div
         className={cn(
-          "relative flex w-full items-center gap-2 rounded-md border border-transparent bg-foreground/3 px-2 py-1.5 transition-colors",
+          "relative flex w-full items-center gap-2 rounded-sm border border-transparent bg-foreground/3 px-2 py-1.5 transition-colors",
           selected
             ? "border-border bg-foreground/6 text-foreground shadow-sm"
             : "text-muted-foreground",
@@ -303,7 +322,7 @@ function OptionRow(props: OptionRowProps) {
           // The overlay button below is transparent (no visible pixels of
           // its own), so a `disabled:` class on it has nothing to dim. Apply
           // the disabled look to this visible container instead.
-          disabled && "opacity-60",
+          disabled && !selected && "opacity-60",
         )}
       >
         <button
@@ -311,8 +330,9 @@ function OptionRow(props: OptionRowProps) {
           onClick={onToggle}
           aria-pressed={selected}
           aria-label={ariaLabel}
+          aria-describedby={description === null ? undefined : descriptionId}
           disabled={disabled}
-          className="absolute inset-0 z-0 rounded-md outline-none focus-visible:ring-3 focus-visible:ring-ring/40"
+          className="absolute inset-0 z-0 rounded-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/40"
         />
         {choiceKind === null ? null : (
           <InterviewChoiceGlyph
@@ -320,9 +340,21 @@ function OptionRow(props: OptionRowProps) {
             selected={selected}
           />
         )}
-        <span className="pointer-events-none relative z-10 min-w-0 break-words font-medium text-foreground/90">
-          {label}
-        </span>
+        {description === null ? (
+          <span className="pointer-events-none relative z-10 min-w-0 break-words font-medium text-foreground/90">
+            {label}
+          </span>
+        ) : (
+          <span className="pointer-events-none relative z-10 flex min-w-0 flex-col break-words">
+            <span className="font-medium text-foreground/90">{label}</span>
+            <span
+              id={descriptionId}
+              className="text-ui-xs text-muted-foreground"
+            >
+              {description}
+            </span>
+          </span>
+        )}
         {option === null ? null : (
           <InterviewOptionDetailsButton
             label={label}

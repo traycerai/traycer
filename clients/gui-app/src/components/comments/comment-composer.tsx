@@ -77,6 +77,7 @@ export interface CommentComposerProps {
   /** Initial JSONContent. Pass `null` for a blank composer (most flows). */
   readonly initialContent: JsonContent | null;
   readonly sharedDraft?: SharedCommentComposerDraft;
+  readonly onContentChange?: () => void;
   readonly placeholder: string;
   /** Whether to grab focus on mount. Used by the floating draft popover and
    *  by inline reply composers. */
@@ -153,9 +154,11 @@ export function CommentComposer(props: CommentComposerProps) {
 
   const sharedDraftRef = useRef(props.sharedDraft);
   const canInteractRef = useRef(props.canInteract);
+  const onContentChangeRef = useRef(props.onContentChange);
   useLayoutEffect(() => {
     canInteractRef.current = props.canInteract;
-  }, [props.canInteract]);
+    onContentChangeRef.current = props.onContentChange;
+  }, [props.canInteract, props.onContentChange]);
   useEffect(() => {
     sharedDraftRef.current = props.sharedDraft;
   }, [props.sharedDraft]);
@@ -345,6 +348,7 @@ export function CommentComposer(props: CommentComposerProps) {
         inactiveMentionDoc.current = null;
         setHasUserEdits(true);
         sharedDraftRef.current?.onChange(e.getJSON(), e.isEmpty);
+        onContentChangeRef.current?.();
       },
     },
     // Editor identity is intentionally tile-stable: rebuilding would lose

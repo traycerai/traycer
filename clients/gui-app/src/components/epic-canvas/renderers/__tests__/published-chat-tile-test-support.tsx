@@ -70,7 +70,10 @@ import {
   fleetHost,
   type TestAuthority,
 } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
-import { CONFIRMED_DEATH_REFUSAL_STREAK } from "@traycer-clients/shared/host-selection/selection-authority-engine";
+import {
+  CONFIRMED_DEATH_REFUSAL_STREAK,
+  FAILOVER_CANDIDATE_STABILITY_MS,
+} from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import {
   poolEntry,
   remoteEntry,
@@ -192,7 +195,7 @@ interface MockReplicaQueryResult {
 }
 
 export interface MockHostReachability {
-  readonly status: "reachable" | "unreachable";
+  readonly status: "reachable" | "unreachable" | "checking" | "host-starting";
   readonly hostLabel: string;
   /** Only the offline-owner recovery cases read these two. */
   readonly unavailability?: HostUnavailability | null;
@@ -867,6 +870,7 @@ export function poolWindowSnapshot(
       activeTurn: null,
       pendingApprovals: [],
       pendingInterviews: [],
+      pendingRequests: [],
       worktreeBinding: null,
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],
@@ -1277,6 +1281,7 @@ export function installPublishedChatTileHooks(): void {
 }
 
 export function mountPublishedChatCanvas() {
+  let sessionClientHostId: string | null = null;
   const TAB_ID = "pool-switch-tab";
 
   const TASK_ID = "task-1";
@@ -1360,6 +1365,7 @@ export function mountPublishedChatCanvas() {
     readonly reporterId: string;
     readonly incarnationId: string;
     ownerSessionId: string;
+    readonly serveFromB: () => Promise<void>;
   }
 
   interface PendingPoolCopyRead {
@@ -1555,7 +1561,15 @@ export function mountPublishedChatCanvas() {
       <TestRouterProvider>
         <HostRuntimeContext.Provider value={fixtureState.accountBinding}>
           <EpicSessionContext value={session}>
-            <EpicSessionHostClientContext value={runtimeClient()}>
+            <EpicSessionHostClientContext
+              value={
+                sessionClientHostId === null
+                  ? runtimeClient()
+                  : runtimeClient().createRequesterForHostId(
+                      sessionClientHostId,
+                    )
+              }
+            >
               <ChatServingWitnessContext value={canvasServingWitness}>
                 <PaneVisibilityContext value>
                   <TabBodySelectedContext value>
@@ -1670,7 +1684,10 @@ export function mountPublishedChatCanvas() {
       initialFleet: {
         identityGeneration: 0,
         localHostId: null,
-        hosts: [fleetHost(OWNER_NODE.hostId, "remote")],
+        hosts: [
+          fleetHost(OWNER_NODE.hostId, "remote"),
+          fleetHost("host-1", "remote"),
+        ],
       },
       initialIdentityKey: "account-canvas-chat-switch",
       clock,
@@ -1700,6 +1717,25 @@ export function mountPublishedChatCanvas() {
       reporterId,
       incarnationId: attach.incarnationId,
       ownerSessionId,
+      serveFromB: async () => {
+        authority.engine.ingestEvidence(reporterId, attach.incarnationId, {
+          kind: "session",
+          hostId: "host-1",
+          sessionId: "canvas-b-session",
+          transition: "established",
+          transportKind: "remote-relay",
+          at: authority.clock.now(),
+        });
+        expect(
+          await authority.engine.activate(
+            reporterId,
+            attach.incarnationId,
+            "host-1",
+          ),
+        ).toEqual({ ok: true });
+        authority.clock.advance(FAILOVER_CANDIDATE_STABILITY_MS + 1);
+        publishTestSelectionAuthority(authority.engine);
+      },
     };
     handleHostIds.set(
       session,
@@ -2112,6 +2148,7 @@ export function mountPublishedChatCanvas() {
     canvasStreamCallbacks = [];
     fixtureState.accountBinding = null;
     canvasServingWitness = null;
+    sessionClientHostId = null;
     __resetAppLocalNotificationsStoreForTests();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   });
@@ -2152,6 +2189,13 @@ export function mountPublishedChatCanvas() {
     expectOnePoolFailureNotification,
     poolFailureNotificationId,
     ensureInitialPoolFailureNotification,
+    get session() {
+      return session;
+    },
+    /** The computer the epic session's own client is pinned to; `null` addresses none. */
+    set sessionClientHostId(hostId: string | null) {
+      sessionClientHostId = hostId;
+    },
     get canvasStreamCallbacks() {
       return canvasStreamCallbacks;
     },

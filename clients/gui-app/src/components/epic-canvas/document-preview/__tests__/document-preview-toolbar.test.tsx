@@ -50,6 +50,7 @@ function baseProps(
 ): DocumentPreviewToolbarProps {
   return {
     ariaLabel: "PDF preview controls",
+    pageUnit: "page",
     fileName: "report.pdf",
     compact: false,
     toolbarActions: null,
@@ -86,6 +87,20 @@ function openMoreActionsMenu(): void {
 describe("<DocumentPreviewToolbar />", () => {
   afterEach(() => {
     cleanup();
+  });
+
+  it("labels page navigation and search for slides when pageUnit is slide", () => {
+    renderToolbar({ pageUnit: "slide" });
+
+    expect(screen.getByRole("button", { name: "Previous slide" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Next slide" })).toBeTruthy();
+    expect(screen.getByLabelText("Slide number")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Search slides" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Next page" })).toBeNull();
+    expect(screen.queryByLabelText("Page number")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Search document" }),
+    ).toBeNull();
   });
 
   it("names the toolbar landmark from ariaLabel", () => {

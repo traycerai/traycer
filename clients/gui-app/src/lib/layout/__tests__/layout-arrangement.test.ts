@@ -41,9 +41,7 @@ import {
 } from "@/lib/layout/arrangement-persist";
 import {
   areRailsEqual,
-  BROWSERS_SIMULATORS_STACK_ID,
-  DEFAULT_RAIL,
-  GIT_DIFF_PULL_REQUESTS_STACK_ID,
+  DEFAULT_RAIL as SHIPPED_DEFAULT_RAIL,
   isLastShownRailPanel,
   isRailStackDrawn,
   railDisplayEntries,
@@ -53,6 +51,7 @@ import {
   railStackOf,
   DEFAULT_RAIL_DIVIDER_SEQ,
   normalizeRail,
+  railStackId,
   railDividerId,
   railDividerInsertIndex,
   railFromPanelIdOrder,
@@ -64,8 +63,37 @@ import {
 import { effectiveLayoutValues } from "@/lib/layout/layout-presets";
 import type { RailRegionId } from "@/lib/layout/region-id";
 
+const BROWSERS_SIMULATORS_STACK_ID = railStackId([
+  "railBrowsers",
+  "railSimulators",
+]);
+const GIT_DIFF_PULL_REQUESTS_STACK_ID = railStackId([
+  "railGitDiff",
+  "railPullRequests",
+]);
+
+/** The version-9 shipped rail used by the older arrangement cases below. */
+const DEFAULT_RAIL: ReadonlyArray<RailEntry> = [
+  { kind: "panel", id: "railAgents" },
+  { kind: "stack", id: railStackId(["railAgents", "railArtifacts"]) },
+  { kind: "panel", id: "railArtifacts" },
+  { kind: "panel", id: "railTerminals" },
+  { kind: "panel", id: "railBrowsers" },
+  {
+    kind: "stack",
+    id: railStackId(["railBrowsers", "railSimulators"]),
+  },
+  { kind: "panel", id: "railSimulators" },
+  { kind: "panel", id: "railGitDiff" },
+  { kind: "stack", id: railStackId(["railGitDiff", "railPullRequests"]) },
+  { kind: "panel", id: "railPullRequests" },
+  { kind: "panel", id: "railFileTree" },
+  { kind: "panel", id: "railSharing" },
+  { kind: "panel", id: "railComments" },
+];
+
 function panel(id: RailEntry["id"]): RailEntry {
-  const entry = DEFAULT_RAIL.find(
+  const entry = SHIPPED_DEFAULT_RAIL.find(
     (candidate) => candidate.kind === "panel" && candidate.id === id,
   );
   if (entry === undefined) throw new Error(`no such rail panel: ${id}`);
@@ -81,7 +109,7 @@ function stack(id: string): RailEntry {
 }
 
 /**
- * The ten panels with no link and no divider.
+ * The panels with no link and no divider.
  *
  * What the reorder tests below are about is `placedBeside`, which places ONE
  * member by id; the shipped rail's stack (L-166) has its own describe, and
@@ -106,6 +134,16 @@ const ONE_STACK_RAIL: ReadonlyArray<RailEntry> = DEFAULT_RAIL.filter(
 
 /** The rail as the ids it holds, panels and dividers alike, in order. */
 function idsOf(rail: ReadonlyArray<RailEntry>): ReadonlyArray<string> {
+  return rail
+    .filter(
+      (entry) =>
+        entry.kind !== "panel" ||
+        !["railBots", "railThreads", "railSkills"].includes(entry.id),
+    )
+    .map((entry) => entry.id);
+}
+
+function idsOfAll(rail: ReadonlyArray<RailEntry>): ReadonlyArray<string> {
   return rail.map((entry) => entry.id);
 }
 
@@ -119,14 +157,17 @@ function withRail(rail: ReadonlyArray<RailEntry>): LayoutArrangement {
 }
 
 describe("the shipped rail (L-155, L-166)", () => {
-  it("is the ten panels in order, with three stacks and no dividers", () => {
-    expect(idsOf(DEFAULT_RAIL)).toEqual([
-      "railAgents",
-      "stack:railAgents+railArtifacts",
+  it("is the thirteen panels in order, with three stacks and no dividers", () => {
+    expect(idsOfAll(SHIPPED_DEFAULT_RAIL)).toEqual([
+      "railBots",
+      "stack:railBots+railArtifacts",
       "railArtifacts",
+      "railAgents",
+      "railThreads",
+      "railSkills",
       "railTerminals",
+      "stack:railTerminals+railBrowsers+railSimulators",
       "railBrowsers",
-      "stack:railBrowsers+railSimulators",
       "railSimulators",
       "railGitDiff",
       "stack:railGitDiff+railPullRequests",
@@ -135,34 +176,41 @@ describe("the shipped rail (L-155, L-166)", () => {
       "railSharing",
       "railComments",
     ]);
-    expect(DEFAULT_RAIL.filter((entry) => entry.kind === "divider")).toEqual(
-      [],
-    );
-    expect(DEFAULT_RAIL.filter((entry) => entry.kind === "stack")).toEqual([
-      { kind: "stack", id: "stack:railAgents+railArtifacts" },
-      { kind: "stack", id: "stack:railBrowsers+railSimulators" },
+    expect(
+      SHIPPED_DEFAULT_RAIL.filter((entry) => entry.kind === "divider"),
+    ).toEqual([]);
+    expect(
+      SHIPPED_DEFAULT_RAIL.filter((entry) => entry.kind === "stack"),
+    ).toEqual([
+      { kind: "stack", id: "stack:railBots+railArtifacts" },
+      { kind: "stack", id: "stack:railTerminals+railBrowsers+railSimulators" },
       { kind: "stack", id: "stack:railGitDiff+railPullRequests" },
     ]);
   });
 
   it("is already normal, so a rehydrate changes nothing about it", () => {
-    expect(idsOf(normalizeRail(DEFAULT_RAIL))).toEqual(idsOf(DEFAULT_RAIL));
+    expect(idsOfAll(normalizeRail(SHIPPED_DEFAULT_RAIL))).toEqual(
+      idsOfAll(SHIPPED_DEFAULT_RAIL),
+    );
   });
 
   it("has used no divider seq, so the first one a user adds is divider:1", () => {
     expect(DEFAULT_RAIL_DIVIDER_SEQ).toBe(0);
     expect(DEFAULT_ARRANGEMENT.dividerSeq).toBe(0);
 
-    const added = insertRailDivider(withRail(DEFAULT_RAIL), 3);
+    const added = insertRailDivider(withRail(SHIPPED_DEFAULT_RAIL), 3);
 
     expect(added.dividerSeq).toBe(1);
     expect(added.rail[3]).toEqual(divider("divider:1"));
   });
 
-  it("reads back as the ten panel ids", () => {
-    expect(panelIdsOf(DEFAULT_RAIL)).toEqual([
-      "chats",
+  it("reads back as the thirteen panel ids", () => {
+    expect(panelIdsOf(SHIPPED_DEFAULT_RAIL)).toEqual([
+      "bots",
       "artifacts",
+      "chats",
+      "threads",
+      "skills",
       "terminals",
       "browsers",
       "simulators",
@@ -188,6 +236,43 @@ describe("the panels a rail draws", () => {
     const rail = [divider("divider:1"), ...DEFAULT_RAIL, divider("divider:2")];
 
     expect(panelIdsOf(rail)).toEqual(panelIdsOf(DEFAULT_RAIL));
+  });
+});
+
+describe("new rail members in an arranged rail", () => {
+  it("adds Bots first and Threads then Skills after an Agents stack run", () => {
+    const arranged: ReadonlyArray<RailEntry> = [
+      panel("railArtifacts"),
+      panel("railAgents"),
+      stack(railStackId(["railAgents", "railTerminals"])),
+      panel("railTerminals"),
+      divider("divider:1"),
+      panel("railBrowsers"),
+      panel("railSimulators"),
+      panel("railGitDiff"),
+      panel("railPullRequests"),
+      panel("railFileTree"),
+      panel("railSharing"),
+      panel("railComments"),
+    ];
+
+    expect(idsOfAll(normalizeRail(arranged))).toEqual([
+      "railBots",
+      "railArtifacts",
+      "railAgents",
+      "stack:railAgents+railTerminals",
+      "railTerminals",
+      "railThreads",
+      "railSkills",
+      "divider:1",
+      "railBrowsers",
+      "railSimulators",
+      "railGitDiff",
+      "railPullRequests",
+      "railFileTree",
+      "railSharing",
+      "railComments",
+    ]);
   });
 });
 
@@ -358,9 +443,9 @@ describe("railFromPanelIdOrder", () => {
     // Comments stays ahead of Agents as handed; every panel the order never
     // named lands after its canonical neighbour, and no divider appears.
     expect(idsOf(rail)).toEqual([
+      "railArtifacts",
       "railComments",
       "railAgents",
-      "railArtifacts",
       "railTerminals",
       "railBrowsers",
       "railSimulators",
@@ -383,11 +468,21 @@ describe("normalizeRail", () => {
       entry.kind === "panel" ? [entry.id] : [],
     );
 
-    expect(panelIds).toEqual(
-      DEFAULT_RAIL.flatMap((entry) =>
-        entry.kind === "panel" ? [entry.id] : [],
-      ),
-    );
+    expect(panelIds).toEqual([
+      "railBots",
+      "railAgents",
+      "railArtifacts",
+      "railThreads",
+      "railSkills",
+      "railTerminals",
+      "railBrowsers",
+      "railSimulators",
+      "railGitDiff",
+      "railPullRequests",
+      "railFileTree",
+      "railSharing",
+      "railComments",
+    ]);
     // Beside Mobile simulators, where it belongs - not appended after Comments.
     expect(panelIdsOf(rail).indexOf("git-diff")).toBe(
       panelIdsOf(rail).indexOf("simulators") + 1,
@@ -407,7 +502,21 @@ describe("normalizeRail", () => {
 
     expect(idsOf(rail).at(0)).toBe("divider:20");
     expect(idsOf(rail).at(-1)).toBe("divider:21");
-    expect(panelIdsOf(rail)).toEqual(panelIdsOf(DEFAULT_RAIL));
+    expect(panelIdsOf(rail)).toEqual([
+      "bots",
+      "chats",
+      "artifacts",
+      "threads",
+      "skills",
+      "terminals",
+      "browsers",
+      "simulators",
+      "git-diff",
+      "pull-requests",
+      "file-tree",
+      "sharing",
+      "comments",
+    ]);
   });
 
   it("drops a divider whose id is not one this rail could have issued", () => {
@@ -710,7 +819,7 @@ describe("normalizeArrangement", () => {
     const arrangement = normalizeArrangement(withRail([]));
 
     expect(arrangement.rail).toEqual(
-      DEFAULT_RAIL.filter((entry) => entry.kind === "panel"),
+      SHIPPED_DEFAULT_RAIL.filter((entry) => entry.kind === "panel"),
     );
   });
 
@@ -1041,10 +1150,10 @@ describe("resolvePersistedArrangement", () => {
     // piling up at the end. The stored divider survives with its id.
     expect(
       arrangement.rail.filter((entry) => entry.kind === "panel"),
-    ).toHaveLength(10);
+    ).toHaveLength(13);
     expect(idsOf(arrangement.rail)).toEqual([
-      "railAgents",
       "railArtifacts",
+      "railAgents",
       "railTerminals",
       "railBrowsers",
       "railSimulators",
@@ -1892,6 +2001,60 @@ describe("stacking and unstacking (L-168)", () => {
 });
 
 describe("what a rail SURFACE draws (L-166, L-167)", () => {
+  it("draws the Bots and Artifacts stack as one entry named for both", () => {
+    expect(
+      railDisplayEntries(SHIPPED_DEFAULT_RAIL, () => true, "spacing")[0],
+    ).toEqual({
+      kind: "stack",
+      id: "stack:railBots+railArtifacts",
+      members: ["railBots", "railArtifacts"],
+    });
+  });
+
+  it("draws the terminal stack without unavailable members", () => {
+    const allVisible = railDisplayEntries(
+      SHIPPED_DEFAULT_RAIL,
+      () => true,
+      "spacing",
+    );
+    expect(
+      allVisible.find(
+        (entry) =>
+          entry.kind === "stack" && entry.members.includes("railTerminals"),
+      ),
+    ).toEqual({
+      kind: "stack",
+      id: "stack:railTerminals+railBrowsers+railSimulators",
+      members: ["railTerminals", "railBrowsers", "railSimulators"],
+    });
+
+    const withoutSimulators = railDisplayEntries(
+      SHIPPED_DEFAULT_RAIL,
+      (regionId) => regionId !== "railSimulators",
+      "spacing",
+    );
+    expect(
+      withoutSimulators.find(
+        (entry) =>
+          entry.kind === "stack" && entry.members.includes("railTerminals"),
+      ),
+    ).toEqual({
+      kind: "stack",
+      id: "stack:railTerminals+railBrowsers+railSimulators",
+      members: ["railTerminals", "railBrowsers"],
+    });
+
+    const withoutBrowsersOrSimulators = railDisplayEntries(
+      SHIPPED_DEFAULT_RAIL,
+      (regionId) =>
+        regionId !== "railBrowsers" && regionId !== "railSimulators",
+      "spacing",
+    );
+    expect(
+      withoutBrowsersOrSimulators.find((entry) => entry.id === "railTerminals"),
+    ).toEqual({ kind: "panel", id: "railTerminals" });
+  });
+
   it("draws a stack as one capsule holding every member, and everything else as itself (L-181)", () => {
     expect(railDisplayEntries(ONE_STACK_RAIL, () => true, "spacing")).toEqual([
       {
@@ -1899,9 +2062,14 @@ describe("what a rail SURFACE draws (L-166, L-167)", () => {
         id: "stack:railAgents+railArtifacts",
         members: ["railAgents", "railArtifacts"],
       },
-      ...idsOf(FLAT_RAIL)
-        .slice(2)
-        .map((id) => ({ kind: "panel", id })),
+      { kind: "panel", id: "railTerminals" },
+      { kind: "panel", id: "railBrowsers" },
+      { kind: "panel", id: "railSimulators" },
+      { kind: "panel", id: "railGitDiff" },
+      { kind: "panel", id: "railPullRequests" },
+      { kind: "panel", id: "railFileTree" },
+      { kind: "panel", id: "railSharing" },
+      { kind: "panel", id: "railComments" },
     ]);
   });
 
@@ -1952,7 +2120,10 @@ describe("what a rail SURFACE draws (L-166, L-167)", () => {
 
 describe("the last shown rail panel (T3)", () => {
   const ONLY_AGENTS_SHOWN = effectiveLayoutValues("default", {
+    railBots: { shown: "hidden" },
     railArtifacts: { shown: "hidden" },
+    railThreads: { shown: "hidden" },
+    railSkills: { shown: "hidden" },
     railTerminals: { shown: "hidden" },
     railBrowsers: { shown: "hidden" },
     railGitDiff: { shown: "hidden" },

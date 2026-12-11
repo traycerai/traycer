@@ -413,9 +413,6 @@ export interface IpcAuthTokenStore {
   onCredentialRemoved?(
     listener: (removed: RemovedAccountCredentials) => void,
   ): () => void;
-  onCredentialAbsent?(
-    listener: (previous: RemovedAccountCredentials) => void,
-  ): () => void;
   onAccountRetirements?(
     listener: (history: CredentialRetirementHistory | null) => void,
   ): () => void;
@@ -839,19 +836,6 @@ export class RunnerIpcBridge {
   pinHostAbsentFromCompleteFleet: (hostId: string) => boolean = () => false;
   /** The selection authority's current snapshot; `null` before it exists. */
   selectionSnapshot: () => SelectionAuthoritySnapshot | null = () => null;
-  private readonly selectionPlacementListeners = new Set<() => void>();
-
-  onSelectionPlacementChanged(listener: () => void): () => void {
-    this.selectionPlacementListeners.add(listener);
-    return () => {
-      this.selectionPlacementListeners.delete(listener);
-    };
-  }
-
-  notifySelectionPlacementChanged(): void {
-    for (const listener of this.selectionPlacementListeners) listener();
-  }
-
   readActivationPollGeneration:
     | ((status: HostControllerStatus) => number | null)
     | null = null;

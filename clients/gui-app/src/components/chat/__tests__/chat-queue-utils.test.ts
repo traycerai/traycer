@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
 import type {
   ChatQueuedItem,
   ChatQueueState,
@@ -368,7 +369,43 @@ describe("splitWaitingPersonSends", () => {
     status: "injected",
   });
 
-  it("hands the person's waiting messages to the transcript and keeps the rest in the panel", () => {
+  const NOTICE_ITEM: ChatQueuedItem = promptWith("message-notice", {
+    sender: {
+      type: "agent",
+      harnessId: "claude",
+      agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+      displayName: "Traycer",
+      reply: { expectsReply: false },
+      inReplyTo: null,
+    },
+    delivery: "same_turn",
+    targetTurnId: "turn-1",
+  });
+  const SAME_TURN_AGENT_ITEM: ChatQueuedItem = promptWith("message-same-turn", {
+    sender: {
+      type: "agent",
+      harnessId: "claude",
+      agentId: "agent-2",
+      displayName: "Test runner",
+      reply: { expectsReply: false },
+      inReplyTo: null,
+    },
+    delivery: "same_turn",
+    targetTurnId: "turn-1",
+  });
+  const PAUSED_AGENT_ITEM: ChatQueuedItem = promptWith("message-agent-paused", {
+    sender: {
+      type: "agent",
+      harnessId: "claude",
+      agentId: "agent-3",
+      displayName: "Release helper",
+      reply: { expectsReply: false },
+      inReplyTo: null,
+    },
+    status: "paused",
+  });
+
+  it("hands the person's waiting messages to the transcript and keeps the rest in the panel, an agent's waiting message in neither", () => {
     const waiting = waitingItem("message-waiting", "pending");
     const fallback = waitingItem("message-fallback", "fallback");
     const input = queue([
@@ -384,7 +421,6 @@ describe("splitWaitingPersonSends", () => {
 
     expect(split.waiting).toEqual([waiting, fallback]);
     expect(split.panel.items).toEqual([
-      AGENT_ITEM,
       PAUSED_ITEM,
       commandItem(),
       INJECTED_ITEM,
@@ -401,13 +437,85 @@ describe("splitWaitingPersonSends", () => {
     expect(split.waiting).toEqual([]);
   });
 
-  it("returns the same queue object when nothing is waiting", () => {
-    const input = queue([AGENT_ITEM, PAUSED_ITEM, commandItem()]);
+  it("returns the same queue object when it removes nothing: a command and a person's paused message", () => {
+    const input = queue([PAUSED_ITEM, commandItem(), INJECTED_ITEM]);
 
     const split = splitWaitingPersonSends(input, true);
 
     expect(split.panel).toBe(input);
     expect(split.waiting).toEqual([]);
+  });
+
+  it.each([
+    ["an agent's next-turn message", AGENT_ITEM],
+    ["an agent's same-turn message", SAME_TURN_AGENT_ITEM],
+    ["Traycer's own notice", NOTICE_ITEM],
+  ])(
+    "leaves %s, waiting to run, in neither the transcript's list nor the panel",
+    (_name, item) => {
+      const split = splitWaitingPersonSends(queue([item]), true);
+
+      expect(split.waiting).toEqual([]);
+      expect(split.panel.items).toEqual([]);
+    },
+  );
+
+  it("takes an agent's message out of a queue of other rows and keeps their order and the queue's status", () => {
+    const input = queue([PAUSED_ITEM, AGENT_ITEM, commandItem(), NOTICE_ITEM]);
+
+    const split = splitWaitingPersonSends(input, true);
+
+    expect(split.panel.items).toEqual([PAUSED_ITEM, commandItem()]);
+    expect(split.panel.status).toBe("running");
+    expect(split.waiting).toEqual([]);
+  });
+
+  it.each([
+    ["an agent's next-turn message", AGENT_ITEM],
+    ["an agent's same-turn message", SAME_TURN_AGENT_ITEM],
+    ["Traycer's own notice", NOTICE_ITEM],
+  ])(
+    "keeps %s in the panel, as the same queue object, in the Detailed view and any other chat",
+    (_name, item) => {
+      const input = queue([item, waitingItem("message-waiting", "pending")]);
+
+      const split = splitWaitingPersonSends(input, false);
+
+      expect(split.panel).toBe(input);
+      expect(split.panel.items).toContain(item);
+      expect(split.waiting).toEqual([]);
+    },
+  );
+
+  it("keeps an agent's paused message in the panel, where its Resume is", () => {
+    const input = queue([PAUSED_AGENT_ITEM, AGENT_ITEM]);
+
+    const split = splitWaitingPersonSends(input, true);
+
+    expect(split.panel.items).toEqual([PAUSED_AGENT_ITEM]);
+  });
+
+  it("keeps an agent's message held for sign-in in the panel, where its Cancel is", () => {
+    const parked: ChatQueuedItem = {
+      ...PAUSED_AGENT_ITEM,
+      signInParked: true,
+    };
+
+    const split = splitWaitingPersonSends(queue([parked]), true);
+
+    expect(split.panel.items).toEqual([parked]);
+  });
+
+  it("keeps an agent's message in the panel while the queue is paused, since its row is the only way to resume or stop it", () => {
+    const input: ChatQueueState = {
+      status: "paused",
+      pausedReason: "stopped",
+      items: [AGENT_ITEM, commandItem()],
+    };
+
+    const split = splitWaitingPersonSends(input, true);
+
+    expect(split.panel).toBe(input);
   });
 
   it("keeps the order the queue had", () => {

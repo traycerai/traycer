@@ -1,5 +1,6 @@
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import { useEffect, useMemo, useState } from "react";
+import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
   ImportLegacyPlainTerminalRequest,
   PlainTerminalProjection,
@@ -86,6 +87,9 @@ export interface EpicTerminalAuthorityController {
   readonly migrationPending: boolean;
   readonly migrationError: Error | null;
   readonly retryMigration: () => void;
+  /** The list's read failed and left no collection to find the terminal in. */
+  readonly listReadFailure: HostRpcError | null;
+  readonly retryListRead: () => void;
   readonly create: PlainTerminalMutations["create"];
   readonly ensureRunning: PlainTerminalMutations["ensureRunning"];
   readonly rename: PlainTerminalMutations["rename"];
@@ -197,6 +201,9 @@ export function useEpicTerminalAuthority(args: {
     setMigrationError(null);
     setAttempt((current) => current + 1);
   };
+  const retryListRead = () => {
+    void authority.query.refetch();
+  };
   const viewModel =
     projection === undefined
       ? null
@@ -218,6 +225,9 @@ export function useEpicTerminalAuthority(args: {
     migrationPending,
     migrationError,
     retryMigration,
+    listReadFailure:
+      authority.collection === undefined ? authority.query.error : null,
+    retryListRead,
     create: mutations.create,
     ensureRunning: mutations.ensureRunning,
     rename: mutations.rename,

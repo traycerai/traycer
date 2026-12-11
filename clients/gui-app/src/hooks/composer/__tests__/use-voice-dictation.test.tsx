@@ -111,6 +111,7 @@ const selectedHostState = vi.hoisted(
 
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => selectedHostState.entry?.hostId ?? null,
+  useDerivedEffectiveHostId: () => selectedHostState.entry?.hostId ?? null,
 }));
 
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({

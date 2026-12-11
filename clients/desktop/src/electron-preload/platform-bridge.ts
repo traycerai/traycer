@@ -14,6 +14,7 @@ import type {
   LogLevel,
   LogLevelScope,
   HostKeyPinMismatch,
+  HostPqKeySignal,
   LogLevelsSnapshot,
   PendingCertificateError,
   ProcessMetricsSnapshot,
@@ -116,6 +117,8 @@ export interface PlatformBridgeSurface {
   hostKeyPin: {
     /** Fires when main refused a host whose static key changed (H11). */
     onMismatch(handler: Listener<HostKeyPinMismatch>): Disposable;
+    onPqSignal(handler: Listener<HostPqKeySignal>): Disposable;
+    snapshotPqSignals(): Promise<readonly HostPqKeySignal[]>;
   };
   display: {
     list(): Promise<DisplayTopology>;
@@ -315,6 +318,10 @@ export function buildPlatformBridge(): PlatformBridgeSurface {
     hostKeyPin: {
       onMismatch: (handler) =>
         subscribe(RunnerHostEvent.hostKeyPinMismatch, handler),
+      onPqSignal: (handler) =>
+        subscribe(RunnerHostEvent.hostPqKeySignal, handler),
+      snapshotPqSignals: () =>
+        invokeRunnerHost(RunnerHostInvoke.hostPqKeySignalsSnapshot),
     },
     display: {
       list: () =>

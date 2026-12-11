@@ -55,6 +55,7 @@ import type {
   ToolCallFeedbackDraftStamp,
   ToolCallSandboxCreated,
   ToolCallSandboxSetupProposalStamp,
+  ChatRequestStamp,
   ToolCallArtifactStamp,
   ToolCallQuotedPersonMessage,
   ToolInputDetail,
@@ -147,6 +148,16 @@ export interface FileChangeSegment {
   // Owning subagent block id when this change was made by a subagent (nests
   // under that subagent block). Null for top-level / main-agent changes.
   parentId: string | null;
+  // The permission request this edit became (`chat.subscribe@1.54`), drawn as
+  // the permission card where it sits. `paths` is every path the edit asked
+  // for: this row's, then those of the approval's unstamped rows, which fold
+  // into it. Absent for every other edit and from an older host.
+  readonly request?: FileEditRequest;
+}
+
+export interface FileEditRequest {
+  readonly stamp: ChatRequestStamp;
+  readonly paths: ReadonlyArray<string>;
 }
 
 export interface ToolSegment {
@@ -221,6 +232,10 @@ export interface ToolSegment {
   // other call). Routes the call to the draft's card.
   feedbackDraft: ToolCallFeedbackDraftStamp | null;
   readonly sandboxSetupProposal?: ToolCallSandboxSetupProposalStamp;
+  // The question or secret request this call raised for a person
+  // (`chat.subscribe@1.54`); its `input` or its `secret` is never null here.
+  // Absent for every other call and from an older host.
+  readonly request?: ChatRequestStamp;
   // A sandbox the agent created, on the block the host writes for it beside
   // the agent's own call. Routes the block to the sandbox card. Absent for
   // every call the agent made.
@@ -397,6 +412,10 @@ export interface ApprovalSegment {
   inputSummary: string | null;
   inputDetail: ToolInputDetail | null;
   decision: ApprovalDecision | null;
+  // The permission request this prompt became (`chat.subscribe@1.54`): drawn
+  // as the permission card where it sits. Absent for every other prompt and
+  // from an older host.
+  readonly request?: ChatRequestStamp;
 }
 
 export interface PlanSegmentModel {

@@ -54,22 +54,25 @@ vi.mock("@/hooks/drafts/use-draft-mirror-flush", () => ({
 vi.mock("@/lib/drafts/stash-migration", () => ({
   startLocalStashMigration: () => undefined,
 }));
-vi.mock("@/hooks/host/use-composer-placement", async () => {
+vi.mock("@/hooks/host/use-composer-surface-host-pin", async () => {
   const { useSurfaceHostSelectionStore, composerSurfaceKey } =
     await import("@/stores/host/surface-host-selection-store");
   return {
-    useComposerPlacement: () => ({
-      target: {
-        resolvedHostId:
-          useSurfaceHostSelectionStore(
-            (state) => state.selections[composerSurfaceKey(null)],
-          ) ?? "effective-host",
-        client: {},
-        namedHostDead: false,
-      },
+    useComposerSurfaceHostPin: () => ({
+      honoredSelection:
+        useSurfaceHostSelectionStore(
+          (state) => state.selections[composerSurfaceKey(null)],
+        ) ?? null,
     }),
   };
 });
+vi.mock("@/hooks/host/use-effective-host-id", () => ({
+  useDerivedEffectiveHostId: () => "effective-host",
+}));
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: (hostId: string | null) =>
+    hostId === null ? null : {},
+}));
 
 const ACCOUNT = "alice";
 const PIN_KEY = "traycer-gui-app:surface-host-selection";

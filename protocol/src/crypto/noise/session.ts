@@ -3,8 +3,8 @@ import { concatBytes, decodeUint64BE, encodeUint64BE } from "./bytes";
 import {
   DEFAULT_REPLAY_WINDOW_SIZE,
   MAX_NONCE,
-  NOISE_SUITE_V1,
   TRANSPORT_HEADER_LEN,
+  type NoiseSuite,
 } from "./constants";
 import type { CipherState } from "./cipher-state";
 import { NoiseDecryptError, NoiseNonceError, NoiseReplayError } from "./errors";
@@ -23,7 +23,8 @@ import { ReplayWindow } from "./replay-window";
  * and reuse a (key, nonce) pair.
  *
  * Frame wire format:  `[v:1][counter:8 big-endian][AES-GCM ciphertext‖tag]`
- *  - `v` (envelope suite version) enables suite agility.
+ *  - `v` is the suite the session's handshake ran (1: NK, 2: hybrid). A
+ *    session sends only its own and refuses any other before opening.
  *  - `counter` doubles as the AEAD nonce input; it is authenticated (it is part
  *    of the AEAD associated data), so it cannot be tampered with.
  *
@@ -50,13 +51,16 @@ export class NoiseSession {
   private sendCounter = 0n;
   private lastReservedSendCounter: bigint | null = null;
   readonly handshakeHash: Uint8Array;
+  readonly suite: NoiseSuite;
 
   constructor(
+    suite: NoiseSuite,
     sendCipher: CipherState,
     receiveCipher: CipherState,
     handshakeHash: Uint8Array,
     replayWindowSize: number,
   ) {
+    this.suite = suite;
     this.sendCipher = sendCipher;
     this.receiveCipher = receiveCipher;
     this.handshakeHash = handshakeHash;
@@ -69,12 +73,19 @@ export class NoiseSession {
     replayWindowSize: number,
   ): NoiseSession {
     const { send, receive } = handshake.getTransportCiphers();
-    return new NoiseSession(
-      send,
-      receive,
-      handshake.getHandshakeHash(),
-      replayWindowSize,
-    );
+    try {
+      return new NoiseSession(
+        handshake.suite,
+        send,
+        receive,
+        handshake.getHandshakeHash(),
+        replayWindowSize,
+      );
+    } catch (error) {
+      send.wipe();
+      receive.wipe();
+      throw error;
+    }
   }
 
   /** The next counter this session will emit (for assertions/tests). */
@@ -93,7 +104,7 @@ export class NoiseSession {
     associatedData: Uint8Array,
   ): Promise<Uint8Array> {
     const counter = this.reserveSendCounter();
-    const header = buildHeader(counter);
+    const header = buildHeader(this.suite, counter);
     const ciphertext = await this.sendCipher.sealWithNonce(
       counter,
       concatBytes([header, associatedData]),
@@ -116,7 +127,7 @@ export class NoiseSession {
       throw new NoiseDecryptError("transport frame is too short");
     }
     const version = frame[0];
-    if (version !== NOISE_SUITE_V1) {
+    if (version !== this.suite) {
       throw new NoiseDecryptError(`unsupported suite version: ${version}`);
     }
     const counter = decodeUint64BE(frame, 1);
@@ -168,9 +179,9 @@ export class NoiseSession {
 }
 
 /** Serialize the `[v:1][counter:8]` frame header. */
-function buildHeader(counter: bigint): Uint8Array {
+function buildHeader(suite: NoiseSuite, counter: bigint): Uint8Array {
   const header = new Uint8Array(TRANSPORT_HEADER_LEN);
-  header[0] = NOISE_SUITE_V1;
+  header[0] = suite;
   header.set(encodeUint64BE(counter), 1);
   return header;
 }

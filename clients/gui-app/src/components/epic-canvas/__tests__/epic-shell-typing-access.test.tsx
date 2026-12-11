@@ -6,7 +6,7 @@ describe("canvas structure during a server move", () => {
   useWaitRigHooks();
   afterEach(() => vi.unstubAllGlobals());
   it("keeps the document mounted until viewer access arrives", () =>
-    exerciseMountedMove("viewer"));
+    exerciseMountedMove("viewer", undefined));
   it("keeps the document mounted until deletion arrives", () =>
-    exerciseMountedMove("deletion"));
+    exerciseMountedMove("deletion", undefined));
 });

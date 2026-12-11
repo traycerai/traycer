@@ -29,6 +29,7 @@ import {
 } from "@/stores/epics/left-panel-store";
 import { useEpicSearchArtifacts } from "@/hooks/epic/use-epic-search-artifacts-query";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 const EMPTY_HITS: ReadonlyArray<SearchArtifactHit> = Object.freeze([]);
 
@@ -39,9 +40,14 @@ export interface ArtifactSearchResults {
   readonly results: ReadonlyArray<SearchArtifactHit>;
   /** The response the results came from, for `truncated` / `outcome`. */
   readonly response: SearchArtifactsResponse | null;
-  /** The host cannot answer `epic.searchArtifacts` at all. */
+  /**
+   * The search needs a computer and Traycer cloud serves: the results area
+   * shows the way to one, not a line about the host.
+   */
+  readonly computerNeeded: boolean;
+  /** The computer cannot answer `epic.searchArtifacts` at all. */
   readonly isUnsupported: boolean;
-  /** A failure that is NOT the host lacking the capability. */
+  /** A failure that is neither of the above. */
   readonly isError: boolean;
   readonly isFetching: boolean;
   readonly refetch: () => void;
@@ -127,8 +133,12 @@ export function useArtifactSearchResults(args: {
     ? query.data
     : sameScopeRetained;
 
-  const isUnsupported = query.error?.code === "E_HOST_UNSUPPORTED";
-  const isError = query.isError && !isUnsupported;
+  const { computerNeeded } = query;
+  const isUnsupported =
+    !computerNeeded &&
+    query.error !== null &&
+    isUnservedMethodCode(query.error.code);
+  const isError = query.isError && !computerNeeded && !isUnsupported;
 
   // Read filter (renderer-only). Resolve each hit's authoritative `updatedAt`
   // from the open-Epic projection; a hit missing from the projection is stale
@@ -161,6 +171,7 @@ export function useArtifactSearchResults(args: {
     searchActive,
     results,
     response,
+    computerNeeded,
     isUnsupported,
     isError,
     isFetching: query.isFetching,
@@ -178,6 +189,7 @@ export function useArtifactSearchResults(args: {
  */
 export function deriveArtifactSearchStatusMessage(args: {
   readonly searchActive: boolean;
+  readonly computerNeeded: boolean;
   readonly isUnsupported: boolean;
   readonly isError: boolean;
   readonly response: SearchArtifactsResponse | null;
@@ -185,6 +197,7 @@ export function deriveArtifactSearchStatusMessage(args: {
   readonly staleActive: boolean;
 }): string {
   if (!args.searchActive) return "";
+  if (args.computerNeeded) return "Connect a computer.";
   if (args.isUnsupported)
     return "Artifact search isn't available on this host.";
   if (args.isError) return "Artifact search failed.";

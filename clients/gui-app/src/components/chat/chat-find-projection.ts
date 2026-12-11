@@ -1,4 +1,5 @@
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
 import { lexer, type MarkedToken, type Token, type Tokens } from "marked";
 import { segmentsShownInTranscript } from "@/stores/chats/hidden-transcript-notices";
 import {
@@ -319,6 +320,16 @@ function chatFindUnitsForMessage(
       const rowKey = assistantTurnPartKey(message.id, cuts, partIndexes[index]);
       return unitsOf(item).map((unit) => ({ ...unit, rowKey }));
     });
+  }
+
+  // Every message Traycer sends the agent draws as a line that is
+  // `data-find-skip`: a person's answer as the request's settled line, any
+  // other as "Told the agent".
+  if (
+    message.role === "user" &&
+    message.agentSenderInfo?.agentId === TRAYCER_SYSTEM_SENDER_AGENT_ID
+  ) {
+    return [];
   }
 
   if (message.role === "user" && message.agentSenderInfo !== null) {
@@ -673,7 +684,7 @@ function segmentSearchText(segment: MessageSegment): ReadonlyArray<string> {
     case "subagent":
       return subagentBodySearchText(segment);
     case "approval":
-      return approvalHeaderSearchText(segment);
+      return approvalLineSearchText(segment);
     case "artifact_operation":
       return [
         normalizeSearchableText(
@@ -787,7 +798,7 @@ function activityGroupChildHeaderSearchText(
     case "file_change":
       return fileChangeSegmentSearchText(segment);
     case "approval":
-      return approvalHeaderSearchText(segment);
+      return approvalLineSearchText(segment);
     case "subagent":
       return [];
     case "reasoning":
@@ -800,21 +811,29 @@ function activityGroupChildHeaderSearchText(
   }
 }
 
-function approvalHeaderSearchText(
+function approvalLineSearchText(
   segment: ApprovalSegment,
 ): ReadonlyArray<string> {
-  // Mirror the rendered header label: verdict + (toolName ?? description ??
-  // "approval"). Body text is unanchored, so indexing it would count matches
-  // that cannot paint.
+  // Mirror the outcome line's row: its verdict and what it was about
+  // (`DecidedApprovalLine`). The opened details are unanchored, so indexing
+  // them would count matches that cannot paint. A permission card is
+  // `data-find-skip`: it folds.
+  if (segment.request !== undefined) return [];
+  const { toolName, inputSummary, inputDetail } = segment;
   return [
-    segment.decision?.approved === true ? "Approved" : "Denied",
-    segment.toolName ?? segment.description ?? "approval",
+    segment.decision?.approved === true ? "Allowed once" : "Denied",
+    toolHeaderLine(toolName, inputSummary, inputDetail) ??
+      toolName ??
+      segment.description ??
+      "Approval",
   ];
 }
 
 function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
   // A stamped setup card paints live setup state and is `data-find-skip`.
   if (segment.sandboxSetupProposal !== undefined) return [];
+  // So does a question card (`data-find-skip`): it folds and pages its fields.
+  if (segment.request !== undefined) return [];
   // The sandbox card paints live state from the app's list, never the call's
   // text, and is `data-find-skip` too.
   if (segment.sandbox !== undefined) return [];
@@ -854,6 +873,8 @@ function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
 function fileChangeSegmentSearchText(
   segment: FileChangeSegment,
 ): ReadonlyArray<string> {
+  // A permission card is `data-find-skip`: it folds.
+  if (segment.request !== undefined) return [];
   return [
     normalizeSearchableText(
       [

@@ -1,7 +1,21 @@
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
-import { vi } from "vitest";
+import { onTestFailed, vi } from "vitest";
 import { isCredentialsReserveComplete } from "../credentials-reserve";
+type LockMetadata = {
+  readonly reason: string;
+  readonly acquisitionNonce: string;
+};
+
+type ReserveReleaseWitness = {
+  lockPath: string;
+  released: () => void;
+};
+
+type ReserveCompleteWitness = {
+  lockPath: string;
+  recheck: () => Promise<void>;
+};
 
 type RetirementIoStep =
   | "orphan scan"
@@ -48,9 +62,16 @@ const retirementFault = vi.hoisted(() => ({
   beforeStageOpen: null as ((path: string) => void) | null,
   journalReadFails: false,
   uncodedFailure: null as "scan" | "stage" | null,
-  reserveRelease: null as {
-    lockPath: string;
-    complete: () => Promise<void>;
+  reserveRelease: null as ReserveReleaseWitness | null,
+  reserveComplete: null as ReserveCompleteWitness | null,
+  /** Unlinks of the awaited reserve's lock still to refuse, as Windows can. */
+  lockUnlinkRefusals: 0,
+  temporaryLockMetadata: new Map<string, LockMetadata>(),
+  lockOwnerMetadata: new Map<string, LockMetadata>(),
+  reserveFillGate: null as {
+    credentialsPath: string;
+    enter: () => void;
+    wait: Promise<void>;
   } | null,
   reportMalformedAfterUnlink: false,
   onQuarantineUnlinked: null as (() => void) | null,
@@ -91,23 +112,106 @@ function faultRetirementWrite(step: RetirementIoStep): void {
   });
 }
 
-export async function awaitCredentialReserve(
-  paths: { readonly credentialsPath: string; readonly lockPath: string },
-  write: () => Promise<void>,
+export function gateCredentialsReserveFill(credentialsPath: string): {
+  readonly waitForEntry: () => Promise<void>;
+  readonly release: () => void;
+  readonly hasEntered: () => boolean;
+  readonly clear: () => void;
+} {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let hasEntered = false;
+  const gate = {
+    credentialsPath,
+    enter: () => {
+      hasEntered = true;
+      entered.resolve();
+    },
+    wait: release.promise,
+  };
+  retirementFault.reserveFillGate = gate;
+  return {
+    waitForEntry: () =>
+      waitForReserveWitness(
+        entered.promise,
+        `the credentials reserve fill at ${credentialsPath}`,
+      ),
+    release: () => release.resolve(),
+    hasEntered: () => hasEntered,
+    clear: () => {
+      if (retirementFault.reserveFillGate === gate)
+        retirementFault.reserveFillGate = null;
+    },
+  };
+}
+
+// Bounded by the test's own timeout alone: a fill that is only slow is waited
+// for, and one that never arrives fails its test with the wait named.
+async function waitForReserveWitness(
+  witness: Promise<void>,
+  description: string,
 ): Promise<void> {
-  const ready = Promise.withResolvers<void>();
-  retirementFault.reserveRelease = {
+  let waiting = true;
+  onTestFailed(({ task }) => {
+    if (!waiting) return;
+    for (const error of task.result?.errors ?? [])
+      error.message = `${error.message}\nStill waiting for ${description}.`;
+  });
+  try {
+    await witness;
+  } finally {
+    waiting = false;
+  }
+}
+
+export async function awaitCredentialsLockRelease<T>(
+  paths: { readonly lockPath: string },
+  write: () => Promise<T>,
+): Promise<T> {
+  const released = Promise.withResolvers<void>();
+  const registration = {
     lockPath: paths.lockPath,
-    complete: async () => {
+    released: () => released.resolve(),
+  };
+  retirementFault.reserveRelease = registration;
+  try {
+    const result = await write();
+    await waitForReserveWitness(
+      released.promise,
+      `the credentials reserve to release the lock at ${paths.lockPath}`,
+    );
+    return result;
+  } finally {
+    if (retirementFault.reserveRelease === registration)
+      retirementFault.reserveRelease = null;
+  }
+}
+
+export async function awaitCredentialReserve<T>(
+  paths: { readonly credentialsPath: string; readonly lockPath: string },
+  write: () => Promise<T>,
+): Promise<T> {
+  const ready = Promise.withResolvers<void>();
+  const registration: ReserveCompleteWitness = {
+    lockPath: paths.lockPath,
+    recheck: async () => {
       if (await isCredentialsReserveComplete(paths.credentialsPath))
         ready.resolve();
     },
   };
+  retirementFault.reserveComplete = registration;
   try {
-    await write();
-    await ready.promise;
+    const result = await write();
+    // A reserve left whole takes no lock again, so no later release would look.
+    await registration.recheck();
+    await waitForReserveWitness(
+      ready.promise,
+      `the complete credentials reserve at ${paths.credentialsPath}`,
+    );
+    return result;
   } finally {
-    retirementFault.reserveRelease = null;
+    if (retirementFault.reserveComplete === registration)
+      retirementFault.reserveComplete = null;
   }
 }
 
@@ -165,6 +269,19 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         });
       }
       const handle = await actual.open(...args);
+      const reserveGate = retirementFault.reserveFillGate;
+      if (
+        reserveGate !== null &&
+        path === `${reserveGate.credentialsPath}.reserve.0` &&
+        args[1] === "wx"
+      ) {
+        const sync = handle.sync.bind(handle);
+        vi.spyOn(handle, "sync").mockImplementation(async () => {
+          reserveGate.enter();
+          await reserveGate.wait;
+          await sync();
+        });
+      }
       const write = retirementFault.transientWrite;
       if (write !== null) {
         if (isStage) {
@@ -215,6 +332,20 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       }
       return handle;
     },
+    link: vi.fn(async (...args: Parameters<typeof actual.link>) => {
+      const source = String(args[0]);
+      const destination = String(args[1]);
+      const temporaryMetadata =
+        retirementFault.temporaryLockMetadata.get(source);
+      const existingMetadata = retirementFault.lockOwnerMetadata.get(source);
+      await actual.link(...args);
+      if (temporaryMetadata !== undefined) {
+        retirementFault.lockOwnerMetadata.set(destination, temporaryMetadata);
+        retirementFault.temporaryLockMetadata.delete(source);
+      } else if (existingMetadata !== undefined) {
+        retirementFault.lockOwnerMetadata.set(destination, existingMetadata);
+      }
+    }),
     unlink: vi.fn(async (path: Parameters<typeof actual.unlink>[0]) => {
       if (String(path).startsWith(retirementFault.metaPath + ".retirement-"))
         faultRetirementWrite("stage unlink");
@@ -223,19 +354,82 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         String(path) === retirementFault.credentialsPath
       )
         throw Object.assign(new Error("test unlink fault"), { code: "EACCES" });
-      await actual.unlink(path);
-      if (String(path) === `${retirementFault.credentialsPath}.quarantine.json`)
-        retirementFault.onQuarantineUnlinked?.();
-      if (String(path).startsWith(retirementFault.metaPath + ".retirement-"))
-        retirementFault.abandonedStage = true;
-      const release = retirementFault.reserveRelease;
-      if (release !== null && String(path) === release.lockPath)
-        await release.complete();
+      const pathString = String(path);
+      const ownerAtUnlink =
+        retirementFault.lockOwnerMetadata.get(pathString) ?? null;
+      const ownerNonceAtUnlink = ownerAtUnlink?.acquisitionNonce;
+      const configuredRelease = retirementFault.reserveRelease;
+      const reserveRelease =
+        configuredRelease !== null &&
+        pathString === configuredRelease.lockPath &&
+        ownerAtUnlink?.reason === "credentials-reserve"
+          ? configuredRelease
+          : null;
+      const configuredComplete = retirementFault.reserveComplete;
+      const reserveComplete =
+        configuredComplete !== null &&
+        pathString === configuredComplete.lockPath
+          ? configuredComplete
+          : null;
+      try {
+        if (
+          reserveComplete !== null &&
+          retirementFault.lockUnlinkRefusals > 0
+        ) {
+          retirementFault.lockUnlinkRefusals -= 1;
+          throw Object.assign(new Error("lock unlink refused"), {
+            code: "EPERM",
+          });
+        }
+        await actual.unlink(path);
+        if (
+          ownerNonceAtUnlink !== undefined &&
+          retirementFault.lockOwnerMetadata.get(pathString)
+            ?.acquisitionNonce === ownerNonceAtUnlink
+        )
+          retirementFault.lockOwnerMetadata.delete(pathString);
+        if (
+          String(path) === `${retirementFault.credentialsPath}.quarantine.json`
+        )
+          retirementFault.onQuarantineUnlinked?.();
+        if (String(path).startsWith(retirementFault.metaPath + ".retirement-"))
+          retirementFault.abandonedStage = true;
+        reserveRelease?.released();
+      } finally {
+        // A refused unlink ends a fill as surely as one that lands, and its
+        // holder may never unlink again.
+        if (reserveComplete !== null) await reserveComplete.recheck();
+      }
     }),
     writeFile: vi.fn(async (...args: Parameters<typeof actual.writeFile>) => {
       await actual.writeFile(...args);
-      if (String(args[0]).startsWith(retirementFault.metaPath + ".retirement-"))
+      const filePath = String(args[0]);
+      if (typeof args[1] === "string") {
+        try {
+          const lock = JSON.parse(args[1]) as {
+            reason?: unknown;
+            acquisitionNonce?: unknown;
+          };
+          if (
+            typeof lock.reason === "string" &&
+            typeof lock.acquisitionNonce === "string"
+          )
+            retirementFault.temporaryLockMetadata.set(filePath, {
+              reason: lock.reason,
+              acquisitionNonce: lock.acquisitionNonce,
+            });
+        } catch {
+          // Only parse lock metadata from temporary files when it is valid JSON.
+        }
+      }
+      if (filePath.startsWith(retirementFault.metaPath + ".retirement-"))
         faultRetirementWrite("stage write");
+    }),
+    rm: vi.fn(async (...args: Parameters<typeof actual.rm>) => {
+      await actual.rm(...args);
+      const filePath = String(args[0]);
+      // Lock acquisition removes EEXIST temp files with rm in its finally block.
+      retirementFault.temporaryLockMetadata.delete(filePath);
     }),
     rename: vi.fn(async (...args: Parameters<typeof actual.rename>) => {
       const [src, dst] = args.map(String);

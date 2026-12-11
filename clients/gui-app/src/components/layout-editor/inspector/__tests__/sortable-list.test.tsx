@@ -867,7 +867,7 @@ describe("a keyboard step goes past a row that cannot move (G6)", () => {
     expect(announcement()).toBe("");
   });
 
-  it("swaps Agents and Artifacts through the real rail list, keeping the group", () => {
+  it("moves Agents past Threads through the rail list without splitting stacks", () => {
     render(section("railAgents", vi.fn()));
 
     fireEvent.keyDown(row("railAgents", document), {
@@ -878,12 +878,46 @@ describe("a keyboard step goes past a row that cannot move (G6)", () => {
     expect(
       useLayoutStore.getState().arrangement.rail.map((entry) => entry.id),
     ).toEqual([
+      "railBots",
+      "stack:railBots+railArtifacts",
       "railArtifacts",
-      "stack:railArtifacts+railAgents",
+      "railThreads",
       "railAgents",
+      "railSkills",
       "railTerminals",
+      "stack:railTerminals+railBrowsers+railSimulators",
       "railBrowsers",
-      "stack:railBrowsers+railSimulators",
+      "railSimulators",
+      "railGitDiff",
+      "stack:railGitDiff+railPullRequests",
+      "railPullRequests",
+      "railFileTree",
+      "railSharing",
+      "railComments",
+    ]);
+    expect(historyDepth()).toBe(1);
+  });
+
+  it("swaps the top member of a stack with the one below it, keeping the stack", () => {
+    render(section("railBots", vi.fn()));
+
+    fireEvent.keyDown(row("railBots", document), {
+      key: "ArrowDown",
+      altKey: true,
+    });
+
+    expect(
+      useLayoutStore.getState().arrangement.rail.map((entry) => entry.id),
+    ).toEqual([
+      "railArtifacts",
+      "stack:railArtifacts+railBots",
+      "railBots",
+      "railAgents",
+      "railThreads",
+      "railSkills",
+      "railTerminals",
+      "stack:railTerminals+railBrowsers+railSimulators",
+      "railBrowsers",
       "railSimulators",
       "railGitDiff",
       "stack:railGitDiff+railPullRequests",

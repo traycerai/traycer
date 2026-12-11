@@ -218,6 +218,7 @@ describe("a hosted chat tile reads through the epic session's host", () => {
         panePortalContainer: null,
         isPaneFocusedNow: () => false,
         mobileOpenTarget: null,
+        mobileHeaderChatId: null,
       },
     });
 

@@ -146,8 +146,9 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // the client's minimum published-position request.
     expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(6);
     // @1.50 carries the sandbox a tool call created; @1.51 shells on another
-    // host; @1.52 a send's quoted person message.
-    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(52);
+    // host; @1.52 a send's quoted person message; @1.53 a bot's reaction stamp;
+    // @1.54 the requests an agent raises.
+    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(54);
     // @1.6 added the `viewer` intent on the open request; @1.7 added the
     // `viewer` client frame; @1.8 added the `viewers` server frame.
     expect(hostStreamRpcRegistry["terminal.subscribe"][1].latestMinor).toBe(8);
@@ -164,16 +165,17 @@ describe("validateVersionedStreamRpcRegistry", () => {
     expect(
       hostStreamRpcRegistry["notifications.subscribe"][1].latestMinor,
     ).toBe(1);
-    // The host feed's @1.9 carries copy deltas and @1.10 per-severity
-    // summaries; cloudFeed @1.9 adds collaboration notices while @1.8 keeps
-    // its read-only retirement widening and @1.7 its feedback-only widening.
+    // The host feed's @1.9 carries copy deltas, @1.10 per-severity summaries
+    // and @1.11 `request.opened`; cloudFeed @1.10 adds `request.opened`, @1.9
+    // collaboration notices, @1.8 its read-only retirement widening and @1.7
+    // its feedback-only widening.
     expect(
       hostStreamRpcRegistry["host.notifications.feed.subscribe"][1].latestMinor,
-    ).toBe(10);
+    ).toBe(11);
     expect(
       hostStreamRpcRegistry["host.notifications.cloudFeed.subscribe"][1]
         .latestMinor,
-    ).toBe(9);
+    ).toBe(10);
     // @1.1 carries the in-flight `opening` list and the session identity;
     // `simulator.stream` is still on the @1.0 it opened with.
     expect(hostStreamRpcRegistry["simulator.sessions"][1].latestMinor).toBe(1);

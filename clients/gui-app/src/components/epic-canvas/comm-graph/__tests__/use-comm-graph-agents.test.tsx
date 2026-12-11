@@ -29,6 +29,7 @@ vi.mock("@/lib/host/use-durable-stream-transport", async () => {
 
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "host-a",
+  useDerivedEffectiveHostId: () => "host-a",
 }));
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({

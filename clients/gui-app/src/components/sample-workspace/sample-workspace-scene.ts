@@ -280,7 +280,7 @@ export const SAMPLE_QUEUE: OpenChatQueueState = {
         ultracode: false,
         harnessId: "claude",
         model: "sample-model",
-        permissionMode: "supervised",
+        permissionMode: "auto",
         reasoningEffort: "medium",
         serviceTier: null,
         agentMode: "epic",
@@ -320,7 +320,7 @@ export const SAMPLE_DICTATION: ComposerDictationControl = {
   getStream: sampleNoStream,
 };
 export const SAMPLE_TOOLBAR_VALUES: ComposerToolbarValues = {
-  permission: "supervised",
+  permission: "auto",
   selection: {
     harnessId: "claude",
     modelSlug: "sample-model",

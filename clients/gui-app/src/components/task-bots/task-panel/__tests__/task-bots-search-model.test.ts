@@ -1,0 +1,435 @@
+import { describe, expect, it } from "vitest";
+import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/schemas";
+import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { EMPTY_EPIC_AGENT_ACTIVITY } from "@/lib/agent-activity";
+import {
+  summarizeTaskBots,
+  type TaskBotSummary,
+  type TaskChatRow,
+} from "../task-bots-model";
+import { taskSearchResults } from "../task-bots-search-model";
+import type { TeammateTaskBot } from "../teammate-task-chats";
+
+const EPIC_ID = "task-search";
+const HOST = "host-a";
+
+function chat(id: string, overrides: Partial<TaskChatRow>): TaskChatRow {
+  return {
+    id,
+    title: id,
+    parentId: null,
+    threadOf: null,
+    chatKind: null,
+    appearance: undefined,
+    createdAt: 1,
+    updatedAt: 1,
+    archivedAt: null,
+    ownedByViewer: true,
+    hostId: HOST,
+    userId: "user-1",
+    pendingMove: false,
+    ...overrides,
+  };
+}
+
+function bot(id: string, overrides: Partial<TaskChatRow>): TaskChatRow {
+  return chat(id, { chatKind: "bot", ...overrides });
+}
+
+function thread(
+  id: string,
+  botId: string,
+  overrides: Partial<TaskChatRow>,
+): TaskChatRow {
+  return chat(id, { chatKind: "thread", threadOf: botId, ...overrides });
+}
+
+function cloudChat(input: {
+  readonly chatId: string;
+  readonly title: string | null;
+  readonly kind: CloudChatSummaryV13["chatKind"];
+  readonly threadOf?: string;
+}): CloudChatSummaryV13 {
+  return {
+    identity: {
+      taskId: EPIC_ID,
+      chatId: input.chatId,
+      ownerUserId: "teammate",
+    },
+    ownerHostId: "their-host",
+    createdAt: 1,
+    visibility: "task",
+    title: input.title,
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    isArchived: false,
+    runSettingsSummary: null,
+    metadataUpdatedAt: 2,
+    headSha256: null,
+    publishedAt: null,
+    throughRecordSeq: null,
+    isOwnedByViewer: false,
+    ...(input.kind === undefined ? {} : { chatKind: input.kind }),
+    ...(input.threadOf === undefined ? {} : { threadOf: input.threadOf }),
+  };
+}
+
+function teammateBot(): TeammateTaskBot {
+  const chat = cloudChat({
+    chatId: "teammate-bot",
+    title: "Teammate Builder",
+    kind: "bot",
+  });
+  return {
+    key: "task-search:teammate:teammate-bot",
+    chat,
+    threads: [
+      cloudChat({
+        chatId: "teammate-thread",
+        title: "Teammate Review",
+        kind: "thread",
+        threadOf: "teammate-bot",
+      }),
+    ],
+  };
+}
+
+function messages(
+  tier: "user" | "assistant",
+  ...chatIds: string[]
+): ChatSearchMessageMatch[] {
+  return messagesOfTier(tier, chatIds);
+}
+
+function messagesOfTier(
+  tier: "user" | "assistant",
+  chatIds: ReadonlyArray<string>,
+): ChatSearchMessageMatch[] {
+  return chatIds.map((chatId, index) => ({
+    epicId: EPIC_ID,
+    ownerUserId: "user-1",
+    chatId,
+    title: `Host title ${chatId}`,
+    lifecycleState: "active",
+    updatedAt: index,
+    matchCount: 1,
+    best: {
+      messageId: `${chatId}-message`,
+      tier,
+      createdAt: index,
+      interAgent: false,
+      truncated: false,
+      snippet: { text: "matching message", highlights: [] },
+    },
+    messages: [],
+  }));
+}
+
+const NO_TITLES: ReadonlyMap<string, string> = new Map();
+
+/** The options of a search that has no message answers and no named threads. */
+function titlesOnly(showArchived: boolean) {
+  return { showArchived, ownWords: [], allText: [], threadTitles: NO_TITLES };
+}
+
+function setup(
+  chats: TaskChatRow[],
+  artifactIds: string[] | null,
+  teammates: TeammateTaskBot[],
+) {
+  const bots: ReadonlyArray<TaskBotSummary> = summarizeTaskBots({
+    chats,
+    artifactIds,
+    activity: EMPTY_EPIC_AGENT_ACTIVITY,
+    needsYou: new Map(),
+    failures: new Map(),
+  });
+  return (
+    query: string,
+    options: {
+      showArchived: boolean;
+      ownWords: ChatSearchMessageMatch[];
+      allText: ChatSearchMessageMatch[];
+      threadTitles: ReadonlyMap<string, string>;
+    },
+  ) =>
+    taskSearchResults({
+      query,
+      chats,
+      artifactIds,
+      bots,
+      teammates,
+      showArchived: options.showArchived,
+      threadTitles: options.threadTitles,
+      ownWords: options.ownWords,
+      allText: options.allText,
+    });
+}
+
+describe("taskSearchResults", () => {
+  it("matches bot, written thread and agent titles by the panel's displayed title", () => {
+    const chats = [
+      bot("bot", { title: "Build helper" }),
+      thread("thread", "bot", { title: "Code review" }),
+      chat("agent", { parentId: "thread", title: "Test runner" }),
+      thread("unwritten", "bot", { title: "" }),
+    ];
+    const search = setup(chats, [], []);
+
+    const botSubject = search("build", titlesOnly(false)).inBots[0].subject;
+    expect(botSubject.kind).toBe("bot");
+    if (botSubject.kind !== "bot") throw new Error("expected bot subject");
+    expect(botSubject.chat.id).toBe("bot");
+
+    const threadSubject = search("review", titlesOnly(false)).inBots[0].subject;
+    expect(threadSubject.kind).toBe("thread");
+    if (threadSubject.kind !== "thread")
+      throw new Error("expected thread subject");
+    expect(threadSubject.chat.id).toBe("thread");
+    expect(threadSubject.bot.id).toBe("bot");
+
+    const agentSubject = search("runner", titlesOnly(false)).inBots[0].subject;
+    expect(agentSubject.kind).toBe("agent");
+    if (agentSubject.kind !== "agent")
+      throw new Error("expected agent subject");
+    expect(agentSubject.chat.id).toBe("agent");
+    expect(agentSubject.bot.id).toBe("bot");
+    expect(search("unwritten", titlesOnly(false)).inBots).toEqual([]);
+  });
+
+  it("keeps title rank when a row also has a message hit, then follows with message-only rows in host order", () => {
+    const search = setup(
+      [
+        bot("bot-a", { title: "Alpha builder" }),
+        bot("bot-b", { title: "Other" }),
+      ],
+      [],
+      [],
+    );
+    const result = search("alpha", {
+      ...titlesOnly(false),
+      ownWords: messages("user", "bot-b", "bot-a"),
+    });
+
+    expect(result.inBots.map(({ key }) => key)).toEqual(["bot-a", "bot-b"]);
+    expect(
+      result.inBots.map(({ message }) => message?.match.chatId ?? null),
+    ).toEqual(["bot-a", "bot-b"]);
+  });
+
+  it("places artifact, archived and unknown message hits under other chats, using the hit title for unknown chats", () => {
+    const chats = [
+      bot("bot", { title: "Builder" }),
+      chat("artifact-chat", {
+        title: "Artifact notes",
+        parentId: "artifact-1",
+      }),
+      bot("archived-bot", { title: "Old helper", archivedAt: 10 }),
+    ];
+    const search = setup(chats, ["artifact-1"], []);
+    const result = search("unmatched-title", {
+      ...titlesOnly(false),
+      ownWords: messages("user", "archived-bot"),
+      allText: messages("assistant", "artifact-chat", "unknown"),
+    });
+
+    expect(result.inBots).toEqual([]);
+    expect(result.other.map(({ key }) => key)).toEqual([
+      "archived-bot",
+      "artifact-chat",
+      "unknown",
+    ]);
+    expect(
+      result.other.map(({ subject }) =>
+        subject.kind === "other" ? subject.title : "",
+      ),
+    ).toEqual(["Old helper", "Artifact notes", "Host title unknown"]);
+  });
+
+  it("ignores all-text hits on an archived bot and an archived thread", () => {
+    const result = setup(
+      [
+        bot("archived-bot", { title: "Old helper", archivedAt: 10 }),
+        bot("bot", { title: "Builder" }),
+        thread("archived-thread", "bot", {
+          title: "Old review",
+          archivedAt: 5,
+        }),
+      ],
+      [],
+      [],
+    )("nomatch", {
+      ...titlesOnly(false),
+      allText: messages("assistant", "archived-bot", "archived-thread"),
+    });
+
+    expect(result).toEqual({ inBots: [], other: [] });
+  });
+
+  it("includes archived titles only when requested and omits an empty thread title", () => {
+    const search = setup(
+      [
+        bot("bot", { title: "Builder" }),
+        thread("written", "bot", { title: "Archived review", archivedAt: 20 }),
+        thread("empty", "bot", { title: "" }),
+      ],
+      [],
+      [],
+    );
+
+    const emptyThreadMessage = search("archived", {
+      ...titlesOnly(false),
+      ownWords: messages("user", "empty"),
+    }).inBots[0];
+    expect(emptyThreadMessage.subject.kind).toBe("thread");
+    if (emptyThreadMessage.subject.kind !== "thread") {
+      throw new Error("expected the empty-title thread message hit");
+    }
+    expect(emptyThreadMessage.subject.bot.id).toBe("bot");
+    expect(emptyThreadMessage.message?.match.chatId).toBe("empty");
+
+    expect(search("archived", titlesOnly(false)).inBots).toEqual([]);
+    expect(
+      search("archived", titlesOnly(true)).other.map(({ key }) => key),
+    ).toEqual(["written"]);
+  });
+
+  it("matches teammate bot and thread titles without manufacturing message hits", () => {
+    const ownWords = messages("user", "own-bot");
+    const result = setup(
+      [bot("own-bot", { title: "Teammate phrase" })],
+      [],
+      [teammateBot()],
+    )("teammate", {
+      ...titlesOnly(false),
+      ownWords,
+    });
+
+    expect(
+      result.inBots.map(({ key, subject, message }) => [
+        key,
+        subject.kind,
+        message,
+      ]),
+    ).toEqual([
+      [
+        "own-bot",
+        "bot",
+        {
+          source: "own-words",
+          match: ownWords[0],
+        },
+      ],
+      ["task-search:teammate:teammate-bot", "teammate-bot", null],
+      [
+        "task-search:teammate:teammate-bot:teammate-thread",
+        "teammate-thread",
+        null,
+      ],
+    ]);
+    expect(
+      setup(
+        [],
+        [],
+        [teammateBot()],
+      )("review", titlesOnly(false)).inBots.map(({ subject }) => subject.kind),
+    ).toEqual(["teammate-thread"]);
+  });
+
+  it("ignores an assistant-tier all-text hit on a bot and keeps its own-words hit", () => {
+    const search = setup([bot("bot", { title: "Builder" })], [], []);
+
+    const ignored = search("nomatch", {
+      ...titlesOnly(false),
+      allText: messages("assistant", "bot"),
+    });
+    const kept = search("nomatch", {
+      ...titlesOnly(false),
+      ownWords: messages("user", "bot"),
+      allText: messages("assistant", "bot"),
+    });
+
+    expect(ignored).toEqual({ inBots: [], other: [] });
+    expect(kept.inBots.map(({ message }) => message?.source)).toEqual([
+      "own-words",
+    ]);
+  });
+
+  it("takes an agent's and an other chat's hits from all text and ignores their own-words hits", () => {
+    const search = setup(
+      [
+        bot("bot", { title: "Builder" }),
+        chat("agent", { parentId: "bot", title: "Runner" }),
+        chat("artifact-chat", { parentId: "artifact-1", title: "Notes" }),
+      ],
+      ["artifact-1"],
+      [],
+    );
+
+    const ownOnly = search("nomatch", {
+      ...titlesOnly(false),
+      ownWords: messages("user", "agent", "artifact-chat"),
+    });
+    const fromAllText = search("nomatch", {
+      ...titlesOnly(false),
+      ownWords: messages("user", "agent", "artifact-chat"),
+      allText: messages("assistant", "agent", "artifact-chat"),
+    });
+
+    expect(ownOnly).toEqual({ inBots: [], other: [] });
+    expect(
+      [...fromAllText.inBots, ...fromAllText.other].map(({ key, message }) => [
+        key,
+        message?.source,
+      ]),
+    ).toEqual([
+      ["agent", "all-text"],
+      ["artifact-chat", "all-text"],
+    ]);
+  });
+
+  it("places an agent under an archived thread among other chats", () => {
+    const result = setup(
+      [
+        bot("bot", { title: "Builder" }),
+        thread("old-thread", "bot", { title: "Old review", archivedAt: 5 }),
+        chat("agent", { parentId: "old-thread", title: "Runner" }),
+      ],
+      [],
+      [],
+    )("runner", titlesOnly(false));
+
+    expect(result.inBots).toEqual([]);
+    expect(result.other.map(({ key, subject }) => [key, subject.kind])).toEqual(
+      [["agent", "other"]],
+    );
+  });
+
+  it("matches an untitled thread by the name given in threadTitles", () => {
+    const result = setup(
+      [
+        bot("bot", { title: "Builder" }),
+        thread("anchored", "bot", { title: "" }),
+      ],
+      [],
+      [],
+    )("quoted", {
+      ...titlesOnly(false),
+      threadTitles: new Map([["anchored", "Quoted passage"]]),
+    });
+
+    expect(
+      result.inBots.map(({ key, subject }) => [key, subject.kind]),
+    ).toEqual([["anchored", "thread"]]);
+  });
+
+  it("returns no results for a blank query", () => {
+    const result = setup(
+      [bot("bot", { title: "Builder" })],
+      [],
+      [teammateBot()],
+    )("  ", titlesOnly(false));
+
+    expect(result).toEqual({ inBots: [], other: [] });
+  });
+});

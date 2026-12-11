@@ -224,6 +224,7 @@ export type RunHostStartOptions =
       readonly serviceLabel: string;
       /** Opaque grant supplied by the exact service launcher invocation. */
       readonly adoptionNonce: string | null;
+      readonly launcherRetry?: boolean;
     }
   | {
       readonly environment: Environment;
@@ -442,6 +443,9 @@ const FORWARDED_SHUTDOWN_SIGNALS = [
  * ends.
  */
 const SERVICE_RELAUNCH_BUSY_EXIT_CODE = 76;
+const SERVICE_ADOPTION_NONCE_REQUIRED_EXIT_CODE = 80;
+
+class ServiceAdoptionNonceRequired extends Error {}
 
 /**
  * The supervisor exited because a RESTART was announced, and a restart is
@@ -891,6 +895,9 @@ const defaultRunDeps: RunHostStartDeps = {
         adoptionNonce,
       ));
     if (adoption.kind !== "absent" && adoption.kind !== "grant") {
+      if (adoption.kind === "nonce-required") {
+        throw new ServiceAdoptionNonceRequired(adoption.reason);
+      }
       throw new Error(adoption.reason);
     }
     const home = hostHomeDir(options.environment);
@@ -2820,11 +2827,6 @@ export async function runHostStart(
         return exitSupervisor(cause.exitCode);
       }
       const message = cause instanceof Error ? cause.message : String(cause);
-      logger.error(
-        "Host supervisor spawn failed",
-        { environment: opts.environment, exitCode: 66 },
-        errorFromUnknown(cause),
-      );
       await writeMarkerBestEffort(
         deps,
         logger,
@@ -2856,6 +2858,35 @@ export async function runHostStart(
         `traycer host start: ${CLI_ERROR_CODES.HOST_SPAWN_FAILED}: ${message}`,
       );
       await deps.closeLogFd(logFd);
+      if (
+        cause instanceof ServiceAdoptionNonceRequired &&
+        serviceStarted &&
+        isFirstAttempt &&
+        !recordsPublished &&
+        ownedChild === null &&
+        (deps.lifecycle.teardown.platform !== "win32" ||
+          ("launcherRetry" in opts && opts.launcherRetry === true))
+      ) {
+        const stop = await askedToStop();
+        if (stop !== null) {
+          const reason = stop.reason ?? (await resolveShutdownReason());
+          return exitSupervisor(exitCodeForRequestedStop(reason));
+        }
+        logger.error(
+          "Host supervisor spawn failed",
+          {
+            environment: opts.environment,
+            exitCode: SERVICE_ADOPTION_NONCE_REQUIRED_EXIT_CODE,
+          },
+          errorFromUnknown(cause),
+        );
+        return exitSupervisor(SERVICE_ADOPTION_NONCE_REQUIRED_EXIT_CODE);
+      }
+      logger.error(
+        "Host supervisor spawn failed",
+        { environment: opts.environment, exitCode: 66 },
+        errorFromUnknown(cause),
+      );
       // Identical policy to the ASYNCHRONOUS spawn failure below - whether
       // `spawn()` throws or reports through the `error` event is a platform
       // detail, not a difference in what the machine needs. Leaving the two

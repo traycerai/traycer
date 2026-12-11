@@ -25,6 +25,7 @@ import type {
   AttachGrant,
   AttachGrantAttempt,
   AttachGrantProvision,
+  AttachGrantWithheld,
   AttemptGrantProvider,
 } from "@traycer/protocol/host-transport/remote/grant";
 import { readDoorReason } from "@traycer/protocol/framework/door-reason";
@@ -47,6 +48,11 @@ import {
 import type { RemoteTrafficSnapshot } from "@traycer/protocol/host-transport/remote/traffic-accounting";
 import { chatSubscribeV18 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { extractBearerForOpenFrame } from "../ws-rpc-client";
+import type { ConnectionManifest } from "@traycer/protocol/framework/ws-protocol";
+import {
+  hostRpcRouteOf,
+  ROUTES_THE_POOL_NEVER_SERVES,
+} from "../../host-client/host-rpc-routing";
 import { recordNegotiatedHostManifest } from "../negotiated-manifest-registry";
 import { recordNegotiatedStreamMethodVersions } from "../negotiated-stream-version-registry";
 import { CLIENT_SERVED_STREAM_MAJORS } from "../served-stream-majors";
@@ -255,6 +261,8 @@ export interface PoolSessionOptions<
   readonly bearer: BearerSourceProvider;
   readonly auth: StreamAuthRevalidator | null;
   readonly evidence: RemoteSessionEvidence<"pool-direct">;
+  /** Hears the pool's answer to each `open`: its refusals, and its admission. */
+  readonly door: HostDoorObserver | null;
 }
 
 /**
@@ -377,7 +385,7 @@ export interface DialSequence {
 export type SignInBudgetedGrantProvider = (
   sequence: DialSequence,
   attempt: AttachGrantAttempt,
-) => Promise<AttachGrantProvision>;
+) => Promise<AttachGrantProvision | AttachGrantWithheld>;
 
 type SignInRefreshOutcome = RevalidateOutcome | "adopted";
 
@@ -910,9 +918,11 @@ function createReleasedSignOnSessionAuth(
 function createClientPoolSessionAuth(
   bearer: BearerSourceProvider,
   auth: StreamAuthRevalidator | null,
+  door: HostDoorObserver | null,
 ): PoolSessionAuth {
   const readBearer = bearerReader(bearer);
   return {
+    ...(door === null ? {} : { door }),
     missingOpenAuthCause: "missing-bearer",
     readOpenAuth: () => {
       const token = readBearer();
@@ -926,8 +936,31 @@ function createClientPoolSessionAuth(
 }
 
 /**
+ * Records what the pool negotiated, less what it never serves. Its handshake
+ * lists every floor method, served or not (a floor name missing from either
+ * side fails the open), so "does the pool have this method" would otherwise
+ * answer yes for a computer's own work. Dropping the routes dispatch never
+ * sends to the pool makes the recorded set and the dispatch rule agree.
+ */
+function recordPoolNegotiatedManifest(
+  hostId: string,
+  manifest: ConnectionManifest,
+): void {
+  recordNegotiatedHostManifest(
+    hostId,
+    Object.fromEntries(
+      Object.entries(manifest).filter(([method]) => {
+        const route = hostRpcRouteOf(method);
+        return route === null || !ROUTES_THE_POOL_NEVER_SERVES.has(route);
+      }),
+    ),
+  );
+}
+
+/**
  * The protocol session's options for either client shape. The client-side
- * wiring is the same for both: BOTH transports must publish what they
+ * wiring is the same for both, except that the pool's unary methods are
+ * recorded less what it never serves: BOTH transports must publish what they
  * negotiated, or every per-host gate built on those registries fails closed
  * forever for the hosts one of them serves - which for a stream-version gate
  * means every remote host, i.e. the ones the gate exists for.
@@ -952,15 +985,16 @@ function toProtocolSessionOptions<
     unaryResponseMs: UNARY_RESPONSE_TIMEOUT_MS,
   };
   if ("poolUrl" in options) {
-    const { bearer, auth, ...coreOptions } = options;
+    const { bearer, auth, door, ...coreOptions } = options;
     return {
       ...coreOptions,
       ...clientWiring,
+      onNegotiatedMethods: recordPoolNegotiatedManifest,
       // The pool streams windows. The older chat schemas carry whole snapshots.
       minimumStreamVersions: new Map([
         [chatSubscribeV18.method, chatSubscribeV18.schemaVersion],
       ]),
-      auth: createClientPoolSessionAuth(bearer, auth),
+      auth: createClientPoolSessionAuth(bearer, auth, door),
     };
   }
   const {

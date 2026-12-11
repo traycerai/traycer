@@ -125,7 +125,7 @@ async function askedBot(): Promise<void> {
     forgetChatCreatedHere(CHAT_ARTIFACT.id);
   });
   emitPendingQuestion("Which path should we take?");
-  await screen.findByTestId("courier-question-chips");
+  await screen.findByRole("region", { name: "Question from the agent" });
 }
 
 function chip(card: HTMLElement, name: string): HTMLButtonElement {
@@ -136,7 +136,7 @@ function chip(card: HTMLElement, name: string): HTMLButtonElement {
 
 /** The card as it is drawn now: a state change can redraw it. */
 function card(): HTMLElement {
-  return screen.getByTestId("courier-question-chips");
+  return screen.getByRole("region", { name: "Question from the agent" });
 }
 
 describe("a bot's simple question card", () => {

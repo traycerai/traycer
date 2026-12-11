@@ -1,11 +1,19 @@
 import {
+  act,
   cleanup,
   fireEvent,
-  render,
+  render as renderInTree,
   screen,
   within,
 } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
+import { ListedComputerDirectory } from "@/lib/host/test-support/listed-computer-directory";
+import { listedComputerEntry } from "@/lib/host/test-support/listed-computer-entries";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import type { AutonomousResumeTrigger } from "@traycer/protocol/persistence/epic/content-blocks";
 import {
   AutonomousResumeSegment,
@@ -57,6 +65,33 @@ vi.mock("@/hooks/host/use-host-query", () => ({
     };
   },
 }));
+
+const queryClient = new QueryClient();
+const COMPUTER_ID = "host-resume";
+const COMPUTER_ONLINE = [
+  listedComputerEntry(COMPUTER_ID, "Work Mac", "connectable"),
+];
+const COMPUTER_OFFLINE = [
+  listedComputerEntry(COMPUTER_ID, "Work Mac", "offline"),
+];
+
+/** The segment as a tile mounts it: bound to a computer the directory lists. */
+function onComputer(
+  ui: ReactNode,
+  directory: readonly HostDirectoryEntry[],
+): ReactNode {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <ListedComputerDirectory entries={directory}>
+        <TabHostProvider hostId={COMPUTER_ID}>{ui}</TabHostProvider>
+      </ListedComputerDirectory>
+    </QueryClientProvider>
+  );
+}
+
+function render(ui: ReactNode) {
+  return renderInTree(onComputer(ui, COMPUTER_ONLINE));
+}
 
 describe("<AutonomousResumeSegment />", () => {
   afterEach(() => {
@@ -905,5 +940,171 @@ describe("<AutonomousResumeSegment />", () => {
       expect(entry.textContent).toBe("9 new log lines·No reply · 3s");
       expect(within(entry).queryByRole("button")).toBeNull();
     });
+  });
+});
+
+describe("<AutonomousResumeSegment /> Output on a computer that cannot be read", () => {
+  afterEach(() => {
+    cleanup();
+    hostQueryMock.calls = [];
+  });
+
+  const COMMAND_WITH_OUTPUT: AutonomousResumeTrigger = {
+    kind: "command",
+    title: "bun test",
+    status: "completed",
+    summary: "Command finished",
+    blockId: "tool-1",
+    outputFile: {
+      workspacePath: "/tmp/traycer-output",
+      filePath: "task.output",
+    },
+    mcp: null,
+    managedCommand: null,
+    conversationMessage: null,
+    live: false,
+  };
+  const UNREACHABLE_LINE =
+    'Host "Work Mac" is unreachable, so this output cannot be read. The output is kept on that host.';
+
+  function segment(): ReactNode {
+    return (
+      <AutonomousResumeSegment
+        variant="card"
+        ending={null}
+        folded={[]}
+        triggers={[COMMAND_WITH_OUTPUT]}
+      />
+    );
+  }
+
+  function readsSent(): number {
+    return hostQueryMock.calls.filter(
+      (call) =>
+        call.method === "workspace.readFile" && call.options.enabled === true,
+    ).length;
+  }
+
+  function expectUnreadable(): void {
+    const line = screen.getByTestId("resume-output-host-unreachable");
+    expect(line.textContent).toBe(UNREACHABLE_LINE);
+    expect(line.className).not.toContain("text-destructive");
+    expect(screen.queryByText("Fetching output")).toBeNull();
+    expect(readsSent()).toBe(0);
+  }
+
+  it("says the output is kept on the computer and sends no read when the directory lists it offline", () => {
+    renderInTree(onComputer(segment(), COMPUTER_OFFLINE));
+
+    fireEvent.click(screen.getByRole("button", { name: /Command completed/ }));
+
+    expectUnreadable();
+  });
+
+  it("reads the output by itself, without a remount, when the computer comes back", () => {
+    const view = renderInTree(onComputer(segment(), COMPUTER_OFFLINE));
+    fireEvent.click(screen.getByRole("button", { name: /Command completed/ }));
+    expectUnreadable();
+
+    view.rerender(onComputer(segment(), COMPUTER_ONLINE));
+
+    expect(screen.queryByTestId("resume-output-host-unreachable")).toBeNull();
+    expect(readsSent()).toBeGreaterThan(0);
+    expect(screen.getByText(/line one/)).toBeTruthy();
+  });
+
+  it("says the same and sends no read when the computer's lease is dead and the cloud reads the chat", () => {
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: COMPUTER_ID,
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        },
+      ],
+      readyComputers: [COMPUTER_ID],
+      pool: "disabled",
+    });
+    authority.goCold(COMPUTER_ID);
+    render(segment());
+
+    fireEvent.click(screen.getByRole("button", { name: /Command completed/ }));
+
+    expectUnreadable();
+
+    act(() => {
+      authority.connectComputer(COMPUTER_ID);
+    });
+
+    expect(screen.queryByTestId("resume-output-host-unreachable")).toBeNull();
+    expect(screen.getByText(/line one/)).toBeTruthy();
+  });
+
+  it("sends the read, with no offline line, when the computer is online and its lease is dead as incompatible", () => {
+    mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: COMPUTER_ID,
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        },
+      ],
+      readyComputers: [COMPUTER_ID],
+      pool: "disabled",
+    }).reportIncompatible(COMPUTER_ID, {
+      code: "PROTOCOL_MAJOR_MISMATCH",
+      hostVersion: "1.1.4",
+      minSupportedVersion: "1.2.0",
+      clientCompatibility: null,
+    });
+    render(segment());
+
+    fireEvent.click(screen.getByRole("button", { name: /Command completed/ }));
+
+    expect(screen.queryByTestId("resume-output-host-unreachable")).toBeNull();
+    expect(readsSent()).toBeGreaterThan(0);
+    expect(screen.getByText(/line one/)).toBeTruthy();
+  });
+
+  it("sends the read, with no offline line, for a computer that left the account", () => {
+    renderInTree(
+      onComputer(segment(), [
+        listedComputerEntry("another-host", "Other Mac", "connectable"),
+      ]),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Command completed/ }));
+
+    expect(screen.queryByTestId("resume-output-host-unreachable")).toBeNull();
+    expect(screen.queryByText(/is kept on that host/)).toBeNull();
+    expect(readsSent()).toBeGreaterThan(0);
+  });
+
+  it("still shows only the path of a document output on an offline computer", () => {
+    const document: AutonomousResumeTrigger = {
+      ...COMMAND_WITH_OUTPUT,
+      outputFile: {
+        workspacePath: "/tmp/traycer-output",
+        filePath: "/tmp/traycer-output/report.pdf",
+      },
+    };
+    renderInTree(
+      onComputer(
+        <AutonomousResumeSegment
+          variant="card"
+          ending={null}
+          folded={[]}
+          triggers={[document]}
+        />,
+        COMPUTER_OFFLINE,
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Command completed/ }));
+
+    expect(screen.getByText("/tmp/traycer-output/report.pdf")).toBeTruthy();
+    expect(screen.queryByTestId("resume-output-host-unreachable")).toBeNull();
   });
 });

@@ -14,6 +14,7 @@ import {
   restoreRunnerHostErrors,
 } from "./restore-runner-host-errors";
 import type { DesktopPreloadBridge } from "./desktop-runner-host";
+import { startWithHostPqSignals } from "./start-with-host-pq-signals";
 
 declare global {
   interface Window {
@@ -43,6 +44,11 @@ async function start(): Promise<void> {
       () => window.localStorage,
     );
     await openDesktopPreferences(bridge.desktopState);
+    await startWithHostPqSignals(bridge.platform.hostKeyPin, async () => {
+      const app = await import("./renderer-app");
+      app.bootstrap();
+    });
+    return;
   }
   const app = await import("./renderer-app");
   app.bootstrap();

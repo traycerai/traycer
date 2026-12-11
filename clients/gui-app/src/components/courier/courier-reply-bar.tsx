@@ -8,6 +8,7 @@ import {
 import { X } from "lucide-react";
 import { useCourierQuoteColor } from "@/components/courier/use-courier-quote-color";
 import { Button } from "@/components/ui/button";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   clearCourierReply,
   useCourierReply,
@@ -27,6 +28,7 @@ export function CourierReplyBar(props: {
   const replyKey = useMemo(() => ({ hostId, chatId }), [chatId, hostId]);
   const reply = useCourierReply(replyKey);
   const quoteColor = useCourierQuoteColor(chatId);
+  const phone = useIsMobileViewport();
   const barRef = useRef<HTMLDivElement | null>(null);
   const shown = reply !== null;
   useEffect(() => {
@@ -67,7 +69,8 @@ export function CourierReplyBar(props: {
       <Button
         type="button"
         variant="ghost"
-        size="icon-xs"
+        // On a phone the only way to drop the quote, so a finger-sized one.
+        size={phone ? "icon-sm-touch" : "icon-xs"}
         aria-label="Cancel reply"
         onClick={() => {
           clearCourierReply(replyKey);

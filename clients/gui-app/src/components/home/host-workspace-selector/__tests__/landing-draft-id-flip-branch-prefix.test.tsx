@@ -126,6 +126,7 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
 // host list below) so this suite stays about the draft-id flip.
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "host-test",
+  useDerivedEffectiveHostId: () => "host-test",
 }));
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({

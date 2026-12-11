@@ -105,12 +105,25 @@ describe("readPersonalForMove", () => {
     });
 
     await expect(readPersonalForMove(cloud)).resolves.toEqual({
-      personal: {
-        items: [
-          { kind: "variable", key: "NODE_ENV", os: null, value: "production" },
-          { kind: "shell", key: "zsh", os: null, value: { path: "/bin/zsh" } },
-        ],
-        holdsSecrets: true,
+      environmentId: "env-me",
+      comparison: {
+        personal: {
+          items: [
+            {
+              kind: "variable",
+              key: "NODE_ENV",
+              os: null,
+              value: "production",
+            },
+            {
+              kind: "shell",
+              key: "zsh",
+              os: null,
+              value: { path: "/bin/zsh" },
+            },
+          ],
+          holdsSecrets: true,
+        },
       },
     });
   });
@@ -119,8 +132,21 @@ describe("readPersonalForMove", () => {
     const { cloud } = personalCloud({ me: FOUND_ME, rows: {}, secrets: [] });
 
     await expect(readPersonalForMove(cloud)).resolves.toEqual({
-      personal: { items: [], holdsSecrets: false },
+      environmentId: "env-me",
+      comparison: { personal: { items: [], holdsSecrets: false } },
     });
+  });
+
+  it("names the Personal that /me answered, not one read from the environment list", async () => {
+    const { cloud } = personalCloud({
+      me: FOUND_ME,
+      rows: {},
+      secrets: [],
+    });
+
+    const read = await readPersonalForMove(cloud);
+
+    expect(read?.environmentId).toBe("env-me");
   });
 
   it("passes only live Personal provider keys to the move plan", async () => {
@@ -161,8 +187,11 @@ describe("readPersonalForMove", () => {
     });
 
     await expect(readPersonalForMove(cloud)).resolves.toEqual({
-      personal: { items: [], holdsSecrets: false },
-      providerKeysInUse: ["openrouter"],
+      environmentId: "env-me",
+      comparison: {
+        personal: { items: [], holdsSecrets: false },
+        providerKeysInUse: ["openrouter"],
+      },
     });
     expect(requested).toContain(PROFILE_RECORDS_PATH);
   });

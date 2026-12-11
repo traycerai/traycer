@@ -1,6 +1,16 @@
 import type { UseMutationResult, UseQueryResult } from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
-import { putConfigurationMcpServer } from "@traycer-clients/shared/environment/configuration-settings";
+import {
+  putConfigurationMcpServer,
+  createConfigurationOAuthMcpServer,
+  listConfigurationMcpServers,
+  connectConfigurationMcpServer,
+  disconnectConfigurationMcpServer,
+  setConfigurationMcpServerEnabled,
+  type ConfigurationConnectorServer,
+} from "@traycer-clients/shared/environment/configuration-settings";
+import type { ConnectorCatalogueEntry } from "@traycer/protocol/environment/connector-catalogue";
+import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type {
   HostRpcError,
   ResponseOfMethod,
@@ -18,12 +28,16 @@ import {
   useCloudSavePress,
   useEnvironmentCloudMutation,
   useEnvironmentCloudQuery,
+  useEnvironmentCloudOwnRead,
   useEnvironmentHandOver,
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
-import { environmentCloudHostError } from "@/lib/environment/environment-cloud-calls";
+import {
+  environmentCloudHostError,
+  type EnvironmentHandOver,
+} from "@/lib/environment/environment-cloud-calls";
 import type { HostRpcRegistry } from "@/lib/host";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { toastFromHostError } from "@/lib/host-error-toast";
@@ -39,21 +53,144 @@ export type EnvironmentMcpServer = ResponseOfMethod<
  * The configuration's MCP servers, each with its `mcp_server` item, read by
  * the app itself from authn on the viewer's sign-in.
  */
-export function useConfigurationMcpServersQuery(): UseQueryResult<
-  readonly EnvironmentMcpServer[],
-  HostRpcError
-> {
+export function useConfigurationMcpServersQuery(
+  poll: boolean,
+): UseQueryResult<readonly ConfigurationConnectorServer[], HostRpcError> {
   const source = useConfigurationSource();
-  return useEnvironmentCloudQuery({
+  return useEnvironmentCloudOwnRead({
     method: "environment.configuration.mcpServers.list",
     params: {
       environmentId: source.kind === "pool" ? source.environmentId : "",
     },
-    cacheKeyIdentity: [],
-    mapResponse: (response): readonly EnvironmentMcpServer[] =>
-      response.servers,
+    read: async (cloud) =>
+      (
+        await listConfigurationMcpServers(
+          cloud,
+          source.kind === "pool" ? source.environmentId : "",
+        )
+      ).servers,
     enabled: source.kind === "pool",
-    poll: false,
+    poll,
+  });
+}
+
+type ConnectorAction =
+  | {
+      kind: "create";
+      environmentId: string;
+      entry: ConnectorCatalogueEntry;
+      name: string;
+    }
+  | { kind: "connect" | "disconnect"; environmentId: string; serverId: string };
+
+interface ConnectorActionResult {
+  authorizationUrl: string | null;
+  reason: string | null;
+  serverId: string | null;
+}
+
+async function performConnectorAction(
+  cloud: EnvironmentCloud,
+  action: ConnectorAction,
+  handOver: EnvironmentHandOver,
+): Promise<ConnectorActionResult> {
+  let serverId: string | null =
+    action.kind === "create" ? null : action.serverId;
+  if (action.kind === "create") {
+    const saved =
+      action.entry.signIn !== "none"
+        ? await createConfigurationOAuthMcpServer(
+            cloud,
+            action.environmentId,
+            action.name,
+            action.entry.url,
+            action.entry.id,
+          )
+        : await putConfigurationMcpServer(
+            cloud,
+            {
+              environmentId: action.environmentId,
+              serverId: null,
+              name: action.name,
+              transport: "http",
+              url: action.entry.url,
+              command: null,
+              args: [],
+              env: [],
+              toolToggles: {},
+              offFor: [],
+              credential: { kind: "none" },
+            },
+            null,
+          );
+    if (saved.outcome !== "saved")
+      return {
+        authorizationUrl: null,
+        reason: saved.reason ?? saved.outcome,
+        serverId: null,
+      };
+    serverId = saved.serverId;
+    if (serverId === null) throw hostClientUnavailableError(SAVE_METHOD);
+    if (action.entry.signIn === "none") {
+      await handOver(action.environmentId);
+      return { authorizationUrl: null, reason: null, serverId };
+    }
+  }
+  if (serverId === null) throw hostClientUnavailableError(SAVE_METHOD);
+  if (action.kind === "disconnect") {
+    await disconnectConfigurationMcpServer(
+      cloud,
+      action.environmentId,
+      serverId,
+    );
+    await handOver(action.environmentId);
+    return { authorizationUrl: null, reason: null, serverId };
+  }
+  const connected = await connectConfigurationMcpServer(
+    cloud,
+    action.environmentId,
+    serverId,
+  );
+  if (connected.reason === null && connected.authorizationUrl === null)
+    await handOver(action.environmentId);
+  return {
+    authorizationUrl: connected.authorizationUrl,
+    reason: connected.reason,
+    serverId,
+  };
+}
+
+export function useConnectorAction() {
+  const queries = useQueryClient();
+  const press = useCloudSavePress();
+  const handOver = useEnvironmentHandOver();
+  return usePressCapturedMutation<
+    ConnectorActionResult,
+    HostRpcError,
+    ConnectorAction,
+    PressedCloudSave
+  >(() => press(null), {
+    mutationKey: environmentMutationKeys.configurationMcpServersPut(),
+    mutationFn: (action, pressed) =>
+      onPressedSignIn(pressed, SAVE_METHOD, SAVE_FAILED, (cloud) =>
+        withHostQueryErrorBoundary(SAVE_METHOD, async () => {
+          cloudVerdictPreflight(SAVE_METHOD)();
+          if (cloud === null) throw hostClientUnavailableError(SAVE_METHOD);
+          try {
+            return await performConnectorAction(cloud, action, handOver);
+          } catch (error) {
+            throw environmentCloudHostError(SAVE_METHOD, error);
+          }
+        }),
+      ),
+    onSettled: (_result, _error, action) =>
+      invalidateConfigurationReads(
+        queries,
+        action.environmentId,
+        MCP_SERVER_READS,
+      ),
+    onError: (error) =>
+      toastFromHostError(error, "Couldn't update this connector."),
   });
 }
 
@@ -113,10 +250,15 @@ const SAVE_FAILED = "Couldn't save this server.";
  * mutation's variables and reaches no mutation cache; null while it is still
  * missing, when nothing is sent.
  */
+export type McpServerEnableOutcome = "saved" | "refused" | "unknown" | null;
+
 export function useConfigurationMcpServerSave(
   readCredential: () => EnvironmentMcpServerCredentialV11 | null,
+  enableAfterSave: boolean,
 ): UseMutationResult<
-  EnvironmentConfigurationMcpServerPutResponseV11,
+  EnvironmentConfigurationMcpServerPutResponseV11 & {
+    enableOutcome: McpServerEnableOutcome;
+  },
   HostRpcError,
   McpServerSave
 > {
@@ -124,7 +266,9 @@ export function useConfigurationMcpServerSave(
   const press = useCloudSavePress();
   const handOver = useEnvironmentHandOver();
   return usePressCapturedMutation<
-    EnvironmentConfigurationMcpServerPutResponseV11,
+    EnvironmentConfigurationMcpServerPutResponseV11 & {
+      enableOutcome: McpServerEnableOutcome;
+    },
     HostRpcError,
     McpServerSave,
     PressedCloudSave
@@ -143,8 +287,30 @@ export function useConfigurationMcpServerSave(
               { ...request, credential },
               seenItemRevision,
             );
-            await handOver(request.environmentId);
-            return saved;
+            if (
+              !enableAfterSave ||
+              saved.outcome !== "saved" ||
+              request.serverId === null ||
+              seenItemRevision !== null
+            ) {
+              await handOver(request.environmentId);
+              return { ...saved, enableOutcome: null };
+            }
+            try {
+              const enabled = await setConfigurationMcpServerEnabled(cloud, {
+                environmentId: request.environmentId,
+                serverId: request.serverId,
+                enabled: true,
+              });
+              await handOver(request.environmentId);
+              return {
+                ...saved,
+                enableOutcome:
+                  enabled.outcome === "saved" ? "saved" : "refused",
+              };
+            } catch {
+              return { ...saved, enableOutcome: "unknown" };
+            }
           } catch (error) {
             throw environmentCloudHostError(SAVE_METHOD, error);
           }

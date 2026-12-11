@@ -226,10 +226,6 @@ describe("<ComposerSlotApprovalQueue />", () => {
     ).toBe("header");
     expect(screen.getByText("Auto mode is checking")).toBeTruthy();
     expect(screen.queryByText("Approval needed")).toBeNull();
-    // The card is "quiet" chrome, not the alert border.
-    expect(
-      screen.getByTestId("approval-prompt").getAttribute("data-chrome"),
-    ).toBe("quiet");
   });
 
   it("heads the card 'Approval needed' as soon as one row is answerable", () => {
@@ -250,9 +246,6 @@ describe("<ComposerSlotApprovalQueue />", () => {
 
     expect(screen.getByText("Approval needed")).toBeTruthy();
     expect(screen.queryByTestId("approval-reviewing-shield")).toBeNull();
-    expect(
-      screen.getByTestId("approval-prompt").getAttribute("data-chrome"),
-    ).toBe("alert");
   });
 
   it("Approve all skips a cautious and a judge-held row; Deny all takes the cautious one and skips the judge-held one", () => {
@@ -507,7 +500,7 @@ describe("<ComposerSlotApprovalQueue /> tier line", () => {
   > = [
     ["soft", "Sent to you because you didn't ask for this exact action."],
     ["hard", "Always sent to you."],
-    ["policy", "Sent to you by one of your rules."],
+    ["policy", null],
     ["unsure", "The judge wasn't sure."],
     [null, null],
   ];

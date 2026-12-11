@@ -153,7 +153,7 @@ it("carries dependent held edits natively across an intervening peer update", as
 
   await rig.poolLeaves();
   let heldSequence: number | undefined;
-  const release = pool.holdNextMainFrame((frame) => {
+  const release = pool.holdMainFramesFrom((frame) => {
     if (
       !isMainToWorkerFrame(frame) ||
       frame.frame !== "call" ||

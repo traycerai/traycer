@@ -116,7 +116,7 @@ export function secretRemovePreview(input: {
 }
 
 /**
- * Remove's first line for a secret MCP servers use, around its "MCP servers"
+ * Remove's first line for a secret MCP servers use, around its "Connectors"
  * link to that page; `null` when no server uses it.
  */
 export function secretUsedByLine(servers: readonly string[]): {
@@ -129,7 +129,7 @@ export function secretUsedByLine(servers: readonly string[]): {
   if (servers.length === 1) {
     return {
       before: `Used by ${first}. Removing it leaves ${first} without a credential; if the server needs one, it stops working until you pick another secret on `,
-      link: "MCP servers",
+      link: "Connectors",
       after: ".",
     };
   }
@@ -140,7 +140,7 @@ export function secretUsedByLine(servers: readonly string[]): {
       : `${first}, ${second} and ${servers.length - 2} more`;
   return {
     before: `Used by ${names}. Removing it leaves them without a credential; any that need one stop working until you pick another secret on `,
-    link: "MCP servers",
+    link: "Connectors",
     after: ".",
   };
 }

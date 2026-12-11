@@ -1627,12 +1627,16 @@ test.describe("a candidate whose row is replaced", () => {
     const start = await logLength(page);
     await load(page);
     await waitForHeld(page, start, (held) => held.candidate === 1);
-    expect((await heldSince(page, start)).at(-1)?.key).toBe("g0-41");
+    expect(
+      (await heldSince(page, start)).find((held) => held.candidate === 1)?.key,
+    ).toBe("g0-41");
     await nextFrames(page, 10);
     expect(
       Math.abs((await rowTop(page, "c41")) - survivor),
     ).toBeLessThanOrEqual(POSITION_TOLERANCE);
 
+    // Once the load's hold has landed, the loaded row is held again at the
+    // point that hold left it, so the row below stays where it stood.
     expect(await page.evaluate(() => window.__recheck?.())).toBe(true);
     await nextFrames(page, 10);
     expect(
@@ -1640,14 +1644,37 @@ test.describe("a candidate whose row is replaced", () => {
     ).toBeLessThanOrEqual(POSITION_TOLERANCE);
     expect((await heldSince(page, start)).at(-1)).toMatchObject({
       generation: 1,
-      candidate: 1,
-      key: "g0-41",
+      candidate: 0,
+      key: "g0-40",
     });
 
     const rekeyStart = await logLength(page);
     await page.evaluate(() => window.__reindex?.());
-    await waitForHeld(page, rekeyStart, (held) => held.candidate === 1);
-    expect((await heldSince(page, rekeyStart)).at(-1)?.key).toBe("g1-41");
+    await waitForHeld(page, rekeyStart, (held) => held.candidate === 0);
+    expect((await heldSince(page, rekeyStart)).at(-1)?.key).toBe("g1-40");
+  });
+
+  test("a placeholder replaced by a shorter row is held through a later width change where the load left it", async ({
+    page,
+  }) => {
+    await parkInPlaceholder(page, 800);
+    await captureBoth(page);
+    const start = await logLength(page);
+    await load(page);
+    await waitForHeld(page, start, (held) => held.candidate === 1);
+    await nextFrames(page, 10);
+    const loaded = await rowTop(page, "c40");
+    const widthStart = await logLength(page);
+    await page.evaluate(() => window.__setPaneWidth?.(400));
+    await waitForHeld(page, widthStart, () => true);
+    await nextFrames(page, 10);
+    expect(Math.abs((await rowTop(page, "c40")) - loaded)).toBeLessThanOrEqual(
+      POSITION_TOLERANCE,
+    );
+    expect((await heldSince(page, widthStart)).at(-1)).toMatchObject({
+      candidate: 0,
+      key: "g0-40",
+    });
   });
 
   test("with no anchor the list's own anchoring leaves the row below where it stood", async ({

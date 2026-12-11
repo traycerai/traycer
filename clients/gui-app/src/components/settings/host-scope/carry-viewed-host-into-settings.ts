@@ -1,3 +1,4 @@
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 
 /**
@@ -23,6 +24,7 @@ import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope
 export function carryViewedHostIntoSettingsScope(
   displayedHostId: string | null,
 ): void {
-  if (displayedHostId === null) return;
+  // Traycer cloud is no computer: a surface it serves carries none.
+  if (displayedHostId === null || displayedHostId === POOL_HOST_ID) return;
   useSettingsHostScopeStore.getState().requestHost(displayedHostId);
 }

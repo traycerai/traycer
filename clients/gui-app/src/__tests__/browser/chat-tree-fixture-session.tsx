@@ -27,7 +27,7 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
-  openStoreForTest,
+  openStoreForTestAtHost,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
@@ -47,6 +47,19 @@ export function openFixtureSession(input: {
   readonly meta: SnapshotMetaEpic;
   readonly seedDoc: Uint8Array;
 }): OpenedStoreForTest {
+  return openFixtureSessionAtHost(input, "test-host");
+}
+
+/** The same fixture session, pinned to a concrete serving-host identity. */
+export function openFixtureSessionAtHost(
+  input: {
+    readonly epicId: string;
+    readonly userId: string | null;
+    readonly meta: SnapshotMetaEpic;
+    readonly seedDoc: Uint8Array;
+  },
+  hostId: string,
+): OpenedStoreForTest {
   const captured: { value: EpicStreamCallbacks | null } = { value: null };
   const factory: EpicStreamClientFactory = (_id, callbacks) => {
     captured.value = callbacks;
@@ -59,12 +72,15 @@ export function openFixtureSession(input: {
       close: () => undefined,
     };
   };
-  const handle = openStoreForTest({
-    epicId: input.epicId,
-    userId: input.userId,
-    factories: { streamClientFactory: factory, laneSelection: null },
-    writeCommand: null,
-  });
+  const handle = openStoreForTestAtHost(
+    {
+      epicId: input.epicId,
+      userId: input.userId,
+      factories: { streamClientFactory: factory, laneSelection: null },
+      writeCommand: null,
+    },
+    hostId,
+  );
   if (captured.value === null) throw new Error("factory not invoked");
   captured.value.onSnapshot(input.meta, input.seedDoc);
   getOpenEpicRegistry().acquire(input.epicId, () => handle);

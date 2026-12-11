@@ -14,6 +14,7 @@ test.use({ viewport: { width: 1400, height: 900 }, actionTimeout: 10_000 });
 
 interface PlayProbe {
   readonly ready: boolean;
+  readonly addPointThread: () => void;
   readonly serve: (url: string) => Promise<{
     readonly status: number;
     readonly mediaType: string;
@@ -193,6 +194,139 @@ test.describe("fullscreen steps through the reading order", () => {
       "data-canvas-fullscreen",
       "true",
     );
+
+    // The board just stepped away from is hidden, and the keyboard must not
+    // stay with it: with no click in between, a second press has to step
+    // again instead of going to A's hidden frame.
+    await page.keyboard.press("ArrowLeft");
+    await expect(fullscreenBoardChoice(page)).toHaveText("A");
+  });
+});
+
+/**
+ * Click a control in board A by the coordinates its scaled frame shows, until
+ * that click focuses the control. Playwright's own click maps a control's
+ * frame-local box straight onto the page, but the fullscreen frame is scaled,
+ * so it lands on the wrong point; the scale is the frame's drawn width over
+ * the board's own viewport width. Entering fullscreen is a parent frame like
+ * a step (see `clickWhenBoardOwnsPoint`): a click routed from the compositor
+ * frame before it misses the control, and the one that focuses it is the
+ * press under test.
+ */
+async function clickControlInScaledBoard(
+  page: Page,
+  testId: string,
+): Promise<void> {
+  const frame = page.locator('iframe[title="A"]');
+  const target = board(page, "A").locator(`[data-tid="${testId}"]`);
+  await expect
+    .poll(
+      async () => {
+        const frameBox = await frame.boundingBox();
+        if (frameBox === null) return "no-box";
+        const control = await target.evaluate((element) => {
+          const rect = element.getBoundingClientRect();
+          return {
+            x: rect.x + rect.width / 2,
+            y: rect.y + rect.height / 2,
+            viewportWidth: innerWidth,
+          };
+        });
+        const scale = frameBox.width / control.viewportWidth;
+        await page.mouse.click(
+          frameBox.x + control.x * scale,
+          frameBox.y + control.y * scale,
+        );
+        try {
+          await expect(target).toBeFocused({ timeout: BOARD_HIT_WAIT_MS });
+        } catch {
+          // The click missed the control. The compositor has not caught up.
+          return "missed";
+        }
+        return "focused";
+      },
+      {
+        message: `no click was delivered to board A's "${testId}" control`,
+      },
+    )
+    .toBe("focused");
+}
+
+test.describe("Escape and arrows around a board's own controls", () => {
+  async function playAFullscreen(page: Page): Promise<void> {
+    await open(page);
+    await page.getByRole("button", { name: "Play A fullscreen" }).click();
+    await expect(fullscreenBoardChoice(page)).toHaveText("A");
+    await expect(canvasSurface(page)).toHaveAttribute(
+      "data-canvas-fullscreen",
+      "true",
+    );
+  }
+
+  const field = (page: Page) => board(page, "A").locator('[data-tid="field"]');
+  const checkbox = (page: Page) =>
+    board(page, "A").locator('[data-tid="check"]');
+
+  test("an arrow in a text field moves its caret and leaves the board", async ({
+    page,
+  }) => {
+    await playAFullscreen(page);
+    await clickControlInScaledBoard(page, "field");
+    await page.keyboard.type("hello");
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("ArrowLeft");
+
+    // Typing at the caret proves where it stopped, which a selection read
+    // would only restate.
+    await page.keyboard.type("X");
+    await expect(field(page)).toHaveValue("helXlo");
+    await expect(fullscreenBoardChoice(page)).toHaveText("A");
+  });
+
+  // Escape out of a field must not throw the person out of fullscreen: the
+  // first press only releases the keyboard, so the next arrow steps and the
+  // next Escape leaves.
+  test("Escape in a text field releases it, then an arrow steps and Escape leaves", async ({
+    page,
+  }) => {
+    await playAFullscreen(page);
+    await clickControlInScaledBoard(page, "field");
+    await page.keyboard.type("hello");
+    await page.keyboard.press("Escape");
+
+    await expect(field(page)).not.toBeFocused();
+    await expect(fullscreenBoardChoice(page)).toHaveText("A");
+    await expect(canvasSurface(page)).toHaveAttribute(
+      "data-canvas-fullscreen",
+      "true",
+    );
+
+    await page.keyboard.press("ArrowRight");
+    await expect(fullscreenBoardChoice(page)).toHaveText("B");
+
+    await page.keyboard.press("Escape");
+    await expect(canvasSurface(page)).not.toHaveAttribute(
+      "data-canvas-fullscreen",
+      "true",
+    );
+  });
+
+  test("Escape with no control focused leaves fullscreen", async ({ page }) => {
+    await playAFullscreen(page);
+    await clickWhenBoardOwnsPoint(page, "A");
+    await page.keyboard.press("Escape");
+    await expect(canvasSurface(page)).not.toHaveAttribute(
+      "data-canvas-fullscreen",
+      "true",
+    );
+  });
+
+  test("a clicked checkbox does not hold the arrows", async ({ page }) => {
+    await playAFullscreen(page);
+    await clickControlInScaledBoard(page, "check");
+    await expect(checkbox(page)).toBeFocused();
+    await page.keyboard.press("ArrowRight");
+    await expect(fullscreenBoardChoice(page)).toHaveText("B");
   });
 });
 
@@ -334,9 +468,9 @@ async function expectAnchoredZoom(
   } finally {
     await page.keyboard.up("Control");
   }
-  await nextFrames(page, 2);
-
+  // The readout follows the gesture, so it marks the gesture's start; the settle is React Flow having the zoom.
   await expect(zoomReadout).not.toHaveText(before ?? "");
+  await waitForSettle(page);
   const after1 = readViewportTransform(await viewportTransform(page));
   expect(after1.scale).not.toBeCloseTo(before1.scale, 3);
   const flowPointAfter = {
@@ -401,7 +535,7 @@ test.describe("the stage around a zoom gesture", () => {
     // gesture's redraw land between the wheel and the read on a loaded runner.
     const held = await page.evaluate(async () => {
       const flow = document.querySelector('[aria-label="Canvas workspace"]');
-      const grid = document.querySelector('[data-testid="rf__background"]');
+      const grid = document.querySelector('[data-testid="canvas-dot-grid"]');
       if (flow === null || grid === null)
         throw new Error("the canvas is not mounted");
       const box = (element: Element) => {
@@ -464,6 +598,7 @@ test.describe("the stage around a zoom gesture", () => {
       await page.keyboard.up("Control");
     }
     await expect(zoomReadout).not.toHaveText(zoomBefore ?? "");
+    await waitForSettle(page);
     await nextFrames(page, 2);
     const boardA = page.locator('iframe[title="A"]');
     const boardB = page.locator('iframe[title="B"]');
@@ -487,6 +622,212 @@ test.describe("the stage around a zoom gesture", () => {
 
     expect(await boardA.boundingBox()).toEqual(before);
   });
+});
+
+interface StageSample {
+  /** The pane still carries the gesture's stretch. */
+  readonly held: boolean;
+  /** What the reader sees: the pane's stretch over React Flow's own zoom. */
+  readonly seenZoom: number;
+  readonly headerHeight: number;
+  /** The header's width as a fraction of its board's width on screen. */
+  readonly headerWidthOverBoard: number;
+  /** The dot pattern's scale: the on-screen gap between dots over 20. */
+  readonly dotScale: number;
+  readonly readout: string | null;
+  /** The canvas-point pin and board A's corner, as the reader sees them. */
+  readonly pin: {
+    width: number;
+    height: number;
+    right: number;
+    top: number;
+    shown: boolean;
+  } | null;
+  readonly boardA: { x: number; y: number };
+}
+interface SampleWindow extends Window {
+  __sampleStage?: () => StageSample;
+}
+
+/** Puts the sampler in the page, so a read lands in the same task as the
+ *  gesture it measures. A read from the test process would race the commit. */
+async function installStageSampler(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const samplePin = (): StageSample["pin"] => {
+      const element = document.querySelector(
+        '[data-slot="canvas-point-pins"] [data-comment-pin]',
+      );
+      if (element === null) return null;
+      const box = element.getBoundingClientRect();
+      return {
+        width: box.width,
+        height: box.height,
+        right: box.right,
+        top: box.top,
+        // A pin cut off by a clip is not what the reader hit-tests as the pin.
+        shown: element.contains(
+          document.elementFromPoint(
+            box.x + box.width / 2,
+            box.y + box.height / 2,
+          ),
+        ),
+      };
+    };
+    (window as SampleWindow).__sampleStage = () => {
+      const pane = document.querySelector<HTMLElement>(".react-flow__pane");
+      const drawn = document.querySelector<HTMLElement>(
+        ".react-flow__viewport",
+      );
+      const header = document.querySelector("[data-canvas-board-handle]");
+      const board = header
+        ?.closest(".react-flow__node")
+        ?.querySelector("iframe");
+      const pattern = document.querySelector(
+        '[data-testid="canvas-dot-grid"] pattern',
+      );
+      const readout = document.querySelector('button[aria-label$=", zoom"]');
+      if (
+        pane === null ||
+        drawn === null ||
+        !header ||
+        !board ||
+        pattern === null
+      )
+        throw new Error("the canvas is not mounted");
+      const dotScale = /scale\(([^)]+)\)/.exec(
+        pattern.getAttribute("patternTransform") ?? "",
+      );
+      const headerBox = header.getBoundingClientRect();
+      const boardA = document
+        .querySelector('iframe[title="A"]')
+        ?.getBoundingClientRect();
+      if (boardA === undefined) throw new Error("board A is not mounted");
+      return {
+        pin: samplePin(),
+        boardA: { x: boardA.x, y: boardA.y },
+        held: pane.style.transform.includes("scale("),
+        seenZoom:
+          new DOMMatrix(pane.style.transform).a *
+          new DOMMatrix(drawn.style.transform).a,
+        headerHeight: headerBox.height,
+        headerWidthOverBoard:
+          headerBox.width / board.getBoundingClientRect().width,
+        dotScale: Number.parseFloat(dotScale?.[1] ?? "NaN"),
+        readout: readout?.getAttribute("aria-label") ?? null,
+      };
+    };
+  });
+}
+
+function sampleStage(page: Page): Promise<StageSample> {
+  return page.evaluate(() => {
+    const sample = (window as SampleWindow).__sampleStage;
+    if (sample === undefined) throw new Error("the sampler is not installed");
+    return sample();
+  });
+}
+
+/** Wheel events from the page, one per frame, then a sample while still held. */
+function sampleDuringWheelZoom(
+  page: Page,
+  deltaY: number,
+): Promise<StageSample> {
+  return page.evaluate(async (wheelDelta) => {
+    const sample = (window as SampleWindow).__sampleStage;
+    const flow = document.querySelector('[aria-label="Canvas workspace"]');
+    if (sample === undefined || flow === null)
+      throw new Error("the canvas is not mounted");
+    const flowBox = flow.getBoundingClientRect();
+    for (let frame = 0; frame < 4; frame += 1) {
+      flow.dispatchEvent(
+        new WheelEvent("wheel", {
+          deltaY: wheelDelta,
+          ctrlKey: true,
+          clientX: flowBox.x + 300,
+          clientY: flowBox.y + 200,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
+    return sample();
+  }, deltaY);
+}
+
+/** React Flow has the zoom once the pane no longer carries the stretch. */
+async function waitForSettle(page: Page): Promise<void> {
+  await page.waitForFunction(
+    () =>
+      document.querySelector<HTMLElement>(".react-flow__pane")?.style
+        .transform === "",
+  );
+}
+
+/** What the header, the dots and the readout show for a zoom the reader sees:
+ *  the same as at rest, whether or not the boards have been redrawn yet. */
+function expectSeenZoomShown(mid: StageSample, settled: StageSample): void {
+  expect(mid.held).toBe(true);
+  expect(settled.held).toBe(false);
+  // The gesture really moved the seen zoom, and the settle lands on it.
+  expect(mid.seenZoom).not.toBeCloseTo(0.6, 2);
+  expect(settled.seenZoom).toBeCloseTo(mid.seenZoom, 3);
+  // 36px at rest, shrinking with the zoom only under its 100-canvas-px cap.
+  expect(mid.headerHeight).toBeCloseTo(Math.min(36, 100 * mid.seenZoom), 1);
+  // No snap at the settle.
+  expect(mid.headerHeight).toBeCloseTo(settled.headerHeight, 1);
+  expect(mid.headerWidthOverBoard).toBeCloseTo(settled.headerWidthOverBoard, 2);
+  expect(mid.dotScale).toBeCloseTo(mid.seenZoom, 3);
+  expect(mid.readout).toBe(`${Math.round(mid.seenZoom * 100)}%, zoom`);
+}
+
+test.describe("what a zoom gesture keeps and moves while the boards are a stretched picture", () => {
+  test("a canvas-point pin at the stage edge keeps its size and its anchor through a zoom-out", async ({
+    page,
+  }) => {
+    await open(page);
+    await page.evaluate(() =>
+      (window as ProbeWindow).__playProbe?.addPointThread(),
+    );
+    await commentsToggle(page).click();
+    await installStageSampler(page);
+    const atRest = await sampleStage(page);
+    const mid = await sampleDuringWheelZoom(page, 120);
+    expect(mid.held).toBe(true);
+    if (atRest.pin === null || mid.pin === null)
+      throw new Error("the canvas-point pin is not shown");
+    // The point the fixture pins its thread to, in canvas units (`THREAD_POINT`).
+    const anchorOf = (sample: StageSample) => ({
+      x: sample.boardA.x + 2200 * sample.seenZoom,
+      y: sample.boardA.y + 1270 * sample.seenZoom,
+    });
+    // Its top-right corner is on the point, at rest and mid-gesture alike.
+    expect(atRest.pin.right).toBeCloseTo(anchorOf(atRest).x, 0);
+    expect(atRest.pin.top).toBeCloseTo(anchorOf(atRest).y, 0);
+    expect(mid.pin.right).toBeCloseTo(anchorOf(mid).x, 0);
+    expect(mid.pin.top).toBeCloseTo(anchorOf(mid).y, 0);
+    // The zoom took the pin's point a long way from where it was.
+    expect(anchorOf(mid).x).toBeLessThan(anchorOf(atRest).x - 200);
+    // At the stage's edge, inside the shrinking layer: a clip there would cut it off.
+    expect(mid.pin.shown).toBe(true);
+    expect(mid.pin.width).toBeCloseTo(atRest.pin.width, 1);
+    expect(mid.pin.height).toBeCloseTo(atRest.pin.height, 1);
+  });
+
+  for (const [direction, deltaY] of [
+    ["out", 120],
+    ["in", -120],
+  ] as const) {
+    test(`a ctrl-wheel zoom ${direction} keeps the header's size and moves the dots and the readout`, async ({
+      page,
+    }) => {
+      await open(page);
+      await installStageSampler(page);
+      const mid = await sampleDuringWheelZoom(page, deltaY);
+      await waitForSettle(page);
+      expectSeenZoomShown(mid, await sampleStage(page));
+    });
+  }
 });
 
 test.describe("a two-finger pinch on the canvas", () => {
@@ -572,6 +913,59 @@ test.describe("a two-finger pinch on the canvas", () => {
     const grewBy = (await viewportScale()) / scaleBefore;
     expect(grewBy).toBeGreaterThan((endHalfGap / startHalfGap) * 0.9);
     expect(grewBy).toBeLessThan((endHalfGap / startHalfGap) * 1.1);
+  });
+
+  test("a pinch keeps the header's size and moves the dots and the readout while the fingers are down", async ({
+    page,
+  }) => {
+    await open(page);
+    await installStageSampler(page);
+    // The page samples each time the readout changes, which is after the
+    // zoom has reached the pane: a read from here would race the quiet that
+    // ends the gesture.
+    const samples = await page.evaluateHandle(() => {
+      const sample = (window as SampleWindow).__sampleStage;
+      const readout = document.querySelector('button[aria-label$=", zoom"]');
+      if (sample === undefined || readout === null)
+        throw new Error("the canvas is not mounted");
+      const taken: StageSample[] = [];
+      new MutationObserver(() => taken.push(sample())).observe(readout, {
+        attributes: true,
+        attributeFilter: ["aria-label"],
+      });
+      return taken;
+    });
+    const paneBox = await page
+      .getByRole("application", { name: "Canvas workspace" })
+      .boundingBox();
+    if (paneBox === null) throw new Error("the canvas pane has no box");
+    const centre = { x: paneBox.x + 240, y: paneBox.y + paneBox.height - 60 };
+    const touches = (halfGap: number) => [
+      { x: centre.x - halfGap, y: centre.y, id: 1 },
+      { x: centre.x + halfGap, y: centre.y, id: 2 },
+    ];
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: touches(100),
+    });
+    // Fingers closing: a zoom-out, far enough to pass the header's cap.
+    for (let step = 1; step <= 8; step += 1) {
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: touches(100 - step * 8),
+      });
+      await nextFrames(page, 1);
+    }
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+    });
+    await waitForSettle(page);
+    const mid = (await samples.jsonValue()).findLast((sample) => sample.held);
+    if (mid === undefined)
+      throw new Error("no readout change was seen while the pinch was held");
+    expectSeenZoomShown(mid, await sampleStage(page));
   });
 
   // React Flow measures each finger against its own box, so a pinch that

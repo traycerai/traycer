@@ -10,6 +10,8 @@ import { cn } from "@/lib/utils";
 //     `<InputGroup>`, a find bar's own chrome), so the input contributes the
 //     caret and nothing visual. It is the exact class set `input-group-input`
 //     and the two find bars were repeating.
+//   - `variant="inset"` — the field sits inside a bot bubble (an agent's
+//     request), and takes the corner concentric with the bubble's.
 //   - `size` — this app's fields come in one HEIGHT and three type steps. The
 //     base is `text-ui md:text-ui-sm`, which is the 16px-on-mobile rule that
 //     stops iOS zooming a focused field; `sm` opts out of it deliberately
@@ -24,6 +26,7 @@ const inputVariants = cva(
       variant: {
         default: "",
         bare: "rounded-none border-0 bg-transparent ring-0 focus-visible:ring-0 disabled:bg-transparent aria-invalid:ring-0 dark:bg-transparent dark:disabled:bg-transparent",
+        inset: "rounded-sm",
       },
       size: {
         default: "h-8 px-2.5 py-1 text-ui md:text-ui-sm",

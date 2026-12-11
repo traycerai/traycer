@@ -177,6 +177,7 @@ function openSessionWithGrants(
     showsNobodySignedIn: false,
     attachBaseUrl: "wss://relay.test/attach",
     hostStaticPublicKey: relay.hostStaticPublicKey,
+    hostStaticPqPublicKey: null,
     grantProvider,
     hostToken: () => HOST_TOKEN,
     releasedSignOn,

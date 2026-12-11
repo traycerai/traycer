@@ -27,15 +27,7 @@ export const PERMISSIONS = defineSettingsSection("permissions", {
       "The mode a new conversation starts in, and what each mode runs without asking.",
     breadcrumb: "Permissions",
     availableWhen: alwaysAvailable,
-    keywords: [
-      "modes",
-      "supervised",
-      "auto-accept edits",
-      "accept edits",
-      "auto",
-      "full access",
-      "runs without asking",
-    ],
+    keywords: ["modes", "auto", "full access", "runs without asking"],
   },
   judgeTab: {
     kind: "group",
@@ -115,9 +107,7 @@ export const PERMISSIONS = defineSettingsSection("permissions", {
       "approve",
       "auto mode",
       "plan mode",
-      "accept edits",
       "full access",
-      "supervised",
     ],
   },
   modeCards: {

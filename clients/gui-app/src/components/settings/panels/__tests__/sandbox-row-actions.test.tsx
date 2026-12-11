@@ -50,6 +50,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { terminalFocusOwnsInstance } from "@/lib/terminals/terminal-focus-registry";
+import { clearSandboxFailedRowRetryStorage } from "@/stores/sandboxes/__tests__/sandbox-failed-row-retry-storage";
 import {
   created,
   deferredCreateHarness,
@@ -99,6 +100,7 @@ vi.mock("@/hooks/host/use-host-directory-entry", () => ({
 }));
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "host-composer",
+  useDerivedEffectiveHostId: () => "host-composer",
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async () => ({
   ...(await vi.importActual<
@@ -206,6 +208,7 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
 }));
 
 beforeEach(() => {
+  clearSandboxFailedRowRetryStorage();
   resetNegotiatedManifests();
   recordNegotiatedHostMethods("host-automations", ["terminal.plain.create"]);
   automation.openSandboxAutomation.mockReset();
@@ -282,7 +285,10 @@ beforeEach(() => {
   useSurfaceHostSelectionStore.setState({ selections: {} });
   useLandingPanelStore.getState().resetForTests();
   useSandboxDetailsStore.setState({ sandboxId: null });
-  useSandboxFailedRowRetryStore.setState({ byAccountAndRow: {} });
+  useSandboxFailedRowRetryStore.setState({
+    byAccountAndRow: {},
+    fallbackAttempts: {},
+  });
 });
 
 afterEach(() => {
@@ -294,7 +300,11 @@ afterEach(() => {
   resetNegotiatedManifests();
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   useSandboxDetailsStore.setState({ sandboxId: null });
-  useSandboxFailedRowRetryStore.setState({ byAccountAndRow: {} });
+  useSandboxFailedRowRetryStore.setState({
+    byAccountAndRow: {},
+    fallbackAttempts: {},
+  });
+  clearSandboxFailedRowRetryStorage();
 });
 
 function TerminalPaneHarness() {
@@ -696,7 +706,7 @@ describe("<SandboxRowActions />", () => {
     },
   );
 
-  it("keeps Retry's key until the server refuses it before creating, or accepts it", async () => {
+  it("reuses the Retry key after a live row is accepted", async () => {
     const answers: Array<{
       readonly onSuccess: () => void;
       readonly onError: (error: Error) => void;
@@ -737,10 +747,13 @@ describe("<SandboxRowActions />", () => {
         readonly onError: (error: Error) => void;
       };
     }> => {
+      const expectedCallCount = createMutateAsync.mock.calls.length + 1;
       await userEvent.click(screen.getByRole("button", { name: "Retry" }));
-      const call = createMutateAsync.mock.calls.at(-1);
+      await waitFor(() =>
+        expect(createMutateAsync).toHaveBeenCalledTimes(expectedCallCount),
+      );
+      const call = createMutateAsync.mock.calls[expectedCallCount - 1];
       const answer = answers.at(-1);
-      if (call === undefined) throw new Error("expected a create");
       if (answer === undefined) throw new Error("expected a pending create");
       return { key: call[0].request.clientRequestId, answer };
     };
@@ -759,7 +772,7 @@ describe("<SandboxRowActions />", () => {
         useSandboxFailedRowRetryStore.getState().byAccountAndRow[
           `u1:${summary.id}`
         ],
-      ).toEqual({ key: first.key, inFlight: false }),
+      ).toBeUndefined(),
     );
     const second = await press();
     expect(second.key).toBe(first.key);
@@ -797,7 +810,7 @@ describe("<SandboxRowActions />", () => {
       ).toBeUndefined(),
     );
     const fourth = await press();
-    expect(fourth.key).not.toBe(third.key);
+    expect(fourth.key).toBe(third.key);
   });
 
   describe("an Automations row", () => {

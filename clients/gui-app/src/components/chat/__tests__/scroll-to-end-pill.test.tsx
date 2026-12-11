@@ -45,17 +45,17 @@ describe("ScrollToEndPill", () => {
     expect(screen.getByText("Noodling…")).toBeTruthy();
   });
 
-  it("renders 'New Reply' after streaming completes", () => {
+  it("renders 'New reply' after streaming completes", () => {
     renderPill({ kind: "new-reply" });
 
-    expect(screen.getByText("New Reply")).toBeTruthy();
+    expect(screen.getByText("New reply")).toBeTruthy();
     expect(screen.queryByTestId("scroll-to-end-pill-spinner")).toBeNull();
   });
 
-  it("renders 'Jump to Latest' in the plain state", () => {
+  it("renders 'Jump to latest' in the plain state", () => {
     renderPill({ kind: "plain" });
 
-    expect(screen.getByText("Jump to Latest")).toBeTruthy();
+    expect(screen.getByText("Jump to latest")).toBeTruthy();
   });
 
   it("sizes the pill from its label and adds restrained press feedback", () => {

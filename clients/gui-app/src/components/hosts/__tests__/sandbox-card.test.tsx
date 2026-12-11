@@ -69,8 +69,6 @@ const mocks = vi.hoisted(() => ({
   catalogue: null as SandboxCatalogue | null,
   costs: null as UserSandboxCost | null,
   warning: { kind: "none" } as SandboxRunwayWarning,
-  /** `IRunnerHost.sandboxControlUnavailableReason`; `null` reaches the control plane. */
-  unavailableReason: null as string | null,
   /** What `useSandboxEgressEvents` returns; the hook spy records its argument. */
   egressEvents: [] as readonly SandboxEgressEvent[],
   useEgressEvents: vi.fn<(hostId: string | null) => void>(),
@@ -112,9 +110,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 }));
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({ refreshHostFleet: vi.fn() }),
-  useRunnerHostOrNull: () => ({
-    sandboxControlUnavailableReason: mocks.unavailableReason,
-  }),
+  useRunnerHostOrNull: () => ({}),
 }));
 vi.mock("@/lib/host/fleet-refresh", () => ({ requestFleetRefresh: vi.fn() }));
 // The destroy dialog reads the host's running-session count; this suite has no
@@ -349,7 +345,6 @@ beforeEach(() => {
   mocks.catalogue = null;
   mocks.costs = null;
   mocks.warning = { kind: "none" };
-  mocks.unavailableReason = null;
   mocks.egressEvents = [];
   mocks.supportsMethod = false;
   mocks.repairPending = false;
@@ -1198,21 +1193,6 @@ describe("without a summary", () => {
         reads + 1,
       );
     });
-  });
-
-  it("says why instead of loading when the build cannot reach the control plane, and never reads the list", async () => {
-    mocks.unavailableReason =
-      "Sandboxes aren't available in the staging build.";
-    renderWithoutSummary("suspended");
-
-    const line = await screen.findByTestId("sandbox-card-details-unavailable");
-    expect(line.textContent).toBe(
-      "Sandboxes aren't available in the staging build.",
-    );
-    expect(screen.queryByText("Loading this sandbox's details…")).toBeNull();
-    expect(screen.queryByTestId("sandbox-card-details-reload")).toBeNull();
-    expect(screen.queryByTestId("sandbox-card-details-failed")).toBeNull();
-    expect(mocks.binding?.auth.listSandboxes).not.toHaveBeenCalled();
   });
 
   it("says a destroyed sandbox was destroyed once the list answered without it", async () => {

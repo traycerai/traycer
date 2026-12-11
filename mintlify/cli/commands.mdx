@@ -341,7 +341,7 @@ Exit code 0 means the Task and its first agent exist and the host accepted the m
 | `--workspace <path>` | Absolute path of a folder on the computer or sandbox running the Task. Repeatable. Without it, the first agent has no folder. |
 | `--repo <owner/repo>` | A repository the Task is about. Repeatable. |
 | `--reasoning-effort <effort>` | Reasoning effort, for models that support it. |
-| `--permission-mode <mode>` | `supervised`, `auto_accept_edits`, `auto`, or `full_access`. The default is `full_access`. With `supervised`, the first turn waits for an approval nobody may be there to give. |
+| `--permission-mode <mode>` | `auto` or `full_access`. The default is `full_access`. With `auto`, a command the judge sends to you waits for an approval nobody may be there to give. |
 | `--profile <profile>` | Account: `ambient` for the coding agent's own CLI sign-in (the default), or a profile id from `traycer profile list`. |
 | `--idempotency-key <key>` | Start at most one Task for this key within 24 hours. A rerun with the same key and options prints the first run's ids with `alreadyCreated: true`; the same key with different options is refused. Build the key from the schedule slot, such as `nightly-$(date +%F)`. |
 
@@ -395,7 +395,7 @@ The new agent's parent is the calling agent. Settings you leave out are inherite
 | `--cwd <path>` | Absolute path of the working directory, such as a path from `traycer worktree create`. |
 | `--workspace-path <path>` | Another existing folder the agent can use. Repeatable. |
 | `--workspace-entry <source>=<run>` | Exact binding of a workspace to the worktree the agent runs in. A path on its own binds that folder as is. Repeatable. |
-| `--permission-mode <mode>` | `supervised`, `auto_accept_edits`, `auto`, or `full_access`. The default is `full_access`. |
+| `--permission-mode <mode>` | `auto` or `full_access`. The default is `full_access`. |
 
 `auto` is [Auto mode](/panels/agents#auto-mode), which is experimental: a judge approves routine commands and sends risky ones to you. Not every coding agent supports every mode; see [Agents & Models](/agents-and-models/coding-agents).
 

@@ -7,6 +7,11 @@ import {
   toolUseIdFromInterviewBlockId,
 } from "@traycer/protocol/host/agent/gui/interview-tools";
 import { filePathFromInputDetail } from "@/lib/segment-summary";
+import {
+  deniedCommandAttemptIds,
+  isRepeatWaitingOnRequest,
+  type CommandAttemptEntry,
+} from "@/lib/chat/denied-command-attempts";
 import type {
   ApprovalSegment,
   CommandSegment,
@@ -23,6 +28,7 @@ import {
 import {
   activityLabelLine,
   activityToolKind,
+  bareToolName,
   commandActivityLabel,
   normalizedToolName,
   toolCallActivityLabel,
@@ -165,6 +171,11 @@ function buildChatActivityTimelineImpl(
   hideReasoning: boolean,
 ): ReadonlyArray<ChatActivityTimelineItem> {
   const matchedQuestionToolIds = buildMatchedQuestionToolIds(segments);
+  // A call that never ran is no work, its request open or not: its denial
+  // already shows, as a card or as the run's "denied" row.
+  const deniedAttempts = deniedCommandAttemptIds(
+    segments.map(commandAttemptEntryOf),
+  );
   const hasQuestionInterview = segments.some(
     (segment) =>
       segment.kind === "interview" &&
@@ -211,6 +222,9 @@ function buildChatActivityTimelineImpl(
   };
 
   for (const segment of segments) {
+    if (deniedAttempts.has(segment.id) || isRepeatWaitingOnRequest(segment)) {
+      continue;
+    }
     if (shouldSuppressInlineSegment(segment)) {
       flushRun();
       continue;
@@ -446,7 +460,10 @@ function subagentActivityLabel(segment: SubagentSegment): string {
 }
 
 function approvalActivityLabel(segment: ApprovalSegment): string {
-  const label = segment.toolName ?? segment.description ?? "request";
+  const label =
+    (segment.toolName === null ? null : bareToolName(segment.toolName)) ??
+    segment.description ??
+    "request";
   if (segment.decision === null) return `Requested ${activityLabelLine(label)}`;
   return segment.decision.approved
     ? `Approved ${activityLabelLine(label)}`
@@ -475,6 +492,8 @@ function shouldPromoteToolSegment(
   // A feedback draft waits on the reader: its card stands on its own.
   if (segment.feedbackDraft !== null) return true;
   if (segment.sandboxSetupProposal !== undefined) return true;
+  // So does a question the agent raised.
+  if (segment.request !== undefined) return true;
   // A sandbox outlives the turn that created it: its card is where its state
   // is read for the rest of its life, so it never folds into "Used N tools".
   if (segment.sandbox !== undefined) return true;
@@ -597,17 +616,33 @@ function isActivitySegment(
   if (
     segment.kind === "tool" ||
     segment.kind === "command" ||
-    segment.kind === "file_change" ||
     segment.kind === "subagent"
   ) {
     return true;
   }
-  if (segment.kind === "approval") return segment.decision !== null;
+  // A permission request stands on its own card, like a question.
+  if (segment.kind === "file_change") return segment.request === undefined;
+  if (segment.kind === "approval") {
+    return segment.decision !== null && segment.request === undefined;
+  }
   // Unconditional, streaming included - see `ActivityGroupDetailSegment`. A
   // reasoning block must occupy the same container from its first token to the
   // end of the turn.
   if (segment.kind === "reasoning") return true;
   return false;
+}
+
+function commandAttemptEntryOf(segment: MessageSegment): CommandAttemptEntry {
+  const { id } = segment;
+  if (segment.kind === "approval" && segment.decision?.approved === false) {
+    const { toolName, inputSummary } = segment;
+    return { id, kind: "deniedApproval", toolName, inputSummary };
+  }
+  if (segment.kind === "tool" && segment.status === "errored") {
+    const { toolName, inputSummary } = segment;
+    return { id, kind: "failedCall", toolName, inputSummary };
+  }
+  return { id, kind: "other", toolName: null, inputSummary: null };
 }
 
 function isStreamingActivitySegment(
@@ -622,7 +657,11 @@ function shouldSuppressInlineSegment(segment: MessageSegment): boolean {
   if (segment.kind === "interview" && segment.status === "streaming") {
     return true;
   }
-  return segment.kind === "approval" && segment.decision === null;
+  return (
+    segment.kind === "approval" &&
+    segment.decision === null &&
+    segment.request === undefined
+  );
 }
 
 function buildMatchedQuestionToolIds(
