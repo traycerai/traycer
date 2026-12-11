@@ -12,6 +12,7 @@ import {
 import { createEnvironmentCloud } from "./environment-cloud-test-support";
 
 const ENVIRONMENT_ID = "team-a";
+const MCP_SERVER_ID = "550e8400-e29b-41d4-a716-446655440000";
 const install = {
   id: "github:installation:opaque-7f4c",
   environmentId: ENVIRONMENT_ID,
@@ -53,14 +54,17 @@ describe("listConfigurationConnectorInstalls", () => {
       status: "awaiting_approval",
       statusReason: "approval pending",
     } as const;
-    const { cloud, requests } = cloudReturning({ installs: [install] });
+    const { cloud, requests } = cloudReturning({
+      futurePage: true,
+      installs: [{ ...install, futureInstallFact: true }],
+    });
 
     const answer = await listConfigurationConnectorInstalls(
       cloud,
       ENVIRONMENT_ID,
     );
 
-    expect(answer.installs).toEqual([install]);
+    expect(answer).toEqual({ installs: [install] });
     expect(requests).toHaveLength(1);
     expect(requests[0]?.method).toBe("GET");
     expect(new URL(requests[0]?.url ?? "https://invalid").pathname).toBe(
@@ -102,7 +106,13 @@ describe("listConfigurationConnectorInstalls", () => {
 describe("listConfigurationConnectorProviders", () => {
   it("requests the environment-scoped provider list and preserves server ids", async () => {
     const providers = [{ id: "github" }, { id: "webhook" }];
-    const { cloud, requests } = cloudReturning({ providers });
+    const { cloud, requests } = cloudReturning({
+      futurePage: true,
+      providers: providers.map((provider) => ({
+        ...provider,
+        futureProviderFact: true,
+      })),
+    });
 
     const answer = await listConfigurationConnectorProviders(
       cloud,
@@ -133,8 +143,13 @@ describe("listConfigurationConnectors", () => {
       connectors: [
         {
           catalogueId: "github",
-          tools: { status: "connected", serverId: "mcp-server-1" },
+          tools: {
+            status: "connected",
+            serverId: MCP_SERVER_ID,
+            futureToolsFact: true,
+          },
           events: { status: "connected", installs: [install] },
+          futureConnectorFact: true,
         },
         {
           catalogueId: "linear",
@@ -143,11 +158,41 @@ describe("listConfigurationConnectors", () => {
         },
       ],
     } as const;
-    const { cloud, requests } = cloudReturning(response);
+    const { cloud, requests } = cloudReturning({
+      ...response,
+      futurePage: true,
+      connectors: response.connectors.map((connector) => ({
+        ...connector,
+        events:
+          connector.events === null
+            ? null
+            : {
+                ...connector.events,
+                futureEventsFact: true,
+                installs: connector.events.installs.map((row) => ({
+                  ...row,
+                  futureInstallFact: true,
+                })),
+              },
+      })),
+    });
 
     await expect(
       listConfigurationConnectors(cloud, ENVIRONMENT_ID),
-    ).resolves.toEqual(response);
+    ).resolves.toEqual({
+      connectors: [
+        {
+          catalogueId: "github",
+          tools: { status: "connected", serverId: MCP_SERVER_ID },
+          events: { status: "connected", installs: [install] },
+        },
+        {
+          catalogueId: "linear",
+          tools: { status: "disconnected", serverId: null },
+          events: null,
+        },
+      ],
+    });
 
     expect(requests).toHaveLength(1);
     expect(requests[0]?.method).toBe("GET");
@@ -194,6 +239,24 @@ describe("listConfigurationConnectors", () => {
       catalogueId: "github",
       tools: { status: "connected", serverId: null },
       events: null,
+    },
+    {
+      catalogueId: "github",
+      tools: null,
+      events: { status: "connected", installs: [] },
+    },
+    {
+      catalogueId: "github",
+      tools: null,
+      events: { status: "disconnected", installs: [install] },
+    },
+    {
+      catalogueId: "github",
+      tools: null,
+      events: {
+        status: "connected",
+        installs: [install, { ...install, id: "github:installation:second" }],
+      },
     },
   ])(
     "rejects a combined row that violates the offered-part contract",

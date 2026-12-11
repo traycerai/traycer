@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
   connectorInstallListResponseSchema,
+  connectorInstallListResponseReaderSchema,
+  connectorInstallProvidersResponseSchema,
+  connectorInstallProvidersResponseReaderSchema,
   connectorInstallSummarySchema,
   environmentConnectorsResponseSchema,
+  environmentConnectorsResponseReaderSchema,
 } from "@traycer/protocol/environment/connector-installs";
+
+const MCP_SERVER_ID = "550e8400-e29b-41d4-a716-446655440000";
 
 const install = {
   id: "github:installation:opaque-7f4c",
@@ -72,10 +78,10 @@ describe("credential-free combined environment connector response", () => {
       connectors: [
         {
           catalogueId: "github",
-          tools: { status: "connected", serverId: "mcp-server-1" },
+          tools: { status: "connected", serverId: MCP_SERVER_ID },
           events: {
-            status: "awaiting_approval",
-            installs: [install],
+            status: "connected",
+            installs: [{ ...install, botAddress: null }],
           },
         },
         {
@@ -91,10 +97,10 @@ describe("credential-free combined environment connector response", () => {
     );
   });
 
-  it("requires a nonempty server id for connected tools", () => {
+  it("requires a UUID server id for connected tools", () => {
     const connector = {
       catalogueId: "github",
-      tools: { status: "connected", serverId: "mcp-server-1" },
+      tools: { status: "connected", serverId: MCP_SERVER_ID },
       events: null,
     } as const;
     expect(
@@ -122,13 +128,15 @@ describe("credential-free combined environment connector response", () => {
         ],
       }).success,
     ).toBe(false);
-    expect(
-      environmentConnectorsResponseSchema.safeParse({
-        connectors: [
-          { ...connector, tools: { status: "connected", serverId: "" } },
-        ],
-      }).success,
-    ).toBe(false);
+    for (const serverId of ["mcp-server-1", ""]) {
+      expect(
+        environmentConnectorsResponseSchema.safeParse({
+          connectors: [
+            { ...connector, tools: { status: "connected", serverId } },
+          ],
+        }).success,
+      ).toBe(false);
+    }
   });
 
   it("requires at least one offered tools or events part", () => {
@@ -137,6 +145,43 @@ describe("credential-free combined environment connector response", () => {
         connectors: [{ catalogueId: "github", tools: null, events: null }],
       }).success,
     ).toBe(false);
+  });
+
+  it("limits environment events to one install with matching status", () => {
+    const connector = {
+      catalogueId: "github",
+      tools: null,
+      events: { status: "disconnected", installs: [] },
+    } as const;
+    expect(
+      environmentConnectorsResponseSchema.parse({ connectors: [connector] }),
+    ).toEqual({ connectors: [connector] });
+
+    const connectedInstall = { ...install, botAddress: null };
+    expect(
+      environmentConnectorsResponseSchema.safeParse({
+        connectors: [
+          {
+            ...connector,
+            events: { status: "connected", installs: [connectedInstall] },
+          },
+        ],
+      }).success,
+    ).toBe(true);
+    for (const events of [
+      { status: "connected", installs: [] },
+      { status: "disconnected", installs: [connectedInstall] },
+      {
+        status: "connected",
+        installs: [connectedInstall, { ...connectedInstall, id: "github:2" }],
+      },
+    ]) {
+      expect(
+        environmentConnectorsResponseSchema.safeParse({
+          connectors: [{ ...connector, events }],
+        }).success,
+      ).toBe(false);
+    }
   });
 
   it("rejects credentials from combined connector and nested install summaries", () => {
@@ -169,6 +214,71 @@ describe("credential-free combined environment connector response", () => {
             },
           },
         ],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("strips additive fields from response readers and keeps serializers strict", () => {
+    const installWithAddition = { ...install, futureInstallFact: true };
+    expect(
+      connectorInstallListResponseReaderSchema.parse({
+        futurePage: true,
+        installs: [installWithAddition],
+      }),
+    ).toEqual({ installs: [install] });
+    expect(
+      connectorInstallListResponseSchema.safeParse({
+        futurePage: true,
+        installs: [install],
+      }).success,
+    ).toBe(false);
+
+    expect(
+      connectorInstallProvidersResponseReaderSchema.parse({
+        futurePage: true,
+        providers: [{ id: "github", futureProviderFact: true }],
+      }),
+    ).toEqual({ providers: [{ id: "github" }] });
+    expect(
+      connectorInstallProvidersResponseSchema.safeParse({
+        providers: [{ id: "github", futureProviderFact: true }],
+      }).success,
+    ).toBe(false);
+
+    const connector = {
+      catalogueId: "github",
+      tools: {
+        status: "connected",
+        serverId: MCP_SERVER_ID,
+        futureToolsFact: true,
+      },
+      events: {
+        status: "connected",
+        installs: [{ ...install, botAddress: null, futureInstallFact: true }],
+        futureEventsFact: true,
+      },
+      futureConnectorFact: true,
+    };
+    expect(
+      environmentConnectorsResponseReaderSchema.parse({
+        connectors: [connector],
+        futurePage: true,
+      }),
+    ).toEqual({
+      connectors: [
+        {
+          catalogueId: "github",
+          tools: { status: "connected", serverId: MCP_SERVER_ID },
+          events: {
+            status: "connected",
+            installs: [{ ...install, botAddress: null }],
+          },
+        },
+      ],
+    });
+    expect(
+      environmentConnectorsResponseSchema.safeParse({
+        connectors: [connector],
       }).success,
     ).toBe(false);
   });

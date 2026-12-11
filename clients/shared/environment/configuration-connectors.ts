@@ -1,7 +1,7 @@
 import {
-  connectorInstallListResponseSchema,
-  connectorInstallProvidersResponseSchema,
-  environmentConnectorsResponseSchema,
+  connectorInstallListResponseReaderSchema,
+  connectorInstallProvidersResponseReaderSchema,
+  environmentConnectorsResponseReaderSchema,
   type ConnectorInstallListResponse,
   type ConnectorInstallProvidersResponse,
   type EnvironmentConnectorsResponse,
@@ -26,7 +26,7 @@ export async function listConfigurationConnectors(
       `${environmentPath(environmentId)}/connector-services`,
       null,
     ),
-    environmentConnectorsResponseSchema,
+    environmentConnectorsResponseReaderSchema,
   );
   if (
     response.connectors.some((connector) =>
@@ -52,7 +52,7 @@ export async function listConfigurationConnectorInstalls(
       `${environmentPath(environmentId)}/connector-installs`,
       null,
     ),
-    connectorInstallListResponseSchema,
+    connectorInstallListResponseReaderSchema,
   );
   if (
     response.installs.some((install) => install.environmentId !== environmentId)
@@ -73,6 +73,6 @@ export async function listConfigurationConnectorProviders(
       `${environmentPath(environmentId)}/connector-install-providers`,
       null,
     ),
-    connectorInstallProvidersResponseSchema,
+    connectorInstallProvidersResponseReaderSchema,
   );
 }
