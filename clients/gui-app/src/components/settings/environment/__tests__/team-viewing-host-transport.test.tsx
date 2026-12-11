@@ -4,6 +4,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { EnvironmentPlan } from "@traycer/protocol/host/environment/configuration-contracts";
 import type {
@@ -11,13 +12,14 @@ import type {
   ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
 import { TeamProviderLiveFacts } from "@/components/settings/environment/team-provider-live-facts";
-import { TeamSkills } from "@/components/settings/environment/team-skills";
+import { EnvironmentSkillsPage } from "@/components/settings/environment/environment-skills";
 import { GLOBAL_ONLY_NATIVE_SCOPE } from "@/components/settings/panels/__tests__/provider-native-scope-test-mocks";
 import type { HostRpcRegistry } from "@/lib/host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import {
   providerState,
   reachableHost,
+  negotiateMethodsOn,
   teamEnvironments,
 } from "./mcp-skills-test-support";
 import {
@@ -109,6 +111,7 @@ vi.mock("@/hooks/workspace/use-read-file-query", () => ({
 afterEach(() => {
   cleanup();
   resetTeamPageHarness();
+  resetNegotiatedManifests();
 });
 
 const RELAY_MESSAGE = "The relay did not answer.";
@@ -160,25 +163,24 @@ function expectNoAwayNotice(): void {
 }
 
 describe("a team page whose viewing host's read failed in transport", () => {
-  it("keeps Team Skills' own list error and names no computer", async () => {
+  it("keeps the room Skills read error and names no computer", async () => {
+    negotiateMethodsOn(mockRemoteHostEntry.hostId, {
+      "environment.configuration.skills.list": { major: 1, minor: 1 },
+    });
     const harness = mountTeamPage(poolSource("editor"), {
       ...teamHandlers(),
-      "providers.list": (request) => {
-        if (request.native !== null) {
-          return Promise.reject(transportFailure("providers.list"));
-        }
-        return {
-          providers: [
-            providerState("claude-code", { mcp: false, skills: true }),
-          ],
-          native: null,
-        };
-      },
+      "environment.configuration.skills.list": () =>
+        Promise.reject(
+          transportFailure("environment.configuration.skills.list"),
+        ),
     });
 
-    render(<TeamSkills providerId={null} />, { wrapper: wrapperOf(harness) });
+    render(<EnvironmentSkillsPage />, { wrapper: wrapperOf(harness) });
 
-    expect(await screen.findByText(RELAY_MESSAGE)).toBeTruthy();
+    expect(
+      await screen.findByText("Couldn't read Acme's skills."),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expectNoAwayNotice();
   });
 
