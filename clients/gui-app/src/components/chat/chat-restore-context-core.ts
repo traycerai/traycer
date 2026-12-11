@@ -13,6 +13,12 @@ export interface ChatRestoreContextValue {
   readonly localSnapshotsClearedAt: number | null;
   readonly restore: ChatRestoreSlot | null;
   readonly restoreActionPending: boolean;
+  /**
+   * Why the person may not restore a checkpoint or revert files here: the
+   * sentence the chat gives a refused write, while it takes none (an agent's
+   * chat, or one read-only for now). Absent or `null`: not refused for that.
+   */
+  readonly readOnlyNotice?: string | null;
   readonly restoreCheckpoint: (
     checkpointId: string,
     revertArtifacts: boolean,

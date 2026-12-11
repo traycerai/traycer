@@ -45,7 +45,7 @@ import {
 } from "@/components/ui/dialog";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useEnvironmentHostLists } from "@/hooks/bots/use-environment-host-lists-query";
+import { useEnvironmentHostLists } from "@/hooks/environment/use-environment-host-lists-query";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { useEnvironmentReviewHeldApplyMutation } from "@/hooks/environment/use-environment-review-held-apply-mutation";

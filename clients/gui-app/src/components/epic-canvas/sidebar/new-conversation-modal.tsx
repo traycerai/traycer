@@ -275,6 +275,9 @@ import { composerDisplayPlainText } from "@/lib/composer/composer-clipboard";
 import { isHostSwitcherListInteraction } from "@/components/settings/host-scope/host-switcher-portal";
 import type { HostWorkspaceControlsHostScope } from "@/components/home/host-workspace-selector/host-workspace-controls-scope";
 import { modalWorkspaceHostScope } from "./new-conversation-modal-host-scope";
+import { CHAT_FORK_NEEDS_UPDATE_WORD } from "@/components/chat/chat-fork-target";
+import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
+import { useOlderTraycerHostIds } from "@/lib/bots-in-tasks/older-computer";
 import { ComposerBody } from "@/components/home/composer/composer-body";
 import { VisibleDraftImagePrefetch } from "@/components/home/visible-draft-image-prefetch";
 import { COMPOSER_EDITOR_CLASSNAME } from "@/components/home/composer/composer-editor-classnames";
@@ -1293,6 +1296,23 @@ function ComputerNewConversationModalBody(
   // is written the same way. A caller-named host is recorded too: the rule is
   // the last CREATED chat's host, whoever named it.
   const recordPlacement = composerPlacement.pin.setSelection;
+  // A computer that runs an older Traycer takes no new chat from here: its
+  // row needs an update, and a create aimed at it is refused before it is sent.
+  const directoryList = useHostDirectoryList();
+  const directoryHostIds = useMemo(
+    () => (directoryList.data ?? []).map((entry) => entry.hostId),
+    [directoryList.data],
+  );
+  const olderHostIds = useOlderTraycerHostIds(directoryHostIds);
+  const olderHostRefusals = useMemo(
+    () =>
+      new Map(
+        [...olderHostIds].map(
+          (olderHostId) => [olderHostId, CHAT_FORK_NEEDS_UPDATE_WORD] as const,
+        ),
+      ),
+    [olderHostIds],
+  );
   const { seed: latestWorkspaceSeed, settled: workspaceSeedSettled } =
     useModalWorkspaceSeed({
       epicId,
@@ -1481,6 +1501,8 @@ function ComputerNewConversationModalBody(
     profileId,
     mentionRoots,
     currentEpicId: epicId,
+    // The conversation is not created yet: it has no bot to leave out.
+    currentChatId: null,
     isActive: true,
     // No chat exists yet, so there is nothing a `/btw` could fork.
     localSlashCommands: NO_LOCAL_SLASH_COMMANDS,
@@ -1809,6 +1831,7 @@ function ComputerNewConversationModalBody(
       hostClient,
       callerNamedHost: hostId !== null,
       onSelect: recordPlacement,
+      refusalByHostId: olderHostRefusals,
     });
   const workspaceControls = (
     <ActiveHostWorkspaceControls
@@ -2054,6 +2077,7 @@ function ComputerNewConversationModalBody(
           settings,
           worktreeIntent,
           placement,
+          opensNewTask: false,
           messageId,
           clientActionId,
           createdAt: now,
@@ -2861,6 +2885,7 @@ function ComputerNewConversationModalBody(
         editorReadOnly={false}
         attachmentPending={attachmentPending}
         workspaceDisabledHint={composerDisabledHint}
+        placeholder={null}
         header={<NewConversationModalHeader />}
         topBanner={
           <>

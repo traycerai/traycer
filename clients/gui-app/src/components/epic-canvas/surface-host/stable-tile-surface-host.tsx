@@ -132,7 +132,10 @@ export function StableTileSurfaceHost(
     <div
       ref={registerHostElement}
       data-testid="stable-tile-surface-host"
-      className="pointer-events-none absolute inset-0 z-0"
+      // Every hosted record is a task's tile, so the plane stands on the
+      // task's ground with the canvas's tokens, as the tiles it lifts out of
+      // the canvas did.
+      className="task-ground-scope canvas-token-scope pointer-events-none absolute inset-0 z-0"
       onPointerDownCapture={claimHostedPointerDown}
     >
       <div

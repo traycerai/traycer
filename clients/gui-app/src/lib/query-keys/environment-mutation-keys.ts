@@ -1,9 +1,8 @@
 /**
  * Write keys for the Personal settings the host forwards to the person's
- * environment (`environment.*`): agent definitions and setup retries, plus the
- * Tracy Bots main bot (`environment.setMainBot`), and the environments
- * redesign's writes: the move, a team configuration's items and policy,
- * members, and the retrospective sheet's held items.
+ * environment (`environment.*`): agent definitions and setup retries, and the
+ * environments redesign's writes: the move, a team configuration's items and
+ * policy, members, and the retrospective sheet's held items.
  */
 export const environmentMutationKeys = {
   agentDefinitionsPut: () => ["environment.agentDefinitions.put"] as const,
@@ -12,7 +11,6 @@ export const environmentMutationKeys = {
   setupRetry: () => ["environment.setup.retry"] as const,
   moveDiagnosticsExport: () => ["environment.move.diagnosticsExport"] as const,
   undo: () => ["environment.undo"] as const,
-  setMainBot: () => ["environment.setMainBot"] as const,
   moveStart: () => ["environment.move.start"] as const,
   moveStop: () => ["environment.move.stop"] as const,
   configurationItemsPut: () => ["environment.configuration.items.put"] as const,

@@ -1,6 +1,6 @@
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { skillUploadRefusal } from "@/components/settings/environment/mcp-skills-copy";
-import { useEnvironmentHostReadQuery } from "@/hooks/bots/use-environment-host-read-query";
+import { useEnvironmentHostReadQuery } from "@/hooks/environment/use-environment-host-read-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useConfigurationReadClient } from "@/hooks/environment/team/use-configuration-read-client";
 import { useConfigurationSkillsUploadMutation } from "@/hooks/environment/team/use-skills-upload-mutation";

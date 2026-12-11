@@ -50,6 +50,12 @@ import { resourcesRegistry } from "@/stores/resources/resources-registry";
 import { useSandboxGuestReading } from "@/hooks/sandboxes/use-sandbox-guest-reading";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSandboxUsageNavigation } from "@/stores/sandboxes/sandbox-usage-navigation";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import {
+  openStoreForTest,
+  type OpenedStoreForTest,
+} from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 const fake = vi.hoisted(() => ({
   rows: [] as SandboxSummary[],
@@ -283,6 +289,15 @@ function mountUsage(
   viewer: boolean,
   origin: "card" | "task",
 ): QueryClient {
+  return mountUsageInTask(sandboxId, viewer, origin, null);
+}
+
+function mountUsageInTask(
+  sandboxId: string,
+  viewer: boolean,
+  origin: "card" | "task",
+  taskStore: OpenedStoreForTest | null,
+): QueryClient {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -295,12 +310,21 @@ function mountUsage(
       viewerId: "viewer-1",
     },
   });
-  render(
+  const usage = (
     <QueryClientProvider client={queryClient}>
       <ChatViewerContext value={viewer}>
         <UsageHarness />
       </ChatViewerContext>
-    </QueryClientProvider>,
+    </QueryClientProvider>
+  );
+  render(
+    taskStore === null ? (
+      usage
+    ) : (
+      <EpicSessionContext.Provider value={taskStore}>
+        {usage}
+      </EpicSessionContext.Provider>
+    ),
   );
   return queryClient;
 }
@@ -1783,5 +1807,203 @@ describe("sandbox usage resource subscriptions", () => {
     ).toBeDefined();
     expect(screen.queryByText("No tracked processes.")).toBeNull();
     expect(fake.streams).toHaveLength(0);
+  });
+});
+
+const openedStores: OpenedStoreForTest[] = [];
+
+afterEach(() => {
+  for (const handle of openedStores) handle.dispose();
+  openedStores.length = 0;
+});
+
+function chatRow(id: string, overrides: Partial<ChatProjection>) {
+  return {
+    id,
+    title: "",
+    parentId: null,
+    createdAt: 0,
+    updatedAt: 0,
+    userId: null,
+    ownedByViewer: true,
+    hostId: "host-a",
+    isTitleEditedByUser: false,
+    docResident: false,
+    pendingMove: false,
+    archivedAt: null,
+    settings: null,
+    ...overrides,
+  } satisfies ChatProjection;
+}
+
+function openTaskStore(rows: readonly ChatProjection[]): OpenedStoreForTest {
+  const handle = openStoreForTest({
+    epicId: "epic-1",
+    userId: null,
+    factories: {
+      streamClientFactory: () => ({
+        applyUpdate: () => undefined,
+        awareness: () => undefined,
+        applyArtifactRoomUpdate: () => undefined,
+        artifactRoomAwareness: () => undefined,
+        retryMigration: () => undefined,
+        close: () => undefined,
+      }),
+      laneSelection: null,
+    },
+    writeCommand: null,
+  });
+  openedStores.push(handle);
+  handle.store.setState({
+    chats: {
+      allIds: rows.map((row) => row.id),
+      byId: Object.fromEntries(rows.map((row) => [row.id, row])),
+    },
+  });
+  return handle;
+}
+
+function ownerRow(
+  kind: ResourcesProjectionPayload["owners"][number]["owner"]["kind"],
+  ownerId: string,
+  overrides: Partial<ResourcesProjectionPayload["owners"][number]>,
+): ResourcesProjectionPayload["owners"][number] {
+  return ownerRowOfEpic("epic-1", kind, ownerId, overrides);
+}
+
+function ownerRowOfEpic(
+  epicId: string,
+  kind: ResourcesProjectionPayload["owners"][number]["owner"]["kind"],
+  ownerId: string,
+  overrides: Partial<ResourcesProjectionPayload["owners"][number]>,
+): ResourcesProjectionPayload["owners"][number] {
+  return {
+    owner: { kind, hostId: "host-a", epicId, ownerId },
+    sampledAt: 1,
+    rootPids: [100],
+    harnessId: null,
+    managedCommand: null,
+    activeProcessName: null,
+    processCount: 1,
+    cpuPercent: 1,
+    rssBytes: null,
+    pssBytes: null,
+    privateBytes: null,
+    processes: [],
+    ...overrides,
+  };
+}
+
+async function showOwner(
+  owner: ResourcesProjectionPayload["owners"][number],
+  store: OpenedStoreForTest,
+): Promise<HTMLElement> {
+  mountUsageInTask("a", false, "task", store);
+  await waitFor(() => expect(fake.streams).toHaveLength(1));
+  act(() =>
+    fake.streams[0].options.callbacks.onSnapshot({
+      ...emptyProjection,
+      owners: [owner],
+    }),
+  );
+  const section = screen
+    .getByRole("heading", { name: "Your running processes" })
+    .closest("section");
+  if (section === null) throw new Error("Missing process section");
+  return section;
+}
+
+/** The name and the kind line under it, as one string: "<name><kind>". */
+function nameAndKind(section: HTMLElement, name: string): string | null {
+  return within(section).getAllByText(name)[0].textContent;
+}
+
+describe("sandbox usage process owners that are chats", () => {
+  const store = () =>
+    openTaskStore([
+      chatRow("bot-1", { title: "Release bot" }),
+      chatRow("thread-1", { title: "Fix flake", chatKind: "thread" }),
+      chatRow("agent-1", { title: "Runner", parentId: "bot-1" }),
+      chatRow("bot-2", {}),
+      chatRow("thread-2", { chatKind: "thread" }),
+      chatRow("agent-2", { parentId: "bot-1" }),
+    ]);
+
+  it.each([
+    ["bot-1", "Release bot", "Bot"],
+    ["thread-1", "Fix flake", "Thread"],
+    ["agent-1", "Runner", "Agent"],
+  ])(
+    "names the titled chat %s by its title and kind",
+    async (id, title, kind) => {
+      const section = await showOwner(ownerRow("chat", id, {}), store());
+      expect(nameAndKind(section, title)).toBe(`${title}${kind}`);
+    },
+  );
+
+  it.each([
+    ["bot-2", "New bot", "Bot"],
+    ["thread-2", "New thread", "Thread"],
+    ["agent-2", "Agent", "Agent"],
+  ])("names the untitled chat %s by its kind", async (id, name, kind) => {
+    const section = await showOwner(ownerRow("chat", id, {}), store());
+    expect(nameAndKind(section, name)).toBe(`${name}${kind}`);
+  });
+
+  it("keeps an untitled bot's active process name, with the Bot kind line", async () => {
+    const section = await showOwner(
+      ownerRow("chat", "bot-2", { activeProcessName: "vitest" }),
+      store(),
+    );
+    expect(nameAndKind(section, "vitest")).toBe("vitestBot");
+    expect(within(section).queryByText("New bot")).toBeNull();
+  });
+
+  it("reads Agent for a chat of another task, even if the store holds a top-level chat with that id", async () => {
+    const section = await showOwner(
+      ownerRowOfEpic("another-epic", "chat", "bot-1", {}),
+      store(),
+    );
+    expect(nameAndKind(section, "Agent")).toBe("AgentAgent");
+    expect(within(section).queryByText("Release bot")).toBeNull();
+    expect(within(section).queryByText("Bot")).toBeNull();
+    expect(within(section).queryByText("New bot")).toBeNull();
+  });
+
+  it("reads Agent for a chat the task holds no row for", async () => {
+    const section = await showOwner(ownerRow("chat", "missing", {}), store());
+    expect(nameAndKind(section, "Agent")).toBe("AgentAgent");
+  });
+
+  it("reads Agent for a terminal agent, even if the store holds a top-level chat with that id", async () => {
+    const section = await showOwner(
+      ownerRow("terminal-agent", "bot-2", {}),
+      store(),
+    );
+    expect(nameAndKind(section, "Agent")).toBe("AgentAgent");
+    expect(within(section).queryByText("New bot")).toBeNull();
+  });
+
+  it("leaves managed-command and terminal owners unchanged", async () => {
+    const task = store();
+    const command = await showOwner(
+      ownerRow("managed-command", "bot-2", {
+        managedCommand: {
+          commandId: "bot-2",
+          monitoring: true,
+          description: "Run checks",
+          createdByAgentId: "agent-1",
+        },
+      }),
+      task,
+    );
+    expect(nameAndKind(command, "Run checks")).toBe("Run checksCommand");
+    cleanup();
+    fake.streams.length = 0;
+    const terminal = await showOwner(
+      ownerRow("terminal", "bot-2", { activeProcessName: "Shell" }),
+      task,
+    );
+    expect(nameAndKind(terminal, "Shell")).toBe("ShellTerminal");
   });
 });

@@ -634,7 +634,7 @@ describe("ChatForkDialog on a New sandbox the chip picked", () => {
       screen.getByText(/The original agent continues working/),
     ).not.toBeNull();
     const secondChat = screen.getByText(
-      "Creates a second agent there. This one stays where it is.",
+      "Creates a second bot there. This one stays where it is.",
     );
     const controls = screen.getByTestId("fork-workspace");
     expect(secondChat.nextElementSibling).toBe(controls);
@@ -663,7 +663,7 @@ describe("ChatForkDialog on a New sandbox the chip picked", () => {
     expect(empty.contains(session)).toBe(false);
     expect(
       screen.getByText(
-        "Creates a second agent there. This one stays where it is.",
+        "Creates a second bot there. This one stays where it is.",
       ),
     ).toBeDefined();
     expect(screen.queryByText(/pick this host's folder/)).toBeNull();

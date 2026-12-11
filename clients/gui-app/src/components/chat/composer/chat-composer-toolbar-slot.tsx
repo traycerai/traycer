@@ -1,8 +1,10 @@
 import type { ChatActiveTurn } from "@traycer/protocol/host/agent/gui/subscribe";
 import { memo } from "react";
 
+import { ComposerMobileToolbar } from "@/components/home/mobile/composer-mobile-toolbar";
 import type { ComposerDictationControl } from "@/components/home/toolbar/composer-mic-button";
 import { ComposerToolbar } from "@/components/home/toolbar/composer-toolbar";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import type { DictationPreparingStatus } from "@/hooks/composer/use-dictation-availability";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
@@ -61,26 +63,31 @@ interface ChatComposerToolbarSlotProps {
  * moment of the choice and knows the mode being chosen (`AUTO_MID_TURN_NOTICE`).
  */
 function ChatComposerToolbarSlotImpl(props: ChatComposerToolbarSlotProps) {
-  return (
-    <ComposerToolbar
-      store={props.store}
-      onAttachImages={props.onAttachImages}
-      onAttachFiles={props.onAttachFiles}
-      canSubmit={props.canSubmit}
-      attachmentPending={props.attachmentPending}
-      onSubmit={props.onSubmit}
-      activeTurnStatus={props.activeTurnStatus}
-      stopDisabled={props.stopDisabled}
-      onStopTurn={props.onStopTurn}
-      composerDisabledHint={props.composerDisabledHint}
-      dictation={props.dictation}
-      dictationPreparing={props.dictationPreparing}
-      settingsLocked={props.settingsLocked}
-      createProfileHostId={props.createProfileHostId}
-      runTargetHostId={props.runTargetHostId}
-      terminalLoginSurface={props.terminalLoginSurface}
-      chatLineCarriesAutoMode={props.autoPermissionModeProtocolSupported}
-    />
+  const toolbarProps = {
+    store: props.store,
+    onAttachImages: props.onAttachImages,
+    onAttachFiles: props.onAttachFiles,
+    canSubmit: props.canSubmit,
+    attachmentPending: props.attachmentPending,
+    onSubmit: props.onSubmit,
+    activeTurnStatus: props.activeTurnStatus,
+    stopDisabled: props.stopDisabled,
+    onStopTurn: props.onStopTurn,
+    composerDisabledHint: props.composerDisabledHint,
+    dictation: props.dictation,
+    dictationPreparing: props.dictationPreparing,
+    settingsLocked: props.settingsLocked,
+    createProfileHostId: props.createProfileHostId,
+    runTargetHostId: props.runTargetHostId,
+    terminalLoginSurface: props.terminalLoginSurface,
+    chatLineCarriesAutoMode: props.autoPermissionModeProtocolSupported,
+  };
+  // A phone gets the phone composer's row, as the landing composer does: its
+  // pickers open as bottom sheets.
+  return useIsMobileViewport() ? (
+    <ComposerMobileToolbar {...toolbarProps} />
+  ) : (
+    <ComposerToolbar {...toolbarProps} />
   );
 }
 

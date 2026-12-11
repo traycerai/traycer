@@ -252,11 +252,11 @@ vi.mock(
 );
 
 vi.mock(
-  "@/hooks/bots/use-host-environment-bindings-query",
+  "@/hooks/environment/use-host-environment-bindings-query",
   async (importOriginal) => {
     const actual =
       await importOriginal<
-        typeof import("@/hooks/bots/use-host-environment-bindings-query")
+        typeof import("@/hooks/environment/use-host-environment-bindings-query")
       >();
     return {
       ...actual,
@@ -369,7 +369,7 @@ vi.mock("@/hooks/host/use-fleet-update-views", async () => {
   };
 });
 
-vi.mock("@/hooks/bots/use-host-environment-labels", async () => {
+vi.mock("@/hooks/environment/use-host-environment-labels", async () => {
   const { useQueries } = await import("@tanstack/react-query");
   const { queryKeys: keys } = await import("@/lib/query-keys");
   return {

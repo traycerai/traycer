@@ -19,6 +19,10 @@ import {
   type OccupiedWriteFields,
 } from "../write-field-key";
 import type { EpicAdapterArm } from "./epic-adapter-selection";
+import {
+  EMPTY_CHAT_MIGRATION_SLICE,
+  type ChatMigrationSlice,
+} from "./chat-migration-slice";
 import type { EpicArtifactSync } from "@traycer/protocol/host/epic/status-subscribe";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
@@ -398,6 +402,18 @@ export interface EpicControlProjection {
    */
   readonly epicDeleted: EpicDeletedAttribution | null;
   readonly migration: EpicMigrationSlice;
+  /**
+   * The task's chat migration on the status lane's host
+   * (`epic.status.subscribe@1.3`): which chats with no kind are read-only and
+   * why, and what the row at the top of the task says.
+   */
+  readonly chatMigration: ChatMigrationSlice;
+  /**
+   * A Try again (`epic.retryChatMigration`) sent on the current binding has
+   * not been answered. Cleared by its answer, whatever it says, and at once
+   * when the binding is lost.
+   */
+  readonly chatMigrationRetryPending: boolean;
   // UNAUTHORIZED stays on `onAuthError` so the sign-out cascade owns it; only
   // non-UNAUTHORIZED fatal closes (e.g. INCOMPATIBLE) land here.
   readonly snapshotFetchError: SnapshotFetchError | null;
@@ -453,6 +469,8 @@ export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
   accessLost: false,
   epicDeleted: null,
   migration: IDLE_MIGRATION_SLICE,
+  chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
+  chatMigrationRetryPending: false,
   snapshotFetchError: null,
   rootDirty: null,
   hasDirtySnapshotForOpenCycle: false,

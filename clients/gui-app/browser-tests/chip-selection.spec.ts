@@ -99,7 +99,6 @@ test("a click puts the caret on the side of the chip that was clicked", async ()
     ["promptFile", "file-attachment"],
     ["promptMentionOnly", "mention"],
     ["promptSlash", "slash-command"],
-    ["promptBot", "mention"],
   ] as const;
   for (const [preset, kind] of kinds) {
     await show(preset);

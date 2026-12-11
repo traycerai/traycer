@@ -17,7 +17,6 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { LivePulse } from "@/components/ui/live-pulse";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { firstLineOf } from "@/lib/bots/bot-trunk-model";
 import { formatClockDuration } from "@/lib/format-duration";
 import { cn } from "@/lib/utils";
 import {
@@ -46,7 +45,7 @@ import type {
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import { toolHeaderLine } from "@traycer/protocol/host/agent/gui/tool-input-summary";
 import { ToolImageGallery } from "./tool-image-gallery";
-import { genericToolRowName } from "./tool-row-display";
+import { firstLineOf, genericToolRowName } from "./tool-row-display";
 import {
   cleanSubagentNotificationText,
   subagentHasChildText,

@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { BOT_BOX_DRAFTS_ROUTE_KEY } from "@traycer-clients/shared/bot-box-draft-operations";
 import {
   DRAFT_RECORD_KEYS,
   type DraftEntry,
@@ -45,12 +44,6 @@ const NEW_CONVERSATION_DRAFTS_ROUTE_KEY = persistKey(
 
 /** Every interview draft in one routed record. */
 const INTERVIEW_DRAFTS_ROUTE_KEY = persistKey(STORE_KEYS.interviewDraft);
-
-/** Each account's bot drafts were kept under this prefix and the account id. */
-const ACCOUNT_BOT_DRAFTS_PREFIX = `${persistKey(STORE_KEYS.botBoxDrafts)}:`;
-
-/** The bucket a signed-out window would have written; it holds no account's drafts. */
-const SIGNED_OUT_BUCKET = "anon";
 
 type DraftsBatch = LegacyBatch<"drafts">;
 type FoldedRecord = DraftsBatch["records"][number];
@@ -150,14 +143,12 @@ function readSends(local: Storage): LegacyBatch<"sends"> {
 function isDraftSourceKey(key: string): boolean {
   return (
     key === COMPOSER_DRAFTS_ROUTE_KEY ||
-    key === BOT_BOX_DRAFTS_ROUTE_KEY ||
     key === NEW_CONVERSATION_DRAFTS_ROUTE_KEY ||
     key === INTERVIEW_DRAFTS_ROUTE_KEY ||
     key === persistKey(STORE_KEYS.composerDraft) ||
     [
       composerCanvasAnnotationsKeyPrefix(),
       retiredComposerCanvasAnnotationsKeyPrefix(),
-      ACCOUNT_BOT_DRAFTS_PREFIX,
       interviewDraftKeyPrefix(),
       retiredInterviewDraftKeyPrefix(),
     ].some((prefix) => key.startsWith(prefix))
@@ -172,8 +163,6 @@ function isDraftSourceKey(key: string): boolean {
  *   as every read of it did before (`adoptLegacyComposerDrafts`).
  * - Every window's canvas annotations join that record under
  *   `canvasByWindow`, by window id.
- * - Every account's bot drafts join one record under `accounts`, by account
- *   id. The bucket of no account is never read.
  * - Every interview draft, after the retired ones moved onto their task's
  *   key, joins one record under `drafts`.
  * - Each draft is serialized on its own (`serializedEntries`), and the
@@ -191,7 +180,6 @@ function foldDrafts(local: Storage): DraftsBatch {
   return {
     records: [
       foldComposerDrafts(view),
-      foldBotBoxDrafts(view),
       foldInterviewDrafts(view),
       foldNewConversationDrafts(view),
     ],
@@ -288,53 +276,6 @@ function foldComposerDrafts(local: Storage): FoldedRecord {
         })),
       ),
     ],
-  };
-}
-
-function foldBotBoxDrafts(local: Storage): FoldedRecord {
-  const sources = keysStartingWith(local, ACCOUNT_BOT_DRAFTS_PREFIX);
-  const record = parsedRecord(local.getItem(BOT_BOX_DRAFTS_ROUTE_KEY));
-  const boxes: Record<string, Record<string, Record<string, string>>> = {};
-  const put = (account: string, threadBoxes: unknown): void => {
-    if (!isRecord(threadBoxes)) return;
-    const byBot = (boxes[account] ??= {});
-    for (const [botId, byKey] of Object.entries(threadBoxes)) {
-      byBot[botId] = { ...byBot[botId], ...serializedEntries(byKey) };
-    }
-  };
-  for (const source of sources) {
-    const account = source.slice(ACCOUNT_BOT_DRAFTS_PREFIX.length);
-    if (account.length === 0 || account === SIGNED_OUT_BUCKET) continue;
-    const saved = parsedRecord(local.getItem(source));
-    put(account, isRecord(saved?.state) ? saved.state.threadBoxes : null);
-  }
-  // The route key's own boxes are put last: they win over a source's.
-  const state = isRecord(record?.state) ? record.state : {};
-  for (const [account, saved] of Object.entries(
-    isRecord(state.accounts) ? state.accounts : {},
-  )) {
-    put(account, isRecord(saved) ? saved.threadBoxes : null);
-  }
-  const accounts = Object.fromEntries(
-    Object.entries(boxes).map(([account, threadBoxes]) => [
-      account,
-      { threadBoxes },
-    ]),
-  );
-  return {
-    key: draftRecordKey(BOT_BOX_DRAFTS_ROUTE_KEY),
-    record: jsonRecord({
-      state: { accounts },
-      version: CURRENT_PERSIST_VERSION,
-    }),
-    entries: Object.entries(boxes).flatMap(([account, byBot]) =>
-      Object.entries(byBot).flatMap(([botId, byKey]) =>
-        Object.entries(byKey).map(([key, value]): DraftEntry => ({
-          path: ["accounts", account, "threadBoxes", botId, key],
-          value,
-        })),
-      ),
-    ),
   };
 }
 

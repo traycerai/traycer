@@ -21,7 +21,7 @@ import {
   shift,
 } from "@floating-ui/dom";
 import type { MentionCollaborator } from "@/hooks/comments/use-mention-collaborators";
-import { PersonAvatar } from "@/components/bots/bot-avatars";
+import { PersonAvatar } from "@/components/identity/person-avatar";
 import { usePersonIdentityResolver } from "@/hooks/identity/use-person-identity";
 import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
 import { cn } from "@/lib/utils";

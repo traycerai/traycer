@@ -1,0 +1,136 @@
+import { useCallback, useEffect, useRef, type ReactNode } from "react";
+import { useTabPresented } from "@/components/epic-canvas/mobile/use-tab-presented";
+import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
+import "@/components/layout/shell/mobile-shell-touch-targets.css";
+import {
+  TaskPanel,
+  TaskPanelLoading,
+} from "@/components/task-bots/task-panel/task-panel";
+import { TaskPanelDrawerContext } from "@/components/task-bots/task-panel/task-panel-drawer-context";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import { SidebarProvider } from "@/components/ui/sidebar";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
+import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+
+interface MobileTaskPanelDrawerProps {
+  readonly epicId: string;
+  readonly tabId: string;
+  /**
+   * The tile on screen, `null` while none is; the drawer gives way when it
+   * changes.
+   */
+  readonly frontInstanceId: string | null;
+}
+
+/**
+ * The task's panel on a phone: the desktop's "In this task" panel, as it is,
+ * in a drawer from the right over the task. It opens wherever the desktop
+ * opens the panel (`showTaskPanel`), and closes on its own close, a tap beside
+ * it, once something it opened takes the screen, and once another task does.
+ */
+export function MobileTaskPanelDrawer(
+  props: MobileTaskPanelDrawerProps,
+): ReactNode {
+  // The sheet portals out of the task's box, so a task kept mounted behind
+  // another would otherwise draw its panel over that one.
+  const presented = useTabPresented(props.tabId);
+  return presented ? <PresentedTaskPanelDrawer {...props} /> : null;
+}
+
+function PresentedTaskPanelDrawer(
+  props: MobileTaskPanelDrawerProps,
+): ReactNode {
+  const { epicId, tabId } = props;
+  const open = useMobileTaskPanelStore((state) => state.openTabId === tabId);
+  const setOpen = useMobileTaskPanelStore((state) => state.setOpen);
+  const close = useCallback(() => {
+    setOpen(tabId, false);
+  }, [setOpen, tabId]);
+  // Drawn only while its task is on screen, so leaving the task closes it
+  // rather than leaving it to open over the next visit.
+  useEffect(() => close, [close]);
+  useCloseOnFrontTileChange(props.frontInstanceId, close);
+  useApplyPendingView(epicId, tabId);
+  const sessionReady = useMaybeOpenEpicHandle() !== null;
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  return (
+    <Sheet
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(tabId, next);
+      }}
+    >
+      <SheetContent
+        side="right"
+        showCloseButton={false}
+        className="gap-0 pb-safe-bottom data-[side=right]:w-[87%]"
+        data-testid="mobile-task-panel-drawer"
+        data-mobile-shell-touch-scope=""
+        ref={contentRef}
+        // The drawer itself takes the focus: the first control in it is the
+        // panel's menu, whose tooltip would open with the drawer.
+        onOpenAutoFocus={(event) => {
+          const content = contentRef.current;
+          if (content === null) return;
+          event.preventDefault();
+          content.focus({ preventScroll: true });
+        }}
+      >
+        <SheetTitle className="sr-only">In this task</SheetTitle>
+        <TaskPanelDrawerContext value={close}>
+          {/* Not a column: its menus open under their buttons. */}
+          <ColumnEdgeContext.Provider value={null}>
+            <SidebarProvider
+              defaultOpen
+              className="h-full min-h-0 w-full flex-col"
+            >
+              {sessionReady ? (
+                <TaskPanel key={epicId} epicId={epicId} tabId={tabId} />
+              ) : (
+                <TaskPanelLoading key={epicId} epicId={epicId} tabId={tabId} />
+              )}
+            </SidebarProvider>
+          </ColumnEdgeContext.Provider>
+        </TaskPanelDrawerContext>
+      </SheetContent>
+    </Sheet>
+  );
+}
+
+/** Closes the drawer once a different tile is on screen. */
+function useCloseOnFrontTileChange(
+  frontInstanceId: string | null,
+  close: () => void,
+): void {
+  const previous = useRef(frontInstanceId);
+  useEffect(() => {
+    if (previous.current === frontInstanceId) return;
+    previous.current = frontInstanceId;
+    close();
+  }, [close, frontInstanceId]);
+}
+
+/**
+ * Shows the view asked for before this task's tab existed (a card's "Open the
+ * full panel" on a task not yet open), with its Threads filter, and opens the
+ * drawer for it, as the desktop's panel does for its column.
+ */
+function useApplyPendingView(epicId: string, tabId: string): void {
+  const pending = useTaskPanelStore((state) =>
+    Object.hasOwn(state.pendingViewByEpicId, epicId)
+      ? state.pendingViewByEpicId[epicId]
+      : null,
+  );
+  useEffect(() => {
+    if (pending === null) return;
+    const store = useTaskPanelStore.getState();
+    const request = store.takePendingView(epicId);
+    if (request === null) return;
+    if (request.threadFilter !== null) {
+      store.setThreadFilter(tabId, request.threadFilter);
+    }
+    store.showView(tabId, request.view);
+    useMobileTaskPanelStore.getState().setOpen(tabId, true);
+  }, [epicId, pending, tabId]);
+}

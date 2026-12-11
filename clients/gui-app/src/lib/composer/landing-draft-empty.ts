@@ -4,9 +4,9 @@ import { containsImageAtoms } from "@/lib/composer/image-atoms";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 
 /**
- * A draft is still a blank Start Page only while it has no typed text and no
- * attached image or file. Attachment-only drafts are real drafts even though
- * their tab title falls back to "Start Page".
+ * A draft is still blank only while it has no typed text and no attached
+ * image or file. Attachment-only drafts are real drafts even though their tab
+ * title falls back to "New task".
  */
 export function isEmptyLandingDraftContent(content: JsonContent): boolean {
   return (

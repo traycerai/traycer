@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { renderHook } from "@testing-library/react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { ToolCallFeedbackDraftStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import type {
   AgentSender,
   ChatEvent,
@@ -47,12 +48,27 @@ import {
   RETRY_IN_PROGRESS_ERROR_CODE,
   RETRY_RECOVERED_ERROR_CODE,
 } from "@traycer/protocol/host/agent/gui/retry-feedback";
-import {
-  PENDING,
-  SOURCE,
-} from "@/components/bots/__tests__/bot-feedback-draft-card-test-support";
+const PENDING: ToolCallFeedbackDraftStamp = {
+  category: "tool_problem",
+  toolName: "traycer_run_shell",
+  goal: "Restart a shell with a new working directory.",
+  observed: "The process kept the old directory.",
+  suggestion: null,
+  suggestDiagnostics: false,
+  state: "pending",
+  decidedAt: null,
+  failureReason: null,
+};
 
-const draftProjection = { source: SOURCE, draft: PENDING };
+const draftProjection = {
+  source: {
+    hostId: "host-1",
+    epicId: "epic-1",
+    chatId: "chat-1",
+    blockId: "block-1",
+  },
+  draft: PENDING,
+};
 
 // Mirror the host accumulator: a persisted tool_call/approval block carries
 // precomputed display fields, not the raw input. Computed via the same protocol

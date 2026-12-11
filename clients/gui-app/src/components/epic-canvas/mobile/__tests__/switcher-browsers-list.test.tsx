@@ -615,7 +615,7 @@ describe("SwitcherBrowsersList", () => {
     expect(openTiles()).toMatchObject([{ type: "chat", id: "chat-driver" }]);
   });
 
-  it("mounts the desktop empty state, add affordance included", () => {
+  it("mounts the desktop empty state, with the header's add as the one add", () => {
     replaceSessions([], "live");
     renderList(() => undefined);
     const empty = screen.getByTestId("browser-list-empty-state");
@@ -624,16 +624,12 @@ describe("SwitcherBrowsersList", () => {
     // window can see anywhere, so "yet" is the honest word. The other-machine
     // headline is pinned where the component is defined.
     expect(screen.getByText("No browsers yet.")).toBeTruthy();
-    // On an empty list the header "+" and this labelled button are BOTH on
-    // screen and share an accessible name, which device verification caught as
-    // a two-match query waiting to happen. Pinned here so the ambiguity is a
-    // stated fact rather than a trap for the next name-only query.
     expect(screen.getAllByRole("button", { name: "Add browser" })).toHaveLength(
-      2,
+      1,
     );
     expect(
-      within(empty).getByRole("button", { name: "Add browser" }),
-    ).toBeTruthy();
+      within(empty).queryByRole("button", { name: "Add browser" }),
+    ).toBeNull();
   });
 
   it("keeps the rows reachable and offers Retry when the catalog fails to load", () => {

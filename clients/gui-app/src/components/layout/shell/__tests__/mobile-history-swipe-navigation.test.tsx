@@ -42,7 +42,6 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { setMobileApp } from "@/lib/mobile-app";
 import { useMobileSwitcherStore } from "@/stores/epics/mobile-switcher-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
-import { TRACY_TAB_REF } from "@/stores/tabs/kinds/tracy";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import { useMobileHistorySwipes } from "@/components/layout/shell/use-mobile-history-swipes";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
@@ -452,84 +451,6 @@ describe("useMobileHistorySwipes", () => {
     expect(second).not.toHaveBeenCalled();
     unregisterFirst();
     useMobileSwitcherStore.setState({ swipeOpenByTabId: {} });
-  });
-
-  describe("with the Tracy surface focused", () => {
-    beforeEach(() => {
-      useSettingsStore.setState({ mobileSwipeHistory: false });
-      useTabsStore.setState({
-        items: [{ kind: "tab", id: "item", ref: TRACY_TAB_REF }],
-        activeItemId: "item",
-        stripOrder: [TRACY_TAB_REF],
-      });
-    });
-
-    afterEach(() => {
-      useMobileSwitcherStore.setState({ swipeOpenByTabId: {} });
-    });
-
-    it("opens the registered picker on a trailing-edge swipe", () => {
-      const open = vi.fn();
-      useMobileSwitcherStore
-        .getState()
-        .registerSwipeOpen(TRACY_TAB_REF.id, open);
-      mountSwipes(createMemoryHistory({ initialEntries: ["/"] }));
-
-      swipeFromEdge("trailing");
-
-      expect(open).toHaveBeenCalledTimes(1);
-    });
-
-    it("keeps the newer registration when an older one is cleaned up", () => {
-      const older = vi.fn();
-      const newer = vi.fn();
-      const switcher = useMobileSwitcherStore.getState();
-      const unregisterOlder = switcher.registerSwipeOpen(
-        TRACY_TAB_REF.id,
-        older,
-      );
-      const unregisterNewer = switcher.registerSwipeOpen(
-        TRACY_TAB_REF.id,
-        newer,
-      );
-      mountSwipes(createMemoryHistory({ initialEntries: ["/"] }));
-
-      unregisterOlder();
-      swipeFromEdge("trailing");
-
-      expect(newer).toHaveBeenCalledTimes(1);
-      expect(older).not.toHaveBeenCalled();
-      unregisterNewer();
-      swipeFromEdge("trailing");
-      expect(newer).toHaveBeenCalledTimes(1);
-    });
-
-    it("declines a trailing-edge swipe when no picker is registered", () => {
-      const history = createMemoryHistory({ initialEntries: ["/", "/epics"] });
-      const forwardSpy = vi.spyOn(history, "forward");
-      mountSwipes(history);
-
-      swipeFromEdge("trailing");
-
-      expect(forwardSpy).not.toHaveBeenCalled();
-      expect(useMobileNavStore.getState().open).toBe(false);
-    });
-
-    it("goes forward in history, and opens no picker, with swipe history on", () => {
-      useSettingsStore.setState({ mobileSwipeHistory: true });
-      const open = vi.fn();
-      useMobileSwitcherStore
-        .getState()
-        .registerSwipeOpen(TRACY_TAB_REF.id, open);
-      const history = createMemoryHistory({ initialEntries: ["/", "/epics"] });
-      const forwardSpy = vi.spyOn(history, "forward");
-      mountSwipes(history);
-
-      swipeFromEdge("trailing");
-
-      expect(forwardSpy).toHaveBeenCalledTimes(1);
-      expect(open).not.toHaveBeenCalled();
-    });
   });
 
   it("sends a leading-edge swipe to the shared back action", () => {

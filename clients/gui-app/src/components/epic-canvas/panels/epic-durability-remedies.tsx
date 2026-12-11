@@ -1,4 +1,6 @@
+import { Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { useEpicExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
 import {
@@ -22,20 +24,65 @@ import { viewStatus } from "./epic-durability-plane";
  * reasons that have no remedy.
  */
 export function EpicDurabilityRemedies() {
-  const view = useEpicDurabilityView();
-  const pauseReason = useEpicDurabilityPauseReason();
   // The status is decided BEFORE any provider-bound hook runs: the child
   // below reads the export mutation, which exists only under the app shell,
   // and every status row renders this component. The old badge reached that
   // hook only on its paused arm, and so does this.
-  if (viewStatus(view) !== "paused") return null;
-  if (!exportIsTheRemedy(pauseReason)) {
-    return null;
-  }
+  if (!useExportIsTheRemedy()) return null;
   return <PausedRemedies />;
 }
 
+/**
+ * {@link EpicDurabilityRemedies} as a row of a menu, offered on the same
+ * terms. Choosing it keeps the menu open, so the row shows the export running.
+ */
+export function EpicDurabilityRemediesMenuItem() {
+  if (!useExportIsTheRemedy()) return null;
+  return <PausedRemediesMenuItem />;
+}
+
+function useExportIsTheRemedy(): boolean {
+  const view = useEpicDurabilityView();
+  const pauseReason = useEpicDurabilityPauseReason();
+  return viewStatus(view) === "paused" && exportIsTheRemedy(pauseReason);
+}
+
 function PausedRemedies() {
+  const exportAction = usePausedExport();
+  return (
+    <ExportArtifactsAction
+      disabled={exportAction.disabled}
+      pending={exportAction.pending}
+      onExport={exportAction.onExport}
+    />
+  );
+}
+
+function PausedRemediesMenuItem() {
+  const exportAction = usePausedExport();
+  return (
+    <DropdownMenuItem
+      data-testid="epic-durability-export-menu-item"
+      disabled={exportAction.disabled}
+      onSelect={(event) => {
+        event.preventDefault();
+        exportAction.onExport();
+      }}
+    >
+      <Download />
+      Export artifacts
+      {exportAction.pending ? <RemedyActionSpinner /> : null}
+    </DropdownMenuItem>
+  );
+}
+
+interface PausedExport {
+  readonly disabled: boolean;
+  readonly pending: boolean;
+  readonly onExport: () => void;
+}
+
+function usePausedExport(): PausedExport {
   const exportArtifacts = useEpicExportArtifacts();
   const records = useEpicArtifactRecords();
   const meta = useEpicSnapshotMeta();
@@ -45,24 +92,21 @@ function PausedRemedies() {
       ? [{ id: record.id, title: record.name }]
       : [],
   );
-  const exportLocalArtifacts = (): void => {
-    exportArtifacts.mutate({
-      artifacts,
-      format: "markdown",
-      archive: true,
-      archiveTitle: meta?.epicLight?.title ?? "Traycer",
-      // Every artifact is already listed, and the archive lays them out as
-      // the tree on its own.
-      includeNested: false,
-    });
+  return {
+    disabled: artifacts.length === 0 || exportArtifacts.isPending,
+    pending: exportArtifacts.isPending,
+    onExport: () => {
+      exportArtifacts.mutate({
+        artifacts,
+        format: "markdown",
+        archive: true,
+        archiveTitle: meta?.epicLight?.title ?? "Traycer",
+        // Every artifact is already listed, and the archive lays them out as
+        // the tree on its own.
+        includeNested: false,
+      });
+    },
   };
-  return (
-    <ExportArtifactsAction
-      disabled={artifacts.length === 0 || exportArtifacts.isPending}
-      pending={exportArtifacts.isPending}
-      onExport={exportLocalArtifacts}
-    />
-  );
 }
 
 /** Inline pending indicator, at the size the row's own type scale wants. */

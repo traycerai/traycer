@@ -36,6 +36,9 @@ import {
   type FeedbackDraftConsumer,
   type FeedbackDraftHeldDecision,
 } from "@/lib/chats/feedback-draft-decisions";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { chatNoun } from "@/lib/display-title";
 
 const DECIDE_METHOD = "chat.feedbackDraft.decide" as const;
 const PREVIEW_METHOD = "chat.feedbackDraft.preview" as const;
@@ -113,15 +116,16 @@ export function useChatFeedbackDraftPreviewQuery(
  */
 export function feedbackDraftRefusalMessage(
   response: ChatFeedbackDraftDecideResponse,
+  chatKind: ChatTitleKind,
 ): string | null {
   if (response.kind !== "error" || response.feedbackDraft !== null) {
     return null;
   }
   switch (response.code) {
     case "not-allowed":
-      return "Nothing was sent: you can't act on this agent.";
+      return `Nothing was sent: you can't act on this ${chatNoun(chatKind)}.`;
     case "session-unavailable":
-      return "Nothing was sent: this agent's host isn't available.";
+      return `Nothing was sent: this ${chatNoun(chatKind)}'s host isn't available.`;
     case "not-draft-block":
     case "already-decided":
       return "Nothing was sent: this feedback draft can't be decided.";
@@ -172,6 +176,7 @@ export function useChatFeedbackDraftDecideMutation(
 > {
   const sessionId = useFeedbackDraftSessionId(client);
   const queryClient = useQueryClient();
+  const chatKind = useChatTitleKind(draft.chatId);
   return useHostMutation<
     HostRpcRegistry,
     typeof DECIDE_METHOD,
@@ -209,7 +214,7 @@ export function useChatFeedbackDraftDecideMutation(
             stamp,
           );
         }
-        const refusal = feedbackDraftRefusalMessage(response);
+        const refusal = feedbackDraftRefusalMessage(response, chatKind);
         if (refusal !== null) toast.error(refusal);
       },
       onError: (error) => {

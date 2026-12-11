@@ -891,8 +891,8 @@ describe("agent operation rows still show in the notification center", () => {
     ];
   }
 
-  // Newest first. Attention: the failure, the parked delivery and the bot
-  // answer; unread: all four.
+  // Newest first. Attention: the failure and the parked delivery; unread: all
+  // but the bot answer, which is listed uncounted.
   const EXPECTED = {
     rows: [
       { sourceId: AGENT_ID },
@@ -911,8 +911,8 @@ describe("agent operation rows still show in the notification center", () => {
       ],
       "op-bot-verdict": ["Tracy answered", "Your question about the release"],
     },
-    bell: { kind: "attention", count: 3 },
-    unread: 4,
+    bell: { kind: "attention", count: 2 },
+    unread: 3,
   } as const;
 
   interface CenterRows {

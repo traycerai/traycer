@@ -43,6 +43,8 @@ import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
 import { useRelativeTimestamp } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import { useChatSearchNavProps } from "@/components/chat-search/chat-search-keyboard-nav";
+import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
+import { displayTitle } from "@/lib/display-title";
 
 export interface ChatSearchOpenTarget {
   readonly epicId: string;
@@ -241,7 +243,7 @@ function ChatMatchRow(props: RowProps<ChatSearchChatMatch>) {
     renderExpansion,
     taskTitle,
   } = props;
-  const title = displayChatTitle(match.title);
+  const title = displayChatTitle(match.title, match.epicId, match.chatId);
   const expansionId = useId();
   const onKeyDown = useDisclosureKeys(
     expanded,
@@ -357,7 +359,7 @@ export function MessageMatchRow(props: ChatSearchMessageMatchRowProps) {
           {...navProps}
           onKeyDown={onKeyDown}
           className={ROW_BUTTON_CLASS}
-          aria-label={`Open agent ${displayChatTitle(match.title)} at its best match`}
+          aria-label={`Open agent ${displayChatTitle(match.title, match.epicId, match.chatId)} at its best match`}
           onClick={() =>
             onOpen({
               epicId: match.epicId,
@@ -372,7 +374,7 @@ export function MessageMatchRow(props: ChatSearchMessageMatchRowProps) {
               variant === "full" ? "font-semibold" : "font-medium",
             )}
           >
-            {displayChatTitle(match.title)}
+            {displayChatTitle(match.title, match.epicId, match.chatId)}
           </span>
           {variant === "full" ? (
             <RowMeta>
@@ -408,6 +410,8 @@ export function MessageMatchRow(props: ChatSearchMessageMatchRowProps) {
           <ChatSearchMessageRow
             hit={match.best}
             chatTitle={match.title}
+            epicId={match.epicId}
+            chatId={match.chatId}
             count={1}
             onOpenMessage={(messageId) =>
               onOpen({ epicId: match.epicId, chatId: match.chatId, messageId })
@@ -457,6 +461,9 @@ const ROW_BUTTON_CLASS =
 /** One real message, shared by the collapsed best hit and fetched snippets. */
 export function ChatSearchMessageRow(props: {
   readonly chatTitle: string;
+  /** The match's task and chat, which an untitled chat is named by. */
+  readonly epicId: string;
+  readonly chatId: string;
   readonly hit: ChatSearchMessageHit;
   readonly count: number;
   readonly onOpenMessage: (messageId: string) => void;
@@ -466,7 +473,11 @@ export function ChatSearchMessageRow(props: {
   const { hit, count, onOpenMessage, variant, disabled } = props;
   const navProps = useChatSearchNavProps();
   const role = chatSearchRoleLabels(hit);
-  const chatTitle = displayChatTitle(props.chatTitle);
+  const chatTitle = displayChatTitle(
+    props.chatTitle,
+    props.epicId,
+    props.chatId,
+  );
   const date = new Date(hit.createdAt).toLocaleDateString(undefined, {
     month: "short",
     day: "numeric",
@@ -741,6 +752,16 @@ export function ChatSearchHighlightedText(props: {
   );
 }
 
-function displayChatTitle(title: string): string {
-  return title.trim().length === 0 ? "Untitled agent" : title;
+/**
+ * A match's title, or its kind's untitled name: as its task's panel names it
+ * when that task is open here, else "Untitled agent".
+ */
+function displayChatTitle(
+  title: string,
+  epicId: string,
+  chatId: string,
+): string {
+  return title.trim().length === 0
+    ? displayTitle("", chatTitleKindForTask(epicId, chatId))
+    : title;
 }

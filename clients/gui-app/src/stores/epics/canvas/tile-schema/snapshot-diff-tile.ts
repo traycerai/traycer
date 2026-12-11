@@ -92,6 +92,9 @@ function parseSnapshotDiffTileRef(value: unknown): SnapshotDiffTileRef | null {
     type: TILE_KIND_SNAPSHOT_DIFF,
     name: value.name,
     hostId: value.hostId,
+    ...(typeof value.chatHostId === "string"
+      ? { chatHostId: value.chatHostId }
+      : {}),
     diff,
     view,
   };
@@ -143,6 +146,7 @@ function serializeSnapshotDiffTileRef(
     type: ref.type,
     name: ref.name,
     hostId: ref.hostId,
+    ...(ref.chatHostId === undefined ? {} : { chatHostId: ref.chatHostId }),
     diff: serializeSnapshotDiffPayload(ref.diff),
     view: serializeDiffTileViewState(ref.view),
   };

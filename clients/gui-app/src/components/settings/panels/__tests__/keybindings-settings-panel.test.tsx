@@ -112,7 +112,7 @@ describe("KeybindingsSettingsPanel - flag-gated actions", () => {
     expect(screen.getByText("Go to Home")).not.toBeNull();
   });
 
-  it("omits Collapse vertical tabs while the tabs are at the top", () => {
+  it("omits Collapse the task list while the tabs are at the top", () => {
     useLayoutStore.setState({
       arrangement: {
         ...useLayoutStore.getState().arrangement,
@@ -121,11 +121,11 @@ describe("KeybindingsSettingsPanel - flag-gated actions", () => {
     });
     renderPanel();
 
-    expect(screen.queryByText("Collapse vertical tabs")).toBeNull();
+    expect(screen.queryByText("Collapse the task list")).toBeNull();
   });
 
   it.each([{ placement: "left" as const }, { placement: "right" as const }])(
-    "lists Collapse vertical tabs once the tabs are at the side ($placement)",
+    "lists Collapse the task list once the tabs are at the side ($placement)",
     ({ placement }) => {
       useLayoutStore.setState({
         arrangement: {
@@ -136,7 +136,7 @@ describe("KeybindingsSettingsPanel - flag-gated actions", () => {
 
       renderPanel();
 
-      expect(screen.getByText("Collapse vertical tabs")).not.toBeNull();
+      expect(screen.getByText("Collapse the task list")).not.toBeNull();
     },
   );
 });
@@ -493,7 +493,7 @@ describe("the collapse row in the installed app", () => {
           </QueryClientProvider>
         </MobileStripFormScope>,
       );
-      const row = screen.queryByText("Collapse vertical tabs");
+      const row = screen.queryByText("Collapse the task list");
       view.unmount();
       return row;
     };

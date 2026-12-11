@@ -49,10 +49,10 @@ import { cn } from "@/lib/utils";
  * KEYBOARD focus, on Floating UI's interaction hooks.
  *
  * Grouped. A list or strip wraps its rows in one `HoverCardGroup`: the first
- * card waits for intent (500ms), and while one is open, or within 300ms of
- * the last closing, a sibling's opens at once and the group closes the one
+ * card waits the group's open delay, and while one is open, or within 300ms
+ * of the last closing, a sibling's opens at once and the group closes the one
  * before it, so one card is ever up and moving row to row is a hand-off, not
- * a new wait. A card outside any group waits every time.
+ * a new wait. A card outside any group waits 500ms every time.
  *
  * Shut while any menu is open anywhere.
  *
@@ -124,7 +124,13 @@ export interface HoverCardProps {
   readonly className: string | null;
 }
 
-const HOVER_CARD_DELAY = { open: 500, close: 150 };
+/** The usual wait for the pointer's intent before a card opens. */
+export const HOVER_CARD_OPEN_DELAY_MS = 500;
+const HOVER_CARD_CLOSE_DELAY_MS = 150;
+const HOVER_CARD_DELAY = {
+  open: HOVER_CARD_OPEN_DELAY_MS,
+  close: HOVER_CARD_CLOSE_DELAY_MS,
+};
 /** How long after the last card closes a sibling still opens at once. */
 const HOVER_CARD_GROUP_TIMEOUT_MS = 300;
 const HOVER_CARD_TRANSITION_MS = 100;
@@ -157,14 +163,19 @@ function keepOutOfTabOrder(root: HTMLElement | null): (() => void) | undefined {
 
 const HoverCardGroupContext = createContext(false);
 
-/** One list's cards: they share one clock and one open card. */
+/**
+ * One list's cards: they share one clock and one open card. `openDelayMs` is
+ * the wait before the first of them opens; it is read once, when the group
+ * mounts.
+ */
 export function HoverCardGroup(props: {
+  readonly openDelayMs: number;
   readonly children: ReactNode;
 }): ReactNode {
   return (
     <HoverCardGroupContext value>
       <FloatingDelayGroup
-        delay={HOVER_CARD_DELAY}
+        delay={{ open: props.openDelayMs, close: HOVER_CARD_CLOSE_DELAY_MS }}
         timeoutMs={HOVER_CARD_GROUP_TIMEOUT_MS}
       >
         {props.children}

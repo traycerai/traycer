@@ -328,6 +328,7 @@ function restoreConfirmDisabled(
     state.pending ||
     state.undoableCount === 0 ||
     restore === null ||
+    (restore.readOnlyNotice ?? null) !== null ||
     state.blockedByActiveTurn
   );
 }

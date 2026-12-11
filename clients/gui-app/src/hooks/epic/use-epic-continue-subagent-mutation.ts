@@ -6,6 +6,10 @@ import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { toastFromHostError } from "@/lib/host-error-toast";
+import {
+  OlderComputerError,
+  refuseChatOnOlderComputer,
+} from "@/lib/bots-in-tasks/older-computer";
 import { epicMutationKeys } from "@/lib/query-keys/epic-mutation-keys";
 
 /**
@@ -30,7 +34,8 @@ interface ContinueSubagentMutationContext {
  * conversation carried on as a chat of its own.
  *
  * Sent to the TAB's host, never the app-wide one: the subagent ran where its
- * parent chat runs, and only that host holds its session.
+ * parent chat runs, and only that host holds its session. The new chat lands
+ * there too, so a host that runs an older Traycer is refused before sending.
  *
  * A refusal is a successful response, so it is worded here, in `onSuccess`;
  * the caller's own `onSuccess` opens the chat for the other two kinds.
@@ -42,7 +47,10 @@ export function useEpicContinueSubagent() {
   return useHostMutation({
     client,
     method: "epic.continueSubagent",
-    mapVariables: (variables) => variables,
+    mapVariables: (variables) => {
+      refuseChatOnOlderComputer(variables.epicId, hostId);
+      return variables;
+    },
     options: {
       mutationKey: epicMutationKeys.continueSubagent(),
       // The host the request is SENT to, captured before it goes: the answer
@@ -68,6 +76,10 @@ export function useEpicContinueSubagent() {
         invalidateEpicChatRecords(queryClient, ctx.hostId);
       },
       onError: (error) => {
+        if (error instanceof OlderComputerError) {
+          toast.error(error.message);
+          return;
+        }
         toastFromHostError(
           error,
           "Couldn't continue this subagent as an agent.",

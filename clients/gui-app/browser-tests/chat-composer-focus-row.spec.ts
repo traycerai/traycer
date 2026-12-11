@@ -9,7 +9,9 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 
 const COMPOSER = "[data-chat-composer]";
 const EDITOR = "[data-composer-editor]";
-const SEND = '[data-testid="toolbar-item-send"] button';
+// By its name: the phone's toolbar draws the row, and the desktop's draws
+// the composer without it.
+const SEND = '[data-chat-composer] button[aria-label="Send"]';
 const GRABBER = "[data-composer-grabber]";
 const DRAFT_GRABBER = "[data-composer-draft-grabber]";
 const EXPANDED = "[data-composer-expanded]";
@@ -17,9 +19,17 @@ const SHEET = "[data-composer-shell]";
 const ONE_PIXEL_PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
+/**
+ * Every toolbar control but Send: the desktop toolbar's items, and the phone
+ * toolbar's attach and permissions controls.
+ */
 function pickers(page: Page): Locator {
   return page.locator(
-    '[data-testid^="toolbar-item-"]:not([data-testid="toolbar-item-send"])',
+    [
+      '[data-testid^="toolbar-item-"]:not([data-testid="toolbar-item-send"])',
+      '[data-chat-composer] button[aria-label="Attach"]',
+      '[data-testid="composer-mobile-options-trigger"]',
+    ].join(", "),
   );
 }
 
@@ -114,6 +124,37 @@ test("gives up the pickers on the row", async ({ page }) => {
 test("draws the pickers again without the row", async ({ page }) => {
   await openComposer(page, "");
   await expect(pickers(page).first()).toBeVisible();
+});
+
+// The phone toolbar's second group: its model control and, with dictation
+// available, its microphone.
+test.describe("the phone toolbar's model and microphone", () => {
+  const PHONE_MODEL = '[data-chat-composer] button[aria-label="Select model"]';
+  const MICROPHONE =
+    '[data-chat-composer] button[aria-label="Start voice input"]';
+
+  test("are kept, hidden, on the row", async ({ page }) => {
+    await openComposer(page, "?focus-row&dictation");
+    for (const control of [PHONE_MODEL, MICROPHONE]) {
+      await expect(page.locator(control), control).toHaveCount(1);
+      await expect(page.locator(control), control).toBeHidden();
+    }
+  });
+
+  test("are drawn again in the opened sheet", async ({ page }) => {
+    await openComposer(page, "?focus-row&dictation");
+    const zone = await boxOf(page.locator(GRABBER));
+    await pullFrom(
+      page,
+      zone.x + zone.width / 2,
+      zone.y + zone.height / 2,
+      -60,
+    );
+    await expect(page.locator(EXPANDED)).toBeVisible();
+    for (const control of [PHONE_MODEL, MICROPHONE]) {
+      await expect(page.locator(control), control).toBeVisible();
+    }
+  });
 });
 
 test.describe("the pull zone on the row", () => {

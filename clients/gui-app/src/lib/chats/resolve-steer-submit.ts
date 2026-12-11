@@ -6,7 +6,8 @@ import type {
 /**
  * Which composer key produced a submit. Plain `Enter` keeps queueing; `Mod-Enter`
  * (Cmd/Ctrl+Enter) means "steer the running turn now" when the surrounding
- * conditions allow it (see `resolveSubmitDeliveryPolicy`).
+ * conditions allow it (see `resolveSubmitDeliveryPolicy`). In a bot's or a
+ * thread's chat both steer (`SteerSubmitConditions.steerByDefault`).
  */
 export type ChatComposerSubmitSource = "enter" | "mod-enter";
 
@@ -36,6 +37,20 @@ export interface SteerSubmitConditions {
    * contract, not whether the running turn's harness can fold in a steer.
    */
   readonly steerProtocolSupported: boolean;
+  /**
+   * The chat is a bot's or a thread's, where a person's message sent while a
+   * turn runs is steered into it by default, whichever key sent it: there is
+   * no queue to choose instead. The opt-out does not apply. Absent: false.
+   */
+  readonly steerByDefault?: boolean;
+}
+
+/**
+ * The turn statuses a default steer goes into: one already running, and one
+ * still starting, which takes the steer at its first safe point.
+ */
+function steersByDefaultInto(status: ChatActiveTurn["status"] | null): boolean {
+  return status === "running" || status === "starting";
 }
 
 /**
@@ -56,6 +71,12 @@ export interface SteerSubmitConditions {
 export function resolveSubmitDeliveryPolicy(
   conditions: SteerSubmitConditions,
 ): ChatQueueDeliveryPolicy {
+  if (conditions.steerByDefault === true) {
+    return conditions.steerProtocolSupported &&
+      steersByDefaultInto(conditions.activeTurnStatus)
+      ? "after_safe_point"
+      : "auto";
+  }
   if (conditions.source !== "mod-enter") return "auto";
   if (!conditions.steerEnabled) return "auto";
   if (!conditions.steerProtocolSupported) return "auto";
@@ -75,8 +96,11 @@ export function steerHintIsActive(conditions: {
   readonly steerCapable: boolean;
   readonly steerEnabled: boolean;
   readonly steerProtocolSupported: boolean;
+  /** No hint where every send steers: there is no queue to tell apart. */
+  readonly steerByDefault?: boolean;
 }): boolean {
   return (
+    conditions.steerByDefault !== true &&
     conditions.steerEnabled &&
     conditions.steerProtocolSupported &&
     conditions.activeTurnStatus === "running" &&

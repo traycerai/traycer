@@ -232,7 +232,7 @@ describe("ComposerDraftsControl", () => {
     openList();
 
     expect(screen.queryByRole("button", { name: "All" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Start page" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "New task" })).toBeNull();
   });
 
   // The pill click is the "button" entry point (H06's shortcut and the

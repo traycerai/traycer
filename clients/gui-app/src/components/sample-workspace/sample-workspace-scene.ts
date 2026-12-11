@@ -495,6 +495,7 @@ export const SAMPLE_NEEDS_YOU_ROW: NeedsYouRow = {
   section: "needs-you",
   reason: "reply",
   agentTitle: SAMPLE_SIDEBAR_AGENTS[0].title,
+  agentTitleKind: "agent",
   count: 1,
   createdAt: SAMPLE_EPOCH - 2 * MINUTE_MS,
 };
@@ -507,6 +508,8 @@ function sampleLiveAgent(
   return {
     id: agent.id,
     title: agent.title,
+    // Sample rows are titled; the kind only names an untitled one.
+    titleKind: "agent",
     status,
     kind,
     since: SAMPLE_EPOCH - agent.idleMinutes * MINUTE_MS,
