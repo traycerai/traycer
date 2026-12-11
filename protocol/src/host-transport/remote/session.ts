@@ -202,6 +202,10 @@ import {
   RemoteTrafficAccounting,
   type RemoteTrafficSnapshot,
 } from "./traffic-accounting";
+import {
+  InboundTransferTraces,
+  type InboundTransferVerdict,
+} from "./inbound-transfer-trace";
 
 /**
  * Streaming methods that ride the credit-gated `BULK` mux queue instead of
@@ -1379,6 +1383,11 @@ export class RemoteSession<
   >();
   /** Monotonic identity for reassembly-watchdog arms (see the map doc). */
   private reassemblyWatchdogToken = 0;
+  /**
+   * Timings for in-flight chunked inbound messages. Reporting only: the
+   * watchdog, credit grant, reassembly and reopen paths do not read it.
+   */
+  private readonly inboundTransfers = new InboundTransferTraces();
   /**
    * Streams whose CURRENT id exists because a reassembly-stall verdict
    * re-keyed them. Membership is the license for the FIRST-evidence deadline
@@ -2851,6 +2860,7 @@ export class RemoteSession<
       // the surface shows a typed error instead of hanging on a frame the
       // transport silently owed it.
       connection.scheduler.dropStreamOutbound(streamId);
+      this.finishInboundTransfer(streamId, "close");
       connection.reassembler.forget(streamId);
       this.markStreamTerminal(streamId);
       this.traffic?.end(streamId, true);
@@ -2921,6 +2931,11 @@ export class RemoteSession<
     this.stallReopenedStreamIds.delete(streamId);
     // Locally-closed is terminal: clear any partial inbound accumulator and
     // tombstone the id so an in-flight/delayed server frame can't reseed one.
+    // A close made from inside the completing message's own consumer is that
+    // message ending, and the inbound path logs it once.
+    if (!this.inboundTransfers.callerCloseSuppressed(streamId)) {
+      this.finishInboundTransfer(streamId, "close");
+    }
     connection?.reassembler.forget(streamId);
     this.markStreamTerminal(streamId);
     if (this.phase === "ready" && connection !== null) {
@@ -3208,8 +3223,13 @@ export class RemoteSession<
       onData: (bytes) => {
         // Count delivery before any filtering: a late socket frame still
         // consumed incoming bytes, even when it cannot enter the current mux.
+        // `socketAtMs` is this callback, before leg adoption queues it, so a
+        // transfer trace can see the wait until decrypt actually starts.
+        const socketAtMs = Date.now();
         const receivedAtMs = this.traffic?.receiveBinary(bytes.byteLength) ?? 0;
-        deliver((generation) => this.onData(generation, bytes, receivedAtMs));
+        deliver((generation) =>
+          this.onData(generation, bytes, receivedAtMs, socketAtMs),
+        );
       },
       onTextBytes:
         this.traffic === null
@@ -3429,6 +3449,7 @@ export class RemoteSession<
     generation: number,
     bytes: Uint8Array,
     receivedAtMs: number,
+    socketAtMs: number,
   ): void {
     if (!this.isCurrent(generation)) {
       return;
@@ -3485,7 +3506,18 @@ export class RemoteSession<
     const arrivalExchange = connection.startedExchanges;
     connection.inboundTail = (async () => {
       try {
+        // `socketAtMs` is the socket callback, before leg adoption. The
+        // observer fires once this decrypt holds the Noise receive lock, so
+        // the wait covers adoption and the lock. A plain channel has no lock.
+        let decryptStartedAt = 0;
+        if (connection.channel instanceof NoiseChannel) {
+          connection.channel.observeNextDecryptStart(() => {
+            decryptStartedAt = Date.now();
+          });
+        }
+        const decryptCallAt = Date.now();
         const muxBytes = await connection.channel.decrypt(bytes);
+        const decryptEndAt = Date.now();
         if (!this.isCurrent(generation)) {
           return;
         }
@@ -3516,8 +3548,12 @@ export class RemoteSession<
         // deadlock any transfer longer than the initial credit window at
         // exactly `INITIAL_BULK_SEND_CREDITS` frames (critique C1).
         if (frame.qos === QosClass.BULK) {
+          this.inboundTransfers.noteBulk(socketAtMs);
           const grant = connection.inboundCredits.onBulkFrameConsumed();
           if (grant > 0) {
+            // Attributed to the stream that earned it. The CREDIT frame itself
+            // stays on the control stream, queued exactly where it was.
+            this.inboundTransfers.noteCreditQueued(frame.streamId, Date.now());
             this.enqueueMessage(connection, {
               type: MuxFrameType.CREDIT,
               streamId: SESSION_CONTROL_STREAM_ID,
@@ -3539,6 +3575,7 @@ export class RemoteSession<
           return;
         }
         let message: ReassembledMessage | null;
+        let inflateMs = 0;
         try {
           // BEFORE the reassembler, and for EVERY mux type on the stream (a
           // chunked CLOSE accumulates as readily as chunked data): a stream
@@ -3554,7 +3591,9 @@ export class RemoteSession<
           if (violation !== null) {
             throw new StreamFrameNotAllowedError(violation);
           }
+          const inflateStartedAt = Date.now();
           message = connection.reassembler.accept(frame);
+          inflateMs = Date.now() - inflateStartedAt;
         } catch (error) {
           if (this.failStreamOnInboundError(generation, frame, error)) {
             // The reassembly this watchdog was pacing just ended in a verdict.
@@ -3562,6 +3601,23 @@ export class RemoteSession<
             return;
           }
           throw error;
+        }
+        if (frame.chunked) {
+          const waitedFrom =
+            decryptStartedAt === 0 ? decryptCallAt : decryptStartedAt;
+          this.inboundTransfers.noteChunk({
+            streamId: frame.streamId,
+            method: this.inboundTransferMethod(frame.streamId),
+            socketAtMs,
+            wireBytes: bytes.byteLength,
+            plaintextBytes:
+              message === null
+                ? connection.reassembler.inFlightPlaintextBytes(frame.streamId)
+                : connection.reassembler.completedPlaintextBytes(),
+            waitMs: waitedFrom - socketAtMs,
+            decryptMs: decryptEndAt - waitedFrom,
+            inflateMs,
+          });
         }
         if (message === null) {
           // A chunk was accepted for a message still in flight. For a stream
@@ -3583,7 +3639,25 @@ export class RemoteSession<
         // A completed message closes its stream's in-flight sequence; the
         // watchdog pacing it is retired (no-op for streams with none armed).
         this.clearReassemblyWatchdog(message.streamId);
-        this.dispatchInbound(generation, connection, message);
+        if (frame.chunked || this.inboundTransfers.tracking(message.streamId)) {
+          // Set before the consumer runs, so a close it makes from inside
+          // the handler is not a second ending of this same message.
+          this.inboundTransfers.markCompleting(message.streamId);
+          const dispatchStartedAt = Date.now();
+          this.dispatchInbound(generation, connection, message);
+          this.inboundTransfers.noteDispatch(
+            message.streamId,
+            Date.now() - dispatchStartedAt,
+          );
+          const verdict: InboundTransferVerdict =
+            message.type === MuxFrameType.CLOSE ||
+            message.type === MuxFrameType.FATAL
+              ? "close"
+              : "complete";
+          this.finishInboundTransfer(message.streamId, verdict);
+        } else {
+          this.dispatchInbound(generation, connection, message);
+        }
       } catch {
         // In this frame's own turn, because the frames behind it resume next:
         // the drop is what stops them being counted past a frame that never
@@ -3687,6 +3761,7 @@ export class RemoteSession<
     const connection = this.connection;
     if (connection !== null) {
       connection.scheduler.dropStreamOutbound(frame.streamId);
+      this.finishInboundTransfer(frame.streamId, "close");
       connection.reassembler.forget(frame.streamId);
     }
     this.markStreamTerminal(frame.streamId);
@@ -4355,6 +4430,40 @@ export class RemoteSession<
    * that episode. The watchdog re-arms so the verdict resumes if the leg
    * returns without a reconnect.
    */
+  private emitInboundTransfer(line: string | null): void {
+    if (line !== null) {
+      console.info(line);
+    }
+  }
+
+  private inboundTransferMethod(streamId: number): string {
+    return (
+      this.subscriptions.get(streamId)?.method ??
+      this.pendingUnary.get(streamId)?.method ??
+      "unknown"
+    );
+  }
+
+  private finishInboundTransfer(
+    streamId: number,
+    verdict: InboundTransferVerdict,
+  ): void {
+    this.emitInboundTransfer(
+      this.inboundTransfers.finish(streamId, verdict, Date.now()),
+    );
+  }
+
+  /** A queued inbound credit grant reached the socket `send`. */
+  private noteInboundCreditSent(): void {
+    const streamId = this.inboundTransfers.noteCreditSent(Date.now());
+    if (streamId === null) {
+      return;
+    }
+    this.emitInboundTransfer(
+      this.inboundTransfers.takeReadyLine(streamId, Date.now()),
+    );
+  }
+
   private armReassemblyWatchdog(generation: number, streamId: number): void {
     if (!this.subscriptions.has(streamId)) {
       return;
@@ -4421,6 +4530,7 @@ export class RemoteSession<
     stream: LogicalStream,
     connection: ActiveConnection,
   ): void {
+    this.finishInboundTransfer(streamId, "reassembly-stalled");
     connection.reassembler.forget(streamId);
     this.markStreamTerminal(streamId);
     this.traffic?.end(streamId, true);
@@ -4446,6 +4556,11 @@ export class RemoteSession<
     const capacityStreak = this.streamCapacityStreaks.get(streamId);
     this.streamCapacityStreaks.delete(streamId);
     const freshStreamId = this.allocateStreamId();
+    this.inboundTransfers.beginReplacement(
+      freshStreamId,
+      stream.method,
+      Date.now(),
+    );
     stream.adoptStreamIdForReopen(freshStreamId);
     this.subscriptions.set(freshStreamId, stream);
     if (reopenAttempts !== undefined) {
@@ -4893,6 +5008,13 @@ export class RemoteSession<
         ? prepared.onWireVersion
         : schemaVersionSchema.parse(prepared.onWireVersion);
     stream.updateSchemaVersion(onWireVersion);
+    if (this.stallReopenedStreamIds.has(stream.streamId)) {
+      this.inboundTransfers.noteSubscribeQueued(
+        stream.streamId,
+        stream.method,
+        Date.now(),
+      );
+    }
     this.enqueueMessage(connection, {
       type: MuxFrameType.SUBSCRIBE,
       streamId: stream.streamId,
@@ -7617,9 +7739,13 @@ export class RemoteSession<
     const subscribeStreamId = encodedSubscribeStreamId(muxFrame);
     if (subscribeStreamId !== null) {
       this.subscriptions.get(subscribeStreamId)?.noteOpenRequestSent();
+      this.inboundTransfers.noteSubscribeSent(subscribeStreamId, Date.now());
     }
     // Charged whatever `sendData` answers: the bytes may have left.
     reportSent(muxFrame.byteLength);
+    if (muxFrame[1] === MuxFrameType.CREDIT) {
+      this.noteInboundCreditSent();
+    }
     if (!connection.socket.sendData(sealed)) {
       this.handleLegLost(generation, "write-failed", "host-transport-plane");
     }
@@ -7691,6 +7817,9 @@ export class RemoteSession<
     const connection = this.connection;
     if (connection !== null) {
       connection.scheduler.dropStreamOutbound(streamId);
+      if (!this.inboundTransfers.callerCloseSuppressed(streamId)) {
+        this.finishInboundTransfer(streamId, "close");
+      }
       connection.reassembler.forget(streamId);
     }
     this.markStreamTerminal(streamId);
@@ -8218,6 +8347,16 @@ export class RemoteSession<
       // above, or under the connection it was installed into.
       this.recordReplacedLeg(connection.legAttached, { code: 1000, reason });
     }
+    const transferVerdict: InboundTransferVerdict =
+      reason === "closed-by-caller" || reason === "session-fatal"
+        ? "close"
+        : "connection-drop";
+    for (const line of this.inboundTransfers.releaseAll(
+      transferVerdict,
+      Date.now(),
+    )) {
+      console.info(line);
+    }
     connection.scheduler.stop();
     connection.reassembler.reset();
     if (!keepLeg) {
@@ -8431,6 +8570,11 @@ export class RemoteSession<
       attempts: this.streamReopenAttempts.size,
       capacityStreaks: this.streamCapacityStreaks.size,
     };
+  }
+
+  /** Streams that currently hold a per-chunk inbound timing record. */
+  inboundPerChunkRecordCountForTests(): number {
+    return this.inboundTransfers.perChunkRecordCount();
   }
 
   /** Drops any pending re-open for a stream that has terminally ended. */
