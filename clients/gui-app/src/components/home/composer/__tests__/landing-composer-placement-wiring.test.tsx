@@ -763,6 +763,11 @@ describe("landing composer G4 re-point", () => {
     const draftId = "draft-1";
     const savedHostSlot = { ...PREVIOUS_HOST_SLOT, draftId };
     const olderHostSlot = { ...PREVIOUS_HOST_SLOT, hostId: "host-z", draftId };
+    const unresolvedHostSlot = {
+      ...PREVIOUS_HOST_SLOT,
+      hostId: null,
+      draftId,
+    };
     const view = render(
       <LandingComposer
         draftId={draftId}
@@ -777,6 +782,7 @@ describe("landing composer G4 re-point", () => {
     const staging = useWorktreeIntentStagingStore.getState();
     staging.setIntent(savedHostSlot, STAGED_INTENT);
     staging.setIntent(olderHostSlot, STAGED_INTENT);
+    staging.setIntent(unresolvedHostSlot, STAGED_INTENT);
 
     landingTarget = { ...READ_TARGET, resolvedHostId: "host-b" };
     view.rerender(
@@ -793,6 +799,7 @@ describe("landing composer G4 re-point", () => {
 
     expect(readStagedWorktreeIntent(savedHostSlot)).toEqual(STAGED_INTENT);
     expect(readStagedWorktreeIntent(olderHostSlot)).toEqual(STAGED_INTENT);
+    expect(readStagedWorktreeIntent(unresolvedHostSlot)).toEqual(STAGED_INTENT);
     expect(toastMocks.toastRepointedStagingReset).not.toHaveBeenCalled();
   });
 
