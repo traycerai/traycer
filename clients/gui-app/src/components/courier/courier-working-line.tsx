@@ -169,7 +169,9 @@ function CourierAgentRow(props: {
         sideOffset={undefined}
         align="start"
       >
-        <small className="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground">
+        {/* Wraps on touch, where the tooltip that holds the rest cannot
+            open. */}
+        <small className="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground pointer-coarse:whitespace-normal">
           {props.doing}
         </small>
       </TooltipWrapper>
