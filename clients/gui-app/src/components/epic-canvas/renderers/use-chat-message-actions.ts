@@ -43,9 +43,14 @@ import {
   type RevertScope,
 } from "@/lib/chat/file-edits-below-message";
 import {
-  messagesClearedByEdit,
+  editClearsLaterMessages,
+  editClearsQuotedMessage,
   ownEditableMessageIds,
 } from "@/lib/chat/person-edit-gate";
+import {
+  clearCourierReply,
+  readCourierReply,
+} from "@/stores/courier/courier-reply-store";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import {
   buildSubmittedChatJSONContent,
@@ -494,15 +499,14 @@ export function useChatMessageActions(
     [inlineEditTargetMessageId, events, messages, transcriptWindow],
   );
   // Keyed on the target id for the same reason as the scope above.
-  const editClearedCount = useMemo(
+  const editClearsLater = useMemo(
     () =>
-      inlineEditTargetMessageId === null
-        ? null
-        : messagesClearedByEdit({
-            messages,
-            transcriptWindow,
-            messageId: inlineEditTargetMessageId,
-          }),
+      inlineEditTargetMessageId !== null &&
+      editClearsLaterMessages({
+        messages,
+        transcriptWindow,
+        messageId: inlineEditTargetMessageId,
+      }),
     [inlineEditTargetMessageId, messages, transcriptWindow],
   );
   /**
@@ -513,9 +517,9 @@ export function useChatMessageActions(
   const editableMessageIds = useMemo(
     () =>
       canModifyMessages
-        ? ownEditableMessageIds({ messages, transcriptWindow, profile })
+        ? ownEditableMessageIds({ messages, profile })
         : NO_EDITABLE_MESSAGES,
-    [canModifyMessages, messages, profile, transcriptWindow],
+    [canModifyMessages, messages, profile],
   );
 
   /** See `LiveInlineEdit`: the authority for what a send would carry. */
@@ -678,14 +682,33 @@ export function useChatMessageActions(
         type: "setConfirmingDeleteMessageId",
         confirmingDeleteMessageId: null,
       });
+      // A reply the message box holds to a message this edit clears would
+      // quote, and lead to, a message that is gone.
+      const replyKey = { hostId: tabHostId, chatId };
+      const reply = readCourierReply(replyKey);
+      if (
+        reply !== null &&
+        editClearsQuotedMessage({
+          messages,
+          transcriptWindow,
+          editedMessageId: edit.targetMessageId,
+          quoted: reply.quoted,
+        })
+      ) {
+        clearCourierReply(replyKey);
+      }
     },
     [
       canModifyMessages,
       chatActions,
+      chatId,
       dispatchUi,
       editSettings,
+      messages,
       profile,
       slashCatalog,
+      tabHostId,
+      transcriptWindow,
     ],
   );
   // The LATEST send, for the continuation below: `submitPreparedEdit` gets a
@@ -1174,7 +1197,7 @@ export function useChatMessageActions(
           fallbackToGlobalMentionRoots,
           currentEpicId,
           currentChatId: chatId,
-          clearedCount: editClearedCount,
+          clearsLaterMessages: editClearsLater,
           onSnapshot: updateInlineEdit,
           onSubmit: submitInlineEdit,
           onCancel: () => {
@@ -1215,7 +1238,7 @@ export function useChatMessageActions(
       chatId,
       deleteMessageSuffix,
       dispatchUi,
-      editClearedCount,
+      editClearsLater,
       editSettings,
       editableMessageIds,
       fallbackToGlobalMentionRoots,

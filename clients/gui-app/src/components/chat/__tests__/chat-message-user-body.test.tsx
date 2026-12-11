@@ -2090,7 +2090,7 @@ function editingUserActions(content: JsonContent): ChatMessageUserActions {
       fallbackToGlobalMentionRoots: true,
       currentEpicId: "epic-1",
       currentChatId: "chat-1",
-      clearedCount: 0,
+      clearsLaterMessages: false,
       onSnapshot: () => undefined,
       onSubmit: () => undefined,
       onCancel: () => undefined,
@@ -3040,14 +3040,14 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
   });
 
   describe("what sending an edit clears", () => {
-    function editorNote(clearedCount: number | null): string | null {
+    function editorNote(clearsLaterMessages: boolean): string | null {
       const base = editingUserActions(STRUCTURED_USER_CONTENT);
       const { editing } = base;
       if (editing === null) throw new Error("Expected an open edit");
       render(
         <Conversation bubbles>
           <UserMessageBody
-            actions={{ ...base, editing: { ...editing, clearedCount } }}
+            actions={{ ...base, editing: { ...editing, clearsLaterMessages } }}
             message={plainUserMessage("Investigate this failure.")}
           />
         </Conversation>,
@@ -3058,16 +3058,14 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       return holder?.querySelector(":scope > p")?.textContent ?? null;
     }
 
-    it.each([
-      [3, "Sending replaces this and clears the 3 messages after it."],
-      [1, "Sending replaces this and clears the message after it."],
-      [null, "Sending replaces this and clears the messages after it."],
-    ] as const)("with %s after it, says: %s", (clearedCount, line) => {
-      expect(editorNote(clearedCount)).toBe(line);
+    it("says what sending clears when messages follow", () => {
+      expect(editorNote(true)).toBe(
+        "Sending replaces this and clears the messages after it.",
+      );
     });
 
     it("says nothing when no message follows", () => {
-      expect(editorNote(0)).toBeNull();
+      expect(editorNote(false)).toBeNull();
     });
 
     it("is not on the Detailed view's editor", () => {
@@ -3077,7 +3075,10 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       render(
         <Conversation bubbles={false}>
           <UserMessageBody
-            actions={{ ...base, editing: { ...editing, clearedCount: 3 } }}
+            actions={{
+              ...base,
+              editing: { ...editing, clearsLaterMessages: true },
+            }}
             message={plainUserMessage("Investigate this failure.")}
           />
         </Conversation>,

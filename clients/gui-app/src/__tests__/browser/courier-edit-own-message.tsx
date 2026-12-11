@@ -1,19 +1,25 @@
+import { useCallback, useLayoutEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
 import * as Y from "yjs";
-import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
-import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
-import { UserMessageBody } from "@/components/chat/chat-message-user-body";
-import type { ChatMessageUserActions } from "@/components/chat/chat-message";
-import { CourierChatScopeContext } from "@/components/courier/courier-chat-scope";
+import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import { ChatMessages } from "@/components/chat/chat-messages";
+import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
+import type { ChatMessageActions } from "@/components/chat/chat-message";
+import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
+import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
-import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { TileMinimapScope } from "@/components/epic-canvas/tile-minimap/tile-minimap-scope";
 import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import type { ChatMessage } from "@/stores/composer/chat-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
@@ -21,26 +27,52 @@ import {
   mountFixturePage,
   openFixtureSession,
 } from "./chat-tree-fixture-session";
+import { setInstanceLive } from "./chat-scroll-model-support";
 import "@/lib/theme-applier";
 import "@/index.css";
+import "@/components/layout/shell/mobile-shell-touch-targets.css";
 
 /**
- * A PERSON'S BUBBLE BEING EDITED IN A BOT'S CHAT, in real Chrome.
+ * A PERSON EDITING THEIR OWN BUBBLE IN A BOT'S CHAT, in real Chrome.
  *
- * The real user message body in the bubble view with its inline editor open,
- * in a conversation column like the bot chat's. `?after=` is how many messages
- * after it sending clears (`unknown` for not known).
+ * The real `ChatMessages` list under the bubble view's skin, in a bot's
+ * conversation, over forty of the person's own messages. Each one's Edit
+ * opens the real inline editor in place of its bubble and its Cancel closes
+ * it, as the tile's message actions do; the fixture holds only which message
+ * is being edited.
  */
 const EPIC_ID = "edit-own-message-epic";
+const CHAT_ID = "edit-own-message-chat";
 const HOST_ID = "edit-own-message-host";
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-});
-const runnerHost = createFixtureRunnerHost();
-const messengerFactory = createFixtureMessengerFactory({
-  requestIdPrefix: "courier-edit-own-message",
-  extra: {},
-});
+const VIEW_TAB_ID = "edit-own-message-tab";
+const INSTANCE_ID = "edit-own-message-instance";
+const VIEWER_ID = "edit-own-message-viewer";
+const BOT_NAME = "Release helper";
+const MESSAGE_COUNT = 40;
+
+function contentOf(text: string): JsonContent {
+  return {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  };
+}
+
+function conversation(): ChatMessage[] {
+  return Array.from({ length: MESSAGE_COUNT }, (_unused, index) => {
+    const text = `Message ${String(index)}: check the rollout plan for the billing service and tell me what could go wrong on the first day.`;
+    return {
+      ...makeMessageAt(index, "user", 1_000 + index * 100),
+      content: text,
+      structuredContent: contentOf(text),
+      persistentMessageId: `record-${String(index)}`,
+      senderUserId: VIEWER_ID,
+    };
+  });
+}
+
+function encodeBase64(bytes: Uint8Array): string {
+  return btoa(String.fromCharCode(...bytes));
+}
 
 function makeMeta(): SnapshotMetaEpic {
   return {
@@ -65,9 +97,7 @@ function makeMeta(): SnapshotMetaEpic {
     repoMapping: [],
     workspaceFolders: [],
     unresolvedRepos: [],
-    hostStateVectorBase64: btoa(
-      String.fromCharCode(...Y.encodeStateVector(new Y.Doc())),
-    ),
+    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
   };
 }
 
@@ -78,61 +108,139 @@ const SESSION = openFixtureSession({
   seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
 });
 handleHostIds.set(SESSION, HOST_ID);
-
-const CONTENT: JsonContent = {
-  type: "doc",
-  content: [
-    {
-      type: "paragraph",
-      content: [
-        {
-          type: "text",
-          text: "Check the rollout plan for the billing service and tell me what could go wrong on the first day.",
-        },
-      ],
+SESSION.store.setState({
+  chats: {
+    allIds: [CHAT_ID],
+    byId: {
+      [CHAT_ID]: chatProjection(CHAT_ID, {
+        title: BOT_NAME,
+        hostId: HOST_ID,
+        userId: VIEWER_ID,
+        chatKind: "bot",
+        createdAt: 1,
+        updatedAt: 1,
+      }),
     },
-  ],
-};
-
-const AFTER = new URLSearchParams(window.location.search).get("after");
-const CLEARED_COUNT =
-  AFTER === "unknown" || AFTER === null ? null : Number(AFTER);
-
-const ACTIONS: ChatMessageUserActions = {
-  type: "user",
-  deliveryPhase: null,
-  enabled: true,
-  confirmingDelete: false,
-  editing: {
-    isActive: true,
-    initialContent: CONTENT,
-    currentContent: CONTENT,
-    pending: false,
-    canSubmit: true,
-    slashProviderId: "claude",
-    slashProfileId: null,
-    mentionRoots: [],
-    fallbackToGlobalMentionRoots: true,
-    currentEpicId: EPIC_ID,
-    currentChatId: "edit-own-message-bot",
-    clearedCount: CLEARED_COUNT,
-    onSnapshot: () => undefined,
-    onSubmit: () => undefined,
-    onCancel: () => undefined,
   },
-  onEdit: () => undefined,
-  onDeleteRequest: () => undefined,
-  onDeleteConfirm: () => undefined,
-  onDeleteCancel: () => undefined,
-};
+});
 
-const MESSAGE = {
-  ...makeMessage(0, "user"),
-  content: "Check the rollout plan",
-  senderLabel: "You",
-  structuredContent: CONTENT,
-  persistentMessageId: "edit-own-message-1",
-};
+const queryClient = new QueryClient({
+  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+});
+const runnerHost = createFixtureRunnerHost();
+const messengerFactory = createFixtureMessengerFactory({
+  requestIdPrefix: "edit-own-message",
+  extra: {},
+});
+
+function Conversation(): ReactNode {
+  const [messages] = useState<ChatMessage[]>(conversation);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const subagentDrillIn = useSubagentDrillIn(true);
+  useLayoutEffect(() => {
+    setInstanceLive(INSTANCE_ID, true);
+  }, []);
+
+  const getMessageActions = useCallback(
+    (message: ChatMessage): ChatMessageActions | null => {
+      if (message.role !== "user" || message.persistentMessageId === null) {
+        return null;
+      }
+      const id = message.persistentMessageId;
+      const content = contentOf(message.content);
+      return {
+        type: "user",
+        deliveryPhase: null,
+        enabled: true,
+        confirmingDelete: false,
+        editing:
+          editingId === id
+            ? {
+                isActive: true,
+                initialContent: content,
+                currentContent: content,
+                pending: false,
+                canSubmit: true,
+                slashProviderId: "claude",
+                slashProfileId: null,
+                mentionRoots: [],
+                fallbackToGlobalMentionRoots: true,
+                currentEpicId: EPIC_ID,
+                currentChatId: CHAT_ID,
+                clearsLaterMessages: true,
+                onSnapshot: () => undefined,
+                onSubmit: () => setEditingId(null),
+                onCancel: () => setEditingId(null),
+              }
+            : null,
+        onEdit: () => setEditingId(id),
+        onDeleteRequest: () => undefined,
+        onDeleteConfirm: () => undefined,
+        onDeleteCancel: () => undefined,
+      };
+    },
+    [editingId],
+  );
+
+  const noop = useCallback(() => undefined, []);
+  return (
+    <CourierSkinContext value>
+      <div
+        className="flex min-h-0 flex-1 flex-col"
+        data-chat-keyboard-scroll-scope=""
+        data-active="true"
+      >
+        <TileMinimapScope tileInstanceId={INSTANCE_ID}>
+          <CourierConversationScope
+            taskId={EPIC_ID}
+            chatId={CHAT_ID}
+            sessionHostId={HOST_ID}
+            messageInput
+            loaded
+            messages={messages}
+            transcriptWindow={null}
+          >
+            <ChatMessages
+              taskTitle={BOT_NAME}
+              taskId={CHAT_ID}
+              epicId={EPIC_ID}
+              hostId={null}
+              payerHostId={null}
+              messages={messages}
+              transcriptWindow={null}
+              onVisibleOrdinalRangeChange={noop}
+              onFindReadOrdinalChange={noop}
+              baselineEpoch={0}
+              hydrationSequence={0}
+              coldRewrittenMessageIds={new Set()}
+              backgroundItems={undefined}
+              getMessageActions={getMessageActions}
+              nextStepActions={null}
+              instanceId={INSTANCE_ID}
+              visible
+              systemOverlayActive={false}
+              scrollRequest={null}
+              onScrollRequestSettled={null}
+              onReaderMoved={null}
+              layoutHandleRef={null}
+              composerOverlayHeight={0}
+              subagentDrillIn={subagentDrillIn}
+            />
+          </CourierConversationScope>
+        </TileMinimapScope>
+      </div>
+    </CourierSkinContext>
+  );
+}
+
+useAuthStore.setState({
+  status: "signed-in",
+  profile: {
+    userId: VIEWER_ID,
+    userName: "Vera Viewer",
+    email: "viewer@example.com",
+  },
+});
 
 export function EditOwnMessageFixture(): ReactNode {
   return (
@@ -142,31 +250,13 @@ export function EditOwnMessageFixture(): ReactNode {
       messengerFactory={messengerFactory}
     >
       <EpicSessionContext value={SESSION}>
-        <ChatExpansionTestProviders tileInstanceId="edit-own-message-tile">
-          <TabHostProvider hostId={HOST_ID}>
-            <CourierSkinContext value>
-              <CourierChatScopeContext
-                value={{
-                  taskId: EPIC_ID,
-                  chatId: "edit-own-message-bot",
-                  hostId: HOST_ID,
-                  botChatId: "edit-own-message-bot",
-                  botName: "Release helper",
-                  canCreateThread: false,
-                }}
-              >
-                <div className="h-safe-dvh w-full bg-background p-4 text-foreground">
-                  <div
-                    className="mx-auto w-full max-w-3xl"
-                    data-testid="conversation-column"
-                  >
-                    <UserMessageBody actions={ACTIONS} message={MESSAGE} />
-                  </div>
-                </div>
-              </CourierChatScopeContext>
-            </CourierSkinContext>
-          </TabHostProvider>
-        </ChatExpansionTestProviders>
+        <EpicViewTabContext value={VIEW_TAB_ID}>
+          <TabHostContext value={HOST_ID}>
+            <div className="flex h-safe-dvh w-full flex-col bg-canvas text-canvas-foreground">
+              <Conversation />
+            </div>
+          </TabHostContext>
+        </EpicViewTabContext>
       </EpicSessionContext>
     </FixtureProviders>
   );

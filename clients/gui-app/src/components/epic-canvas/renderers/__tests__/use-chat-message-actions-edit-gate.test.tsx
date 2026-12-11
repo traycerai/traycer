@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
-import { renderHook } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
@@ -10,7 +10,17 @@ import {
   useChatMessageActions,
   type ChatMessageActionsInput,
 } from "@/components/epic-canvas/renderers/use-chat-message-actions";
-import type { ChatTileUiAction } from "@/components/epic-canvas/renderers/chat-tile-session-state";
+import type {
+  ChatTileUiAction,
+  InlineEditState,
+} from "@/components/epic-canvas/renderers/chat-tile-session-state";
+import { windowWithAGap } from "@/lib/chat/__tests__/transcript-window-fixtures";
+import {
+  clearCourierReply,
+  readCourierReply,
+  setCourierReply,
+} from "@/stores/courier/courier-reply-store";
+import type { ChatActions } from "@/hooks/chats/use-chat-actions";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import { fakeChatActions } from "./use-chat-message-actions-fixtures";
 
@@ -158,10 +168,128 @@ describe("which messages offer Edit, as the chat's message actions give them", (
   it("gives a teammate's own message no Edit", () => {
     expect(onEditOf(inputWith({}), "theirs")).toBeNull();
   });
+});
 
-  it("gives no Edit while messages cannot be changed", () => {
+function editOf(messageId: string): InlineEditState {
+  return {
+    sessionId: "edit-session-1",
+    targetMessageId: messageId,
+    originalMessage: rowFor(messageId),
+    initialContent: CONTENT,
+    currentContent: CONTENT,
+    revision: 0,
+    dirty: true,
+    pendingClientActionId: null,
+    pendingMessageId: null,
+  };
+}
+
+/** The open edit's actions for `messageId`, from the real hook. */
+function openEdit(input: ChatMessageActionsInput, messageId: string) {
+  const { result } = renderHook(() => useChatMessageActions(input), {
+    wrapper,
+  });
+  const actions = result.current.messageActionsFor(rowFor(messageId));
+  if (actions === null || actions.type !== "user" || actions.editing === null) {
+    throw new Error("Expected the open edit");
+  }
+  return { editing: actions.editing, result };
+}
+
+describe("a message whose rows below are not all loaded", () => {
+  it("still offers Edit, and sending its edit asks the revert question instead of sending", () => {
+    const { window, messages } = windowWithAGap();
+    const dispatchUi = vi.fn<(action: ChatTileUiAction) => void>();
+    const editUserMessage = vi.fn<ChatActions["editUserMessage"]>(() => null);
+    const input = inputWith({
+      messages,
+      transcriptWindow: window,
+      dispatchUi,
+      chatActions: fakeChatActions(editUserMessage),
+    });
+    expect(onEditOf(input, "m-1")).toBeInstanceOf(Function);
+
+    const { editing } = openEdit(
+      { ...input, activeInlineEdit: editOf("m-1") },
+      "m-1",
+    );
+    editing.onSubmit();
+
+    expect(dispatchUi).toHaveBeenCalledWith({
+      type: "setRevertOnEditOpen",
+      open: true,
+    });
+    expect(editUserMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe("whether an open edit says it clears later messages", () => {
+  it("does for an earlier message and not for the last", () => {
+    const input = inputWith({});
     expect(
-      onEditOf(inputWith({ canModifyMessages: false }), "mine-after"),
-    ).toBe("no actions");
+      openEdit(
+        { ...input, activeInlineEdit: editOf("mine-before") },
+        "mine-before",
+      ).editing.clearsLaterMessages,
+    ).toBe(true);
+    expect(
+      openEdit(
+        { ...input, activeInlineEdit: editOf("mine-after") },
+        "mine-after",
+      ).editing.clearsLaterMessages,
+    ).toBe(false);
+  });
+});
+
+describe("a reply the message box holds when an edit is sent", () => {
+  const REPLY_KEY = { hostId: "host-1", chatId: "chat-1" };
+  const MESSAGES: ReadonlyArray<OpenMessage> = [
+    sentBy("me", "first", 1),
+    sentBy("me", "second", 2),
+    sentBy("me", "third", 3),
+  ];
+
+  afterEach(() => {
+    clearCourierReply(REPLY_KEY);
+  });
+
+  function sendEditOfSecondWithReplyTo(quotedMessageId: string): void {
+    setCourierReply(REPLY_KEY, {
+      author: "You",
+      text: "quoted",
+      quoted: { kind: "message", messageId: quotedMessageId },
+    });
+    const editUserMessage = vi.fn<ChatActions["editUserMessage"]>(() => ({
+      clientActionId: "action-1",
+      messageId: "sent-1",
+    }));
+    const { result } = renderHook(
+      () =>
+        useChatMessageActions(
+          inputWith({
+            messages: MESSAGES,
+            activeInlineEdit: editOf("second"),
+            chatActions: fakeChatActions(editUserMessage),
+          }),
+        ),
+      { wrapper },
+    );
+    act(() => {
+      result.current.revertOnEdit.onDontRevert();
+    });
+    expect(editUserMessage).toHaveBeenCalledTimes(1);
+  }
+
+  it("is gone when the edit clears the message it quotes", () => {
+    sendEditOfSecondWithReplyTo("third");
+    expect(readCourierReply(REPLY_KEY)).toBeNull();
+  });
+
+  it("stays when it quotes a message before the edited one", () => {
+    sendEditOfSecondWithReplyTo("first");
+    expect(readCourierReply(REPLY_KEY)?.quoted).toEqual({
+      kind: "message",
+      messageId: "first",
+    });
   });
 });

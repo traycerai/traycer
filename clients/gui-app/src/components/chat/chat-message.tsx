@@ -69,10 +69,10 @@ export interface ChatMessageEditing {
   /** The chat the edited message is re-sent to. */
   readonly currentChatId: string | null;
   /**
-   * How many messages after this one sending clears, or `null` while not
+   * Whether sending clears any message after this one: one follows it, or not
    * every row below it is held.
    */
-  readonly clearedCount: number | null;
+  readonly clearsLaterMessages: boolean;
   readonly onSnapshot: (
     content: JsonContent,
     selection: { from: number; to: number },
@@ -112,9 +112,8 @@ export interface ChatMessageUserActions {
   readonly confirmingDelete: boolean;
   readonly editing: ChatMessageEditing | null;
   /**
-   * `null` on a message the person may not edit: another person's, one with
-   * another person's message below it, or one whose rows below are not all
-   * held (`ownEditableMessageIds`).
+   * `null` on a message the person may not edit: another person's, or one with
+   * another person's message loaded below it (`ownEditableMessageIds`).
    */
   readonly onEdit: (() => void) | null;
   readonly onDeleteRequest: () => void;

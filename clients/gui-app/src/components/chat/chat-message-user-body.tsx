@@ -1260,7 +1260,7 @@ function CourierUserMessageEditButton(props: {
 /**
  * In a bot's conversation, the editor stands where the person's bubble was:
  * as wide as a bubble may be, the whole column on a phone, over a line saying
- * what sending clears.
+ * that sending clears what follows, when anything does.
  */
 function CourierUserMessageEditor({
   editing,
@@ -1268,7 +1268,6 @@ function CourierUserMessageEditor({
   readonly editing: ChatMessageEditing;
 }): ReactNode {
   const phone = useIsMobileViewport();
-  const note = editClearsNote(editing.clearedCount);
   return (
     <div
       className="flex w-full min-w-0 flex-col items-end gap-1.5"
@@ -1277,33 +1276,18 @@ function CourierUserMessageEditor({
       <div className={cn("w-full min-w-0", !phone && "max-w-[86%]")}>
         <InlineUserMessageEditor editing={editing} />
       </div>
-      {note === null ? null : (
+      {editing.clearsLaterMessages ? (
         <p
           className={cn(
             "m-0 px-1 text-right text-ui-xs text-muted-foreground",
             !phone && "max-w-[86%]",
           )}
         >
-          {note}
+          Sending replaces this and clears the messages after it.
         </p>
-      )}
+      ) : null}
     </div>
   );
-}
-
-/**
- * What sending the edit clears: nothing to say when no message follows it, and
- * no count while the rows below are not all held.
- */
-function editClearsNote(clearedCount: number | null): string | null {
-  if (clearedCount === 0) return null;
-  if (clearedCount === null) {
-    return "Sending replaces this and clears the messages after it.";
-  }
-  if (clearedCount === 1) {
-    return "Sending replaces this and clears the message after it.";
-  }
-  return `Sending replaces this and clears the ${clearedCount} messages after it.`;
 }
 
 function InlineUserMessageEditor({

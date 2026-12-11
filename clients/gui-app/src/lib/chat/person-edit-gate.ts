@@ -1,6 +1,10 @@
-import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
+import type {
+  OpenMessage,
+  OpenUserMessage,
+} from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import { otherPersonSenderId } from "@/lib/chat/sender-display";
 import type { AuthProfile } from "@/stores/auth/auth-store";
+import type { CourierQuotedMessage } from "@/stores/courier/courier-reply-store";
 import {
   holdsEveryRecordFrom,
   type TranscriptWindow,
@@ -8,64 +12,99 @@ import {
 
 /**
  * The viewer's own messages they may edit, by message id: those after the
- * last message another person wrote, from which every row below is held.
+ * last loaded message another person wrote.
  *
  * An edit clears the message and everything after it, so a message with
- * another person's message anywhere below it is not the viewer's to rewrite,
- * and neither is a message another person wrote. A row below that is not held
- * could be one, so a message the window cannot see the bottom of offers no
- * edit. Agents' messages are not a person's and do not count.
+ * another person's message below it is not the viewer's to rewrite, and
+ * neither is a message another person wrote. Agents' messages are not a
+ * person's and do not count. A Slack post is its author's, whatever sender
+ * its row carries, and is never editable here.
  *
- * `transcriptWindow` is `null` where `messages` is the whole transcript.
+ * Only loaded rows are read. Nobody but the viewer can write into a chat the
+ * viewer can change, so another person's row is one carried in (a clone, a
+ * chat from before that rule, a Slack post). One of those below a message,
+ * in rows not loaded here, is not seen.
  */
 export function ownEditableMessageIds(input: {
   readonly messages: ReadonlyArray<OpenMessage>;
-  readonly transcriptWindow: TranscriptWindow | null;
   readonly profile: AuthProfile | null;
 }): ReadonlySet<string> {
-  const { messages, profile, transcriptWindow } = input;
-  // Newest first, stopping at another person's message.
-  const newestFirst: string[] = [];
+  const { messages, profile } = input;
+  const editable = new Set<string>();
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (message.role !== "user" || message.sender.type !== "user") continue;
-    if (otherPersonSenderId(message.sender, profile) !== null) break;
-    newestFirst.push(message.messageId);
+    if (writtenByAnotherPerson(message, profile)) break;
+    if (message.message.kind !== "user") continue;
+    editable.add(message.messageId);
   }
-  if (transcriptWindow === null) return new Set(newestFirst);
-  // Holding every row from a message holds every row from each later one, so
-  // the held ones are a newest-first prefix: find where it ends.
-  let held = 0;
-  let unheld = newestFirst.length;
-  while (held < unheld) {
-    const middle = Math.floor((held + unheld) / 2);
-    if (holdsEveryRecordFrom(transcriptWindow, newestFirst[middle])) {
-      held = middle + 1;
-    } else {
-      unheld = middle;
-    }
-  }
-  return new Set(newestFirst.slice(0, held));
+  return editable;
 }
 
 /**
- * How many messages after `messageId` an edit of it clears, or `null` when the
- * window does not hold every row below it.
+ * Whether another person wrote this row. A Slack post's row carries the bot's
+ * own sender, so its author is the Slack user's Traycer account, and one with
+ * none is someone else's.
  */
-export function messagesClearedByEdit(input: {
+function writtenByAnotherPerson(
+  message: OpenUserMessage,
+  profile: AuthProfile | null,
+): boolean {
+  if (message.message.kind === "slack") {
+    const authorId = message.message.author.traycerUserId;
+    return authorId === null || authorId !== profile?.userId;
+  }
+  return otherPersonSenderId(message.sender, profile) !== null;
+}
+
+/**
+ * Whether sending an edit of `messageId` clears any message after it: so
+ * when one follows it, or when the window does not hold every row below it.
+ */
+export function editClearsLaterMessages(input: {
   readonly messages: ReadonlyArray<OpenMessage>;
   readonly transcriptWindow: TranscriptWindow | null;
   readonly messageId: string;
-}): number | null {
+}): boolean {
   const { messageId, messages, transcriptWindow } = input;
   if (
     transcriptWindow !== null &&
     !holdsEveryRecordFrom(transcriptWindow, messageId)
   ) {
-    return null;
+    return true;
   }
   const index = messages.findIndex(
     (message) => message.role === "user" && message.messageId === messageId,
   );
-  return index === -1 ? null : messages.length - index - 1;
+  return index === -1 || index < messages.length - 1;
+}
+
+/**
+ * Whether an edit of `editedMessageId` clears the message a pending reply
+ * quotes: a person's message by its id or a bot's bubble by its block id, at
+ * or after the edited one. One not loaded here may be below it whenever the
+ * window does not hold every row from the edited message.
+ */
+export function editClearsQuotedMessage(input: {
+  readonly messages: ReadonlyArray<OpenMessage>;
+  readonly transcriptWindow: TranscriptWindow | null;
+  readonly editedMessageId: string;
+  readonly quoted: CourierQuotedMessage;
+}): boolean {
+  const { messages, quoted } = input;
+  const edited = messages.findIndex(
+    (message) =>
+      message.role === "user" && message.messageId === input.editedMessageId,
+  );
+  const quotedAt = messages.findIndex((message) =>
+    quoted.kind === "message"
+      ? message.messageId === quoted.messageId
+      : message.role === "assistant" &&
+        message.blocks.some((block) => block.blockId === quoted.blockId),
+  );
+  if (edited !== -1 && quotedAt !== -1) return quotedAt >= edited;
+  return (
+    input.transcriptWindow !== null &&
+    !holdsEveryRecordFrom(input.transcriptWindow, input.editedMessageId)
+  );
 }
