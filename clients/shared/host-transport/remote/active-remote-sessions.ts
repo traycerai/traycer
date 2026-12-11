@@ -904,17 +904,23 @@ function closeSupersededIdentities(
       !keyChanges.some(([changed]) => changed === key) &&
       !parallelToAcquirer(entry),
   );
-  // A pool session parks on no relay and dials no grant, so a held one keeps
-  // its legs until its release.
-  const relaySuperseded = superseded.filter(
-    ([, entry]) => entry.identity.openAuth !== "pool-bearer",
-  );
-  withdrawQueuedLegs([...relaySuperseded, ...keyChanges]);
-  // A held entry stays open for its holder, so a leg of it that has started
-  // but not been admitted is ended too: parked on the old route, it would
-  // keep reporting the host absent. An admitted session keeps its release.
-  for (const [, entry] of relaySuperseded) {
-    if (entry.refCount > 0) entry.session.withdrawUnadmittedLeg?.();
+  for (const [, entry] of superseded) entry.superseded = true;
+  // A held pool session keeps its legs until its release: it parks on no
+  // relay and dials no grant.
+  withdrawQueuedLegs([
+    ...superseded.filter(
+      ([, entry]) =>
+        entry.identity.openAuth !== "pool-bearer" || entry.refCount === 0,
+    ),
+    ...keyChanges,
+  ]);
+  // A held relay entry stays open for its holder, so a leg of it that has
+  // started but not been admitted is ended too: parked on the old route, it
+  // would keep reporting the host absent. An admitted session keeps its
+  // release.
+  for (const [, entry] of superseded) {
+    if (entry.refCount > 0 && entry.identity.openAuth !== "pool-bearer")
+      entry.session.withdrawUnadmittedLeg?.();
   }
   retireEntries(keyChanges);
   for (const [key, entry] of superseded) {
