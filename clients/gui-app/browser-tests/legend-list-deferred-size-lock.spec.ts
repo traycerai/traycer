@@ -69,6 +69,8 @@ declare global {
     __commandInFlight?: () => boolean;
     __contentCommit?: () => void;
     __edgeNode?: () => Element | null;
+    __armLockedWiden?: () => void;
+    __lockedWidenObserved?: { id: string; live: boolean };
     __lastListLabel?: () => string | null;
     __resizeRow?: (index: number, height: number) => void;
     __measureRowNow?: (index: number, height: number) => void;
@@ -2330,4 +2332,50 @@ test.describe("a row that loads while the anchor lock waits", () => {
     // the reader's scroll.
     await expectRowTopAt(page, "row-30", -50);
   });
+});
+
+test("width reflow holds the reading row above a neighboring hydration lock", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 600, height: 700 });
+  await openAt(page, "?shrinkHydration");
+  const initial = await sizeLogLength(page);
+  await page.addStyleTag({
+    content: `
+      [data-row="row-30"] { height: 380px !important; }
+      @media (min-width: 800px) {
+        [data-row="row-30"] { height: 240px !important; }
+      }
+    `,
+  });
+  await waitForRowSize(page, "row-30", 380, initial);
+  await viewSettled(page);
+  await page.evaluate(() => window.__structural?.());
+  await viewSettled(page);
+  const top = await rowTop(page, "row-30");
+  const offset = await scrollTop(page);
+  if (top === null || offset === null) throw new Error("missing reading row");
+  await writeScrollTop(page, offset + top + 80);
+  await viewSettled(page);
+  await expectRowTopAt(page, "row-30", -80);
+  await expectRowTopAt(page, "row-31", 300);
+
+  const beforeWiden = await sizeLogLength(page);
+  await page.evaluate(() => window.__armLockedWiden?.());
+  await page.setViewportSize({ width: 900, height: 700 });
+  await waitForRowSize(page, "row-30", 240, beforeWiden);
+  await viewSettled(page);
+  expect(await page.evaluate(() => window.__lockedWidenObserved)).toEqual({
+    id: "row-31",
+    live: true,
+  });
+  await expectRowTopAt(page, "row-30", -80);
+  await expectRowTopAt(page, "row-31", 160);
+
+  const beforeNarrow = await sizeLogLength(page);
+  await page.setViewportSize({ width: 600, height: 700 });
+  await waitForRowSize(page, "row-30", 380, beforeNarrow);
+  await viewSettled(page);
+  await expectRowTopAt(page, "row-30", -80);
+  await expectRowTopAt(page, "row-31", 300);
 });

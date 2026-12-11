@@ -1,4 +1,6 @@
 import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
+import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
+import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import {
   useEffect,
   useRef,
@@ -11,6 +13,7 @@ import { Check, Plus, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { Badge } from "@/components/ui/badge";
 import {
   VariableEditSheet,
   VariablePhoneRow,
@@ -57,6 +60,41 @@ type EnvMode = "set" | "unset";
 export interface EnvOverrideValue {
   readonly key: string;
   readonly value: string | null;
+  /** Distinguishes rows with the same name in different scopes. */
+  readonly identity?: string;
+  readonly renderIdentity?: string;
+  readonly osLabel?: string | null;
+  readonly draft?: { readonly key: string; readonly value: string } | null;
+  readonly status?: ReactNode;
+  readonly sourceItem?: ConfigurationItem;
+  readonly removable?: boolean;
+  readonly readOnly?: boolean;
+}
+
+export interface EnvOverrideService {
+  readonly canEdit: boolean;
+  readonly scopeKey: string;
+  readonly newDraft: { readonly key: string; readonly value: string } | null;
+  readonly status: ReactNode;
+  readonly newStatus: ReactNode;
+  readonly renderDetails: (entry: EnvOverrideValue) => ReactNode;
+  readonly onCommit: (
+    original: EnvOverrideValue | null,
+    key: string,
+    value: string | null,
+  ) => void;
+  readonly onDelete: (original: EnvOverrideValue) => void;
+  readonly captureOrigin: () => EnvironmentCloud | null;
+  readonly onUnmountCommit: (
+    original: EnvOverrideValue,
+    value: string,
+    origin: EnvironmentCloud | null,
+  ) => void;
+  readonly onDraftChange: (
+    original: EnvOverrideValue | null,
+    value: string,
+  ) => void;
+  readonly onDiscardDraft: (original: EnvOverrideValue | null) => void;
 }
 
 interface PendingEnvWrite {
@@ -68,6 +106,69 @@ interface PendingEnvWrite {
 
 interface SavedEnvRow {
   readonly key: string;
+}
+
+function rowIdentity(entry: EnvOverrideValue): string {
+  return entry.identity ?? entry.key;
+}
+
+function variableRowLabel(entry: EnvOverrideValue): string {
+  const name = entry.sourceItem?.key ?? entry.key;
+  return entry.osLabel === undefined || entry.osLabel === null
+    ? name
+    : `${name} · ${entry.osLabel}`;
+}
+
+function hasRowDraft(entry: EnvOverrideValue): boolean {
+  return entry.draft !== undefined && entry.draft !== null;
+}
+
+function isReadOnlyDesktop(
+  service: EnvOverrideService | undefined,
+  phone: boolean,
+  entry: EnvOverrideValue,
+): boolean {
+  return (service?.canEdit === false || entry.readOnly === true) && !phone;
+}
+
+function canEditVariable(
+  service: EnvOverrideService | undefined,
+  entry: EnvOverrideValue,
+): boolean {
+  return service?.canEdit !== false && entry.readOnly !== true;
+}
+
+function savesInvalidName(
+  service: EnvOverrideService | undefined,
+  value: string | null,
+  entry: EnvOverrideValue,
+): boolean {
+  return service !== undefined && value !== entry.value;
+}
+
+function OsBadge(props: {
+  readonly label: string | null | undefined;
+}): ReactNode {
+  return props.label === null || props.label === undefined ? null : (
+    <Badge variant="secondary" size="xs">
+      {props.label}
+    </Badge>
+  );
+}
+
+function variableNameLayout(phone: boolean, service: boolean): string {
+  if (phone) return "flex w-full flex-col gap-2 text-ui-sm";
+  return service ? "flex min-w-0 items-center gap-1.5" : "contents";
+}
+
+function showVariableAdd(
+  adding: boolean,
+  service: EnvOverrideService | undefined,
+): boolean {
+  return (
+    service?.canEdit !== false &&
+    (adding || (service !== undefined && service.newDraft !== null))
+  );
 }
 
 interface Draft {
@@ -196,12 +297,15 @@ function envRowsWithPending(
       entry.key !== pending.key,
   );
   const original = pending.original;
-  if (original !== null && !rows.some((entry) => entry.key === original.key))
+  if (
+    original !== null &&
+    !rows.some((entry) => rowIdentity(entry) === rowIdentity(original))
+  )
     rows.push(original);
   return rows;
 }
 
-export function EnvOverrideEditor(props: {
+type EnvOverrideEditorProps = {
   readonly overrides: readonly EnvOverrideValue[];
   readonly disabled: boolean;
   readonly namePlaceholder: string;
@@ -213,16 +317,30 @@ export function EnvOverrideEditor(props: {
   readonly rowNotes: ReadonlyMap<string, ReactNode>;
   /** The latest stale refusal of a row's save, or `null` for none. */
   readonly staleRefusal: EnvStaleRefusal | null;
-  /** Resolves after the write and its post-write overrides read complete. */
-  readonly onCommit: (
-    oldKey: string,
-    newKey: string,
-    value: string | null,
-  ) => void | Promise<void>;
-  /** Resolves after the removal and its post-write overrides read complete. */
-  readonly onDelete: (key: string) => void | Promise<void>;
   readonly renderDetails?: (key: string) => ReactNode;
-}) {
+} & (
+  | {
+      readonly service?: undefined;
+      readonly onCommit: (
+        oldKey: string,
+        newKey: string,
+        value: string | null,
+      ) => void | Promise<void>;
+      readonly onDelete: (key: string) => void | Promise<void>;
+    }
+  | { readonly service: EnvOverrideService }
+);
+
+function variableDetails(
+  props: EnvOverrideEditorProps,
+  entry: EnvOverrideValue,
+): ReactNode {
+  return props.service === undefined
+    ? (props.renderDetails?.(entry.key) ?? null)
+    : props.service.renderDetails(entry);
+}
+
+export function EnvOverrideEditor(props: EnvOverrideEditorProps) {
   const { namePlaceholder, emptyLabel } = props;
   const phone = useIsSmallViewport();
   const [adding, setAdding] = useState(false);
@@ -246,7 +364,10 @@ export function EnvOverrideEditor(props: {
       await run();
       submittingRef.current = false;
       if (write.oldKey === "" && write.action === "put") setAdding(false);
-      setSavedRow({ key: write.oldKey });
+      setSavedRow({
+        key:
+          write.original === null ? write.oldKey : rowIdentity(write.original),
+      });
       setPending(null);
     } catch (error) {
       submittingRef.current = false;
@@ -267,111 +388,142 @@ export function EnvOverrideEditor(props: {
     oldKey: string,
     key: string,
     value: string | null,
+    original: EnvOverrideValue | null,
   ): void => {
+    if (props.service !== undefined) {
+      if (!props.service.canEdit) return;
+      props.service.onCommit(original, key, value);
+      if (original === null) setAdding(false);
+      return;
+    }
     void submit(
       {
         oldKey,
         key,
         action: "put",
-        original: props.overrides.find((entry) => entry.key === oldKey) ?? null,
+        original,
       },
       () => props.onCommit(oldKey, key, value),
     );
   };
-  const onDelete = (key: string): void => {
+  const onDelete = (entry: EnvOverrideValue): void => {
+    if (props.service !== undefined) {
+      if (!props.service.canEdit) return;
+      props.service.onDelete(entry);
+      return;
+    }
     void submit(
       {
-        oldKey: key,
-        key,
+        oldKey: entry.key,
+        key: entry.key,
         action: "remove",
-        original: props.overrides.find((entry) => entry.key === key) ?? null,
+        original: entry,
       },
-      () => props.onDelete(key),
+      () => props.onDelete(entry.key),
     );
   };
   const feedback = <EnvWriteFeedback writeError={writeError} />;
   // Every phone sheet shows the editor's one write error, so opening or
   // closing a sheet clears it: an error never shows in a sheet it is not from.
   const clearSheetError = (): void => setWriteError(null);
+  const showAdd = showVariableAdd(adding, props.service);
 
   return (
-    <div className="overflow-hidden rounded-lg border border-border/60">
-      <div
-        className={cn(
-          GRID,
-          // muted-fill-ok: header band inside a border-border/60 container and
-          // carrying its own border-b; a collapse loses the tint, not the row
-          "hidden border-b border-border/40 bg-muted/30 px-3 py-2 text-ui-xs font-medium text-muted-foreground sm:grid",
-        )}
-      >
-        <span>Name</span>
-        <div className="flex items-center gap-2">
-          {/* Spacer mirrors the Set/Unset select width (+ gap) so the "Value"
+    <div
+      className={
+        props.service === undefined ? undefined : "flex flex-col gap-3"
+      }
+    >
+      {props.service?.status}
+      <div className="overflow-hidden rounded-lg border border-border/60">
+        <div
+          className={cn(
+            GRID,
+            // muted-fill-ok: header band inside a border-border/60 container and
+            // carrying its own border-b; a collapse loses the tint, not the row
+            "hidden border-b border-border/40 bg-muted/30 px-3 py-2 text-ui-xs font-medium text-muted-foreground sm:grid",
+          )}
+        >
+          <span>Name</span>
+          <div className="flex items-center gap-2">
+            {/* Spacer mirrors the Set/Unset select width (+ gap) so the "Value"
               label sits above the value input, not the action dropdown. */}
-          <span className="w-[5.25rem] shrink-0" aria-hidden="true" />
-          <span>Value</span>
+            {props.service === undefined ? (
+              <span className="w-[5.25rem] shrink-0" aria-hidden="true" />
+            ) : null}
+            <span>Value</span>
+          </div>
+          <span className="sr-only">Actions</span>
         </div>
-        <span className="sr-only">Actions</span>
-      </div>
-      {overrides.length === 0 && !adding && pending === null ? (
-        <div className="px-3 py-5 text-center text-ui-sm text-muted-foreground">
-          {emptyLabel}
-        </div>
-      ) : null}
-      {overrides.length > 0 ? (
-        <ul className="divide-y divide-border/40">
-          {overrides.map((entry) => (
-            <EnvOverrideRow
-              phone={phone}
-              feedback={feedback}
-              onSheetToggle={clearSheetError}
-              key={entry.key}
-              entry={entry}
-              otherKeys={keys.filter((k) => k !== entry.key)}
-              disabled={disabled}
-              note={props.rowNotes.get(entry.key) ?? null}
-              details={props.renderDetails?.(entry.key) ?? null}
-              staleRefusal={props.staleRefusal}
-              savedRow={savedRow}
-              onCommit={onCommit}
-              onDelete={onDelete}
-            />
-          ))}
-        </ul>
-      ) : null}
-      {adding ? (
-        <EnvOverrideAddRow
-          phone={phone}
-          feedback={feedback}
-          existingKeys={keys}
-          disabled={disabled}
-          namePlaceholder={namePlaceholder}
-          onAdd={(key, value) => {
-            onCommit("", key, value);
-          }}
-          onCancel={() => {
-            setAdding(false);
-            if (phone) clearSheetError();
-          }}
-        />
-      ) : (
-        <div className="border-t border-border/40 px-3 py-2">
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
+        {overrides.length === 0 && !showAdd && pending === null ? (
+          <div className="px-3 py-5 text-center text-ui-sm text-muted-foreground">
+            {emptyLabel}
+          </div>
+        ) : null}
+        {overrides.length > 0 ? (
+          <ul className="divide-y divide-border/40">
+            {overrides.map((entry) => (
+              <EnvOverrideRow
+                phone={phone}
+                feedback={feedback}
+                onSheetToggle={clearSheetError}
+                key={entry.renderIdentity ?? rowIdentity(entry)}
+                entry={entry}
+                otherKeys={
+                  props.service === undefined
+                    ? keys.filter((k) => k !== entry.key)
+                    : []
+                }
+                disabled={disabled}
+                note={props.rowNotes.get(entry.key) ?? null}
+                details={variableDetails(props, entry)}
+                staleRefusal={props.staleRefusal}
+                savedRow={savedRow}
+                onCommit={onCommit}
+                onDelete={onDelete}
+                service={props.service}
+              />
+            ))}
+          </ul>
+        ) : null}
+        {showAdd ? (
+          <EnvOverrideAddRow
+            key={props.service?.scopeKey}
+            phone={phone}
+            feedback={feedback}
+            existingKeys={props.service === undefined ? keys : []}
             disabled={disabled}
-            onClick={() => {
-              setAdding(true);
+            namePlaceholder={namePlaceholder}
+            onAdd={(key, value) => {
+              onCommit("", key, value, null);
+            }}
+            onCancel={() => {
+              setAdding(false);
+              props.service?.onDiscardDraft(null);
               if (phone) clearSheetError();
             }}
-          >
-            <Plus className="size-3.5" />
-            Add a variable
-          </Button>
-        </div>
-      )}
-      {phone ? null : feedback}
+            service={props.service}
+          />
+        ) : null}
+        {!showAdd && props.service?.canEdit !== false ? (
+          <div className="border-t border-border/40 px-3 py-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={disabled}
+              onClick={() => {
+                setAdding(true);
+                if (phone) clearSheetError();
+              }}
+            >
+              <Plus className="size-3.5" />
+              Add a variable
+            </Button>
+          </div>
+        ) : null}
+        {phone ? null : feedback}
+      </div>
     </div>
   );
 }
@@ -401,70 +553,42 @@ function EnvOverrideRow(props: {
     oldKey: string,
     newKey: string,
     value: string | null,
+    original: EnvOverrideValue | null,
   ) => void;
-  readonly onDelete: (key: string) => void;
+  readonly onDelete: (entry: EnvOverrideValue) => void;
+  readonly service: EnvOverrideService | undefined;
 }) {
   const { entry, otherKeys, disabled, onCommit, onDelete } = props;
-  const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState<Draft>(() => draftOf(entry));
-  // Until the person edits, and again after a completed save or stale
-  // refusal, the draft follows the stored value: an untouched, normalized or
-  // superseded draft is never written back over it.
-  const [seenSavedRow, setSeenSavedRow] = useState(props.savedRow);
-  const saved =
-    props.savedRow !== seenSavedRow && props.savedRow?.key === entry.key;
-  if (props.savedRow !== seenSavedRow) setSeenSavedRow(props.savedRow);
-  const [following, setFollowing] = useState(true);
-  const [seenRefusal, setSeenRefusal] = useState(
-    () => props.staleRefusal?.seq ?? 0,
-  );
-  if (saved) {
-    setOpen(false);
-    setFollowing(true);
-    setDraft(draftOf(entry));
-  } else if (
-    props.staleRefusal !== null &&
-    props.staleRefusal.seq !== seenRefusal
-  ) {
-    setSeenRefusal(props.staleRefusal.seq);
-    if (props.staleRefusal.key === entry.key) {
-      setFollowing(true);
-      setDraft(draftOf(entry));
-    }
-  } else if (following && !draftShowsEntry(draft, entry)) {
-    setDraft(draftOf(entry));
-  }
-  const editDraft = (update: (current: Draft) => Draft): void => {
-    setFollowing(false);
-    setDraft(update);
-  };
-  const draftRef = useRef(draft);
-  useEffect(() => {
-    draftRef.current = draft;
-  }, [draft]);
-  const entryRef = useRef(entry);
-  useEffect(() => {
-    entryRef.current = entry;
-  }, [entry]);
-  const otherKeysRef = useRef(otherKeys);
-  useEffect(() => {
-    otherKeysRef.current = otherKeys;
-  }, [otherKeys]);
-  const onCommitRef = useRef(onCommit);
-  useEffect(() => {
-    onCommitRef.current = onCommit;
-  }, [onCommit]);
+  const { open, setOpen, draft, setDraft, setFollowing, editDraft } =
+    useEnvRowDraft(entry, props.savedRow, props.staleRefusal, props.phone);
+  const recordValue = useVariableUnmountWrite({
+    entry,
+    draft,
+    otherKeys,
+    onCommit,
+    phone: props.phone,
+    service: props.service,
+  });
 
   const commitValue = (nextValue: string | null): void => {
     const nextKey = draft.key.trim();
     const error = draftError(nextKey, otherKeys);
     if (error !== null) {
-      setDraft((current) => ({ ...current, key: entry.key, error }));
+      setDraft((current) => ({
+        ...current,
+        key: entry.key,
+        error: props.service === undefined ? error : null,
+      }));
+      if (savesInvalidName(props.service, nextValue, entry)) {
+        onCommit(entry.key, entry.key, nextValue, entry);
+      }
       return;
     }
     setDraft((current) => ({ ...current, error: null }));
     if (nextKey !== entry.key || nextValue !== entry.value) {
-      onCommit(entry.key, nextKey, nextValue);
+      onCommit(entry.key, nextKey, nextValue, entry);
+    } else {
+      props.service?.onDiscardDraft(entry);
     }
   };
 
@@ -477,25 +601,6 @@ function EnvOverrideRow(props: {
     if (!props.phone) commitValue(nextValue);
   };
 
-  const phoneRef = useRef(props.phone);
-  useEffect(() => {
-    phoneRef.current = props.phone;
-  }, [props.phone]);
-  useEffect(() => {
-    return () => {
-      if (phoneRef.current) return;
-      const current = draftRef.current;
-      const currentEntry = entryRef.current;
-      const nextKey = current.key.trim();
-      const nextValue = current.mode === "unset" ? null : current.value;
-      const error = draftError(nextKey, otherKeysRef.current);
-      if (error !== null) return;
-      if (nextKey !== currentEntry.key || nextValue !== currentEntry.value) {
-        onCommitRef.current(currentEntry.key, nextKey, nextValue);
-      }
-    };
-  }, []);
-
   const editor = (
     <>
       <div className={props.phone ? "flex flex-col gap-4" : GRID}>
@@ -507,62 +612,121 @@ function EnvOverrideRow(props: {
           nameLabel={`Name for ${entry.key}`}
           valueLabel={`Value for ${entry.key}`}
           onName={(key) => editDraft((current) => ({ ...current, key }))}
-          onValue={(value) => editDraft((current) => ({ ...current, value }))}
+          onValue={(value) => {
+            recordValue(value);
+            editDraft((current) => ({ ...current, value }));
+          }}
           onMode={(mode) => editDraft((current) => ({ ...current, mode }))}
           onCommit={commit}
+          service={props.service !== undefined}
+          osLabel={entry.osLabel}
         />
         {props.phone ? null : (
-          <RemoveVariableButton
-            name={entry.key}
+          <ExistingVariableActions
+            entry={entry}
             disabled={disabled}
             onDelete={onDelete}
           />
         )}
       </div>
       <EnvRowNote note={props.note} />
-      <EnvRowFooter draft={draft} disabled={disabled} onTrim={trimValue} />
+      {props.service === undefined ? (
+        <EnvRowFooter draft={draft} disabled={disabled} onTrim={trimValue} />
+      ) : null}
       <EnvRowDetails details={props.details} />
+      {entry.status}
     </>
   );
+  if (isReadOnlyDesktop(props.service, props.phone, entry))
+    return (
+      <li
+        aria-label={variableRowLabel(entry)}
+        className="flex flex-col gap-1 px-3 py-2"
+      >
+        <div className={GRID}>
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span className="truncate font-mono text-ui-xs text-foreground">
+              {entry.key}
+            </span>
+            <OsBadge label={entry.osLabel} />
+          </span>
+          <span
+            className={cn(
+              VALUE_FIELD_PLACEMENT,
+              "truncate font-mono text-ui-xs text-foreground",
+            )}
+          >
+            {entry.value}
+          </span>
+        </div>
+        {entry.status}
+        <EnvRowDetails details={props.details} />
+      </li>
+    );
   if (!props.phone)
-    return <li className="flex flex-col gap-1 px-3 py-2">{editor}</li>;
+    return (
+      <li
+        aria-label={
+          props.service === undefined ? undefined : variableRowLabel(entry)
+        }
+        className="flex flex-col gap-1 px-3 py-2"
+      >
+        {editor}
+      </li>
+    );
   const dismiss = (): void => {
     if (disabled) return;
     setOpen(false);
     setFollowing(false);
     setDraft(draftOf(entry));
+    props.service?.onDiscardDraft(entry);
     props.onSheetToggle();
   };
+  const canEdit = canEditVariable(props.service, entry);
+  const sheetOpen = open && canEdit;
   return (
-    <li className="flex min-w-0 flex-col gap-1">
+    <li
+      aria-label={
+        props.service === undefined ? undefined : variableRowLabel(entry)
+      }
+      className="flex min-w-0 flex-col gap-1"
+    >
       <VariablePhoneRow
         name={entry.key}
         value={entry.value === null ? "Unset" : entry.value}
-        badge={null}
+        badge={<OsBadge label={entry.osLabel} />}
         disabled={disabled}
-        onEdit={() => {
-          // Open on the stored value and follow it until the first edit, so
-          // Save never writes back a value changed while the sheet was shut.
-          setFollowing(true);
-          setDraft(draftOf(entry));
-          setOpen(true);
-          props.onSheetToggle();
-        }}
+        onEdit={
+          canEdit
+            ? () => {
+                // Open on the stored value and follow it until the first edit, so
+                // Save never writes back a value changed while the sheet was shut.
+                setFollowing(true);
+                setDraft(draftOf(entry));
+                setOpen(true);
+                props.onSheetToggle();
+              }
+            : null
+        }
       />
-      {open ? null : (
+      {sheetOpen ? null : (
         <EnvPhoneRowStatus note={props.note} details={props.details} />
       )}
+      {sheetOpen ? null : entry.status}
       <VariableEditSheet
-        open={open}
+        open={sheetOpen}
         title={entry.key}
         busy={disabled}
         saveDisabled={false}
         removeLabel={`Remove ${entry.key}`}
         onSave={() => {
+          if (!canEdit) return;
           if (draftShowsEntry(draft, entry)) dismiss();
           else commit();
         }}
-        onRemove={() => onDelete(entry.key)}
+        onRemove={
+          entry.removable === false || !canEdit ? null : () => onDelete(entry)
+        }
         onDismiss={dismiss}
       >
         {editor}
@@ -603,6 +767,22 @@ function EnvPhoneRowStatus(props: {
   );
 }
 
+function ExistingVariableActions(props: {
+  readonly entry: EnvOverrideValue;
+  readonly disabled: boolean;
+  readonly onDelete: (entry: EnvOverrideValue) => void;
+}): ReactNode {
+  if (props.entry.removable === false)
+    return <span className={ROW_ACTIONS_PLACEMENT} />;
+  return (
+    <RemoveVariableButton
+      name={props.entry.key}
+      disabled={props.disabled}
+      onDelete={() => props.onDelete(props.entry)}
+    />
+  );
+}
+
 function RemoveVariableButton(props: {
   readonly name: string;
   readonly disabled: boolean;
@@ -634,11 +814,12 @@ function EnvOverrideAddRow(props: {
   readonly namePlaceholder: string;
   readonly onAdd: (key: string, value: string | null) => void;
   readonly onCancel: () => void;
+  readonly service: EnvOverrideService | undefined;
 }) {
   const { existingKeys, disabled, namePlaceholder, onAdd, onCancel } = props;
   const [draft, setDraft] = useState<Draft>(() => ({
-    key: "",
-    value: "",
+    key: props.service?.newDraft?.key ?? "",
+    value: props.service?.newDraft?.value ?? "",
     mode: "set",
     error: null,
   }));
@@ -653,7 +834,11 @@ function EnvOverrideAddRow(props: {
     }
     onAdd(nextKey, nextValue);
   };
-  const canAdd = !disabled && draft.key.trim().length > 0;
+  const canAdd =
+    !disabled &&
+    (props.service === undefined
+      ? draft.key.trim().length > 0
+      : ENV_KEY_PATTERN.test(draft.key.trim()));
   // Enter does what the check button does, while the button is enabled, and
   // is spent on it: nothing around the row acts on the same press.
   const addOnEnter = (event: KeyboardEvent<HTMLInputElement>): void => {
@@ -696,11 +881,13 @@ function EnvOverrideAddRow(props: {
           ariaLabel="New variable value"
           className={VALUE_FIELD_PLACEMENT}
           onModeChange={(mode) => setDraft((current) => ({ ...current, mode }))}
-          onValueChange={(value) =>
-            setDraft((current) => ({ ...current, value }))
-          }
+          onValueChange={(value) => {
+            props.service?.onDraftChange(null, value);
+            setDraft((current) => ({ ...current, value }));
+          }}
           onBlur={() => undefined}
           onKeyDown={addOnEnter}
+          service={props.service !== undefined}
         />
         {props.phone ? null : (
           <div className={cn(ROW_ACTIONS_PLACEMENT, "flex")}>
@@ -727,13 +914,16 @@ function EnvOverrideAddRow(props: {
           </div>
         )}
       </div>
-      <EnvRowFooter
-        draft={draft}
-        disabled={disabled}
-        onTrim={() =>
-          setDraft((current) => ({ ...current, value: current.value.trim() }))
-        }
-      />
+      {props.service === undefined ? (
+        <EnvRowFooter
+          draft={draft}
+          disabled={disabled}
+          onTrim={() =>
+            setDraft((current) => ({ ...current, value: current.value.trim() }))
+          }
+        />
+      ) : null}
+      {props.service?.newStatus}
     </>
   );
   if (!props.phone)
@@ -747,7 +937,11 @@ function EnvOverrideAddRow(props: {
       open
       title="Add a variable"
       busy={disabled}
-      saveDisabled={draft.key.trim().length === 0}
+      saveDisabled={
+        props.service === undefined
+          ? draft.key.trim().length === 0
+          : !ENV_KEY_PATTERN.test(draft.key.trim())
+      }
       removeLabel="Remove"
       onRemove={null}
       onSave={add}
@@ -783,23 +977,23 @@ function EnvDraftFields(props: {
   readonly onValue: (value: string) => void;
   readonly onMode: (mode: EnvMode) => void;
   readonly onCommit: () => void;
+  readonly service: boolean;
+  readonly osLabel: string | null | undefined;
 }): ReactNode {
   // A phone writes only from the sheet's Save, never on blur.
   const onBlur = props.phone ? () => undefined : props.onCommit;
   return (
     <>
-      <label
-        className={
-          props.phone ? "flex w-full flex-col gap-2 text-ui-sm" : "contents"
-        }
-      >
+      <label className={variableNameLayout(props.phone, props.service)}>
         {props.phone ? "Name" : null}
         <Input
           value={props.draft.key}
           disabled={props.disabled}
           spellCheck={false}
           aria-label={props.nameLabel}
-          className="h-8"
+          className={
+            props.service && !props.phone ? "h-8 min-w-0 flex-1" : "h-8"
+          }
           font="mono"
           size="xs"
           onChange={(event) => props.onName(event.target.value)}
@@ -808,6 +1002,7 @@ function EnvDraftFields(props: {
             if (isPlainEnter(event)) event.currentTarget.blur();
           }}
         />
+        {props.phone ? null : <OsBadge label={props.osLabel} />}
       </label>
       <EnvValueField
         phone={props.phone}
@@ -823,6 +1018,7 @@ function EnvDraftFields(props: {
         onKeyDown={(event) => {
           if (isPlainEnter(event)) event.currentTarget.blur();
         }}
+        service={props.service}
       />
     </>
   );
@@ -842,6 +1038,7 @@ function EnvValueField(props: {
   readonly onBlur: () => void;
   /** Keys in the single-line value; the multi-line one keeps Enter as a newline. */
   readonly onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
+  readonly service: boolean;
 }) {
   const {
     value,
@@ -868,26 +1065,28 @@ function EnvValueField(props: {
       )}
     >
       {props.phone ? "Value" : null}
-      <Select
-        value={mode}
-        disabled={disabled}
-        onValueChange={(next) => {
-          if (isEnvMode(next)) onModeChange(next);
-        }}
-      >
-        <SelectTrigger
-          size="sm"
-          aria-label={`${ariaLabel} action`}
-          className="h-8 w-[5.25rem] shrink-0"
-          onBlur={onBlur}
+      {props.service ? null : (
+        <Select
+          value={mode}
+          disabled={disabled}
+          onValueChange={(next) => {
+            if (isEnvMode(next)) onModeChange(next);
+          }}
         >
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value="set">Set</SelectItem>
-          <SelectItem value="unset">Unset</SelectItem>
-        </SelectContent>
-      </Select>
+          <SelectTrigger
+            size="sm"
+            aria-label={`${ariaLabel} action`}
+            className="h-8 w-[5.25rem] shrink-0"
+            onBlur={onBlur}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="set">Set</SelectItem>
+            <SelectItem value="unset">Unset</SelectItem>
+          </SelectContent>
+        </Select>
+      )}
       {multiline ? (
         <Textarea
           ref={placeCaret}
@@ -920,4 +1119,124 @@ function EnvValueField(props: {
       )}
     </div>
   );
+}
+
+function useVariableUnmountWrite(props: {
+  readonly entry: EnvOverrideValue;
+  readonly draft: Draft;
+  readonly otherKeys: readonly string[];
+  readonly onCommit: (
+    oldKey: string,
+    key: string,
+    value: string | null,
+    original: EnvOverrideValue | null,
+  ) => void;
+  readonly phone: boolean;
+  readonly service: EnvOverrideService | undefined;
+}): (value: string) => void {
+  const { entry, draft, otherKeys, onCommit, phone, service } = props;
+  const typedOn = useRef<EnvironmentCloud | null>(null);
+  const serviceRef = useRef(service);
+  useEffect(() => {
+    serviceRef.current = service;
+  }, [service]);
+  const draftRef = useRef(draft);
+  useEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
+  const entryRef = useRef(entry);
+  useEffect(() => {
+    entryRef.current = entry;
+  }, [entry]);
+  const otherKeysRef = useRef(otherKeys);
+  useEffect(() => {
+    otherKeysRef.current = otherKeys;
+  }, [otherKeys]);
+  const onCommitRef = useRef(onCommit);
+  useEffect(() => {
+    onCommitRef.current = onCommit;
+  }, [onCommit]);
+
+  const phoneRef = useRef(phone);
+  useEffect(() => {
+    phoneRef.current = phone;
+  }, [phone]);
+  useEffect(() => {
+    return () => {
+      if (phoneRef.current) return;
+      const current = draftRef.current;
+      const currentEntry = entryRef.current;
+      const nextKey = current.key.trim();
+      const nextValue = current.mode === "unset" ? null : current.value;
+      if (serviceRef.current !== undefined) {
+        if (!serviceRef.current.canEdit) return;
+        if (
+          nextKey === currentEntry.key &&
+          nextValue !== null &&
+          nextValue !== currentEntry.value
+        )
+          serviceRef.current.onUnmountCommit(
+            currentEntry,
+            nextValue,
+            typedOn.current,
+          );
+        return;
+      }
+      const error = draftError(nextKey, otherKeysRef.current);
+      if (error !== null) return;
+      if (nextKey !== currentEntry.key || nextValue !== currentEntry.value) {
+        onCommitRef.current(currentEntry.key, nextKey, nextValue, currentEntry);
+      }
+    };
+  }, []);
+
+  return (value) => {
+    if (service === undefined) return;
+    if (typedOn.current === null || !typedOn.current.onOriginSignIn())
+      typedOn.current = service.captureOrigin();
+    service.onDraftChange(entry, value);
+  };
+}
+
+function useEnvRowDraft(
+  entry: EnvOverrideValue,
+  savedRow: SavedEnvRow | null,
+  staleRefusal: EnvStaleRefusal | null,
+  phone: boolean,
+) {
+  const [open, setOpen] = useState(phone && hasRowDraft(entry));
+  const [draft, setDraft] = useState<Draft>(() =>
+    entry.draft === undefined || entry.draft === null
+      ? draftOf(entry)
+      : { ...draftOf(entry), ...entry.draft },
+  );
+  // Until the person edits, and again after a completed save or stale
+  // refusal, the draft follows the stored value: an untouched, normalized or
+  // superseded draft is never written back over it.
+  const [seenSavedRow, setSeenSavedRow] = useState(savedRow);
+  const saved =
+    savedRow !== seenSavedRow && savedRow?.key === rowIdentity(entry);
+  if (savedRow !== seenSavedRow) setSeenSavedRow(savedRow);
+  const [following, setFollowing] = useState(
+    entry.draft === undefined || entry.draft === null,
+  );
+  const [seenRefusal, setSeenRefusal] = useState(() => staleRefusal?.seq ?? 0);
+  if (saved) {
+    setOpen(false);
+    setFollowing(true);
+    setDraft(draftOf(entry));
+  } else if (staleRefusal !== null && staleRefusal.seq !== seenRefusal) {
+    setSeenRefusal(staleRefusal.seq);
+    if (staleRefusal.key === entry.key) {
+      setFollowing(true);
+      setDraft(draftOf(entry));
+    }
+  } else if (following && !draftShowsEntry(draft, entry)) {
+    setDraft(draftOf(entry));
+  }
+  const editDraft = (update: (current: Draft) => Draft): void => {
+    setFollowing(false);
+    setDraft(update);
+  };
+  return { open, setOpen, draft, setDraft, setFollowing, editDraft };
 }
