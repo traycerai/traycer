@@ -5,6 +5,7 @@ import type {
   UseNavigateResult,
 } from "@tanstack/react-router";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
+import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import { PressLegs, type WritePress } from "@/hooks/use-write-press";
 import {
   deleteComposerDraftRow,
@@ -372,6 +373,68 @@ describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)"
   });
 });
 
+describe("deleting the row of a draft kept under a pre-cloud chat id", () => {
+  it("clears and fences the draft stored under that id and leaves the draft stored under its cloud id", async () => {
+    const log = emptyLog();
+    const writtenId = `${"t".repeat(36)}-phase-conversation`;
+    const written = { epicId: EPIC_ID, chatId: writtenId };
+    const listed = { epicId: EPIC_ID, chatId: cloudChatIdOf(writtenId) };
+    const session = mountSession(log);
+    const store = useComposerDraftStore.getState();
+    bindComposerDraftHost(written, HOST_ID);
+    bindComposerDraftHost(listed, HOST_ID);
+    store.setSnapshot(written, typed("stored under the written id"), null);
+    store.setSnapshot(listed, typed("stored under the cloud id"), null);
+    const draftIdOf = (address: typeof written): string => {
+      const draftId =
+        useComposerDraftStore.getState().drafts[chatDraftKey(address)]?.draftId;
+      if (draftId === undefined || draftId === null) {
+        throw new Error("expected a draft id");
+      }
+      return draftId;
+    };
+    const writtenDraftId = draftIdOf(written);
+    const listedDraftId = draftIdOf(listed);
+    await session.flush([writtenDraftId, listedDraftId]);
+    unbindComposerDraftHost(written, HOST_ID);
+    unbindComposerDraftHost(listed, HOST_ID);
+    releaseDraftMirrorSession(HOST_ID);
+
+    const row = listDraftInventory({
+      scope: { surface: "landing", activeDraftId: null },
+      filter: "all",
+      landing: [],
+      composer: useComposerDraftStore.getState().drafts,
+      newChat: {},
+      openChatDraftKeys: new Set(),
+      liveSessionHostIds: new Set([HOST_ID]),
+    }).find((candidate) => candidate.id === writtenDraftId);
+    if (row === undefined || row.kind !== "chat") {
+      throw new Error("expected the chat row");
+    }
+    deleteComposerDraftRow(
+      {
+        epicId: row.epicId,
+        chatId: row.chatId,
+        draftId: row.id,
+        ownerHostId: row.ownerHostId,
+        foreign: row.foreign,
+      },
+      fakeClient(log) as never,
+    );
+
+    await vi.waitFor(() => {
+      expect(log.deletes).toEqual([writtenDraftId]);
+    });
+    const drafts = useComposerDraftStore.getState().drafts;
+    expect(drafts[chatDraftKey(written)]?.draftId).toBeNull();
+    expect(drafts[chatDraftKey(listed)]).toMatchObject({
+      draftId: listedDraftId,
+      content: typed("stored under the cloud id"),
+    });
+  });
+});
+
 describe("deleteNewChatDraftRow reaches the host with the modal unmounted (critique C2)", () => {
   it("sends drafts.delete and the row does not come back on a later session", async () => {
     const log = emptyLog();
@@ -658,6 +721,23 @@ describe("openChatDraftRow navigates to the chat's epic, not just its canvas", (
     expect(openedTile(tabId)).not.toBeNull();
     expect(nav.calls).toHaveLength(1);
     expect(nav.calls[0]?.params).toEqual({ epicId: EPIC_ID, tabId });
+  });
+
+  it("opens the chat tile of a draft kept under a pre-cloud chat id under its cloud id", () => {
+    const writtenId = `${"t".repeat(36)}-phase-conversation`;
+    const nav = makeNavigate();
+
+    expect(
+      openChatDraftRow(nav.navigate, { ...chatRow(), chatId: writtenId }),
+    ).toBe(true);
+
+    const tabId = useEpicCanvasStore.getState().resolveTabIdForEpic(EPIC_ID);
+    if (tabId === null) throw new Error("expected an epic tab");
+    const tiles = Object.values(
+      useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+        {},
+    );
+    expect(tiles.map((tile) => tile?.id)).toEqual([cloudChatIdOf(writtenId)]);
   });
 
   it("refuses only the unaddressable row - a missing chat is the tile's own story to tell", () => {
