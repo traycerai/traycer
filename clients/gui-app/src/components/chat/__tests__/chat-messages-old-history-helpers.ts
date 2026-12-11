@@ -196,6 +196,7 @@ export function scene(
     scrollRequest: null,
     transcriptWindow: null,
     heightCap: null,
+    courierSkin: true,
   };
 }
 

@@ -1,0 +1,198 @@
+import type { ReactNode } from "react";
+import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
+import { ChatScrollToBlockContext } from "@/components/chat/chat-scroll-to-block";
+import {
+  CourierChatScopeContext,
+  type CourierChatScope,
+} from "@/components/courier/courier-chat-scope";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { A2AOpenStoreProvider } from "@/stores/chats/a2a-open-store";
+import { ActivityGroupOpenStoreProvider } from "@/stores/chats/activity-group-open-store";
+import { ChatFindForceStoreProvider } from "@/stores/chats/chat-find-force-store";
+import { ChatOpenStoreScopeProvider } from "@/stores/chats/open-store-scope";
+import { QueryClient } from "@tanstack/react-query";
+import * as Y from "yjs";
+import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  EpicSessionContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import { FixtureProviders } from "./chat-tree-fixture-providers";
+import {
+  createFixtureMessengerFactory,
+  createFixtureRunnerHost,
+  mountFixturePage,
+  openFixtureSession,
+} from "./chat-tree-fixture-session";
+import type {
+  AssistantTurnMeta,
+  MessageSegment,
+} from "@/stores/composer/chat-store";
+import "@/lib/theme-applier";
+import "@/index.css";
+
+/**
+ * A BOT'S BUBBLE WITH ITS MESSAGE DETAILS, in real Chrome.
+ *
+ * The real `AssistantMessageBody` under the Courier skin, drawing one bubble
+ * of a bot's conversation with a full turn record behind it, so the line
+ * under it carries the "Message details" button.
+ */
+const EPIC_ID = "message-details-epic";
+const HOST_ID = "message-details-host";
+const OWNER_ID = "message-details-owner";
+const NOW = Date.now();
+
+const queryClient = new QueryClient({
+  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+});
+const runnerHost = createFixtureRunnerHost();
+const messengerFactory = createFixtureMessengerFactory({
+  requestIdPrefix: "courier-message-details",
+  extra: {},
+});
+
+function encodeBase64(bytes: Uint8Array): string {
+  return btoa(String.fromCharCode(...bytes));
+}
+
+function makeMeta(): SnapshotMetaEpic {
+  return {
+    schemaVersion: "1.0",
+    epicLight: {
+      id: EPIC_ID,
+      title: "Task",
+      initialUserPrompt: "",
+      ticketCount: 0,
+      specCount: 0,
+      storyCount: 0,
+      reviewCount: 0,
+      status: "open",
+      createdAt: 0,
+      updatedAt: 0,
+      createdBy: "u",
+      version: "1",
+    },
+    permissionRole: "editor",
+    repos: [],
+    workspaces: [],
+    repoMapping: [],
+    workspaceFolders: [],
+    unresolvedRepos: [],
+    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
+  };
+}
+
+const SESSION = openFixtureSession({
+  epicId: EPIC_ID,
+  userId: null,
+  meta: makeMeta(),
+  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+});
+handleHostIds.set(SESSION, HOST_ID);
+
+const BOT_ID = "message-details-bot";
+const TILE_INSTANCE_ID = "message-details-fixture";
+
+SESSION.store.setState({
+  chats: {
+    allIds: [BOT_ID],
+    byId: {
+      [BOT_ID]: chatProjection(BOT_ID, {
+        title: "Release helper",
+        hostId: HOST_ID,
+        userId: OWNER_ID,
+        chatKind: "bot",
+        createdAt: NOW - 120_000,
+        updatedAt: NOW - 60_000,
+      }),
+    },
+  },
+});
+
+const SCOPE: CourierChatScope = {
+  taskId: EPIC_ID,
+  chatId: BOT_ID,
+  hostId: HOST_ID,
+  botChatId: BOT_ID,
+  botName: "Release helper",
+  canCreateThread: true,
+};
+
+const SEGMENTS: ReadonlyArray<MessageSegment> = [
+  {
+    id: "message-details-send",
+    kind: "text",
+    markdown: "The deploy is done and every check passed.",
+    isStreaming: false,
+  },
+];
+
+const META: AssistantTurnMeta = {
+  provider: "claude",
+  providerLabel: "Claude Code",
+  profileLabel: "Work profile",
+  envCredentialVar: null,
+  modelLabel: "Opus 5",
+  reasoningEffort: "high",
+  reasoningEffortLabel: "High",
+  serviceTier: "fast",
+  serviceTierLabel: "Fast",
+  costUsd: 0.42,
+};
+
+export function DetailsFixture(): ReactNode {
+  return (
+    <FixtureProviders
+      queryClient={queryClient}
+      runnerHost={runnerHost}
+      messengerFactory={messengerFactory}
+    >
+      <EpicSessionContext value={SESSION}>
+        <CourierSkinContext value>
+          <CourierChatScopeContext value={SCOPE}>
+            <ChatScrollToBlockContext value={() => undefined}>
+              <ChatOpenStoreScopeProvider value={TILE_INSTANCE_ID}>
+                <ActivityGroupOpenStoreProvider store={null}>
+                  <A2AOpenStoreProvider store={null}>
+                    <ChatFindForceStoreProvider
+                      tileInstanceId={TILE_INSTANCE_ID}
+                    >
+                      <div className="flex h-safe-dvh w-full flex-col justify-center bg-background p-4 text-foreground">
+                        <AssistantMessageBody
+                          turnId={null}
+                          segments={SEGMENTS}
+                          backgroundToolBlockIds={new Set<string>()}
+                          runState={null}
+                          messageId="assistant:message-details"
+                          elapsedStartedAt={NOW - 90_000}
+                          turnHasOnlyAutonomousResumeSegments={false}
+                          autonomousResumeOwed={false}
+                          foldedBackgroundEvents={undefined}
+                          showCompletionFooter={false}
+                          pausedDurationMs={0}
+                          pausedSinceMs={null}
+                          completedAt={NOW - 60_000}
+                          stopped={null}
+                          meta={META}
+                          manualRungAnchorId={null}
+                          nextStepActions={null}
+                          forkAction={null}
+                          interviewDeliveryRetry={null}
+                          routingSettledNoticeId={null}
+                        />
+                      </div>
+                    </ChatFindForceStoreProvider>
+                  </A2AOpenStoreProvider>
+                </ActivityGroupOpenStoreProvider>
+              </ChatOpenStoreScopeProvider>
+            </ChatScrollToBlockContext>
+          </CourierChatScopeContext>
+        </CourierSkinContext>
+      </EpicSessionContext>
+    </FixtureProviders>
+  );
+}
+
+mountFixturePage(() => <DetailsFixture />);

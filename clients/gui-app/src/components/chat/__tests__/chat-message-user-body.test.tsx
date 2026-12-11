@@ -3022,6 +3022,106 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     });
     expect(onEdit).toHaveBeenCalledTimes(1);
   });
+
+  describe("its Message details", () => {
+    const CREATED_AT = new Date(2026, 2, 3, 9, 15, 30).getTime();
+    const SENT_AT = new Date(2026, 2, 3, 9, 20, 45).getTime();
+
+    async function openDetails(
+      message: ChatMessageModel,
+    ): Promise<HTMLElement> {
+      render(
+        <TooltipProvider>
+          <Conversation bubbles>
+            <UserMessageBody actions={null} message={message} />
+          </Conversation>
+        </TooltipProvider>,
+      );
+      await userEvent.click(
+        screen.getByRole("button", { name: "Message details" }),
+      );
+      return screen.getByTestId("courier-message-details");
+    }
+
+    function detailsMessage(
+      extra: Partial<ChatMessageModel>,
+    ): ChatMessageModel {
+      return {
+        ...plainUserMessage("Investigate this failure."),
+        createdAt: CREATED_AT,
+        ...extra,
+      };
+    }
+
+    it("says when it was sent by its send time, not the position it sorts at, and offers no Open item", async () => {
+      const card = await openDetails(detailsMessage({ sentAt: SENT_AT }));
+
+      expect(within(card).getByText("Sent").nextSibling?.textContent).toBe(
+        formatFullTimestamp(SENT_AT),
+      );
+      expect(card.textContent).not.toContain(formatFullTimestamp(CREATED_AT));
+      expect(
+        within(card).queryByRole("button", { name: "Open in Detailed view" }),
+      ).toBeNull();
+    });
+
+    it("says when it was sent by its creation time when no send time is recorded", async () => {
+      const card = await openDetails(detailsMessage({}));
+
+      expect(within(card).getByText("Sent").nextSibling?.textContent).toBe(
+        formatFullTimestamp(CREATED_AT),
+      );
+    });
+
+    it.each(["safe_point", "interrupt_restart"] as const)(
+      "says a message steered by %s went into the running turn",
+      async (mode) => {
+        const card = await openDetails(
+          detailsMessage({ steerBadge: { status: "steered", mode } }),
+        );
+
+        expect(
+          within(card).getByText("Delivery").nextSibling?.textContent,
+        ).toBe("Steered into the running turn");
+      },
+    );
+
+    it.each([
+      { name: "not steered", steerBadge: null },
+      {
+        name: "still waiting to be steered",
+        steerBadge: { status: "requested", mode: "safe_point" } as const,
+      },
+    ])("says nothing of delivery for a message $name", async (input) => {
+      const card = await openDetails(
+        detailsMessage({ steerBadge: input.steerBadge }),
+      );
+
+      expect(within(card).queryByText("Delivery")).toBeNull();
+    });
+
+    it("has no Message details button while the message is still being sent", () => {
+      render(
+        <TooltipProvider>
+          <Conversation bubbles>
+            <UserMessageBody
+              actions={null}
+              message={unacceptedLocalSend({
+                messageId: "message-sending",
+                text: "Investigate this failure.",
+                timestamp: 1,
+              })}
+            />
+          </Conversation>
+        </TooltipProvider>,
+      );
+
+      expect(
+        screen.queryByRole("button", { name: "Message details" }),
+      ).toBeNull();
+      screen.getByRole("button", { name: "More" });
+    });
+  });
 });
 
 describe("<UserMessageBody /> inline edit focus activity", () => {
