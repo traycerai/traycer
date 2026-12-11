@@ -526,6 +526,7 @@ function windowedSnapshotBase(input: {
       activeTurn: null,
       pendingApprovals: [],
       pendingInterviews: [],
+      pendingRequests: [],
       worktreeBinding: null,
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],
@@ -639,6 +640,7 @@ function bootstrap(
       activeTurn: null,
       pendingApprovals: [],
       pendingInterviews: [],
+      pendingRequests: [],
       worktreeBinding: null,
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],
@@ -1345,7 +1347,7 @@ async function fireScrollTopAndFlush(scrollTop: number): Promise<void> {
   });
 }
 
-/** Enter free-scrolling away from the tail so the "New Reply"/jump pill's
+/** Enter free-scrolling away from the tail so the "New reply"/jump pill's
  * containing surface is visible (`resolveScrollToEndPillState`'s
  * `visible` gate) - the ONLY automatic path after departing the strict
  * end. */
@@ -1367,7 +1369,7 @@ function queryScrollToEndPill(): HTMLButtonElement | null {
   });
 }
 
-/** True only when the pill is showing its "New Reply" label - production's
+/** True only when the pill is showing its "New reply" label - production's
  * `resolveScrollToEndPillState` renders that label text only in the
  * `"new-reply"` state (chat-scroll-to-end-pill-state.ts), never in
  * `"plain"`/`"streaming"`. */
@@ -1724,7 +1726,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     // it at all (e.g. the second `enqueue` clobbering the first's
     // still-pending entry before its own microtask ever renders) would
     // leave the corresponding count at 0 - a real positive proof a bare
-    // "New Reply" pill absence check never was. Each sentence must commit
+    // "New reply" pill absence check never was. Each sentence must commit
     // EXACTLY once: this is a COMMIT trace, not a permanent-history claim -
     // it does not require both sentences to appear in the SAME committed
     // text, only that each committed exactly once across the sequence,
@@ -1752,7 +1754,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     ).toBe(true);
   });
 
-  it("off-tail (free-scrolling): a fallback-only transition never flips the 'New Reply' pill, but a REAL completedAt transition on the SAME mounted fixture does", async () => {
+  it("off-tail (free-scrolling): a fallback-only transition never flips the 'New reply' pill, but a REAL completedAt transition on the SAME mounted fixture does", async () => {
     // `resolveScrollToEndPillState` (chat-scroll-to-end-pill-state.ts)
     // reads `unseenCompletion` off `hasUnseenTurnCompletion`, a latch set
     // ONLY by the completion observer's layout effect (chat-messages.tsx
@@ -1760,7 +1762,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     // latch") while NOT `following-end`. This proves the prerequisite
     // instead of a vacuous following-end absence check: the pill visibly
     // stays "streaming"/hidden through a real fallback transition, then
-    // visibly flips to "New Reply" on a real completion, on the exact same
+    // visibly flips to "New reply" on a real completion, on the exact same
     // mounted component and off-tail scroll state.
     const harness = createHarness();
     registerHarness(harness);
@@ -1781,7 +1783,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     // before either assertion below is even reachable).
     await enterFreeScrollingAwayFromEnd();
     // Streaming (not yet completed), off-tail: the pill shows its
-    // "streaming" label, never "New Reply".
+    // "streaming" label, never "New reply".
     expect(isNewReplyPillVisible()).toBe(false);
 
     // A real fallback-only transition, off-tail: real speech, but this

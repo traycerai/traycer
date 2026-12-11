@@ -37,9 +37,12 @@ import {
 } from "@/components/home/data/landing-options";
 import {
   autoJudgeMaxModeListedForRow,
-  autoModeMidTurnLock,
   type AutoJudgeBilling,
 } from "@/lib/auto-mode/auto-judge-billing";
+import {
+  REMOVED_PERMISSION_MODES_NOTICE,
+  useRemovedPermissionModesNotice,
+} from "@/components/home/pickers/use-removed-permission-modes-notice";
 
 interface PermissionsPickerProps {
   value: PermissionMode;
@@ -81,10 +84,7 @@ interface PermissionsPickerProps {
    * to speak of (the landing composer, the Settings default-permission row).
    */
   turnActive: boolean;
-  /**
-   * The active judge determines whether Auto can be selected mid-turn.
-   * `null` means that the judge is still unknown; see `autoModeMidTurnLock`.
-   */
+  /** Which judge Auto's row describes; `null` while it is still unknown. */
   judgeBilling: AutoJudgeBilling | null;
   /**
    * Where focus lands when the menu closes.
@@ -148,12 +148,11 @@ export function PermissionsPicker(props: PermissionsPickerProps) {
   const label = findPermissionLabel(displayValue);
   const experimental = displayValue === "auto";
   const accessibleLabel = experimental ? `${label} — Experimental` : label;
-  // The Auto row's mid-turn lock, when the run's own provider would review:
-  // see `autoModeMidTurnLock`. Read once, for the guard and the row alike.
-  const autoMidTurnLock = autoModeMidTurnLock({
-    turnActive,
-    currentModeIsAuto: displayValue === "auto",
-    judgeBilling,
+  // Only in a real composer slot: Settings shows the same notice above its
+  // mode cards. A host from before Auto still runs the removed modes.
+  const dismissRemovedModesNotice = useRemovedPermissionModesNotice({
+    enabled: interactive && hostKnowsAutoMode !== false,
+    currentMode: value,
   });
   // Layout ▸ Composer's floor for this picker, never `hidden`: the pill reports
   // the permission the next send will run under, so `compact` takes it to the
@@ -224,6 +223,20 @@ export function PermissionsPicker(props: PermissionsPickerProps) {
           if (focused) event.preventDefault();
         }}
       >
+        {dismissRemovedModesNotice === null ? null : (
+          <>
+            <p
+              className="max-w-80 px-2 py-1.5 text-ui-sm text-muted-foreground"
+              data-testid="removed-permission-modes-notice"
+            >
+              {REMOVED_PERMISSION_MODES_NOTICE}
+            </p>
+            <DropdownMenuItem onSelect={dismissRemovedModesNotice}>
+              Got it
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </>
+        )}
         <DropdownMenuRadioGroup
           value={displayValue}
           onValueChange={(next) => {
@@ -241,9 +254,6 @@ export function PermissionsPicker(props: PermissionsPickerProps) {
             ) {
               return;
             }
-            // The same defense for the mid-turn lock: the host refuses this
-            // flip anyway, and a refusal is a toast after the fact.
-            if (next === "auto" && autoMidTurnLock !== null) return;
             onChange(next);
           }}
         >
@@ -258,11 +268,6 @@ export function PermissionsPicker(props: PermissionsPickerProps) {
               option.id,
               hostKnowsAutoMode,
             );
-            // Supported, but not for THIS turn: the row shows the lock's own
-            // sentence in place of its description, without a contradictory
-            // "switches now" notice.
-            const lockedMidTurn =
-              isSupported && option.id === "auto" && autoMidTurnLock !== null;
             let description: string;
             if (!isSupported) {
               description = unsupportedPermissionModeCopy({
@@ -271,8 +276,6 @@ export function PermissionsPicker(props: PermissionsPickerProps) {
                 catalogSupportedModes,
                 hostKnowsAutoMode,
               });
-            } else if (lockedMidTurn) {
-              description = autoMidTurnLock;
             } else if (
               option.id === "auto" &&
               judgeBilling?.kind === "blocked"
@@ -285,7 +288,7 @@ export function PermissionsPicker(props: PermissionsPickerProps) {
               <DropdownMenuRadioItem
                 key={option.id}
                 value={option.id}
-                disabled={!isSupported || lockedMidTurn}
+                disabled={!isSupported}
                 // No `title=` here: Radix applies `data-disabled:pointer-events-none`
                 // on the dropdown-menu primitive (see ui/dropdown-menu.tsx) so a
                 // native browser tooltip would never fire on hover anyway. The
@@ -300,12 +303,10 @@ export function PermissionsPicker(props: PermissionsPickerProps) {
                   maxModeListed={autoJudgeMaxModeListedForRow({
                     isAuto: option.id === "auto",
                     supported: isSupported,
-                    lockedMidTurn,
                     billing: judgeBilling,
                   })}
                   notice={
                     isSupported &&
-                    !lockedMidTurn &&
                     option.id === "auto" &&
                     turnActive &&
                     displayValue !== "auto"

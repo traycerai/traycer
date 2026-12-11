@@ -169,6 +169,7 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
 // (like the host list above) so this suite stays about the refresh edge.
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => mocks.activeHostId.current,
+  useDerivedEffectiveHostId: () => mocks.activeHostId.current,
 }));
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({

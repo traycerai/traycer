@@ -70,7 +70,7 @@ function FileActions(): ReactElement {
     currentVersionNumber: 15,
     selectionAvailable: true,
     selectVersion: noop,
-    supported: true,
+    availability: "available",
     history: useQuery(history),
     showOlder: noop,
     showNewest: noop,

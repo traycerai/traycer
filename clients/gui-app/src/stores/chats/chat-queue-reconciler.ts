@@ -1979,6 +1979,7 @@ export function addAcceptedAction(
         interviewBlockId: pending.interviewBlockId,
         interviewDeliveryRetry: pending.interviewDeliveryRetry,
         approvalId: pending.approvalId,
+        requestId: pending.requestId,
         messageId: pending.messageId,
         acceptedAt: now,
         sentAt: pending.createdAt,

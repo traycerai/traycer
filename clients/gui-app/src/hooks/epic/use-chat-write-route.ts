@@ -28,6 +28,7 @@
  * the transition it matters for - a host GAINING a record plane - moves rows
  * from enabled to disabled, and the epic re-projects when it happens.
  */
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { useCallback, useSyncExternalStore } from "react";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
@@ -37,6 +38,13 @@ import {
   type ChatWriteRoute,
 } from "@/stores/epics/open-epic/chat-write-routing";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { readRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutation-client";
+import { readHostCannotTakeWrite } from "@/hooks/host/use-host-cannot-take-write";
+import {
+  subscribeRecordWriteRouting,
+  type OwnerGoneRecordWriteMethod,
+} from "@/lib/host/owner-gone-write-routing";
 
 /**
  * The route for one row's registry-backed chat mutations.
@@ -140,8 +148,72 @@ function useChatsById(): Readonly<Record<string, ChatProjection>> {
   return useSyncExternalStore(subscribe, getSnapshot);
 }
 
+/** A chat write a row's control sends. */
+type ChatWriteMethod = "epic.renameChat" | OwnerGoneRecordWriteMethod;
+
 /**
- * {@link resolveChatWriteRoute} against the live epic session.
+ * Where `method` for `chat` would be sent: rename to the record's owner (the
+ * session's host for a row naming none, as the row's mutation does), archive
+ * and delete to that host or, while it cannot serve, a live stand-in that
+ * takes the write (`useEpicRecordLifecycleMutationClient`).
+ */
+function chatWriteTarget(
+  chat: ChatProjection | undefined,
+  method: ChatWriteMethod,
+  sessionHostId: string | null,
+): string | null {
+  const ownerHostId = chat?.hostId ?? sessionHostId;
+  return method === "epic.renameChat"
+    ? ownerHostId
+    : readRecordWriteServingHostId(ownerHostId, method, sessionHostId);
+}
+
+/**
+ * The route for one of a chat row's writes now: {@link resolveChatWriteRoute},
+ * then `"computer-needed"` when the computer that write would be sent to
+ * cannot take it ({@link readHostCannotTakeWrite}). The one rule for a row's
+ * control and for a selection that sends the same write to several rows.
+ */
+export function readChatWriteRoute(args: {
+  readonly chatsById: Readonly<Record<string, ChatProjection>>;
+  readonly isChatRow: boolean;
+  readonly nodeId: string;
+  readonly sessionHostId: string | null;
+  readonly method: ChatWriteMethod;
+  /** This machine's host id (`readHostCannotTakeWrite`). */
+  readonly readLocalHostId: () => string | null;
+}): ChatWriteRoute {
+  const route = resolveChatWriteRoute(args);
+  if (!args.isChatRow || route !== "registry-rpc") return route;
+  const chat = Object.hasOwn(args.chatsById, args.nodeId)
+    ? args.chatsById[args.nodeId]
+    : undefined;
+  return readHostCannotTakeWrite(
+    chatWriteTarget(chat, args.method, args.sessionHostId),
+    args.readLocalHostId,
+  )
+    ? "computer-needed"
+    : route;
+}
+
+function subscribeChatWriteRoute(
+  handle: OpenEpicStoreHandle | null,
+  onStoreChange: () => void,
+): () => void {
+  const stopStore =
+    handle === null ? () => {} : handle.store.subscribe(onStoreChange);
+  const stopRouting = subscribeRecordWriteRouting(onStoreChange);
+  return () => {
+    stopStore();
+    stopRouting();
+  };
+}
+
+/**
+ * {@link readChatWriteRoute} against the live epic session, for one of the
+ * row's chat writes: `"computer-needed"` when the computer that write would be
+ * sent to cannot take it, so the control is shown disabled instead of sending
+ * to a computer that cannot answer.
  *
  * Returns a plain string union, so an unchanged verdict is `Object.is`-equal
  * and re-renders nobody.
@@ -157,22 +229,25 @@ function useChatsById(): Readonly<Record<string, ChatProjection>> {
  * The derivation is inside `getSnapshot` now, so what this row subscribes to IS
  * its answer. `getSnapshot` must stay pure and must keep returning a primitive:
  * `useSyncExternalStore` compares snapshots with `Object.is` and would loop on
- * a freshly-allocated object.
+ * a freshly-allocated object. It also reads the fleet and the hosts' manifests,
+ * which decide the target and its readiness, so it subscribes to them too.
  */
 export function useChatWriteRoute(
   isChatRow: boolean,
   nodeId: string,
+  method: ChatWriteMethod,
 ): ChatWriteRoute {
   const sessionHostId = useEpicSessionHostId();
   const handle = useMaybeOpenEpicHandle();
+  const localHostId = useReactiveLocalHostId();
   const subscribe = useCallback(
     (onStoreChange: () => void): (() => void) =>
-      handle === null ? () => {} : handle.store.subscribe(onStoreChange),
+      subscribeChatWriteRoute(handle, onStoreChange),
     [handle],
   );
   const getSnapshot = useCallback(
     (): ChatWriteRoute =>
-      resolveChatWriteRoute({
+      readChatWriteRoute({
         chatsById:
           handle === null
             ? EMPTY_CHATS_BY_ID
@@ -180,8 +255,10 @@ export function useChatWriteRoute(
         isChatRow,
         nodeId,
         sessionHostId,
+        method,
+        readLocalHostId: () => localHostId,
       }),
-    [handle, isChatRow, nodeId, sessionHostId],
+    [handle, isChatRow, localHostId, method, nodeId, sessionHostId],
   );
   return useSyncExternalStore(subscribe, getSnapshot);
 }

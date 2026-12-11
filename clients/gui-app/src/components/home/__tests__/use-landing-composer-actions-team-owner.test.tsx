@@ -479,6 +479,7 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
     useSelectionAuthorityStore.setState({
       attached: true,
       effectiveHostId: TEST_HOST_ID,
+      servingPeer: { kind: "computer", hostId: TEST_HOST_ID },
     });
   });
 
@@ -517,6 +518,7 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
     useSelectionAuthorityStore.setState({
       attached: false,
       effectiveHostId: null,
+      servingPeer: null,
     });
   });
 

@@ -35,6 +35,7 @@ import {
   type ChatAttachmentScopeValue,
 } from "@/components/chat/chat-attachment-scope-context";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { ChatFindForceTileInstanceIdContext } from "@/stores/chats/chat-find-force-store-context";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import type { SandboxFrameProps } from "@/components/sandbox/sandbox-frame";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -362,6 +363,8 @@ const SCOPE_BASE = {
   epicId: "epic-1",
   chatId: "chat-1",
   hostId: "host-1",
+  servingHostId: "host-1",
+  computerOutOfReach: false,
   hostVersion: "1.30.0",
 };
 
@@ -378,10 +381,18 @@ function renderRow(
   return render(
     <ChatAttachmentScopeContext.Provider value={scope}>
       <ArtifactRow
+        toolCallId="tool-call-1"
         artifact={stamp}
         fallback={<div data-testid="fallback">fallback</div>}
       />
     </ChatAttachmentScopeContext.Provider>,
+    {
+      wrapper: ({ children }) => (
+        <ChatFindForceTileInstanceIdContext value="chat-tile">
+          {children}
+        </ChatFindForceTileInstanceIdContext>
+      ),
+    },
   );
 }
 
@@ -393,6 +404,7 @@ function rerenderRow(
   rerender(
     <ChatAttachmentScopeContext.Provider value={scope}>
       <ArtifactRow
+        toolCallId="tool-call-1"
         artifact={stamp}
         fallback={<div data-testid="fallback">fallback</div>}
       />
@@ -473,16 +485,19 @@ function taskTree(
   return (
     <QueryClientProvider client={new QueryClient()}>
       <TooltipProvider>
-        <EpicViewTabContext.Provider value={viewTabId}>
-          <TabHostContext.Provider value="host-1">
-            <ChatAttachmentScopeContext.Provider value={scope}>
-              <ArtifactRow
-                artifact={stamp}
-                fallback={<div data-testid="fallback">fallback</div>}
-              />
-            </ChatAttachmentScopeContext.Provider>
-          </TabHostContext.Provider>
-        </EpicViewTabContext.Provider>
+        <ChatFindForceTileInstanceIdContext value="chat-tile">
+          <EpicViewTabContext.Provider value={viewTabId}>
+            <TabHostContext.Provider value="host-1">
+              <ChatAttachmentScopeContext.Provider value={scope}>
+                <ArtifactRow
+                  toolCallId="tool-call-1"
+                  artifact={stamp}
+                  fallback={<div data-testid="fallback">fallback</div>}
+                />
+              </ChatAttachmentScopeContext.Provider>
+            </TabHostContext.Provider>
+          </EpicViewTabContext.Provider>
+        </ChatFindForceTileInstanceIdContext>
       </TooltipProvider>
     </QueryClientProvider>
   );

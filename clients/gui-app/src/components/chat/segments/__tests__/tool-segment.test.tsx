@@ -111,9 +111,11 @@ function expectCrossTaskActivation(node: {
   expect(tileNavigationMocks.openTile).not.toHaveBeenCalled();
 }
 
-vi.mock("@/hooks/host/use-host-query", () => ({
-  useHostQuery: () => ({ data: undefined }),
-}));
+vi.mock("@/hooks/host/use-host-query", async () => {
+  const { stubHostQueryResult } =
+    await import("@/lib/host/test-support/stub-host-query-result");
+  return { useHostQuery: () => stubHostQueryResult(undefined) };
+});
 
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => null,
@@ -705,6 +707,7 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
       navigationMocks.activateTabIntent.mockImplementation(() => true);
       useSelectionAuthorityStore.setState({
         effectiveHostId: "active-host-1",
+        servingPeer: { kind: "computer", hostId: "active-host-1" },
       });
     });
 

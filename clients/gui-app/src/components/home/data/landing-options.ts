@@ -10,6 +10,12 @@ import {
   type AgentServiceTierOption,
 } from "@traycer/protocol/host/index";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
+import {
+  ALL_PERMISSION_MODES,
+  toSelectablePermissionMode,
+  type PermissionMode as ProtocolPermissionMode,
+  type SelectablePermissionMode,
+} from "@traycer/protocol/persistence/epic/foundation";
 import { modelLabelForDisplay } from "@/lib/model-label";
 import { sortReasoningEffortOptions } from "@traycer/protocol/host/agent/gui/reasoning-effort-order";
 import {
@@ -28,17 +34,12 @@ export type ProviderId = GuiHarnessId;
 export type ModelOption = GuiAgentModelOption;
 export type HarnessOption = GuiHarnessOption;
 
-// Hand-written duplicate of the protocol's `permissionModeSchema`. It stays
-// hand-written because `PERMISSION_OPTIONS` below has to pair each mode with
-// renderer-only copy and an icon, and a mode with no option is not renderable -
-// but it means the two lists must be widened together, and the ORDER here and
-// there is the same most-restrictive-to-most-permissive order the protocol
-// documents (`ALL_PERMISSION_MODES`), because the clamp walks it.
-export type PermissionMode =
-  | "supervised"
-  | "auto_accept_edits"
-  | "auto"
-  | "full_access";
+// Every mode the wire can carry. A person picks only `auto` and `full_access`
+// (`SelectablePermissionMode`); `supervised` and `auto_accept_edits` were
+// removed and read as `auto`, except on a host from before Auto, which still
+// runs them and is shown them as it runs them.
+export type PermissionMode = ProtocolPermissionMode;
+export type { SelectablePermissionMode };
 
 export interface PermissionOption {
   id: PermissionMode;
@@ -47,11 +48,16 @@ export interface PermissionOption {
   icon: LucideIcon;
 }
 
-// One sentence per mode, and the four icons are one family read as a dial:
-// an eye (you watch everything), a pen (edits flow), a shield on (something
-// reviews for you), a shield off (nothing does). Exceptions do not go into
-// these sentences; they live where they apply - `PERMISSION_MODE_DETAILS`
-// below, and the picker's availability and mid-turn notices.
+export type SelectablePermissionOption = PermissionOption & {
+  id: SelectablePermissionMode;
+};
+
+// One sentence per mode, and the icons are one family read as a dial: an eye
+// (you watch everything), a pen (edits flow), a shield on (something reviews
+// for you), a shield off (nothing does). Exceptions do not go into these
+// sentences; they live where they apply - `PERMISSION_MODE_DETAILS` below, and
+// the picker's availability and mid-turn notices. The first two only name
+// what a host from before Auto runs.
 const SUPERVISED_PERMISSION_OPTION: PermissionOption = {
   id: "supervised",
   label: "Supervised",
@@ -67,37 +73,32 @@ const AUTO_ACCEPT_EDITS_PERMISSION_OPTION: PermissionOption = {
 // ALLOW is the only silent path: a block, an unsure verdict and a judge that
 // cannot run all come to the user as a card, which is what "asks you about
 // risky ones" has to stay true of.
-const AUTO_PERMISSION_OPTION: PermissionOption = {
+const AUTO_PERMISSION_OPTION: SelectablePermissionOption = {
   id: "auto",
   label: "Auto",
   description:
     "A judge approves routine commands and asks you about risky ones.",
   icon: ShieldCheck,
 };
-const FULL_ACCESS_PERMISSION_OPTION: PermissionOption = {
+const FULL_ACCESS_PERMISSION_OPTION: SelectablePermissionOption = {
   id: "full_access",
   label: "Full access",
   description: "Runs everything. Nothing asks.",
   icon: ShieldOff,
 };
 
-// Safety order, most restrictive first: the fallback walk depends on it.
-// Auto's explicit compatibility fallback is declared in PERMISSION_FALLBACK_MODE.
-// Picker presentation has its own order below and must not change this one.
-export const PERMISSION_OPTIONS: ReadonlyArray<PermissionOption> = [
-  SUPERVISED_PERMISSION_OPTION,
-  AUTO_ACCEPT_EDITS_PERMISSION_OPTION,
+// The modes a person can pick, in safety order, most restrictive first (the
+// Settings mode cards). Auto's compatibility fallback for a host from before
+// Auto is declared in PERMISSION_FALLBACK_MODE. Picker presentation has its
+// own order below.
+export const PERMISSION_OPTIONS: ReadonlyArray<SelectablePermissionOption> = [
   AUTO_PERMISSION_OPTION,
   FULL_ACCESS_PERMISSION_OPTION,
 ];
 
 // Experimental Auto is last in the pickers, independent of its safety rank.
-export const PERMISSION_PICKER_OPTIONS: ReadonlyArray<PermissionOption> = [
-  SUPERVISED_PERMISSION_OPTION,
-  AUTO_ACCEPT_EDITS_PERMISSION_OPTION,
-  FULL_ACCESS_PERMISSION_OPTION,
-  AUTO_PERMISSION_OPTION,
-];
+export const PERMISSION_PICKER_OPTIONS: ReadonlyArray<SelectablePermissionOption> =
+  [FULL_ACCESS_PERMISSION_OPTION, AUTO_PERMISSION_OPTION];
 
 /**
  * One thing a mode lets an agent do without asking, and - where one applies -
@@ -122,29 +123,14 @@ export interface PermissionModeDetails {
  * one-line descriptions and these lists are edited together: the list is what
  * the description is a summary of.
  *
- * The guarded-path exception sits on the Auto-accept edits entry because that
- * is where it applies: edits to a workspace's configuration, scripts and git
- * internals still ask even though edits otherwise go through (the host's
- * `judge-input-edit-paths.ts`). Auto's exception sits on the judge item for
- * the same reason: the list is what runs WITHOUT asking, so "risky commands
- * ask you" is not a member of it - it is the exception to the judge's
- * approvals, set off from that item rather than listed as if it ran unasked.
+ * Auto's exception sits on the judge item: the list is what runs WITHOUT
+ * asking, so "risky commands ask you" is not a member of it - it is the
+ * exception to the judge's approvals, set off from that item rather than
+ * listed as if it ran unasked.
  */
 export const PERMISSION_MODE_DETAILS: Readonly<
-  Record<PermissionMode, PermissionModeDetails>
+  Record<SelectablePermissionMode, PermissionModeDetails>
 > = {
-  supervised: {
-    runsWithoutAsking: [{ text: "Reads and searches", exception: null }],
-  },
-  auto_accept_edits: {
-    runsWithoutAsking: [
-      { text: "Reads and searches", exception: null },
-      {
-        text: "File edits in the folder",
-        exception: "config, scripts and git internals still ask",
-      },
-    ],
-  },
   auto: {
     runsWithoutAsking: [
       { text: "Reads, searches, edits", exception: null },
@@ -165,17 +151,18 @@ export function findPermissionLabel(mode: PermissionMode): string {
   return findPermissionOption(mode).label;
 }
 
+// A removed mode is named only as a host from before Auto runs it; anything
+// else this build cannot place reads as Auto, the mode a removed one runs as.
 export function findPermissionOption(mode: PermissionMode): PermissionOption {
-  if (mode === "auto_accept_edits") {
-    return AUTO_ACCEPT_EDITS_PERMISSION_OPTION;
-  }
-  if (mode === "auto") return AUTO_PERMISSION_OPTION;
   if (mode === "full_access") return FULL_ACCESS_PERMISSION_OPTION;
-  return SUPERVISED_PERMISSION_OPTION;
+  if (mode === "auto_accept_edits") return AUTO_ACCEPT_EDITS_PERMISSION_OPTION;
+  if (mode === "supervised") return SUPERVISED_PERMISSION_OPTION;
+  return AUTO_PERMISSION_OPTION;
 }
 
+/** Any mode the wire can carry, removed ones included; see `PermissionMode`. */
 export function isPermissionMode(value: string): value is PermissionMode {
-  return PERMISSION_OPTIONS.some((option) => option.id === value);
+  return ALL_PERMISSION_MODES.some((mode) => mode === value);
 }
 
 // The mode a peer that cannot honor a given one should be handed INSTEAD,
@@ -183,15 +170,12 @@ export function isPermissionMode(value: string): value is PermissionMode {
 // `PermissionMode` on purpose: widening the union again is then a compile
 // error here rather than a silent inheritance of the safest-mode default.
 //
-// Only `auto` names one, and the reason is that `auto` is the sole mode whose
-// unsupported case is a MISSING CAPABILITY rather than a policy the peer
-// declines. A host that predates `auto` filters it out of every
-// `supportedPermissionModes` row it serves, so what the user asked for
-// ("auto-accept edits, and let a judge decide the rest") is still half
-// available there: the edits half. Walking to the safest supported mode would
-// answer that request with `supervised` - stricter than the user's own
-// `auto_accept_edits` default and stricter than the chat ran a moment ago on
-// another host - so `auto` names its own target instead.
+// Only `auto` names one, and only for a host from before Auto: there it is a
+// MISSING CAPABILITY rather than a policy the peer declines. Such a host
+// filters `auto` out of every `supportedPermissionModes` row it serves, so what
+// the user asked for ("edits go through, and a judge decides the rest") is
+// still half available there: the edits half, which that host still calls
+// `auto_accept_edits`.
 const PERMISSION_FALLBACK_MODE: Readonly<
   Record<PermissionMode, PermissionMode | null>
 > = {
@@ -254,7 +238,7 @@ export function harnessHonorsPermissionMode(
 // - Otherwise: keep the current value if supported; else take the value's own
 //   declared fallback when the peer honors THAT (`PERMISSION_FALLBACK_MODE` -
 //   in practice `auto` → `auto_accept_edits`); else fall back to the
-//   *most-restrictive* supported mode (per `PERMISSION_OPTIONS` order,
+//   *most-restrictive* supported mode (per `ALL_PERMISSION_MODES` order,
 //   supervised → auto_accept_edits → auto → full_access). NEVER trust
 //   `supportedPermissionModes[0]` - adapters may declare modes in any order,
 //   and picking the head silently elevates Cursor (`["full_access"]`) past
@@ -322,10 +306,17 @@ export function normalizePermissionMode(
   // `hostKnowsAutoMode` is a required parameter rather than a defaulted one
   // precisely so every call site has to answer it; the repo bans defaults for
   // this reason and it earns its keep here.
-  const candidate =
-    value === "auto" && hostKnowsAutoMode === false
-      ? (PERMISSION_FALLBACK_MODE.auto ?? value)
-      : value;
+  //
+  // Anywhere but a host from before Auto, a removed mode is the `auto` it runs
+  // as; that host still runs the removed modes, so it is shown them.
+  let candidate: PermissionMode;
+  if (hostKnowsAutoMode !== false) {
+    candidate = toSelectablePermissionMode(value);
+  } else if (value === "auto") {
+    candidate = PERMISSION_FALLBACK_MODE.auto ?? value;
+  } else {
+    candidate = value;
+  }
   // The null arm is repeated here rather than left to the predicate alone:
   // the predicate already answers true for it, but the compiler cannot see
   // that, and the fallback path below needs the array narrowed.
@@ -349,11 +340,11 @@ export function normalizePermissionMode(
 function findSafestSupportedPermissionMode(
   supported: ReadonlyArray<PermissionMode>,
 ): PermissionMode | null {
+  // The wire order, not only the selectable modes: a host from before Auto
+  // still declares the removed ones, and the safest of those is its answer.
+  // A current host's rows name only `auto` and `full_access`.
   const supportedModes = new Set(supported);
-  for (const option of PERMISSION_OPTIONS) {
-    if (supportedModes.has(option.id)) return option.id;
-  }
-  return null;
+  return ALL_PERMISSION_MODES.find((mode) => supportedModes.has(mode)) ?? null;
 }
 
 /**
@@ -486,9 +477,7 @@ export function catalogSupportedPermissionModes(
     for (const mode of harness.supportedPermissionModes) union.add(mode);
   }
   if (union.size === 0) return null;
-  return PERMISSION_OPTIONS.filter((option) => union.has(option.id)).map(
-    (option) => option.id,
-  );
+  return ALL_PERMISSION_MODES.filter((mode) => union.has(mode));
 }
 
 /**
@@ -508,10 +497,8 @@ export function catalogSupportedPermissionModes(
  * host's `chat-session-manager.ts`:** a flip into `auto` mid-turn binds
  * Traycer's judge together with the mode, so the turn's remaining commands are
  * reviewed from that moment, and its file edits go through as they do in any
- * `auto` turn. The one flip the host cannot honour - the run's own provider
- * would review, and its classifier lives in a session whose mode was fixed at
- * spawn - is refused by the host and never offered here: the row is disabled
- * with `autoModeMidTurnLock`'s sentence in place of this one. If either half
+ * `auto` turn, also when the person picked the provider's own classifier,
+ * which cannot join a running turn and starts with the next one. If that
  * changes, this sentence moves with it; nothing in this repo can go red to
  * tell you, because the behaviour it describes lives in another one.
  *

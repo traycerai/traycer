@@ -707,14 +707,16 @@ describe("ChatIndicatorHostScopes", () => {
     );
     const latestOptions = (hostId: string) => {
       for (let call = optionsSpy.mock.calls.length - 1; call >= 0; call -= 1) {
-        if (optionsSpy.mock.calls[call][2].hostId === hostId) {
+        if (optionsSpy.mock.calls[call][2].readiness.hostId === hostId) {
           return optionsSpy.mock.calls[call];
         }
       }
       throw new Error(`No query options were built for ${hostId}`);
     };
     const optionBuilds = (hostId: string) =>
-      optionsSpy.mock.calls.filter((call) => call[2].hostId === hostId).length;
+      optionsSpy.mock.calls.filter(
+        (call) => call[2].readiness.hostId === hostId,
+      ).length;
     const latestFleetHost = (hostId: string) => {
       const result = fleetSpy.mock.results.at(-1);
       if (result?.type !== "return")
@@ -1015,7 +1017,7 @@ describe("ChatIndicatorHostScopes", () => {
     const settledFoldRenders = foldRenders.length;
     const settledDisplayedReference = foldReferences.at(-1)?.displayed;
     const firstOptionBuilds = queryOptions.mock.calls.filter(
-      (call) => call[2].hostId === firstHostId,
+      (call) => call[2].readiness.hostId === firstHostId,
     ).length;
     const firstResponseMerges = responseMerges.mock.calls.filter((call) =>
       call[0].some((response) =>
@@ -1104,7 +1106,9 @@ describe("ChatIndicatorHostScopes", () => {
     expect(firstQuery.options).toEqual(firstOptions);
     expect(firstQuery.state.data).toBe(firstData);
     expect(
-      queryOptions.mock.calls.filter((call) => call[2].hostId === firstHostId),
+      queryOptions.mock.calls.filter(
+        (call) => call[2].readiness.hostId === firstHostId,
+      ),
     ).toHaveLength(firstOptionBuilds);
     expect(
       responseMerges.mock.calls.filter((call) =>

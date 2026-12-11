@@ -447,7 +447,8 @@ function inTopLayer(element: Element): boolean {
       element.hasAttribute("open") &&
       element.getAttribute("aria-modal") === "true"
     );
-  // `:popover-open` throws where popovers do not exist (iOS before 17).
+  // `:popover-open` throws where popovers do not exist (Safari before 17,
+  // below the phone's WebView floor in `clients/mobile/platform-floor.json`).
   return (
     POPOVERS_SHOW &&
     element.hasAttribute("popover") &&
@@ -593,7 +594,7 @@ function cutByOverflow(
  * dialog turns pointer events off around itself, a modal surface (the
  * navigation drawer) makes the rest of the page inert, and a raised dialog
  * (an expanded artifact) says it is modal. A raised dialog is known by what
- * it says of itself rather than by `:modal`, which iOS 15.5 does not have.
+ * it says of itself rather than by `:modal`, which older Safari lacks.
  */
 function unreachable(hole: HTMLElement): boolean {
   return (

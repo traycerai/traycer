@@ -1,6 +1,7 @@
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostNotificationsIndicatorStateResponse } from "@traycer/protocol/host/notifications/contracts";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 /** No answer yet: nothing held, and not known to be the whole origin. */
 const EMPTY_INDICATOR_STATE: HostNotificationsIndicatorStateResponse = {
@@ -87,7 +88,7 @@ export function firstSupportedHostError(
     .map((result) => result.error)
     .find(
       (candidate) =>
-        candidate !== null && candidate.code !== "E_HOST_UNSUPPORTED",
+        candidate !== null && !isUnservedMethodCode(candidate.code),
     );
   return error ?? null;
 }

@@ -1,0 +1,539 @@
+import { useEffect, useRef, useState, type ReactElement } from "react";
+import { createRoot } from "react-dom/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import { LazyMotion, domAnimation } from "motion/react";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { InterviewQuestion } from "@traycer/protocol/persistence/epic/schemas";
+import {
+  type BackgroundItem,
+  type ChatQueuedPromptItem,
+  type ChatRunSettings,
+} from "@traycer/protocol/host/agent/gui/subscribe";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
+import {
+  CourierSkinContext,
+  CourierWorkingContext,
+} from "@/components/courier/courier-skin-context";
+import {
+  ChatLowerInteractionSurfaces,
+  type ChatLowerInteractionSurfacesProps,
+} from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
+import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
+import {
+  SAMPLE_BACKGROUND_ITEMS,
+  SAMPLE_NO_PENDING_STOPS,
+  SAMPLE_RESTORE,
+  SAMPLE_TODO,
+  sampleNoop,
+} from "@/components/sample-workspace/sample-workspace-scene";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { useMeasuredElementHeight } from "@/hooks/ui/use-measured-element-height";
+import { cn } from "@/lib/utils";
+import {
+  HostRuntimeProvider,
+  hostRpcRegistry,
+  type HostRpcRegistry,
+  type MessengerFactory,
+} from "@/lib/host";
+import { WORKSPACE_COMPOSER_READY } from "@/lib/composer/workspace-composer-availability";
+import {
+  EpicSessionContext,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { ThemeProvider } from "@/providers/theme-provider";
+import { __setHostAgentActivityStateForTests } from "@/stores/agent-activity-store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
+import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import "@/lib/theme-applier";
+import "@/index.css";
+
+/**
+ * THE ROW ABOVE THE MESSAGE BOX, as a bot's tile draws it.
+ *
+ * The real `ChatLowerInteractionSurfaces` (the dock's chips, the bot's working
+ * line, the queue, a pending question and the message box) in the positioning
+ * layer the tile puts it in: `pointer-events-none absolute inset-x-0 bottom-0
+ * z-10` over a scrolled transcript, whose bottom inset is the layer's measured
+ * height, as `ChatTile` feeds `composerOverlayHeight`. The transcript is
+ * filler text of this file's own, never a real chat's.
+ *
+ * The layout is the Compact preset, where file changes, background tasks and
+ * the Todo are chips. Under the conversation skin (a bot's chat, Detailed view
+ * off) with the bot working it has the working line; `window.__lowerDock.set`
+ * changes any of:
+ * - `working`: `none`, `plain` (Working) or `agents` (Working with N agents);
+ * - `agents`: how many agents work, for `agents`;
+ * - `chips`: `none`, `one` (file changes) or `many` (file changes, background
+ *   tasks, Todo);
+ * - `view`: `bots` (conversation skin) or `detailed` (skin off);
+ * - `question`: a pending question, which the working line gives way to;
+ * - `queue`: a message queued behind the running turn;
+ * - `tintTranscript`: the transcript turns into one flat magenta ground, its
+ *   lines hidden, so a screenshot's pixel tells whether the transcript shows
+ *   there or something is painted over it;
+ * and `scrollTo("top" | "bottom")` moves the transcript.
+ * The same names, as query parameters, set the first state.
+ * `browser-tests/chat-lower-dock-row.spec.ts` drives it.
+ */
+
+const EPIC_ID = "epic-lower-dock";
+const CHAT_ID = "chat-lower-dock-bot";
+const HOST_ID = "host-lower-dock";
+const NOW = Date.now();
+
+type WorkingState = "none" | "plain" | "agents";
+type ChipsState = "none" | "one" | "many";
+type ViewState = "bots" | "detailed";
+
+interface DockState {
+  readonly working: WorkingState;
+  readonly agents: number;
+  readonly chips: ChipsState;
+  readonly view: ViewState;
+  readonly question: boolean;
+  readonly queue: boolean;
+  readonly tintTranscript: boolean;
+}
+
+interface LowerDockProbe {
+  ready: boolean;
+  readonly set: (patch: Partial<DockState>) => void;
+  readonly state: () => DockState;
+  /** Scrolls the transcript to its first or its last line. */
+  readonly scrollTo: (end: "top" | "bottom") => void;
+}
+
+interface ProbeWindow extends Window {
+  __lowerDock?: LowerDockProbe;
+}
+const probeWindow: ProbeWindow = window;
+
+const SETTINGS: ChatRunSettings = {
+  ultracode: false,
+  harnessId: "claude",
+  model: "claude-sonnet-4-5",
+  permissionMode: "supervised",
+  reasoningEffort: null,
+  serviceTier: null,
+  agentMode: "regular",
+  profileId: null,
+};
+
+const QUEUED_CONTENT: JsonContent = {
+  type: "doc",
+  content: [
+    {
+      type: "paragraph",
+      content: [{ type: "text", text: "Then rerun the filler checks." }],
+    },
+  ],
+};
+
+const QUEUED_PROMPT: ChatQueuedPromptItem = {
+  kind: "prompt",
+  queueItemId: "queued-filler",
+  messageId: "queued-filler-message",
+  message: { kind: "user", content: QUEUED_CONTENT, browserAnnotations: [] },
+  sender: { type: "user", userId: "owner-lower-dock" },
+  settings: SETTINGS,
+  accountContext: { type: "PERSONAL" },
+  sentFromHostId: null,
+  delivery: "next_turn",
+  status: "pending",
+  targetTurnId: null,
+  steerRequest: null,
+  fallbackReason: null,
+  createdAt: 1,
+  updatedAt: 1,
+};
+
+const QUESTION: InterviewQuestion = {
+  questionId: "question-1",
+  question: "Which of these should the bot work on first?",
+  header: "Next job",
+  allowsCustomAnswer: true,
+  multiSelect: false,
+  options: [
+    { label: "Option 1", preview: null, description: "The first choice." },
+    { label: "Option 2", preview: null, description: "The second choice." },
+  ],
+};
+
+const BACKGROUND: ReadonlyArray<BackgroundItem> = SAMPLE_BACKGROUND_ITEMS;
+
+function agentIds(count: number): string[] {
+  return Array.from(
+    { length: count },
+    (_, index) => `agent-lower-dock-${String(index + 1)}`,
+  );
+}
+
+/** The bot's chat and the agents it started, as the task's session holds them. */
+function seedTask(count: number): void {
+  const ids = agentIds(count);
+  const chats = [
+    chatProjection(CHAT_ID, {
+      title: "Filler bot",
+      chatKind: "bot",
+      hostId: HOST_ID,
+      userId: "owner-lower-dock",
+      createdAt: NOW - 600_000,
+    }),
+    ...ids.map((id, index) =>
+      chatProjection(id, {
+        title: `Filler agent ${String(index + 1)}`,
+        parentId: CHAT_ID,
+        chatKind: "agent",
+        hostId: HOST_ID,
+        userId: "owner-lower-dock",
+        createdAt: NOW - 500_000 + index,
+      }),
+    ),
+  ];
+  EPIC_SESSION.store.setState({
+    chats: {
+      allIds: chats.map((chat) => chat.id),
+      byId: Object.fromEntries(chats.map((chat) => [chat.id, chat])),
+    },
+    tree: {
+      rootIds: [CHAT_ID],
+      childrenByParent: { [CHAT_ID]: ids },
+      nodeById: Object.fromEntries(
+        chats.map((chat) => [
+          chat.id,
+          {
+            id: chat.id,
+            parentId: chat.parentId,
+            title: chat.title,
+            type: "chat" as const,
+            status: null,
+            createdAt: chat.createdAt,
+            updatedAt: chat.updatedAt,
+          },
+        ]),
+      ),
+    },
+  });
+}
+
+/** The agents the bot started that are at work now, as its host reports them. */
+function reportWorking(count: number): void {
+  const ids = agentIds(count);
+  __setHostAgentActivityStateForTests(
+    HOST_ID,
+    count === 0 ? {} : { [EPIC_ID]: { working: ids, turn: ids } },
+    "local",
+    null,
+  );
+}
+
+function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
+  const running = state.working !== "none";
+  return {
+    epicId: EPIC_ID,
+    viewTabId: "view-tab",
+    chatId: CHAT_ID,
+    hostId: HOST_ID,
+    runtime: { snapshotLoaded: true },
+    access: {
+      isViewer: false,
+      sandboxesReadOnly: false,
+      isCopy: false,
+      canAct: true,
+      readOnlyNotice: null,
+      messageInput: true,
+    },
+    turn: {
+      activeTurnStatus: running ? "running" : null,
+      steerCapable: true,
+      steerProtocolSupported: true,
+      autoPermissionModeProtocolSupported: null,
+      ultracodeProtocolSupported: false,
+      getDraftBlobBridgeSupported: () => false,
+      getActiveTurnForSteer: () => null,
+      getStopConfirmationTarget: () => ({
+        turnId: "turn-1",
+        revision: 1,
+        connectionEpoch: 1,
+      }),
+      stopDisabled: false,
+      onStopTurn: () => null,
+    },
+    interview: {
+      pending: state.question
+        ? {
+            blockId: "block-question",
+            questions: [QUESTION],
+            assistantMessageId: null,
+          }
+        : null,
+      isBusy: false,
+      unanswerable: [],
+      unanswerableBusy: false,
+      onAnswer: () => null,
+      onSkip: () => null,
+      onFork: null,
+      highlightedBlockId: null,
+    },
+    approvals: {
+      pendingFileEditApprovals: [],
+      pendingApprovals: [],
+      onFileEditDecision: sampleNoop,
+      onApprovalDecision: sampleNoop,
+      highlightedApprovalId: null,
+      ruleDraftWorkspace: { remote: null, branch: null },
+      onOpenSettings: sampleNoop,
+    },
+    queue: {
+      editingItem: null,
+      editingItemId: null,
+      editChangesWorkspace: false,
+      editFoldersBlocked: false,
+      value: {
+        status: "running",
+        items: state.queue ? [QUEUED_PROMPT] : [],
+      },
+      resumeRequested: false,
+      keepPausedRequested: false,
+      onPause: () => null,
+      onResume: () => null,
+      onEdit: sampleNoop,
+      onCancel: sampleNoop,
+      onAbortSteer: sampleNoop,
+      onCancelEdit: sampleNoop,
+      onStopBackgroundItem: () => null,
+      onStopAllBackgroundItems: () => null,
+      onStopBackgroundSession: () => null,
+      onReorder: sampleNoop,
+      onSteerNow: sampleNoop,
+    },
+    composer: {
+      sessionSettingsSeed: SETTINGS,
+      fallbackSettingsSeed: SETTINGS,
+      nodeId: CHAT_ID,
+      isActive: true,
+      mentionRoots: [],
+      runWorkingDirectory: null,
+      fallbackToGlobalMentionRoots: false,
+      currentEpicId: EPIC_ID,
+      onSubmitMessage: () => false,
+      onSideChat: () => false,
+      onSettingsChange: null,
+      workspaceControls: null,
+      workspaceAvailability: WORKSPACE_COMPOSER_READY,
+      onClone: sampleNoop,
+      onContinueOnTeamHosts: sampleNoop,
+    },
+    todo: state.chips === "many" ? SAMPLE_TODO : null,
+    restoreContext:
+      state.chips === "none"
+        ? { ...SAMPLE_RESTORE, accumulatedFileChanges: [] }
+        : SAMPLE_RESTORE,
+    providerFallback: NO_PROVIDER_FALLBACK,
+    backgroundItems: state.chips === "many" ? BACKGROUND : [],
+    backgroundStopPendingTaskIds: SAMPLE_NO_PENDING_STOPS,
+    backgroundStopAllPending: false,
+    backgroundSessionStopPending: false,
+    onBackgroundItemClick: sampleNoop,
+    subagentView: null,
+  };
+}
+
+/** A colour nothing in the app paints. */
+const TRANSCRIPT_TINT = "rgb(255, 0, 255)";
+
+/** Filler lines, each its own so a line can be told from the next. */
+const LINES = Array.from(
+  { length: 90 },
+  (_, index) =>
+    `Filler line ${String(index + 1).padStart(2, "0")}: text made up for this page, long enough to be a line of a transcript and no more.`,
+);
+
+function startState(): DockState {
+  const query = new URLSearchParams(window.location.search);
+  const working = query.get("working");
+  const chips = query.get("chips");
+  const view = query.get("view");
+  return {
+    working:
+      working === "none" || working === "plain" || working === "agents"
+        ? working
+        : "agents",
+    agents: Number(query.get("agents") ?? "3"),
+    chips:
+      chips === "none" || chips === "one" || chips === "many" ? chips : "many",
+    view: view === "detailed" ? "detailed" : "bots",
+    question: query.get("question") === "1",
+    queue: query.get("queue") === "1",
+    tintTranscript: query.get("tintTranscript") === "1",
+  };
+}
+
+export function LowerDockRowFixture(): ReactElement {
+  const [state, setState] = useState(startState);
+  const { setElement, element, height } = useMeasuredElementHeight(false);
+  const transcript = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    seedTask(state.agents);
+    reportWorking(state.working === "agents" ? state.agents : 0);
+  }, [state.agents, state.working]);
+  useEffect(() => {
+    probeWindow.__lowerDock = {
+      ready: true,
+      set: (patch) => {
+        setState((held) => ({ ...held, ...patch }));
+      },
+      state: () => state,
+      scrollTo: (end) => {
+        const list = transcript.current;
+        if (list === null) return;
+        list.scrollTop = end === "top" ? 0 : list.scrollHeight;
+      },
+    };
+  }, [state]);
+  return (
+    <div
+      data-testid="lower-dock-tile"
+      className="flex min-h-0 min-w-0 flex-1 flex-col bg-canvas text-foreground"
+    >
+      <div className="border-b border-canvas-border/70 px-4 py-2 text-ui-sm font-medium">
+        Filler bot
+      </div>
+      <div
+        data-chat-pane=""
+        className="relative flex min-h-0 flex-1 flex-col [container-type:size]"
+      >
+        <div
+          ref={transcript}
+          data-testid="lower-dock-transcript"
+          className="min-h-0 flex-1 overflow-y-auto px-4 pt-3"
+          style={{
+            paddingBottom: element === null ? 0 : height,
+            backgroundColor: state.tintTranscript ? TRANSCRIPT_TINT : undefined,
+          }}
+        >
+          {LINES.map((line) => (
+            <p
+              key={line}
+              data-transcript-line=""
+              className={cn(
+                "py-1 text-ui text-foreground",
+                state.tintTranscript && "invisible",
+              )}
+            >
+              {line}
+            </p>
+          ))}
+        </div>
+        <CourierSkinContext value={state.view === "bots"}>
+          <CourierWorkingContext value={state.working !== "none"}>
+            <div
+              ref={setElement}
+              className="pointer-events-none absolute inset-x-0 bottom-0 z-10"
+              data-chat-lower-surfaces-overlay=""
+            >
+              <div className="pointer-events-none">
+                <ChatLowerInteractionSurfaces {...surfaceProps(state)} />
+              </div>
+            </div>
+          </CourierWorkingContext>
+        </CourierSkinContext>
+      </div>
+    </div>
+  );
+}
+
+const queryClient = new QueryClient({
+  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+});
+
+const runnerHost = new MockRunnerHost({
+  signInUrl: "http://127.0.0.1:9/sign-in",
+  authnBaseUrl: "http://127.0.0.1:9",
+  localHost: null,
+  hosts: [],
+  workspaceFolderPickerPaths: undefined,
+  hasLocalHost: undefined,
+  traycerCli: undefined,
+});
+let requestCounter = 0;
+const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
+  new MockHostMessenger<HostRpcRegistry>({
+    registry,
+    requestId: () => `chat-lower-dock-row-${String(++requestCounter)}`,
+    handlers: {},
+  });
+
+const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
+  applyUpdate: () => undefined,
+  awareness: () => undefined,
+  applyArtifactRoomUpdate: () => undefined,
+  artifactRoomAwareness: () => undefined,
+  retryMigration: () => undefined,
+  close: () => undefined,
+});
+
+const EPIC_SESSION = openStoreForTest({
+  epicId: EPIC_ID,
+  userId: null,
+  factories: {
+    streamClientFactory: noopEpicStreamClientFactory,
+    laneSelection: null,
+  },
+  writeCommand: null,
+});
+getOpenEpicRegistry().acquire(EPIC_ID, () => EPIC_SESSION);
+useLayoutStore.getState().applyPreset("compact");
+
+const container = document.querySelector("#root");
+if (container === null) throw new Error("probe root missing");
+const rootRoute = createRootRoute({
+  component: () => (
+    <QueryClientProvider client={queryClient}>
+      <RunnerHostProvider runnerHost={runnerHost}>
+        <HostRuntimeProvider
+          registry={hostRpcRegistry}
+          messengerFactory={messengerFactory}
+          invalidator={null}
+          requestId={null}
+          remoteFetcher={() => Promise.resolve({ kind: "hosts", entries: [] })}
+          fallback={<div data-fixture-runtime-fallback />}
+        >
+          <LazyMotion features={domAnimation}>
+            <ThemeProvider>
+              <TooltipProvider>
+                <EpicSessionContext value={EPIC_SESSION}>
+                  <TabHostProvider hostId={HOST_ID}>
+                    <LowerDockRowFixture />
+                  </TabHostProvider>
+                </EpicSessionContext>
+              </TooltipProvider>
+            </ThemeProvider>
+          </LazyMotion>
+        </HostRuntimeProvider>
+      </RunnerHostProvider>
+    </QueryClientProvider>
+  ),
+});
+const indexRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/",
+  component: () => null,
+});
+const router = createRouter({
+  routeTree: rootRoute.addChildren([indexRoute]),
+  history: createMemoryHistory({ initialEntries: ["/"] }),
+});
+createRoot(container).render(<RouterProvider router={router} />);

@@ -11,7 +11,10 @@ import {
 } from "@/hooks/pr/use-pr-list-subscription";
 import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
 import type { StreamMethodSupport } from "@traycer-clients/shared/host-transport/ws-stream-client";
-import { useStreamMethodSupportFor } from "@/lib/host/stream-runtime-context";
+import {
+  useStreamComputerNeededFor,
+  useStreamMethodSupportFor,
+} from "@/lib/host/stream-runtime-context";
 
 interface OwnerPrListArgs {
   readonly hostId: string;
@@ -71,11 +74,15 @@ function useOwnerHostPrList(args: OwnerPrListArgs): {
     client,
     "pr.subscribeListForEpic",
   );
+  const computerNeeded = useStreamComputerNeededFor(
+    client,
+    "pr.subscribeListForEpic",
+  );
   const subscription = usePrListSubscriptionForClient({
     hostId: args.hostId,
     epicId: args.epicId,
     mode: "background",
-    enabled: args.enabled && methodSupport !== "unsupported",
+    enabled: args.enabled && methodSupport !== "unsupported" && !computerNeeded,
     client,
   });
   return { subscription, methodSupport };

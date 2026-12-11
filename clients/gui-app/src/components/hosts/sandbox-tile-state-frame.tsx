@@ -27,7 +27,6 @@ import { useSandboxHostPayer } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useSandboxCostsObserver } from "@/hooks/sandboxes/use-refresh-sandbox-costs";
-import { useSandboxControlUnavailableReason } from "@/hooks/sandboxes/use-sandbox-control-unavailable-reason";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useHostBinding } from "@/lib/host";
@@ -261,24 +260,12 @@ function SandboxTileOverlayLayer(props: {
 
 /**
  * What the asleep overlay offers when the sandbox list has no row for it, so
- * there is no sandbox id to wake: why, when this build cannot reach the
- * control plane at all; a retry, when the first list read FAILED (which would
+ * there is no sandbox id to wake: a retry, when the first list read FAILED (which would
  * otherwise leave the overlay with no button and nothing to try); nothing
  * while the list is still being read.
  */
 function SandboxTileRowMissing(): ReactNode {
   const list = useSandboxList();
-  const unavailable = useSandboxControlUnavailableReason();
-  if (unavailable !== null) {
-    return (
-      <p
-        className="text-muted-foreground"
-        data-testid="sandbox-tile-overlay-unavailable"
-      >
-        {unavailable}
-      </p>
-    );
-  }
   if (list.data !== undefined || !list.isError) return null;
   return (
     <>

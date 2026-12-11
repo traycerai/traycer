@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { CONTEXT_USAGE_ROW_KEYS } from "@/lib/context-usage-rows";
 import {
   regionValuesHidden,
   type AccessValues,
@@ -37,6 +38,21 @@ describe("HideableRegionId (checked indirectly, since it is a compile-time type)
 });
 
 describe("what each preset ships", () => {
+  it("shows Bots, Threads and Skills in every preset and round-trips a hidden override", () => {
+    for (const preset of Object.values(PRESET_VALUES)) {
+      expect(preset.railBots).toEqual({ shown: "shown" });
+      expect(preset.railThreads).toEqual({ shown: "shown" });
+      expect(preset.railSkills).toEqual({ shown: "shown" });
+    }
+
+    expect(
+      resolvePersistedRecordOverrides(
+        { railThreads: { shown: "hidden" } },
+        "default",
+      ).railThreads,
+    ).toEqual({ shown: "hidden" });
+  });
+
   it("ships Slider on Default and Compact, and List on Detailed", () => {
     expect(PRESET_VALUES.default.model.reasoningControl).toBe("slider");
     expect(PRESET_VALUES.compact.model.reasoningControl).toBe("slider");
@@ -401,5 +417,62 @@ describe("resolvePersistedOverrides on sandboxes", () => {
         sandboxes: { shown: "hidden", size: "huge" },
       }).sandboxes,
     ).toEqual({ shown: "hidden" });
+  });
+});
+
+describe("the context usage chip's presets", () => {
+  const gaugeAlone = {
+    shown: "shown",
+    style: "ring-only",
+    pinBreakdown: false,
+    pinnedFields: CONTEXT_USAGE_ROW_KEYS,
+  };
+
+  it("draws the gauge alone under Default, exactly as Compact does", () => {
+    expect(PRESET_VALUES.default.contextUsage).toEqual(gaugeAlone);
+    expect(PRESET_VALUES.compact.contextUsage).toEqual(gaugeAlone);
+  });
+
+  it("keeps Detailed on the sentence with the breakdown pinned", () => {
+    expect(PRESET_VALUES.detailed.contextUsage).toEqual({
+      shown: "shown",
+      style: "text",
+      pinBreakdown: true,
+      pinnedFields: CONTEXT_USAGE_ROW_KEYS,
+    });
+  });
+
+  it("holds no compact button in any preset", () => {
+    for (const preset of Object.values(PRESET_VALUES)) {
+      expect(Object.keys(preset.contextUsage)).not.toContain("compactButton");
+    }
+  });
+});
+
+describe("resolvePersistedOverrides on contextUsage", () => {
+  it("ignores a stored compactButton without throwing", () => {
+    // An empty patch is no override at all, so the region is dropped.
+    expect(
+      resolvePersistedOverrides({ contextUsage: { compactButton: "hidden" } }),
+    ).toEqual({});
+  });
+
+  it("keeps a stored text style, which now differs from Default", () => {
+    expect(
+      resolvePersistedOverrides({ contextUsage: { style: "text" } })
+        .contextUsage,
+    ).toEqual({ style: "text" });
+  });
+
+  it("leaves the style to the preset when only other fields are stored", () => {
+    const overrides = resolvePersistedOverrides({
+      contextUsage: { pinBreakdown: true },
+    });
+
+    expect(overrides.contextUsage).toEqual({ pinBreakdown: true });
+    expect(overrides.contextUsage).not.toHaveProperty("style");
+    expect(effectiveLayoutValues("default", overrides).contextUsage.style).toBe(
+      "ring-only",
+    );
   });
 });

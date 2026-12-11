@@ -341,6 +341,12 @@ const SEND_SETTINGS: ChatRunSettings = {
   profileId: null,
 };
 
+/** An outbound frame these tests read; `attention` carries no action id. */
+type ChatOwnerFrame = Exclude<
+  ChatSubscribeClientFrame,
+  { readonly kind: "attention" }
+>;
+
 /**
  * Like {@link buildTestChatHandle}, but captures the outbound frames and the
  * host callbacks so a test can drive real `actionAck` / `messageAccepted` /
@@ -352,10 +358,10 @@ function buildTestChatHandleWithFrames(
   hostId: string,
 ): {
   readonly handle: ChatSessionStoreHandle;
-  readonly sent: ChatSubscribeClientFrame[];
+  readonly sent: ChatOwnerFrame[];
   readonly callbacks: () => ChatStreamCallbacks;
 } {
-  const sent: ChatSubscribeClientFrame[] = [];
+  const sent: ChatOwnerFrame[] = [];
   let callbacks: ChatStreamCallbacks | null = null;
   const handle = createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
@@ -371,7 +377,7 @@ function buildTestChatHandleWithFrames(
       callbacks = nextCallbacks;
       return {
         sendAction: (frame) => {
-          sent.push(frame);
+          if (frame.kind !== "attention") sent.push(frame);
         },
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => true,
@@ -434,6 +440,7 @@ function emitOwnerChatSnapshot(
       activeTurn: null,
       pendingApprovals: [],
       pendingInterviews: [],
+      pendingRequests: [],
       worktreeBinding: null,
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],
@@ -461,8 +468,8 @@ function sendChatTestMessage(
 }
 
 function lastOwnerActionFrame(
-  frames: readonly ChatSubscribeClientFrame[],
-): Exclude<ChatSubscribeClientFrame, { readonly kind: "ping" }> {
+  frames: readonly ChatOwnerFrame[],
+): Exclude<ChatOwnerFrame, { readonly kind: "ping" }> {
   const frame = frames.at(-1);
   if (frame === undefined || frame.kind === "ping") {
     throw new Error("Expected an owner action frame");
@@ -477,7 +484,7 @@ function lastOwnerActionFrame(
  * sibling helpers with different call shapes, which reads as an accident.
  */
 interface LastChatActionAck {
-  readonly frames: readonly ChatSubscribeClientFrame[];
+  readonly frames: readonly ChatOwnerFrame[];
   readonly callbacks: () => ChatStreamCallbacks;
   readonly epicId: string;
   readonly chatId: string;
@@ -734,6 +741,7 @@ function emitOwnerChatSnapshotWithQueue(
       activeTurn: null,
       pendingApprovals: [],
       pendingInterviews: [],
+      pendingRequests: [],
       worktreeBinding: null,
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],
@@ -785,6 +793,7 @@ function emitOwnerWindowedChatSnapshot(
       activeTurn: null,
       pendingApprovals: [],
       pendingInterviews: [],
+      pendingRequests: [],
       worktreeBinding: null,
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],
@@ -919,7 +928,7 @@ function queuedManagedCommandItemFixture(
 function sendAndConfirmFillerMessage(
   chat: {
     readonly handle: ChatSessionStoreHandle;
-    readonly sent: ChatSubscribeClientFrame[];
+    readonly sent: ChatOwnerFrame[];
     readonly callbacks: () => ChatStreamCallbacks;
   },
   epicId: string,

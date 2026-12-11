@@ -1,4 +1,5 @@
 import { useMemo, useSyncExternalStore } from "react";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import {
@@ -33,6 +34,7 @@ const CHAT_LABELS_METHOD = "epic.retryChatMigration";
  * of it, or when what is known is not a complete handshake.
  */
 export function hostRunsOlderTraycer(hostId: string): boolean {
+  if (hostId === POOL_HOST_ID) return false;
   const methods = getNegotiatedHostMethods(hostId);
   return (
     methods !== null &&

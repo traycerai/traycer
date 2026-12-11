@@ -14,9 +14,10 @@ import {
 } from "@/stores/task-bots/working-agents-open-store";
 
 /**
- * Above a bot's message box while it works: one line, "Working", or while
- * agents it started work, "Working with N agents", which opens a list of them
- * between itself and the box; Escape closes it. Each row names the agent and
+ * Above a bot's message box while it works, at the left of the row the dock's
+ * chips end: one line, "Working", or while agents it started work, "Working
+ * with N agents", which opens a list of them under the row, above the box;
+ * Escape closes it. Each row names the agent and
  * what it is doing, switches this chat to Detailed view, where the agent's
  * work shows, and, from a Stop shown while the row is hovered or holds focus,
  * stops it with everything it started.
@@ -60,10 +61,12 @@ export function CourierWorkingLine(props: {
   };
   if (count === 0) {
     return (
-      <div className="flex flex-col pb-2" data-testid="courier-working-line">
+      <div className="contents" data-testid="courier-working-line">
         <span
           role="status"
-          className="flex w-fit items-center gap-1 px-1.5 py-0.5 text-ui-sm font-medium text-info-foreground"
+          // Takes the pointer as every opaque piece of the row does, so a
+          // press on it never reaches the conversation hidden behind it.
+          className="pointer-events-auto flex w-fit items-center gap-1 rounded-md bg-canvas px-1.5 py-0.5 text-ui-sm font-medium text-info-foreground"
         >
           <AgentSpinningDots
             className={undefined}
@@ -76,17 +79,23 @@ export function CourierWorkingLine(props: {
     );
   }
   return (
+    // `contents`, so the line and its list lay out in the row that holds the
+    // line: the dock's chip row, where the list takes a line of its own under
+    // the line and the chips.
     <div
-      className="flex flex-col gap-2 pb-2"
+      className="contents"
       data-testid="courier-working-line"
       // On touch the line and each agent's Stop, 20-24px tall, get a
       // finger-sized hit area.
       data-mobile-shell-touch-scope=""
     >
       <div
+        // Opaque, as a chip is: the row it stands in has no fill of its own,
+        // so the transcript scrolls behind it. Open, a tint over that fill.
         className={cn(
-          "flex w-fit items-center rounded-md px-1.5 py-0.5",
-          open && "bg-foreground/5",
+          "pointer-events-auto relative isolate flex w-fit items-center rounded-md bg-canvas px-1.5 py-0.5",
+          open &&
+            "before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:rounded-md before:bg-foreground/5",
         )}
       >
         <Button
@@ -116,7 +125,7 @@ export function CourierWorkingLine(props: {
           aria-label="Agents working"
           // Capped, so a long list leaves the conversation and the message
           // box in view and scrolls on its own.
-          className="flex max-h-[40vh] flex-col overflow-y-auto rounded-2xl border border-input bg-card p-1.25"
+          className="pointer-events-auto order-last flex max-h-[40vh] basis-full flex-col overflow-y-auto rounded-2xl border border-input bg-card p-1.25"
         >
           {agents.map((agent) => (
             <CourierAgentRow

@@ -1093,9 +1093,8 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
         ledger: windows.preferences,
       });
-      handoffs.setAccountRetirementEvidence(
-        () => windows.preferences.sharedAccountRecordsReady(),
-        () => windows.preferences.legacySendAccountsToRetire(),
+      handoffs.setAccountRetirementEvidence(() =>
+        windows.preferences.sharedAccountRecordsReady(),
       );
       handoffs.load();
       windows.bridge.installUndeliveredSends(handoffs);

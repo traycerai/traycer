@@ -97,6 +97,7 @@ interface PreparedEditorInstall {
 export interface EditorHandoff {
   readonly ownsBinding: (binding: CollaborationBinding) => boolean;
   readonly drain: () => boolean;
+  readonly composing: () => boolean;
   readonly onInputSettled: (listener: () => void) => () => void;
   readonly prepareInstall: (
     binding: CollaborationBinding,
@@ -560,6 +561,10 @@ export function useCollabTileEditor(
     [editor, focusHandover, user],
   );
 
+  const isComposing = useCallback(
+    () => editor !== null && (composing.current || editor.view.composing),
+    [editor],
+  );
   const drain = useCallback(
     () =>
       editor !== null &&
@@ -604,12 +609,14 @@ export function useCollabTileEditor(
     return registerHandoff({
       ownsBinding,
       drain,
+      composing: isComposing,
       onInputSettled,
       prepareInstall,
     });
   }, [
     drain,
     editor,
+    isComposing,
     onInputSettled,
     ownsBinding,
     prepareInstall,

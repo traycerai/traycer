@@ -22,10 +22,7 @@ import {
   insertRailDivider,
   unstackRail,
 } from "@/lib/layout/layout-arrangement";
-import {
-  BROWSERS_SIMULATORS_STACK_ID,
-  leftPanelIdForRailRegion,
-} from "@/lib/layout/rail";
+import { leftPanelIdForRailRegion, railStackId } from "@/lib/layout/rail";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
@@ -33,6 +30,12 @@ import {
 import type { LayoutSnapshot } from "@/lib/layout/layout-snapshot";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { usePrPanelStore } from "@/stores/epics/pr-panel-store";
+
+const BROWSERS_SIMULATORS_STACK_ID = railStackId([
+  "railTerminals",
+  "railBrowsers",
+  "railSimulators",
+]);
 
 /**
  * The surface a session's rail drag happens on (L-115), plus
@@ -62,7 +65,7 @@ function sidebarBody(): HTMLElement {
 
 /**
  * The shipped rail also stacks Git Diff on Pull Requests, which draws those two
- * as one icon; the cases below are written against Agents on Artifacts as the
+ * as one icon; the cases below are written against Bots on Artifacts as the
  * only stack, so each icon is one panel.
  */
 const ONE_STACK_LAYOUT: LayoutSnapshot = {
@@ -95,15 +98,33 @@ function addDivider(index: number): void {
     .setArrangement(insertRailDivider(arrangement, index));
 }
 
-/** The rail with its one shipped stack taken apart, for a flat-rail case. */
+/** The shipped stacks taken apart, for a flat-rail case. */
 function unstackShippedPair(): void {
   const { arrangement } = useLayoutStore.getState();
+  const withoutBotsStack = unstackRail(
+    arrangement,
+    "stack:railBots+railArtifacts",
+  );
   useLayoutStore
     .getState()
-    .setArrangement(unstackRail(arrangement, "stack:railAgents+railArtifacts"));
+    .setArrangement(
+      unstackRail(
+        withoutBotsStack,
+        "stack:railTerminals+railBrowsers+railSimulators",
+      ),
+    );
 }
 
 function hidePanel(railRegion: "railBrowsers"): void {
+  const { arrangement } = useLayoutStore.getState();
+  useLayoutStore
+    .getState()
+    .setArrangement(
+      unstackRail(
+        arrangement,
+        "stack:railTerminals+railBrowsers+railSimulators",
+      ),
+    );
   useLayoutStore.setState({
     overrides: {
       ...useLayoutStore.getState().overrides,
@@ -113,20 +134,28 @@ function hidePanel(railRegion: "railBrowsers"): void {
 }
 
 describe("the sample sidebar's icon rail", () => {
-  it("is six icons and nothing else by default (L-155, L-166, L-181)", () => {
+  it("draws the Bots stack first, with Threads and Skills as tiles", () => {
     useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
     render(<SampleWorkspaceSidebar />);
 
     const nodes = railEntries();
-    // Six things in the toolbar: each shipped stack draws as ONE group icon
-    // (G3), and File Tree is off.
-    expect(nodes).toHaveLength(6);
+    // Each visible shipped stack draws as one group icon, and File Tree is off.
+    expect(nodes).toHaveLength(8);
     const stacks = screen.getAllByTestId("epic-rail-stack");
-    expect(stacks).toHaveLength(2);
+    expect(stacks).toHaveLength(3);
+    expect(
+      screen.getByRole("button", { name: "Bots · Artifacts" }),
+    ).not.toBeNull();
+    expect(nodes.map((node) => node.getAttribute("aria-label"))).toContain(
+      "Threads",
+    );
+    expect(nodes.map((node) => node.getAttribute("aria-label"))).toContain(
+      "Skills",
+    );
     for (const stack of stacks) {
       expect(stack.querySelectorAll("[data-layout-region]")).toHaveLength(1);
     }
-    expect(toolbar().querySelectorAll("[data-layout-region]")).toHaveLength(6);
+    expect(toolbar().querySelectorAll("[data-layout-region]")).toHaveLength(8);
     expect(screen.queryAllByTestId("epic-rail-divider")).toHaveLength(0);
   });
 
@@ -181,6 +210,7 @@ describe("the sample sidebar's icon rail", () => {
   });
 
   it("offers the real rail's menu for the icon the pointer was over", () => {
+    unstackShippedPair();
     render(<SampleWorkspaceSidebar />);
 
     fireEvent.contextMenu(screen.getByLabelText("Browsers"));
@@ -202,6 +232,7 @@ describe("the sample sidebar's icon rail", () => {
   });
 
   it("records a hide as a gesture, so Undo and Discard both take it back", () => {
+    unstackShippedPair();
     useLayoutEditorStore.getState().beginSession({
       entry: "pointer",
       source: "direct_ui",
@@ -249,6 +280,7 @@ describe("the sample sidebar's icon rail", () => {
   });
 
   it("makes every entry a draggable member of the rail in a session", () => {
+    unstackShippedPair();
     addDivider(2);
     useLayoutEditorStore.getState().beginSession({
       entry: "pointer",
@@ -289,16 +321,17 @@ describe("the sample sidebar's body", () => {
     expect(screen.getByLabelText("Comments")).not.toBeNull();
   });
 
-  it("shows the Agents+Artifacts stack for the default selection, agents first", () => {
+  it("shows the Bots+Artifacts stack for the default selection, Bots first", () => {
     render(<SampleWorkspaceSidebar />);
 
     const body = within(sidebarBody());
-    for (const agent of SAMPLE_SIDEBAR_AGENTS) {
-      expect(body.getByText(agent.title)).not.toBeNull();
+    for (const artifact of SAMPLE_SIDEBAR_ARTIFACTS) {
+      expect(body.getByText(artifact.name)).not.toBeNull();
     }
   });
 
   it("shows a resource usage chip on each agent row when agent rows readings are on", () => {
+    useLayoutEditorStore.getState().select("railAgents");
     useLayoutStore
       .getState()
       .setRegionValues("resourceMonitor", { agentRows: true });
@@ -366,7 +399,7 @@ describe("the sample sidebar's body", () => {
     }
   });
 
-  it("shows the Agents+Artifacts stack when the stacked member is selected", () => {
+  it("shows the Bots+Artifacts stack when the stacked member is selected", () => {
     render(<SampleWorkspaceSidebar />);
 
     act(() => {
@@ -376,9 +409,6 @@ describe("the sample sidebar's body", () => {
     const body = within(sidebarBody());
     for (const artifact of SAMPLE_SIDEBAR_ARTIFACTS) {
       expect(body.getByText(artifact.name)).not.toBeNull();
-    }
-    for (const agent of SAMPLE_SIDEBAR_AGENTS) {
-      expect(body.getByText(agent.title)).not.toBeNull();
     }
   });
 

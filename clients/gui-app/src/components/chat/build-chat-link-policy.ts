@@ -17,6 +17,7 @@ import {
 import { isAbsolutePath, joinPath } from "@/lib/path/cross-platform-path";
 import { openProjectedSidebarNodeInTabWhenAvailable } from "@/components/epic-canvas/sidebar/open-projected-sidebar-node";
 import { fetchResolveArtifactByPath } from "@/lib/host/resolve-artifact-by-path";
+import { projectedArtifactForLinkPath } from "@/lib/artifacts/projected-artifact-for-link";
 import { fetchWorkspaceFileExists } from "@/lib/host/probe-workspace-file-exists";
 import {
   navigateToTabIntent,
@@ -88,6 +89,13 @@ export interface ChatLinkPolicyDeps {
    * `client`.
    */
   readonly workspaceClient: HostClient<HostRpcRegistry> | null;
+  /**
+   * The chat's computer, which resolves artifact paths and holds the
+   * workspace, is known to be unreachable. An artifact link then resolves
+   * against the open task's projection, and a workspace file link opens its
+   * file tile, which says where the file is, without probing.
+   */
+  readonly computerOutOfReach: boolean;
   readonly navigate: UseNavigateResult<string>;
   /**
    * The one tile-open seam (C1). The policy stays pure - the provider hands
@@ -191,6 +199,13 @@ export function buildChatLinkPolicy(deps: ChatLinkPolicyDeps): ChatLinkHandler {
         resolveHostId: deps.activeHostId,
         clickToken,
       });
+      return true;
+    }
+
+    if (deps.computerOutOfReach) {
+      if (!openWorkspaceFileUnprobed(deps, lifecycle, link)) {
+        lifecycle.onAsyncFailure();
+      }
       return true;
     }
 
@@ -310,6 +325,28 @@ function resolveAndOpenArtifactLink(
   target: ArtifactLinkTarget,
 ): Promise<void> {
   const { artifactEpicId, resolveHostId, clickToken } = target;
+  if (deps.computerOutOfReach) {
+    const projected =
+      artifactEpicId === deps.openEpicId
+        ? projectedArtifactForLinkPath(
+            deps.epicHandle.store.getState().artifacts,
+            link.path,
+            artifactEpicId,
+          )
+        : null;
+    if (projected === null) {
+      if (!openWorkspaceFileUnprobed(deps, lifecycle, link)) {
+        lifecycle.onAsyncFailure();
+      }
+    } else {
+      openResolvedArtifact(deps, lifecycle, {
+        artifact: projected,
+        target,
+        onUnavailable: () => lifecycle.onAsyncFailure(),
+      });
+    }
+    return Promise.resolve();
+  }
   const fallbackToFilePreview = (): void => {
     if (lifecycle.isDisposed()) return;
     if (!lifecycle.isCurrent(clickToken)) return;
@@ -395,6 +432,34 @@ function openChatWorkspaceFilePreview(
     (synthesizeOutOfRoot && isAbsolutePath(link.path)
       ? workspaceFileRefFromAbsoluteFilePath(deps.hostId, link.path)
       : null);
+  if (ref === null) return false;
+  openWorkspaceFileRef(deps, link, ref);
+  return true;
+}
+
+/**
+ * A workspace file link opened with no existence probe, for a chat whose
+ * computer cannot be asked: an absolute path's in-root ref (else its own
+ * directory as the root), a relative path against the chat's first root. The
+ * file tile it opens says the file is on an unreachable computer. `false`
+ * when the path names no file the chat's roots can place.
+ */
+function openWorkspaceFileUnprobed(
+  deps: ChatLinkPolicyDeps,
+  lifecycle: ChatLinkLifecycle,
+  link: MarkdownFileLink,
+): boolean {
+  if (lifecycle.isDisposed() || deps.hostId === null || link.isDirectory)
+    return false;
+  if (isAbsolutePath(link.path)) {
+    return openChatWorkspaceFilePreview(deps, lifecycle, link, true);
+  }
+  const ref =
+    candidateWorkspaceFileRefsForRelativeLinkPath(
+      deps.hostId,
+      deps.workspaceRoots,
+      link.path,
+    )?.[0] ?? null;
   if (ref === null) return false;
   openWorkspaceFileRef(deps, link, ref);
   return true;

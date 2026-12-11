@@ -46,6 +46,7 @@ import {
   AGENT_MATCH_UNAVAILABLE_NOTICE,
   AGENT_TARGET_CHANGED_NOTICE,
   AGENT_LOOKUP_UNAVAILABLE_NOTICE,
+  AGENT_LOOKUP_NEEDS_COMPUTER_NOTICE,
   AGENT_LOOKUP_UNSUPPORTED_NOTICE,
   AGENT_NOT_LISTED_NOTICE,
 } from "@/lib/chats/address-open-notices";
@@ -84,6 +85,8 @@ import {
   type CanvasTiles,
 } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { useOpenConnectComputer } from "@/hooks/host/use-open-connect-computer";
 
 const METHOD = "agent.resolveReference";
 
@@ -350,6 +353,8 @@ type Verdict =
       readonly kind: "refused";
       readonly notice: string;
       readonly holdsLanding?: true;
+      /** The notice offers "Connect a computer". */
+      readonly connectComputer?: true;
     }
   | { readonly kind: "fault"; readonly error: HostRpcError };
 
@@ -409,6 +414,8 @@ function answeredPlacementIn(
 /** Every fact outside the answer a focus request's verdict is decided on. */
 interface FocusVerdictFacts {
   readonly support: boolean | null;
+  /** The peer asked to look the agent up is Traycer cloud. */
+  readonly lookupPeerIsPool: boolean;
   readonly listed: ListedAgentMatch;
   readonly answeredPlacement: AnsweredPlacement;
   readonly heldExpectation: ChatOpenExpectationEntry | null;
@@ -417,6 +424,12 @@ interface FocusVerdictFacts {
   readonly servingPeerIsPool: boolean;
   readonly servingVersion: SchemaVersion | null;
 }
+
+const LOOKUP_NEEDS_COMPUTER: Verdict = {
+  kind: "refused",
+  notice: AGENT_LOOKUP_NEEDS_COMPUTER_NOTICE,
+  connectComputer: true,
+};
 
 /** A focus request's verdict, from its answer and the facts it stands on. */
 function decideFocusVerdict(input: {
@@ -432,9 +445,13 @@ function decideFocusVerdict(input: {
 }): Verdict {
   const { answer, epicId, publicId, facts } = input;
   // A peer whose handshake states no resolver cannot check the agent. One
-  // not known yet waits for its handshake.
+  // not known yet waits for its handshake. Traycer cloud refusing it (no
+  // resolver, or refused before sending) is not an old computer: a computer
+  // can look the agent up.
   if (facts.support === false) {
-    return { kind: "refused", notice: AGENT_LOOKUP_UNSUPPORTED_NOTICE };
+    return facts.lookupPeerIsPool
+      ? LOOKUP_NEEDS_COMPUTER
+      : { kind: "refused", notice: AGENT_LOOKUP_UNSUPPORTED_NOTICE };
   }
   // An answer or error kept from a query that can no longer run does not
   // count: the observer's own effective state, which also turns off when
@@ -447,6 +464,9 @@ function decideFocusVerdict(input: {
       isTransientHostRpcFailure(error)
     ) {
       return { kind: "refused", notice: AGENT_LOOKUP_UNAVAILABLE_NOTICE };
+    }
+    if (facts.lookupPeerIsPool && isUnservedMethodCode(error.code)) {
+      return LOOKUP_NEEDS_COMPUTER;
     }
     return { kind: "fault", error };
   }
@@ -758,6 +778,8 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
   const handle = useOpenEpicHandle();
   const support = useHostMethodSupport(sessionHostId, METHOD);
   const readSupport = useHostMethodSupportReader(sessionHostId, METHOD);
+  const lookupPeerIsPool = sessionHostId === POOL_HOST_ID;
+  const openConnectComputer = useOpenConnectComputer();
   const supported = support === true;
   const viewerUserId = useCloudChatViewerId();
   const cloudAuthorized = useCloudChatHasCloudAuthorization();
@@ -850,6 +872,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       viewerUserId,
       facts: {
         support,
+        lookupPeerIsPool,
         listed,
         answeredPlacement,
         heldExpectation,
@@ -867,6 +890,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       publicId,
       viewerUserId,
       support,
+      lookupPeerIsPool,
       listed,
       answeredPlacement,
       heldExpectation,
@@ -929,6 +953,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       viewerUserId,
       facts: {
         support,
+        lookupPeerIsPool,
         listed: currentListed,
         answeredPlacement: placementIn(useEpicCanvasStore.getState()),
         heldExpectation:
@@ -964,18 +989,28 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     if (standing.kind === "fault") {
       toastFromHostError(
         standing.error,
-        standing.error.code === "E_HOST_UNSUPPORTED"
+        isUnservedMethodCode(standing.error.code)
           ? AGENT_LOOKUP_UNSUPPORTED_NOTICE
           : AGENT_LOOKUP_UNAVAILABLE_NOTICE,
       );
       publish(key, REFUSED);
     } else if (standing.kind === "refused") {
-      toast.error(standing.notice, { id: `agent-focus-refused:${key}` });
+      toast.error(standing.notice, {
+        id: `agent-focus-refused:${key}`,
+        ...(standing.connectComputer === true
+          ? {
+              action: {
+                label: "Connect a computer",
+                onClick: openConnectComputer,
+              },
+            }
+          : {}),
+      });
       publish(key, standing.holdsLanding ? REFUSED_WITH_LANDING_HELD : REFUSED);
     } else {
       publish(key, standing);
     }
-  }, [verdict, key, applied]);
+  }, [verdict, key, applied, openConnectComputer]);
 
   useEffect(
     () => () => {

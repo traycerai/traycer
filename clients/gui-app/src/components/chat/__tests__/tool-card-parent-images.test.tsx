@@ -139,6 +139,7 @@ function toolBlock(
     artifact: null,
     mcpApp: null,
     feedbackDraft: null,
+    request: null,
     progress: null,
     backgroundOutput: null,
     backgroundTask: false,

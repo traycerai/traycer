@@ -204,33 +204,52 @@ test.describe("fullscreen steps through the reading order", () => {
 });
 
 /**
- * Click a control in board A by the coordinates its scaled frame shows.
- * Playwright's own click maps a control's frame-local box straight onto the
- * page, but the fullscreen frame is scaled, so it lands on the wrong point;
- * the scale is the frame's drawn width over the board's own viewport width.
+ * Click a control in board A by the coordinates its scaled frame shows, until
+ * that click focuses the control. Playwright's own click maps a control's
+ * frame-local box straight onto the page, but the fullscreen frame is scaled,
+ * so it lands on the wrong point; the scale is the frame's drawn width over
+ * the board's own viewport width. Entering fullscreen is a parent frame like
+ * a step (see `clickWhenBoardOwnsPoint`): a click routed from the compositor
+ * frame before it misses the control, and the one that focuses it is the
+ * press under test.
  */
 async function clickControlInScaledBoard(
   page: Page,
   testId: string,
 ): Promise<void> {
   const frame = page.locator('iframe[title="A"]');
-  const frameBox = await frame.boundingBox();
-  if (frameBox === null) throw new Error("board A has no box");
-  const control = await board(page, "A")
-    .locator(`[data-tid="${testId}"]`)
-    .evaluate((element) => {
-      const rect = element.getBoundingClientRect();
-      return {
-        x: rect.x + rect.width / 2,
-        y: rect.y + rect.height / 2,
-        viewportWidth: innerWidth,
-      };
-    });
-  const scale = frameBox.width / control.viewportWidth;
-  await page.mouse.click(
-    frameBox.x + control.x * scale,
-    frameBox.y + control.y * scale,
-  );
+  const target = board(page, "A").locator(`[data-tid="${testId}"]`);
+  await expect
+    .poll(
+      async () => {
+        const frameBox = await frame.boundingBox();
+        if (frameBox === null) return "no-box";
+        const control = await target.evaluate((element) => {
+          const rect = element.getBoundingClientRect();
+          return {
+            x: rect.x + rect.width / 2,
+            y: rect.y + rect.height / 2,
+            viewportWidth: innerWidth,
+          };
+        });
+        const scale = frameBox.width / control.viewportWidth;
+        await page.mouse.click(
+          frameBox.x + control.x * scale,
+          frameBox.y + control.y * scale,
+        );
+        try {
+          await expect(target).toBeFocused({ timeout: BOARD_HIT_WAIT_MS });
+        } catch {
+          // The click missed the control. The compositor has not caught up.
+          return "missed";
+        }
+        return "focused";
+      },
+      {
+        message: `no click was delivered to board A's "${testId}" control`,
+      },
+    )
+    .toBe("focused");
 }
 
 test.describe("Escape and arrows around a board's own controls", () => {

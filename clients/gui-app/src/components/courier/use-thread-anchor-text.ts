@@ -41,7 +41,7 @@ export function useThreadAnchorText(source: ThreadAnchorSource): string | null {
 }
 
 /** The bot message's text: a send's message, or a text block's text. */
-function anchorTextIn(
+export function anchorTextIn(
   messages: ReadonlyArray<OpenMessage>,
   anchorMessageId: string,
 ): string | null {

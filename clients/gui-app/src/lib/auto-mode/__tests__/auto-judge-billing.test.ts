@@ -16,18 +16,15 @@ import {
   providerIdToGuiHarnessId,
 } from "@/lib/provider-ordering";
 import {
-  AUTO_MID_TURN_UNRESOLVED_LOCK,
   autoJudgeBillingFor,
   autoJudgeBillingForRun,
   autoJudgeEffortLabel,
   autoJudgeGetKnowsReasoningEffort,
   autoJudgeSetStoresReasoningEffort,
   autoJudgeTarget,
-  autoModeMidTurnLock,
   harnessHasNativeAutoJudge,
   negotiatedLineReaches,
   providerRunsItsOwnJudge,
-  type AutoJudgeBilling,
   type AutoJudgeTarget,
   type AutoJudgeTargetInput,
 } from "@/lib/auto-mode/auto-judge-billing";
@@ -805,127 +802,6 @@ describe("autoJudgeBillingForRun - Max Mode", () => {
         judgeMaxModeListed: true,
       }),
     ).toEqual({ kind: "blocked" });
-  });
-});
-
-describe("autoModeMidTurnLock", () => {
-  const PROVIDER_NATIVE_BILLING: AutoJudgeBilling = {
-    kind: "provider-native",
-    harnessId: "claude",
-    harnessLabel: "Claude Code",
-  };
-
-  it("locks with the exact sentence when a turn is active, the current mode isn't auto, and billing is provider-native", () => {
-    expect(
-      autoModeMidTurnLock({
-        turnActive: true,
-        currentModeIsAuto: false,
-        judgeBilling: PROVIDER_NATIVE_BILLING,
-      }),
-    ).toBe(
-      "Claude Code's built-in classifier starts with your next turn. To switch now, pick Traycer's judge in Providers ▸ Claude Code ▸ Permissions.",
-    );
-  });
-
-  it("is null when no turn is active, even for provider-native billing", () => {
-    expect(
-      autoModeMidTurnLock({
-        turnActive: false,
-        currentModeIsAuto: false,
-        judgeBilling: PROVIDER_NATIVE_BILLING,
-      }),
-    ).toBeNull();
-  });
-
-  it("is null when the current mode is already auto, even for provider-native billing", () => {
-    expect(
-      autoModeMidTurnLock({
-        turnActive: true,
-        currentModeIsAuto: true,
-        judgeBilling: PROVIDER_NATIVE_BILLING,
-      }),
-    ).toBeNull();
-  });
-
-  it("is null for traycer billing", () => {
-    expect(
-      autoModeMidTurnLock({
-        turnActive: true,
-        currentModeIsAuto: false,
-        judgeBilling: {
-          kind: "traycer",
-          modelLabel: "Sonnet 5",
-          effortLabel: null,
-        },
-      }),
-    ).toBeNull();
-  });
-
-  it("is null for provider billing", () => {
-    expect(
-      autoModeMidTurnLock({
-        turnActive: true,
-        currentModeIsAuto: false,
-        judgeBilling: {
-          kind: "provider",
-          harnessId: "claude",
-          harnessLabel: "Claude Code",
-          modelLabel: "Sonnet",
-          effortLabel: null,
-          maxModeListed: false,
-        },
-      }),
-    ).toBeNull();
-  });
-
-  it("is null for blocked billing", () => {
-    expect(
-      autoModeMidTurnLock({
-        turnActive: true,
-        currentModeIsAuto: false,
-        judgeBilling: { kind: "blocked" },
-      }),
-    ).toBeNull();
-  });
-
-  it("locks with the unresolved sentence when a turn is active, the current mode isn't auto, and billing has not settled", () => {
-    expect(
-      autoModeMidTurnLock({
-        turnActive: true,
-        currentModeIsAuto: false,
-        judgeBilling: null,
-      }),
-    ).toBe(AUTO_MID_TURN_UNRESOLVED_LOCK);
-  });
-
-  it("is null for unsettled billing when no turn is active", () => {
-    expect(
-      autoModeMidTurnLock({
-        turnActive: false,
-        currentModeIsAuto: false,
-        judgeBilling: null,
-      }),
-    ).toBeNull();
-  });
-
-  it("is null for unsettled billing when the current mode is already auto", () => {
-    expect(
-      autoModeMidTurnLock({
-        turnActive: true,
-        currentModeIsAuto: true,
-        judgeBilling: null,
-      }),
-    ).toBeNull();
-  });
-
-  it("is null for a null judgeBilling when the current mode is already auto", () => {
-    expect(
-      autoModeMidTurnLock({
-        turnActive: true,
-        currentModeIsAuto: true,
-        judgeBilling: null,
-      }),
-    ).toBeNull();
   });
 });
 

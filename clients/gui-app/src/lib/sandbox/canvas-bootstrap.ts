@@ -720,10 +720,11 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       passive: true,
     });
   // What is under a page's pointer, for the app's hover outline, reported at
-  // most once a frame and only when it changed. Touch has no hover. A scroll
-  // moves the page under a still pointer, so it asks again; and it, a resize
-  // or a zoom moves every box, so the app measures its outlines and pins
-  // again on `layout`.
+  // most once a frame and only when it changed. Touch has no hover. The
+  // pointer is kept in Play too, so entering Edit under a still pointer asks
+  // at once. A scroll moves the page under a still pointer, so it asks again;
+  // and it, a resize or a zoom moves every box, so the app measures its
+  // outlines and pins again on `layout`.
   let pointer: { x: number; y: number } | null = null;
   let hovered: { element: Element; box: CanvasBox } | null = null;
   let hoverFrame = 0;
@@ -762,9 +763,9 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   window.addEventListener(
     "pointermove",
     (event) => {
-      if (!page || mode !== "edit" || event.pointerType === "touch") return;
+      if (!page || event.pointerType === "touch") return;
       pointer = { x: event.clientX, y: event.clientY };
-      askHover();
+      if (mode === "edit") askHover();
     },
     { capture: true, passive: true },
   );
@@ -790,10 +791,10 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   const pageModeChanged = (): void => {
     if (mode === "edit") {
       document.head.appendChild(crosshair);
+      askHover();
       return;
     }
     crosshair.remove();
-    pointer = null;
     hovered = null;
   };
   const bare = (event: KeyboardEvent): boolean =>

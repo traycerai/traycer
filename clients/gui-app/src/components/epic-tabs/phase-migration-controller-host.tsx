@@ -71,7 +71,10 @@ function PhaseMigrationRunner(props: PhaseMigrationRunnerProps): ReactNode {
                   props.tabId,
                   props.phaseId,
                   attemptId,
-                  error.message,
+                  {
+                    message: error.message,
+                    computerNeeded: error.code === "E_COMPUTER_NEEDED",
+                  },
                 ),
               onSuccess: (data) =>
                 phaseMigrationController.succeed(
