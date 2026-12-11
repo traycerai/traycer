@@ -93,8 +93,8 @@ import {
 import {
   CourierBubbleActions,
   CourierBubbleLine,
-  useCopyTextEntry,
 } from "@/components/courier/courier-bubble-actions";
+import { useCopyTextEntry } from "@/components/courier/use-copy-text-entry";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import type { ChatMessageForkAction } from "./chat-message";
