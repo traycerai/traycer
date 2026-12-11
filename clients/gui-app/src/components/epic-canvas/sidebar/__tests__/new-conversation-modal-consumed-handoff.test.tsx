@@ -18,7 +18,7 @@ import {
 /**
  * The in-Epic new-agent modal on the desktop, over the REAL handoff store
  * and a main process: once the epic's first message was handed off and
- * consumed, its record is a tombstone, and the next message in that epic
+ * consumed, its per-key marker persists, and the next message in that epic
  * is still saved and sent.
  */
 
@@ -149,7 +149,7 @@ async function openModalWindow(served: UndeliveredSendsTestMain) {
     /** A first message in another epic, from another surface. */
     handOffElsewhere: () => {
       expect(
-        handoffs.registerFirstMessageHandoff({
+        handoffs.registerInitialChatHandoff({
           hostId: "host-a",
           userId: USER,
           epicId: "epic-2",
@@ -175,7 +175,7 @@ async function openModalWindow(served: UndeliveredSendsTestMain) {
 }
 
 // One window per file: a second module graph keeps the first's mocks.
-it("saves and sends the next new agent in an epic whose first message was handed off and consumed, before and after main reclaims its tombstone", async () => {
+it("saves and sends the next new agent in an epic after its first handoff is consumed, while the per-key marker persists", async () => {
   main = await UndeliveredSendsTestMain.start(null, nodeUndeliveredSendsFs);
   const modal = await openModalWindow(main);
 
@@ -191,12 +191,11 @@ it("saves and sends the next new agent in an epic whose first message was handed
   expect(second).not.toBeNull();
   expect(second).not.toBe(first);
   modal.consume();
-  // No window holds a list from before the tombstone: the next commit
-  // drops it.
+  // A fresh handoff for another epic does not reclaim this epic's marker.
   modal.handOffElsewhere();
-  expect(modal.storedHandoff()).toBeNull();
+  expect(modal.storedHandoff()).toBe("null");
 
-  // Where the tombstone this window saw was.
+  // The same key still accepts the next handoff over its persistent marker.
   await modal.send("third agent");
   const third = modal.savedHandoff();
   expect(third).not.toBeNull();
