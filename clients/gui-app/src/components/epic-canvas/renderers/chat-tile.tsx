@@ -570,9 +570,6 @@ import type { UserMessageSender } from "@traycer/protocol/persistence/epic/schem
 
 const EMPTY_WORKSPACE_PATH_SET: ReadonlySet<string> = new Set();
 const EMPTY_BACKGROUND_STOP_TASK_IDS: ReadonlySet<string> = new Set();
-// How long a compact-conversation click stays locked out against a repeat
-// click. Not tied to the send settling - just long enough that a double-click
-// or double-tap can't fire the compaction twice.
 
 /**
  * Stable identity for the legacy line's "no whole-log partition".
@@ -3032,9 +3029,9 @@ function teardownSendRefusalReason(
 
 /**
  * A send held by the rebind-consent dialog: the input to re-dispatch on
- * confirm, the PATH-SPECIFIC dispatch that must run it — a confirmed
- * compaction still needs its lock and queue promotion, not the composer's
- * title bookkeeping — and the path's LIVE eligibility recheck. The values a
+ * confirm, the PATH-SPECIFIC dispatch that must run it — a confirmed queued
+ * message's edit still saves as an edit, not as a new send — and the path's
+ * LIVE eligibility recheck. The values a
  * path examined at click time may be a whole open dialog older by the time
  * the user confirms (a blocking approval can arrive, the turn can start
  * stopping), so `refusal` reads current state and returns the sentence to
@@ -3782,12 +3779,12 @@ function useChatTileSessionViewModel(
     !isFolderlessWorkspace,
     activeHostId,
   );
-  // The roots the tile's own send paths - next steps, compact, a sent
-  // message's inline edit - find their slash commands under. They send to the
-  // chat's next-send folders, so they read those, resolved with the same
-  // fallback flag `ChatComposerImpl` applies to `composerMentionRoots`.
-  // Outside a queued message's edit the two are equal, so the context-usage
-  // chip and the action catalog land on the SAME `agent.gui.listCommands`
+  // The roots the tile's own send paths - next steps, a sent message's inline
+  // edit - find their slash commands under. They send to the chat's next-send
+  // folders, so they read those, resolved with the same fallback flag
+  // `ChatComposerImpl` applies to `composerMentionRoots`. Outside a queued
+  // message's edit the two are equal, so the action catalog lands on the SAME
+  // `agent.gui.listCommands`
   // cache entry the composer already warmed instead of opening a second one
   // with a different (and, on a folder-fallback chat, narrower) working
   // directory set.
@@ -4205,7 +4202,7 @@ function useChatTileSessionViewModel(
       defaultRunSettings,
     ],
   );
-  // The TILE-OWNED send paths (next step, compact, implement-plan, inline edit)
+  // The TILE-OWNED send paths (next step, implement-plan, inline edit)
   // take the same permission clamp the composer's toolbar store applies, and
   // this is where they get it. They do not go through that store - it belongs
   // to the lower composer - so before this they sent `currentComposerSettings`
@@ -4254,7 +4251,7 @@ function useChatTileSessionViewModel(
     state.autoPermissionModeProtocolSupported,
   ]);
   const editSettings = nextStepSettings;
-  // The tile's own send paths - next steps, compact, inline edit - never touch
+  // The tile's own send paths - next steps, inline edit - never touch
   // the composer, so they cannot read the catalog off its picker store. Subscribe
   // to the same query under the SAME `surfaceFocused` predicate the composer uses
   // (`chatComposerFocused` → `chatTileCatalogActivity`). Locked published copies
@@ -4807,7 +4804,7 @@ function useChatTileSessionViewModel(
   );
 
   // The one rebind-consent gate for every send-shaped path this tile owns —
-  // composer submits, next-step clicks, implement-plan, compaction, and the
+  // composer submits, next-step clicks, implement-plan, and the
   // save of a queued message's edit that changes its folders. A path
   // that calls `chatActions.sendMessage` without passing through here
   // reopens one of two holes: a phantom disclosure on a no-op draft, or a
