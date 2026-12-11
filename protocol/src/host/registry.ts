@@ -48,6 +48,7 @@ import {
   chatSubscribeV153,
   chatSubscribeV154,
   chatSubscribeV155,
+  chatSubscribeV156,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -864,6 +865,7 @@ import {
   chatFeedbackDraftDecideV10,
   chatFeedbackDraftPreviewV10,
 } from "@traycer/protocol/host/chat/feedback-draft";
+import { chatConnectorProposalV10 } from "@traycer/protocol/host/chat/connector-proposal";
 import {
   epicBatchDeleteUpgradeV10ToV11,
   epicBatchDeleteV10,
@@ -11467,6 +11469,19 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
+  "chat.connectorProposal": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: chatConnectorProposalV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
   "chat.feedbackDraft.preview": {
     1: {
       latestMinor: 0,
@@ -17254,7 +17269,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: 55,
+      latestMinor: 56,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17502,6 +17517,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         54: { contract: chatSubscribeV154 },
         // @1.55: external sender payloads and reply status.
         55: { contract: chatSubscribeV155 },
+        56: { contract: chatSubscribeV156 },
       },
     },
   },

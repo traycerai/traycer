@@ -1104,6 +1104,9 @@ export function accumulateEvent(
           ...(event.sandboxSetupProposal === undefined
             ? {}
             : { sandboxSetupProposal: event.sandboxSetupProposal }),
+          ...(event.connectorProposal === undefined
+            ? {}
+            : { connectorProposal: event.connectorProposal }),
           backgroundOutput: event.backgroundOutput ?? existing.backgroundOutput,
           startedAt: event.backgroundStartedAt ?? existing.startedAt,
           endedAt: event.timestamp,
@@ -1165,6 +1168,9 @@ export function accumulateEvent(
           ...(event.sandboxSetupProposal === undefined
             ? {}
             : { sandboxSetupProposal: event.sandboxSetupProposal }),
+          ...(event.connectorProposal === undefined
+            ? {}
+            : { connectorProposal: event.connectorProposal }),
           feedbackDraft: null,
           progress: null,
           backgroundOutput: event.backgroundOutput ?? null,

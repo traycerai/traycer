@@ -229,7 +229,9 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 // older reader keeps the raw block and event and re-emits them verbatim.
 // 1.22 adds an external sender payload. Older readers must be gated when a
 // transcript or queue contains it because they cannot decode that union arm.
-export const CHAT_SYNC_SCHEMA_VERSION = { major: 1, minor: 22 } as const;
+// 1.23 adds an optional connector proposal to a tool call. Older readers
+// preserve the raw block and do not need a new reader floor for the stamp.
+export const CHAT_SYNC_SCHEMA_VERSION = { major: 1, minor: 23 } as const;
 
 export type ChatSyncSchemaVersion = typeof CHAT_SYNC_SCHEMA_VERSION;
 
