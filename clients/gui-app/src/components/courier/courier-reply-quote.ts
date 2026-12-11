@@ -1,4 +1,18 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import type { ReplyQuoteTarget } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
+import { buildQuoteBlockquote } from "@/components/chat/quote/append-quote-to-draft";
+import type {
+  CourierQuotedMessage,
+  CourierReply,
+} from "@/stores/courier/courier-reply-store";
+
+/**
+ * The blockquote attr naming the message a reply answers. Stored with the
+ * message as sent; a renderer that does not know it draws the quote as it
+ * always has, and an editor that loads the message drops it.
+ */
+const REPLY_TO_ATTR = "courierReplyTo";
 
 /** A reply's quote, read back from the message the person sent with it. */
 export interface CourierReplyQuote {
@@ -6,16 +20,38 @@ export interface CourierReplyQuote {
   readonly author: string;
   /** That message's text, line by line, as the reply quoted it. */
   readonly lines: ReadonlyArray<string>;
+  /**
+   * The message it answers by id; `null` for a reply sent before replies
+   * named it, found again only by its text.
+   */
+  readonly quoted: CourierQuotedMessage | null;
   /** The message without its quote: what the person wrote. */
   readonly rest: JsonContent;
 }
 
 /**
- * The quote a reply leads with (`replyQuote` in `courier-reply-send.ts`): the
- * message's first node, a blockquote whose first paragraph is the author in
- * bold alone, then one paragraph per line of the message it answers. `null`
- * for any other message, a quote of a selection included, whose blockquote
- * names no author.
+ * The quote a reply leads with: a blockquote headed by the author in bold,
+ * then the message it answers as the same lines a selection quote makes, and
+ * the id of that message in its attrs.
+ */
+export function courierReplyQuoteNode(reply: CourierReply): JsonContent {
+  const quote = buildQuoteBlockquote({ text: reply.text, fenceLanguage: null });
+  const author: JsonContent = {
+    type: "paragraph",
+    content: [{ type: "text", text: reply.author, marks: [{ type: "bold" }] }],
+  };
+  return {
+    ...quote,
+    attrs: { [REPLY_TO_ATTR]: reply.quoted },
+    content: [author, ...(quote.content ?? [])],
+  };
+}
+
+/**
+ * The quote a reply leads with (`courierReplyQuoteNode`): the message's first
+ * node, a blockquote whose first paragraph is the author in bold alone, then
+ * one paragraph per line of the message it answers. `null` for any other
+ * message, a quote of a selection included, whose blockquote names no author.
  */
 export function courierReplyQuoteOf(
   content: JsonContent | null,
@@ -36,7 +72,55 @@ export function courierReplyQuoteOf(
         .join(""),
     );
   }
-  return { author, lines, rest: { ...content, content: nodes.slice(1) } };
+  return {
+    author,
+    lines,
+    quoted: quotedMessageOf(first.attrs?.[REPLY_TO_ATTR]),
+    rest: { ...content, content: nodes.slice(1) },
+  };
+}
+
+/** Who a reply to a person's message names, whoever wrote it. */
+export const COURIER_PERSON_REPLY_AUTHOR = "You";
+
+/**
+ * The message a reply's quote leads to: the one it names by id, or, for a
+ * reply sent before replies named it, the bot's send to the person with the
+ * quoted text, at or before `repliedAt`, the reply's own time. `null` for such
+ * a reply to a person's message, which no bot's send is.
+ */
+export function replyQuoteTargetOf(
+  quote: CourierReplyQuote,
+  repliedAt: number,
+): ReplyQuoteTarget | null {
+  if (quote.quoted !== null) return quote.quoted;
+  if (quote.author === COURIER_PERSON_REPLY_AUTHOR) return null;
+  return {
+    kind: "sent-text",
+    receiverAgentId: COURIER_PERSON_RECIPIENT,
+    messageText: quote.lines.join("\n"),
+    repliedAt,
+  };
+}
+
+/** The stored attr as a quoted message, or `null` for none or one unreadable. */
+function quotedMessageOf(value: unknown): CourierQuotedMessage | null {
+  if (typeof value !== "object" || value === null || !("kind" in value)) {
+    return null;
+  }
+  if (value.kind === "block" && "blockId" in value) {
+    const { blockId } = value;
+    return typeof blockId === "string" && blockId.length > 0
+      ? { kind: "block", blockId }
+      : null;
+  }
+  if (value.kind === "message" && "messageId" in value) {
+    const { messageId } = value;
+    return typeof messageId === "string" && messageId.length > 0
+      ? { kind: "message", messageId }
+      : null;
+  }
+  return null;
 }
 
 /** A paragraph holding one bold text and nothing else: the quote's author. */

@@ -1,6 +1,9 @@
-import { useId, useMemo, type CSSProperties, type ReactNode } from "react";
-import { useChatQuoteJump } from "@/components/chat/chat-quote-jump";
-import type { QuoteJumpTarget } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
+import type { CSSProperties, ReactNode } from "react";
+import {
+  useChatQuoteJump,
+  useReplyQuoteLanding,
+} from "@/components/chat/chat-quote-jump";
+import type { ReplyQuoteTarget } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
 import { useCourierBubbleQuoteColor } from "@/components/courier/use-courier-quote-color";
 import { cn } from "@/lib/utils";
 
@@ -14,34 +17,35 @@ const GROUND = {
   person: "bg-background",
 } as const;
 
-/** A pressed strip's hover and focus: colour and ring only, never its size. */
+/**
+ * A pressed strip's hover and focus: colour and ring only, never its size. On
+ * touch a one-line strip is a finger tall; a pointer never sees it grow.
+ */
 const PRESSABLE = {
-  bot: "cursor-pointer transition-colors outline-none hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring",
+  bot: "cursor-pointer transition-colors outline-none hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11 pointer-coarse:justify-center",
   person:
-    "cursor-pointer transition-colors outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring",
+    "cursor-pointer transition-colors outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11 pointer-coarse:justify-center",
 } as const;
 
 /**
  * A reply's quote at the top of its bubble: who wrote the message it answers
  * and that message's first line. A press takes the reader to the message
  * through the tile's transcript jump, which finds it whether or not it is
- * loaded and flashes it where it lands. Where the message is known to be gone
- * from the chat, or outside a chat tile, the strip is only text.
- *
- * Its two lines and padding make it taller than a finger already, so it needs
- * no larger hit area on touch and the bubble does not grow for one.
+ * loaded and flashes it where it lands. Where no message is found for it
+ * (`replyQuoteLandingId`), or outside a bot's chat, the strip is only text.
  */
 export function CourierQuoteStrip(props: {
   /** Whose bubble it tops, which sets its ground. */
   readonly side: "bot" | "person";
   readonly author: string | null;
   readonly text: string;
-  readonly target: QuoteJumpTarget;
+  /** The message it answers; `null` where none can be named. */
+  readonly target: ReplyQuoteTarget | null;
 }): ReactNode {
   const { side, author, text, target } = props;
   const quoteColor = useCourierBubbleQuoteColor();
   const quoteJump = useChatQuoteJump();
-  const descriptionId = useId();
+  const landing = useReplyQuoteLanding(quoteJump, target);
   const content = (
     <>
       {author === null ? null : (
@@ -53,11 +57,7 @@ export function CourierQuoteStrip(props: {
     </>
   );
   const style = { "--qc": quoteColor } as CSSProperties;
-  const gone = useMemo(
-    () => quoteJump === null || quoteJump.isGone(target),
-    [quoteJump, target],
-  );
-  if (quoteJump === null || gone) {
+  if (quoteJump === null || landing === null) {
     return (
       <div
         data-testid="courier-bubble-quote"
@@ -68,21 +68,20 @@ export function CourierQuoteStrip(props: {
       </div>
     );
   }
+  // The name is what the strip reads, led by where it goes, so a person who
+  // says what they see on it reaches it.
   return (
     <button
       type="button"
       data-testid="courier-bubble-quote"
-      aria-label="Go to the message this replies to"
-      aria-describedby={descriptionId}
       onClick={() => {
-        quoteJump.jump(target);
+        quoteJump.jump(landing);
       }}
       style={style}
       className={cn(STRIP, GROUND[side], PRESSABLE[side])}
     >
-      <span id={descriptionId} className="contents">
-        {content}
-      </span>
+      <span className="sr-only">Go to message: </span>
+      {content}
     </button>
   );
 }

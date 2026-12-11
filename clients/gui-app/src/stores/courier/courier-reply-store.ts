@@ -1,11 +1,20 @@
 import { create } from "zustand";
 
-/** The bot message the person is replying to, shown above the message box. */
+/**
+ * The message a reply answers, by the id the transcript finds it by: a bot's
+ * bubble by its send's block id, a person's message by its message id.
+ */
+export type CourierQuotedMessage =
+  | { readonly kind: "block"; readonly blockId: string }
+  | { readonly kind: "message"; readonly messageId: string };
+
+/** The message the person is replying to, shown above the message box. */
 export interface CourierReply {
   /** Who sent the message, as the quote bar names them. */
   readonly author: string;
   /** The message's text, which the sent message quotes. */
   readonly text: string;
+  readonly quoted: CourierQuotedMessage;
 }
 
 /**

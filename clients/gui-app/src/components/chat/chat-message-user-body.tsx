@@ -10,13 +10,14 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { CourierQuoteStrip } from "@/components/courier/courier-quote-strip";
 import {
+  COURIER_PERSON_REPLY_AUTHOR,
   courierReplyQuoteOf,
+  replyQuoteTargetOf,
   type CourierReplyQuote,
 } from "@/components/courier/courier-reply-quote";
-import type { QuoteJumpTarget } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
+import { useChatQuoteJump } from "@/components/chat/chat-quote-jump";
 import {
   use,
   useCallback,
@@ -495,30 +496,20 @@ function UserMessageDisplayBody(props: {
 }
 
 /**
- * The quote a reply leads with, at the top of the person's bubble: the bot's
- * message it answers, found again by that message's text as the bot sent it,
- * the send nearest the reply in time where the same text went more than once.
+ * The quote a reply leads with, at the top of the person's bubble: the
+ * message it answers, by the id the reply carries (`replyQuoteTargetOf`).
  */
 function UserMessageReplyQuote(props: {
   readonly quote: CourierReplyQuote | null;
   readonly message: ChatMessageModel;
 }): ReactNode {
   const { quote, message } = props;
-  const at = message.sentAt ?? message.createdAt;
-  const messageText = quote === null ? null : quote.lines.join("\n");
-  const target = useMemo<QuoteJumpTarget | null>(
-    () =>
-      messageText === null
-        ? null
-        : {
-            kind: "sent-message",
-            receiverAgentId: COURIER_PERSON_RECIPIENT,
-            messageText,
-            timestamp: at,
-          },
-    [at, messageText],
+  const repliedAt = message.sentAt ?? message.createdAt;
+  const target = useMemo(
+    () => (quote === null ? null : replyQuoteTargetOf(quote, repliedAt)),
+    [quote, repliedAt],
   );
-  if (quote === null || target === null) return null;
+  if (quote === null) return null;
   return (
     <CourierQuoteStrip
       side="person"
@@ -563,12 +554,14 @@ function UserMessageDisplayView({
     () => userMessageDisplayContent(message),
     [message],
   );
-  // A reply's quote is drawn as its own strip, a way to the message it
-  // answers, and the body below it is what the person wrote. Copying the
-  // message still copies both, as it was sent.
+  // In a bot's chat or thread, a reply's quote is drawn as its own strip, a
+  // way to the message it answers, and the body below it is what the person
+  // wrote. Copying the message still copies both, as it was sent. Anywhere
+  // else a quote is the message's own content.
+  const inBotChat = useChatQuoteJump() !== null;
   const replyQuote = useMemo(
-    () => courierReplyQuoteOf(displayContent),
-    [displayContent],
+    () => (inBotChat ? courierReplyQuoteOf(displayContent) : null),
+    [displayContent, inBotChat],
   );
   const body = (
     <UserMessageDisplayBody
@@ -806,12 +799,13 @@ function userMessageCourierLineActions(
   return (
     <CourierBubbleActions
       scope={scope}
-      author="You"
+      author={COURIER_PERSON_REPLY_AUTHOR}
       anchor={{
         messageId: props.messageId,
         at: props.at,
         text: props.copyText,
       }}
+      quoted={{ kind: "message", messageId: props.messageId }}
       more={hasText ? { kind: "items", items: moreItems } : NO_MORE}
     />
   );

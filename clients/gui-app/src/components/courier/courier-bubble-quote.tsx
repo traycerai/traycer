@@ -1,6 +1,6 @@
 import { useMemo, type ReactNode } from "react";
 import type { ToolCallQuotedPersonMessage } from "@traycer/protocol/persistence/epic/content-blocks";
-import type { QuoteJumpTarget } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
+import type { ReplyQuoteTarget } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
 import { CourierQuoteStrip } from "@/components/courier/courier-quote-strip";
 import { usePersonIdentity } from "@/hooks/identity/use-person-identity";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -20,7 +20,7 @@ export function CourierBubbleQuote(props: {
   const person = usePersonIdentity(quote.senderUserId);
   const author =
     viewerUserId === quote.senderUserId ? "You" : (person?.displayName ?? null);
-  const target = useMemo<QuoteJumpTarget>(
+  const target = useMemo<ReplyQuoteTarget>(
     () => ({ kind: "message", messageId: quote.messageId }),
     [quote.messageId],
   );
