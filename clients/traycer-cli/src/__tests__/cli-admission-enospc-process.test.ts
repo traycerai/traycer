@@ -59,7 +59,7 @@ describe.skipIf(SKIP)(
     });
 
     function runCli(
-      fault: "initial" | "late" | "none",
+      fault: "initial" | "late" | "directory-sync" | "none",
       args: readonly string[],
     ): Promise<CliRun> {
       const env: NodeJS.ProcessEnv = {
@@ -73,6 +73,9 @@ describe.skipIf(SKIP)(
       delete env.TRAYCER_DATA_DIR;
       delete env.TRAYCER_AGENT_CLI_SURFACE;
       delete env.TRAYCER_CLI_SENTRY_DSN;
+      delete env.TRAYCER_DESKTOP_SENTRY_DSN;
+      delete env.TRAYCER_MOBILE_SENTRY_DSN;
+      delete env.TRAYCER_HOST_SENTRY_DSN;
       const preload = fault === "none" ? [] : ["--preload", FAULT_PATH];
       return new Promise((resolve, reject) => {
         const child = spawn("bun", [...preload, INDEX_PATH, ...args], {
@@ -136,6 +139,34 @@ describe.skipIf(SKIP)(
       );
       expect(result.stderr).not.toContain(home);
       expect(result.stderr).not.toContain("admission-");
+      expectNothingWritten();
+    });
+
+    it("cleans its published record when directory fsync fails after rename", async () => {
+      const result = await runCli("directory-sync", [
+        ...WRITE_COMMAND,
+        "--json",
+      ]);
+
+      const lines = markerLines();
+      expect(lines[0]).toBe("rename");
+      expect(lines[1]).toBe("directory-sync");
+      expect(JSON.parse(lines[2] ?? "")).toMatchObject({
+        published: [expect.stringMatching(/^admission-[0-9a-f-]{36}\.json$/u)],
+      });
+      expect(lines).toHaveLength(3);
+      expect(result.code, result.stderr).toBe(1);
+      const outputLines = result.stdout
+        .split("\n")
+        .filter((line) => line !== "");
+      expect(outputLines).toHaveLength(1);
+      expect(JSON.parse(outputLines[0] ?? "")).toMatchObject({
+        type: "result",
+        status: "error",
+        error: { code: "E_DATA_MIGRATION_BLOCKED", details: null },
+      });
+      expect(result.stdout + result.stderr).not.toContain(home);
+      expect(result.stdout + result.stderr).not.toContain("admission-");
       expectNothingWritten();
     });
 

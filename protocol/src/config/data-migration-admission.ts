@@ -586,6 +586,9 @@ export async function admitProcess(input: {
         await writeFileAtomic(path, `${JSON.stringify(entry)}\n`);
       } catch (error) {
         if (errorCode(error) !== "ENOSPC") throw error;
+        // The rename may have succeeded before the directory sync failed.
+        // If removal is also refused, the entry remains a conservative blocker.
+        await rm(path, { force: true }).catch(() => undefined);
         throw new MigrationAdmissionError(
           "admission-storage-full",
           "Traycer cannot save its startup record. Free disk space and try again.",
