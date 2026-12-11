@@ -98,6 +98,10 @@ import type { WindowSummary } from "../../../ipc-contracts/window-types";
  */
 
 const fetchRegisteredHostsMock = vi.hoisted(() => vi.fn());
+const legacyInventoryCallback = vi.hoisted(() => ({
+  run: null as ((openedAtGeneration: number) => void) | null,
+  generation: null as number | null,
+}));
 vi.mock(
   "@traycer-clients/shared/host-client/remote-fetcher",
   async (importOriginal) => ({
@@ -105,7 +109,27 @@ vi.mock(
       typeof import("@traycer-clients/shared/host-client/remote-fetcher")
     >()),
     fetchRegisteredHostsViaHttp: fetchRegisteredHostsMock,
+    fetchRegisteredHostsUnpinned: fetchRegisteredHostsMock,
   }),
+);
+vi.mock(
+  "../../selection/local-host-inventory-subscription",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("../../selection/local-host-inventory-subscription")
+      >();
+    return {
+      ...actual,
+      startLocalHostInventorySubscription: (
+        deps: Parameters<typeof actual.startLocalHostInventorySubscription>[0],
+      ) => {
+        legacyInventoryCallback.run = deps.onLegacySnapshot;
+        legacyInventoryCallback.generation = deps.identity().generation;
+        return actual.startLocalHostInventorySubscription(deps);
+      },
+    };
+  },
 );
 vi.mock(
   "@traycer-clients/shared/host-client/minimum-host-version",
@@ -685,6 +709,8 @@ beforeEach(() => {
   ipcMainState.handlers.clear();
   ipcMainState.syncListeners.clear();
   appState.listeners.clear();
+  legacyInventoryCallback.run = null;
+  legacyInventoryCallback.generation = null;
   sentMessages.length = 0;
   fetchRegisteredHostsMock.mockReset();
   fetchRegisteredHostsMock.mockResolvedValue({ kind: "network-error" });
@@ -2811,6 +2837,47 @@ describe("selection authority IPC binding", () => {
   // ---------------------------------------------------------------------
 
   describe("refreshFleet invoke (F6 main-side fleet-refresh edge)", () => {
+    it("coalesces same-generation legacy inventory refresh callbacks", async () => {
+      fetchRegisteredHostsMock.mockResolvedValue({ kind: "network-error" });
+      const { bridge, registry } = await buildBridge({
+        signedIn: { userId: "user-a", token: "token-1" },
+      });
+      registry.add("window-a", 101, buildWindow());
+      bridge.install();
+      const refreshFleet = refreshFleetHandler();
+      await refreshFleet(sender(101));
+      const baselineCalls = fetchRegisteredHostsMock.mock.calls.length;
+
+      let noteRefreshEntered = (): void => undefined;
+      const refreshEntered = new Promise<void>((resolve) => {
+        noteRefreshEntered = resolve;
+      });
+      let releaseRefresh = (_result: HostListFetchResult): void => undefined;
+      fetchRegisteredHostsMock.mockImplementationOnce(() => {
+        noteRefreshEntered();
+        return new Promise<HostListFetchResult>((resolve) => {
+          releaseRefresh = resolve;
+        });
+      });
+      const callback = legacyInventoryCallback.run;
+      const generation = legacyInventoryCallback.generation;
+      if (callback === null || generation === null) {
+        throw new Error("legacy inventory callback was not installed");
+      }
+
+      callback(generation);
+      callback(generation);
+      await refreshEntered;
+
+      expect(fetchRegisteredHostsMock.mock.calls.length).toBe(
+        baselineCalls + 1,
+      );
+      const settledRefresh = refreshFleet(sender(101));
+      releaseRefresh({ kind: "network-error" });
+      await settledRefresh;
+      bridge.dispose();
+    });
+
     it("G1: invoking the channel calls refresh() on the fleet source exactly once", async () => {
       fetchRegisteredHostsMock.mockResolvedValue({
         kind: "ok",

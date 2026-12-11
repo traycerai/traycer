@@ -99,11 +99,12 @@ import {
 import type { MintHostCredentialRequest } from "@traycer/protocol/auth/devices-sessions";
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import {
-  fetchRegisteredHostsViaHttp,
+  fetchRegisteredHostsUnpinned,
   isWithinRelayFuseGrace,
   relayFleetRoute,
   type HostListFetchResult,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { applyHostKeyPinsGuarded } from "@traycer-clients/shared/host-client/host-key-pin";
 import {
   updateHostVersionPolicyViaHttp,
   type UpdateHostVersionPolicyFetchResult,
@@ -748,13 +749,15 @@ export class MobileRunnerHost implements IRunnerHost {
     try {
       rows = await this.resolveFleetHostIds();
     } catch {
-      return { kind: "unavailable" };
-    }
-    if (rows === null) {
+      if (this.selectionIdentity.current().generation !== identity.generation)
+        return { kind: "superseded" };
       return { kind: "unavailable" };
     }
     if (this.selectionIdentity.current().generation !== identity.generation) {
       return { kind: "superseded" };
+    }
+    if (rows === null) {
+      return { kind: "unavailable" };
     }
     this.publishFleetRead(read, identity.generation, rows);
     return { kind: "published" };
@@ -813,16 +816,14 @@ export class MobileRunnerHost implements IRunnerHost {
       // The dev entry's discovery: its loopback host plus the registry's.
       return this.fleetHostIds(await this.tokenStore.get());
     }
+    const identity = this.selectionIdentity.current();
     const stored = await this.tokenStore.get();
     if (stored === null) {
       // Signed out is an answer, not a failure: an empty fleet is what lets
       // the engine retire a previous account's derivation.
       return [];
     }
-    const result = await fetchRegisteredHostsViaHttp(
-      this.authnBaseUrl,
-      stored.token,
-    );
+    const result = await this.readAcceptedListing(stored.token, identity);
     if (result.kind !== "ok") {
       return null;
     }
@@ -859,14 +860,58 @@ export class MobileRunnerHost implements IRunnerHost {
     const read = this.startFleetRead();
     // In-process shell: no CORS boundary to escape, so the shared HTTP helper
     // runs directly (browser/dev parity with the validator above).
-    const result = await fetchRegisteredHostsViaHttp(
-      this.authnBaseUrl,
-      bearerToken,
-    );
+    const result = await this.readAcceptedListing(bearerToken, identity);
     if (result.kind === "ok" && this.fleetHostIds === null) {
       await this.adoptListing(read, identity, bearerToken, result.response);
     }
+    if (this.selectionIdentity.current().generation !== identity.generation)
+      return { kind: "network-error" };
     return result;
+  }
+
+  private async readAcceptedListing(
+    bearerToken: string,
+    identity: { identityKey: string | null; generation: number },
+  ): Promise<HostListFetchResult> {
+    const result = await fetchRegisteredHostsUnpinned(
+      this.authnBaseUrl,
+      bearerToken,
+    );
+    if (result.kind !== "ok") return result;
+    let stored: StoredCredentials | null;
+    try {
+      stored = await this.tokenStore.get();
+    } catch {
+      return { kind: "network-error" };
+    }
+    const current = this.selectionIdentity.current();
+    if (
+      stored === null ||
+      stored.token !== bearerToken ||
+      stored.user.id !== identity.identityKey ||
+      current.generation !== identity.generation ||
+      current.identityKey !== identity.identityKey
+    ) {
+      return { kind: "network-error" };
+    }
+    const isCurrent = (): boolean => {
+      const live = this.selectionIdentity.current();
+      return (
+        live.generation === identity.generation &&
+        live.identityKey === identity.identityKey
+      );
+    };
+    const admitted = await applyHostKeyPinsGuarded(
+      result.response.hosts,
+      isCurrent,
+    );
+    if (!isCurrent()) return { kind: "network-error" };
+    admitted.notify();
+    if (!isCurrent()) return { kind: "network-error" };
+    return {
+      kind: "ok",
+      response: { ...result.response, hosts: admitted.hosts },
+    };
   }
 
   /**
