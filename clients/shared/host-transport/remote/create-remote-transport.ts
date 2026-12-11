@@ -547,6 +547,28 @@ export function createRemoteHostTransport<
             ? null
             : mintInEra(signIn, era, stillAsked, sequence);
         };
+        // The row this session was built for must still be current, and its
+        // keys still admitted: a superseded entry lingers only for its holder.
+        const identityAdmitted = (): boolean =>
+          identityCurrent() &&
+          acceptHostPqKeyForDial(
+            options.hostId,
+            options.hostPublicKey,
+            effectivePqKey,
+          );
+        // An attach whose identity is no longer admitted reads no row: a held
+        // superseded session would otherwise read one on every retry.
+        const confirmRowBeforeSignIn = options.confirmRowBeforeSignIn;
+        const confirmRowWhileAdmitted =
+          confirmRowBeforeSignIn === null
+            ? null
+            : (attach: RowConfirmationAttach): Promise<unknown> => {
+                const current = (): boolean =>
+                  attach.current() && identityAdmitted();
+                return current()
+                  ? confirmRowBeforeSignIn({ current })
+                  : Promise.resolve();
+              };
         const grantProvider: SignInBudgetedGrantProvider = async (
           sequence,
           attempt,
@@ -559,17 +581,8 @@ export function createRemoteHostTransport<
           // adopt, state): an answer for an attach the session has moved past,
           // or for a closed session, spends, mints, stores and reports nothing.
           // The attempt is false once its sequence's owner is no longer current.
-          // The row this session was built for must still be current, and its
-          // keys still admitted: a superseded entry lingers only for its holder.
           const stillAsked = (): boolean =>
-            !sessionClosed &&
-            attempt.current() &&
-            identityCurrent() &&
-            acceptHostPqKeyForDial(
-              options.hostId,
-              options.hostPublicKey,
-              effectivePqKey,
-            );
+            !sessionClosed && attempt.current() && identityAdmitted();
           // Every refusal by `stillAsked` is the client's own: the host was
           // not dialed, so it is no evidence about the host.
           const withheld: AttachGrantWithheld = {
@@ -656,6 +669,7 @@ export function createRemoteHostTransport<
           hostStaticPublicKey,
           hostStaticPqPublicKey,
           grantProvider,
+          identityAdmitted,
           takeOpenHostToken: (grant) => {
             const opening = openingTokens.get(grant) ?? null;
             openingTokens.delete(grant);
@@ -674,7 +688,7 @@ export function createRemoteHostTransport<
             forgetHeldRefusal: () => undefined,
             hosts: processReleasedHosts,
             opensReleasedWay: options.opensReleasedWay,
-            confirmRow: options.confirmRowBeforeSignIn,
+            confirmRow: confirmRowWhileAdmitted,
           },
           // The SAME read the grant provider above uses, now also reported to the
           // host at the far end. The mint gate decides whether this client may
