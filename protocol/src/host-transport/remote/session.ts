@@ -783,6 +783,11 @@ export interface IRemoteSession<
    * retired the identity it was granted for: see the implementation.
    */
   withdrawUndialedLeg?(): void;
+  /**
+   * Ends a fresh leg not yet admitted, for an owner that has just retired the
+   * identity it was dialed for: see the implementation.
+   */
+  withdrawUnadmittedLeg?(): void;
   isReady(): boolean;
   /** Identity and capabilities of this pool's current ready handshake. */
   getReadyPoolStreamHandshake?(): ReadonlyMap<string, SchemaVersion> | null;
@@ -1828,6 +1833,22 @@ export class RemoteSession<
       this.clearPhaseTimer();
       this.leaveLeg(connection);
       this.onGrantNotIssued(generation, IDENTITY_WITHHELD);
+      return;
+    }
+    this.withholdUnadmittedLeg();
+  }
+
+  /**
+   * Ends the current leg, queued or started, if its connection has not been
+   * admitted: a leg left on the retired route would otherwise go on, parked
+   * there, reporting the host absent. Withheld, with no outcome; an admitted
+   * session, relinking or not, keeps its own release. An owner withdrawing a
+   * batch calls {@link withdrawUndialedLeg} on all of it first, so that the
+   * slot a started leg frees here goes to no leg of the batch.
+   */
+  withdrawUnadmittedLeg(): void {
+    const connection = this.connection;
+    if (connection === null || this.phase === "closed" || connection.admitted) {
       return;
     }
     this.withholdUnadmittedLeg();
