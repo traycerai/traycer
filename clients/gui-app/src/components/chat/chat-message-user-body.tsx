@@ -520,6 +520,25 @@ function UserMessageReplyQuote(props: {
   );
 }
 
+/**
+ * In a bot's conversation, the quote a reply leads with, drawn as its own
+ * strip, a way to the message it answers, while the body below it is what the
+ * person wrote. Copying the message still copies both, as it was sent.
+ * Anywhere else, the Detailed view included, a quote is the message's own
+ * content, drawn whole.
+ */
+function useCourierReplyQuote(
+  displayContent: JsonContent | null,
+): CourierReplyQuote | null {
+  const inConversation = useChatQuoteJump() !== null;
+  const botName = useCourierChatScope()?.botName ?? null;
+  return useMemo(
+    () =>
+      inConversation ? courierReplyQuoteOf(displayContent, botName) : null,
+    [botName, displayContent, inConversation],
+  );
+}
+
 function UserMessageDisplayView({
   message,
   actions,
@@ -554,15 +573,7 @@ function UserMessageDisplayView({
     () => userMessageDisplayContent(message),
     [message],
   );
-  // In a bot's chat or thread, a reply's quote is drawn as its own strip, a
-  // way to the message it answers, and the body below it is what the person
-  // wrote. Copying the message still copies both, as it was sent. Anywhere
-  // else a quote is the message's own content.
-  const inBotChat = useChatQuoteJump() !== null;
-  const replyQuote = useMemo(
-    () => (inBotChat ? courierReplyQuoteOf(displayContent) : null),
-    [displayContent, inBotChat],
-  );
+  const replyQuote = useCourierReplyQuote(displayContent);
   const body = (
     <UserMessageDisplayBody
       message={message}

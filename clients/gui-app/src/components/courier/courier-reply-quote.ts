@@ -14,6 +14,9 @@ import type {
  */
 const REPLY_TO_ATTR = "courierReplyTo";
 
+/** Who a reply to a person's message names, whoever wrote it. */
+export const COURIER_PERSON_REPLY_AUTHOR = "You";
+
 /** A reply's quote, read back from the message the person sent with it. */
 export interface CourierReplyQuote {
   /** Who wrote the message it answers, as the reply named them. */
@@ -52,9 +55,15 @@ export function courierReplyQuoteNode(reply: CourierReply): JsonContent {
  * node, a blockquote whose first paragraph is the author in bold alone, then
  * one paragraph per line of the message it answers. `null` for any other
  * message, a quote of a selection included, whose blockquote names no author.
+ *
+ * A quote without the id is a reply only when it names an author a reply
+ * named before replies carried one: `botName`, this chat's bot, or
+ * `COURIER_PERSON_REPLY_AUTHOR`. Any other quote headed in bold, one pasted
+ * from a document, stays the message's own content.
  */
 export function courierReplyQuoteOf(
   content: JsonContent | null,
+  botName: string | null,
 ): CourierReplyQuote | null {
   if (content === null) return null;
   const nodes = content.content ?? [];
@@ -72,16 +81,21 @@ export function courierReplyQuoteOf(
         .join(""),
     );
   }
+  const quoted = quotedMessageOf(first.attrs?.[REPLY_TO_ATTR]);
+  if (
+    quoted === null &&
+    author !== botName &&
+    author !== COURIER_PERSON_REPLY_AUTHOR
+  ) {
+    return null;
+  }
   return {
     author,
     lines,
-    quoted: quotedMessageOf(first.attrs?.[REPLY_TO_ATTR]),
+    quoted,
     rest: { ...content, content: nodes.slice(1) },
   };
 }
-
-/** Who a reply to a person's message names, whoever wrote it. */
-export const COURIER_PERSON_REPLY_AUTHOR = "You";
 
 /**
  * The message a reply's quote leads to: the one it names by id, or, for a

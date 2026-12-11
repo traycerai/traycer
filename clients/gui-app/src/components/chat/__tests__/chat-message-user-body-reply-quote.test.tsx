@@ -13,8 +13,10 @@ import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-exp
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
 import { BotChat } from "@/components/courier/__tests__/courier-bot-chat-harness";
+import { openBotSession } from "@/components/courier/__tests__/courier-bot-session-fixture";
 import { personSend } from "@/components/courier/__tests__/courier-person-send-fixture";
 import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
+import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -30,11 +32,14 @@ import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-sto
  * quote is ordinary content.
  */
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  coolAllEpics();
+});
 
 const QUOTED = "\nThe deploy is green.\n\nRollback is ready if needed.";
 const TYPED = "Thanks, ship it.";
-const STRIP_NAME = /^Go to message:.*Release helper/;
+const STRIP_NAME = /^Release helper: ?.*, go to message$/;
 
 function paragraphOf(text: string): JsonContent {
   return { type: "paragraph", content: [{ type: "text", text }] };
@@ -104,6 +109,8 @@ function renderMessage(input: {
               body
             ) : (
               <BotChat
+                session={openBotSession("Release helper")}
+                botName="Release helper"
                 jump={(target) => {
                   jumped.push(target);
                 }}
@@ -125,15 +132,14 @@ function strip(): HTMLElement {
   return screen.getByTestId("courier-bubble-quote");
 }
 
-describe.each([
-  { view: "the bubble view", bubbles: true },
-  { view: "the Detailed view", bubbles: false },
-])("a person's reply in $view", ({ bubbles }) => {
+describe("a person's reply in a bot's conversation", () => {
+  const bubbles = true;
+
   it("draws the quote as a strip of the author and the first non-empty line", () => {
     renderMessage({ message: replyRow({}), bubbles, rows: HELD });
 
     expect(strip().textContent).toBe(
-      "Go to message: Release helperThe deploy is green.",
+      "Release helper: The deploy is green., go to message",
     );
     expect(within(strip()).getByText("Release helper").tagName).toBe("B");
   });
@@ -179,7 +185,7 @@ describe.each([
     });
 
     await userEvent.click(
-      screen.getByRole("button", { name: /^Go to message:.*You.*Done\./ }),
+      screen.getByRole("button", { name: /^You: ?Done\., go to message$/ }),
     );
 
     expect(jumped).toEqual([{ kind: "message", messageId: "own-1" }]);
@@ -198,7 +204,7 @@ describe.each([
     });
 
     expect(strip().tagName).toBe("DIV");
-    expect(strip().textContent).toBe("YouDone.");
+    expect(strip().textContent).toBe("You: Done.");
   });
 
   it("finds an older reply's send by the time the host sent the reply", async () => {
@@ -224,7 +230,7 @@ describe.each([
     renderMessage({ message: replyRow({}), bubbles, rows: [] });
 
     expect(strip().tagName).toBe("DIV");
-    expect(strip().textContent).toBe("Release helperThe deploy is green.");
+    expect(strip().textContent).toBe("Release helper: The deploy is green.");
   });
 
   it("keeps a quote headed in bold as ordinary content outside a bot's chat", () => {
@@ -244,6 +250,51 @@ describe.each([
     expect(quote?.textContent).toContain("Warning");
     expect(quote?.textContent).toContain("This drops the table.");
     expect(screen.getByText(TYPED)).not.toBeNull();
+  });
+
+  it("keeps a pasted quote headed in bold by another name whole in the body", () => {
+    renderMessage({
+      message: replyRow({
+        structuredContent: docOf(
+          olderQuote("Release notes", "Fixed a crash.\nAdded a flag."),
+          paragraphOf(TYPED),
+        ),
+      }),
+      bubbles,
+      rows: HELD,
+    });
+
+    expect(screen.queryByTestId("courier-bubble-quote")).toBeNull();
+    const quote = document.querySelector("blockquote");
+    expect(quote?.textContent).toContain("Release notes");
+    expect(quote?.textContent).toContain("Fixed a crash.");
+    expect(quote?.textContent).toContain("Added a flag.");
+    expect(screen.getByText(TYPED)).not.toBeNull();
+  });
+
+  it("makes a strip of a quote headed by another name that carries an id", async () => {
+    const jumped = renderMessage({
+      message: replyRow({
+        structuredContent: docOf(
+          courierReplyQuoteNode({
+            author: "Release notes",
+            text: "Fixed a crash.",
+            quoted: { kind: "block", blockId: "send-1" },
+          }),
+          paragraphOf(TYPED),
+        ),
+      }),
+      bubbles,
+      rows: HELD,
+    });
+
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: /^Release notes: ?Fixed a crash\., go to message$/,
+      }),
+    );
+
+    expect(jumped).toEqual([{ kind: "block", blockId: "send-1" }]);
   });
 
   it("draws no strip for a message that quotes nothing", () => {
@@ -277,6 +328,19 @@ describe.each([
   });
 });
 
+describe("a person's reply in the Detailed view", () => {
+  it("draws the whole quote in the body, with no strip", () => {
+    renderMessage({ message: replyRow({}), bubbles: false, rows: null });
+
+    expect(screen.queryByTestId("courier-bubble-quote")).toBeNull();
+    const quote = document.querySelector("blockquote");
+    expect(quote?.textContent).toContain("Release helper");
+    expect(quote?.textContent).toContain("The deploy is green.");
+    expect(quote?.textContent).toContain("Rollback is ready if needed.");
+    expect(screen.getByText(TYPED)).not.toBeNull();
+  });
+});
+
 describe("a person's reply: copying it", () => {
   it("copies the quote and what they wrote together, as it was sent", async () => {
     const payloads: Record<string, Blob>[] = [];
@@ -306,7 +370,7 @@ describe("a person's reply: copying it", () => {
     });
     try {
       const message = replyRow({});
-      renderMessage({ message, bubbles: false, rows: HELD });
+      renderMessage({ message, bubbles: false, rows: null });
 
       fireEvent.pointerDown(
         screen.getByRole("button", { name: "Message actions" }),

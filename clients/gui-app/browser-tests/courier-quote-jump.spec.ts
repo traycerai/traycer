@@ -29,8 +29,8 @@ declare global {
 
 const SCROLLER = '[data-testid="chat-messages-scroll"]';
 const STRIP = '[data-testid="courier-bubble-quote"]';
-/** A strip's name starts with where it goes, then reads what it shows. */
-const STRIP_NAME = /^Go to message:/u;
+/** A strip's name reads what it shows, then where it goes. */
+const STRIP_NAME = /,\s*go to message$/u;
 /** The person's strip quotes the middle of the bot's three sends in `message-5`. */
 const PERSON_STRIP_TEXT = "Release helper";
 const BOT_TURN_ROW = "message-5";
@@ -170,13 +170,13 @@ for (const layout of LAYOUTS) {
         2,
       );
       await expect(person).toHaveAccessibleName(
-        /^Go to message:\s*Release helper\s*Answer 2b:/u,
+        /^Release helper\s*:\s*Answer 2b:.*,\s*go to message$/u,
       );
       await expect(bot).toHaveAccessibleName(
-        /^Go to message:\s*You\s*Question 3:/u,
+        /^You\s*:\s*Question 3:.*,\s*go to message$/u,
       );
-      await expect(person).toContainText(/Release helperAnswer 2b:/u);
-      await expect(bot).toContainText(/YouQuestion 3:/u);
+      await expect(person).toContainText(/^Release helper: Answer 2b:/u);
+      await expect(bot).toContainText(/^You: Question 3:/u);
     });
 
     test("pressing the person's strip brings the middle of the bot's three sends into view, flashed, and leaves the reader there", async ({

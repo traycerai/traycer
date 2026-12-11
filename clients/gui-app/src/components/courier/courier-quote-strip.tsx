@@ -46,10 +46,15 @@ export function CourierQuoteStrip(props: {
   const quoteColor = useCourierBubbleQuoteColor();
   const quoteJump = useChatQuoteJump();
   const landing = useReplyQuoteLanding(quoteJump, target);
+  // The hidden separator keeps the author and the text two words apart when
+  // the strip is read as one name.
   const content = (
     <>
       {author === null ? null : (
         <b className="truncate font-semibold text-foreground">{author}</b>
+      )}
+      {author === null || text.length === 0 ? null : (
+        <span className="sr-only">: </span>
       )}
       {text.length === 0 ? null : (
         <span className="truncate text-foreground">{text}</span>
@@ -68,8 +73,8 @@ export function CourierQuoteStrip(props: {
       </div>
     );
   }
-  // The name is what the strip reads, led by where it goes, so a person who
-  // says what they see on it reaches it.
+  // The name starts with what the strip reads, so a person who says what they
+  // see on it reaches it; where it goes follows.
   return (
     <button
       type="button"
@@ -80,8 +85,8 @@ export function CourierQuoteStrip(props: {
       style={style}
       className={cn(STRIP, GROUND[side], PRESSABLE[side])}
     >
-      <span className="sr-only">Go to message: </span>
       {content}
+      <span className="sr-only">, go to message</span>
     </button>
   );
 }

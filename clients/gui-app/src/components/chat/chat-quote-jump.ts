@@ -18,7 +18,7 @@ import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 
 /**
  * How a reply's quote takes the reader to the message it answers, from inside
- * a bot's chat or thread: the tile's transcript jump
+ * a bot's conversation: the tile's transcript jump
  * (`useChatTranscriptJumpStore`), the one find and the minimap use, so the
  * row is found, hydrated and landed on whether or not it is mounted.
  *
@@ -34,8 +34,8 @@ export interface ChatQuoteJump {
 }
 
 /**
- * The tile's quote jump; `null` outside a bot's chat or thread, where a
- * quote is ordinary content.
+ * The tile's quote jump; `null` outside a bot's chat or thread drawn as its
+ * conversation, where a quote is ordinary content.
  */
 export const ChatQuoteJumpContext = createContext<ChatQuoteJump | null>(null);
 

@@ -15,6 +15,8 @@ import type { CourierQuotedMessage } from "@/stores/courier/courier-reply-store"
  */
 
 const QUOTED = "The deploy is green.\n\nRollback is ready if needed.";
+/** This chat's bot, whom a reply names before replies carried an id. */
+const BOT = "Release helper";
 const SEND: CourierQuotedMessage = { kind: "block", blockId: "send-1" };
 
 function paragraphOf(text: string): JsonContent {
@@ -56,7 +58,7 @@ describe("courierReplyQuoteOf: a real reply", () => {
       typed: ["Thanks, ship it."],
     });
 
-    const quote = courierReplyQuoteOf(doc);
+    const quote = courierReplyQuoteOf(doc, BOT);
 
     expect(quote?.author).toBe("Release helper");
     expect(quote?.lines).toEqual([
@@ -73,6 +75,7 @@ describe("courierReplyQuoteOf: a real reply", () => {
   it("reads a one-line quote", () => {
     const quote = courierReplyQuoteOf(
       replyContent({ author: "You", quoted: "Hello", typed: ["Hi"] }),
+      BOT,
     );
 
     expect(quote?.author).toBe("You");
@@ -82,6 +85,7 @@ describe("courierReplyQuoteOf: a real reply", () => {
   it("leaves a reply with nothing typed an empty rest", () => {
     const quote = courierReplyQuoteOf(
       replyContent({ author: "You", quoted: "Hello", typed: [] }),
+      BOT,
     );
 
     expect(quote?.rest.content).toEqual([]);
@@ -108,7 +112,7 @@ describe("courierReplyQuoteOf: a real reply", () => {
       ],
     };
 
-    const quote = courierReplyQuoteOf(doc);
+    const quote = courierReplyQuoteOf(doc, BOT);
 
     expect(quote?.rest).toEqual({
       type: "doc",
@@ -126,9 +130,7 @@ describe("courierReplyQuoteOf: a real reply", () => {
           content: [
             {
               type: "paragraph",
-              content: [
-                { type: "text", text: "Who", marks: [{ type: "bold" }] },
-              ],
+              content: [{ type: "text", text: BOT, marks: [{ type: "bold" }] }],
             },
             {
               type: "paragraph",
@@ -143,18 +145,18 @@ describe("courierReplyQuoteOf: a real reply", () => {
       ],
     };
 
-    expect(courierReplyQuoteOf(doc)?.lines).toEqual(["ab"]);
+    expect(courierReplyQuoteOf(doc, BOT)?.lines).toEqual(["ab"]);
   });
 });
 
 describe("courierReplyQuoteOf: not a reply's quote", () => {
   it("is null for no content", () => {
-    expect(courierReplyQuoteOf(null)).toBeNull();
+    expect(courierReplyQuoteOf(null, BOT)).toBeNull();
   });
 
   it("is null for a doc with nothing in it", () => {
-    expect(courierReplyQuoteOf({ type: "doc" })).toBeNull();
-    expect(courierReplyQuoteOf({ type: "doc", content: [] })).toBeNull();
+    expect(courierReplyQuoteOf({ type: "doc" }, BOT)).toBeNull();
+    expect(courierReplyQuoteOf({ type: "doc", content: [] }, BOT)).toBeNull();
   });
 
   it("is null for a quote of a selection, which names no author", () => {
@@ -169,7 +171,7 @@ describe("courierReplyQuoteOf: not a reply's quote", () => {
       ],
     };
 
-    expect(courierReplyQuoteOf(doc)).toBeNull();
+    expect(courierReplyQuoteOf(doc, BOT)).toBeNull();
   });
 
   it("is null for a message that does not start with a blockquote", () => {
@@ -181,13 +183,13 @@ describe("courierReplyQuoteOf: not a reply's quote", () => {
       ],
     };
 
-    expect(courierReplyQuoteOf(doc)).toBeNull();
+    expect(courierReplyQuoteOf(doc, BOT)).toBeNull();
   });
 
   it("is null for a first node that is not a blockquote, though it holds the same paragraphs", () => {
     const boldAuthor: JsonContent = {
       type: "paragraph",
-      content: [{ type: "text", text: "Who", marks: [{ type: "bold" }] }],
+      content: [{ type: "text", text: BOT, marks: [{ type: "bold" }] }],
     };
     const doc: JsonContent = {
       type: "doc",
@@ -199,7 +201,7 @@ describe("courierReplyQuoteOf: not a reply's quote", () => {
       ],
     };
 
-    expect(courierReplyQuoteOf(doc)).toBeNull();
+    expect(courierReplyQuoteOf(doc, BOT)).toBeNull();
   });
 
   it("is null when the author paragraph holds two inlines", () => {
@@ -222,7 +224,7 @@ describe("courierReplyQuoteOf: not a reply's quote", () => {
       ],
     };
 
-    expect(courierReplyQuoteOf(doc)).toBeNull();
+    expect(courierReplyQuoteOf(doc, BOT)).toBeNull();
   });
 
   it("is null when the author is not bold", () => {
@@ -236,7 +238,7 @@ describe("courierReplyQuoteOf: not a reply's quote", () => {
       ],
     };
 
-    expect(courierReplyQuoteOf(doc)).toBeNull();
+    expect(courierReplyQuoteOf(doc, BOT)).toBeNull();
   });
 
   it("is null when the bold author is empty", () => {
@@ -256,7 +258,7 @@ describe("courierReplyQuoteOf: not a reply's quote", () => {
       ],
     };
 
-    expect(courierReplyQuoteOf(doc)).toBeNull();
+    expect(courierReplyQuoteOf(doc, BOT)).toBeNull();
   });
 
   it("is null when the first node of the quote is not a paragraph", () => {
@@ -269,9 +271,7 @@ describe("courierReplyQuoteOf: not a reply's quote", () => {
             {
               type: "heading",
               attrs: { level: 2 },
-              content: [
-                { type: "text", text: "Who", marks: [{ type: "bold" }] },
-              ],
+              content: [{ type: "text", text: BOT, marks: [{ type: "bold" }] }],
             },
             paragraphOf("Quoted"),
           ],
@@ -279,7 +279,7 @@ describe("courierReplyQuoteOf: not a reply's quote", () => {
       ],
     };
 
-    expect(courierReplyQuoteOf(doc)).toBeNull();
+    expect(courierReplyQuoteOf(doc, BOT)).toBeNull();
   });
 
   it("is null for a quote of a code block, which holds no lines to draw", () => {
@@ -291,9 +291,7 @@ describe("courierReplyQuoteOf: not a reply's quote", () => {
           content: [
             {
               type: "paragraph",
-              content: [
-                { type: "text", text: "Who", marks: [{ type: "bold" }] },
-              ],
+              content: [{ type: "text", text: BOT, marks: [{ type: "bold" }] }],
             },
             {
               type: "codeBlock",
@@ -304,7 +302,7 @@ describe("courierReplyQuoteOf: not a reply's quote", () => {
       ],
     };
 
-    expect(courierReplyQuoteOf(doc)).toBeNull();
+    expect(courierReplyQuoteOf(doc, BOT)).toBeNull();
   });
 });
 
@@ -320,7 +318,7 @@ describe("courierReplyQuoteOf: the message it names", () => {
     });
 
     expect(
-      courierReplyQuoteOf({ type: "doc", content: [node] })?.quoted,
+      courierReplyQuoteOf({ type: "doc", content: [node] }, BOT)?.quoted,
     ).toEqual(quoted);
   });
 
@@ -362,25 +360,76 @@ describe("courierReplyQuoteOf: the message it names", () => {
       attrs: { courierReplyTo: { kind: "message", messageId: "" } },
     },
   ])("names none for $name, and is still a reply's quote", ({ attrs }) => {
-    const quote = courierReplyQuoteOf(replyWithAttrs(attrs));
+    const quote = courierReplyQuoteOf(replyWithAttrs(attrs), BOT);
 
     expect(quote?.author).toBe("Release helper");
     expect(quote?.quoted).toBeNull();
   });
 });
 
+describe("courierReplyQuoteOf: which quote is a reply's", () => {
+  const PASTED = (attrs: JsonContent["attrs"]): JsonContent => ({
+    type: "doc",
+    content: [
+      {
+        ...courierReplyQuoteNode({
+          author: "Release notes",
+          text: "Fixed a crash.\nAdded a flag.",
+          quoted: SEND,
+        }),
+        attrs,
+      },
+      paragraphOf("Thoughts?"),
+    ],
+  });
+
+  it.each([BOT, "You"])(
+    "is a reply for a quote without an id that names %s",
+    (author) => {
+      const quote = courierReplyQuoteOf(
+        {
+          type: "doc",
+          content: [{ ...replyQuoteBlock(author, "Done."), attrs: undefined }],
+        },
+        BOT,
+      );
+
+      expect(quote?.author).toBe(author);
+      expect(quote?.quoted).toBeNull();
+    },
+  );
+
+  it("is not a reply for a quote without an id that names another author", () => {
+    expect(courierReplyQuoteOf(PASTED(undefined), BOT)).toBeNull();
+  });
+
+  it("is not a reply for such a quote when the chat names no bot either", () => {
+    expect(courierReplyQuoteOf(PASTED(undefined), null)).toBeNull();
+  });
+
+  it("is a reply for a quote with an id, whoever it names", () => {
+    const quote = courierReplyQuoteOf(PASTED({ courierReplyTo: SEND }), BOT);
+
+    expect(quote?.author).toBe("Release notes");
+    expect(quote?.quoted).toEqual(SEND);
+  });
+});
+
 describe("replyQuoteTargetOf", () => {
   it("is the message the reply names, whoever it names as the author", () => {
-    const quote = courierReplyQuoteOf({
-      type: "doc",
-      content: [
-        courierReplyQuoteNode({
-          author: "You",
-          text: "Done.",
-          quoted: { kind: "message", messageId: "message-1" },
-        }),
-      ],
-    });
+    const quote = courierReplyQuoteOf(
+      {
+        type: "doc",
+        content: [
+          courierReplyQuoteNode({
+            author: "You",
+            text: "Done.",
+            quoted: { kind: "message", messageId: "message-1" },
+          }),
+        ],
+      },
+      BOT,
+    );
     if (quote === null) throw new Error("not read as a reply");
 
     expect(replyQuoteTargetOf(quote, 5_000)).toEqual({
@@ -390,7 +439,7 @@ describe("replyQuoteTargetOf", () => {
   });
 
   it("finds an older reply's message by its whole text, at or before the reply", () => {
-    const quote = courierReplyQuoteOf(replyWithAttrs(undefined));
+    const quote = courierReplyQuoteOf(replyWithAttrs(undefined), BOT);
     if (quote === null) throw new Error("not read as a reply");
 
     expect(
@@ -404,7 +453,7 @@ describe("replyQuoteTargetOf", () => {
   });
 
   it("names nothing for an older reply to a person's message", () => {
-    const quote = courierReplyQuoteOf(replyWithAttrs(undefined));
+    const quote = courierReplyQuoteOf(replyWithAttrs(undefined), BOT);
     if (quote === null) throw new Error("not read as a reply");
 
     expect(replyQuoteTargetOf({ ...quote, author: "You" }, 5_000)).toBeNull();

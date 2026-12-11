@@ -6,6 +6,7 @@ import type {
   ChatApprovalState,
   ChatFileEditApprovalState,
 } from "@traycer/protocol/host/agent/gui/subscribe";
+import { normalizedQuoteLines } from "@/components/chat/quote/append-quote-to-draft";
 import { visibleComposerApprovals } from "@/components/epic-canvas/renderers/chat-approval-visibility";
 import {
   unhydratedRowCount,
@@ -564,9 +565,9 @@ export function buildReplyQuoteIndex(
  * The id a press on a reply's quote lands on, a block id or a message id as
  * the target names, or `null` where the quote is only text. A message named
  * by id is jumped to unless every row is held and none is it. A message named
- * by text is the latest matching send at or before the reply among the rows
- * held, so a later send of the same text is never the one; while it is not
- * among them the quote stays text.
+ * by text is the latest send at or before the reply among the rows held whose
+ * text, as a quote holds it, is the quote's, so a later send of the same text
+ * is never the one; while it is not among them the quote stays text.
  */
 export function replyQuoteLandingId(
   target: ReplyQuoteTarget,
@@ -582,13 +583,16 @@ export function replyQuoteLandingId(
         ? target.messageId
         : null;
     case "sent-text": {
+      // Both sides as a quote holds its lines: a quote drops each line's
+      // trailing whitespace and the trailing blank lines.
+      const quoted = quotedText(target.messageText);
       let best: ReplyQuoteIndex["sends"][number] | null = null;
       for (const send of index.sends) {
         if (
           send.receiverAgentId === target.receiverAgentId &&
-          send.message === target.messageText &&
           send.startedAt <= target.repliedAt &&
-          (best === null || send.startedAt > best.startedAt)
+          (best === null || send.startedAt > best.startedAt) &&
+          quotedText(send.message) === quoted
         ) {
           best = send;
         }
@@ -596,4 +600,8 @@ export function replyQuoteLandingId(
       return best?.blockId ?? null;
     }
   }
+}
+
+function quotedText(text: string): string {
+  return normalizedQuoteLines(text).join("\n");
 }

@@ -40,7 +40,6 @@ import {
 } from "@/components/courier/courier-skin-context";
 import {
   useCourierChatSkin,
-  useIsCourierChat,
   useDrawnOldHistory,
   courierHasMessages,
   useMarkCourierChatSeen,
@@ -2632,10 +2631,10 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     [diffChatHostId, hostId, openTile, view.node.id, view.viewTabId],
   );
 
-  // In a bot's chat or thread, a reply's quote takes the reader to the
-  // message it answers through this tile's own transcript jump, keyed as the
-  // tile consumes it, so the jump lands here and nowhere else the chat is open.
-  const botChat = useIsCourierChat(view.node.id);
+  // In a bot's chat or thread drawn as its conversation, a reply's quote
+  // takes the reader to the message it answers through this tile's own
+  // transcript jump, keyed as the tile consumes it, so the jump lands here and
+  // nowhere else the chat is open. The Detailed view draws quotes as written.
   const requestTileJump = useChatTranscriptJumpStore((s) => s.requestTileJump);
   const quoteJumpTarget = useCallback(
     (target: ChatTranscriptJumpTarget) => {
@@ -2644,7 +2643,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     [hostId, requestTileJump, view.node.id, view.node.instanceId],
   );
   const quoteJump = useChatQuoteJumpValue({
-    enabled: botChat,
+    enabled: courierSkin,
     jump: quoteJumpTarget,
     messages: view.messages,
     transcriptWindow: view.transcriptWindow,

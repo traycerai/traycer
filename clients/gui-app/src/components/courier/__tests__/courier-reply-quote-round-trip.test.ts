@@ -78,7 +78,7 @@ describe("a reply to a bot's message", () => {
       quoted: { kind: "block", blockId: "send-1" },
     });
 
-    const quote = courierReplyQuoteOf(sendFromBox());
+    const quote = courierReplyQuoteOf(sendFromBox(), "Release helper");
     if (quote === null) throw new Error("sent without a reply's quote");
     const target = replyQuoteTargetOf(quote, 2_000);
     if (target === null) throw new Error("the reply names no message");

@@ -190,6 +190,61 @@ describe("the same line sent more than once", () => {
   });
 });
 
+describe("an older reply's text, as a quote holds it", () => {
+  const sent = "The deploy is green.   \r\nRollback is ready.  \n\n";
+  const quoted = "The deploy is green.\nRollback is ready.";
+
+  function olderReplyTo(
+    messageText: string,
+    repliedAt: number,
+  ): ReplyQuoteTarget {
+    return {
+      kind: "sent-text",
+      receiverAgentId: "person",
+      messageText,
+      repliedAt,
+    };
+  }
+
+  it("lands on a send with trailing spaces, CRLF and trailing blank lines", () => {
+    expect(
+      landing(
+        olderReplyTo(quoted, at(30)),
+        turnOf(personSend("send-a", sent, at(0))),
+        null,
+      ),
+    ).toBe("send-a");
+  });
+
+  it("does not land on a send of other text", () => {
+    expect(
+      landing(
+        olderReplyTo(quoted, at(30)),
+        turnOf(personSend("send-a", "The deploy is red.", at(0))),
+        null,
+      ),
+    ).toBeNull();
+  });
+
+  it("never takes a later copy that reads the same", () => {
+    const rows = turnOf(
+      personSend("send-a", sent, at(0)),
+      personSend("send-b", quoted, at(31)),
+    );
+
+    expect(landing(olderReplyTo(quoted, at(30)), rows, null)).toBe("send-a");
+  });
+
+  it("takes the latest of the copies that read the same, at or before the reply", () => {
+    const rows = turnOf(
+      personSend("send-a", sent, at(0)),
+      personSend("send-b", quoted, at(20)),
+    );
+
+    expect(landing(olderReplyTo(quoted, at(30)), rows, null)).toBe("send-b");
+  });
+});
+
 describe("an older reply's text match", () => {
   it.each<{ readonly name: string; readonly send: ToolSegment }>([
     {
@@ -214,7 +269,7 @@ describe("an older reply's text match", () => {
     },
     {
       name: "a send of other text",
-      send: personSend("send-a", "Done. ", at(0)),
+      send: personSend("send-a", "Done!", at(0)),
     },
   ])("does not match $name", ({ send }) => {
     expect(landing(olderReplyAt(at(30)), turnOf(send), null)).toBeNull();

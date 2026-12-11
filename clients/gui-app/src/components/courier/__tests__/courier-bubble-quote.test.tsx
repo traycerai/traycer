@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ToolCallQuotedPersonMessage } from "@traycer/protocol/persistence/epic/content-blocks";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 import { BotChat } from "@/components/courier/__tests__/courier-bot-chat-harness";
+import { openBotSession } from "@/components/courier/__tests__/courier-bot-session-fixture";
 import { CourierBubbleQuote } from "@/components/courier/courier-bubble-quote";
+import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
 import type { MemberResolver } from "@/lib/identity/member-directory";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -62,6 +64,8 @@ function renderQuote(input: {
           quote
         ) : (
           <BotChat
+            session={openBotSession("Release helper")}
+            botName="Release helper"
             jump={chat.jump}
             messages={chat.messages}
             transcriptWindow={null}
@@ -93,6 +97,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  coolAllEpics();
   useAuthStore.setState({ status: "signed-out", profile: null });
   useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
 });
@@ -102,7 +107,7 @@ describe("CourierBubbleQuote", () => {
     renderQuote({ chat: null });
 
     expect(screen.getByTestId("courier-bubble-quote").textContent).toBe(
-      "YouCan you check the deploy?",
+      "You: Can you check the deploy?",
     );
   });
 
@@ -117,7 +122,7 @@ describe("CourierBubbleQuote", () => {
     });
 
     expect(screen.getByTestId("courier-bubble-quote").textContent).toBe(
-      "Tessa TeammateCan you check the deploy?",
+      "Tessa Teammate: Can you check the deploy?",
     );
   });
 
@@ -142,12 +147,22 @@ describe("CourierBubbleQuote", () => {
 });
 
 describe("CourierBubbleQuote: a way to the message", () => {
-  it("is a button named by where it goes and then what it reads", () => {
+  it("is a button named by what it reads and then where it goes", () => {
     renderQuote({});
 
     expect(
       screen.getByRole("button", {
-        name: /^Go to message:.*You.*Can you check the deploy\?$/,
+        name: /^You: ?Can you check the deploy\?, go to message$/,
+      }),
+    ).toBe(screen.getByTestId("courier-bubble-quote"));
+  });
+
+  it("is named by its text alone when the author is unknown", () => {
+    renderQuote({ quote: { ...QUOTE, senderUserId: "user-stranger" } });
+
+    expect(
+      screen.getByRole("button", {
+        name: /^Can you check the deploy\?, go to message$/,
       }),
     ).toBe(screen.getByTestId("courier-bubble-quote"));
   });
@@ -202,7 +217,7 @@ describe("CourierBubbleQuote: only text", () => {
 
     expect(screen.queryByRole("button")).toBeNull();
     expect(strip.tagName).toBe("DIV");
-    expect(strip.textContent).toBe("YouCan you check the deploy?");
+    expect(strip.textContent).toBe("You: Can you check the deploy?");
     expect(parkedJump()).toBeUndefined();
   });
 });
