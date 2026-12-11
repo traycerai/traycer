@@ -5,13 +5,12 @@ import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { selectChatPrewarmRefs } from "@/components/epic-canvas/chat-prewarm-selection";
 import { subscribeChatTileSessionAcquired } from "@/components/epic-canvas/chat-prewarm-handoff";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import {
   isOwnerlessReferenceTile,
   useAdmittedChatOpenMember,
 } from "@/lib/chats/chat-open-expectations";
 import { useEpicParked } from "@/lib/epics/epic-parking";
-import { useChatPrewarmSessionHandle } from "@/lib/registries/chat-session-registry";
+import { useChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import { useEpicCanvas, useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
 /**
@@ -25,7 +24,6 @@ export function ChatStreamPrewarm(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly snapshotLoaded: boolean;
-  readonly openingHostId?: string | null;
 }) {
   // A task already hydrated before this shell mounted has no relay wait to
   // overlap. Keep this decision for the mount so a real prewarm survives the
@@ -45,12 +43,10 @@ function ActiveChatStreamPrewarm(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly snapshotLoaded: boolean;
-  readonly openingHostId?: string | null;
 }) {
   const visible = usePaneVisible();
   const parked = useEpicParked(props.epicId);
   const mobile = useIsMobileViewport();
-  const openingHostId = props.openingHostId ?? null;
   const canvas = useEpicCanvas(props.tabId);
   const pendingCreateIds = useEpicCanvasStore(
     (s) => s.pendingCreateArtifactIds,
@@ -58,13 +54,8 @@ function ActiveChatStreamPrewarm(props: {
   const selfDeletedIds = useEpicCanvasStore((s) => s.selfDeletedArtifactIds);
   const refs = useMemo(
     () =>
-      selectChatPrewarmRefs(
-        canvas,
-        mobile || openingHostId !== null,
-        pendingCreateIds,
-        selfDeletedIds,
-      ),
-    [canvas, mobile, openingHostId, pendingCreateIds, selfDeletedIds],
+      selectChatPrewarmRefs(canvas, mobile, pendingCreateIds, selfDeletedIds),
+    [canvas, mobile, pendingCreateIds, selfDeletedIds],
   );
   // A tab can become hidden while its state frame is in flight. Keep leases
   // that already started while visible through that brief handoff; releasing
@@ -119,7 +110,6 @@ function ActiveChatStreamPrewarm(props: {
       hostId={ref.hostId}
       instanceId={ref.instanceId}
       snapshotLoaded={props.snapshotLoaded}
-      openingHostId={openingHostId}
     />
   ));
 }
@@ -130,7 +120,6 @@ function ChatStreamPrewarmLease(props: {
   readonly hostId: string;
   readonly instanceId: string;
   readonly snapshotLoaded: boolean;
-  readonly openingHostId: string | null;
 }) {
   const [startedBeforeSnapshot] = useState(() => !props.snapshotLoaded);
   const [handedOff, setHandedOff] = useState(false);
@@ -160,37 +149,19 @@ function ChatStreamPrewarmLease(props: {
     return () => clearTimeout(timer);
   }, [props.snapshotLoaded, handedOff, startedBeforeSnapshot]);
   const member = useAdmittedChatOpenMember(props, props.instanceId);
-  const openingHost = useHostDirectoryEntry(props.openingHostId);
   // A chat set aside reads nothing, prewarm included.
   const setAside = useSetAsideChat(props.chatId, props.hostId);
   // The real tile selects the owner-qualified pool binding from placement on,
   // confirmed or not. The speculative shared lease has no owner and must not
   // open first, hydrate or fill its resume cache.
-  useChatPrewarmSessionHandle(
-    props.epicId,
+  useChatSessionHandle(
     props.chatId,
     props.hostId,
     startedBeforeSnapshot &&
       !handedOff &&
       !setAside &&
-      admitsEarlyPrewarm(
-        props.openingHostId,
-        props.hostId,
-        openingHost?.kind,
-      ) &&
       member === null &&
       !isOwnerlessReferenceTile(props.instanceId),
   );
   return null;
-}
-
-function admitsEarlyPrewarm(
-  openingHostId: string | null,
-  chatHostId: string,
-  openingHostKind: string | undefined,
-): boolean {
-  return (
-    openingHostId === null ||
-    (openingHostId === chatHostId && openingHostKind === "local")
-  );
 }

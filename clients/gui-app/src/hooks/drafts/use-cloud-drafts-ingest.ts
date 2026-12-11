@@ -116,16 +116,15 @@ export function useCloudDraftsIngest(
       accountLifetime !== readDesktopDraftMirrorAccountLifetime()
     )
       return;
-    // The verdict is re-read by the port before every head and part request,
-    // as `use-cloud-chat-queries` does: a session demoted mid-ingest stops the
-    // next read rather than the reads already in flight.
-    const port = createHostCloudChatReadPort(client, () =>
-      authorizesCloudCapability(useAuthStore.getState().status),
-    );
     // The reads below are detached, so a host or scope change while one is in
     // flight would otherwise let it hand a stale record to the global draft
     // stores. The same lifetime guards both the read and the eventual install.
     const scope = new AbortController();
+    const port = createHostCloudChatReadPort(
+      client,
+      () => authorizesCloudCapability(useAuthStore.getState().status),
+      scope.signal,
+    );
     const accountIsCurrent = captureDraftMirrorApplyLifetime();
     const readIsCurrent = () =>
       !scope.signal.aborted && (accountLifetime === null || accountIsCurrent());

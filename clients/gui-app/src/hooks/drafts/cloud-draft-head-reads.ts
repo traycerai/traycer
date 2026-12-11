@@ -34,19 +34,7 @@ function scheduleHeadReads(): void {
     return;
   scheduled = true;
   queueMicrotask(() => {
-    const focused = focusedChatTile();
-    const draft = focused === null ? null : readComposerDraftSnapshot(focused);
-    for (const read of pending) {
-      if (running >= MAX_CLOUD_DRAFT_HEAD_READS) break;
-      if (read.signal.aborted) {
-        pending.delete(read);
-      } else if (
-        draft?.draftId === read.identity.chatId &&
-        draft.ownerHostId === read.ownerHostId
-      ) {
-        startHeadRead(read);
-      }
-    }
+    startFocusedHeadReads();
     if (pending.size === 0 || running >= MAX_CLOUD_DRAFT_HEAD_READS) {
       scheduled = false;
       return;
@@ -64,8 +52,25 @@ function scheduleHeadReads(): void {
   });
 }
 
+function startFocusedHeadReads(): void {
+  const focused = focusedChatTile();
+  const draft = focused === null ? null : readComposerDraftSnapshot(focused);
+  for (const read of pending) {
+    if (running >= MAX_CLOUD_DRAFT_HEAD_READS) break;
+    if (read.signal.aborted) {
+      pending.delete(read);
+    } else if (
+      draft?.draftId === read.identity.chatId &&
+      draft.ownerHostId === read.ownerHostId
+    ) {
+      startHeadRead(read);
+    }
+  }
+}
+
 function drainBackgroundHeadReads(): void {
   scheduled = false;
+  startFocusedHeadReads();
   for (const read of pending) {
     if (running >= MAX_CLOUD_DRAFT_HEAD_READS) break;
     if (read.signal.aborted) pending.delete(read);

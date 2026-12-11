@@ -65,7 +65,6 @@ export type EpicSessionPresentationState =
     };
 
 export type EpicSessionPresentation = EpicSessionPresentationState & {
-  readonly desktopOwnershipClaimed?: boolean;
   readonly retry: () => void;
   readonly openOnOriginalHost: () => void;
 };

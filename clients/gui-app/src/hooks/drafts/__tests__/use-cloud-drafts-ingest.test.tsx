@@ -377,7 +377,7 @@ describe("useCloudDraftsIngest", () => {
     });
   });
 
-  it("starts the focused row first, drains every row through eight deferred reads, and settles them all", async () => {
+  it("re-samples focus at idle, starts its late focused row first, and drains every row through eight deferred reads", async () => {
     const originalIdle = Object.getOwnPropertyDescriptor(
       globalThis,
       "requestIdleCallback",
@@ -454,11 +454,7 @@ describe("useCloudDraftsIngest", () => {
       }),
     ];
     directoryMock.chats = rows;
-    focusMock.tile = {
-      ...focusedAddress,
-      viewTabId: "tab-1",
-      tileInstanceId: "tile-focused-application-chat",
-    };
+    focusMock.tile = null;
     const deferredReads: Array<() => void> = [];
     const resolvedReads = new Set<number>();
     let inFlight = 0;
@@ -482,8 +478,13 @@ describe("useCloudDraftsIngest", () => {
     try {
       renderHook(() => useCloudDraftsIngest(CLIENT as never, HOST_ID));
 
-      await vi.waitFor(() => expect(readMock.read).toHaveBeenCalledTimes(1));
       await vi.waitFor(() => expect(idleCallbacks.length).toBeGreaterThan(0));
+      expect(readMock.read).not.toHaveBeenCalled();
+      focusMock.tile = {
+        ...focusedAddress,
+        viewTabId: "tab-1",
+        tileInstanceId: "tile-focused-application-chat",
+      };
       idleCallbacks.shift()?.({ didTimeout: false, timeRemaining: () => 50 });
       await vi.waitFor(() => expect(readMock.read).toHaveBeenCalledTimes(8));
       expect(reserveMock.reserve.mock.calls[0]?.[0]).toBe(focusedDraft.draftId);

@@ -92,16 +92,14 @@ export function EpicSessionProvider(
   const openOnOriginalHost = useCallback(() => {
     controller.openOnOriginalHost(epicId);
   }, [controller, epicId]);
-  const { desktopOwnershipClaimed, handle, presentation, sessionHostClient } =
-    snapshot;
+  const { handle, presentation, sessionHostClient } = snapshot;
   const sessionPresentation = useMemo(
     () => ({
       ...presentation,
-      desktopOwnershipClaimed,
       retry,
       openOnOriginalHost,
     }),
-    [desktopOwnershipClaimed, openOnOriginalHost, presentation, retry],
+    [openOnOriginalHost, presentation, retry],
   );
 
   return (

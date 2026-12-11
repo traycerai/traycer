@@ -42,8 +42,7 @@ vi.mock("@/lib/registries/chat-session-registry", async () => {
   return {
     // No session is warm here for a set-aside chat to end.
     getChatSessionRegistry: () => ({ forceRelease: () => undefined }),
-    useChatPrewarmSessionHandle: (
-      _epicId: string,
+    useChatSessionHandle: (
       chatId: string,
       _hostId: string,
       enabled: boolean,

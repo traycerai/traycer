@@ -23,7 +23,6 @@ const testState = vi.hoisted(() => ({
   mobile: false,
   visible: true,
   parked: false,
-  hostKinds: new Map<string, "local" | "remote">(),
   pending: new Set<string>(),
   deleted: new Set<string>(),
   calls: [] as Array<{ chatId: string; hostId: string; enabled: boolean }>,
@@ -50,79 +49,63 @@ vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => testState.mobile,
 }));
 
-vi.mock("@/hooks/host/use-host-directory-entry", () => ({
-  useHostDirectoryEntry: (hostId: string | null) => {
-    const kind = hostId === null ? undefined : testState.hostKinds.get(hostId);
-    return kind === undefined ? null : { kind };
-  },
-}));
-
 vi.mock("@/lib/epics/epic-parking", () => ({
   useEpicParked: () => testState.parked,
 }));
 
 vi.mock("@/lib/registries/chat-session-registry", async () => {
   const React = await import("react");
-  const useChatSessionHandle = (
-    chatId: string,
-    hostId: string,
-    enabled: boolean,
-  ) => {
-    testState.calls.push({ chatId, hostId, enabled });
-    const owner = testState.owner;
-    const [handle, setHandle] = React.useState<ChatSessionStoreHandle | null>(
-      null,
-    );
-    React.useEffect(() => {
-      const registry = testState.registry;
-      if (registry !== null) {
-        if (!enabled) {
-          setHandle(null);
-          return;
-        }
-        const lease = registry.acquire(
-          {
-            epicId: "epic-handoff",
-            chatId,
-            hostId,
-            scopeKey: "handoff-test",
-          },
-          () => {
-            const createHandle = testState.createHandle;
-            if (createHandle === null) {
-              throw new Error("Expected a ChatSessionStoreHandle factory");
-            }
-            const created = createHandle("epic-handoff", chatId, hostId);
-            testState.createdHandles.set(`${hostId}\u0000${chatId}`, created);
-            return created;
-          },
-        );
-        setHandle(lease);
-        return () => {
-          testState.events.push(`${owner}-release:${chatId}`);
-          registry.releaseHandle("epic-handoff", chatId, hostId, lease);
-        };
-      }
-      if (!enabled) return;
-      const key = `${hostId}\u0000${chatId}`;
-      testState.leases.set(key, (testState.leases.get(key) ?? 0) + 1);
-      return () => {
-        const remaining = (testState.leases.get(key) ?? 1) - 1;
-        if (remaining === 0) testState.leases.delete(key);
-        else testState.leases.set(key, remaining);
-      };
-    }, [chatId, enabled, hostId, owner]);
-    return handle;
-  };
   return {
-    useChatSessionHandle,
-    useChatPrewarmSessionHandle: (
-      _epicId: string,
+    useChatSessionHandle: (
       chatId: string,
       hostId: string,
       enabled: boolean,
     ) => {
-      useChatSessionHandle(chatId, hostId, enabled);
+      testState.calls.push({ chatId, hostId, enabled });
+      const owner = testState.owner;
+      const [handle, setHandle] = React.useState<ChatSessionStoreHandle | null>(
+        null,
+      );
+      React.useEffect(() => {
+        const registry = testState.registry;
+        if (registry !== null) {
+          if (!enabled) {
+            setHandle(null);
+            return;
+          }
+          const lease = registry.acquire(
+            {
+              epicId: "epic-handoff",
+              chatId,
+              hostId,
+              scopeKey: "handoff-test",
+            },
+            () => {
+              const createHandle = testState.createHandle;
+              if (createHandle === null) {
+                throw new Error("Expected a ChatSessionStoreHandle factory");
+              }
+              const created = createHandle("epic-handoff", chatId, hostId);
+              testState.createdHandles.set(`${hostId}\u0000${chatId}`, created);
+              return created;
+            },
+          );
+          setHandle(lease);
+          return () => {
+            testState.events.push(`${owner}-release:${chatId}`);
+            registry.releaseHandle("epic-handoff", chatId, hostId, lease);
+          };
+        }
+        if (!enabled) return;
+        const key = `${hostId}\u0000${chatId}`;
+        testState.leases.set(key, (testState.leases.get(key) ?? 0) + 1);
+        return () => {
+          const remaining = (testState.leases.get(key) ?? 1) - 1;
+          if (remaining === 0) testState.leases.delete(key);
+          else testState.leases.set(key, remaining);
+        };
+      }, [chatId, enabled, hostId, owner]);
+      return handle;
     },
   };
 });
@@ -195,7 +178,6 @@ function resetMocks(): void {
   testState.mobile = false;
   testState.visible = true;
   testState.parked = false;
-  testState.hostKinds = new Map();
   testState.pending = new Set();
   testState.deleted = new Set();
   testState.calls = [];
@@ -350,63 +332,6 @@ describe("chat stream prewarm", () => {
         instanceId: "right-chat",
       },
     ]);
-  });
-
-  it("prewarms only the selected pane while a task is opening, and only on a local bound host", () => {
-    testState.canvas = canvas(
-      [
-        { id: "left", tabs: ["left-chat"], active: "left-chat" },
-        { id: "right", tabs: ["right-chat"], active: "right-chat" },
-      ],
-      {
-        "left-chat": chat("chat-left", "left-chat", "host-remote"),
-        "right-chat": chat("chat-right", "right-chat", "host-local"),
-      },
-      "right",
-    );
-    testState.hostKinds.set("host-remote", "remote");
-    testState.hostKinds.set("host-local", "local");
-
-    const prewarm = render(
-      <ChatStreamPrewarm
-        epicId="epic-1"
-        tabId="tab-1"
-        snapshotLoaded={false}
-        openingHostId="host-local"
-      />,
-    );
-
-    expect(testState.calls).toEqual([
-      { chatId: "chat-right", hostId: "host-local", enabled: true },
-    ]);
-    expect(testState.leases.get("host-local\u0000chat-right")).toBe(1);
-
-    testState.canvas = canvas(
-      [
-        { id: "left", tabs: ["left-chat"], active: "left-chat" },
-        { id: "right", tabs: ["right-chat"], active: "right-chat" },
-      ],
-      {
-        "left-chat": chat("chat-left", "left-chat", "host-remote"),
-        "right-chat": chat("chat-right", "right-chat", "host-local"),
-      },
-      "left",
-    );
-    prewarm.rerender(
-      <ChatStreamPrewarm
-        epicId="epic-1"
-        tabId="tab-1"
-        snapshotLoaded={false}
-        openingHostId="host-local"
-      />,
-    );
-
-    expect(testState.calls.at(-1)).toEqual({
-      chatId: "chat-left",
-      hostId: "host-remote",
-      enabled: false,
-    });
-    expect(testState.leases.has("host-remote\u0000chat-left")).toBe(false);
   });
 
   it("suppresses pending-create and self-deleted selected chats", () => {

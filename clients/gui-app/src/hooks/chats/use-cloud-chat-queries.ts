@@ -401,6 +401,7 @@ export function useCloudChatRead(
         () =>
           !signal.aborted &&
           authorizesCloudCapability(useAuthStore.getState().status),
+        undefined,
       );
       const head =
         expectedOwnerHostId === undefined
