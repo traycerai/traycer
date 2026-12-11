@@ -58,11 +58,7 @@ export interface DesktopStateIpcBridge {
   readonly authTokenStore?: Partial<
     Pick<
       FileTokenStore,
-      | "onCredentialRemoved"
-      | "onCredentialAbsent"
-      | "onAccountRetirements"
-      | "get"
-      | "subscribe"
+      "onCredentialRemoved" | "onCredentialAbsent" | "get" | "subscribe"
     >
   >;
   readonly disposeFns: Array<() => void>;
@@ -528,12 +524,10 @@ export function registerDesktopStateIpc(
   };
   const unsubscribeRemoval = bridge.authTokenStore?.onCredentialRemoved?.(
     (removed) => {
-      const receipt = removed.accountRetirement;
       void service
         .retireAccount({
-          requestId: receipt?.id ?? randomUUID(),
+          requestId: randomUUID(),
           accountId: removed.accountId,
-          retirementId: receipt?.id,
           legacyEmail: removed.legacyEmail,
           accepted: (firstNotice) => {
             const before = accounts.current();
@@ -541,7 +535,6 @@ export function registerDesktopStateIpc(
               bridge.fanOut(RunnerHostEvent.authAccountRetired, {
                 accountId: removed.accountId,
                 legacyEmail: removed.legacyEmail,
-                ...(receipt === undefined ? {} : { retirementId: receipt.id }),
               });
             endRemovedCredential(removed, true);
             if (firstNotice && accounts.current() === before)
@@ -554,18 +547,7 @@ export function registerDesktopStateIpc(
   const unsubscribeAbsence = bridge.authTokenStore?.onCredentialAbsent?.(
     (previous) => endRemovedCredential(previous, false),
   );
-  const unsubscribeReceipts = bridge.authTokenStore?.onAccountRetirements?.(
-    (history) => {
-      void service
-        .observeAccountRetirements(history)
-        .catch(logRetirementFailure);
-    },
-  );
-  for (const unsubscribe of [
-    unsubscribeRemoval,
-    unsubscribeAbsence,
-    unsubscribeReceipts,
-  ]) {
+  for (const unsubscribe of [unsubscribeRemoval, unsubscribeAbsence]) {
     if (unsubscribe !== undefined) bridge.disposeFns.push(unsubscribe);
   }
   bridge.disposeFns.push(
