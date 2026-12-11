@@ -244,3 +244,66 @@ describe("a bubble in the bot's own conversation", () => {
     expect(offersCreateThread()).toBe(false);
   });
 });
+
+/**
+ * The bubble's thread button, told apart by its icon: a touch screen shows no
+ * tooltip, so Create thread and Open thread must not draw the same mark. Open
+ * thread wears the thread's own mark, which its tab wears too; Create thread
+ * draws that mark with a plus.
+ */
+const THREAD_MARK = ".lucide-messages-square";
+const NEW_THREAD_MARK = ".lucide-message-square-plus";
+
+/** A bubble whose anchor, `m-1`, already has the viewer's thread. */
+function renderBubbleWithThread(): void {
+  warmEpic(EPIC_ID, [
+    chatProjection(BOT, {
+      title: "A bot",
+      userId: "owner-1",
+      hostId: HOST,
+      chatKind: "bot",
+    }),
+    chatProjection(THREAD, {
+      title: "A thread",
+      userId: "owner-1",
+      hostId: HOST,
+      parentId: BOT,
+      threadOf: BOT,
+      chatKind: "thread",
+      anchorMessageId: "m-1",
+    }),
+  ]);
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  handleHostIds.set(handle, HOST);
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <TooltipProvider>
+        <EpicSessionContext value={handle}>
+          <BubbleOf chatId={BOT} messageInput />
+        </EpicSessionContext>
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+}
+
+describe("a bubble's thread button", () => {
+  it("draws Create thread with the thread mark and a plus", () => {
+    renderBubble();
+
+    const button = screen.getByRole("button", { name: "Create thread" });
+
+    expect(button.querySelector(NEW_THREAD_MARK)).not.toBeNull();
+    expect(button.querySelector(THREAD_MARK)).toBeNull();
+  });
+
+  it("draws Open thread with the thread's own mark, without the plus", () => {
+    renderBubbleWithThread();
+
+    const button = screen.getByRole("button", { name: "Open thread" });
+
+    expect(button.querySelector(THREAD_MARK)).not.toBeNull();
+    expect(button.querySelector(NEW_THREAD_MARK)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Create thread" })).toBeNull();
+  });
+});
