@@ -156,7 +156,6 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/auth-validation";
 import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
-import type { IdentityFence } from "@traycer-clients/shared/auth/account-caches";
 import {
   DefaultRequestContextProvider,
   type AuthEra,
@@ -209,7 +208,6 @@ import { normalizeAvatarUrl } from "@/lib/avatar-url";
 import {
   browserChatPartCacheStorage,
   clearChatPartCache,
-  startChatPartLeases,
 } from "@/lib/chats/cloud-chat-part-cache";
 import {
   Analytics,
@@ -234,7 +232,6 @@ import {
   readProvisionalSessionSnapshot,
   writeProvisionalSessionSnapshot,
 } from "./provisional-session-snapshot";
-import { DesktopIdentityCache } from "./desktop-identity-cache";
 
 // Legacy encrypted-localStorage token slots (the old desktop store). Two
 // separate string slots — NOT one JSON blob — matching the retired
@@ -783,17 +780,6 @@ export class AuthService
     ProfileRecordColorClient
 {
   private readonly runnerHost: IRunnerHost;
-  /** The desktop's sealed identity record; `null` where secure storage keeps it. */
-  private readonly desktopIdentity: DesktopIdentityCache | null;
-  private readonly stopChatPartLeases: (() => void) | null;
-  /**
-   * On the desktop, the bearer each validated identity was validated with and
-   * the fence main gave its validation before it started.
-   */
-  private readonly validations = new WeakMap<
-    AuthenticatedUser,
-    { readonly token: string; readonly fence: IdentityFence }
-  >();
   private readonly tokenStore: AuthTokenStore;
   private readonly contextProvider: DefaultRequestContextProvider;
   private readonly listeners = new Set<AuthListener>();
@@ -1131,19 +1117,6 @@ export class AuthService
 
   constructor(options: AuthServiceOptions) {
     this.runnerHost = options.runnerHost;
-    const accountCaches = options.runnerHost.accountCaches;
-    this.desktopIdentity =
-      accountCaches === null ? null : new DesktopIdentityCache(accountCaches);
-    this.stopChatPartLeases =
-      accountCaches === null
-        ? null
-        : startChatPartLeases(accountCaches, browserChatPartCacheStorage());
-    if (accountCaches !== null) {
-      // Main keeps the identity now. What this window kept before cannot
-      // prove which sign-in it came from, so it is dropped, never read.
-      void clearProvisionalSessionSnapshot(options.runnerHost.secureStorage);
-      useVerifiedProfileCacheStore.persist.clearStorage();
-    }
     this.tokenStore = new AuthTokenStore(options.runnerHost.tokenStore);
     // A host-only token is minted only with a sign-in authn has confirmed.
     options.runnerHost.hostTokens.bindSignIn((userId) =>
@@ -1769,13 +1742,6 @@ export class AuthService
     stored: StoredCredentials,
     startGeneration: number,
   ): Promise<AuthenticatedUser | null> {
-    // The identity main saved for this credential, read once: the
-    // provisional apply paints with it, and an unverified projection takes
-    // its name and picture.
-    const saved =
-      this.desktopIdentity === null
-        ? null
-        : await this.desktopIdentity.read(stored.user.id, stored.token);
     // An access token this client can already see is expired cannot open
     // anything: painting with it would move the wait from one round trip to a
     // cascade of host 401s. Fall through to the rotate path instead. The read
@@ -1785,13 +1751,10 @@ export class AuthService
     if (expiresAtMs !== null && expiresAtMs <= Date.now()) {
       return null;
     }
-    const snapshot =
-      this.desktopIdentity === null
-        ? await readProvisionalSessionSnapshot(
-            this.runnerHost.secureStorage,
-            stored.user.id,
-          )
-        : saved;
+    const snapshot = await readProvisionalSessionSnapshot(
+      this.runnerHost.secureStorage,
+      stored.user.id,
+    );
     if (snapshot === null || this.shouldStopStartFlow(startGeneration)) {
       return null;
     }
@@ -6169,8 +6132,6 @@ export class AuthService
     this.disposed = true;
     this.advanceIdentityGeneration();
     this.refreshScheduler.stop();
-    this.desktopIdentity?.dispose();
-    this.stopChatPartLeases?.();
     if (this.sessionRecoveryTimer !== null) {
       AuthService.cancelTimeout(this.sessionRecoveryTimer);
       this.sessionRecoveryTimer = null;
@@ -6310,16 +6271,10 @@ export class AuthService
    * what used to be the terminal loop lands a sample.
    */
   private async validateToken(token: string): Promise<ValidationOutcome> {
-    // Fenced before the request goes out: what it validates is saved only in
-    // the cache generation its account had then.
-    const fence =
-      this.desktopIdentity === null ? null : await this.desktopIdentity.fence();
     const outcome = await this.runnerHost.validateAuthTokenIdentity(token);
     if (outcome.kind !== "network-error") {
       recordAuthServerTime(outcome.serverTime);
     }
-    if (outcome.kind === "valid" && fence !== null)
-      this.validations.set(outcome.user, { token, fence });
     return outcome;
   }
 
@@ -6361,18 +6316,9 @@ export class AuthService
   /**
    * What a validated identity leaves behind for a later launch: the snapshot
    * the provisional apply paints with, and the picture and name a restored
-   * session the file cannot name falls back on. On the desktop main keeps it,
-   * under the fence its validation took; an identity no validation here
-   * produced is not saved.
+   * session the file cannot name falls back on.
    */
   private cacheValidatedIdentity(user: AuthenticatedUser): void {
-    if (this.desktopIdentity !== null) {
-      const validation = this.validations.get(user);
-      this.validations.delete(user);
-      if (validation !== undefined)
-        this.desktopIdentity.remember(user, validation.token, validation.fence);
-      return;
-    }
     void writeProvisionalSessionSnapshot(this.runnerHost.secureStorage, user);
     const profile = this.profileFromUser(user);
     useVerifiedProfileCacheStore.getState().remember(profile.userId, {
@@ -6625,14 +6571,8 @@ export class AuthService
     // `signOut()`, so the UI-only signed-out projection a dead credential
     // produces cannot leave a snapshot the next launch would paint with. A
     // recovery that gets the same user back re-writes it through
-    // `applySignedIn`, so the cost of clearing eagerly is one slow boot. On
-    // the desktop the saved identity is the ledger's to retire, by a sign-out
-    // receipt or a Clear: this window only lets go of what it read.
-    if (this.desktopIdentity === null) {
-      void clearProvisionalSessionSnapshot(this.runnerHost.secureStorage);
-    } else {
-      this.desktopIdentity.drop();
-    }
+    // `applySignedIn`, so the cost of clearing eagerly is one slow boot.
+    void clearProvisionalSessionSnapshot(this.runnerHost.secureStorage);
   }
 
   /**
@@ -6750,7 +6690,7 @@ export class AuthService
     const previousUserId = this.localCacheOwnerId;
     if (previousUserId === currentUserId) return;
     this.localCacheOwnerId = currentUserId;
-    if (typeof previousUserId === "string" && this.desktopIdentity === null)
+    if (typeof previousUserId === "string")
       useVerifiedProfileCacheStore.getState().forget(previousUserId);
     // Published parts are content-addressed in shared storage. Retiring their
     // account drops the storage and the renderer's handle together.
@@ -7249,14 +7189,7 @@ export class AuthService
 
   /** The name and picture a validation left for `userId`, where this shell keeps one. */
   private cachedProfile(userId: string): VerifiedProfile | null {
-    if (this.desktopIdentity === null) return readVerifiedProfile(userId);
-    const saved = this.desktopIdentity.savedUser(userId);
-    if (saved === null) return null;
-    const profile = this.profileFromUser(saved);
-    return {
-      displayName: profile.userName,
-      avatarUrl: profile.avatarUrl ?? null,
-    };
+    return readVerifiedProfile(userId);
   }
 
   private hasNewDesktopAvatarEvidence(

@@ -394,7 +394,7 @@ describe("AuthService restored session profile", () => {
   });
 
   describe("signing out", () => {
-    it("forgets that account's picture and leaves another account's alone", async () => {
+    it("forgets that account's profile and shared chat cache", async () => {
       const { service, host } = makeService();
       authn.answer = { name: "Verified Name", avatarUrl: NEW_PICTURE };
       rememberPicture("user-2", OLD_PICTURE);
@@ -402,10 +402,32 @@ describe("AuthService restored session profile", () => {
       await start(service);
       expect(readVerifiedProfile("user-1")).not.toBeNull();
 
+      const buckets = new Set([
+        "traycer-chat-parts-v1",
+        "traycer-chat-parts-v2:0123456789abcdef:1",
+        "traycer-chat-parts-v2:fedcba9876543210:3",
+        "unrelated-cache",
+      ]);
+      let finishCleanup: () => void = () => undefined;
+      const cleanup = new Promise<void>((resolve) => {
+        finishCleanup = resolve;
+      });
+      vi.stubGlobal("caches", {
+        delete: (name: string) => {
+          const deleted = buckets.delete(name);
+          if (buckets.size === 1) finishCleanup();
+          return Promise.resolve(deleted);
+        },
+        keys: () => Promise.resolve([...buckets]),
+        open: vi.fn(),
+      });
+
       await service.signOut();
+      await cleanup;
 
       expect(readVerifiedProfile("user-1")).toBeNull();
       expect(readVerifiedProfile("user-2")?.avatarUrl).toBe(OLD_PICTURE);
+      expect(buckets).toEqual(new Set(["unrelated-cache"]));
     });
   });
 

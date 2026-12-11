@@ -201,4 +201,38 @@ describe("keepLegacyBrowserForgetsIn", () => {
 
     expect(legacyForgetsForHost("host-1")).toBeNull();
   });
+
+  it("keeps saved-identity accounts before deleting only hash-named identity files", async () => {
+    await writeLegacyLedger();
+    await savedIdentityOf("user-a");
+    await mkdir(paths.accountCacheIdentityDirectory, { recursive: true });
+    const accountHash = credentialAccountHash("user-a");
+    const retainedNames = [
+      "notes.json",
+      "1234567890abcdef.txt",
+      "ABCDEF0123456789.json",
+    ];
+    for (const name of retainedNames) {
+      await writeFile(join(paths.accountCacheIdentityDirectory, name), "kept");
+    }
+
+    await keepLegacyBrowserForgetsIn(paths);
+
+    selectLegacyForgetsAccount("user-a");
+    expect(legacyForgetsForHost("host-1")).toEqual({
+      forgetAllAt: null,
+      domains: [{ domain: "example.com", forgottenAt: 10 }],
+      revision: 2,
+    });
+    const savedIdentityPath = join(
+      paths.accountCacheIdentityDirectory,
+      `${accountHash}.json`,
+    );
+    expect(await exists(savedIdentityPath)).toBe(false);
+    for (const name of retainedNames) {
+      expect(
+        await exists(join(paths.accountCacheIdentityDirectory, name)),
+      ).toBe(true);
+    }
+  });
 });
