@@ -1,17 +1,43 @@
 import { describe, expect, it, vi } from "vitest";
 import { act, render, screen } from "@testing-library/react";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { bindDesktopAccountRetirement } from "../../../../../desktop/src/electron-main/desktop-state/desktop-account-retirement";
-import { LandingSendStore } from "../../../../../desktop/src/electron-main/desktop-state/landing-send-store";
-import { DesktopStateStore } from "../../../../../desktop/src/electron-main/windows/desktop-state-store";
-import { PerWindowState } from "../../../../../desktop/src/electron-main/windows/per-window-state";
 import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   UndeliveredSendsTestMain,
   ManualSendsClock,
 } from "@/lib/persist/__tests__/undelivered-sends-test-main";
+import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
+import { launchDesktopDraftWindow } from "@/lib/persist/__tests__/desktop-draft-window";
 import { nodeUndeliveredSendsFs } from "../../../../../desktop/src/electron-main/desktop-state/undelivered-sends-store";
 import * as main from "@/lib/auth/__tests__/main-owns-retirement.fixture";
+
+function signInRenderer(
+  authStore: typeof import("@/stores/auth/auth-store").useAuthStore,
+  account: {
+    readonly id: string;
+    readonly email: string;
+    readonly name: string;
+  },
+): void {
+  act(() => {
+    authStore.getState().setSignedIn(
+      {
+        userId: account.id,
+        userName: account.name,
+        email: account.email,
+      },
+      { userId: account.id, username: account.name },
+      [],
+    );
+  });
+}
+
+function requiredValue<T>(value: T | null | undefined, message: string): T {
+  if (value === null || value === undefined) throw new Error(message);
+  return value;
+}
 
 describe("pending sandbox sends across registered account sign-out", () => {
   main.setupMainRetirementSuite();
@@ -32,18 +58,33 @@ describe("pending sandbox sends across registered account sign-out", () => {
       clock,
       fs: nodeUndeliveredSendsFs,
     });
-    const {
-      installDesktopUndeliveredSends,
-      resetUndeliveredSendsForTests,
-      writeUndeliveredSends,
-    } = await import("@/lib/persist/undelivered-sends-port");
+    const landingMain = await LandingSendsTestMain.attachWithDraftAccount(
+      pair.main.service,
+      pair.main.directory,
+      clock,
+      pair.session,
+    );
+    await launchDesktopDraftWindow(pair.main, "driver-window", null);
+    const landingWindow = landingMain.openWindow("driver-window");
+    const { installDesktopUndeliveredSends, resetUndeliveredSendsForTests } =
+      await import("@/lib/persist/undelivered-sends-port");
     installDesktopUndeliveredSends(sendsMain.bridgeFor("driver-window"));
+    const landingPort = await import("@/lib/persist/landing-sends-port");
+    landingPort.installDesktopLandingSends(landingWindow.landingSends);
     const fixture = await import("./pending-sandbox-send-fixture");
     const { EpicSessionLifecycleBridge } =
       await import("@/providers/auth-lifecycle-bridge");
     const { usePendingSandboxSendStore } =
       await import("@/stores/sandboxes/pending-sandbox-send-store");
     const { useAuthStore } = await import("@/stores/auth/auth-store");
+    const {
+      recordComposerAuthoredEdit,
+      readComposerDraftSnapshot,
+      useComposerDraftStore,
+    } = await import("@/stores/composer/composer-draft-store");
+    await useComposerDraftStore.persist.rehydrate();
+    const { captureComposerDraftDeliveries } =
+      await import("@/lib/drafts/draft-mirror-coordinator");
     const { sandboxSummaryFixture } =
       await import("@/hooks/sandboxes/__tests__/sandbox-fixtures");
     const { readStagedSandbox, useStagedSandboxStore } =
@@ -52,59 +93,97 @@ describe("pending sandbox sends across registered account sign-out", () => {
       await import("@/stores/sandboxes/pending-sandbox-send-store");
     const { persistKey, recordMapStorageKey, STORE_KEYS } =
       await import("@/lib/persist/keys");
-    const { pendingSend } =
+    const { pendingSend, PICKED_SETTINGS } =
       await import("@/lib/sandboxes/__tests__/pending-send-fixtures");
-    const logger = {
-      info: () => undefined,
-      warn: () => undefined,
-      error: () => undefined,
-    };
-    const landing = new LandingSendStore({
-      directory: pair.main.directory,
-      fs: nodeUndeliveredSendsFs,
-      clock,
-      logger,
-      ledger: pair.main.service,
-    });
-    landing.load();
-    const windows = new DesktopStateStore({
-      filePath: join(pair.main.directory, "desktop-windows.json"),
-      logger,
-    });
-    await windows.load();
-    const liveWindows = new PerWindowState(windows);
     const stopAccountRetirement = bindDesktopAccountRetirement(
       pair.main.service,
       pair.session,
       {
-        landing,
-        windows,
-        liveWindows: () => liveWindows,
+        landing: landingMain.store,
+        windows: landingMain.disk,
+        liveWindows: () => landingMain.windows,
       },
     );
     let signOut: Promise<boolean> | null = null;
 
     try {
-      fixture.userSignedIn();
+      signInRenderer(useAuthStore, main.ACCOUNT_A);
       const authLifecycle = render(
         <EpicSessionLifecycleBridge>{null}</EpicSessionLifecycleBridge>,
       );
-      fixture.seed({
-        ...fixture.SEEDED,
-        send: {
-          text: "private waiting message",
-          content: {
-            type: "doc",
+      const draftAddress = { epicId: "epic-1", chatId: "saved-composer" };
+      const messageContent = {
+        type: "doc" as const,
+        content: [
+          {
+            type: "paragraph" as const,
             content: [
-              {
-                type: "paragraph",
-                content: [{ type: "text", text: "private waiting message" }],
-              },
+              { type: "text" as const, text: "private waiting message" },
             ],
           },
-        },
+        ],
+      };
+      useComposerDraftStore
+        .getState()
+        .replaceDraft(draftAddress, messageContent, null);
+      recordComposerAuthoredEdit(draftAddress);
+      await pair.main.service.flush();
+      const savedDraft = readComposerDraftSnapshot(draftAddress);
+      const draftId = requiredValue(
+        savedDraft.draftId,
+        "saved composer draft has no id",
+      );
+      const draftDeliveries = captureComposerDraftDeliveries(
+        draftAddress,
+        fixture.SANDBOX_HOST,
+      ).draftDeliveries;
+      const draftSource = requiredValue(
+        draftDeliveries?.find((delivery) => delivery.source !== undefined)
+          ?.source,
+        "saved composer draft has no take source",
+      );
+      expect(draftSource.row).toContain("private waiting message");
+
+      useStagedSandboxStore
+        .getState()
+        .stage(fixture.SURFACE, fixture.NEW_TARGET);
+      const restoreLocks = fixture.installImmediateExclusiveLocks();
+      const { handPendingSandboxSend } =
+        await import("@/lib/sandboxes/pending-sandbox-send");
+      let handedSendId: string | null;
+      try {
+        handedSendId = handPendingSandboxSend({
+          fromSurfaceKey: fixture.SURFACE,
+          epicId: "epic-1",
+          request: { kind: "chat", parentId: null, placement: null },
+          content: messageContent,
+          draftDeliveries,
+          text: "private waiting message",
+          settings: PICKED_SETTINGS,
+          epicConfirmed: true,
+          now: Date.now(),
+        });
+      } finally {
+        restoreLocks();
+      }
+      const sendId = requiredValue(
+        handedSendId,
+        "draft send handoff was refused",
+      );
+      expect(landingMain.store.retiredState(draftId)).toBe("retired");
+      const send = usePendingSandboxSendStore.getState().sends[sendId];
+      const pendingSurface = pendingSendSurfaceKey(sendId);
+      const pendingStage = useStagedSandboxStore.getState();
+      pendingStage.begin(pendingSurface, false, Date.now(), false);
+      pendingStage.report(pendingSurface, {
+        ownerId: null,
+        sendTaken: true,
+        step: "delivering",
+        stepAt: Date.now(),
+        createdSandboxId: fixture.SANDBOX_ID,
+        createdHostId: fixture.SANDBOX_HOST,
+        phase: "handoff",
       });
-      const send = usePendingSandboxSendStore.getState().sends[fixture.SEND_ID];
       const deliveredId = "delivered-send";
       const delivered = pendingSend({
         id: deliveredId,
@@ -117,13 +196,15 @@ describe("pending sandbox sends across registered account sign-out", () => {
         },
       });
       usePendingSandboxSendStore.getState().add(delivered);
-      const stage = readStagedSandbox(fixture.SURFACE);
-      if (stage === null)
-        throw new Error("seed did not create its pending sandbox stage");
+      const stage = readStagedSandbox(pendingSurface);
+      const pendingSandboxStage = requiredValue(
+        stage,
+        "draft send did not create its pending sandbox stage",
+      );
       expect(send.text).toBe("private waiting message");
       const pendingKey = recordMapStorageKey(
         persistKey(STORE_KEYS.pendingSandboxSend),
-        fixture.SEND_ID,
+        sendId,
       );
       const deliveredKey = recordMapStorageKey(
         persistKey(STORE_KEYS.pendingSandboxSend),
@@ -131,27 +212,16 @@ describe("pending sandbox sends across registered account sign-out", () => {
       );
       const stageKey = recordMapStorageKey(
         persistKey(STORE_KEYS.stagedSandboxSend),
-        fixture.SURFACE,
+        pendingSurface,
       );
-      const seeded = writeUndeliveredSends(
-        [
-          {
-            kind: "put",
-            key: pendingKey,
-            value: JSON.stringify(send),
-            expected: null,
-          },
-          {
-            kind: "put",
-            key: stageKey,
-            value: JSON.stringify(stage),
-            expected: null,
-          },
-        ],
-        0,
-      );
-      expect(seeded.kind).toBe("written");
       expect(sendsMain.read(deliveredKey)).toBe(JSON.stringify(delivered));
+      const reservationFile = await readFile(
+        join(pair.main.directory, "landing-sends.json"),
+        "utf8",
+      );
+      expect(reservationFile).toContain("sandboxReservation");
+      expect(reservationFile).toContain(sendId);
+      expect(reservationFile).toContain(draftId);
       expect(
         JSON.stringify(
           sendsMain.store.call(
@@ -178,35 +248,46 @@ describe("pending sandbox sends across registered account sign-out", () => {
       cleanupHold.left = 1;
       signOut = pair.first.service.signOut();
       await vi.waitFor(() => expect(cleanupHold.held).toBe(1));
+      act(() => useAuthStore.getState().setSignedOut());
       expect(pair.main.service.sharedAccountRecordsReady()).toBe(false);
       await vi.waitFor(() => {
         expect(
           usePendingSandboxSendStore.getState().sends[deliveredId],
         ).toBeUndefined();
-        expect(
-          usePendingSandboxSendStore.getState().sends[fixture.SEND_ID]?.text,
-        ).toBe("private waiting message");
+        expect(usePendingSandboxSendStore.getState().sends[sendId]?.text).toBe(
+          "private waiting message",
+        );
       });
       expect(sendsMain.read(deliveredKey)).toBe("null");
       expect(sendsMain.read(pendingKey)).toBe(JSON.stringify(send));
-      expect(sendsMain.read(stageKey)).toBe(JSON.stringify(stage));
+      expect(sendsMain.read(stageKey)).toBe(
+        JSON.stringify(pendingSandboxStage),
+      );
       main.releaseHold(cleanupHold);
       await expect(signOut).resolves.toBe(true);
       await pair.main.service.flush();
       expect(sendsMain.read(pendingKey)).toBe(JSON.stringify(send));
-      expect(sendsMain.read(stageKey)).toBe(JSON.stringify(stage));
+      expect(sendsMain.read(stageKey)).toBe(
+        JSON.stringify(pendingSandboxStage),
+      );
+      const retainedReservation = await readFile(
+        join(pair.main.directory, "landing-sends.json"),
+        "utf8",
+      );
+      expect(retainedReservation).toContain(sendId);
+      expect(retainedReservation).toContain(draftId);
+      expect(retainedReservation).toContain(main.ACCOUNT_A.id);
       await main.signInAs(pair.first, pair.host, "account-b-token");
-      act(() => {
-        useAuthStore.getState().setSignedIn(
-          {
-            userId: main.ACCOUNT_B.id,
-            userName: "V",
-            email: main.ACCOUNT_B.email,
-          },
-          { userId: main.ACCOUNT_B.id, username: "V" },
-          [],
-        );
-      });
+      const { prepareDesktopSandboxDraftReturn } =
+        await import("@/lib/persist/landing-sends-port");
+      signInRenderer(useAuthStore, main.ACCOUNT_B);
+      expect(
+        prepareDesktopSandboxDraftReturn(
+          sendId,
+          main.ACCOUNT_B.id,
+          draftSource.address,
+        ),
+      ).toBe("ordinary");
       const sandbox = sandboxSummaryFixture({
         id: fixture.SANDBOX_ID,
         hostId: fixture.SANDBOX_HOST,
@@ -246,9 +327,15 @@ describe("pending sandbox sends across registered account sign-out", () => {
         phase: "handoff",
       });
       expect(useAuthStore.getState().profile?.userId).toBe(main.ACCOUNT_B.id);
+      expect(usePendingSandboxSendStore.getState().sends[sendId]?.text).toBe(
+        "private waiting message",
+      );
       expect(
-        usePendingSandboxSendStore.getState().sends[fixture.SEND_ID]?.text,
-      ).toBe("private waiting message");
+        usePendingSandboxSendStore.getState().sends[sendId]?.settings,
+      ).toBeDefined();
+      expect(
+        usePendingSandboxSendStore.getState().sends[bSendId]?.settings,
+      ).toBeDefined();
       const bView = fixture.mount();
       expect(screen.queryByText("private waiting message")).toBeNull();
       await fixture.waitForCreateChats(1);
@@ -263,10 +350,10 @@ describe("pending sandbox sends across registered account sign-out", () => {
 
       await pair.first.service.signOut();
       await main.signInAs(pair.first, pair.host, "account-a-token");
-      fixture.userSignedIn();
-      expect(
-        usePendingSandboxSendStore.getState().sends[fixture.SEND_ID]?.text,
-      ).toBe("private waiting message");
+      signInRenderer(useAuthStore, main.ACCOUNT_A);
+      expect(usePendingSandboxSendStore.getState().sends[sendId]?.text).toBe(
+        "private waiting message",
+      );
       const create = fixture.deferred<CreateChatResponseV12>();
       fixture.mocks.createChatDeferred = create.promise;
       fixture.answerSandboxRows([sandbox], sandboxReadAt);
@@ -286,7 +373,7 @@ describe("pending sandbox sends across registered account sign-out", () => {
       stopAccountRetirement();
       stopRetirement();
       resetUndeliveredSendsForTests();
-      landing.dispose();
+      await landingMain.close();
       await sendsMain.close();
     }
   });
